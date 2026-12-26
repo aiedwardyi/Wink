@@ -301,7 +301,7 @@ export function createVerifySite(deps: VerifySiteDeps) {
   };
 
   const patchCard = (run: Run, patch: Partial<VerifyCardData>) => {
-    const stored = store.messagesFor(run.threadId).find(message => message.id === run.messageId);
+    const stored = run.messageId ? store.row(run.threadId, run.messageId) : undefined;
     if (stored?.verify?.runId === run.runId) deps.broadcastPatch(run.threadId, { ...stored, verify: { ...stored.verify, ...patch } });
   };
 
@@ -400,7 +400,7 @@ export function createVerifySite(deps: VerifySiteDeps) {
           writeCard(run, { status: "running", counts: counts ?? undefined });
           if (run.recording) patchCard(run, { live: true });
         } else if (counts && Date.now() - sentAt >= COUNTS_EVERY_MS) {
-          const stored = store.messagesFor(run.threadId).find((message) => message.id === run.messageId);
+          const stored = run.messageId ? store.row(run.threadId, run.messageId) : undefined;
           if (stored) deps.broadcastPatch(run.threadId, { ...stored, verify: { ...run.card, counts, ...(run.recording ? { live: true } : {}) } });
           sentAt = Date.now();
         }

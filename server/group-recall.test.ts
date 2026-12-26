@@ -9,7 +9,9 @@ import { messageDatabase, recallHitsOn } from "./message-db.ts";
 import { myChatsRoute, ownerSearchOpen, type GroupSearch, type RoomReads, type SearchGrant } from "./one-mind.ts";
 import { listenLocal } from "./phone-relay/testing/net.ts";
 import { addPerson, closeRoomsDb, createRoom, roomPeople } from "./rooms/db.ts";
+import type { HostedGroup } from "./rooms/asks.ts";
 import { addJoinedEntries, closeJoinedDb, endJoined, joinedEntry, joinedRoom, saveJoined, saveMyRoomBot, setJoinedState, type JoinedEntry, type JoinedState } from "./rooms/joined.ts";
+import { writeRoomEntry } from "./rooms/mirror.ts";
 import { Store, type BotRecord, type GroupRecord, type Message } from "./store.ts";
 import { turnStartedByUser } from "./turn-context.ts";
 
@@ -134,6 +136,24 @@ describe("group lines in a 1:1 search", () => {
     expect(text).toContain(`Searched this PC's chats for "heron": no match.\n${groupHead("Nora's room")}`);
     expect(text).toContain(", Scout (Jun's bot): The heron import dropped 12 rows");
     expect(text).not.toContain("heron.png");
+  });
+
+  it("finds no guest's line, and none takes the place of the team's", async () => {
+    const kim = { kind: "person", id: `visitor-${"k".repeat(22)}`, name: "Kim (guest)" } as const;
+    const { id: roomId } = createRoom("Ship room");
+    const group = store.createGroup("Ship room", [rag.id], false, undefined, undefined, { roomId }) as HostedGroup;
+    joinRoom("r2", "Nora's room");
+    saveMyRoomBot("r2", "tb-rag", rag.id);
+    writeRoomEntry(store, group, { author: { kind: "host", id: "host", name: "Edward" }, text: "the ibex build is red" });
+    addJoinedEntries("r2", [joinedLine(1, "The ibex import dropped 12 rows", SCOUT)]);
+    for (let seq = 2; seq < 8; seq++) {
+      writeRoomEntry(store, group, { author: kim, text: "ibex build qorvex", typed: "" });
+      addJoinedEntries("r2", [joinedLine(seq, "ibex import qorvex", kim)]);
+    }
+    const text = await search("ibex");
+    expect(text).toContain(", Edward: the ibex build is red");
+    expect(text).toContain(", Scout (Jun's bot): The ibex import dropped 12 rows");
+    expect(text).not.toMatch(/qorvex|kim|guest|more/i);
   });
 
   it("knows the same synced bot on the owner's other PC, where its id differs", async () => {

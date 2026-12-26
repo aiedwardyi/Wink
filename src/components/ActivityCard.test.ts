@@ -206,6 +206,24 @@ it("shows a tapped day's tip until a tap lands elsewhere", async () => {
   }
 });
 
+it("keeps a day's tip while a chat behind Settings follows its reply and closes it when the grid scrolls", async () => {
+  const { host, unmount } = await renderCard(weeks(() => 5));
+  const chat = document.body.appendChild(document.createElement("div"));
+  const scroll = (box: HTMLElement) => act(async () => box.dispatchEvent(new Event("scroll")));
+  const tip = () => Boolean(document.querySelector("[data-activity-tip]"));
+  try {
+    await act(async () => squaresOf(host)[7]!.click());
+    expect(tip()).toBe(true);
+    await scroll(chat);
+    expect(tip()).toBe(true);
+    await scroll(host);
+    expect(tip()).toBe(false);
+  } finally {
+    chat.remove();
+    await unmount();
+  }
+});
+
 it("waves once per Settings open when the card remounts", async () => {
   const animate = vi.fn((_keyframes: Keyframe[], _options: KeyframeAnimationOptions) => undefined);
   Object.defineProperty(HTMLElement.prototype, "animate", { value: animate, configurable: true, writable: true });

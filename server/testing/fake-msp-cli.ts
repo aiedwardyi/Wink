@@ -87,6 +87,7 @@
 // Keep this file dependency-free — it runs as a bare `node` subprocess.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { taggedReply } from "./tagged-reply.ts";
+import { refusedAsTooLong } from "./too-long.ts";
 
 const mode = process.env.FAKE_MSP_MODE ?? "happy";
 
@@ -450,6 +451,15 @@ function handle(msg: any) {
         status: "accepted",
         turnId: TURN_ID,
       });
+      const tooLong = refusedAsTooLong(JSON.stringify(msg.params?.input));
+      if (tooLong) {
+        out({
+          jsonrpc: "2.0",
+          method: "turn/completed",
+          params: { sessionId: SESSION_ID, turnId: TURN_ID, terminal: "failed", error: { kind: "modelError", message: tooLong, retryable: false }, reason: tooLong, viewCursor: "v:5" },
+        });
+        return;
+      }
       if (process.env.FAKE_MSP_ITEMS) {
         for (const frame of JSON.parse(process.env.FAKE_MSP_ITEMS)) {
           out({ jsonrpc: "2.0", ...frame, params: { sessionId: SESSION_ID, ...frame.params } });

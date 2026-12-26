@@ -21,7 +21,7 @@ const THEIR_WORD = "Record what the user tells you as their word and what you ch
 function seed(kind: string) {
   const dir = ensureWorkspace(botId);
   const text = kind === "seed" ? MEMORY_SEED : ["near", "truncated"].includes(kind)
-    ? Array.from({ length: kind === "near" ? 165 : 220 }, (_, i) => `- Fact ${i}: value ${i}.\n`).join("")
+    ? Array.from({ length: kind === "near" ? 165 : 270 }, (_, i) => `- Fact ${i}: value ${i}.\n`).join("")
     : ["missing", "parked-only"].includes(kind) ? null : fact;
   if (text !== null) writeFileSync(join(dir, "MEMORY.md"), text);
   if (["conflict", "parked-only"].includes(kind)) writeFileSync(join(dir, "memory/MEMORY.conflict-e059d14f.md"), "# Memory\n- Other PC fact.\n");

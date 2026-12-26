@@ -41,7 +41,6 @@ describe("calm chat error cards", () => {
   });
 
   it.each([
-    ["sync notice", "This chat also changed on another PC. Both versions were kept.", "This chat was also changed on another PC. Both versions are kept, so nothing is lost.", ""],
     ["history notice", "Canonical event history is incomplete: Wink could not write one or more events to disk. Live updates will continue.", "Wink couldn&#x27;t save a few steps of this chat&#x27;s history. The chat itself keeps working.", "Canonical event history"],
   ])("%s: a calm notice with an info mark, no Retry and no catch-all", (_name, raw, english, words) => {
     const html = row(raw);
@@ -76,6 +75,12 @@ describe("calm chat error cards", () => {
     expect(html).toContain(english);
     expect(html).not.toContain("Retry");
     expect(outside(html)).not.toContain(words);
+  });
+
+  it("a message bigger than its model: one plain line, no Retry and no Details", () => {
+    const html = row("This message is too big for Jennova 0.1");
+    expect(html).toContain("This message is too big for Jennova 0.1 to take in one go. Try a shorter message.");
+    expect(html).not.toMatch(/Retry|<details/);
   });
 
   it.each([
@@ -114,6 +119,17 @@ describe("calm chat error cards", () => {
     expect(html).not.toContain("Grok runs in WSL.");
   });
 
+  it("keeps a raw sign-in error off the setup card and the account card's hover", () => {
+    const raw = "unexpected status 401 Unauthorized: token_expired";
+    // SAFETY: the setup row reads only these fields.
+    const codex = { instanceId: "codex", driverKind: "codex", displayName: "Codex", models: { default: "gpt", options: [] }, snapshot: { state: "unavailable" } } as InstanceInfo;
+    const card = (setupInstance: InstanceInfo, bound: boolean) => renderToStaticMarkup(createElement(ErrorRow, { message: raw, botId: "atlas", botName: BOT, setupInstance, bound, onRetry: () => {} }));
+    expect(outside(card(codex, false))).toContain("stopped before finishing. You can send it again.");
+    expect(outside(card(codex, false))).not.toContain(raw);
+    expect(details(card(codex, false))).toContain(raw);
+    expect(card({ ...codex, snapshot: { ...codex.snapshot, state: "available" } }, true)).not.toContain(raw);
+  });
+
   it.each([
     ["pause", "Agentic Mode paused: two tries made no progress", translate("en", "chat.keepGoingPaused")],
     ["need", "Agentic Mode needs your help before it can keep going: Which repo?", "Agentic Mode needs your help before it can keep going: Which repo?"],
@@ -129,7 +145,6 @@ describe("calm chat error cards", () => {
   it("speaks Korean on every kind of card", () => {
     applyLocale("ko");
     expect(row("INVALID_ARGUMENT (code 400): Corrupted thought signature.")).toContain("Gemini가 이 대화 일부를 읽지 못해서 멈췄어요. 다시 보내 볼 수 있어요.");
-    expect(row("This chat also changed on another PC. Both versions were kept.")).toContain("다른 PC에서도 이 대화가 바뀌었어요. 두 버전을 모두 남겨 두어서 잃어버린 건 없어요.");
     expect(row("Claude is not signed in.")).toContain("이 PC에서 Claude 로그인이 풀렸어요. 로그인하면 이어서 할 수 있어요.");
     const billing = row("Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly)");
     expect(billing).toContain("지금은 이 계정의 Claude 플랜을 쓸 수 없어요.");
@@ -143,7 +158,7 @@ describe("calm chat error cards", () => {
   });
 
   it("draws an old group row the same as a 1:1 row", () => {
-    for (const raw of ["This chat also changed on another PC. Both versions were kept.", "Claude API rate limit reached. Try again later.", "Grok runs in WSL. Send it a message or press Check again to start WSL."]) {
+    for (const raw of ["Canonical event history is incomplete: Wink could not write one or more events to disk. Live updates will continue.", "Claude API rate limit reached. Try again later.", "Grok runs in WSL. Send it a message or press Check again to start WSL."]) {
       const direct = renderToStaticMarkup(createElement(ErrorRow, { message: raw, botId: "atlas", botName: "Atlas", onRetry: () => {} }));
       const room = renderToStaticMarkup(createElement(StoreProvider, null, createElement(RoomToolChip, {
         message: { id: "row", at: 1, role: "bot", kind: "activity", from: { botId: "atlas", name: "Atlas", color: "blue" }, tool: { name: `error: ${raw}`, ok: false } },

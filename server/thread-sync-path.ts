@@ -2,7 +2,6 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { activePathIdsOn, storedPathOn } from "./message-db.ts";
 import type { Message } from "./store.ts";
-import { CONFLICT_NOTICE, CONFLICT_NOTICE_V2 } from "./thread-sync.ts";
 import type { SyncChange } from "./thread-sync-v2.ts";
 import { redactToolMessage } from "./tool-detail.ts";
 
@@ -82,14 +81,4 @@ export function offPath(db: DatabaseSync, threadId: string, leaf: string | null,
 export function onActivePath(db: DatabaseSync, threadId: string, ids: readonly string[]): boolean {
   const path = storedPathOn(db, threadId, storedLeaf(db, threadId));
   return ids.some((id) => path.has(id));
-}
-
-/** The conflict notices on the path up from `leaf`; reads every row of the chat, so only a worker calls it. */
-export function noticesOnPath(db: DatabaseSync, threadId: string, leaf = storedLeaf(db, threadId)): string[] {
-  // SAFETY: This projection selects the message id.
-  const notices = db.prepare("SELECT id FROM messages WHERE thread_id = ? AND kind = 'activity' AND json_extract(json, '$.tool.name') IN (?, ?)")
-    .all(threadId, `error: ${CONFLICT_NOTICE}`, `error: ${CONFLICT_NOTICE_V2}`) as Array<{ id: string }>;
-  if (!notices.length) return [];
-  const path = storedPathOn(db, threadId, leaf);
-  return notices.flatMap(({ id }) => path.has(id) ? [id] : []);
 }

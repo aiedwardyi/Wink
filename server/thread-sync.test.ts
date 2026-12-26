@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { CONFLICT_NOTICE } from "../shared/sync-notice.ts";
 import { DATA_DIR } from "./config.ts";
 import { finishDelegatedTurn } from "./delegations.ts";
 import { applySyncedRows, closeMessageDb, readThread } from "./message-db.ts";
@@ -11,7 +12,6 @@ import { replyActivity } from "./reply-activity.ts";
 import { Store, type Message } from "./store.ts";
 import type { ModelSelection } from "./contracts.ts";
 import {
-  CONFLICT_NOTICE,
   THREAD_SYNC_FORMAT,
   THREAD_SYNC_POLL_MS,
   chatSyncBotId,
@@ -62,7 +62,6 @@ function pc(deviceId: string, folder: string) {
   const dataDir = temp(`thread-sync-${deviceId}-`);
   const threads = new Map<string, LocalThread>();
   const running = new Set<string>();
-  const notices: string[] = [];
   const host: ThreadSyncHost = {
     folder,
     dataDir,
@@ -80,7 +79,6 @@ function pc(deviceId: string, folder: string) {
       });
     },
     remove: (_botId, threadId) => void threads.delete(threadId),
-    conflicted: (threadId) => notices.push(threadId),
     now: () => 1_700_000_000_500,
   };
   const say = (threadId: string, id: string, text: string) => {
@@ -90,7 +88,7 @@ function pc(deviceId: string, folder: string) {
     threads.set(threadId, thread);
     if (markThreadDirty(host.ledger, threadId)) host.saveLedger();
   };
-  return { host, dataDir, threads, running, notices, say };
+  return { host, dataDir, threads, running, say };
 }
 
 const remotePath = (folder: string, threadId: string) => join(threadSyncDir(folder, BOT_SYNC_ID), `${threadId}.json`);
@@ -104,7 +102,7 @@ function conflictMessages(folder: string, writer: string): string[][] {
 }
 
 describe("thread sync", () => {
-  it("preserves the source engines of peer replies when syncing to another PC", () => {
+  it("preserves the source engines of peer replies when syncing to another PC", async () => {
     const store = new Store(() => ({ instanceId: "local", model: "local" }));
     const sender = store.createBot({}, { seedMessages: false });
     const peer = store.createBot({}, { seedMessages: false });
@@ -125,9 +123,9 @@ describe("thread sync", () => {
     const imported = b.threads.get("exchange")!.messages;
     expect(imported.map((row) => row.engine)).toEqual([...engines, undefined]);
     const now = Date.now();
-    const before = replyActivity(now);
+    const before = await replyActivity(now);
     applySyncedRows("exchange", imported);
-    const after = replyActivity(now);
+    const after = await replyActivity(now);
     expect(after.total - before.total).toBe(6);
     const previous = new Map(before.engines.map((row) => [row.engine, row.count]));
     const changed = after.engines.filter(({ engine, count }) => previous.get(engine) !== count);
@@ -189,7 +187,6 @@ describe("thread sync", () => {
       running: () => false,
       adopt: (botId, file) => void store.adoptSyncedTask(botId, file.task, file.messages, file.activeLeafId),
       remove: () => {},
-      conflicted: () => {},
     };
     const frames: unknown[] = [];
     const unsubscribe = store.onChange((change) => {
@@ -273,12 +270,27 @@ describe("thread sync", () => {
 
     expect(uploadThread(b.host, BOT_SYNC_ID, "t1")).toBe("conflict");
     expect(pullThread(b.host, "bot-b", BOT_SYNC_ID, "t1")).toBe("current");
-    expect(b.notices).toEqual(["t1"]);
     expect(b.threads.get("t1")?.messages.map((m) => m.id)).toEqual(["m1", "m3"]);
     expect(readSyncedThread(remotePath(folder, "t1"))?.messages.map((m) => m.id)).toEqual(["m1", "m2"]);
     expect(conflictMessages(folder, "device-a")).toEqual([["m1", "m2"]]);
     expect(pullBotThreads(b.host, "bot-b", BOT_SYNC_ID)).toEqual({ t1: "current" });
-    expect(CONFLICT_NOTICE).toMatch(/other PC's copy was saved as a conflict file/);
+  });
+
+  it("logs the other PC's lines and adds no row of its own when both copies are kept", () => {
+    const folder = temp("thread-sync-folder-");
+    const a = pc("device-a", folder);
+    const b = pc("device-b", folder);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    a.say("t1", "m1", "hello");
+    uploadThread(a.host, BOT_SYNC_ID, "t1");
+    pullThread(b.host, "bot-b", BOT_SYNC_ID, "t1");
+    a.say("t1", "m2", "from a");
+    uploadThread(a.host, BOT_SYNC_ID, "t1");
+    b.say("t1", "m3", "from b");
+    expect(uploadThread(b.host, BOT_SYNC_ID, "t1")).toBe("conflict");
+    expect(log.mock.calls).toEqual([["chat sync: t1 does not show 1 typed there (old folder format, by device-a)"]]);
+    log.mockRestore();
+    expect(b.threads.get("t1")?.messages.map((m) => m.id)).toEqual(["m1", "m3"]);
   });
 
   it("resumes syncing after a conflict with both copies on Drive", () => {
@@ -300,8 +312,6 @@ describe("thread sync", () => {
     expect(conflictMessages(folder, "device-a")).toEqual([["m1", "m2"]]);
     expect(pullThread(a.host, "bot-a", BOT_SYNC_ID, "t1")).toBe("imported");
     expect(a.threads.get("t1")?.messages.map((m) => m.id)).toEqual(["m1", "m3"]);
-    expect(a.notices).toEqual([]);
-    expect(b.notices).toEqual(["t1"]);
   });
 
   it("imports a newer remote that patched a row an idle PC still holds", () => {
@@ -320,7 +330,6 @@ describe("thread sync", () => {
     uploadThread(laptop.host, BOT_SYNC_ID, "t1");
 
     expect(pullThread(home.host, "bot-b", BOT_SYNC_ID, "t1")).toBe("imported");
-    expect(home.notices).toEqual([]);
     expect(conflictMessages(folder, "device-a")).toEqual([]);
     expect(home.threads.get("t1")?.messages[1].tool?.ok).toBe(true);
     expect(uploadThread(home.host, BOT_SYNC_ID, "t1")).toBe("current");
@@ -378,7 +387,6 @@ describe("thread sync", () => {
 
     expect(pullThread(a.host, "bot-a", BOT_SYNC_ID, "t1")).toBe("imported");
     expect(a.threads.get("t1")?.messages[0].text).toBe("answered on b");
-    expect(a.notices).toEqual([]);
     expect(readdirSync(threadSyncDir(folder, BOT_SYNC_ID)).filter((name) => name.includes(".conflict-"))).toEqual([]);
     a.say("t1", "m2", "next request");
     expect(uploadThread(a.host, BOT_SYNC_ID, "t1")).toBe("written");
@@ -458,19 +466,13 @@ describe("thread sync", () => {
 
     expect(pullThread(b.host, "bot-b", BOT_SYNC_ID, "t1")).toBe("imported");
     expect(b.threads.get("t1")?.messages[0].text).toBe("patched on a");
-    expect(b.notices).toEqual([]);
     expect(conflictMessages(folder, "device-b")).toEqual([["m1"]]);
   });
 
-  it("keeps the conflict notice local so an idle PC imports over it", () => {
+  it("keeps an old conflict notice local so an idle PC imports over it", () => {
     const folder = temp("thread-sync-folder-");
     const a = pc("device-a", folder);
     const b = pc("device-b", folder);
-    b.host.conflicted = (threadId) => {
-      const thread = b.threads.get(threadId)!;
-      thread.messages.push(msg("n1", "", thread.activeLeafId, { role: "bot", kind: "activity", tool: { name: `error: ${CONFLICT_NOTICE}`, ok: false } }));
-      thread.activeLeafId = "n1";
-    };
     a.say("t1", "m1", "hello");
     uploadThread(a.host, BOT_SYNC_ID, "t1");
     pullThread(b.host, "bot-b", BOT_SYNC_ID, "t1");
@@ -478,6 +480,9 @@ describe("thread sync", () => {
     uploadThread(a.host, BOT_SYNC_ID, "t1");
     b.say("t1", "b1", "from b");
     expect(uploadThread(b.host, BOT_SYNC_ID, "t1")).toBe("conflict");
+    const thread = b.threads.get("t1")!;
+    thread.messages.push(msg("n1", "", thread.activeLeafId, { role: "bot", kind: "activity", tool: { name: `error: ${CONFLICT_NOTICE}`, ok: false } }));
+    thread.activeLeafId = "n1";
 
     expect(uploadThread(b.host, BOT_SYNC_ID, "t1")).toBe("written");
     expect(readSyncedThread(remotePath(folder, "t1"))).toMatchObject({ activeLeafId: "b1" });
@@ -520,7 +525,6 @@ describe("thread sync", () => {
 
     const pulled = race();
     expect(pullThread(pulled.a.host, "bot-a", BOT_SYNC_ID, "t1")).toBe("conflict");
-    expect(pulled.a.notices).toEqual(["t1"]);
     expect(conflictMessages(pulled.folder, "device-b")).toEqual([["m1", "m2", "m4"]]);
     expect(uploadThread(pulled.a.host, BOT_SYNC_ID, "t1")).toBe("written");
     expect(readSyncedThread(remotePath(pulled.folder, "t1"))).toMatchObject({ revision: 4, writerDeviceId: "device-a" });
@@ -564,7 +568,6 @@ describe("thread sync", () => {
     expect(uploadThread(a.host, BOT_SYNC_ID, "t1")).toBe("written");
     expect(pullThread(b.host, "bot-b", BOT_SYNC_ID, "t1")).toBe("imported");
     expect(b.threads.get("t1")?.messages.map((m) => m.id)).toEqual(["m1", "onlyA"]);
-    expect(b.notices).toEqual([]);
   });
 
   it("keeps a committed message whose dirty flag never saved", () => {
@@ -960,7 +963,6 @@ describe("thread sync delete", () => {
       running: () => false,
       adopt: (botId, file) => void store.adoptSyncedTask(botId, file.task, file.messages, file.activeLeafId, true),
       remove: (botId, threadId) => void store.removeSyncedTask(botId, threadId),
-      conflicted: () => {},
     };
     const switched: unknown[] = [];
     store.onChange((change) => {

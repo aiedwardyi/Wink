@@ -214,7 +214,7 @@ describe("Sidebar needs-you glow", () => {
         const { control } = rowControl(host, id);
         expect(control?.className).toContain("needs-you-glow");
         expect(control?.querySelector(".sr-only")?.getAttribute("aria-live")).toBe("polite");
-        expect(control?.querySelector(".sr-only")?.textContent).toBe(": routine rang");
+        expect(control?.querySelector(".sr-only")?.textContent).toBe(": alarm rang");
       }
       for (const id of ["calm", "seen", "missed", "queued", "old", "cloud"]) {
         expect(rowControl(host, id).row?.hasAttribute("data-sidebar-needs-you"), id).toBe(false);
@@ -241,9 +241,9 @@ describe("Sidebar needs-you glow", () => {
     window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, "1");
     const rail = await mountSidebar(payload, runs);
     try {
-      await vi.waitFor(() => expect(rowControl(rail.host, "ringer").control?.getAttribute("aria-label")).toBe("ringer: routine rang"));
+      await vi.waitFor(() => expect(rowControl(rail.host, "ringer").control?.getAttribute("aria-label")).toBe("ringer: alarm rang"));
       expect(rowControl(rail.host, "ringer").control?.className).toContain("needs-you-glow");
-      const expand = rail.host.querySelector('button[aria-label="Expand sidebar, a routine rang"]');
+      const expand = rail.host.querySelector('button[aria-label="Expand sidebar, an alarm rang"]');
       expect(expand?.className).toContain("needs-you-glow");
     } finally {
       await rail.unmount();
@@ -308,7 +308,7 @@ describe("Sidebar needs-you glow", () => {
       createElement(ShowSettings),
     );
     try {
-      const expand = () => host.querySelector('button[aria-label="Expand sidebar, a routine rang"]');
+      const expand = () => host.querySelector('button[aria-label="Expand sidebar, an alarm rang"]');
       await vi.waitFor(() => expect(expand()?.className).toContain("needs-you-glow"));
     } finally {
       await unmount();

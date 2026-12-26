@@ -128,7 +128,7 @@ describe("ask states", () => {
     await revalidatePersonAsks(group.hosted.roomId, mina.id);
     expect(askById(queued.id)!.state).toBe("cancelled");
     const run = vi.fn();
-    drainSteeredMessages({ bot: (id) => store.bot(id), messagesFor: () => [], appendMessage: vi.fn(), patchMessage: vi.fn() }, run);
+    drainSteeredMessages({ bot: (id) => store.bot(id), messagesFor: () => [], row: () => undefined, appendMessage: vi.fn(), patchMessage: vi.fn() }, run);
     expect(run).not.toHaveBeenCalled();
     expect(deps.stopTurn).not.toHaveBeenCalled();
   });

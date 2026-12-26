@@ -13,8 +13,9 @@ import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify } fro
 import { GoogleIdTokenError, verifyGoogleIdToken, type GoogleIdTokenErrorCode, type GoogleKeySource } from "../shared/google-id-token.ts";
 import { singleCookie } from "./phone-auth.ts";
 import type { Clock } from "./phone-relay/clock.ts";
+import { WINK_COOKIES } from "./wink-cookies.ts";
 
-const GPAIR_COOKIE = "__Host-wink_gpair";
+const GPAIR_COOKIE = WINK_COOKIES.googlePair;
 export const GPAIR_TTL_MS = 10 * 60_000;
 const GPAIR_CONTEXT = "wink-gpair/1\0";
 /** Open challenges kept in memory; the oldest goes first. */

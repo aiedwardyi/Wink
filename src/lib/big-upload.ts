@@ -8,6 +8,8 @@ import { shrunkPicture } from "./shrink-image.js";
 import { screenLock } from "./screen-lock.js";
 
 const UPLOAD_CHUNK_BYTES = 8 * 1024 ** 2;
+// a digest needs its bytes whole in memory, and four run at once
+const COMPARE_BYTES = 16 * 1024 ** 2;
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 30000];
 const MAX_FAILURES = 10;
 
@@ -59,6 +61,7 @@ const Progress = z.object({
   type: z.string().optional(),
 });
 type Progress = z.infer<typeof Progress>;
+const Compared = z.object({ sha256: z.string() });
 
 // A File edited or still being written after it was picked can never be read again; fetch only says "Failed to fetch".
 async function unreadable(file: UploadFile, offset: number): Promise<boolean> {
@@ -80,6 +83,24 @@ function done(body: Progress, file: UploadFile): UploadDone {
   return { path: body.path ?? "", name: body.name ?? file.name, size: body.size ?? file.size, type: body.type ?? file.type };
 }
 
+/** Whether the PC's first `offset` bytes are this file's: another file can have the same name, size and date. */
+async function sameStart(file: UploadFile, id: string, offset: number, signal: AbortSignal): Promise<boolean> {
+  const same = async (lane: number) => {
+    for (let from = lane * COMPARE_BYTES; from < offset; from += 4 * COMPARE_BYTES) {
+      const to = Math.min(offset, from + COMPARE_BYTES);
+      const [response, own] = await Promise.all([
+        fetch(`/api/uploads/${encodeURIComponent(id)}?from=${from}&to=${to}`, { signal }),
+        file.slice(from, to).arrayBuffer().then((bytes) => crypto.subtle.digest("SHA-256", bytes)),
+      ]);
+      if (!response.ok) await fail(response);
+      const { sha256 } = Compared.parse(await response.json());
+      if (sha256 !== Array.from(new Uint8Array(own), (byte) => byte.toString(16).padStart(2, "0")).join("")) return false;
+    }
+    return true;
+  };
+  return (await Promise.all([0, 1, 2, 3].map(same))).every(Boolean);
+}
+
 export function startUpload(file: UploadFile, options: UploadOptions = {}): Promise<UploadDone> {
   return holdReload(run(file, options));
 }
@@ -97,6 +118,8 @@ async function run(file: UploadFile, options: UploadOptions): Promise<UploadDone
   let resync = Boolean(id);
   // a session from before a reload may be gone; only then does it start over
   let saved = Boolean(id);
+  let own = false;
+  const others: string[] = [];
   const lock = screenLock();
   // a wake from hiding or a network change skips the back-off and the stale chunk
   let inner = new AbortController();
@@ -133,12 +156,13 @@ async function run(file: UploadFile, options: UploadOptions): Promise<UploadDone
       if (signal?.aborted) throw aborted();
       if (inner.signal.aborted) inner = new AbortController();
       nudged = false;
+      let ended: Progress | undefined;
       try {
         if (!id) {
           const response = await fetch("/api/uploads", {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ name: file.name, size: file.size, type: file.type, lastModified: file.lastModified }),
+            body: JSON.stringify({ name: file.name, size: file.size, type: file.type, lastModified: file.lastModified, ...(others.length > 0 && { except: others }) }),
             signal: inner.signal,
           });
           if (!response.ok) await fail(response);
@@ -159,11 +183,18 @@ async function run(file: UploadFile, options: UploadOptions): Promise<UploadDone
           saved = false;
           if (!response.ok) await fail(response);
           const status = Progress.parse(await response.json());
-          if (status.done) return done(status, file);
+          if (status.done) ended = status;
           offset = status.offset;
           onProgress?.(offset);
           resync = false;
         }
+        own ||= await sameStart(file, id, offset, inner.signal);
+        if (!own) {
+          others.push(id);
+          id = "";
+          continue;
+        }
+        if (ended) return done(ended, file);
         const response = await fetch(`/api/uploads/${encodeURIComponent(id)}/chunk?offset=${offset}`, {
           method: "POST",
           headers: { "content-type": "application/octet-stream" },
@@ -264,7 +295,7 @@ function start(id: string, job: UploadJob) {
       onProgress: (sent) => setJob(id, { sent }),
       onPhase: (phase) => setJob(id, { phase }),
     }),
-    job.shrink && job.file instanceof Blob ? shrunkPicture(job.file) : undefined,
+    job.shrink && job.file instanceof Blob ? shrunkPicture(job.file, job.controller.signal) : undefined,
   ]).then(([done, preview]) => (preview ? { ...done, preview } : done));
   const upload = base.then((result) => {
     if (jobs.has(id)) job.save?.(result, uploadId);

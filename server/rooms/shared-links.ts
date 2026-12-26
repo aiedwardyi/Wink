@@ -9,7 +9,7 @@ import { asIs, inert, type PromptText } from "../replies.ts";
 import { linksIn, mayLink, type StagedLinks } from "../shared-files.ts";
 import type { Message, Store } from "../store.ts";
 import type { HostedGroup } from "./asks.ts";
-import { recentRoomEntries, roomById, roomEntry, type RoomEntry, type RoomFile } from "./db.ts";
+import { recentTeamEntries, roomById, roomEntry, type RoomEntry, type RoomFile } from "./db.ts";
 import { broadcastDoorLinks, linksLanded } from "./door-streams.ts";
 import { copyRoomFile, discardUnpostedRoomFile, keepLinkedRoomFiles, roomFilePath } from "./files.ts";
 import type { GuestClient, GuestResult, PostedLines } from "./guest-client.ts";
@@ -115,7 +115,7 @@ export async function teamLinkedFiles(store: Rows, group: HostedGroup, lineIds: 
   const held = (id: string | undefined) => (id && roomEntry(roomId, id)) || [];
   const asked = lineIds.flatMap(held);
   const lines = new Map([...asked, ...asked.flatMap((entry) => held(entry.replyToId))].filter(({ author }) => author.kind === "bot" && author.owner)
-    .flatMap((entry) => answerParts(entry, () => recentRoomEntries(roomId, CHAIN_LINES, entry.seq))).map((entry) => [entry.id, entry]));
+    .flatMap((entry) => answerParts(entry, () => recentTeamEntries(roomId, CHAIN_LINES, entry.seq))).map((entry) => [entry.id, entry]));
   const out: PromptText[] = [];
   for (const entry of lines.values()) {
     await linksLanded(entry.id);

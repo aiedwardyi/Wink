@@ -161,6 +161,56 @@ describe("PaneWakeScheduler", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("leaves a wake its model refused to the chat's next turn, whatever another chat's turn does", async () => {
+    const { scheduler, skipped, wake } = harness();
+    scheduler.noteArrived("bot", "chat");
+    await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
+    scheduler.completed("bot", "chat", { ok: false, tooLong: true });
+    scheduler.accountReady("main");
+    scheduler.settled();
+    await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
+    expect(wake).toHaveBeenCalledOnce();
+    // so a restart does not ask again either
+    expect(skipped).toHaveBeenCalledExactlyOnceWith("bot", "chat", true);
+    scheduler.noteArrived("bot", "chat");
+    await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
+    expect(wake).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["sends a refused note once when the start puts its chat in line too", false, 1],
+    ["still wakes for a note that came while the refused turn ran", true, 2],
+  ])("%s", async (_name, later, wakes) => {
+    const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+    const handler = index.slice(index.indexOf("  skipped: (botId, threadId"), index.indexOf("  wake: (botId, threadId, admission)"));
+    const store = new Store(() => ({ instanceId: "claude", model: "opus" }));
+    const { id, threadId } = store.createBot({}, { seedMessages: false });
+    const { scheduler, state, skipped, wake } = harness();
+    Object.defineProperty(state, "hasNotes", { get: () => wakeNoteWaiting(store, id, threadId) });
+    skipped.mockImplementation(new Function("scope", `with (scope) { return ({ ${handler} }).skipped; }`)({ store, isWakeNote: paneWakes.isWakeNote }));
+    const note = store.appendMessage(threadId, { role: "bot", kind: "note", text: "Review complete" })!;
+    wake.mockImplementation(() => store.holdPaneNotes(id, threadId, [note.id]));
+    scheduler.noteArrived(id, threadId);
+    await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
+    if (later) store.appendMessage(threadId, { role: "bot", kind: "note", text: "Tests pass" });
+    scheduler.noteArrived(id, threadId);
+    scheduler.completed(id, threadId, { ok: false, tooLong: true });
+    await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
+    expect(wake).toHaveBeenCalledTimes(wakes);
+  });
+
+  it("owes a held report again once a turn took in the refused note beside it", () => {
+    const store = new Store(() => ({ instanceId: "claude", model: "opus" }));
+    const { id, threadId } = store.createBot({}, { seedMessages: false });
+    const report = store.appendMessage(threadId, { role: "bot", kind: "note", text: "The build is slow", reportIds: ["r1"] })!;
+    const note = store.appendMessage(threadId, { role: "bot", kind: "note", text: "Review complete" })!;
+    store.holdPaneNotes(id, threadId, [report.id, note.id]);
+    store.markPaneNotesSkipped(id, threadId, note.id);
+    expect(wakeNoteWaiting(store, id, threadId)).toBe(false);
+    store.markPaneNotesDelivered(id, threadId, note.id, [note.id]);
+    expect(wakeNoteWaiting(store, id, threadId)).toBe(true);
+  });
+
   it("defers a busy start until the bot is free", async () => {
     const { scheduler, wake } = harness();
     scheduler.noteArrived("bot", "chat");
@@ -326,6 +376,27 @@ describe("PaneWakeScheduler", () => {
     scheduler.completed(id, threadId, { ok: false, promptAccepted: true }, false, workers().delivered);
     expect(roomWorkerWake(store, id, threadId)).toBeUndefined();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("wakes a group for every report but a refused one, which goes along with the next", () => {
+    const store = new Store(() => ({ instanceId: "fixture", model: "m" }));
+    const [one, two] = [store.createBot().id, store.createBot().id];
+    const { threadId } = store.createGroup("Group", [one!, two!]);
+    const report = (botId: string, text: string) => store.appendMessage(threadId, { role: "bot", kind: "note", text, roomWorker: { botId } });
+    const workers = (botId: string) => roomWorkerDelivery(store, threadId, store.activePath(threadId), botId);
+    const wakes = () => [one!, two!].map((id) => Boolean(roomWorkerWake(store, id, threadId)));
+    report(one!, "DONE one");
+    report(two!, "DONE two");
+    workers(one!).skipped();
+    expect(wakes()).toEqual([false, true]);
+    const refused = workers(one!);
+    report(one!, "DONE late");
+    refused.skipped();
+    expect(wakes()).toEqual([true, true]);
+    expect(workers(one!).text.map((text) => text.slice(-8))).toEqual(["DONE one", "ONE late"]);
+    workers(one!).delivered();
+    expect(wakes()).toEqual([false, true]);
+    expect(workers(one!).text).toEqual([]);
   });
 
   it("delivers stored DONE before five queued peer turns for each bot", async () => {

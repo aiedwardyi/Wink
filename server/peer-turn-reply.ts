@@ -11,15 +11,17 @@ export interface PeerTurnReply {
   text(): string | undefined;
   /** Stops collecting; the text stays readable. */
   release(): void;
+  /** Collects one more turn onto the same text. */
+  next(): void;
 }
 
 export function peerTurnReplies(stale: (threadId: string, turnId: string | undefined) => boolean) {
   const live = new Map<string, Set<(event: RuntimeEvent) => void>>();
   return {
-    /** Collects the next turn on `threadId`. A competing ask that never starts leaves another collection there intact. */
-    start(threadId: string): PeerTurnReply {
+    /** Collects the next turn on `threadId`, onto what was `said` before. A competing ask that never starts leaves another collection there intact. */
+    start(threadId: string, said?: string): PeerTurnReply {
       const reply = ownTurnReply(stale);
-      let text: string | undefined;
+      let text = said;
       let engine: string | undefined;
       let done = false;
       const release = () => {
@@ -39,8 +41,13 @@ export function peerTurnReplies(stale: (threadId: string, turnId: string | undef
           engine = event.provider;
         }
       };
-      live.set(threadId, (live.get(threadId) ?? new Set()).add(observe));
-      return { text: () => text, get engine() { return engine; }, release };
+      const collect = () => live.set(threadId, (live.get(threadId) ?? new Set()).add(observe));
+      collect();
+      return { text: () => text, get engine() { return engine; }, release, next: () => {
+        done = false;
+        reply.next();
+        collect();
+      } };
     },
     observe(event: RuntimeEvent): void {
       for (const observe of live.get(event.threadId) ?? []) observe(event);

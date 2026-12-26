@@ -35,6 +35,8 @@ export function supportsWorkspaceFiles(driverKind: string): boolean {
  * memory-desk.ts picks which notes load, and the rest stay in it. */
 export const MEMORY_MAX_LINES = 200;
 export const MEMORY_MAX_BYTES = 24_000;
+export const MEMORY_LOAD_LINES = 220;
+export const MEMORY_LOAD_BYTES = 26_400;
 // warn before the budget is hit, so the bot trims while everything still loads
 const MEMORY_WARN_SHARE = 0.8;
 /** A copy memory sync set aside when one file changed on two PCs (memory-sync.ts park). */
@@ -105,8 +107,7 @@ export const memoryShare = (tokens: number): MemoryShare => ({
   picks: Math.floor(tokens / 6),
 });
 
-/** MEMORY.md under the load budget: whole while it fits MEMORY_MAX_LINES and
- * MEMORY_MAX_BYTES, else what memory-desk.ts picks. Returns null when the
+/** Whole while it fits, else what memory-desk.ts picks. Returns null when the
  * file is missing or effectively empty (seed-only counts as empty). `bytes`
  * and `lines` size the whole file, not what loads. `owner`: with the newest
  * of the notes left out, also those beside the file, for the owner's own
@@ -118,7 +119,7 @@ export function loadMemory(botId: string, { owner, ...cut }: NotesCut & { owner:
 }
 
 /** What a prompt takes of this bot's notes, `owner` as in loadMemory. What a chat is told came back has to go by the same cut, or a note is in neither. */
-function notesCut(botId: string, owner: boolean, { maxBytes = MEMORY_MAX_BYTES, now = Date.now(), recentBytes, delivered }: NotesCut = {}) {
+function notesCut(botId: string, owner: boolean, { maxBytes, now = Date.now(), recentBytes, delivered }: NotesCut = {}) {
   const overflow = owner ? readOptionalMemoryTopic(botId, OVERFLOW_FILE) ?? "" : "";
   const heldSide = overflow && delivered ? new Set(delivered.split(`\n## In memory/${OVERFLOW_FILE}\n`)[1]?.split("\n")) : undefined;
   const side = (raw: string) => besideNotes(overflow, raw);
@@ -154,12 +155,15 @@ export type LoadedMemory = BudgetWindow & { bytes: number; lines: number; hidden
 
 const sizeOf = (raw: string) => ({ bytes: Buffer.byteLength(raw, "utf8"), lines: raw.split("\n").length });
 
-/** raw the way every turn but the owner's own carries it: whole within the budget, past it the top and the newest lines. */
-export const loadedMemory = (raw: string, maxBytes = MEMORY_MAX_BYTES): LoadedMemory => ({ ...windowOf(raw, MEMORY_MAX_LINES, maxBytes), ...sizeOf(raw) });
+/** An engine with a smaller share than the whole budget has no room past it. */
+const loadOf = (maxBytes: number) => (maxBytes < MEMORY_MAX_BYTES ? undefined : { lines: MEMORY_LOAD_LINES, bytes: MEMORY_LOAD_BYTES });
 
-/** raw the way the owner's own turns carry it: whole within the budget, past it the notes on the desk. */
+/** raw the way every turn but the owner's own carries it: whole while it fits, else the top and the newest lines. */
+export const loadedMemory = (raw: string, maxBytes = MEMORY_MAX_BYTES): LoadedMemory => ({ ...windowOf(raw, MEMORY_MAX_LINES, maxBytes, loadOf(maxBytes)), ...sizeOf(raw) });
+
+/** raw the way the owner's own turns carry it: whole while it fits, else the notes on the desk. */
 export function ownerMemory(raw: string, maxBytes = MEMORY_MAX_BYTES, now = Date.now(), side = "", recentBytes?: number, heldSide?: ReadonlySet<string>): LoadedMemory {
-  const { text, hidden, cut } = deskOf(raw, MEMORY_MAX_LINES, maxBytes, now, side, recentBytes, heldSide);
+  const { text, hidden, cut } = deskOf(raw, MEMORY_MAX_LINES, maxBytes, now, side, recentBytes, heldSide, loadOf(maxBytes));
   return { text, truncated: hidden > 0 || cut, hidden: hidden || undefined, ...sizeOf(raw) };
 }
 
@@ -183,7 +187,7 @@ export function readMemoryFile(botId: string) {
     return { text: "", truncated: false, revision: memoryRevision("") };
   }
   if (!raw.trim() || raw === MEMORY_SEED) return { text: "", truncated: false, revision: memoryRevision("") };
-  return { text: raw, truncated: pastBudget(raw), revision: memoryRevision(raw) };
+  return { text: raw, truncated: loadedMemory(raw).truncated, revision: memoryRevision(raw) };
 }
 
 export const pastBudget = (raw: string): boolean => raw.split("\n").length > MEMORY_MAX_LINES || Buffer.byteLength(raw, "utf8") > MEMORY_MAX_BYTES;

@@ -48,6 +48,11 @@ export function takenBack(row: object): boolean {
   return "takenBack" in row && row.takenBack === true;
 }
 
+/** The person's own words to a guest, with no bot tagged: they answer no question and ask for nothing. */
+export function toVisitor(row: object): boolean {
+  return "toVisitor" in row && row.toVisitor === true;
+}
+
 /** Only what the person sent closes a question: not pane notes, peers, bots, outside events or team room people. */
 export function isSentByPerson(message: Row): boolean {
   return message.role === "user" && message.kind === "text" && !webhookWork(message) && !message.from && (!message.author || message.author.kind === "host");
@@ -59,7 +64,7 @@ export function stoppedBeforeRead(message: Row): boolean {
 
 /** A call's transcript line is not an answer: only what went to the bot is. */
 export function answersQuestion(message: Row): boolean {
-  return isSentByPerson(message) && !isVoiceLine(message) && !stoppedBeforeRead(message);
+  return isSentByPerson(message) && !isVoiceLine(message) && !stoppedBeforeRead(message) && !toVisitor(message);
 }
 
 export const asksOrAnswers = rowKind((message: Row) => isAskUserCard(message) || answersQuestion(message));

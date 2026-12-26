@@ -12,7 +12,7 @@ import { orderPrompt } from "./main-order.ts";
 import { localDay } from "./memory-desk.ts";
 import { botAsks, buildRecallIndex, createMemoryLookup, RECALL_HEADER, searchable, type MemoryLookup, type MemoryLookupDeps } from "./memory-lookup.ts";
 import { toldMark } from "./note-rest.ts";
-import { currentPicks } from "./picks.ts";
+import { applyPicks, currentPicks, picksBlock, PICKS_FILE } from "./picks.ts";
 import { parseJson } from "./schema.ts";
 import type { TaskAsk } from "./task-asks.ts";
 import { removeTestData } from "./testing/test-home.ts";
@@ -65,7 +65,7 @@ async function lookupFor(notes: string | undefined, options: Partial<MemoryLooku
   const botId = options.botId ?? `bot-${randomUUID()}`;
   if (options.listed !== false) flag(botId);
   const path = notes === undefined ? undefined : notesFile(notes);
-  const lookup = createMemoryLookup({ dataDir: DATA_DIR, notesPath: () => path, ...options });
+  const lookup = createMemoryLookup({ dataDir: DATA_DIR, notesPath: () => path, clock: () => 0, ...options });
   await lookup.refresh(botId);
   return { botId, lookup, path };
 }
@@ -100,6 +100,141 @@ describe("retrieval replay", () => {
   });
 });
 
+describe("a choice left out of the prompt", () => {
+  const choices = [
+    ["저녁 승차권", "evening ticket", "남색", "navy"],
+    ["여름 노선도", "summer route", "백상지", "ivory"],
+    ["공연 초대장", "concert invitation", "은박", "silver"],
+    ["축제 안내판", "festival sign", "코르크", "cork"],
+    ["야외 조명", "garden lantern", "호박색", "amber"],
+    ["선물 포장", "gift wrap", "리넨", "linen"],
+    ["방문 기념품", "guest souvenir", "자석", "magnet"],
+    ["입구 장식", "entrance decoration", "리본", "ribbon"],
+    ["강변 지도", "riverside map", "재생지", "recycled"],
+    ["도서관 책갈피", "library bookmark", "단풍잎", "maple"],
+    ["해변 엽서", "beach postcard", "무광", "matte"],
+    ["공방 간판", "studio plaque", "느티나무", "zelkova"],
+  ] as const;
+  const questions = [
+    (key: string) => [`${key} 뭐로 정했지?`, `${key}엔 어떤 걸 쓰기로 했어?`, `다시 알려 줘, ${key} 관련해서 골라 둔 게 뭐였지?`, `${key}용으로 연두색을 주문하면 되지?`, `${key} 업체에 보낼 사양을 한 줄로 적어 줘.`],
+    (key: string) => [`Which ${key} did we pick?`, `Remind me what we settled on for the ${key}?`, `Can you brief the supplier about our ${key} decision?`, `Are we ordering lilac for the ${key} as agreed?`, `What was the final spec for those ${key}s again?`],
+  ];
+
+  it("matches a Korean title word only when the rest is a known word or ending", async () => {
+    const entries = [
+      ["가방 색", "밤색"], ["사진 크기", "엽서만"], ["선물 봉투", "갈색 종이"],
+      ["여름 도자기", "청자"], ["여름 도자기공방", "강가"], ["연필꽂이 위치", "창가"],
+    ] as const;
+    const text = applyPicks("", entries.map(([key, picked], n) => ({
+      kind: "pick" as const, key, picked, said: "", at: Date.UTC(2026, 10, 2, n),
+    })))!.text;
+    const index = await buildRecallIndex([{ source: "memory/decisions.md", tier: 1, text, mtime: Date.now() }]);
+    const find = (query: string) => {
+      const terms = index.terms(query);
+      return index.gate(terms, index.hits(terms)).map((row) => row.text);
+    };
+    try {
+      expect(find("선물용으로 산 봉투는?")).toEqual(["선물 봉투: 갈색 종이"]);
+      expect(find("여름 도자기공방위치는?")).toEqual(["여름 도자기공방: 강가"]);
+      expect(find("여름 도자?")).toEqual([]);
+      expect(["가방끈 색 뭐로 했지?", "사진관 크기 뭐였지?", "연필 위치 어디였지?"].map(find)).toEqual([[], [], []]);
+    } finally {
+      index.close();
+    }
+  });
+
+  it("does not bring back a rejected option on a loose title match when the answer is already shown", async () => {
+    const text = applyPicks("", [{
+      kind: "pick", key: "모든 배차 변경 공지의 첫머리는 뭘로 할까?", picked: "배차 소식", said: "배차 소식", over: ["운행 변경 안내"], at: Date.UTC(2026, 10, 2),
+    }])!.text;
+    const index = await buildRecallIndex([{ source: "memory/decisions.md", tier: 1, text, mtime: Date.now() }]);
+    try {
+      const terms = index.terms("예비 차량 투입 배차 변경 공지를 써 줘.");
+      const hits = index.hits(terms);
+      expect(index.gate(terms, hits, "")[0]?.text).toContain("배차 소식");
+      expect(index.gate(terms, hits, picksBlock(text)).map((row) => row.text)).toEqual([]);
+    } finally {
+      index.close();
+    }
+  });
+
+  it.each([0, 1])("finds the right answer to ordinary questions in language %i", async (lang) => {
+    const text = applyPicks("", choices.map((row, n) => ({
+      kind: "pick" as const, key: row[lang]!, picked: row[lang + 2]!, said: row[lang + 2]!, at: Date.UTC(2026, 10, 2, n),
+    })))!.text;
+    const index = await buildRecallIndex([{ source: "memory/decisions.md", tier: 1, text, mtime: Date.now() }]);
+    const find = (query: string) => {
+      const terms = index.terms(query);
+      return index.possible(terms) ? index.gate(terms, index.hits(terms)).map(({ text }) => text) : [];
+    };
+    try {
+      const hits = choices.flatMap((row) => questions[lang]!(row[lang]!).filter((query) => find(query)[0]?.includes(row[lang + 2]!)));
+      expect(hits).toHaveLength(60);
+      for (const query of ["오늘 뭐로 정했지?", "야외 공연은 언제야?", "조명은 어디로 보냈어?", "What did we settle on?", "Does the garden need watering?", "How late is the library concert?", "Why does the garden lantern flicker during thunderstorms?"]) expect(find(query)).toEqual([]);
+    } finally {
+      index.close();
+    }
+  });
+
+  describe("whose title is a question", () => {
+    const finder = async (rows: ReadonlyArray<readonly [key: string, picked: string]>, notes: string[] = []) => {
+      const text = applyPicks("", [...rows, ...choices.map((row) => [row[0], row[2]] as const)].map(([key, picked], n) => ({
+        kind: "pick" as const, key, picked, said: "", at: Date.UTC(2026, 10, 2, n),
+      })))!.text;
+      const index = await buildRecallIndex([
+        { source: "memory/decisions.md", tier: 1, text, mtime: Date.now() },
+        { source: "memory/house.md", tier: 1, text: [...notes, FILLER].join("\n"), mtime: Date.now() },
+      ]);
+      return {
+        find(query: string) {
+          const terms = index.terms(query);
+          return index.possible(terms) ? index.gate(terms, index.hits(terms)).map((row) => row.text) : [];
+        },
+        [Symbol.dispose]: () => index.close(),
+      };
+    };
+    const pairs = [
+      ["저녁 모임 어디", "강변공원", "저녁 모임 언제", "금요일 저녁"],
+      ["주문 발송 언제", "수요일", "주문 발송 어떻게", "택배"],
+      ["봄 소풍 누구", "디자인팀", "봄 소풍 어디", "미술관"],
+      ["도예 체험 얼마", "기부금", "도예 체험 언제", "주말"],
+      ["새벽 산책 언제", "아침", "새벽 산책 어디", "산책로"],
+      ["where is the team dinner", "noodle bar", "when is the team dinner", "Friday at dinner"],
+    ] as const;
+
+    it.each([
+      ["뒤풀이는 어디", "호수공원", ["뒤풀이는 어디?", "뒤풀이 어디였지?", "우리 뒤풀이 어디야?"]],
+      ["발표는 언제", "목요일 오후", ["발표는 언제?", "발표 언제로 했지?"]],
+      ["배송은 어떻게", "퀵으로", ["배송은 어떻게?", "배송은 어떻게 하기로 했지?"]],
+      ["체험비 얼마", "무료", ["체험비 얼마?", "체험비는 얼마야?"]],
+      ["전시 기획 누구", "새봄", ["기획 누구?", "기획은 누구였지?"]],
+      ["where is the afterparty", "lake park", ["Where is the afterparty?", "afterparty, where?"]],
+      ["when do we launch", "third of May", ["When do we launch?", "when is the launch again?"]],
+      ["how much is the trial", "nothing for a month", ["How much is the trial?", "how much was that trial"]],
+    ] as const)("finds \"%s\" by the one word it is about", async (key, picked, asked) => {
+      using index = await finder([[key, picked]]);
+      for (const query of asked) expect(index.find(query), query).toEqual([`${key}: ${picked}`]);
+      expect(index.find(key.split(" ").at(/^\w/.test(key) ? 0 : -1)!)).toEqual([]);
+    });
+
+    it("puts the one that asks the same before the one that asks something else", async () => {
+      using index = await finder(pairs.flatMap(([a, x, b, y]) => [[a, x], [b, y]] as const));
+      const asked = pairs.flatMap(([a, x, b, y]) => [[a, x], [b, y]] as const);
+      expect(asked.map(([key]) => index.find(`${key}?`)[0])).toEqual(asked.map(([key, picked]) => `${key}: ${picked}`));
+    });
+
+    it("answers no other question with it", async () => {
+      using index = await finder(pairs.flatMap(([a, x, b, y]) => [[a, x], [b, y]] as const));
+      expect(["점심 모임 어디?", "부품 발송 언제?", "우리 언제 어디서 볼까?", "Where is the team photo?"].map(index.find)).toEqual([[], [], [], []]);
+    });
+
+    it("finds a note by the question its label asks", async () => {
+      using index = await finder([], ["- 열쇠 어디: 서랍 둘째 칸", "- 당직은 화요일마다 누구에게 묻는다"]);
+      expect(["열쇠 어디?", "열쇠는 어디였지?", "당직 누구?"].map(index.find)).toEqual([["- 열쇠 어디: 서랍 둘째 칸"], ["- 열쇠 어디: 서랍 둘째 칸"], []]);
+    });
+  });
+});
+
 describe("Korean particles", () => {
   const KOREAN = Array.from({ length: 120 }, (_, n) => `- 주전자${n}호 항구${n}호 등불${n}호 메모`).join("\n");
   const found = async (notes: string[], question: string) => {
@@ -110,7 +245,13 @@ describe("Korean particles", () => {
   it.each([
     ...["보고서", "보고서를", "보고서는", "보고서에서", "보고서까지", "보고서만"].flatMap((asked) => ["보고서", "보고서를", "보고서는", "보고서에서"].map((noted) => [`${noted} 초안`, `초안 ${asked}`])),
     ["금요일 회식", "회식 금요일에"],
+    ["선물용 봉투", "선물용으로 산 봉투는?"],
     ["금요일에 회식", "회식 금요일"],
+    ["우리 로고", "우리 로고 뭐였지?"],
+    ["오늘 당번", "오늘 당번 누구야?"],
+    ["다시 찍기", "다시 찍기?"],
+    ["그냥 걷기", "그냥 걷기?"],
+    ["해 그림", "해 그림 어디야?"],
     ["민수한테 연락", "민수가 연락"],
     ["민수가 연락", "민수 씨 연락"],
     ["Wink에서 다크모드", "wink 다크모드"],
@@ -170,7 +311,7 @@ describe("corpus", () => {
     const loaded = "- MARMALADE VOLCANO: loaded line already in the system prompt";
     const past = "- ZEPPELIN ORCHARD: tenant stays on the east wing";
     const newest = "- CARDAMOM LIGHTHOUSE: newest line, loaded as well";
-    const pads = Array.from({ length: 205 }, (_, n) => `- pad${n}`);
+    const pads = Array.from({ length: 225 }, (_, n) => `- pad${n}`);
     writeMemoryFile(botId, [loaded, ...pads.slice(0, 152), past, ...pads.slice(152), newest].join("\n"));
     expect(loadMemory(botId, { owner: true })!.text).not.toContain("ZEPPELIN");
     const { lookup } = await lookupFor(FILLER, { botId });
@@ -179,7 +320,7 @@ describe("corpus", () => {
     expect(ask(lookup, botId, "zeppelin orchard")[0]).toContain("east wing");
   });
 
-  const longNotes = (...middle: string[]) => ["# Memory", ...Array.from({ length: 152 }, (_, n) => `- pad${n}`), ...middle, ...Array.from({ length: 60 }, (_, n) => `- pat${n}`)];
+  const longNotes = (...middle: string[]) => ["# Memory", ...Array.from({ length: 152 }, (_, n) => `- pad${n}`), ...middle, ...Array.from({ length: 80 }, (_, n) => `- pat${n}`)];
 
   it("finds recent middle and overflow notes only when Auto Notes leaves them out of the prompt", async () => {
     const botId = `bot-${randomUUID()}`;
@@ -254,7 +395,7 @@ describe("corpus", () => {
     const { lookup } = await lookupFor(FILLER, { botId });
     expect(loadMemory(botId, { owner: true })!.text).toContain(note);
     expect(ask(lookup, botId, "zeppelin orchard")).toEqual([]);
-    writeMemoryFile(botId, [...notes, ...Array.from({ length: 12 }, (_, n) => `- newer${n}`)].join("\n"));
+    writeMemoryFile(botId, [...notes, ...Array.from({ length: 30 }, (_, n) => `- newer${n}`)].join("\n"));
     expect(loadMemory(botId, { owner: true })!.text).not.toContain(note);
     void lookup.settled(botId, "t1", undefined);
     await lookup.ready(botId);
@@ -668,6 +809,43 @@ describe("corpus", () => {
     expect(ask(lookup, botId, "what did we pick for lantern gable?", "s1", "t1", "")).toEqual([]);
   });
 
+  describe("the choices a taken turn told", () => {
+    const long = (words: string) => `${words} beside brass hooks under painted tiles near the old north door `.repeat(9).slice(0, 620).trim();
+    const chat = async (picked: string, ...changes: string[]) => {
+      const botId = `bot-${randomUUID()}`;
+      const text = ["# Decision timeline", "", "## 2026-11-10 10:00 | merino backing | current", `- Picked: ${picked}`, ...changes.map((said, n) => `- Tweak 2026-11-1${n + 1} 10:00: "${said}"`), ""].join("\n");
+      sideFile(botId, "decisions.md", text);
+      const { lookup } = await lookupFor(FILLER, { botId });
+      return { lookup, mark: toldMark(currentPicks(text)[0]!), take: (message: string) => ask(lookup, botId, message, "s1", "t1", "")[0], accepted: () => lookup.accepted(botId, "t1") };
+    };
+
+    it.each(["What did we decide about the merino backing?", "merino backing"])("are named to the rest when they went out whole: %s", async (message) => {
+      for (const changes of [[], ["wool in winter", "linen in summer"]]) {
+        const { take, accepted, mark } = await chat("cotton", ...changes);
+        expect(take(message)).toContain("merino backing: ");
+        expect(accepted()).toEqual([mark]);
+        expect(accepted()).toEqual([]);
+      }
+    });
+
+    it("are named once the last part went out too", async () => {
+      const { take, accepted, mark } = await chat("cotton", long("walnut frame"), long("copper plank"));
+      expect(take("merino backing?")).not.toContain("walnut frame");
+      expect(accepted()).toEqual([]);
+      expect(take("which walnut frame for the merino backing?")).toContain(`earlier: ${long("walnut frame")}`);
+      expect(accepted()).toEqual([mark]);
+    });
+
+    it("are not named when one was cut or never went out", async () => {
+      const { take, accepted } = await chat(`${long("walnut frame")} ${long("copper plank")} ${long("marble edge")}`);
+      expect(take("merino backing?")).toContain("walnut frame");
+      expect(accepted()).toEqual([]);
+      const other = await chat("cotton");
+      expect(other.take("quiet snow?")).toBeUndefined();
+      expect(other.accepted()).toEqual([]);
+    });
+  });
+
   describe("a chat that was sent one thing is still sent the rest", () => {
     const work = "the porters can walk back to the waiting room with the empty crates while the painters lay the boards along the wall. ";
     /** One chat: `began` is what stood in the timeline when its prompt was made, `share` what today's prompt has room for. */
@@ -952,6 +1130,55 @@ describe("placement", () => {
     if (sent) lookup.accepted(botId, "t1");
     else lookup.release(botId, "t1");
     expect(ask(lookup, botId, "cedar quay?", "s1")[0]).toMatch(/plums[^]*cherries/);
+  });
+
+  it("counts as 1.0.355 does after a dropped find, also for two notes that start alike", async () => {
+    const start = "the market crew will unpack the goods and display these items under a canopy along the river bank near";
+    const end = `${start} before the porters carry the empty boxes back to the entrance`;
+    const { botId, lookup } = await lookupFor(`${FILLER}\n- ${start} elm landing radishes\n- ${start} quartz inlet parsnips\n- quartz inlet pineapples ${end}\n- quartz inlet raspberries ${end}\n- hill baskets strawberries\n`);
+    expect(ask(lookup, botId, "elm landing?", "s1")[0]).toContain("radishes");
+    lookup.accepted(botId, "t1");
+    expect(ask(lookup, botId, "hill baskets?")[0]).toContain("strawberries");
+    lookup.release(botId, "t1");
+    const found = ask(lookup, botId, "quartz inlet?", "s1")[0];
+    for (const word of ["parsnips", "pineapples"]) expect(found).toContain(word);
+  });
+
+  it("goes on where a session was after another one was sent a find 1.0.355 never made", async () => {
+    const botId = `bot-${randomUUID()}`;
+    const at = Date.now() - 3_600_000;
+    sideFile(botId, PICKS_FILE, applyPicks("", [
+      { kind: "pick", key: "garden entrance", picked: "lime arch", said: "lime arch", at },
+      ...["rose fountain", "bronze steps", "birch bridge", "pearl tower"].map((said, n) => ({ kind: "tweak" as const, key: "garden entrance", said, at: at + (n + 1) * 60_000 })),
+    ])!.text);
+    const { lookup } = await lookupFor(`${FILLER}\n${["peaches", "apples", "plums", "cherries"].map((fruit) => `- cedar quay ${fruit}`).join("\n")}\n`, { botId });
+    expect(ask(lookup, botId, "cedar quay?", "s1")[0]).toMatch(/peaches[^]*apples/);
+    lookup.accepted(botId, "t1");
+    expect(ask(lookup, botId, "garden rose?")[0]).toContain("earlier: rose fountain");
+    await lookup.settled(botId, "t1", "s2");
+    expect(ask(lookup, botId, "cedar quay?", "s1")[0]).toMatch(/plums[^]*cherries/);
+  });
+
+  it.each(["full", "short"] as const)("sends nothing the %s line of a choice shows, and still finds what it leaves out", async (form) => {
+    const botId = `bot-${randomUUID()}`;
+    const at = Date.now() - 3_600_000;
+    const timeline = applyPicks("", [
+      { kind: "pick", key: "banner cloth", picked: "peach silk", said: "", at, picture: { path: "summer/peach-silk.png" }, over: ["mint cotton (recommended)"] },
+      { kind: "tweak", key: "banner cloth", said: "ivory ribbons", at: at + 60_000 },
+    ])!.text;
+    sideFile(botId, PICKS_FILE, timeline);
+    const { lookup } = await lookupFor(FILLER, { botId });
+    const told = picksBlock(timeline, form === "full" ? Infinity : 40);
+    const line = told.split("\n").find((each) => each.startsWith("- banner cloth"))!;
+    expect(line.includes("ivory ribbons")).toBe(form === "full");
+    const found = ["banner peach silk?", "summer peach silk png?", "banner mint cotton?", "banner ivory ribbons?"].map((text) => ask(lookup, botId, text, "s1", "t1", told).join());
+    for (const text of found) expect(text).not.toMatch(/(?:picked: |\| |cloth: )peach silk/);
+    if (form === "full") expect(found).toEqual(["", "", "", ""]);
+    else {
+      expect(found[1]).toContain("summer/peach-silk.png");
+      expect(found[2]).toContain("mint cotton");
+      expect(found[3]).toContain("ivory ribbons");
+    }
   });
 
   it("keeps a delivered row used after a later failed dispatch", async () => {
@@ -1268,7 +1495,7 @@ describe("send path wiring", () => {
     const scope = {
       opts, memoryLookup: { take }, ownChat: false, boardRecall: { take: () => [] }, cursorKey: (c: string | undefined) => c ?? "", notOwnerChats: () => new Set(notOwner), instance: { driverKind, instanceId: "i1" }, supportsWorkspaceFiles: (kind: string) => kind !== "boxAgent", supportsPrivateForumRecall: (kind: string) => kind !== "boxAgent",
       bot: { id: "b1" }, threadId: "t1", task: { resumeCursors: { i1: "c1" } }, instanceId: "i1", rewound: false, fresh: false, recycled: false, text: "typed words",
-      threadSyncV2: null, mailForTurn: () => [], paneNotes: [], paneNoteIds: [], paneTokens: 0, modelContextWindow: 1, routineCards: [], quickAnswers: [], roomEchoes: [], callLines: [], stoppedNotes: [], closedAskNotes: () => [], activeMessages: [], userMessage: {},
+      threadSyncV2: null, mailForTurn: () => [], paneNotes: [], paneNoteIds: [], paneTokens: 0, modelContextWindow: 1, refused: [], routineCards: [], quickAnswers: [], roomEchoes: [], callLines: [], stoppedNotes: [], closedAskNotes: () => [], activeMessages: [], userMessage: {},
       accountNotices: { forTurn: () => ({}) }, currentPrompt: "hello", askNotes: [], ...extra, store: { otherChatCards: () => [], ...extra.store },
     };
     return { prompt: run(scope), take, scope };
@@ -1328,7 +1555,7 @@ describe("send path wiring", () => {
   });
 
   it("waits out a build a Dreaming move owes before the turn's recall, and nothing else", () => {
-    const wait = "  const recallBuild = memoryLookup.ready(bot.id);\n  if (recallBuild) {\n    await recallBuild;\n    if (!onSendPath()) {";
+    const wait = "  const recallBuild = memoryLookup.ready(bot.id);\n  if (recallBuild) {\n    await recallBuild;\n    await chat.recheck();\n    if (!onSendPath()) {";
     expect(source.split(wait)).toHaveLength(2);
     expect(source.indexOf(wait)).toBeLessThan(source.indexOf("  const recallNotes ="));
     const between = source.slice(source.indexOf(wait) + wait.length, source.indexOf("  const recallNotes ="));
@@ -1357,7 +1584,7 @@ describe("send path wiring", () => {
     expect(run({
       opts: undefined, memoryLookup: { take }, ownChat: false, boardRecall: { take: () => [] }, cursorKey: (c: string | undefined) => c ?? "", notOwnerChats: () => new Set(), instance: { driverKind: "codex", instanceId: "i1" }, supportsWorkspaceFiles: () => true, supportsPrivateForumRecall: () => true,
       bot: { id: "b1" }, threadId: "t1", task: { resumeCursors: {} }, instanceId: "i1", rewound: false, fresh: true, recycled: false, text: "typed words",
-      threadSyncV2: null, mailForTurn: () => [], store: { otherChatCards: () => [] }, paneNotes: [], paneNoteIds: [], paneTokens: 0, modelContextWindow: 1, routineCards: [], quickAnswers: [], roomEchoes: [], callLines: [], stoppedNotes: [], closedAskNotes: () => [], activeMessages: [], userMessage: {},
+      threadSyncV2: null, mailForTurn: () => [], store: { otherChatCards: () => [] }, paneNotes: [], paneNoteIds: [], paneTokens: 0, modelContextWindow: 1, refused: [], routineCards: [], quickAnswers: [], roomEchoes: [], callLines: [], stoppedNotes: [], closedAskNotes: () => [], activeMessages: [], userMessage: {},
       accountNotices: { forTurn: () => ({}) }, currentPrompt: "hello", askNotes: [],
     })).toBe("hello");
     expect(take).toHaveBeenCalledWith("b1", "t1", undefined, "typed words", undefined, []);
@@ -1385,7 +1612,8 @@ describe("send path wiring", () => {
 
   it("marks rows shown only after the provider took the turn", () => {
     const acceptedBlock = section("      markPaneMailRead(store, threadId, paneNoteIds", "      boardTurnStarted");
-    expect(acceptedBlock).toContain("if (memoryNotes.length) memoryLookup.accepted(bot.id, threadId);");
+    expect(acceptedBlock).toContain("const told = memoryNotes.length ? memoryLookup.accepted(bot.id, threadId) : [];");
+    expect(acceptedBlock).toContain("restBack.look(bot.id, threadId, activeMessages, userMessage.id, told);");
     expect(acceptedBlock).toContain("if (forumNotes.length) boardRecall.accepted(bot.id, threadId);");
   });
 

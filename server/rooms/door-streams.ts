@@ -9,9 +9,10 @@ import type { AskEnd, AskWhy } from "../../shared/ask-end.ts";
 import type { RoomRule } from "../../shared/room-routing.ts";
 import type { ToolStep } from "../../shared/tool-step.ts";
 import type { RoomModel } from "../../shared/room-model.ts";
+import { isVisitor, type VisitorsHere } from "../../shared/visitors.ts";
 import type { OwnerAsk } from "../owner-search.ts";
 import type { RoomNotice } from "../store.ts";
-import type { RoomAuthor, RoomEntry, RoomFile } from "./db.ts";
+import { visitorLine, type RoomAuthor, type RoomEntry, type RoomFile } from "./db.ts";
 import { RoomSteps } from "./steps.ts";
 
 /** The relay cuts a socket idle for 10 minutes. */
@@ -47,6 +48,8 @@ export interface DoorState {
   host: string;
   me: { id: string; name: string; host?: true; pinned?: boolean };
   hostSeats?: string[];
+  /** While people outside the team can read along. */
+  visitors?: VisitorsHere;
   botSyncIds?: Record<string, string>;
   /** What teammates taught the host's bots, waiting for the owner. */
   lessons?: OwnerAsk[];
@@ -204,8 +207,14 @@ export function compatibleDoorEntry(entry: DoorEntry, largeFiles: boolean, media
   return { ...entry, files, text: [entry.text, ...omitted.map((file) => file.name)].filter(Boolean).join("\n").slice(0, 20_000) };
 }
 
+/** The words of somebody outside the team go only to a PC that keeps them from its bots. */
+function visitorEntry(res: ServerResponse, entry: DoorEntry): DoorEntry {
+  const line = res.req?.headers["x-orbit-room-visitors"] === "1" ? visitorLine(entry.id) : null;
+  return line ? doorEntry(line) : { ...entry, text: "A guest wrote here. Update Wink to read it." };
+}
+
 export function guestEntry(res: ServerResponse, entry: DoorEntry, largeFiles = true, media = true): DoorEntry {
-  const line = compatibleDoorEntry(entry, largeFiles, media);
+  const line = compatibleDoorEntry(isVisitor(entry.author) ? visitorEntry(res, entry) : entry, largeFiles, media);
   return line.files && line.files.length > 50 && res.req?.headers["x-orbit-room-many-files"] !== "1" ? { ...line, files: line.files.slice(0, 50) } : line;
 }
 
@@ -223,11 +232,19 @@ export function trackDoorSocket(roomId: string, personId: string, socket: Duplex
   });
 }
 
-function write(stream: DoorStream, chunk: string): void {
-  if (stream.res.writableEnded || stream.res.destroyed) return;
-  stream.res.write(chunk);
+export function writeLive(res: ServerResponse, chunk: string): void {
+  if (res.writableEnded || res.destroyed) return;
+  res.write(chunk);
   // A reader this far behind gets cut; it reconnects with `after` and catches up.
-  if (stream.res.writableLength > MAX_BACKLOG_BYTES) stream.res.destroy();
+  if (res.writableLength > MAX_BACKLOG_BYTES) res.destroy();
+}
+
+/** The last frame, then the socket goes, also when its reader stopped reading. */
+export function endLive(res: ServerResponse, last: string): Duplex | null {
+  const { socket } = res;
+  res.end(last, () => socket?.destroy());
+  setTimeout(() => socket?.destroy(), ENDED_FLUSH_MS).unref();
+  return socket;
 }
 
 function frameText(stream: DoorStream, frame: DoorFrame): string {
@@ -236,7 +253,7 @@ function frameText(stream: DoorStream, frame: DoorFrame): string {
 }
 
 export function writeFrame(stream: DoorStream, frame: DoorFrame): void {
-  write(stream, frameText(stream, frame));
+  writeLive(stream.res, frameText(stream, frame));
 }
 
 /** The catch-up waits on drain, so a long one never trips the cut live frames get. */
@@ -262,7 +279,7 @@ export function openDoorStream(roomId: string, personId: string, res: ServerResp
   const stream: DoorStream = { roomId, personId, res, bots, buffer: [], largeFiles, media };
   streams.add(stream);
   streamsChanged?.(roomId, personId);
-  const heartbeat = setInterval(() => write(stream, ": ping\n\n"), HEARTBEAT_MS);
+  const heartbeat = setInterval(() => writeLive(res, ": ping\n\n"), HEARTBEAT_MS);
   res.once("close", () => {
     clearInterval(heartbeat);
     if (streams.delete(stream)) streamsChanged?.(roomId, personId);
@@ -289,14 +306,23 @@ function deliver(stream: DoorStream, frame: DoorFrame): void {
   if (stream.heldBytes > MAX_BACKLOG_BYTES) stream.res.destroy();
 }
 
+type LineTold = { line(roomId: string, entry: RoomEntry): void; links(roomId: string, lines: LineLinks[]): void; deleted(roomId: string, ids: string[]): void };
+let guests: LineTold | null = null;
+/** The guests' own door hears of each new line, the copies that land behind its links and each deleted file. */
+export function onRoomLine(listener: LineTold | null): void {
+  guests = listener;
+}
+
 const roomStreams = (roomId: string) => [...streams].filter((stream) => stream.roomId === roomId);
 
 export function broadcastDoorDeleted(roomId: string, ids: string[], count: number): void {
+  guests?.deleted(roomId, ids);
   for (const stream of roomStreams(roomId)) deliver(stream, { kind: "deleted", ids, count });
 }
 
 export function broadcastDoorEntry(roomId: string, entry: RoomEntry): void {
   const waits = waitsForLinks(roomId, entry);
+  guests?.line(roomId, entry);
   if (!streams.size) return;
   const frame: DoorFrame = { kind: "entry", entry: doorEntry(entry), ...(waits ? { coming: true } : {}) };
   for (const stream of roomStreams(roomId)) deliver(stream, frame);
@@ -315,6 +341,7 @@ export function broadcastDoorCouncils(roomId: string, lines: RoomCouncil[]): voi
 }
 
 export function broadcastDoorLinks(roomId: string, lines: LineLinks[]): void {
+  guests?.links(roomId, lines);
   for (const stream of roomStreams(roomId)) deliver(stream, { kind: "links", lines, ...linksComing(roomId) });
 }
 
@@ -407,10 +434,8 @@ export function endDoorPerson(roomId: string, personId: string, keep?: Duplex): 
   for (const stream of roomStreams(roomId)) {
     if (stream.personId !== personId) continue;
     streams.delete(stream);
-    const socket = stream.res.socket;
+    const socket = endLive(stream.res, `data: ${JSON.stringify({ kind: "ended" } satisfies DoorFrame)}\n\n`);
     if (socket) ending.add(socket);
-    stream.res.end(`data: ${JSON.stringify({ kind: "ended" } satisfies DoorFrame)}\n\n`, () => socket?.destroy());
-    setTimeout(() => socket?.destroy(), ENDED_FLUSH_MS).unref();
   }
   const key = personKey(roomId, personId);
   for (const socket of sockets.get(key) ?? []) {

@@ -17,6 +17,7 @@ import { _resetSteerQueue, isSendCancelled, markSendCancelled } from "./steer-qu
 import { Store } from "./store.ts";
 import { turnStartedByUser } from "./turn-context.ts";
 import { deferred } from "./testing/fragile.ts";
+import { loadsWhole } from "./testing/whole-chat.ts";
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 function section(from: string, to: string, start = source.indexOf("async function startClaimedTurn(")) {
@@ -71,6 +72,7 @@ function openChat(id: string, threadId: string) {
   const talked = vi.fn();
   const noop = () => {};
   const identity = (row: unknown) => row;
+  const load = () => { entered.resolve(); return gate.promise; };
   const turn = create({
     webhook: false, recovering: false, holdOtherNotes, webhookWork,
     store, task, threadId, bot: store.bot(id), turnEpochByBot: new Map(),
@@ -78,7 +80,7 @@ function openChat(id: string, threadId: string) {
     instance: { models: { options: [] } }, instanceId: "codex", model: "test", effort: undefined, contextWindowFor, modelContextWindow: 8192,
     botAccounts: { messageModel: identity }, turnStartedByUser, startupTiming: { starting: () => false },
     plans, planPaneDelivery, get messagesBeforeSummary() { return store.activePath(threadId); },
-    coldLoad: () => { entered.resolve(); return gate.promise; },
+    coldLoad: load, promptChat: loadsWhole(load),
   });
   const routes = createBotChatRoutes({
     store, cfg: {}, threadSyncGate: { enabled: false }, sendSequencer: new SendSequencer(), busyResumeThreads: new Set(),

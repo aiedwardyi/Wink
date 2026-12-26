@@ -298,6 +298,23 @@ describe("picksBlock", () => {
     expect(picksBlock(text).split("\n").at(-1)).toBe(`- What should we do with the helpers? (11-17): ${picked}${suffix}`);
   });
 
+  it("lists the closest older keys first and no more than the recent list", () => {
+    const text = applyPicks("", Array.from({ length: 400 }, (_, i) =>
+      pick(i === 350 ? "studio lamp color" : `lamp color ${i}`, "teal", "teal", at(10, 9, i))))!.text;
+    const recent = pickKeysList(text).split("\n");
+    const list = pickKeysList(text, "change the studio lamp color " + "color ".repeat(2000)).split("\n");
+    expect(list[0]).toBe("- studio lamp color");
+    expect([list[1], list[recent.length - 1]]).toEqual(["- lamp color 359", "- lamp color 320"]);
+    expect(list).toHaveLength(recent.length * 2);
+    expect(list.slice(-recent.length)).toEqual(recent);
+  });
+
+  it("counts a Korean word with and without its particle as one match", () => {
+    const keys = ["배송은 언제", "배송 업체", ...Array.from({ length: 40 }, (_, i) => `lamp ${i}`)];
+    const text = applyPicks("", keys.map((key, i) => pick(key, "green", "green", at(10, 9, i))))!.text;
+    expect(pickKeysList(text, "배송은 업체를 바꾸자").split("\n").slice(0, 2)).toEqual(["- 배송 업체", "- 배송은 언제"]);
+  });
+
   it("shows the note-taker what the newest picks beat", () => {
     const text = applyPicks("", [
       ...Array.from({ length: 10 }, (_, i) => pick(`question ${i + 1}`, `answer ${i + 1}`, `answer ${i + 1}`, at(10, 9, i), { over: [`other ${i + 1}`] })),

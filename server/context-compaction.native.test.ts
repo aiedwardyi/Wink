@@ -42,7 +42,7 @@ const handoff = (contact: string, attachment: string): Message[] => [
 describe("native compaction wiring", () => {
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   const background = source.slice(source.indexOf("const summaryBuild ="), source.indexOf("const memoryPass ="));
-  const dispatch = source.slice(source.indexOf("  const modelContextWindow ="), source.indexOf("  const messagesBeforeSummary ="));
+  const dispatch = source.slice(source.indexOf("  const modelContextWindow ="), source.indexOf("  let messagesBeforeSummary ="));
   const room = source.slice(source.indexOf("  const catalogWindow = contextWindowFor", source.indexOf("const selectedInstance = registry.get(selection.instanceId);")), source.indexOf("  const recovering = isRecoveringPacket(", source.indexOf("const selectedInstance = registry.get(selection.instanceId);")));
   const settled = source.slice(source.indexOf("              const nativeAt = nativeCompactAt"), source.indexOf("              flushNotes = nearNativeCompact"));
 

@@ -862,11 +862,11 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           lease?.release("turn ended");
           void closeHost(turnHost);
         };
-        function flushText() {
+        function flushText(last = false) {
           if (!pendingText) return;
           const text = pendingText;
           pendingText = "";
-          emit({ ...base(threadId, turnId), type: "item.completed", itemType: "assistant_text", text });
+          emit({ ...base(threadId, turnId), type: "item.completed", itemType: "assistant_text", text, ...(last && { last }) });
         }
         const completeTool = (itemId: string, ok: boolean, status?: string, text?: string) => {
           const toolName = openTools.get(itemId);
@@ -889,7 +889,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           // host must already be ready for the turn it sends.
           active.delete(threadId);
           const kept = !turn.webhook && completed && retain();
-          if (completed) flushText();
+          if (completed) flushText(true);
           for (const itemId of [...openTools.keys()]) completeTool(itemId, false, "interrupted");
           turnTimer.mark("turnDone");
     turnTimer.finish();

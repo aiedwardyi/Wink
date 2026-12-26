@@ -1,3 +1,5 @@
+import { isVisitor } from "../../shared/visitors.ts";
+
 type RoomLine = { id: string; seq: number; author: { kind: string; id: string }; replyToId?: string; turnRootId?: string; requestIds?: readonly string[] };
 
 export function roomTurnRoot(entry: RoomLine, find: (id: string) => RoomLine | null): string | undefined {
@@ -10,6 +12,13 @@ export function roomTurnRoot(entry: RoomLine, find: (id: string) => RoomLine | n
     entry = parent;
   }
   return entry.id;
+}
+
+/** Whether a member's reply to a guest began what this line belongs to: the guest's words may stand in every answer after it. */
+export function aboutGuest(line: RoomLine | null, find: (id: string) => RoomLine | null): boolean {
+  const first = line?.author.kind === "bot" ? find(roomTurnRoot(line, find) ?? "") : line;
+  const quote = first?.replyToId ? find(first.replyToId) : null;
+  return quote !== null && isVisitor(quote.author);
 }
 
 /** An older Stop with no sender belongs to the host. Only this PC can stop all its own bots. */

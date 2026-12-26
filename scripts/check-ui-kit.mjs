@@ -6,7 +6,7 @@ import { location, parseSource, readSource, runCheck, testFile, trackedFiles, wa
 // Each screen uses the shared parts in docs/ui-kit.md; a hand-rolled copy drifts from the rest of the app.
 const allowedUrl = new URL("./ui-kit.json", import.meta.url);
 const uiFile = /^src\/.+\.(?:tsx?|css)$/;
-const rules = ["motion", "back", "menu", "button", "pill", "switch", "segmented", "press", "row", "link", "keys", "dispatch", "engines", "has", "tabs"];
+const rules = ["motion", "back", "menu", "button", "pill", "switch", "segmented", "select", "press", "row", "link", "keys", "dispatch", "engines", "has", "tabs", "follow"];
 const tokenFiles = new Set(["src/motion.css", "src/lib/motion.ts", "src/lib/motion-character.ts", "src/lib/phone-swipe.ts"]);
 // Filters, tabs, chips and page actions keep the full round; a text button in any other file is on a card, notice or pop-up.
 const pillPages = /^src\/components\/(?:BoardView|JumpToLatest|ModelIndexPhone|PluginsPanel|Reactions|Sidebar|SidebarConversations|TeamLibraryPanel)\.tsx$/;
@@ -19,6 +19,7 @@ const fix = {
   pill: "take the corner from CARD_BUTTON in src/lib/button-style.ts, the theme's own up to 8px (docs/ui-kit.md#buttons)",
   switch: "use <DetailsSwitch> or <SwitchRow> from src/components/BotDetailsRows.tsx (docs/ui-kit.md#settings-row)",
   segmented: "use <Segmented> or <SegmentedRow> from src/components/Segmented.tsx (docs/ui-kit.md#settings-row)",
+  select: 'use <AccountPicker field="combobox"> from src/components/UsageAccounts.tsx (docs/ui-kit.md#settings-row)',
   row: "a list row hovers with hover:bg-raised/50 (docs/ui-kit.md#hover-and-press)",
   link: 'add target="_blank" rel="noreferrer": a link without it replaces the Wink page, in the app window and in a browser tab',
   keys: "take the keys from shortcutKeys() or shortcutLabel() in src/lib/shortcuts.ts, which name them Option and Cmd on a Mac",
@@ -27,6 +28,7 @@ const fix = {
   engines: "read state.instances and ask through refreshInstances(), both from useStore() in src/state/store.tsx (lastEngineCheck() outside React): a screen with its own request runs a second full engine check and shows its rows late",
   has: "style the :has() element itself or give the styled child a class or attribute and name it (a custom property set on the :has() element can reach the rest); in Tailwind use has-[...]: on the element or in-[<ancestor>:has(...)]: instead of group-has- or peer-has-. A * or bare tag subject (div, svg) after :has() makes Chrome restyle every such element under it, the whole side pane, on every node added or removed",
   tabs: "use <TabScroll tab={...}> from src/components/TabScroll.tsx, which gives each tab its own scroll box; one box for every tab opens the next tab already scrolled down (docs/ui-kit.md#pages-and-panels)",
+  follow: "use scrollToFollowBottom() from src/lib/bottom-follow.ts, which marks the move as the list's own and waits for a finger on it: a plain scroll closes an open message menu and drops a held one. A press on Jump to latest goes in jumpToLatest()",
 };
 
 const time = /(?<![\w.-])(\d*\.?\d+)(m?s)\b/g;
@@ -224,11 +226,21 @@ const dispatchOnly = (node) =>
   (ts.isVariableDeclaration(node) && ts.isObjectBindingPattern(node.name) && node.name.elements.length === 1 && nameOf(node.name.elements[0].propertyName ?? node.name.elements[0].name) === "dispatch" && useStoreCall(node.initializer))
   || (ts.isPropertyAccessExpression(node) && node.name.text === "dispatch" && useStoreCall(node.expression));
 
+const handScroll = (node) => {
+  const moves = (ts.isBinaryExpression(node) && /^[+-]?=$/.test(node.operatorToken.getText()) && nameOf(node.left.name) === "scrollTop")
+    || (ts.isCallExpression(node) && /^scroll(?:To|By|IntoView)?$/.test(nameOf(node.expression.name)));
+  let up = moves && node.parent;
+  while (up && !(ts.isVariableDeclaration(up) && nameOf(up.name) === "jumpToLatest")) up = up.parent;
+  return moves && !up;
+};
+
 function tsHits(file, text) {
   const source = parseSource(file, text);
   const icons = new Map();
   const consts = new Map();
+  let chatList = false;
   walk(source, (node) => {
+    if (ts.isJsxAttribute(node) && nameOf(node.name) === "data-orbit-transcript") chatList = true;
     if (ts.isImportDeclaration(node) && node.moduleSpecifier.text === "lucide-react" && node.importClause?.namedBindings && ts.isNamedImports(node.importClause.namedBindings)) {
       for (const item of node.importClause.namedBindings.elements) icons.set(item.name.text, (item.propertyName ?? item.name).text.replace(/^Lucide/, "").replace(/Icon$/, ""));
     }
@@ -255,6 +267,8 @@ function tsHits(file, text) {
   walk(source, (node) => {
     if (done.has(node)) return;
     if (dispatchOnly(node)) hit("dispatch", node, "useStore() read only for dispatch");
+    // A hook or helper can hold the chat list too, so a move to the end counts in every file.
+    if (file !== "src/lib/bottom-follow.ts" && handScroll(node) && (chatList || /\bscrollHeight\b/.test(node.getText()))) hit("follow", node, chatList ? "a chat list scrolled by hand" : "a box moved to its end by hand");
     if (exportedButton(node) && !pillPages.test(file) && fullRound(words(classText(node.initializer, consts)))) hit("pill", node, `full-round ${nameOf(node.name)}`);
     if (motion && ts.isObjectLiteralExpression(node) && (node.properties.some((prop) => nameOf(prop.name) === "easing") || (ts.isCallExpression(node.parent) && node.parent.arguments[1] === node && nameOf(node.parent.expression.name) === "animate"))) {
       if (rawTiming(node)) {
@@ -312,6 +326,7 @@ function tsHits(file, text) {
     const rowHover = classes.has("w-full") && classes.has("text-left") && [...classes].find((name) => /^hover:bg-raised\/\d+$/.test(name) && name !== "hover:bg-raised/50");
     if (rowHover) hit("row", node, `list row hover ${rowHover}`);
     const tag = nameOf(node.tagName);
+    if (tag === "select") hit("select", node, "browser-made list");
     if (/^(?:div|span|li|img|p|td|tr|section|article)$/.test(tag) && attr("onClick") && role !== "separator" && role !== "button" && [...classes].some((name) => /(?:^|:)hover:/.test(name))) hit("press", node, `clickable <${tag}> with a hover`);
     if ((tag === "button" || role === "button") && [...classes].some((name) => !name.startsWith("motion-reduce:") && /^transition-(?:colors|opacity|shadow|transform|none|\[.+\])$/.test(utility(name)))) hit("press", node, "own transition class on a button");
     const target = literal(attr("target"));

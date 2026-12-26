@@ -219,8 +219,14 @@ it("sends a removed phone no more notifications, also when its app sent the addr
   const home = makeHome();
   const { call, pc, phones, browser } = await start(home);
   const phone = browser(IPHONE, `orbit_remote=${SHARED}`);
-  const address = JSON.stringify({ endpoint: "https://fcm.googleapis.com/fcm/send/made-up", keys: { p256dh: "BA", auth: "AA" } });
-  expect((await phone.visit("/api/web-push/subscribe", "POST", { "content-type": "application/json" }, address)).status).toBe(200);
+  const save = async (sent: number) => {
+    const address = JSON.stringify({ endpoint: "https://fcm.googleapis.com/fcm/send/made-up", keys: { p256dh: "BA", auth: "AA" }, sent });
+    const { status, body } = await phone.visit("/api/web-push/subscribe", "POST", { "content-type": "application/json" }, address);
+    return [status, JSON.parse(body)];
+  };
+  const answers = [await save(20), await save(10)];
+  const stands = [200, { ok: true, publicKey: JSON.parse((await phone.visit("/api/web-push")).body).publicKey, sent: 20 }];
+  expect(answers).toEqual([stands, stands]);
   await phone.visit("/");
   const kept = () => JSON.parse(readFileSync(join(home, "data/web-push-subscriptions.json"), "utf8")).subscriptions;
   expect(kept()).toHaveLength(1);

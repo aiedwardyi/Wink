@@ -655,6 +655,20 @@ describe("live events supervisor", () => {
     stop();
   });
 
+  it("says so too when the stream's own retry opens the next one", async () => {
+    const test = harness();
+    const order: string[] = [];
+    const { createEventSource } = test.platform;
+    const stop = openLiveEvents({ onFrame: vi.fn(), onSnapshotRequired: async () => true, onSilent: () => order.push("silent") }, {
+      ...test.platform, createEventSource: (url) => { order.push("stream"); return createEventSource(url); },
+    });
+    test.sources[0].open();
+    test.sources[0].error();
+    await vi.runOnlyPendingTimersAsync();
+    expect(order).toEqual(["stream", "silent", "stream"]);
+    stop();
+  });
+
   it("reconnects a wake at the minimum delay, not the backoff built before hiding", () => {
     const test = harness();
     const stop = openLiveEvents(

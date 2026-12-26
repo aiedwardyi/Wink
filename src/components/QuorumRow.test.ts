@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { scrollToFollowBottom } from "@/lib/bottom-follow";
 import { applyLocale, I18nProvider } from "@/lib/i18n";
 import { ko } from "@/lib/i18n-catalog";
 import { QuorumRow } from "./QuorumRow";
@@ -204,6 +205,24 @@ describe("quorum row", () => {
     expect(tip()).toBe("Sun, Oct 11 · 4 visitors");
     expect(bars(1)[6]!.getAttribute("aria-label")).toBe("Sat, Oct 17 · 5 visitors");
     expect(host.querySelector("section")?.contains(numbers()[2]!.parentElement!.querySelector("button"))).toBe(false);
+  });
+
+  it("keeps a tip while a chat behind Settings follows its reply and closes it on any other scroll", async () => {
+    await mount();
+    await tap(bars(0)[6]!);
+    const chat = document.body.appendChild(document.createElement("div"));
+    Object.defineProperty(chat, "scrollHeight", { value: 900 });
+    const scroll = () => act(async () => chat.dispatchEvent(new Event("scroll")));
+    const tip = () => Boolean(document.querySelector("[data-bar-tip]"));
+    try {
+      scrollToFollowBottom(chat);
+      await scroll();
+      expect(tip()).toBe(true);
+      await scroll();
+      expect(tip()).toBe(false);
+    } finally {
+      chat.remove();
+    }
   });
 
   it("floats the tip without touching the row", async () => {

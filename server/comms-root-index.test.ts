@@ -82,7 +82,7 @@ it("lists every startTurn caller with its RootStart kind", () => {
     { call: "row.botId, prompt", kind: "inherit-thread", marker: "limitWaitId: row.id" },
     { call: "pendingMove.botId, pendingMove.text", kind: "inherit", marker: "pendingMove.opts" },
     { call: "toBotId, text", kind: "inherit", marker: "commsRoot: root ?? null" },
-    { call: "botId, report ? REPORT_WAKE_PROMPT : PANE_WAKE_PROMPT", kind: "scheduled", marker: "rootStart: paneWakeStart(store.activePathBack(threadId)), ...replyRoot" },
+    { call: "botId, report ? REPORT_WAKE_PROMPT : PANE_WAKE_PROMPT", kind: "scheduled", marker: "admission.reply ? { commsRoot: admission.rootId } : { rootStart: paneWakeStart(store.activePathBack(threadId)) }" },
     { call: "botId, prompt", kind: "human", marker: "userMessage: userMessage ?? undefined" },
     { call: "bot.id, TASK_RESUME_PROMPT", kind: "inherit-thread", marker: "cardContinuation: true" },
     { call: "botId, prompt", kind: "scheduled", marker: 'rootStart: { kind: "scheduled", fireKey: runId }' },
@@ -205,7 +205,7 @@ it("lets a reply wake inherit the reply's root instead of minting its own", () =
   expect(run(rootForStart, "detached", note, 0, { id: "control" })).not.toBe(rootId);
 });
 
-it.each([["folded", "store.activePath(threadId).slice(-folded.length)"], ["queued", "store.pathTail(threadId, queued.length)"]])("adopts every human at the production %s fold and keeps captured roots", (_name, expression) => {
+it.each([["folded", "store.pathTail(threadId, folded.length)"], ["queued", "store.pathTail(threadId, queued.length)"]])("adopts every human at the production %s fold and keeps captured roots", (_name, expression) => {
   const store = new Store(() => ({ instanceId: "claude", model: "fake" }));
   const bot = store.createBot();
   const threadId = bot.threadId;

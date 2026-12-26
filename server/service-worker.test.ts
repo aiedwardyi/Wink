@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 const source = readFileSync(new URL("../public/sw.js", import.meta.url), "utf8");
 const ORIGIN = "https://home.tail1234.ts.net";
@@ -27,10 +27,10 @@ class FakeRequest {
   }
 }
 
-function worker(serve: (path: string) => Response | Promise<Response>) {
+function worker(serve: (path: string) => Response | Promise<Response>, origin = ORIGIN) {
   const handlers: Record<string, Handler> = {};
   const stores = new Map<string, Map<string, Response>>();
-  const key = (input: string | FakeRequest) => new URL(String(input), ORIGIN).href;
+  const key = (input: string | FakeRequest) => new URL(String(input), origin).href;
   // the browser's own cache: force-cache answers from it without asking the PC
   const http = new Map<string, Response>();
   const fetch = async (input: string | FakeRequest, init?: { cache?: string }) => {
@@ -61,7 +61,7 @@ function worker(serve: (path: string) => Response | Promise<Response>) {
     match: async (input: string) => [...stores.values()].find((store) => store.has(key(input)))?.get(key(input))?.clone(),
   };
   const self = {
-    location: new URL(ORIGIN),
+    location: new URL(origin),
     registration: { navigationPreload: { enable: async () => {} } },
     skipWaiting: () => {},
     addEventListener: (type: string, handler: Handler) => (handlers[type] = handler),
@@ -83,9 +83,10 @@ function worker(serve: (path: string) => Response | Promise<Response>) {
   const shell = async () => (await (await caches.open("wink-shell-v1")).keys()).map((entry) => new URL(entry.url).pathname).sort();
   return {
     install: () => dispatch("install").settled(),
-    navigate: (path: string) => dispatch("fetch", new FakeRequest(ORIGIN + path, "navigate")),
-    get: (path: string) => dispatch("fetch", new FakeRequest(ORIGIN + path, "cors")),
-    image: (path: string) => dispatch("fetch", new FakeRequest(ORIGIN + path, "no-cors", "image")),
+    saved: () => vi.waitFor(async () => expect(await shell()).toContain("/")),
+    navigate: (path: string) => dispatch("fetch", new FakeRequest(origin + path, "navigate")),
+    get: (path: string) => dispatch("fetch", new FakeRequest(origin + path, "cors")),
+    image: (path: string) => dispatch("fetch", new FakeRequest(origin + path, "no-cors", "image")),
     name: (paths: string[]) => dispatch("message", undefined, { type: "wink-faces", paths }).settled(),
     drop: () => dispatch("message", undefined, { type: "wink-faces-drop" }).settled(),
     faces: async () => (await (await caches.open("wink-faces-v1")).keys()).map((entry) => new URL(entry.url).pathname).sort(),
@@ -102,10 +103,17 @@ function build(name: string) {
 }
 
 describe("service worker app shell", () => {
+  it("installs without waiting for the page it saves, so phone notifications can turn on", async () => {
+    const sw = worker(() => new Promise<Response>(() => {}));
+    const installed = await Promise.race([sw.install().then(() => true), new Promise((resolve) => setImmediate(resolve, false))]);
+    expect(installed).toBe(true);
+  });
+
   it("answers an open the network leaves waiting with the saved page, then keeps the new build", async () => {
     let serve: (path: string) => Response | Promise<Response> = build("AAAA");
     const sw = worker((path) => serve(path));
     await sw.install();
+    await sw.saved();
     expect(await sw.shell()).toEqual(["/", "/assets/index-AAAA.css", "/assets/index-AAAA.js"]);
 
     let wake!: () => void;
@@ -130,6 +138,7 @@ describe("service worker app shell", () => {
     let serve = build("AAAA");
     const sw = worker((path) => serve(path));
     await sw.install();
+    await sw.saved();
     serve = (path) => (path === "/" ? build("BBBB")(path) : new Response("gone", { status: 404 }));
     const open = sw.navigate("/");
     expect(await (await open.response!).text()).toContain("index-BBBB.js");
@@ -141,6 +150,7 @@ describe("service worker app shell", () => {
     let serve = build("AAAA");
     const sw = worker((path) => serve(path));
     await sw.install();
+    await sw.saved();
     serve = () => Response.redirect(`${ORIGIN}/pair`, 302);
     await sw.navigate("/").settled();
     expect(await sw.shell()).toEqual([]);
@@ -151,6 +161,19 @@ describe("service worker app shell", () => {
     expect(sw.navigate("/pair").response).toBeUndefined();
     expect(sw.navigate("/api/files/a.png").response).toBeUndefined();
     expect(sw.get("/api/bots").response).toBeUndefined();
+  });
+});
+
+describe("service worker and a guest's page", () => {
+  it.each([ORIGIN, "https://abcdefghijklmnop.relay.example"])("never answers it and never keeps it on %s", async (origin) => {
+    const sw = worker(build("AAAA"), origin);
+    await sw.navigate("/").settled();
+    const kept = await sw.shell();
+    expect(kept).toContain("/");
+    const open = sw.navigate("/guest");
+    expect(open.response).toBeUndefined();
+    await open.settled();
+    expect(await sw.shell()).toEqual(kept);
   });
 });
 
@@ -214,6 +237,7 @@ describe("service worker pictures", () => {
     let serve = build("AAAA");
     const sw = worker((path) => (path === A ? new Response("picture") : serve(path)));
     await sw.install();
+    await sw.saved();
     await sw.name([A]);
     expect(await sw.faces()).toEqual([A]);
     serve = () => Response.redirect(`${ORIGIN}/pair`, 302);

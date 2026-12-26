@@ -31,11 +31,16 @@ const manifest = {
 type CatalogBody = { repositoryUrl: string; teams: Array<typeof entry> };
 type TeamBody = typeof manifest;
 type ImportBody = { bots: Array<{ id: string }>; groups: Array<{ id: string; messages: [] }> };
+type ScoutBody = { profile: { name: string; summary: string; stacks: string[] }; suggestion: { roomName: string; manifest: { team: { members: [] } }; reasons: Record<string, string> } };
 
-async function apiImpl(path: string): Promise<CatalogBody | TeamBody | ImportBody> {
+async function apiImpl(path: string): Promise<CatalogBody | TeamBody | ImportBody | ScoutBody | { directory: [] }> {
   apiCalls.push(path);
   if (path === "/api/team-library/catalog") return { repositoryUrl: "", teams: [entry] };
   if (path === "/api/team-library/teams/alpha") return manifest;
+  if (path.startsWith("/api/teams/scout/directory")) return { directory: [] };
+  if (path.startsWith("/api/teams/scout")) {
+    return { profile: { name: "work", summary: "", stacks: [] }, suggestion: { roomName: "work", manifest: { team: { members: [] } }, reasons: {} } };
+  }
   if (path.startsWith("/api/teams/import")) {
     return { bots: [{ id: "new-bot" }], groups: [{ id: "room-1", messages: [] }] };
   }
@@ -131,6 +136,32 @@ describe("team import with bots already on the team", () => {
       await vi.waitFor(() => {
         expect(apiCalls.some((path) => path.includes("mode=replace"))).toBe(true);
       });
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+});
+
+describe("a group from a project folder", () => {
+  it("is made in the folder the field shows, once that one was scouted", async () => {
+    const { root } = await renderPanel();
+    const imports = () => apiCalls.filter((path) => path.startsWith("/api/teams/import"));
+    const press = (label: string) => act(async () => button(label).click());
+    const write = (folder: string) => act(async () => {
+      const field = document.querySelector<HTMLInputElement>('input[aria-label="Project folder to scout"]')!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, folder);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    try {
+      await press("From a folder");
+      await write("C:\\A\\work");
+      await press("Scout");
+      await write("C:\\B\\work");
+      await press("Create project group");
+      expect(imports()).toEqual([]);
+      await press("Scout");
+      await press("Create project group");
+      expect(imports()).toEqual([`/api/teams/import?mode=project&cwd=${encodeURIComponent("C:\\B\\work")}&room=work`]);
     } finally {
       await act(async () => root.unmount());
     }

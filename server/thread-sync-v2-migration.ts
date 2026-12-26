@@ -3,11 +3,12 @@ import { basename, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 
+import { isConflictNotice } from "../shared/sync-notice.ts";
 import { withoutTaker } from "./line-taker.ts";
 import { messageDatabase, withMessageTransaction } from "./message-db.ts";
 import { mapRow } from "./room-thread-sync.ts";
 import { redactBotAuthored, type Message } from "./store.ts";
-import { fileSchema, isConflictNotice, shared } from "./thread-sync.ts";
+import { fileSchema, shared } from "./thread-sync.ts";
 import { createSyncEngine, syncContentHash } from "./thread-sync-v2-engine.ts";
 import { readLegacyFields } from "./thread-sync-v2-json.ts";
 import type { LegacyField } from "./thread-sync-v2-json.ts";

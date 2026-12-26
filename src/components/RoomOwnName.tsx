@@ -3,8 +3,8 @@ import { Pencil } from "lucide-react";
 
 import { cn } from "@/lib/cn";
 import { composerEnterIntent } from "@/lib/composer-enter";
-import { useI18n } from "@/lib/i18n";
-import { typedRoomName } from "@/lib/team-rooms";
+import { useI18n, type MessageKey } from "@/lib/i18n";
+import { OWN_NAME_MAX, ownNameProblem, typedRoomName } from "@/lib/team-rooms";
 import { api, useStore } from "@/state/store";
 
 import { PersonFace } from "./Avatar";
@@ -17,19 +17,21 @@ export function RoomOwnName({ name, fallback = "", below, compact = false, onlin
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState("");
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<MessageKey | null>(null);
   const composing = useRef(false);
   const ended = useRef(0);
   const save = async () => {
     if (saving || composing.current) return;
+    const name = typedRoomName(value);
+    const problem = ownNameProblem(name);
+    setError(problem);
+    if (problem) return;
     setSaving(true);
-    setError(false);
     try {
-      const name = typedRoomName(value) || "Guest";
       dispatch({ type: "configStatus", config: await api("/api/config", { method: "PUT", body: JSON.stringify({ profile: { name } }) }) });
       setEditing(false);
     } catch {
-      setError(true);
+      setError("settings.profile.saveError");
     } finally {
       setSaving(false);
     }
@@ -55,7 +57,7 @@ export function RoomOwnName({ name, fallback = "", below, compact = false, onlin
               }}
               className="min-w-0 flex-1 rounded-md border border-hairline/40 bg-inset px-2 py-1 text-[14px] text-ink outline-none focus:border-accent"
             />
-            <RenameActions disabled={saving} onSave={() => void save()} onCancel={() => { setEditing(false); setError(false); }} />
+            <RenameActions disabled={saving} onSave={() => void save()} onCancel={() => { setEditing(false); setError(null); }} />
           </>
         ) : (
           <>
@@ -87,7 +89,7 @@ export function RoomOwnName({ name, fallback = "", below, compact = false, onlin
         )}
       </div>
       {editing && <p className={cn("mt-1 text-[12px] text-ink-secondary", compact && "px-3 pb-1")}>{t("teamRoom.nameEverywhere")}</p>}
-      {error && <p role="alert" className={cn("mt-1 text-[12px] text-danger", compact && "px-3 pb-1")}>{t("settings.profile.saveError")}</p>}
+      {error && <p role="alert" className={cn("mt-1 text-[12px] text-danger", compact && "px-3 pb-1")}>{t(error, { max: OWN_NAME_MAX })}</p>}
       {below}
     </>
   );

@@ -50,6 +50,13 @@ export function scrollsAnchor(event: Event, anchor: Node | null | undefined) {
   return !(event.target instanceof Node) || (!!anchor && event.target.contains(anchor));
 }
 
+/** Whether what scrolled shows nothing of the anchor any more. */
+export function scrollsAway(event: Event, anchor: Element) {
+  const box = anchor.getBoundingClientRect();
+  const view = event.target instanceof Element ? event.target.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+  return box.bottom <= view.top || box.top >= view.bottom;
+}
+
 export function useListMenuDismiss(selector: string, anchor: string, closing: boolean, onClose: () => void) {
   useEffect(() => {
     if (closing) return;

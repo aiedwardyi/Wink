@@ -9,7 +9,7 @@ export const wakesOnThumbsDown = (bot: Pick<BotRecord, "threadId" | "tasks">, th
   ownerChats(bot, sideThreads).includes(threadId);
 
 export interface ReactionWakeDeps {
-  store: Pick<Store, "activePath" | "botByThread" | "taskByThread">;
+  store: Pick<Store, "onActivePath" | "botByThread" | "taskByThread">;
   sideThreads(): ReadonlySet<string>;
   busy(botId: string, threadId: string): boolean;
   wake(botId: string, threadId: string, messageId: string): void;
@@ -23,7 +23,7 @@ export function createReactionWake(deps: ReactionWakeDeps) {
     const bot = deps.store.botByThread(threadId);
     if (!bot || !wakesOnThumbsDown(bot, threadId, deps.sideThreads()) || deps.busy(bot.id, threadId)) return;
     // a stale client can mark a reply off the shown branch, which no prompt carries
-    if (!deps.store.activePath(threadId).some((row) => row.id === message.id)) return;
+    if (!deps.store.onActivePath(threadId, [message.id]).size) return;
     // only a mark the last turn already carried stays quiet: re-adding 👎 after a turn is fresh feedback
     if (deps.store.taskByThread(bot.id, threadId)?.reactionsDelivered?.includes(markKey(message, { emoji, by }))) return;
     deps.wake(bot.id, threadId, message.id);

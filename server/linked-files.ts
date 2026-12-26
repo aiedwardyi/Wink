@@ -14,6 +14,7 @@ import { markdownPictureTargets, spacedLinks } from "../shared/markdown-pictures
 import { webhookWork } from "../shared/open-question.ts";
 import { fromTeammate } from "../shared/room-routing.ts";
 import { windowsPathLinks } from "../shared/windows-path-links.ts";
+import { remarkWebLinks } from "../src/lib/web-links.ts";
 import { byteRange } from "./byte-range.ts";
 import { afterDoctype, PAGE_KIT_MAX, withPageKit } from "./page-kit.ts";
 import { openSite, sitePage } from "./page-site.ts";
@@ -56,6 +57,8 @@ const SYSTEM_NAMES = new Set(["desktop.ini", "thumbs.db"]);
 
 export interface LinkedMessage {
   id: string;
+  at?: number;
+  replyTurnId?: string;
   role?: string;
   text?: string;
   fromBotId?: string;
@@ -72,7 +75,7 @@ export interface PeerAsk {
   link: string;
 }
 
-/** Who asks for a link. Only Wink's own window on this PC may ask another PC, for itself and the pages it opened. */
+/** Who asks for a link. Only Wink's own window on this PC may ask another PC, for itself and the pages it opened, and a signed-in phone for a folder's list. */
 export type LinkAsker =
   | { from: "app" }
   | { from: "phone"; id: string }
@@ -124,7 +127,7 @@ interface LinkedFolderFile {
 }
 
 /** A link nothing answers, in words: a page's own frame or a tab shows what comes back to a person. */
-function sendMissing(res: ServerResponse): void {
+export function sendMissing(res: ServerResponse): void {
   const ko = /^ko\b/i.test(header(res.req.headers["accept-language"]) ?? "");
   const [title, text] = ko
     ? ["이 링크는 여기서 열리지 않아요", "연결된 파일이 공유되지 않았거나 더 이상 없어요. 전에 열렸다면 이 페이지를 새로고침하세요."]
@@ -133,7 +136,7 @@ function sendMissing(res: ServerResponse): void {
   res.end(`<!doctype html><html lang="${ko ? "ko" : "en"}"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><style>:root{color-scheme:light dark}body{max-width:32em;margin:18vh auto;padding:0 24px;font:15px/1.6 system-ui,sans-serif;text-align:center;word-break:keep-all}h1{font-size:18px}</style><h1>${title}</h1><p>${text}</p></html>`);
 }
 
-export function sendJson(res: ServerResponse, status: number, body: { error: string; deviceId?: string; reason?: "outside"; silent?: boolean } | { files: LinkedFolderFile[]; more: number }): void {
+export function sendJson(res: ServerResponse, status: number, body: { error: string; deviceId?: string; reason?: "outside"; silent?: boolean; row?: string } | { files: LinkedFolderFile[]; more: number }): void {
   if (status === 404 && /^(iframe|document)$/.test(header(res.req.headers["sec-fetch-dest"]) ?? "")) return sendMissing(res);
   const data = JSON.stringify(body);
   res.writeHead(status, {
@@ -201,7 +204,8 @@ function resolveRelativePath(href: string, base: string): string | null {
   return drive + parts.join(win ? "\\" : "/");
 }
 
-function linkUrls(text: string): string[] {
+/** `pages`: the links a chat shows, bare addresses too, and no pictures. */
+export function linkUrls(text: string, pages = false): string[] {
   let tree: ReturnType<typeof fromMarkdown>;
   try {
     tree = fromMarkdown(spacedLinks(text), {
@@ -211,11 +215,12 @@ function linkUrls(text: string): string[] {
   } catch {
     return [];
   }
+  if (pages) remarkWebLinks()(tree, { value: text });
   const defs = new Map<string, string>();
   const urls: string[] = [];
   const refs: string[] = [];
   const walk = (node: typeof tree | (typeof tree)["children"][number]) => {
-    if (node.type === "code" || node.type === "inlineCode") return;
+    if (node.type === "code" || node.type === "inlineCode" || (pages && /^image/.test(node.type))) return;
     if (node.type === "definition") defs.set(node.identifier, node.url);
     else if (node.type === "link" || node.type === "image") urls.push(node.url);
     else if (node.type === "linkReference" || node.type === "imageReference") refs.push(node.identifier);
@@ -331,6 +336,7 @@ function folderGrant(folder: string, roots: readonly string[]): string | null {
 
 interface LinkingRow {
   id: string;
+  by?: string;
   roots: readonly string[];
   link: string;
 }
@@ -354,32 +360,34 @@ function linkingMessages(options: ServeLinkedFileOptions, target: string, folder
     const roots = options.rootsFor(message);
     const link = linkUrls(text).find((dest) => destPaths(dest, roots).some((path) => samePath(folder ? path.replace(/[\\/]+$/, "") : path, target)));
     if (link === undefined) continue;
-    hits.push({ id: message.id, roots, link });
+    hits.push({ id: message.id, by: message.fromBotId, roots, link });
   }
   return hits;
 }
 
 /** Where a page another PC has was opened here, by its grant: its parts come from there too. */
-const away = new Map<string, string>();
+const away = new Map<string, { deviceId: string; row: string | null }>();
 
 const peerAsk = ({ who }: ServeLinkedFileOptions) => who.from === "pc" ? who.ask : undefined;
 
 /** The PC a tap in the app named, or the one a page the app opened came from. A page inside the app taps nothing. */
 function otherPc(req: IncomingMessage, { elsewhere, who }: ServeLinkedFileOptions, url: URL, key = ""): string | null | undefined {
   if (!elsewhere) return undefined;
-  if (key) return who.from === "app" || who.from === "page" ? away.get(key) : undefined;
+  if (key) return who.from === "app" || who.from === "page" ? away.get(key)?.deviceId : undefined;
   return who.from === "app" && !framed(req) ? url.searchParams.get("elsewhere") : undefined;
 }
 
 /** Answers from `deviceId`, the PC a tap named, else with the 404 that names it. */
 function sendElsewhere(res: ServerResponse, options: ServeLinkedFileOptions, hits: LinkingRow[], deviceId: string, url: URL, asked: string, key = ""): void {
-  const hit = deviceId === options.deviceId ? undefined : hits.find(({ id }) => options.writerDeviceId(id) === deviceId);
+  const row = key ? away.get(key)?.row ?? null : url.searchParams.get("row");
+  const theirs = deviceId === options.deviceId ? [] : hits.filter(({ id }) => options.writerDeviceId(id) === deviceId);
+  const hit = theirs.find(({ id }) => id === row) ?? theirs[0];
   const missing = (sent?: boolean | null) => sendJson(res, 404, hit ? { error: "not found", deviceId, silent: sent === null || undefined } : { error: "not found" });
   if (!hit) return missing();
   const mine = key || grant(options.threadId, asked, PC_HOLDER);
   if (!key && /\.html?$/i.test(asked)) {
     for (const old of away.keys()) if (!(Number.parseInt(old, 36) > Date.now())) away.delete(old);
-    away.set(mine, deviceId);
+    away.set(mine, { deviceId, row });
   }
   const page = `/api/threads/${encodeURIComponent(options.threadId)}/linked-file/${encodeURIComponent(asked)}/${mine}/`;
   const outside = key && URL.parse(url.searchParams.get("wink-to") ?? "")?.href;
@@ -621,8 +629,15 @@ export function serveLinkedFile(req: IncomingMessage, res: ServerResponse, optio
   }
   if (!real) {
     const row = url.searchParams.get("row");
-    const writer = hits.sort((a, b) => Number(b.id === row) - Number(a.id === row)).map((hit) => options.writerDeviceId(hit.id)).find((id) => id && id !== options.deviceId && DEVICE_ID.test(id));
-    sendJson(res, 404, writer ? { error: "not found", deviceId: writer } : { error: "not found" });
+    const far = hits.flatMap((hit) => {
+      const writer = options.writerDeviceId(hit.id);
+      return writer && writer !== options.deviceId && DEVICE_ID.test(writer) ? [{ ...hit, writer }] : [];
+    });
+    const hit = far.find(({ id }) => id === row) ?? far[0];
+    // Named only when that PC would take another bot's file for it, so one file keeps one tab.
+    const same = far.filter(({ writer }) => writer === hit?.writer);
+    const line = same[0]?.by === hit?.by ? undefined : same.find(({ by }) => by === hit?.by)?.id;
+    sendJson(res, 404, { error: "not found", deviceId: hit?.writer, row: line });
     return;
   }
   const roots = hits.flatMap((hit) => hit.roots);
@@ -704,7 +719,8 @@ export function serveLinkedFolder(req: IncomingMessage, res: ServerResponse, opt
   const requested = ownPath(options, asked).replace(/(?<=.)[\\/]+$/, "");
   // UNC and device paths can block realpath on a network share.
   const hits = /^[\\/]{2}/.test(requested) ? [] : linkingMessages(options, requested, true);
-  const from = otherPc(req, options, url);
+  // The list has names and no contents: a phone opens a file of it on that PC, with its sign-in there.
+  const from = otherPc(req, options.who.from === "phone" ? { ...options, who: { from: "app" } } : options, url);
   if (from) return sendElsewhere(res, options, hits, from, url, asked);
   const roots = hits.flatMap((hit) => hit.roots);
   const real = roots.length ? folderGrant(requested, roots) : null;

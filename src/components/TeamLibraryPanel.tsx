@@ -870,7 +870,7 @@ export function TeamLibraryPanel({
                         />
                         <button
                           onClick={() => void createProject()}
-                          disabled={creating}
+                          disabled={creating || scoutTarget !== scoutedFolder.trim()}
                           className="flex shrink-0 items-center justify-center gap-2 rounded-full bg-accent px-5 py-2.5 text-[13.5px] font-medium text-accent-ink hover:brightness-110 disabled:opacity-60"
                         >
                           {creating && <Loader2 size={15} className="animate-spin" />}

@@ -5,13 +5,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { spacedLinks } from "../../shared/markdown-pictures";
 import { ChatMarkdown, isRelativeHref, resolveRelativePath, settleStreamTail, streamBlocks, warmMarkdown } from "./ChatMarkdown";
 import { LinkedText } from "./LinkedText";
 import { applyLocale } from "@/lib/i18n";
-import { closeAllTabs, closeShow, followPane, lastShown, PANE_TABS_KEY, showItem } from "@/lib/show-pane";
+import { closeAllTabs, closeShow, followPane, lastShown, PANE_TABS_KEY, paneTabs, setFront, showItem, showMedia } from "@/lib/show-pane";
 import { applySkin } from "@/lib/skins";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -2064,6 +2064,120 @@ describe("relative file links", () => {
       }
     });
 
+    const list = () => Response.json({ files, more: 0 });
+    const refused = () => Response.json({ error: "not found" }, { status: 404 });
+    const silent = () => Response.json({ error: "not found", deviceId: "home-pc", silent: true }, { status: 404 });
+    /** The chat's links as a phone draws them, or the desktop with `ogb`. `answer` is what is said to each question for a list, `went` every address a tab opened at. */
+    const links = async (text: string, threadId: string, answer: (path: string) => Response | Promise<Response>, { ogb = false, writer = "home-pc", line = {}, offline = false, blocked = false }: { ogb?: boolean; writer?: string; line?: Record<string, string>; offline?: boolean; blocked?: boolean } = {}) => {
+      if (ogb) Object.defineProperty(window, "ogb", { configurable: true, value: { openFile: vi.fn().mockRejectedValue(new Error("That file no longer exists")) } });
+      const asked: string[] = [];
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "https://wink.test");
+        if (url.pathname === "/api/devices") return Response.json({ devices: [{ deviceId: "home-pc", name: "Home", host: "home.example", offline }] });
+        if (!url.pathname.endsWith("/linked-folder")) return Response.json({ error: "not found", deviceId: writer || undefined, row: line[url.searchParams.get("row") ?? ""] }, { status: 404 });
+        asked.push(url.search);
+        return answer(url.searchParams.get("path")!);
+      }));
+      const went: string[] = [];
+      const opened = vi.spyOn(window, "open").mockImplementation((url) => {
+        if (blocked) return null;
+        went.push(String(url));
+        return window;
+      });
+      const page = document.body.appendChild(document.createElement("div"));
+      page.addEventListener("click", (event) => {
+        const link = event.target instanceof Element && event.target.closest("a");
+        if (link && !event.defaultPrevented) went.push(link.href);
+        event.preventDefault();
+      });
+      const root = createRoot(page.appendChild(document.createElement("div")));
+      onTestFinished(() => { act(() => root.unmount()); opened.mockRestore(); });
+      const draw = (row?: string) => act(async () => root.render(createElement(ChatMarkdown, { text, threadId, row })));
+      await draw();
+      return { asked, went, draw, tap: (at = 0) => act(async () => page.querySelectorAll<HTMLElement>("a, button")[at]!.click()) };
+    };
+
+    it("opens a phone folder on the PC that wrote the link", async () => {
+      const chat = await links(`[Garden](${folder})`, "t-phone", list);
+      await chat.tap();
+      expect(lastShown("t-phone")).toMatchObject({ threadId: "t-phone", path: folder, kind: "folder" });
+      expect(chat.went).toEqual([]);
+    });
+
+    it.each([["lets a late tab open", false], ["blocks a late tab", true]])("opens a file without an extension at its PC's own address where the browser %s, and still asks again", async (_how, blocked) => {
+      const chat = await links(`[Garden](${folder})`, "t-there", refused, { blocked });
+      const address = `https://home.example/api/threads/t-there/linked-file?path=${encodeURIComponent(folder)}`;
+      await chat.tap();
+      expect(chat.went).toEqual(blocked ? [] : [address]);
+      await chat.tap();
+      expect(chat.went).toEqual(blocked ? [address] : [address, address]);
+      await chat.tap();
+      expect(chat.asked).toHaveLength(blocked ? 2 : 3);
+      expect(lastShown("t-there")).toBeUndefined();
+    });
+
+    it.each([["gives no answer on an iPhone", { blocked: true }, silent], ["gives no answer", {}, silent], ["is off in the device list", { offline: true }, refused]])("asks a PC that %s again at the next tap", async (_how, how, asleep) => {
+      let answer = asleep;
+      const chat = await links(`[Garden](${folder})`, "t-asleep", () => answer(), how);
+      await chat.tap();
+      expect(chat.asked).toHaveLength(1);
+      expect(paneTabs("t-asleep")).toEqual([]);
+      answer = list;
+      await chat.tap();
+      expect(paneTabs("t-asleep")).toMatchObject([{ path: folder }]);
+      act(() => closeAllTabs("t-asleep"));
+    });
+
+    it.each([["a phone", {}], ["a phone's own PC", { writer: "" }], ["the desktop", { ogb: true }]])("shows the folder tapped last on %s, whichever list comes back first", async (_where, how) => {
+      const [one, two] = ["C:/a/one", "C:/a/two"];
+      const answers = new Map<string, (res: Response) => void>();
+      const chat = await links(`[One](${one}) [Two](${two})`, "t-late", (path) => new Promise((resolve) => answers.set(path, resolve)), how);
+      const answer = (path: string, res = list()) => act(async () => answers.get(path)!(res));
+      await chat.tap(0);
+      await chat.tap(1);
+      await answer(two);
+      await answer(one);
+      expect(paneTabs("t-late")).toMatchObject([{ path: two }]);
+      await chat.tap(0);
+      await chat.tap(1);
+      await chat.tap(0);
+      await answer(two);
+      await answer(one);
+      expect(paneTabs("t-late")).toMatchObject([{ path: two }, { path: one }]);
+      expect(lastShown("t-late")?.path).toBe(one);
+      await chat.tap(0);
+      await chat.tap(1);
+      await answer(one, refused());
+      expect(chat.went).toEqual([]);
+      act(() => closeAllTabs("t-late"));
+    });
+
+    it.each([
+      ["opened another tab", () => showMedia("t-gone")],
+      ["left the chat", () => closeShow()],
+      ["laid the chat list over the chat", () => setFront(["pine", "drawer"])],
+    ])("opens no list once the person %s", async (_how, goOn) => {
+      let answer!: (res: Response) => void;
+      const chat = await links(`[Garden](${folder})`, "t-gone", () => new Promise((resolve) => (answer = resolve)));
+      onTestFinished(() => setFront([]));
+      await chat.tap();
+      act(goOn);
+      await act(async () => answer(list()));
+      expect(lastShown("t-gone")).toBeUndefined();
+      expect(chat.went).toEqual([]);
+    });
+
+    it("keeps one bot's folder one tab on a phone, and two bots' folders of one name two", async () => {
+      const chat = await links(`[Garden](${folder})`, "t-twins", list, { line: { pine: "pine" } });
+      for (const row of ["maple", "maple-again", "pine"]) {
+        await chat.draw(row);
+        await chat.tap();
+      }
+      expect(chat.asked.map((search) => new URLSearchParams(search).get("row"))).toEqual([null, null, "pine"]);
+      expect(paneTabs("t-twins")).toHaveLength(2);
+      act(() => closeAllTabs("t-twins"));
+    });
+
     it("a folder this PC won't list says it could not open", async () => {
       const { host, root } = await mount(folder, 404, "t-refused");
       try {
@@ -2176,7 +2290,7 @@ describe("relative file links", () => {
     const file = "C:/Users/홍길동/문서/주간 보고서.docx";
     const missing = () => vi.fn().mockRejectedValue(new Error("That file no longer exists"));
     const invalid = () => vi.fn().mockRejectedValue(new Error("That file path is invalid"));
-    const click = async (ogb: object | undefined, pc: { offline?: boolean; writer?: boolean; locale?: "en" | "ko"; pending?: boolean; link?: string; gives?: (url: string) => Response | undefined } = {}) => {
+    const click = async (ogb: object | undefined, pc: { offline?: boolean; writer?: boolean; locale?: "en" | "ko"; pending?: boolean; link?: string; row?: string; gives?: (url: string) => Response | undefined } = {}) => {
       applyLocale(pc.locale ?? "en");
       if (ogb) Object.defineProperty(window, "ogb", { configurable: true, value: ogb });
       vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
@@ -2186,7 +2300,7 @@ describe("relative file links", () => {
         }
         const given = String(input).includes("&elsewhere=home-pc") ? pc.gives?.(String(input)) : undefined;
         if (given) return given;
-        return new Response(JSON.stringify(pc.writer === false ? { error: "not found" } : { error: "not found", deviceId: "home-pc" }), { status: 404 });
+        return new Response(JSON.stringify(pc.writer === false ? { error: "not found" } : { error: "not found", deviceId: "home-pc", row: pc.row }), { status: 404 });
       }));
       const host = document.createElement("div");
       document.body.append(host);
@@ -2238,6 +2352,18 @@ describe("relative file links", () => {
       // Coming back to the chat, or starting Wink again, asks that PC nothing until its tab is tapped.
       expect(followPane("t1", false, false)).toBe("tools");
       expect(localStorage.getItem(PANE_TABS_KEY) ?? "").not.toContain("elsewhere");
+    });
+
+    it("takes the line that PC's bot wrote along, for a file and for a folder's files", async () => {
+      closeAllTabs("t1");
+      const from = (kind: string, path: string) => `/api/threads/t1/linked-${kind}?path=${encodeURIComponent(path)}`;
+      const urls: string[] = [];
+      const path = "C:/Users/a/site/index.html";
+      await click({ openFile: missing() }, { link: path, row: "m2", gives: () => new Response("x") });
+      expect(lastShown("t1")).toMatchObject({ path, src: `${from("file", path)}&row=m2&elsewhere=home-pc` });
+      const folder = "C:/Users/a/drawings";
+      await click({ openFile: missing() }, { link: folder, row: "m2", gives: (url) => { urls.push(url); return url.includes("linked-folder") ? Response.json({ files: [], more: 0 }) : undefined; } });
+      expect(urls).toEqual([`${from("file", folder)}&row=m2&elsewhere=home-pc`, `${from("folder", folder)}&row=m2&elsewhere=home-pc`]);
     });
 
     it("opens it though the device list still calls that PC off", async () => {

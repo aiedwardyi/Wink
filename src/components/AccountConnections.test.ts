@@ -592,7 +592,7 @@ it("keeps the failure line after an added account rejects its code and its row i
       return { id: "new" };
     }
     if (path === "/api/accounts/new/sign-in/code") { failed = true; state.instances = state.instances.filter((row) => row.instanceId !== "new"); return {}; }
-    if (path === "/api/accounts/new/sign-in") return failed ? { state: "failed" } : { state: "pending", url: "https://example.test/login", inputGeneration: 4 };
+    if (path === "/api/accounts/new/sign-in") return failed ? { state: "failed", error: "code_refused" } : { state: "pending", url: "https://example.test/login", inputGeneration: 4 };
     return {};
   });
   vi.useFakeTimers();
@@ -606,7 +606,7 @@ it("keeps the failure line after an added account rejects its code and its row i
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
   await update();
   expect(host.querySelector('[data-connection-account="new"]')).toBeNull();
-  expect(host.querySelector('[role="alert"]')?.textContent).toBe("Didn't finish. Try again.");
+  expect(host.querySelector('[role="alert"]')?.textContent).toBe("That code didn't work. Sign in again for a new one.");
   expect(buttons("Add Account")[0]!.disabled).toBe(false);
   await act(async () => buttons("Add Account")[0]!.click());
   expect(host.querySelector('[role="alert"]')).toBeNull();

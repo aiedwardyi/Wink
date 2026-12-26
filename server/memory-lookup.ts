@@ -16,9 +16,9 @@ import { DREAMED_FILE } from "./dream-archive.ts";
 import { datesIn, localDay, newestOf, noteKey } from "./memory-desk.ts";
 import { secretLike, userTyping, withoutBlocks } from "./memory-pass.ts";
 import { memoryTopicNames } from "./memory-topics.ts";
-import { heldParts, isRestingFile } from "./note-rest.ts";
+import { heldParts, isRestingFile, toldMark } from "./note-rest.ts";
 import { currentOnly, parseTimeline, PICKS_FILE, shownPicks, startsEntry, type PickEntry } from "./picks.ts";
-import { choicePart, clean, hiddenFromRecall, withoutParticle, words } from "./recall-row.ts";
+import { asksOf, choicePart, clean, hiddenFromRecall, skipped, withoutParticle, words } from "./recall-row.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { appendRotatingLog } from "./rotating-log.ts";
 import { parseJson } from "./schema.ts";
@@ -63,9 +63,7 @@ const DEADLINE_EVERY = 256;
 // a label that names no topic: two rules under it are two rules, never an old and a new value
 const RULE_LABEL = /^(?:always|never|rule|note|important|remember|warning|항상|절대|규칙|주의|참고)$/i;
 
-const STOP = new Set("a an and are as at be but by can could did do does for from had has have how i if in into is it its me my no not of on or our should so than that the their them then there these they this to too us was we were what when where which who why will with would you your ok okay yes yeah please thanks thank hey hi just let lets go some".split(" "));
-const CHAT = new Set("u ur ya im ive id ill youre dont doesnt didnt cant wont isnt arent wasnt werent thats whats hows theres heres lol haha btw pls plz thx ty idk imo tldr cool nice great good sweet sure right really actually maybe probably also still already again now today tomorrow yesterday later soon first next last back way thing things stuff something anything everything nothing one two three more most much many very all any each every both other another same new old big little think thought know knew see saw seen look looks looking looked want wanted need needed needs wait waiting waited mean means meant say said says tell told ask asked asking give gave given get got getting make made making take took taken put use used using try tried trying come came going gone went like lot lots bit kind sort done sent send ready happen happened help".split(" "));
-const skipped = (word: string) => STOP.has(word) || CHAT.has(word);
+const CHOICE_ASK = /\b(?:decisions?|decide[ds]?|agreed|chose|choose|pick(?:ed)?|settled|specs?|remind)\b[^?]*\?|[가-힣][?？]|정했|골랐|알려|적어|써\s*줘|부탁/i;
 // words that make a row a standing rule, on in force beside a newer row under its label
 const STANDING = /(?<![\p{L}\p{N}])(?:never|always|must|do not|don['’]?t|without|only)(?![\p{L}\p{N}])|항상|절대|반드시|금지|마세요|말 것/iu;
 const ORDER = "(?:keep|use|put|store|leave|avoid|make|ensure|send|wrap|pack|check|ask|write|add|call|treat|follow)";
@@ -78,13 +76,15 @@ const yieldLoop = () => new Promise((resolve) => setImmediate(resolve));
 export type NoteFile = { source: string; tier: 0 | 1; text: string; mtime: number; firstLine?: number };
 // order: what decides the newest row of a topic, the date unless the row carries its own entry stamp
 // loaded: the prompt already carries it, line: as that has it; section: which heading of its file it stands under, since two can be called alike
+// label: the words of its own title, asks: the question words among them
 // choice: a whole choice as one row; of: a line of one as a row of its own, and that choice unless the line or its newest words are withheld
-type Piece = { section: number; key: string; ref: string; source: string; tier: 0 | 1; date: string; order: string; topic: string; title: string[]; text: string; tokens: string[]; loaded: boolean; line?: string; choice?: { entry: PickEntry; name: string; fields: string[]; current: string }; of?: ChoiceLine & { row?: Piece } };
+type Piece = { section: number; key: string; ref: string; source: string; tier: 0 | 1; date: string; order: string; topic: string; title: string[]; label: string[]; asks: string[]; text: string; tokens: string[]; loaded: boolean; line?: string; choice?: { entry: PickEntry; name: string; fields: string[]; current: string }; of?: ChoiceLine & { row?: Piece } };
 /** field: the words of the whole line; part: those of them a piece holds. */
 type ChoiceLine = { field: string; part: string };
-/** parts: of a choice, the ones its text sends; within: the choice in less room, and `must` in it whatever the room. */
-export type RecallHit = Piece & { score: number; parts?: string[]; within?: (max: number, must?: readonly ChoiceLine[]) => RecallHit[] };
-type Terms = { list: string[]; groups: string[][] };
+/** parts: of a choice, the ones its text sends; told: with them the session holds its name, its answer and every change; within: the choice in less room, and `must` in it whatever the room. */
+export type RecallHit = Piece & { score: number; parts?: string[]; told?: boolean; within?: (max: number, must?: readonly ChoiceLine[]) => RecallHit[] };
+/** asks: the question words some title holds. They count for such a row and never against another. */
+type Terms = { list: string[]; groups: string[][]; asks: string[]; choice?: boolean };
 
 export interface RecallIndex {
   /** extra: text whose words count only when the notes have them */
@@ -92,8 +92,8 @@ export interface RecallIndex {
   /** false when no row could pass the gate: fewer than two words in the notes, none rare, or too little of the message covered */
   possible(terms: Terms): boolean;
   hits(terms: Terms): RecallHit[];
-  /** The hits that fit the message, whatever the chat holds. */
-  matches(terms: Terms, hits: RecallHit[]): RecallHit[];
+  /** A loose title match can recover a missing answer, never just the options it beat. */
+  matches(terms: Terms, hits: RecallHit[], held?: (row: Piece) => boolean): RecallHit[];
   /** Those of them the chat does not hold. told: the prompt this session holds, for one that does not hold today's; marks: the choices it was told since; rows: what recall sent it */
   gate(terms: Terms, hits: RecallHit[], told?: string, marks?: ReadonlySet<string>, rows?: ReadonlySet<string>): RecallHit[];
   /** The same notes with every line of a choice as a row of its own, the way 1.0.355 searched them; this index when there is no choice. */
@@ -166,9 +166,10 @@ function choiceRow(entry: PickEntry, tier: 0 | 1): Piece[] | undefined {
   const fields = [...new Set([name && clean(picked), ...[...tweaks.map((tweak) => tweak.said).reverse(), said, asked, ...(over.length ? [`Over: ${over.join("; ")}`] : []), picture?.caption ?? "", ...files, ...extra].map(choicePart)])].filter(Boolean);
   const text = [name, fields.join(" | ")].filter(Boolean).join(": ");
   const tokens = words(text);
+  const label = words(name);
   const topic = `${PICKS_SOURCE}\0${id} ${key}`;
   const date = (tweaks.at(-1)?.at ?? id).slice(0, 10);
-  return [{ section: 0, key: `${topic}\0${tweaks.length}`, ref: `${PICKS_SOURCE}:${id}`, source: PICKS_SOURCE, tier, date, order: date, topic, title: tokens, text, tokens, loaded: false, choice: { entry, name, fields, current } }];
+  return [{ section: 0, key: `${topic}\0${tweaks.length}`, ref: `${PICKS_SOURCE}:${id}`, source: PICKS_SOURCE, tier, date, order: date, topic, title: tokens, label, asks: asksOf(label), text, tokens, loaded: false, choice: { entry, name, fields, current } }];
 }
 
 const promptLines = (text: string): ReadonlySet<string> => new Set(text.split("\n").map((line) => line.trim()));
@@ -222,7 +223,8 @@ function sentChoice(hit: RecallHit, { entry, name, fields, current }: NonNullabl
     texts.push(`${label(field)}${part}${part !== field && field.startsWith(part) ? " ..." : ""}`);
     parts.push(part);
   }
-  return texts.length && (must.length || used <= max) ? [{ ...hit, text: [head, texts.join(" | ")].filter(Boolean).join(": "), parts }] : [];
+  const told = name !== "" && [entry.picked, ...entry.tweaks.map(({ said }) => said)].map(choicePart).every((part) => part && (parts.includes(part) || has(part)));
+  return texts.length && (must.length || used <= max) ? [{ ...hit, text: [head, texts.join(" | ")].filter(Boolean).join(": "), parts, told }] : [];
 }
 
 async function piecesOfFile(file: NoteFile, inPrompt: ReadonlySet<string>): Promise<Piece[][]> {
@@ -243,7 +245,7 @@ async function piecesOfFile(file: NoteFile, inPrompt: ReadonlySet<string>): Prom
       const text = clean(line);
       const key = `${file.source}\0${text.slice(0, 80)}`;
       const date = rowDate(text, file.mtime);
-      rows.push([{ section, key, ref: `${file.source}:${at + (file.firstLine ?? 1)}`, source: file.source, tier: file.tier, date, order: date, topic: key, title: heading, loaded: inPrompt.has(line), line, text, tokens: heading }]);
+      rows.push([{ section, key, ref: `${file.source}:${at + (file.firstLine ?? 1)}`, source: file.source, tier: file.tier, date, order: date, topic: key, title: heading, label: [], asks: [], loaded: inPrompt.has(line), line, text, tokens: heading }]);
       return;
     }
     // a hidden done-log line still decides its ask's state, so Wink's own head of it stays: state, time and ask, never the ref or the quote
@@ -271,6 +273,8 @@ async function piecesOfFile(file: NoteFile, inPrompt: ReadonlySet<string>): Prom
       order: stamp ? `${stamp[1]} ${stamp[2]} ${String(at).padStart(7, "0")}` : date,
       topic: label.length ? `${scope}\0${label.join(" ")}` : key,
       title: table ? cell : [...cell, ...heading],
+      label,
+      asks: asksOf(label),
       loaded: inPrompt.has(line),
       line,
     };
@@ -412,11 +416,11 @@ export async function buildRecallIndex(files: NoteFile[], inPrompt: ReadonlySet<
 async function indexRows(rows: Piece[][], inPrompt: ReadonlySet<string>, picks: ReadonlySet<string>, lines?: RecallIndex): Promise<RecallIndex> {
   const pieces = rows.flat();
   const db = new DatabaseSync(":memory:");
-  db.exec("CREATE VIRTUAL TABLE notes USING fts5(text, tokenize='porter unicode61')");
-  const insert = db.prepare("INSERT INTO notes(rowid, text) VALUES (?, ?)");
+  db.exec("CREATE VIRTUAL TABLE notes USING fts5(text, asks, tokenize='porter unicode61')");
+  const insert = db.prepare("INSERT INTO notes(rowid, text, asks) VALUES (?, ?, ?)");
   db.exec("BEGIN");
   for (const [index, piece] of pieces.entries()) {
-    insert.run(index + 1, piece.text);
+    insert.run(index + 1, piece.text, piece.asks.join(" "));
     if ((index + 1) % YIELD_EVERY === 0) await yieldLoop();
   }
   db.exec("COMMIT");
@@ -426,9 +430,11 @@ async function indexRows(rows: Piece[][], inPrompt: ReadonlySet<string>, picks: 
   const documents = new Map<string, number>();
   const postings = new Map<string, number[]>();
   const titled = new Map<string, number[]>();
+  const asking = new Map<string, number>();
   let at = 0;
   for (const row of rows) {
     const first = at;
+    for (const ask of row[0]?.asks ?? []) asking.set(ask, (asking.get(ask) ?? 0) + 1);
     for (const piece of row) {
       for (const token of piece.tokens) {
         const list = postings.get(token);
@@ -455,10 +461,16 @@ async function indexRows(rows: Piece[][], inPrompt: ReadonlySet<string>, picks: 
     if (list) list.push(word);
     else byNoun.set(noun, [word]);
   }
+  const korean = /^[가-힣]{2,}$/;
+  const names = lines ? [...new Set(pieces.flatMap(({ choice }) => choice ? words(choice.name) : []))].filter((word) => korean.test(word)).sort((a, b) => b.length - a.length) : [];
+  const knownEnding = (rest: string) => documents.has(withoutParticle(rest)) || /^(?:엔|용|용으로)$/.test(rest);
   // the noun with every particle the notes give it; a word that takes particles itself (고양이는) is a noun, never a shorter one's form
   const kin = (term: string): string[] => {
     const noun = byNoun.has(term) ? term : withoutParticle(term);
-    return [noun, ...(byNoun.get(noun) ?? []).filter((word) => !byNoun.has(word))].filter((word) => word !== term && documents.has(word));
+    const forms = [noun, ...(byNoun.get(noun) ?? []).filter((word) => !byNoun.has(word))].filter((word) => word !== term && documents.has(word));
+    if (!names.length || forms.length || documents.has(term) || !korean.test(noun)) return forms;
+    for (const word of names) if (term.startsWith(word) && knownEnding(term.slice(word.length))) return [word];
+    return [];
   };
   const total = rows.length;
   const maxIdf = Math.log(1 + (total + 0.5) / 0.5);
@@ -506,6 +518,25 @@ async function indexRows(rows: Piece[][], inPrompt: ReadonlySet<string>, picks: 
   const matched = new WeakMap<Terms, Map<string, number>>();
   const known = (groups: string[][]) => groups.map((group) => group.filter((option) => documents.has(option)));
   const weight = (options: string[]) => (options.length ? Math.max(...options.map(idf)) : maxIdf);
+  const titleOf = (hit: Piece) => new Set(hit.label.filter((word) => !skipped(word)));
+  /** The rarity of a question word the title shares with the message, once the title holds all else the message names or has one other word itself; else 0. */
+  const askWeight = ({ asks, groups }: Terms, found: ReadonlyMap<string, number>, hit: Piece) => {
+    const same = hit.asks.filter((ask) => asks.includes(ask));
+    const named = same.length && hit.label.reduce((mask, word) => mask | (found.get(word) ?? 0), 0);
+    return named && (titleOf(hit).size === 1 || bits(named) === groups.length) ? Math.max(...same.map((ask) => idfOf(asking.get(ask)!))) : 0;
+  };
+  // Unknown words count against coverage unless the question names the choice by distinct title words.
+  const coverage = (terms: Terms, groups: string[][], held?: (row: Piece) => boolean) => {
+    const whole = groups.reduce((sum, group) => sum + weight(group), 0);
+    const present = groups.reduce((sum, group) => sum + (group.length ? weight(group) : 0), 0);
+    return (cover: number, hit: Piece, asked: number) => {
+      if (cover / whole >= MIN_COVER) return true;
+      if (!terms.choice || !hit.choice || cover / present < MIN_COVER || held?.(hit)) return false;
+      const title = titleOf(hit);
+      const found = new Set(groups.map((group) => group.find((word) => title.has(word))).filter((word) => word !== undefined));
+      return found.size + Number(asked > 0) >= 2 && (found.size === title.size || [...found].some((word) => /[가-힣]/.test(word)));
+    };
+  };
 
   const repair = (term: string, expired?: () => boolean): string[] => {
     if (term.length < 4 || documents.has(term)) return [term];
@@ -542,14 +573,14 @@ async function indexRows(rows: Piece[][], inPrompt: ReadonlySet<string>, picks: 
       }
       const base = [...new Set([...all, ...known].filter((word) => !skipped(word) && !parts.has(word) && !/^\d+$/.test(word) && word.length <= MAX_WORD))];
       const list = [...base, ...joined].sort((a, b) => idf(b) - idf(a)).slice(0, MAX_TERMS);
-      return { list, groups: list.map((term) => [...new Set([...repair(term, expired), ...kin(term)])]) };
+      return { list, groups: list.map((term) => [...new Set([...repair(term, expired), ...kin(term)])]), asks: asksOf(all).filter((ask) => asking.has(ask)), choice: !!lines && CHOICE_ASK.test(query) };
     },
     possible(terms) {
-      const { list, groups } = terms;
+      const { groups, asks } = terms;
       const inNotes = known(groups);
       const found = inNotes.filter((options) => options.length);
-      const whole = inNotes.reduce((sum, options) => sum + weight(options), 0);
-      if (!(list.length >= 2 && found.length >= 2 && found.some((options) => weight(options) >= rareBar) && found.reduce((sum, options) => sum + weight(options), 0) / whole >= MIN_COVER)) return false;
+      if (!found.length || found.length + asks.length < 2 || !(asks.length || found.some((options) => weight(options) >= rareBar))) return false;
+      const enough = coverage(terms, inNotes);
       // every gate rule but nearness, checked on each piece from the postings, so a turn no piece could pass skips the search
       const tokens = groupBits(inNotes);
       matched.set(terms, tokens);
@@ -561,22 +592,21 @@ async function indexRows(rows: Piece[][], inPrompt: ReadonlySet<string>, picks: 
       for (const [token, mask] of tokens) for (const at of postings.get(token) ?? []) masks.set(at, (masks.get(at) ?? 0) | mask);
       const inTitle = new Set([...tokens.keys()].flatMap((token) => titled.get(token) ?? []));
       return [...masks].some(([at, mask]) => {
-        if (!inTitle.has(at) || bits(mask) < 2) return false;
+        const asked = askWeight(terms, tokens, pieces[at]!);
+        if (!inTitle.has(at) || bits(mask) + Number(asked > 0) < 2) return false;
         const groups = weights.flatMap((value, group) => (mask & (1 << group) ? [value] : []));
-        return groups.some((value) => value >= rareBar) && groups.reduce((sum, value) => sum + value, 0) / whole >= MIN_COVER;
+        return [asked, ...groups].some((value) => value >= rareBar) && enough(groups.reduce((sum, value) => sum + value, 0), pieces[at]!, asked);
       });
     },
-    hits({ groups }) {
-      const match = [...new Set(groups.flat())].map((term) => `"${term}"`).join(" OR ");
+    hits({ groups, asks }) {
+      const match = [...[...new Set(groups.flat())].map((term) => `"${term}"`), ...asks.map((ask) => `asks : "${ask}"`)].join(" OR ");
       if (!match) return [];
       // SAFETY: the SELECT above names exactly these two columns.
       return (search.all(match) as Array<{ id: number; score: number }>).map((hit) => ({ ...pieces[hit.id - 1]!, score: hit.score }));
     },
-    matches(terms, hits) {
-      const { list, groups } = terms;
-      if (list.length < 2) return [];
-      const inNotes = known(groups);
-      const whole = inNotes.reduce((sum, options) => sum + weight(options), 0);
+    matches(terms, hits, held) {
+      const inNotes = known(terms.groups);
+      const enough = coverage(terms, inNotes, held);
       const weights = inNotes.map(weight);
       const found = matched.get(terms) ?? groupBits(inNotes);
       return hits.filter((hit) => {
@@ -588,8 +618,9 @@ async function indexRows(rows: Piece[][], inPrompt: ReadonlySet<string>, picks: 
         }
         const positions = at.filter((list) => list.length);
         const cover = at.reduce((sum, list, group) => sum + (list.length ? weights[group]! : 0), 0);
-        const rare = at.some((list, group) => list.length && weights[group]! >= rareBar);
-        return positions.length >= 2 && rare && cover / whole >= MIN_COVER && (hasNearPair(positions) || (hit.choice !== undefined && at.every((list) => list.length)));
+        const asked = askWeight(terms, found, hit);
+        const rare = asked >= rareBar || at.some((list, group) => list.length && weights[group]! >= rareBar);
+        return positions.length + Number(asked > 0) >= 2 && rare && enough(cover, hit, asked) && (asked > 0 || hasNearPair(positions) || (hit.choice !== undefined && at.every((list) => list.length)));
       });
     },
     gate(terms, hits, told, marks = new Set(), rows = new Set()) {
@@ -603,7 +634,8 @@ async function indexRows(rows: Piece[][], inPrompt: ReadonlySet<string>, picks: 
         const has = (field: string, part = field) => (newest || field !== row.choice!.current) && [field, part].some((each) => held.parts.has(each) || rows.has(partRow(row.topic, each)));
         return { has, within: (max: number, must?: readonly ChoiceLine[]) => sentChoice({ ...row, score }, row.choice!, newest, has, asked, max, must) };
       };
-      return index.matches(terms, hits).flatMap((hit) => {
+      const current = (row: Piece) => rows.has(row.key) || heldParts(row.choice!.entry, shown, marks, picks).newest;
+      return index.matches(terms, hits, current).flatMap((hit) => {
         if (hit.line !== undefined && loaded.has(hit.line)) {
           const held = new Set(words(hit.line));
           if (hit.tokens.every((token) => !found.has(token) || held.has(token))) return [];
@@ -651,8 +683,8 @@ export interface MemoryLookup {
   ready(botId: string): Promise<void> | undefined;
   /** The recall note for a typed turn, or nothing. No I/O and no build. told: the prompt a running session holds; marks: the choices it was told since, by the return notice of this turn too. */
   take(botId: string, threadId: string, cursor: unknown, text: string, told?: string, marks?: readonly string[]): string[];
-  /** The provider took the last take's turn, so its rows now count as shown. */
-  accepted(botId: string, threadId: string): void;
+  /** The provider took the last take's turn, so its rows now count as shown. Gives the marks of the choices the session now holds whole. */
+  accepted(botId: string, threadId: string): string[];
   /** The last take never reached the provider, so its rows are still unseen. */
   release(botId: string, threadId: string): void;
   settled(botId: string, threadId: string, cursor: unknown): Promise<void>;
@@ -810,8 +842,9 @@ export function createMemoryLookup(deps: MemoryLookupDeps): MemoryLookup {
   const building = new Map<string, Promise<void>>();
   const owed = new Set<string>();
   // rows: what a session was sent; lines: the rows 1.0.355 would have sent it by now
-  const shown = new Map<string, { cursor: string; rows: Set<string>; lines: Set<string> }>();
-  const pending = new Map<string, { session: string; rows: string[]; lines: string[] }>();
+  const shown = new Map<string, { cursor: string; rows: Set<string> }>();
+  const counted = new Map<string, { cursor: string; rows: Set<string> }>();
+  const pending = new Map<string, { session: string; rows: string[]; lines: string[]; told: string[] }>();
   const markKey = (botId: string, threadId: string) => `${botId}\0${threadId}`;
 
   const loadFlags = async () => {
@@ -900,18 +933,20 @@ export function createMemoryLookup(deps: MemoryLookupDeps): MemoryLookup {
   // another session's count stays until this one was sent a row: a send can still be dropped, and the chat go on in the other
   const sessionMark = (botId: string, threadId: string, cursor: string) => {
     const mark = shown.get(markKey(botId, threadId));
-    return mark?.cursor === cursor ? mark : { cursor, rows: new Set<string>(), lines: new Set<string>() };
+    return mark?.cursor === cursor ? mark : { cursor, rows: new Set<string>() };
   };
 
-  const commit = (botId: string, threadId: string) => {
+  const commit = (botId: string, threadId: string): string[] => {
     const key = markKey(botId, threadId);
     const staged = pending.get(key);
     pending.delete(key);
-    if (!staged) return;
+    if (!staged) return [];
+    for (const line of staged.lines) counted.get(key)!.rows.add(line);
+    if (!staged.rows.length) return [];
     const mark = sessionMark(botId, threadId, staged.session);
     for (const row of staged.rows) mark.rows.add(row);
-    for (const line of staged.lines) mark.lines.add(line);
     shown.set(key, mark);
+    return staged.told;
   };
 
   const logged = (hits: RecallHit[]) => hits.map((hit) => ({ row: hit.ref, score: Number(hit.score.toFixed(3)) }));
@@ -957,7 +992,10 @@ export function createMemoryLookup(deps: MemoryLookupDeps): MemoryLookup {
     if (!first) return [];
     const fit = lines.matches(first.terms, first.hits);
     // the two rows 1.0.355 would send now, by its own count, go before any other the chat does not hold, so a bot never gets less than it gave
-    const theirs = ranked(fit, mark.lines).slice(0, MAX_ROWS);
+    const key = markKey(botId, threadId);
+    const count = counted.get(key);
+    const theirs = ranked(fit, count?.cursor === session ? count.rows : new Set()).slice(0, MAX_ROWS);
+    if (theirs.length && count?.cursor !== session) counted.set(key, { cursor: session, rows: new Set() });
     const open = lines.gate(first.terms, fit, told, returned, mark.rows).filter((hit) => hit.of || !mark.rows.has(partRow(hit.topic, hit.text)));
     const owed = open.filter((hit) => theirs.some((each) => each.ref === hit.ref && each.text === hit.text));
     const best = [...owed, ...ranked(open.filter((hit) => !owed.includes(hit)), new Set())].slice(0, MAX_ROWS);
@@ -994,10 +1032,11 @@ export function createMemoryLookup(deps: MemoryLookupDeps): MemoryLookup {
       if (must[0]!.field !== current && fields.includes(current)) must.unshift({ field: current, part: startOf(current) });
       picked.push(line.within!(0, must)[0]!);
     }
-    if (picked.length || theirs.length) pending.set(markKey(botId, threadId), {
+    if (picked.length || theirs.length) pending.set(key, {
       session,
       rows: picked.flatMap((hit) => [...(hit.choice && !hit.parts!.some((part) => part === hit.choice!.current || part === startOf(hit.choice!.current)) ? [] : [hit.key]), ...(hit.parts ?? [hit.text]).map((part) => partRow(hit.topic, part))]),
       lines: theirs.map((hit) => hit.key),
+      told: picked.flatMap((hit) => (hit.told ? [toldMark(hit.choice!.entry)] : [])),
     });
     if (!picked.length) {
       if (entry.reason === "no-match" && (fit.length || passed.length)) entry.reason = "shown";
@@ -1043,8 +1082,7 @@ export function createMemoryLookup(deps: MemoryLookupDeps): MemoryLookup {
       const key = markKey(botId, threadId);
       commit(botId, threadId);
       // a fresh session has a cursor only once the turn that carried the lines ran
-      const mark = shown.get(key);
-      if (mark?.cursor === "") mark.cursor = cursorKey(cursor);
+      for (const mark of [shown.get(key), counted.get(key)]) if (mark?.cursor === "") mark.cursor = cursorKey(cursor);
       return refresh(botId, true);
     },
   };

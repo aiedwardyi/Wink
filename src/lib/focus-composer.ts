@@ -132,6 +132,11 @@ export function focusComposerIfAllowed(doc: Document, options: FocusComposerOpti
     focusComposer(doc, options.composer);
 }
 
+/** Typing goes on in the box after a send or a correction given up. Only in that same moment, so wherever the person goes next keeps the cursor. */
+export function focusComposerOnSend(composer: HTMLTextAreaElement | null, doc: Document = document): boolean {
+  return !composerNeedsTap(doc) && (doc.getSelection()?.isCollapsed ?? true) && focusComposer(doc, composer);
+}
+
 let scheduledFrame: number | null = null;
 
 export function focusComposerOnActivation(options: FocusComposerOptions = {}): void {

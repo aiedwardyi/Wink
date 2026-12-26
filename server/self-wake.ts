@@ -1,10 +1,8 @@
 import type { Routine, RoutineManager, RoutineRun } from "./routines.ts";
 
-export const WAKE_MAX_PENDING = 10;
-const WAKE_NOTE_MAX = 500;
+const WAKE_NOTE_MAX = 20_000;
 export const WAKE_LATE_MS = 2 * 60_000;
 const MIN_AHEAD_MS = 60_000;
-const MAX_AHEAD_MS = 7 * 24 * 60 * 60_000;
 const RFC3339_WITH_OFFSET = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/i;
 
 function localTime(at: number): string {
@@ -37,15 +35,12 @@ export function setWake(
   const raw = typeof input.at === "string" ? input.at.trim() : "";
   const at = parseAt(raw);
   if (!Number.isFinite(at)) return { ok: false, error: "at must be an RFC3339 time with an offset, like 2026-11-14T03:45:00+09:00." };
-  if (at - now < MIN_AHEAD_MS || at - now > MAX_AHEAD_MS) {
-    return { ok: false, error: `at must be between 1 minute and 7 days from now (now is ${new Date(now).toISOString()}).` };
+  if (at - now < MIN_AHEAD_MS) {
+    return { ok: false, error: `at must be at least 1 minute from now (now is ${new Date(now).toISOString()}).` };
   }
   const note = typeof input.note === "string" ? input.note.trim() : "";
   if (!note) return { ok: false, error: "Give the wake a note: what to pick up when it rings." };
   if (note.length > WAKE_NOTE_MAX) return { ok: false, error: `Keep the note to ${WAKE_NOTE_MAX} characters.` };
-  if (pendingWakes(routines, input.botId).length >= WAKE_MAX_PENDING) {
-    return { ok: false, error: `You already have ${WAKE_MAX_PENDING} pending wakes. Cancel one first.` };
-  }
   const routine = routines.create(
     { name: "Wake", prompt: note, botId: input.botId, schedule: { type: "once", at } },
     undefined,

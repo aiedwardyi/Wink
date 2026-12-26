@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { botDraftId } from "@/lib/drafts";
 import { StoreProvider, type Bot } from "@/state/store";
 
 import { Composer } from "./Composer";
@@ -39,7 +40,7 @@ afterEach(async () => {
   localStorage.clear();
 });
 
-async function mount() {
+async function mount({ images = true, picture }: { images?: boolean; picture?: Promise<string | void> } = {}) {
   const sent: string[] = [];
   const uploads: string[] = [];
   vi.stubGlobal("EventSource", FakeEventSource);
@@ -47,11 +48,11 @@ async function mount() {
     const path = String(url);
     if (path === "/api/bots?messages=200") return Response.json({ bots: [bot], groups: [], computerControl: {} });
     if (path === "/api/attachments") {
-      const name = decodeURIComponent(new Headers(init?.headers).get("x-attachment-name") ?? "");
+      const name = decodeURIComponent(new Headers(init?.headers).get("x-attachment-name") ?? "") || (await new Response(init?.body).text());
       uploads.push(name);
-      return Response.json({ path: `C:\\att\\${name}`, name, mime: "text/plain", bytes: 1 });
+      return Response.json({ path: (await picture) ?? `C:\\att\\${name}`, name, mime: "text/plain", bytes: 1 });
     }
-    if (path === "/api/instances") return Response.json({ instances: [{ instanceId: "inst", capabilities: { images: true } }] });
+    if (path === "/api/instances") return Response.json({ instances: [{ instanceId: "inst", capabilities: { images } }] });
     if (init?.method === "POST" && path.endsWith("/messages")) {
       sent.push(JSON.parse(String(init.body)).text);
       return Response.json({ ok: true, threadId: bot.threadId }, { status: 202 });
@@ -71,11 +72,12 @@ async function mount() {
     FakeEventSource.last!.onmessage!({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "c1" }), lastEventId: "" });
   });
   const box = host.querySelector("textarea")!;
+  const removes = () => [...host.querySelectorAll<HTMLElement>('[data-attachment-tray] button[aria-label^="Remove"]')];
   return {
-    pick: (picked: File) =>
+    pick: (...picked: File[]) =>
       act(async () => {
         const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
-        Object.defineProperty(input, "files", { value: [picked], configurable: true });
+        Object.defineProperty(input, "files", { value: picked, configurable: true });
         input.dispatchEvent(new Event("change", { bubbles: true }));
       }),
     drop: (picked: File) =>
@@ -102,16 +104,28 @@ async function mount() {
       }),
     display: () =>
       act(async () => host.querySelector('[aria-label="Display pasted text in chat box"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true }))),
+    chips: () => removes().map((remove) => remove.parentElement!.title.split("\\").at(-1)),
+    remove: () => act(async () => removes()[0]!.click()),
     send: () =>
       act(async () => box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true }))),
   };
 }
 
+const onDisk = ({ name }: File) => `C:\\pics\\${name}`;
+const ready = () => vi.waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/instances", expect.anything()));
+
 describe("a picture still being prepared", () => {
+  it("takes the cursor after a drop in a browser without checkVisibility", async () => {
+    const ui = await mount();
+    Object.assign(ui.box, { checkVisibility: undefined });
+    await ui.drop(new File(["x"], "notes.txt", { type: "text/plain" }));
+    await vi.waitFor(() => expect(document.activeElement).toBe(ui.box));
+  });
+
   it.each(["pick", "drop"] as const)("holds Send until its chip is in the box: %s", async (intake) => {
     vi.stubGlobal("ogb", { getPathForFile: () => "C:\\pics\\big.png" });
     const ui = await mount();
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/instances", expect.anything()));
+    await ready();
     await ui.type("describe this");
     await ui[intake](new File([new Uint8Array(6 * 1024 * 1024)], "big.png", { type: "image/png" }));
     await ui.send();
@@ -121,5 +135,109 @@ describe("a picture still being prepared", () => {
     await ui.send();
     await vi.waitFor(() => expect(ui.sent).toEqual([expect.stringContaining('describe this\n\n<attached-image path="C:\\att\\small.png" />')]));
     expect(ui.sent[0]).toContain('name="big.png"');
+  });
+
+  it("comes into the box open now when the chat was left meanwhile", async () => {
+    vi.stubGlobal("ogb", { getPathForFile: onDisk });
+    const ui = await mount();
+    await ready();
+    await ui.pick(new File([new Uint8Array(6 * 1024 * 1024)], "big.png", { type: "image/png" }));
+    await unmount!();
+    const back = await mount();
+    await ready();
+    await back.pick(new File(["notes"], "plan.pdf", { type: "application/pdf" }));
+    await act(async () => shrink.done("C:\\att\\small.png"));
+    expect(back.chips()).toEqual(["plan.pdf", "big.png"]);
+    await unmount!();
+    expect((await mount()).chips()).toEqual(["plan.pdf", "big.png"]);
+  });
+});
+
+describe("a picture picked for an AI that opens it as a file", () => {
+  const COPY = "C:\\data\\attachments\\whole.png";
+  const SENT = `describe this\n\n<attached-file path="C:\\pics\\cat.png" name="cat.png" size="7" type="image/png" preview="${COPY}" />`;
+  const pickCat = async () => {
+    let saved!: (path: string) => void;
+    vi.stubGlobal("ogb", { getPathForFile: onDisk });
+    const ui = await mount({ images: false, picture: new Promise((resolve) => (saved = resolve)) });
+    await ready();
+    await ui.type("describe this");
+    await ui.pick(new File(["picture"], "cat.png", { type: "image/png" }));
+    return { ...ui, saved: () => act(async () => saved(COPY)) };
+  };
+  const reopen = async () => {
+    await unmount!();
+    const back = await mount({ images: false });
+    await ready();
+    return back;
+  };
+
+  it("shows in the box at once, and Send takes along the copy for the person's other PCs", async () => {
+    const ui = await pickCat();
+    expect(ui.host.querySelector('[data-attachment-tray] img[alt="cat.png"]')).not.toBeNull();
+    await ui.send();
+    expect(ui.sent).toEqual([]);
+    await ui.saved();
+    await ui.send();
+    await vi.waitFor(() => expect(ui.sent).toEqual([SENT]));
+  });
+
+  it("gets its own copy when two are picked, one after the other", async () => {
+    let saved!: () => void;
+    vi.stubGlobal("ogb", { getPathForFile: onDisk });
+    const ui = await mount({ images: false, picture: new Promise((resolve) => (saved = resolve)) });
+    await ready();
+    await ui.pick(...["cat.png", "dog.png"].map((name) => new File([name], name, { type: "image/png" })));
+    expect(ui.uploads).toEqual(["cat.png"]);
+    await act(async () => saved());
+    await vi.waitFor(() => expect(ui.uploads).toEqual(["cat.png", "dog.png"]));
+    await vi.waitFor(async () => {
+      await ui.send();
+      expect(ui.sent).toHaveLength(1);
+    });
+    expect([...ui.sent[0]!.matchAll(/ name="(.*?)".* preview="(.*?)"/g)].map(([, name, copy]) => [name, copy])).toEqual([["cat.png", "C:\\att\\cat.png"], ["dog.png", "C:\\att\\dog.png"]]);
+  });
+
+  it.each(["still away", "back"])("gets its copy also when the chat was left, with the person %s", async (where) => {
+    const ui = await pickCat();
+    if (where === "still away") {
+      await unmount!();
+      await ui.saved();
+    }
+    const back = await reopen();
+    if (where === "back") {
+      await back.send();
+      expect(back.sent).toEqual([]);
+      await ui.saved();
+    }
+    await back.send();
+    await vi.waitFor(() => expect(back.sent).toEqual([SENT]));
+  });
+
+  it("leaves the words of this window when another one typed over the stored ones", async () => {
+    const ui = await pickCat();
+    const back = await reopen();
+    await back.type("typed here");
+    localStorage.setItem("omb-drafts", JSON.stringify({ [botDraftId(bot.id, bot.threadId)]: "typed in the other window" }));
+    await ui.saved();
+    expect(back.box.value).toBe("typed here");
+    await back.send();
+    await vi.waitFor(() => expect(back.sent).toEqual([SENT.replace("describe this", "typed here")]));
+  });
+
+  it.each(["taken out", "replaced"])("stays gone once it was %s, also when its copy comes later", async (how) => {
+    const ui = await pickCat();
+    const back = await reopen();
+    await back.remove();
+    await back.type("something else");
+    if (how === "replaced") await back.pick(new File(["plan"], "plan.pdf", { type: "application/pdf" }));
+    const left = how === "replaced" ? ["plan.pdf"] : [];
+    await ui.saved();
+    expect(back.chips()).toEqual(left);
+    const later = await reopen();
+    expect(later.chips()).toEqual(left);
+    await later.send();
+    await vi.waitFor(() => expect(later.sent).toHaveLength(1));
+    expect(later.sent[0]).not.toContain("cat.png");
   });
 });

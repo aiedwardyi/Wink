@@ -5,14 +5,15 @@ import { join } from "node:path";
 
 import { readAttachment } from "./attachments.ts";
 import { EVENTS_DIR, NATIVE_DIR, type AppConfig } from "./config.ts";
-import { paneNoteText } from "./context-compaction.ts";
+import { cardQuestion, paneNoteText } from "./context-compaction.ts";
 import type { ProviderInstance, RequestOutcome } from "./contracts.ts";
 import { json, readBody } from "./http-helpers.ts";
-import { coldLoad, coldMediaPath, coldMessagePage, coldPageBefore, findInChat, findInChats, hitKey } from "./cold-thread.ts";
+import { coldLoad, coldMediaPath, coldMessagePage, coldPageBefore, coldRoomPage, findInChat, findInChats, hitKey } from "./cold-thread.ts";
 import { createMediaIndex } from "./media-index.ts";
 import { searchHaystack, searchSnippet, type SearchHit } from "./message-db.ts";
 import { resolvePeerComms, type ApprovalBus } from "./peer-approval.ts";
 import { serveRoomFile } from "./rooms/files.ts";
+import { screenRow } from "./rooms/mirror.ts";
 import type { BotRecord, Message, Store } from "./store.ts";
 import { readThreadEvents } from "./thread-events.ts";
 import type { createThreadSyncV2Gate } from "./thread-sync-v2-gate.ts";
@@ -105,22 +106,23 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
         const head = store.loaded(threadId) ? store.activeLeaf(threadId) : store.findHead(threadId);
         if (around || !head) await pull;
       }
-      if (around) {
-        if (owner()?.id !== chat.id) return json(res, 404, { error: "no such conversation" });
-        const window = messageWindow(threadId, around, limit ?? DEFAULT_PAGE);
-        if (!window) return json(res, 404, { error: "no such message" });
-        return json(res, 200, window);
-      }
       // an unloaded chat pages off disk: loading a 234k-row chat for one page held this answer 5-7 s
       const count = (limit ?? DEFAULT_PAGE) * pages;
       const missing = url.searchParams.get("from");
-      const from = store.groupByThread(threadId) ? null : before ? missing : true;
+      const group = store.groupByThread(threadId);
+      const from = group ? null : before ? missing : true;
       const cold = store.loaded(threadId) ? null
+        : group && !group.hosted ? await coldRoomPage(store, threadId, count, { before, around })
+        : around ? null
         : v2 || !before ? await coldMessagePage(store, threadId, before, count, from)
         : await coldPageBefore(store, threadId, before, count, from);
       if (owner()?.id !== chat.id) return json(res, 404, { error: "no such conversation" });
       if (cold === "missing") return json(res, 404, { error: "no such message" });
       if (cold) return json(res, 200, { messages: cold.messages.map(slimChatRow(threadId)), lines: cold.lines?.map(slimChatRow(threadId)), hasMore: cold.hasMore });
+      if (around) {
+        const window = messageWindow(threadId, around, count);
+        return window ? json(res, 200, window) : json(res, 404, { error: "no such message" });
+      }
       const rows = store.messagesFor(threadId);
       if (!rows.length && store.oldFileWaits(threadId)) return json(res, 500, { error: "Could not read chat history." });
       // An unknown cursor must not silently answer with the newest page -
@@ -145,7 +147,10 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       if (threadSyncGate.enabled) await pullSyncedThread(threadId);
       else pullSyncedThread(threadId);
       // the side pane asks ahead as a long chat opens: a whole-chat read here held every other request, and a load evicted the chat in use
-      mediaIndex ??= createMediaIndex(store, (id) => coldMediaPath(store, id));
+      mediaIndex ??= createMediaIndex(store, async (id) => {
+        const rows = await coldMediaPath(store, id);
+        return store.groupByThread(id)?.hosted ? rows.map(screenRow) : rows;
+      });
       return json(res, 200, await mediaIndex(threadId, url.searchParams.get("v")));
     },
     messageImage: async (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray) => {
@@ -170,6 +175,7 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       res.writeHead(200, {
         "content-type": attachment?.mime ?? message?.mime ?? "image/png",
         "content-length": String(bytes.byteLength),
+        "x-content-type-options": "nosniff",
         // a settled message's image never changes
         "cache-control": "private, max-age=31536000, immutable",
       });
@@ -267,13 +273,17 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       const userName = cfg.profile?.name?.trim() || "User";
       const lines: string[] = [`# ${title}`, ""];
       for (const msg of messages) {
-        const who = msg.role === "user" ? userName : (msg.from?.name ?? bot?.name ?? "Bot");
+        // a user row is not always the host's: a group member or another bot may have written it
+        const who = msg.author?.kind === "person" ? msg.author.name : msg.from?.name ?? (msg.role === "user" ? userName : bot?.name ?? "Bot");
         if (msg.kind === "text" && msg.text) lines.push(`**${who}:**`, "", msg.text, "");
         else if (msg.kind === "activity" && msg.tool) lines.push(`> ${msg.tool.name}`, "");
         else if (msg.kind === "note" && msg.text) lines.push(paneNoteText(msg.text), "");
         else if (msg.kind === "screen") lines.push("> [screen capture]", "");
         else if (msg.kind === "options" && msg.card) {
-          lines.push(`> ${msg.card.title}${msg.card.answered ? ` - answered: ${msg.card.answered}` : ""}`, "");
+          const { card } = msg;
+          const asked = card.tool ? `${card.title}: ${card.subtitle}` : cardQuestion(card);
+          const answer = card.answered === "answer" && card.answerText || card.answered;
+          lines.push(...`${asked}${answer ? ` - answered: ${answer}` : ""}`.split(/\r?\n/).map((line) => `> ${line}`), "");
         }
       }
       res.writeHead(200, {
@@ -298,7 +308,7 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       const behavior = requestBehavior(body.behavior);
       if (!behavior) return json(res, 400, { error: "behavior must be allow, deny, or answer" });
       const requestId = String(body.requestId);
-      const routineCard = store.messagesFor(threadId).find(
+      const routineCard = store.optionRows(threadId).find(
         (message) => message.card?.requestId === requestId && message.card.routineRequest,
       );
       if (routineCard?.card?.routineRequest) {
@@ -328,7 +338,7 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       // to the member that raised it, and answer even when that member is gone:
       // answerRequest closes an unreachable card, and a pending approval owns
       // the composer, so a dead end here locks the room for good.
-      const pending = store.messagesFor(threadId).find((message) => message.card?.requestId === requestId);
+      const pending = store.optionRows(threadId).find((message) => message.card?.requestId === requestId);
       const owner = group
         ? (pending?.from ? store.bot(pending.from.botId) : undefined) ??
           (group.busyBotId ? store.bot(group.busyBotId) : undefined)

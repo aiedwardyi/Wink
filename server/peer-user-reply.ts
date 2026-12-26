@@ -69,7 +69,7 @@ export function foldPeerQueuedSends(store: Store, botId: string, threadId: strin
     const row = rows[index]!;
     if (row.answersCard && row.text === prompt) {
       messages ??= store.activePath(threadId);
-      prompt = linkedAnswerText(messages, messages.length, row.answersCard, prompt);
+      prompt = linkedAnswerText(messages, messages.length, row.answersCard, prompt, (id) => store.row(threadId, id));
     }
     const input = beginPeerUserReply(botId, threadId, prompt, "folded");
     if (input) input.accept(row);
@@ -133,7 +133,7 @@ export function persistPeerUserReply(
   for (const user of splitText(event.text).users) {
     const input = turn.inputs.get(user.id);
     if (!input || input.answered || !user.text) continue;
-    const message = store.appendMessage(event.threadId, { role: "bot", kind: "text", text: user.text, engine: event.provider });
+    const message = store.appendMessage(event.threadId, { role: "bot", kind: "text", text: user.text, engine: event.provider, turnStart: "typed" });
     input.answered = true;
     lastReply?.set(event.threadId, { text: user.text, messageId: message.id });
   }

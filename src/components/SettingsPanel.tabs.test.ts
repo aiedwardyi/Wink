@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/lib/i18n";
 import { en } from "@/lib/i18n-catalog";
 import { noteMemoryFrame } from "@/lib/memory-clean-events";
+import { lastMemory } from "@/lib/memory-last";
 import { MOTION_LARGE_MS, MOTION_MODERATE_MS } from "@/lib/motion";
 import { SWIPE_MOTION_MS } from "@/lib/phone-swipe";
 import { Presence } from "@/lib/use-presence";
@@ -345,6 +346,52 @@ describe("Memory tab on return", () => {
     await sync(bot.id);
     expect(box()!.value).toBe("- My unsaved edit");
     expect(puts).toEqual([]);
+  });
+
+  it.each(["the Undo", "a change notice"])("keeps an undone lesson away when a read from before %s lands last", async (newer) => {
+    const kept = "- Uses Windows";
+    let latest = `${kept}\n- Write dates like 12월 26일. (from Mina, noted 2026-12-23)`;
+    let hold = false;
+    let letGo = () => {};
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (String(url) === `/api/bots/${bot.id}/memory/lesson/undo`) {
+        latest = kept;
+        return Response.json({ ok: true });
+      }
+      if (String(url) !== `/api/bots/${bot.id}/memory` || init?.method) return answer(url, init);
+      const body = { text: latest, truncated: false, revision: latest, topics: [] };
+      if (hold) {
+        hold = false;
+        await new Promise<void>((resolve) => { letGo = resolve; });
+      }
+      return Response.json(body);
+    });
+    const change = () => act(async () => noteMemoryFrame({ kind: "memory.changed", botId: bot.id }, { hydrated: true, bots: [bot] }));
+    await open();
+    await toMemory();
+    await act(async () => fold("muscle").click());
+    expect(host.textContent).toContain("Write dates");
+    hold = true;
+    await change();
+    if (newer === "the Undo") await act(async () => host.querySelector<HTMLButtonElement>(".mm-undo")!.click());
+    else {
+      latest = kept;
+      await change();
+    }
+    await settle();
+    expect(host.textContent).not.toContain("Write dates");
+
+    await act(async () => letGo());
+    await settle();
+    expect(host.textContent).not.toContain("Write dates");
+    expect(lastMemory(bot.id)?.text).toBe(kept);
+    // the next edit goes out over the file as it is now
+    await startEditing();
+    await write("- Uses Linux");
+    await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+    const put = vi.mocked(fetch).mock.calls.findLast(([, init]) => init?.method === "PUT")!;
+    expect(JSON.parse(String(put[1]!.body))).toEqual({ text: "- Uses Linux", baseRevision: kept });
   });
 
   it("shows the existing error toast when an unmount save conflicts", async () => {

@@ -498,4 +498,17 @@ describe("a request that joins a running turn", () => {
     b.finish();
     expect(b.frames.map(({ callId, sendId }) => [callId, sendId])).toEqual([["c-tablet", sendId], ["c-tablet", sendId]]);
   });
+
+  it.each([
+    ["the call it was asked in", [ask.call!.id], ask.call!.id],
+    ["the call that took over", ["c-desktop"], "c-desktop"],
+  ])("goes no further than %s once the person had hung that up", (_, hungUp, end) => {
+    const b = busy();
+    b.requests.movedOn(ask.call!.id, "c-desktop");
+    b.requests.movedOn("c-desktop", "c-tablet");
+    for (const callId of hungUp) b.requests.movedOn(callId);
+    b.join("a");
+    b.say("Two checks are left.");
+    expect(b.frames.map(({ callId }) => callId)).toEqual([end]);
+  });
 });

@@ -85,22 +85,32 @@ afterEach(() => {
 });
 
 describe("nextOccurrence", () => {
-  it("keeps an unfamiliar interval for a newer scheduler and runs the other alarms", async () => {
+  it("reads an interval another version saved, and one an older version paused", async () => {
     const h = harness(1_000_000);
     const alarm = h.manager.create({ name: "Check", prompt: "Check now", botId: "b", schedule: { type: "once", at: 1_120_000 } });
     const interval = { type: "interval", minutes: 2 };
     const file = h.options.file!;
     const disk = JSON.parse(readFileSync(file, "utf8"));
-    disk.routines.unshift({ ...alarm, id: "newer", schedule: interval });
+    disk.routines = [
+      { ...alarm, id: "raw", schedule: interval },
+      { ...alarm, id: "paused", enabled: false, schedule: { type: "once", at: 1_120_000, interval } },
+    ];
     writeFileSync(file, JSON.stringify(disk));
-    h.setNow(1_130_000);
+    const schedule = { ...interval, weekdays: [0, 1, 2, 3, 4, 5, 6] };
     const restored = new RoutineManager(h.options);
+    expect(restored.listRoutines()).toMatchObject([
+      { id: "raw", enabled: true, nextRunAt: 1_120_000, schedule },
+      { id: "paused", enabled: false, schedule },
+    ]);
+    h.setNow(1_130_000);
     await restored.tick();
-    expect(restored.listRuns()).toMatchObject([{ routineId: alarm.id, scheduledFor: 1_120_000 }]);
-    expect(JSON.parse(readFileSync(file, "utf8")).routines[0]).toMatchObject({
-      enabled: false, nextRunAt: 1_120_000, schedule: { type: "once", at: 1_120_000, interval },
-    });
-    expect(new RoutineManager(h.options).listRoutines()[0]).toMatchObject({ id: "newer", enabled: false });
+    expect(restored.listRuns()).toMatchObject([{ routineId: "raw", scheduledFor: 1_120_000 }]);
+  });
+
+  it("steps an interval by its minutes and skips the days it does not run", () => {
+    const friday = new Date(2026, 7, 21, 23, 30).getTime();
+    expect(nextOccurrence({ type: "interval", minutes: 60, weekdays: [0, 1, 2, 3, 4, 5, 6] }, friday)).toBe(friday + 60 * 60_000);
+    expect(nextOccurrence({ type: "interval", minutes: 60, weekdays: [1, 2, 3, 4, 5] }, friday)).toBe(new Date(2026, 7, 24).getTime());
   });
 
   it("finds the next selected weekday in local wall-clock time", () => {
@@ -179,7 +189,7 @@ describe("RoutineManager", () => {
         routineName: "Morning brief",
         status: "failed",
         sourceThreadId: "bot-chat",
-        error: "Wink restarted while this routine was running",
+        error: "Wink restarted while this alarm was running",
       },
     ]);
     // never fired again after the restart
@@ -488,6 +498,19 @@ describe("RoutineManager", () => {
     expect(h.options.interruptTurn).not.toHaveBeenCalled();
     expect(h.manager.listRuns()[0]?.status).toBe("running");
     expect(h.manager.handleRuntimeEvent({ ...base, type: "turn.completed", ok: true }, "bot")?.status).toBe("completed");
+  });
+
+  it("keeps the words of an alarm its model refused until the bot answers", async () => {
+    const h = harness(0);
+    h.manager.create({ name: "Wake", prompt: "Count the lids.\nThen the crates.", botId: "bot", schedule: { type: "once", at: 1_000 } }, undefined, { threadId: "bot-chat" });
+    h.setNow(1_000);
+    await h.manager.tick();
+    h.manager.handleRuntimeEvent({ eventId: "event", provider: "fake", threadId: "bot-chat", createdAt: new Date(1_000).toISOString(), type: "turn.completed", ok: false, stopReason: null, tooLong: true }, "bot");
+    const rows = [{ id: "card", role: "bot", kind: "routine.run", at: 1_000, routineRun: routineRunCard(h.manager.listRuns()[0]!) }] as Message[];
+    const kept = [{ id: "card", text: h.started[0]!.prompt }];
+    expect(h.manager.refusedIn(rows)).toEqual(kept);
+    expect(new RoutineManager(h.options).refusedIn(rows)).toEqual(kept);
+    expect(h.manager.refusedIn([...rows, { id: "answer", role: "bot", kind: "text", text: "Counted.", at: 2_000 }] as Message[])).toEqual([]);
   });
 
   it("queues behind a busy bot, then fires in its chat", async () => {
@@ -859,6 +882,90 @@ describe("RoutineManager", () => {
     expect(h.started).toHaveLength(1);
     expect(h.failed).toMatchObject([{ status: "missed", scheduledFor: tuesdayNine }]);
     expect(h.manager.listRoutines()[0]!.nextRunAt).toBe(thursdayNine);
+  });
+
+  it("runs an interval on time, leaves out a run while one is going, and runs once after a long sleep", async () => {
+    const start = new Date(2026, 7, 17, 8, 0).getTime();
+    const hour = 60 * 60_000;
+    const h = harness(start);
+    h.manager.create({ name: "Check", prompt: "Check it", botId: "b", runOn: "cloud", schedule: { type: "interval", minutes: 60, weekdays: [0, 1, 2, 3, 4, 5, 6] } });
+    const tickAt = async (now: number) => {
+      h.setNow(now);
+      await h.manager.tick();
+      return h.manager.listRoutines()[0]!.nextRunAt;
+    };
+    expect(await tickAt(start + hour - 1)).toBe(start + hour);
+    expect(h.started).toHaveLength(0);
+    expect(await tickAt(start + hour)).toBe(start + 2 * hour);
+    expect(await tickAt(start + 2 * hour)).toBe(start + 3 * hour);
+    expect(h.manager.listRuns()).toMatchObject([{ status: "running", scheduledFor: start + hour }]);
+    // a Delete card waiting for its Confirm still fits
+    expect(h.manager.listRoutines()[0]!.updatedAt).toBe(start);
+
+    h.manager.failThread(h.started[0]!.threadId, "stopped");
+    h.failed.length = 0;
+    expect(await tickAt(start + 50.5 * hour)).toBe(start + 51 * hour);
+    expect(h.started).toHaveLength(2);
+    expect(h.manager.listRuns()).toHaveLength(2);
+    expect(h.manager.listRuns()[0]).toMatchObject({ status: "running", scheduledFor: start + 50 * hour });
+    expect(h.failed).toEqual([]);
+  });
+
+  it("does not run an interval on a day it leaves out when the PC wakes up then", async () => {
+    const h = harness(new Date(2026, 7, 21, 20, 0).getTime());
+    h.manager.create({ name: "Check", prompt: "Check it", botId: "b", schedule: { type: "interval", minutes: 30, weekdays: [1, 2, 3, 4, 5] } });
+    h.setNow(new Date(2026, 7, 22, 10, 0).getTime());
+    await h.manager.tick();
+    expect(h.manager.listRuns()).toEqual([]);
+    expect(h.manager.listRoutines()[0]!.nextRunAt).toBe(new Date(2026, 7, 24).getTime());
+  });
+
+  it("drops a waiting interval run once its day is over, and keeps the next one", async () => {
+    const h = harness(new Date(2026, 7, 21, 23, 52).getTime());
+    h.setBot("busy");
+    h.manager.create({ name: "Check", prompt: "Check it", botId: "b", schedule: { type: "interval", minutes: 5, weekdays: [1, 2, 3, 4, 5] } });
+    h.setNow(new Date(2026, 7, 21, 23, 57).getTime());
+    await h.manager.tick();
+    expect(h.manager.listRuns()).toMatchObject([{ status: "queued" }]);
+    h.setBot("ready");
+    h.setNow(new Date(2026, 7, 22, 0, 1).getTime());
+    await h.manager.tick();
+    expect(h.started).toEqual([]);
+    expect(h.manager.listRuns()).toMatchObject([{ status: "cancelled" }]);
+    expect(h.manager.listRoutines()[0]!.nextRunAt).toBe(new Date(2026, 7, 24).getTime());
+  });
+
+  it("leaves out a due time that passed while the last run was still going", async () => {
+    const start = new Date(2026, 7, 21, 9, 0).getTime();
+    const h = harness(start);
+    h.manager.create({ name: "Check", prompt: "Check it", botId: "b", runOn: "cloud", schedule: { type: "interval", minutes: 1, weekdays: [0, 1, 2, 3, 4, 5, 6] } });
+    h.setNow(start + 60_000);
+    await h.manager.tick();
+    expect(h.started).toHaveLength(1);
+    h.setNow(start + 123_000);
+    h.manager.failThread(h.started[0]!.threadId, "stopped");
+    await h.manager.tick();
+    expect(h.started).toHaveLength(1);
+    expect(h.manager.listRoutines()[0]!.nextRunAt).toBe(start + 180_000);
+    h.setNow(start + 180_000);
+    await h.manager.tick();
+    expect(h.started).toHaveLength(2);
+  });
+
+  it("keeps an interval's clock over days off, asleep or awake", async () => {
+    const h = harness(new Date(2026, 7, 21, 21, 30).getTime());
+    h.manager.create({ name: "Check", prompt: "Check it", botId: "b", runOn: "cloud", schedule: { type: "interval", minutes: 60, weekdays: [1, 2, 3, 4, 5] } });
+    h.setNow(new Date(2026, 7, 24, 0, 10).getTime());
+    await h.manager.tick();
+    expect(h.manager.listRuns()).toMatchObject([{ scheduledFor: new Date(2026, 7, 24, 0, 0).getTime() }]);
+    expect(h.manager.listRoutines()[0]!.nextRunAt).toBe(new Date(2026, 7, 24, 1, 0).getTime());
+  });
+
+  it("refuses an interval that is not whole minutes", () => {
+    const h = harness();
+    for (const minutes of [0, 1.5, -5, Number.NaN]) {
+      expect(() => h.manager.create({ name: "Check", prompt: "Check it", botId: "b", schedule: { type: "interval", minutes, weekdays: [1] } })).toThrow("whole number of minutes");
+    }
   });
 
   it("records a missed receipt instead of launching very stale work", async () => {
@@ -1283,7 +1390,7 @@ describe("RoutineManager", () => {
     const run = await firedIn(h, "bot-chat");
     const card = { id: "card-1", role: "bot", kind: "routine.run", at: 1, text: "", routineRun: { runId: run.id, routineId: run.routineId, routineName: "Wake", status: "completed" } } as Message;
     const patched: unknown[] = [];
-    const chats = { messagesFor: vi.fn(() => [card]), patchMessage: vi.fn((...args: unknown[]) => patched.push(args)) };
+    const chats = { routineRunRow: vi.fn(() => card), patchMessage: vi.fn((...args: unknown[]) => patched.push(args)) };
 
     h.manager.flagWakeCards(chats);
     expect(patched).toEqual([["bot-chat", "card-1", { routineRun: { ...card.routineRun, wake: true } }]]);
@@ -1291,19 +1398,19 @@ describe("RoutineManager", () => {
     const reloaded = new RoutineManager(h.options);
     reloaded.flagWakeCards(chats);
     h.manager.flagWakeCards(chats);
-    expect(chats.messagesFor).toHaveBeenCalledTimes(1);
+    expect(chats.routineRunRow).toHaveBeenCalledTimes(1);
   });
 
   it("stays eligible for the next boot when a patch fails", async () => {
     const h = harness();
     const run = await firedIn(h, "bot-chat");
     const card = { id: "card-1", role: "bot", kind: "routine.run", at: 1, text: "", routineRun: { runId: run.id, routineId: run.routineId, routineName: "Wake", status: "completed" } } as Message;
-    const failing = { messagesFor: () => [card], patchMessage: () => { throw new Error("disk"); } };
+    const failing = { routineRunRow: () => card, patchMessage: () => { throw new Error("disk"); } };
     expect(() => h.manager.flagWakeCards(failing)).toThrow("disk");
 
     const reloaded = new RoutineManager(h.options);
     const patch = vi.fn();
-    reloaded.flagWakeCards({ messagesFor: () => [card], patchMessage: patch });
+    reloaded.flagWakeCards({ routineRunRow: () => card, patchMessage: patch });
     expect(patch).toHaveBeenCalledTimes(1);
   });
 
@@ -1449,8 +1556,8 @@ describe("RoutineManager", () => {
 
   it.each([
     "cancelled",
-    "The routine's chat no longer exists",
-    "The routine's room is no longer available",
+    "The alarm's chat no longer exists",
+    "The alarm's room is no longer available",
   ])("does not retry a wake_me routine after permanent start error %s", async (message) => {
     const h = harness();
     h.options.startChatTurn = async (_run, _line, onDispatchError) => {

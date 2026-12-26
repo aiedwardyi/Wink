@@ -5,10 +5,12 @@ import { z } from "zod";
 import { readContextCompaction } from "../shared/context-compaction.ts";
 import { isVoiceLine } from "../shared/live-call.ts";
 import { answerPrefix, answersQuestion, askStates, isAskUserCard } from "../shared/open-question.ts";
+import { isConflictNotice, NOTICE_NAMES } from "../shared/sync-notice.ts";
+import { askedBy, isAsk } from "./comm-pairs.ts";
 import { readMessage, rowToMessage } from "./message-db.ts";
 import type { Message } from "./store.ts";
-import { CONFLICT_NOTICE, CONFLICT_NOTICE_V2, isConflictNotice } from "./thread-sync.ts";
-import { noticesOnPath, PATH_ROWS, pathHolds } from "./thread-sync-path.ts";
+import { isBotInitiated } from "./thread-sync.ts";
+import { PATH_ROWS, pathHolds } from "./thread-sync-path.ts";
 import type { createSyncEngine } from "./thread-sync-v2-engine.ts";
 import { loopFinder } from "./thread-sync-v2-loops.ts";
 import type { SyncHiddenEnd, SyncLeftLines, SyncMerge, SyncMergeRow, SyncScope, SyncSplit, SyncUnseen, SyncVariant, SyncVersion } from "./thread-sync-v2.ts";
@@ -22,14 +24,13 @@ interface TimedRow extends PlacedRow { at: number; reads: boolean; card: boolean
 
 const placed = `json_type(json, '$.parentId') IS NULL AS flat, json_extract(json, '$.parentId') AS parent, role = 'user' AS user,
   kind = 'activity' AND json_extract(json, '$.tool.name') IN (?, ?) AS notice`;
-const noticeNames = [`error: ${CONFLICT_NOTICE}`, `error: ${CONFLICT_NOTICE_V2}`];
 
 function placedRows(db: DatabaseSync, threadId: string): Map<string, TimedRow> {
   const byId = new Map<string, TimedRow>();
   let previous: string | null = null;
   // SAFETY: The projection selects a message's id, time, kind and parentId and three 0/1 flags.
   for (const row of db.prepare(`SELECT id, at, kind, ${placed} FROM messages WHERE thread_id = ? ORDER BY rowid`)
-    .iterate(...noticeNames, threadId) as Iterable<{ id: string; at: number; kind: string; parent: string | null; flat: number; notice: number; user: number }>) {
+    .iterate(...NOTICE_NAMES, threadId) as Iterable<{ id: string; at: number; kind: string; parent: string | null; flat: number; notice: number; user: number }>) {
     byId.set(row.id, { parent: row.flat ? previous : row.parent, notice: row.notice === 1, user: row.user === 1,
       at: row.at, reads: row.kind !== "activity" && row.kind !== "compaction", card: row.kind === "options", summary: row.kind === "compaction" });
     previous = row.id;
@@ -37,7 +38,7 @@ function placedRows(db: DatabaseSync, threadId: string): Map<string, TimedRow> {
   return byId;
 }
 
-/** Which of `ends`, taken off the screen by the PCs, still hide a line a person wrote on this PC, and whether one has no notice on the path to `leaf`. A line left behind by a choice on another PC needs none, unless its notice was given. It climbs only to where the two lines meet. An end that left the screen above where `leaf` left the last one looked at, `checked`, hides what it hid then. */
+/** Which of `ends`, taken off the screen by the PCs, still hide a line a person wrote on this PC. A line left behind by a choice on another PC does not count. It climbs only to where the two lines meet. An end that left the screen above where `leaf` left the last one looked at, `checked`, hides what it hid then. */
 export function findUnseen(db: DatabaseSync, engine: ReturnType<typeof createSyncEngine>, device: { writer: string; deviceId: string }, task: SyncScope, leaf: string | null, ends: SyncHiddenEnd[], checked: string | null = null): SyncUnseen {
   const { threadId } = task;
   const above = db.prepare(`SELECT ${placed}, (SELECT id FROM messages WHERE thread_id = m.thread_id AND rowid < m.rowid ORDER BY rowid DESC LIMIT 1) AS previous FROM messages m WHERE thread_id = ? AND id = ?`);
@@ -46,7 +47,7 @@ export function findUnseen(db: DatabaseSync, engine: ReturnType<typeof createSyn
   const rowOf = (id: string): PlacedRow | undefined => {
     if (near-- <= 0) return (all ??= placedRows(db, threadId)).get(id);
     // SAFETY: The projection selects two nullable ids and three 0/1 flags.
-    const row = above.get(...noticeNames, threadId, id) as { parent: string | null; previous: string | null; flat: number; notice: number; user: number } | undefined;
+    const row = above.get(...NOTICE_NAMES, threadId, id) as { parent: string | null; previous: string | null; flat: number; notice: number; user: number } | undefined;
     return row && { parent: row.flat ? row.previous : row.parent, notice: row.notice === 1, user: row.user === 1 };
   };
   /** The rows of each line below the one they share, newest first. */
@@ -70,12 +71,9 @@ export function findUnseen(db: DatabaseSync, engine: ReturnType<typeof createSyn
   };
   const since = checked === null ? undefined : apart(checked, leaf);
   const changed = new Set(since && [...since.left, since.fork]);
-  const same = new Set<string>();
   const kept: SyncUnseen["ends"] = [];
-  let bare = false;
   for (const { end, fresh, fork: before } of ends) {
     if (since?.fork && before !== undefined && !changed.has(before)) {
-      same.add(before);
       kept.push({ end, fork: before });
       continue;
     }
@@ -86,25 +84,18 @@ export function findUnseen(db: DatabaseSync, engine: ReturnType<typeof createSyn
     });
     if (!lines.length) continue;
     const shown = new Set(fork ? [...path, fork] : path);
-    const noticed = [...shown].some((id) => rowOf(id)?.notice);
-    const from = fresh && !noticed ? leftFor(db, engine, device, task, shown) : undefined;
+    const from = fresh ? leftFor(db, engine, device, task, shown) : undefined;
     if (from) {
       const at = branch.indexOf(apart(from, end).fork ?? "");
       const after = new Set(branch.slice(0, at));
       if (at >= 0) lines = lines.filter((id) => after.has(id));
       if (!lines.length) continue;
     }
-    kept.push({ end, fork: fork ?? undefined });
-    bare ||= !noticed;
+    const instead = path.at(-1);
+    const by = (instead ? engine.variants(task, "row", instead) : engine.variants(task, "head"))[0]?.version.origin;
+    kept.push({ end, fork: fork ?? undefined, line: lines[0], lines: lines.length, by });
   }
-  // a notice above the nearest of them covers none below it, and one below it covers all
-  for (let at = leaf; at && same.size && !bare;) {
-    const row = rowOf(at);
-    if (!row || row.notice) break;
-    bare = same.has(at);
-    at = row.parent;
-  }
-  return { ends: kept, bare };
+  return { ends: kept };
 }
 
 /** The end a person left on another PC for the one `shown` here. */
@@ -152,7 +143,7 @@ export function rowReader(db: DatabaseSync, threadId: string) {
   return (id: string) => {
     let row = read.get(id);
     if (!row) {
-      const found = stmt.get(...noticeNames, threadId, id);
+      const found = stmt.get(...NOTICE_NAMES, threadId, id);
       read.set(id, row = { parent: String(found?.parent ?? "") || null, at: Number(found?.at ?? 0), notice: Boolean(found?.notice), stored: Boolean(found) });
     }
     return row;
@@ -650,7 +641,7 @@ export function findSharedOrder(db: DatabaseSync, engine: ReturnType<typeof crea
 }
 
 /** The branch this PC last picked, once `main` hid it, with the reason it stays split if it can't join. It reads the whole chat, so only the sync worker calls it. */
-export function findSplit(db: DatabaseSync, engine: ReturnType<typeof createSyncEngine>, device: { writer: string; deviceId: string }, task: SyncScope, main: string, own: string, leaf: string | null): SyncSplit | undefined {
+export function findSplit(db: DatabaseSync, engine: ReturnType<typeof createSyncEngine>, device: { writer: string; deviceId: string }, task: SyncScope, main: string, own: string): SyncSplit | undefined {
   const { writer, deviceId } = device;
   const picks = db.prepare(`SELECT json FROM sync_v2_packets WHERE thread = ? AND writer = ?
     AND json_extract(json, '$.kind') = 'head' AND json_extract(json, '$.legacy') IS NULL ORDER BY seq DESC LIMIT 8`).all(task.threadId, writer);
@@ -683,11 +674,25 @@ export function findSplit(db: DatabaseSync, engine: ReturnType<typeof createSync
   if (!trunk || !branch || trunk.includes(tip)) return;
   const fork = branch.findIndex((id, i) => id !== trunk[i]);
   if (trunk[fork] === undefined && !late) return;
-  // rows this PC joined to the end before by itself go along to the new one
-  const joined = picks.map((row) => packetSchema.parse(JSON.parse(String(row.json)))).filter((head) => head.value === tip)
-    .map((head) => movedRow(db, task.threadId, writer, head.seq - 1)).find(Boolean);
-  const at = Math.max(fork, joined ? branch.indexOf(joined) : 0);
+  const based = (version: SyncVersion) => version.baseStamp ? baseOf(db, task.threadId, version)?.value : null;
+  /** The end the author of a row had on the screen when writing it. */
+  const leftEnd = (id: string) => {
+    const first = history(db, engine, task, id).at(-1);
+    if (!first) return undefined;
+    const head = db.prepare(`SELECT seq FROM sync_v2_packets WHERE thread = ? AND writer = ? AND seq > ?
+      AND json_extract(json, '$.kind') = 'head' ORDER BY seq LIMIT 1`).get(task.threadId, first.writerId, first.version.seq);
+    const created = head && readStoredVersion(db, task.threadId, first.writerId, Number(head.seq));
+    return created?.value === id ? based(created) : undefined;
+  };
   const read = (ids: string[]): Message[] => ids.map((id) => readMessage(task.threadId, id)!);
+  // an edit by someone who had on the screen all that a person typed in this line replaced it
+  const left = trunk[fork] === undefined ? -1 : branch.indexOf(z.string().catch("").parse(leftEnd(trunk[fork])));
+  if (left >= fork && !read(branch.slice(left + 1)).some(isPrompt)) return;
+  // rows this PC joined to the end before by itself go along to the new one, but posts alone stay with the version a person left for another
+  const chosen = engine.variants(task, "head").some((item) => item.version.value === main && based(item.version) === tip);
+  const joined = picks.map((row) => packetSchema.parse(JSON.parse(String(row.json)))).filter((head) => head.value === tip)
+    .map((head) => movedRow(db, task.threadId, writer, head.seq - 1)).find((id) => id && !(chosen && !read(branch.slice(branch.indexOf(id))).some(isPrompt)));
+  const at = Math.max(fork, joined ? branch.indexOf(joined) : 0);
   const rows = read(branch.slice(at));
   const hidden = read(trunk.slice(fork));
   const kids = new Map<string | null | undefined, string[]>();
@@ -712,21 +717,10 @@ export function findSplit(db: DatabaseSync, engine: ReturnType<typeof createSync
     return variants.length === 1 && variants[0].writerId === writer && variants[0].version.origin === deviceId;
   };
   if (late && !rows.some((row) => mine(row.id))) return;
-  const packet = (stamp: string) => {
-    const [seq, writerId] = stamp.split(":");
-    const row = db.prepare("SELECT json FROM sync_v2_packets WHERE thread = ? AND writer = ? AND seq = ?").get(task.threadId, writerId, Number(seq));
-    return row ? packetSchema.parse(JSON.parse(String(row.json))) : undefined;
-  };
-  const based = (stamp: string | null | undefined) => stamp ? packet(stamp)?.value : null;
   // An append bases its head on the new row's parent; an edit or a branch switch bases it on the old leaf.
   const appended = (id: string, parent: string | null) => {
     if (late) return !hidden.length || !db.prepare("SELECT 1 FROM sync_v2_snapshot WHERE thread = ? AND row_id = ?").get(task.threadId, hidden[0].id);
-    let version = packet(`${engine.variants(task, "row", id)[0].version.seq}:${writer}`);
-    while (version?.baseStamp) version = packet(version.baseStamp);
-    const head = version && db.prepare(`SELECT json FROM sync_v2_packets WHERE thread = ? AND writer = ? AND seq > ?
-      AND json_extract(json, '$.kind') = 'head' ORDER BY seq LIMIT 1`).get(task.threadId, writer, version.seq);
-    const created = head ? packetSchema.parse(JSON.parse(String(head.json))) : undefined;
-    return created?.value === id && based(created.baseStamp) === parent;
+    return leftEnd(id) === parent;
   };
   const edited = rows.some((row, i) => (kids.get(row.id)?.length ?? 0) !== (i < rows.length - 1 ? 1 : 0));
   const turns = rows.filter((row) => row.role === "user" && row.kind === "text" && !isVoiceLine(row) && !row.quick).length;
@@ -737,7 +731,7 @@ export function findSplit(db: DatabaseSync, engine: ReturnType<typeof createSync
     .some((row) => row.role === "bot" && row.kind === "text" && row.text?.trim() && !row.summarized && !isVoiceLine(row));
   const reason = !rows.every((row) => mine(row.id)) ? "another writer"
     : edited || (!joined && !appended(rows[0].id, branch[at - 1] ?? null)) ? "edit or regenerate"
-    : (pick && !joined && based(pick.version.baseStamp) !== parentOf(tip)) || (kids.get(parentOf(rows[0].id)) ?? []).some((id) => id !== rows[0].id && mine(id)) ? "branch switch"
+    : (pick && !joined && based(pick.version) !== parentOf(tip)) || (kids.get(parentOf(rows[0].id)) ?? []).some((id) => id !== rows[0].id && mine(id)) ? "branch switch"
     : turns > JOIN_TURNS ? `${turns} user turns` : undefined;
   const lateReason = rows.some((row) => row.kind === "compaction") ? "compaction"
     : duplicate ? "duplicate user text"
@@ -745,7 +739,7 @@ export function findSplit(db: DatabaseSync, engine: ReturnType<typeof createSync
   const longer = branch.length > trunk.length || (branch.length === trunk.length && rows.at(-1)!.at > hidden.at(-1)!.at);
   return {
     first: { ...rows[0], parentId: main }, tip, missed: hidden.filter((row) => row.kind === "text").length, reason, lateReason,
-    noticed: noticesOnPath(db, task.threadId, leaf).length > 0, end: late ? longer ? tip : main : undefined,
+    end: late ? longer ? tip : main : undefined,
   };
 }
 
@@ -789,36 +783,98 @@ function mergedCompaction(row: Message, merged: ReadonlyArray<{ id: string }>, p
   return { ...summary, uncoveredIds: [...new Set([...(summary.uncoveredIds ?? []), ...inserted])] };
 }
 
-function isBotInitiated(row: Message): boolean {
-  return row.role === "bot" || Boolean(row.from) || Boolean(row.comm) || Boolean(row.origin);
-}
-
 const before = (a: Message, b: Message) => a.at < b.at || (a.at === b.at && a.id < b.id);
 const independent = (row: Message) => !row.turnLineId && !row.replySource && Boolean(row.kind === "note" || row.routineRun || row.comm || row.from || row.origin);
 const isPrompt = (row: Message) => !isBotInitiated(row) && !isVoiceLine(row);
+const replies = (row: Message) => isAskUserCard(row) || (row.kind === "text" && row.replySource !== "commentary");
+/** A post began its turn, so it answers no prompt, unless it names one. */
+const woken = (row: Message) => !row.turnLineId && (row.turnStart === "note" || row.turnStart === "alarm");
+/** A bot's words from before 1.0.357: they say neither what began their turn nor which prompt it goes on with. */
+const unnamed = (row: Message) => row.role === "bot" && row.kind === "text" && !row.turnStart && !row.turnLineId && !row.quick && !independent(row) && !isVoiceLine(row);
+/** What came back for each "Message to @X" of a line: the two are one piece. A job handed over begins with a chip of its own: its result is a post. */
+const broughtBack = (line: Message[]) => new Map([...askedBy(line)].filter(([, asked]) => isAsk(asked)));
+/** What stands in a line by itself. A message to another bot is its turn's own doing. */
+const postsIn = (line: Message[], back = broughtBack(line)) => line.filter((row) => independent(row) && !isAsk(row) && !back.has(row));
+/** What stands below the last prompt of a replaced line and its answer has no part in: posts, and what they woke the bot for. A wake waits for the running turn, so of the turns that name no post the first to reply below a prompt that started one is its answer, also under a post, and so is all that was written right on the prompt. */
+function besideAnswer(line: Message[], writtenOn: (row: Message) => string | null | undefined): Message[] {
+  const last = line.findLastIndex(isPrompt);
+  const rows = line.slice(last + 1);
+  // a reply goes where its message is, and what a late one woke the bot for goes with it
+  const goesWith = broughtBack(line);
+  const posts = new Set(postsIn(line, goesWith));
+  const named = new Map(rows.map((row) => [row.id, row.turnLineId ?? row.replyTurnId ?? (woken(row) ? row.id : undefined)]));
+  // a tool line names no turn: it goes with the row below it that does, the last ones with the row above them
+  const turns = new Map<Message, string | undefined>();
+  let below = named.get(rows.findLast((row) => named.get(row.id) ?? posts.has(row))?.id ?? "");
+  for (const row of rows.toReversed()) {
+    const turn = named.get(row.id) ?? named.get(row.card?.replyId ?? "");
+    turns.set(row, turn ?? (replies(row) ? undefined : below));
+    below = turn ?? below;
+  }
+  const apart = new Set(rows.filter(woken).map((row) => turns.get(row)));
+  for (const turn of apart) {
+    const waker = rows.findIndex((row) => turns.get(row) === turn && (posts.has(row) || goesWith.has(row)));
+    const message = goesWith.get(rows[waker]!);
+    if (message) for (const row of rows.slice(waker)) if (turns.get(row) === turn) goesWith.set(row, message);
+  }
+  const own = new Set([...line.slice(0, last + 1).flatMap((row) => [row.id, row.replyTurnId]), ...rows.filter((row) => !posts.has(row) && !apart.has(turns.get(row)) && writtenOn(row) === line[last]?.id).map((row) => turns.get(row))]);
+  own.delete(undefined);
+  let [posted, answered] = [false, (last > 0 && !line[last]!.turnModel) || rows.some((row) => replies(row) && own.has(turns.get(row)))];
+  const stands = (row: Message) => {
+    if (posts.has(row)) return posted = true;
+    if (isVoiceLine(row) || row.kind === "compaction") return false;
+    const turn = turns.get(row);
+    // 1.0.356 moves the post alone, so what it woke the bot for can stand here without it
+    if (apart.has(turn)) return woken(row) ? posted = true : posted && !row.turnStart;
+    // text that names no turn can't be told from the answer
+    if (answered && !own.has(turn) && (turn || row.kind !== "text")) return posted;
+    if (turn) own.add(turn);
+    answered ||= replies(row);
+    return false;
+  };
+  const beside = new Set<Message>();
+  for (const row of rows) if (goesWith.has(row) ? beside.has(goesWith.get(row)!) : stands(row)) beside.add(row);
+  return [...beside];
+}
 /** Whether a turn of `above`, read upwards, goes on in `below`, so that no other prompt goes between the two. A prompt is answered on the PC it was typed on (`by`), and after its answer only the same turn goes on, or what the person answers to its question card: what a note or a routine woke the bot for is its own. */
 function turnGoesOn(above: Iterable<Message>, below: Iterable<Message>, by: (row: Message) => string | undefined): boolean {
-  const beside = (row: Message) => independent(row) || isVoiceLine(row);
-  const replies = (row: Message) => isAskUserCard(row) || (row.kind === "text" && row.replySource !== "commentary");
+  const line: Message[] = [];
+  for (const row of above) {
+    line.unshift(row);
+    if (isPrompt(row)) break;
+  }
+  const cut = line.length;
+  for (const row of below) {
+    line.push(row);
+    if (isPrompt(row)) break;
+  }
+  const back = broughtBack(line);
+  /** Where the message to a bot stands that a row is, or brings the reply to before the words of its turn: a late reply is a post. */
+  const sent = (at: number) => {
+    const message = isAsk(line[at]!) ? line[at] : back.get(line[at]!);
+    const from = message ? line.indexOf(message) : -1;
+    return from >= 0 && line.slice(from, at).some(replies) ? -1 : from;
+  };
+  const beside = (at: number) => isVoiceLine(line[at]!) || (independent(line[at]!) && sent(at) < 0);
   const last = new Map<string | undefined, Message>();
   const apart = new Set<string | undefined>();
   const begun = new Set<string | undefined>();
-  for (const row of above) {
-    if (last.has(by(row))) {
-      if (isPrompt(row)) break;
-    } else if (beside(row)) apart.add(by(row));
-    else if (isPrompt(row) || replies(row)) {
-      last.set(by(row), row);
-      if (isPrompt(row)) break;
-    } else begun.add(by(row));
+  for (let at = cut - 1; at >= 0; at--) {
+    const row = line[at]!;
+    if (last.has(by(row))) continue;
+    if (beside(at)) apart.add(by(row));
+    else if (isPrompt(row) || replies(row)) last.set(by(row), row);
+    else begun.add(by(row));
   }
   const more = new Set<string | undefined>();
-  for (const row of below) {
+  for (let at = cut; at < line.length; at++) {
+    const row = line[at]!;
     const writer = by(row);
     const from = last.get(writer);
     if (isPrompt(row)) return more.size > 0 || (from !== undefined && row.answersCard === from.id);
-    if (from && isPrompt(from) && (!beside(row) || begun.has(writer))) return true;
-    if (beside(row)) apart.add(writer);
+    if (sent(at) >= 0 && sent(at) < cut) return true;
+    if (from && isPrompt(from) && (!beside(at) || begun.has(writer))) return true;
+    if (beside(at)) apart.add(writer);
     else if (!from) continue;
     else if (!replies(row)) {
       if (!apart.has(writer)) more.add(writer);
@@ -1135,10 +1191,11 @@ export function findConcurrentMerge(
   };
 
   // An edit replaces the prompt on its creation head's old path, even if that prompt has since moved.
-  const originalAppend = (row: Message): Creation | undefined => {
+  const originalAppend = (row: Message, until?: string): Creation | undefined => {
     const visited = new Set<string>();
     let created = creationOf(row.id);
     while (created && !visited.has(created.version.rowId)) {
+      if (created.version.rowId === until) return created;
       visited.add(created.version.rowId);
       const head = creationHead(created);
       if (!head) return;
@@ -1229,15 +1286,18 @@ export function findConcurrentMerge(
   };
 
   /** Whether someone switched between the two lines: rows written below a pick hide it from isManualSwitch. */
-  const picked = (a: ReadonlySet<string>, b: ReadonlySet<string>, fork: string | null): boolean => {
+  const picked = (a: ReadonlySet<string>, b: ReadonlySet<string>, fork: string | null, edit?: Creation): boolean => {
     const ids = JSON.stringify([...a, ...b]);
     for (const row of db.prepare(`SELECT writer, seq, json FROM sync_v2_packets WHERE thread = ? AND json_extract(json, '$.kind') = 'head'
       AND json_extract(json, '$.legacy') IS NULL AND json_extract(json, '$.value') IN (SELECT value FROM json_each(?))`).iterate(task.threadId, ids)) {
       // SAFETY: Stored head packets are validated SyncVersion JSON objects.
-      const { value, baseStamp } = JSON.parse(String(row.json)) as SyncVersion & { value: string };
+      const version = JSON.parse(String(row.json)) as SyncVersion & { value: string };
+      const { value, baseStamp } = version;
       const before = based(baseStamp);
-      if (!before || before === fork || !(value === fork ? a.has(before) || b.has(before) : (a.has(value) ? b : a).has(before))) continue;
       const writer = String(row.writer);
+      // the rows it left can have moved since: who had seen the edit and put the line above it back chose that
+      const back = edit && value !== fork && a.has(value) && versionSaw(version, writer, edit.writer, edit.version.seq) && before !== value;
+      if (!before || before === fork || !(back || (value === fork ? a.has(before) || b.has(before) : (a.has(value) ? b : a).has(before)))) continue;
       const paired = readStoredVersion(db, task.threadId, writer, Number(row.seq) - 1);
       if (!(paired?.kind === "row" && paired.rowId === value) && !movedRow(db, task.threadId, writer, Number(row.seq) - 1)) return true;
     }
@@ -1399,8 +1459,10 @@ export function findConcurrentMerge(
     const bothTyped = !isBotInitiated(firstA) && !isBotInitiated(firstB) && !separateAnswers && !inTurn;
     if (bothTyped && createdA.version.rowId === createdB.version.rowId) {
       // A bot wrote below the original while its author corrected it on another PC.
-      const original = createdA.version.rowId;
-      if (original !== firstA.id && original !== firstB.id) continue;
+      // Of corrections made in a row, each replaces the one before it.
+      const replaced = [originalAppend(firstA, firstB.id), originalAppend(firstB, firstA.id)].find((created) => created && [firstA.id, firstB.id].includes(created.version.rowId));
+      if (!replaced) continue;
+      const original = replaced.version.rowId;
       const edited: Message[] = original === firstA.id ? split.branchB : split.branchA;
       const tail = (original === firstA.id ? split.branchA : split.branchB).slice(1);
       const edit = creationOf(edited[0]!.id);
@@ -1408,13 +1470,14 @@ export function findConcurrentMerge(
       const goes = goesWith();
       const stay = tail.filter((row) => {
         const added = creationOf(row.id);
-        return !goes(added?.writer, !isBotInitiated(row), !added || versionSaw(added.version, added.writer, createdA.writer, createdA.version.seq));
+        return !goes(added?.writer, !isBotInitiated(row), !added || versionSaw(added.version, added.writer, replaced.writer, replaced.version.seq));
       });
       // Comparing two parents of a moved answer must not switch it back onto the edit.
-      if (original === firstA.id && !frontierHeads.some(({ version }) => version.value === main) && !tail.some(independent) && !stay.length) continue;
-      if (!edit || !tail.length || picked(split.setA, split.setB, split.fork)) continue;
+      if (original === firstA.id && !frontierHeads.some(({ version }) => version.value === main) && !postsIn(tail).length && !stay.length) continue;
+      const [line, beside] = original === firstA.id ? [split.setA, split.setB] : [split.setB, split.setA];
+      if (!edit || !tail.length || picked(line, beside, split.fork, original === createdA.version.rowId ? undefined : edit)) continue;
       // a later question goes with the original only once the author of the edit had seen the end of all of it
-      if (!stay.some(isPrompt) && (stay.length || !tail.some(independent)) && ![...edited, ...tail].some(isAskUserCard)) {
+      if (!stay.some(isPrompt) && (stay.length || !postsIn(tail).length) && ![...edited, ...tail].some(isAskUserCard)) {
         const asked = tail.findIndex(isPrompt);
         const unseen = tail.findIndex((row, at) => {
           const added = asked >= 0 && at >= asked ? creationOf(row.id) : null;
@@ -1424,11 +1487,16 @@ export function findConcurrentMerge(
         if (unseen >= 0) stay.push(...tail.slice(tail.findLastIndex((row, at) => at <= unseen && isPrompt(row))));
       }
       // the author of the edit can have seen the start of an answer that went on
-      const late = tail.every(isBotInitiated) && tail.some((row) => {
+      const late = tail.every((row) => isBotInitiated(row) || isVoiceLine(row)) && tail.some((row) => {
         const added = creationOf(row.id);
         return added && concurrentCreations(edit, added);
       });
-      if (late) stay.push(...tail.filter(independent));
+      // or have had all on the screen that a person typed below it
+      const left = [original, ...tail.map((row) => row.id)].indexOf(based(creationHead(edit)?.baseStamp) ?? "");
+      const writtenOn = (row: Message) => { const added = creationOf(row.id); return added && initialRow(added).parentId; };
+      // words that name nothing can be the answer or what a post woke the bot for: their line stays whole, as 1.0.356 left it
+      if (tail.slice(tail.findLastIndex(isPrompt) + 1).some(unnamed)) stay.push(...late ? tail.filter(independent) : []);
+      else if (late || (left >= 0 && !tail.slice(left).some(isPrompt))) stay.push(...besideAnswer([initialRow(replaced), ...tail], writtenOn));
       if (!late && !stay.length) continue;
       const lines = new Set([...split.setA, ...split.setB]);
       const moveVersions = (row: Message, parent: string | null) => {

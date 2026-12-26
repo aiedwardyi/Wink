@@ -9,14 +9,15 @@ import { reportHttp } from "../relay/src/reports-http.ts";
 import { ReportStore, type HeldReport } from "../relay/src/reports.ts";
 import { makeIssuer } from "../relay/test/google-issuer.ts";
 import { PHONE_RELAY_OFF, readyMessageSchema, signTicket, type PhoneRelayStatus } from "../shared/relay-protocol.ts";
-import { reportOwnerHash, reportPayload } from "../shared/team-report.ts";
+import { reportOwnerHash, reportPayload, type TeamReport } from "../shared/team-report.ts";
 import { collectReport } from "./team-report-evidence.ts";
 import { reportIntent, teamReportPrompt, TEAM_REPORT_RULE } from "./team-report-intent.ts";
 import { claimTeamReports, reportOwnerPost } from "./team-report-owner.ts";
 import { sendTeamReport } from "./team-report-transport.ts";
 import { loadOrCreateIdentity, writeTicket } from "./phone-relay/store.ts";
+import { RoomReply } from "./rooms/question-replies.ts";
 import { TeamReports } from "./team-reports.ts";
-import type { Store } from "./store.ts";
+import type { BotRecord, Message, Store } from "./store.ts";
 import { createFixtureHome } from "./testing/test-home.ts";
 
 const ownerEmail = "edward@example.test";
@@ -318,6 +319,44 @@ describe("private team reporting", () => {
     expect(held.report.originals.find((message) => message.id === answer.id)?.speaker).toBe("Peer");
     expect(JSON.stringify(held)).not.toContain(f.mistaken.id);
     expect(f.calls()).toBe(1);
+  });
+
+  async function groupReport() {
+    const f = await fixture();
+    const peer = f.sender.createBot({ name: "Peer" }, { seedMessages: false });
+    const group = f.sender.createGroup("QA", [f.bot.id, peer.id], false, undefined, { completed: true });
+    const says = (text: string) => f.sender.appendMessage(group.threadId, { role: "user", kind: "text", text });
+    const answers = (bot: BotRecord, line: Message) => {
+      const reply = new RoomReply(f.sender, group, bot, line, undefined, () => {});
+      return {
+        step: (name: string) => reply.save({ role: "bot", kind: "activity", tool: { name, ok: true } }),
+        text: (text: string) => reply.save({ role: "bot", kind: "text", text })!,
+      };
+    };
+    const collect = async (answer: Message) => {
+      const request = says("에디에게 보내");
+      const { report } = await f.service.handle({ fromBotId: f.bot.id, fromThreadId: group.threadId, action: "collect", selected_message_id: answer.id });
+      const { originals } = report as TeamReport;
+      expect(originals.at(-1)!.id).toBe(request.id);
+      return originals.slice(0, -1).map((row) => row.text);
+    };
+    return { bot: f.bot, peer, says, answers, collect };
+  }
+
+  it("takes a late answer's own question and steps along, not those of a newer question", async () => {
+    const g = await groupReport();
+    const sum = g.answers(g.bot, g.says("What is 2 plus 2?"));
+    sum.step("Open the calculator");
+    const train = g.answers(g.peer, g.says("When is the train?"));
+    for (const name of ["Open the timetable", "Check the platform", "Check the fare", "Check the weather"]) train.step(name);
+    expect(await g.collect(sum.text("Five."))).toEqual(["What is 2 plus 2?", "Open the calculator", "Five."]);
+  });
+
+  it("takes along the bot's line an answer is for and the person's request above it", async () => {
+    const g = await groupReport();
+    const asks = g.answers(g.bot, g.says("Plan the trip")).text("@Peer which train?");
+    g.says("Is lunch booked?");
+    expect(await g.collect(g.answers(g.peer, asks).text("None today."))).toEqual(["Plan the trip", "@Peer which train?", "None today."]);
   });
 
   it("asks for the incident when no answer exists and never asks for approval", async () => {

@@ -55,6 +55,10 @@ function message(status: number, what: string, body: any): string {
   return theirs ? `${what} failed: ${theirs}` : `${what} failed (${status})`;
 }
 
+/** Why /voices said no; Settings knows a 402 and a 429 by this start. */
+const refusal = (status: number, what: string, body: any) =>
+  [402, 429].includes(status) ? `listing voices failed (${status}): ${message(status, "", body)}` : message(status, what, body);
+
 /** Check a key before we store it: a rejected credential must fail at the
  * paste, not hours later in another panel with nothing to act on.
  *
@@ -70,19 +74,25 @@ export async function verifyKey(key: string): Promise<VerifyResult> {
       signal: AbortSignal.timeout(20_000),
     });
     if (res.ok) return { ok: true };
-    return { ok: false, message: message(res.status, "checking that key", await safeJson(res)) };
+    return { ok: false, message: refusal(res.status, "checking that key", await safeJson(res)) };
   } catch {
     return { ok: false, message: "Couldn't reach ElevenLabs to check that key — check your connection." };
   }
+}
+
+/** Settings shows a plain line for it, so the log keeps the reason. */
+function unlisted(reason: string): never {
+  console.warn(`voices: ${reason}`);
+  throw new Error(reason);
 }
 
 export async function listVoices(key: string): Promise<Voice[]> {
   const res = await fetch(`${API}/voices`, {
     headers: { "xi-api-key": key },
     signal: AbortSignal.timeout(20_000),
-  });
+  }).catch((error) => unlisted(error instanceof Error ? error.message : String(error)));
   const body = await safeJson(res);
-  if (!res.ok) throw new Error(message(res.status, "listing voices", body));
+  if (!res.ok) unlisted(refusal(res.status, "listing voices", body));
   return (body?.voices ?? [])
     .map((v: any): Voice => ({
       id: String(v.voice_id ?? ""),

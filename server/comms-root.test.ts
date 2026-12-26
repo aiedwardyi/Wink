@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CommsCallers } from "./comms-caller.ts";
-import { _resetCommsRoots, adoptHumanRoot, callerSnapshot, rootForStart } from "./comms-root.ts";
+import { _resetCommsRoots, adoptHumanRoot, callerSnapshot, rootForStart, startOf } from "./comms-root.ts";
 import { DATA_DIR } from "./config.ts";
 import { loadDelegationReceipts, resetDelegationReceipts } from "./delegation-ledger.ts";
 import { _loadPending, _resetPending, drainDelegations, drainWaitingOn, findDelegationReceipt, finishDelegatedTurn, queueDelegation, recordDelegationReceipt } from "./delegations.ts";
@@ -205,6 +205,23 @@ it("mints one root per scheduled fire, reused by its retry", () => {
   expect(rootForStart(from.threadId, { kind: "scheduled", fireKey: "run-1" })).toBe(fire);
   expect(rootForStart(from.threadId, { kind: "scheduled", fireKey: "run-2" })).not.toBe(fire);
   expect(rootForStart(from.threadId, { kind: "human", messageKey: "run-1" })).not.toBe(fire);
+});
+
+it("names the line or fire behind a turn, its steers and its follow-ups, until a restart", () => {
+  const typed = start();
+  expect(startOf(from.threadId, "caller")).toEqual({ kind: "human", messageKey: "first" });
+  adoptHumanRoot(from.threadId, "steer");
+  expect(startOf(from.threadId, "caller")).toEqual({ kind: "human", messageKey: "steer" });
+  turnRegistry.settle("caller");
+  rootForStart(from.threadId, { kind: "scheduled", fireKey: "run-1" });
+  rootForStart(from.threadId, { kind: "inherit-thread" });
+  expect(startOf(from.threadId)).toEqual({ kind: "scheduled", fireKey: "run-1" });
+  // a turn that waited out the alarm goes on under its own line
+  rootForStart(from.threadId, { kind: "inherit", rootId: typed });
+  expect(startOf(from.threadId)).toEqual({ kind: "human", messageKey: "first" });
+  expect(startOf(from.threadId, "unknown")).toBeUndefined();
+  _resetCommsRoots();
+  expect(startOf(from.threadId)).toBeUndefined();
 });
 
 it("drops idle roots on a human start and forgets all roots on restart", () => {

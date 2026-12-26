@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
 import { z } from "zod";
 
+import { cardQuestion } from "./context-compaction.ts";
 import { sha8 } from "./memory-clean.ts";
 import { maskSecretValues, withoutBlocks } from "./memory-pass.ts";
 import { pickText, staysAwake } from "./note-rest.ts";
@@ -48,16 +49,19 @@ export function chatRows(db: DatabaseSync, threads: readonly string[], from: num
   const rows = found.map((row) => ({ at: Number(row.at), role: row.role, kind: row.kind, text: String(row.text ?? ""), more: rowSchema.parse(JSON.parse(String(row.json))) }));
   return rows.flatMap(({ at, role, kind, text, more }, index): ChatRow[] => {
     if (role === "user") return more.takenBack ? [] : [{ at, who: more.from ? "other" : "user", text: withoutBlocks(text) }];
-    if (kind === "options") return more.card?.title ? [{ at, who: "bot", text: `asks: ${more.card.title} [${(more.card.options ?? []).map((option) => (typeof option === "string" ? option : option.label ?? "")).join(" | ")}]` }] : [];
+    if (kind === "options") return more.card?.title ? [{ at, who: "bot", text: askedLine(more.card) }] : [];
     const next = rows[index + 1];
     return more.replyTurnId && next?.more.replyTurnId === more.replyTurnId ? [] : [{ at, who: "bot", text }];
   });
 }
+/** A card as the models that look through notes read it: what it asked, then its choices. */
+export const askedLine = (card: Parameters<typeof cardQuestion>[0] & { options?: readonly (string | { label?: string })[] }) =>
+  `asks: ${cardQuestion(card)} [${(card.options ?? []).map((option) => (typeof option === "string" ? option : option.label ?? "")).join(" | ")}]`;
 const rowSchema = z.object({
   from: z.unknown().optional(),
   replyTurnId: z.string().optional().catch(undefined),
   takenBack: z.literal(true).optional().catch(undefined),
-  card: z.object({ title: z.string().optional(), options: z.array(z.union([z.string(), z.object({ label: z.string().optional() })])).optional() }).optional().catch(undefined),
+  card: z.object({ title: z.string().catch(""), subtitle: z.string().catch(""), requestId: z.string().optional().catch(undefined), askUser: z.literal(true).optional().catch(undefined), tool: z.string().optional().catch(undefined), options: z.array(z.union([z.string(), z.object({ label: z.string().optional() })])).optional() }).optional().catch(undefined),
 });
 
 function rowEnds(text: string, max: number) {
@@ -143,7 +147,7 @@ const answerSchema = z.object({
 });
 
 /** Null for a torn or odd answer: not the JSON asked for, a number no line has, nearly all of a long list called needed, or no labels when some were asked for. A line left without one is asked again. */
-export function parseUse(output: string, items: readonly UseItem[], fresh: ReadonlySet<UseItem>): DayUse | null {
+export function parseUse(output: string, items: readonly UseItem[], fresh: ReadonlySet<UseItem>, total = items.length): DayUse | null {
   let answer: z.infer<typeof answerSchema>;
   try {
     const parsed = answerSchema.safeParse(JSON.parse(output.slice(output.indexOf("{"), output.lastIndexOf("}") + 1)));
@@ -157,7 +161,7 @@ export function parseUse(output: string, items: readonly UseItem[], fresh: Reado
   if ([...used, ...broken, ...replaced, ...once, ...keep, ...Object.keys(harm).map(Number)].some((at) => at > items.length)) return null;
   const pick = (list: readonly number[]) => [...new Set(list)].map((at) => items[at - 1]!);
   const needed = pick([...used, ...broken]);
-  if (needed.length > NEEDED_MANY && needed.length * 4 > items.length * 3) return null;
+  if (needed.length > NEEDED_MANY && needed.length * 4 > total * 3) return null;
   const labels: DayUse["labels"] = new Map();
   for (const [at, item] of items.entries()) {
     if (!fresh.has(item)) continue;

@@ -10,6 +10,7 @@ import { api, useStore, type Bot, type ConfigStatus } from "@/state/store";
 import { useDesktopCapabilities } from "@/components/DesktopCapabilities";
 import { credentialErrorMessage, saveCredential } from "@/lib/credentials";
 import { useI18n } from "@/lib/i18n";
+import { serverErrorText } from "@/lib/server-error-text";
 import { speaker } from "@/lib/tts";
 import { cn } from "@/lib/cn";
 import { AccountPicker } from "./UsageAccounts";
@@ -52,7 +53,7 @@ export function VoiceSettings({
       .then((r: { voices?: typeof voices; error?: string }) => {
         if (!alive) return;
         setVoices(r.voices ?? []);
-        if (r.error) setError(r.error);
+        if (r.error) setError(serverErrorText(r.error, "serverErrors.voicesUnlisted"));
       })
       .catch(() => alive && setVoices([]))
       .finally(() => alive && setLoadingVoices(false));

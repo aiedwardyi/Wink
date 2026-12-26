@@ -214,6 +214,10 @@ export function shortCodeTarget(text: string): { id: string; secret: string } | 
   return row ? { id: row.id, secret: row.secret } : null;
 }
 
+/** Every short code that opens a room of this PC now. */
+export const liveShortCodes = (): Set<string> =>
+  new Set(db().prepare("SELECT s.code FROM short_codes s JOIN room_codes c ON c.room_id = s.room_id AND c.id = s.code_id WHERE s.expires_at > ?").all(Date.now()).map((row) => String(row.code)));
+
 /** One person per PC: the same device back while still in the room gets a fresh key, not a second seat. */
 function joinByRoomCode(database: DatabaseSync, codeId: string, secret: string, taken: readonly string[], joiner: Joiner): JoinResult {
   const owner = codeId.startsWith(OWNER_SEAT_PREFIX);

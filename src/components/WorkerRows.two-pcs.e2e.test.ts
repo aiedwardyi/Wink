@@ -11,6 +11,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { listedFor } from "./WorkerRows";
 import { shownWorkers, workerRuns } from "@/lib/worker-runs";
 import { loadOrCreateSyncWorkspace } from "../../server/profile-sync.ts";
+import { writeDeviceRecord } from "../../server/device-sync.ts";
 import type { BotRecord, Message } from "../../server/store.ts";
 import { waitForExit } from "../../server/testing/cleanup.ts";
 import { harnessFetch as fetch, harnessToken, spawnHarness as spawn } from "../../server/testing/harness-auth.ts";
@@ -40,12 +41,13 @@ const stalled = (id: string, name: string): Partial<Message> => ({ role: "bot", 
   text: `[pane ${id.slice(0, 8)}] [${name}] STALLED: no screen change for 2 min and no report.` });
 
 /** One PC: its data, its open helpers and the app on it. */
-async function pc(deviceId: string, writer: string, folder: string) {
+async function pc(deviceId: string, name: string, writer: string, folder: string) {
   const home = createFixtureHome("worker-list-");
   homes.push(home);
   const data = join(home, ".orbit");
   mkdirSync(data, { recursive: true });
   const chat = twoPc(deviceId, writer, { dataDir: data, folder });
+  writeDeviceRecord(folder, { deviceId, name, host: `${deviceId}.example.ts.net` }, Date.now());
   const { id: botId } = await chat.call<BotRecord>("bot");
   const open = new Map<string, string>();
   const host = createServer((req, res) => {
@@ -82,7 +84,7 @@ async function pc(deviceId: string, writer: string, folder: string) {
         env: {
           ...process.env, HOME: home, USERPROFILE: home, OMB_DATA_DIR: data, OMB_USER_DATA: join(home, "user-data"), OMB_PORT: String(port), OMB_WEBHOOK_PORT: String(port + 1),
           // SAFETY: The host listens on an IPv4 loopback TCP port.
-          OMB_TERMINAL_URL: `http://127.0.0.1:${(host.address() as AddressInfo).port}`, OMB_TERMINAL_TOKEN: HOST_TOKEN,
+          OMB_TERMINAL_URL: `http://127.0.0.1:${(host.address() as AddressInfo).port}`, OMB_TERMINAL_TOKEN: HOST_TOKEN, ORBIT_DEVICE_NAME: name,
           OMB_THREAD_SYNC_V2: "1", ORBIT_REMOTE_AUTO: "0", ORBIT_RELAY: "0", ORBIT_NO_WSL: "1",
         },
       });
@@ -100,7 +102,7 @@ async function pc(deviceId: string, writer: string, folder: string) {
       const { bots } = await api<{ bots: Array<{ id: string; messages: Message[]; workerPermissions?: Message[] }> }>("bots");
       const { messages, workerPermissions } = bots.find((bot) => bot.id === botId)!;
       const livePanes = new Set(open.keys());
-      return listedFor({ name: "Coach", runs: shownWorkers(workerRuns(messages, workerPermissions), livePanes), livePanes }).map(({ run, state }) => `${run.nick} ${state}`);
+      return listedFor({ name: "Coach", runs: shownWorkers(workerRuns(messages, workerPermissions), livePanes), livePanes }).map(({ run, state }) => `${run.nick} ${state} on ${run.pc}`);
     },
   };
 }
@@ -110,7 +112,7 @@ it("two PCs show the same workers: old ones clear, running ones stay, also when 
   homes.push(shared);
   mkdirSync(join(shared, "folder"));
   const folder = realpathSync(join(shared, "folder"));
-  const [desk, laptop] = [await pc("pc-a", LOW, folder), await pc("pc-b", HIGH, folder)];
+  const [desk, laptop] = [await pc("pc-a", "Desk", LOW, folder), await pc("pc-b", "Laptop", HIGH, folder)];
   const same = async (list: string[]) => {
     await vi.waitFor(async () => expect([await desk.list(), await laptop.list()]).toEqual([list, list]), { timeout: 45_000, interval: 250 });
   };
@@ -138,7 +140,7 @@ it("two PCs show the same workers: old ones clear, running ones stay, also when 
 
   await Promise.all([desk.start(), laptop.start()]);
   await Promise.all([desk.settled(), laptop.settled()]);
-  await same(["Live working"]);
+  await same(["Live working on Desk"]);
 
   await desk.stop();
   await laptop.launch(randomUUID(), "Night");
@@ -146,12 +148,12 @@ it("two PCs show the same workers: old ones clear, running ones stay, also when 
   desk.open.clear();
   await desk.start();
   await desk.settled();
-  await same(["Night working", "Dawn working"]);
+  await same(["Night working on Laptop", "Dawn working on Laptop"]);
 
   await laptop.stop();
   await desk.launch(randomUUID(), "Day");
   laptop.open.clear();
   await laptop.start();
   await laptop.settled();
-  await same(["Day working"]);
+  await same(["Day working on Desk"]);
 });

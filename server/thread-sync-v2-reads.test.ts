@@ -58,7 +58,7 @@ function wholeChat(sql: string): boolean {
   return (plans.get(sql) ?? []).some((detail) => {
     const [, how, name] = /^(SCAN|SEARCH) (\w+)/.exec(detail) ?? [];
     if (!name || !names.has(name) || paged) return false;
-    return how === "SCAN" || /\((?:thread|thread_id)=\?(?: AND (?:writer|kind)=\?)?\)$/.test(detail);
+    return how === "SCAN" || /\((?:thread|thread_id)=\?(?: AND (?:(?:writer|kind)=\?|at>\?))?\)$/.test(detail);
   });
 }
 
@@ -87,7 +87,8 @@ describe("a synced page in a long chat", () => {
     for (const landed of pages.values()) {
       expect(Object.fromEntries([...landed].map(([page, { resumable, leaf }]) => [page, `${resumable ? "kept" : "dropped"}, ${leaf}`]))).toEqual({
         "side rows": "kept, tip", "edits off the path": "kept, tip", "rows with children": "kept, tip",
-        "edits deep on the path": "dropped, tip", "edits near the newest row": "dropped, tip", "conflict": "dropped, moved", "two heads": "dropped, moved",
+        "edits deep on the path": "dropped, tip", "edits near the newest row": "dropped, tip", "conflict": "dropped, tip", "two heads": "dropped, moved",
+        "look back for pictures": "kept, moved",
       });
     }
   });

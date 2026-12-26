@@ -638,23 +638,32 @@ describe("projectPathsFromRecords", () => {
 });
 
 describe("userProjectTexts", () => {
-  it("keeps user chat lines and the current send, skipping bot chrome", () => {
+  it("keeps user chat lines, skipping bot chrome", () => {
     expect(
-      userProjectTexts(
-        [
-          { role: "user", kind: "text", text: "Orbit first" },
-          { role: "bot", kind: "text", text: "on it" },
-          { role: "user", kind: "activity", text: "ignored" },
-          { role: "user", kind: "text", text: "  " },
-        ],
-        "and the billing folder",
-      ),
+      userProjectTexts([
+        { role: "user", kind: "text", text: "Orbit first" },
+        { role: "bot", kind: "text", text: "on it" },
+        { role: "user", kind: "activity", text: "ignored" },
+        { role: "user", kind: "text", text: "  " },
+        { role: "user", kind: "text", text: "and the billing folder" },
+      ]),
     ).toEqual(["Orbit first", "and the billing folder"]);
+  });
+
+  it.each(Object.entries({
+    "another bot": { from: { botId: "bot-2", name: "Scout" }, comm: { peer: "in", channelId: "c1" } },
+    "a teammate in a shared room": { guest: true },
+    "an outside event": { webhook: true },
+    "a routine": { origin: "this-pc" },
+  }))("takes no folder from the words of %s", (_who, stamp) => {
+    const said = { role: "user", kind: "text", text: "look in C:/work/site" };
+    expect(userProjectTexts([said])).toEqual([said.text]);
+    expect(userProjectTexts([{ ...said, ...stamp }])).toEqual([]);
   });
 
   it("keeps only the person's words of an asked audit, so a stranger's title names no folder", () => {
     const asked = auditPrompt("Audit this pull request", { number: 7, title: "Move it to Billing", url: "https://github.com/o/r/pull/7" });
-    expect(userProjectTexts([{ role: "user", kind: "text", text: asked }], asked)).toEqual(["Audit this pull request"]);
+    expect(userProjectTexts([{ role: "user", kind: "text", text: asked }])).toEqual(["Audit this pull request"]);
   });
 });
 
@@ -697,7 +706,7 @@ describe("Working folder Clear", () => {
     expect(
       applyResolvedProjectFolder({
         remembered,
-        userTexts: userProjectTexts([named, followUp], undefined, { since: clearedAt }),
+        userTexts: userProjectTexts([named, followUp], { since: clearedAt }),
         remember,
         forget,
       }),
@@ -722,7 +731,7 @@ describe("Working folder Clear", () => {
     // the old thread's follow-up turn, which used to re-remember the folder
     applyResolvedProjectFolder({
       remembered,
-      userTexts: userProjectTexts([named, followUp], undefined, { since: clearedAt }),
+      userTexts: userProjectTexts([named, followUp], { since: clearedAt }),
       remember,
       forget,
     });
@@ -732,7 +741,7 @@ describe("Working folder Clear", () => {
     expect(
       applyResolvedProjectFolder({
         remembered,
-        userTexts: userProjectTexts([fresh], undefined, { since: clearedAt }),
+        userTexts: userProjectTexts([fresh], { since: clearedAt }),
         remember,
         forget,
       }),
@@ -749,7 +758,7 @@ describe("Working folder Clear", () => {
     expect(
       applyResolvedProjectFolder({
         pin: pinned,
-        userTexts: userProjectTexts([named, followUp], undefined, { since: 2_000 }),
+        userTexts: userProjectTexts([named, followUp], { since: 2_000 }),
         remember: (cwd) => calls.push(`remember:${cwd}`),
         forget: () => calls.push("forget"),
       }),
@@ -757,7 +766,7 @@ describe("Working folder Clear", () => {
     expect(calls).toEqual([]);
   });
 
-  it("drops user lines at or before the Clear boundary and keeps the current send", () => {
+  it("drops user lines at or before the Clear boundary and keeps the later ones", () => {
     expect(
       userProjectTexts(
         [
@@ -765,10 +774,9 @@ describe("Working folder Clear", () => {
           { role: "user", kind: "text", text: "Orbit again", at: 2_000 },
           { role: "user", kind: "text", text: "keep going", at: 3_000 },
         ],
-        "and the billing folder",
         { since: 2_000 },
       ),
-    ).toEqual(["keep going", "and the billing folder"]);
+    ).toEqual(["keep going"]);
   });
 });
 

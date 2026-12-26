@@ -1,11 +1,10 @@
 // The CLI hands no_reply_needed's "ok" back and the model keeps calling it, so
 // Wink ends the turn at the first result, unless the user wrote to that turn.
 import type { ProviderAdapter, RuntimeEvent } from "./contracts.ts";
-import { QUIET_TOOL, userInTurn } from "./quiet-turn.ts";
-import type { Message } from "./store.ts";
+import { QUIET_TOOL, userInTurn, type RowsBack } from "./quiet-turn.ts";
 
 export function createQuietEnd(
-  messages: (threadId: string) => readonly Message[],
+  messages: (threadId: string) => RowsBack,
   adapter: (event: RuntimeEvent) => Pick<ProviderAdapter, "endTurn"> | undefined,
 ) {
   const started = new Map<string, { turnId?: string; at: number }>();

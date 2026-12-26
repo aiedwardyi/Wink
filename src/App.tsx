@@ -56,7 +56,7 @@ import { canWatch, closePane, followChat, openPaneTool, parkPane, togglePaneTool
 import { useReplaysHere } from "@/lib/verify-replays";
 import { projectFolder } from "@/lib/folder-row-drop";
 import { useRightSlot, type SlotPanel } from "@/lib/right-slot";
-import { endPaneHop, hopTab, PANE_KEY, paneHop, type PaneHop, PANE_TOOLS, useAutoShow, useCheckThread, useMapThread, useMediaThread, useFoldersThread, useShowItem, useTerminalThread, useTimelineThread, useToolsThread, useWorkersThread } from "@/lib/show-pane";
+import { endPaneHop, hopTab, PANE_KEY, paneHop, type PaneHop, PANE_TOOLS, setFront, takeTurn, useAutoShow, useCheckThread, useMapThread, useMediaThread, useFoldersThread, useShowItem, useTerminalThread, useTimelineThread, useToolsThread, useWorkersThread } from "@/lib/show-pane";
 import { LIVE_VERIFY_V0 } from "../shared/live-verify";
 import { buildTerminalNotification, showNotification, type NotificationTarget } from "@/lib/notify";
 import { terminalPopupsEnabled } from "@/lib/terminal-popups";
@@ -69,7 +69,7 @@ import { rememberTerminalOpened, schedulePrestart } from "@/lib/terminal-prestar
 import { useWebTerminalBridge } from "@/lib/web-terminal-bridge";
 import { composerNeedsTap, focusComposerOnActivation } from "@/lib/focus-composer";
 import { answerFromStore } from "@/lib/live-call/active";
-import { syncWebPushRooms, webPushCall, webPushSupported, webPushTarget } from "@/lib/web-push";
+import { watchWebPush, webPushCall, webPushSupported, webPushTarget } from "@/lib/web-push";
 import { closeReadAlerts, joinedReadState } from "@/lib/read-alerts";
 import { isPhone, swipeChatIds } from "@/lib/phone-swipe";
 import { useDrawerSwipe, useIsPhone, usePhoneSwipe, type PhoneSwipePeek } from "@/lib/use-phone-swipe";
@@ -476,6 +476,8 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     } else if (hop && watchChat) followChat(watchChat.threadId, Boolean(bot), paneCard);
     else closePane();
   }, [state.selectedId]);
+  // The desktop app never calls setFront, so what opens over or beside the chat ends a waiting tap's turn here.
+  useEffect(() => void takeTurn(), [modalOpen, state.settingsOpen, state.inspectorOpen]);
   useAutoShow(room ? undefined : watchChat?.threadId, chatMessages, !phoneMenuVisible && !watch && slotPanels.every((panel) => panel === "show"));
   const paneOpen = watchShown.mounted && !watchShown.closing;
   const slotShown = !phoneMenuVisible && Boolean(paneOpen || state.settingsOpen && Boolean(bot || group || joinedId) || bot && state.inspectorOpen || terminalOpen);
@@ -698,10 +700,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     const { appSettingsOpen, appSettingsSection, settingsOpen, inspectorOpen, pluginsOpen } = readStore();
     return [appSettingsOpen && `settings:${appSettingsSection ?? ""}`, settingsOpen && "details", inspectorOpen && "inspector", pluginsOpen && "plugins"].filter(Boolean).join(" ");
   }), []);
-  // The PC drops a subscription it can't tie to a signed-in phone, so every open sends this one again.
-  useEffect(() => {
-    if (webPushSupported()) void syncWebPushRooms().catch(() => {});
-  }, []);
+  useEffect(watchWebPush, []);
   // Reads on other devices show up here: no silent push, since Chrome bills each one and then shows its own alert.
   useEffect(() => {
     if (!webPushSupported()) return;
@@ -921,6 +920,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     const live = new Map(layers.map((layer) => [layer.key, layer]));
     for (const key of opened) if (!live.has(key)) opened.delete(key);
     for (const key of live.keys()) opened.add(key);
+    setFront([state.selectedId, ...opened]);
     backNavigation.current.sync([...chats, ...[...opened].map((key) => live.get(key)!)]);
   });
 

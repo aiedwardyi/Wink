@@ -150,9 +150,10 @@ export function useJoinedRoom(roomId: string, limit = PAGE, beforeOlder?: RefObj
       // An older page is asked for by its place too, so lines that land meanwhile cannot push it out.
       const from = held && atEnd && (paging ? Math.max(1, held - PAGE) : atEnd.current ? undefined : held);
       if (from) query.set("from", String(from));
+      const search = String(query);
       unanswered.set(load, false);
       try {
-        const answer = await reads.read(`/api/joined/rooms/${roomId}${query.size ? `?${query}` : ""}`);
+        const answer = await reads.read(`/api/joined/rooms/${roomId}${search && `?${search}`}`);
         if (!answer) return;
         const { status, body } = answer;
         unanswered.delete(load);

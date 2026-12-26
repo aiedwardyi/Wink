@@ -185,6 +185,23 @@ describe("chat errors", () => {
     expect(html).not.toContain("<details open");
   });
 
+  it.each([
+    ["connect ETIMEDOUT 203.0.113.7:443", "The service took too long to respond.", "서비스 응답이 너무 늦어요."],
+    ["API Error: Request timed out.", "The service took too long to respond.", "서비스 응답이 너무 늦어요."],
+    ["connect ECONNREFUSED 127.0.0.1:4096", "The service refused the connection.", "서비스에서 연결을 거부했어요."],
+  ])("says a connection code in plain words in Details, above the code: %s", (message, english, korean) => {
+    for (const [locale, expected] of [["en", english], ["ko", korean]] as const) {
+      applyLocale(locale);
+      try {
+        const html = renderToStaticMarkup(createElement(ErrorRow, { message, botId: "atlas", botName: "Atlas" }));
+        expect(html).toContain(translate(locale, "errors.unfinished", { bot: "Atlas" }));
+        expect(html.replace(/ class="[^"]*"/g, "")).toContain(`</summary><div>${expected}</div><div>${message}</div></details>`);
+      } finally {
+        applyLocale("en");
+      }
+    }
+  });
+
   it("does not hide unavailable models in the queued-error class", async () => {
     const { classifyChatError } = await import("../../shared/chat-error");
     expect(classifyChatError('queued message could not start - provider instance "gone" is unavailable - pick another model in settings')).toMatchObject({ kind: "known", key: "errors.model" });

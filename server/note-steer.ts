@@ -1,5 +1,6 @@
 import { paneNotesForSteer } from "./context-compaction.ts";
 import { isForeignReport } from "./pane-wake.ts";
+import { turnRegistry } from "./turn-registry.ts";
 import { webhookWork } from "./webhook-work.ts";
 import type { ProviderAdapter } from "./contracts.ts";
 import type { Message } from "./store.ts";
@@ -13,6 +14,7 @@ export function steerUntilTaken(adapter: Pick<ProviderAdapter, "capabilities" | 
     if (ok) onTaken?.();
     resolve(ok);
   }));
+  turnRegistry.joins(threadId);
   adapter.steer(threadId, text, consumed).then((written) => written || consumed(false), () => consumed(false));
   return taken;
 }

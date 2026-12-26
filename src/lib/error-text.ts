@@ -7,11 +7,11 @@ export function isDriveFull(cause: unknown) {
   return code === "ENOSPC" || code === "disk_full" || /\b(ENOSPC|disk_full|no space left on device)\b/i.test(serverWords(cause));
 }
 
-export function chatErrorText(line: string, bot: string, translate: Translate) {
-  const error = classifyChatError(line);
+export function chatErrorText(line: string, bot: string, translate: Translate, accountRefused = false) {
+  const error = classifyChatError(line, accountRefused);
   if (error.kind === "quiet") return null;
   if (error.kind === "keep") return { text: error.raw };
-  if (error.kind === "known") return { text: translate(error.key, { engine: bot, ...error.vars }), raw: error.raw, card: error.card, driverKind: error.driverKind, link: error.link };
+  if (error.kind === "known") return { text: translate(error.key, { engine: bot, ...error.vars }), raw: error.raw, card: error.card, driverKind: error.driverKind, link: error.link, linkKey: error.linkKey };
   return { text: translate("errors.unfinished", { bot }), raw: error.raw };
 }
 

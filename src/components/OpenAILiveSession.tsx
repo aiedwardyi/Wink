@@ -3,10 +3,10 @@ import { api, useStore, visibleMessages, type Bot, type Message } from "@/state/
 import { startCall, endCall } from "@/lib/call";
 import { useI18n } from "@/lib/i18n";
 import { walkVisible } from "@/lib/open-question";
-import { fallBack, onQueueCancelled, onVoiceAnswer, onVoiceOutcome, reportDelivery, type ActiveCall } from "@/lib/live-call/active";
+import { fallBack, onQueueCancelled, onVoiceAnswer, onVoiceOutcome, reportDelivery, wasTaken, type ActiveCall } from "@/lib/live-call/active";
 import { OpenAICall } from "@/lib/live-call/openai";
+import { lastWord } from "@/lib/live-call/start-ends";
 import { useCallVolume } from "@/lib/live-call/volume";
-import { fetchResponse } from "@/lib/api-request";
 import { post, publish, useCallEnd } from "./LiveCallBar";
 
 export function OpenAILiveSession({ active, bot }: { active: ActiveCall; bot: Bot }) {
@@ -20,16 +20,10 @@ export function OpenAILiveSession({ active, bot }: { active: ActiveCall; bot: Bo
   const [call] = useState(() => new OpenAICall({
     botId: active.botId, threadId: active.bot.threadId, sound: active.sound, post, korean: locale === "ko",
     fallBack: (muted, why) => (moved.current = gemini.current && fallBack(active, muted, why)),
-    hangUp: (callId, closed) => {
-      const tell = () => fetchResponse(`/api/bots/${active.botId}/call/openai/end`, {
-        method: "POST", keepalive: true, headers: { "content-type": "application/json" }, body: JSON.stringify({ callId, closed }),
-      });
-      // Without a network it is said again once, when that is back.
-      void tell().catch(() => globalThis.addEventListener?.("online", () => void tell().catch(() => {}), { once: true }));
-    },
-    record: (callId, stats) => void post(`/api/bots/${active.botId}/call/end`, {
-      threadId: active.bot.threadId, callId, recordOnly: true, stats: { device: matchMedia("(pointer: coarse)").matches ? "phone" : "desktop", ...stats },
-    }).catch(() => {}),
+    hangUp: (callId, closed) => lastWord(() => post(`/api/bots/${active.botId}/call/openai/end`, { callId, closed })),
+    record: (callId, stats, hungUp) => lastWord(() => post(`/api/bots/${active.botId}/call/end`, {
+      threadId: active.bot.threadId, callId, recordOnly: true, hungUp: hungUp && !wasTaken(callId), stats: { device: matchMedia("(pointer: coarse)").matches ? "phone" : "desktop", ...stats },
+    })),
     // The page holds every version of the chat. Only the one on the screen is read out, with the rows that follow it and are only late.
     rows: () => api(`/api/threads/${active.bot.threadId}/messages?limit=200`).then(({ messages }: { messages?: Message[] }) => {
       const leaf = shown.current.activeLeafId;

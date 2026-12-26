@@ -5,7 +5,7 @@ import fs, { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { DatabaseSync, type SQLOutputValue, StatementSync } from "node:sqlite";
-import { Worker } from "node:worker_threads";
+import threads, { Worker } from "node:worker_threads";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
@@ -26,6 +26,7 @@ import {
   searchHaystack,
   searchMessages,
   searchMessagesOn,
+  sentFileIdsOn,
   setActiveLeaf,
   stampSearchBlock,
   onStoredPath,
@@ -54,6 +55,51 @@ describe("message-db", () => {
     closeMessageDb();
     removeTestData(DATA_DIR);
     mkdirSync(DATA_DIR, { recursive: true });
+  });
+
+  it("moves a long log on a worker, never inside a commit", async () => {
+    const log = () => messageDatabase().prepare("PRAGMA wal_checkpoint(NOOP)").get()!;
+    for (let i = 0; i < 200; i++) insertMessage("t1", msg(`m${i}`, "x".repeat(100_000)));
+    expect(Number(log().log)).toBeGreaterThan(4_000);
+    expect(log().checkpointed).toBe(0);
+    await vi.waitFor(() => expect(log().checkpointed).toBe(log().log), { timeout: 20_000 });
+    insertMessage("t1", msg("next", "the log starts over"));
+    expect(Number(log().log)).toBeLessThan(100);
+    expect(readThread("t1", legacy("t1")).messages).toHaveLength(201);
+  });
+
+  it("lives on when no worker can start for its log, and tries again with more to move", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const start = vi.spyOn(threads, "Worker").mockImplementation(function () { throw new Error("no memory for a thread"); });
+    syncBuiltinESMExports();
+    const write = (chat: string) => { for (let i = 0; i < 400; i++) insertMessage(chat, msg(`m${i}`, "x".repeat(100_000))); };
+    try {
+      write("t1");
+      await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).not.toHaveBeenCalled();
+      start.mockRestore();
+      syncBuiltinESMExports();
+      write("t2");
+      await vi.waitFor(() => expect(messageDatabase().prepare("PRAGMA wal_checkpoint(NOOP)").get()!.checkpointed).toBeGreaterThan(4_000), { timeout: 20_000 });
+      const from = performance.now();
+      closeMessageDb();
+      expect(performance.now() - from).toBeLessThan(2_000);
+    } finally {
+      start.mockRestore();
+      syncBuiltinESMExports();
+      warn.mockRestore();
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("lets go of the file at a close while a worker moves its log", async () => {
+    for (let i = 0; i < 600; i++) insertMessage("t1", msg(`m${i}`, "x".repeat(30_000)));
+    await new Promise((resolve) => setImmediate(resolve));
+    closeMessageDb();
+    rmSync(messageDbFile());
   });
 
   it("persists inserts, updates, and the active leaf across a reopen", () => {
@@ -254,6 +300,15 @@ describe("message-db", () => {
       expect([...notesSinceOn(messageDatabase(), "t", cutoff)].map((m) => m.id), `since ${cutoff}`).toEqual([...notesBack("t")].filter((m) => m.at >= cutoff).map((m) => m.id));
   });
 
+  it("reads the lines a person sent with a file since a time, in the order they were stored", () => {
+    const file = '<attached-file path="C:\\pics\\cat.png" name="cat.png" size="3" />';
+    [100, 300, 200].forEach((at) => insertMessage("t", msg(`sent-${at}`, file, { at })));
+    insertMessage("t", msg("words", "no file", { at: 300 }));
+    insertMessage("t", msg("bot", file, { role: "bot", at: 300 }));
+    insertMessage("other", msg("elsewhere", file, { at: 300 }));
+    expect(sentFileIdsOn(messageDatabase(), "t", 100)).toEqual(["sent-300", "sent-200"]);
+  });
+
   it("finds handed mail at boot from an index, never a scan of every row", () => {
     const plan = messageDatabase().prepare("EXPLAIN QUERY PLAN SELECT thread_id, id, json FROM messages WHERE json_extract(json, '$.comm.read.state') = 'handed'").all();
     expect(plan.map((row) => row.detail)).toEqual(["SCAN messages USING INDEX messages_handed"]);
@@ -275,6 +330,50 @@ describe("message-db", () => {
     insertMessage("t4", msg("m1", "back"));
     expect(threadVersion("t4")?.split(":").at(-2)).toBe(first?.split(":").at(-2));
     expect(threadVersion("t4")).not.toBe(first);
+  });
+
+  it("shows the caption and file name in a file search", () => {
+    const tag = '<attached-file path="C:\\Temp\\attachments\\b290883e.txt" name="cups.txt" size="20" type="text/plain" />';
+    insertMessage("picnic", msg("basket", `Picnic basket\n${tag}`));
+    const hits = searchMessages("cups.txt");
+    expect(hits).toHaveLength(1);
+    const { snippet, matchStart, matchLength } = hits[0]!;
+    expect(snippet.slice(matchStart, matchStart + matchLength)).toBe("cups.txt");
+    expect(snippet).toContain("Picnic basket");
+    expect(snippet).not.toMatch(/attached-file|b290883e|path=|size=/);
+  });
+
+  const stored = (name: string) => `C:\\Users\\user\\.orbit\\attachments\\${name}`;
+  const file = (name: string) => `<attached-file path="${stored("b290883e.csv")}" name="${name}" size="20480" type="text/csv" />`;
+  const picture = `<attached-image path="${stored("7be2a94c.png")}" />`;
+
+  it.each([
+    ["a picture without a name", `Our tent\n\n${picture}`, "tent", "Our tent"],
+    ["two files on one message", `Both lists\n\n${file("guests.csv")}\n\n${file("food.csv")}`, "food", "Both lists guests.csv food.csv"],
+    ["a message with only a file", file("route.csv"), "route", "route.csv"],
+    ["a name with quotes and signs", file("R&amp;D &quot;Q1&quot; &lt;end&gt;.csv"), 'r&d "q1" <end>', 'R&D "Q1" <end>.csv'],
+    ["a name with umlauts", file("Übersicht Küche.csv"), "übersicht kü", "Übersicht Küche.csv"],
+    ["a Korean name", file("회의록 최종.csv"), "회의록", "회의록 최종.csv"],
+    ["a big picture beside its smaller copy", `Sunset\n\n${picture}\n\n<attached-file path="${stored("51.jpg")}" name="IMG_2034.jpg" size="9" preview="${stored("7be2a94c.png")}" />`, "img_2034", "Sunset IMG_2034.jpg"],
+    ["pasted text", '<pasted-text index="1">\nharbor list\n</pasted-text>\n\nWhich one?', "harbor", "harbor list Which one?"],
+    ["pasted text that holds a tag", '<pasted-text index="1" encoding="xml">\nharbor &lt;attached-file path="b.txt" /&gt; &amp;amp;\n</pasted-text>', "harbor", 'harbor <attached-file path="b.txt" /> &amp;'],
+  ])("quotes %s as its bubble draws it", (_what, text, query, snippet) => {
+    insertMessage("files", msg("sent", text));
+    for (const threadId of [undefined, "files"]) {
+      const hits = searchMessages(query, 40, threadId, { chips: Boolean(threadId) });
+      expect(hits).toMatchObject([{ messageId: "sent", snippet, matches: 1 }]);
+      const { matchStart, matchLength } = hits[0]!;
+      expect(hits[0]!.snippet.slice(matchStart, matchStart + matchLength).toLowerCase()).toBe(query);
+    }
+  });
+
+  it("finds nothing by what stands only in a hidden tag", () => {
+    insertMessage("files", msg("sent", `Both lists\n\n${file("guests.csv")}\n\n${picture}\n\n<pasted-text index="1">\nharbor\n</pasted-text>`));
+    insertMessage("files", msg("bot", `Write ${file("plates.csv")}`, { role: "bot" }));
+    for (const query of ["attachments", "b290883e", "attached-file", "path=", "20480", "text/csv"]) {
+      expect(searchMessages(query).map((hit) => hit.messageId), query).toEqual(["bot"]);
+    }
+    for (const query of ["7be2a94c", "attached-image", "pasted-text", "index="]) expect(searchMessages(query), query).toEqual([]);
   });
 
   it("search is case-insensitive, escapes LIKE wildcards, and snips long text", () => {
@@ -501,6 +600,19 @@ describe("message-db", () => {
     expect(searchHaystack({ kind: "activity", tool: { name: "Bash", ok: false, detail: { input: "npm start", output: ["error EADDRINUSE: address already in use"] } } })).toContain("EADDRINUSE");
     expect(searchMessages("super-secret-value-should-not-leak", 40, threadId)).toEqual([]);
     expect(searchMessages("engine-summary-token-hidden", 40, threadId)).toEqual([]);
+  });
+
+  it("never finds a failed reply by its raw words, only a failed command", () => {
+    const threadId = "t-raw";
+    const row = (id: string, at: number, tool: Message["tool"]) => insertMessage(threadId, { ...msg(id, "", { role: "bot", kind: "activity", at }), tool });
+    row("dropped", 1, { name: "error: connection dropped: read ECONNRESET", ok: false });
+    row("busy", 2, { name: "error: Claude overloaded_error (529)", ok: false });
+    row("command", 3, { name: "Bash", ok: false, detail: { input: "npm start", output: ["error: connection refused"] } });
+    insertMessage(threadId, msg("said", "Claude has a connection again.", { role: "bot", at: 4 }));
+
+    expect(searchMessages("connection", 40, threadId).map((hit) => hit.messageId)).toEqual(["said", "command"]);
+    expect(searchMessages("claude", 40, threadId, { chips: true }).map((hit) => hit.messageId)).toEqual(["said"]);
+    expect(searchHaystack({ kind: "activity", tool: { name: "error: read ECONNRESET", ok: false } })).toBe("");
   });
 
   it("searches only the detail text a terminal row shows", () => {

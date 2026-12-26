@@ -17,7 +17,7 @@ export function pingForNotification(notification: Notification, turnMs?: number,
   if (notification.kind === "done" && !unattended && !(turnMs !== undefined && turnMs >= PHONE_PING_DONE_MIN_MS)) return null;
   const ping: PhonePing = { title: notification.title, message: notification.body, icon: notification.icon };
   if (unattended && notification.kind !== "routine-failed") {
-    ping.title = `${notification.botName}'s routine “${routine.name}” ${notification.kind === "done" ? "finished" : "needs you"}`;
+    ping.title = `${notification.botName}'s alarm “${routine.name}” ${notification.kind === "done" ? "finished" : "needs you"}`;
   }
   if (notification.kind === "approval" || notification.kind === "question" || notification.kind === "takeover") ping.priority = 4;
   return ping;

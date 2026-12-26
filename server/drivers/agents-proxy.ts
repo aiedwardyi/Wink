@@ -112,11 +112,11 @@ const ROUTINE_SCHEDULE_SCHEMA = {
   type: "object",
   additionalProperties: false,
   description:
-    'One of {"type":"once","at":RFC3339}, {"type":"weekly","time":"HH:MM","weekdays":[...]}, {"type":"daily","time":"HH:MM"} or {"type":"github","repo":"owner/name","event":"opened"}. Sub-day intervals are not supported.',
+    'One of {"type":"once","at":RFC3339}, {"type":"interval","minutes":60}, {"type":"weekly","time":"HH:MM","weekdays":[...]}, {"type":"daily","time":"HH:MM"} or {"type":"github","repo":"owner/name","event":"opened"}.',
   properties: {
     type: {
       type: "string",
-      enum: ["once", "weekly", "daily", "github"],
+      enum: ["once", "interval", "weekly", "daily", "github"],
     },
     repo: { type: "string" },
     event: { type: "string", enum: ["opened", "checks", "comment"], description: "For github: a pull request opens, its checks finish, a comment or review." },
@@ -125,6 +125,7 @@ const ROUTINE_SCHEDULE_SCHEMA = {
       description:
         "For once: future RFC3339 with an explicit offset, for example 2026-09-01T09:00:00+05:30.",
     },
+    minutes: { type: "integer", minimum: 1, description: "For interval: minutes between runs." },
     time: {
       type: "string",
       description: "For weekly or daily: local computer time, 24-hour HH:MM.",
@@ -132,7 +133,7 @@ const ROUTINE_SCHEDULE_SCHEMA = {
     weekdays: {
       type: "array",
       items: { type: "string", enum: WEEKDAYS },
-      description: "For weekly: the days it runs, in the computer's timezone.",
+      description: "For weekly or interval (default every day): the days it runs, in the computer's timezone.",
     },
   },
   required: ["type"],
@@ -153,6 +154,7 @@ const SHORT_WEEKDAYS = {
 
 const SUPPORTED_SCHEDULES =
   'Supported schedules: {"type":"once","at":"2026-09-01T09:00:00+05:30"} (future RFC3339 with explicit offset), ' +
+  '{"type":"interval","minutes":60} for every hour, ' +
   '{"type":"weekly","time":"09:00","weekdays":["monday","friday"]}, {"type":"daily","time":"09:00"} for every day, or {"type":"github","repo":"owner/name","event":"opened"} for pull requests (opened, checks or comment).';
 
 /** The outcome of coercing a model-sent schedule: the harness-dialect
@@ -188,11 +190,16 @@ function normalizeScheduleInput(args: Json): NormalizedSchedule {
     }
     return { schedule: { type: "once", at: raw.at.trim() } };
   }
-  if (type === "weekly" || type === "daily") {
+  const interval = type === "interval" || type === "hourly";
+  if (interval || type === "weekly" || type === "daily") {
+    const minutes = Number(raw.minutes ?? Number(raw.hours ?? (type === "hourly" ? 1 : Number.NaN)) * 60);
+    if (interval && !(Number.isSafeInteger(minutes) && minutes > 0)) {
+      return { error: `An interval schedule needs "minutes": a whole number of minutes between runs, for example 60 for every hour.` };
+    }
     const time = typeof raw.time === "string" ? raw.time.trim() : "";
-    if (!time) return { error: `A ${type} schedule needs "time" in 24-hour HH:MM, for example 09:00.` };
+    if (!interval && !time) return { error: `A ${type} schedule needs "time" in 24-hour HH:MM, for example 09:00.` };
     let weekdays: string[];
-    if (type === "daily") {
+    if (type !== "weekly") {
       // daily = weekly on all seven days; an explicit weekdays list narrows it.
       weekdays = Array.isArray(raw.weekdays) && raw.weekdays.length ? raw.weekdays : [...WEEKDAYS];
     } else {
@@ -212,10 +219,7 @@ function normalizeScheduleInput(args: Json): NormalizedSchedule {
       if (!full) return { error: `Unsupported weekday "${String(day)}". Use full names: ${WEEKDAYS.join(", ")}.` };
       if (!normalized.includes(full)) normalized.push(full);
     }
-    return { schedule: { type: "weekly", time, weekdays: normalized } };
-  }
-  if (type === "interval" || type === "cron" || type === "hourly" || type === "minutes") {
-    return { error: `Routines cannot run on sub-day intervals. ${SUPPORTED_SCHEDULES} Pick the closest daily or weekly time and tell the user about this limit.` };
+    return { schedule: interval ? { type: "interval", minutes, weekdays: normalized } : { type: "weekly", time, weekdays: normalized } };
   }
   return { error: `Unknown schedule type "${type || "(missing)"}". ${SUPPORTED_SCHEDULES}` };
 }
@@ -523,7 +527,7 @@ const TOOLS = [
       type: "object",
       additionalProperties: false,
       properties: {
-        path: { type: "string", description: "Absolute path to the image file, inside your project or workspace folder." },
+        path: { type: "string", description: "Absolute path to the image file." },
         caption: { type: "string", description: "Optional short caption." },
       },
       required: ["path"],
@@ -683,13 +687,13 @@ const TOOLS = [
   {
     name: "wake_me",
     description:
-      "Wake yourself once in this chat later, with a note to yourself: use it for a one-off later step (check a deploy at 03:45, resume after a cooldown) instead of a countdown terminal pane. No confirmation card; the user can ask you to cancel it. At that time you get an automated [Wake] turn with your note. Recurring work still needs propose_routine. list_routines shows your pending wakes (named Wake); pass cancel with an id to cancel one. Max 10 pending.",
+      "Wake yourself once in this chat later, with a note to yourself: use it for a one-off later step (check a deploy at 03:45, resume after a cooldown) instead of a countdown terminal pane. No confirmation card; the user can ask you to cancel it. At that time you get an automated [Wake] turn with your note. Recurring work still needs propose_routine. list_routines shows your pending wakes (named Wake); pass cancel with an id to cancel one.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
-        at: { type: "string", description: "RFC3339 with offset, 1 minute to 7 days ahead. Call list_routines first for the current time if unsure." },
-        note: { type: "string", maxLength: 500, description: "What to pick up when you wake, up to 500 characters." },
+        at: { type: "string", description: "RFC3339 with offset, at least 1 minute ahead. Call list_routines first for the current time if unsure." },
+        note: { type: "string", maxLength: 20_000, description: "What to pick up when you wake." },
         cancel: { type: "string", description: "A pending wake id to cancel instead of setting one." },
       },
       required: [],
@@ -842,7 +846,7 @@ function routineRow(routine: Json): string {
   const github = githubSchedule.safeParse(schedule);
   const when = github.success ? githubText(github.data) : schedule.type === "once"
     ? `once ${String(schedule.at ?? "")}`
-    : `${String(schedule.type ?? "weekly")} ${String(schedule.time ?? "")} ${Array.isArray(schedule.weekdays) ? schedule.weekdays.join(",") : ""}`.trimEnd();
+    : `${String(schedule.type ?? "weekly")} ${schedule.type === "interval" ? `${String(schedule.minutes)} minutes` : String(schedule.time ?? "")} ${Array.isArray(schedule.weekdays) ? schedule.weekdays.join(",") : ""}`.trimEnd();
   return `- ${String(routine.id)} | ${String(routine.name)} | ${when} | ${routine.enabled ? "enabled" : "paused"} | ${String(routine.nextRunAt ?? "none")}${routine.githubError ? ` | cannot start: ${String(routine.githubError)}` : ""}`;
 }
 
@@ -868,6 +872,7 @@ function routineFields(args: Json): { fields: Json; error?: string } {
 
 function confirmationResult(r: Json, fallback: string): { text: string } {
   const summary = typeof r.summary === "string" && r.summary.trim() ? `\n\n${r.summary.trim()}` : "";
+  if (r.applied === true) return { text: `Done: ${fallback}.${summary}\n\nIt is already applied and its finished card is in the chat, so the user has nothing to confirm.` };
   return {
     text: `A confirmation card is now visible to the user for ${fallback}.${summary}\n\nThis change has not been applied yet. End this turn and wait for the user to confirm or deny the card; do not claim the routine was created or changed before confirmation.`,
   };

@@ -268,11 +268,14 @@
 .dial-big .word { line-height: 1.08em; vertical-align: top; }
 .dial-big .unit { margin-left: 6px; color: var(--ink-3); font-size: max(14px, var(--floor)); font-weight: 500; letter-spacing: 0; }
 
-.dial-odo { --h: 1.08em; position: relative; display: inline-flex; height: var(--h); line-height: var(--h); font-variant-numeric: tabular-nums; vertical-align: top; }
+/* Window and step are one line of text: an em keeps its size when the phone's text grows. */
+.dial-odo { position: relative; display: inline-flex; line-height: 1.08; font-variant-numeric: tabular-nums; vertical-align: top; }
 .dial-odo .cells { display: inline-flex; transition: opacity var(--t) linear; }
-.dial-odo .dg { display: inline-block; height: var(--h); overflow: hidden; }
-.dial-odo .strip { display: flex; flex-direction: column; transform: translateY(calc(var(--d, 0) * var(--h) * -1)); transition: transform var(--t) var(--spring); }
-.dial-odo .strip i { height: var(--h); font-style: normal; text-align: center; }
+.dial-odo .dg { position: relative; display: inline-block; overflow: hidden; }
+.dial-odo .dg::before { content: "0"; visibility: hidden; }
+.dial-odo .strip { position: absolute; inset: 0 0 auto; transform: translateY(calc(var(--d, 0) * -100% / 11)); transition: transform var(--t) var(--spring); }
+.dial-odo .strip i { display: block; font-style: normal; text-align: center; }
+.dial-odo .strip i:empty::before { content: "\200b"; }
 .dial-odo .dash { position: absolute; left: 0; top: 0; color: var(--ink-4); opacity: 0; transition: opacity var(--t) linear; }
 .dial-odo[data-none] .cells { opacity: 0; }
 .dial-odo[data-none] .dash { opacity: 1; }

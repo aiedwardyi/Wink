@@ -10,15 +10,18 @@ import { noteJoinedRoom, useLoadedJoinedRooms } from "@/lib/joined-rooms";
 import { hapticTick } from "@/lib/phone-swipe";
 import { nextRename } from "@/lib/rename";
 import { BULLETIN_LIMIT, heldBulletin, holdBulletin, nextBulletin } from "@/lib/room-bulletin";
+import { phoneAlerts } from "@/lib/room-alerts";
 import { useRoomDetailsTarget, type RoomDetailsSection } from "@/lib/room-details";
 import { hostRoomBase, isTeamRoom, joinedRoomBase, joinedSelection, roomPictureUrl, type JoinedView } from "@/lib/team-rooms";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { Presence } from "@/lib/use-presence";
 import { useSettingsSwipe } from "@/lib/use-settings-swipe";
+import { syncWebPushRooms } from "@/lib/web-push";
 import { useStoreDispatch, type Group } from "@/state/store";
 
 import { DETAILS_BOX, DETAILS_INPUT, DETAILS_ROW, FitTextarea } from "./BotDetailsRows";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { HostGuestLink } from "./GuestLink";
 import { RenameActions } from "./RenameActions";
 import { AlertsRow, AutoTranslateRow } from "./RoomAlertsRow";
 import { RoomWhoAnswers } from "./RoomDetailsBots";
@@ -208,6 +211,7 @@ function HostRoom({ group, phone }: { group: Group; phone: boolean }) {
         {phone && !isTeamRoom(group) && <SearchChatRow />}
       </div>
       {!group.dm && <div className="mt-4"><HostInviteCode group={group} /></div>}
+      {!group.dm && <div className="mt-4"><HostGuestLink group={group} /></div>}
     </>
   );
 }
@@ -245,6 +249,7 @@ function LeaveRoom({ roomId, name }: { roomId: string; name: string }) {
     try {
       const { room } = await request(`${joinedRoomBase(roomId)}/leave`, { method: "POST" });
       noteJoinedRoom(room);
+      if (phoneAlerts().wishes.includes(joinedSelection(roomId))) void syncWebPushRooms(joinedSelection(roomId)).catch(() => {});
       setLeaving(false);
     } catch {
       setFailed(true);

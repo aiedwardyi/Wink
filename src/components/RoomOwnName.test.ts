@@ -9,6 +9,7 @@ vi.mock("@/state/store", () => ({
   useStore: () => ({ state: { config: { profile: { name: "Mina Park" } } }, dispatch: mock.dispatch }),
 }));
 
+import { t } from "@/lib/i18n";
 import { RoomOwnName } from "./RoomOwnName";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -23,7 +24,7 @@ it("saves the Wink name only after IME confirmation finishes", async () => {
     await act(async () => host.querySelector("button")!.click());
     const input = host.querySelector("input")!;
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "@민아");
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "민아");
       input.dispatchEvent(new Event("input", { bubbles: true }));
       input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
       input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, isComposing: true, bubbles: true }));
@@ -37,6 +38,33 @@ it("saves the Wink name only after IME confirmation finishes", async () => {
     await act(async () => host.querySelector("button")!.click());
     expect(mock.api).toHaveBeenCalledWith("/api/config", { method: "PUT", body: JSON.stringify({ profile: { name: "민아" } }) });
     expect(mock.dispatch).toHaveBeenCalledWith({ type: "configStatus", config: { profile: { name: "민아" } } });
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it.each([
+  ["민@수", "accounts.name.invalidCharacter"],
+  ["@@", "accounts.name.invalidCharacter"],
+  ["Mina <3", "accounts.name.invalidCharacter"],
+  ["가".repeat(37), "groupWizard.nameTooLong"],
+  ["   ", "teamRoom.nameRequired"],
+] as const)("says why %j can not be the name and saves nothing", async (typed, sentence) => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  mock.api.mockResolvedValue({ profile: { name: "Mina" } });
+  try {
+    await act(async () => root.render(createElement(RoomOwnName, { name: "Mina Park" })));
+    await act(async () => host.querySelector("button")!.click());
+    const input = host.querySelector("input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, typed);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Save name"]')!.click());
+    expect(mock.api).not.toHaveBeenCalled();
+    expect(host.querySelector("input")?.value).toBe(typed);
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(t(sentence, { max: 36 }));
   } finally {
     await act(async () => root.unmount());
   }

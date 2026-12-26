@@ -11,6 +11,7 @@ import { offersChoice } from "../../shared/chat-options.ts";
 import type { RoomCouncil } from "../../shared/council.ts";
 import type { RoomModel } from "../../shared/room-model.ts";
 import type { RoomRule } from "../../shared/room-routing.ts";
+import { isVisitor, type VisitorsHere } from "../../shared/visitors.ts";
 import { DATA_DIR } from "../config.ts";
 import { deleteGroupLessons, keepLessonsOf, openLessons } from "../group-lessons.ts";
 import { hasTable, makeTable } from "../lazy-table.ts";
@@ -19,6 +20,7 @@ import { questionText } from "./alerts.ts";
 import { committedRoomText } from "./db.ts";
 import { isOwnerRoomCode } from "./seat-key.ts";
 import { createTranslationTables, translationStore } from "./translation-store.ts";
+import { readable, sqlMember, sqlVisitor } from "./visitor-lines.ts";
 
 export interface JoinedEntry {
   seq: number;
@@ -83,6 +85,8 @@ export interface JoinedState {
   workers?: string[];
   /** `model`: each bot's engine and model name; absent from an older host or PC. `shared`: its owner's Share with everyone, absent until used. */
   bots: Array<{ id: string; name: string; color: string; mascotStyle?: string; photo?: string; model?: RoomModel; shared?: boolean }>;
+  /** While people outside the team can read along; absent from an older host. */
+  visitors?: VisitorsHere;
   /** Only from a host that takes teammates' bots. */
   teamBots?: Array<{ id: string; name: string; color: string; owner: string; portrait?: string; mascotStyle?: string; model?: RoomModel; shared?: boolean }>;
 }
@@ -470,7 +474,7 @@ export const sentForStarter = (roomId: string, entry: JoinedEntry) => sentLine(r
 export function joinedReceipt(roomId: string, body: string): JoinedEntry | null {
   const row = db().prepare("SELECT body FROM joined_receipts JOIN entries USING(room_id, seq) WHERE room_id = ? AND receipt = ?")
     .get(roomId, receiptOf(body)) as { body: string } | undefined;
-  return row ? JSON.parse(row.body) as JoinedEntry : null;
+  return row ? read(row.body) : null;
 }
 
 /** Same-seq entries are kept as held. Only snapshot and stream move `cursor`: a send reply can be ahead of unseen entries. */
@@ -554,17 +558,27 @@ function dropGap(database: DatabaseSync, roomId: string): void {
   if (hasTable(database, "missed_lines")) database.prepare("DELETE FROM missed_lines WHERE room_id = ?").run(roomId);
 }
 
+/** The row keeps what a guest wrote; `joinedVisitorLine` opens it. */
+const read = (body: string): JoinedEntry => readable(JSON.parse(body) as JoinedEntry);
+
+const AUTHOR = ["json_extract(entries.body, '$.author.kind')", "json_extract(entries.body, '$.author.id')"] as const;
+
 /** The newest `limit` entries below `before`, oldest first, each with its reactions and linked files. */
-export function joinedEntries(roomId: string, limit: number, before = Number.MAX_SAFE_INTEGER): JoinedEntry[] {
+export const joinedEntries = (roomId: string, limit: number, before?: number): JoinedEntry[] => newestEntries(roomId, limit, before);
+
+/** The team's alone: guests can write as many as they like and push none of them out. */
+export const joinedTeamEntries = (roomId: string, limit: number, before?: number): JoinedEntry[] => newestEntries(roomId, limit, before, `AND NOT ${sqlVisitor(...AUTHOR)}`);
+
+function newestEntries(roomId: string, limit: number, before = Number.MAX_SAFE_INTEGER, which = ""): JoinedEntry[] {
   const rows = db().prepare(`
     SELECT entries.body, reactions.marks, entry_links.links, entry_councils.card FROM entries
     LEFT JOIN reactions ON reactions.room_id = entries.room_id AND reactions.entry_id = json_extract(entries.body, '$.id')
     LEFT JOIN ${hasTable(db(), "entry_links") ? "entry_links" : "(SELECT NULL AS room_id, NULL AS entry_id, NULL AS links) AS entry_links"} ON entry_links.room_id = entries.room_id AND entry_links.entry_id = json_extract(entries.body, '$.id')
     LEFT JOIN ${hasTable(db(), "entry_councils") ? "entry_councils" : "(SELECT NULL AS room_id, NULL AS entry_id, NULL AS card) AS entry_councils"} ON entry_councils.room_id = entries.room_id AND entry_councils.entry_id = json_extract(entries.body, '$.id')
-    WHERE entries.room_id = ? AND entries.seq < ? ORDER BY entries.seq DESC LIMIT ?
+    WHERE entries.room_id = ? AND entries.seq < ? ${which} ORDER BY entries.seq DESC LIMIT ?
   `).all(roomId, before, limit) as Array<{ body: string; marks: string | null; links: string | null; card: string | null }>;
   return rows.reverse().map((row) => {
-    const entry = botLine(JSON.parse(row.body) as JoinedEntry);
+    const entry = botLine(read(row.body));
     return {
       ...entry,
       ...(row.marks ? { reactions: JSON.parse(row.marks) as JoinedMark[] } : {}),
@@ -661,11 +675,25 @@ export function readJoined(roomId: string, seq: number): boolean {
 }
 
 /** A held line, or the copy a waiting question or request keeps of it. */
-export function joinedEntry(roomId: string, entryId: string): JoinedEntry | null {
+function heldLine(roomId: string, entryId: string): JoinedEntry | null {
   const row = (db().prepare("SELECT body FROM entries WHERE room_id = ? AND json_extract(body, '$.id') = ? LIMIT 1").get(roomId, entryId)
     ?? ["owner_asks", "my_bot_jobs"].map((table) => hasTable(db(), table) && db().prepare(`SELECT line.value AS body FROM ${table}, json_each(lines) AS line WHERE room_id = ? AND json_extract(line.value, '$.id') = ? LIMIT 1`).get(roomId, entryId)).find(Boolean)) as { body: string } | undefined;
   return row ? JSON.parse(row.body) as JoinedEntry : null;
 }
+
+export function joinedEntry(roomId: string, entryId: string): JoinedEntry | null {
+  const line = heldLine(roomId, entryId);
+  return line && readable(line);
+}
+
+/** A guest's line with its words, for a person's eyes and for the bot a member shows it to. Null for any other line. */
+export function joinedVisitorLine(roomId: string, entryId: string): JoinedEntry | null {
+  const line = heldLine(roomId, entryId);
+  return line && isVisitor(line.author) ? line : null;
+}
+
+/** Any line, a guest's with its words. */
+export const openJoined = (roomId: string, line: JoinedEntry): JoinedEntry => (isVisitor(line.author) ? { ...line, ...joinedVisitorLine(roomId, line.id) } : line);
 
 /** The newest held line after `after` that is older than `at`; `after` when there is none. */
 export function joinedSeqBefore(roomId: string, after: number, at: number): number {
@@ -674,9 +702,9 @@ export function joinedSeqBefore(roomId: string, after: number, at: number): numb
   return row?.seq ?? after;
 }
 
-/** The first held line after `after` that no bot wrote. */
+/** The first held line after `after` of the host or a member. */
 export function joinedSpoken(roomId: string, after: number): number | undefined {
-  const row = db().prepare("SELECT seq FROM entries WHERE room_id = ? AND seq > ? AND json_extract(body, '$.author.kind') != 'bot' ORDER BY seq LIMIT 1")
+  const row = db().prepare(`SELECT seq FROM entries WHERE room_id = ? AND seq > ? AND ${sqlMember(...AUTHOR)} ORDER BY seq LIMIT 1`)
     .get(roomId, after) as { seq: number } | undefined;
   return row?.seq;
 }
@@ -685,7 +713,7 @@ export function joinedBotReplies(roomId: string, botId: string, after: number): 
   const rows = db().prepare(`SELECT body FROM entries WHERE room_id = ? AND seq > ?
     AND json_extract(body, '$.author.kind') = 'bot' AND json_extract(body, '$.author.id') = ? ORDER BY seq`)
     .all(roomId, after, botId) as Array<{ body: string }>;
-  return rows.map((row) => JSON.parse(row.body) as JoinedEntry);
+  return rows.map((row) => read(row.body));
 }
 
 export const joinedTranslations = translationStore(db);
@@ -924,7 +952,7 @@ const echoTable = (database: DatabaseSync) => makeTable(database, "answer_echoes
 /** A teammate's question to my bot that waits for my yes; one for a person and a bot. */
 export function holdMyBotAsk(roomId: string, id: string, seat: string, entryId: string): void {
   const entry = joinedEntry(roomId, entryId);
-  const lines = JSON.stringify([entry, entry?.replyToId ? joinedEntry(roomId, entry.replyToId) : null].filter(Boolean));
+  const lines = JSON.stringify([entry, entry?.replyToId ? heldLine(roomId, entry.replyToId) : null].filter(Boolean));
   transaction((database) => {
     makeTable(database, "owner_asks", `
       ask_id TEXT PRIMARY KEY,
@@ -955,7 +983,7 @@ export function myBotAsks(room: JoinedRoom): OwnerAsk[] {
       takeMyBotAsk(roomId, row.ask_id, "deny");
       return [];
     }
-    return [{ id: row.ask_id, botId: row.id, person: { id: row.seat, name: entry.author.name }, text: questionText(entry, entry.replyToId ? joinedEntry(roomId, entry.replyToId) : null) }];
+    return [{ id: row.ask_id, botId: row.id, person: { id: row.seat, name: entry.author.name }, text: questionText(entry, entry.replyToId ? heldLine(roomId, entry.replyToId) : null) }];
   });
 }
 
@@ -1026,7 +1054,7 @@ export function joinedStops(roomId: string): Map<string, number> {
 
 /** A request one of my bots has not ended, so the next start knows of it. */
 export function keepMyBotJob(roomId: string, id: string, entry: JoinedEntry, running: boolean, came: readonly JoinedEntry[] = []): void {
-  const lines = JSON.stringify([entry, ...came, came.length || !entry.replyToId ? null : joinedEntry(roomId, entry.replyToId)].filter(Boolean));
+  const lines = JSON.stringify([entry, ...came, came.length || !entry.replyToId ? null : heldLine(roomId, entry.replyToId)].filter(Boolean));
   makeTable(db(), "my_bot_jobs", `
     room_id TEXT NOT NULL,
     id TEXT NOT NULL,
@@ -1043,14 +1071,14 @@ export function keepMyBotJob(roomId: string, id: string, entry: JoinedEntry, run
 export function myBotJobs(): Array<{ roomId: string; id: string; entry: JoinedEntry; running: boolean }> {
   if (!hasTable(db(), "my_bot_jobs")) return [];
   const rows = db().prepare("SELECT room_id, id, json_extract(lines, '$[0]') AS entry, running FROM my_bot_jobs ORDER BY rowid").all() as Array<{ room_id: string; id: string; entry: string; running: number }>;
-  return rows.map((row) => ({ roomId: row.room_id, id: row.id, entry: JSON.parse(row.entry) as JoinedEntry, running: row.running === 1 }));
+  return rows.map((row) => ({ roomId: row.room_id, id: row.id, entry: read(row.entry), running: row.running === 1 }));
 }
 
 /** The lines kept with a request, without it. */
 export function myBotJobLines(roomId: string, id: string, entryId: string): JoinedEntry[] {
   if (!hasTable(db(), "my_bot_jobs")) return [];
   const row = db().prepare("SELECT lines FROM my_bot_jobs WHERE room_id = ? AND id = ? AND entry_id = ?").get(roomId, id, entryId) as { lines: string } | undefined;
-  return row ? (JSON.parse(row.lines) as JoinedEntry[]).slice(1) : [];
+  return row ? (JSON.parse(row.lines) as JoinedEntry[]).slice(1).map((line) => readable(line)) : [];
 }
 
 /** An answer to the request is saved here and has not reached the host. */

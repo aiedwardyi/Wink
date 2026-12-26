@@ -298,6 +298,12 @@ describe("Quick picker style", () => {
     expect(quickCard()?.querySelector("[data-quick-effort-readout]")?.textContent).toBe("Extra High");
   });
 
+  it("keeps the turning light over the whole top button at every angle, however many efforts a model has", () => {
+    const sheet = readFileSync(join(here, "QuickModelPicker.css"), "utf8");
+    const side = Number(sheet.match(/\.quick-thumb-neon \{[^}]*?\bwidth: ([\d.]+)%; aspect-ratio: 1;/)?.[1]) / 100;
+    for (const width of [45, 60, 80, 100, 130]) expect(side * width, `${width} px wide`).toBeGreaterThan(Math.hypot(width, 30));
+  });
+
   it("plays one flourish on the closed button after Max is picked, then rests as a still glow", async () => {
     await mountPicker(atHigh, [claude]);
     expect(triggerBtn().classList.contains("quick-header-max")).toBe(false);

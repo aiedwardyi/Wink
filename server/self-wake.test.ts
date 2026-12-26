@@ -9,7 +9,7 @@ import { CommsCallers } from "./comms-caller.ts";
 import { createInternalRoutes } from "./internal-routes.ts";
 
 import { RoutineManager, type RoutineManagerOptions } from "./routines.ts";
-import { cancelWake, setWake, WAKE_MAX_PENDING } from "./self-wake.ts";
+import { cancelWake, setWake } from "./self-wake.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -94,9 +94,8 @@ describe("self-wake", () => {
   it("validates the time window, the offset and the note", () => {
     const h = harness();
     expect(wake(h, iso(START + 30_000))).toMatchObject({ ok: false });
-    expect(wake(h, iso(START + 8 * 24 * 60 * 60_000))).toMatchObject({ ok: false });
     expect(wake(h, "2026-11-14T03:45:00")).toMatchObject({ ok: false });
-    expect(wake(h, iso(START + 5 * 60_000), "x".repeat(501))).toMatchObject({ ok: false });
+    expect(wake(h, iso(START + 5 * 60_000), "x".repeat(20_001))).toMatchObject({ ok: false });
     expect(wake(h, iso(START + 5 * 60_000), "  ")).toMatchObject({ ok: false });
     expect(setWake(h.manager, { botId: "bot-1", threadId: "chat-7", at: "2026-11-31T01:00:00Z", note: "n" }, Date.UTC(2026, 10, 28))).toMatchObject({ ok: false });
     expect(wake(h, "2026-11-14T24:30:00+09:00")).toMatchObject({ ok: false });
@@ -219,13 +218,16 @@ describe("self-wake", () => {
     expect(h.fired.map(({ botId, webhook }) => [botId, webhook]).sort()).toEqual([["bot-a", true], ["bot-b", undefined]]);
   });
 
-  it("caps pending wakes per bot", () => {
+  it("takes a wake weeks ahead, a long note and any number of them", async () => {
     const h = harness();
-    for (let i = 0; i < WAKE_MAX_PENDING; i++) expect(wake(h, iso(START + (5 + i) * 60_000)).ok).toBe(true);
-    const eleventh = wake(h, iso(START + 30 * 60_000));
-    expect(eleventh).toMatchObject({ ok: false });
-    if (!eleventh.ok) expect(eleventh.error).toContain("10");
-    expect(wake(h, iso(START + 30 * 60_000), "other bot", "bot-2").ok).toBe(true);
+    const month = START + 30 * 24 * 60 * 60_000;
+    const note = "x".repeat(20_000);
+    for (let i = 0; i < 12; i++) expect(wake(h, iso(month + i * 60_000), note).ok).toBe(true);
+    h.setNow(month);
+    await h.manager.tick();
+    expect(h.fired).toHaveLength(1);
+    expect(h.fired[0]!.line).toContain(note);
+    expect(h.manager.listRoutines()).toHaveLength(11);
   });
 
   it("cancels only the bot's own pending wake", async () => {

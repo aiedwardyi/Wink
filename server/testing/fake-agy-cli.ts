@@ -31,6 +31,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { taggedReply } from "./tagged-reply.ts";
+import { refusedAsTooLong } from "./too-long.ts";
 
 const argv = process.argv.slice(2);
 const home = process.env.HOME || process.env.USERPROFILE || "";
@@ -277,7 +278,7 @@ const deniedModel = process.env.FAKE_AGY_DENIED_MODEL && model === process.env.F
   : undefined;
 const credentialFile = process.env.FAKE_AGY_CREDENTIAL_FILE;
 const signedOut = credentialFile && !existsSync(credentialFile) ? "Request failed with status 401: UNAUTHENTICATED" : undefined;
-const resultError = signedOut || deniedModel || process.env.FAKE_AGY_RESULT_ERROR || (errorFile && existsSync(errorFile) ? readFileSync(errorFile, "utf8") : undefined);
+const resultError = signedOut || deniedModel || refusedAsTooLong(prompt) || process.env.FAKE_AGY_RESULT_ERROR || (errorFile && existsSync(errorFile) ? readFileSync(errorFile, "utf8") : undefined);
 
 // stream-json / --print with no prompt yields no turn (mirrors real CLI).
 if (!prompt) process.exit(0);

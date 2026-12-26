@@ -8,6 +8,7 @@ import { z } from "zod";
 
 import { isAskUserCard, selectedAskStates } from "../shared/open-question.ts";
 import { applySyncedRows, messageDatabase, withMessageTransaction } from "./message-db.ts";
+import { addedByWink, wordsOrWork } from "./message-marks.ts";
 import type { Message } from "./store.ts";
 import { syncRoots, syncWriteRoot } from "./sync-roots.ts";
 import { depthLead } from "./thread-sync-v2-depth.ts";
@@ -1368,16 +1369,14 @@ export function createSyncEngine(input: SyncOptions) {
     const deletes = variants(scope, "delete");
     const unseen = (row: { writer: string; seq: number }) => !deletes.some((deletion) => saw(deletion.version, row.writer, row.seq));
     const missed = deletes.length ? all(writerSeqSchema, "SELECT writer, seq FROM sync_v2_frontier WHERE thread = ? AND kind != 'delete'", scope.threadId).filter(unseen) : [];
-    const content = (version: SyncVersion) => {
-      // SAFETY: Only row versions, which validateVersion checked, are compared.
-      const { parentId: _parentId, answersCard: _answersCard, compaction: _compaction, ...rest } = previewVersion(version).value as Message;
-      return rest;
-    };
-    // PCs pick an end of the chat and put rows elsewhere by themselves: that alone never keeps a chat
+    // SAFETY: Only row versions, which validateVersion checked, are read.
+    const rowOf = (version: SyncVersion) => previewVersion(version).value as Message;
+    // what PCs do by themselves never keeps a chat: they pick its end, mark its rows and add lines nobody wrote
     const keeps = ({ version }: SyncVariant): boolean => {
-      if (version.kind !== "row" || !version.baseStamp) return version.kind !== "head";
+      if (version.kind !== "row") return version.kind !== "head";
+      if (!version.baseStamp) return !addedByWink(rowOf(version));
       const base = stamped(scope, version.baseStamp);
-      return !isDeepStrictEqual(content(version), content(base.version)) || (unseen({ writer: base.writerId, seq: base.version.seq }) && keeps(base));
+      return !isDeepStrictEqual(wordsOrWork(rowOf(version)), wordsOrWork(rowOf(base.version))) || (unseen({ writer: base.writerId, seq: base.version.seq }) && keeps(base));
     };
     return { deleted: deletes.some((item) => !item.version.legacy) && !missed.some((row) => keeps(stamped(scope, stamp(row.writer, row.seq)))), deleteConflicts: missed.length };
   }
@@ -1427,48 +1426,6 @@ export function createSyncEngine(input: SyncOptions) {
     }))].sort();
   }
 
-  /** Whether a row flagged after `after`, up to `through`, still differs; a clash flagged earlier is not asked about again. */
-  function conflicted(scope: SyncScope, after: number, through: number): boolean {
-    const flagged = all(z.object({ kind: z.enum(["row", "metadata", "head", "delete"]), row_id: z.string() }),
-      "SELECT kind, row_id FROM sync_v2_changes WHERE thread = ? AND conflict = 1 AND cursor > ? AND cursor <= ? GROUP BY kind, row_id", scope.threadId, after, through);
-    if (!flagged.length) return false;
-    const deletes = kept(scope, "delete", "").filter((item) => !item.version.legacy);
-    const undeleted = (writer: string, seq: number) => deletes.some((item) => !saw(item.version, writer, seq));
-    return flagged.some(({ kind, row_id }) => {
-      const versions = kept(scope, kind, row_id).filter((item) => !item.version.legacy);
-      if (kind !== "head" && new Set(versions.map((item) => contentHash(item.version))).size > 1) return true;
-      if (kind !== "delete") return versions.some((item) => undeleted(item.writerId, item.version.seq));
-      return all(writerSeqSchema, "SELECT writer, seq FROM sync_v2_frontier WHERE thread = ? AND kind != 'delete' AND json_extract(json, '$.legacy') IS NULL", scope.threadId)
-        .some((row) => undeleted(row.writer, row.seq));
-    });
-  }
-
-  function hadNativeConflict(scope: SyncScope): boolean {
-    const fields = new Map<string, SyncVariant[]>();
-    const deletes: SyncVariant[] = [];
-    const concurrent = (a: SyncVariant, b: SyncVariant) => a.writerId !== b.writerId
-      && !saw(a.version, b.writerId, b.version.seq) && !saw(b.version, a.writerId, a.version.seq);
-    const packets = all(writerJsonSchema,
-      "SELECT writer, json FROM sync_v2_packets WHERE thread = ? AND applied = 1 AND json_extract(json, '$.legacy') IS NULL ORDER BY writer, seq", scope.threadId);
-    for (const row of packets) {
-      const packet: SyncPacket = JSON.parse(row.json);
-      if (packet.kind === "fragment" && packet.value.index !== packet.value.count - 1) continue;
-      const version = packet.kind === "fragment" ? assemble(scope.threadId, row.writer, packet) : packet;
-      if (version.legacy) continue;
-      const item = { writerId: row.writer, version };
-      const key = JSON.stringify([version.kind, version.rowId]);
-      const previous = fields.get(key) ?? [];
-      if ((version.kind !== "head" && previous.some((prior) => concurrent(item, prior) && contentHash(prior.version) !== contentHash(version))) || deletes.some((prior) => concurrent(item, prior))) return true;
-      if (version.kind === "delete") {
-        if ([...fields.values()].some((values) => values.some((prior) => concurrent(item, prior)))) return true;
-        deletes.push(item);
-      }
-      previous.push(item);
-      fields.set(key, previous);
-    }
-    return false;
-  }
-
   function recoveryRows(scope: SyncScope, after = ""): SyncChange[] {
     const rows = all(z.object({ row_id: z.string() }),
       "SELECT DISTINCT row_id FROM sync_v2_frontier WHERE thread = ? AND kind = 'row' AND row_id > ? ORDER BY row_id LIMIT 128",
@@ -1491,5 +1448,5 @@ export function createSyncEngine(input: SyncOptions) {
   }
 
   const recover = (scope: SyncScope, mutations: SyncRecovery[], crash?: string) => commit(scope, mutations, crash, undefined, true);
-  return { writerId, commit, recover, flush, relay, pull, localPackets, missingPackets, piled, ingestLivePackets, state, deletion, pendingDeletion, seen, variants, rowOrigin, automatic, choiceHeads, changes, settledQuestions, applyPending, threads, conflicted, hadNativeConflict, recoveryRows, rebind };
+  return { writerId, commit, recover, flush, relay, pull, localPackets, missingPackets, piled, ingestLivePackets, state, deletion, pendingDeletion, seen, variants, rowOrigin, automatic, choiceHeads, changes, settledQuestions, applyPending, threads, recoveryRows, rebind };
 }

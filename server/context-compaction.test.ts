@@ -448,6 +448,19 @@ describe("provider-neutral context compaction", () => {
     expect(ready.status === "ready" && ready.transcript.at(-1)?.text).toBe("Mina: and @\u200BC:/Users/edward/.ssh/config");
   });
 
+  it.each([[205, 1_300], [205, 5_000], [0, 5_000]])("gives a small model a room's last question whole: %i lines before it, %i letters", async (lines, letters) => {
+    const question = `${"한".repeat(letters)} 보라색 상자로 보내세요.`;
+    const ready = await prepareModelContext({
+      messages: [...longHistory(lines, 10), message("g1", question), message("b1", "On it.", { role: "bot", from: { botId: "hazel", name: "Hazel", color: "blue" } })],
+      contextWindow: 8_192,
+      taskRecordText: "Room: crew",
+      userName: "Edward",
+      includeSpeakers: true,
+      unsaved: true,
+    });
+    expect(ready.status === "ready" && ready.transcript.slice(-2).map((line) => line.text)).toEqual([expect.stringContaining(`Edward: ${question}`), "Hazel: On it."]);
+  });
+
   it("in a room, keeps a bot's echo of an @path from naming a file, not the host's own @", async () => {
     const hazel = { botId: "hazel", name: "Hazel", color: "blue" };
     const ready = await prepareModelContext({
@@ -1573,9 +1586,16 @@ describe("provider-neutral context compaction", () => {
     }
   });
 
+  it("leaves a small model's history its room beside a long note", async () => {
+    const path = [message("m1", "Run the worker"), message("m2", "Waiting on it", { role: "bot" }), message("m3", `[pane 0f3c9a1e] ${"가".repeat(9_000)}`, { role: "bot", kind: "note" })];
+    const { excludeIds, reserveTokens } = planPaneDelivery(path, new Set(), {}, 16_384);
+    const prepared = await prepareModelContext({ messages: path, contextWindow: 16_384, taskRecordText: "Goal: relay", excludeIds, reserveTokens, unsaved: true });
+    expect(prepared).toMatchObject({ status: "ready", transcript: [{ text: "Run the worker" }, { text: "Waiting on it" }] });
+  });
+
   it("an inline replay reserves its notes, keeps them out of history, and delivers the rest later", async () => {
     const note = (id: string, text: string) => message(id, `[pane 0f3c9a1e] ${text}`, { role: "bot", kind: "note" });
-    const window = 16_384;
+    const window = 48_000;
     const notes = Array.from({ length: 7 }, (_, i) => note(`m${i + 3}`, `DONE ${i} ${"x".repeat(7_801)}`));
     const path = [message("m1", "Run the workers"), message("m2", "Waiting on the workers", { role: "bot" }), ...notes];
 
@@ -1636,7 +1656,7 @@ describe("provider-neutral context compaction", () => {
 
   it("names the worker notes it holds for the next turn", () => {
     const note = (id: string, text: string) => message(id, `[pane 0f3c9a1e] ${text}`, { role: "bot", kind: "note" });
-    const path = [message("m1", "Run the workers"), ...Array.from({ length: 4 }, (_, i) => note(`m${i + 2}`, `DONE ${i} ${"x".repeat(3_000)}`))];
+    const path = [message("m1", "Run the workers"), ...Array.from({ length: 4 }, (_, i) => note(`m${i + 2}`, `DONE ${i} ${"x".repeat(6_000)}`))];
     const batch = paneNotesForTurn(path, new Set(), undefined, true, true, 4_096);
 
     expect(batch.ids).toEqual(["m2"]);
@@ -1661,13 +1681,15 @@ describe("provider-neutral context compaction", () => {
     expect(batch.notes).toHaveLength(1);
   });
 
-  it("clips a lone note larger than its share of a small window", () => {
-    const path = [message("m1", "Run it"), message("m2", `[pane 0f3c9a1e] ${"y".repeat(7_800)}`, { role: "bot", kind: "note" })];
+  it("clips a lone note only when a small window cannot hold it", () => {
+    const only = (letters: number) => [message("m1", "Run it"), message("m2", `[pane 0f3c9a1e] ${"y".repeat(letters)}`, { role: "bot", kind: "note" })];
+    expect(paneNotesForTurn(only(7_800), new Set(), undefined, true, true, 4_096).notes[0]).toContain("y".repeat(7_800));
+    const path = only(9_800);
     const batch = paneNotesForTurn(path, new Set(), undefined, true, true, 4_096);
 
     expect(batch.ids).toEqual(["m2"]);
     expect(batch.newestId).toBe("m2");
-    expect(batch.tokens).toBeLessThanOrEqual(2_048);
+    expect(batch.tokens).toBeLessThanOrEqual(3_072);
     expect(batch.notes[0]).toContain("[Full worker note in chat row m2]");
     const later = message("m3", "Next report", { role: "bot", kind: "note" });
     const next = planPaneDelivery([...path, later], new Set(), { paneNotesDeliveredId: batch.newestId }, 4_096);
@@ -2518,6 +2540,22 @@ describe("summary repair", () => {
     expect(next.compaction.uncoveredIds).toBeUndefined();
   });
 
+  it("cuts the text for a model that writes no summaries, and gives no row to save", async () => {
+    const messages = [...longHistory(10), good, ...longHistory(130, 10)];
+    const input = { messages, contextWindow: 8_192, taskRecordText: "" };
+    const beforeSummarize = vi.fn(async () => {});
+    const saved = await prepareModelContext({ ...input, beforeSummarize });
+    if (saved.status !== "ready") throw new Error(saved.status);
+    expect(saved.compaction).toBeDefined();
+    expect(beforeSummarize).toHaveBeenCalledOnce();
+
+    const unsaved = await prepareModelContext({ ...input, beforeSummarize, unsaved: true });
+    if (unsaved.status !== "ready") throw new Error(unsaved.status);
+    expect(beforeSummarize).toHaveBeenCalledOnce();
+    expect(unsaved).toMatchObject({ compactionId: "cg", transcript: saved.transcript });
+    expect(unsaved.compaction).toBeUndefined();
+  });
+
   it("detects a deterministic fallback as a repair target", () => {
     const found = repairTarget(fallbackPath());
     expect(found?.target.messageId).toBe("cf");
@@ -2538,7 +2576,7 @@ describe("summary repair", () => {
     const { createSummaryRepair } = await import("./summary-repair.ts");
     const repair = createSummaryRepair({
       store: { activePath: () => path, messagesFor: () => path, appendCompaction: vi.fn() },
-      instanceFor: async () => ({ driverKind: "claude", generateText }),
+      instanceFor: async () => ({ driverKind: "claude", generateText, contextWindow: 200_000 }),
       busy: () => false,
       taskRecordText: () => "Goal: keep going",
       userName: () => "User",

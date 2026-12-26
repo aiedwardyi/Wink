@@ -7,7 +7,7 @@ import { z } from "zod";
 
 import { callStatus } from "../shared/call-status.ts";
 import { isOpenCredentialRequest } from "../shared/credential-request.ts";
-import { CALL_ID, isVoiceLine, LINES_MAX, LIVE_COMPRESSION, LIVE_MODEL, LIVE_ACCENTS, LIVE_TOOLS, LIVE_URL, LIVE_VAD, LIVE_VOICE, LIVE_VOICES, liveGeneration, liveVoiceNames, spokenText, STYLE_LINES, VOICE_REFUSALS, type CallLine, type CallRoom, type CallStyle, type CallTag, type LiveVoice, type VoiceRefusal } from "../shared/live-call.ts";
+import { CALL_ID, isVoiceLine, LIVE_COMPRESSION, LIVE_MODEL, LIVE_ACCENTS, LIVE_TOOLS, LIVE_URL, LIVE_VAD, LIVE_VOICE, LIVE_VOICES, liveGeneration, liveVoiceNames, spokenText, STYLE_LINES, VOICE_REFUSALS, type CallLine, type CallRoom, type CallStyle, type CallTag, type LiveVoice, type VoiceRefusal } from "../shared/live-call.ts";
 import { takenBack } from "../shared/open-question.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { callPrefsSchema } from "./bot-profile.ts";
@@ -45,6 +45,8 @@ export const CALL_PICKS_FILE = "live-call-picks.json";
 const CALL_PICKS_KEPT = 50;
 const picksFileSchema = z.record(z.string(), z.object({ botId: z.string(), threadId: z.string().optional(), picks: callPrefsSchema }));
 const LINE_MAX_CHARS = 4_000;
+// Two devices note one sentence up to a second apart, and a time may be 500 ms early.
+const SAME_SENTENCE_MS = 1_500;
 const SUMMARY_MODEL = "gemini-3.5-flash-lite";
 const SUMMARY_URL = `https://generativelanguage.googleapis.com/v1beta/models/${SUMMARY_MODEL}:generateContent`;
 const SUMMARY_MAX_CHARS = 280;
@@ -75,14 +77,14 @@ type LiveCallDeps = {
 
 type ModelCatalogLookup = (instanceId: string) => { models: { options: readonly { id: string; label: string }[] } } | null | undefined;
 
-const requestSchema = z.looseObject({ callId: z.string().regex(CALL_ID).optional(), threadId: z.string().optional() });
+const requestSchema = z.looseObject({ callId: z.string().regex(CALL_ID).optional(), ended: z.string().regex(CALL_ID).optional(), threadId: z.string().optional() });
 type CallRequest = z.infer<typeof requestSchema>;
 
-const lineSchema = z.object({ id: z.string().max(64).optional(), who: z.enum(["user", "voice", "notice"]), text: z.string(), at: z.number().finite().optional(), unheard: z.literal(true).optional(), quiet: z.literal(true).optional() });
+const lineSchema = z.object({ id: z.string().max(64).optional(), who: z.enum(["user", "voice", "notice"]), text: z.string(), at: z.number().finite().optional(), unheard: z.literal(true).optional(), quiet: z.literal(true).optional(), unsent: z.array(z.string()).optional(), spokenAt: z.number().finite().optional() });
 const count = z.number().int().nonnegative();
 const ms = z.number().finite().nonnegative();
 /** A call that only records sends its length with its last lines, or alone. */
-const linesSchema = z.object({ recordOnly: z.literal(true).optional(), callId: z.string().regex(CALL_ID), lines: z.array(lineSchema).max(LINES_MAX), ms: ms.optional() })
+const linesSchema = z.object({ recordOnly: z.literal(true).optional(), callId: z.string().regex(CALL_ID), lines: z.array(lineSchema), ms: ms.optional() })
   .refine((body) => body.lines.length > 0 || (body.recordOnly && body.ms !== undefined));
 const statsSchema = z.object({
   device: z.enum(["phone", "desktop"]),
@@ -108,9 +110,12 @@ const statsSchema = z.object({
   // ms from the tap to each start step; states only, never speech text
   start: z.object({ setupMs: ms, greet: z.enum(["sent", "dropped"]), greetMs: ms, ctx: z.string().max(16), paused: z.boolean(), noSound: z.boolean(), heardMs: ms, answerMs: ms, audioMs: ms, playMs: ms, volume: z.number().min(0).max(1), voiceAsked: z.enum(LIVE_VOICES), voiceLive: z.string().max(32), micMs: ms, offerMs: ms, eventMs: ms, soundMs: ms, reached: z.enum(["tap", "mic", "offer", "answer", "event"]) }).partial(),
 }).partial();
-const endSchema = z.object({ recordOnly: z.literal(true).optional(), callId: z.string().regex(CALL_ID), stats: statsSchema });
+/** `hungUp`: the person did not go on in another call. `said`: lines not known to be saved. `ordered`: a message with the last words is still on its way, and brings the rest too. */
+const endSchema = z.object({ recordOnly: z.literal(true).optional(), callId: z.string().regex(CALL_ID), hungUp: z.boolean().optional(), said: linesSchema.optional(), ordered: z.literal(true).optional(), stats: statsSchema });
 
 const KEY_CARD = "call-";
+// Only what ends a word goes: "24 + 9" and "24 - 9", 10:30 and 10.30 are not the same.
+const plain = (text: string) => text.toLowerCase().replace(/[.,:;!?…。、！？]+(?=\s|$)/g, "");
 
 export function parseCallTag(value: unknown): CallTag | undefined {
   const tag = value as Partial<Record<keyof CallTag, unknown>> | null;
@@ -227,7 +232,7 @@ async function summarizeCall(lines: CallLine[], names: { bot: string; user: stri
 // The newest spoken line of each call that a turn (by thread) or joined line has on its way to the bot, until it is read or dropped.
 const carried = new Map<string | object, string[]>();
 
-/** A resumed session never saw the call, so its spoken lines since the last user turn ride along, newest kept. A carrier takes only lines no other took, of `callId` alone if given, and settles them with callLinesTaken. */
+/** A resumed session never saw the call, so its spoken lines since the last user turn ride along: only the newest for the voice, all for a carrier. A carrier takes only lines no other took, of `callId` alone if given, and settles them with callLinesTaken. */
 export function callLinesSinceLastUserTurn(messages: Message[], excludeIds: ReadonlySet<string>, boundId?: string, carrier?: string | object, callId?: string): string[] {
   const lines: string[] = [];
   if (carrier) carried.delete(carrier);
@@ -238,7 +243,7 @@ export function callLinesSinceLastUserTurn(messages: Message[], excludeIds: Read
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index]!;
     if (message.id === boundId) break;
-    if (excludeIds.has(message.id) || message.kind !== "text" || !message.text?.trim() || message.call?.notice) continue;
+    if (excludeIds.has(message.id) || message.kind !== "text" || !message.text?.trim()) continue;
     if (!isVoiceLine(message)) {
       // a joined or waiting line can sit above words it never carried
       if (message.role === "user" && !message.quick && !takenBack(message) && !(carrier && (message.steered || message.queued))) break;
@@ -246,10 +251,11 @@ export function callLinesSinceLastUserTurn(messages: Message[], excludeIds: Read
     }
     const call = message.call!.id;
     if (carrier && (message.takenBy || riding.has(message.id))) taken.add(call);
-    if (taken.has(call) || (callId && call !== callId)) continue;
+    if (message.call!.notice || taken.has(call) || (callId && call !== callId)) continue;
     const line = `${message.role === "user" ? "Person" : message.call?.unheard ? "Voice, not heard" : "Voice"}: ${message.text.trim()}`;
     tokens += estimateContextTokens([{ text: line }]);
-    if (tokens > CALL_LINES_TOKENS) break;
+    // A line left out here would be skipped for good: the newest one marks all before it as taken.
+    if (!carrier && tokens > CALL_LINES_TOKENS) break;
     lines.unshift(line);
     if (!newest.has(call)) newest.set(call, message.id);
   }
@@ -281,8 +287,9 @@ function liveSetup(brief: string, locale = "en", voice: LiveVoice = LIVE_VOICE, 
 }
 
 function googleError(status: number, body: unknown): string {
-  const message = (body as { error?: { message?: unknown } } | null)?.error?.message;
-  return typeof message === "string" && message.trim() ? message.trim().slice(0, 300) : `Google refused the call token (${status})`;
+  const error = (body as { error?: { message?: unknown; status?: unknown } } | null)?.error;
+  const refused = `Google refused the call token (${typeof error?.status === "string" ? `${status} ${error.status}` : status})`;
+  return typeof error?.message === "string" && error.message.trim() ? `${refused}: ${error.message.trim().slice(0, 300)}` : refused;
 }
 
 export function createLiveCallRoutes(deps: LiveCallDeps) {
@@ -342,8 +349,14 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
 
   const stale = (res: ServerResponse) => json(res, 412, { error: "The call is no longer available." });
   const takenOver = (res: ServerResponse) => json(res, 412, { error: "The call went on elsewhere.", taken: true });
+  // The call bar shows a plain line for it, so the log keeps the reason.
+  const refused = (res: ServerResponse, status: number, error: string) => {
+    console.warn(`call: ${error}`);
+    return json(res, status, { error });
+  };
 
   const token = async (body: CallRequest, res: ServerResponse, bot: BotRecord, key: string, saved?: z.infer<typeof callPrefsSchema>) => {
+    const at = now();
     const { id, threadId } = bot;
     const parsedRoom = z.object({ id: z.string().min(1).max(128), kind: z.enum(["host", "joined"]) }).safeParse(body.room);
     if (body.room !== undefined && !parsedRoom.success) return json(res, 400, { error: "invalid room" });
@@ -351,8 +364,8 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
     const current = () => store.bot(id)?.threadId === threadId && deps.allowed?.(room) !== false && cfg.gemini?.apiKey?.trim() === key;
     const tail = room ? deps.roomTail?.(room, cfg.profile?.name?.trim() || "User") : undefined;
     if (room && !tail) return json(res, 404, { error: "no such room" });
-    if (body.callId && deps.calls.taken(body.callId)) return takenOver(res);
-    const opened = body.callId ? undefined : deps.calls.place();
+    if (body.callId && deps.calls.taken(body.callId) !== undefined) return takenOver(res);
+    const opened = body.callId ? undefined : deps.calls.place(body.ended);
     const callId = body.callId ?? newCallId();
     const swap = body.swap === true && callId === body.callId;
     // A swap or a new call carries the picks; a resume keeps the call's own, even when its brief is gone.
@@ -366,7 +379,6 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
     const sameBotSetup = sameBot ? (await import("./same-bot-call.ts")).sameBotSetup : undefined;
     if (!current()) return stale(res);
     if (sameBot) keepPicks(callId, id, threadId, { voice, style, language: sameLocale });
-    const at = now();
     const expiresAt = at + TOKEN_MS;
     let response: Response;
     try {
@@ -384,35 +396,47 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
         signal: AbortSignal.timeout(15_000),
       });
     } catch (error) {
-      return json(res, 502, { error: `Could not reach Google: ${error instanceof Error ? error.message : String(error)}` });
+      return refused(res, 502, `Could not reach Google: ${error instanceof Error ? error.message : String(error)}`);
     }
     const data = await response.json().catch(() => null);
     if (!current()) return stale(res);
-    if (!response.ok) return json(res, response.status === 429 ? 429 : 502, { error: googleError(response.status, data) });
+    if (!response.ok) return refused(res, response.status === 429 ? 429 : 502, googleError(response.status, data));
     const minted = (data as { name?: unknown } | null)?.name;
-    if (typeof minted !== "string" || !minted) return json(res, 502, { error: "Google returned no call token" });
+    if (typeof minted !== "string" || !minted) return refused(res, 502, "Google returned no call token");
     if (opened?.(callId) === false) return takenOver(res);
-    return json(res, 200, { callId, engine: "gemini", model: LIVE_MODEL, url: LIVE_URL, token: minted, expiresAt, voice, locale, style, lineIds: true });
+    return json(res, 200, { callId, engine: "gemini", model: LIVE_MODEL, url: LIVE_URL, token: minted, expiresAt, voice, locale, style, lineIds: true, now: now(), held: now() - at });
   };
 
-  const lines = (body: CallRequest, res: ServerResponse, bot: BotRecord) => {
-    const parsed = linesSchema.safeParse(body);
-    if (!parsed.success) return json(res, 400, { error: "callId and 1-50 lines required" });
-    const { callId, lines: said, recordOnly, ms: length } = parsed.data;
-    // A recorded call may end after the bot moved to another chat. Its lines belong to the chat it was in.
-    const threadId = (recordOnly && body.threadId) || bot.threadId;
+  /** What a call still heard after another had taken over, by row, with that new call and its line that is the same sentence, `unsent` once a notice calls that one not sent. */
+  const late = new Map<string, { call: string; line?: string; unsent?: true }>();
+  const isCopy = (callId: string, line?: string) => line !== undefined && [...late.values()].some((copy) => copy.call === callId && copy.line === line);
+  /** A device that was taken over listens until it knows, so both calls can hear one sentence: the same words at the same moment, with nothing said between. The first copy stands. Not sure, as when a page gives no time: both do. */
+  const findCopies = (threadId: string, callId: string, taken: string | undefined, said: CallLine[]) => {
+    const rows = store.activePath(threadId).filter((row) => row.call);
+    const times = [...rows.map((row) => row.call!), ...said].map(({ spokenAt = NaN }) => spokenAt);
+    const pairs = rows.filter((row) => row.role === "user" && isVoiceLine(row) && !row.call!.notice && (row.call!.id === taken || late.get(row.id)?.call === callId))
+      .flatMap((row) => said.filter((line) => line.who === "user" && plain(line.text) === plain(row.text ?? "")).map((line) => ({ row, line, a: row.call!.spokenAt ?? NaN, b: line.spokenAt ?? NaN })))
+      .filter(({ a, b }) => Math.abs(a - b) <= SAME_SENTENCE_MS && !times.some((at) => (at - a) * (at - b) < 0));
+    for (const { row, line } of pairs.sort((one, two) => Math.abs(one.a - one.b) - Math.abs(two.a - two.b))) {
+      if (!late.get(row.id)?.line && !isCopy(callId, line.id)) late.set(row.id, { call: callId, line: line.id });
+    }
+  };
+
+  /** Every line of a call is saved here, once by its id, whichever request brings it. */
+  const keep = (bot: BotRecord, threadId: string, { callId, lines: said, recordOnly, ms: length }: z.infer<typeof linesSchema>) => {
     // A line whose receipt was lost comes again.
     const kept = store.activePath(threadId).filter((row) => row.call?.id === callId);
-    // A device on 1.0.355 gives no ids and listens on after a takeover. The new call hears the same words, so its copy stays out of every prompt.
-    const old = !recordOnly && said.some((line) => !line.id) ? deps.calls.taken(callId) : undefined;
+    const taken = recordOnly ? undefined : deps.calls.taken(callId);
+    const fresh = said.filter((line) => !line.id || !kept.some((row) => row.call?.line === line.id));
+    if (taken !== undefined || late.size) findCopies(threadId, callId, taken, fresh);
     const ids: string[] = [];
     let user = false;
-    for (const line of said) {
+    for (const line of fresh) {
       const text = spokenText(line.text).slice(0, LINE_MAX_CHARS);
       if (!text) continue;
       // Notice rows stay on the call card and out of every prompt.
-      const call: CallTag = { id: callId, ...(line.id && { line: line.id }) };
-      if (recordOnly || line.who === "notice" || (old && (line.at ?? now()) >= old)) call.notice = true;
+      const call: CallTag = { id: callId, ...(line.id && { line: line.id }), ...(line.spokenAt !== undefined && { spokenAt: line.spokenAt }) };
+      if (recordOnly || line.who === "notice") call.notice = true;
       if (line.who !== "user") call.voice = true;
       if (line.who === "notice" && line.quiet) call.quiet = true;
       if (line.who === "voice" && line.unheard) call.unheard = true;
@@ -420,23 +444,44 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
       const at = line.at !== undefined ? Math.min(line.at, now()) : undefined;
       const stamp = at ? { ...content, at } : content;
       const role = line.who === "user" ? "user" : "bot";
-      if (line.id && kept.some((row) => row.call?.line === line.id)) continue;
       if (recordOnly && at && kept.some((row) => row.at === at && row.role === role && row.text === text)) continue;
+      if (isCopy(callId, line.id)) continue;
       const row = store.appendMessage(threadId, line.who === "user"
         ? { ...stamp, role: "user" }
         : { ...stamp, role: "bot", engine: recordOnly ? "openaiVoice" : "geminiAgent" });
       ids.push(row.id);
       if (line.who === "user") user = true;
+      if (line.who === "user" && taken !== undefined) late.set(row.id, { call: taken });
+      for (const { id, call: said, takenBy } of line.unsent ? store.activePath(threadId) : []) {
+        const copy = late.get(id);
+        if (copy?.call === callId && copy.line && line.unsent!.includes(copy.line)) copy.unsent = true;
+        if (said?.id !== callId || !said.line || !line.unsent!.includes(said.line)) continue;
+        if (copy?.line === undefined || copy.unsent) store.patchMessage(threadId, id, { call: { ...said, notice: true } });
+        else if (!takenBy && ![...carried.values()].flat().includes(id)) {
+          // The other call sent the same sentence, so the row is that one's now.
+          store.patchMessage(threadId, id, { call: { id: copy.call, ...(copy.line && { line: copy.line }) } });
+          late.set(id, { call: callId, line: said.line, unsent: true });
+        }
+      }
     }
     const first = recordOnly && length !== undefined ? store.activePath(threadId).find((row) => row.call?.id === callId) : undefined;
     if (first?.call && first.call.ms === undefined) store.patchMessage(threadId, first.id, { call: { ...first.call, ms: Math.round(length!) } });
-    if (user && !recordOnly) deps.settled?.(bot.id, bot.threadId);
-    if (old) {
-      // It ends on this answer, with no End of its own.
+    if (user && !recordOnly) deps.settled?.(bot.id, threadId);
+    return { ids, taken: taken !== undefined };
+  };
+
+  const lines = (body: CallRequest, res: ServerResponse, bot: BotRecord) => {
+    const parsed = linesSchema.safeParse(body);
+    if (!parsed.success) return json(res, 400, { error: "callId and lines required" });
+    const { callId, recordOnly } = parsed.data;
+    // A recorded call may end after the bot moved to another chat. Its lines belong to the chat it was in.
+    const { ids, taken } = keep(bot, (recordOnly && body.threadId) || bot.threadId, parsed.data);
+    if (taken && parsed.data.lines.some((line) => !line.id)) {
+      // A device on 1.0.355 gives no ids. It ends on this answer, with no End of its own.
       void joinWork(bot, callId);
       return takenOver(res);
     }
-    return json(res, 200, { ids });
+    return json(res, 200, { ids, ...(taken && { taken }) });
   };
 
   /** A working bot hears the call that ended at its next step; words it does not take wait for the next line or turn. */
@@ -450,8 +495,9 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
   const end = (body: CallRequest, res: ServerResponse, bot: BotRecord) => {
     const parsed = endSchema.safeParse(body);
     if (!parsed.success) return json(res, 400, { error: "invalid call stats" });
-    const { recordOnly } = parsed.data;
-    deps.calls.ended(parsed.data.callId);
+    const { recordOnly, hungUp, said, ordered } = parsed.data;
+    if (said) keep(bot, bot.threadId, said);
+    deps.calls.ended(parsed.data.callId, hungUp);
     // One voice per call: the setup names it once per socket, so the row shows what every turn used.
     const voice = briefs.get(parsed.data.callId)?.voice;
     briefs.delete(parsed.data.callId);
@@ -464,11 +510,12 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
     } catch {
       // First call.
     }
-    kept.push(JSON.stringify({ receivedAt: new Date(now()).toISOString(), callId: parsed.data.callId, botId: bot.id, model: recordOnly ? OPENAI_LIVE_MODEL : LIVE_MODEL, ...(voice ? { voice } : {}), ...parsed.data.stats }));
+    // An End whose receipt was lost comes again.
+    if (!kept.some((row) => row.includes(parsed.data.callId))) kept.push(JSON.stringify({ receivedAt: new Date(now()).toISOString(), callId: parsed.data.callId, botId: bot.id, model: recordOnly ? OPENAI_LIVE_MODEL : LIVE_MODEL, ...(voice ? { voice } : {}), ...parsed.data.stats }));
     writeFileAtomic(path, `${kept.slice(-LIVE_CALL_KEEP).join("\n")}\n`);
     if (!recordOnly) {
       void recap(bot, parsed.data.callId, parsed.data.stats.ms);
-      void joinWork(bot, parsed.data.callId);
+      if (!ordered) void joinWork(bot, parsed.data.callId);
     }
     return json(res, 200, { ok: true });
   };
@@ -492,7 +539,10 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
     store.patchMessage(threadId, first.id, { call });
   };
 
-  return async (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray) => {
+  /** The call belongs to another bot or chat. */
+  const strays = (bot: BotRecord, bound?: { botId: string; threadId?: string }) => Boolean(bound && (bound.botId !== bot.id || (bound.threadId && bound.threadId !== bot.threadId)));
+
+  const route = async (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray) => {
     const parsed = requestSchema.safeParse(await readBody(req));
     if (!parsed.success) return json(res, 400, { error: "invalid call request" });
     const body = parsed.data;
@@ -505,11 +555,21 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
     if (deps.allowed?.() === false) return json(res, 403, { error: "Voice calls unavailable." });
     const cached = body.callId && m[2] !== "token" ? briefs.get(body.callId) : undefined;
     const saved = body.callId && !cached ? savedPicks()[body.callId] : undefined;
-    const bound = cached ?? saved;
-    if (bound && (bound.botId !== bot.id || (bound.threadId && bound.threadId !== bot.threadId))) return stale(res);
+    if (strays(bot, cached ?? saved)) return stale(res);
     if (m[2] === "token") return token(body, res, bot, key!, saved?.picks);
     if (m[2] === "task-context") return json(res, 200, { taskContext: taskContext(bot) });
     if (m[2] === "lines") return lines(body, res, bot);
     return end(body, res, bot);
   };
+  /** The lines a message brings along. False: the call takes no more lines, so its message is not wanted either. */
+  const said = (bot: BotRecord, threadId: string, input: unknown) => {
+    const parsed = linesSchema.safeParse(input);
+    if (deps.allowed?.() === false) return false;
+    if (!parsed.success) return true;
+    const { callId } = parsed.data;
+    if (strays(bot, briefs.get(callId) ?? savedPicks()[callId])) return false;
+    keep(bot, threadId, parsed.data);
+    return true;
+  };
+  return Object.assign(route, { said });
 }

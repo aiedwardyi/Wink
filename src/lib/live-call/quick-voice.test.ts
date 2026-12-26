@@ -98,7 +98,7 @@ function setup(opts: { words?: string[]; tokenMs?: number; keyless?: number; res
 }
 
 const sent = (posts: Array<{ path: string; body: any }>) => posts.filter((p) => p.path === "/api/bots/b1/messages").map((p) => p.body);
-const linesOf = (posts: Array<{ path: string; body: any }>) => posts.filter((p) => p.path.endsWith("/call/lines")).flatMap((p) => p.body.lines.map((line: CallLine) => `${line.who}: ${line.text}`));
+const linesOf = (posts: Array<{ path: string; body: any }>) => [...new Set(posts.filter((p) => p.path.endsWith("/call/lines")).flatMap((p) => p.body.lines as CallLine[]))].map((line) => `${line.who}: ${line.text}`);
 const ends = (posts: Array<{ path: string }>) => posts.filter((p) => p.path.endsWith("/call/end")).length;
 const ACCEPTED: Posted = { status: 202, data: { ok: true } };
 
@@ -235,6 +235,23 @@ describe("hang-up keeps his words", () => {
     expect(linesOf(posts)).toEqual(["notice: Not sent (call ended)"]);
   });
 
+  it.each([
+    ["calls the words of a refused order not sent, by their line", 409, true],
+    ["lets the words of an order that may have landed still reach the bot", 500, false],
+  ])("%s", async (_, status, marked) => {
+    const { call, engine, posts, tick } = await live({ responses: { "/messages": { status, data: { error: "busy" } } } });
+    let n = 0;
+    vi.spyOn(crypto, "randomUUID").mockImplementation(() => `0-0-0-0-${++n}`);
+    engine().events.heard("Check the build.");
+    engine().events.answering();
+    call.end();
+    await tick(3_000);
+    const lines = new Map<string, CallLine>(posts.filter((p) => p.path.endsWith("/call/lines")).flatMap((p) => p.body.lines).map((line: CallLine) => [line.id!, line]));
+    const [heard, mark] = [...lines.values()];
+    expect(mark!.who).toBe("notice");
+    expect(mark!.unsent).toEqual(marked ? [heard!.id] : undefined);
+  });
+
   it("drops the drain if access is revoked after End", async () => {
     const { call, audio, engine, posts, tick } = await live();
     audio.word(0);
@@ -247,12 +264,13 @@ describe("hang-up keeps his words", () => {
     expect(engine().closed).toBe(true);
   });
 
-  it("never sends after the original task rejects the transcript", async () => {
-    const { call, engine, posts, tick } = await live({ responses: { "/call/lines": { status: 412, data: {} } } });
+  it("brings the transcript with his order, so the server can reject both, and shows no notice then", async () => {
+    const { call, engine, posts, tick } = await live({ responses: { "/call/lines": { status: 412, data: {} }, "/messages": { status: 403, data: {} } } });
     engine().events.heard("Check the build.");
     call.end();
     await tick(0);
-    expect(sent(posts)).toEqual([]);
+    expect(sent(posts).map((body) => body.said.lines.map((line: CallLine) => line.text))).toEqual([["Check the build."]]);
+    expect(linesOf(posts)).toEqual(["user: Check the build."]);
   });
 
   it("cannot send a partial instruction on a dropped transport", async () => {
@@ -368,7 +386,7 @@ describe("hang-up keeps his words", () => {
     call.end();
     await tick(1_100);
     const words = [request, correction].filter(Boolean);
-    expect(sent(posts)).toStrictEqual([{ text: words.join(" "), sendId: "send-1", threadId: "task-1" }]);
+    expect(sent(posts)).toStrictEqual([{ text: words.join(" "), sendId: "send-1", threadId: "task-1", said: expect.objectContaining({ callId: "c-0123456789ab" }) }]);
     expect(linesOf(posts).filter(line => line.startsWith("user:"))).toEqual(words.map(text => `user: ${text}`));
     expect(linesOf(posts).join("\n")).not.toContain("Not sent");
     expect(ends(posts)).toBe(1);

@@ -122,6 +122,8 @@ export interface RoutineRun {
   /** Human-readable reason the detached execution is waiting. */
   attention?: string;
   error?: string;
+  /** The model refused its turn as too long, so no session took the words in. */
+  tooLong?: true;
   /** The plan limit this run's turn hit, for its card. */
   usageLimit?: { resetsAt: number | null; driverKind: string };
   cost?: number | null;
@@ -167,15 +169,14 @@ export interface RoutineInput {
   durationMinutes?: number;
 }
 
-// A newer scheduler can leave raw intervals as well as paused one-time alarms.
-// Keep the original interval and next slot intact for when it reads the file again.
-type StoredRoutine = Omit<Routine, "schedule"> & { schedule: RoutineSchedule | { type: "interval"; minutes: number } };
+// An older version keeps an interval inside a paused one-time alarm. Some intervals were saved without days.
+type StoredInterval = { type: "interval"; minutes: number; weekdays?: number[] };
+type StoredRoutine = Omit<Routine, "schedule"> & { schedule: RoutineSchedule | StoredInterval | { type: "once"; at: number; interval?: StoredInterval } };
 
 function compatibleRoutine(routine: StoredRoutine): Routine {
-  const { schedule } = routine;
+  const schedule = "interval" in routine.schedule && routine.schedule.interval || routine.schedule;
   if (schedule.type !== "interval") return { ...routine, schedule };
-  const paused = { type: "once" as const, at: routine.nextRunAt ?? routine.updatedAt, interval: schedule };
-  return { ...routine, schedule: paused, enabled: false };
+  return { ...routine, schedule: { ...schedule, weekdays: cleanDays(schedule.weekdays) } };
 }
 
 /** Beside the routines file: versions without GitHub starts cannot show such a routine and drop what they do not know. */
@@ -287,13 +288,27 @@ function cleanSchedule(schedule: RoutineSchedule): RoutineSchedule {
     if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new Error("Time must use HH:MM");
     return { type: "daily", time, weekdays: cleanDays(schedule.weekdays) };
   }
+  if (schedule?.type === "interval") {
+    const minutes = Number(schedule.minutes);
+    if (!Number.isSafeInteger(minutes) || minutes < 1) throw new Error("An interval must be a whole number of minutes");
+    return { type: "interval", minutes, weekdays: cleanDays(schedule.weekdays) };
+  }
   throw new Error("Choose a supported schedule");
 }
 
-/** Next wall-clock occurrence in this computer's timezone, strictly after `after`. */
+/** Next occurrence in this computer's timezone, strictly after `after`. */
 export function nextOccurrence(schedule: RoutineSchedule, after: number): number | null {
   if (schedule.type === "github") return null;
   if (schedule.type === "once") return schedule.at > after ? schedule.at : null;
+  if (schedule.type === "interval") {
+    const next = new Date(after + schedule.minutes * 60_000);
+    for (let day = 0; day < 7; day++) {
+      if (schedule.weekdays.includes(next.getDay())) return next.getTime();
+      next.setDate(next.getDate() + 1);
+      next.setHours(0, 0, 0, 0);
+    }
+    return null;
+  }
   const [hour, minute] = schedule.time.split(":").map(Number);
   const weekdays = new Set(cleanDays(schedule.weekdays));
   for (let offset = 0; offset <= 8; offset++) {
@@ -303,6 +318,21 @@ export function nextOccurrence(schedule: RoutineSchedule, after: number): number
     if (d.getTime() > after && weekdays.has(d.getDay())) return d.getTime();
   }
   return null;
+}
+
+/** The newest due time at or before `now`, walked from a due time of the schedule, and the one after it. */
+function latestDue(schedule: RoutineSchedule, from: number, now: number): { due: number; next: number | null } {
+  let due = from;
+  for (;;) {
+    const next = nextOccurrence(schedule, due);
+    if (next === null || next > now) return { due, next };
+    due = next;
+  }
+}
+
+/** False on a day the interval leaves out. */
+function runsOn(schedule: RoutineSchedule, now: number): boolean {
+  return schedule.type !== "interval" || schedule.weekdays.includes(new Date(now).getDay());
 }
 
 function sanitizeInput(input: RoutineInput): Omit<Routine, "id" | "createdAt" | "updatedAt" | "nextRunAt"> {
@@ -349,8 +379,8 @@ function expired(run: RoutineRun, now: number): boolean {
 const WAKE_RETRY_MINUTES = [1, 2, 5, 10, 30] as const;
 const PERMANENT_WAKE_ERRORS = new Set([
   "cancelled",
-  "The routine's chat no longer exists",
-  "The routine's room is no longer available",
+  "The alarm's chat no longer exists",
+  "The alarm's room is no longer available",
 ]);
 
 function isBusyRejection(error: Error): boolean {
@@ -489,7 +519,7 @@ export class RoutineManager {
     for (const run of this.runs) {
       if (run.status === "running" || run.status === "waiting") {
         run.status = "failed";
-        run.error = "Wink restarted while this routine was running";
+        run.error = "Wink restarted while this alarm was running";
         run.attention = undefined;
         run.finishedAt = this.now();
         recovered.push({ ...run });
@@ -509,11 +539,11 @@ export class RoutineManager {
   }
 
   /** Once per file: gives the chat card of each earlier wake the flag, then never touches a thread again. */
-  flagWakeCards(chats: { messagesFor(threadId: string): readonly Message[]; patchMessage(threadId: string, id: string, patch: Partial<Message>): unknown }) {
+  flagWakeCards(chats: { routineRunRow(threadId: string, runId: string): Message | undefined; patchMessage(threadId: string, id: string, patch: Partial<Message>): unknown }) {
     if (this.wakeCardsFlagged) return;
     const wakes = this.runs.filter((run) => run.wake && run.sourceThreadId);
     for (const run of wakes) {
-      const row = chats.messagesFor(run.sourceThreadId!).find((message) => message.kind === "routine.run" && message.routineRun?.runId === run.id);
+      const row = chats.routineRunRow(run.sourceThreadId!, run.id);
       if (row?.routineRun && !row.routineRun.wake) chats.patchMessage(run.sourceThreadId!, row.id, { routineRun: { ...row.routineRun, wake: true } });
     }
     this.wakeCardsFlagged = true;
@@ -530,6 +560,15 @@ export class RoutineManager {
   getRun(id: string): RoutineRun | undefined {
     const run = this.runs.find((candidate) => candidate.id === id);
     return run ? { ...run } : undefined;
+  }
+
+  /** A chat's alarms that the model refused and the bot has not answered since, by row, as they rang. */
+  refusedIn(rows: Message[]): Array<{ id: string; text: string }> {
+    const answered = rows.findLast((row) => row.role === "bot" && row.kind === "text" && !row.quick && !row.roomEcho)?.at ?? 0;
+    return rows.flatMap(({ id, routineRun }) => {
+      const run = routineRun && this.runs.find((run) => run.id === routineRun.runId);
+      return run?.tooLong && run.prompt && firesInChat(run) && run.finishedAt! > answered ? [{ id, text: routinePromptLine(run, run.prompt, run.startedAt!) }] : [];
+    });
   }
 
   /** The chats runs were given, also of runs that left the history. */
@@ -761,7 +800,7 @@ export class RoutineManager {
           run.status = "cancelled";
           run.attention = undefined;
           run.finishedAt = this.now();
-          run.error = "The routine was paused before this run started";
+          run.error = "The alarm was paused before this run started";
           cancelledRuns.push(run);
         }
       }
@@ -1153,6 +1192,13 @@ export class RoutineManager {
         if (!routine.enabled || routine.nextRunAt == null || routine.nextRunAt > now) continue;
         let scheduledFor: number | null = routine.nextRunAt;
         let catchUpAt: number | null = null;
+        if (routine.schedule.type === "interval") {
+          const { due, next } = latestDue(routine.schedule, scheduledFor, now);
+          const going = this.runs.some((run) => run.routineId === routine.id &&
+            (isActive(run) || (run.createdAt <= due && (run.finishedAt ?? 0) >= due)));
+          if (!going && runsOn(routine.schedule, now)) catchUpAt = due;
+          scheduledFor = next;
+        }
         while (scheduledFor !== null && scheduledFor <= now) {
           // a wake is never missed: one overdue past the catch-up window still fires, late
           if (now - scheduledFor > CATCH_UP_MS && !routine.wake) {
@@ -1183,7 +1229,8 @@ export class RoutineManager {
         if (routine.wake) rangWakes.add(routine.id);
         routine.nextRunAt = scheduledFor;
         if (routine.schedule.type === "once") routine.enabled = false;
-        routine.updatedAt = Math.max(now, routine.updatedAt + 1);
+        // An open card pins updatedAt, and a short interval would outdate it before the person answers.
+        if (routine.schedule.type !== "interval") routine.updatedAt = Math.max(now, routine.updatedAt + 1);
         this.emitRoutine(routine);
         changed = true;
       }
@@ -1211,6 +1258,11 @@ export class RoutineManager {
             continue;
           }
         }
+        const routine = run.triggerSource === "manual" ? undefined : this.routines.find((r) => r.id === run.routineId);
+        if (routine && !runsOn(routine.schedule, now)) {
+          await this.cancelRun(run.id);
+          continue;
+        }
         const source = firesInChat(run) ? run.sourceThreadId : undefined;
         const room = Boolean(source && this.options.inRoom?.(source));
         const state = this.options.botState(run.botId, source);
@@ -1219,7 +1271,6 @@ export class RoutineManager {
           this.failRun(run, "The assigned bot no longer exists");
           continue;
         }
-        const routine = run.triggerSource === "manual" ? undefined : this.routines.find((r) => r.id === run.routineId);
         if (routine?.requestedBy && routine.sourceThreadId && this.options.switchedOff?.(routine.sourceThreadId, routine.requestedBy, run.botId)) continue;
         if (firesInChat(run)) {
           if (!room && this.letsIn(run)) {
@@ -1246,7 +1297,7 @@ export class RoutineManager {
         try {
           const prompt = run.prompt ?? this.routines.find((r) => r.id === run.routineId)?.prompt;
           if (!prompt) {
-            this.failThread(task.threadId, "The routine was deleted before it could start");
+            this.failThread(task.threadId, "The alarm was deleted before it could start");
             continue;
           }
           const triggerSource = run.triggerSource ?? (run.manual ? "manual" : "schedule");
@@ -1294,7 +1345,7 @@ export class RoutineManager {
   private async startChatRun(run: RoutineRun) {
     const prompt = run.prompt ?? this.routines.find((r) => r.id === run.routineId)?.prompt;
     if (!prompt) {
-      this.failRun(run, "The routine was deleted before it could start");
+      this.failRun(run, "The alarm was deleted before it could start");
       return;
     }
     run.startedAt = this.now();
@@ -1404,6 +1455,7 @@ export class RoutineManager {
       run.cost = event.cost;
       run.denials = event.denials;
       if (!event.ok) {
+        if (event.tooLong) run.tooLong = true;
         this.failRun(run, event.stopReason ?? run.error ?? "The bot did not complete this run");
         if (run.threadId) queueMicrotask(() => void this.tick());
         return { ...run };

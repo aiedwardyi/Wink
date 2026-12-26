@@ -19,6 +19,15 @@ export function checkedRoomName(value: unknown, taken: readonly string[]): { ok:
   return { ok: true, name };
 }
 
+/** Letters, digits and spaces: a guest's name can't hide a character, wear a "(guest)" of its own or mix alphabets to look like a teammate's. */
+export function plainName(value: string): string | null {
+  const name = value.replace(/\p{Default_Ignorable_Code_Point}/gu, "").normalize("NFC").replace(/\s+/g, " ").trim();
+  if (!/^(?:[\p{L}\p{N}]\p{M}{0,3}|[ .,'’&-])+$/u.test(name) || !/[\p{L}\p{N}]/u.test(name)) return null;
+  const mixed = name.split(/[^\p{L}\p{M}]+/u).some((word) => /\p{Script=Latin}/u.test(word)
+    && /(?![\p{Script=Latin}\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Common}])\p{L}/u.test(word));
+  return mixed ? null : name;
+}
+
 /** Someone joining by the room code never types a name: theirs, made to fit, numbered once taken. */
 export function joinerName(value: unknown, taken: readonly string[]): string {
   const typed = typeof value === "string" ? value.normalize("NFC").replace(/[@<\r\n]/g, "").trim() : "";

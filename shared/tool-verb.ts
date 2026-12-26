@@ -29,6 +29,9 @@ const VERBS = new Map([
   ["read_url_content", "Fetch"],
 ]);
 
+/** A step of the engine's own that changes nothing. */
+export const onlyLooks = (name: string) => /^(?:Read|Grep|Glob|LS|List|Fetch|Web Search|TodoWrite)$/i.test(termVerb(name));
+
 export function termVerb(name: string): string {
   const known = VERBS.get(name);
   if (known) return known;

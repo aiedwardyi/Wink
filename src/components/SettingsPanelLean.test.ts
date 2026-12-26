@@ -607,6 +607,28 @@ describe("SettingsPanel memory groups", () => {
     expect(counts()).toEqual(["4facts", "1file", "0lessons"]);
   });
 
+  it("undoes a lesson once on a double click", async () => {
+    const lesson = "- Write dates like 12월 26일. (from Mina, noted 2026-12-23)";
+    const undone: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method !== "POST") return Response.json({ text: undone.length ? "- Uses Windows" : lesson, truncated: false, topics: [] });
+      undone.push(String(url));
+      return Response.json({ ok: true });
+    }));
+    await act(async () => {
+      root.render(createElement(I18nProvider, null, createElement(SettingsPanel, { bot: { ...claudeBot, id: "bot-taught" } })));
+    });
+    await act(async () => tab(host, "Memory").click());
+    await act(async () => (await until(() => host.querySelector('button.mm-panel[data-kind="muscle"]')) as HTMLElement).click());
+    const undo = host.querySelector<HTMLButtonElement>(".mm-list .mm-undo")!;
+    await act(async () => {
+      undo.click();
+      undo.click();
+    });
+    await until(() => (host.querySelector(".mm-list .mm-undo") ? null : host));
+    expect(undone).toEqual(["/api/bots/bot-taught/memory/lesson/undo"]);
+  });
+
   it("hides the Memory File's Edit when an empty file's read fails", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 500 })));
     await act(async () => {

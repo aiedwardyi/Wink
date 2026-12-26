@@ -87,8 +87,8 @@ function rig(target: "bot" | "group") {
     ...turnReply, cfg, showToolCallsEnabled, joinedRoomThreads, routineRun: undefined, store, bot: { id: "bot-1" }, group: { id: "group-1" },
     askTexts: { started() {}, text() {} },
     routineReportGroup: undefined, turnSummary: turnReply.turnSummaries(), limitWaits: { bind: () => {} }, keyModelMoves: new Map(),
-    capturePictures: () => undefined,
-    turnRegistry: { started() {} }, bindPeerTurn: () => {}, paneNoteTurnThreads: new Set<string>(), turnOwnerId: "bot-1",
+    capturePictures: () => undefined, coldLoading: () => undefined,
+    turnRegistry: { started() {} }, bindPeerTurn: () => {}, settleMovingTurn: () => {}, paneNoteTurnThreads: new Set<string>(), turnOwnerId: "bot-1",
     speaker: undefined, paneWake: { errorRow: (_owner: unknown, _thread: string, write: () => unknown) => write() },
     memoryPass, memorySleep: { onTurn() {} }, summaryBuild: { onSettled() {} }, restBack: { onTurn() {}, onSettled() {} }, ownNoteEngine: () => true,
     roomThreadId: "thread-1", member: undefined, continuation: undefined,
@@ -141,8 +141,8 @@ function rig(target: "bot" | "group") {
       Object.assign(deps.event as object, { type: "runtime.error", message: "Engine could not start", setup: true });
       compile(`switch (event.type) { ${failed.getText(parsed)} }`, deps);
     },
-    screen() {
-      compile(`(${screen.arguments[0]!.getText(parsed)})({ png: "pixels", mime: "image/png" });`, deps);
+    screen(): Promise<void> {
+      return compile(`return (${screen.arguments[0]!.getText(parsed)})({ png: "pixels", mime: "image/png" });`, deps);
     },
     interrupt() {
       compile(`${release.getText(parsed)}\nreleaseInterruptedBot(bot.id, threadId);`, deps);
@@ -301,13 +301,13 @@ describe.each(["bot", "group"] as const)("%s turn unread", (target) => {
   });
 });
 
-it.each([[false, true], [true, true], [false, false]])("marks a final screen unread only when shown (stopped %s, Work Steps %s)", (interrupted, on) => {
+it.each([[false, true], [true, true], [false, false]])("marks a final screen unread only when shown (stopped %s, Work Steps %s)", async (interrupted, on) => {
   const r = rig("bot");
   r.workSteps(on);
   r.start();
   r.settle(interrupted);
   expect(r.state.unread).toBe(false);
-  r.screen();
+  await r.screen();
   expect(r.state.unread).toBe(on && !interrupted);
 });
 

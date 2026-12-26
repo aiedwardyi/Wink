@@ -189,26 +189,32 @@ svg.chart-tier { color: var(--ink-3); }
 .model-cross-backdrop:has(.model-chart[data-mid]) .model-cross-header { right: 20px; }
 .model-chart[data-mid] .chart-top { padding-right: 196px; }
 
-/* Phone: chart on top, then the readout, then lab, model, effort and pick. */
-.model-chart[data-phone] { --cap: 9px; --cap-plot: 8.5px; display: flex; flex-direction: column; gap: 12px; padding: calc(14px + env(safe-area-inset-top, 0px)) 16px calc(16px + env(safe-area-inset-bottom, 0px)); }
-.model-chart[data-phone] .chart-top { height: 26px; padding-right: 128px; }
+/* Phone: chart on top, then the readout, then lab, model, effort and pick, all in one column: short of room, the model list gives first, down to its rows. */
+.model-chart[data-phone] { --cap: 9px; --cap-plot: 8.5px; display: flex; flex-direction: column; gap: 10px; padding: calc(14px + env(safe-area-inset-top, 0px)) 16px calc(12px + env(safe-area-inset-bottom, 0px)); }
+.model-chart[data-phone] .chart-top { order: -1; height: 26px; padding-right: 128px; }
 .model-chart[data-phone] .chart-title { display: none; }
 .model-chart[data-phone] .chart-now { height: 26px; gap: 7px; padding: 0 9px; font-size: 11px; }
-.model-chart[data-phone] .chart-stage { order: 1; flex: 1; gap: 8px; }
-.model-chart[data-phone] .chart-controls { order: 2; flex: none; gap: 12px; overflow: visible; }
+.model-chart[data-phone] .chart-stage { order: -1; flex: 1 1 auto; gap: 4px; margin-top: -4px; }
+.model-chart[data-phone] :is(.chart-controls, .chart-controls > :has(> .chart-models)) { display: contents; }
 .model-chart[data-phone] .chart-plot { order: 1; }
 .model-chart[data-phone] .chart-readout { order: 2; grid-template: "stats" auto "delta" auto / minmax(0, 1fr); padding: 0; border: 0; }
 .model-chart[data-phone] .chart-who { display: none; }
 .model-chart[data-phone] .chart-stats { justify-content: space-between; gap: 0; }
 .model-chart[data-phone] .chart-stats dd { margin-top: 5px; font-size: 20px; }
-.model-chart[data-phone] .chart-delta { height: 14px; margin-top: 8px; font-size: 11px; }
+.model-chart[data-phone] .chart-delta { height: auto; min-height: 15px; margin: 8px 0 -1px; font-size: 11px; }
 .model-chart[data-phone] .chart-controls h3 { margin-bottom: 6px; }
+.model-chart[data-phone] .chart-controls h3:has(+ .chart-models) { margin-bottom: -6px; }
 .model-chart[data-phone] .chart-lab { height: 52px; gap: 5px; font-size: 10px; }
 .model-chart[data-phone] .chart-lab .chart-mk { height: 20px; }
 .model-chart[data-phone] .chart-lab .chart-mk svg { width: auto; height: 20px; }
-.model-chart[data-phone] .chart-models { min-height: 191px; }
+/* Room for four rows, so the plot keeps its height from lab to lab; a fifth row takes its own from the plot. */
+.model-chart[data-phone] .chart-models { flex: 0 999 153px; min-height: auto; }
 .model-chart[data-phone] .chart-mrow { height: 38px; padding: 0 12px; font-size: 14px; }
-.model-chart[data-phone] .chart-eff { height: 46px; gap: 4px; font-size: 11px; }
+/* Larger text: a name keeps one line by taking room from its neighbours, five reach into the page's sides if they must, among six the last go to a second row. */
+.model-chart[data-phone] .chart-efforts { grid-auto-columns: minmax(min-content, 1fr); justify-content: center; }
+.model-chart[data-phone] .chart-efforts:has(> :nth-child(6)) { display: flex; flex-wrap: wrap; justify-content: start; }
+.model-chart[data-phone] .chart-eff { width: max-content; min-width: 100%; height: auto; min-height: 46px; gap: 4px; padding: 0 clamp(0px, 100vw - 340px, 2px); font-size: 11px; }
+.model-chart[data-phone] .chart-efforts:has(> :nth-child(6)) .chart-eff { flex: 1 0 40px; min-width: max-content; max-width: 25%; padding: 0; }
 .model-chart[data-phone] .chart-eff span { font-size: 10px; }
 .model-chart[data-phone] .chart-pick { height: 50px; }
 .model-chart[data-phone] .chart-keys { display: none; }

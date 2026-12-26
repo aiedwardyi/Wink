@@ -4,6 +4,7 @@
 import readline from "node:readline";
 
 import { isRetiredEngineKind } from "../shared/model-selection.ts";
+import { isVisitor } from "../shared/visitors.ts";
 
 export function validateBaseUrl(url: string): string {
   const trimmed = url.replace(/\/+$/, "");
@@ -540,6 +541,11 @@ function records(value: unknown): Array<Record<string, any>> {
   return Array.isArray(value) ? value.filter(isRecord) : [];
 }
 
+/** A page's rows without those of a channel's guests: what people outside the team write reaches no program. */
+function teamRows(page: Record<string, any>) {
+  return records(page.messages).filter((row) => !isVisitor(row.author));
+}
+
 function projectTask(task: Record<string, any>, activeThreadId: unknown) {
   return {
     taskId: task.threadId,
@@ -677,7 +683,7 @@ async function conversationTail(
   limit = 10,
 ) {
   const page = await fetcher(`/api/threads/${encodeURIComponent(taskId)}/messages?limit=${limit}`);
-  const raw = records(page.messages);
+  const raw = teamRows(page);
   return {
     raw,
     messages: raw.map(projectMessage),
@@ -868,7 +874,7 @@ export async function handleToolCall(
       return {
         channel: projectChannel(channel),
         taskId,
-        messages: records(page.messages).map(projectMessage),
+        messages: teamRows(page).map(projectMessage),
         hasMore: Boolean(page.hasMore),
       };
     }

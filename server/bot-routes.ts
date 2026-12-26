@@ -248,7 +248,7 @@ export function createBotRoutes(deps: BotRouteDeps) {
       const bot = store.bot(m[1]);
       if (!bot) return json(res, 404, { error: "no such bot" });
       if (!allowKey) return json(res, 400, { error: "allowKey required" });
-      const pending = store.messagesFor(bot.threadId).some((message) =>
+      const pending = store.optionRows(bot.threadId).some((message) =>
         message.card?.requestId &&
         !message.card.answered &&
         message.card.dismissed !== true &&

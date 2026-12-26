@@ -60,14 +60,16 @@ export function collectReport(options: EvidenceOptions): TeamReport {
       : before.findLast((message) => message.role === "bot" && message.kind === "text" && !message.comm && !isVoiceLine(message)));
   if (!selected) throw new Error("Incident unidentified. Ask which Wink answer or problem to report, without asking for send approval.");
   const index = selected === request ? before.length : before.indexOf(selected);
-  const preceding = selected === request ? undefined : before.slice(0, index).findLast((message) => message.role === "user" && message.kind === "text" && !message.comm && !isVoiceLine(message) && !takenBack(message));
-  const wanted = new Set([selected.id, request.id, ...(preceding ? [preceding.id] : [])]);
+  const asked = before.find((message) => message.id === selected.turnLineId);
+  const preceding = selected === request ? undefined : before.slice(0, asked ? before.indexOf(asked) + 1 : index).findLast((message) => message.role === "user" && message.kind === "text" && !message.comm && !isVoiceLine(message) && !takenBack(message));
+  const wanted = new Set([selected.id, request.id, ...(preceding ? [preceding.id] : []), ...(asked && !takenBack(asked) ? [asked.id] : [])]);
   for (const id of options.earlierMessageIds ?? []) {
     const found = before.find((message) => message.id === id);
     if (!found || before.indexOf(found) > index) throw new Error("Earlier reference is outside this incident's branch.");
     wanted.add(id);
   }
-  const window = selected === request ? [] : before.slice(Math.max(0, index - 4), index + 4);
+  const own = before.filter((message) => (message.turnLineId ?? selected.turnLineId) === selected.turnLineId);
+  const window = selected === request ? [] : own.slice(Math.max(0, own.indexOf(selected) - 4), own.indexOf(selected) + 4);
   for (const message of window) if (message.kind === "screen" || message.kind === "activity" || /<attached-(?:image|file)\b/.test(message.text ?? "")) wanted.add(message.id);
   const records = path.filter((message) => wanted.has(message.id));
   const missing = ["Incident engine/model/version not recorded per message; unknown.", "Fresh Wink chat-window capture unavailable; existing incident images only."];

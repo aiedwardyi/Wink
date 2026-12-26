@@ -111,15 +111,15 @@ export function afterCancel(text: string) {
 
 /** His lines that no reply or send has dealt with yet, by line number. */
 export class OpenLines {
-  private lines: Array<{ n: number; text: string }> = [];
+  private lines: Array<{ n: number; text: string; id?: string }> = [];
   private readonly takesBack: (text: string) => boolean;
 
   constructor(back: (text: string) => boolean = takesBack) {
     this.takesBack = back;
   }
 
-  add(n: number, text: string) {
-    this.lines.push({ n, text });
+  add(n: number, text: string, id?: string) {
+    this.lines.push({ n, text, id });
   }
 
   /** Lines up to `n` were answered or reached the bot. */
@@ -128,10 +128,16 @@ export class OpenLines {
   }
 
   /** What goes to the bot on hang-up: nothing unless a line holds more than words for the voice, and a yes only beside one. */
-  text(): string {
-    let kept: string[] = [];
+  text() { return this.kept().map((line) => line.text).join(" "); }
+
+  /** The saved lines that text is made of. */
+  ids() { return this.kept().flatMap(({ id }) => id ?? []); }
+
+  private kept() {
+    let kept: typeof this.lines = [];
     let real = false;
-    for (const { text } of this.lines) {
+    for (const line of this.lines) {
+      const { text } = line;
       if (this.takesBack(text)) {
         kept = [];
         real = false;
@@ -140,8 +146,8 @@ export class OpenLines {
       const rest = text.replace(SMALL, " ");
       if (!blank(rest.replace(BACK, " "))) real = true;
       else if (!bareYes(text)) continue;
-      kept.push(text);
+      kept.push(line);
     }
-    return real ? kept.join(" ") : "";
+    return real ? kept : [];
   }
 }

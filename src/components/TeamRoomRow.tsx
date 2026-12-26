@@ -5,7 +5,7 @@ import { Languages, MessageSquareReply } from "lucide-react";
 import { councilView, type LiveCouncil } from "../../shared/council";
 import { cn } from "@/lib/cn";
 import { copyNumbered, selectedText } from "@/lib/selected-text";
-import { captureTranscriptAnchor, captureTranscriptScroll, restoreTranscriptAnchor, restoreTranscriptScroll, shouldResumeBottomFollow, type TranscriptAnchor, type TranscriptScroll } from "@/lib/bottom-follow";
+import { captureTranscriptAnchor, captureTranscriptScroll, isBottomFollowScroll, restoreTranscriptAnchor, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, type TranscriptAnchor, type TranscriptScroll } from "@/lib/bottom-follow";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { CHAT_PEEK_WINDOW_SIZE, peekRows, useChatPeekRows, useChatPeekSettled, useChatPreview } from "@/lib/chat-preview";
 import { useForwardWindow } from "@/lib/message-pages";
@@ -203,7 +203,7 @@ export function TeamRoomRow({ threadId, paneId = threadId, line, mine, named, ne
           <RoomBotAvatar bot={{ name: line.author.name, color: line.color, mascotStyle: line.mascotStyle, portrait: line.portrait }} state="happy" size={16} motion="none" motionKey={0} animated={false} />
           <span data-room-speaker className="text-[11px] font-medium text-ink-secondary">{authorName ?? line.author.name}</span>
         </div>
-      ) : named && <PersonLabel name={authorName ?? line.author.name} />}
+      ) : named && <PersonLabel author={line.author} name={authorName} />}
       <div
         ref={rowRef}
         data-mid={line.id}
@@ -421,8 +421,7 @@ export function TeamRoomTranscript({ threadId, paneId, lines: all, councils, min
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (el && atEnd.current) {
-      el.scrollTop = el.scrollHeight;
-      previousTop.current = el.scrollTop;
+      previousTop.current = scrollToFollowBottom(el);
       previousSize.current = { height: el.scrollHeight, viewport: el.clientHeight };
     }
   }, [range.start, range.end, lastId, compactWindow, behind]);
@@ -462,10 +461,7 @@ export function TeamRoomTranscript({ threadId, paneId, lines: all, councils, min
     const log = logRef.current;
     if (!el || !log || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
-      if (atEnd.current) {
-        el.scrollTop = el.scrollHeight;
-        previousTop.current = el.scrollTop;
-      }
+      if (atEnd.current) previousTop.current = scrollToFollowBottom(el);
       previousSize.current = { height: el.scrollHeight, viewport: el.clientHeight };
       fill();
     });
@@ -522,6 +518,7 @@ export function TeamRoomTranscript({ threadId, paneId, lines: all, councils, min
         }}
         onCopy={copyNumbered}
         onScroll={(e) => {
+          isBottomFollowScroll(e.nativeEvent);
           const el = e.currentTarget;
           const up = el.scrollTop < previousTop.current;
           if (target && el.scrollTop !== previousTop.current) setTarget(null);

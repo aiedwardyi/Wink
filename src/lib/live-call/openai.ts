@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { LINES_MAX, OPENAI_SEND_PREFIX, VOICE_REFUSALS, isVoiceLine, voiceAnswerContent, type CallLine, type VoiceAnswer, type VoiceOutcome, type VoiceRefusal } from "../../../shared/live-call";
+import { OPENAI_SEND_PREFIX, VOICE_REFUSALS, isVoiceLine, voiceAnswerContent, type CallLine, type VoiceAnswer, type VoiceOutcome, type VoiceRefusal } from "../../../shared/live-call";
 import { answersQuestion, askStates, isAskUserCard, isOpenRequest, isSentByPerson } from "../../../shared/open-question";
 import { isShownMessage } from "@/lib/shown-message";
 import type { Message } from "@/state/store-types";
@@ -8,10 +8,11 @@ import { EarlySpeech } from "./openai-early";
 import { spokenPieces } from "./openai-spoken";
 import { PAUSE_MS, VoiceTranscript, bareAnswer, liveEvent } from "./openai-transcript";
 import { sendPlain, type PlainMessage } from "./quick";
-import { micOpens } from "./start-ends";
+import { lastWord, micOpens } from "./start-ends";
 
+type Said = { threadId: string; callId: string; recordOnly: true; lines: CallLine[]; ms?: number };
 export type VoicePost = { threadId: string; sdp: string; callId: string } | PlainMessage |
-  { threadId: string; callId: string; recordOnly: true; lines: CallLine[]; ms?: number } |
+  Said | (PlainMessage & { said: Said }) |
   { threadId: string; sendId: string; text: string; call: { id: string; order: true } };
 type Update = { delegation_id: string | null; content: string };
 const answerSchema = z.object({ sdp: z.string().min(1) });
@@ -28,7 +29,7 @@ type Setup = {
   /** Has the server end this call at OpenAI, or only forget it when it is already `closed`. Must also get through while the page closes. */
   hangUp?: (callId: string, closed?: boolean) => void;
   /** The start's record, once per call, as the call ends. Must also get through while the page closes. */
-  record?: (callId: string, stats: { ms?: number; start: OpenAIStart }) => void;
+  record?: (callId: string, stats: { ms?: number; start: OpenAIStart }, hungUp: boolean) => void;
   /** The chat's latest rows, for an answer whose rows a lost connection kept away. */
   rows?: () => Promise<readonly Message[] | undefined>;
 };
@@ -389,7 +390,7 @@ export class OpenAICall {
     const minutes = QUIET_MS / 60_000;
     const text = this.setup.korean ? `${minutes}분 동안 조용해서 통화를 끝냈어요.` : `Ended after ${minutes} quiet minutes.`;
     this.parting = { who: "notice", text, at: Date.now(), quiet: true };
-    this.end();
+    this.end(true, false);
   }
 
   private dropped() {
@@ -765,7 +766,7 @@ export class OpenAICall {
       if (row.kind === "note" || row.kind === "routine.run" || row.comm?.wake) request = undefined;
       const turn = row.replyTurnId;
       if (row.kind !== "text" || !turn || !row.replySource || row.placeholder || row.queued || row.call || row.quick ||
-          row.webhook || row.from || row.roomEcho || row.takenHome || row.turnLineId || row.roomReplyId ||
+          row.webhook || row.from || row.roomEcho || row.takenHome || (row.turnLineId && row.turnLineId !== (turns.get(turn) ?? request)?.id) || row.roomReplyId ||
           (row.parentId !== undefined && row.parentId !== messages[index - 1]?.id)) continue;
 
       // Only the first shown block of a peer turn carries the stamp.
@@ -862,7 +863,7 @@ export class OpenAICall {
     if (this.ended) return;
     if (!message && !this.used && this.setup.fallBack?.(this.snapshot.muted, this.noCall ?? "other")) {
       this.send("session.close");
-      this.stop();
+      this.stop(false);
       this.release();
       return;
     }
@@ -885,7 +886,8 @@ export class OpenAICall {
 
   takenOver() { this.end(); }
 
-  end(sendWords = true) {
+  /** `hungUp`: the person pressed End, so the next call takes nothing over. */
+  end(sendWords = true, hungUp = sendWords) {
     if (this.ended) return;
     const wait = this.ready && this.events?.readyState === "open";
     if (sendWords && this.ready) this.hangUp = true;
@@ -895,7 +897,7 @@ export class OpenAICall {
       this.setup.sound.ctx.state === "suspended" ? ARRIVE_MS : (this.wordsDue() ?? 0) - performance.now();
     if (wait && due <= 0) this.send("session.close");
     if (this.ended) return;
-    this.finish();
+    this.finish(undefined, hungUp);
     if (!sendWords) this.leave();
     if (!wait || !sendWords) return this.release();
     // The page may go away while the last words or OpenAI's goodbye are still on their way.
@@ -922,7 +924,7 @@ export class OpenAICall {
     this.closing = setTimeout(this.release, 1_500);
   }
 
-  private stop() {
+  private stop(hungUp: boolean) {
     this.closed.abort();
     clearTimeout(this.handshake);
     clearTimeout(this.settling);
@@ -933,7 +935,7 @@ export class OpenAICall {
     if (this.started) {
       // Told at the tap: a call placed while the goodbye is still on its way takes nothing over.
       const reached = START_STEPS.findLast(step => this.begin[`${step}Ms`] !== undefined) ?? "tap";
-      this.setup.record?.(this.callId, { ms: this.length, start: { ...this.begin, ...(reached !== "sound" && { reached }) } });
+      this.setup.record?.(this.callId, { ms: this.length, start: { ...this.begin, ...(reached !== "sound" && { reached }) } }, hungUp);
     }
     this.submitted.clear();
     for (const track of this.mic?.getTracks() ?? []) track.stop();
@@ -941,8 +943,8 @@ export class OpenAICall {
     this.setup.sound.voice.srcObject = null;
   }
 
-  private finish(error?: string) {
-    this.stop();
+  private finish(error?: string, hungUp = false) {
+    this.stop(hungUp);
     const { ctx, voice } = this.setup.sound;
     voice.pause();
     this.draining = Boolean(this.early?.left);
@@ -983,7 +985,7 @@ export class OpenAICall {
       const lines = this.transcript.take(this.snapshot.startedAt ?? Date.now(), performance.now() - PAUSE_MS);
       if (lines.length) {
         this.outbox.push(...lines);
-        void this.flush();
+        void this.flush().catch(() => {});
       }
       if (this.transcript.unsaved) this.keep();
     }, 1_000);
@@ -994,30 +996,23 @@ export class OpenAICall {
     this.outbox.push(...this.transcript.take(this.snapshot.startedAt ?? Date.now()));
     const { length } = this;
     this.length = undefined;
-    if (this.outbox.length || this.recorded) void this.flush(length);
+    if (this.outbox.length || this.recorded) void this.flush(length).catch(() => {});
     this.outbox = [];
   }
 
-  /** Sends every line not known to be saved, also one still on its way. False when the chat takes no more lines. */
-  private async flush(ms?: number): Promise<boolean> {
-    let last = false;
+  private said(): Said {
     for (const line of this.outbox) line.id ??= crypto.randomUUID();
-    for (let left = this.outbox; !last; left = left.slice(LINES_MAX)) {
-      const lines = left.slice(0, LINES_MAX);
-      last = lines.length === left.length;
-      if (!lines.length && ms === undefined) return true;
-      this.recorded = true;
-      const saved = await this.setup.post(this.path + "/call/lines", {
-        threadId: this.setup.threadId, callId: this.callId, recordOnly: true, lines, ms: last ? ms : undefined,
-      }).catch(() => undefined);
-      if (saved && [403, 404, 412].includes(saved.status)) {
-        this.outbox = [];
-        return false;
-      }
-      if (!saved || saved.status >= 400) return true;
-      this.outbox = this.outbox.filter(line => !lines.includes(line));
-    }
-    return true;
+    return { threadId: this.setup.threadId, callId: this.callId, recordOnly: true, lines: [...this.outbox] };
+  }
+
+  /** Sends every line not known to be saved, also one still on its way. */
+  private async flush(ms?: number) {
+    const said = this.said();
+    if (!said.lines.length && ms === undefined) return;
+    this.recorded = true;
+    const answer = await this.setup.post(this.path + "/call/lines", { ...said, ms });
+    if (answer.status < 400 || [403, 404, 412].includes(answer.status)) this.outbox = this.outbox.filter(line => !said.lines.includes(line));
+    return answer;
   }
 
   private async save(lines: CallLine[], words: string[]) {
@@ -1026,16 +1021,16 @@ export class OpenAICall {
     const { length } = this;
     this.length = undefined;
     if (!this.outbox.length && !this.recorded) return;
-    if (!await this.flush(length)) return;
-    // The network took the call and its last lines with it. They are saved once it is back.
-    if (this.outbox.length) globalThis.addEventListener?.("online", () => void this.flush(length), { once: true });
+    // The words bring their lines themselves: a save that never answers holds nothing back.
+    const said = this.said();
+    lastWord(() => this.flush(length));
     if (this.sending) await this.sending;
     for (const text of words) {
       if (!text) continue;
-      const result = await sendPlain(post, botId, threadId, text, crypto.randomUUID());
+      const result = await sendPlain((path, body) => post(path, { ...body, said }), botId, threadId, text, crypto.randomUUID());
       if (reached(result)) continue;
       this.outbox.push({ who: "notice", text: told(result, text), at: Date.now() });
-      await this.flush();
+      lastWord(() => this.flush(length));
     }
   }
 }

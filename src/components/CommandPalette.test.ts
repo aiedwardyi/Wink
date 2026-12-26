@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { I18nProvider } from "@/lib/i18n";
 import { StoreProvider } from "@/state/store";
 
 import { CommandPalette } from "./CommandPalette";
@@ -112,6 +113,41 @@ describe("CommandPalette message hits", () => {
       expect(host.textContent).toContain("needle in bot-hit");
       expect(host.textContent).toContain("needle in joined-hit");
       expect(host.textContent).not.toContain("needle in hidden-hit");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+});
+
+describe("CommandPalette inspector", () => {
+  afterEach(() => localStorage.clear());
+
+  it.each([
+    ["ko", "검사기", "검사기 열기"],
+    ["ko", "protocol", "검사기 열기"],
+    ["en", "inspector", "Open Inspector"],
+  ])("finds it by the name it shows: %s, %s", async (locale, typed, label) => {
+    localStorage.setItem("omb-locale", locale);
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", vi.fn(async (path: string) => Response.json(path === "/api/bots?messages=200"
+      ? { bots: [{ id: "bot-1", threadId: "bot-1-thread", name: "Scout", color: "#fff", messages: [] }], groups: [] } : { hits: [] })));
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(I18nProvider, null, createElement(StoreProvider, null, createElement(CommandPalette, {})))));
+      await act(async () => FakeEventSource.current!.onmessage?.({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "c0" }), lastEventId: "" }));
+      await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true })); });
+      await vi.waitFor(() => expect(host.textContent).toContain(label));
+      const type = (value: string) => act(async () => {
+        const input = host.querySelector("input")!;
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await type(typed);
+      expect(host.textContent).toContain(label);
+      await type("날씨");
+      expect(host.textContent).not.toContain(label);
     } finally {
       await act(async () => root.unmount());
       host.remove();

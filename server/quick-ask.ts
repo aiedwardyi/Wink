@@ -11,6 +11,7 @@ import { DATA_DIR } from "./config.ts";
 import { estimateContextTokens } from "./context-compaction.ts";
 import { callLinesSinceLastUserTurn, callLinesTaken } from "./live-call.ts";
 import type { ModelSelection, ProviderInstance, RuntimeEvent } from "./contracts.ts";
+import { messageDatabase, unansweredAsksOn } from "./message-db.ts";
 import { steerUntilTaken } from "./note-steer.ts";
 import { endsNoteWindow } from "./pane-wake.ts";
 import { isOrder, nominate } from "./quick-route.ts";
@@ -164,7 +165,7 @@ export function quickAnswersTaken(store: Pick<Store, "row" | "patchRow" | "botBy
 }
 
 export interface QuickDeps {
-  store: Pick<Store, "bot" | "activePath" | "messagesFor" | "loaded" | "appendMessage" | "patchMessage" | "patchRow">;
+  store: Pick<Store, "bot" | "activePath" | "messagesFor" | "row" | "loaded" | "appendMessage" | "patchMessage" | "patchRow">;
   instance(bot: BotRecord, threadId: string): ProviderInstance | null | undefined;
   ask: QuickAsk;
   userName: string;
@@ -265,19 +266,17 @@ function savedAsks(): RunningAsk[] {
 }
 
 /** Stop: no ask of this bot starts a turn or a queue later, even after a restart. */
-export function cancelQuickAsks(store: AskStore & Pick<Store, "messagesFor">, _botId: string, threadIds: string[]): void {
+export function cancelQuickAsks(store: Pick<Store, "messagesFor" | "loaded" | "onActivePath" | "activePathBack" | "patchMessage">, _botId: string, threadIds: string[]): void {
   for (const threadId of new Set(threadIds)) {
-    const answered = new Set(store.messagesFor(threadId).map((row) => row.quick?.askId));
-    const path = store.activePath(threadId);
-    let turn = true;
-    for (let index = path.length - 1; index >= 0; index--) {
-      const row = path[index]!;
-      if (endsNoteWindow(row)) turn = false;
-      if (row.quick?.state === "asked" && !answered.has(row.id)) {
-        stopped.add(row.id);
-        // a stopped ask reads as handed off, so it is neither pending nor recovered
-        store.patchMessage(threadId, row.id, { quick: { state: "handoff" } });
-      } else if (turn && row.steered) stopped.add(row.id);
+    const asks = store.loaded(threadId) ? loadedAsks(store, threadId) : unansweredAsksOn(messageDatabase(), threadId);
+    for (const id of store.onActivePath(threadId, asks.map((ask) => ask.id))) {
+      stopped.add(id);
+      // a stopped ask reads as handed off, so it is neither pending nor recovered
+      store.patchMessage(threadId, id, { quick: { state: "handoff" } });
+    }
+    for (const row of store.activePathBack(threadId)) {
+      if (endsNoteWindow(row)) break;
+      if (row.steered) stopped.add(row.id);
     }
   }
 }
@@ -459,7 +458,7 @@ async function land(store: QuickDeps["store"], instance: ProviderInstance | null
   if (!current.busy || current.threadId !== threadId || (current.activeThreadId ?? threadId) !== threadId) return;
   const note = `${NOTE_HEAD} ${[...covered, ask].map((row) => `Q: ${row.text?.trim()}`).join(" ")} A: ${text}`;
   await steerUntilTaken(instance?.adapter, threadId, note, () => {
-    const row = store.messagesFor(threadId).find((message) => message.id === answer.id);
+    const row = store.row(threadId, answer.id);
     if (row?.quick) store.patchMessage(threadId, answer.id, { quick: { ...row.quick, noted: true } });
   })?.catch(() => false);
 }

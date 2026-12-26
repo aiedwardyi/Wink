@@ -5,6 +5,7 @@ import { Readable } from "node:stream";
 import ts from "typescript";
 import { afterEach, expect, it, vi } from "vitest";
 import { answerText, askStates, shownAnswer } from "../shared/open-question.ts";
+import { ownTyping } from "../shared/room-routing.ts";
 import { askUserChoices } from "./ask-user.ts";
 import { createGroupRoutes } from "./group-routes.ts";
 import { groupResponders } from "./group-responders.ts";
@@ -109,6 +110,25 @@ it.each([false, true])("keeps an active pick before words completing an archived
   expect(await f.post("@QA review this")).toBe(202);
   expect(f.calls).toEqual(["QA"]);
   expect(f.rows().filter(m => m.tool?.name.includes("archived"))).toHaveLength(1);
+});
+
+it.each([
+  ["Sam", "Sam Lee", "@Sam Lee has the figures"],
+  ["Sam", "Sam-Lee", "@Sam-Lee has the figures"],
+  ["봄", "봄이", "@봄이 숫자를 봐 줘"],
+  ["봄", "봄 이", "@봄 이 숫자를 봐 줘"],
+])("asks the picked %s, not %s, when the words after the pick complete the longer name", async (name, longer, line) => {
+  const f = fixture([name, longer, "Lead"]);
+  f.rule("mentions");
+  const asked = async (text: string, ...picks: number[]) => {
+    expect(await f.post(text, { mentionIds: picks.map((at) => f.members[at]!.id) })).toBe(202);
+    return f.calls.splice(0);
+  };
+  expect(await asked(line, 0)).toEqual([name]);
+  expect(await asked(line)).toEqual([longer]);
+  expect(await asked(line, 1)).toEqual([longer]);
+  expect(await asked(`@${name} ${line}`, 0)).toEqual([name, longer]);
+  expect(await asked(`@${name} ${line}`, 0, 0)).toEqual([name]);
 });
 
 it.each([false, true])("broadcasts a picked @everyone before words completing an archived name (reply: %s)", async (reply) => {
@@ -439,6 +459,21 @@ it.each([false, true])("keeps the host's paste marks on the local row only (stee
   expect(f.latest().text).toBe(text);
   expect(f.latest()).not.toHaveProperty("pasted");
   if (steering) expect(f.steer.mock.calls[0]).toContain(text);
+});
+
+it.each<[string, (f: ReturnType<typeof fixture>) => Promise<unknown>, boolean]>([
+  ["a tapped choice", (f) => f.tap(f.card(0, "When?", ["09:00", "10:00"]), "09:00"), false],
+  ["a choice from another PC", (f) => f.settle(f.card(0, "When?", ["09:00", "10:00"]), "09:00"), false],
+  ["a picked reply", (f) => {
+    const offer = f.store.appendMessage(f.threadId, { role: "bot", kind: "text", from: f.from(0), text: "Who draws it?\n\n1. Let @Unit3 draw\n2. I draw it" });
+    return f.post("I draw it", { replyToId: offer.id, answered: "I draw it" });
+  }, false],
+  ["an own answer", (f) => f.post("09:00", { questionId: f.card(0, "When?", ["09:00", "10:00"]).id }), true],
+  ["a typed line", (f) => f.post("Wake me at nine"), true],
+])("knows whether the person typed it: %s", async (_road, say, typed) => {
+  const f = fixture();
+  await say(f);
+  expect(ownTyping(f.rows().findLast((row) => row.role === "user")!)).toBe(typed);
 });
 
 it.each([false, true])("routes a hosted choice to its asker (steering: %s)", async (steering) => {

@@ -4,8 +4,10 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { pickerEfforts, pickerModels, pickerRows, selectPickerEffort, selectPickerModel } from "@/lib/cross-model-picker";
 import { I18nProvider } from "@/lib/i18n";
-import type { Bot, InstanceInfo } from "@/state/store";
+import type { Bot, InstanceInfo, ModelSelection } from "@/state/store";
+import { ModelChart } from "./ModelChart";
 import { ModelPickerControl } from "./ModelPicker";
 
 const L5 = ["low", "medium", "high", "xhigh", "max"] as const;
@@ -198,6 +200,82 @@ describe("ModelChart", () => {
     expect(effort()).toBe("high");
     expect(stat("intelligence")).toBe("33.7");
     expect(document.querySelector("[data-chart-reticle]")?.hasAttribute("data-ghost")).toBe(false);
+  });
+
+  const phone = (selector: string) => readFileSync("src/components/ModelChart.css", "utf8").match(new RegExp(`\\.model-chart\\[data-phone\\] ${selector} \\{([^}]*)\\}`))?.[1] ?? "";
+
+  it("gives a phone's effort button the height and width its name and price need at larger text", () => {
+    expect(phone("\\.chart-eff")).toContain("min-height: 46px;");
+    expect(phone("\\.chart-eff")).not.toMatch(/(?<!-)height: \d/);
+    expect(phone("\\.chart-efforts")).toContain("grid-auto-columns: minmax(min-content, 1fr);");
+  });
+
+  it("moves a phone's sixth effort to a second row rather than off the screen at larger text", () => {
+    expect(phone("\\.chart-efforts:has\\(> :nth-child\\(6\\)\\)")).toContain("flex-wrap: wrap;");
+    // A finger's 40px or the word, whichever is wider: only a base of 40px lets the row wrap in time.
+    expect(phone("\\.chart-efforts:has\\(> :nth-child\\(6\\)\\) \\.chart-eff")).toMatch(/flex: 1 0 40px; min-width: max-content;/);
+  });
+
+  it("takes room a phone is short of from below the models' rows before the text above the labs", () => {
+    expect(phone("\\.chart-models")).toContain("flex: 0 999 153px; min-height: auto;");
+    expect(phone("\\.chart-stage")).toContain("flex: 1 1 auto;");
+    expect(phone("\\.chart-delta")).toMatch(/(?<!-)height: auto;/);
+  });
+
+  it.each([["en", 27, 7], ["ko", 20, 9]] as const)("keeps Now, the name, the captions and the ring apart on a phone for every pick and running model, %s", async (locale, nowWide, nowTall) => {
+    localStorage.setItem("omb-locale", locale);
+    document.head.innerHTML = "<style>.model-chart { font-size: 14px }</style>";
+    vi.spyOn(window.Element.prototype, "getBoundingClientRect").mockImplementation(function (this: InstanceType<typeof window.Element>) {
+      return this.classList.contains("chart-plot") ? new window.DOMRect(16, 48, 352, 139) : new window.DOMRect(0, 0, 384, 750);
+    });
+    const instances = [
+      engine("claude", "claudeAgent", ["claude-opus-5-6", "claude-haiku-5-5"]), engine("codex", "codex", ["gpt-6.3-astra"]), engine("grok", "grokAgent", ["grok-4.7"]),
+      engine("antigravity", "antigravityAgent", ["gemini-4-neon-xhigh"]), engine("glimmer", "glimmerAgent", ["glimmer-1.5"]),
+    ];
+    const first: ModelSelection = { instanceId: "claude", model: "claude-opus-5-6", mode: "pinned" };
+    const picks = pickerModels(pickerRows(instances, first, first)).flatMap((item) => {
+      const at = selectPickerModel(item.instance, item.cell.options[0]!.id, first);
+      return pickerEfforts(item, item.cell).map((effort) => selectPickerEffort(at, effort));
+    });
+    const at = (element: Element) => (element.getAttribute("transform") ?? "translate(0 0)").match(/-?[\d.]+/g)!.map(Number);
+    const box = (text: Element | null, wide: number, tall: number) => {
+      if (!text) return undefined;
+      const [dx, dy] = at(text.parentElement!);
+      const x = dx! + Number(text.getAttribute("x"));
+      const y = dy! + Number(text.getAttribute("y"));
+      const left = x - wide * ({ end: 1, middle: 0.5 }[text.getAttribute("text-anchor") ?? ""] ?? 0);
+      return { left, right: left + wide, top: y - tall, bottom: y + 1 };
+    };
+    const host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    const wrong: string[] = [];
+    let words = 0;
+    for (const draft of picks) for (const current of picks.filter((_, i) => i % 3 === 0)) {
+      await act(async () => root.render(createElement(I18nProvider, null, createElement(ModelChart, { rows: pickerRows(instances, current, draft), draft, current, canCommit: () => true, onDraft: () => undefined, onSave: () => false, handle: null, stageRef: null }))));
+      const ring = document.querySelector("[data-chart-reticle]");
+      if (!ring) continue;
+      const [x, y] = at(ring);
+      const captions = Number(document.querySelector(".cap text")!.getAttribute("y")) + 1;
+      const now = box(document.querySelector(".nowm text"), nowWide, nowTall);
+      const label = document.querySelector(".lbl[data-sel]");
+      const name = box(label, (label?.textContent?.length ?? 0) * 5.5, 8);
+      const found = [
+        ...[now, name].flatMap((word, i) => word ? [
+          word.top < captions && `${i ? "name" : "now"} on a caption`,
+          Math.hypot(Math.max(word.left - x!, 0, x! - word.right), Math.max(word.top - y!, 0, y! - word.bottom)) < 11 && `${i ? "name" : "now"} on the ring`,
+          (word.left < 0 || word.right > 352 || word.bottom > 139 - 22) && `${i ? "name" : "now"} outside`,
+        ] : []),
+        now && name && now.left < name.right && name.left < now.right && now.top < name.bottom && name.top < now.bottom && "now on the name",
+        y! - 11 < captions && "ring on a caption",
+        captions - 1 < nowTall && "a caption cut off",
+        now && draft.model === current.model && draft.effort === current.effort && "now twice",
+      ].filter(Boolean);
+      if (now) words++;
+      if (found.length) wrong.push(`${draft.model} ${draft.effort} beside ${current.model} ${current.effort}: ${found.join(", ")}`);
+    }
+    expect(wrong).toEqual([]);
+    expect(words).toBeGreaterThan(picks.length * picks.length / 3 * 0.8);
   });
 
   it("explains an unavailable engine without offering installation", async () => {

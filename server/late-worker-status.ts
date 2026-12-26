@@ -25,7 +25,7 @@ export async function lateWorkerStatus(
   // Edits are told above; a new row or branch moves one of these.
   const keyOf = (threadId: string, leaf: string | null) => `${leaf}:${lastCursor(threadId)}:${rowsVersion()}`;
   const answer = (threadId: string, snapshot: Message[], settled: ReadonlySet<string>): LateWorkerStatus =>
-    ({ workerPermissions: snapshot.map(project(threadId)), open: pageSize ? newestRequests(threadId, pageSize).filter((id) => !settled.has(id)) : [] });
+    ({ workerPermissions: snapshot.map(project(threadId)), open: [...newestRequests(threadId, pageSize)].flat().filter((id) => !settled.has(id)) });
   const walked = new Map<string, { key: string; status: LateWorkerStatus }>();
   try {
     let deadline = performance.now() + sliceMs;
@@ -43,8 +43,12 @@ export async function lateWorkerStatus(
         }
         const found = job.step(deadline);
         if (found) {
-          const status = answer(threadId, [], found.settled);
+          const status: LateWorkerStatus = { workerPermissions: [], open: [] };
           walked.set(threadId, { key: job.key, status });
+          for (const ids of newestRequests(threadId, pageSize)) {
+            status.open.push(...ids.filter((id) => !found.settled.has(id)));
+            await pause();
+          }
           const projected = project(threadId);
           for (const row of found.snapshot) {
             await pause();

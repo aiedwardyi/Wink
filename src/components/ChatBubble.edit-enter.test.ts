@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/state/store", async (original) => ({ ...(await original<object>()), useStoreDispatch: () => () => {} }));
 
 import type { Message } from "@/state/store";
+import { startEdit } from "@/lib/drafts";
 import { Bubble, versionProps } from "./ChatBubble";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -25,7 +26,7 @@ async function edit(coarse: boolean) {
   const root = createRoot(host);
   await act(async () => root.render(createElement(Bubble, {
     botId: "b1", threadId: "t1", botName: "Bot", botFolder: undefined, hasMore: false, pinned: false, message,
-    ...versionProps([message], message), editing: true, isLastBotText: false,
+    ...versionProps([message], message), editing: startEdit("t1", message), isLastBotText: false,
     onStartEdit: () => {}, onCancelEdit: () => {}, onSubmitEdit, onReply: () => {}, onMessageMenu: () => {},
   })));
   const box = host.querySelector("textarea")!;

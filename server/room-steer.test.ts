@@ -48,7 +48,7 @@ describe("steerRoomSend", () => {
     const { deps, group, rows, steer } = setup();
     const row = await steerRoomSend(deps, group, "also the tests", undefined, "send-1");
     expect(steer).toHaveBeenCalledWith("room-t", "also the tests", expect.any(Function), { fromUser: true, approval: "ask" });
-    expect(row).toMatchObject({ role: "user", text: "also the tests", sendId: "send-1", steered: true });
+    expect(row).toMatchObject({ role: "user", text: "also the tests", sendId: "send-1", steered: true, takenBy: "scout" });
     expect(rows).toHaveLength(1);
   });
 
@@ -282,7 +282,8 @@ describe("a line sent as the working bot's turn ends", () => {
       } catch (error) {
         return { status: (error as { status?: number }).status ?? 500, error: (error as Error).message };
       }
-      return { status: Number(res.writeHead.mock.calls[0]![0]), row: JSON.parse(String(res.end.mock.calls[0]![0])).message?.id };
+      const { message } = JSON.parse(String(res.end.mock.calls[0]![0]));
+      return { status: Number(res.writeHead.mock.calls[0]![0]), row: message?.id, takenBy: message?.takenBy };
     };
     return { room, routes, handed, post, rows: () => threads["room-t"]!, read: (taken: boolean) => read?.(taken) };
   }

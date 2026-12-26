@@ -35,6 +35,7 @@ import { inputDigest } from "../../repeat-detector.ts";
 import { guardInput, wholeAsk } from "../../auto-approve.ts";
 import { startTurnTimer } from "../../turn-timing.ts";
 import { exhaustedWindow, grokRateLimitWindows, isConfirmedNonUsage, usageLimitFromError } from "../rate-limits.ts";
+import { saysTooLong } from "../../../shared/too-long.ts";
 import { billingThrottle } from "./billing-throttle.ts";
 import { grokShell } from "../shell-exit.ts";
 
@@ -1033,11 +1034,11 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         };
 
         /** Emit buffered assistant text as its own item, then clear it. */
-        const flushAssistantText = () => {
+        const flushAssistantText = (last = false) => {
           const text = state.text;
           state.text = "";
           if (!text.trim()) return;
-          emit({ ...base(threadId, turnId), type: "item.completed", itemType: "assistant_text", text });
+          emit({ ...base(threadId, turnId), type: "item.completed", itemType: "assistant_text", text, ...(last && { last }) });
         };
 
         const settle = (ok: boolean, stopReason: string | null, readBilling = false) => {
@@ -1102,7 +1103,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               if (!entry.lease || !pool.offer(entry.lease)) release(entry, "offer refused");
             } else release(entry, "turn finished");
             if (active.get(threadId)?.turnId === turnId) active.delete(threadId);
-            flushAssistantText();
+            flushAssistantText(ok && !interrupted);
             turnTimer.mark("turnDone");
             turnTimer.finish();
             emit({ ...base(threadId, turnId), type: "turn.completed", ok: ok && !interrupted,
@@ -1522,7 +1523,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               const cancelled = e instanceof Error && e.message === "turn setup cancelled";
               const moved = cancelled && signInMoved();
               if (interrupted || (cancelled && !moved)) return settle(false, "interrupted");
-              const message = moved ? SIGN_IN_CHANGED : e instanceof Error ? e.message : String(e);
+              // Grok keeps the reason under `data` of a bare "Internal error"
+              const detail = e instanceof Error && "data" in e ? JSON.stringify(e.data) ?? "" : "";
+              const message = moved ? SIGN_IN_CHANGED : saysTooLong(detail) ? detail : e instanceof Error ? e.message : String(e);
               const code = support.classifyError?.(e);
               // Authentication setup is a user action, not a retry. The
               // classifier is preferred; loginNote remains a compatibility

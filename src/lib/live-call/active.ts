@@ -79,9 +79,9 @@ export function placeCall(bot: Bot, sound: CallSound, opener?: string, room?: Ac
   pauseReading();
   rung = null;
   releaseUnclaimed();
+  letGo();
   call = { id: ++calls, botId: bot.id, bot, sound, opener, room, answer };
   if (openaiTrial && !room && !opener && answer !== "bot") call.openaiTrial = true;
-  session = undefined;
   releaseReload ??= holdReloadOpen();
   releaseScreen ??= keepScreenOn();
   trackScreen("live-call");
@@ -161,11 +161,24 @@ export function callTaken(callId: string) {
   if (note?.callId === callId) dismissCallNote();
 }
 
+let last: string | undefined;
+/** The call that ended here before, for the next one: its own End may come late or never. */
+export function lastCall() { return last; }
+
+function letGo() {
+  const callId = session?.callId;
+  if (callId && !taken.has(callId)) last = callId;
+  session = undefined;
+  return callId;
+}
+
 /** A call learns its own id late, so it may have been taken over before that. */
 export function wasTaken(callId: string) { return taken.has(callId); }
 
 export function endTaken(active: ActiveCall) {
-  if (active === call) session?.takenOver();
+  if (active !== call || !session) return;
+  if (session.callId) taken.add(session.callId);
+  session.takenOver();
 }
 
 export function useEndCallUnlessAllowed(active: ActiveCall | null, allowed: boolean, configured?: boolean) {
@@ -182,8 +195,7 @@ export function useEndCallUnlessAllowed(active: ActiveCall | null, allowed: bool
 export function dropCall(ended: ActiveCall, failure?: CallState) {
   if (call !== ended) return;
   releaseUnclaimed();
-  const callId = session?.callId;
-  session = undefined;
+  const callId = letGo();
   call = null;
   releaseReload?.();
   releaseReload = null;

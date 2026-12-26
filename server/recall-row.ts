@@ -5,7 +5,16 @@ import { secretLike } from "./secret-like.ts";
 const SEPARATOR = /^\|[\s:|-]+\|?$/;
 const STRUCK = /^[-*\s|]*(?:\d+\s*\|\s*)?~~/;
 
+const STOP = new Set("a an and are as at be but by can could did do does for from had has have how i if in into is it its me my no not of on or our should so than that the their them then there these they this to too us was we were what when where which who why will with would you your ok okay yes yeah please thanks thank hey hi just let lets go some".split(" "));
+const CHAT = new Set("u ur ya im ive id ill youre dont doesnt didnt cant wont isnt arent wasnt werent thats whats hows theres heres lol haha btw pls plz thx ty idk imo tldr cool nice great good sweet sure right really actually maybe probably also still already again now today tomorrow yesterday later soon first next last back way thing things stuff something anything everything nothing one two three more most much many very all any each every both other another same new old big little think thought know knew see saw seen look looks looking looked want wanted need needed needs wait waiting waited mean means meant say said says tell told ask asked asking give gave given get got getting make made making take took taken put use used using try tried trying come came going gone went like lot lots bit kind sort done sent send ready happen happened help".split(" "));
+const ASK = /^(how|much|many|what|when|where|which|who|why|어디|언제|누구|무엇|무얼|뭐|뭘|뭔|몇|얼마|누가|왜|어떤|어떻게|어느|무슨)(?:에서?|로|부터|까지|한테|랑|[를가은는야지죠]|더라|였[가-힣]*|인[가-힣]*)?$/;
+const CHAT_KO = new Set("좀 줘 주세요 알려 알려줘 부탁해 맞아 돼 되지 했어 했지 하기로 골랐어 골랐지 정했어 정했지".split(" "));
+export const skipped = (word: string) => STOP.has(word) || CHAT.has(word) || CHAT_KO.has(word) || ASK.test(word);
+
 export const words = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/** What the words ask, each once in its plain form (어디였지 → 어디). */
+export const asksOf = (list: string[]) => [...new Set(list.flatMap((word) => ASK.exec(word)?.[1] ?? []))];
 
 // the Korean particles a noun carries: a long one or 에, 로, 와, 과, 랑 may take a second (에서는, 까지만), and 씨 or 님 may stand before any
 const PARTICLE = /^(?:[씨님]?(?:(?:에서|에게서?|한테서?|께서|까지|부터|보다|처럼|마다|밖에|이랑|으로|하고|대로|[에로와과랑])[은는이가을를도만의]?|[은는이가을를도만의])|[씨님])$/;

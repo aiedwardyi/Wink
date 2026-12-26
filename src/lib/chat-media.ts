@@ -4,7 +4,7 @@ import { decodeHref, localFilePath } from "../../shared/markdown-file-target.ts"
 import { markdownPictureTargets, savedPictureName, spacedLinks } from "../../shared/markdown-pictures.ts";
 import { fromTeammate } from "../../shared/room-routing.ts";
 
-import { attachmentBasename, attachmentImageUrl, splitAttachedImages } from "./composer-attachments.ts";
+import { attachmentBasename, attachmentImageUrl, savedPictureUrl, splitAttachedImages } from "./composer-attachments.ts";
 import { isShownMessage } from "./shown-message.ts";
 
 export type ShowKind = "image" | "pdf" | "page";
@@ -41,10 +41,12 @@ export function linkedFileSrc(threadId: string, filePath: string, row?: string):
 }
 
 /** The same file from the owner's PC whose bot linked it. Only a tap may lead here, since every read asks that PC. */
-export const elsewhereSrc = (threadId: string, filePath: string, deviceId: string): string => `${linkedFileSrc(threadId, filePath)}&elsewhere=${encodeURIComponent(deviceId)}`;
+export const elsewhereSrc = (threadId: string, filePath: string, deviceId: string, row?: string): string => `${linkedFileSrc(threadId, filePath, row)}&elsewhere=${encodeURIComponent(deviceId)}`;
 
-/** The PC an `elsewhereSrc` leads to. */
-export const elsewhereOf = (src?: string): string | null => src?.startsWith("/api/threads/") ? new URLSearchParams(src.split("?")[1]).get("elsewhere") : null;
+/** The PC an `elsewhereSrc` leads to; a phone's has that PC's own address in front. */
+export const elsewhereOf = (src?: string): string | null => src && /^(https:\/\/[^/]+)?\/api\/threads\//.test(src) ? new URLSearchParams(src.split("?")[1]).get("elsewhere") : null;
+
+export const rowOf = (src?: string): string | undefined => new URLSearchParams(src?.split("?")[1]).get("row") ?? undefined;
 
 const LINK = /\]\(\s*(?:<([^<>\n]+)>|((?:(?!\]\()[^\s)])+)(?=\s*[)"']))/g;
 const CODE = /```[\s\S]*?(?:```|$)|`[^`\n]*`/g;
@@ -80,7 +82,7 @@ export interface MediaMessage {
   roomLinks?: Readonly<Record<string, { id: string; name: string; type: string; bytes: number }>>;
 }
 
-/** a: an uploaded picture, s: a captured reply picture, u: a picture URL, l: a linked local file, f: a file the user attached, r: a hosted room's other file, by its URL. */
+/** a: an uploaded picture, s: a captured reply picture or one attached as a file, u: a picture URL, l: a linked local file, f: a file the user attached, r: a hosted room's other file, by its URL. */
 export interface MediaRef {
   kind: "a" | "s" | "u" | "l" | "f" | "r";
   name: string;
@@ -145,7 +147,10 @@ function ownRefs(message: MediaMessage): MediaRef[] {
   if (message.role === "user") {
     const { images, files } = splitAttachedImages(text);
     images.forEach(attached);
-    for (const file of files) refs.push({ kind: "f", name: file.name, ref: file.path, size: file.size });
+    for (const file of files) {
+      const saved = savedPictureUrl(file);
+      refs.push(saved ? { kind: "s", name: file.name, ref: saved } : { kind: "f", name: file.name, ref: file.path, size: file.size });
+    }
     return refs;
   }
   if (message.pictures) {

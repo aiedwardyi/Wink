@@ -361,13 +361,16 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
           const input = await readJson(req);
           // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Terminal text is untyped HTTP request input.
           if (input && typeof input === "object" && typeof input.text === "string") input.text = normalizeTerminalText(input.text);
-          const sent = await host.sendBot(botId, input, { person: sendOnly });
-          return json(res, 200, host.readBot(botId, input?.sessionId ? { sessionId: sent?.sessionId ?? input.sessionId, observe: true } : undefined));
+          const sent = await host.sendBot(botId, input, { person: sendOnly, gone: () => res.destroyed });
+          let screen = sent;
+          // A line can close its own pane.
+          try { screen = host.readBot(botId, input?.sessionId ? { sessionId: sent?.sessionId ?? input.sessionId, observe: true } : undefined); } catch {}
+          return json(res, 200, { ...screen, undrawn: sent?.undrawn, untilEnter: sent?.untilEnter });
         }
         return json(res, 405, { error: "Method not allowed" });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        const status = error?.status === 413 ? 413 : /stale|No active|exited|Unknown terminal/i.test(message) ? 409 : /Invalid|unavailable/i.test(message) ? 400 : 500;
+        const status = error?.status === 413 ? 413 : /stale|No active|exited|Unknown terminal|question opened/i.test(message) ? 409 : /Invalid|unavailable/i.test(message) ? 400 : 500;
         return json(res, status, { error: message, ...(notDispatched && { notDispatched }), ...(error?.reopens === true && { reopens: true }) });
       }
     });

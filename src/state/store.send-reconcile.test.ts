@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { withAcceptedMessages } from "@/lib/send-accept";
 import { askUserStatus } from "@/lib/open-question";
 import { reloadHeld } from "@/lib/reload-hold";
-import { botDraftId, rememberQueuedDraft, replyDraft, storedDraft, takeQueuedDraft } from "@/lib/drafts";
+import { composeMessage } from "@/lib/composer-attachments";
+import { botDraftId, getDraftAttachments, rememberQueuedDraft, replyDraft, storedDraft, takeQueuedDraft } from "@/lib/drafts";
 import { ConnectionError } from "@/lib/error-text";
 import { api, StoreProvider, useStore, type Bot, type Group, type Message, type OptionCardData } from "./store";
 
@@ -283,6 +284,38 @@ describe("send reject after the server accepted", () => {
     expect(storedDraft(draftId)).toBe("follow up");
     expect(replyDraft(threadId)).toBe("quote");
     expect(store.state.acceptedSends[threadId]).toBeUndefined();
+  });
+
+  it("gives back the corrected words of a waiting line, with its quote and the files it keeps", async () => {
+    const threadId = bot.threadId;
+    const kept = { kind: "file" as const, id: "f1", path: "C:/notes/plan.txt", name: "plan.txt", size: 4 };
+    const removed = { ...kept, id: "f2", path: "C:/notes/old.txt", name: "old.txt" };
+    const requestText = composeMessage("the red folder", [kept, removed]);
+    const text = composeMessage("the blue folder", [kept]);
+    const fetch = await mount(() => Response.json({ messages: [] }));
+    rememberQueuedDraft("held", { text: "the red folder", requestText, attachments: [kept, removed], replyToId: "quote" });
+    fetch.mockResolvedValueOnce(Response.json({ ok: true, returned: [{ threadId, queueId: "q1", sendId: "held", text }] }));
+    await act(async () => store.dispatch({ type: "interrupt", botId: bot.id }));
+    const draftId = botDraftId(bot.id, threadId);
+    expect(storedDraft(draftId)).toBe("the blue folder");
+    expect(getDraftAttachments(localStorage, draftId)).toEqual([kept]);
+    expect(replyDraft(threadId)).toBe("quote");
+  });
+
+  it("takes the waiting lines the PC tells, live and after a reconnect", async () => {
+    const threadId = bot.threadId;
+    const first = { queueId: "q1", sendId: "s1", text: "the red folder", sendSeq: 2 };
+    const snapshot: { queued: object } = { queued: { [threadId]: [first] } };
+    await mount(() => Response.json({ messages: [] }), undefined, [bot], [group], snapshot);
+    const words = () => store.state.pendingQueued[threadId]?.map((line) => line.text);
+    const hear = (frame: object) => act(async () => FakeEventSource.last!.onmessage!({ data: JSON.stringify(frame), lastEventId: "" }));
+    expect(words()).toEqual(["the red folder"]);
+    const again = { queueId: "q0", sendId: "s0", text: "the line before", sendSeq: 1 };
+    await hear({ kind: "queue.waiting", botId: bot.id, threadId, queued: [again, { ...first, text: "the blue folder" }] });
+    expect(words()).toEqual(["the line before", "the blue folder"]);
+    snapshot.queued = { [threadId]: [again, { ...first, text: "the green folder" }] };
+    await hear({ kind: "hello", resumed: false, cursor: "c2" });
+    await vi.waitFor(() => expect(words()).toEqual(["the line before", "the green folder"]));
   });
 
   it("releases the held draft when the bot POST and recovery both fail", async () => {
@@ -930,5 +963,14 @@ describe("room folder lock on the event stream", () => {
     await mountPinned();
     await groupFrame({ pinnedCwd: "C:/new" });
     expect(pinnedNow()).toBe("C:/new");
+  });
+
+  it("stops saying that guests can read when a frame carries no visitors", async () => {
+    const visitorsNow = () => store.state.groups.find((g) => g.id === group.id)!.visitors;
+    await mount(() => Response.json({ messages: [], hasMore: false }));
+    await groupFrame({ visitors: { since: 4, here: 1 } });
+    expect(visitorsNow()).toEqual({ since: 4, here: 1 });
+    await groupFrame({ name: "After the end" });
+    expect(visitorsNow()).toBeUndefined();
   });
 });

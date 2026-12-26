@@ -223,12 +223,12 @@ describe("phone Settings navigation", () => {
     await open();
     if (isPhone) await tap("General");
     expect(dialog()!.textContent).not.toContain("Reading voice");
-    expect(dialog()!.textContent).not.toContain("Free AI voice, made on your PC.");
+    expect(dialog()!.textContent).not.toContain("This is an AI voice.");
     await tap("Advanced");
     const rows = [...dialog()!.querySelectorAll<HTMLElement>("[data-settings-preferences] .divide-y > *")];
     const last = rows.at(-1)!;
     expect(last.textContent).toContain("Reading voice");
-    expect(last.textContent).toContain("Free AI voice, made on your PC.");
+    expect(last.textContent).toContain("This is an AI voice.");
     expect(last.className).not.toContain("bg-card");
     const licenseButton = [...last.querySelectorAll("button")].find((node) => node.textContent === "License")!;
     expect(licenseButton).toBeDefined();
@@ -260,6 +260,16 @@ describe("phone Settings navigation", () => {
     await open();
     await tap("General");
     expect(button("Back")!.className).toBe("flex min-h-11 items-center gap-0.5 rounded-md px-1.5 text-[15px] text-accent hover:bg-control");
+  });
+
+  it("stands a page's title beside the way back, so larger text never lays one over the other", async () => {
+    await open();
+    await tap("Import Memory");
+    const title = dialog()!.querySelector("#app-settings-title")!;
+    expect(title.textContent).toBe("Import Memory");
+    expect(title.previousElementSibling).toBe(button("Back"));
+    expect(title.className).not.toContain("absolute");
+    expect(title.className, "a word wider than its cell breaks in it").toContain("[overflow-wrap:anywhere]");
   });
 
   it("pops the page on Escape and closes on the next Escape", async () => {

@@ -324,6 +324,53 @@ describe("ModelPicker cross navigation", () => {
     expect(mock.dispatch.mock.calls[0]?.[0].selection).toEqual({ instanceId: "claude", model: "claude-fable-5-1", mode: "pinned", effort });
   });
 
+  it.each([320, 360, 384, 412])("keeps the chosen model and the picked effort on a %ipx screen at every effort", async (width) => {
+    const efforts = ["low", "medium", "high", "xhigh", "max"] as const;
+    mock.instances = [engine("codex", "codex", ["gpt-6.3-astra"], efforts)];
+    const stage = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new window.DOMRect(0, 0, width, 640));
+    try {
+      await mount({ instanceId: "codex", model: "gpt-6.3-astra", effort: "low" });
+      for (const effort of efforts) {
+        const picked = document.querySelector<HTMLElement>('.model-cross-effort[aria-pressed="true"]')!;
+        expect(picked.dataset.pickerEffort).toBe(effort);
+        const model = width / 2 + parseFloat(document.querySelector<HTMLElement>(".model-cross-plane")!.style.getPropertyValue("--picker-offset"));
+        const beside = model + 130 * parseInt(picked.style.transform.split("calc(")[1]!);
+        for (const [center, half] of [[model, 62], [beside, 55]] as const) {
+          expect(center - half, `${effort}, left`).toBeGreaterThanOrEqual(0);
+          expect(center + half, `${effort}, right`).toBeLessThanOrEqual(width);
+        }
+        await key("ArrowRight");
+      }
+    } finally {
+      stage.mockRestore();
+    }
+  });
+
+  it("keeps the model in the middle of its efforts where all of them fit", async () => {
+    mock.instances = [engine("codex", "codex", ["gpt-6.3-astra"], ["low", "medium", "high", "xhigh", "max"])];
+    const stage = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new window.DOMRect(0, 0, 600, 640));
+    try {
+      await mount({ instanceId: "codex", model: "gpt-6.3-astra", effort: "low" });
+      const places = [...document.querySelectorAll<HTMLElement>(".model-cross-effort")].map((card) => parseInt(card.style.transform.split("calc(")[1]!));
+      expect(places).toEqual([-3, -2, -1, 1, 2]);
+    } finally {
+      stage.mockRestore();
+    }
+  });
+
+  it("lets Tab stop at the chosen effort alone, and at the first one while none is chosen", async () => {
+    mock.instances = [engine("codex", "codex", ["gpt-6.3-astra", "gpt-6-unlisted"], ["low", "medium", "high", "xhigh", "max"])];
+    const stops = () => [...document.querySelectorAll<HTMLElement>("[data-picker-effort]")].filter((cell) => cell.tabIndex === 0).map((cell) => cell.dataset.pickerEffort);
+    await mount({ instanceId: "codex", model: "gpt-6.3-astra", effort: "medium" });
+    expect(stops()).toEqual(["medium"]);
+    await key("ArrowRight");
+    expect(stops()).toEqual(["high"]);
+    await act(async () => root.unmount());
+    await mount({ instanceId: "codex", model: "gpt-6-unlisted" });
+    expect(document.querySelector('[data-picker-effort][aria-pressed="true"]')).toBeNull();
+    expect(stops()).toEqual(["low"]);
+  });
+
   it("steps once for a long vertical drag", async () => {
     mock.instances = [engine("claude", "claudeAgent", ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-6", "claude-sonnet-5"], ["low", "medium", "high"])];
     await mount({ instanceId: "claude", model: "claude-fable-5-2", mode: "pinned", effort: "medium" });

@@ -2063,7 +2063,7 @@ export const Sidebar = memo(function Sidebar({
               </div>
             );
           })}
-          <SearchResults query={query} onLanded={() => setQuery("")} />
+          <SearchResults query={query} onLanded={() => setQuery("")} onReselect={open ? reselect : undefined} />
           <span className="sr-only" aria-live="polite">{reorderAnnouncement}</span>
         </div>
       </div>

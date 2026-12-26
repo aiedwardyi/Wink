@@ -13,7 +13,7 @@ const bots: Record<string, { id: string; name: string; threadId: string }> = {
 
 function harness(readOnly: boolean) {
   const askBotAndWait = vi.fn(async () => ({ reply: "hi" }));
-  const routines = { listRoutines: vi.fn(() => []), addRoutine: vi.fn(), removeRoutine: vi.fn() };
+  const routines = { create: vi.fn(() => ({ id: "wake-1" })) };
   const routes = createInternalRoutes({
     cfg: { imageGen: { key: "sk-test" } },
     store: { bot: (id: string) => bots[id], bots: Object.values(bots), dmGroup: () => undefined },

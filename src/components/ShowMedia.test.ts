@@ -778,6 +778,41 @@ it("a folder its link just listed draws without asking again, and says so when i
   expect(host.querySelector('[data-kind="folder"] [role="status"]')?.textContent).toBe("이 폴더를 열 수 없어요");
 });
 
+it("a phone lists another PC's folder in rows, and each file opens on that PC", async () => {
+  folderFetch(listing);
+  const opened = vi.spyOn(window, "open").mockReturnValue(null);
+  const there = (path: string) => `https://home.example${linked(path)}`;
+  await act(async () => showFolder("t1", mock, listing, `${there(mock)}&elsewhere=home-pc`));
+  await render(chat);
+  await settle();
+  expect(names()).toEqual(listing.files.map((file) => file.name));
+  expect(thumbs()).toEqual([]);
+  for (const { name } of listing.files) await click(row(name));
+  expect(opened.mock.calls.map(([url]) => url)).toEqual(listing.files.map((file) => there(file.path)));
+  expect(shown?.path).toBe(mock);
+  expect(calls.filter((url) => url.includes("/linked-"))).toEqual([]);
+});
+
+it("keeps two bots' folders of one name apart, each with its own list", async () => {
+  folderFetch(listing);
+  const from = (line: string) => `${linked(mock)}&row=${line}&elsewhere=home-pc`;
+  const pines = { more: 0, files: [{ name: "pine.png", path: `${mock}/pine.png`, size: 10, modified: NOVEMBER }] };
+  const front = () => [...host.querySelectorAll('[data-kind="folder"]:not([data-kept]) [data-media-key]')].map((tile) => tile.getAttribute("title"));
+  await act(async () => showFolder("t1", mock, listing, from("maple")));
+  await render(chat);
+  await settle();
+  const maples = front();
+  await act(async () => showFolder("t1", mock, pines, from("pine")));
+  await settle();
+  expect(front()).toEqual(["pine.png"]);
+  const [first, second] = [...host.querySelectorAll<HTMLElement>('[role="tab"]')].filter((each) => each.textContent === "forum-look-mock-2").slice(-2);
+  await click(first!);
+  expect(front()).toEqual(maples);
+  await click(second!);
+  expect(front()).toEqual(["pine.png"]);
+  expect(calls.filter((url) => url.includes("/linked-folder?"))).toEqual([]);
+});
+
 it("an empty linked folder says so in Korean", async () => {
   folderFetch({ files: [], more: 0 });
   applyLocale("ko");

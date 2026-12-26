@@ -9,6 +9,7 @@ import { LimitWaits } from "./limit-wait.ts";
 import { withoutTaker } from "./line-taker.ts";
 import { localIdForSyncId } from "./profile-sync.ts";
 import { mapCouncil } from "./room-thread-sync.ts";
+import { screenRow } from "./rooms/mirror.ts";
 import { redactBotAuthored, Store, type Message } from "./store.ts";
 import { evalSlice, sliceBetween } from "./testing/source-slice.ts";
 import { testHome } from "./testing/test-home.ts";
@@ -29,7 +30,7 @@ it("names the relay-only PC in client messages and keeps it out of the phone pic
   const js = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
   const { clientMessage, syncedDevices } = evalSlice<{ clientMessage(row: Message): Message; syncedDevices(): unknown[] }>({
     syncedDeviceFolder: () => folder, profileSyncSettings: { deviceId: "laptop" }, googleSync: {}, listDevices,
-    usagePc, withoutTaker, redactBotAuthored,
+    usagePc, withoutTaker, redactBotAuthored, screenRow,
   }, js + "return { clientMessage, syncedDevices };", "usage projection");
   const message = clientMessage({
     id: "limit", at: 1, role: "bot", kind: "activity",
@@ -43,7 +44,7 @@ it("shows a card another PC's build from before the cards saved with that PC's b
   const js = ts.transpileModule(section("function clientMessage(", "function slimMessage("), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
   const { clientMessage } = evalSlice<{ clientMessage(row: Message): Message }>({
     profileSyncSettings: { deviceId: "laptop", botMap: { atlas: "sync-atlas", juno: "sync-juno" } }, localIdForSyncId, mapCouncil,
-    syncedDevices: () => [], store: { bot: () => null }, usagePc: () => undefined, withoutTaker, redactBotAuthored, flagShownImage: (row: Message) => row,
+    syncedDevices: () => [], store: { bot: () => null }, usagePc: () => undefined, withoutTaker, redactBotAuthored, screenRow, flagShownImage: (row: Message) => row,
   }, js + "return { clientMessage };", "card projection");
   const card = (a: string, b: string) => ({ seats: [{ botId: a, name: "Atlas" }, { botId: b, name: "Juno" }], ends: { [b]: "failed" as const }, verdict: { decision: "Go", reason: "Now", agree: [a] } });
   const question: Message = { id: "q", at: 1, role: "user", kind: "text", text: "Go or wait?", council: card("sync-atlas", "sync-juno") };

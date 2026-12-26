@@ -913,7 +913,7 @@ describe("sync", () => {
     await until(() => seen.some((row) => row.url.includes("/stream")));
     expect(seen.some((row) => row.url === "/room/v1/join")).toBe(false);
     expect(seen.filter((row) => row.url.includes("/snapshot"))).toHaveLength(cached ? 0 : 1);
-    for (const row of seen) expect(row.headers).toMatchObject({ authorization: `Bearer ${KEY}`, "x-wink-device": PC, "x-orbit-room-files": "1", "x-orbit-room-media": "1", "x-orbit-room-many-files": "1" });
+    for (const row of seen) expect(row.headers).toMatchObject({ authorization: `Bearer ${KEY}`, "x-wink-device": PC, "x-orbit-room-files": "1", "x-orbit-room-media": "1", "x-orbit-room-many-files": "1", "x-orbit-room-visitors": "1" });
   });
 
   it("keeps the live stream when started after joining", async () => {
@@ -1214,6 +1214,14 @@ describe("room alerts on a teammate", () => {
     expect(alert.mock.calls).toEqual([ping("hi")]);
   });
 
+  it("names a guest of the link as the chat does", async () => {
+    route = stream([[0, entry(1, { kind: "person", id: "visitor-1", name: "Kim (guest)" }, "The first one, please")]]);
+    const alert = vi.fn();
+    await guest({ alert, timing: { alertMs: 50 } }).join(CODE);
+    await until(() => alert.mock.calls.length === 1);
+    expect(alert.mock.calls[0]![0]).toMatchObject({ name: "Kim", text: "The first one, please" });
+  });
+
   it("stays quiet when the room is read on screen within the wait", async () => {
     route = stream([[0, entry(1, edward, "first")], [400, entry(2, edward, "second")]]);
     const alert = vi.fn();
@@ -1250,6 +1258,20 @@ describe("room alerts on a teammate", () => {
     await until(() => onLine.mock.calls.length === 1);
     expect(onLine.mock.calls[0]![1]).toEqual(shown);
     expect(joinedEntries("r1", 1)[0]).toMatchObject({ typed: "@Mina look" });
+  });
+
+  it("shows a guest's line in its windows and rings for it, and gives its bots who and when", async () => {
+    const guestLine = { seq: 1, id: "e1", at: 1, author: { kind: "person" as const, id: `visitor-${"k".repeat(22)}`, name: "Kim (guest)" }, text: "@Pete qorvex", typed: "" };
+    const pinned = { ...STATE, version: 2, notice: { entryId: "e1", by: "Edward", at: 2 } };
+    route = stream([[0, `data: ${JSON.stringify({ kind: "entry", entry: guestLine })}\n\n`], [0, `data: ${JSON.stringify({ kind: "state", state: pinned })}\n\n`]]);
+    const [onLine, alert] = [vi.fn(), vi.fn()];
+    const c = guest({ onLine, alert, timing: { alertMs: 20 } });
+    await c.join(CODE);
+    await until(() => alert.mock.calls.length === 1 && Boolean(c.room("r1")?.noticeEntry));
+    expect(alert.mock.calls[0]![0]).toMatchObject({ name: "Kim", text: "@Pete qorvex" });
+    expect(c.room("r1")).toMatchObject({ entries: [guestLine], noticeEntry: guestLine, lastEntry: guestLine });
+    expect(c.rooms()[0]!.lastEntry).toEqual(guestLine);
+    expect(onLine.mock.calls.map(([, entry]) => entry)).toEqual([{ ...guestLine, author: { ...guestLine.author, name: "Guest" }, text: "" }]);
   });
 
   it("alerts for a picture caption naming a bot without starting a chain", async () => {
@@ -1883,7 +1905,7 @@ describe("people's Settings photos on a joined PC", () => {
     // sending this PC's own photo to an older host: a plain 404 the window keeps and does not retry
     const sent = await joinedRoute("POST", "/api/joined/rooms/r1/photo", c, async () => ({ portrait: PORTRAIT }));
     expect(sent).toEqual({ status: 404, body: { error: "not found" } });
-    expect(seen.at(-1)).toMatchObject({ method: "POST", url: "/room/v1/rooms/r1/photo", body: JSON.stringify({ portrait: PORTRAIT }) });
+    expect(seen.filter((call) => call.url.endsWith("/photo")).at(-1)).toMatchObject({ method: "POST", url: "/room/v1/rooms/r1/photo", body: JSON.stringify({ portrait: PORTRAIT }) });
   });
 
   it("asks again after the host was only busy", async () => {
@@ -1982,14 +2004,14 @@ describe("each bot's model on a joined PC", () => {
     route = (_req, res) => reply(res, 200, { ok: true });
     const c = guest();
     expect(await joinedRoute("POST", "/api/joined/rooms/r1/bots/tb-pete/model", c, async () => ({ model: { ...SOL, account: "mina@example.com", effort: "high" } }))).toEqual({ status: 200, body: { updated: true } });
-    expect(seen.at(-1)).toMatchObject({ method: "POST", url: "/room/v1/rooms/r1/bot-model", body: JSON.stringify({ id: "tb-pete", model: SOL }) });
+    expect(seen.filter((call) => call.url.endsWith("/bot-model")).at(-1)).toMatchObject({ method: "POST", url: "/room/v1/rooms/r1/bot-model", body: JSON.stringify({ id: "tb-pete", model: SOL }) });
     // a bad label never leaves, and nobody else's bot is sent
     expect(await joinedRoute("POST", "/api/joined/rooms/r1/bots/tb-pete/model", c, async () => ({ model: { kind: "codex", label: "mina@example.com" } }))).toMatchObject({ status: 400 });
     expect(await joinedRoute("POST", "/api/joined/rooms/r1/bots/tb-ivy/model", c, async () => ({ model: SOL }))).toMatchObject({ status: 404 });
     expect(seen.filter((call) => call.url.endsWith("/bot-model"))).toHaveLength(1);
     // no model clears it
     await joinedRoute("POST", "/api/joined/rooms/r1/bots/tb-pete/model", c, async () => ({}));
-    expect(seen.at(-1)?.body).toBe(JSON.stringify({ id: "tb-pete" }));
+    expect(seen.filter((call) => call.url.endsWith("/bot-model")).at(-1)?.body).toBe(JSON.stringify({ id: "tb-pete" }));
   });
 
   it("an older host answers 404 once, and the window keeps it without asking again", async () => {

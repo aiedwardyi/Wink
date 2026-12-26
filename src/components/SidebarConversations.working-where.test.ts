@@ -43,7 +43,7 @@ it("names the group for a turn in one of its other threads", async () => {
   expect(await row(rando("g1-older"), { groups: [group({ tasks })] })).toContain("Working in test");
 });
 
-it.each([["en", "Working on Morning digest"], ["ko", "Morning digest 루틴 실행 중"]] as const)("names the routine a turn runs for, in %s", async (locale, label) => {
+it.each([["en", "Working on Morning digest"], ["ko", "Morning digest 알람 실행 중"]] as const)("names the alarm a turn runs for, in %s", async (locale, label) => {
   applyLocale(locale);
   const run = { id: "r1", routineId: "rt", routineName: "Morning digest", botId: "rando", status: "running", threadId: "run-thread" };
   expect(await row(rando("run-thread"), { routineRuns: [run] })).toContain(label);

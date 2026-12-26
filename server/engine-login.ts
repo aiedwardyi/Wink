@@ -12,7 +12,7 @@ export interface LoginCapture {
   url?: string;
   code?: string;
   inputGeneration?: number;
-  error?: "device_cap" | "update_offline" | "update_failed";
+  error?: "device_cap" | "update_offline" | "update_failed" | "code_refused" | "unreachable";
 }
 
 export class LoginBusyError extends Error {
@@ -69,6 +69,9 @@ const browserOpener: BrowserOpener = (url) => (replacedOpener ?? (shouldGuardTes
 
 const VERSION_PROBE_MS = 10_000;
 const PASTE_PROMPT = /^(?:Paste code here if prompted\s*>|(?:Then paste|Paste) the authorization code\b.*:)\s*$/;
+// The sign-in CLIs' own words; an answer such as a denial, an expiry or a busy server is neither.
+const CODE_REFUSED = /invalid authorization code|token exchange failed \(40[013]\)|cannot fetch token: 400\b|\binvalid_grant\b/i;
+const UNREACHABLE = /\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ConnectionRefused|FailedToOpenSocket)\b|unable to connect|error sending request|\bdial tcp\b/i;
 
 type LoginState = "pending" | "complete" | "failed" | "cancelled";
 export type SignInMode = "browser" | "code";
@@ -80,6 +83,7 @@ interface LoginJob {
   generation: number;
   child?: ChildProcess;
   capture: LoginCapture;
+  reason?: LoginCapture["error"];
   state: LoginState;
   done: Promise<void>;
   finish: (state: LoginState) => void;
@@ -229,6 +233,8 @@ export class EngineLogin {
         const success = () => { if (!succeeded) { succeeded = true; job!.finish("complete"); } };
         child.once("exit", (code) => { if (code === 0) success(); });
         child.once("close", (code, signal) => {
+          // what it said counts only when the CLI itself failed, not when time or a cancel ended it
+          if (code && job!.state === "pending" && options.mode !== "sign-out") job!.capture.error ??= job!.reason;
           if (options.logExit && (spawnError || signal || code !== 0)) logCliExit(spawnError ?? signal ?? String(code), job!.capture.error);
           if (code === 0) success();
           else job!.finish("failed");
@@ -341,6 +347,8 @@ export class EngineLogin {
       // antigravity-auth-cli's last line when agy is too old for sign-in and could not update itself.
       const update = job.scope === "antigravityAgent" && /^agy is older than 1\.5 and could not update itself \((offline|failed)\)/.exec(clean);
       if (update) job.capture.error = update[1] === "offline" ? "update_offline" : "update_failed";
+      if (job.pasteBack && CODE_REFUSED.test(clean)) job.reason = "code_refused";
+      else if (UNREACHABLE.test(clean)) job.reason = "unreachable";
       const url = /^(?:(?:If your browser (?:did not|didn't) open, (?:navigate to this URL|visit)|If the browser didn't open, visit|Visit|Open(?: this URL)?|Sign in(?: at)?|URL|Verification (?:URL|URI))\s*:?\s*)?(https:\/\/[^\s<>"\x00-\x1f]+)$/i.exec(clean);
       const code = /^(?:(?:Enter (?:this |the )?(?:one-time |device |user )?code(?: \(expires in \d+ minutes\))?|(?:Your )?(?:one-time |device |user )?code)\s*:?\s*)?([A-Z0-9]{4}(?:-[A-Z0-9]{4,5}){1,2})$/i.exec(clean);
       if (url && !job.capture.url) {

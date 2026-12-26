@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { STALE_RELOAD_KEY, STALE_RELOAD_WINDOW_MS } from "../shared/stale-reload.ts";
-import { missingStaticResponse, STALE_CHUNK_MODULE } from "./static-fallback.ts";
+import { missingStaticResponse, STALE_CHUNK_MODULE, staticName } from "./static-fallback.ts";
 
 // SAFETY: an async arrow's prototype constructor is AsyncFunction.
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (...args: string[]) => (...args: unknown[]) => Promise<void>;
@@ -35,6 +35,18 @@ describe("missingStaticResponse", () => {
     expect(missingStaticResponse("/")).toBeNull();
     expect(missingStaticResponse("/remote")).toBeNull();
     expect(missingStaticResponse("/settings.js")).toBeNull();
+  });
+});
+
+describe("staticName", () => {
+  it.each(["/guest.html", "/Guest.html", "/GUEST.HTML", "/.../guest.html", "/..../guest.html", "/g..uest.html", "/guest...html", "/guest.html.", "/guest.html/", "/guest.html::$DATA", "/GUEST~1.HTM"])("never names the guests' page: %s", (path) => {
+    expect(staticName(path)).toBe("/index.html");
+  });
+
+  it("names every other file as the path does", () => {
+    for (const path of ["/index.html", "/guest", "/guests.html", "/assets/guest-B1a2c3d4.js", "/favicon.ico"]) expect(staticName(path)).toBe(path);
+    expect(staticName("/")).toBe("/index.html");
+    expect(staticName("/assets/../../config.json")).toBe("/assets///config.json");
   });
 });
 

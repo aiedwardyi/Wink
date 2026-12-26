@@ -57,20 +57,30 @@ function showCaret(el: HTMLTextAreaElement) {
   el.scrollTop = Math.min(Math.max(el.scrollTop, foot - el.clientHeight), foot - (parseFloat(getComputedStyle(el).lineHeight) || 24));
 }
 
-/** While the box is written in, keeps the caret's line in sight when a question or a keyboard makes the box shorter. */
+/** While the box is written in, keeps the caret's line in sight when a question or a keyboard makes the box shorter, or a phone's turn breaks its lines anew. */
 export function followCaret(el: HTMLTextAreaElement) {
+  const page = document.documentElement;
+  let width = 0;
   let height = 0;
+  let view = 0;
   let watch: ResizeObserver | undefined;
   const stop = () => watch?.disconnect();
+  const measure = () => {
+    width = el.clientWidth;
+    height = el.clientHeight;
+    view = page.clientWidth;
+  };
   const start = () => {
     if (typeof ResizeObserver === "undefined") return;
     stop();
-    height = el.clientHeight;
+    measure();
     watch = new ResizeObserver(() => {
-      if (el.clientHeight < height) showCaret(el);
-      height = el.clientHeight;
+      // A pane beside the box makes it narrower too, in the same window.
+      if (el.clientHeight < height || (el.clientWidth !== width && page.clientWidth !== view)) showCaret(el);
+      measure();
     });
     watch.observe(el);
+    watch.observe(page);
   };
   if (document.activeElement === el) start();
   el.addEventListener("focus", start);

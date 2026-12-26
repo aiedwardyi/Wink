@@ -394,10 +394,12 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
 
 const DIDNT_FINISH: MessageKey = "engines.didntFinish";
 
-function loginFailure(instance: InstanceInfo): MessageKey {
+export function loginFailure(instance: Pick<InstanceInfo, "loginError">): MessageKey {
   if (instance.loginError === "device_cap") return "engines.deviceLimit";
   if (instance.loginError === "update_offline") return "engines.updateOffline";
   if (instance.loginError === "update_failed") return "engines.updateFailed";
+  if (instance.loginError === "code_refused") return "engines.codeRefused";
+  if (instance.loginError === "unreachable") return "engines.unreachable";
   return DIDNT_FINISH;
 }
 

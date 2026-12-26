@@ -84,7 +84,7 @@ async function mount(room: boolean) {
     return event;
   };
   // Chromium's order for an Enter that ends a composition: the IME's 229, compositionend, then the real Enter.
-  const composeThenEnter = async (text: string, committed: string) => {
+  const composeThenEnter = async (text: string, committed: string, repeat = false) => {
     const keys: KeyboardEvent[] = [];
     await act(async () => {
       box.dispatchEvent(composition("compositionstart", ""));
@@ -92,7 +92,7 @@ async function mount(room: boolean) {
       box.dispatchEvent(new Event("input", { bubbles: true }));
       keys.push(enter({ keyCode: 229, isComposing: true }));
       box.dispatchEvent(composition("compositionend", committed));
-      keys.push(enter({ keyCode: 13 }));
+      keys.push(enter({ keyCode: 13, repeat }));
     });
     return keys;
   };
@@ -107,6 +107,12 @@ describe.each([{ room: false }, { room: true }])("Enter that ends a composition,
     expect(real!.defaultPrevented).toBe(true);
     await vi.waitFor(() => expect(ui.posts).toEqual(["안녕하세요"]));
     expect(ui.box.value).toBe("");
+  });
+
+  it("sends when that real Enter counts as a held key", async () => {
+    const ui = await mount(room);
+    await ui.composeThenEnter("안녕하세요", "요", true);
+    await vi.waitFor(() => expect(ui.posts).toEqual(["안녕하세요"]));
   });
 
   it("does not send on a Japanese candidate-pick Enter", async () => {

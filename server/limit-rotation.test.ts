@@ -105,12 +105,52 @@ function fixture(ids = ["base", "next", "last"]) {
     waits: () => waits, reboot: () => { waits = open(); waits.reconcile(); } };
 }
 
+it("carries a teammate's job and its limits to the next sign-in", async () => {
+  const h = fixture();
+  const waits = h.waits();
+  const origin = { peerTaskId: "job", commsDepth: 1, commsRoot: "root", commsAsk: true, ownerChats: true, peerForum: { scope: "private" as const, sourceThreadId: "asker" } };
+  waits.track("bot", "bot-thread", { instanceId: "base", mode: "automatic", model: "opus" }, undefined, origin, { generation: 0 });
+  waits.bind("bot-thread", "turn");
+  expect(waits.peerTask("bot-thread", "an older turn")).toBeUndefined();
+  expect(waits.peerTask("bot-thread", "turn")).toBe("job");
+  waits.failed("bot-thread", "turn", { resetsAt: h.state.now + 60_000 }, "message", [], "key-base");
+  waits.settled("bot-thread", "turn", false);
+  expect(waits.moving("bot-thread", "job")).toBe(true);
+  expect(waits.moving("bot-thread", "another job")).toBe(false);
+  await flush();
+  expect(h.dispatch.mock.calls.map(([row]) => row.origin)).toEqual([origin]);
+  h.reboot();
+  expect(h.waits().store.all().map((row) => row.origin)).toEqual([origin]);
+});
+
+it("tells which ended turn moves, and which one the next turn goes on with", async () => {
+  const h = fixture();
+  const waits = h.waits();
+  const selection = { instanceId: "base", mode: "automatic" as const, model: "opus" };
+  const start = (turnId: string, waitId?: string) => {
+    waits.track("bot", "bot-thread", selection, waitId, {}, { generation: 0 });
+    waits.bind("bot-thread", turnId);
+  };
+  start("spent");
+  waits.failed("bot-thread", "spent", { resetsAt: h.state.now + 60_000 }, "message", [], "key-base");
+  waits.settled("bot-thread", "spent", false);
+  expect(waits.moving("bot-thread", undefined, "spent")).toBe(true);
+  start("alarm");
+  expect(waits.resumes("bot-thread")).toBeUndefined();
+  waits.settled("bot-thread", "alarm", true);
+  expect(waits.moving("bot-thread", undefined, "alarm")).toBe(false);
+  expect(waits.moving("bot-thread", undefined, "spent")).toBe(true);
+  await flush();
+  start("next", h.dispatch.mock.calls[0]![0].id);
+  expect(waits.resumes("bot-thread")).toBe("spent");
+});
+
 describe("a first signed-out answer", () => {
-  function reject(accepted = false) {
+  function reject(accepted = false, origin: LimitWait["origin"] = {}) {
     const h = fixture();
     const waits = h.waits();
     const source = h.slots[0];
-    waits.track("bot", "bot-thread", { instanceId: source.id, mode: "pinned", model: "opus" }, undefined, {}, { generation: source.generation, loginKey: source.loginKey });
+    waits.track("bot", "bot-thread", { instanceId: source.id, mode: "pinned", model: "opus" }, undefined, origin, { generation: source.generation, loginKey: source.loginKey });
     waits.bind("bot-thread", "turn");
     h.rotation.signedOut = id => id === source.id ? source : undefined;
     h.rotation.login = id => h.slots.find(slot => slot.id === id && slot !== source);
@@ -118,6 +158,15 @@ describe("a first signed-out answer", () => {
     waits.settled("bot-thread", "turn", false, false, accepted);
     return h;
   }
+
+  it.each([["an unsent", false, true], ["a sent", true, false]])("after %s prompt, a teammate's job moves: %s -> %s", (_prompt, accepted, moves) => {
+    const waits = reject(accepted, { peerTaskId: "job" }).waits();
+    expect(waits.moving("bot-thread")).toBe(true);
+    expect(waits.moving("bot-thread", "job")).toBe(moves);
+    expect(waits.moving("bot-thread", "another job")).toBe(false);
+    expect(waits.moving("bot-thread", undefined, "turn")).toBe(true);
+    expect(waits.moving("bot-thread", undefined, "another turn")).toBe(false);
+  });
 
   it("refreshes a stale spare and continues an unsent prompt once", async () => {
     const h = reject();
@@ -595,6 +644,7 @@ it.each(["stopped", "changed", "cancelled"])("leaves only the login that rejecte
   waits.signedOut(row.threadId, "second", row.selection.instanceId);
   if (state === "cancelled") waits.cancel(row.botId);
   waits.settled(row.threadId, "second", false);
+  expect(waits.moving(row.threadId, undefined, "second")).toBe(state !== "cancelled");
   await flush();
   expect(h.writes).toEqual(state === "stopped" ? ["next", "last"] : ["next"]);
 });

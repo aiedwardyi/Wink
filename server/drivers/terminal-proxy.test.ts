@@ -11,8 +11,9 @@ import { STATIC_CLAUDE_MODELS } from "./claude.ts";
 import { STATIC_CODEX_MODELS } from "./codex-catalog.ts";
 import { STATIC_ANTIGRAVITY_MODELS } from "./antigravity.ts";
 import { MSP_MUSE_EFFORT_LEVELS, MSP_MUSE_MODELS } from "./msp/muse.ts";
-import { TOOLS, WORKER_LAUNCH_TEXT, WORKER_GEMINI_EFFORTS, WORKER_GEMINI_FAMILIES, callTool, claudeState, readTerminalSnapshot, terminalReadGrant, terminalSnapshotText, workerModelsText, workerReportText } from "./terminal-proxy.ts";
+import { TOOLS, WORKER_LAUNCH_TEXT, WORKER_GEMINI_EFFORTS, WORKER_GEMINI_FAMILIES, callTool, readTerminalSnapshot, terminalReadGrant, terminalSnapshotText, workerModelsText, workerReportText } from "./terminal-proxy.ts";
 import { RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
+import { claudeState } from "../../electron/terminal-line.mjs";
 import { createTerminalScreen } from "../../electron/terminal-screen.mjs";
 
 const CONFIG = { host: "http://127.0.0.1:1", token: "grant", botId: "bot-1" };
@@ -26,15 +27,14 @@ const AGY_SCREEN = (() => {
   return screen.snapshot().screenText;
 })();
 const AGY_WORKING = "> Fix the failing test\n\n⣷ Editing server/a.ts\n\n◆ Gemini 3.8 Flash │ w2\n▰▰▰▱▱ 60%";
-const CODEX_MENU = "Select Model and Effort\n› 1. GPT-6.1-Sol (current)\n  2. GPT-6-Astra\n\n  enter select · esc back";
 
 type FetchMock = Mock<(url: string | URL | Request, init?: RequestInit) => Promise<Response>>;
 
-// GETs walk the given reads (the last repeats); POSTs answer with a mid-render screen.
+// GETs walk the given reads (the last repeats); POSTs answer with the first one and a mid-render screen.
 function scripted(...reads: object[]): FetchMock {
   let next = 0;
   return vi.fn(async (_url: string | URL | Request, init?: RequestInit) =>
-    new Response(JSON.stringify(init?.method === "POST" ? { screenText: "mid-render" } : reads[Math.min(next++, reads.length - 1)]), { status: 200 }));
+    new Response(JSON.stringify(init?.method === "POST" ? { ...reads[0], screenText: "mid-render" } : reads[Math.min(next++, reads.length - 1)]), { status: 200 }));
 }
 
 const posted = (fetchImpl: FetchMock) => fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST").map(([, init]) => JSON.parse(String(init?.body)).text);
@@ -502,7 +502,7 @@ describe("terminal proxy", () => {
         vi.useRealTimers();
       }
     };
-    const sentLines = () => fetchImpl.mock.calls.filter(([url]) => String(url).endsWith("/terminal/send")).map(([, init]) => JSON.parse(String(init?.body)).text).filter((text) => text !== "\r");
+    const sentLines = () => fetchImpl.mock.calls.filter(([url]) => String(url).endsWith("/terminal/send")).map(([, init]) => JSON.parse(String(init?.body)).text);
     const checked = () => fetchImpl.mock.calls.filter(([url]) => String(url).endsWith("/spawn-usage")).length;
 
     expect(await callTool("terminal_spawn", fetchImpl, config, { label: "EVAL-V4 | OPUS | MAX" })).toMatchObject({ content: [{ text: expect.stringContaining("Opened pane") }] });
@@ -780,7 +780,7 @@ describe("terminal proxy", () => {
     expect(result.content[0].text).toContain("echo ok");
     const [url, init] = fetchImpl.mock.calls.find(([, call]) => call?.method === "POST")!;
     expect(url).toBe("http://127.0.0.1:1/v1/bots/bot-1/terminal/send");
-    expect(JSON.parse(String(init?.body))).toEqual({ sessionId: "s1", generation: 2, text: "echo ok" });
+    expect(JSON.parse(String(init?.body))).toEqual({ sessionId: "s1", generation: 2, text: "echo ok", enter: true });
     expect(new Headers(init?.headers).get("authorization")).toBe("Bearer grant");
   });
 
@@ -861,7 +861,7 @@ describe("terminal proxy", () => {
     const closed = { error: "Unknown terminal: Wink closed it after its report. terminal_send a line to it to open it again.", reopens: true };
     const reopened = { sessionId: "p2", generation: 5, screenText: "back", panes: [{ sessionId: "p2", generation: 5, label: "worker", main: false }] };
     const bridge = (): FetchMock => vi.fn(async (url: string | URL | Request, init?: RequestInit) =>
-      String(url).includes("/launch-note") || init?.method === "POST" ? new Response(JSON.stringify(reopened)) : new Response(JSON.stringify(closed), { status: 409 }));
+      String(url).includes("/launch-note") || (init?.method === "POST" && JSON.parse(String(init.body)).enter) ? new Response(JSON.stringify(reopened)) : new Response(JSON.stringify(closed), { status: 409 }));
     const harness = { ...CONFIG, harness: "http://127.0.0.1:2", commsToken: "comms" };
 
     it.each(["and the docs?\n", "claude and the docs?\n"])("opens again with one line: %s", async (text) => {
@@ -882,7 +882,7 @@ describe("terminal proxy", () => {
       const result = await callTool("terminal_send", fetchImpl, harness, { ...input, sessionId: "p1", generation: 2 });
       expect(result.isError).toBe(true);
       expect(result.content[0].text).toContain("terminal_send a line to it to open it again");
-      expect(methods(fetchImpl)).not.toContain("POST");
+      expect(methods(fetchImpl)).toEqual(["POST"]);
     });
   });
 
@@ -903,69 +903,51 @@ describe("terminal proxy", () => {
   });
 
   it.each([
-    ["LF submits", "echo ok\n", ["echo ok", "\r"]],
-    ["CRLF does not double-submit", "echo ok\r\n", ["echo ok", "\r"]],
-    ["plain text stays unchanged", "echo ok", ["echo ok"]],
-  ])("normalizes terminal_send text: %s", async (_label, text, expected) => {
+    ["LF submits", "echo ok\n", true],
+    ["CRLF does not double-submit", "echo ok\r\n", true],
+    ["plain text stays unchanged", "echo ok", false],
+  ])("normalizes terminal_send text: %s", async (_label, text, enter) => {
     const fetchImpl = scripted({ screenText: "echo ok" });
     await send(fetchImpl, { text, sessionId: "s1", generation: 2 });
-    expect(posted(fetchImpl)).toEqual(expected);
-  });
-
-  it("submits with a separate Enter once the typed text shows, as a bracketed paste", async () => {
-    const fetchImpl = scripted({ sessionId: "s1" }, { screenText: "❯", modes: [2004] }, { screenText: "❯" }, { screenText: "❯ Reply with\n  pong" });
-    await send(fetchImpl, { text: "Reply with pong\n", sessionId: "s1", generation: 2 });
-    expect(posted(fetchImpl)).toEqual(["\x1b[200~Reply with pong\x1b[201~", "\r"]);
-    expect(methods(fetchImpl).slice(0, 6)).toEqual(["GET", "GET", "POST", "GET", "GET", "POST"]);
-  });
-
-  it("submits long text once Claude folds it into [Pasted text]", async () => {
-    const text = Array.from({ length: 60 }, (_, line) => `step ${line}`).join("\n");
-    const fetchImpl = scripted({ sessionId: "s1" }, { screenText: "❯", modes: [2004] }, { screenText: "❯ [Pasted text #1 +59 lines]" });
-    await send(fetchImpl, { text: `${text}\n`, sessionId: "s1", generation: 2 });
-    expect(posted(fetchImpl).at(-1)).toBe("\r");
-    expect(methods(fetchImpl).slice(0, 5)).toEqual(["GET", "GET", "POST", "GET", "POST"]);
-  });
-
-  it("still presses Enter when the typed text never shows, after a bounded wait", async () => {
-    const fetchImpl = scripted({ screenText: "❯" });
-    await send(fetchImpl, { text: "hidden\n", sessionId: "s1", generation: 2 });
-    const calls = methods(fetchImpl);
-    expect(posted(fetchImpl)).toEqual(["hidden", "\r"]);
-    expect(calls.indexOf("POST", 3) - calls.indexOf("POST") - 1).toBe(15);
-  });
-
-  it("keeps concurrent sends to one pane, by full id or prefix, from interleaving", async () => {
-    const id = "0123456789abcdef";
-    const writes: string[] = [];
-    let line = "";
-    const fetchImpl: FetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
-      if (init?.method === "POST") {
-        const text: string = JSON.parse(String(init.body)).text;
-        writes.push(text);
-        line = text === "\r" ? "" : line + text;
-      }
-      return new Response(JSON.stringify({ sessionId: id, generation: 2, screenText: `PS> ${line}` }), { status: 200 });
-    });
-    vi.useFakeTimers({ toFake: ["setTimeout"] });
-    try {
-      const one = callTool("terminal_send", fetchImpl, CONFIG, { text: "echo one\n", sessionId: id, generation: 2 });
-      const two = callTool("terminal_send", fetchImpl, CONFIG, { text: "echo two\n", sessionId: id.slice(0, 8), generation: 2 });
-      await vi.runAllTimersAsync();
-      expect((await one).isError).toBeUndefined();
-      expect((await two).isError).toBeUndefined();
-    } finally {
-      vi.useRealTimers();
-    }
-    expect(writes).toEqual(["echo one", "\r", "echo two", "\r"]);
+    expect(fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST").map(([, init]) => JSON.parse(String(init?.body)))).toEqual([{ sessionId: "s1", generation: 2, text: "echo ok", enter }]);
   });
 
   it("returns the snapshot after the screen settles, not the mid-render one", async () => {
-    const fetchImpl = scripted({ sessionId: "s1" }, { screenText: "frame 1" }, { screenText: "frame 2" }, { screenText: "done" });
+    const fetchImpl = scripted({ screenText: "frame 1" }, { screenText: "frame 2" }, { screenText: "done" });
     const result = await send(fetchImpl, { key: "enter", sessionId: "s1", generation: 2 });
     expect(result.content[0].text).toContain("done");
     expect(result.content[0].text).not.toContain("mid-render");
-    expect(methods(fetchImpl)).toEqual(["GET", "POST", "GET", "GET", "GET", "GET"]);
+    expect(methods(fetchImpl)).toEqual(["POST", "GET", "GET", "GET", "GET"]);
+  });
+
+  it("says that a line was not sent when a question opened first, and shows it", async () => {
+    const fetchImpl: FetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => init?.method === "POST"
+      ? Response.json({ error: "A question opened in the terminal first" }, { status: 409 })
+      : Response.json({ sessionId: "s1", generation: 2, screenText: "Run this command?\n\n› 1. Yes, proceed (y)\n  2. No" }));
+    const result = await send(fetchImpl, { text: "check my notes\n", sessionId: "s1", generation: 2 });
+    expect(methods(fetchImpl)).toEqual(["POST", "GET"]);
+    expect(result.isError).toBeUndefined();
+    expect(result.content[0].text).toContain("\nThe line was not sent, a question opened in the pane first: answer it, then send key enter if the line still stands in the box, or the line again if it does not.\n\nCurrent screen:");
+    expect(result.content[0].text).toContain("› 1. Yes, proceed (y)");
+    expect((await send(fetchImpl, { key: "enter", sessionId: "s1", generation: 2 })).isError).toBe(true);
+  });
+
+  it("does not answer with the screen from before a text", async () => {
+    const result = await send(scripted(...Array(3).fill({ screenText: "mid-render" }), { screenText: "❯ go" }), { text: "go", sessionId: "s1", generation: 2 });
+    expect(result.content[0].text).toContain("❯ go");
+  });
+
+  it.each([true, false])("says that nobody knows yet whether the line went in only when the pane says so: %s", async (undrawn) => {
+    const answer = { sessionId: "s1", generation: 2, screenText: "❯ go", undrawn };
+    const fetchImpl: FetchMock = vi.fn(async () => Response.json(answer));
+    const said = (await send(fetchImpl, { text: "go\n", sessionId: "s1", generation: 2 })).content[0].text;
+    const plain = terminalSnapshotText({ ...answer, undrawn: false }, undefined, true);
+    expect(said).toBe(undrawn ? plain.replace("\n\nCurrent screen:", "\nEnter was pressed, the screen does not show yet that the program took the line: look before you send it again.\n\nCurrent screen:") : plain);
+  });
+
+  it("says that a text may have gone in when no answer comes", async () => {
+    const result = await send(async () => { throw new TypeError("fetch failed"); }, { text: "go\n", sessionId: "s1", generation: 2 });
+    expect(result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("the text may have gone in") }] });
   });
 
   it("stops settling after a bounded number of reads when the screen keeps changing", async () => {
@@ -973,41 +955,8 @@ describe("terminal proxy", () => {
     const fetchImpl: FetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) =>
       new Response(JSON.stringify({ screenText: init?.method === "POST" ? "mid-render" : `frame ${frame++}` }), { status: 200 }));
     const result = await send(fetchImpl, { key: "down", sessionId: "s1", generation: 2 });
-    expect(methods(fetchImpl).filter((method) => method === "GET")).toHaveLength(14);
-    expect(result.content[0].text).toContain("frame 13");
-  });
-
-  it("refuses esc while the Claude pane is busy, without sending it", async () => {
-    const fetchImpl = scripted({ screenText: BUSY });
-    const result = await send(fetchImpl, { key: "esc", sessionId: "s1", generation: 2 });
-    expect(result.isError).toBe(true);
-    expect(result.content[0].text).toContain("esc would interrupt the running Claude turn");
-    expect(posted(fetchImpl)).toEqual([]);
-  });
-
-  it.each([
-    ["up", "\x1b[A", "continue\n"],
-    ["down", "\x1b[B", "2"],
-    ["enter", "\r", "\n"],
-    ["esc", "\x1b", "cancel"],
-  ])("refuses text in a Codex selection menu and accepts key %s", async (key, bytes, text) => {
-    const fetchImpl = scripted({ screenText: "›" }, { screenText: `${CODEX_MENU}\n  \n` });
-    const result = await send(fetchImpl, { text, sessionId: "s1", generation: 2 });
-    expect(result.isError).toBe(true);
-    expect(result.content[0].text).toContain("key (up, down, enter, esc)");
-    expect(posted(fetchImpl)).toEqual([]);
-    const keyed = scripted({ screenText: CODEX_MENU });
-    expect((await send(keyed, { key, sessionId: "s1", generation: 2 })).isError).toBeUndefined();
-    expect(posted(keyed)).toEqual([bytes]);
-    const prompt = scripted({ screenText: "1. First task\n2. Second task\n›" });
-    expect((await send(prompt, { text: "continue", sessionId: "s1", generation: 2 })).isError).toBeUndefined();
-    expect(posted(prompt)).toEqual(["continue"]);
-  });
-
-  it.each(["$ ", "› "])("accepts text after a printed menu footer followed by a %s prompt", async (prompt) => {
-    const fetchImpl = scripted({ screenText: `enter select · esc back\n${prompt}` });
-    expect((await send(fetchImpl, { text: "continue", sessionId: "s1", generation: 2 })).isError).toBeUndefined();
-    expect(posted(fetchImpl)).toEqual(["continue"]);
+    expect(methods(fetchImpl).filter((method) => method === "GET")).toHaveLength(13);
+    expect(result.content[0].text).toContain("frame 12");
   });
 
   it("sends esc when the Claude pane is idle", async () => {
@@ -1134,16 +1083,6 @@ describe("terminal proxy", () => {
     ].join("\n");
     expect(claudeState(screenText)).toBe(state);
     expect(terminalSnapshotText({ screenText })).toContain(`Claude: ${state}`);
-    const fetchImpl = scripted({ screenText });
-    const result = await send(fetchImpl, { key: "esc", sessionId: "s1", generation: 2 });
-    if (state === "busy") {
-      expect(result.isError).toBe(true);
-      expect(result.content[0].text).toContain("esc would interrupt the running Claude turn");
-      expect(posted(fetchImpl)).toEqual([]);
-    } else {
-      expect(result.isError).toBeUndefined();
-      expect(posted(fetchImpl)).toEqual(["\x1b"]);
-    }
   });
 
   it.each([

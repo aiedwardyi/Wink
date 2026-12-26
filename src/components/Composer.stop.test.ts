@@ -25,6 +25,7 @@ vi.mock("@/state/store", async (importOriginal) => {
 });
 
 import { Composer } from "./Composer";
+import { SoundPill } from "./LiveCallBar";
 import type { Bot, Group } from "@/state/store";
 import { applyLocale } from "@/lib/i18n";
 
@@ -60,6 +61,22 @@ const stopButton = () => {
 
 const interrupts = () => dispatch.mock.calls.filter(([action]) => action.type === "interrupt");
 
+/** What a finger hits of a 32px button, and how far that reaches past each side. */
+const touchArea = (selector: string) => {
+  const { className } = host!.querySelector(selector)!;
+  const past = (...sides: string[]) => 4 * Number(sides.map((side) => className.match(new RegExp(`pointer-coarse:after:-${side}-([\\d.]+)`))?.[1]).find(Boolean) ?? 0);
+  const [left, right, up, down] = [past("left", "inset-x", "inset"), past("right", "inset-x", "inset"), past("top", "inset"), past("bottom", "inset")];
+  return { left, right, up, width: 32 + left + right, height: 32 + up + down };
+};
+
+const type = async (text: string) => {
+  const input = host!.querySelector("textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(input, text);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+};
+
 describe("composer stop", () => {
   it("looks like a filled stop button", async () => {
     await mount(bot);
@@ -87,6 +104,16 @@ describe("composer stop", () => {
     });
     expect(stopButton()).not.toBeNull();
     expect(host!.querySelector('button[aria-label="Call Stopper"]')).toBeNull();
+  });
+
+  it("gives Attach, Stop and Send 44px for a finger, none of it over the draft, and parts Stop from Send in the middle of their gap", async () => {
+    await mount(bot);
+    await type("hi");
+    const [attach, stop, send] = [".col-start-1 button", "[data-orbit-composer-stop]", "button.bg-accent"].map(touchArea);
+    for (const { up, width, height } of [attach, stop, send]) expect([up, width, height]).toEqual([0, 44, 44]);
+    expect(stopButton().parentElement!.className).toMatch(/\bmt-1\b.*\bgap-1\b/);
+    expect([stop.right, send.left]).toEqual([2, 2]);
+    expect(host!.querySelector("button.bg-accent")!.classList).not.toContain("relative");
   });
 
   it("marks Stop for skin styling without changing its size or labels", async () => {
@@ -125,8 +152,22 @@ describe("composer stop on a call", () => {
     expect(stopButton().className).toEqual(expect.stringContaining("bg-ink text-app"));
     expect(stopButton().parentElement!.className).toContain("col-start-1");
     expect(stopButton().compareDocumentPosition(end) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await type("hi");
+    const [attach, stop, send] = [".col-start-1 button", "[data-orbit-composer-stop]", "button.bg-accent"].map(touchArea);
+    expect(send.left, "End stands 2px from Send on a 320px phone").toBe(2);
+    expect([attach.right, stop.left, stop.right, stop.width, stop.height]).toEqual([2, 2, 10, 44, 44]);
     await act(async () => stopButton().click());
     expect(interrupts()).toHaveLength(1);
+  });
+
+  it.each([true, false])("gives Stop no finger area past its own 32px beside the sound pill, and only there: pill %s", async (blocked) => {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(Composer, { bot, call: () => blocked ? createElement(SoundPill, { bot, live: {} as never }) : createElement("p") })));
+    const beside = [...stopButton().className.matchAll(/in-\[(\S+)\]:pointer-coarse:(\S+)/g)];
+    expect(beside.map(([, , rule]) => rule)).toEqual(["static", "after:hidden"]);
+    expect(beside.map(([, within]) => Boolean(stopButton().closest(within!)))).toEqual([blocked, blocked]);
   });
 
   it("shows no Stop on a call once the bot is idle", async () => {

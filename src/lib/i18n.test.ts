@@ -479,10 +479,12 @@ describe("connected apps and bot details Korean coverage", () => {
   });
 });
 
-describe("Friends Routine naming and one Stop", () => {
-  it("uses Routine as the product name, not Tasks & routines", () => {
+describe("Friends Alarm naming and one Stop", () => {
+  it("says alarm in every sentence, never routine", () => {
+    expect(Object.values(en).filter((text) => /routine/i.test(text))).toEqual([]);
+    expect(Object.values(ko).filter((text) => text.includes("루틴"))).toEqual([]);
     expect(en["chat.routineRunThread"]).toBe("You're viewing a run of {name}.");
-    expect(ko["chat.routineRunThread"]).toBe("{name} 루틴 실행을 보고 있습니다.");
+    expect(ko["chat.routineRunThread"]).toBe("{name} 알람 실행을 보고 있습니다.");
     expect(en["chat.backToChat"]).toBe("Back to chat");
     expect(ko["chat.backToChat"]).toBe("대화로 돌아가기");
     expect(en["task.running"]).toBe("Running");
@@ -780,7 +782,7 @@ describe("first-run core path leftovers", () => {
     expect(engineSetup).toContain('t("engine.copyCommand")');
     expect(engineSetup).not.toMatch(/Open install in Terminal/);
     expect(approvalCard).toContain('t("approval.wantsNamed"');
-    expect(approvalCard).toContain('t("approval.allowed")');
+    expect(approvalCard).toContain("t(outcome.said)");
     expect(pendingApproval).toContain('t("approval.alwaysAllow")');
     expect(pendingApproval).toContain('t("approval.cancelTurn")');
     expect(pendingApproval).not.toMatch(/>Always allow</);
@@ -1063,9 +1065,9 @@ describe("routine alarm copy", () => {
       ["routine.card.missed", "Missed 08:00, this PC was off", "08:00 알람을 놓쳤어요. PC가 꺼져 있었어요"],
       ["routine.card.cloud", "Ran on Cloud VM", "클라우드 VM에서 실행했어요"],
       ["routine.card.cloudRunning", "Running on Cloud VM", "클라우드 VM에서 실행 중이에요"],
-      ["routine.rowRang", "Career: routine rang", "Career: 루틴 알람이 울렸어요"],
-      ["routine.openBotList", "Open bot list, a routine rang", "봇 목록 열기, 루틴 알람이 울렸어요"],
-      ["routine.expandSidebar", "Expand sidebar, a routine rang", "사이드바 펼치기, 루틴 알람이 울렸어요"],
+      ["routine.rowRang", "Career: alarm rang", "Career: 알람이 울렸어요"],
+      ["routine.openBotList", "Open bot list, an alarm rang", "봇 목록 열기, 알람이 울렸어요"],
+      ["routine.expandSidebar", "Expand sidebar, an alarm rang", "사이드바 펼치기, 알람이 울렸어요"],
     ] as const;
     const vars = { time: "08:00", error: "No engine", reason: "No engine", name: "Career" };
     const korean = resolveLocale("system", "ko-KR");

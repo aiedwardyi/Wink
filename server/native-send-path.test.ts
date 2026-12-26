@@ -25,11 +25,12 @@ import { asksNudge, isStatusTurn } from "./task-asks.ts";
 import * as turnContext from "./turn-context.ts";
 import type { NativePrompt, ResumeSeed } from "./turn-context.ts";
 import type { ContextCompactionV1 } from "../shared/context-compaction.ts";
+import { wholeChat } from "./testing/whole-chat.ts";
 
 // Execute the production send path without booting the server.
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const start = source.indexOf("  const modelContextWindow =");
-const waits = source.slice(source.indexOf("  let summaryWait: SummaryWait"), source.indexOf("  // the model context below reads the whole chat"));
+const waits = source.slice(source.indexOf("  let summaryWait: SummaryWait"), source.indexOf("  // Model context follows the active branch only."));
 const body = waits + source.slice(start, source.indexOf("  ensureChatLatency({ sendId: latencySendId", start));
 const lateStart = source.indexOf("const waitedMs = await summaryBuild.settle(", source.indexOf("const replayOverflow ="));
 const lateWait = source.slice(lateStart, source.indexOf(";", lateStart) + 1);
@@ -135,7 +136,7 @@ function setup({ messages, nativePrompt, driverKind = "claudeAgent", model = MOD
   const resolvedBotSelection = vi.fn(async () => ({ instanceId, model }));
   const build: SummaryBuild = runBuild({
     ...compaction, ...turnContext, createSummaryBuild, summaryInstance, planPaneDelivery, summaryRepair: undefined,
-    store: Object.assign(store, { bot: () => bot }), registry, resolvedBotSelection,
+    store: Object.assign(store, { bot: () => bot, patchRow: store.patchMessage }), registry, resolvedBotSelection,
     cfg: {}, accounts: { snapshot: [] }, process: { env: {} }, instanceConfigs: () => ({ [instanceId]: { environment: env } }),
     botHasActiveTurn: () => bot.busy, taskPacketForWrite, taskRecordBlock,
   });
@@ -149,12 +150,12 @@ function setup({ messages, nativePrompt, driverKind = "claudeAgent", model = MOD
       ...compaction, ...turnContext, composeUserTurnPrompt, inlineDeadlineMs, inlineSummarizer, summaryInstance, asksNudge, isStatusTurn, goalsOf: () => [],
       codexModel: instance.driverKind === "codex" ? decodeCodexSelection(model) : undefined, OFFICIAL_CODEX_PROVIDER, heldQuestions: new Map(),
       handoffContext, handoffReferences, ownerSearchOpen: () => true, notOwnerChats: () => new Set(), turnStartedByUser: () => true,
-      store, paneDeliveries, planPaneDelivery, task, instance, model, instanceId, threadId: THREAD, bot, summaryBuild: build,
+      store, chat: wholeChat(store, THREAD), paneDeliveries, planPaneDelivery, task, instance, model, instanceId, threadId: THREAD, bot, summaryBuild: build,
       cfg: {}, accounts: { snapshot: [] }, process: { env: {} }, instanceConfigs: () => ({ [instanceId]: { environment: env } }),
       limitWaits: { continuation: () => undefined }, registry: { get: () => undefined }, text, userMessage, skipTranscript, opts: {}, holdNotes: undefined, routineTurn: false, recovering, priorTaskPacket: undefined, commsDepth: 0,
       botId: bot.id, ownsSend: () => current() && store.taskByThread() === task,
       latencySendId: "send", memoryLookup: { ready: () => undefined }, taskPacketForWrite, taskRecordBlock, closeMergedAsks: () => ({ ids: [], shown: (record: unknown) => record, notes: () => [] }), persistTaskPacket: taskPacketForWrite, stampTaskResumePacket: () => undefined,
-      unsettledRequest: () => "", lastUserInstruction: () => undefined, taskRows: (rows: Message[]) => rows, decodeInjectId: () => null, logSummaryCall: () => {}, startedTurn,
+      unsettledRequest: () => "", unsettledLines: () => [], alongside: () => [], routines: undefined, lastUserInstruction: () => undefined, taskRows: (rows: Message[]) => rows, decodeInjectId: () => null, logSummaryCall: () => {}, startedTurn,
       appendDispatchError: (_botId: string, thread: string, _wake: boolean, detail: string, from?: Message["from"]) =>
         store.appendMessage(thread, { role: "bot", kind: "activity", ...(from ? { from } : {}), tool: { name: `error: ${detail}`, ok: false } }),
     });

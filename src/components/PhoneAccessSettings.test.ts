@@ -481,6 +481,64 @@ describe("PhoneAccessSettings", () => {
     await act(async () => root.unmount());
   });
 
+  describe("a list that answers late", () => {
+    const kept = () => JSON.parse(localStorage.getItem("omb-phone-relay")!).phones.map((phone: { name: string }) => phone.name);
+    // the page also lists this PC
+    const listed = (host: Element) => names(host).filter((name) => /Pixel|iPhone|Galaxy|iPad/.test(name!)).sort();
+
+    // reads answer with the phones of the moment they were asked; a held one arrives when it is let go
+    async function openList(phones: ReturnType<typeof phone>[]) {
+      vi.useFakeTimers();
+      let hold = false;
+      let letGo = () => {};
+      const read = () => {
+        const body = { phones };
+        return hold ? new Promise((resolve) => { letGo = () => resolve(body); }) : body;
+      };
+      serve({
+        "GET /api/phone-relay/status": () => status(),
+        "GET /api/google-account": () => ({ state: "signed-out" }),
+        "GET /api/phone/devices": read,
+        "DELETE /api/phone/devices/p1": () => { phones = phones.filter(({ id }) => id !== "p1"); return { ok: true }; },
+      });
+      const view = await renderView();
+      return {
+        ...view,
+        pass: (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); }),
+        held: async (ask: () => unknown) => { hold = true; await ask(); hold = false; },
+        answer: () => act(async () => letGo()),
+        signIn: (next: ReturnType<typeof phone>) => { phones = [...phones, next]; },
+        read,
+      };
+    }
+
+    it.each(["the page", "the idle read"])("keeps a removed phone off, asked by %s before the removal", async (reader) => {
+      const ui = await openList([phone("p1", "Pixel"), phone("p2", "iPhone")]);
+      expect(listed(ui.host)).toEqual(["Pixel", "iPhone"]);
+      vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json(String(url).endsWith("/api/phone/devices") ? await ui.read() : {})));
+      await ui.held(() => reader === "the page" ? ui.pass(3_000) : act(async () => { void warmRelay(); }));
+      await act(async () => click(button(ui.host, "Remove Pixel")));
+      expect(listed(ui.host)).toEqual(["iPhone"]);
+      await ui.answer();
+      expect(listed(ui.host)).toEqual(["iPhone"]);
+      expect(kept()).toEqual(["iPhone"]);
+      await act(async () => ui.root.unmount());
+    });
+
+    it("keeps a phone that signed in after an older read went out, and still follows the next one", async () => {
+      const ui = await openList([phone("p2", "iPhone")]);
+      await ui.held(() => ui.pass(3_000));
+      ui.signIn(phone("p3", "Galaxy"));
+      await ui.pass(3_000);
+      expect(listed(ui.host)).toEqual(["Galaxy", "iPhone"]);
+      await ui.answer();
+      expect(listed(ui.host)).toEqual(["Galaxy", "iPhone"]);
+      ui.signIn(phone("p4", "iPad"));
+      await ui.pass(3_000);
+      expect(listed(ui.host)).toEqual(["Galaxy", "iPad", "iPhone"]);
+      await act(async () => ui.root.unmount());
+    });
+  });
 });
 
 describe("Device picture", () => {

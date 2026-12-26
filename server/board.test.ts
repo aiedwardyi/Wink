@@ -12,7 +12,7 @@ import { createBoardCalls, type BoardCalls } from "./board-calls.ts";
 import { createBoardRoutes } from "./board-routes.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
 import { olderCall } from "./testing/older-call.ts";
-import { CONFLICT_NOTICE_V2 } from "./thread-sync.ts";
+import { CONFLICT_NOTICE_V2 } from "../shared/sync-notice.ts";
 
 const temps = createTempDirs();
 afterAll(() => temps.remove());

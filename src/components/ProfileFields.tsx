@@ -25,7 +25,8 @@ export function ProfileFields() {
   // Synced during render, not in an effect, so the frame the profile arrives already has the name.
   if (shownName !== savedName) {
     setShownName(savedName);
-    setName(savedName);
+    // a typed name waits for its Save
+    if (name === shownName || name.trim() === savedName) setName(savedName);
   }
 
   const send = async (request: () => Promise<ConfigStatus>, fallback: MessageKey) => {

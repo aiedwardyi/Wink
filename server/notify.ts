@@ -66,7 +66,7 @@ export function buildNotification(
         : kind === "takeover"
           ? `${bot.name} needs your hands`
           : kind === "routine-failed"
-            ? `${bot.name}'s routine failed`
+            ? `${bot.name}'s alarm failed`
             : `${bot.name} finished`;
 
   // A "finished" with nothing to say is not worth a notification — the

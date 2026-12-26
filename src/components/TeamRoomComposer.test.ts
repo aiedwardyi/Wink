@@ -75,6 +75,27 @@ async function render(side = "host", missing = false) {
     : createElement(JoinedRoomView, { roomId: "r9" })));
 }
 
+it.each([
+  ["host", "en", "Message the group, guests can read", "Guests can read · 2"],
+  ["joined", "en", "Message the group, guests can read", "Guests can read · 2"],
+  ["host", "ko", "메시지 보내기, 손님도 볼 수 있어요", "손님도 볼 수 있어요 · 2"],
+  ["joined", "ko", "메시지 보내기, 손님도 볼 수 있어요", "손님도 볼 수 있어요 · 2"],
+] as const)("says beside the name and in the empty box that guests can read, only while they can: %s, %s", async (side, locale, words, chip) => {
+  applyLocale(locale);
+  const show = async (visitors?: { since: number; here: number }) => {
+    joined.view!.state = { ...joined.view!.state!, visitors };
+    await act(async () => root.render(side === "host" ? createElement(TeamRoomView, { group: { ...group, visitors } as TeamRoom }) : createElement(JoinedRoomView, { roomId: "r9" })));
+  };
+  await show();
+  expect(box().placeholder).toBe(translate(locale, "composer.roomLead", { name: "Design team" }));
+  expect(host.querySelector("[data-guests-read]")).toBeNull();
+  await show({ since: 4, here: 2 });
+  expect(box().placeholder).toBe(words);
+  expect(host.querySelector("[data-guests-read]")!.textContent).toBe(chip);
+  await show();
+  expect(host.querySelector("[data-guests-read]")).toBeNull();
+});
+
 it("keeps the room translator stable until the language changes", async () => {
   const translators: Translate[] = [];
   function RoomTranslator() {

@@ -8,8 +8,8 @@ const OPENING_MS = 120_000;
 const RESTARTS = { grok: "Grok", agy: "Gemini" };
 
 /** Keeps a moved pane where it was: same row, same place, same open views. */
-export function takeOver(session, { label, spawnedAt, seq, viewers, desktopSize, launchProject, respawn, personTyped, operation }) {
-  Object.assign(session, { label, spawnedAt, seq, viewers, desktopSize, launchProject, respawn, personTyped, operation });
+export function takeOver(session, { label, spawnedAt, seq, viewers, desktopSize, launchProject, respawn, line, program, personTyped, operation }) {
+  Object.assign(session, { label, spawnedAt, seq, viewers, desktopSize, launchProject, respawn, line, program, personTyped, operation });
 }
 
 /** Moves a worker at its usage limit to the next sign-in of the same AI, in its own pane. */
@@ -39,6 +39,9 @@ export function createWorkerMoves({ launch, record, environment, platform, check
     session.pty = Object.create(pty, { write: { value() {} }, resize: { value() {} } });
     session.respawn = [];
     session.shellExecuting = false;
+    // What was sent to the old conversation is not for a new one.
+    if (!kept) session.program = {};
+    session.wake?.();
     let current = session;
     try {
       await end(session, pty);

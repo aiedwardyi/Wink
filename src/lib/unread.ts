@@ -46,13 +46,18 @@ export function groupUnreadCount(group: CountedRoom): number {
   if (!group.unread) return 0;
   const messages = group.messages ?? [];
   let wake = false;
+  let shown = false;
+  let own = false;
+  let replies = 0;
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i];
     if (readBoundary(message, group.readAt)) {
       if (group.readAt === undefined) break;
+      // what stands above it was read, even when another PC's clock ran ahead
+      own ||= readBoundary(message);
       // A run can finish after the read marker while its card stays anywhere before it.
       if (message.kind !== "routine.run" || (message.routineRun?.finishedAt ?? 0) <= group.readAt) continue;
-    }
+    } else if (!own && isReply(message)) replies += 1;
     if (isWakeCard(message)) {
       wake = true;
       continue;
@@ -60,9 +65,9 @@ export function groupUnreadCount(group: CountedRoom): number {
     if (!isShownMessage(message) || message.kind === "compaction" || message.quick) continue;
     if (message.role === "bot" && message.kind === "text" && !message.text?.trim() && !message.roomFiles?.length) continue;
     if (message.kind === "activity" && !message.comm && message.tool?.ok !== false && !message.tool?.name.startsWith("error:")) continue;
-    return unreadReplyCount(true, group.readAt, messages);
+    shown = true;
   }
-  return wake ? 0 : unreadReplyCount(true, group.readAt, messages);
+  return wake && !shown ? 0 : Math.max(1, replies);
 }
 
 /** Shown replies since the chat was last read (since your last message for records without readAt); unread with none still shows 1. */

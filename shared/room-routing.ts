@@ -1,6 +1,7 @@
 // Who a group line wakes. roomResponders is the one rule for a person's line,
 // the host's or a teammate's, on every PC: the host's PC runs its own bots and
 // each teammate's PC its own. botLineResponders is the one rule for a bot's line.
+import { isVisitor } from "./visitors.ts";
 
 const fold = (text: string) => text.normalize("NFC").toLowerCase();
 
@@ -55,7 +56,7 @@ export const LOCAL_TAG = /<attached-(image|file)\s+path="([^"]*)"((?:\s+[a-z]+="
 /** A file the message box took for a line. A tag in the line's text proves nothing: it can be typed or pasted. */
 export type BoxFile = { path: string; name: string };
 
-const PASTED = /<pasted-text(?:\s+index="\d+")?(\s+encoding="xml")?>\n?([\s\S]*?)\n?<\/pasted-text>/g;
+export const PASTED = /<pasted-text(?:\s+index="\d+")?(\s+encoding="xml")?>\n?([\s\S]*?)\n?<\/pasted-text>/g;
 const XML: Record<string, string> = { lt: "<", gt: ">", amp: "&" };
 
 /** A composer paste as people read it: its words, not the markup around them. An encoded tag inside stays words. */
@@ -72,9 +73,11 @@ export const EVERYONE_MENTION = { id: "__everyone__", name: "everyone" } as cons
 /** Only the typed words address anyone: not a pasted block or an attachment's name. */
 const nonTyped = /<pasted-text\b[^>]*>[\s\S]*?(?:<\/pasted-text>|$)|<attached-(?:file|image)\b[^>]*>/gi;
 export const typedText = (text: string) => text.replace(nonTyped, "");
+/** A line all in its sender's own typing: no pasted part, no attached file. */
+export const ownTyping = ({ text = "", pasted }: { text?: string; pasted?: unknown[] }) => !pasted?.length && typedText(text) === text;
 
 export type RoomRule = { kind: "everyone" } | { kind: "mentions" } | { kind: "member"; botId: string };
-export type RoomReplyTo = { from?: { botId: string }; author?: { kind: string; id: string; owner?: string } };
+export type RoomReplyTo = { from?: { botId: string }; author?: { kind: string; id: string; owner?: string }; noteType?: string };
 
 /** A person a tag can name: a bare name, or with the id a pick carries. */
 export type RoomPersonTag = string | { id: string; name: string };
@@ -180,18 +183,23 @@ function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: s
   const broadcastPicked = picked.includes(EVERYONE_MENTION.id);
   let everyone = false;
   let other = false;
-  let at = -1;
-  while ((at = lower.indexOf("@", at + 1)) !== -1) {
-    if (!opensTag(lower, at)) continue;
+  // A pick has no place in the text: a tag whose longest name it is takes it first, else the first tag it fits.
+  const spare = [...picked];
+  const take = (named: typeof candidates) => named.find(({ id }) => id !== undefined && spare.includes(id) && spare.splice(spare.indexOf(id), 1));
+  const spots = [...lower.matchAll(/@/g)].flatMap(({ index: at }) => {
+    if (!opensTag(lower, at)) return [];
     const rest = afterAt(lower, at);
     const named = candidates.filter(({ key }) => rest.startsWith(key) && !/[a-z0-9]/i.test(rest[key.length] ?? ""));
+    return [{ at, rest, named, pick: take(named.filter(({ key }) => key.length === named[0]!.key.length)) }];
+  });
+  for (const { at, rest, named, pick } of spots) {
     if (broadcastPicked && named.some(({ key }) => key === EVERYONE_MENTION.name)) {
       everyone = true;
       continue;
     }
     // Words after an explicit pick can complete a longer archived name.
     const pickedLive = named[0]?.bot?.hidden && named.find((p) => !p.bot?.hidden && p.id && picked.includes(p.id));
-    const first = pickedLive || named[0];
+    const first = pick ?? take(named) ?? (pickedLive || named[0]);
     if (!first) continue;
     onTag?.(at, lower.length - at - rest.length + first.key.length);
     // a repeat of a picked name stays on the picks, so it never falls through to an unpicked namesake;
@@ -222,7 +230,8 @@ function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: s
  * else, for @everyone, every bot of the group's own; else the bot it replies to;
  * else, unless it tags a person, the group's Who answers. A picked person outranks
  * the bot it replies to. Teammates' bots (they
- * carry an owner) answer only to their name or a reply. Hidden bots never wake.
+ * carry an owner) answer only to their name or a reply. A reply to a guest talks
+ * to them: only a tag in it wakes a bot. Hidden bots never wake.
  */
 export function roomResponders<T extends { id: string; name: string; hidden?: boolean; owner?: string }>(
   text: string,
@@ -241,7 +250,7 @@ export function roomResponders<T extends { id: string; name: string; hidden?: bo
   const repliedId = replyTo?.from?.botId ?? (replyTo?.author?.kind === "bot" ? replyTo.author.id : undefined);
   const replied = members.find((member) => member.id === repliedId);
   if (replied) return replied.hidden ? [] : [replied];
-  if (replyTo?.author?.owner || found.other) return [];
+  if (replyTo?.author?.owner || found.other || fromVisitor(replyTo)) return [];
   if (rule.kind === "everyone") return own;
   if (rule.kind === "member") return own.filter((member) => member.id === rule.botId);
   return [];
@@ -259,6 +268,12 @@ export function groupLineResponders<T extends { id: string; name: string; hidden
 ): Array<T | B> {
   return roomResponders<T | B>(text, [...members, ...teamBots], rule, replyTo, picked, people);
 }
+
+/** The host or a member. A guest's line is nobody's word: it ends no Stop, and no handoff. */
+export const fromMember = (author: { kind: string; id: string }): boolean => author.kind !== "bot" && !isVisitor(author);
+
+/** A guest's line, also the chat row that holds none of its words (rooms/mirror.ts). */
+export const fromVisitor = (line?: RoomReplyTo | null): boolean => isVisitor(line?.author) || line?.noteType === "visitor";
 
 /** A group line written off this PC: a person's, or a teammate's own bot, whose id and name can equal a local bot's. */
 export const fromTeammate = (author?: { kind: string; owner?: string }): boolean => author?.kind === "person" || Boolean(author?.owner);

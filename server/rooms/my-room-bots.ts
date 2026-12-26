@@ -6,7 +6,8 @@ import { readFile } from "node:fs/promises";
 import { askEndLine, askLimitLine, askLimitWhy, cantWorkLine, legacyAskEnd, restartLine, type AskEnd, type AskWhy } from "../../shared/ask-end.ts";
 import { answerParts, botChain, CHAIN_LINES, handoffTargets, lineWakes, republishWhenLapsed, tagsAgain, type ChainLapses } from "../../shared/bot-chain.ts";
 import { hostBotWorks } from "../../shared/bot-sharing.ts";
-import { diesAtRestart, ROOM_LINE_WAKES_MS } from "../../shared/room-routing.ts";
+import { diesAtRestart, fromMember, ROOM_LINE_WAKES_MS } from "../../shared/room-routing.ts";
+import { isVisitor } from "../../shared/visitors.ts";
 import type { LessonTurn } from "../group-lessons.ts";
 import { ownerSaidYesLine, type OwnerAsk } from "../owner-search.ts";
 import { choseSilence, failedRow } from "../quiet-turn.ts";
@@ -15,11 +16,12 @@ import type { RoomLimitNext } from "../room-limit.ts";
 import type { Message } from "../store.ts";
 import { hearsAtWork, hearsStarted, meetsAtWork, roomAtWork } from "./at-work.ts";
 import type { GuestClient, PostedLines } from "./guest-client.ts";
-import { dropMyBotJob, dropMyYes, holdMyBotAsk, joinedBotReplies, joinedEntries, joinedEntry, joinedLinks, joinedRoom, joinedRooms, joinedSpoken, joinedStops, joinedWorks, keepMyBotJob, myAnswerWaits, myBotAsks, myBotJobLines, myBotJobs, myRoomBots, myYeses, sentLine, setMyRoomBotTurn, stopJoinedRoom, type JoinedEntry, type JoinedFile, type JoinedRoom, type JoinedState, type MyRoomBot } from "./joined.ts";
+import { dropMyBotJob, dropMyYes, holdMyBotAsk, joinedBotReplies, joinedEntries, joinedEntry, joinedLinks, joinedRoom, joinedRooms, joinedSpoken, joinedStops, joinedTeamEntries, joinedVisitorLine, joinedWorks, keepMyBotJob, myAnswerWaits, myBotAsks, myBotJobLines, myBotJobs, myRoomBots, myYeses, sentLine, setMyRoomBotTurn, stopJoinedRoom, threadRoom, type JoinedEntry, type JoinedFile, type JoinedRoom, type JoinedState, type MyRoomBot } from "./joined.ts";
 import { joinedBotShared, memberLineMay, memberLineWorks } from "./member-access.ts";
 import { collabLine, handoffText, LINKED_FILES_LINE, REACH_LINE } from "./multiplayer.ts";
 import { FILES_LINE, missingFiles } from "./shared-links.ts";
-import { chainHalted, roomTurnRoot, type RoomStop } from "./turn-root.ts";
+import { aboutGuest, chainHalted, roomTurnRoot, type RoomStop } from "./turn-root.ts";
+import { guestsNote, quotedGuest } from "./visitor-prompt.ts";
 import { WINDOW_CHARS, WINDOW_ENTRIES } from "./windows.ts";
 
 export type MyBotTurn = { working?: boolean; since?: number; waiting?: boolean; error?: "failed" };
@@ -61,7 +63,7 @@ export interface MyRoomBotDeps {
 
 /** `tags`: bots' tags on the same message that came before its turn began, read with it. */
 export type Waiting = { roomId: string; id: string; botId: string; after: number; entry: JoinedEntry; tags?: JoinedEntry[]; pending?: () => boolean; allowed?: boolean; /** What this PC's person answered to the question its turn on this line asked. */ answer?: string; early?: boolean; /** Left by the last run, or a bot's tag from a replay: waits until this PC holds the room's lines. */ restored?: boolean; /** Its turn was cut by the restart. */ died?: boolean; /** Stopped before its turn began: it waits for no file. */ halt?(): void };
-type Running = Waiting & { since: number; head: number; pictureAbort: AbortController; starterLimited: boolean; unshared: boolean; asked?: boolean; stopped?: true; start?(next?: RoomLimitNext): Promise<void>; /** Its job went on with another plan. */ moved?: boolean };
+type Running = Waiting & { since: number; head: number; pictureAbort: AbortController; starterLimited: boolean; unshared: boolean; fromOthers: string; asked?: boolean; stopped?: true; start?(next?: RoomLimitNext): Promise<void>; /** Its job went on with another plan. */ moved?: boolean };
 
 const refused = (status: number, error: string) => Object.assign(new Error(error), { status });
 
@@ -80,8 +82,8 @@ const shown = (message: Message, cut = false) =>
 function since(roomId: string, after: number, before: number, came: readonly JoinedEntry[]): JoinedEntry[] {
   const out: JoinedEntry[] = [];
   let chars = 0;
-  const held = joinedEntries(roomId, WINDOW_ENTRIES, before);
-  const lines = held.length < WINDOW_ENTRIES ? [...new Map([...came, ...held].map((line) => [line.seq, line])).values()].sort((a, b) => a.seq - b.seq).slice(-WINDOW_ENTRIES) : held;
+  const held = joinedTeamEntries(roomId, WINDOW_ENTRIES, before);
+  const lines = held.length < WINDOW_ENTRIES ? [...new Map([...came.filter((line) => !isVisitor(line.author)), ...held].map((line) => [line.seq, line])).values()].sort((a, b) => a.seq - b.seq).slice(-WINDOW_ENTRIES) : held;
   for (const entry of lines.reverse()) {
     if (entry.seq <= after) break;
     chars += entry.text.length;
@@ -243,7 +245,7 @@ export class MyRoomBotTurns {
   /** Bot lines in the room's live handoff, for the strip; 0 when none is live or Stop ended it. */
   chain(roomId: string): number {
     const state = joinedRoom(roomId)?.state;
-    const lines = joinedEntries(roomId, CHAIN_LINES);
+    const lines = joinedTeamEntries(roomId, CHAIN_LINES);
     const last = lines.at(-1);
     if (!state || !last || this.halted(roomId, last)) return 0;
     // only this PC's own bots are seen working; the rest count while their line is pending
@@ -498,6 +500,7 @@ export class MyRoomBotTurns {
   private async run(row: Waiting, bot: MyRoomBot, roomName: string): Promise<void> {
     const { roomId, entry } = row;
     const quote = entry.replyToId ? joinedEntry(roomId, entry.replyToId) : null;
+    const guest = quote && fromMember(entry.author) ? joinedVisitorLine(roomId, quote.id) : null;
     const local = this.deps.bot(bot.botId);
     const initial = joinedRoom(roomId);
     if (!local || !initial?.state) {
@@ -516,6 +519,7 @@ export class MyRoomBotTurns {
         if (!threadId) throw new Error("couldn't create the room task");
       }
       const files = row.pending || row.answer ? [] : await this.lineFiles(row, quote ? [entry, quote] : [entry]);
+      const guestFiles = row.pending || row.answer ? [] : await this.files(roomId, guest?.files ?? []);
       if (this.endedEarly(row)) return;
       if (entry.author.kind !== "bot" && !row.pending && !row.allowed && !row.answer) {
         for (const tag of this.waiting.filter((each) => each.roomId === roomId && each.id === bot.id && each.entry.author.kind === "bot" && !each.pending && roomTurnRoot(each.entry, (id) => joinedEntry(roomId, id)) === entry.id)) {
@@ -527,7 +531,8 @@ export class MyRoomBotTurns {
           if (this.endedEarly(row)) return;
         }
       }
-      const window = [...since(roomId, row.after, entry.seq, myBotJobLines(roomId, bot.id, entry.id)), ...(row.tags ?? [])];
+      const came = myBotJobLines(roomId, bot.id, entry.id);
+      const window = [...since(roomId, row.after, entry.seq, came), ...(row.tags ?? [])];
       // the room as it is now: it can change while the files download
       const room = joinedRoom(roomId);
       const state = room?.state;
@@ -565,14 +570,17 @@ export class MyRoomBotTurns {
       const ours = (line: JoinedEntry) => line.author.kind !== "bot" && sentLine(roomId, line) !== null;
       const said = (line: JoinedEntry) => inert`${line.author.name}: ${ours(line) ? asIs(line.text) : line.text}`;
       const unshared = Boolean(entry.unshared || (row.pending && this.deps.webhookWake?.(local.id, threadId)));
+      const fromOthers = window.filter((line) => !ours(line) && line.author.id !== bot.id).map((line) => said(line).text).join("\n");
       const atWork = hearsAtWork(row, this.atWork(row));
+      const guests = guestsNote([...came, ...joinedEntries(roomId, WINDOW_ENTRIES, entry.seq)].some((line) => line.seq > row.after && isVisitor(line.author)), state.visitors !== undefined);
       const lines: PromptText[] = [
         inert`(You are in the team room ${JSON.stringify(state.roomName)} on ${JSON.stringify(state.host)}'s Wink, as ${JSON.stringify(roomName)}. Your answer is posted there for everyone in the room. ${me} runs you${shared ? "; everyone here may make you work." : `${trusted.length ? `; ${trusted.join(", ")} may also make you work` : ""}; everyone else here is read-only.`}${hostWorks} ${collabLine(`${room.me.name} has to share me first.`, [...state.bots, ...(state.teamBots ?? [])].flatMap((other) => (other.shared && other.id !== bot.id ? [other.name] : [])))}${!readOnly && !unshared && this.deps.takesLinks?.(roomId) ? inert` ${asIs(LINKED_FILES_LINE)}` : ""}${others.length
           ? inert` Bots here: ${others.join(", ")}. ${asIs(REACH_LINE)} A name without @ reaches nobody. @ another bot only to hand it real work, never just to thank or confirm; when the job is done, say so and tag no bot.`
           : ""})`,
         ...(state.instructions.trim() ? [inert`Room bulletin (shared instructions for everyone):\n${state.instructions.trim()}`] : []),
         ...(window.length ? [inert`Room lines since your last answer:`, ...window.map(said)] : []),
-        ...(quote ? [inert`They replied to: ${said(quote)}`] : []),
+        ...(guests ? [asIs(guests)] : []),
+        ...(guest ? [asIs(quotedGuest(guest.text, guestFiles))] : quote && !isVisitor(quote.author) ? [inert`They replied to: ${said(quote)}`] : []),
         ...(files.length ? [asIs(FILES_LINE), ...files] : []),
         ...(atWork ? [asIs(atWork)] : []),
         // someone else's words stay one quoted string, so no line of theirs reads as another request
@@ -581,14 +589,14 @@ export class MyRoomBotTurns {
         ...(row.answer ? [inert`${me} answered your question: ${asIs(row.answer)}`] : []),
       ];
       const prompt = lines.map((line) => line.text).join("\n");
-      this.running.set(threadId, (mine = { ...row, since: this.deps.messagesFor(threadId).length, head: joinedEntries(roomId, 1)[0]?.seq ?? 0, pictureAbort: new AbortController(), starterLimited: readOnly, unshared }));
+      this.running.set(threadId, (mine = { ...row, since: this.deps.messagesFor(threadId).length, head: joinedEntries(roomId, 1)[0]?.seq ?? 0, pictureAbort: new AbortController(), starterLimited: readOnly, unshared, fromOthers }));
       this.note(row, true);
       const run = mine;
       run.start = async (next) => {
         await this.deps.startTurn(local.id, threadId, prompt, entry.text, () => {
           if (this.running.get(threadId) === run) void this.settled(threadId, false, "start");
           else this.drain();
-        }, run.starterLimited, run.starterLimited || !ours(entry), quote?.author.name, ...((row.pending ? [true] : next ? [undefined, next] : row.answer ? [undefined, undefined, true] : []) as [boolean?, RoomLimitNext?, boolean?]));
+        }, run.starterLimited, run.starterLimited || !ours(entry) || guest !== null, quote?.author.name, ...((row.pending ? [true] : next ? [undefined, next] : row.answer ? [undefined, undefined, true] : []) as [boolean?, RoomLimitNext?, boolean?]));
         // a Stop before dispatch cancels the turn without a turn.completed
         if (this.stopped.has(threadId) && this.running.get(threadId) === run && !this.deps.busy(local.id)) void this.settled(threadId, false);
       };
@@ -626,7 +634,7 @@ export class MyRoomBotTurns {
   private async lineFiles(row: Waiting, lines: readonly JoinedEntry[]): Promise<PromptText[]> {
     const { roomId } = row;
     const here = new Set(myRoomBots(roomId).map((bot) => bot.id));
-    const linking = lines.filter(({ author }) => author.kind === "bot" && !here.has(author.id)).flatMap((line) => answerParts(line, () => joinedEntries(roomId, CHAIN_LINES, line.seq)));
+    const linking = lines.filter(({ author }) => author.kind === "bot" && !here.has(author.id)).flatMap((line) => answerParts(line, () => joinedTeamEntries(roomId, CHAIN_LINES, line.seq)));
     if (linking.length) await Promise.race([Promise.all(linking.map((line) => this.deps.linksLanded?.(roomId, line.id))), new Promise<void>((resolve) => (row.halt = resolve))]);
     if (this.cancelled.has(row)) return [];
     const out = await this.files(roomId, lines.flatMap((line) => line.files ?? []));
@@ -662,16 +670,29 @@ export class MyRoomBotTurns {
     return Boolean(run && !this.stopped.has(threadId) && joinedRoom(run.roomId)?.status === "joined" && myRoomBots(run.roomId).some((bot) => bot.id === run.id));
   }
 
+  /** What others wrote in the room that rides in this thread's turn. */
+  fromOthers(threadId: string) {
+    return this.running.get(threadId)?.fromOthers;
+  }
+
   /** Whether a webhook is behind the line this thread's turn answers. */
   unshared(threadId: string) {
     return this.running.get(threadId)?.unshared;
+  }
+
+  /** Whether guests read what this thread's turn says, as guestsRead on the host's PC; a wake has no line here. */
+  forGuests(threadId: string): boolean {
+    const run = this.running.get(threadId);
+    const room = run ? joinedRoom(run.roomId) : threadRoom(threadId)?.room;
+    const typed = run && !run.pending && run.answer === undefined && !run.unshared && run.entry.typed !== "" && fromMember(run.entry.author);
+    return Boolean(run && aboutGuest(run.entry, (id) => joinedEntry(run.roomId, id))) || (!typed && room?.state?.visitors !== undefined);
   }
 
   /** Whether `may` holds for everyone whose line started the turn on this thread; `me` is this PC's own seat, `shared` whether its bot is shared there, `allowed` whether they said yes to this turn. Unless that bot is shared, only their own bots may have passed it on; `anyBots` leaves that out. */
   startersMay(threadId: string, may: (seat: string, me: string, shared?: boolean, allowed?: boolean) => boolean, anyBots = false): boolean {
     const run = this.running.get(threadId);
     const room = run && joinedRoom(run.roomId);
-    if (!room?.state) return false;
+    if (!room?.state || this.forGuests(threadId)) return false;
     const shared = joinedBotShared(room.state, run!.id);
     return memberLineMay(run!.roomId, room.me.id, room.state, run!.entry, (seat) => may(seat, room.me.id, shared, run!.allowed), shared, !shared && !anyBots);
   }
@@ -687,7 +708,7 @@ export class MyRoomBotTurns {
   lessonTurn(threadId: string): LessonTurn | undefined {
     const run = this.running.get(threadId);
     const room = run && joinedRoom(run.roomId);
-    if (!room?.state || run!.pending || run!.entry.author.kind === "bot") return undefined;
+    if (!room?.state || run!.pending || run!.entry.author.kind === "bot" || this.forGuests(threadId)) return undefined;
     const { roomId, id, botId, entry } = run!;
     const seat = this.teammate(room, room.state, entry);
     if (seat === undefined) return undefined;
@@ -699,7 +720,7 @@ export class MyRoomBotTurns {
   askOwner(threadId: string): { question: string; running(): boolean; hold(): (OwnerAsk & { roomId: string }) | undefined } | undefined {
     const run = this.running.get(threadId);
     const room = run && joinedRoom(run.roomId);
-    if (!room?.state || run!.pending || run!.allowed || run!.entry.author.kind === "bot") return undefined;
+    if (!room?.state || run!.pending || run!.allowed || run!.entry.author.kind === "bot" || this.forGuests(threadId)) return undefined;
     const seat = this.teammate(room, room.state, run!.entry);
     if (!seat) return undefined;
     const { roomId, id, entry } = run!;

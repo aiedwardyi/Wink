@@ -16,6 +16,7 @@ import { CodexDriver } from "./drivers/codex.ts";
 import { awaitDyingAppServers } from "./drivers/codex-catalog.ts";
 import { MspMuseAgentDriver } from "./drivers/msp/muse.ts";
 import { guestTurnInput } from "./drivers/turn-access.ts";
+import { fitRoom } from "./fit-room.ts";
 import * as mail from "./mail.ts";
 import { finalPaneDelivery, PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
 import { callLinesSinceLastUserTurn } from "./live-call.ts";
@@ -29,13 +30,14 @@ import { GROUP_REPLY_LINE } from "./rooms/multiplayer.ts";
 import { quickAnswersSinceLastUserTurn } from "./quick-ask.ts";
 import { composeUserTurnPrompt, inertMentions, turnReplaysTranscript, unstampedAsGuest, userTurnReactionKeys } from "./replies.ts";
 import { _resetSteerQueue, foldQueuedSends, queueMark } from "./steer-queue.ts";
-import { stoppedRepliesSinceLastUserTurn } from "./stopped-reply.ts";
+import { doneForTurn, stoppedRepliesSinceLastUserTurn } from "./stopped-reply.ts";
 import { Store } from "./store.ts";
 import { asksNudge, isStatusTurn } from "./task-asks.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import { recordEvents } from "./testing/events.ts";
 import { removeTestData } from "./testing/test-home.ts";
-import { isRecoveringPacket, lastUserInstruction, unsettledLines, unsettledRequest } from "./task-recovery-flush.ts";
+import { wholeChat } from "./testing/whole-chat.ts";
+import { isRecoveringPacket, lastUserInstruction, unsettledLines, unsettledRequest, untaken } from "./task-recovery-flush.ts";
 import { recordTaskCompletion, recordTaskInstruction, seedTaskResumePacket } from "./task-state-fold.ts";
 import * as turns from "./turn-context.ts";
 import { currentTurnTrace, tracePart } from "./turn-timing.ts";
@@ -70,9 +72,9 @@ const rowJavascript = ts.transpileModule(`async function row(scope) { with (scop
 } }`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText;
 const joinedRow = new Function(`${rowJavascript}\nreturn row;`)();
 // The task record, the unfinished request and the rows the model context reads
-const recorded = section("  let sentOver: TaskResumePacket | null | undefined;", "\n  // the accounts and models can take") + section("\n  const priorTaskPacket =", "\n  // the model context below reads the whole chat");
+const recorded = section("  let sentOver: TaskResumePacket | null | undefined;", "\n  // the accounts and models can take") + section("\n  const priorTaskPacket =", "\n  // Model context follows the active branch only.");
 const rows = section("  const taskRows =", "\n  // a teammate's turn leaves");
-const before = section("  const messagesBeforeSummary =", "\n  holdNotes?.(messagesBeforeSummary);");
+const before = section("  let messagesBeforeSummary =", "\n  holdNotes?.(messagesBeforeSummary);");
 const record = section("  let storedTaskRecord = taskPacketForWrite(threadId);", "\n  const catalogWindow =");
 const recordJavascript = ts.transpileModule(`function rec(scope) { with (scope) {
   ${recorded}
@@ -238,9 +240,9 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
     const skipTranscript = new Set([userMessage.id]);
     const rec = taskRecordOf({
       webhook: false, reportTurn: false,
-      continuation: undefined, registry: { get: () => undefined }, store, opts, text: prompt, userMessage, task, bot, threadId, skipTranscript, commsDepth: 0, modelContextWindow: 200_000,
+      continuation: undefined, registry: { get: () => undefined }, store, chat: wholeChat(store, threadId), opts, text: prompt, userMessage, task, bot, threadId, skipTranscript, commsDepth: 0, modelContextWindow: 200_000,
       taskPacketForWrite: (id: string) => packets.get(id) ?? null, persistTaskPacket: (packet: Parameters<typeof recordTaskCompletion>[0]) => (packets.set(threadId, packet), packet),
-      isRecoveringPacket, recordTaskInstruction, seedTaskResumePacket, lastUserInstruction, unsettledRequest, isStatusTurn, taskRecordBlock: turns.taskRecordBlock,
+      isRecoveringPacket, recordTaskInstruction, seedTaskResumePacket, lastUserInstruction, unsettledRequest, unsettledLines, alongside: () => [], routines: undefined, instance, instanceId, isStatusTurn, taskRecordBlock: turns.taskRecordBlock,
       closeMergedAsks: () => ({ shown: (packet: unknown) => packet }), roomTaskThreads: () => new Set([threadId]), unstampedAsGuest,
       lane: true, noteOwnerPrivateMessage: () => {},
     });
@@ -250,10 +252,10 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
     rmSync(out, { force: true });
     const recorder = recordEvents(instance.adapter);
     await runDispatch({
-      ...context, ...turns, ...mail, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, unsettledLines, priorTaskPacket: null, routineTurn: false, stoppedRepliesSinceLastUserTurn, closedAskNotes, orderPrompt, ownerHandoff: false, handoffFallback: false, turnStartedByUser: () => false, composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys, asksNudge, stampShownAsks: () => {}, freshSessionMemory: () => SAVED_PATHS, foldPeerQueuedSends: (store: Parameters<typeof foldQueuedSends>[0], botId: string, threadId: string, since: number) => foldQueuedSends(store, botId, threadId, since), tracePart, trace: currentTurnTrace(),
-      store, bot, threadId, task: store.taskByThread(bot.id, threadId)!, instanceId, model, instance,
+      ...context, ...turns, ...mail, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, untaken, priorTaskPacket: null, routineTurn: false, doneForTurn, stoppedRepliesSinceLastUserTurn, closedAskNotes, orderPrompt, ownerHandoff: false, handoffFallback: false, turnStartedByUser: () => false, composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys, asksNudge, stampShownAsks: () => {}, freshSessionMemory: () => SAVED_PATHS, foldPeerQueuedSends: (store: Parameters<typeof foldQueuedSends>[0], botId: string, threadId: string, since: number) => foldQueuedSends(store, botId, threadId, since), tracePart, trace: currentTurnTrace(),
+      store, chat: wholeChat(store, threadId), bot, threadId, task: store.taskByThread(bot.id, threadId)!, instanceId, model, instance,
       requestedModel: model, astra: false,
-      text: prompt, userMessage, activeMessages, skipTranscript, transcript: prepared.transcript, prepared,
+      text: prompt, userMessage, activeMessages, skipTranscript, refused: [], transcript: prepared.transcript, prepared,
       finishedNotice: "", compactedThisTurn: false, latestCompactionId: null, sessionPrompt: undefined, nativeAt: null, ownChat: false, chatLost: false, shortened: undefined, memoryShareOf: () => undefined,
       currentTurnEpoch: () => 1, epoch: 1, lane: false, beside: false, turnKey: bot.id, claimMark: queueMark(), isSendCancelled: () => false,
       clearUnattended: () => {}, resumePaneWakes: () => {}, ownerChats: () => [], myRoomBotTurns: { workerAsk: () => undefined },
@@ -262,9 +264,9 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
       continuation: undefined, registry: { get: () => undefined, accountSnapshot: () => undefined }, opts, GROUP_REPLY_LINE, cfg: {}, reactions: {}, guestSessions: ref.sessions, joinedRoomThreads: new Set([threadId]), searchedSessions: ref.searched, joinedMaySearch: () => false, threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, modelContextWindow: 200_000, closes: { notes: () => [] },
       taskRecord: rec.taskRecord ?? undefined, durableTaskRecordText: rec.durableTaskRecordText,
       watch: undefined, watchdog: { watch() {} }, providerReload: { started: () => instance }, aboutYouPrompt: () => "", roomTaskThreads: () => new Set([threadId]), notOwnerChats: () => new Set([threadId]), importPins: { forTurn: () => false }, privateWorkspace: false, opensHostFiles: () => false,
-      accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} }, limitWaits: { track() {} }, voiceRequests: new VoiceRequests(() => {}), voiceTurn, accountKey: () => undefined, runsOnGeminiKey: () => false, LIMIT_TRACK_DRIVERS: [], keyModelMoves: new Map(), selection: {}, userMessageId: userMessage.id,
+      accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} }, limitWaits: { track() {} }, voiceRequests: new VoiceRequests(() => {}), voiceTurn, accountKey: () => undefined, runsOnGeminiKey: () => false, LIMIT_TRACK_DRIVERS: [], keyModelMoves: new Map(), selection: {}, userMessageId: userMessage.id, rootId: undefined,
       paneNoteTurnThreads: new Set(), routineTurnThreads: new Set(),
-      holdNotes: undefined, finalPaneDelivery, paneDeliveries: new PaneDeliveries(store),
+      holdNotes: undefined, finalPaneDelivery, fitRoom, ownTools: false, paneDeliveries: new PaneDeliveries(store),
       inlineNotes: planPaneDelivery(activeMessages, skipTranscript, store.taskByThread(bot.id, threadId)!, 200_000),
       persona: "You are Pete.", cwd: project, projectFolderPrompt: () => "", projectNotesPrompt: () => "",
       computerKind: undefined, integrations: {}, browserPrompt: () => "", coordinationPrompt: "", credentialPrompt: "", routinePrompt: "",
@@ -424,7 +426,7 @@ it("builds the owner's saved paths once, behind the owner-chat gate", () => {
 it("reads a room task's rows for the model through taskRows", () => {
   const turn = section("async function startClaimedTurn(", "\nasync function ");
   expect(turn.match(/referenceMessages: (?!taskRows\()/g), "wrap the rows in taskRows so a room task's unstamped row reads as a guest's").toBeNull();
-  expect(turn).toContain("const messagesBeforeSummary = taskRows(store.activePath(threadId));");
+  expect(turn.match(/messagesBeforeSummary = (?!taskRows\(chat\.path\(\)\);)/g)).toBeNull();
   expect(turn).toContain("messages: taskRows(messages),");
 });
 

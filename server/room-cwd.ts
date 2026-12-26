@@ -1,6 +1,4 @@
-import { statSync } from "node:fs";
-
-import type { GroupRecord, Store } from "./store.ts";
+import type { GroupRecord, GroupTaskRecord, Store } from "./store.ts";
 
 // How a room member's turn picks its working folder. The room's pinned
 // folder is a shared desk — it overrides the member's own default so every
@@ -24,23 +22,22 @@ export function groupTurnCwd(
   return pinRoomCwd() ?? memberPin ?? memberDefault;
 }
 
-export function canChangeRoomCwd(pinned: string | null | undefined): boolean {
-  if (pinned === undefined) return true;
-  if (pinned === null) return false;
-  try {
-    return !statSync(pinned).isDirectory();
-  } catch (cause) {
-    const code = (cause as NodeJS.ErrnoException).code;
-    return code === "ENOENT" || code === "ENOTDIR";
-  }
-}
-
 export function repinRoomCwd(store: Store, group: GroupRecord, cwd: string | undefined): void {
   if (group.pinnedCwd === undefined) return;
   const task = store.groupTaskByThread(group.id, group.threadId);
   if (!task) return;
   // The caller persists these pins with patchGroup after validating the whole patch.
+  if (task.pinnedCwd !== undefined && task.pinnedCwd !== (cwd ?? null)) task.leftFolders = [...(task.leftFolders ?? []), { cwd: task.pinnedCwd, until: Date.now() }];
   task.pinnedCwd = cwd ?? null;
   group.pinnedCwd = task.pinnedCwd;
   for (const botId of group.memberIds) store.clearResumeCursors(botId, task.threadId);
+}
+
+/** Keeps a turn that was running when the group moved with the folder it runs in. */
+export function keepTurnFolder(store: Store, group: GroupRecord, task: GroupTaskRecord | undefined, ran: string | undefined, turnId: string | undefined): void {
+  if (!ran || !turnId || !task?.leftFolders || ran === task.pinnedCwd) return;
+  const left = task.leftFolders.findLast((folder) => folder.cwd === ran) ?? (task.pinnedCwd !== null && task.leftFolders.findLast((folder) => folder.cwd === null));
+  if (!left || left.turns?.includes(turnId)) return;
+  left.turns = [...(left.turns ?? []), turnId];
+  store.patchGroup(group.id, {});
 }

@@ -116,7 +116,8 @@ export interface SyncChange {
 export type SettledQuestions = Map<string, { card: OptionCardData; reply?: string }>;
 
 /** This PC's branch that another PC's head hid; with neither reason it can join, if it also began soon after a wake. */
-export interface SyncUnseen { ends: Array<{ end: string; fork?: string }>; bare: boolean }
+/** `line` is the newest line a person typed here that `end` hides, `lines` how many, `by` the PC whose line shows in their place. */
+export interface SyncUnseen { ends: Array<{ end: string; fork?: string; line?: string; lines?: number; by?: string }> }
 
 /** An end taken off the screen, and where it left the line that showed at the last look. */
 export interface SyncHiddenEnd { end: string; fresh: boolean; fork?: string }
@@ -128,8 +129,6 @@ export interface SyncSplit {
   reason?: string;
   /** Counts only for a branch inside the wake window, which the server thread knows. */
   lateReason?: string;
-  /** Whether the path this PC will show already has a conflict notice. */
-  noticed: boolean;
   /** Only for a branch from the old format, which no head leads to: where the chat goes on if it can't join. */
   end?: string;
 }
@@ -155,11 +154,6 @@ export interface SyncMerge {
   ends: string[];
 }
 
-export interface SyncNotices {
-  conflicted: boolean;
-  notices: string[];
-}
-
 export type SyncRequest =
   | { method: "commit"; args: [SyncScope, SyncMutation[], ("before-commit" | "after-commit")?] }
   | { method: "recover"; args: [SyncScope, SyncRecovery[], ("before-commit" | "after-commit")?] }
@@ -173,8 +167,7 @@ export type SyncRequest =
   | { method: "threads"; args: [string] }
   | { method: "onPath"; args: [string, string[]] }
   | { method: "offPath"; args: [string, string | null, string[]] }
-  | { method: "notices"; args: [SyncScope, number, number] }
-  | { method: "split"; args: [SyncScope, string, string, string | null] }
+  | { method: "split"; args: [SyncScope, string, string] }
   | { method: "unseen"; args: [SyncScope, string | null, SyncHiddenEnd[], (string | null)?] }
   | { method: "merge"; args: [SyncScope, string, string[], string | null] }
   | { method: "leftLines"; args: [SyncScope, string | null] }
@@ -182,7 +175,7 @@ export type SyncRequest =
   | { method: "migrate"; args: [SyncScope, MigrationCrash?, boolean?, Record<string, string>?] }
   | { method: "close"; args: [] };
 
-type SyncResponse = SyncApplyResult | SyncFlushResult | ThreadRowPage | SyncVariant[] | SyncState | SyncChange[] | SettledQuestions | MigrationProgress | SyncSplit | SyncUnseen | SyncMerge | SyncLeftLines | SyncNotices | string[] | boolean | undefined;
+type SyncResponse = SyncApplyResult | SyncFlushResult | ThreadRowPage | SyncVariant[] | SyncState | SyncChange[] | SettledQuestions | MigrationProgress | SyncSplit | SyncUnseen | SyncMerge | SyncLeftLines | string[] | boolean | undefined;
 
 export class ThreadSyncV2 {
   private worker: Worker;
@@ -290,14 +283,9 @@ export class ThreadSyncV2 {
     return this.request({ method: "offPath", args: [threadId, leaf, ids] });
   }
 
-  /** Whether a row flagged after `after`, up to `through`, still differs, and the conflict notices on the active path. */
-  notices(scope: SyncScope, after: number, through: number): Promise<SyncNotices> {
-    return this.request({ method: "notices", args: [scope, after, through] });
-  }
-
-  /** The branch `own` ends once `main` hid it; `leaf` is the head this PC will show. */
-  split(scope: SyncScope, main: string, own: string, leaf: string | null): Promise<SyncSplit | undefined> {
-    return this.request({ method: "split", args: [scope, main, own, leaf] });
+  /** The branch `own` ends once `main` hid it. */
+  split(scope: SyncScope, main: string, own: string): Promise<SyncSplit | undefined> {
+    return this.request({ method: "split", args: [scope, main, own] });
   }
 
   /** Which of the ends taken off the screen still hide a line written on this PC. */

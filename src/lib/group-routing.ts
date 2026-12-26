@@ -48,9 +48,10 @@ function hintName(name: string): string {
   return chars.length > HINT_NAME_MAX ? `${chars.slice(0, HINT_NAME_MAX - 1).join("")}…` : name;
 }
 
-export function groupComposerHint(group: Pick<Group, "name" | "dm" | "defaultResponder">, members: Array<Pick<Bot, "id" | "name">>, translate: Translate = t): string {
+export function groupComposerHint(group: Pick<Group, "name" | "dm" | "defaultResponder" | "visitors">, members: Array<Pick<Bot, "id" | "name">>, translate: Translate = t): string {
   const name = hintName(group.name);
   if (group.dm) return translate("composer.roomDm", { name });
+  if (group.visitors) return translate("composer.roomGuests");
   const value = effectiveDefaultResponder(group, members);
   if (value.kind === "everyone") return translate("composer.roomEveryone", { name });
   if (value.kind === "mentions") return translate("composer.roomMentions", { name });

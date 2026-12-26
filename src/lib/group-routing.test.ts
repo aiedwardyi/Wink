@@ -189,6 +189,11 @@ describe("group chrome phrases", () => {
     expect(groupComposerHint({ ...room, name: "가".repeat(40) }, members, t)).toBe(translate(locale, "composer.roomEveryone", { name: "가".repeat(40) }));
   });
 
+  it.each([["en", "Message the group, guests can read"], ["ko", "메시지 보내기, 손님도 볼 수 있어요"]] as const)("says in the box that guests can read while a guest link is on in %s", (locale, words) => {
+    const t = (key: Parameters<typeof translate>[1], vars?: Record<string, string | number>) => translate(locale, key, vars);
+    expect(groupComposerHint({ ...room, visitors: { since: 4, here: 0 } }, members, t)).toBe(words);
+  });
+
   it.each(["en", "ko"] as const)("keeps every group mode's placeholder the same in %s", (locale) => {
     const t = (key: Parameters<typeof translate>[1], vars?: Record<string, string | number>) => translate(locale, key, vars);
     const modes = [

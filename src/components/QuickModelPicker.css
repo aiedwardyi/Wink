@@ -340,7 +340,7 @@
     0 0 8px color-mix(in srgb, var(--quick-accent) 42%, transparent);
 }
 .quick-thumb-neon {
-  position: absolute; inset: -120%; animation: quick-neon-spin 4.2s linear infinite; will-change: transform;
+  position: absolute; left: 50%; top: 50%; width: 150%; aspect-ratio: 1; translate: -50% -50%; animation: quick-neon-spin 4.2s linear infinite; will-change: transform;
   background: conic-gradient(
     from 0deg,
     color-mix(in srgb, var(--quick-accent) 42%, transparent) 0deg,

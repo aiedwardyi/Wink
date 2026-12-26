@@ -1,6 +1,6 @@
 // A line on its way to the PC belongs to the window it was typed in, until that window is gone: the window holds a lock
 // named by the line's sendId, and the browser lets go of it when the window closes, crashes or reloads.
-import { lineEnds, unconfirmedSend } from "./drafts";
+import { lineEnds, unconfirmedSend, waitingChanges } from "./drafts";
 
 const locks: LockManager | undefined = globalThis.navigator?.locks;
 type Claim = { mine?: true; letGo: () => void };
@@ -34,7 +34,7 @@ export async function claimLine(sendId: string, whenFree?: () => void): Promise<
   };
   const free = await ask(Boolean(whenFree)).catch(drop);
   if (!whenFree) return free;
-  const letGone = () => { if (unconfirmedSend(sendId) === null) letLineGo(sendId); };
+  const letGone = () => { if (unconfirmedSend(sendId) === null && !waitingChanges()[sendId]) letLineGo(sendId); };
   if (free) letGone();
   else if (claims.get(sendId) === claim) void ask(false).then((mine) => { if (mine) { letGone(); whenFree(); } }, drop);
   return free;

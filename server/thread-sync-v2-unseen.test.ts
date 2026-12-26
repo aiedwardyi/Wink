@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { writeDeviceRecord } from "./device-sync.ts";
 import type { Message } from "./store.ts";
-import { arrives, closeTwoPcs, HIGH, isNotice, LOW, texts, twoPc, versions, visible, type TwoPc } from "./testing/two-pcs.ts";
+import { arrives, closeTwoPcs, HIGH, LOW, named, texts, twoPc, versions, type TwoPc } from "./testing/two-pcs.ts";
 import type { LivePacketBatch } from "./thread-sync-v2-store.ts";
 
 const MIDDLE = "5b000000-0000-4000-8000-000000000000";
@@ -43,9 +43,9 @@ async function settle(...pcs: TwoPc[]): Promise<void> {
   await meet(...pcs);
 }
 
-async function shows(pc: TwoPc): Promise<{ lines: Array<string | undefined>; notices: number }> {
+async function shows(pc: TwoPc): Promise<{ lines: Array<string | undefined>; named: number }> {
   const snapshot = await pc.snapshot();
-  return { lines: texts(snapshot), notices: visible(snapshot).filter(isNotice).length };
+  return { lines: texts(snapshot), named: named(snapshot) };
 }
 
 const seen = (folder: string, deviceId: string, at: number, ready = true) =>
@@ -76,10 +76,10 @@ async function apart() {
   return { home, laptop, away, now, wakes };
 }
 
-/** The laptop's own last answer is in sight, or its notice is. */
+/** The laptop's own last answer is in sight, or its log names it. */
 async function answered(laptop: TwoPc, answer = "Away answer"): Promise<void> {
-  const { lines, notices } = await shows(laptop);
-  expect(lines.includes(answer) || notices > 0).toBe(true);
+  const { lines, named: logged } = await shows(laptop);
+  expect(lines.includes(answer) || logged > 0).toBe(true);
 }
 
 /** Three PCs with one chat; the third wrote below the base while the other two went on and the laptop corrected a question. */
@@ -135,7 +135,7 @@ async function correctedApart(meanwhile: string) {
 }
 
 describe("a line written here that other PCs put out of sight", () => {
-  it("keeps its notice after every further answer and a restart", { timeout: 60_000 }, async () => {
+  it("is named once in the log, not after every further answer and a restart", { timeout: 60_000 }, async () => {
     const { home, laptop: old, away, now, wakes } = await apart();
     await edits(old, away.id, "Away revised");
     await old.call("poll");
@@ -143,19 +143,18 @@ describe("a line written here that other PCs put out of sight", () => {
     await home.call("flush");
     const laptop = await wakes();
     await settle(home, laptop);
-    expect(await shows(laptop)).toMatchObject({ notices: 1 });
+    expect(await shows(laptop)).toMatchObject({ named: 1 });
     for (const next of ["More", "And more"]) {
       await say(home, next);
       await settle(home, laptop);
       const screen = await shows(laptop);
       expect(screen.lines).toContain(`${next} answer`);
       expect(screen.lines).not.toContain("Away revised answer");
-      expect(screen.notices).toBe(1);
+      expect(screen.named).toBe(1);
     }
-    expect((await laptop.snapshot()).rows.filter(isNotice)).toHaveLength(1);
   });
 
-  it("has no notice again once the person picked a version", { timeout: 60_000 }, async () => {
+  it("is not named again once the person picked a version", { timeout: 60_000 }, async () => {
     const { home, laptop: old, away, now, wakes } = await apart();
     await edits(old, away.id, "Away revised");
     await old.call("poll");
@@ -163,6 +162,7 @@ describe("a line written here that other PCs put out of sight", () => {
     await home.call("flush");
     const laptop = await wakes();
     await settle(home, laptop);
+    expect(await shows(laptop)).toMatchObject({ named: 1 });
     const { rows } = await laptop.snapshot();
     const id = (text: string) => rows.find((row) => row.text === text)!.id;
     await laptop.call("head", { id: id("Away revised answer") });
@@ -172,10 +172,10 @@ describe("a line written here that other PCs put out of sight", () => {
     await settle(home, laptop);
     const screen = await shows(laptop);
     expect(screen.lines).toContain("More answer");
-    expect(screen.notices).toBe(0);
+    expect(screen.named).toBe(1);
   });
 
-  it.each([["while it runs", false], ["as the first thing after a restart", true]])("has no notice when another PC corrected it in plain sight, %s", { timeout: 60_000 }, async (_name, restarted) => {
+  it.each([["while it runs", false], ["as the first thing after a restart", true]])("is not named when another PC corrected it in plain sight, %s", { timeout: 60_000 }, async (_name, restarted) => {
     const home = twoPc("home", LOW);
     const laptop = twoPc("laptop", HIGH);
     await say(home, "Start");
@@ -187,10 +187,10 @@ describe("a line written here that other PCs put out of sight", () => {
     if (restarted) await laptop.call("restart");
     await edits(home, draft.id, "Book Tuesday");
     await meet(home, laptop);
-    expect(await shows(laptop)).toEqual({ lines: ["Start", "Start answer", "Book Tuesday", "Book Tuesday answer"], notices: 0 });
+    expect(await shows(laptop)).toEqual({ lines: ["Start", "Start answer", "Book Tuesday", "Book Tuesday answer"], named: 0 });
   });
 
-  it("stays a version of the other PC's line when it was written below a notice", { timeout: 60_000 }, async () => {
+  it("stays a version of the other PC's line when it was written below one", { timeout: 60_000 }, async () => {
     const { home, laptop: old, away, now, wakes } = await apart();
     await edits(old, away.id, "Away revised");
     await old.call("poll");
@@ -200,7 +200,7 @@ describe("a line written here that other PCs put out of sight", () => {
     await settle(home, laptop);
     await say(home, "More");
     await meet(home, laptop);
-    expect(await shows(laptop)).toMatchObject({ notices: 1 });
+    expect(await shows(laptop)).toMatchObject({ named: 1 });
     const line = (await home.snapshot()).leaf!;
     const mine = await say(laptop, "Mine");
     // too many turns to join the other line by itself
@@ -209,15 +209,11 @@ describe("a line written here that other PCs put out of sight", () => {
     await edits(home, mine.id, "Theirs");
     await meet(home, laptop);
     expect((await shows(laptop)).lines.at(-1)).toBe("Theirs answer");
-    expect((await shows(laptop)).notices).toBe(1);
+    expect((await shows(laptop)).named).toBe(1);
     const check = async () => {
       const { rows } = await laptop.snapshot();
       const byText = (text: string) => rows.find((row) => row.text === text)!;
-      const above = (row: Message): string | null | undefined => {
-        const parent = rows.find(({ id }) => id === row.parentId);
-        return parent && isNotice(parent) ? above(parent) : row.parentId;
-      };
-      expect([above(byText("Mine")), above(byText("Theirs"))]).toEqual([line, line]);
+      expect([byText("Mine").parentId, byText("Theirs").parentId]).toEqual([line, line]);
       return byText("Mine 5 answer").id;
     };
     await check();
@@ -227,7 +223,7 @@ describe("a line written here that other PCs put out of sight", () => {
     expect((await shows(laptop)).lines).toEqual([...(await shows(home)).lines.slice(0, -2), "Mine", "Mine answer", ...[2, 3, 4, 5].flatMap((i) => [`Mine ${i}`, `Mine ${i} answer`])]);
   });
 
-  it("gets its notice when another PC's correction comes after its restart", { timeout: 60_000 }, async () => {
+  it("shows or is named when another PC's correction comes after its restart", { timeout: 60_000 }, async () => {
     const { home, third, laptop, draft, sends } = await threePcs();
     await say(third, "Window seat");
     await third.call("flush");
@@ -239,7 +235,7 @@ describe("a line written here that other PCs put out of sight", () => {
     await sends(home, third);
     await settle(third, laptop, home);
     const screen = await shows(third);
-    expect(screen.lines.includes("Window seat") || screen.notices > 0).toBe(true);
+    expect(screen.lines.includes("Window seat") || screen.named > 0).toBe(true);
   });
 
   it("leaves the corrected answer in sight on all three when only an automatic move lies between", { timeout: 60_000 }, async () => {
@@ -259,23 +255,23 @@ describe("a line written here that other PCs put out of sight", () => {
   it("is looked for once an update while this PC writes on, so the other PC's next lines do not wait", { timeout: 60_000 }, async () => {
     const { home, writes, takes } = await correctedApart('if (looks <= 20) does("append", { text: "Typed " + looks });');
     await takes(await writes("Theirs", "Theirs too"), await writes("Next", "And next"));
-    expect(await shows(home)).toEqual({ lines: ["Start", "Mine", "Note", "Theirs", "Theirs too", "Next", "And next", "Typed 1", "Typed 2"], notices: 1 });
+    expect(await shows(home)).toEqual({ lines: ["Start", "Mine", "Note", "Theirs", "Theirs too", "Next", "And next", "Typed 1", "Typed 2"], named: 1 });
   });
 
-  it("gets its notice on the version that shows when a line is corrected while the worker looks", { timeout: 60_000 }, async () => {
+  it("is named once when a line is corrected while the worker looks", { timeout: 60_000 }, async () => {
     const { home, writes, takes } = await correctedApart('if (looks === 1) does("branch", { id: "Theirs", text: "Theirs corrected" });');
     await takes(await writes("Theirs", "Theirs too"));
-    expect(await shows(home)).toEqual({ lines: ["Start", "Mine", "Note", "Theirs corrected"], notices: 1 });
+    expect(await shows(home)).toEqual({ lines: ["Start", "Mine", "Note", "Theirs corrected"], named: 1 });
   });
 
-  it("has no notice again when the person flips through the versions while the worker looks", { timeout: 60_000 }, async () => {
+  it("is not named again when the person flips through the versions while the worker looks", { timeout: 60_000 }, async () => {
     const { home, writes, takes } = await correctedApart('if (looks === 1) for (const text of ["Mine revised", "Mine"]) does("head", { id: idOf(text) });');
     await takes(await writes("Theirs", "Theirs too"));
     const picked = (await home.snapshot()).events.flatMap((event) => event.type === "thread" && !event.importing ? [event.activeLeafId] : []);
     expect(picked).toHaveLength(2);
     expect(picked[0]).not.toBe(picked[1]);
     await takes(await writes("Next"));
-    expect(await shows(home)).toEqual({ lines: ["Start", "Mine", "Note", "Theirs", "Theirs too", "Next"], notices: 0 });
+    expect(await shows(home)).toEqual({ lines: ["Start", "Mine", "Note", "Theirs", "Theirs too", "Next"], named: 0 });
   });
 
   it("costs the same to look for however many versions the chat already has", { timeout: 60_000 }, async () => {
@@ -309,7 +305,7 @@ describe("a line written here that other PCs put out of sight", () => {
       await exchange();
       const snapshots = await Promise.all(pcs.map((pc) => pc.snapshot()));
       expect(texts(snapshots[0]!)).toEqual(texts(snapshots[1]!));
-      expect(snapshots.some((snapshot) => visible(snapshot).some(isNotice))).toBe(true);
+      expect(snapshots.some((snapshot) => named(snapshot) > round)).toBe(true);
       const total = snapshots[0]!.lineReads + snapshots[1]!.lineReads;
       reads.push(total - before);
       before = total;
@@ -357,7 +353,7 @@ describe("an update that comes before the one it builds on", () => {
       for (const pc of pcs) {
         const snapshot = await pc.snapshot();
         expect(snapshot.pending).toBe(0);
-        expect(snapshot.rows.filter((row) => !isNotice(row)).map((row) => row.text).sort()).toEqual([...lines, "Reminder"].sort());
+        expect(snapshot.rows.map((row) => row.text).sort()).toEqual([...lines, "Reminder"].sort());
         expect(texts(snapshot)).toEqual(screen);
       }
     };
@@ -387,7 +383,7 @@ describe("an update that comes before the one it builds on", () => {
   });
 });
 
-describe("a laptop that comes back after four days shows its lines or their notice", () => {
+describe("a laptop that comes back after four days shows its lines or names them in the log", () => {
   it("when a third PC took them from its old file first", { timeout: 60_000 }, async () => {
     const { home, now, wakes } = await apart();
     await say(home, "Home", now - 2 * DAY);
@@ -422,7 +418,7 @@ describe("a laptop that comes back after four days shows its lines or their noti
     await older.call("poll");
     await older.call("flush");
     const before = await shows(older);
-    expect(before).toEqual({ lines: ["Base", "Base answer", "Home", "Home answer"], notices: 0 });
+    expect(before).toEqual({ lines: ["Base", "Base answer", "Home", "Home answer"], named: 0 });
     await older.close();
     const db = new DatabaseSync(join(older.dataDir, "messages.db"));
     db.exec("DROP TABLE IF EXISTS sync_v2_hidden");

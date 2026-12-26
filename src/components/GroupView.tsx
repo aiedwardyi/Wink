@@ -18,6 +18,7 @@ import { VerifyCard } from "./VerifyCard";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Check, ChevronDown, ChevronRight, FolderOpen, Loader2, MessageSquareReply } from "lucide-react";
 import { isVoiceLine } from "../../shared/live-call";
+import { leftFolder } from "../../shared/group-folder";
 import { fromTeammate } from "../../shared/room-routing";
 import {
   api,
@@ -30,6 +31,7 @@ import {
   type GroupDefaultResponder,
   type Message,
 } from "@/state/store";
+import { roomRows } from "@/state/row-places";
 import type { RoomJoin, TeamBot } from "@/state/store-types";
 import { useOwnerAsks } from "./OwnerAsk";
 import { PlayButton, PlayBar } from "./PlayBar";
@@ -59,7 +61,7 @@ import { AskUserRecord } from "./AskUserRecord";
 import { MemorySaveChip, MemorySaveRun } from "./MemorySaveChip";
 import { PeerMessageBody, commLabel } from "./PeerMessage";
 import { detectChatOptions, laterUserAnswer } from "@/lib/chat-options";
-import { focusComposerOnActivation, shouldFocusComposerOnTranscriptClick } from "@/lib/focus-composer";
+import { focusComposerOnActivation, focusComposerOnSend, shouldFocusComposerOnTranscriptClick } from "@/lib/focus-composer";
 import { Composer } from "./Composer";
 import { ContextCompactionDivider, TaskRecoveryCard } from "./TaskRecoveryCard";
 import { roomRecoveryBusy, roomRecoveryPacket } from "@/lib/task-recovery";
@@ -92,7 +94,7 @@ import { placeJoins } from "@/lib/room-joins";
 import { answerOwnerAsk, groupPictureBase, hostAskEnds, hostLines, hostRoomBase, reactionNames, roomJoins, roomLessons, roomNoticeText, roomOwnerAsks, roomPeople, roomPhotoBase, roomPictureUrl, roomTeamBots, setHostNotice } from "@/lib/team-rooms";
 import { groupActivityRuns, itemMatchesFind, shownRunStep, type LinkedApproval } from "@/lib/activity-runs";
 import { messageVisible, roomTranscriptRows } from "@/lib/room-transcript";
-import { isShownMessage } from "@/lib/shown-message";
+import { isShownMessage, withoutNotices } from "@/lib/shown-message";
 import { roomRetry } from "@/lib/room-retry";
 import { useTranslationAvailable } from "@/lib/room-translate";
 import { ActivityRun } from "./ActivityRun";
@@ -112,19 +114,19 @@ import { useFindCurrentId } from "@/lib/chat-find";
 import { useFocusMessage } from "@/lib/focus-message";
 import { createEarlierWindow, screenImageUrl, useEarlierPage, useForwardWindow, useJumpWindow, useOlderMessages, useThreadMessage } from "@/lib/message-pages";
 import { useOlderOnScroll } from "@/lib/use-older-on-scroll";
-import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptScroll, newestBelowView, onStopFollow, restoreTranscriptScroll, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, wheelLeavesBottom, type TranscriptScroll } from "@/lib/bottom-follow";
+import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, newestBelowView, onStopFollow, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, wheelLeavesBottom, type TranscriptScroll } from "@/lib/bottom-follow";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { CHAT_PEEK_WINDOW_SIZE, ChatPeekPart, peekRows, useChatPeekRows, useChatPeekSettled, useChatPreview } from "@/lib/chat-preview";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { TRANSCRIPT_GAP, useComposerDockPad } from "@/lib/composer-dock";
-import { chatSendOrder, turnPresenceWaiting, withAcceptedMessages, withStreamingMessage } from "@/lib/send-accept";
+import { roomSendOrder, turnPresenceWaiting, withAcceptedMessages, withStreamingMessage } from "@/lib/send-accept";
 import { picturedReplies, useGroupTab } from "@/lib/show-pane";
 import { useI18n } from "@/lib/i18n";
 import { useRoomTurnStage } from "@/lib/room-turn";
 import { useLiveReplies, useLiveReply, useThreadTurn } from "@/lib/thread-stream";
 import { roomStepClock, stepClock } from "@/lib/turn-origin";
 import { liveReply } from "@/lib/turn-stage";
-import { splitAttachedImages } from "@/lib/composer-attachments";
+import { splitAttachedImages, TAPPED } from "@/lib/composer-attachments";
 import { usePresence } from "@/lib/use-presence";
 import {
   TRANSCRIPT_TAIL_SIZE,
@@ -400,6 +402,7 @@ export const Transcript = memo(function Transcript({
             text: target.text,
             replyToId: target.replyToId,
             threadId: target.threadId,
+            pasted: TAPPED,
             onError,
           });
         }
@@ -507,8 +510,9 @@ export const Transcript = memo(function Transcript({
         const copyText = attachedImages?.display ?? said;
         const translateText = user ? copyText : markdownText;
         const translateId = !roomBase ? undefined : user ? (person ? m.roomEntryId : undefined) : `m-${m.id}`;
+        const left = leftFolder(group.tasks?.find((task) => task.threadId === group.threadId), m);
         // the room's pinned folder, else its shared desk, else the writer's own
-        const botFolder = (group.pinnedCwd === undefined ? group.cwd : group.pinnedCwd) ?? memberOf(m.from?.botId)?.cwd ?? memberOf(m.from?.botId)?.workspaceDir;
+        const botFolder = (left !== undefined ? left : group.pinnedCwd === undefined ? group.cwd : group.pinnedCwd) ?? memberOf(m.from?.botId)?.cwd ?? memberOf(m.from?.botId)?.workspaceDir;
         const routineOwner = m.kind === "routine.run" ? memberOf(m.from?.botId) : undefined;
         const routineExecutionThreadId = m.routineRun?.executionThreadId;
         const routineTarget = routineOwner && hasRoutineExecutionTask(routineOwner.tasks, routineExecutionThreadId)
@@ -703,7 +707,7 @@ export const Transcript = memo(function Transcript({
             {!user && m.from && cluster && (
               <ClusterLabel bot={memberOf(m.from.botId)} teamBot={teamBotOf(m.from.botId)} name={m.from.name} color={m.from.color} />
             )}
-            {person && cluster && <PersonLabel name={person.name} />}
+            {person && cluster && <PersonLabel author={person} />}
             {row}
             {m.verdict && <VerdictCard {...m.verdict} />}
             {user && !bare && <Fold open={Boolean(seats)} keep instant={Boolean(seats)}>
@@ -1097,7 +1101,8 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const compactWindow = preview || phone;
   const heldArchive = useGroupArchive(live.id);
   const archive = preview ? null : heldArchive;
-  const group = useMemo(() => (archive ? { ...live, threadId: archive.threadId, messages: archive.messages, workerPermissions: undefined, hasMore: false } : live), [archive, live]);
+  const stored = archive?.messages ?? live.messages;
+  const group = useMemo(() => ({ ...live, ...(archive && { threadId: archive.threadId, workerPermissions: undefined, hasMore: false }), messages: withoutNotices(stored) }), [archive, live, stored]);
   const { t, locale } = useI18n();
   const { state, dispatch, turnOrigin } = useStore();
   const sidebarOnRight = useSidebarSide() === "right";
@@ -1222,13 +1227,14 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const hosted = Boolean(group.hosted);
   const ordered = useMemo(() => {
     // a line that waits for the link draws below the turn, with the held ones
-    const rows = withAcceptedMessages(group.messages, accepted?.filter((entry) => !entry.waiting));
-    return hosted ? { messages: rows, streamBefore: undefined } : chatSendOrder(rows, undefined, turn.replyTurnId);
+    const sends = accepted?.filter((entry) => !entry.waiting);
+    return hosted ? { messages: withAcceptedMessages(group.messages, sends), streamBefore: undefined } : roomSendOrder(group.messages, sends, turn.replyTurnId);
   }, [hosted, group.messages, accepted, turn.replyTurnId]);
   const messages = ordered.messages;
   const presenceSpeaker = speaker ?? groupPresenceResponder(pending, group, members);
-  const jump = useJumpWindow(dispatch, transcriptKey, group.threadId, group.messages, null, state.olderPatches[group.threadId], state.snapshots, state.focusMessage);
-  const shown = useMemo(() => (jump.messages && !hosted ? chatSendOrder(jump.messages).messages : (jump.messages ?? messages)), [hosted, jump.messages, messages]);
+  const jump = useJumpWindow(dispatch, transcriptKey, group.threadId, stored, null, state.olderPatches[group.threadId], state.snapshots, state.focusMessage);
+  const older = state.olderPatches[group.threadId];
+  const shown = useMemo(() => (jump.messages && !hosted ? roomSendOrder(roomRows({ messages: jump.messages, hasMore: true }, older).messages).messages : (jump.messages ?? messages)), [hosted, jump.messages, messages, older]);
   // A choice sent from a search result lands in the live tail, outside the displayed page.
   const questionTranscript = useMemo(() => {
     if (!jump.messages) return shown;
@@ -1277,7 +1283,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     });
   }
   // The window is index-based, so an older page landing on top shifts it.
-  const loadOlder = useOlderMessages(dispatch, group.threadId, group.messages[0]?.id, group.hasMore);
+  const loadOlder = useOlderMessages(dispatch, group.threadId, stored[0]?.id, group.hasMore);
   const revealOlder = useRef(false);
   const head = shown[0]?.id;
   const [windowHead, setWindowHead] = useState(head);
@@ -1290,6 +1296,10 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
       setTranscriptWindow((w) => shiftForPrepend(w, prepended, reveal, reveal ? prepended - earlier.start(prepended, scrollRef.current) : undefined));
     }
   }
+  // a line from another PC can land above the window's last row, which stays mounted
+  const windowEnd = useRef<{ window?: typeof transcriptWindow; id?: string }>({});
+  const end = transcriptWindow.end !== null && windowEnd.current.window === transcriptWindow ? shown.findIndex((message) => message.id === windowEnd.current.id) + 1 : 0;
+  if (end > (transcriptWindow.end ?? 0)) setTranscriptWindow((w) => ({ ...w, end }));
   const {
     visible: windowedMessages,
     hiddenCount,
@@ -1302,6 +1312,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
       : transcriptWindow.start, windowSize, transcriptWindow.end),
     [shown, follow, jump.messages, renders, transcriptWindow, windowSize],
   );
+  useLayoutEffect(() => { windowEnd.current = { window: transcriptWindow, id: windowedMessages.at(-1)?.id }; });
   // SAFETY: hostAskEnds returns the rows it was given, only with an end line's text reworded.
   const windowRows = useMemo(() => (hosted ? hostAskEnds(windowedMessages, group, t, locale) as Message[] : windowedMessages), [hosted, windowedMessages, group, t, locale]);
 
@@ -1434,8 +1445,8 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
       const at = councilRows(rows).folded.get(focus.messageId) ?? focus.messageId;
       return rows.findIndex((message) => message.id === at);
     };
-    const liveIndex = placeOf(group.messages);
-    const list = liveIndex >= 0 ? group.messages : shown;
+    const liveIndex = placeOf(messages);
+    const list = liveIndex >= 0 ? messages : shown;
     const targetIndex = liveIndex >= 0 ? liveIndex : placeOf(shown);
     // older than every loaded page: fetch one window around it
     if (targetIndex < 0) {
@@ -1459,7 +1470,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     setBottomFollow(false);
     if (switching || next !== current) setTranscriptWindow({ key: transcriptKey, ...next, expanded: next.end === null });
     setFocusWindowNonce(focus.nonce);
-  }, [closeJump, endIndex, group.hasMore, group.messages, group.threadId, openJump, setBottomFollow, createWindow, earlier, workers, shown, startIndex, state.focusMessage, transcriptKey, transcriptWindow.end, preview]);
+  }, [closeJump, endIndex, group.hasMore, messages, group.threadId, openJump, setBottomFollow, createWindow, earlier, workers, shown, startIndex, state.focusMessage, transcriptKey, transcriptWindow.end, preview]);
   const focusPaging =
     Boolean(group.hasMore) &&
     state.focusMessage?.threadId === group.threadId &&
@@ -1478,14 +1489,12 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (transcriptWindow.size === undefined || !el || !followRef.current) return;
-    el.scrollTo({ top: el.scrollHeight });
-    previousScrollTop.current = el.scrollTop;
+    previousScrollTop.current = scrollToFollowBottom(el);
   }, [group.id, group.threadId, windowSize, transcriptWindow.size, startIndex]);
   const followTail = useCallback(() => {
     const el = scrollRef.current;
     if (!el || !followRef.current) return;
-    el.scrollTo({ top: el.scrollHeight });
-    previousScrollTop.current = el.scrollTop;
+    previousScrollTop.current = scrollToFollowBottom(el);
   }, []);
   useEffect(followTail, [group.id, messages.length, group.busyBotId, composerDock.pad, followTail]);
 
@@ -1498,12 +1507,13 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     setNewestBelow(newestBelowView(el, contentRef.current ? spaceAfterNewestRow(contentRef.current) : 0));
     setUnderfilled(transcriptUnderfilled(el));
   }, []);
+  const blank = preview && messages.length === 0;
   useEffect(() => {
     const content = contentRef.current;
     if (!content) return;
     const observer = new ResizeObserver(() => {
       const el = scrollRef.current;
-      if (el && followRef.current) el.scrollTo({ top: el.scrollHeight });
+      if (el && followRef.current) scrollToFollowBottom(el);
       // rows settling above the reader move the scroll too; only the reader's own move can reach the end
       if (el) previousScrollTop.current = el.scrollTop;
       measure();
@@ -1513,7 +1523,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     if (scrollRef.current) observer.observe(scrollRef.current);
     return () => observer.disconnect();
     // as in ChatView: a new observer for each task
-  }, [measure, setupPending, transcriptKey]);
+  }, [measure, setupPending, transcriptKey, blank]);
 
   // A plain tail too short to scroll pages older rows in until it fills or the thread runs out.
   // A widening window still to commit is not short of rows.
@@ -1624,7 +1634,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
         )}
       >
         <div className="flex min-w-[4.5rem] flex-1 items-center gap-2">
-          <RoomTitle name={group.name} picture={<RoomPicture key={group.id} src={picture} />} />
+          <RoomTitle name={group.name} picture={<RoomPicture key={group.id} src={picture} />} guests={group.visitors} />
         </div>
         <div data-no-swipe className="flex min-w-0 items-center gap-1.5 max-md:gap-1">
           {showChannelCallControl() && <GroupCallButton group={group} members={members} />}
@@ -1639,7 +1649,10 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
           threadId={group.threadId}
           initialQuery={find.findSeed?.query ?? ""}
           initialMessageId={find.findSeed?.messageId ?? null}
-          onClose={find.closeFind}
+          onClose={() => {
+            find.closeFind();
+            focusComposerOnSend(composerInputRef.current);
+          }}
         />
       )}
 
@@ -1685,6 +1698,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
           }
         }}
         onTouchStart={(e) => {
+          holdFollowForTouch(e.currentTarget, e.nativeEvent, followTail);
           touchY.current = e.touches[0]?.clientY ?? 0;
           reaching.current = false;
           touchTop.current = scrollRef.current?.scrollTop ?? 0;
@@ -1699,7 +1713,8 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
         }}
         onTouchEnd={() => (reaching.current = false)}
         onTouchCancel={() => (reaching.current = false)}
-        onScroll={() => {
+        onScroll={(e) => {
+          isBottomFollowScroll(e.nativeEvent);
           const el = scrollRef.current;
           if (!el) return;
           const scrollTop = el.scrollTop;
@@ -1730,7 +1745,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
           setMenu({ kind: "selection", x: e.clientX, y: e.clientY, opener: e.currentTarget, text: selectedText() });
         }}
       >
-        {preview && messages.length === 0 ? null : setupPending ? (
+        {blank ? null : setupPending ? (
           <div
             className="flex min-h-full w-full items-center px-5 py-8"
             style={{ paddingBottom: TRANSCRIPT_GAP }}

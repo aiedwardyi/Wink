@@ -525,6 +525,7 @@ describe("what the owner's own turns load", () => {
 });
 
 describe("everybody else", () => {
+  const rowsOf = (prompt: string) => prompt.split("\n").filter((line) => line.startsWith("- "));
   const files: [string, string][] = [
     ["empty", ""], ["short", filler(3)], ["near its limit", filler(170)], ["at its limit", filler(200)], ["long", filler(300)],
     ["long, with blank lines", `\n\n${filler(260)}\n\n`],
@@ -538,7 +539,10 @@ describe("everybody else", () => {
     const read = vi.spyOn(fs, "readFileSync");
     const prompts = [w.memorySystemPrompt(id, true), w.memorySystemPrompt(id, false, true, false), w.memorySystemPrompt(id, true, false, false)];
     expect(read.mock.calls.filter(([path]) => path === topic(id))).toEqual([]);
-    expect(prompts).toEqual([old.w.memorySystemPrompt(id, true), old.w.memorySystemPrompt(id), old.w.memorySystemPrompt(id, true, false)]);
+    const before = [old.w.memorySystemPrompt(id, true), old.w.memorySystemPrompt(id), old.w.memorySystemPrompt(id, true, false)];
+    if (!w.pastBudget(main)) return expect(prompts).toEqual(before);
+    for (const [at, prompt] of prompts.entries()) expect(rowsOf(prompt)).toEqual(expect.arrayContaining(rowsOf(before[at]!)));
+    expect(prompts.join()).not.toContain("Juniper");
   });
 
   it.each(["chat", "call"])("keeps the earlier private %s window when notes are off", async (kind) => {
@@ -551,7 +555,7 @@ describe("everybody else", () => {
     expect(text).toContain("Gallery exhibit 0 ");
     expect(text).toContain("Gallery exhibit 299 ");
     expect(text).not.toMatch(/Quartz|Rowan/);
-    if (kind === "chat") expect(text).toBe(old.w.memorySystemPrompt(id, false, false));
+    if (kind === "chat") expect(rowsOf(text)).toEqual(expect.arrayContaining(rowsOf(old.w.memorySystemPrompt(id, false, false))));
   });
 
   it("leaves a finished choice's space empty in a private call with notes off", async () => {

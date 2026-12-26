@@ -90,6 +90,26 @@ it("keeps the folder cleared when Settings Clear lands while the send's folders 
   expect(after.tasks[0].cwd).not.toBe(project);
 }, 60_000);
 
+it("takes no folder from a corrected line's first words", async () => {
+  const project = join(home, "later-project");
+  const bot = (await api("POST", "/api/bots")).body.bot;
+  const chat = `/api/bots/${bot.id}/messages`;
+  await api("PATCH", `/api/bots/${bot.id}`, { modelSelection: { instanceId: "claude", model: "claude-fake" } });
+  const shown = async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((row: any) => row.id === bot.id);
+  const rows = async (): Promise<any[]> => (await api("GET", `/api/threads/${bot.threadId}/messages`)).body.messages;
+  const say = async (path: string, text: string) => {
+    expect((await api("POST", path, { text })).status).toBe(202);
+    await waitFor(async () => !(await shown()).busy && (await rows()).at(-1).role === "bot", `the answer to ${text}`);
+  };
+  await say(chat, `add tests in ${project}`);
+  await say(`${chat}/${(await rows()).findLast((row) => row.role === "user").id}/edit`, "tell me a joke");
+  mkdirSync(project);
+  await say(chat, "another one");
+  expect((await shown()).rememberedProjectCwd).toBeNull();
+  await say(chat, `now add tests in ${project}`);
+  expect((await shown()).rememberedProjectCwd).toBe(project);
+}, 60_000);
+
 it("remembers and pins a folder the send names when no Clear lands", async () => {
   const project = join(home, "named-project");
   mkdirSync(project);

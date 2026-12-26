@@ -59,6 +59,8 @@ const SITES = {
   "server/install-watch.ts": { launches: 1 },
   "server/map-pr.ts": { launches: 1 },
   "server/mcp-bridge.ts": { launches: 2 },
+  // Tailscale's own command, never an AI.
+  "server/page-serve.ts": { launches: 2 },
   "server/procs.ts": { launches: 7 },
   // The installer, what stops it, and the PATH edit: never an AI.
   "server/provider-updates.ts": { launches: 3 },

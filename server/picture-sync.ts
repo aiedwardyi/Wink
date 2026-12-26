@@ -2,12 +2,15 @@
 // into <sync folder>/pictures/<name> once, and pulls that file back only when
 // /api/attachments misses. The ledger is local, so a PC deletes only what it wrote.
 import { createHash } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, unlinkSync, watch, type FSWatcher } from "node:fs";
+import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, unlinkSync, watch, type FSWatcher, type Stats } from "node:fs";
+import { lstat, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { z } from "zod";
 
 import { safeImageMetadata } from "../shared/image-metadata.ts";
 import { attachmentPictureName, markdownPictureTargets, PICTURE_NAME, savedPictureName } from "../shared/markdown-pictures.ts";
+import { isSentByPerson } from "../shared/open-question.ts";
 import { isShownMessage } from "../src/lib/shown-message.ts";
 import { IMAGE_MAX_BYTES, sniffImageMime } from "./attachments.ts";
 import { writeFileAtomic } from "./atomic.ts";
@@ -19,6 +22,8 @@ export const PICTURE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
 const LEDGER_FILE = "picture-sync.json";
 const ATTACHED_IMAGE = /<attached-image\s+path="([^"]*)"\s*\/?>/g;
+const ATTACHED_FILE = /<attached-file\s[^>]*>/g;
+const FILE_NAME = /\s(?:path|preview)="(?:[^"]*[\\/])?([^"\\/]+)"/g;
 
 export interface PictureMessage {
   id?: string;
@@ -138,9 +143,12 @@ function picturesDir(root: string): string | null {
 }
 
 /** A picture never changes under its name, so a shorter file is what a killed copy left. */
-function lacks(dest: string, size: number): boolean {
-  const there = statSync(dest, { throwIfNoEntry: false });
+function isShort(there: Stats | undefined, size: number): boolean {
   return !there || (there.isFile() && there.size < size);
+}
+
+function lacks(dest: string, size: number): boolean {
+  return isShort(statSync(dest, { throwIfNoEntry: false }), size);
 }
 
 /** Whether a picture's bytes run to its own end; a type nothing here knows counts as whole. */
@@ -174,16 +182,24 @@ function replyPictures(message: PictureMessage): Set<string> {
   return names;
 }
 
+/** The names of pictures the person sent to a bot that opens them as files. */
+function filePictures(message: PictureMessage): string[] {
+  if (!isSentByPerson({ role: "", kind: "", ...message })) return [];
+  return [...(message.text ?? "").matchAll(ATTACHED_FILE)]
+    .flatMap(([tag]) => [...tag.matchAll(FILE_NAME)].map((match) => match[1]!))
+    .filter((name) => PICTURE_NAME.test(name));
+}
+
 /** A name with no source still belongs to the row and can become available on a later pass. */
 function localPictures(message: PictureMessage, attachmentsRoot: string): Map<string, string | undefined> {
   const found = new Map<string, string | undefined>();
   if (!isShownMessage(message)) return found;
-  const consider = (name: string, candidate: string, markdown = false) => {
+  const consider = (name: string, candidate: string, checked = false) => {
     if (!PICTURE_NAME.test(name) || found.get(name)) return;
     found.set(name, undefined);
     const file = fileInDir(attachmentsRoot, candidate, name);
     if (!file || file.size === 0 || file.size > PICTURE_MAX_BYTES) return;
-    if (markdown) {
+    if (checked) {
       const header = Buffer.alloc(12);
       try {
         const fd = openSync(file.path, "r");
@@ -204,16 +220,18 @@ function localPictures(message: PictureMessage, attachmentsRoot: string): Map<st
     const name = path.split(/[\\/]/).pop() ?? "";
     if (path) consider(name, path);
   }
-  for (const name of replyPictures(message)) consider(name, join(attachmentsRoot, name), true);
+  for (const name of [...replyPictures(message), ...filePictures(message)]) consider(name, join(attachmentsRoot, name), true);
   return found;
 }
 
 export function hasThreadPictures(message: PictureMessage): boolean {
   return isShownMessage(message) && Boolean(message.image || message.pictures
-    || message.text?.includes("<attached-image") || message.text?.includes("/api/attachments/"));
+    || message.text?.includes("<attached-image") || message.text?.includes("/api/attachments/") || filePictures(message).length);
 }
 
-function tryCopy(root: string, name: string, source: string): "copied" | "kept" | "failed" {
+type Copied = "copied" | "kept" | "failed";
+
+function tryCopy(root: string, name: string, source: string): Copied {
   try {
     const dir = picturesDir(root);
     if (!dir) return "failed";
@@ -223,6 +241,35 @@ function tryCopy(root: string, name: string, source: string): "copied" | "kept" 
   } catch (error) {
     console.warn("picture sync: skipped", name, error);
     return "failed";
+  }
+}
+
+/** localPictures' checks for a picture sent as a file, off the thread that serves the app. A link is no file here. */
+async function sentPicture(attachmentsRoot: string, name: string): Promise<{ path: string; size: number } | null> {
+  const path = join(attachmentsRoot, name);
+  try {
+    const there = await lstat(path);
+    if (!there.isFile() || there.size === 0 || there.size > PICTURE_MAX_BYTES) return null;
+    const file = await open(path, "r");
+    try {
+      const { buffer, bytesRead } = await file.read(Buffer.alloc(12));
+      return sniffImageMime(buffer.subarray(0, bytesRead)) ? { path, size: there.size } : null;
+    } finally {
+      await file.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** A copy off the thread that serves the app, put in place if it is still wanted by then. What a quit cuts short lies under one name, and the next start writes over it. */
+async function copyAside(source: string, dest: string, wanted: () => boolean): Promise<void> {
+  const temp = `${dest}.tmp`;
+  try {
+    await writeFile(temp, await readFile(source), { mode: 0o600, flush: true });
+    if (wanted()) await rename(temp, dest);
+  } finally {
+    await rm(temp, { force: true });
   }
 }
 
@@ -274,7 +321,10 @@ function attachmentRoot(dataDir: string): string | undefined {
 }
 
 function recordCopy(ledger: PictureLedger, root: string, mirror: string, name: string, source: string, now: number): boolean {
-  const result = tryCopy(root, name, source);
+  return noteCopy(ledger, mirror, name, tryCopy(root, name, source), now);
+}
+
+function noteCopy(ledger: PictureLedger, mirror: string, name: string, result: Copied, now: number): boolean {
   if (result === "failed") return false;
   const key = `${mirror}:${name}`;
   if (result === "copied" || ledger.pictures.has(key) || ledger.pictures.has(name)) {
@@ -356,15 +406,81 @@ function mendShortPictures(root: string, mirror: string, attachmentsRoot: string
   return changed;
 }
 
-/** Backfills fresh immutable references and retries rows that still need a picture. */
-export function publishUnsyncedPictures(input: {
+interface UnsyncedPictures {
   folder: string;
   dataDir: string;
   threadIds: readonly string[];
   messagesFor(threadId: string): readonly PictureMessage[];
+  /** The ids of the person's lines with files, newer than `since`. */
+  sentFiles(threadId: string, since: number): Promise<readonly string[]>;
   rowFor(threadId: string, rowId: string): PictureMessage | null | undefined;
+  /** Whether the chat still syncs to this folder. Asked again after every wait. */
+  syncs(threadId: string): boolean;
   now?: number;
-}): void {
+}
+
+/** One more look at chats noted by a version that passed over pictures sent as files. The longest have several hundred thousand lines: a worker finds the rows, and the pictures are copied off this thread. */
+async function lookBack(input: UnsyncedPictures, root: string, attachmentsRoot: string, threadIds: string[], now: number): Promise<void> {
+  const mirror = mirrorKey(root);
+  const looked: string[] = [];
+  const failed: PendingPicture[] = [];
+  // false when sync ended on the way: the older note stays, so a later pass looks again
+  const sendFiles = async (threadId: string): Promise<boolean> => {
+    if (!input.syncs(threadId)) return false;
+    const found = new Map<string, { rowId: string; path: string; size: number }>();
+    for (const rowId of await input.sentFiles(threadId, now - PICTURE_MAX_AGE_MS)) {
+      await setImmediate();
+      if (!input.syncs(threadId)) return false;
+      const row = input.rowFor(threadId, rowId);
+      for (const name of row && isShownMessage(row) ? filePictures(row) : []) {
+        const file = found.has(name) ? null : await sentPicture(attachmentsRoot, name);
+        if (file) found.set(name, { rowId, ...file });
+      }
+    }
+    const dir = found.size && picturesDir(root);
+    if (!dir) return !found.size;
+    const lacking = new Set<string>();
+    for (const [name, { size }] of found) {
+      if (isShort(await stat(join(dir, name)).catch(() => undefined), size)) lacking.add(name);
+    }
+    // noted before the bytes are written, so a quit on the way leaves no picture this PC never deletes
+    const ledger = loadLedger(input.dataDir);
+    for (const name of found.keys()) noteCopy(ledger, mirror, name, lacking.has(name) ? "copied" : "kept", now);
+    saveLedger(input.dataDir, ledger);
+    for (const name of lacking) {
+      const { rowId, path } = found.get(name)!;
+      const wanted = () => input.syncs(threadId) && Boolean(input.rowFor(threadId, rowId));
+      if (!wanted()) continue;
+      try {
+        await copyAside(path, join(dir, name), wanted);
+      } catch (error) {
+        console.warn("picture sync: skipped", name, error);
+        failed.push({ mirror, threadId, rowId, name });
+      }
+    }
+    return input.syncs(threadId);
+  };
+  for (const threadId of threadIds) {
+    try {
+      if (await sendFiles(threadId)) looked.push(threadId);
+    } catch (error) {
+      console.warn("picture sync: skipped thread", threadId, error);
+    }
+  }
+  if (!looked.length && !failed.length) return;
+  const ledger = loadLedger(input.dataDir);
+  for (const threadId of looked) {
+    // a chat deleted meanwhile has no note left
+    if (ledger.scanned.delete(`${mirror}:${threadId}`)) ledger.scanned.add(`${mirror}:files:${threadId}`);
+  }
+  for (const pending of failed) ledger.pending.set(pendingKey(pending), pending);
+  saveLedger(input.dataDir, ledger);
+}
+
+const lookingBack = new Set<string>();
+
+/** Backfills fresh immutable references and retries rows that still need a picture. */
+export async function publishUnsyncedPictures(input: UnsyncedPictures): Promise<void> {
   const now = input.now ?? Date.now();
   const root = syncRoot(input.folder);
   const attachmentsRoot = attachmentRoot(input.dataDir);
@@ -384,8 +500,13 @@ export function publishUnsyncedPictures(input: {
     ledger.pending.delete(key);
     changed = true;
   }
+  const older: string[] = [];
   for (const threadId of threads) {
-    const key = `${mirror}:${threadId}`;
+    if (ledger.scanned.has(`${mirror}:${threadId}`)) {
+      older.push(threadId);
+      continue;
+    }
+    const key = `${mirror}:files:${threadId}`;
     if (!THREAD_KEY.test(threadId) || ledger.scanned.has(key)) continue;
     try {
       publishRows(root, mirror, attachmentsRoot, ledger, threadId, input.messagesFor(threadId), now);
@@ -396,6 +517,14 @@ export function publishUnsyncedPictures(input: {
     }
   }
   if (changed) saveLedger(input.dataDir, ledger);
+  const place = `${mirror}:${attachmentsRoot}`;
+  if (lookingBack.has(place)) return;
+  lookingBack.add(place);
+  try {
+    await lookBack(input, root, attachmentsRoot, older, now);
+  } finally {
+    lookingBack.delete(place);
+  }
 }
 
 /** Copies one pictures/<name> into the local attachments folder. Looks up that name only. */

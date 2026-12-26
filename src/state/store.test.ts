@@ -1811,7 +1811,7 @@ describe("resumeTask settle", () => {
     const resume = store.slice(store.indexOf('case "resumeTask": {'), store.indexOf('case "dismissTaskRecovery":', store.indexOf('case "resumeTask": {')));
     expect(resume).toMatch(/\.then\(\s*\(result\) => settle\(null, result\?\.pending === true\),\s*\(error\) =>/);
     expect(resume).not.toContain(".catch(");
-    expect(resume).toContain("if (pendingTaskResumes.current.get(key) !== settle) return;");
+    expect(resume).toContain("if (pendingTaskResumes.current.get(key) !== click) return;");
   });
 });
 

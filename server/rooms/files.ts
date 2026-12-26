@@ -11,6 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { textDecoders } from "../../shared/file-text.ts";
 import { groupPictureRoom } from "../../shared/group-picture.ts";
+import { isVisitorId } from "../../shared/visitors.ts";
 import { sniffImageMime } from "../attachments.ts";
 import { byteRange } from "../byte-range.ts";
 import { IMMUTABLE_CACHE } from "../compression.ts";
@@ -19,6 +20,7 @@ import { hasTable, makeTable } from "../lazy-table.ts";
 import { RateLimiter } from "../phone-auth.ts";
 import { roomById, RoomError, type RoomFile } from "./db.ts";
 import { holdRoomFiles, roomFilesBusy, roomFilesFolder, roomFilesRoot } from "./files-folder.ts";
+import { picturePixels } from "./picture-size.ts";
 
 export const IMAGE_MAX_BYTES = 100 * 1024 ** 2;
 export const DOCUMENT_MAX_BYTES = 1024 ** 3;
@@ -201,6 +203,10 @@ function cleanName(raw: string | null): string {
   return name || "file";
 }
 
+/** A PDF that is also a script must not land on a desktop as one. */
+const endedAs = (name: string, endings: readonly string[]) =>
+  endings.includes(name.split(".").slice(1).pop()?.toLowerCase() ?? "") ? name : `${name}.${endings[0]}`;
+
 const used = (roomId: string) =>
   (withDb((db) => db.prepare("SELECT COALESCE(SUM(bytes), 0) AS bytes FROM room_files WHERE room_id = ?").get(roomId)) as { bytes: number }).bytes;
 
@@ -211,9 +217,13 @@ export function listRoomFiles(roomId: string, host: string) {
         (SELECT author_name FROM log, json_each(log.files) sent WHERE log.room_id = f.room_id AND json_extract(sent.value, '$.id') = f.id LIMIT 1), f.owner) END AS sender
     FROM room_files f LEFT JOIN people p ON p.room_id = f.room_id AND p.id = f.owner
     WHERE f.room_id = ? ORDER BY f.at DESC, f.rowid DESC
-  `).all(host, roomId));
+  `).all(host, roomId) as Array<{ id: string; name: string; type: string; bytes: number; at: number; owner: string; sender: string }>).filter(({ owner, sender }) => !(isVisitorId(owner) && sender === owner));
   return { files, used: used(roomId), capacity: ROOM_DISK_BYTES, error: roomFilesFolder().error };
 }
+
+/** What guests brought into the room since `after`. */
+export const visitorFileBytes = (roomId: string, after: number): number =>
+  (withDb((db) => db.prepare("SELECT COALESCE(SUM(bytes), 0) AS bytes FROM room_files WHERE room_id = ? AND substr(owner, 1, 8) = 'visitor-' AND at > ?").get(roomId, after)) as { bytes: number }).bytes;
 
 export function roomFilesState(roomId: string) {
   const deleted = withDb((db) => db.prepare("SELECT id FROM room_file_deletions WHERE room_id = ?").all(roomId)) as Array<{ id: string }>;
@@ -290,12 +300,14 @@ export interface Upload {
   media?: boolean;
   /** A person's own pick: a kind the sniffer doesn't know is kept as a plain download instead of refused. */
   any?: boolean;
+  /** The only kinds and size this sender may bring, each kind with the endings its name may have. */
+  only?: { endings: Readonly<Record<string, readonly string[]>>; max: number; pixels: number };
 }
 
 type Received = { ok: true; bytes: number; sha256: string; type: string } | { ok: false; status: number; error: string };
 
 /** Streams the body into `file`, cut at the first byte past a limit. Never buffered whole. */
-function receive(req: Readable, file: string, roomId: string, base: number, counted: { bytes: number }, media: boolean, any: boolean): Promise<Received> {
+function receive(req: Readable, file: string, roomId: string, base: number, counted: { bytes: number }, media: boolean, any: boolean, only: Upload["only"]): Promise<Received> {
   return new Promise((resolve) => {
     const hash = createHash("sha256");
     let head: Buffer[] | null = [];
@@ -342,7 +354,8 @@ function receive(req: Readable, file: string, roomId: string, base: number, coun
       kind = sniff(start);
       text = textCheck(start);
       head = null;
-      if (!media && /^(video|audio)\//.test(kind.type)) return fail(415, REFUSED);
+      if ((!media && /^(video|audio)\//.test(kind.type)) || (only && !Object.hasOwn(only.endings, kind.type))) return fail(415, REFUSED);
+      if (only) kind.max = only.max;
       write(start);
     };
     req.on("data", (chunk: Buffer) => {
@@ -351,7 +364,7 @@ function receive(req: Readable, file: string, roomId: string, base: number, coun
       counted.bytes += chunk.length;
       inflight.set(roomId, (inflight.get(roomId) ?? 0) + chunk.length);
       if (base + inflight.get(roomId)! > ROOM_DISK_BYTES) return fail(507, "this room is out of space for files");
-      if (size > DOCUMENT_MAX_BYTES || (kind && size > kind.max)) return fail(413, tooLarge(kind?.max ?? DOCUMENT_MAX_BYTES));
+      if (size > (only?.max ?? DOCUMENT_MAX_BYTES) || (kind && size > kind.max)) return fail(413, tooLarge(kind?.max ?? DOCUMENT_MAX_BYTES));
       if (head) {
         head.push(chunk);
         if (size < HEAD_BYTES) return;
@@ -419,7 +432,7 @@ export async function copyRoomFile(path: string, roomId: string, upload: Upload)
 async function saveFile(req: Readable, length: number, roomId: string, upload: Upload): Promise<RoomFile> {
   if (upload.uploadId === null || !UPLOAD_ID.test(upload.uploadId)) throw statusError(400, "bad uploadId");
   if (!uploads.take(`${roomId}\n${upload.owner}`)) throw statusError(429, "too many files at once, try again in a few minutes");
-  if (length > DOCUMENT_MAX_BYTES) throw statusError(413, tooLarge(DOCUMENT_MAX_BYTES));
+  if (length > (upload.only?.max ?? DOCUMENT_MAX_BYTES)) throw statusError(413, tooLarge(DOCUMENT_MAX_BYTES));
   const base = used(roomId);
   const free = ROOM_DISK_BYTES - base - (inflight.get(roomId) ?? 0);
   if (free <= 0 || length > free) throw statusError(507, "this room is out of space for files");
@@ -430,7 +443,8 @@ async function saveFile(req: Readable, length: number, roomId: string, upload: U
   let received: Received;
   try {
     await mkdir(dir, { recursive: true, mode: 0o700 });
-    received = await receive(req, temp, roomId, base, counted, upload.media !== false, upload.any === true);
+    received = await receive(req, temp, roomId, base, counted, upload.media !== false, upload.any === true, upload.only);
+    if (received.ok && upload.only && received.type.startsWith("image/") && await picturePixels(temp, received.type) > upload.only.pixels) received = { ok: false, status: 415, error: REFUSED };
   } catch {
     received = { ok: false, status: 500, error: "couldn't save the file" };
   } finally {
@@ -447,7 +461,7 @@ async function saveFile(req: Readable, length: number, roomId: string, upload: U
     if (upload.still && !upload.still()) throw statusError(401, "unauthorized");
     await rename(temp, blob);
     await syncDir(dir);
-    const name = cleanName(upload.name);
+    const name = upload.only ? endedAs(cleanName(upload.name), upload.only.endings[received.type]!) : cleanName(upload.name);
     // Audio-only mp4s often carry the isom brand; the name only picks audio over video, never whether a file is taken.
     const type = received.type === "video/mp4" && /\.m4a$/i.test(name) ? "audio/mp4" : received.type;
     const file: FileRow = { id, owner: upload.owner, name, type, bytes: received.bytes, sha256: received.sha256 };
@@ -493,7 +507,7 @@ async function syncDir(dir: string): Promise<void> {
 }
 
 /** Pictures preview inline; media keeps its type for playback. */
-function fileHeaders(file: RoomFile, preview: boolean): Record<string, string> {
+function fileHeaders(file: RoomFile, preview: boolean, keep: boolean): Record<string, string> {
   const image = file.type.startsWith("image/");
   const media = /^(video|audio)\//.test(file.type);
   const ascii = file.name.replace(/[^\x20-\x7e]|["\\]/g, "_");
@@ -505,12 +519,12 @@ function fileHeaders(file: RoomFile, preview: boolean): Record<string, string> {
     "x-content-sha256": file.sha256,
     "content-security-policy": "default-src 'none'; sandbox",
     // A file id is never reused, so any image preview can paint from cache while the server is still busy booting.
-    "cache-control": preview ? IMMUTABLE_CACHE : "no-store",
+    "cache-control": keep ? IMMUTABLE_CACHE : "no-store",
   };
 }
 
 /** Streams a blob at `path`; false (nothing written) when it can't be opened. */
-export async function sendBlob(req: IncomingMessage, res: ServerResponse, path: string, file: RoomFile, preview: boolean): Promise<boolean> {
+export async function sendBlob(req: IncomingMessage, res: ServerResponse, path: string, file: RoomFile, preview: boolean, keep = preview): Promise<boolean> {
   if (preview && !file.type.startsWith("image/")) return false;
   let handle: FileHandle | undefined;
   try {
@@ -535,7 +549,7 @@ export async function sendBlob(req: IncomingMessage, res: ServerResponse, path: 
   const start = range === "all" ? 0 : range.start;
   const end = range === "all" ? file.bytes - 1 : range.end;
   res.writeHead(range === "all" ? 200 : 206, {
-    ...fileHeaders(file, preview),
+    ...fileHeaders(file, preview, keep),
     "content-length": String(end - start + 1),
     "accept-ranges": "bytes",
     ...(range === "all" ? {} : { "content-range": `bytes ${start}-${end}/${file.bytes}` }),
@@ -549,12 +563,12 @@ export async function sendBlob(req: IncomingMessage, res: ServerResponse, path: 
 
 export const roomFilePath = (roomId: string, id: string) => join(roomDir(roomId), id);
 
-/** The ACL is the caller's; this only resolves an id inside one room. */
-export function serveRoomFile(req: IncomingMessage, res: ServerResponse, roomId: string, id: string, preview: boolean): Promise<boolean> {
+/** The ACL is the caller's; this only resolves an id inside one room. `keep`: the browser may hold the picture for good. */
+export function serveRoomFile(req: IncomingMessage, res: ServerResponse, roomId: string, id: string, preview: boolean, keep = preview): Promise<boolean> {
   const release = holdRoomFiles();
   res.once("close", release);
   const file = roomFile(roomId, id);
-  return file ? sendBlob(req, res, join(roomDir(roomId), file.id), file, preview) : Promise.resolve(false);
+  return file ? sendBlob(req, res, join(roomDir(roomId), file.id), file, preview, keep) : Promise.resolve(false);
 }
 
 // Only the current picture follows a private group into its shared room.

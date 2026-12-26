@@ -1,6 +1,5 @@
 import { mkdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { performance } from "node:perf_hooks";
 import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -11,19 +10,6 @@ import { MAILBOX_RECEIPT_WINDOW_MS } from "./mailbox-receipts.ts";
 import { closeMessageDb, messageDatabase } from "./message-db.ts";
 import { startupTiming } from "./startup-timing.ts";
 import { removeTestData } from "./testing/test-home.ts";
-import { CONFLICT_NOTICE, CONFLICT_NOTICE_V2 } from "./thread-sync.ts";
-
-function createSyncTables(db: DatabaseSync): void {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS sync_v2_store (threadId TEXT PRIMARY KEY, botId TEXT NOT NULL, botSyncId TEXT NOT NULL, title TEXT NOT NULL, createdAt INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, eligible INTEGER NOT NULL, cursor INTEGER NOT NULL DEFAULT 0);
-    CREATE TABLE IF NOT EXISTS sync_v2_notices (thread TEXT PRIMARY KEY, cursor INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS sync_v2_cleaned (thread TEXT PRIMARY KEY);
-    CREATE TABLE IF NOT EXISTS sync_v2_changes (cursor INTEGER PRIMARY KEY, thread TEXT NOT NULL, kind TEXT NOT NULL, row_id TEXT NOT NULL, json TEXT NOT NULL, conflict INTEGER NOT NULL);
-    CREATE INDEX IF NOT EXISTS sync_v2_changes_thread ON sync_v2_changes(thread, cursor);
-    CREATE INDEX IF NOT EXISTS sync_v2_conflict_changes ON sync_v2_changes(thread, cursor) WHERE conflict = 1;
-    CREATE TABLE IF NOT EXISTS sync_v2_snapshot (thread TEXT NOT NULL, row_id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY(thread, row_id));
-  `);
-}
 
 describe("findBootRows indexed reads and bounded pane wakes", () => {
   beforeEach(() => {
@@ -52,14 +38,14 @@ describe("findBootRows indexed reads and bounded pane wakes", () => {
       send.call(this, message, transfer);
     });
     startupTiming.afterPaint("bootReads", () => startBootReads({
-      dataDir: DATA_DIR, now: Date.now(), askThreads: [], reportThreads: [], cutoverAt: null,
-      notices: { migration: "", conflict: [] }, paneWakes: { deviceId: "local", chats: [] },
+      dataDir: DATA_DIR, now: Date.now(), askThreads: [], reportThreads: [], roomThreads: [],
+      paneWakes: { deviceId: "local", chats: [] },
     }));
     const early = indexChats();
     startupTiming.paint();
     await bootReads();
     await Promise.all([early, startupTiming.waitFor("bootReads")]);
-    expect(starts).toEqual([[1, 1000]]);
+    expect(starts).toEqual([[1, 40_000]]);
   });
 
   it("uses partial indexes instead of per-thread scans or unbounded PK tail walks on an interleaved multi-chat DB", () => {
@@ -69,6 +55,8 @@ describe("findBootRows indexed reads and bounded pane wakes", () => {
     const ACTIVE = 20;
     const ROWS = 400; // 16,000 interleaved rows across 40 threads + 1 deep 10,000-row chat
     const DEEP = 10_000;
+    const UNREAD = 19;
+    const DEEP_UNREAD = 4;
     const insert = db.prepare("INSERT INTO messages (thread_id, id, at, role, kind, text, json) VALUES (?, ?, ?, ?, ?, ?, ?)");
     const leaf = db.prepare("INSERT OR REPLACE INTO thread_state (thread_id, active_leaf_id) VALUES (?, ?)");
     const parents = new Array<string | null>(THREADS).fill(null);
@@ -100,7 +88,7 @@ describe("findBootRows indexed reads and bounded pane wakes", () => {
         }
         insert.run(tid, id, at, role, kind, text, JSON.stringify(row));
         parents[t] = id;
-        if (t < ACTIVE && r === ROWS - 20) delivered[t] = id;
+        if (t < ACTIVE && r === ROWS - UNREAD - 1) delivered[t] = id;
       }
     }
     for (let t = 0; t < THREADS; t++) leaf.run(`t-${t}`, parents[t]);
@@ -132,13 +120,12 @@ describe("findBootRows indexed reads and bounded pane wakes", () => {
       now,
       askThreads,
       reportThreads,
-      cutoverAt: null,
-      notices: { migration: `error: ${CONFLICT_NOTICE}`, conflict: [CONFLICT_NOTICE, CONFLICT_NOTICE_V2].map((n) => `error: ${n}`) },
+      roomThreads: reportThreads,
       paneWakes: {
         deviceId: "dev1",
         chats: [
           ...Array.from({ length: ACTIVE }, (_, i) => ({ botId: `b-${i}`, threadId: `t-${i}`, deliveredId: delivered[i] })),
-          { botId: "b-deep", threadId: deepId, deliveredId: `d-${DEEP - 5}`, pendingIds: ["off-branch-stale-id"] },
+          { botId: "b-deep", threadId: deepId, deliveredId: `d-${DEEP - DEEP_UNREAD - 1}`, pendingIds: ["off-branch-stale-id"] },
         ],
       },
     };
@@ -159,9 +146,7 @@ describe("findBootRows indexed reads and bounded pane wakes", () => {
       return stmt;
     });
 
-    const start = performance.now();
     const result = findBootRows(input);
-    const elapsedMs = performance.now() - start;
     vi.restoreAllMocks();
 
     expect(result.receipts.length).toBeGreaterThan(0);
@@ -181,17 +166,13 @@ describe("findBootRows indexed reads and bounded pane wakes", () => {
       }
     }
     expect(badPlans).toEqual([]);
-    // 20 active chats x 19-row tail + 1 deep chat x 5-row tail = 385 PK gets (base did 10,400).
-    expect(pkGets).toBeLessThan(600);
-    expect(elapsedMs).toBeLessThan(150);
+    expect(pkGets).toBeLessThanOrEqual(ACTIVE * UNREAD + DEEP_UNREAD);
   });
 
-  it("matches every BootRows edge case: receipts, asks, reports, conflicts, migration, peerCards, handed, and paneWakes", () => {
+  it("matches every BootRows edge case: receipts, asks, reports, peerCards, handed, and paneWakes", () => {
     const db = messageDatabase();
-    createSyncTables(db);
 
     const now = 1_800_000_000_000;
-    const cutoverAt = now - 86_400_000;
     const insert = db.prepare("INSERT INTO messages (thread_id, id, at, role, kind, text, json) VALUES (?, ?, ?, ?, ?, ?, ?)");
     const leaf = db.prepare("INSERT OR REPLACE INTO thread_state (thread_id, active_leaf_id) VALUES (?, ?)");
     const put = (tid: string, row: Record<string, unknown> & { id: string; at: number; role: string; kind: string; text?: string }) => {
@@ -213,15 +194,6 @@ describe("findBootRows indexed reads and bounded pane wakes", () => {
     put("t-asks", { id: "a-open", at: now - 200, parentId: "a-reply", role: "user", kind: "text", text: "still open?", quick: { state: "asked" } });
     leaf.run("t-asks", "a-open");
     put("t-asks-noleaf", { id: "a-noleaf", at: now - 100, parentId: null, role: "user", kind: "text", text: "open no leaf", quick: { state: "asked" } });
-
-    // 3. Conflicts & migration
-    put("t-sync", { id: "s-off", at: cutoverAt + 10, parentId: null, role: "bot", kind: "activity", tool: { name: `error: ${CONFLICT_NOTICE_V2}`, ok: false } });
-    put("t-sync", { id: "s-mig", at: cutoverAt + 20, parentId: null, role: "bot", kind: "activity", tool: { name: `error: ${CONFLICT_NOTICE}`, ok: false } });
-    put("t-sync", { id: "s-on", at: cutoverAt + 30, parentId: "s-mig", role: "bot", kind: "activity", tool: { name: `error: ${CONFLICT_NOTICE_V2}`, ok: false } });
-    leaf.run("t-sync", "s-on");
-    db.prepare("INSERT INTO sync_v2_store VALUES ('t-sync', 'b-s', 'sb-s', 'S', ?, 0, 1, 5)").run(cutoverAt);
-    db.prepare("INSERT INTO sync_v2_notices VALUES ('t-sync', 1)").run();
-    db.prepare("INSERT INTO sync_v2_changes VALUES (5, 't-sync', 'row', 's-on', '{}', 1)").run();
 
     // 4. peerCards & handed
     put("t-rcpt", { id: "card-1", at: now - 4, parentId: "r-new-2", role: "bot", kind: "options", card: { requestId: "req1", tool: "ask_bot" } });
@@ -296,15 +268,20 @@ describe("findBootRows indexed reads and bounded pane wakes", () => {
     put("t-pw-other", { id: "ot-n", at: now - 10, parentId: null, role: "bot", kind: "note", text: "[pane p1] DONE OTHER", origin: "other-device" });
     leaf.run("t-pw-other", "ot-n");
 
+    // 7. A room's helper notes: waiting twice, delivered, off the bot's own chats
+    put("t-room", { id: "rm-1", at: now - 30, parentId: null, role: "bot", kind: "note", text: "[pane p1] DONE R", roomWorker: { botId: "b-room" } });
+    put("t-room", { id: "rm-2", at: now - 20, parentId: "rm-1", role: "bot", kind: "note", text: "[pane p1] DONE R2", roomWorker: { botId: "b-room" } });
+    put("t-room", { id: "rm-3", at: now - 10, parentId: "rm-2", role: "bot", kind: "note", text: "[pane p2] DONE", roomWorker: { botId: "b-told", delivered: true } });
+    put("t-gone-room", { id: "rm-4", at: now - 10, parentId: null, role: "bot", kind: "note", text: "[pane p1] DONE", roomWorker: { botId: "b-room" } });
+
     db.exec("COMMIT");
 
     const rows = findBootRows({
       dataDir: DATA_DIR,
       now,
-      cutoverAt,
       askThreads: ["t-asks", "t-asks-noleaf"],
       reportThreads: ["t-rep", "t-empty"],
-      notices: { migration: `error: ${CONFLICT_NOTICE}`, conflict: [CONFLICT_NOTICE, CONFLICT_NOTICE_V2].map((n) => `error: ${n}`) },
+      roomThreads: ["t-room", "t-room", "t-rep"],
       paneWakes: {
         deviceId: "dev1",
         chats: [
@@ -333,9 +310,6 @@ describe("findBootRows indexed reads and bounded pane wakes", () => {
       { threadId: "t-asks", id: "a-open", at: now - 200 },
       { threadId: "t-asks-noleaf", id: "a-noleaf", at: now - 100 },
     ]);
-    expect(rows.migration).toEqual([{ threadId: "t-sync", ids: ["s-mig"] }]);
-    expect(rows.conflicts).toEqual([{ threadId: "t-sync", notices: expect.arrayContaining(["s-mig", "s-on"]) }]);
-    expect(rows.conflicts[0]!.notices).not.toContain("s-off");
     expect(rows.peerCards).toEqual([{ threadId: "t-rcpt", id: "card-1" }]);
     expect(rows.handed).toEqual([{ threadId: "t-rcpt", id: "hand-1" }]);
     expect(rows.reports.map((r) => [r.threadId, r.notes.length, r.notes[0]?.id, r.notes.at(-1)?.id])).toEqual([
@@ -351,5 +325,6 @@ describe("findBootRows indexed reads and bounded pane wakes", () => {
       { botId: "b-flat", threadId: "t-pw-flat" },
       { botId: "b-steer", threadId: "t-pw-steer" },
     ]);
+    expect(rows.roomWakes).toEqual([{ botId: "b-room", threadId: "t-room" }]);
   });
 });

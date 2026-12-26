@@ -150,7 +150,7 @@ export function ActivityCard({ waved }: { waved?: { current: boolean } }) {
     const away = (event: Event) => {
       if (!(event.target instanceof Node && grid.current?.contains(event.target))) setTip(null);
     };
-    const scrolled = () => setTip(null);
+    const scrolled = (event: Event) => { if (event.target instanceof Node && event.target.contains(grid.current)) setTip(null); };
     document.addEventListener("pointerdown", away);
     document.addEventListener("scroll", scrolled, true);
     return () => {

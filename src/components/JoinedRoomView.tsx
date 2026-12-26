@@ -1,7 +1,7 @@
 // A room joined on someone else's Wink. Only its lines and files reach this screen.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { hostBotWorks } from "../../shared/bot-sharing";
-import { roomAuthorIsMine } from "../../shared/room-routing";
+import { fromMember, roomAuthorIsMine } from "../../shared/room-routing";
 
 import { request } from "@/lib/api-request";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
@@ -151,7 +151,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
     const local = state.bots.find((candidate) => candidate.id === bot.botId);
     return { ...bot, local, driverKind: roomTurnDriver(local, state.instances) ?? listed?.model?.kind, name: listed?.name ?? "", color: (listed?.color || DEFAULT_MAUS_COLOR) as MausColor, mascotStyle: listed?.mascotStyle, portrait: listed?.portrait };
   });
-  const starter = entries?.findLast(entry => entry.author.kind !== "bot");
+  const starter = entries?.findLast((entry) => fromMember(entry.author));
   const mine = meHost || room?.working?.some(work => work.asker === `person:${me}`) || (starter && roomAuthorIsMine(starter.author, room?.me));
   const stoppable = myTurns.some((bot) => bot.working || bot.waiting) || (mine && (room?.working?.length || room?.waiting?.length || room?.botChain));
   const others = (status === null ? room?.working ?? [] : []).flatMap((work, at, all) => {
@@ -260,7 +260,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
     <main data-team-room="joined" data-team-room-phase={phase ?? "gone"} data-scene={scene} className="relative flex h-full min-w-0 flex-1 flex-col bg-app">
       {scene && <ChatScene scene={scene} skin={skin} working={working} threadId={base} hidden={hidden} sendRef={sceneSend} />}
       <div className={cn("flex min-h-[3.25rem] items-center justify-between px-5 py-3", sidebarOnRight ? DRAWER_HEADER_RIGHT : DRAWER_HEADER_LEFT)}>
-        <RoomTitle name={name} picture={<RoomPicture src={picture} retry={room?.link} />} disabled={!room?.state} />
+        <RoomTitle name={name} picture={<RoomPicture src={picture} retry={room?.link} />} guests={room?.state?.visitors} disabled={!room?.state} />
         {room && joined && (
           <div data-no-swipe className="flex shrink-0 items-center gap-1">
             <ShowPaneButton threadId={joinedSelection(roomId)} workers={workers} />
@@ -322,6 +322,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
             <TeamRoomComposer
               key={roomId}
               name={name}
+              guests={Boolean(room?.state?.visitors)}
               base={base}
               draftId={draftId}
               people={composerPeople}

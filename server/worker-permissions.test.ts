@@ -8,6 +8,7 @@ import * as runs from "../src/lib/worker-runs.ts";
 import { listedRuns, listedSessionId, rosterChip, workerProjection, workerRuns } from "../src/lib/worker-runs.ts";
 import { chatListPage, coldPageBefore } from "./cold-thread.ts";
 import { DATA_DIR } from "./config.ts";
+import { lateWorkerStatus } from "./late-worker-status.ts";
 import { receiveMailboxPost } from "./mailbox-delivery.ts";
 import { createMailboxReceipts } from "./mailbox-receipts.ts";
 import { mailboxGrant, permissionGrant } from "./mailbox.ts";
@@ -797,6 +798,28 @@ it("reads thousands of hidden worker notes once while Show earlier loads page af
   }
 });
 
+it("reads a long chat's helper history and requests a few rows at a time", async () => {
+  const id = "small-reads";
+  const rows = [start, ...Array.from({ length: 300 }, (_, i) => requested(i)), ...Array.from({ length: 300 }, (_, i) => ({ ...reported(i), at: 400 + i }))];
+  replaceThread(id, rows.map((row, i) => (i ? { ...row, parentId: rows[i - 1]!.id } : row)), rows.at(-1)!.id);
+  // SAFETY: only the argument list all() takes is passed on.
+  const all = StatementSync.prototype.all as (...args: unknown[]) => Array<Record<string, never>>;
+  let most = 0;
+  vi.spyOn(StatementSync.prototype, "all").mockImplementation(function (this: StatementSync, ...args: unknown[]) {
+    const found = all.apply(this, args);
+    most = Math.max(most, found.length);
+    return found;
+  });
+  try {
+    const found = await lateWorkerStatus([id], (threadId) => storedHead(threadId) ?? null, 200);
+    expect(found.get(id)?.open).toEqual([]);
+    expect(most).toBeGreaterThan(0);
+    expect(most).toBeLessThanOrEqual(8);
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
 it("reuses the worker history for pages on the same unchanged branch", () => {
   const id = "busy-pages";
   replaceThread(id, [start, ask, close], close.id);
@@ -868,7 +891,8 @@ it("announces only the pick a synced page ends on, in a chat and in a group", ()
   expect(seen.splice(0)).toEqual(told);
   expect(store.activeLeaf(bot.threadId)).toBe("b");
   rooms.apply(group.id, group.threadId, page);
-  expect(seen.splice(0)).toEqual(told);
+  // an open group is put in order at its pick, so every line comes first
+  expect(seen.splice(0)).toEqual([...told.filter(([type]) => type !== "pick"), ["pick", "b"]]);
   // a chat whose pick was cleared has no branch to show
   store.applySyncChanges(bot.id, bot.threadId, [{ ...picked("b"), value: null }]);
   expect(seen).toEqual([]);

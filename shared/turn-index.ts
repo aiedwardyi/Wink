@@ -20,15 +20,16 @@ export function turnMedia(text: string): number {
 
 const ENTITY = new Map([["quot", "\""], ["lt", "<"], ["gt", ">"], ["amp", "&"]]);
 
+/** A message as people read it: no tags, a file by its name. */
+export const withoutTags = (text: string): string => saidWords(text)
+  .replace(/<\/?pasted-text[^>]*>/g, " ")
+  .replace(/<attached-image\s[^>]*>/g, " ")
+  .replace(/<attached-file\s+path="([^"]*)"[^>]*>/g, (tag, path: string) =>
+    ` ${(/\sname="([^"]*)"/.exec(tag)?.[1] ?? path.split(/[\\/]/).pop() ?? "").replace(/&(quot|lt|gt|amp);/g, (_, name: string) => ENTITY.get(name)!)} `);
+
 /** One line of a turn, cut at a word with an ellipsis once it outgrows a card row. */
 export function turnWords(text: string): string {
-  const line = saidWords(text)
-    .replace(/<\/?pasted-text[^>]*>/g, " ")
-    .replace(/<attached-image\s[^>]*>/g, " ")
-    .replace(/<attached-file\s+path="([^"]*)"[^>]*>/g, (tag, path: string) =>
-      ` ${(/\sname="([^"]*)"/.exec(tag)?.[1] ?? path.split(/[\\/]/).pop() ?? "").replace(/&(quot|lt|gt|amp);/g, (_, name: string) => ENTITY.get(name)!)} `)
-    .replace(/\s+/g, " ")
-    .trim();
+  const line = withoutTags(text).replace(/\s+/g, " ").trim();
   let units = 0;
   let at = 0;
   for (const char of line) {

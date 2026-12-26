@@ -2,6 +2,7 @@
 // delegation, steer, takeover, wake, ask and context modules run; index.ts's
 // wiring is copied below and pinned to its source.
 import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ASK_BOT_TIMEOUT_MS, waitForPeerReply, type AskReply } from "./ask-bot.ts";
@@ -17,8 +18,10 @@ import {
   findDelegationReceipt,
   finishDelegatedTurn,
   queueDelegation,
+  updateReceipt,
   type DelegatedTurn,
 } from "./delegations.ts";
+import type { LimitWait } from "./limit-wait-store.ts";
 import { hasUnreadReplyWake } from "./mail.ts";
 import { NoteSteerer, steerUntilTaken } from "./note-steer.ts";
 import { paneWakeEnabled, PaneWakeScheduler, PANE_WAKE_DEBOUNCE_MS, wakeNoteWaiting } from "./pane-wake.ts";
@@ -29,6 +32,7 @@ import { _resetSteerQueue } from "./steer-queue.ts";
 import { Store, type BotRecord, type GroupRecord, type Message } from "./store.ts";
 import { buildResumeFallback } from "./turn-context.ts";
 import { ownTurnReply } from "./turn-reply.ts";
+import { evalSlice, sliceBetween } from "./testing/source-slice.ts";
 import { removeTestData } from "./testing/test-home.ts";
 
 // server/testing/setup.ts moves HOME to a throwaway dir; never touch the real ~/.orbit
@@ -269,8 +273,8 @@ describe("worker notes while a bot answers a bot", () => {
       "  holds: hasPeerWatch,",
       "    return steerUntilTaken(adapter, threadId, text, () => peerInputJoined(threadId));",
       "  const holdNotes = hasPeerWatch(threadId) ? (messages: Message[]) => holdWorkerNotes(messages, skipTranscript, task.paneNotesDeliveredId ?? undefined, task.paneNotesPendingIds) : undefined;",
-      "  const messagesBeforeSummary = taskRows(store.activePath(threadId));\n  holdNotes?.(messagesBeforeSummary);\n",
-      "  const activeMessages = deferSummary || usePlannedContext ? messagesBeforeSummary : store.activePath(threadId);\n  holdNotes?.(activeMessages);\n",
+      "  let messagesBeforeSummary = taskRows(chat.path());\n  holdNotes?.(messagesBeforeSummary);\n",
+      "  const activeMessages = deferSummary || usePlannedContext ? messagesBeforeSummary : chat.path();\n  holdNotes?.(activeMessages);\n",
       "skipTranscript.add(message.id);\n            holdNotes?.(messages);\n            const refreshedNotes = planNotes(messages);",
       "        return paneDeliveries.dispatch(bot.id, threadId, deliveryIds, () => {",
       "  watched.reply.release();\n  settlePeerUserReplies(threadId);\n  return finishDelegatedTurn(commsBus, { ...watched, engine: watched.reply.engine }, ok, reply, failureName);",
@@ -508,6 +512,20 @@ describe("worker notes while a bot answers a bot", () => {
     say(wink.threadId, ANSWER);
     complete(wink.threadId);
     await expectOneWake(wink.threadId, "release gate ready");
+  });
+
+  it.each([false, true])("keeps the words of a job whose plan is spent, unless a note joined it (joined: %s)", async (joined) => {
+    const taskId = await handoff();
+    await drain(1);
+    begin(wink.threadId, QUESTION, pokkey);
+    updateReceipt(taskId, { state: "running" });
+    say(wink.threadId, ANSWER);
+    if (joined) peerInputJoined(wink.threadId);
+    const code = ts.transpileModule(sliceBetween(index, "function keepLateJob(", "\n/** The reset came", "server/index.ts"), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+    const keepLateJob = evalSlice<(row: Pick<LimitWait, "state" | "origin" | "threadId" | "expiresAt">) => void>({ findDelegationReceipt, updateReceipt, delegationWatch }, `${code}\nreturn keepLateJob;`, "server/peer-note-hold.test.ts");
+    const until = Date.now() + 60_000;
+    keepLateJob({ state: "waiting", origin: { peerTaskId: taskId }, threadId: wink.threadId, expiresAt: until });
+    expect(findDelegationReceipt(taskId)?.late).toEqual(joined ? undefined : { until, said: ANSWER });
   });
 
   describe("an ask that outlives its wait", () => {

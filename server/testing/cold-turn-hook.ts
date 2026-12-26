@@ -1,9 +1,10 @@
 // Preloaded with --import into a harness boot: each Claude sendTurn unloads its chat and starts the chat's background
 // load, so the turn runs while Map would still be loading the chat; a COLD_TURN_GATES/unload file holding a thread id
 // does the same at once. The load's page reads wait for a COLD_TURN_GATES/<threadId> file. COLD_TURN_LOG gets a line
-// for each whole read of a chat while its load waits, each started and settled turn and each load that lands. A
+// for each whole read of a chat while its load waits, each started and settled turn, each load that lands and each request. A
 // COLD_TURN_GATES/paint file paints the app, as its first open does, and the log gets a line once the after-paint warm has run.
 import { appendFileSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { Server, type IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 
@@ -72,6 +73,12 @@ Store.prototype.adopt = function (this: Store, threadId, read) {
   const landing = loading.has(threadId) && !this.loaded(threadId);
   adopt.call(this, threadId, read);
   if (landing) write({ landed: threadId, rows: read.messages.length });
+};
+
+const emit = Server.prototype.emit;
+Server.prototype.emit = function (this: Server, name: string, ...rest: unknown[]) {
+  if (name === "request") write({ asked: (rest[0] as IncomingMessage).url });
+  return emit.call(this, name, ...rest);
 };
 
 const create = ClaudeDriver.create.bind(ClaudeDriver);

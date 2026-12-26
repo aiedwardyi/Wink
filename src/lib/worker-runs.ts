@@ -8,6 +8,7 @@ export type { WorkerShownState, WorkerState } from "./worker-state.ts";
 type WorkerMessage = Pick<Message, "id" | "at" | "role" | "kind" | "text" | "from" | "roomWorker" | "workerScript" | "helperId" | "workerPermission" | "workerSessionId" | "verify" | "roomEcho" | "parentId" | "queuedReport" | "workerPermissionSettled"> & {
   workerSessionMatch?: "inferred" | "ambiguous";
   remoteWorker?: boolean;
+  workerPc?: string;
   workerLaunch?: WorkerMessage;
   workerActivity?: Message["workerActivity"];
 };
@@ -671,6 +672,7 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
       run.helperId ??= message.helperId;
       if (message.workerScript !== undefined) run.script = message.workerScript;
       if (message.remoteWorker) run.remote = true;
+      run.pc = message.workerPc ?? run.pc;
       run.activity = message.workerActivity;
       if (resumedAt !== undefined) {
         run.messageIds.push(message.id);
@@ -701,6 +703,7 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
     run.helperId ??= previous?.helperId;
     if (waiting) run.permission = true;
     if (message.remoteWorker && sessionId) run.remote = true;
+    run.pc ??= message.workerPc;
     if (run.remote || !previous?.remote) run.activity ??= previous?.activity;
     if (note.permission && sessionId === null) run.ambiguous = true;
     run.messageIds.push(message.id);

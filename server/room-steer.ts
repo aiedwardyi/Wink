@@ -1,5 +1,6 @@
 // A busy room's plain send joins the working member's turn, the same steer a 1:1 send makes.
 import { scanQuestion } from "../shared/open-question.ts";
+import { fromVisitor } from "../shared/room-routing.ts";
 import { closedAskNotes } from "./ask-user.ts";
 import { adoptHumanRoot } from "./comms-root.ts";
 import type { ProviderInstance } from "./contracts.ts";
@@ -42,7 +43,8 @@ export async function steerRoomSend(
   pasted?: Message["pasted"],
 ): Promise<Message | null> {
   const busy = group.busyBotId ? store.bot(group.busyBotId) : null;
-  if (!busy) return null;
+  // the guest's words reach a bot only with a turn of its own
+  if (!busy || fromVisitor(replyTo)) return null;
   const threadId = group.threadId;
   /** Where a bot's running turn listens, if it can take a line. */
   const slotOf = (botId: string, busyBotId = store.group(group.id)?.busyBotId) => {
@@ -63,7 +65,8 @@ export async function steerRoomSend(
   const adapter = instanceForBot?.(only, slot)?.adapter;
   if (!steersSend(adapter, true, false)) return null;
   const said = answersCard ? linkedAnswerText(path, path.length, answersCard, text) : text;
-  const prompt = [...closedAskNotes(path, said, undefined, only.id), promptWithReply(said, replyTo && rowsFor(only.id, [replyTo], path)[0], userName(), true)].join("\n\n");
+  const notes = closedAskNotes(path, said, undefined, only.id);
+  const prompt = [...notes, promptWithReply(said, replyTo && rowsFor(only.id, [replyTo], path)[0], userName(), true)].join("\n\n");
   let dropped = false;
   let took = adapter?.capabilities.steerConsumed !== true;
   let row: Message | undefined;
@@ -82,10 +85,11 @@ export async function steerRoomSend(
     const marks = { steered: true, pasted, answersCard, actedAt, waited, sendSeq, sentAfterId, mentionIds, askedBy: choiceAskerId } as const;
     row = current.hosted
       ? hostSend(current as HostedGroup, text, replyTo, sendId, roomFiles, marks).message
-      : store.appendMessage(threadId, { role: "user", kind: "text", text, replyToId: replyTo?.id, sendId, ...marks });
+      : store.appendMessage(threadId, { role: "user", kind: "text", text, replyToId: replyTo?.id, sendId, ...marks, takenBy: only.id });
     adopt();
     return row;
   };
+  turnRegistry.joins(slot, { text, pasted, replyToId: replyTo?.id }, notes);
   const steered = await adapter.steer(slot, prompt, (read) => {
     dropped = !read;
     took = read;

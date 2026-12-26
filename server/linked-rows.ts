@@ -13,7 +13,7 @@ export function linkish(text: string): boolean {
   return LINK_MARKS.some((mark) => lower.includes(mark));
 }
 
-const linked = (message: Message): LinkedMessage => ({ id: message.id, role: message.role, text: message.text, fromBotId: message.from?.botId, author: message.author, webhook: webhookWork(message) || undefined });
+const linked = (message: Message): LinkedMessage => ({ id: message.id, at: message.at, replyTurnId: message.replyTurnId, role: message.role, text: message.text, fromBotId: message.from?.botId, author: message.author, webhook: webhookWork(message) || undefined });
 
 function* fromThread(messages: readonly Message[]): Iterable<LinkedMessage> {
   for (const message of messages) yield linked(message);
@@ -60,7 +60,7 @@ export function linkedRows(store: Pick<Store, "loaded" | "messagesFor" | "onChan
     if (hit) return hit.rows;
     // no stored rows: the store imports a legacy file on read
     if (store.loaded(threadId) || storedHead(threadId) === undefined) return fromThread(store.messagesFor(threadId));
-    const rows = linkRows(threadId).map((row) => ({ id: row.id, role: row.role, text: row.text, fromBotId: row.fromBotId ?? undefined, author: row.author, webhook: row.webhook }));
+    const rows = linkRows(threadId).map((row) => ({ id: row.id, at: row.at, replyTurnId: row.replyTurnId ?? undefined, role: row.role, text: row.text, fromBotId: row.fromBotId ?? undefined, author: row.author, webhook: row.webhook }));
     const chars = rows.reduce((sum, row) => sum + row.text.length, 0);
     if (chars > MEMO_CHARS) return rows;
     memo.set(threadId, { rows, chars });

@@ -64,7 +64,6 @@ it("carries recorded files to the other PC on V1 sync", () => {
       running: () => false,
       adopt: (_botId, file) => void threads.set(file.task.threadId, { title: file.task.title, createdAt: file.task.createdAt, messages: structuredClone(file.messages), activeLeafId: file.activeLeafId }),
       remove: () => {},
-      conflicted: () => {},
       now: () => 1_700_000_000_500,
     };
     return self;

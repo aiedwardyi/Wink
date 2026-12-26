@@ -421,7 +421,8 @@ describe("actionable chat notices", () => {
   it("keeps Details and explicit Retry after dismissal, without hiding a new limit", async () => {
     const limit = { engineId: "claude", usageLimit: { resetsAt: null, ownerDeviceId: "here" } };
     const current = failed(error("first", limit));
-    const { host, show } = await render(current, [ready, codex]);
+    const answered = vi.fn<typeof fetch>(async (_url, init) => init?.method === "POST" ? Response.json({}) : new Promise<Response>(() => {}));
+    const { host, show } = await render(current, [ready, codex], answered);
     await dismiss(host);
     expect(notice(host)).toBeNull();
     expect(host.querySelector("[data-orbit-transcript] details [data-engine-details-body]")?.textContent).toBe("Provider detail");
@@ -439,6 +440,22 @@ describe("actionable chat notices", () => {
     expect(writes().filter(([url]) => String(url).includes("/messages/"))).toEqual([
       ["/api/bots/a/messages/q/edit", expect.objectContaining({ method: "POST", body: JSON.stringify({ text: "Hi" }) })],
     ]);
+  });
+
+  it("sends a Retry once while it is on its way, and again when the link it went out on is lost", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    let edits = 0;
+    const request = vi.fn<typeof fetch>(async url => String(url).endsWith("/messages/q/edit") && edits++ ? Response.json({}) : new Promise<Response>(() => {}));
+    const current = failed(error("limit", { engineId: "claude", usageLimit: { resetsAt: null } }));
+    const { host, dispatch } = await render(current, [ready, codex], request);
+    const retry = () => act(async () => [...notice(host)!.querySelectorAll("button")].find(b => b.textContent === "Retry")!.click());
+    await retry();
+    await retry();
+    expect(edits).toBe(1);
+    await act(async () => vi.advanceTimersByTime(60_000));
+    await act(async () => dispatch({ type: "connected", value: true }));
+    await retry();
+    expect(edits).toBe(2);
   });
 
   it("uses the failed turn's AI through a switch, never a guess from the error words", async () => {
@@ -598,9 +615,13 @@ describe("ChatView Gemini key card", () => {
     expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("/api/instances?refresh=1"))).toBe(true);
   });
 
-  it("docks the key form after a restart while the chat's last line is the refused key", async () => {
-    const refused: Bot = { ...keyBot(true), messages: [...keyBot(true).messages, {
-      id: "refused", at: Date.UTC(2026, 10, 17, 8), role: "bot", kind: "activity",
+  it.each<[string, Message[], boolean]>([
+    ["reruns the question", [], true],
+    ["leaves an older question alone after an alarm", [{ id: "alarm", at: Date.UTC(2026, 10, 17, 7, 30), role: "bot", kind: "routine.run",
+      routineRun: { runId: "run", routineId: "oven", routineName: "Oven", status: "failed", startedAt: Date.UTC(2026, 10, 17, 7, 30) } }], false],
+  ])("docks the key form after a restart while the chat's last line is the refused key, and %s", async (_label, alarm, reruns) => {
+    const refused: Bot = { ...keyBot(true), messages: [...keyBot(true).messages, ...alarm, {
+      id: "refused", at: Date.UTC(2026, 10, 17, 8), role: "bot", kind: "activity", turnStart: alarm.length ? "alarm" : "typed",
       tool: { name: "error: Google did not accept the saved Gemini API key.", ok: false, signIn: true },
     }] };
     // a fresh instance after restart reads the saved key as signed in
@@ -623,7 +644,7 @@ describe("ChatView Gemini key card", () => {
     });
     const press = vi.spyOn(stats, "trackButton");
     await act(async () => [...view.host.querySelectorAll<HTMLButtonElement>("[data-gemini-key] button")].find((button) => /Save/.test(button.textContent!))!.click());
-    expect(fetch.mock.calls.some(([url, init]) => String(url).endsWith("/api/bots/a/messages/q/edit") && init?.body === JSON.stringify({ text: "Hi" }))).toBe(true);
+    expect(fetch.mock.calls.some(([url, init]) => String(url).endsWith("/api/bots/a/messages/q/edit") && init?.body === JSON.stringify({ text: "Hi" }))).toBe(reruns);
     // The key card's Save automatically reruns the question. Nobody clicked Retry.
     expect(press.mock.calls.map(([name]) => name)).not.toContain("retry");
   });

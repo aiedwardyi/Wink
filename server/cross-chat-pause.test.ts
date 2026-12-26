@@ -2,6 +2,33 @@ import { describe, expect, it } from "vitest";
 
 import { createCrossChatPause, isPauseInstruction } from "./cross-chat-pause.ts";
 
+// a stop word that a bot is asked about or asked to build with is no stop
+const STOPS = `취소 | 취소! | 취소요 | 취소ㅋㅋ 그냥 내가 할게 | 취소취소!! 잘못 눌렀어 | 잠깐 취소 | 아니 취소해 | 취소해줘 | 취소해 주세요 | 취소하자
+  | 취소할게요 제가 착각했어요 | 취소 좀 해줘 | 취소했으면 좋겠어 | 취소 그거 안 해도 돼 | 중단 | 중단해 줄래? | 중단하고 기다려 | 중단하는 게 좋겠어요
+  | 중단해도 돼 이제 필요 없어졌어 | 중단 바랍니다 | 중단 그거 지우지 마 | 보류 | 보류하자 | 보류합시다 내일 다시 얘기해요 | 일단 보류 급한 거 아니야
+  | 보류 내일 다시 얘기하자 | 보류하도록 해 | 그만 | 그만해 | 그만둬 | 그만 보내줘 | 그만 좀 고쳐 | 그만하라고 했잖아 | 멈춰 제발 | 멈춰 줄 수 있어?
+  | 멈춰 있어 내가 부를 때까지 | 멈추자 | 멈추시면 됩니다
+  | 멈춰 줬으면 해 | 취소하는 걸로 할게요 | 그만해도 되요 이거면 충분해요 | 그만좀 보내 | 취소, 잘못 눌렀어 | 일시정지 | 일시 정지 10분만 | 일시정지 전화하고 올게 | 일시정지 가능할까요? | 일시정지시켜
+  | 일시 정지하고 있어 | stop the deploy | stop the deploy when you see this | stop it from deleting my files! | pause the upload | pause the run when possible
+  | cancel it please | cancel the run if it's still going | abort the migration
+  | 중단해 주셨으면 좋겠습니다 | 멈춰 주셨으면 합니다 | 보류해 주셨으면 해요 | 취소해 주셨으면 고맙겠습니다 | 그만해 주셨음 좋겠어요 | 멈춰 줬음 해 | 중단해 주셨으면...
+  | 중단시켜 주셨으면 합니다 | 중단했으면 합니다 | 취소했음 좋겠어요 | 중단하면 좋겠습니다 | 하던 일은 잠시 후에 볼게요. 중단하시면 감사하겠습니다 | 중단하면 안 될까요? | 취소하면 안 돼? | 멈춰 주신 다음 기다려 주세요 | 보류하기 바랍니다
+  | 멈추기로 하죠 | 중단하는 쪽으로 부탁드려요 | 멈추라고요 | 그만하자고요 | 멈춰 달라고 했잖아 | 취소해 달라고요 | 취소하려고요 | 중단하려고 합니다 | 중단 가능하실까요?
+  | 중단 요청드립니다 | 취소 처리해 주세요 | 취소 할 수 있을까요? | 바로 취소 | 당장 멈춰 주세요 | 전부 중단해 주세요 | 그만해 주실래요 | 일단 멈춰 줄 수 있을까요`.split(/\s+\|\s+/);
+const ORDERS = `취소 버튼 색을 바꿔줘 | 취소 버튼이 너무 커 | 취소버튼 색 바꿔줘 | 취소한 주문이 몇 개야? | 취소된 예약 보여줘 | 취소하는 방법 알려줘 | 취소하면 환불돼?
+  | 취소해야 할 구독 보여줘 | 취소해 둔 주문 다시 살려줘 | 취소해 달라는 메일이 왔어 | 취소해줘서 고마워 | 취소 안 해도 돼 | 취소 하지 마 | 취소선 그어줘
+  | 취소가 안 돼 | 취소 하루 전에 알려줘 | 중단 없이 계속해 | 중단된 작업 이어서 해줘 | 중단하기 전에 저장해줘 | 중단 사유 적는 칸 만들어줘 | 보류 중인 주문을 보여줘
+  | 보류 건은 내일 처리해줘 | 보류 해제해줘 | 보류랑 대기는 뭐가 달라? | 그만둔 직원 목록 만들어줘 | 그만큼만 더 해줘 | 그만 보기 눌러도 팝업이 또 떠
+  | 그만 물어보고 알아서 해줘 | 그만하라고 할 때까지 계속 만들어줘 | 멈추면 알림 보내줘 | 멈추는 버튼 추가해줘 | 멈추지 않게 해줘 | 멈추더니 저장한 게 다 날아갔어 | 그만두고 싶다는 직원이랑 면담 잡아줘
+  | 멈춰 있는 서버 다시 켜줘
+  | 멈춰 버렸어 앱이 | 멈춰도 배경음악은 계속 나오게 해줄래 | 멈춤 버튼 추가해줘 | 일시정지 아이콘 바꿔줘 | 일시정지 풀어 | 일시정지한 노래 다시 틀어줘
+  | 일시정지 화면에 남은 시간도 보여줘 | 일시정지가 안 먹혀 아이폰에서만 | stop the timer when I click | stop button needs a red border | pause button does nothing on my phone
+  | pause the video when the tab is hidden | pause between slides is too long | pause() returns undefined | pause option would be nice
+  | cancel button is too big | cancel the request when the page closes
+  | 취소해 주셨으면 환불되나요? | 취소해 주셨던 예약 다시 잡아줘 | 취소하면 좋은 점이 뭐야? | 취소하기로 한 예약 보여줘 | 취소해 달라고 메일 써줘 | 취소하려고 하는데 어디를 눌러?
+  | 취소 요청 목록 보여줘 | 취소 요청드리려면 어디로 메일 보내? | 취소 처리된 주문 보여줘 | 취소 처리하는 방법 알려줘 | 바로 취소 버튼 만들어줘 | 전부 취소된 주문이야?
+  | abort signal is never passed on | abort the upload if the file is bigger than 10mb | hold music is too loud`.split(/\s+\|\s+/);
+
 describe("isPauseInstruction", () => {
   it.each([
     "pause",
@@ -87,6 +114,14 @@ describe("isPauseInstruction", () => {
     "Pause. Actually run it now.",
     "pause " + "x".repeat(300),
   ])("ignores non-pause message: %s", (text) => {
+    expect(isPauseInstruction(text)).toBe(false);
+  });
+
+  it.each(STOPS)("hears a stop: %s", (text) => {
+    expect(isPauseInstruction(text)).toBe(true);
+  });
+
+  it.each(ORDERS)("hears an order, not a stop: %s", (text) => {
     expect(isPauseInstruction(text)).toBe(false);
   });
 });

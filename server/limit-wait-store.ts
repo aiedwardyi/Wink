@@ -18,7 +18,10 @@ const rowSchema = z.object({
   createdAt: z.number(), refusedAt: z.number().optional(), expiresAt: z.number(), resetsAt: z.number().nullable(), nextCheckAt: z.number(),
   probe: z.number().int().nonnegative(), attempts: z.number().int().nonnegative(), weekly: z.boolean(),
   requiredWindows: z.array(z.string()), state: z.enum(["waiting", "dispatching", "manual"]),
-  origin: z.object({ userMessageId: z.string().optional(), unattended: z.boolean().optional(), webhook: z.boolean().optional(), unshared: z.boolean().optional(), keepGoingWake: z.boolean().optional(), paneNoteWake: z.boolean().optional(), webReader: z.boolean().optional(), routineRunId: z.string().optional(), automationSource: z.enum(["schedule", "manual", "webhook"]).optional(), roomLimitId: z.string().optional() }),
+  origin: z.object({ userMessageId: z.string().optional(), turnLineId: z.string().optional(), unattended: z.boolean().optional(), webhook: z.boolean().optional(), unshared: z.boolean().optional(), keepGoingWake: z.boolean().optional(), paneNoteWake: z.boolean().optional(), webReader: z.boolean().optional(), routineRunId: z.string().optional(), automationSource: z.enum(["schedule", "manual", "webhook"]).optional(), roomLimitId: z.string().optional(),
+    // A teammate's job goes on under the limits it started with.
+    peerTaskId: z.string().optional(), commsDepth: z.number().optional(), commsRoot: z.string().nullable().optional(), commsAsk: z.boolean().optional(), ownerChats: z.boolean().optional(),
+    peerForum: z.object({ scope: z.enum(["private", "room", "guest", "closed"]).optional(), sourceThreadId: z.string().optional(), readOnly: z.boolean().optional() }).optional() }),
 });
 const fileSchema = z.object({ v: z.literal(1), rows: z.array(rowSchema) });
 export type LimitWait = z.infer<typeof rowSchema>;

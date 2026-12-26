@@ -47,7 +47,7 @@ export function replyDestinations(bus: CommsBus, receipt: DelegationReceipt, sta
     add(sourceId, hasReply ? "reply" : "status", row);
   }
   if (channel && channel.threadId !== sourceId) {
-    add(channel.threadId, "reply", { ...row, kind: hasReply ? "text" : "activity", from: { botId: receipt.toBotId, name: receipt.toBotName, color: comm.withColor }, tool: hasReply ? undefined : row.tool, comm: { ...comm, peer: hasReply ? "reply" : undefined } });
+    add(channel.threadId, hasReply ? "reply" : "status", { ...row, kind: hasReply ? "text" : "activity", from: { botId: receipt.toBotId, name: receipt.toBotName, color: comm.withColor }, tool: hasReply ? undefined : row.tool, comm: { ...comm, peer: hasReply ? "reply" : undefined } });
   }
   if (room && sender && sourceId !== sender.threadId) {
     add(sender.threadId, "chip", { role: "bot", kind: "activity", tool: { name: `@${receipt.toBotName} finished a task in ${room.name}`, ok: success }, comm: { ...comm, groupId: room.id } });
@@ -59,11 +59,11 @@ export function publishPeerReply(bus: CommsBus, receipt: DelegationReceipt, repa
   for (const destination of receipt.publish ?? []) {
     if (!destination.row) continue;
     if (!bus.store.botByThread(destination.threadId) && !bus.store.groupByThread(destination.threadId)) continue;
-    const existing = bus.store.messagesFor(destination.threadId).find((row) => row.comm?.mailKey === destination.mailKey);
+    const existing = bus.store.mailRow(destination.threadId, destination.mailKey);
     const row = existing && destination.row.comm?.peer !== "reply"
-      ? bus.store.patchMessage(destination.threadId, existing.id, destination.row)!
+      ? bus.store.patchRow(destination.threadId, existing.id, { ...destination.row, comm: { ...destination.row.comm!, asked: existing.comm?.asked } })!
       : bus.store.appendMessage(destination.threadId, destination.row);
-    if (repair && row.comm?.wake) bus.store.patchMessage(destination.threadId, row.id, { comm: { ...row.comm, wake: undefined }, origin: undefined });
+    if (repair && row.comm?.wake) bus.store.patchRow(destination.threadId, row.id, { comm: { ...row.comm, wake: undefined }, origin: undefined });
     destination.rowId = row.id;
     const room = bus.store.groupByThread(destination.threadId);
     if (room?.dm) linkRoomEntry(bus.store, room, row);
@@ -79,7 +79,7 @@ export function wakeForPeerReply(bus: CommsBus, receipt: DelegationReceipt): voi
   if (!question && (sender.busy || bus.senderBusy?.(sender.id, receipt.sourceThreadId))) return;
   const home = receipt.publish?.find((destination) => destination.threadId === receipt.sourceThreadId && destination.row?.comm?.peer === "reply");
   if (!home || !bus.store.taskByThread(sender.id, home.threadId) || bus.store.groupByThread(home.threadId)) return;
-  const row = bus.store.messagesFor(home.threadId).find((row) => row.comm?.mailKey === home.mailKey);
+  const row = bus.store.mailRow(home.threadId, home.mailKey);
   if (!row && home.row?.comm?.wake) bus.replyUnwoken?.(sender.id, "reply post failed");
   if (!row || row.comm?.read) return;
   registerReplyWake(row);

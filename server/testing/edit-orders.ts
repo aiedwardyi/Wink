@@ -2,8 +2,6 @@ import { expect } from "vitest";
 
 import { copy, edits, HIGH, LOW, meet, MIDDLE, says, texts, twoPc, types, type TwoPc } from "./two-pcs.ts";
 
-const T = Date.parse("2026-12-24T10:00:00Z");
-
 /** Every way to mix the steps of two PCs, each in its own order. */
 const mixesOf = (home: number, laptop: number): string[] => home && laptop
   ? [...mixesOf(home - 1, laptop).map((rest) => "H" + rest), ...mixesOf(home, laptop - 1).map((rest) => "L" + rest)] : ["H".repeat(home) + "L".repeat(laptop)];
@@ -14,14 +12,14 @@ export async function life(steps: string, sent: number, arrival: number[]): Prom
   const pcs = [twoPc("home", LOW), twoPc("laptop", HIGH), twoPc("third", MIDDLE)].slice(0, arrival.length);
   const [home, laptop] = pcs as [TwoPc, TwoPc];
   await Promise.all(pcs.map((pc) => pc.call("still").then(() => pc.call("poll"))));
-  await types(home, "Start", T);
+  await types(home, "Start");
   await meet(...pcs);
-  const old = await types(laptop, "Old ticket", T + 10);
-  await says(laptop, "Old answer", T + 20);
+  const old = await types(laptop, "Old ticket");
+  await says(laptop, "Old answer");
   await meet(...pcs);
   const todo = {
-    H: [() => types(home, "Keep ticket", Date.now()), () => says(home, "Kept", Date.now())],
-    L: [() => edits(laptop, old, "New ticket"), () => says(laptop, "New answer", Date.now())],
+    H: [() => types(home, "Keep ticket"), () => says(home, "Kept")],
+    L: [() => edits(laptop, old, "New ticket"), () => says(laptop, "New answer")],
   };
   // the laptop left it for the edit after it had seen all of it
   let dropped = false;
@@ -45,7 +43,8 @@ export async function life(steps: string, sent: number, arrival: number[]): Prom
     const story = [steps, sent, arrival.join(""), rows.join(", ")].join(" | ");
     expect(place.slice(0, 2), story).toEqual([-1, -1]);
     expect([place[2]! > 0, place[3]! - place[2]!], story).toEqual([true, 1]);
-    if (!dropped) expect([place[4]! > 0, place[5]! - place[4]!], story).toEqual([true, 1]);
+    if (dropped) expect(place.slice(4), story).toEqual([-1, -1]);
+    else expect([place[4]! > 0, place[5]! - place[4]!], story).toEqual([true, 1]);
     expect(rows, story).toEqual(texts(await home.snapshot()));
   }
   await Promise.all(pcs.map((pc) => pc.close()));

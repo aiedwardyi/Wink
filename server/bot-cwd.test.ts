@@ -20,6 +20,10 @@ describe("validateBotCwd", () => {
     expect(validateBotCwd("   ")).toEqual({ ok: true, cwd: null });
   });
 
+  it.each(['""', "''", "' '", ' "  " '])("refuses %j, which names no folder, instead of clearing it", (input) => {
+    expect(validateBotCwd(input)).toEqual({ ok: false, code: "NOT_ABSOLUTE", error: expect.stringMatching(/absolute/) });
+  });
+
   it("expands a leading ~ to the home folder", () => {
     // compare against homedir() itself: a Windows home like C:\Users\RUNNER~1
     // legitimately contains "~", so "no ~ in the output" is not a valid check

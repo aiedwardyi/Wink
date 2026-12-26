@@ -43,6 +43,8 @@ const { closeJoinedDb } = await import("../rooms/joined.ts");
 afterEach(() => {
   closeMessageDb();
   closeJoinedDb();
+  // the next test's page would save a change this one left without an answer
+  Reflect.get(globalThis, "window")?.localStorage?.removeItem?.("omb-waiting-changes");
 });
 
 afterAll(() => {

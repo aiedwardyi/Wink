@@ -25,7 +25,6 @@ import {
   modelIndexToday,
   modelShapes,
   paretoFrontier,
-  runsFree,
   scoredIndexes,
   winkCatalog,
   type ChartProvider,
@@ -33,7 +32,7 @@ import {
 } from "@/lib/model-index";
 import { MODEL_INDEX_SOURCES, type ModelIndexKey, type ModelPrice } from "../../shared/model-index-data.ts";
 import "./ModelIndexSection.css";
-import { alignLabel, BADGE, chartModels, effortRadius, effortSegments, FREE_ROOM, freeNote, nearestEffort, plotCost, spreadEfforts, type ChartSelection, type Segment, type Spot } from "./ModelIndexPlot";
+import { alignLabel, BADGE, chartModels, effortRadius, effortSegments, FREE_ROOM, nearestEffort, plotCost, spreadEfforts, type ChartSelection, type Segment, type Spot } from "./ModelIndexPlot";
 import { ChartDetails, PhoneBadge, PROVIDER_NAME, PhoneChart, crosses, useFontLoads, PhoneRanked, PhoneSwitch, PhoneTabs, ProviderChips, bestValue, rankModels, seriesStyle } from "./ModelIndexPhone";
 import { Segmented } from "./Segmented";
 
@@ -482,7 +481,7 @@ function Scatter({
   const labels = placeLabels(
     [...badgeAt]
       .sort((a, b) => b.score - a.score)
-      .map((point) => ({ id: point.model, text: shortLabel(point.label) + (full ? "" : freeNote(point.model, t)), anchors: [drawn(point.key)] })),
+      .map((point) => ({ id: point.model, text: shortLabel(point.label), anchors: [drawn(point.key)] })),
     [
       ...visible.map((point) => {
         const spot = drawn(point.key);
@@ -769,7 +768,6 @@ function Scatter({
                 }}
               >
                 {shortLabel(mark.label)}
-                {!full && runsFree(mark.model) && <tspan className="fill-ink-secondary">{freeNote(mark.model, t)}</tspan>}
               </text>
             </g>
           );
@@ -881,7 +879,7 @@ export function ModelIndexSection() {
       .replace(/ /g, "\u00a0");
   // A promo price shows the coming one with its start date; each part stays on one line.
   const basePriceText = (price?: ModelPrice) =>
-    !price ? t("modelIndex.free") : price.next
+    !price ? t("model.free") : price.next
       ? t("modelIndex.price.next", {
           now: formatPrice(price).replace(/ /g, "\u00a0"),
           next: formatPrice(price.next).replace(/ /g, "\u00a0"),
@@ -1195,7 +1193,7 @@ export function ModelIndexSection() {
                 )}
                 <div className="mt-1 flex justify-between gap-3 tabular-nums">
                   <span className="text-ink-secondary">{t(index === "cost" ? "modelIndex.tooltip.blended" : "modelIndex.tooltip.runCost", { unit: costUnit })}</span>
-                  <span className="text-ink">{index === "cost" ? (hovered.score ? formatUsd(hovered.score) : t("model.free")) : hovered.cost ? formatCost(hovered.cost) : hovered.cost === 0 ? t("modelIndex.free") : "-"}</span>
+                  <span className="text-ink">{index === "cost" ? (hovered.score ? formatUsd(hovered.score) : t("model.free")) : hovered.cost ? formatCost(hovered.cost) : hovered.cost === 0 ? t("model.free") : "-"}</span>
                 </div>
                 {index !== "cost" && (
                   <>

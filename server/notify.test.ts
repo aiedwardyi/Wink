@@ -23,7 +23,7 @@ describe("buildNotification", () => {
     });
     expect(buildNotification("question", bot, "thread-1", "which branch?")?.title).toBe("Scout has a question");
     expect(buildNotification("done", bot, "thread-1", "pushed the branch")?.title).toBe("Scout finished");
-    expect(buildNotification("routine-failed", bot, "thread-1", "boom")?.title).toBe("Scout's routine failed");
+    expect(buildNotification("routine-failed", bot, "thread-1", "boom")?.title).toBe("Scout's alarm failed");
   });
 
   it("stays silent for a bot whose notifications are off", () => {

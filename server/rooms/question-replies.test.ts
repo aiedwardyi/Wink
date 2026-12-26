@@ -7,13 +7,14 @@ import { expect, it, vi } from "vitest";
 import { createGroupRoutes } from "../group-routes.ts";
 import { RoomTurnDeadline, RoomTurnStallRegistry, roomTurnTimeoutMessage } from "../room-turn-timeout.ts";
 import { ownTurnReply } from "../turn-reply.ts";
-import { TurnRegistry } from "../turn-registry.ts";
+import { onlyTyped, TurnRegistry, unreadLines } from "../turn-registry.ts";
 import { replayUnits } from "../context-compaction.ts";
 import { messageDatabase } from "../message-db.ts";
 import { RepeatDetector, repeatCall } from "../repeat-detector.ts";
 import { Store } from "../store.ts";
 import { councilView, type CouncilVerdict } from "../../shared/council.ts";
 import { councilQuestion, RoomReplies, taggedQuestion, type RoomReply, type ShortAnswer } from "./question-replies.ts";
+import { countRows } from "../testing/count-rows.ts";
 import { ownLineDeps } from "../testing/own-lines.ts";
 
 function deferred() {
@@ -70,6 +71,17 @@ it.each([false, true])("runs independent responders against one snapshot, shared
   expect(saved.map(row => row.text).sort()).toEqual(bots.map(bot => bot.name));
   expect(saved.every(row => row.turnLineId === line.id)).toBe(true);
   expect(new Set(saved.map(row => row.roomReplyId)).size).toBe(2);
+});
+
+it("still answers for the bot that waits when the group moves to a new folder", async () => {
+  const { replies, group, bots, line, store } = fixture();
+  const started: string[] = [];
+  await replies.run(group, line, bots, () => ["work"], () => false, async run => {
+    started.push(run.bot.name);
+    store.patchGroup(group.id, { cwd: "C:/moved" });
+    run.finish();
+  });
+  expect(started).toEqual(["Bot0", "Bot1"]);
 });
 
 it("isolates duplicate driver request IDs, Stop, timeout, reconnect and late completions", async () => {
@@ -165,7 +177,7 @@ it.each(["stop", "timeout", "timeout during insert failure"])("saves both stream
         ...ownLineDeps({ store }),
         post: undefined, turn: undefined, spoken: new Set(), asked: undefined, guest: false, restBack, workspace: "room",
         webhook: false, unshared: false, session: undefined, member, vote: member.snapshot, sharing: [], ownTurn: { from: { botId: member.bot.id }, ask: false }, group, slot: member.slot, bot: member.bot, store, groupId: group.id, turnRegistry,
-        cardContinuation: undefined, dispatchedInstructionId: line.id,
+        cardContinuation: undefined, dispatchedInstructionId: line.id, answering: line.id, riders: [], roomNotes: [], onlyTyped, unreadLines, history: [],
         bus: { subscribe(fn: (event: object) => void) { listeners.add(fn); return () => listeners.delete(fn); } },
         instance, providerReload: {
           started(slot: string) { captured.set(slot, member.bot.id); return instance; }, settled: noop,
@@ -183,7 +195,7 @@ it.each(["stop", "timeout", "timeout during insert failure"])("saves both stream
         epoch: 0, currentTurnEpoch: () => 0, turnKey: member.bot.id, isCancelled: () => false,
         selection: { instanceId: "fake" }, paneOwners: { settled: noop }, workerTurns: { capture: noop, settled: noop }, works: true, access: {},
         pendingInterruptThreads: { started: noop, bind: noop }, cwd: undefined, turnCwdByThread: new Map(),
-        wordlessReply: { dispatched: noop }, guestTurnInput: (input: object) => input,
+        wordlessReply: { dispatched: noop }, guestTurnInput: (input: object) => input, fitRoom: ({ text }: { text: string }) => ({ text }), catalogWindow: 200_000, roomLines: [], roomRecord: null,
         topics: "", voteInstruction: "Vote", detailedRepliesEnabled: () => true, roomSystem: "", isUnattended: () => false,
         integrations: {}, memberTurnSelection: noop, bindInterruptedTurn: noop, askPrs: { closing: noop },
         closes: { ids: [] }, roomMail: [], markMailRead: noop, roomContext: "", stampShownAsks: noop,
@@ -276,10 +288,11 @@ it("attempts each bot once despite setup exceptions and rechecks membership", as
 });
 
 /** Several bots asked at once: `says` holds each bot's short answer by name. */
-function council(says: Record<string, ShortAnswer | Promise<ShortAnswer>>, text = "@Bot0 @Bot1 Train or bus?") {
+function council(says: Record<string, ShortAnswer | Promise<ShortAnswer>>, text = "@Bot0 @Bot1 Train or bus?", older = 0) {
   const count = Object.keys(says).length;
   const base = fixture(count);
   const { store, bots, group, thread, roots, replies } = base;
+  for (let n = 0; n < older; n++) store.appendMessage(thread, { role: "bot", kind: "text", text: `Row ${n}` });
   const line = store.appendMessage(thread, { role: "user", kind: "text", text, council: { seats: bots.map(({ id: botId, name }) => ({ botId, name })) } });
   const over: string[] = [];
   const judged: string[][] = [];
@@ -571,6 +584,19 @@ it("leaves a seat the start asks again open", async () => {
   void cut.run();
   const store = new Store(() => ({ instanceId: "fake", model: "fake" }));
   new RoomReplies(store, vi.fn()).closeCut(() => [cut.bots[0]!.id]);
+  expect(store.row(cut.thread, cut.line.id)!.council!.ends).toEqual({ [cut.bots[1]!.id]: "stopped" });
+});
+
+it("reads a long group only from the question on when it closes a cut card", async () => {
+  const cut = council({ Bot0: says("Train"), Bot1: new Promise<ShortAnswer>(() => {}) }, undefined, 300);
+  void cut.run();
+  await vi.waitFor(() => expect(cut.states()).toEqual(["in", "asked"]));
+  const store = new Store(() => ({ instanceId: "fake", model: "fake" }));
+  const replies = new RoomReplies(store, vi.fn());
+  const read = countRows();
+  replies.closeCut(() => []);
+  vi.restoreAllMocks();
+  expect(read.rows).toBeLessThan(100);
   expect(store.row(cut.thread, cut.line.id)!.council!.ends).toEqual({ [cut.bots[1]!.id]: "stopped" });
 });
 

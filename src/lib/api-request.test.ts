@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { api } from "../state/store";
-import { askReadsAgain } from "./api-request";
+import { askReadsAgain, once } from "./api-request";
 import { applyLocale } from "./i18n";
 import { orderedReads } from "./ordered-reads";
 
@@ -55,6 +55,19 @@ it("keeps route errors and cancellations intact", async () => {
   await expect(api("/api/bots")).rejects.toBe(cancelled);
 });
 
+it.each(["POST", "GET"])("ends a %s cancelled while its answer arrives, whatever the reason", async (method) => {
+  const cancel = new AbortController();
+  vi.stubGlobal("fetch", vi.fn(async (_path: string, init: RequestInit) => new Response(new ReadableStream({
+    start(body) {
+      body.enqueue(new TextEncoder().encode('{"ok"'));
+      init.signal!.addEventListener("abort", () => body.error(init.signal!.reason));
+    },
+  }))));
+  const answer = api("/api/bots", { method, signal: cancel.signal }, () => setTimeout(() => cancel.abort(reason)));
+  const reason = new TypeError("the link is gone");
+  await expect(answer).rejects.toBe(reason);
+});
+
 it("reaches curated fallbacks while keeping the network line", async () => {
   const { fallbackError, ConnectionError } = await import("./error-text");
   expect(fallbackError(new Error("invalid profile internals"), "Couldn't save your profile.")).toBe("Couldn't save your profile.");
@@ -100,4 +113,32 @@ it("never sends a write twice, nor a read its caller gave up", async () => {
   await expect(read).rejects.toThrow();
   askReadsAgain();
   expect(page.sent).toEqual(["/api/write", "/api/read"]);
+});
+
+it("lets a press go out again once the link it went out on is lost, and then once more only", async () => {
+  const answers: (() => void)[] = [];
+  const start = vi.fn(() => new Promise<void>((resolve) => { answers.push(resolve); }));
+  const lost = once("retry", start);
+  void once("retry", start);
+  expect(start).toHaveBeenCalledTimes(1);
+  askReadsAgain();
+  void once("retry", start);
+  expect(start).toHaveBeenCalledTimes(2);
+  answers[0]();
+  await lost;
+  void once("retry", start);
+  expect(start).toHaveBeenCalledTimes(2);
+});
+
+it("gives a lost press that fails late the answer of the one made again", async () => {
+  const ends: { resolve: (value: string) => void; reject: (error: Error) => void }[] = [];
+  const start = () => new Promise<string>((resolve, reject) => { ends.push({ resolve, reject }); });
+  const lost = once("again", start);
+  askReadsAgain();
+  const again = once("again", start);
+  ends[0]!.reject(new Error("too late"));
+  await expect(Promise.race([lost.catch(() => "failed"), new Promise((resolve) => setTimeout(resolve, 0, "waits"))])).resolves.toBe("waits");
+  ends[1]!.resolve("done");
+  await expect(lost).resolves.toBe("done");
+  await expect(again).resolves.toBe("done");
 });

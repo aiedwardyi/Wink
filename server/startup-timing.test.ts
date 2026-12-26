@@ -142,6 +142,41 @@ describe("startup timing", () => {
     expect(JSON.parse(write.mock.calls[0][0].slice(8))).toMatchObject({ paintTimeout: 1 });
   });
 
+  it.each(["ends", "fails"])("holds the fallback until the chat list being read %s, whatever list comes after it", async (how) => {
+    vi.useFakeTimers();
+    const work = vi.fn(async () => {});
+    const startup = createStartupTiming({ write: vi.fn() });
+    startup.afterPaint("accounts", work);
+    startup.serving();
+    let end!: () => void;
+    const list = startup.listing(new Promise<string>((resolve, reject) => { end = () => how === "ends" ? resolve("rows") : reject(new Error("no rows")); }));
+    await vi.advanceTimersByTimeAsync(6_000);
+    void startup.listing(new Promise(() => {}));
+    expect(work).not.toHaveBeenCalled();
+    end();
+    await (how === "ends" ? expect(list).resolves.toBe("rows") : expect(list).rejects.toThrow("no rows"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(work).toHaveBeenCalledOnce();
+  });
+
+  it.each(["one that never ends", "one after the other"])("does the put-off work in the end when chat lists keep being read: %s", async (lists) => {
+    vi.useFakeTimers();
+    const work = vi.fn(async () => {});
+    const startup = createStartupTiming({ write: vi.fn() });
+    startup.afterPaint("accounts", work);
+    startup.serving();
+    let end = () => {};
+    for (let second = 0; second < 10; second++) {
+      if (!second || lists === "one after the other") {
+        const last = end;
+        void startup.listing(new Promise<void>((resolve) => { end = resolve; }));
+        last();
+      }
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    expect(work).toHaveBeenCalledOnce();
+  });
+
   it("keeps failed recovery observable and releases its waiters", async () => {
     const write = vi.fn();
     const log = vi.spyOn(console, "error").mockImplementation(() => {});

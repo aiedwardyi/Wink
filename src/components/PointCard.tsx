@@ -16,12 +16,13 @@ function Face({ target, size }: { target: PointTarget; size: number }) {
 }
 
 const Row = memo(function Row({ text, question, streaming, whole, icon }: PointRow & { icon?: string }) {
+  const { t } = useI18n();
   return (
     <div data-orbit-message={question ? "user" : "bot"} className={question ? "flex items-center justify-end gap-2" : "flex"}>
       {icon && <img className="point-icon" src={icon} alt="" />}
       <div data-orbit-message-body className="min-w-0 max-w-full">
         <MessageSurface user={Boolean(question)}>
-          {question ? text : (
+          {question ? text || t("pointAsk.screenshot") : (
             <MessageBoundary fallbackText={text}>
               <ChatMarkdown text={text} streaming={streaming} whole={whole} localLinks={false} reply />
             </MessageBoundary>
@@ -40,15 +41,17 @@ export function PointCard({ target }: { target: PointTarget }) {
   const pinned = useRef(true);
   const asking = useRef(false);
   const composing = useRef(false);
-  const outgoing = useRef("");
+  const outgoing = useRef<{ text: string }>(undefined);
   const before = useRef<Keyframe | null>(null);
   const [draft, setDraft] = useState("");
   const [icon, setIcon] = useState<string>();
   const [error, setError] = useState<"captureError" | "sendError">();
-  const [pending, setPending] = useState("");
+  const [pending, setPending] = useState<{ text: string }>();
   const [chat, setChat] = useState<PointChat>({ type: "chat", rows: [] });
-  const expanded = Boolean(pending || chat.rows.length);
-  const blocked = Boolean(pending || !draft.trim() || error === "captureError");
+  // Only the first question carries the screenshot, so only it can go without words.
+  const first = !chat.rows.length;
+  const expanded = Boolean(pending || !first);
+  const blocked = Boolean(pending || (!first && !draft.trim()) || error === "captureError");
 
   function resize() {
     const { offsetWidth: width, offsetHeight: height } = panel.current!;
@@ -71,15 +74,15 @@ export function PointCard({ target }: { target: PointTarget }) {
       } else if (update.type === "chat") {
         setChat(update);
       } else if (update.type === "accepted") {
-        const text = outgoing.current.trim();
-        outgoing.current = "";
-        setPending("");
+        const text = outgoing.current!.text.trim();
+        outgoing.current = undefined;
+        setPending(undefined);
         setChat(prev => ({ ...prev, rows: [...prev.rows, { id: update.sendId, question: true, text }] }));
       } else {
         setError(update.type);
-        if (outgoing.current) setDraft(outgoing.current);
-        outgoing.current = "";
-        setPending("");
+        if (outgoing.current) setDraft(outgoing.current.text);
+        outgoing.current = undefined;
+        setPending(undefined);
       }
     });
     const observer = new ResizeObserver(() => {
@@ -148,8 +151,8 @@ export function PointCard({ target }: { target: PointTarget }) {
       before.current = { width, height, padding, borderRadius, backgroundColor };
     }
     pinned.current = true;
-    outgoing.current = draft;
-    setPending(draft);
+    outgoing.current = { text: draft };
+    setPending(outgoing.current);
     setDraft("");
     setError(undefined);
     window.point.submit(draft.trim());
@@ -180,7 +183,7 @@ export function PointCard({ target }: { target: PointTarget }) {
           >
             <div className="flex min-h-full flex-col justify-end gap-3">
               {chat.rows.map((row, i) => <Row key={row.id} {...row} icon={!i ? icon : undefined} />)}
-              {pending && <Row id="pending" text={pending.trim()} question icon={!chat.rows.length ? icon : undefined} />}
+              {pending && <Row id="pending" text={pending.text.trim()} question icon={first ? icon : undefined} />}
               {working && <TurnPresence visible avatar={<Face target={target} size={28} />} label={working} />}
             </div>
           </div>

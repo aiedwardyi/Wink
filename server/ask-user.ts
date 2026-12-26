@@ -311,10 +311,7 @@ export function settledAsk(messages: readonly Message[], messageId: string, path
 }
 
 export function cardPrompt(path: readonly Message[], asked: Message | undefined, text: string): string {
-  if (!asked) return text;
-  if (path.findLast((row) => row.id === asked.id)) return linkedAnswerText(path, path.length, asked.id, text);
-  const prefix = answerPrefix(asked);
-  return text.startsWith(prefix) ? text : prefix + text;
+  return asked ? linkedAnswerText(path, path.length, asked.id, text, () => asked) : text;
 }
 
 /** The bot's notes on the person's message: an older ask_user card it closed unanswered, or every card still open, `elsewhere` those of its other chats. No `closerId`: a steer not yet in `messages`. */
@@ -378,7 +375,7 @@ export function skippedQuestion(before: readonly Message[], next: Message): Mess
 
 /** Files a question card a newer one followed unanswered on its thread's asks list, and closes it once answered; a line taken back takes the questions filed from it along. `update` saves what `change` returns; null saves nothing. */
 export function watchSkippedQuestions(
-  store: Pick<Store, "onChange" | "activePath" | "importingSync">,
+  store: Pick<Store, "onChange" | "activePath" | "activeLeaf" | "findLastOnPath" | "openCards" | "importingSync">,
   update: (threadId: string, change: (book: AskBook | undefined) => SavedAsks | null) => void,
   now = Date.now,
 ): void {
@@ -390,14 +387,20 @@ export function watchSkippedQuestions(
     }
     if (store.importingSync) return;
     if (change.type === "message" && !change.imported && isAskUserCard(change.message)) {
-      const path = store.activePath(change.threadId);
-      const card = skippedQuestion(path.at(-1)?.id === change.message.id ? path.slice(0, -1) : path, change.message)?.card;
+      const open = store.openCards(change.threadId, change.message.parentId);
+      const path = open ? [] : store.activePath(change.threadId);
+      const card = (open ? open.at(-1) : skippedQuestion(path.at(-1)?.id === change.message.id ? path.slice(0, -1) : path, change.message))?.card;
       if (card) update(change.threadId, (book) => addQuestionAsk(book, card.subtitle, card.options ?? [], now()));
     } else if (change.type === "message" && !change.imported && isSentByPerson(change.message)) {
       // a typed answer leaves no patch; only a thread with a filed question pays for the walk
       update(change.threadId, (book) => {
         const asks = book?.asks;
         if (!asks?.some((ask) => ask.kind === "question" && isOpenAsk(ask))) return null;
+        const left = store.openCards(change.threadId, change.message.id)?.map((card) => card.id);
+        if (left) {
+          const closed = store.openCards(change.threadId, change.message.parentId)?.find((card) => !left.includes(card.id));
+          return closed ? answered(book, answerQuestionAsk(asks, closed.card!.subtitle, closed.at, now())) : null;
+        }
         const path = store.activePath(change.threadId);
         for (const [card, state] of askStates(path.at(-1)?.id === change.message.id ? path : [...path, change.message])) {
           if (state.state === "answered" && state.by?.id === change.message.id) return answered(book, answerQuestionAsk(asks, card.card!.subtitle, card.at, now()));
@@ -410,6 +413,8 @@ export function watchSkippedQuestions(
       update(change.threadId, (book) => answered(book, answerQuestionAsk(book?.asks, card!.subtitle, at, now())));
     } else if (change.type === "message.patch" && !change.imported && takenBack(change.message)) {
       const line = change.message;
+      const open = store.openCards(change.threadId, store.activeLeaf(change.threadId));
+      if (open?.every((card) => card.id === store.findLastOnPath(change.threadId, isAskUserCard)?.id)) return;
       const path = store.activePath(change.threadId);
       const states = askStates(path);
       const newest = path.findLast(isAskUserCard);

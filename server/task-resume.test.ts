@@ -4,9 +4,12 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { wasTyped } from "../shared/live-call.ts";
 import * as recovery from "./task-recovery-flush.ts";
+import { pathSince } from "./bot-chat-routes.ts";
 import { startQueuedTurn, writeChatError } from "./chat-error.ts";
 import { rootForStart } from "./comms-root.ts";
+import { applySyncedRows } from "./message-db.ts";
 import { watchPeerTurn } from "./peer-takeover.ts";
 import { applyPendingModel } from "./pending-model.ts";
 import { _resetPeerUserReplies, beginPeerUserReply, cancelPeerUserReplies, drainPeerUserReplies, settlePeerUserReplies } from "./peer-user-reply.ts";
@@ -21,9 +24,10 @@ import {
   queueMark,
   queueSteeredMessage,
 } from "./steer-queue.ts";
-import type { BotRecord, Message } from "./store.ts";
+import { Store, type BotRecord, type Message } from "./store.ts";
 import { traceClaimedTurn } from "./turn-timing.ts";
 import { VoiceRequests } from "./voice-outcome.ts";
+import { countRows } from "./testing/count-rows.ts";
 import { evalSlice } from "./testing/source-slice.ts";
 import { ownLineDeps } from "./testing/own-lines.ts";
 
@@ -82,7 +86,9 @@ function botChatRoute(name: string, deps: Record<string, unknown>) {
   const handler = find(botChatParsed);
   expect(handler).toBeDefined();
   const params = handler!.parameters.map((parameter) => parameter.name.getText(botChatParsed)).join(", ");
-  const javascript = ts.transpileModule(`async function ${name}(${params}) ${handler!.body.getText(botChatParsed)}`, {
+  // Stop shares these with an edit
+  const shared = name === "interrupt" ? botChatSource.slice(botChatSource.indexOf("  const stopTarget ="), botChatSource.indexOf("  const taskFrame =")) : "";
+  const javascript = ts.transpileModule(shared + `async function ${name}(${params}) ${handler!.body.getText(botChatParsed)}`, {
     compilerOptions: { target: ts.ScriptTarget.ESNext },
   }).outputText;
   const scope = { ...deps, deps, instanceForBot: (bot: BotRecord) => (deps.registry as { get(id: string): unknown }).get(bot.modelSelection.instanceId) };
@@ -138,6 +144,9 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
     groups: [],
     patchBot: (_id: string, patch: Partial<BotRecord>) => Object.assign(bot, patch),
     messagesFor: () => messages,
+    loaded: () => true,
+    onActivePath: (_threadId: string, ids: Iterable<string>) => new Set(ids),
+    activePathBack: () => messages.toReversed(),
     findLast: (_threadId: string, matches: (message: Message) => boolean) => messages.findLast(matches),
     activePath: () => messages,
     appendMessage: (_threadId: string, message: Omit<Message, "id" | "at">) => {
@@ -201,7 +210,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
     hasQueuedSendBefore,
     store,
     startTurn,
-    resumePaneWakes: noop, cancelUsageWait: noop,
+    resumePaneWakes: noop, cancelUsageWait: noop, taskPacketForWrite: () => null,
     TASK_RESUME_PROMPT: "resume",
     isBusyRejection,
     broadcast: (frame: Record<string, unknown>) => frames.push(frame),
@@ -272,7 +281,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
     registry: { get: () => undefined },
     bumpTurnEpoch: () => ++epoch,
     markThreadInterrupted: interrupts.mark,
-    flushInterruptedTask: noop, closeOpenApprovals: noop, cancelUsageWait: noop,
+    flushInterruptedTask: noop, closeOpenApprovals: noop, cancelUsageWait: noop, clearSendRunning: noop,
     releaseInterruptedBot: () => { bot.busy = false; },
     json: (_res: unknown, status: number, body: unknown) => ({ status, body }),
   };
@@ -371,6 +380,31 @@ it.each(["a waiting line", "its error row"])("goes on when %s cannot be written"
   expect(handoffs).toHaveBeenCalledTimes(what === "a waiting line" ? 0 : 1);
   expect(warn).toHaveBeenCalledWith(expect.stringContaining("disk full"));
   warn.mockRestore();
+});
+
+it.each<[string, (asked: string) => object]>([
+  ["a stop", (asked) => ({ turnLineId: asked })],
+  ["a limit", (asked) => ({ limitWaitId: "wait-1", userMessageId: asked })],
+])("what goes on after %s finds the last line that joined it without a read of the whole chat", (_cut, opts) => {
+  const fresh = () => new Store(() => ({ instanceId: "claude", model: "m" }));
+  const { threadId } = fresh().createBot({}, { seedMessages: false });
+  applySyncedRows(threadId, Array.from({ length: 3_000 }, (_, i): Message => ({ id: `m${i}`, at: i + 1, role: "bot", kind: "text", text: "ok", parentId: i ? `m${i - 1}` : null })));
+  const writer = fresh();
+  const line = (more: Partial<Message> = {}) => writer.appendMessage(threadId, { role: "user", kind: "text", text: "go on", ...more });
+  const asked = line();
+  const joined = line({ steered: true });
+  line();
+  line({ steered: true });
+  const call = source.match(/resumedLine\(threadId, opts[^,]+/)![0];
+  const find = (store: Store) => evalSlice<string>({ resumedLine: load("resumedLine", { store, wasTyped, pathSince }), threadId, opts: opts(asked.id) }, `return ${call};`, "resumed line deps in server/task-resume.test.ts");
+  const cold = fresh();
+  const count = countRows();
+  const found = find(cold);
+  vi.restoreAllMocks();
+  expect(found).toBe(joined.id);
+  expect(count.rows).toBeLessThan(50);
+  writer.branchMessage(threadId, asked.id, "go another way");
+  expect(find(fresh())).toBe(asked.id);
 });
 
 describe("task resume during cancelled preparation", () => {
@@ -615,7 +649,7 @@ describe("interrupt ownership", () => {
     }
     visit(room);
     const javascript = ts.transpileModule(`const roomThreadId = threadId, slot = threadId, workers = { delivered: () => false }, deliverWake = undefined, member = undefined, restNote = undefined, ownWords = false; const bind = ${binding.getText(parsed)};`, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
-    new Function("bindInterruptedTurn", "threadId", "bot", "epoch", "currentTurnEpoch", "isCancelled", "liveTurnIdByThread", "settledTurnIdByThread", "reply", "markMailRead", "store", "roomMail", "accountNote", "releaseStarting", "boardTurnStarted", "turnKey", "askPrs", "closes", "stampShownAsks", "roomContext", `${javascript}\nreturn bind;`)(
+    new Function("bindInterruptedTurn", "threadId", "bot", "epoch", "currentTurnEpoch", "isCancelled", "liveTurnIdByThread", "settledTurnIdByThread", "reply", "markMailRead", "store", "roomMail", "accountNote", "releaseStarting", "boardTurnStarted", "turnKey", "askPrs", "closes", "stampShownAsks", "sentContext", `${javascript}\nreturn bind;`)(
       f.bind, threadId, { id: "bot-1" }, 0, () => (replaced ? 1 : 0), () => replaced, f.liveTurnIdByThread, f.settledTurnIdByThread, { claim: () => {} }, () => {}, {}, [], { commit: () => {} }, () => {}, () => {}, "bot-1", { closing: () => {} }, { ids: [] }, () => {}, "",
     )({ turnId });
   }

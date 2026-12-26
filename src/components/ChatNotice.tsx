@@ -136,7 +136,7 @@ export function useChatNotice({ bot, state, last, question, engine, showSignIn, 
   showSignIn: boolean;
   keyMode: boolean;
   paused: boolean;
-  onRetry: () => void;
+  onRetry?: () => void;
 }): ChatNotice {
   const { t } = useI18n();
   const { instances } = state;

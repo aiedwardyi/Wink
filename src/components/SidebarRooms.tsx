@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { roomAuthorIsMine } from "../../shared/room-routing";
+import { visitorName } from "../../shared/visitors";
 
 import { linkWords } from "@/lib/composer-attachments";
 import { useI18n } from "@/lib/i18n";
@@ -85,7 +86,7 @@ export function useSidebarRooms() {
     const me = room.state?.me;
     const inherited = room.me.host && me?.host && me.id === room.me.id ? me.pinned : undefined;
     const preview = phase === "removed" ? t("teamRoom.removed") : phase === "left" ? t("teamRoom.left") : last ? t(roomAuthorIsMine(last.author, room.me) ? "chrome.youPrefix" : "chrome.speakerPrefix", {
-      name: last.author.kind === "host" ? room.state?.host ?? last.author.name : last.author.name, text: linkWords(last.text) || last.files?.map((file) => file.name).join(", ") || "",
+      name: last.author.kind === "host" ? room.state?.host ?? last.author.name : visitorName(last.author), text: linkWords(last.text) || last.files?.map((file) => file.name).join(", ") || "",
     }) : (room.state?.host ?? "");
     return {
       id: joinedSelection(room.roomId), threadId: joinedSelection(room.roomId),

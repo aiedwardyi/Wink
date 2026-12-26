@@ -5,6 +5,8 @@ import { DATA_DIR } from "../config.ts";
 import { estimateContextTokens } from "../context-compaction.ts";
 import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries } from "./db.ts";
 import { addJoinedEntries, closeJoinedDb, endJoined, joinedEntries, saveJoined, setJoinedState } from "./joined.ts";
+import { GUESTS_READ, GUESTS_WROTE } from "./visitor-prompt.ts";
+import { makeVisitorLink } from "./visitors.ts";
 import { roomTail } from "./voice-tail.ts";
 
 beforeAll(() => mkdirSync(DATA_DIR, { recursive: true }));
@@ -47,6 +49,23 @@ describe("room voice tail", () => {
     expect(joinedEntries("joined-launch", 10)).toHaveLength(1);
     endJoined("joined-launch", "removed");
     expect(roomTail({ id: "joined-launch", kind: "joined" }, "민지")).toBeUndefined();
+  });
+
+  it.each(["host", "joined"] as const)("keeps the team's lines of a %s room behind any number of guests', and says guests are here", (kind) => {
+    const { id } = createRoom("Guests");
+    const team = { author: { kind: "host" as const, id: "host", name: "Edward" }, text: "Checking" };
+    const guest = { author: { kind: "person" as const, id: `visitor-${"k".repeat(22)}`, name: "Kim (guest)" }, text: "qorvex", typed: "" };
+    const lines = [team, ...Array.from({ length: 2_000 }, () => guest)];
+    if (kind === "host") {
+      makeVisitorLink(id);
+      for (const line of lines) appendRoomEntry(id, line);
+    } else {
+      const me = { id: "minji", name: "Minji" };
+      saveJoined(id, "fixture.invalid", me, "fixture-key");
+      setJoinedState(id, { version: 1, roomName: "Guests", instructions: "", host: "Edward", me, people: [me], bots: [], visitors: { since: 1, here: 0 } });
+      addJoinedEntries(id, lines.map((line, at) => ({ seq: at + 1, id: `g${at}`, at: 1, ...line })));
+    }
+    expect(roomTail({ id, kind }, "Edward")!.tail).toBe(`${GUESTS_WROTE}\n${GUESTS_READ}\nEdward: Checking`);
   });
 
   it("caps the room tail at 2,000 tokens, keeping newest lines", () => {

@@ -128,3 +128,31 @@ it("keeps the remote Settings input until encrypted storage confirms the save", 
   expect(dispatch).not.toHaveBeenCalled();
   expect(Boolean((host.querySelector('input[type="password"]') as HTMLInputElement).value)).toBe(true);
 });
+
+it.each([["en", "ElevenLabs rejected that key. If it's a restricted key, give it the Voices and Text to Speech permissions, or paste an unrestricted one."], ["ko", "ElevenLabs에서 이 키를 받지 않았어요. 권한이 제한된 키라면 Voices와 Text to Speech 권한을 켜거나, 제한 없는 키를 붙여 넣어 주세요."]] as const)("says which permissions a pasted voice key lacks (%s)", async (locale, words) => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "ElevenLabs rejected that key. If it's a restricted key, give it the Voices and Text to Speech permissions \u2014 or paste an unrestricted one." }), { status: 400 })));
+  await mount(createElement(VoiceSettings, { bot, onPatch: vi.fn() }), locale);
+  await saveInput();
+  expect(host.querySelector('[role="alert"]')?.textContent).toBe(words);
+});
+
+it.each([
+  ["a 429", "listing voices failed (429): too_many_concurrent_requests", "Too many voice requests arrived at once.", "음성 요청이 한꺼번에 몰렸어요."],
+  ["a 500", "listing voices failed: internal_server_error", "The voice list couldn't load.", "음성 목록을 불러오지 못했어요."],
+  ["a refused key", "ElevenLabs rejected that key. If it's a restricted key, give it the Voices and Text to Speech permissions \u2014 or paste an unrestricted one.",
+    "ElevenLabs rejected that key. If it's a restricted key, give it the Voices and Text to Speech permissions, or paste an unrestricted one.", "ElevenLabs에서 이 키를 받지 않았어요. 권한이 제한된 키라면 Voices와 Text to Speech 권한을 켜거나, 제한 없는 키를 붙여 넣어 주세요."],
+  ["used-up credit", "listing voices failed (402): payment_required", "ElevenLabs says this account is out of credit.", "ElevenLabs 계정의 크레딧을 다 썼어요."],
+])("says %s on the voice list in plain words", async (_name, error, english, korean) => {
+  state.config.tts.configured = true;
+  try {
+    for (const [locale, words] of [["en", english], ["ko", korean]] as const) {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ voices: [], error }))));
+      await mount(createElement(VoiceSettings, { bot, onPatch: vi.fn() }), locale);
+      expect(host.querySelector('[role="alert"]')?.textContent).toBe(words);
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  } finally {
+    state.config.tts.configured = false;
+  }
+});

@@ -5,6 +5,7 @@ import { createServer, request, type IncomingHttpHeaders, type IncomingMessage, 
 import { createServer as createHttpsServer, request as requestHttps, type Server } from "node:https";
 import { createConnection, createServer as createTcpServer, type AddressInfo, type Server as TcpServer, type Socket } from "node:net";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import type { TLSSocket } from "node:tls";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -24,11 +25,13 @@ import { broadcastDoorEntry } from "./door-streams.ts";
 import { configureRoomDoor, handleRoomDoor, removeRoomPerson } from "./door.ts";
 import { linkedFileGrant } from "../linked-files.ts";
 import { hostFileRoute } from "./file-routes.ts";
+import { saveRoomStream } from "./files.ts";
 import { GuestClient } from "./guest-client.ts";
 import { closeInvitesDb, createInvite } from "./invites.ts";
 import { joinedFileRoute } from "./joined-files.ts";
 import { joinedRoute } from "./joined-routes.ts";
 import { closeJoinedDb, joinedEntries, joinedKey, joinedRoom, resetJoined } from "./joined.ts";
+import { screenRow, writeRoomEntry } from "./mirror.ts";
 import { createPeopleOnlyRoom } from "./people-only.ts";
 import { hostedSend } from "./send.ts";
 import { removeTestData } from "../testing/test-home.ts";
@@ -424,6 +427,22 @@ describe("pictures and files in a team room, through the real door", () => {
     expect(await call("DELETE", `/api/rooms/${roomId}/files/${file.id}`, undefined, bot)).toMatchObject({ status: 200 });
     expect(existsSync(join(DATA_DIR, "room-files", roomId, file.id))).toBe(false);
     expect((await call("POST", `/api/rooms/${roomId}/send`, Buffer.from(JSON.stringify({ text: "hi" })), bot)).status).toBe(403);
+  });
+
+  it("keeps a visitor's file from the user's own bots, and shows its line anew once the host deletes it", async () => {
+    const { group, roomId } = await joinedTeam();
+    const author = { kind: "person" as const, id: `visitor-${"k".repeat(22)}`, name: "Kim (guest)" };
+    const file = await saveRoomStream(Readable.from([pdf(100)]), 100, roomId, { owner: author.id, name: "kim.pdf", uploadId: "visitor-upload-0000001" });
+    const { message } = writeRoomEntry(store, group, { author, text: "here", typed: "", files: [file] });
+    const files = `/api/rooms/${roomId}/files`;
+    const bot = { authorization: BOT };
+    expect((await call("GET", files, undefined, bot)).json.files).toEqual([]);
+    expect((await call("DELETE", `${files}/${file.id}`, undefined, bot)).status).toBe(404);
+    expect((await call("GET", files)).json.files).toMatchObject([{ id: file.id, sender: "Kim (guest)" }]);
+    const shown: unknown[] = [];
+    store.onChange((change) => { if (change.type === "message.patch") shown.push(screenRow(change.message)); });
+    expect((await call("DELETE", `${files}/${file.id}`)).status).toBe(200);
+    expect(shown).toMatchObject([{ id: message.id, text: "here", roomFiles: [{ id: file.id, deleted: true }] }]);
   });
 
   it("moves room files after verifying their size and sha256", async () => {

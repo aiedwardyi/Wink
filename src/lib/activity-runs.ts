@@ -92,7 +92,7 @@ interface ServerLine {
   re: RegExp;
   pick: (m: RegExpExecArray) => [MessageKey, Record<string, string | number>];
   /** fixed English the server must keep writing, in `file`; the drift guard scans for it */
-  file: "comms-visibility.ts" | "delegations.ts" | "peer-reply-publication.ts" | "index.ts" | "one-mind.ts" | "drivers/antigravity.ts" | "drivers/retry.ts" | "../shared/replaced-models.ts" | "gemini-key-mode.ts" | "ask-bot.ts";
+  file: "comms-visibility.ts" | "delegations.ts" | "delegation-ledger.ts" | "peer-reply-publication.ts" | "index.ts" | "one-mind.ts" | "drivers/antigravity.ts" | "drivers/retry.ts" | "../shared/replaced-models.ts" | "gemini-key-mode.ts" | "ask-bot.ts";
   needles: string[];
   /** the words take {bot}, {name} and {engine} from the row */
   names?: true;
@@ -135,7 +135,7 @@ export const SERVER_LINES: ServerLine[] = [
   {
     re: /^Delegation to @(.+) dropped - the turn did not finish$/,
     pick: (m) => ["chat.delegation.dropped", { name: m[1] }],
-    file: "delegations.ts",
+    file: "delegation-ledger.ts",
     needles: ["Delegation to @", " dropped - the turn did not finish"],
   },
   {
@@ -171,7 +171,7 @@ export const SERVER_LINES: ServerLine[] = [
   { re: /^No reply from @(.+)$/, pick: (m) => ["chat.delegation.finishedWithoutReply", { name: m[1] }], file: "delegations.ts", needles: ["No reply from @"] },
   { re: /^Delegated turn did not finish$/, pick: () => ["chat.delegation.turnDidNotFinish", {}], file: "delegations.ts", needles: ["Delegated turn did not finish"] },
   { re: /^Delegated turn completed$/, pick: () => ["chat.delegation.turnCompleted", {}], file: "peer-reply-publication.ts", needles: ["Delegated turn completed"] },
-  { re: /^interrupted by a restart$/, pick: () => ["chat.delegation.interrupted", {}], file: "delegations.ts", needles: ["interrupted by a restart"] },
+  { re: /^interrupted by a restart$/, pick: () => ["chat.delegation.interrupted", {}], file: "delegation-ledger.ts", needles: ["interrupted by a restart"] },
   {
     // stored rows say "finished task <id> in"; new ones "finished a task in"
     re: /^@(.+?) finished (?:a task|task \S+) in ([\s\S]+)$/,

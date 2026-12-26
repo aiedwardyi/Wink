@@ -35,12 +35,12 @@ import { memoryNotice } from "./memory-health.ts";
 import { createMemoryLookup } from "./memory-lookup.ts";
 import { MEMORY_SAVE_TOOL } from "./memory-save.ts";
 import { replyTurns } from "./pick-sources.ts";
-import { applyPicks } from "./picks.ts";
+import { applyPicks, currentPicks, picksBlock } from "./picks.ts";
 import { loadProfileSyncSettings, saveProfileSyncSettings } from "./profile-sync.ts";
 import type { RateLimitsMap, RateLimitsReport } from "./rate-limits-store.ts";
 import type { Message, StoreChange } from "./store.ts";
 import { summaryInstance } from "./summary-instance.ts";
-import { ensureWorkspace, MEMORY_MAX_BYTES, MEMORY_SEED, memoryFileRaw, memoryHealth, memorySystemPrompt, OVERFLOW_HEAD, readMemoryTopic, workspaceDir, writeMemoryFile } from "./workspace.ts";
+import { ensureWorkspace, MEMORY_LOAD_BYTES, MEMORY_SEED, memoryFileRaw, memoryHealth, memorySystemPrompt, OVERFLOW_HEAD, readMemoryTopic, workspaceDir, writeMemoryFile } from "./workspace.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
 import { BASE_SENDS, S32_ROWS, SECRET_CASES, TOKEN_TALK_LIMITS, secretCase, sendsValue } from "./testing/secret-cases.ts";
 import { removeTestData } from "./testing/test-home.ts";
@@ -1954,23 +1954,39 @@ describe("memory pass", () => {
     const old = "- Home city: Toronto (noted 2026-10-01)";
     const head = `# Memory\n${old}\n`;
     const filler = "x".repeat(98);
-    const rows = Math.floor((MEMORY_MAX_BYTES - head.length) / 101);
-    const rest = MEMORY_MAX_BYTES - 1 - head.length - rows * 101;
+    const rows = Math.floor((MEMORY_LOAD_BYTES - head.length) / 101);
+    const rest = MEMORY_LOAD_BYTES - 1 - head.length - rows * 101;
     writeMemoryFile("bot-t1", `${head}${`- ${filler}\n`.repeat(rows)}${"y".repeat(rest - 1)}\n`);
     generate.mockResolvedValue(JSON.stringify([{ fact: "Home city: Vancouver", quote: "i now live in Vancouver", replaces: old }]));
     say("t1", "i now live in Vancouver");
     await settle("t1", 3 * MINUTE);
     expect(memoryFileRaw("bot-t1")).not.toContain("Toronto");
-    expect(Buffer.byteLength(memoryFileRaw("bot-t1"))).toBeLessThanOrEqual(MEMORY_MAX_BYTES);
+    expect(Buffer.byteLength(memoryFileRaw("bot-t1"))).toBeLessThanOrEqual(MEMORY_LOAD_BYTES);
     expect(overflow()).toBe(`${OVERFLOW_HEAD}- Home city: Vancouver (noted 2026-10-15)\n`);
     expect(memorySystemPrompt("bot-t1")).toContain("- Home city: Vancouver (noted 2026-10-15)");
+  });
+
+  it("swaps a longer correction into a full MEMORY.md in place, and every line still loads", async () => {
+    const old = "- Home city: Toronto (noted 2026-10-01)";
+    const full = `# Memory\n${old}\n${Array.from({ length: 197 }, (_, i) => `- Shelf ${i} `.padEnd(120, "x")).join("\n")}\n`;
+    expect(Buffer.byteLength(full)).toBeGreaterThan(23_850);
+    writeMemoryFile("bot-t1", full);
+    const fact = `Home city: Vancouver, ${"in the flat over the bakery, ".repeat(5)}since May`;
+    generate.mockResolvedValue(JSON.stringify([{ fact, quote: "i now live in Vancouver", replaces: old }]));
+    say("t1", "i now live in Vancouver");
+    await settle("t1", 3 * MINUTE);
+    const after = full.replace(old, `- ${fact} (noted 2026-10-15)`);
+    expect(Buffer.byteLength(after)).toBeGreaterThan(24_000);
+    expect(memoryFileRaw("bot-t1")).toBe(after);
+    expect(overflow()).toBeNull();
+    for (const owner of [true, false]) expect(memorySystemPrompt("bot-t1", false, true, owner)).toContain(after.trimEnd());
   });
 
   it("keeps a corrected line until its new value is on disk", async () => {
     const old = "- Home city: Toronto (noted 2026-10-01)";
     const head = `# Memory\n${old}\n`;
-    const rows = Math.floor((MEMORY_MAX_BYTES - head.length) / 101);
-    const rest = MEMORY_MAX_BYTES - 1 - head.length - rows * 101;
+    const rows = Math.floor((MEMORY_LOAD_BYTES - head.length) / 101);
+    const rest = MEMORY_LOAD_BYTES - 1 - head.length - rows * 101;
     const full = `${head}${`- ${"x".repeat(98)}\n`.repeat(rows)}${"y".repeat(rest - 1)}\n`;
     writeMemoryFile("bot-t1", full);
     const write = atomic.writeFileAtomic;
@@ -2724,6 +2740,29 @@ describe("memory pass", () => {
     const { id } = say("t1", "c");
     const shown = replyTurns(store.messagesFor("t1"), [id], join(dataDir, "attachments")).get(id);
     expect(shown?.pictures).toEqual([]);
+  });
+
+  it.each([
+    ["Shipping carrier", "Grey Quay", "Cedar Cart", "Switch the shipping carrier to Cedar Cart."],
+    ["배송 업체", "은빛수레", "푸른마차", "배송은 푸른마차로 바꾸자."],
+  ])("reuses the first of 45 keys when changing %s", async (key, old, fact, quote) => {
+    writeMemoryFile("bot-t1", "# Memory\n");
+    const text = applyPicks("", Array.from({ length: 45 }, (_, i) => ({
+      kind: "pick" as const, key: i ? `lamp ${i}` : key, picked: i ? "green" : old, said: i ? "green" : old, at: NOW - (60 - i) * MINUTE,
+    })))!.text;
+    writeFileSync(join(workspaceDir("bot-t1"), "memory", "decisions.md"), text);
+    say("t1", quote);
+    generate.mockImplementationOnce(async (prompt) => JSON.stringify([{ kind: "decision", key: prompt.includes(`- ${key}\n`) ? key : "parcel service", fact, quote }]));
+    await settle("t1", 3 * MINUTE);
+    const saved = readMemoryTopic("bot-t1", "decisions.md");
+    expect(picksBlock(saved)).toContain(fact);
+    expect(picksBlock(saved)).not.toContain(old);
+    expect(currentPicks(saved)).toHaveLength(45);
+    expect(saved).toContain(`~~${old}~~`);
+    const prompt = generate.mock.calls[0]![0];
+    expect(prompt).not.toContain(old);
+    expect(prompt).toContain("- lamp 5:");
+    expect(prompt).not.toContain("- lamp 4:");
   });
 
   it("never lands the same pick twice", async () => {

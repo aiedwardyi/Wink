@@ -35,12 +35,12 @@ export type AcceptedSends = Record<string, AcceptedSend[]>;
 export function withAcceptedMessages(
   messages: Message[],
   accepted: readonly AcceptedSend[] = [],
-  pending: readonly { queueId: string; text: string; turnModel?: Message["turnModel"]; at?: number; sendId?: string; replyToId?: string; sendSeq?: number; sentAfterId?: string | null }[] = [],
+  pending: readonly { queueId: string; text: string; pasted?: Message["pasted"]; turnModel?: Message["turnModel"]; at?: number; sendId?: string; replyToId?: string; sendSeq?: number; sentAfterId?: string | null }[] = [],
 ): Message[] {
   if (!accepted.length && !pending.length) return messages;
   const seen = new Set(messages.flatMap((message) => [message.id, message.sendId, message.queueId]));
-  const waiting: (Omit<AcceptedSend, "kind"> & Pick<Message, "turnModel">)[] = [
-    ...pending.filter((entry) => !entry.sendId || !seen.has(entry.sendId)).map((entry) => ({ sendId: entry.queueId, text: entry.text, turnModel: entry.turnModel, at: entry.at, replyToId: entry.replyToId, sendSeq: entry.sendSeq, sentAfterId: entry.sentAfterId })),
+  const waiting: (Omit<AcceptedSend, "kind"> & Pick<Message, "turnModel" | "pasted">)[] = [
+    ...pending.filter((entry) => !entry.sendId || !seen.has(entry.sendId)).map((entry) => ({ sendId: entry.queueId, text: entry.text, pasted: entry.pasted, turnModel: entry.turnModel, at: entry.at, replyToId: entry.replyToId, sendSeq: entry.sendSeq, sentAfterId: entry.sentAfterId })),
     ...accepted.filter((entry) => !pending.some((held) => held.sendId === entry.sendId)),
   ];
   const added: Message[] = [];
@@ -53,6 +53,7 @@ export function withAcceptedMessages(
       role: "user",
       kind: "text",
       text: entry.text,
+      pasted: entry.pasted,
       turnModel: entry.turnModel,
       at: entry.at ?? 0,
       replyToId: entry.replyToId,
@@ -91,8 +92,7 @@ export function carriesReply(message: Message) {
   return message.role === "user" && (message.steered || message.quick?.state === "asked" || Boolean(streamAnchor(message.sentAfterId)));
 }
 
-export function chatSendOrder(rows: Message[], queued?: ReadonlySet<string>, liveTurn?: string) {
-  const messages = inSendOrder(rows, queued);
+export function chatSendOrder(rows: Message[], queued?: ReadonlySet<string>, liveTurn?: string, messages = inSendOrder(rows, queued)) {
   const pending = new Map<string, { send: Message; index: number }[]>();
   const before = new Map<Message, Message[]>();
   const moved = new Set<Message>();
@@ -125,6 +125,14 @@ export function chatSendOrder(rows: Message[], queued?: ReadonlySet<string>, liv
     if (!moved.has(row)) ordered.push(row);
   }
   return { messages: ordered, streamBefore };
+}
+
+/** A group's lines where every PC has them, a sent one above what landed while it was on its way. Time runs back where lines written apart were joined: no line goes past that. */
+export function roomSendOrder(saved: Message[], sending: readonly AcceptedSend[] = [], liveTurn?: string) {
+  const rows = withAcceptedMessages(saved, sending);
+  const joints = rows.flatMap((row, index) => (index && (row.placeholder || row.at >= rows[index - 1]!.at) ? [] : index));
+  const drawn = joints.length > 1 ? joints.flatMap((from, i) => bySentTime(rows.slice(from, joints[i + 1]))) : bySentTime(rows);
+  return chatSendOrder(rows, undefined, liveTurn, drawn);
 }
 
 export function withStreamingMessage(messages: Message[], reply: Message | null, before?: Message) {

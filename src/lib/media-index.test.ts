@@ -92,6 +92,18 @@ describe("media index", () => {
     ]);
   });
 
+  it("draws a picture an AI got as a file from the chat's saved pictures, which the person's other PCs have", () => {
+    const at = AT * 1000;
+    const name = "0f0e0d0c-0b0a-4000-8000-000000000001.png";
+    const sent = (path: string, more = "") => chatMedia("t1", [{ id: "u1", at, role: "user", kind: "text", text: `look\n<attached-file path="${path}" name="cat.png" size="9" type="image/png"${more} />` } as Message]);
+    const src = `/api/attachments/${name}`;
+    const saved = [{ key: src, name: "cat.png", at, src, image: true, retryPicture: true }];
+    expect(sent(`C:\\Users\\me\\.orbit\\attachments\\${name}`)).toEqual(saved);
+    expect(sent("C:\\pics\\cat.png", ` preview="C:\\Users\\me\\.orbit\\attachments\\${name}"`)).toEqual(saved);
+    // no copy in the chat, whatever its name: only the PC that has the file shows it
+    for (const path of ["C:\\pics\\cat.png", `C:\\pics\\${name}`]) expect(sent(path)).toMatchObject([{ src: linkedFileSrc("t1", path), path, image: true }]);
+  });
+
   it("finds the same pictures the transcript shows", () => {
     const messages: Message[] = [
       { id: "u1", at: 1, role: "user", kind: "text", text: 'look\n<attached-image path="C:\\att\\abc-1.png" />\n<attached-image path="C:\\att\\not an id.png" />' },

@@ -1,0 +1,187 @@
+import { readFileSync } from "node:fs";
+import { expect, it } from "vitest";
+import { alongside, fewerAsks, fitRoom, refusedLine, textRoom, type StartText } from "./fit-room.ts";
+import { finalPaneDelivery, planPaneDelivery } from "./pane-delivery.ts";
+import type { Message } from "./store.ts";
+import { asksBlock, type TaskAsk } from "./task-asks.ts";
+import { memoryBlock, REPLY_MARKER, taskRecordBlock, type TaskRecordContext } from "./turn-context.ts";
+
+const now = Date.parse("2026-12-26T09:00:00Z");
+const day = 24 * 60 * 60_000;
+const WINDOW = 16_384;
+const DOCK = "The harbor crew wrote the number on its lid. ";
+const MESSAGE = "Which boat leaves first?";
+const ALARM = "Tell the crew when the tide turns.";
+const size = (text: string) => Buffer.byteLength(text);
+
+const asks: TaskAsk[] = Array.from({ length: 40 }, (_, item) => ({
+  id: `A${item + 1}`, ask: `Crate ${item + 1}: write the number on its lid`, ref: `day-1220/CRATE-${item + 1}.md`, at: now - day + item, changedAt: now - day + item,
+  status: item % 10 === 3 ? "waiting-for-user" : item % 10 === 6 ? "building" : "open", ...(item % 10 === 8 && { until: now + 5 * day }),
+}));
+const taskRecord: TaskRecordContext = {
+  goal: DOCK.repeat(6), nextAction: DOCK.repeat(3), plan: [{ step: "Count the crates", status: "active" }],
+  completed: Array.from({ length: 5 }, (_, item) => ({ note: `${item}: ${DOCK.repeat(3)}` })), blockers: [{ note: "The tide is late" }], asks,
+};
+const record = taskRecordBlock(taskRecord, 6_000, { now });
+const files = memoryBlock({ files: [], recorded: Array.from({ length: 40 }, (_, file) => `D:/dock/lists/LID-LIST-${file}.md`) });
+const lines = Array.from({ length: 30 }, (_, turn) => [
+  { role: "user" as const, text: `User: Line ${turn}: ${DOCK.repeat(2)}` }, { role: "assistant" as const, text: `Assistant: Answer ${turn}: ${DOCK.repeat(4)}` },
+]).flat();
+const text = (prompt = MESSAGE) => [record, files, "", "[The conversation so far:]", "", ...lines.map((line) => line.text), "", REPLY_MARKER, "", prompt].join("\n");
+const start = (change: Partial<StartText> = {}): StartText => ({
+  window: WINDOW, ownTools: true, system: "", text: text(change.prompt), prompt: MESSAGE, history: () => lines, files, record: [record], ...change,
+});
+const rows = (body: string, status: string) => body.match(new RegExp(`^- A\\d+ ${status}\\b`, "gm"))?.length ?? 0;
+
+it("lets old history go first, then the files, then the asks, then the record, and never the message", () => {
+  const seen = new Set<string>();
+  for (let filled = 0; filled <= 28_000; filled += 400) {
+    const system = "s".repeat(filled);
+    const sent = fitRoom(start({ system })).text;
+    const kept = lines.filter((line) => sent.includes(line.text)).length;
+    const [listed, all] = [rows(sent, "\\S+"), sent.includes("Blockers: ")];
+    if (kept < lines.length) seen.add("history");
+    if (!sent.includes(files)) {
+      seen.add("files");
+      expect(kept).toBeLessThan(10);
+    }
+    if (listed < asks.length) {
+      seen.add("asks");
+      expect(sent).not.toContain(files);
+    }
+    if (!all) {
+      seen.add("record");
+      expect(listed).toBe(0);
+    }
+    if (listed) expect(sent).toContain(lines.at(-1)!.text);
+    expect(sent.endsWith(`${REPLY_MARKER}\n\n${MESSAGE}`)).toBe(true);
+    if (all) expect(size(sent)).toBeLessThanOrEqual(textRoom({ window: WINDOW, ownTools: true, system }));
+  }
+  expect([...seen]).toEqual(["history", "files", "asks", "record"]);
+});
+
+it("keeps what waits on the user longest, then what is being built, and says how many asks it left out", () => {
+  const list = asksBlock(asks, now);
+  for (let max = size(list); max > 300; max -= 150) {
+    const sent = fewerAsks(list, max);
+    const [waiting, building, open, parked] = ["waiting-for-user", "building", "open", "parked"].map((status) => rows(sent, status));
+    if (waiting! < 4) expect(building).toBe(0);
+    if (building! < 4) expect(open).toBe(0);
+    if (open! < 28) expect(parked).toBe(0);
+    const left = asks.length - waiting! - building! - open! - parked!;
+    expect(/ (\d+) more not shown\.\]/.exec(sent)?.[1]).toBe(left ? String(left) : undefined);
+    expect(size(sent)).toBeLessThanOrEqual(max);
+  }
+});
+
+it("takes an ask's parts along and adds to a count the heading already has", () => {
+  const parts = [{ ask: "the red lid", status: "open" as const, changedAt: now }, { ask: "the blue lid", status: "open" as const, changedAt: now }];
+  expect(fewerAsks(asksBlock([{ ...asks[0]!, parts }, asks[3]!], now), 200)).not.toContain("red lid");
+  const cut = fewerAsks(`[Wink asks from the user's other chats with you - 60; update them in that chat. 20 more not shown.]\n${"- open 12-25: one lid\n".repeat(39)}- open 12-25: one lid`, 500);
+  expect(cut).toContain(` ${60 - cut.split("\n- ").length + 1} more not shown.]`);
+});
+
+it("counts what a resumed session holds, and leaves any other engine's to that engine", () => {
+  const sent = fitRoom(start({ held: 8_000, fallback: text() }));
+  expect(size(sent.text)).toBeLessThanOrEqual((WINDOW * 0.7 - 8_000) * 3.5);
+  expect(size(sent.fallback!)).toBeGreaterThan(size(sent.text));
+  const other = start({ held: 8_000, ownTools: false, fallback: text() });
+  expect(fitRoom(other)).toEqual({ text: other.text, fallback: other.fallback });
+});
+
+it("leaves a start that fits as it is", () => {
+  const other = start({ ownTools: false, window: 200_000, system: "s".repeat(60_000) });
+  expect(fitRoom(other).text).toBe(other.text);
+  expect(fitRoom({ ...other, window: 3_000, system: "" }).text).not.toBe(other.text);
+});
+
+it("sends the waking note whole before anything else gets room, and measures the notes by the same sum", () => {
+  const note = (id: string): Message => ({ id, role: "bot", kind: "note", text: `[pane worker] report ${id} ${"가".repeat(700)} ends`, at: 1 });
+  for (const count of [1, 2, 12]) {
+    const plan = planPaneDelivery(Array.from({ length: count }, (_, at) => note(`n${at}`)), new Set(), {}, WINDOW);
+    const prompt = [...plan.notes, "A pane note arrived. Act on it."].join("\n\n");
+    const system = "s".repeat(20_000);
+    const delivery = finalPaneDelivery(plan, { window: WINDOW, system, systemUpdate: "", prompt, ...fitRoom(start({ system, prompt })) });
+    expect(size(delivery.text)).toBeLessThanOrEqual(textRoom({ window: WINDOW, ownTools: true, system }));
+    expect(delivery.text).toContain(note("n0").text!.slice("[pane worker] ".length));
+    expect(delivery.ids).toHaveLength(Math.min(count, 2));
+  }
+});
+
+it("sends every waiting note that fits, oldest first, and says that more wait", () => {
+  const note = (id: string): Message => ({ id, role: "bot", kind: "note", text: `[pane worker] report ${id} ${"가".repeat(3_000)} ends`, at: 1 });
+  const plan = planPaneDelivery(["n0", "n1", "n2"].map(note), new Set(), {}, WINDOW);
+  const prompt = [...plan.notes, "Can we ship both?"].join("\n\n");
+  const delivery = finalPaneDelivery(plan, { window: WINDOW, system: "", systemUpdate: "", prompt, ...fitRoom(start({ prompt })) });
+  expect(delivery.ids).toEqual(["n0", "n1"]);
+  for (const id of delivery.ids) expect(delivery.text).toContain(note(id).text!.slice("[pane worker] ".length));
+  expect(delivery.text).toContain("[+1 worker note waiting, next turn]\n\nCan we ship both?");
+  expect(size(delivery.text)).toBeLessThanOrEqual(textRoom({ window: WINDOW, ownTools: true, system: "" }));
+});
+
+it("lets a long note past the share go whole, and counts it only then", () => {
+  const deliver = (letters: number, message: string, woken: boolean) => {
+    const plan = planPaneDelivery([{ id: "long", role: "bot", kind: "note", text: `[pane worker] report ${"가".repeat(letters)} Do not ship this crate.`, at: 1 }], new Set(), {}, WINDOW);
+    const prompt = [...plan.notes, message].join("\n\n");
+    return finalPaneDelivery(plan, { window: WINDOW, system: "", systemUpdate: "", prompt, woken, ...fitRoom(start({ prompt })) });
+  };
+  for (const letters of [4_000, 8_000]) {
+    const whole = deliver(letters, "A pane note arrived. Act on it.", true);
+    expect(whole.text).toContain(`${"가".repeat(letters)} Do not ship this crate.`);
+    expect(whole.ids).toEqual(["long"]);
+  }
+  // a long message leaves it no room, so it waits for the next turn
+  const waits = deliver(8_000, "나".repeat(7_000), false);
+  expect(waits.text).toContain(`[+1 worker note waiting, next turn]\n\n${"나".repeat(7_000)}`);
+  expect(waits.text).not.toContain("가");
+  expect(waits.ids).toEqual([]);
+  // no turn of hers can take this one
+  const never = deliver(20_000, "A pane note arrived. Act on it.", true);
+  expect(never.text).toContain("[Full worker note in chat row long]");
+  expect(size(never.text)).toBeLessThanOrEqual(textRoom({ window: WINDOW, ownTools: true, system: "" }, 1));
+});
+
+it("takes along only what leaves a message its room", () => {
+  const [short, long] = [{ text: ALARM }, { text: "가".repeat(9_000) }];
+  const jennova = { window: WINDOW, ownTools: true };
+  expect(alongside([long, short], MESSAGE, jennova)).toEqual([short]);
+  expect(alongside([short, long], MESSAGE, { window: 200_000, ownTools: false })).toEqual([short, long]);
+  expect(alongside([short], "가".repeat(7_400), jennova)).toEqual([]);
+});
+
+it("keeps the group's last question whole, as it is the message there", () => {
+  const question = `User: ${"가".repeat(3_000)}`;
+  const group = [...lines, { role: "user" as const, text: question }, ...lines.slice(-1)];
+  const sent = fitRoom(start({ prompt: undefined, history: () => group, text: [record, group.map((line) => line.text).join("\n"), "(Reply as Bot)"].join("\n\n"), system: "s".repeat(20_000) })).text;
+  expect(sent).toContain(question);
+  expect(sent).toContain("(Reply as Bot)");
+});
+
+it("never saves a text cut for a small model as the chat's summary", () => {
+  const reads = readFileSync(new URL("./index.ts", import.meta.url), "utf8").split("prepareModelContext({").slice(1);
+  expect(reads.length).toBeGreaterThan(1);
+  // a group's short answers read without a record and save nothing
+  for (const read of reads) expect(read.slice(0, read.search(/\n *\}\);/)), "pass unsaved, or a stay on that model costs the chat its summary").toMatch(/\bunsaved: |taskRecordText: ""/);
+});
+
+it.each<[string, Partial<StartText>, string, { ran?: boolean; resumed?: boolean }, string]>([
+  ["a message bigger than the model's room", { system: "s".repeat(20_000) }, "w".repeat(60_000), {}, "This message is too big for Jennova 0.1"],
+  ["a message that fills a new session", { ownTools: false, window: 32_768 }, "w".repeat(60_000), {}, "This message is too big for Jennova 0.1"],
+  ["the same message in a session that was there", { ownTools: false, window: 32_768 }, "w".repeat(60_000), { resumed: true }, "This turn grew too long for Jennova 0.1"],
+  ["a turn that read too much", {}, "w".repeat(60_000), { ran: true }, "This turn grew too long for Jennova 0.1"],
+  ["a model with no room for the chat", { system: "s".repeat(20_000) }, MESSAGE, {}, "This chat needs more room than Jennova 0.1"],
+  ["a model that is full before the message", { system: "s".repeat(50_000) }, "w".repeat(60_000), {}, "This chat needs more room than Jennova 0.1"],
+])("says what was too much: %s", (_name, change, message, turn, line) => {
+  expect(refusedLine(start(change), message, "Jennova 0.1", { ran: false, resumed: false, ...turn })).toBe(line);
+});
+
+it("sizes every send in index.ts by this one sum, with a line at hand for a refusal", () => {
+  const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+  const sends = [...source.matchAll(/guestTurnInput\(\{/g)];
+  expect(sends.length).toBeGreaterThan(1);
+  for (const { index } of sends) {
+    expect(source.slice(index - 3_000, index), "size the text with fitRoom (fit-room.ts), or a small model refuses it").toContain("const fitted = fitRoom(start);");
+    expect(/\n +text: (.+),/.exec(source.slice(index))?.[1], "send the text fitRoom gave back").toMatch(/^(?:delivery|fitted)\.text$/);
+    expect(source.slice(index, source.indexOf("\n", source.indexOf(" cwd,", index))), "pass tooLong, or a refused message ends without a word").toContain(" tooLong: (turn) => ");
+  }
+});

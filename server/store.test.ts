@@ -14,11 +14,12 @@ import { paneNotesForTurn, prepareModelContext } from "./context-compaction.ts";
 import type { ModelSelection } from "./contracts.ts";
 import { peerAllowKey } from "./peer-approval-key.ts";
 import { applyResolvedProjectFolder } from "./project-folder.ts";
+import { replaceThread } from "./message-db.ts";
 import { composeUserTurnPrompt } from "./replies.ts";
 import { _resetSteerQueue, drainSteeredMessages, queueSteeredMessage } from "./steer-queue.ts";
 import { closeJoinedDb, roomTaskThreads, setMyRoomBotTurn } from "./rooms/joined.ts";
 import { asksNudge } from "./task-asks.ts";
-import { agentRoster, Store, titleFromMessage, type BotRecord, type Message, type StoreChange } from "./store.ts";
+import { agentRoster, Store, titleFromMessage, type BotRecord, type Message } from "./store.ts";
 import { shutdownStampsForClose } from "./task-recovery-flush.ts";
 import { viewTaskState } from "./task-view.ts";
 import { nextWinkAvatar } from "../shared/bot-avatar.ts";
@@ -1349,6 +1350,24 @@ describe("Store", () => {
     const recovered = new Store(selection);
 
     expect(recovered.taskPacket(room.threadId)).toMatchObject({ flushReason: "crash", botId: speaker.id });
+  });
+
+  it("seeds a room crash packet from the last line shown when a join stored the lines in another order", () => {
+    const store = new Store(selection);
+    const member = store.createBot();
+    const [joined, plain] = [["m2", "m0"], ["m0", "m1"]].map((parents) => {
+      const room = store.createGroup("Two bots", [member.id]);
+      const line = (id: string, parentId: string | null): Message => ({ id, role: "user", kind: "text", text: `do ${id}`, at: 1, parentId, sendId: `send-${id}` });
+      replaceThread(room.threadId, [line("m0", null), line("m1", parents[0]!), line("m2", parents[1]!)], parents[0] === "m2" ? "m1" : "m2");
+      return room;
+    });
+    store.setActivity(member.id, "working", joined!.threadId);
+
+    const recovered = new Store(selection);
+
+    expect(recovered.taskPacket(joined!.threadId)).toMatchObject({ flushReason: "crash", instructionId: "m1" });
+    expect(recovered.lastInstruction(plain!.threadId)?.messageId).toBe("m2");
+    expect(recovered.loaded(plain!.threadId)).toBe(false);
   });
 
   it("seeds a room crash packet from the last room instruction when none was saved", () => {
@@ -2862,22 +2881,3 @@ describe("agentRoster", () => {
   });
 });
 
-
-describe("removeSyncNotices", () => {
-  it("tells clients the new parents and leaf of a chat they already painted", () => {
-    const store = new Store(() => ({ instanceId: "claude", model: "opus" }));
-    const bot = store.createBot({}, { seedMessages: false });
-    const base = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "base" });
-    const notice = store.appendMessage(bot.threadId, { role: "bot", kind: "activity", tool: { name: "error: notice", ok: false } });
-    const child = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "after" });
-    const tip = store.appendMessage(bot.threadId, { role: "bot", kind: "activity", tool: { name: "error: notice", ok: false } });
-    store.flushSaves();
-    const changes: StoreChange[] = [];
-    store.onChange((change) => { changes.push(change); });
-    store.removeSyncNotices(bot.threadId, [notice.id, tip.id]);
-    expect(changes).toEqual([
-      { type: "message.patch", threadId: bot.threadId, message: expect.objectContaining({ id: child.id, parentId: base.id }) },
-      { type: "thread", threadId: bot.threadId, activeLeafId: child.id },
-    ]);
-  });
-});

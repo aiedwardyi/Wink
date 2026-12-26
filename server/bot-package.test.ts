@@ -86,6 +86,23 @@ describe("bot packages", () => {
     });
   });
 
+  it.each([
+    [{ type: "interval", minutes: 1, weekdays: [0, 6] }, "Every minute on Saturday and Sunday"],
+    [{ type: "interval", minutes: 60, weekdays: [0, 1, 2, 3, 4, 5, 6] }, "Every hour"],
+    [{ type: "interval", minutes: 5, weekdays: [1, 3] }, "Every 5 minutes on Monday and Wednesday"],
+    [{ type: "daily", time: "09:00", weekdays: [5, 1, 3] }, "Monday, Wednesday, and Friday at 09:00"],
+    [{ type: "daily", time: "09:00", weekdays: [0, 1, 2, 3, 4, 5, 6] }, "Every day at 09:00"],
+    [{ type: "once", at: Date.parse("2026-09-01T09:00:00Z") }, "Once at 2026-09-01 09:00 UTC"],
+    [{ type: "github", repo: "org/app", event: "checks" }, "Checks finished in org/app"],
+  ])("says when an alarm rings in words: %j", (schedule, words) => {
+    const copy = structuredClone(validPackage);
+    Object.assign(copy.package, { routines: [{ key: "check", name: "Check", agent: "lead", prompt: "Look.", runOn: "maus", schedule, enabledAfterInstall: false }] });
+    const markdown = renderBotPackageMarkdown(parseBotPackage(copy));
+    expect(markdown).toContain(`**Schedule:** ${words}  \n`);
+    const older = markdown.replace(words, "every 1 minutes on weekdays 0, 6");
+    for (const text of [markdown, older]) expect(parseBotPackage(text).package.routines![0]!.schedule).toEqual(schedule);
+  });
+
   it("rejects dangling agent, room, playbook, chief, and routine references", () => {
     expect(() => parseBotPackage({
       ...validPackage,

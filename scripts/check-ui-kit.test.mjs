@@ -55,8 +55,12 @@ describe("ui kit gate", () => {
     ["has", `export const A = () => <p className="${"group-has"}-[[data-open]]/card:hidden" />;`, tsx],
     ["has", `export const A = () => <p className="${"peer-has"}-checked:block" />;`, tsx],
     ["has", `export const A = () => <p className="[.card:has([data-open])${"_*"}]:hidden" />;`, tsx],
+    ["select", 'export const A = ({ pick }) => <select onChange={pick}><option>One</option></select>;', tsx],
     ["tabs", 'export const A = ({ tab }) => <div className="flex-1 overflow-y-auto">{tab === "a" && <One />}{tab === "b" && <Two />}</div>;', tsx],
     ["tabs", 'export const A = ({ tab, on }) => <div className={cn("overflow-y-auto", on && "pb-0")}>{tab === "a" ? <One /> : null}{tab === "b" && on && <Two />}</div>;', tsx],
+    ["follow", "export const A = ({ list }) => { const follow = () => { list.current.scrollTop = list.current.scrollHeight; }; return <div ref={list} data-orbit-transcript onLoad={follow} />; };", tsx],
+    ["follow", "export const A = ({ last }) => <div data-orbit-transcript onLoad={() => last.current.scrollIntoView()}><p ref={last} /></div>;", tsx],
+    ["follow", "export const useFollow = (list) => useLayoutEffect(() => list.current.scrollTo({ top: list.current.scrollHeight }));", "src/lib/fixture.ts"],
   ])("rejects a hand-rolled %s: %s", (rule, source, file) => {
     expect(uiKitHits(file, source).map((hit) => hit.rule)).toEqual([rule]);
   });
@@ -86,6 +90,7 @@ describe("ui kit gate", () => {
     ['export const A = () => <button className="rounded-full px-3 py-1">All</button>;', "src/components/BoardView.tsx"],
     ['import { SwitchRow } from "./BotDetailsRows"; export const A = ({ on, flip }) => <SwitchRow label="Alerts" on={on} onToggle={flip} />;', tsx],
     ['import { SegmentedRow } from "./Segmented"; export const A = ({ value, pick }) => <SegmentedRow label="Style" value={value} options={[{ id: "a", label: "A" }, { id: "b", label: "B" }]} onChange={pick} />;', tsx],
+    ['import { AccountPicker } from "./UsageAccounts"; export const A = ({ starts, start, pick }) => <AccountPicker field="combobox" label="Start" accounts={starts} viewedId={start} select={pick} />;', tsx],
     ['export const A = ({ url }) => <a href={url} target="_blank" rel="noreferrer">Docs</a>;', tsx],
     ['import { shortcutKeys } from "@/lib/shortcuts"; export const A = () => <kbd aria-keyshortcuts="Alt+ArrowUp">{shortcutKeys("usage").join(" ")}</kbd>;', tsx],
     ["export const A = () => <p>Choose Option A to continue.</p>;", tsx],
@@ -106,6 +111,9 @@ describe("ui kit gate", () => {
     ['export const A = () => <p className="in-[[data-card]:has([data-open])]:hidden has-[[data-open]]:flex-wrap" />;', tsx],
     ['export const A = ({ tab }) => <TabScroll tab={tab}>{tab === "a" && <One />}{tab === "b" && <Two />}</TabScroll>;', tsx],
     ['export const A = ({ tab }) => <div className="overflow-y-auto">{tab === "a" && <One />}<Two /></div>;', tsx],
+    ['import { scrollToFollowBottom } from "@/lib/bottom-follow"; export const A = () => <div data-orbit-transcript onLoad={(e) => scrollToFollowBottom(e.currentTarget)} />;', tsx],
+    ['export const A = ({ list }) => { const jumpToLatest = () => list.current.scrollTo({ top: list.current.scrollHeight, behavior: "smooth" }); return <div ref={list} data-orbit-transcript onClick={jumpToLatest} />; };', tsx],
+    ['export const land = (row) => row.closest("[data-orbit-transcript]").scrollTo({ top: row.offsetTop });', "src/lib/fixture.ts"],
   ])("accepts the shared part: %s", (source, file) => {
     expect(uiKitHits(file, source)).toEqual([]);
   });
@@ -114,6 +122,7 @@ describe("ui kit gate", () => {
     expect(checkUiKit([tsx], () => back, {})).toEqual([`${tsx}:1: hand-rolled back button; use <BackButton> from src/components/BackButton.tsx (docs/ui-kit.md#back)`]);
     expect(checkUiKit([tsx], () => back, { back: { [tsx]: 1 } })).toEqual([]);
     expect(checkUiKit([tsx], () => 'export const A = () => <button className="rounded-full px-3">Allow</button>;', {})).toEqual([`${tsx}:1: full-round text button; take the corner from CARD_BUTTON in src/lib/button-style.ts, the theme's own up to 8px (docs/ui-kit.md#buttons)`]);
+    expect(checkUiKit([tsx], () => "export const A = () => <select />;", {})).toEqual([`${tsx}:1: browser-made list; use <AccountPicker field="combobox"> from src/components/UsageAccounts.tsx (docs/ui-kit.md#settings-row)`]);
     const errors = checkUiKit([tsx], () => `${back}\n${back}`, { back: { [tsx]: 1 } });
     expect(errors).toHaveLength(2);
     expect(errors[1]).toContain(`${tsx}:2: hand-rolled back button (one of 2; ui-kit.json allows 1)`);

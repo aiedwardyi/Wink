@@ -1,16 +1,16 @@
 // A same-bot call: his words go to the bot as a chat message, and the bot's own reply is read out. Gemini Live is only the ears and the mouth.
 import { toUtterances } from "../../../server/tts/speech-text.ts";
-import { SAME_BOT_SEND_PREFIX, callPace, isVoiceLine, spokenText, type CallPrefs } from "../../../shared/live-call";
+import { IN_FLIGHT_MS, SAME_BOT_SEND_PREFIX, callPace, isVoiceLine, spokenText, type CallPrefs } from "../../../shared/live-call";
 import { activeLocale } from "@/lib/i18n";
 import { isShownMessage } from "@/lib/shown-message";
 import type { Message } from "@/state/store-types";
 import { wasTaken } from "./active";
-import { IN_FLIGHT_MS, MAX_RECONNECTS, MIC_ERRORS, MIC_MISSING, openCall, READY_MS, VOICE_OUT, type CallAudioPort, type CallEntry, type CallState, type Posted } from "./controller";
+import { MAX_RECONNECTS, MIC_ERRORS, MIC_MISSING, openCall, READY_MS, VOICE_OUT, type CallAudioPort, type CallEntry, type CallState, type Posted } from "./controller";
 import type { LiveEngine, LiveEvents, LiveSession } from "./engine";
 import { afterNods, echoOf, readOn, readTo } from "./guard";
 import { takesBack } from "./quick";
 import type { SpeechGate } from "./speech-gate";
-import { micOpens, tokenArrives } from "./start-ends";
+import { lastWord, micOpens, tokenArrives } from "./start-ends";
 
 const QUOTA = /quota|resource.?exhausted/i;
 const READ = "[READ]\n";
@@ -154,6 +154,7 @@ export class SameBotCall {
   async start() {
     if (this.ended) return;
     const attempt = ++this.attempts;
+    globalThis.addEventListener?.("pagehide", this.leave);
     this.set({ status: "starting", error: undefined });
     const opened = await openCall(this, this.deps.entry, () => this.token(), () => this.capture());
     if (!opened) return;
@@ -183,7 +184,14 @@ export class SameBotCall {
     } catch (error) {
       return lose(error instanceof Error ? error.message : String(error));
     }
-    if (this.ended) return null;
+    if (this.ended) {
+      // Hung up while the server was still opening it, so it learns the end now.
+      if (posted.status === 200 && !this.callId) {
+        this.callId = posted.data.callId;
+        this.sayEnd();
+      }
+      return null;
+    }
     if (posted.status === 409 && !this.callId) {
       this.set({ status: "needsKey" });
       return null;
@@ -584,9 +592,14 @@ export class SameBotCall {
 
   takenOver() { this.end(false); }
 
+  private readonly leave = () => this.end(false);
+  /** The person pressed End, so the next call takes nothing over. */
+  private hungUp = false;
+
   end(boop = true) {
     if (this.snapshot.status === "ended") return;
     if (this.snapshot.status !== "failed") {
+      this.hungUp = boop;
       const inFlight = this.loudThrough > this.endedThrough || this.quiet || this.speechStart > 0;
       if (this.engine && this.connected && !this.snapshot.muted && !this.speaking && !this.overSound && inFlight && !this.captionFinished) {
         this.draining = this.engine;
@@ -608,6 +621,7 @@ export class SameBotCall {
 
   private teardown(revoked = false) {
     const engine = this.engine;
+    globalThis.removeEventListener?.("pagehide", this.leave);
     this.engine = null;
     this.connected = false;
     this.reads = [];
@@ -619,11 +633,15 @@ export class SameBotCall {
       this.readyTimer = setTimeout(() => this.finishEnd(false), IN_FLIGHT_MS);
       this.draining.audioPaused();
     } else engine?.close();
-    const started = this.snapshot.startedAt;
-    if (!revoked && this.callId && started !== undefined) {
-      const sorted = [...this.firstWordMs].sort((a, b) => a - b);
-      const at = (p: number) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))]! : null);
-      void this.deps.post(`/api/bots/${encodeURIComponent(this.deps.botId)}/call/end`, { callId: this.callId, stats: { ms: Math.max(0, this.now() - started), ttfaMs: { p50: at(0.5), p90: at(0.9) } } }).catch(() => {});
-    }
+    if (!revoked) this.sayEnd();
+  }
+
+  private sayEnd() {
+    if (!this.callId) return;
+    const started = this.snapshot.startedAt ?? this.now();
+    const sorted = [...this.firstWordMs].sort((a, b) => a - b);
+    const at = (p: number) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))]! : null);
+    const body = { callId: this.callId, hungUp: this.hungUp && !wasTaken(this.callId), stats: { ms: Math.max(0, this.now() - started), ttfaMs: { p50: at(0.5), p90: at(0.9) } } };
+    lastWord(() => this.deps.post(`/api/bots/${encodeURIComponent(this.deps.botId)}/call/end`, body));
   }
 }

@@ -2,6 +2,7 @@ import type { ProviderInstance } from "./contracts.ts";
 import {
   repairModelContext,
   repairTarget,
+  repairWindow,
   type SummaryCallRecord,
   type SummaryCallResult,
 } from "./context-compaction.ts";
@@ -16,7 +17,7 @@ const REPAIR_RUN_TIMEOUT_MS = 8 * 60_000;
 const BREAKER_TIMEOUTS = 3;
 const BREAKER_PAUSE_MS = 30 * 60_000;
 
-type RepairInstance = Pick<ProviderInstance, "driverKind" | "generateText" | "textModel" | "textTimeoutMs">;
+type RepairInstance = Pick<ProviderInstance, "driverKind" | "generateText" | "textModel" | "textTimeoutMs"> & { contextWindow: number };
 
 export interface SummaryCallContext {
   botId: string;
@@ -98,7 +99,7 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
     const root = JSON.stringify([found.fallback.messageId, found.fallback.messageId]);
     return budgets.get(root)?.givenUp ? root : JSON.stringify([found.fallback.messageId, found.target.messageId]);
   };
-  const budgets = new Map<string, { botId: string; threadId: string; runs: number; nextAt: number; givenUp?: boolean }>();
+  const budgets = new Map<string, { botId: string; threadId: string; runs: number; nextAt: number; givenUp?: boolean; tooLargeFor?: number }>();
   type Repair = { botId: string; targetId: string; spanKey: string; compaction: ContextCompactionV1; excluded: ReadonlySet<string> };
   const held = new Map<string, Repair>();
   // A run in flight or held can still land, so only a finished last run or a too-large span ends a target.
@@ -162,6 +163,8 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
     const found = repairTarget(messages);
     if (!found || !eligible(budgetKey(found))) return;
     const spanKey = budgetKey(found);
+    const contextWindow = repairWindow(found, instance.contextWindow);
+    if (contextWindow <= (budgets.get(spanKey)?.tooLargeFor ?? 0)) return;
     const runNumber = (budgets.get(spanKey)?.runs ?? 0) + 1;
     const budget = { botId, threadId, runs: runNumber, nextAt: Number.POSITIVE_INFINITY };
     budgets.set(spanKey, budget);
@@ -183,8 +186,9 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
     const result = await repairModelContext({
       messages,
       target: found,
+      contextWindow,
       excludeIds: excluded,
-      taskRecordText: deps.taskRecordText(threadId, found.target.value.contextWindow),
+      taskRecordText: deps.taskRecordText(threadId, contextWindow),
       userName: deps.userName(),
       referenceMessages: deps.store.messagesFor(threadId),
       maxBatches: MAX_REPAIR_BATCHES,
@@ -195,7 +199,7 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
     }).finally(() => clearTimeout(timer));
     if (budgets.get(spanKey) !== budget) return;
     if (result.status === "too-large") {
-      budget.runs = MAX_REPAIR_RUNS;
+      budgets.set(spanKey, { botId, threadId, runs: runNumber - 1, nextAt: 0, tooLargeFor: contextWindow });
       console.warn(`[summary-repair] skipped too-large ${JSON.stringify({ botId, threadId, batches: result.batches })}`);
       giveUp(botId, threadId, spanKey);
       return;

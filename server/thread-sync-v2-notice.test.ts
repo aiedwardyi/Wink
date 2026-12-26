@@ -7,12 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { messageDatabase } from "./message-db.ts";
 import { Store, type Message } from "./store.ts";
-import { testBootReads } from "./testing/boot-rows.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import { removeTestData, testHome } from "./testing/test-home.ts";
 import { createThreadSyncV2Store } from "./thread-sync-v2-store.ts";
-import { ThreadSyncV2, type SyncSeen } from "./thread-sync-v2.ts";
-import { CONFLICT_NOTICE_V2 } from "./thread-sync.ts";
+import type { SyncSeen } from "./thread-sync-v2.ts";
+import { CONFLICT_NOTICE_V2 } from "../shared/sync-notice.ts";
 
 const HOME = "8d000000-0000-4000-8000-000000000000";
 const LAPTOP = "ba000000-0000-4000-8000-000000000000";
@@ -33,7 +32,7 @@ afterEach(async () => {
 
 type Caller = "worker" | "no worker" | "boot";
 
-/** This PC's chat, holding one row that two other PCs edited long ago and nothing settled; its notice is off the visible line. */
+/** This PC's chat, holding one row that two other PCs edited long ago and nothing settled. */
 async function chatWithOldClash(caller: Caller) {
   const folder = caller === "worker" ? mkdtempSync(join(testHome(), "sync-notice-")) : null;
   if (folder) roots.push(folder);
@@ -46,7 +45,7 @@ async function chatWithOldClash(caller: Caller) {
     if (!store.taskByThread(bot.id, threadId)) store.adoptSyncedTask(bot.id, { threadId, title: "Chat", createdAt: 1 }, [], null, true);
     const target = { botId: bot.id, botSyncId: "bot" };
     const sync = createThreadSyncV2Store({
-      store, dataDir: DATA_DIR, deviceId: "this-pc", bootReads: testBootReads(DATA_DIR), folder: () => folder, enabled: () => true,
+      store, dataDir: DATA_DIR, deviceId: "this-pc", folder: () => folder, enabled: () => true,
       target: (id) => id === threadId ? target : null, bots: () => [target], running: () => running || (turnFollows && landed()),
       project: (message) => message, imported: () => {}, maintenance: () => {},
     })!;
@@ -113,34 +112,30 @@ async function chatWithOldClash(caller: Caller) {
         turnFollows = false;
         pc = open();
       }
-      // boot's check lands before the first flush
       await pc.sync.flush(threadId);
     },
   };
-  expect(chat.notices()).toBe(1);
+  expect(chat.notices()).toBe(0);
   expect(chat.onPath()).toEqual(["old", "task", "next"]);
   return chat;
 }
 
-describe.each<Caller>(["worker", "no worker", "boot"])("conflict notice in a chat with an old unsettled row, checked by: %s", (caller) => {
+describe.each<Caller>(["worker", "no worker", "boot"])("no notice in a chat with an old unsettled row, checked by: %s", (caller) => {
   it("stays quiet when the rows that just clashed are settled", async () => {
-    const workerChecks = vi.spyOn(ThreadSyncV2.prototype, "notices");
     const chat = await chatWithOldClash(caller);
-    workerChecks.mockClear();
     await chat.during(async () => {
       await chat.clash("task", "old");
       await chat.settle("task", "old");
     });
-    expect(workerChecks).toHaveBeenCalledTimes(caller === "worker" ? 1 : 0);
     expect(chat.text("task")).toBe("settled");
-    expect(chat.notices()).toBe(1);
+    expect(chat.notices()).toBe(0);
   });
 
-  it.each(["delete first", "row first"] as const)("shows one notice when another PC deletes the chat a row is written in: %s", async (order) => {
+  it.each(["delete first", "row first"] as const)("keeps the row and says nothing when another PC deletes the chat a row is written in: %s", async (order) => {
     const chat = await chatWithOldClash(caller);
     await chat.during(() => chat.deleteAgainst(order));
     expect(chat.text("late")).toBe("late");
-    expect(chat.notices()).toBe(2);
+    expect(chat.notices()).toBe(0);
   });
 
   it("leaves a chat deleted that two other PCs deleted at once", async () => {
@@ -149,16 +144,18 @@ describe.each<Caller>(["worker", "no worker", "boot"])("conflict notice in a cha
     expect([chat.onPath(), chat.notices()]).toEqual([[], 0]);
   });
 
-  it("shows one notice for a row that really clashed, and does not repeat it", async () => {
+  it("shows one version of a row that really clashed, and says nothing", async () => {
     const chat = await chatWithOldClash(caller);
     await chat.during(() => chat.clash("task", "old"));
-    expect(chat.notices()).toBe(2);
+    expect(chat.text("task")).toMatch(/^edited on /);
+    expect(chat.notices()).toBe(0);
     await chat.during(() => chat.say("later", "next"));
     expect(chat.onPath()).toEqual(["old", "task", "next", "later"]);
     await chat.during(async () => {
       await chat.clash("next", "task");
       await chat.settle("next", "task");
     });
-    expect(chat.notices()).toBe(2);
+    expect(chat.text("next")).toBe("settled");
+    expect(chat.notices()).toBe(0);
   });
 });

@@ -103,11 +103,11 @@ export const KEPT_LIMITS: Limits = {
   "server/rooms/invites.ts": { MAX_CREDENTIAL_LENGTH: OUTSIDER, MAX_PEOPLE: `${JOINER} 100 people loaded, 101 went blank (measured).` },
   "server/routines.ts": { MAX_RUNS: STATE },
   "server/scene-pictures.ts": { MAX_PICTURE_BYTES: FILE },
-  "server/self-wake.ts": { MAX_AHEAD_MS: AUTO },
   "server/side-chat.ts": {
     MAX_MS: "Data loss: the quick side answer runs beside the live turn; HANDOFF gives the full turn.",
     MAX_CHARS: "Data loss: the quick side answer runs beside the live turn; HANDOFF gives the full turn.",
   },
+  "server/stopped-reply.ts": { MAX_DONE_CHARS: TOKENS },
   "server/summary-build.ts": { MAX_BUILD_RUNS: AUTO },
   "server/summary-repair.ts": { MAX_REPAIR_RUNS: AUTO, MAX_REPAIR_BATCHES: AUTO },
   "server/task-asks.ts": {

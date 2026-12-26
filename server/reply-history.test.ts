@@ -7,7 +7,7 @@ import { z } from "zod";
 
 import { createProxyHandler } from "../companion/src/proxy.ts";
 import { DATA_DIR } from "./config.ts";
-import { insertMessage } from "./message-db.ts";
+import { insertMessage, messageDatabase } from "./message-db.ts";
 import { replyActivity } from "./reply-activity.ts";
 import { harnessFetch, harnessToken, spawnHarness } from "./testing/harness-auth.ts";
 import { openSse } from "./testing/sse.ts";
@@ -20,24 +20,26 @@ const earlier = [
   { engine: "codex", day: "2026-11-04", count: 1 },
 ];
 
-it("shows earlier activity before the first local turn, including days outside the grid", () => {
+it("shows earlier activity before the first local turn, including days outside the grid", async () => {
   mkdirSync(DATA_DIR, { recursive: true });
-  const activity = replyActivity(now, undefined, [...earlier, { engine: "codex", day: "2025-01-01", count: 4 }]);
+  // as every start does; the counts never make a store where the real one is gone
+  messageDatabase();
+  const activity = await replyActivity(now, undefined, [...earlier, { engine: "codex", day: "2025-01-01", count: 4 }]);
   expect(activity).toMatchObject({ start: "2026-05-10", total: 7, since: "2025-01-01", busiest: { day: "2025-01-01", count: 4 } });
   expect(activity.counts.at(-1)).toBe(3);
   expect(activity.engines).toEqual([{ engine: "codex", count: 5 }, { engine: "claudeAgent", count: 2 }]);
 });
 
-it("combines installation day once, breaking ties late and keeping untagged sync rows out of shares", () => {
+it("combines installation day once, breaking ties late and keeping untagged sync rows out of shares", async () => {
   mkdirSync(DATA_DIR, { recursive: true });
   for (let i = 0; i < 3; i++) insertMessage("t", { id: String(i), role: "bot", kind: "text", text: "ok", at: now });
   const rows = [...earlier, { engine: "codex", day: "2026-11-03", count: 6 }];
-  const synced = replyActivity(now, undefined, rows);
+  const synced = await replyActivity(now, undefined, rows);
   expect(synced.counts.slice(-2)).toEqual([6, 6]);
   expect(synced).toMatchObject({ busiest: { day: "2026-11-04", count: 6 }, total: 12 });
   expect(synced.engines).toEqual([{ engine: "codex", count: 7 }, { engine: "claudeAgent", count: 2 }]);
-  expect(replyActivity(now, () => "claudeAgent", rows).engines[1]?.count).toBe(5);
-  expect(replyActivity(now).total).toBe(3);
+  expect((await replyActivity(now, () => "claudeAgent", rows)).engines[1]?.count).toBe(5);
+  expect((await replyActivity(now)).total).toBe(3);
 });
 
 it("captures the pre-store install signal only once, even after bots are cleared", () => {

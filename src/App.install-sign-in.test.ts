@@ -66,21 +66,20 @@ async function installThenSignInPending(bots: Bot[], platform = "darwin") {
   return { host, fetchMock, cleanup };
 }
 
+const modelField = (host: HTMLElement) => host.querySelector<HTMLButtonElement>('[aria-labelledby="create-bot-title"] [role="combobox"]');
+
 async function chooseProviderModel(host: HTMLElement, label = "Use a local model (1 available)") {
   const action = [...host.querySelectorAll("button")].find((button) => button.textContent === label);
   expect(action).toBeDefined();
   await act(async () => action!.click());
-  const select = await vi.waitFor(() => {
-    const field = host.querySelector<HTMLSelectElement>("#create-bot-local-model");
-    expect(field).not.toBeNull();
-    return field!;
+  const field = await vi.waitFor(() => {
+    expect(modelField(host)).not.toBeNull();
+    return modelField(host)!;
   });
   const submit = host.querySelector<HTMLButtonElement>('[aria-labelledby="create-bot-title"] button[type="submit"]')!;
   expect(submit.disabled).toBe(true);
-  await act(async () => {
-    select.value = select.options[1]!.value;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await act(async () => field.click());
+  await act(async () => document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')[1]!.click());
   return submit;
 }
 
@@ -282,7 +281,7 @@ describe("a sign-in the install window already opened", () => {
       if (first && lan) {
         expect(host.textContent).not.toContain("Use a local model");
         await chooseProviderModel(host, "Use a configured Codex provider");
-        expect(host.querySelector("select")?.textContent).toContain("llamacpp");
+        expect(modelField(host)?.textContent).toContain("llamacpp");
       } else if (first) await chooseProviderModel(host);
       else await act(async () => store.dispatch!({ type: "newBot" }));
       const submit = await vi.waitFor(() => {
@@ -319,7 +318,7 @@ describe("a sign-in the install window already opened", () => {
           await act(async () => { submit.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
           expect(fetchMock.mock.calls.some(([path]) => path === "/api/bots")).toBe(false);
           await act(async () => store.dispatch!({ type: "instances", instances: [available, codex] }));
-          expect(host.querySelector<HTMLSelectElement>("#create-bot-local-model")?.value).toBe("");
+          expect(modelField(host)?.textContent).toBe("Choose model");
           expect(submit.disabled).toBe(true);
           return;
         }

@@ -1,7 +1,11 @@
 import type { CallRoom } from "../../shared/live-call.ts";
+import { isVisitor } from "../../shared/visitors.ts";
 import { estimateContextTokens } from "../context-compaction.ts";
-import { recentRoomEntries, roomById, roomPeople } from "./db.ts";
-import { joinedEntries, joinedRoom } from "./joined.ts";
+import { recentRoomEntries, recentTeamEntries, roomById, roomPeople } from "./db.ts";
+import { joinedEntries, joinedRoom, joinedTeamEntries } from "./joined.ts";
+import { guestsNote } from "./visitor-prompt.ts";
+import { visitorsSince } from "./visitors.ts";
+import { WINDOW_ENTRIES } from "./windows.ts";
 
 export type RoomVoiceTail = { name: string; caller: string; people: string[]; tail: string };
 const ROOM_TOKENS = 2_000;
@@ -10,7 +14,9 @@ export function roomTail(room: CallRoom, host: string): RoomVoiceTail | undefine
   const joined = room.kind === "joined" ? joinedRoom(room.id) : null;
   const hosted = room.kind === "host" ? roomById(room.id) : null;
   if (!hosted && (!joined?.state || joined.status !== "joined")) return undefined;
-  const entries = hosted ? recentRoomEntries(room.id, 2_000) : joinedEntries(room.id, 2_000);
+  const entries = hosted ? recentTeamEntries(room.id, 2_000) : joinedTeamEntries(room.id, 2_000);
+  const newest = hosted ? recentRoomEntries(room.id, WINDOW_ENTRIES) : joinedEntries(room.id, WINDOW_ENTRIES);
+  const guests = guestsNote(newest.some((entry) => isVisitor(entry.author)), hosted ? visitorsSince(room.id) !== undefined : joined!.state!.visitors !== undefined);
   const lines: string[] = [];
   let used = 0;
   for (const entry of entries.toReversed()) {
@@ -36,6 +42,6 @@ export function roomTail(room: CallRoom, host: string): RoomVoiceTail | undefine
     name: hosted?.name ?? joined!.state!.roomName,
     caller: hosted ? host : joined!.me.name,
     people: hosted ? [host, ...roomPeople(room.id).map((person) => person.name)] : [joined!.state!.host, ...joined!.state!.people.map((person) => person.name)],
-    tail: lines.join("\n"),
+    tail: [guests, ...lines].filter(Boolean).join("\n"),
   };
 }

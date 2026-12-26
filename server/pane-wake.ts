@@ -21,8 +21,8 @@ export interface PaneWakeDeps {
   held?(botId: string, threadId: string): boolean;
   /** Every pane was closed by this bot's own terminal_close. */
   closedByBot?(botId: string, paneIds: string[]): Promise<boolean>;
-  /** A burst was dropped because the bot closed all its panes. */
-  skipped?(botId: string, threadId: string): void;
+  /** A burst was dropped because the bot closed all its panes, or the model refused its turn. */
+  skipped?(botId: string, threadId: string, refused?: boolean): void;
   /** Starts with the admission's own root, never a re-read. */
   wake(botId: string, threadId: string, admission: WakeAdmission): void | Promise<unknown>;
   admit?(botId: string, threadId: string): WakeAdmission;
@@ -75,7 +75,7 @@ function waitingRows(store: NoteStore, botId: string | undefined, threadId: stri
 
 /** Whether a note waits that the next wake turn takes. */
 export function wakeNoteWaiting(store: NoteStore, botId: string | undefined, threadId: string): boolean {
-  for (const row of waitingRows(store, botId, threadId)) if (!row.verify && isWakeNote(row) && row.text?.trim()) return true;
+  for (const row of waitingRows(store, botId, threadId, true)) if (!row.verify && isWakeNote(row) && row.text?.trim()) return true;
   return false;
 }
 
@@ -169,7 +169,7 @@ export function owedNotes(store: Pick<Store, "taskByThread" | "activePathBack">,
   return owed;
 }
 
-interface WakeResult { ok: boolean; promptAccepted?: boolean; providerInstanceId?: string }
+interface WakeResult { ok: boolean; promptAccepted?: boolean; providerInstanceId?: string; /** Its notes wait for the chat's next turn. */ tooLong?: true }
 
 interface Pending {
   botId: string;
@@ -267,6 +267,7 @@ export class PaneWakeScheduler {
       if (moreNotes?.()) this.noteArrived(botId, threadId);
       return;
     }
+    if (entry && event.tooLong) return this.deps.skipped?.(botId, threadId, true);
     if (!entry || stopped || this.deps.held?.(botId, threadId) || this.pending.has(key)) return;
     // A handed reply becomes unread again only after the turn settles.
     entry.account = event.providerInstanceId ?? this.deps.account?.(botId);

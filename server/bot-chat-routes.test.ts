@@ -1,21 +1,26 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { IncomingMessage, ServerResponse } from "node:http";
 import { Socket } from "node:net";
 import { Readable } from "node:stream";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { answerText } from "../shared/open-question.ts";
+import { answerText, askStates } from "../shared/open-question.ts";
 import { sendClock } from "../shared/send-clock.ts";
 import { settledAsk } from "./ask-user.ts";
-import { createBotChatRoutes } from "./bot-chat-routes.ts";
+import { createBotChatRoutes, pathSince } from "./bot-chat-routes.ts";
 import { DATA_DIR } from "./config.ts";
 import { createCardClaims, type CardClaims } from "./live-sync/card-claims.ts";
 import type { LiveCardFrame } from "./live-sync/protocol.ts";
+import { composeUserTurnPrompt } from "./replies.ts";
 import { SendSequencer } from "./send-idempotency.ts";
-import { _resetSteerQueue, drainSteeredMessages, queuedSteeredMessage, waitingSends } from "./steer-queue.ts";
+import { _resetSteerQueue, drainSteeredMessages, markSendRunning, queuedSteeredMessage, queueSteeredMessage, waitingSends } from "./steer-queue.ts";
 import { Store, type Message } from "./store.ts";
 import { syncHold } from "./sync-hold.ts";
+import { evalSlice, sliceBetween } from "./testing/source-slice.ts";
+import { createThreadSyncV2Store } from "./thread-sync-v2-store.ts";
 import { TurnGaps } from "./turn-gap.ts";
+import { onlyTyped, unreadLines } from "./turn-registry.ts";
 
 describe("prewarm route", () => {
   it("prepares the bot's thread with its model, effort and approval", async () => {
@@ -219,13 +224,241 @@ it("starts the turn that still takes in other PCs' lines when an edit is refused
   const gaps = new TurnGaps();
   let shown = false;
   const start = gaps.hold(threadId, true, (work) => work(), () => new Promise(() => {})).then(() => { shown = true; });
-  const routes = createBotChatRoutes({ store, botHasActiveTurn: () => true, noteTalked: () => gaps.end(threadId) } as never);
-  const req = Readable.from([JSON.stringify({ text: "Shade?" })]) as unknown as IncomingMessage;
+  const routes = createBotChatRoutes({ store, botHasActiveTurn: () => true, noteTalked: () => gaps.end(threadId), routines: { activeRunForBot: () => null }, turnStartClaims: new Map() } as never);
+  const req = Readable.from([JSON.stringify({ text: "Shade?", expectedSelection: selection() })]) as unknown as IncomingMessage;
   const res = { writeHead: vi.fn(), end: vi.fn() };
   await routes.edit(req, res as unknown as ServerResponse, ["", id, asked.id] as unknown as RegExpMatchArray);
   expect(res.writeHead).toHaveBeenCalledWith(409, expect.anything());
   await vi.waitFor(() => expect(shown).toBe(true));
   await start;
+});
+
+/** The saved chats, where reading a whole one here before it is loaded throws until `allow`. */
+function savedChats() {
+  const store = new Store(selection);
+  const whole = (["messagesFor", "activePath"] as const).map((read) => {
+    const real = store[read].bind(store);
+    return vi.spyOn(store, read).mockImplementation((threadId) => {
+      if (!store.loaded(threadId)) throw new Error(`${read} reads the whole chat`);
+      return real(threadId);
+    });
+  });
+  return { store, allow: () => whole.forEach((read) => read.mockRestore()) };
+}
+
+/** Routes over a bot at work, its engine still ending the turn until the edit's own Stop. */
+function atWork(store: Store, threadId: string, onStop = () => {}) {
+  const started: string[] = [];
+  const frames: Array<{ kind: string; sends?: Array<{ text: string; answersCard?: string }> }> = [];
+  const bot = store.botByThread(threadId)!;
+  let working = true;
+  const deps = {
+    store, cfg: {}, continuations: undefined, routines: { activeRunForBot: () => null }, turnStartClaims: new Map(), taskResumes: { forgetThread() {} },
+    botHasActiveTurn: () => working, onStop, resolveReplyTarget: (thread: string, id: string) => store.row(thread, id),
+    instanceForBot: () => ({ adapter: { capabilities: { queueing: true }, steer: async () => true, interruptTurn: async () => { working = false; } } }),
+    startTurn: async (_bot: string, text: string) => { started.push(text); },
+    drainQueuedSends: () => { while (!working && waitingSends()[threadId]?.length) drainSteeredMessages(store, (_bot, _thread, prompt) => { started.push(prompt); }); },
+    broadcast: (frame: (typeof frames)[number]) => { frames.push(frame); }, releaseInterruptedBot: () => { store.setActivity(bot.id, "idle"); },
+    paneNoteTurnThreads: new Set(), busyResumeThreads: new Set(), reportTurnThreads: new Set(), sendSequencer: new SendSequencer(), clientMessage: (m: Message) => m, quick: undefined, queuePressure: undefined,
+  };
+  const routes = createBotChatRoutes(new Proxy(deps, { get: (known, name) => name in known ? Reflect.get(known, name) : () => undefined }) as never);
+  const call = async (route: "edit" | "send" | "interrupt", body: object, ...path: string[]) => {
+    const req = Readable.from([JSON.stringify(body)]) as unknown as IncomingMessage;
+    const res = { writeHead: vi.fn(), end: vi.fn() };
+    await routes[route](req, res as unknown as ServerResponse, ["", bot.id, ...path] as unknown as RegExpMatchArray);
+    expect(res.writeHead).toHaveBeenCalledWith(expect.toSatisfy((code: number) => code < 300), expect.anything());
+    return JSON.parse(String(res.end.mock.calls[0]![0])) as { returned?: Array<{ text: string }> };
+  };
+  return { started, frames, call, stillEnding: () => { working = true; } };
+}
+
+it.each([
+  ["on the open version", ["Shade?", "Re: “Book lunch?”\nYes"]],
+  ["on an older version", ["Shade?"]],
+])("edits a line %s while the bot works without a read of the whole chat", async (place, answered) => {
+  const writer = new Store(selection);
+  const { id, threadId } = writer.createBot({}, { seedMessages: false });
+  const lunch = writer.appendMessage(threadId, question("Book lunch?"));
+  const edited = writer.appendMessage(threadId, { role: "user", kind: "text", text: "Color?", queueId: "queue-1" });
+  if (place === "on an older version") writer.branchMessage(threadId, edited.id, "Colour?");
+  writer.appendMessage(threadId, question("Book dinner?"));
+  const running = writer.appendMessage(threadId, { role: "user", kind: "text", text: "Yes", answersCard: lunch.id });
+  const { store, allow } = savedChats();
+  const { started, call } = atWork(store, threadId, allow);
+  markSendRunning(id, undefined, undefined, running.id);
+  await call("edit", { text: "Shade?" }, "queue-1");
+  expect(started).toEqual(answered);
+});
+
+let chatSync: ReturnType<typeof createThreadSyncV2Store> | undefined;
+afterEach(() => chatSync?.close());
+
+/** A chat whose first line is about to be corrected; `runs` is the line the bot answers right then. */
+function correctedChat(synced = false) {
+  const store = new Store(selection);
+  const { id, threadId } = store.createBot({}, { seedMessages: false });
+  const target = { botId: id, botSyncId: "bot" };
+  chatSync = synced ? createThreadSyncV2Store({
+    store, dataDir: DATA_DIR, deviceId: "home", folder: () => null, enabled: () => true, target: () => target, bots: () => [target],
+    running: () => true, project: (row) => row, imported: () => {}, maintenance: () => {},
+  }) : undefined;
+  const line = (text: string, more: Partial<Message> = {}) => store.appendMessage(threadId, { role: "user", kind: "text", text, ...more });
+  const says = (text: string, more: Partial<Message> = {}) => store.appendMessage(threadId, { role: "bot", kind: "text", text, ...more });
+  const asks = (subtitle: string, options = ["Yes", "No"]) => {
+    const { card, ...row } = question(subtitle);
+    return store.appendMessage(threadId, { ...row, card: { ...card!, options } });
+  };
+  const runs = (row: Message) => { markSendRunning(id, undefined, undefined, row.id); return row; };
+  return { store, id, threadId, line, says, asks, runs, first: line("Color?") };
+}
+
+const lines: Array<[string, (chat: ReturnType<typeof correctedChat>) => unknown, unknown[]]> = [
+  ["a tapped answer", ({ asks, line, runs }) => runs(line("Yes", { answersCard: asks("Open the gate?").id })), []],
+  ["an option typed under its question", ({ asks, line, runs }) => { asks("Open the gate?"); runs(line("Yes")); }, []],
+  ["own words under a question without options", ({ asks, line, runs }) => { asks("Which gate?", []); runs(line("The north one")); }, []],
+  ["the words a bot closed its question with", ({ store, threadId, asks, line, runs }) => {
+    const card = asks("Open the gate?");
+    const { id: answeredBy } = runs(line("Only at noon"));
+    store.patchMessage(threadId, card.id, { card: { ...card.card!, answered: "Answered in chat", answeredBy } });
+  }, []],
+  ["the words a bot closed its question with, marked as no card's answer", ({ store, threadId, asks, line, runs }) => {
+    const card = asks("Open the gate?");
+    const { id: answeredBy } = runs(line("Only at noon", { answersCard: "" }));
+    store.patchMessage(threadId, card.id, { card: { ...card.card!, answered: "Answered in chat", answeredBy } });
+  }, []],
+  ["a pick of a written list", ({ says, line, runs }) => { says("Which gate?\n- North\n- South"); runs(line("North")); }, []],
+  ["a pick of a written list, marked as no card's answer", ({ says, line, runs }) => { says("Which gate?\n- North\n- South"); runs(line("North", { answersCard: "" })); }, []],
+  ["another answer to a question that has one", ({ asks, line, runs }) => { line("Yes", { answersCard: asks("Open the gate?").id }); runs(line("No")); }, []],
+  ["another pick of a written list", ({ says, line, runs }) => { says("Which gate?\n- North\n- South"); line("North"); runs(line("South")); }, []],
+  ["Allow typed under a step that waits for it", ({ store, threadId, line, runs }) => {
+    store.appendMessage(threadId, { role: "bot", kind: "options", card: { title: "Run a command", subtitle: "rm old.txt", options: ["Allow", "Deny"], requestId: "request-1" } });
+    runs(line("Allow"));
+  }, []],
+  ["one of the choices in answer to a line it quotes", ({ asks, says, line, runs }) => { line("Yes", { answersCard: asks("Open the gate?").id }); runs(line("No", { replyToId: says("Is it still open?").id })); }, [expect.stringMatching(/Is it still open\?[^]*\nNo$/)]],
+  ["own words marked as no card's answer under a question that came in above them", ({ asks, line, runs }) => { asks("Which gate?", []); runs(line("Count the pots", { answersCard: "" })); }, ["Count the pots"]],
+  ["own words under a question they do not answer", ({ asks, line, runs }) => { asks("Open the gate?"); runs(line("Count the pots")); }, ["Count the pots"]],
+  ["a reply that quotes a line which is gone", ({ says, line, runs }) => runs(line("Close it", { replyToId: says("The gate is open.").id })), [expect.stringMatching(/The gate is open\.[^]*\nClose it$/)]],
+  ["a line whose answer is said", ({ says, line, runs }) => says("Printed", { lastWords: runs(line("Print")).id }), []],
+  ["two lines one answer is said for", ({ says, line, runs }) => { const { id } = runs(line("Count")); line("Print", { steered: true }); says("Both done", { lastWords: id }); }, []],
+  ["a line that joined after the last words", ({ says, line, runs }) => { says("Counted", { lastWords: runs(line("Count")).id }); line("Print", { steered: true }); }, ["Print"]],
+  ["a line that joined the reply to the corrected one", ({ first, line, runs }) => { runs(first); line("Print", { steered: true }); }, ["Print"]],
+  ["a line taken back before the bot read it", ({ line, runs }) => { runs(line("Count")); line("Print", { queueId: "queue-2", stopped: true, takenBack: true }); }, ["Count"]],
+  ["words said on a call", ({ line, runs }) => { runs(line("Count")); line("Nice weather", { call: { id: "call-1" } }); }, ["Count"]],
+];
+it.each(lines.flatMap(([line, play, again]) => [false, true].map((synced) => [line, synced, play, again] as const)))("asks again only what has no answer and makes sense without the row above it: %s (chat sync: %s)", async (_line, synced, play, again) => {
+  const chat = correctedChat(synced);
+  play(chat);
+  const { started, call } = atWork(chat.store, chat.threadId);
+  await call("edit", { text: "Shade?" }, chat.first.id);
+  expect(started).toEqual(["Shade?", ...again]);
+});
+
+it("asks a tapped answer again as a tapped one", async () => {
+  const { store, threadId, asks, line, runs } = correctedChat();
+  const card = asks("Open the gate?");
+  const corrected = line("Count");
+  runs(line("Yes", { answersCard: card.id, pasted: [[0, 0]] }));
+  const { call } = atWork(store, threadId);
+  await call("edit", { text: "Print" }, corrected.id);
+  expect(store.activePath(threadId).at(-1)).toMatchObject({ text: "Yes", answersCard: card.id, pasted: [[0, 0]] });
+});
+
+it.each([false, true].flatMap((synced) => ([
+  ["a tapped answer", [["Open the gate?", ["Yes", "No"]]], [["Yes", 0], ["Print"]], ["Yes"]],
+  ["a typed answer", [["Open the gate?", ["Yes", "No"]]], [["Yes"], ["Print"]], ["Yes"]],
+  ["own words", [["Where should it go?", []]], [["Leave it with Sam"], ["Print"]], ["Leave it with Sam"]],
+  ["one answer to each of two questions", [["Open the gate?", ["Yes", "No"]], ["Where should it go?", []]], [["Yes", 0], ["Leave it with Sam"], ["Count the boxes"], ["Print"]], ["Yes", "Leave it with Sam"]],
+  ["both answers to one question", [["Open the gate?", ["Yes", "No"]]], [["Yes", 0], ["No"], ["Print"]], ["Yes", "No"]],
+] as const).map(([what, cards, waits, back]) => [what, synced, cards, waits, back] as const)))("gives back %s when that goes with a corrected line, and no line behind it (chat sync: %s)", async (_what, synced, cards, waits, back) => {
+  const { store, id, threadId, first, asks, line, runs } = correctedChat(synced);
+  runs(line("Count"));
+  const asked = cards.map(([subtitle, options]) => asks(subtitle, [...options]));
+  for (const [words, card] of waits) queueSteeredMessage(id, threadId, words, card === undefined ? {} : { answersCard: asked[card]!.id }, store);
+  const { started, frames, call } = atWork(store, threadId);
+  const { returned } = await call("edit", { text: "Shade?" }, first.id);
+  expect(started).toEqual(["Shade?", "Count", ...waits.map(([words]) => words).filter((words) => !(back as readonly string[]).includes(words))]);
+  expect(returned!.map(({ text }) => text)).toEqual(back);
+  expect(frames.flatMap((frame) => frame.kind === "queue.cancelled" ? frame.sends! : []).map(({ text }) => text)).toEqual(back);
+});
+
+it.each([false, true].flatMap((synced) => [["tapped", synced], ["typed", synced]] as const))("keeps a %s answer waiting for its question above the corrected line (chat sync: %s)", async (how, synced) => {
+  const { store, id, threadId, asks, line, runs } = correctedChat(synced);
+  const card = asks("Open the gate?");
+  const count = runs(line("Count"));
+  queueSteeredMessage(id, threadId, "Yes", how === "tapped" ? { answersCard: card.id } : {}, store);
+  queueSteeredMessage(id, threadId, "Print", {}, store);
+  const { started, call } = atWork(store, threadId);
+  const { returned } = await call("edit", { text: "Shade?" }, count.id);
+  expect(started).toEqual(["Shade?", "Yes", "Print"]);
+  expect(returned).toEqual([]);
+  expect([...askStates(store.activePath(threadId))].map(([{ id: asked }, { state }]) => [asked, state])).toEqual([[card.id, "answered"]]);
+});
+
+it("asks a line again that joined a turn nobody typed", async () => {
+  const { store, id, threadId, first } = correctedChat();
+  store.setActivity(id, "working", threadId);
+  const { started, call } = atWork(store, threadId);
+  await call("send", { text: "Print", sendId: randomUUID() });
+  await call("edit", { text: "Shade?" }, first.id);
+  expect(started).toEqual(["Shade?", "Print"]);
+});
+
+it("asks nothing again that the person stopped, also while the engine still ends that turn", async () => {
+  const { store, threadId, first, line, runs } = correctedChat();
+  runs(line("Print"));
+  const { started, call, stillEnding } = atWork(store, threadId);
+  await call("interrupt", {});
+  stillEnding();
+  await call("edit", { text: "Shade?" }, first.id);
+  expect(started).toEqual(["Shade?"]);
+});
+
+const alone = { turnOpts: { messages: [] }, composeUserTurnPrompt, myRoomBotTurns: { fromOthers: (): string | undefined => undefined }, bot: { id: "me" }, history: [] as Message[], unreadLines, guests: { quote: "" } };
+
+it.each<[string, Partial<Message>, string | undefined, Partial<Message>[], boolean, boolean]>([
+  ["its own words", {}, undefined, [{}], true, true],
+  ["a line of a group on another PC", {}, "Mina: Count the lids every Monday.", [], false, true],
+  ["a Reply there", { repliedTo: "Mina" }, undefined, [], false, false],
+  ["a Reply", { replyToId: "older" }, undefined, [], false, false],
+  ["a guest's line", {}, undefined, [{ author: { kind: "person", id: "mina", name: "Mina" } }], true, false],
+  ["another bot's line", {}, undefined, [{ role: "bot", from: { botId: "other", name: "Other", color: "blue" } }], true, false],
+])("makes a routine at once only when a typed line carries no more than itself: %s", (_what, more, others, since, typed, inGroup) => {
+  const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+  const store = new Store(selection);
+  const { threadId } = store.createBot({}, { seedMessages: false });
+  const sent = store.appendMessage(threadId, { role: "user", kind: "text", text: "Set an alarm for nine.", ...more });
+  const scope = { ...alone, myRoomBotTurns: { fromOthers: () => others }, history: since.map((row, at): Message => ({ id: `new-${at}`, at, role: "user", kind: "text", text: "Count the lids every Monday.", ...row })) };
+  const registration = { typed: true };
+  evalSlice({ store, registration, threadId, userMessage: sent, turnNotes: [], recallNotes: [], onlyTyped, pathSince, ...scope },
+    sliceBetween(index, "if (registration?.typed)", "// the turn it joins", "server/index.ts"), "typed line");
+  const room = evalSlice<{ typed: boolean }>({ store, typed: true, answering: sent.id, riders: [], roomNotes: [], accountNote: {}, restNote: undefined, threadId, roomThreadId: threadId, onlyTyped, ...scope },
+    `return { ${sliceBetween(index, "typed: typed && onlyTyped(", "unshared,", "server/index.ts")} };`, "group line");
+  expect([registration.typed, room.typed]).toEqual([typed, inGroup]);
+});
+
+it.each<[string, Message["pasted"], boolean, boolean]>([
+  ["typed ones", undefined, false, true],
+  ["one with a paste", [[0, 4]], false, false],
+  ["those of another version", [[0, 4]], true, true],
+])("knows %s among the lines a turn takes along without a read of the whole chat", (_lines, pasted, moved, typed) => {
+  const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+  const writer = new Store(selection);
+  const { threadId } = writer.createBot({}, { seedMessages: false });
+  const line = (text: string, more: Partial<Message> = {}) => writer.appendMessage(threadId, { role: "user", kind: "text", text, ...more });
+  const sent = line("Color?");
+  line("Size too", { pasted, roomEntryId: "entry-2" });
+  if (moved) {
+    writer.branchMessage(threadId, sent.id, "Colour?", [[0, 6]]);
+    line("Shape too");
+  }
+  const { store } = savedChats();
+  const registration = { typed: true };
+  evalSlice({ store, registration, threadId, userMessage: sent, turnNotes: [], recallNotes: [], onlyTyped, pathSince, ...alone },
+    sliceBetween(index, "if (registration?.typed)", "// the turn it joins", "server/index.ts"), "joined lines");
+  expect(registration.typed).toBe(typed);
+  const room = evalSlice<{ typed: boolean }>({ store, typed: true, answering: sent.id, riders: [{ entryId: "entry-2" }], roomNotes: [], accountNote: {}, restNote: undefined, threadId, roomThreadId: threadId, onlyTyped, ...alone },
+    `return { ${sliceBetween(index, "typed: typed && onlyTyped(", "unshared,", "server/index.ts")} };`, "group lines");
+  expect(room.typed).toBe(!pasted);
 });
 
 it("allows the current PC's answer if the peer that wins the claim rejects its stale phone POST", async () => {
