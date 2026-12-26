@@ -14,7 +14,6 @@ import {
   createMemoryPass,
   eligibleRow,
   noteGenerator,
-  noteOut,
   notePrompt,
   noteSummary,
   parseFacts,
@@ -3380,25 +3379,14 @@ describe("note generator", () => {
       expect(noteGenerator([], undefined, own(), report(true))).not.toBeNull();
     });
 
-    it("says why the helper is off: the later reset of a spent window and a held limit, or a sign-out", () => {
-      const spent = { id: "seven_day", usedPercent: 100, resetsAt: now + 48 * HOUR };
-      expect(noteOut("grok", undefined, usage({ windows: [spent], observedAt: new Date(now).toISOString(), noteLimit: { resetsAt: now + 5 * HOUR } }), now)).toEqual({ why: "usage", until: now + 48 * HOUR });
-      expect(noteOut("grok", undefined, { ...usage(), signedOut: new Set(["grok"]) }, now)).toEqual({ why: "signed-out" });
-      expect(noteOut("grok", undefined, usage(), now)).toBeNull();
-    });
-
-    it("keeps the helper on while only another model family's week is spent", () => {
+      it("keeps the helper on while only another model family's week is spent", () => {
       const week = (id: string) => usage({ windows: [{ id, usedPercent: 100, resetsAt: now + 48 * HOUR }], observedAt: new Date(now).toISOString() });
-      expect(noteOut("grok", "claude-haiku-5-5", week("seven_day_opus"), now)).toBeNull();
-      for (const id of ["seven_day_haiku", "seven_day", "five_hour"]) expect(noteOut("grok", "claude-haiku-5-5", week(id), now)).toEqual({ why: "usage", until: now + 48 * HOUR });
+      const helper = (id: string) => noteGenerator([], undefined, { ...own(), textModel: "claude-haiku-5-5" }, week(id));
+      expect(helper("seven_day_opus")).not.toBeNull();
+      expect(["seven_day_haiku", "seven_day", "five_hour"].map(helper)).toEqual([null, null, null]);
     });
 
-    it("says the helper is off until the last of its spent windows resets", () => {
-      const windows = [{ id: "five_hour", usedPercent: 100, resetsAt: now + 2 * HOUR }, { id: "seven_day", usedPercent: 100, resetsAt: now + 48 * HOUR }];
-      expect(noteOut("grok", undefined, usage({ windows, observedAt: new Date(now).toISOString() }), now)).toEqual({ why: "usage", until: now + 48 * HOUR });
-    });
-
-    it("helper's own Gemini Models pool spent, another pool free: helper stays off, 0 calls until reset", async () => {
+      it("helper's own Gemini Models pool spent, another pool free: helper stays off, 0 calls until reset", async () => {
       const live = JSON.parse(readFileSync(new URL("./testing/fixtures/agy-usage-live.jsonl", import.meta.url), "utf8").split("\n")[0]!).command.data;
       const reset = now + 72 * HOUR;
       // a fresh usage report every hour replaces the whole entry, as the client's refresh does

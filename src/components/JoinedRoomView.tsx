@@ -7,6 +7,7 @@ import { request } from "@/lib/api-request";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { useChatPreview } from "@/lib/chat-preview";
 import { cn } from "@/lib/cn";
+import { noteChatShown } from "@/lib/cold-open-timing";
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { PAGE, useJoinedRoom } from "@/lib/joined-rooms";
@@ -59,6 +60,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   // Tags include every room bot; routing still enforces ownership.
   const bots = useMemo(() => (teamBots?.length ? [...(hostBots ?? []), ...teamBots] : hostBots), [hostBots, teamBots]);
   const myBots = room?.myBots;
+  useEffect(() => noteChatShown(state.hydrated && !preview && entries ? roomId : undefined));
   const first = entries?.[0]?.seq;
   const count = entries?.length ?? 0;
   // A page that landed stays the one asked for until its rows are drawn, so a scroll in between cannot ask for it again.

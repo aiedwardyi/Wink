@@ -67,6 +67,16 @@ it("skips older pages that load above the seen messages", () => {
   expect(walk([{ messages: latest }, { messages: [user("u1"), deck, ...latest] }])).toEqual([null, null]);
 });
 
+it("does not open again after a close when a line is said on a call", () => {
+  const turn = [user("u1"), bot("b0", "on it")];
+  expect(walk([
+    { messages: turn },
+    { messages: [...turn, deck] },
+    { messages: [...turn, deck], closed: true },
+    { messages: [...turn, deck, { ...user("s1"), call: { id: "c-0123456789ab" } }, memo] },
+  ])).toEqual([null, "C:\\work\\launch-deck.pdf", null, null]);
+});
+
 it("does not open again after a close in the same turn, and does on the next turn", () => {
   const turn = [user("u1"), bot("b0", "on it")];
   expect(walk([

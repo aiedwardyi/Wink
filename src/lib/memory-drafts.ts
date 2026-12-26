@@ -7,6 +7,7 @@
 import { z } from "zod";
 
 import { fetchResponse, responseBody } from "./api-request";
+import type { TypedKey } from "./drafts";
 import { t } from "./i18n";
 import { keepSaved } from "./memory-last";
 import { holdReload } from "./reload-hold";
@@ -42,7 +43,7 @@ interface Slot {
 }
 
 const slots = new Map<string, Slot>();
-const key = (botId: string) => `omb-memory-draft:${botId}`;
+const key = (botId: string): TypedKey => `omb-memory-draft:${botId}`;
 
 function readStored(botId: string): Draft | null {
   try {

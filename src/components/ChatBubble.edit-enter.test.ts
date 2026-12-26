@@ -24,7 +24,7 @@ async function edit(coarse: boolean) {
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   await act(async () => root.render(createElement(Bubble, {
-    botId: "b1", threadId: "t1", botName: "Bot", botFolder: undefined, busy: false, hasMore: false, pinned: false, message,
+    botId: "b1", threadId: "t1", botName: "Bot", botFolder: undefined, hasMore: false, pinned: false, message,
     ...versionProps([message], message), editing: true, isLastBotText: false,
     onStartEdit: () => {}, onCancelEdit: () => {}, onSubmitEdit, onReply: () => {}, onMessageMenu: () => {},
   })));

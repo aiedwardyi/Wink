@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import test from "node:test";
 
 const require = createRequire(import.meta.url);
-const { handleDeviceLinkedFile, keepFrames, openPeerLinkedFile } = require("./linked-file-window.cjs");
+const { handleDeviceLinkedFile, keepFrames, openElsewhereFile, openPeerLinkedFile } = require("./linked-file-window.cjs");
 const origin = "https://home.tail1234.ts.net";
 const linked = (name) => `${origin}/api/threads/t1/linked-file?path=${encodeURIComponent(`/out/${name}`)}`;
 
@@ -129,4 +129,13 @@ test("only a PC on this tailnet and a plain chat id are asked", async () => {
   for (const from of ["home.other99.ts.net", "evil.example", "home.tail1234.ts.net/x"]) await assert.rejects(open("a.docx", from), /invalid/);
   await assert.rejects(open("a.docx", "home.tail1234.ts.net", "t1/../bots"), /invalid/);
   assert.deepEqual(calls, []);
+});
+
+test("a document on another PC opens from a copy this PC's server reads there", async () => {
+  const opened = [];
+  const own = { origin: "http://127.0.0.1:8799", openFile: async (...args) => opened.push(args) };
+  await openElsewhereFile("t1", "C:/Users/a/주간 보고서.docx", "studio", own);
+  assert.deepEqual(opened, [[`http://127.0.0.1:8799/api/threads/t1/linked-file?path=${encodeURIComponent("C:/Users/a/주간 보고서.docx")}&elsewhere=studio`, "주간 보고서.docx"]]);
+  await assert.rejects(openElsewhereFile("../bots", "", "studio", own), /invalid/);
+  assert.equal(opened.length, 1);
 });

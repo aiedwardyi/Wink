@@ -609,7 +609,7 @@ describe("drainDelegations", () => {
   });
 });
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { _loadPending, _resetPending, discardDelegations, discardDelegationsFrom, discardOrphanedDelegations, pendingThreads } from "./delegations.ts";
@@ -745,6 +745,15 @@ describe("delegations survive a restart", () => {
     const chip = store.messagesFor(from.threadId).at(-1)!;
     expect(chip.tool?.name).toContain("dropped");
     expect(chip.tool?.ok).toBe(false);
+  });
+
+  it("writes nothing at the end of a turn that queued nothing", () => {
+    queueDelegation(buses.commsBus, from, { toBotId: target.id, message: "left over", depth: 0 }, 1);
+    const endTurn = () => drainDelegations(buses.commsBus, buses.approvalBus, "another-thread", async () => {});
+    endTurn();
+    rmSync(file());
+    endTurn();
+    expect(existsSync(file())).toBe(false);
   });
 
   it("tolerates a missing or corrupt file", () => {

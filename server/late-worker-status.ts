@@ -18,16 +18,22 @@ export async function lateWorkerStatus(
   leafOf: (threadId: string) => string | null,
   pageSize: number,
   sliceMs = SLICE_MS,
+  project: (threadId: string) => (row: Message) => Message = () => (row) => row,
 ): Promise<Map<string, LateWorkerStatus>> {
   const edited = new Set<string>();
   const stop = onMessageChange((threadId) => { edited.add(threadId); });
   // Edits are told above; a new row or branch moves one of these.
   const keyOf = (threadId: string, leaf: string | null) => `${leaf}:${lastCursor(threadId)}:${rowsVersion()}`;
   const answer = (threadId: string, snapshot: Message[], settled: ReadonlySet<string>): LateWorkerStatus =>
-    ({ workerPermissions: snapshot, open: newestRequests(threadId, pageSize).filter((id) => !settled.has(id)) });
+    ({ workerPermissions: snapshot.map(project(threadId)), open: pageSize ? newestRequests(threadId, pageSize).filter((id) => !settled.has(id)) : [] });
   const walked = new Map<string, { key: string; status: LateWorkerStatus }>();
   try {
     let deadline = performance.now() + sliceMs;
+    const pause = async () => {
+      if (performance.now() < deadline) return;
+      await setImmediate();
+      deadline = performance.now() + sliceMs;
+    };
     for (const threadId of threadIds) {
       let job: { key: string; step: ReturnType<typeof workerPermissionsJob> } | undefined;
       while (!walked.has(threadId)) {
@@ -36,10 +42,16 @@ export async function lateWorkerStatus(
           job = { key: keyOf(threadId, leaf), step: workerPermissionsJob(threadId, leaf) };
         }
         const found = job.step(deadline);
-        if (found) walked.set(threadId, { key: job.key, status: answer(threadId, found.snapshot, found.settled) });
-        if (performance.now() < deadline) continue;
-        await setImmediate();
-        deadline = performance.now() + sliceMs;
+        if (found) {
+          const status = answer(threadId, [], found.settled);
+          walked.set(threadId, { key: job.key, status });
+          const projected = project(threadId);
+          for (const row of found.snapshot) {
+            await pause();
+            status.workerPermissions.push(projected(row));
+          }
+        }
+        await pause();
       }
     }
     // Rows may have moved under the chats walked first. Their history is still at hand, so this reads only what is new.

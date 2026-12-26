@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import {
   DRAWER_BADGE,
@@ -155,13 +155,13 @@ describe("phone drawer menu button", () => {
     const button = menuButtonSource();
     expect(button).toContain("data-menu-unread");
     expect(button).not.toMatch(/\{menuUnread\w*\}/);
-    expect(app).toContain("collapsedUnreadCount(state.bots, state.groups, state.selectedId, joinedRooms)");
+    expect(app).toContain("collapsedUnreadCount(store.bots, store.groups, store.selectedId, joinedRooms)");
   });
 
   it("glows while another chat has a question or an open approval", () => {
     expect(menuButtonSource()).toContain('${menuAsking ? " needs-you-glow" : ""}');
-    expect(app).toContain("anyChatNeedsYou(menuChats, menuExceptId)");
-    expect(app).toContain("anyRoutineRinging(state.routineRuns, menuChats, menuExceptId)");
+    expect(app).toContain("anyChatNeedsYou(chats, exceptId)");
+    expect(app).toContain("anyRoutineRinging(store.routineRuns, chats, exceptId)");
   });
 
   it("closes when App settings opens from the drawer and stays closed after", async () => {
@@ -224,6 +224,8 @@ describe("settings section shortcuts", () => {
 });
 
 describe("worker list shortcut", () => {
+  // The side pane loads on its first opening, which took most of the second paneList waits.
+  beforeAll(() => import("./components/ShowPane"));
   // A tab behind the open one stays mounted with data-kept.
   const openLists = () => [...document.body.querySelectorAll("[data-worker-list]:not([data-closing], [data-kept]), [data-people-list]:not([data-closing], [data-kept])")].filter((list) => !list.closest("[data-side-panel][data-closing]"));
   const panel = () => document.body.querySelector<HTMLElement>("aside[data-verify-watch]:not([data-closing])");
@@ -772,7 +774,7 @@ describe("terminal attention routing", () => {
 
   it("carries the exact terminal session through notification clicks", () => {
     expect(app).toContain("buildTerminalNotification(bot, reason, sessionId)");
-    expect(app).toContain("terminalAttentionForBot(latestState.current.terminalAttention, target.botId)");
+    expect(app).toContain("terminalAttentionForBot(readStore().terminalAttention, target.botId)");
     expect(app).toContain("openNotificationTarget(dispatch, target, current)");
     expect(app).toContain("if (!terminalOpen || !bot || !document.hasFocus()) return;");
     expect(app).toContain('window.addEventListener("focus", acknowledgeVisible)');

@@ -9,6 +9,16 @@ import type { JoinedEntry, JoinedView } from "./team-rooms";
 export type JoinedRoomDetail = JoinedView & { entries: JoinedEntry[]; hasMore?: boolean; noticeEntry?: JoinedEntry };
 let lastDetail: { roomId: string; detail: JoinedRoomDetail | null } | undefined;
 const detailWatchers = new Set<() => void>();
+/** The group last shown, for the page's next start: its lines and names, not what goes on in it now. */
+export function joinedRoomToKeep(tail: number): JoinedRoomDetail | undefined {
+  if (!lastDetail?.detail) return undefined;
+  const { roomId, status, me, state, noticeEntry, entries, hasMore } = lastDetail.detail;
+  return { roomId, status, link: null, me, state, noticeEntry, entries: entries.slice(-tail), hasMore: hasMore || entries.length > tail };
+}
+/** Shown until this PC's own read answers. */
+export function restoreJoinedRoom(detail: JoinedRoomDetail | undefined): void {
+  if (detail) lastDetail ??= { roomId: detail.roomId, detail: { ...detail, canReact: undefined } };
+}
 const emitDetail = () => { for (const watcher of [...detailWatchers]) watcher(); };
 const watchDetail = (watcher: () => void) => {
   detailWatchers.add(watcher);
@@ -37,6 +47,14 @@ export function noteJoinedFrame(roomId: string | null) {
 /** Resolves once every open view of the room has read it again. */
 export const readJoinedRoom = (roomId: string | null) => Promise.all([...listeners].map((each) => each(roomId)));
 
+/** Reads without an answer yet, and whether they failed. */
+const unanswered = new Map<() => void, boolean>();
+
+/** The live stream opened: a read that failed is asked again, and after a lost link one that hangs too. */
+export function askJoinedAgain(lost: boolean) {
+  for (const [ask, failed] of [...unanswered]) if (failed || lost) ask();
+}
+
 const NONE: JoinedView[] = [];
 let rooms: JoinedView[] = NONE;
 const watchers = new Set<() => void>();
@@ -50,6 +68,7 @@ function publish(next: JoinedView[]) {
 }
 
 async function loadRooms() {
+  unanswered.set(loadRooms, false);
   try {
     const answer = await listReads.read("/api/joined/rooms");
     if (answer?.status === 200 && Array.isArray(answer.body?.rooms)) {
@@ -59,9 +78,10 @@ async function loadRooms() {
         emitDetail();
       }
       publish(body.rooms);
-    }
+      unanswered.delete(loadRooms);
+    } else if (answer) unanswered.set(loadRooms, true);
   } catch {
-    // the next frame or reconnect reloads
+    unanswered.set(loadRooms, true);
   }
 }
 
@@ -130,10 +150,12 @@ export function useJoinedRoom(roomId: string, limit = PAGE, beforeOlder?: RefObj
       // An older page is asked for by its place too, so lines that land meanwhile cannot push it out.
       const from = held && atEnd && (paging ? Math.max(1, held - PAGE) : atEnd.current ? undefined : held);
       if (from) query.set("from", String(from));
+      unanswered.set(load, false);
       try {
         const answer = await reads.read(`/api/joined/rooms/${roomId}${query.size ? `?${query}` : ""}`);
         if (!answer) return;
         const { status, body } = answer;
+        unanswered.delete(load);
         if (status === 200 && body?.room) {
           const entries: JoinedEntry[] = Array.isArray(body.room.entries) ? body.room.entries : [];
           const seq = entries[0]?.seq;
@@ -155,13 +177,14 @@ export function useJoinedRoom(roomId: string, limit = PAGE, beforeOlder?: RefObj
           });
         } else {
           failed();
-          if (status !== 404) return;
+          if (status !== 404) return void unanswered.set(load, true);
           lastDetail = { roomId, detail: null };
           emitDetail();
           setRoom(lastDetail);
         }
       } catch {
         failed();
+        unanswered.set(load, true);
       }
     };
     void load();
@@ -170,6 +193,7 @@ export function useJoinedRoom(roomId: string, limit = PAGE, beforeOlder?: RefObj
     });
     return () => {
       stop();
+      unanswered.delete(load);
       reads.drop();
     };
   }, [roomId, limit, beforeOlder, failedOlder, atEnd, preview]);

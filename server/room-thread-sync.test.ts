@@ -163,9 +163,9 @@ describe("room chats from another PC", () => {
     const atlas = store.createBot({ name: "Atlas" }, { seedMessages: false });
     const rooms = createRoomThreads({ store, botMap: () => ({ [atlas.id]: "sync-atlas" }), syncId: () => "sync-atlas" });
     const card = (own: string) => ({ seats: [{ botId: own, name: "Atlas" }, { botId: "far", name: "Juno" }], ends: { [own]: "failed" as const }, verdict: { decision: "Go", reason: "Now", agree: ["far", own] } });
-    const message = { id: "m1", at: 1, role: "user" as const, kind: "text" as const, text: "Go or wait?", council: card(atlas.id) };
-    expect(rooms.outgoing(message).council).toEqual(card("sync-atlas"));
-    expect(rooms.incoming(rooms.outgoing(message)).council).toEqual(card(atlas.id));
+    const message = { id: "m1", at: 1, role: "user" as const, kind: "text" as const, text: "Go or wait?", council: card(atlas.id), askedIds: [atlas.id, "far"] };
+    expect(rooms.outgoing(message)).toMatchObject({ council: card("sync-atlas"), askedIds: ["sync-atlas", "far"] });
+    expect(rooms.incoming(rooms.outgoing(message))).toEqual(message);
   });
 
   it("keeps what was typed into a room thread after a peer's delete through a restart", async () => {

@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { RootStart } from "./comms-root.ts";
 import type { Message, Store } from "./store.ts";
+import { ownNoteIds } from "./message-db.ts";
+import { isVoiceLine } from "../shared/live-call.ts";
+import { takenBack } from "../shared/open-question.ts";
 
 export const PANE_WAKE_PROMPT = "A pane note arrived. Act on it.";
 export const REPORT_WAKE_PROMPT = "A team report arrived. Tell the user in a few lines what it says. This turn can only read; act on it once they write.";
@@ -31,7 +34,7 @@ export const isForeignReport = (message: Message) => isReportNote(message) && me
 
 /** The user's own message carried the notes before it; a teammate's peer turn held them. */
 export const endsNoteWindow = (message: Message) =>
-  message.role === "user" && message.kind === "text" && Boolean(message.text?.trim()) && !message.steered && !message.quick && !message.from?.botId;
+  message.role === "user" && message.kind === "text" && Boolean(message.text?.trim()) && !message.steered && !message.quick && !message.from?.botId && !isVoiceLine(message) && !takenBack(message);
 
 export function isWakeNote(message: Message): boolean {
   return (!message.quiet || isReportNote(message)) && !message.comm?.read && (message.kind === "note" || (message.kind === "activity" && message.comm?.peer === "reply" && message.comm.wake === true));
@@ -55,43 +58,58 @@ export function* backwards(rows: readonly Message[]) {
 }
 
 /** A pane-note wake's own root, keyed to the newest note so a retry of the same burst reuses it. */
-export function paneWakeStart(messages: Message[]): Extract<RootStart, { kind: "scheduled" }> {
-  return { kind: "scheduled", fireKey: `pane:${messages.findLast(isWakeNote)?.id ?? randomUUID()}` };
+export function paneWakeStart(newestFirst: Iterable<Message>): Extract<RootStart, { kind: "scheduled" }> {
+  let newest: string | undefined;
+  for (const row of newestFirst) if (isWakeNote(row)) { newest = row.id; break; }
+  return { kind: "scheduled", fireKey: `pane:${newest ?? randomUUID()}` };
 }
 
-export function paneNoteWaiting(store: Pick<Store, "bot" | "taskByThread" | "activePath">, botId: string, threadId: string): boolean {
+type NoteStore = Pick<Store, "taskByThread" | "activePathBack" | "onActivePath">;
+
+/** A chat's paneNoteWindow. A held note that left the path is not looked for: the whole chat would be read for it. */
+function waitingRows(store: NoteStore, botId: string | undefined, threadId: string, skipped = false) {
+  const task = botId ? store.taskByThread(botId, threadId) : undefined;
+  const held = task?.paneNotesPendingIds?.length ? [...store.onActivePath(threadId, task.paneNotesPendingIds)] : undefined;
+  return paneNoteWindow(store.activePathBack(threadId), task?.paneNotesDeliveredId ?? undefined, held, undefined, skipped ? task?.paneNotesSkippedId : undefined);
+}
+
+/** Whether a note waits that the next wake turn takes. */
+export function wakeNoteWaiting(store: NoteStore, botId: string | undefined, threadId: string): boolean {
+  for (const row of waitingRows(store, botId, threadId)) if (!row.verify && isWakeNote(row) && row.text?.trim()) return true;
+  return false;
+}
+
+export function paneNoteWaiting(store: Pick<Store, "bot"> & NoteStore, botId: string, threadId: string): boolean {
   const sharing = store.bot(botId)?.shareTerminalWithChat !== false;
-  const task = store.taskByThread(botId, threadId);
-  for (const message of paneNoteWindow(backwards(store.activePath(threadId)), task?.paneNotesDeliveredId ?? undefined, task?.paneNotesPendingIds)) {
+  for (const message of waitingRows(store, botId, threadId)) {
     if (message.kind === "note" && (sharing || isReportNote(message)) && isWakeNote(message) && message.text?.trim()) return true;
   }
   return false;
 }
 
 export function heldPaneNoteWaiting(store: Store, botId: string, threadId: string, matches: (row: Message) => boolean): boolean {
-  const ids = store.taskByThread(botId, threadId)?.paneNotesPendingIds;
-  if (!ids?.length) return false;
-  const pending = new Set(ids);
-  return store.activePath(threadId).some(row => pending.has(row.id) && row.kind === "note" && isWakeNote(row) && !!row.text?.trim() && matches(row));
+  const ids = store.taskByThread(botId, threadId)?.paneNotesPendingIds?.filter((id) => {
+    const row = store.row(threadId, id);
+    return row?.kind === "note" && isWakeNote(row) && !!row.text?.trim() && matches(row);
+  });
+  return !!ids?.length && store.onActivePath(threadId, ids).size > 0;
 }
 
 export function paneWakeEnabled(store: Store, botId: string, threadId: string): boolean {
   const bot = store.bot(botId);
   if (!bot) return false;
   if (bot.shareTerminalWithChat !== false) return true;
-  const task = store.taskByThread(botId, threadId);
-  for (const message of paneNoteWindow(backwards(store.activePath(threadId)), task?.paneNotesDeliveredId ?? undefined, task?.paneNotesPendingIds, undefined, task?.paneNotesSkippedId)) {
+  for (const message of waitingRows(store, botId, threadId, true)) {
     if ((message.kind === "activity" || isReportNote(message)) && isWakeNote(message) && message.text?.trim()) return true;
   }
   return false;
 }
 
 /** Only foreign reports wait. Beside any other note they stay held until that note had its normal turn. */
-export function reportWake(store: Pick<Store, "bot" | "taskByThread" | "activePath">, botId: string, threadId: string): boolean {
+export function reportWake(store: Pick<Store, "bot"> & NoteStore, botId: string, threadId: string): boolean {
   const sharing = store.bot(botId)?.shareTerminalWithChat !== false;
-  const task = store.taskByThread(botId, threadId);
   let report = false;
-  for (const row of paneNoteWindow(backwards(store.activePath(threadId)), task?.paneNotesDeliveredId ?? undefined, task?.paneNotesPendingIds)) {
+  for (const row of waitingRows(store, botId, threadId)) {
     if (!isWakeNote(row) || !row.text?.trim()) continue;
     if (isForeignReport(row)) report = true;
     else if (sharing || row.kind !== "note" || isReportNote(row)) return false;
@@ -129,12 +147,26 @@ export function bootPaneWakes(chats: PaneWakeChat[], back: (threadId: string) =>
 export const wakesElsewhere = (row: Message, deviceId: string) =>
   row.kind === "note" && Boolean(row.origin) && row.origin !== deviceId && !row.comm && !row.workerPermission && !isReportNote(row);
 
+/** So far a walk is cheaper than reading a chat's notes, and most end sooner. */
+const OWED_WALK_ROWS = 4_096;
+
 /** This PC's notes that no turn took yet, held ones aside: a held note that left the chat would have the whole chat read for it. */
 export function owedNotes(store: Pick<Store, "taskByThread" | "activePathBack">, botId: string, threadId: string, deviceId: string): string[] {
   const task = store.taskByThread(botId, threadId);
   if (!task) return [];
-  return [...paneNoteWindow(store.activePathBack(threadId), task.paneNotesDeliveredId ?? undefined, undefined, undefined, task.paneNotesSkippedId)]
-    .flatMap((row) => row.origin === deviceId && isWakeNote(row) && row.text?.trim() ? [row.id] : []);
+  const owed: string[] = [];
+  let read = 0;
+  let left: Set<string> | undefined;
+  for (const row of paneNoteWindow(store.activePathBack(threadId), task.paneNotesDeliveredId ?? undefined, undefined, undefined, task.paneNotesSkippedId)) {
+    if (row.origin === deviceId && isWakeNote(row) && row.text?.trim()) owed.push(row.id);
+    left?.delete(row.id);
+    if (++read === OWED_WALK_ROWS) {
+      const known = new Set([...owed, ...task.paneNotesPendingIds ?? []]);
+      left = new Set(ownNoteIds(threadId, deviceId).filter((id) => !known.has(id)));
+    }
+    if (left?.size === 0) break;
+  }
+  return owed;
 }
 
 interface WakeResult { ok: boolean; promptAccepted?: boolean; providerInstanceId?: string }

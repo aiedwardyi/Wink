@@ -44,7 +44,7 @@ it("checks actual dispatch expressions and guest wrapper with a private overflow
         webhook:Boolean(trial.webhook), commsDepth:trial.commsDepth ?? 0, opts:{guest:trial.guest,readOnly:trial.readOnly}, threadId:"thread",
         notOwnerChats:()=>new Set(trial.notOwner ? ["thread"] : []),
         lane:Boolean(trial.lane), beside:Boolean(trial.beside), parallel:Boolean(trial.parallel),
-        memoryNotesEnabled,memorySystemPrompt:api.memorySystemPrompt,tracePart:(_:string,t:string)=>t, heldSystem:undefined };
+        memoryNotesEnabled,memorySystemPrompt:api.memorySystemPrompt,tracePart:(_:string,t:string)=>t, heldSystem:undefined, notesShare:undefined };
       const system = runInNewContext(trial.room ? group : `${owner}\n${solo}`, context);
       // SAFETY: the wrapper reads only these fields.
       return guestTurnInput({threadId:"thread",text:"hello",system,readOnly:trial.readOnly,webhook:trial.webhook} as never).system!.includes(marker);

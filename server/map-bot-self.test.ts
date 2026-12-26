@@ -254,17 +254,19 @@ it("shows a send made while Map loads the chat once, stamped as a loaded chat wo
   const sendId = randomUUID();
   const actedAt = now + 60_000;
   const sent = send(bot.id, { text: "sent right after Map opened", sendId, actedAt });
+  // the turn stores the line by its key and waits for the load itself, so the load brings the line along
+  await vi.waitFor(() => expect(loadedAtTurn).toEqual([false]), { timeout: 5_000 });
   await release();
   const { status, data } = await sent;
+  const newest = serverSendClock(store.messagesFor(bot.threadId).filter(message => message.sendId !== sendId));
+  for (const spy of clock) spy.mockRestore();
   expect(reads).toEqual([]);
-  expect(loadedAtTurn).toEqual([true]);
   expect(status).toBe(202);
   const lines = store.messagesFor(bot.threadId).filter(message => message.sendId === sendId);
   expect(lines.map(message => message.id)).toEqual([data.message.id]);
   expect(store.activeLeaf(bot.threadId)).toBe(data.message.id);
-  expect(lines[0]!.actedAt).toBe(Math.min(actedAt, serverSendClock(store.messagesFor(bot.threadId).filter(message => message.sendId !== sendId))));
+  expect(lines[0]!.actedAt).toBe(Math.min(actedAt, newest));
   expect(lines[0]!.actedAt).toBe(now + 30_001);
-  for (const spy of clock) spy.mockRestore();
 });
 
 it("caps a send stamped ahead by the clock it arrived at, while Map's load of the chat moves past it", async () => {
@@ -444,6 +446,17 @@ function cleanPanes(count: number) {
   database.exec("COMMIT");
   return { store: new Store(() => ({ instanceId: "claude", model: "opus" })), botId: bot.id };
 }
+
+it("asks for no key read of an unloaded chat once every send's key is noted", async () => {
+  const real = cleanPanes(200);
+  const threadId = real.store.bot(real.botId)!.threadId;
+  const { requests } = holdChatLoad(threadId);
+  const map = await open([], undefined, undefined, real);
+  await map.until(() => true);
+  map.close();
+  expect(requests).toContainEqual(expect.objectContaining({ writes: true }));
+  expect(requests.filter((request) => "sendIds" in request)).toEqual([]);
+});
 
 it("reads clean rows' reasons from an unloaded chat's notes on a worker", async () => {
   const real = cleanPanes(200);

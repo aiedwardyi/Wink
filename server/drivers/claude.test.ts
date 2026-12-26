@@ -3300,7 +3300,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 
   describe("a line typed while a command runs", () => {
     const stdinLog = () => readFileSync(join(scratch, "stdin.log"), "utf8").trim().split("\n");
-    const said = () => recorder.events.flatMap((e) => (e.type === "item.completed" && e.itemType === "assistant_text" ? [e.text] : []));
+    // a line typed before the reply's end was read carries Wink's note, and the fake CLI echoes it
+    const plain = (text: string) => text.replace(/\[Wink note: [^\]]*\]\s+/, "");
+    const said = () => recorder.events.flatMap((e) => (e.type === "item.completed" && e.itemType === "assistant_text" ? [plain(e.text)] : []));
     const endCommand = () => writeFileSync(join(scratch, "command-done"), "");
     const ended = () => recorder.until((e) => e.type === "turn.completed");
     const start = async (threadId: string, how = "", turn: Partial<SendTurnInput> = {}, env: Record<string, string> = {}) => {
@@ -3312,7 +3314,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     };
     const typed = (threadId: string, text: string, consumed?: (taken: boolean) => void, approval?: "ask" | "auto") =>
       instance.adapter.steer!(threadId, text, consumed, { fromUser: true, typed: true, approval });
-    const answered = (text: string) => recorder.until((e) => e.type === "item.completed" && e.itemType === "assistant_text" && e.text === text);
+    const answered = (text: string) => recorder.until((e) => e.type === "item.completed" && e.itemType === "assistant_text" && plain(e.text) === text);
     const row = () => recorder.events.flatMap((e) => (e.type === "item.completed" && e.itemType === "tool" ? [e] : []));
     const turns = () => recorder.events.flatMap((e) => (e.type === "turn.started" || e.type === "turn.completed" ? [e.type] : []));
     const quick = "reply to: first + steered: and also this";

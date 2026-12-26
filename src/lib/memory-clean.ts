@@ -10,7 +10,10 @@ type MemoryCleanSummary = { run: MemoryCleanRun | null };
 /** What a night put to rest and brought back, with the bytes of notes and choices that load before and after it. */
 export type RestCounts = { goAheads: number; choices: number; notes: number; back: number; beforeBytes: number; afterBytes: number; kept?: number };
 /** text is null for a line that may hold a login or code */
-export type RestRun = RestCounts & { items: { text: string | null; back: boolean; kind?: "go-ahead" | "choice" | "note" }[] };
+export type RestRow = { text: string | null; kind?: "go-ahead" | "choice" | "note" };
+export type RestRun = RestCounts & { items: (RestRow & { back: boolean })[] };
+/** The lines a night of an older version still has out of the notes, and the choices its Undo loads again with them. */
+export type MovedOut = { runId: string; at: number; items: RestRow[]; choices: number };
 export type MemoryCleanRun = {
   runId: string;
   at: number;
@@ -25,18 +28,15 @@ export type MemoryCleanRun = {
   rest?: RestRun;
   /** earlier nights that can still be undone */
   older?: string[];
+  /** the choices that rest now, whatever night put them there */
+  resting?: RestRow[];
+  movedOut?: MovedOut[];
   /** dreaming's practice run: what the pass would do, nothing changed */
   dream?: DreamRun;
 };
 export type DreamPr = { repo?: string; number: number; mergedAt: number };
 export type DreamRun = {
   mode: "dry";
-  notes: {
-    state: "checked" | "unchanged" | "off-here" | "no-model" | "stopped" | "conflict" | "error";
-    /** the first judge that could not run or answer; until is when its usage resets */
-    reason?: { judge: "claude" | "gemini"; why: "off" | "unavailable" | "usage" | "signed-out" | "failed" | "unreadable"; until?: number | null };
-    items: { op: "move"; target: string; text: string | null; by: string | null; why: "duplicate" | "replaced" | "expired"; history: string }[];
-  };
   asks: {
     threads: number;
     skipped: number;

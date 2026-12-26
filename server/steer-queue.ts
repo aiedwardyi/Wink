@@ -797,7 +797,7 @@ export function hasQueuedPrivateSends(botId: string): boolean {
  * queue message id or the client sendId. A sendId that is not queued yet is
  * remembered so a late POST cannot start it. Returns `running` when that
  * send already left the queue and is in startTurn. */
-export function cancelSteeredMessage(botId: string, messageId: string, store?: SteerStore): CancelSteerResult {
+export function cancelSteeredMessage(botId: string, messageId: string, store?: SteerStore, stopped = false): CancelSteerResult {
   const running = runningSendIds.get(botId);
   if (running?.sendId === messageId || running?.queueId === messageId) {
     return { cancelled: false, running: true };
@@ -820,7 +820,7 @@ export function cancelSteeredMessage(botId: string, messageId: string, store?: S
     if (items.length === 0) queues.delete(key);
     else queues.set(key, { botId: entry.botId, threadId: entry.threadId, items });
     saveQueuedSends();
-    const send = removed && !isRoomItem(removed) && returnedSend(entry.threadId, removed, store);
+    const send = removed && !isRoomItem(removed) && returnedSend(entry.threadId, removed, store, stopped);
     return send ? { cancelled: true, send } : { cancelled: true };
   }
   for (const entry of queues.values()) {
@@ -846,10 +846,10 @@ export interface ReturnedSend {
   answersCard?: string;
 }
 
-function returnedSend(threadId: string, item: SteerItem, store?: SteerStore): ReturnedSend | undefined {
+function returnedSend(threadId: string, item: SteerItem, store: SteerStore | undefined, stopped: boolean): ReturnedSend | undefined {
   item.releaseCard?.();
   const row = store?.messagesFor(threadId).find(message => showsQueued(message, item.messageId));
-  if (row && store?.patchMessage(threadId, row.id, { quick: undefined, queued: undefined, stopped: true })) return;
+  if (row && store?.patchMessage(threadId, row.id, { quick: undefined, queued: undefined, stopped: true, ...(stopped ? {} : { takenBack: true }) })) return;
   return { threadId, queueId: item.messageId, sendId: item.sendId, text: item.text, pasted: item.pasted, answersCard: item.answersCard };
 }
 
@@ -883,7 +883,7 @@ export function cancelQueuedSends(botId: string, threadId?: string, store?: Stee
   if (returned.length || cancelled) saveQueueAfterAppend();
   return returned
     .sort((a, b) => a.seq - b.seq)
-    .flatMap((item) => returnedSend(item.threadId, item, store) ?? []);
+    .flatMap((item) => returnedSend(item.threadId, item, store, true) ?? []);
 }
 
 /** Drop room participations for one stopped group task. */

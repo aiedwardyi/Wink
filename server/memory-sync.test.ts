@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { DREAMED_FILE, DREAMED_HEAD, dreamedEntry, markUndone } from "./dream-archive.ts";
+import { DREAMED_FILE } from "./dream-archive.ts";
 import { ensureMemorySyncDevice, isSyncedFile, markTalked, markTidied, memorySyncDir, pinMemoryJobOwner, syncBotMemory, tidiesHere, type LegacyMemoryLedger, type MemorySyncLedger } from "./memory-sync.ts";
 import { isNight, parseResting, renderResting, restingItems, type RestLine } from "./note-rest.ts";
 import { listMemoryTopics, MEMORY_SEED, memoryHealth, memorySystemPrompt, readMemoryTopic, workspaceDir } from "./workspace.ts";
@@ -13,6 +13,14 @@ import { applyPicks, currentPicks, parseTimeline } from "./picks.ts";
 import { syncBotMemory as syncBotMemory345 } from "./testing/memory-sync-1.0.345.ts";
 
 const roots: string[] = [];
+
+// memory/dreamed.md as versions up to 1.0.355 wrote it
+const DREAMED_HEAD = "# Dreamed notes\n\nLines Dreaming moved out of MEMORY.md, word for word, oldest first.\n";
+const dreamedEntry = (runId: string, moves: Array<{ at: number; text: string }>, now: number) => {
+  const date = new Date(now).toISOString().slice(0, 10);
+  return [`## ${date} (run ${runId})`, ...moves.flatMap(({ at, text }) => [text, `  - from MEMORY.md:${at + 1} on ${date}: every date it names is past`])].join("\n");
+};
+const markUndone = (text: string, runId: string, now: number) => text.replace(` (run ${runId})\n`, ` (run ${runId}), undone ${new Date(now).toISOString().slice(0, 10)}\n`);
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -327,7 +335,7 @@ describe("memory sync", () => {
   it.each([[19, 19], [19, 20]])("has each night once in the archive when both PCs undid one, or one did, while the other added a night (days %i and %i)", (dayA, dayB) => {
     const [a, b] = pcs();
     const day = (date: number) => new Date(2026, 10, date, 12).getTime();
-    const entry = (runId: string, text: string) => `\n${dreamedEntry(runId, [{ at: 3, text, by: "", why: "expired" }], day(18))}\n`;
+    const entry = (runId: string, text: string) => `\n${dreamedEntry(runId, [{ at: 3, text }], day(18))}\n`;
     const archive = `${DREAMED_HEAD}${entry("one", "- Lives in Busan")}${entry("two", "- Likes green tea")}`;
     edit(a, archive, DREAMED_FILE);
     settle(a, b);
@@ -348,16 +356,16 @@ describe("memory sync", () => {
     const at = new Date(2026, 10, 19, 12).getTime();
     const before = "# Memory\n\n- Keeps tea in the blue tin\n- Dentist on 11-02 at 3pm\n";
     const after = "# Memory\n\n- Keeps tea in the blue tin\n";
-    const archive = `${DREAMED_HEAD}\n${dreamedEntry("old", [{ at: 3, text: "- Lives in Busan", by: "", why: "replaced" }], at)}\n`;
+    const archive = `${DREAMED_HEAD}\n${dreamedEntry("old", [{ at: 3, text: "- Lives in Busan" }], at)}\n`;
     edit(a, before);
     edit(a, archive, DREAMED_FILE);
     settle(a, b);
     edit(a, after);
     markTidied(a.ledger, "bot-1", before, after);
-    edit(a, `${archive}\n${dreamedEntry("night", [{ at: 3, text: "- Dentist on 11-02 at 3pm", by: "", why: "expired" }], at)}\n`, DREAMED_FILE);
+    edit(a, `${archive}\n${dreamedEntry("night", [{ at: 3, text: "- Dentist on 11-02 at 3pm" }], at)}\n`, DREAMED_FILE);
     sync(a);
     const theirs = variant === "its own run"
-      ? `${archive}\n${dreamedEntry("other", [{ at: 2, text: "- Likes green tea", by: "", why: "duplicate" }], at)}\n`
+      ? `${archive}\n${dreamedEntry("other", [{ at: 2, text: "- Likes green tea" }], at)}\n`
       : variant === "an undo" ? markUndone(archive, "old", at) : archive.replace("- Lives in Busan", "- Lives in Busan, Haeundae");
     edit(b, theirs, DREAMED_FILE);
     sync(b);
@@ -374,11 +382,11 @@ describe("memory sync", () => {
   it.each([["deletes", null], ["empties", ""]] as const)("keeps a line one PC dreamed when the PC the user last messaged %s its older archive", (_, gone) => {
     const [a, b] = pcs();
     const at = new Date(2026, 10, 19, 12).getTime();
-    const archive = `${DREAMED_HEAD}\n${dreamedEntry("old", [{ at: 3, text: "- Lives in Busan", by: "", why: "replaced" }], at)}\n`;
+    const archive = `${DREAMED_HEAD}\n${dreamedEntry("old", [{ at: 3, text: "- Lives in Busan" }], at)}\n`;
     edit(a, "# Memory\n\n- Keeps tea in the blue tin\n");
     edit(a, archive, DREAMED_FILE);
     settle(a, b);
-    edit(a, `${archive}\n${dreamedEntry("night", [{ at: 3, text: "- Opaline kestrel parcels go to Alverton", by: "", why: "expired" }], at)}\n`, DREAMED_FILE);
+    edit(a, `${archive}\n${dreamedEntry("night", [{ at: 3, text: "- Opaline kestrel parcels go to Alverton" }], at)}\n`, DREAMED_FILE);
     markTalked(a.ledger, "bot-1", 5_000);
     sync(a);
     edit(b, gone, DREAMED_FILE);
@@ -1320,6 +1328,162 @@ describe("memory sync", () => {
     markTalked((talked === "one" ? one : both).ledger, "bot-1", 9_000);
     settle(both, one);
     for (const pc of [both, one]) expect(read(pc)).toBe(full.replaceAll("- extension 2020\n", ""));
+  });
+
+  it.each([["once", ["- extension 2020\n"]], ["twice", ["", "- extension 2020\n- extension 2020\n"]]])("keeps a note one PC took out and wrote again when the other wrote it %s more and then took all of it out", (_, more) => {
+    const [back, gone] = pcs();
+    const full = "# Memory\n- desk A\n- extension 2020\n";
+    seed(full, back, gone);
+    for (const text of ["# Memory\n- desk A\n", `${full}- desk B\n`]) {
+      edit(back, text);
+      sync(back);
+    }
+    for (const text of [...more.map((each) => (each ? `${more.length > 1 ? "# Memory\n- desk A\n" : full}${each}` : "# Memory\n- desk A\n")), "# Memory\n- desk A\n"]) {
+      edit(gone, text);
+      sync(gone);
+    }
+    markTalked(back.ledger, "bot-1", 9_000);
+    settle(back, gone);
+    for (const pc of [back, gone]) expect(read(pc)).toBe(`${full}- desk B\n`);
+  });
+
+  it.each([
+    ["the second heading", "## Seoul\n- ext 12\n## Busan\n- ext 12\n", "## Seoul\n- ext 12\n## Busan\n", "## Seoul\n- ext 12\n## Busan\n"],
+    ["the first heading", "## Seoul\n- ext 12\n## Busan\n- ext 12\n", "## Seoul\n## Busan\n- ext 12\n", "## Seoul\n## Busan\n- ext 12\n"],
+    ["a heading that went too", "## Seoul\n### Desk\n- ext 12\n## Busan\n### Desk\n- ext 12\n", "## Seoul\n### Desk\n- ext 12\n## Busan\n", "## Seoul\n### Desk\n- ext 12\n## Busan\n"],
+    ["a later place under one heading", "- desk A\n- ext 12\n- desk B\n- ext 12\n- desk C\n", "- desk A\n- ext 12\n- desk B\n- desk C\n", "- desk A\n- ext 12\n- desk B\n- desk C\n"],
+    ["the second heading, the first one renamed", "## Seoul\n- ext 12\n## Busan\n- ext 12\n", "## Seoul HQ\n- ext 12\n## Busan\n", "- ext 12\n## Busan\n"],
+    ["the second heading, the two swapped", "## Seoul\n- ext 12\n## Busan\n- ext 12\n", "## Busan\n## Seoul\n- ext 12\n", "## Seoul\n- ext 12\n## Busan\n"],
+  ])("takes a line that stands twice out where the other PC did: %s", (_, full, cut, stays) => {
+    const [a, b, c] = pcs(3);
+    seed(`# Memory\n${full}`, a, b, c);
+    edit(a, `# Memory\n${full}- tea\n`);
+    sync(a);
+    edit(b, `# Memory\n${cut}`);
+    sync(b);
+    markTalked(a.ledger, "bot-1", 9_000);
+    settle(a, b, c);
+    for (const pc of [a, b, c]) expect(read(pc)).toBe(`# Memory\n${stays}- tea\n`);
+  });
+
+  describe.each([2, 3])("on %i PCs", (count) => it.each([
+    ["the week headings rolled on, the later one", "## Next\n- May 8\n- ext 12\n## This\n- May 1\n- ext 12\n", "## This\n- May 8\n- ext 12\n## Last\n- May 1\n- ext 12\n", "## Next\n- May 8\n- ext 12\n## This\n- May 1\n", "## This\n- May 8\n- ext 12\n## Last\n- May 1\n"],
+    ["a label without a heading renamed", "Seoul\n- ext 12\nBusan\n- ext 12\n", "Seoul\n- ext 12\nEast\n- ext 12\n", "Seoul\n- ext 12\nBusan\n", "Seoul\n- ext 12\nEast\n"],
+    ["a label without a heading renamed, the first one", "Seoul\n- ext 12\nBusan\n- ext 12\n", "Seoul\n- ext 12\nEast\n- ext 12\n", "Seoul\nBusan\n- ext 12\n", "Seoul\nEast\n- ext 12\n"],
+    ["a label under two equal headings renamed", "## Office\n- Floor 1\n- ext 12\n## Office\n- Floor 2\n- ext 12\n", "## Office\n- Floor 1\n- ext 12\n## Office\n- Floor 3\n- ext 12\n", "## Office\n- Floor 1\n- ext 12\n## Office\n- Floor 2\n", "## Office\n- Floor 1\n- ext 12\n## Office\n- Floor 3\n"],
+    ["equal lines around both, one written between", "## Seoul\n- ext 12\n---\n## Busan\n- ext 12\n---\n", "## Seoul\n- ext 12\n---\n## Busan\n- ext 12\n- bank\n---\n", "## Seoul\n---\n## Busan\n- ext 12\n---\n", "## Seoul\n---\n## Busan\n- ext 12\n- bank\n---\n"],
+    ["equal lines all around", "- desk\n- hours\n- ext 12\n- hours\n- ext 12\n- bank\n", "- desk 2\n- hours\n- ext 12\n- hours\n- ext 12\n- bank\n", "- desk\n- hours\n- hours\n- ext 12\n- bank\n", "- desk 2\n- hours\n- hours\n- ext 12\n- bank\n"],
+    ["equal lines all around, the later one", "- desk\n- hours\n- ext 12\n- hours\n- ext 12\n- hours\n", "- desk\n- hours\n- ext 12\n- hours\n- ext 12\n- hours\n", "- desk\n- hours\n- ext 12\n- hours\n- hours\n", "- desk\n- hours\n- ext 12\n- hours\n- hours\n"],
+  ])("takes a line that stands twice out where the other PC did: %s", (_, full, kept, cut, stays) => {
+    for (const eol of ["\n", "\r\n"]) {
+      const all = pcs(count);
+      const text = (body: string) => `# 메모\n${body}`.replaceAll("\n", eol);
+      seed(text(full), ...all);
+      edit(all[0]!, text(`${kept}- tea\n`));
+      sync(all[0]!);
+      edit(all[1]!, text(cut));
+      sync(all[1]!);
+      markTalked(all[0]!.ledger, "bot-1", 9_000);
+      settle(...all);
+      for (const pc of all) expect(read(pc)).toBe(text(`${stays}- tea\n`));
+    }
+  }));
+
+  describe.each([2, 3])("on %i PCs", (count) => it.each([
+    ["the week headings rolled on", "## Next\n- May 8\n- ext 12\n## This\n- May 1\n- ext 12\n", "## This\n- May 8\n- ext 12\n## Last\n- May 1\n- ext 12\n", "## Next\n- May 8\n## This\n- May 1\n- ext 12\n"],
+    ["the week headings rolled on and a line written between", "## Next\n- May 8\n- ext 12\n## This\n- May 1\n- ext 12\n", "## This\n- May 8\n- ext 12\n## Last\n- May 1\n- bank\n- ext 12\n", "## Next\n- May 8\n## This\n- May 1\n- ext 12\n"],
+    ["the levels of two accounts moved on", "## Account\n- May 8\n- High\n- ext 12\n- hours\n## Account\n- May 1\n- Normal\n- ext 12\n- hours\n", "## Account\n- May 8\n- Normal\n- ext 12\n- hours\n## Account\n- May 1\n- Low\n- ext 12\n- hours\n", "## Account\n- May 8\n- High\n- hours\n## Account\n- May 1\n- Normal\n- ext 12\n- hours\n"],
+    ["the duties of three offices went round", "## 제주\n- 지수\n- 평일\n- 내선 55\n- 휴무\n## 대전\n- 예나\n- 평일\n- 내선 55\n- 휴무\n## 인천\n- 하린\n- 평일\n- 내선 55\n- 휴무\n", "## 제주\n- 하린\n- 평일\n- 내선 55\n- 휴무\n## 대전\n- 지수\n- 평일\n- 내선 55\n- 휴무\n## 인천\n- 예나\n- 평일\n- 내선 55\n- 휴무\n", "## 제주\n- 지수\n- 평일\n- 휴무\n## 대전\n- 예나\n- 평일\n- 내선 55\n- 휴무\n## 인천\n- 하린\n- 평일\n- 내선 55\n- 휴무\n"],
+    ["one of three offices moved and got a new name", "## Suwon\n- desk\n- ext 12\n- hours\n## Daegu\n- desk\n- ext 12\n- hours\n## Seoul\n- desk\n- ext 12\n- hours\n", "## Daegu\n- desk\n- ext 12\n- hours\n## Seoul\n- desk\n- ext 12\n- hours\n## Suwon Annex\n- desk\n- ext 12\n- hours\n", "## Suwon\n- desk\n- ext 12\n- hours\n## Daegu\n- desk\n- hours\n## Seoul\n- desk\n- ext 12\n- hours\n"],
+    ["two offices swapped their shifts", "## Morning\n- Hana\n- Busan\n- desk\n- ext 12\n- hours\n## Evening\n- Min\n- Jeju\n- desk\n- ext 12\n- hours\n", "## Morning\n- Hana\n- Jeju\n- desk\n- ext 12\n- hours\n## Evening\n- Min\n- Busan\n- desk\n- ext 12\n- hours\n", "## Morning\n- Hana\n- Busan\n- desk\n- ext 12\n- hours\n## Evening\n- Min\n- Jeju\n- desk\n- hours\n"],
+    ["a task moved above one with new hours", "- [ ] Courier\n- before 10\n- desk\n- ext 12\n- weekdays\n- [ ] Printing\n- after 3\n- desk\n- ext 12\n- weekdays\n", "- [ ] Printing\n- after 3\n- desk\n- ext 12\n- weekdays\n- [ ] Courier\n- mornings\n- desk\n- ext 12\n- weekdays\n", "- [ ] Courier\n- before 10\n- desk\n- ext 12\n- weekdays\n- [ ] Printing\n- after 3\n- desk\n- weekdays\n"],
+  ])("keeps every copy of a line when it is not sure which one the other PC took out, until it goes again: %s", (_, full, kept, cut) => {
+    const all = pcs(count);
+    seed(`# Memory\n${full}`, ...all);
+    edit(all[0]!, `# Memory\n${kept}- tea\n`);
+    sync(all[0]!);
+    edit(all[1]!, `# Memory\n${cut}`);
+    sync(all[1]!);
+    markTalked(all[0]!.ledger, "bot-1", 9_000);
+    settle(...all);
+    for (const pc of all) expect(read(pc)).toBe(`# Memory\n${kept}- tea\n`);
+    const again = kept.replace(/- (ext 12|내선 55)\n/, "");
+    edit(all[1]!, `# Memory\n${again}- tea\n`);
+    sync(all[1]!);
+    settle(...all);
+    for (const pc of all) expect(read(pc)).toBe(`# Memory\n${again}- tea\n`);
+  }));
+
+  it("keeps every copy of a line when the PC that took one out hears late who spoke last", () => {
+    const office = (name: string, day: number, ext = true) => `## ${name}\n- May ${day}\n- desk\n${ext ? "- ext 12\n" : ""}- hours\n`;
+    const [a, b] = pcs();
+    seed(`# Memory\n${office("Suwon", 1)}${office("Daegu", 8)}${office("Seoul", 15)}`, a, b);
+    const kept = `# Memory\n${office("Suwon", 1)}${office("Seoul", 15)}${office("Daegu Annex", 8)}- tea\n`;
+    edit(a, kept);
+    sync(a);
+    markTalked(b.ledger, "bot-1", 4_000);
+    edit(b, `# Memory\n${office("Suwon", 1, false)}${office("Daegu", 8)}${office("Seoul", 15)}`);
+    sync(b);
+    markTalked(a.ledger, "bot-1", 9_000);
+    settle(a, b);
+    for (const pc of [a, b]) expect(read(pc)).toBe(kept);
+    const again = kept.replace("- ext 12\n", "");
+    edit(b, again);
+    sync(b);
+    settle(a, b);
+    for (const pc of [a, b]) expect(read(pc)).toBe(again);
+  });
+
+  it.each([["heading", "## "], ["name", ""]])("keeps every copy of a line when the PC that took one out had already joined a new %s above another", (_, mark) => {
+    const notes = (name: string, ext = "- ext 12\n") => `# Memory\n${mark}Busan\n${ext}${mark}${name}\n- ext 12\n`;
+    const [a, b] = pcs();
+    seed(notes("Jeju"), a, b);
+    edit(a, notes("Jeju East"));
+    sync(a);
+    markTalked(b.ledger, "bot-1", 4_000);
+    edit(b, notes("Jeju", ""));
+    receive(a, b);
+    sync(b);
+    markTalked(a.ledger, "bot-1", 9_000);
+    edit(a, `${notes("Jeju East")}- tea\n`);
+    settle(a, b);
+    for (const pc of [a, b]) expect(read(pc)).toBe(`${notes("Jeju East")}- tea\n`);
+    edit(b, `${notes("Jeju East", "")}- tea\n`);
+    sync(b);
+    settle(a, b);
+    for (const pc of [a, b]) expect(read(pc)).toBe(`${notes("Jeju East", "")}- tea\n`);
+  });
+
+  it("takes a line out where the other PC did when a new PC's first notes were joined meanwhile", () => {
+    const [a, b] = pcs();
+    edit(a, "# Memory\n## Seoul\n- ext 12\n## Busan\n- ext 12\n- desk\n");
+    sync(a);
+    edit(b, "# Memory\n- tea\n");
+    sync(b);
+    receive(a, b);
+    sync(b);
+    edit(a, "# Memory\n## Seoul\n- ext 12\n## Busan\n- desk\n");
+    sync(a);
+    settle(a, b);
+    for (const pc of [a, b]) {
+      expect(read(pc)).toBe("# Memory\n- tea\n## Seoul\n- ext 12\n## Busan\n- desk\n");
+      expect(parked(pc)).toEqual([]);
+    }
+  });
+
+  it.each([2, 3])("takes out both copies of a line when one of %i PCs did so in two saves and another took out one", (count) => {
+    const all = pcs(count);
+    const [one, both] = all;
+    seed("# Memory\n- ext 12\n- ext 12\n", ...all);
+    edit(one!, "# Memory\n- desk\n- ext 12\n");
+    sync(one!);
+    for (const text of ["# Memory\n- ext 12\n", "# Memory\n"]) {
+      edit(both!, text);
+      sync(both!);
+    }
+    markTalked(one!.ledger, "bot-1", 9_000);
+    settle(...all);
+    for (const pc of all) expect(read(pc)).toBe("# Memory\n- desk\n");
   });
 
   it("advances its own version without marking a legacy owner when applying a losing tie cut", () => {

@@ -81,6 +81,7 @@ describe("user stop on queued sends", () => {
     if (action === "Stop") expect(cancelQueuedSends("one", "main", store)).toEqual([]);
     else expect(cancelSteeredMessage("one", queued.id, store)).toEqual({ cancelled: true });
     expect(row).toMatchObject({ text: "written", stopped: true });
+    expect(row.takenBack).toBe(action === "Stop" ? undefined : true);
     expect(row.queued).toBeUndefined();
     expect(_queuedCount("main")).toBe(0);
   });

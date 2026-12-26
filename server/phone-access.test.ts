@@ -13,7 +13,7 @@ import { z } from "zod";
 
 import { PHONE_RELAY_OFF, ROOM_CODE_TTL_MS, buildSetupCode, hostFor, mintInvite } from "../shared/relay-protocol.ts";
 import * as atomic from "./atomic.ts";
-import { linkedFileGrant, PC_HOLDER, serveLinkedFile } from "./linked-files.ts";
+import { linkAsker, linkedFileGrant, PC_HOLDER, serveLinkedFile } from "./linked-files.ts";
 import { PhoneAccess, loadRelayClient, type PhoneAccessOptions } from "./phone-access.ts";
 import { phoneSetCookie, requestCredentials } from "./phone-auth.ts";
 import { PAIRING_TTL_MS, PHONES_FILE, PhoneDevices } from "./phone-devices.ts";
@@ -135,7 +135,7 @@ function app(access: PhoneAccess, reached: string[], linkedRoot: string, staticD
     if (method === "GET" && /^\/api\/threads\/t1\/linked-file(?:\/.*)?$/.test(path)) {
       return serveLinkedFile(req, res, {
         ...credentials,
-        holder: phone?.id,
+        who: linkAsker(credentials.bearerOk, phone, null),
         threadId: "t1",
         messages: () => [{ id: "m1", text: `[clip](${join(linkedRoot, "clip.mp4")}) [page](${join(linkedRoot, "page.html")})` }],
         deviceId: "this-pc",

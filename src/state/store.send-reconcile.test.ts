@@ -802,7 +802,7 @@ describe("send while the server holds the thread", () => {
     );
     await act(async () => store.dispatch({ type: "send", botId: bot.id, text: "hello", sendId: "s4", threadId: bot.threadId }));
     await act(async () => store.dispatch({ type: "interrupt", botId: bot.id }));
-    expect(fetch).toHaveBeenCalledWith("/api/bots/b1/queue/s4", expect.objectContaining({ method: "DELETE" }));
+    expect(fetch).toHaveBeenCalledWith("/api/bots/b1/queue/s4?stop=1", expect.objectContaining({ method: "DELETE" }));
     expect(fetch).toHaveBeenCalledWith("/api/bots/b1/interrupt", expect.objectContaining({ method: "POST" }));
   });
 });

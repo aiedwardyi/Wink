@@ -627,6 +627,34 @@ describe("live events supervisor", () => {
     stop();
   });
 
+  it("says that requests from before may be dead, before the new stream asks for a connection", () => {
+    const test = harness();
+    const order: string[] = [];
+    const { createEventSource } = test.platform;
+    const stop = openLiveEvents({ onFrame: vi.fn(), onSnapshotRequired: async () => true, onSilent: () => order.push("silent") }, {
+      ...test.platform, createEventSource: (url) => { order.push("stream"); return createEventSource(url); },
+    });
+    const sleep = (ms: number, now: number) => {
+      test.setVisible(false);
+      test.documentTarget.emit("visibilitychange");
+      test.setNow(now + ms);
+      test.setVisible(true);
+      test.documentTarget.emit("visibilitychange");
+    };
+    test.sources[0].open();
+    sleep(5_000, 0);
+    expect(order).toEqual(["stream", "stream"]);
+    test.sources[1].open();
+    sleep(LIVE_EVENTS_STALE_MS, 5_000);
+    expect(order.slice(2)).toEqual(["silent", "stream"]);
+    test.sources[2].open();
+    test.sources[2].message({ kind: "hello", resumed: true });
+    test.windowTarget.emit("offline");
+    test.windowTarget.emit("online");
+    expect(order.slice(4)).toEqual(["silent", "stream"]);
+    stop();
+  });
+
   it("reconnects a wake at the minimum delay, not the backoff built before hiding", () => {
     const test = harness();
     const stop = openLiveEvents(

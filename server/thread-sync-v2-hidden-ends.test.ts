@@ -20,6 +20,15 @@ async function takes(pc: TwoPc, from: TwoPc): Promise<void> {
   }
 }
 
+/** The same PC, started again after `change`: a running one still writes on its own. */
+async function changed(pc: TwoPc, change: (db: DatabaseSync) => void): Promise<TwoPc> {
+  await pc.close();
+  onDisk(pc, change);
+  const again = twoPc("home", LOW, pc);
+  await again.call("still");
+  return again;
+}
+
 function onDisk<T>(pc: TwoPc, use: (db: DatabaseSync) => T): T {
   const db = new DatabaseSync(join(pc.dataDir, "messages.db"));
   try {
@@ -30,7 +39,8 @@ function onDisk<T>(pc: TwoPc, use: (db: DatabaseSync) => T): T {
 }
 
 /** A long chat with 400 ends booked as hidden that its shown path holds far up, and three lines that are really hidden. */
-async function booked(home: TwoPc): Promise<{ real: string }> {
+async function booked(): Promise<{ home: TwoPc; real: string }> {
+  const home = twoPc("home", LOW);
   await home.call("still");
   await home.call("append", { text: "Start", at: T });
   await home.call("batch", { role: "bot", text: "Row", count: 700 });
@@ -39,22 +49,19 @@ async function booked(home: TwoPc): Promise<{ real: string }> {
   const { leaf: real, disk } = await home.snapshot();
   await home.call("import", { leaf: end });
   await home.call("batch", { role: "bot", text: "Later", count: 300 });
-  onDisk(home, (db) => {
+  return { real: real!, home: await changed(home, (db) => {
     const add = db.prepare("INSERT OR IGNORE INTO sync_v2_hidden VALUES ('thread', ?)");
     for (const { id } of disk.slice(50, 450)) add.run(id);
     add.run(real);
-  });
-  return { real: real! };
+  }) };
 }
 
 describe("ends the shown path holds far up", () => {
   it("are no part of the join when another PC writes too, and go off the list", { timeout: 120_000 }, async () => {
-    const home = twoPc("home", LOW);
-    const { real } = await booked(home);
+    const { home, real } = await booked();
     const laptop = twoPc("laptop", HIGH);
     await laptop.call("still");
     await takes(laptop, home);
-    await home.call("restart");
     await home.call("append", { role: "bot", text: "From home" });
     await laptop.call("append", { role: "bot", text: "From the laptop" });
     await takes(home, laptop);
@@ -71,7 +78,7 @@ describe("ends the shown path holds far up", () => {
 
 describe("a turn that begins while the chat is read for hidden lines", () => {
   it("costs no second read, and its lines stay below", async () => {
-    const home = twoPc("home", LOW);
+    let home = twoPc("home", LOW);
     await home.call("still");
     await home.call("append", { text: "Start", at: T });
     const end = (await home.snapshot()).leaf!;
@@ -79,8 +86,7 @@ describe("a turn that begins while the chat is read for hidden lines", () => {
     await home.call("import", { leaf: end });
     await home.call("append", { role: "bot", text: "Later", at: T + 500 });
     await home.call("flush");
-    onDisk(home, (db) => db.exec("DELETE FROM sync_v2_hidden"));
-    await home.call("restart");
+    home = await changed(home, (db) => db.exec("DELETE FROM sync_v2_hidden"));
     let looks = 0;
     for (let count = 1; !looks; count++) {
       await home.call("race", { count });

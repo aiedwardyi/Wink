@@ -3,6 +3,7 @@ import { createReadStream, existsSync, watch, type FSWatcher } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
+import { pipeline } from "node:stream";
 import type { MapSnapshot, MapWorker } from "../shared/map-pane.ts";
 import { json } from "./http-helpers.ts";
 import { latestMapFile, mapCommitBlob, mapCommitDiff, mapCommitFiles, mapFileDiff, mapFiles, mapFork, mapGit, mapHead, mapRepoFiles, mapTrunkFork, mapWalkFiles } from "./map-git.ts";
@@ -285,12 +286,14 @@ export function createMapPane(deps: MapPaneDeps) {
         if (!path || inside.startsWith("..") || isAbsolute(inside) || inside.split(/[\\/]/)[0]!.toLowerCase() === ".git") throw new Error("not served");
         const info = await stat(real);
         if (!info.isFile()) throw new Error("not served");
+        if (res.destroyed) return;
         const media = mediaType(real);
         res.writeHead(200, {
           "content-type": media === "application/pdf" || media?.startsWith("image/") ? media : "text/plain; charset=utf-8",
           "content-length": info.size, "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": "sandbox",
         });
-        return void createReadStream(real).on("error", () => res.destroy()).pipe(res);
+        // A bare pipe keeps the file open once the viewer leaves.
+        return void pipeline(createReadStream(real), res, (error) => { if (error) res.destroy(); });
       } catch { return json(res, 404, { error: "No such file" }); }
     }
     const open = readers.get(botId);

@@ -12,6 +12,11 @@ const ROOM_HOLDS_KEY = "omb-room-holds";
 const PRIVATE_KEY = "omb-draft-private";
 export const FAILED_SENDS_KEY = "omb-failed-sends";
 const REPLY_DRAFTS_KEY = "omb-reply-drafts";
+/** Where the person's own words are stored, by key or its start: a page whose sign-in has ended still saves these. */
+export const TYPED_KEYS = [
+  KEY, ATTACHMENTS_KEY, SEND_IDS_KEY, ROOM_HOLDS_KEY, PRIVATE_KEY, FAILED_SENDS_KEY, REPLY_DRAFTS_KEY, "omb-memory-draft:", "omb-room-bulletin-draft:",
+] as const;
+export type TypedKey = `${(typeof TYPED_KEYS)[number]}${string}`;
 // A task can be unmounted and mounted again while its POST is still in
 // flight. Keep the edit generation outside React so a late failure from the
 // old component cannot overwrite a newer draft created by the new one.
@@ -171,7 +176,7 @@ function readStored(store: Store, key: string): Values | undefined {
 }
 
 /** The one way to change a stored list. False when the browser refused the read or the write; `edit` answers false to leave it as it is. */
-function changeStored(store: Store, key: string, edit: (all: Values) => boolean | void): boolean {
+function changeStored(store: Store, key: TypedKey, edit: (all: Values) => boolean | void): boolean {
   const all = readStored(store, key);
   if (!all) return false;
   if (edit(all) === false) return true;
@@ -217,7 +222,7 @@ function restorePastes(id: string, text: string, pasted: unknown): void {
 const met = new Map<string, string | undefined>();
 
 /** Saves one entry, or drops it. A late save steps back when another window has changed the entry since. */
-function saveEntry(store: Store, key: string, id: string, value: unknown, before?: { entry?: string }): boolean {
+function saveEntry(store: Store, key: TypedKey, id: string, value: unknown, before?: { entry?: string }): boolean {
   const name = key + id;
   const saved = changeStored(store, key, (all) => {
     const entry = JSON.stringify(all[id]);

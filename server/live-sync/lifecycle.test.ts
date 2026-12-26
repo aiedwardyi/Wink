@@ -338,6 +338,7 @@ describe("live chat sync receiver handshake", () => {
     clock.advance(clock.nextAt! - clock.now());
     await vi.waitFor(() => expect(requests.filter((line) => line.startsWith("POST")).length).toBe(2));
     await vi.waitFor(() => expect(receiver.state()).toBe("connected"));
+    expect(receiver.url()).toBe(new URL(relay).href);
     feed.close();
   });
 });

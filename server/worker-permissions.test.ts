@@ -4,6 +4,7 @@ import { StatementSync } from "node:sqlite";
 import { Readable } from "node:stream";
 import { beforeEach, expect, it, vi } from "vitest";
 
+import * as runs from "../src/lib/worker-runs.ts";
 import { listedRuns, listedSessionId, rosterChip, workerProjection, workerRuns } from "../src/lib/worker-runs.ts";
 import { chatListPage, coldPageBefore } from "./cold-thread.ts";
 import { DATA_DIR } from "./config.ts";
@@ -15,7 +16,8 @@ import { planPaneDelivery } from "./pane-delivery.ts";
 import { createRoomThreads } from "./room-thread-sync.ts";
 import { Store, type Message } from "./store.ts";
 import type { SyncChange } from "./thread-sync-v2.ts";
-import { supersededReport, workerPage, workerPermissions } from "./worker-permissions.ts";
+import { countRows } from "./testing/count-rows.ts";
+import { paneLaunch, supersededReport, workerPage, workerPermissions, workerPermissionsJob } from "./worker-permissions.ts";
 
 beforeEach(() => { mkdirSync(DATA_DIR, { recursive: true }); });
 
@@ -81,6 +83,24 @@ it("answers a chat of launches without reports or requests without walking it, a
     const { result, steps } = walked(() => read(name));
     expect.soft(result, name).toEqual(whole);
     expect.soft(steps, name).toBeGreaterThan(0);
+  }
+});
+
+it("parses only possible launches for a pane and its queued report", () => {
+  const session = sessionOf(1);
+  launchChat("queued", {
+    1: { ...launched(1), text: `Resumed Job1\nSession:  ${session}  \nSubmitted: 42` },
+    598: { ...launched(598), text: `Resumed Job598\nSession: ${session}-other` },
+  });
+  const leaf = storedHead("queued")!;
+  const parse = vi.spyOn(runs, "parseWorkerLaunch");
+  try {
+    expect(supersededReport("queued", leaf, session, 42)).toBe(false);
+    expect(parse.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(supersededReport("queued", leaf, session, 41)).toBe(true);
+    expect(paneLaunch("queued", leaf, session)?.id).toBe("launch1");
+  } finally {
+    parse.mockRestore();
   }
 });
 
@@ -584,6 +604,53 @@ it("reads a long linear thread by key and skips its ordinary rows and progress n
   } finally {
     prepared.mockRestore();
   }
+});
+
+it("projects a long history a few rows per step", () => {
+  const rows = [start];
+  const add = (row: Message) => rows.push({ ...row, parentId: rows.at(-1)!.id, at: 10 + rows.length });
+  for (let i = 0; i < 1_500; i++) {
+    add(launched(i));
+    if (i % 3 === 0) add(requested(i));
+  }
+  replaceThread("paused", rows, rows.at(-1)!.id);
+  const step = workerPermissionsJob("paused", rows.at(-1)!.id);
+  const { has } = Map.prototype;
+  let looks = 0, most = 0;
+  vi.spyOn(Map.prototype, "has").mockImplementation(function (this: Map<unknown, unknown>, key) {
+    looks++;
+    return has.call(this, key);
+  });
+  let found: ReturnType<typeof step>;
+  try {
+    while (!found) {
+      looks = 0;
+      found = step(0);
+      most = Math.max(most, looks);
+    }
+  } finally {
+    vi.restoreAllMocks();
+  }
+  expect(most).toBeLessThan(50);
+  expect(found.snapshot).toEqual(workerProjection(rows.slice(1)));
+  expect(found.snapshot).toHaveLength(500);
+});
+
+it("reads few rows for a history that jumps between two PCs' lines", () => {
+  // every pair of launches is stored below the pair that follows it
+  const order = Array.from({ length: 1_200 }, (_, i) => launched(i));
+  const linked = order.map((row, i): Message => ({ ...row, parentId: order[i - 1]?.id ?? null }));
+  const stored = Array.from({ length: 600 }, (_, pair) => linked.slice(pair * 2, pair * 2 + 2)).toReversed().flat();
+  applySyncedRows("jumps", [...stored, { ...reported(1), at: 5_000, parentId: linked.at(-1)!.id }]);
+  const count = countRows();
+  let found: Message[];
+  try {
+    found = workerPermissions("jumps", "report1");
+  } finally {
+    vi.restoreAllMocks();
+  }
+  expect(found.map((row) => row.id)).toEqual(["report1"]);
+  expect(count.rows).toBeLessThan(1_200 * 8);
 });
 
 it("keeps another pane's completion and resume through repeated reports", () => {

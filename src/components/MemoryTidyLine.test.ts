@@ -51,11 +51,11 @@ describe("a night that put notes to rest", () => {
     ["en", "set aside", setAside, "Memory tidied to stay sharp for you"],
     ["en", "set aside and back", { ...setAside, rest: { ...rest, back: 2 } }, "Memory tidied to stay sharp for you"],
     ["en", "archived and back", brought(2, 3), "Memory tidied to stay sharp for you"],
-    ["en", "2 back", brought(2), "Brought back 2 notes you need again"],
-    ["en", "1 back", brought(1), "Brought back a note you need again"],
+    ["en", "2 back", brought(2), "Brought back 2 things you need again"],
+    ["en", "1 back", brought(1), "Brought back one thing you need again"],
     ["ko", "set aside", setAside, "더 잘 도와드리려고 메모리를 정리했어요"],
-    ["ko", "2 back", brought(2), "다시 필요한 메모 2개를 꺼내 왔어요"],
-    ["ko", "1 back", brought(1), "다시 필요한 메모 1개를 꺼내 왔어요"],
+    ["ko", "2 back", brought(2), "다시 필요한 내용 2개를 꺼내 왔어요"],
+    ["ko", "1 back", brought(1), "다시 필요한 내용 1개를 꺼내 왔어요"],
   ] as const)("is the moon, one calm sentence and Undo in %s: %s", async (locale, _, tidy, sentence) => {
     applyLocale(locale);
     await night({ tidy });

@@ -82,7 +82,7 @@ async function page(first: Answer, { online = true, prs }: { online?: boolean; p
   vi.spyOn(console, "error").mockImplementation(() => {});
   let store!: ReturnType<typeof useStore>;
   const Probe = () => { store = useStore(); return null; };
-  const list = prs && createElement((await import("@/components/CodePrs")).PrPage, { prs, chat: { botId: "b1", threadId: "t-bot", botName: "Bot", phone: false }, onRetry: () => {} });
+  const list = prs && createElement((await import("@/components/CodePrs")).PrPage, { list: { shown: prs, confirmed: prs }, chat: { botId: "b1", threadId: "t-bot", botName: "Bot", phone: false }, onRetry: () => {} });
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
@@ -177,6 +177,24 @@ for (const { name, threadId, extra } of chats) {
     expect(stored()).toEqual([]);
     await next.close();
     expect((await page(server.answer)).posts).toEqual([]);
+  });
+
+  it(`${name}: a waiting line outlives a sign-out in another window, and goes out once`, async () => {
+    const reload = vi.spyOn(location, "reload").mockImplementation(() => {});
+    vi.spyOn(Storage.prototype, "setItem");
+    const live = await page(pc().answer);
+    (await import("@/lib/sign-in-stamp")).guardStorage();
+    await live.drop();
+    await live.send("one", extra);
+    localStorage.clear();
+    const server = pc();
+    await live.back(server.answer);
+    await live.drop();
+    await live.back(server.answer);
+    expect(reload).not.toHaveBeenCalled();
+    expect(live.ids()).toEqual(["one"]);
+    expect(live.rows(threadId)).toEqual([]);
+    expect(stored()).toEqual([]);
   });
 
   it(`${name}: a line the PC took but whose answer got lost is not a second line`, async () => {

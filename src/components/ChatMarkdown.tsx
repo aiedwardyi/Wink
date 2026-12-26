@@ -24,7 +24,7 @@ import { useI18n, type MessageKey } from "@/lib/i18n";
 import { importOfferFence, isImportPrompt } from "@/lib/import-links";
 import { EASE_STANDARD, MOTION_LARGE_MS } from "@/lib/motion";
 import { fileOpen, openFile, openInApp, openOnPc, pcOffline, tapOpen, type FileHands } from "@/lib/open-file";
-import { linkedFileSrc, showKind, showName } from "@/lib/show-pane";
+import { elsewhereSrc, linkedFileSrc, linkedFolder, showFolder, showKind, showName } from "@/lib/show-pane";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
 import { usePictureRetry } from "@/lib/use-picture-retry";
 import { useReplyStyle } from "@/lib/reply-style";
@@ -126,6 +126,7 @@ function remarkInlineFiles() {
 
 const StreamingContext = createContext(false);
 const MarkdownTextContext = createContext("");
+const RowContext = createContext<string | undefined>(undefined);
 type LinkedPictureTarget = { path: string; src?: string; room?: boolean };
 const PictureContext = createContext<((target: LinkedPictureTarget) => () => void) | null>(null);
 
@@ -448,7 +449,7 @@ function CodeBlock({ code, lang, importOffer = false }: { code: string; lang: st
   );
 }
 
-const missingFileSchema = z.object({ deviceId: z.string().min(1).optional(), reason: z.literal("outside").optional() });
+const missingFileSchema = z.object({ deviceId: z.string().min(1).optional(), reason: z.literal("outside").optional(), silent: z.boolean().optional() });
 const deviceListSchema = z.object({
   devices: z.array(z.object({
     deviceId: z.string(),
@@ -498,6 +499,7 @@ function DesktopFileLink({ filePath, base, threadId, card, note, inline, picture
   const ref = useRef<HTMLButtonElement>(null);
   const terminal = isTerminalSkin(useSkin());
   const text = useContext(MarkdownTextContext);
+  const row = useContext(RowContext);
   // No bridge at all means a phone or browser, not an outdated desktop app.
   const desktop = Boolean(window.ogb);
   const reasonKey = FILE_LINK_MESSAGES.get(reason);
@@ -510,19 +512,38 @@ function DesktopFileLink({ filePath, base, threadId, card, note, inline, picture
   }, [terminal, text, children]);
 
   // False when no other PC is named for the file, so the first reason stands.
-  const fromOtherPc = async (thread: string) => {
-    const res = await fetch(linkedFileSrc(thread, filePath), { headers: { Range: "bytes=0-0" } }).catch(() => null);
+  const fromOtherPc = async (thread: string, hands?: FileHands) => {
+    const res = await fetch(linkedFileSrc(thread, filePath, row), { headers: { Range: "bytes=0-0" } }).catch(() => null);
     const body = res && !res.ok ? missingFileSchema.safeParse(await res.json().catch(() => null)) : null;
-    const pc = await otherPc(body?.success ? body.data.deviceId : undefined);
+    const deviceId = body?.success ? body.data.deviceId : undefined;
+    let silent = false;
+    if (deviceId) {
+      const src = elsewhereSrc(thread, filePath, deviceId);
+      const got = await fetch(src, { headers: { Range: "bytes=0-0" } }).catch(() => null);
+      if (got?.ok || got?.status === 416) {
+        const opener = hands?.opener;
+        const view: FileHands["view"] = hands?.view ?? (viewer && opener ? (media) => viewer.open(media, opener) : undefined);
+        openFile({ threadId: thread, path: filePath, src }, { ...hands, view, rest: () => void openOnPc("", thread, filePath, deviceId)?.catch((error: unknown) => setReason(error instanceof Error ? error.message : "That file could not be opened")) });
+        return true;
+      }
+      // Asleep: the same wait again for a folder or the other way in finds nothing.
+      silent = missingFileSchema.safeParse(await got?.json().catch(() => null)).data?.silent === true;
+      const listing = silent ? null : await linkedFolder(thread, filePath, deviceId);
+      if (listing) {
+        showFolder(thread, filePath, listing, src);
+        return true;
+      }
+    }
+    const pc = await otherPc(deviceId);
     if (!pc) return false;
-    const peer = pc.offline ? null : openOnPc(pc.host, thread, filePath);
+    const peer = pc.offline || silent ? null : openOnPc(pc.host, thread, filePath);
     const refused = peer ? await peer.then(() => null, (error: unknown) => (error instanceof Error ? error.message : "")) : "";
     if (refused === "That file is outside the bot's folder") setReason(refused);
     else if (refused !== null) setOnPc(pc.name);
     return true;
   };
 
-  const open = async () => {
+  const open = async (hands?: FileHands) => {
     try {
       setReason("");
       setOnPc("");
@@ -532,7 +553,7 @@ function DesktopFileLink({ filePath, base, threadId, card, note, inline, picture
       const message = error instanceof Error ? error.message : "That file could not be opened";
       // A plain drive path is invalid only on a Mac or Linux desktop, where another PC wrote it.
       const foreign = message === "That file path is invalid" && WINDOWS_PATH.test(filePath) && !filePath.slice(2).includes(":");
-      if ((foreign || message === "That file no longer exists") && threadId && (await fromOtherPc(threadId))) return;
+      if ((foreign || message === "That file no longer exists") && threadId && (await fromOtherPc(threadId, hands))) return;
       setReason(message);
     }
   };
@@ -551,7 +572,7 @@ function DesktopFileLink({ filePath, base, threadId, card, note, inline, picture
     setReason("");
     const res = await fetch(linkedFileSrc(thread, filePath), { headers: { Range: "bytes=0-0" } }).catch(() => null);
     if (!desktop && pcOffline(res)) return setReason("Your PC is offline");
-    if (!res || (!res.ok && res.status !== 416)) return desktop ? open() : setReason("That file no longer exists");
+    if (!res || (!res.ok && res.status !== 416)) return desktop ? open(hands) : setReason("That file no longer exists");
     openFile({ threadId: thread, path: filePath }, { ...hands, rest: desktop ? () => void open() : undefined });
   };
 
@@ -597,6 +618,7 @@ function PhoneFile({
   const { t } = useI18n();
   const viewer = useMediaViewer();
   const src = linkedFileSrc(threadId, filePath);
+  const probe = linkedFileSrc(threadId, filePath, useContext(RowContext));
   const open = fileOpen(filePath);
   const [phase, setPhase] = useState<"pending" | "local" | "remote" | "outside" | "offline" | "missing">("pending");
   const [remote, setRemote] = useState<{ name: string; host: string } | null>(null);
@@ -604,7 +626,7 @@ function PhoneFile({
 
   useEffect(() => {
     let alive = true;
-    fetch(src, { headers: { Range: "bytes=0-0" } })
+    fetch(probe, { headers: { Range: "bytes=0-0" } })
       .then(async (res) => {
         if (!alive) return;
         if (res.ok || (res.status === 416 && res.headers.get("content-range") === "bytes */0")) {
@@ -635,7 +657,7 @@ function PhoneFile({
     return () => {
       alive = false;
     };
-  }, [src]);
+  }, [probe]);
 
   if (phase === "outside") {
     return (
@@ -855,6 +877,7 @@ function ChatMarkdownComponent({
   savedPictures,
   importOffer = false,
   reply = false,
+  row,
 }: {
   text: string;
   streaming?: boolean;
@@ -873,6 +896,8 @@ function ChatMarkdownComponent({
   importOffer?: boolean;
   /** A bot's reply bubble: roomier blocks, accent markers, firmer bold and headings. */
   reply?: boolean;
+  /** The message this text is. */
+  row?: string;
 }) {
   const { text, marked } = useMemo(() => {
     const plain = spacedLinks(unwrapUserTags(source));
@@ -1052,7 +1077,7 @@ function ChatMarkdownComponent({
     },
   }), [baseDir, threadId, localLinks, roomLinks, roomBase, pictured, savedPictures, marked, roomy, twins]);
   return (
-    <StreamingContext.Provider value={streaming}>
+    <StreamingContext.Provider value={streaming}><RowContext.Provider value={row}>
       <PictureContext.Provider value={picture}>
         <div ref={root} className={roomy ? "chat-md min-w-0 [&>*+*]:mt-3.5" : "chat-md min-w-0 [&>*+*]:mt-2"}>
           {blocks.map((block, i) => (
@@ -1063,7 +1088,7 @@ function ChatMarkdownComponent({
           ))}
         </div>
       </PictureContext.Provider>
-    </StreamingContext.Provider>
+    </RowContext.Provider></StreamingContext.Provider>
   );
 }
 

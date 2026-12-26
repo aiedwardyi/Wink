@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TurnPresence } from "@/components/TurnPresence";
 import type { Bot } from "@/state/store";
-import { useNoReplySwitch } from "./no-reply-switch";
+import { noReplySource, useNoReplySwitch } from "./no-reply-switch";
 
 let root: Root;
 let host: HTMLDivElement;
@@ -31,6 +31,14 @@ afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
   vi.useRealTimers();
+});
+
+it("answers the typed line again, not one said on a call after it", () => {
+  const messages: Bot["messages"] = [
+    { id: "u1", parentId: null, at: 1, role: "user", kind: "text", text: "Fix it" },
+    { id: "s1", parentId: "u1", at: 2, role: "user", kind: "text", text: "Hm", call: { id: "c-0123456789ab" } },
+  ];
+  expect(noReplySource({ ...bot, messages, activeLeafId: "s1" })?.id).toBe("u1");
 });
 
 describe("no reply switch transition", () => {

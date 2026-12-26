@@ -13,7 +13,8 @@ export function turnStartsByItself(opts?: { commsDepth?: number; paneNoteWake?: 
 
 import { redactSecretsInText } from "./redact.ts";
 import { asksBlock, type TaskAsk } from "./task-asks.ts";
-import { readContextCompaction } from "../shared/context-compaction.ts";
+import { isCompactionRow, rowCompaction } from "../shared/context-compaction.ts";
+import { pathPlaces, pathRows, rowKind } from "../shared/path-rows.ts";
 
 export interface ReplayMessage {
   id?: string;
@@ -36,6 +37,7 @@ export const ENGINE_NAMES = new Map([
   ["antigravityAgent", "Gemini"],
   ["grokAgent", "Grok"],
   ["museAgent", "Muse"],
+  ["glimmerAgent", "Jennova"],
 ]);
 
 export function replayEngineTag(engine?: string, driverKind?: string, model?: string): string {
@@ -277,7 +279,7 @@ export interface SessionFatMessage {
 }
 
 function coveredThroughId(message: SessionFatMessage): string | undefined {
-  const read = readContextCompaction({ value: message.compaction });
+  const read = rowCompaction(message);
   return read.status === "valid" ? read.value.coveredThroughId : undefined;
 }
 
@@ -312,16 +314,12 @@ export function countSessionToolRounds(
   boundMessageId?: string,
 ): number {
   let start = 0;
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index]!;
-    if (message.kind !== "compaction") continue;
+  const compactions = pathPlaces(messages, isCompactionRow);
+  for (let at = compactions.length - 1; at >= 0; at--) {
+    const index = compactions[at]!;
     // A repair re-covers an earlier row's span; the session it would restart never saw it.
-    const covered = coveredThroughId(message);
-    let repair = false;
-    for (let earlier = index - 1; covered !== undefined && !repair && earlier >= 0; earlier--) {
-      repair = messages[earlier]!.kind === "compaction" && coveredThroughId(messages[earlier]!) === covered;
-    }
-    if (repair) continue;
+    const covered = coveredThroughId(messages[index]!);
+    if (covered !== undefined && compactions.slice(0, at).some((earlier) => coveredThroughId(messages[earlier]!) === covered)) continue;
     start = index + 1;
     break;
   }
@@ -686,16 +684,16 @@ function memoryRecordedLines(paths: readonly string[]): string[] {
 
 /** Paths only: recorded refs, then the newest MEMORY_FOLDERS folders, then a count of the rest. */
 export function memoryBlock(input: MemoryBlockInput): string {
+  return localBlock({ ...input, files: input.files.flatMap((ref) => localPath(ref, input.cwd) ?? []) });
+}
+
+/** memoryBlock for files already resolved to local paths. */
+function localBlock(input: MemoryBlockInput): string {
   const recorded = new Set(input.recorded);
-  const newest = new Map<string, true>();
-  for (const ref of input.files) {
-    const path = localPath(ref, input.cwd);
-    if (!path || recorded.has(path)) continue;
-    newest.delete(path);
-    newest.set(path, true);
-  }
+  const newest = new Set<string>();
+  for (let at = input.files.length - 1; at >= 0; at--) if (!recorded.has(input.files[at]!)) newest.add(input.files[at]!);
   const folders = new Map<string, { count: number; names: string[] }>();
-  for (const path of [...newest.keys()].reverse()) {
+  for (const path of newest) {
     const dir = dirname(path);
     const folder = folders.get(dir) ?? { count: 0, names: [] };
     folder.count++;
@@ -728,12 +726,26 @@ export interface ChatMemoryInput {
   work?: string;
 }
 
+const localWrites = new WeakMap<object, { cwd?: string; paths: string[]; anyFolder: boolean }>();
+
+function writtenPaths(row: ChatMemoryInput["messages"][number], cwd?: string): string[] {
+  const known = localWrites.get(row);
+  if (known && (known.anyFolder || known.cwd === cwd)) return known.paths;
+  const refs = row.tool?.writes ?? [];
+  const paths = refs.flatMap((ref) => localPath(ref, cwd) ?? []);
+  localWrites.set(row, { cwd, paths, anyFolder: refs.every((ref) => localPath(ref, undefined)) });
+  return paths;
+}
+
+const namesFiles = rowKind((row: ChatMemoryInput["messages"][number]) => Boolean(row.recorded?.length || row.tool?.writes?.length), (row) => writtenPaths(row));
+
 /** memoryBlock for a chat: the record on this PC, plus what synced rows recorded or wrote. */
 export function chatMemory(input: ChatMemoryInput): string {
-  const recorded = [...input.record?.artifacts ?? [], ...input.messages.flatMap((message) => message.recorded ?? [])]
+  const messages = pathRows(input.messages, namesFiles);
+  const recorded = [...input.record?.artifacts ?? [], ...messages.flatMap((message) => message.recorded ?? [])]
     .map((item) => localPath(item.ref, input.cwd)).filter((path): path is string => path !== null).reverse();
-  return memoryBlock({
-    files: input.messages.flatMap((message) => message.tool?.writes ?? []),
+  return localBlock({
+    files: messages.flatMap((message) => writtenPaths(message, input.cwd)),
     cwd: input.cwd,
     recorded: [...new Set(recorded)],
     work: input.work,

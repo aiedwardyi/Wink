@@ -2642,8 +2642,8 @@ it("never sends Main a key when the bridge's pane list would land before the wor
       return Response.json({ ok: true });
     }
     if (url.pathname.endsWith("/terminal")) {
-      // The bridge's own pane read carries its abort signal and answers at once; the workspace's waits.
-      if (init?.signal) bridgeRosters++;
+      // The bridge's own pane read asks past the cache and answers at once; the workspace's waits.
+      if (init?.cache === "no-store") bridgeRosters++;
       else {
         asked();
         await listed;

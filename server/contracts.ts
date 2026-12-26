@@ -263,6 +263,8 @@ export interface SendTurnInput {
   approval?: "ask" | "auto";
   /** No file edits or shell, whatever the approval mode. Only for drivers with capabilities.readOnlyTurns. */
   readOnly?: true;
+  /** A person wrote it, so it must not end without a word. Only for drivers with capabilities.ownToolsOnly. */
+  typed?: boolean;
   /** A person is present for this turn. Only then does background work it
    * starts keep Auto approvals for desktop control after it settles. */
   attended?: boolean;
@@ -366,6 +368,8 @@ export interface ProviderAdapter {
     /** True when the driver can mount the built-in browser MCP. Same rule:
      * a bot must never be told it has a browser its driver cannot hand it. */
     browserMcp?: boolean;
+    /** True when a turn has only its CLI's own tools: Wink's terminal and dweb stay out too. */
+    ownToolsOnly?: boolean;
     /** True when the driver forwards the account's subscription windows
      * (account.rate-limits.updated). The Usage screen tells the user an
      * engine without it does not report a limit, rather than guessing one. */
@@ -421,13 +425,15 @@ export interface ProviderAdapter {
    * After a true, `consumed` (with `capabilities.steerConsumed`) is called
    * once: true when the model took the message in, false when it never will.
    * `afterReply` is true only when the reply the steer joined had already
-   * finished before the model took the steer in. `fromUser` marks the user's
+   * finished before the model took the steer in. `unproven` is true when the
+   * engine did not say when it read the line, so a text begun after it may
+   * not have seen it. `fromUser` marks the user's
    * own words, which a Claude turn that has shown nothing may restart on;
    * `peerTurn` skips that restart. `typed` marks a line from Wink's own
    * screens, which may move a running command to the background; until that
    * command's result was told, a line for another `approval` gets false. A
    * line for "ask" never joins a turn that runs on "auto". */
-  steer?(threadId: ThreadId, text: string, consumed?: (taken: boolean, afterReply?: boolean) => void, opts?: { fromUser?: boolean; peerTurn?: boolean; typed?: boolean; approval?: "ask" | "auto" }): Promise<boolean>;
+  steer?(threadId: ThreadId, text: string, consumed?: (taken: boolean, afterReply?: boolean, unproven?: boolean) => void, opts?: { fromUser?: boolean; peerTurn?: boolean; typed?: boolean; approval?: "ask" | "auto" }): Promise<boolean>;
   /** Move the RUNNING turn on this thread to this effort. True only when the
    * turn's next model call carries it; false leaves the turn as it was. */
   applyEffort?(threadId: ThreadId, effort: EffortLevel): Promise<boolean>;
@@ -506,6 +512,8 @@ export interface ModelCatalog extends ModelDestinations {
   options: Array<{
     id: string;
     label: string;
+    /** the open model underneath, when the name is Wink's own */
+    builtOn?: string;
     custom?: boolean;
     loaded?: boolean;
     /** total context window in tokens, when the driver knows it — sizes
@@ -569,12 +577,18 @@ export interface ProviderInstance {
   readonly instanceId: InstanceId;
   readonly driverKind: DriverKind;
   readonly displayName: string | undefined;
+  /** True keeps its row out of every list, unless a bot runs on it. */
+  hidden?(): boolean;
   readonly enabled: boolean;
   readonly models: ModelCatalog;
   /** Completes when a background catalog discovery started during create(). */
   readonly modelsReady?: Promise<void>;
   /** Refresh a live catalog without recreating the provider instance. */
   readonly refreshModels?: () => Promise<void>;
+  /** Its server can change the model's window while Wink runs: asked before each turn is planned. */
+  readonly refreshWindow?: () => Promise<void>;
+  /** A turn found its server gone or back: hidden() and snapshot() already say so. */
+  onServerChanged?(listener: () => void): void;
   /** Qualify a legacy bare slug with its live host. Null means a known host was lost. */
   resolveLocalModel?(model: string): Promise<string | null | undefined>;
   loginConfig?(): { cli: string; env: Record<string, string | undefined> };

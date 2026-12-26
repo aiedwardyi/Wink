@@ -4,9 +4,8 @@ import { currentModel, offeredModel, savedModel } from "../shared/replaced-model
 import { AccountError, type AccountService } from "./accounts.ts";
 import { automaticSiblings, type AutomaticCandidate, type AutomaticCapability, type AutomaticRotation } from "./automatic-selection.ts";
 import type { ModelCatalog, ModelSelection, ProviderInstance, ProviderSnapshot } from "./contracts.ts";
-import { DREAM_GEMINI, type DreamJudges, type JudgeOut } from "./dream-judge.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
-import { noteGenerator, noteOut, type NoteLimits } from "./memory-pass.ts";
+import { noteGenerator, type NoteLimits } from "./memory-pass.ts";
 import type { RetryAccount } from "./steer-queue.ts";
 import type { BotRecord, Store } from "./store.ts";
 import { summaryInstance } from "./summary-instance.ts";
@@ -214,27 +213,6 @@ export class BotAccounts {
     } catch {
       return null;
     }
-  }
-
-  dreamJudges(usage?: NoteLimits): DreamJudges {
-    const out = (id: string, textModel?: string): JudgeOut => noteOut(id, textModel, usage) ?? { why: "unavailable" };
-    const gemini = (): DreamJudges["gemini"] => {
-      const base = this.registry.instances().find((instance) => instance.driverKind === "antigravityAgent" && !instance.account && instance.enabled && instance.generateText);
-      if (!base) return { why: "off" };
-      try {
-        const selection = this.resolve({ modelSelection: { instanceId: base.instanceId, model: DREAM_GEMINI } });
-        const instance = this.registry.accountAvailable(selection.instanceId, true) ? this.registry.get(selection.instanceId) : undefined;
-        const generateText = instance?.generateText;
-        if (!instance || !generateText) return { why: "unavailable" };
-        return noteGenerator([], undefined, { driverKind: instance.driverKind, enabled: instance.enabled, instanceId: instance.instanceId, textModel: DREAM_GEMINI, generateText: (prompt, opts) => generateText(prompt, { ...opts, model: DREAM_GEMINI }) }, usage)
-          ?? out(instance.instanceId, DREAM_GEMINI);
-      } catch {
-        return { why: "unavailable" };
-      }
-    };
-    const account = this.noteAccount();
-    const claude = account?.instanceId ?? this.registry.instances().find((instance) => instance.driverKind === "claudeAgent" && instance.enabled && instance.generateText)?.instanceId;
-    return { claude: noteGenerator(this.registry.instances(), account, undefined, usage) ?? (claude ? out(claude, this.registry.get(claude)?.textModel) : { why: "off" }), gemini: gemini() };
   }
 
   references(bot: BotRecord, id: string): boolean {

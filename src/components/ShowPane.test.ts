@@ -11,7 +11,7 @@ import { closeShow, closeTab, onTab, paneTabs, showCheck, showFolders, showItem,
 import { LIGHT_SKIN_IDS, SKIN_IDS } from "@/lib/skins";
 import { closeVerifyWatch, openVerifyWatch, togglePaneTool, toggleVerifyWatch, useVerifyWatch } from "@/lib/verify-watch";
 import { applyPicks, parseTimeline } from "../../server/picks";
-import { ShowPane } from "./ShowPane";
+import { ShowPane, warmPaneTools } from "./ShowPane";
 import { buildPeopleRoster, useShareWorkers, type PeopleRoster, type WorkerSource } from "./WorkerRows";
 import type { Translate } from "@/lib/i18n";
 
@@ -657,6 +657,38 @@ it("has no Check tab without a check", async () => {
   expect(tabs()).toEqual(["a.png", "Media", "Code", "Timeline"]);
 });
 
+it("asks for Code's changes in the same step its tab opens", async () => {
+  const live = vi.fn(function () { return { close() {} }; });
+  vi.stubGlobal("EventSource", live);
+  await warmPaneTools();
+  await act(async () => showMap("t1"));
+  act(() => root.render(createElement(ShowPane, { map: true, source, botId: "b1", hidden: false })));
+  expect(live).toHaveBeenCalledTimes(1);
+});
+
+it("asks for Folders' list in the same step its tab opens", async () => {
+  const asked = vi.fn(() => new Promise<Response>(() => {}));
+  vi.stubGlobal("fetch", asked);
+  await warmPaneTools();
+  await act(async () => showFolders("t1"));
+  act(() => root.render(createElement(ShowPane, { folders: true, source, botId: "asks", hidden: false })));
+  expect(asked).toHaveBeenCalledWith("/api/bots/asks/folders/list?path=", expect.anything());
+});
+
+it("starts Folders new in another project", async () => {
+  const asked = vi.fn(async () => Response.json({ entries: [{ name: "lake.md", dir: false, size: 1, modified: 1 }], pin: null, bin: 0, more: false }));
+  vi.stubGlobal("fetch", asked);
+  await warmPaneTools();
+  await act(async () => showFolders("t1"));
+  const at = (folder: string) => act(async () => root.render(createElement(ShowPane, { folders: true, source, botId: "moves", folder, hidden: false })));
+  await at("C:/Lake");
+  await until(() => host.querySelector(".folders-name") !== null);
+  asked.mockImplementation(() => new Promise(() => {}));
+  await at("C:/Hills");
+  expect(host.querySelector(".folders-pane")).toBeTruthy();
+  expect(host.querySelector(".folders-name")).toBeNull();
+});
+
 it("opens the Code pane in Map's old slot", async () => {
   const live = vi.fn(function () { return { close() {} }; });
   vi.stubGlobal("EventSource", live);
@@ -992,7 +1024,7 @@ it("drops Open from a Code file on the desktop, where the browser can't sign in,
   } finally {
     Reflect.deleteProperty(window, "ogb");
   }
-  await render({ item: code, hidden: false });
+  await render({ item: { ...code }, hidden: false });
   await act(async () => button("Open")!.click());
   expect(open).toHaveBeenCalledWith(code.src, "_blank", "noopener,noreferrer");
 });
@@ -1022,7 +1054,7 @@ it("drops Open from a hosted room's file on the desktop and keeps it in a browse
   } finally {
     Reflect.deleteProperty(window, "ogb");
   }
-  await render({ item: file, hidden: false });
+  await render({ item: { ...file }, hidden: false });
   await act(async () => button("Open")!.click());
   expect(open).toHaveBeenCalledWith(file.src, "_blank", "noopener,noreferrer");
 });
@@ -1734,7 +1766,7 @@ it("refreshes the open Timeline when its bot receives a synced pick", async () =
   expect(picked()).toHaveLength(5);
 });
 
-it.each([503, 404])("keeps the loaded Timeline rows when a save refresh fails with %i", async (status) => {
+it.each([503, 404])("shows no Timeline rows that a save refresh could not read again, on %i", async (status) => {
   const botId = `b-failed-refresh-${status}`;
   pickList();
   await openTimeline(botId);
@@ -1744,8 +1776,7 @@ it.each([503, 404])("keeps the loaded Timeline rows when a save refresh fails wi
   const message = { id: "fact-save", tool: { name: "memory.save", ok: true } };
   await act(async () => noteMemoryFrame({ kind: "message", threadId: "t1", message }, { hydrated: true, bots: [{ id: botId, threadId: "t1" }] }));
   expect(refresh).toHaveBeenCalledTimes(1);
-  expect(picked()).toHaveLength(5);
-  expect(host.querySelector(".timeline-pane .show-media-empty")).toBeNull();
+  expect(picked()).toHaveLength(0);
 });
 
 it("keeps the demo on yesterday and today when opened just after midnight", async () => {
@@ -1838,7 +1869,7 @@ it.each([200, 503])("reads Timeline once in the foreground after a late preload 
   expect(load).toHaveBeenCalledTimes(2);
   await render({ ...props, media: true });
   await render({ ...props, timeline: true });
-  expect(load).toHaveBeenCalledTimes(2);
+  expect(load, "coming back asks again only for a read that failed").toHaveBeenCalledTimes(status === 503 ? 3 : 2);
   const pane = document.body.querySelector(".timeline-pane:not([data-kept])");
   expect(pane?.querySelectorAll("[data-timeline-pick]")).toHaveLength(status === 200 ? 5 : 0);
   expect(pane?.querySelector("[role=status]")?.textContent).toBe(status === 503 ? "Wink couldn't finish that. Try again." : undefined);

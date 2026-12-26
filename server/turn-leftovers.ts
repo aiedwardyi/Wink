@@ -1,4 +1,6 @@
 import type { Message } from "./store.ts";
+import { wasTyped } from "../shared/live-call.ts";
+import { takenBack } from "../shared/open-question.ts";
 
 // #2073's first-person commitment, in English or Korean
 const COMMIT = /\b(?:i['’]ll|i will(?! not\b)|i['’]m going to|i am going to)\b|(?:할|볼|드릴|둘|놓을)\s?[게께]요?(?=[\s.!~]|$)/i;
@@ -99,7 +101,7 @@ export function turnLeftovers(rows: readonly Message[]): Leftover[] {
   });
   // the messages the turn answered, folded ones too, and the steers it took
   const lead = rows.findIndex((row) => row.role !== "user");
-  const asked = rows.filter((row, at) => row.role === "user" && row.kind === "text" && Boolean(row.text?.trim()) && (!row.quick || row.quick.state === "handoff") && (lead < 0 || at < lead || row.steered));
+  const asked = rows.filter((row, at) => wasTyped(row) && !takenBack(row) && Boolean(row.text?.trim()) && (!row.quick || row.quick.state === "handoff") && (lead < 0 || at < lead || row.steered));
   for (const row of asked) {
     // the quick helper answered it, alone or covered with a later line; a receipt only promised the order
     if (rows.some((other) => other.quick && !other.quick.receipt && (other.quick.askId === row.id || other.quick.covers?.includes(row.id)))) continue;

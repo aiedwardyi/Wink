@@ -135,7 +135,8 @@ describe("files linked in a shared group's current chat", () => {
 
   beforeEach(() => {
     folder = mkdtempSync(join(tmpdir(), "shared-links-bot-"));
-    elsewhere = mkdtempSync(join(tmpdir(), "shared-links-pc-"));
+    // Not in the temp folder: Windows keeps that in AppData, which opens nothing anyway.
+    elsewhere = mkdtempSync(join(process.cwd(), "shared-links-pc-"));
     botId = store.patchBot(store.createBot().id, { cwd: folder })!.id;
     const roomId = createRoom("Crew").id;
     group = { ...store.createGroup("Crew", [botId], false, undefined, undefined, { roomId }), hosted: { roomId } };
@@ -157,14 +158,13 @@ describe("files linked in a shared group's current chat", () => {
   /** Asks the real route, as this PC's signed-in owner. */
   async function asks(from = store) {
     const reply = (res: ServerResponse, status: number, body: { error: string }) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
-    const invoke = routeBlock(": serveLinkedFile)(", {
-      ...guards, store: from, json: reply, serveLinkedFile, serveLinkedFolder, ownChat, credentials: { bearerOk: true }, phone: undefined, holder: undefined,
+    const serveLink = load("serveLink", {
+      ...guards, LINKED_ROUTE: load("LINKED_ROUTE", {}), store: from, json: reply, serveLinkedFile, serveLinkedFolder, ownChat,
       linkedMessages: linkedRows(from), profileSyncSettings: { deviceId: "home" }, joinedRoomThreads: new Set(), threadSyncGate: { enabled: false },
       messageWriter: () => null, DATA_DIR, botOutputRoots: load("botOutputRoots", { store: from, workspaceDir: () => join(folder, "workspace") }),
     });
     const server = createServer((req, res) => {
-      const url = new URL(req.url!, "http://x");
-      void invoke(req, res, url.pathname, "GET", url, /^\/api\/threads\/([\w-]+)\/linked-(file(?:\/.*)?|folder)$/.exec(url.pathname));
+      serveLink(req, res, new URL(req.url!, "http://x").pathname, { bearerOk: true, who: { from: "app" } });
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     await close();
@@ -243,7 +243,7 @@ describe("hosted thread seams", () => {
     const resume = build(`async function resumeTask(res, m) ${fn.body.getText(botChat)}`, "resumeTask", {
       store: { bot: () => ({ id: "bot" }), conversationForBot: (_bot: string, threadId: string) => ({ group: store.groupByThread(threadId) }) },
       json, cancelUsageWait: () => {}, taskPacketForWrite: () => ({ flushReason: "interrupted" }), isRecoveryFlushReason: () => true,
-      isCompletedTaskRecord: () => false, startGroupCardContinuation, cutOffBots: () => [], TASK_RESUME_PROMPT: "resume",
+      isCompletedTaskRecord: () => false, startGroupCardContinuation, cutOffBots: () => [], settleGroupRecovery: () => {}, TASK_RESUME_PROMPT: "resume",
       taskResumes: { request: async () => ({ pending: true }) }, queueMark: () => 0, drainQueuedSends: () => {},
     });
     expect(await resume({}, ["", "bot", hosted.threadId])).toEqual({ status: 409, body: { error: "team rooms don't continue tasks" } });

@@ -1,22 +1,25 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
 import { buildBrief } from "./live-call.ts";
 import { sha8 } from "./memory-clean.ts";
-import { backNow, mergeResting, parseResting, pickMark, renderResting, restingItems, restingPicks, restLost, salvageResting, standing, type RestLine, type RestNight } from "./note-rest.ts";
+import { backNow, mayRest, mergeResting, parseResting, pickMark, renderResting, restingItems, restingPicks, restLost, salvageResting, standing, staysAwake, type RestLine, type RestNight } from "./note-rest.ts";
 import { applyPicks, currentPicks, picksBlock, PICKS_PROMPT_TOKENS } from "./picks.ts";
 import type { BotRecord } from "./store.ts";
 import { withSystemChanges } from "./turn-context.ts";
-import { memoryHealth, memorySystemPrompt, picksPrompt, restingNow, returnedSince, workspaceDir, writeMemoryFile } from "./workspace.ts";
+import { memoryHealth, memorySystemPrompt, memoryWords, picksPrompt, restingNow, returnedSince, workspaceDir, writeMemoryFile } from "./workspace.ts";
 
 const NOW = Date.UTC(2026, 11, 20, 3, 12, 45);
 const DAY = 24 * 60 * 60_000;
 const NIGHT = NOW + DAY;
 
 const pick = (key: string, picked: string, at: number) => ({ kind: "pick" as const, key, picked, said: picked, at });
+// says every number and word the small choices need, and is long enough for them to be a fifth
+const HOUSE = pick("House style", `Always a sidebar of 240 px or 280 px, a card that is round and soft, a merge with a yes. ${"plain words ".repeat(60)}`, NOW - 70 * DAY);
 const timeline = applyPicks("", [
+  HOUSE,
   pick("Sidebar width", "240 px", NOW - 60 * DAY),
   pick("Merge the login fix", "Yes, go ahead", NOW - 50 * DAY),
   pick("Card corners", "Round | soft", NOW - 40 * DAY),
@@ -148,12 +151,79 @@ describe("which choices rest", () => {
     const full = picksBlock(timeline, Infinity, NOW, some);
     expect(full).not.toContain("Sidebar width");
     expect(full).toContain("Ship the beta in January");
-    expect(full).toMatch(/Card corners .*\n\[2 older choices rest in memory\/decisions\.md\. Search there before you say something was never decided\.\]$/);
+    expect(full).toMatch(/Card corners .*\n- House style .*\n\[2 older choices rest in memory\/decisions\.md\. Search there before you say something was never decided\.\]$/);
     const call = picksBlock(timeline, PICKS_PROMPT_TOKENS, NOW, some);
     expect(call).not.toMatch(/Sidebar width|login fix/);
     expect(call).toContain("[2 older choices rest in memory/decisions.md.");
     const one = picksBlock(timeline, Infinity, NOW, restingPicks(timeline, [night("a1b2c3d4", [rests("Sidebar width")])]));
     expect(one).toContain("[1 older choice rests in memory/decisions.md.");
+  });
+});
+
+describe("what may rest", () => {
+  const filler = "plain words ".repeat(60);
+  const of = (...choices: Array<[key: string, picked: string]>) => currentPicks(applyPicks("", choices.map(([key, picked], n) => pick(key, picked, NOW - (90 - n) * DAY)))!.text);
+  const fits = (current: ReturnType<typeof of>, ...keys: string[]) => {
+    const wanted = keys.map((key) => current.find((each) => each.key === key)!.id);
+    const away = mayRest(current, wanted);
+    return keys.map((_, n) => away.has(wanted[n]!));
+  };
+
+  it.each([
+    ["shed boxes", "8 days", "Always 8 days", true],
+    ["shed boxes", "8 days", "Always 18 days, 1.8 or 08:30", false],
+    ["shed boxes", "-8", "Always 8", false],
+    ["shed boxes", "8 px", "Always 8 mm", false],
+    ["shed boxes", "8 px", "Always 8px", true],
+    ["shed boxes", "€40", "Always 40", false],
+    ["shed boxes", "go to Harbor", "Always near harbor", true],
+    ["shed boxes", "go to Harbor", "Always near the shed", false],
+    ["shed boxes", "in shed/left", "Always shed/right", false],
+    ["shed boxes", "start with `pack up`", "Always pack", false],
+    ["Miso", "the cat", "Always feed it", false],
+  ])("rests %s: %s beside %s: %s", (key, picked, rule, rests) => {
+    expect(fits(of([key, picked], ["house style", `${rule}. ${filler}`]), key)).toEqual([rests]);
+  });
+
+  it.each([
+    ["past what a tweak shows", [`${"plain words ".repeat(10)}8 days`], false],
+    ["in a tweak older than the ones shown", ["8 days", "no", "never", "plain"], false],
+    ["in a tweak that shows", ["8 days"], true],
+  ])("leans only on words the prompt shows: %s", (_, tweaks, rests) => {
+    const timeline = applyPicks("", [
+      pick("shed boxes", "8 days", NOW - 90 * DAY), pick("house style", `Always plain. ${filler}`, NOW - 80 * DAY),
+      ...tweaks.map((said, n) => ({ kind: "tweak" as const, key: "house style", said, at: NOW - (70 - n) * DAY })),
+    ])!.text;
+    expect(fits(currentPicks(timeline), "shed boxes")).toEqual([rests]);
+  });
+
+  it("keeps the last of two choices that say the same fact", () => {
+    const current = of(["shed boxes", "8 days"], ["attic boxes", "8 days"], ["house style", `Always plain. ${filler}`]);
+    expect(fits(current, "shed boxes", "attic boxes")).toEqual([true, false]);
+    expect(fits(current, "attic boxes", "shed boxes")).toEqual([true, false]);
+  });
+
+  it("stops at a fifth, the first to rest first", () => {
+    const current = of(...["one", "two", "three", "four", "five", "six"].map((n): [string, string] => [`lamp ${n}`, "blue"]));
+    expect(fits(current, "lamp two", "lamp one")).toEqual([true, false]);
+  });
+
+  it.each([
+    ["Plan", "Permission to edit"], ["Plan", "No paid plans"], ["Plan", "Exclude the shed"], ["Plan", "Stop sending reminders"], ["Plan", "Not only the owner"], ["Plan", "Shouldn't use foil"],
+    ["Digest", "every morning at 08:30"], ["Digest", "월요일마다 정리"], ["Drafts", "saved by default"], ["Reply style", "Friendly"], ["Lamp", "Off unless it rains"], ["Window", "비가 오면 닫기"],
+    ["Invitation wording", "Plain"], ["Desk lamp", "Dim while the baby sleeps"], ["Icon", "Leave it out"], ["Icon?", "No, not needed"], ["Notes", "see garden.md"],
+  ])("never rests %s: %s", (key, picked) => {
+    expect(staysAwake(of([key, picked])[0]!)).toBe(true);
+  });
+
+  it("never rests a choice whose newest words recall withholds, so it can always be found", () => {
+    const changed = (...said: string[]) => currentPicks(applyPicks("", [pick("Dessert", "citrus ice", NOW - 90 * DAY), ...said.map((each, n) => ({ kind: "tweak" as const, key: "Dessert", said: each, at: NOW - (80 - n) * DAY }))])!.text)[0]!;
+    expect(staysAwake(changed("move the secret menu to lemon tarts"))).toBe(true);
+    expect(staysAwake(changed("move the secret menu to lemon tarts", "serve lychee tea"))).toBe(false);
+  });
+
+  it.each([["Plan", "Send once"], ["When to paint?", "Tomorrow"], ["화면 색", "초록"], ["Page colour", "Green"]])("may rest %s: %s", (key, picked) => {
+    expect(staysAwake(of([key, picked])[0]!)).toBe(false);
   });
 });
 
@@ -200,13 +270,13 @@ describe("what a bot's prompt loads", () => {
   it("rests for every bot, with or without a mode file, unless the file sets it to practice", () => {
     list(night("a1b2c3d4", [rests("Sidebar width")]));
     rmSync(join(DATA_DIR, "dream-live.json"), { force: true });
-    expect(prompt()).not.toContain("240 px");
+    expect(prompt()).not.toContain("Sidebar width");
     setMode();
-    expect(prompt()).not.toContain("240 px");
+    expect(prompt()).not.toContain("Sidebar width");
     setMode("dry");
-    expect(prompt()).toContain("240 px");
+    expect(prompt()).toContain("Sidebar width");
     writeFileSync(join(DATA_DIR, "dream-live.json"), "{ bots: ");
-    expect(prompt()).toContain("240 px");
+    expect(prompt()).toContain("Sidebar width");
   });
 
   it("leaves a resting choice out of chats, groups and calls of a live bot", async () => {
@@ -214,11 +284,36 @@ describe("what a bot's prompt loads", () => {
     // SAFETY: buildBrief reads only these fields
     const record = { id: bot, name: "Ava", modelSelection: { instanceId: "claude", model: "haiku" } } as unknown as BotRecord;
     const brief = await buildBrief(record, [], "Sam", NOW);
-    for (const text of [prompt(), memorySystemPrompt(bot, true), memorySystemPrompt(bot, false, false), picksPrompt(bot), brief]) {
-      expect(text).not.toContain("240 px");
+    for (const text of [prompt(), memorySystemPrompt(bot, true), memorySystemPrompt(bot, false, true, false), memoryWords(bot, { owner: true, notesEnabled: true }), picksPrompt(bot), brief]) {
+      expect(text).not.toContain("Sidebar width");
       expect(text).toContain("[1 older choice rests in memory/decisions.md.");
       expect(text).toContain("Card corners");
     }
+  });
+
+  it("has no other place that puts notes or choices in a prompt", () => {
+    const files = readdirSync(import.meta.dirname, { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".ts") && !/\.test\.ts$|^testing[\\/]/.test(file));
+    const using = (pattern: RegExp) => files.filter((file) => pattern.test(readFileSync(join(import.meta.dirname, file), "utf8"))).sort();
+    const why = "a prompt takes its choices from picksPrompt and its notes from loadMemory";
+    // memory-sleep.ts counts bytes, lesson-notes.ts looks whether a lesson fits
+    expect(using(/\bpicksBlock\(/), why).toEqual(["memory-sleep.ts", "picks.ts", "workspace.ts"]);
+    expect(using(/\b(?:loadedMemory|ownerMemory)\(/), why).toEqual(["lesson-notes.ts", "memory-sleep.ts", "workspace.ts"]);
+    // picks.ts to rest-back.ts work on the choices and memory-pass.ts lists them all for the note-taker
+    expect(using(/\b(?:currentPicks|readPicks|pickKeysList|pickText)\(/), why).toEqual(["memory-pass.ts", "memory-sleep.ts", "note-rest-plan.ts", "note-rest.ts", "note-use.ts", "picks.ts", "rest-back.ts"]);
+  });
+
+  it("works out 250 choices with 1,000 rows on the list in under 5 ms", () => {
+    const name = (n: number) => String.fromCharCode(97 + (n % 26), 97 + Math.floor(n / 26));
+    const text = `${timeline}${Array.from({ length: 250 }, (_, n) => `\n## 2026-11-${10 + Math.floor(n / 60)} 09:${String(n % 60).padStart(2, "0")} | lamp ${name(n)} | current\n- Picked: ${n % 2 ? 240 : n} px\n`).join("")}`;
+    const rows = currentPicks(text).filter(({ key }) => key.startsWith("lamp")).map((each): RestLine => ({ back: false, kind: "pick", id: each.id, mark: pickMark(each), text: `${each.key}: ${each.picked}`, why: "small-unused" }));
+    expect(rows).toHaveLength(250);
+    const took = Array.from({ length: 9 }, () => {
+      const nights = Array.from({ length: 4 }, (_, n) => night(`a1b2c3d4e5f6a7b${n}`, rows, NIGHT + n));
+      const from = performance.now();
+      expect(restingPicks(text, nights).size).toBeGreaterThan(30);
+      return performance.now() - from;
+    }).sort((a, b) => a - b);
+    expect(took[4]).toBeLessThan(5);
   });
 
   it("changes not one byte for a bot that is not live", () => {
@@ -250,93 +345,22 @@ describe("what a bot's prompt loads", () => {
   });
 
   describe("in a chat that is already running", () => {
-    const TEA = "- Likes tea";
-    const night1 = () => night("a1b2c3d4", [rests("Sidebar width"), rests("Merge the login fix"), { ...NOTE, id: "11111111", text: TEA }]);
+    const night1 = () => night("a1b2c3d4", [rests("Sidebar width"), rests("Merge the login fix")]);
 
-    it("keeps the text the chat started with when a night rests choices and notes", () => {
-      writeMemoryFile(bot, `# Memory\n\n- Works in Lisbon\n${TEA}\n- Uses pnpm\n`);
+    it("keeps the text the chat started with when a night rests choices, brings some back or is undone", () => {
       const started = prompt();
-      writeMemoryFile(bot, "# Memory\n\n- Works in Lisbon\n- Uses pnpm\n");
       list(night1());
       expect(prompt(started)).toBe(started);
       expect(withSystemChanges("hi", started, prompt(started))).toBe("hi");
-      expect(prompt()).not.toContain(TEA);
-      expect(prompt()).not.toContain("240 px");
-    });
-
-    it.each(["", "\n"])("holds the last note when a night empties the file, ending %j", (end) => {
-      writeMemoryFile(bot, TEA + end);
-      const started = prompt();
-      writeMemoryFile(bot, "");
-      list(night("a1b2c3d4", [{ ...NOTE, text: TEA }]));
-      expect(prompt(started)).toBe(started);
-      expect(prompt()).not.toContain(TEA);
-    });
-
-    it("keeps the cut middle out of the head when many more notes rest beside the file", () => {
-      const facts = Array.from({ length: 230 }, (_, n) => `- Harbor rule ${n}`);
-      const side = Array.from({ length: 80 }, (_, n) => `- Old pier ${n} (noted 2026-08-01)`);
-      memoryFile("auto-notes-overflow.md", side.join("\n"));
-      writeMemoryFile(bot, facts.join("\n"));
-      const started = prompt();
-      const text = facts.splice(166, 1)[0]!;
-      expect(started).not.toContain(text);
-      writeMemoryFile(bot, facts.join("\n"));
-      list(night("a1b2c3d4", [{ ...NOTE, text }]));
-      expect(prompt(started)).toBe(started);
-    });
-
-    it.each([true, false])("keeps the first visible tail notes after a night, owner turn: %s", (ownerTurn) => {
-      const facts = Array.from({ length: 300 }, (_, n) => `- Harbor rule ${n}`);
-      writeMemoryFile(bot, facts.join("\n") + "\n");
-      const started = prompt(undefined, ownerTurn);
-      const first = facts.findIndex((text, at) => at > 0 && started.includes(text + "\n") && !started.includes(facts[at - 1] + "\n"));
-      expect(first).toBeGreaterThan(200);
-      const gone = facts.splice(first, 2);
-      writeMemoryFile(bot, facts.join("\n") + "\n");
-      list(night("a1b2c3d4", gone.map((text, n) => ({ ...NOTE, id: `1111111${n}`, text }))));
-      expect(prompt(started, ownerTurn)).toBe(started);
-    });
-
-    it("keeps it too when a night brings some back or is undone", () => {
-      list(night1());
-      const started = prompt();
-      writeMemoryFile(bot, `# Memory\n\n- Works in Lisbon\n${TEA}\n- Uses pnpm\n`);
-      const back = night("b2c3d4e5", [{ ...rests("Sidebar width"), back: true }, { ...NOTE, id: "11111111", text: TEA, back: true }], NIGHT + DAY);
-      for (const nights of [[night1(), back], [{ ...night1(), undoneAt: NIGHT + DAY }]]) {
+      const resting = prompt();
+      expect(resting).not.toContain("Sidebar width");
+      for (const nights of [[night1(), night("b2c3d4e5", [{ ...rests("Sidebar width"), back: true }], NIGHT + DAY)], [{ ...night1(), undoneAt: NIGHT + DAY }]]) {
         list(...nights);
-        expect(prompt(started)).toBe(started);
-        expect(prompt()).toContain(TEA);
-        expect(prompt()).toContain("240 px");
+        expect(prompt(resting)).toBe(resting);
+        expect(prompt()).toContain("Sidebar width");
+        expect(returnedSince(bot, resting).map(({ text }) => text)).toContain("Sidebar width: 240 px");
+        expect(returnedSince(bot, started)).toEqual([]);
       }
-    });
-
-    it.each([[true, "older notes are not shown here"], [false, "older lines of MEMORY.md were cut here"]])("keeps it when MEMORY.md is over its budget and lines from the cut middle rest, owner turn: %s", (ownerTurn, count) => {
-      const lines = Array.from({ length: 260 }, (_, n) => `- Fact ${n} about the harbor`);
-      const gone = [lines[20]!, lines[170]!, lines[171]!, lines[250]!];
-      writeMemoryFile(bot, `${lines.join("\n")}\n`);
-      const started = prompt(undefined, ownerTurn);
-      expect(started).toContain(count);
-      writeMemoryFile(bot, `${lines.filter((line) => !gone.includes(line)).join("\n")}\n`);
-      list(night("a1b2c3d4", gone.map((text, n) => ({ ...NOTE, id: `1111111${n}`, text }))));
-      expect(prompt(started, ownerTurn)).toBe(started);
-      expect(prompt(undefined, ownerTurn)).not.toContain(lines[20]);
-    });
-
-    it.each([[true, 1], [false, 0]])("names each note that came back and it keeps out, also from the middle of long notes, Auto Notes: %s", (notesOn, loads) => {
-      const facts = (from: number, count: number, day: string) => Array.from({ length: count }, (_, n) => `- Fact ${from + n} about the harbor (noted ${day})`);
-      const fact = "- Harbor Dental pays on the 5th (noted 2026-12-10)";
-      const [above, below] = [facts(0, 150, "2026-09-01"), facts(150, 45, "2026-12-15")];
-      const rested = night("a1b2c3d4", [{ ...NOTE, text: fact }]);
-      const shown = (delivered?: string) => memorySystemPrompt(bot, false, notesOn, true, delivered);
-      writeMemoryFile(bot, [...above, ...below].join("\n"));
-      list(rested);
-      const started = shown();
-      writeMemoryFile(bot, [...above, fact, ...below, ...facts(195, 10, "2026-12-20")].join("\n"));
-      list(rested, night("b2c3d4e5", [{ ...NOTE, text: fact, back: true }], NIGHT + DAY));
-      expect(shown().split(fact)).toHaveLength(loads + 1);
-      expect(shown(started)).not.toContain(fact);
-      expect(returnedSince(bot, started, notesOn).map(({ text }) => text)).toEqual(loads ? [fact] : []);
     });
 
     it("still tells the chat what the person changed", () => {
@@ -347,7 +371,7 @@ describe("what a bot's prompt loads", () => {
       const told = withSystemChanges("hi", started, prompt(started))!;
       expect(told).toContain("280 px");
       expect(told).toContain("- Works in Porto");
-      expect(told).not.toMatch(/login fix|Likes tea/);
+      expect(told).not.toContain("login fix");
     });
   });
 });

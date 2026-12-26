@@ -1,7 +1,7 @@
 import { rosterChip, workerRuns } from "../src/lib/worker-runs.ts";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { EventEmitter } from "node:events";
 import test, { describe } from "node:test";
@@ -1481,6 +1481,27 @@ test("a nicked bot pane gets its own scratch folder as temp", async (t) => {
   await f.host.openForBot("bot-1", { label: "builder" });
   await f.host.open(f.event, f.input);
   for (const child of f.children.slice(1)) assert.deepEqual([child.options.env.ORBIT_SCRATCH, child.options.env.TEMP], [undefined, "/orig"]);
+});
+
+test("every engine's pane gets the full record of its checkout", async (t) => {
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "record-home-")));
+  const main = path.join(home, "repo");
+  const cwd = path.join(home, "orbit-wt", "worker");
+  const git = (...args) => execFileSync("git", ["-C", main, "-c", "user.name=Test", "-c", "user.email=test@example.test", ...args], { windowsHide: true, stdio: "ignore" });
+  fs.mkdirSync(main);
+  git("init", "--quiet");
+  git("commit", "--quiet", "--allow-empty", "-m", "fixture");
+  git("worktree", "add", "--quiet", "-b", "worker", cwd);
+  let owner;
+  const paneCleanup = createPaneCleanup({ home, tempRoot: home, worktreeRoot: path.join(home, "orbit-wt") });
+  const f = fixture({ owner: () => owner, resolveCwd: async () => cwd, paneCleanup });
+  owner = f.owner;
+  t.after(async () => { await f.host.dispose(); await paneCleanup.flush(); fs.rmSync(home, { recursive: true, force: true }); });
+  const engines = ["claude", "codex", "agy", "grok", "muse"];
+  for (const command of engines) await f.host.openForBot("bot-1", { label: command, command });
+  await paneCleanup.flush();
+  const rows = JSON.parse(fs.readFileSync(path.join(home, ".orbit", "pane-ledger.json"), "utf8"));
+  assert.deepEqual(rows.map((row) => [row.label, row.repo, Object.keys(row.checkout ?? {}).length]), engines.map((name) => [name, path.join(main, ".git"), 4]));
 });
 
 test("closing a bot pane stops only processes it started", async (t) => {
@@ -4213,6 +4234,24 @@ test("a second Codex capacity hit within ten minutes posts STALLED, then the coo
   await f.advance(60_000);
   assert.deepEqual(child.writes, ["codex go\r", "continue\r", "continue\r"]);
   assert.equal(f.notes.length, 1);
+});
+
+test("the chat hears that a stuck helper waits, once per note", async (t) => {
+  const shared = [];
+  const f = stallFixture({ workerLaunch: async (input) => {
+    if (input.activity) shared.push(input.activity.state);
+    return input.mode ? { kind: "pane" } : { kind: "unrouted" };
+  } });
+  t.after(() => f.host.dispose());
+  await f.host.openForBot("bot-1", { label: "W", command: "codex go" });
+  f.children[0].data("Stuck here\r\n");
+  await f.settle();
+  assert.deepEqual(shared, []);
+  await f.advance(121_000);
+  assert.equal(f.notes.length, 1);
+  assert.deepEqual(shared, ["waiting"]);
+  await f.advance(60_000);
+  assert.deepEqual(shared, ["waiting"]);
 });
 
 test("a worker pane that goes quiet without a report sends one stall note with its last lines", async () => {

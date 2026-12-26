@@ -64,6 +64,8 @@ describe("splitFriendsEngines", () => {
     expect(friendsDriverRank("codex")).toBeLessThan(friendsDriverRank("grokAgent"));
     expect(friendsDriverRank("grokAgent")).toBeLessThan(friendsDriverRank("antigravityAgent"));
     expect(friendsDriverRank("antigravityAgent")).toBeLessThan(friendsDriverRank("museAgent"));
+    expect(friendsDriverRank("museAgent")).toBeLessThan(friendsDriverRank("glimmerAgent"));
+    expect(isFriendsCliEngine({ driverKind: "glimmerAgent" })).toBe(true);
   });
 });
 
@@ -98,6 +100,7 @@ describe("empty-engine first launch", () => {
       { instanceId: "grok", driverKind: "grokAgent", install: { docsUrl: "https://grok" } },
       { instanceId: "antigravity", driverKind: "antigravityAgent", install: { docsUrl: "https://antigravity" } },
       { instanceId: "muse", driverKind: "museAgent", install: { docsUrl: "https://muse" } },
+      { instanceId: "glimmer", driverKind: "glimmerAgent" },
       { instanceId: "cursor", driverKind: "cursorAgent" },
     ]);
     expect(starter.map((row) => row.instanceId)).toEqual(["claude", "codex", "grok", "antigravity", "muse"]);

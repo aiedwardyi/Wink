@@ -76,6 +76,12 @@ it("a new chat shows only the import row before message 1, and no starter quiz",
   expect(host.textContent).not.toContain("Work & projects");
 });
 
+it("the row in a new chat ends no text on a line with one word, like Settings", async () => {
+  const host = await mount(bot([quiz]), { sources: [], declined: false });
+  expect([...host.querySelector("[data-import-card]")!.classList], "The import card needs NO_LONE_WORD (SettingsPrimitives): in a chat no Settings box hands it down")
+    .toEqual(expect.arrayContaining(["max-md:text-pretty", "max-md:[&_textarea:not(:placeholder-shown)]:text-wrap"]));
+});
+
 it("typing a message hides the row", async () => {
   const host = await mount(bot([typed]), { sources: [], declined: false });
   expect(host.querySelector("[data-import-card]")).toBeNull();

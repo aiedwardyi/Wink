@@ -105,7 +105,14 @@ brain. It runs in any browser, phone first; the desktop app keeps Call mode.
   done before the bot does; a slip is corrected and counted.
 - **Language.** The voice answers English or Korean in kind; any other language
   gets the app language. One voice per call: every setup names it.
-- **Stats.** `/call/end` appends one line to `diag/live-call.jsonl`.
+- **Stats.** `/call/end` appends one line to `diag/live-call.jsonl`, also for an
+  OpenAI call and for a start that was given up: its `start` says how far it got.
+- **One call at a time.** A call that opens on another device ends the one
+  before it as if End was pressed there (`voice.taken`, `server/one-call.ts`).
+- **A request joins the running turn.** The OpenAI voice sends it like a typed
+  line. The first text the bot begins after reading it is read out at once
+  (`server/voice-outcome.ts`), the end of the work is told after it. An engine that
+  does not say when it read the line only gets the end told; Gemini queues it.
 - Live code is a lazy chunk; chats without a call pay nothing.
 
 ## Rejected

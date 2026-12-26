@@ -2,9 +2,11 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } fr
 import { join } from "node:path";
 import { z } from "zod";
 
+import { parsePaneNote } from "../shared/pane-note.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { dropPendingThreadPictures, hasThreadPictures, publishThreadPictures } from "./picture-sync.ts";
 import type { Message } from "./store.ts";
+import { newestLaunch } from "./worker-permissions.ts";
 import { withoutOtherPc } from "./usage-pc.ts";
 
 export const THREAD_SYNC_FORMAT = "orbit.thread-sync" as const;
@@ -320,7 +322,11 @@ export function workerRows<T>(threadId: string, project: (row: Message) => T, de
       origin = (writer ? writer(message.id) : rowWriter(rows ?? null, message.id)) ?? undefined;
     }
     const shown = project(message);
-    return origin ? { ...shown, remoteWorker: origin !== deviceId } : shown;
+    if (!origin) return shown;
+    const remoteWorker = origin !== deviceId;
+    // A page can start below the launch this PC's window needs to tell a waiting helper from one that ended.
+    const launch = remoteWorker && message.kind === "note" && message.workerPermission !== "open" && !parsePaneNote(message.text ?? "").status && newestLaunch(threadId, message.workerSessionId!);
+    return { ...shown, remoteWorker, ...(launch && { workerLaunch: { ...project(launch), remoteWorker } }) };
   };
 }
 

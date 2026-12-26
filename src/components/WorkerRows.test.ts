@@ -9,13 +9,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Message } from "@/state/store";
 import { BUILT_REMINDER } from "../../shared/pane-note";
-import { workerRuns, type WorkerShownState } from "@/lib/worker-runs";
+import { shownWorkers, workerRuns, type WorkerShownState } from "@/lib/worker-runs";
 import type { GroupJobsInput, JobLine } from "@/lib/group-jobs";
 import { ProviderMark } from "./ProviderIcons";
 import { applyLocale } from "@/lib/i18n";
 import { PHONE_SHEET_MAX, SWIPE_MOTION_MS } from "@/lib/phone-swipe";
 import { contrast, hex } from "@/lib/terminal-appearance";
-import { WORKER_STATUS, WorkerChip, WorkerPage, WorkerRow, useSharedWorkers, useShareWorkers, useWorkerRows, type ShownRun, type WorkerSource } from "./WorkerRows";
+import { WORKER_STATUS, WorkerChip, WorkerPage, WorkerRow, listedFor, useSharedWorkers, useShareWorkers, useWorkerRows, type ShownRun, type WorkerSource } from "./WorkerRows";
 import { MediaViewer } from "./MediaViewer";
 import { hostRoomBase, joinedRoomBase, roomPictureUrl } from "@/lib/team-rooms";
 
@@ -460,7 +460,7 @@ describe("WorkerPage", () => {
     await act(async () => root.unmount());
     const css = readFileSync("src/components/PaneTray.css", "utf8");
     // Each row is its li's only child, so its own last:border-b-0 would hide every hairline.
-    expect(css).toContain(".show-workers > ul > li:not(:last-child) > * { border-bottom-width: 1px; }");
+    expect(css).toContain(".show-workers > ul > li:not(:last-child) > .border-b { border-bottom-width: 1px; }");
     expect(css).not.toContain("show-workers-slot");
   });
 
@@ -1445,4 +1445,18 @@ describe("WorkerChip", () => {
       }
     });
   });
+});
+
+it("lists the same open helpers, in the same order, on the PC that runs them and on the other one", () => {
+  const pane = (i: number) => `abc0000${i}-1111-4111-8111-111111111111`;
+  const launch = (i: number, name: string, activity: Message["workerActivity"]): Message => ({ id: `launch${i}`, at: i, role: "bot", kind: "launch", text: `Launched ${name}\nSession: ${pane(i)}`, workerActivity: activity });
+  const rows: Message[] = [
+    launch(1, "Work", { state: "working", at: 11, open: true }), launch(2, "Rest", { state: "ended", at: 12, open: true }), launch(3, "Told", { state: "ended", at: 13, open: true }),
+    launch(4, "Ask", { state: "waiting", at: 14, open: true }), launch(5, "Gone", { state: "ended", at: 15, open: false }),
+    { id: "told", at: 20, role: "bot", kind: "note", workerSessionId: pane(3), text: `[pane ${pane(3).slice(0, 8)}] [Told] DONE Told branch=x sha=y dirty=no` },
+  ];
+  const list = (remoteWorker: boolean, livePanes: Set<string>) => listedFor({ name: "Coach", livePanes, runs: shownWorkers(workerRuns(rows.map(row => ({ ...row, remoteWorker }))), livePanes) }).map(({ run, state }) => [run.nick, state]);
+  const here = list(false, new Set([1, 2, 3, 4].map(pane)));
+  expect(here).toHaveLength(4);
+  expect(list(true, new Set())).toEqual(here);
 });

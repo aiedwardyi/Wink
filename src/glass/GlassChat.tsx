@@ -24,6 +24,7 @@ const ENGINES = new Map([
   ["grokAgent", "Grok"],
   ["antigravityAgent", "Gemini"],
   ["museAgent", "Muse"],
+  ["glimmerAgent", "Jennova"],
 ]);
 
 export type Reply = { id: string; you?: string; text: string; at?: number; live?: boolean };

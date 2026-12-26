@@ -5,12 +5,14 @@ import { Worker } from "node:worker_threads";
 
 import { CONFLICT_NOTICE, CONFLICT_NOTICE_V2 } from "../thread-sync.ts";
 import type { Message } from "../store.ts";
+import type { LivePacketBatch } from "../thread-sync-v2-store.ts";
 import { removeTempDir } from "./cleanup.ts";
 import { testHome } from "./test-home.ts";
 import type { Snapshot, TestArgs, TestResult } from "./thread-sync-v2-pc.ts";
 import type { PcRoutines, RoutinePress } from "./two-pcs-worker.ts";
 
 export const LOW = "1a000000-0000-4000-8000-000000000000";
+export const MIDDLE = "5b000000-0000-4000-8000-000000000000";
 export const HIGH = "fc000000-0000-4000-8000-000000000000";
 
 const roots: string[] = [];
@@ -95,6 +97,27 @@ export function arrives(from: TwoPc, to: TwoPc): void {
 export async function deliver(from: TwoPc, to: TwoPc): Promise<void> {
   await from.call("flush");
   arrives(from, to);
+  await to.call("pull");
+}
+
+export const types = (pc: TwoPc, text: string, at: number) => pc.call<Message>("append", { text, at });
+export const says = (pc: TwoPc, text: string, at: number) => pc.call<Message>("append", { role: "bot", text, at, patch: { replySource: "final_answer" } });
+export const edits = (pc: TwoPc, row: Message, text: string) => pc.call<Message>("branch", { id: row.id, text });
+
+/** Every PC in turn sends what it has and the others read it, four times round. */
+export async function meet(...pcs: TwoPc[]): Promise<void> {
+  for (let round = 0; round < 4; round++) for (const pc of pcs) {
+    await pc.call("flush");
+    for (const other of pcs) if (other !== pc) {
+      arrives(pc, other);
+      await other.call("poll");
+    }
+  }
+}
+
+/** What `from` has written reaches `to` at once, also while either of them is busy. */
+export async function copy(from: TwoPc, to: TwoPc): Promise<void> {
+  await to.call("ingest", { batch: await from.call<LivePacketBatch>("packets") });
   await to.call("pull");
 }
 

@@ -17,6 +17,7 @@ import {
   decodeInjectId,
   encodeInjectId,
   contextWindowsFromPs,
+  glimmerWindow,
   loadedIdsFromPayloads,
   LOCAL_HOSTS,
   mergeLocalInject,
@@ -259,6 +260,54 @@ describe("mergeLocalInject", () => {
   });
 });
 
+describe("glimmerWindow", () => {
+  const serving = (id: string, props?: object) => {
+    const asked: string[] = [];
+    const fetchImpl: typeof fetch = async (url) => {
+      asked.push(String(url));
+      if (!String(url).endsWith("/props")) return Response.json({ data: [{ id }] });
+      return props ? Response.json(props) : new Response("", { status: 404 });
+    };
+    return { asked, fetchImpl };
+  };
+  const on = { VITEST: "true", OPENMAUSBOT_PROBE_LOCAL_INJECT: "1", GLIMMER_BASE_URL: "http://127.0.0.1:9/v1/" };
+
+  it("counts only a server that serves Glimmer, at the address GLIMMER_BASE_URL names", async () => {
+    const own = serving("muse-15", { default_generation_settings: { n_ctx: 32_768 } });
+    expect(await glimmerWindow(on, own.fetchImpl)).toBe(32_768);
+    expect(own.asked).toEqual(["http://127.0.0.1:9/v1/models", "http://127.0.0.1:9/props"]);
+    const other = serving("qwen3:8b");
+    expect(await glimmerWindow(on, other.fetchImpl)).toBeNull();
+    expect(other.asked).toEqual(["http://127.0.0.1:9/v1/models"]);
+    expect(await glimmerWindow(on, async () => { throw new TypeError("fetch failed"); })).toBeNull();
+  });
+
+  it("finds the room where a real llama-server puts it", async () => {
+    const { reply } = JSON.parse(readFileSync(new URL("../../test/fixtures/recorded/llama-server/models-props.json", import.meta.url), "utf8"));
+    const answers: typeof fetch = async (url) => Response.json(String(url).endsWith("/props") ? reply.props : reply.models);
+    const slot = reply.props.default_generation_settings;
+    expect(await glimmerWindow(on, answers)).toBe(slot.n_ctx);
+    slot.n_ctx = 32_768;
+    expect(await glimmerWindow(on, answers)).toBe(32_768);
+  });
+
+  it.each([undefined, {}, { default_generation_settings: {} }, { default_generation_settings: { n_ctx: 0 } }, { default_generation_settings: { n_ctx: "32768" } }])("counts a server that does not say its room (%j) as 16,384", async (props) => {
+    expect(await glimmerWindow(on, serving("muse-15", props).fetchImpl)).toBe(16_384);
+  });
+
+  it.each([{ ...on, OPENMAUSBOT_PROBE_LOCAL_INJECT: "0" }, { VITEST: "false", OPENMAUSBOT_PROBE_LOCAL_INJECT: "0" }, { VITEST: "true" }])("asks no server with the local check off (%j)", async (env) => {
+    const own = serving("muse-15");
+    const catalog = { default: "keep", options: [{ id: "keep", label: "Keep" }] };
+    expect(await glimmerWindow(env, own.fetchImpl)).toBeNull();
+    expect(await mergeLocalInject(catalog, env, own.fetchImpl)).toBe(catalog);
+    expect(own.asked).toEqual([]);
+  });
+
+  it("stays out of the hosts whose models list as custom under the other engines", () => {
+    expect(LOCAL_HOSTS.map((host) => host.id)).not.toContain("glimmer");
+  });
+});
+
 describe("applyOpenAIInject", () => {
   it("points an OpenAI-compatible CLI at the local host", () => {
     const env: Record<string, string | undefined> = {};
@@ -277,6 +326,12 @@ describe("applyClaudeInject", () => {
     expect(env.ANTHROPIC_BASE_URL).toBe("http://127.0.0.1:8080");
     expect(env.ANTHROPIC_AUTH_TOKEN).toBe("omlx");
     expect(env.ANTHROPIC_MODEL).toBe("MiniMax-M3-4bit");
+  });
+
+  it("points Claude at Glimmer's own server, wherever GLIMMER_BASE_URL puts it", () => {
+    const env: Record<string, string | undefined> = { GLIMMER_BASE_URL: "http://127.0.0.1:28000/v1" };
+    expect(applyClaudeInject(env, "glimmer::muse-15")).toEqual({ model: "muse-15", injected: true });
+    expect(env.ANTHROPIC_BASE_URL).toBe("http://127.0.0.1:28000");
   });
 });
 

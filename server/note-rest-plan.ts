@@ -1,5 +1,5 @@
-// Which of a bot's notes and choices stop loading tonight and which load again. Code decides from what the days used; it writes only its own memory.
-import { mkdirSync, readFileSync, statSync } from "node:fs";
+// Which of a bot's choices stop loading tonight and which load again. Code decides from what the days used; it writes only its own memory.
+import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { z } from "zod";
@@ -7,10 +7,11 @@ import { z } from "zod";
 import { writeFileAtomic } from "./atomic.ts";
 import { sha8 } from "./memory-clean.ts";
 import type { NoteGenerator } from "./memory-pass.ts";
-import { parseResting, RESTING_FILE, restNoteKey } from "./note-rest.ts";
+import { mayRest, parseResting, readPicks, RESTING_FILE } from "./note-rest.ts";
 import { dayOf, dayParts, dayText, itemKey, labelVersion, loadedItems, parseUse, usePrompt, type ChatRow, type DayUse, type Label, type UseItem } from "./note-use.ts";
+import { withoutParticle, words } from "./recall-row.ts";
 
-/** One night's answer: what stops loading and what loads again. */
+/** One line of the rest list. Only versions up to 1.0.355 rested notes. */
 export type RestItem = {
   kind: "pick" | "note";
   /** a pick's heading id in decisions.md; sha8 of a note's line */
@@ -31,7 +32,7 @@ export type RestPlan = {
 };
 
 export interface RestDeps {
-  /** The bot's notes folder, with MEMORY.md and memory/decisions.md. */
+  /** The bot's notes folder, with memory/decisions.md. */
   folder(botId: string): string;
   /** Holds one memory file per bot, in note-use/. */
   dataDir: string;
@@ -40,6 +41,8 @@ export interface RestDeps {
   /** The time of the bot's first chat row; undefined when it never chatted. */
   since(botId: string): number | undefined;
   generate: NoteGenerator | null;
+  /** Name and task of each routine the bot runs. */
+  routines(botId: string): string[];
   /** What is on the bot's rest list now, practiced or live. */
   resting(botId: string): RestItem[];
   /** Whether the night's token cap still covers a call with this prompt. */
@@ -50,15 +53,13 @@ export interface RestDeps {
   now?(): number;
 }
 
-// full days of use since the last use, or since it was written, before a line rests: a one-off yes, a small choice, a small note, a line that would hurt to forget
-const WAIT = { yes: 7, choice: 10, note: 15, serious: Infinity };
+// full days of use since the last use, or since it was written, before a line rests: a one-off yes, a small choice, a line that would hurt to forget
+const WAIT = { yes: 7, choice: 10, serious: Infinity };
 // lines the person writes on a full day; fewer count as a part of one
 const FULL_DAY = 20;
 // how far back the model looks at a new day, and again at one that changed
 const LOOK_DAYS = 14;
 const REREAD_DAYS = 21;
-// a note only the list still holds is older than any day looked at
-const LONG_AGO = "2000-01-01";
 // what the looks of all bots may take in one night
 const NIGHT_TOKENS = 350_000;
 // a long day reads for minutes, so no clock: the longest a timer takes, as Infinity would fire at once
@@ -132,7 +133,14 @@ export function nightTokens(dataDir: string, now = Date.now): Required<Pick<Rest
   };
 }
 
-const waitOf = (kind: UseItem["kind"], yes: boolean, harm = 0): keyof typeof WAIT => (harm > 1 ? "serious" : kind === "note" ? "note" : yes ? "yes" : "choice");
+const waitOf = (yes: boolean, harm = 0): keyof typeof WAIT => (harm > 1 ? "serious" : yes ? "yes" : "choice");
+
+const stems = (text: string) => new Set(words(text).map(withoutParticle).filter((word) => word.length >= (/^\p{ASCII}*$/u.test(word) ? 4 : 2)).map((word) => word.slice(0, 5)));
+/** A routine may work by a choice when it names what the choice is about. */
+export const worksBy = (routines: readonly string[]) => {
+  const named = stems(routines.join("\n"));
+  return ({ text }: Pick<UseItem, "text">) => [...stems(text.slice(0, text.indexOf(": ")))].some((stem) => named.has(stem));
+};
 
 /** For each wait the day it began, when the days back from yesterday add up to it: a line last used before that day may rest. */
 export function waitStarts(days: UseMemory["days"], today: string): Partial<Record<keyof typeof WAIT, string>> {
@@ -141,18 +149,18 @@ export function waitStarts(days: UseMemory["days"], today: string): Partial<Reco
   // a day nobody looked at ends the count: the line may have been used on it
   for (let date = addDays(today, -1); days[date]; date = addDays(date, -1)) {
     lines += Math.min(FULL_DAY, days[date].wrote ?? 0);
-    for (const wait of ["yes", "choice", "note"] as const) if (lines >= WAIT[wait] * FULL_DAY) starts[wait] ??= date;
-    if (starts.note) break;
+    for (const wait of ["yes", "choice"] as const) if (lines >= WAIT[wait] * FULL_DAY) starts[wait] ??= date;
+    if (starts.choice) break;
   }
   return starts;
 }
 
 /** Why a line may rest today, or null. */
-export function restWhy(item: Pick<UseItem, "kind" | "stays">, known: Known, starts: ReturnType<typeof waitStarts>): RestItem["why"] | null {
+export function restWhy(item: Pick<UseItem, "stays">, known: Known, starts: ReturnType<typeof waitStarts>): RestItem["why"] | null {
   if (item.stays || known.keep || known.harm === undefined) return null;
-  const yes = item.kind === "pick" && known.once === true;
+  const yes = known.once === true;
   const last = known.used && known.used > known.born ? known.used : known.born;
-  if (last >= (starts[waitOf(item.kind, yes, known.harm)] ?? "")) return null;
+  if (last >= (starts[waitOf(yes, known.harm)] ?? "")) return null;
   return yes ? "go-ahead" : "small-unused";
 }
 
@@ -160,29 +168,19 @@ export function restWhy(item: Pick<UseItem, "kind" | "stays">, known: Known, sta
 export async function restPlan(botId: string, deps: RestDeps): Promise<RestPlan | null> {
   const today = dayOf(deps.now?.() ?? Date.now());
   const path = memoryFile(deps.dataDir, botId);
-  const notes = join(deps.folder(botId), "MEMORY.md");
-  let memory: string;
   let decisions: string;
   let returns: Map<string, string>;
-  let changed = today;
   try {
-    memory = textOf(notes);
     decisions = textOf(join(deps.folder(botId), "memory", "decisions.md"));
     returns = returnDays(textOf(join(deps.folder(botId), "memory", RESTING_FILE)));
-    if (memory) changed = dayOf(statSync(notes).mtimeMs);
   } catch {
     return null;
   }
-  const saved = readMemory(path);
-  const state: UseMemory = saved ?? { days: {}, items: {} };
+  const state: UseMemory = readMemory(path) ?? { days: {}, items: {} };
+  const items = loadedItems(decisions);
+  const here = new Set(items.map(itemKey));
   // a last use that is not over yet comes from a clock that ran ahead and says nothing
-  const resting = new Map(deps.resting(botId).map(({ lastUsed, ...item }) => [itemKey(item), { ...item, ...(lastUsed && lastUsed < today ? { lastUsed } : {}) }]));
-  const loaded = loadedItems(memory, decisions);
-  // said again while it rested, a note loads as a new line: the old one beside it would be the same note twice
-  const stands = new Set(loaded.filter(({ kind }) => kind === "note").map(({ text }) => restNoteKey(text)));
-  for (const [key, { kind, text }] of resting) if (kind === "note" && stands.has(restNoteKey(text))) resting.delete(key);
-  const here = new Set(loaded.map(itemKey));
-  const items: UseItem[] = [...loaded, ...[...resting.values()].filter((item) => item.kind === "note" && !here.has(itemKey(item))).map(({ kind, id, text }) => ({ kind, id, text, shown: text, stays: false }))];
+  const resting = new Map(deps.resting(botId).filter((item) => here.has(itemKey(item))).map(({ lastUsed, ...item }) => [itemKey(item), { ...item, ...(lastUsed && lastUsed < today ? { lastUsed } : {}) }]));
   // a clock that ran ahead: those days are not over, and what they say of real lines ends today
   for (const date of Object.keys(state.days)) if (date >= today) delete state.days[date];
   for (const each of Object.values(state.items)) {
@@ -203,20 +201,15 @@ export async function restPlan(botId: string, deps: RestDeps): Promise<RestPlan 
     const key = itemKey(item);
     const before = state.items[key];
     // joining two PCs' timelines can give a choice another one's id, and a tweak keeps its id: only the same words keep the label
-    const says = item.kind === "pick" ? sha8(item.shown) : undefined;
-    const same = before && (!says || (before.says ??= says) === says);
-    const { lastUsed } = resting.get(key) ?? {};
-    if (same) state.items[key] = before;
-    else if (says && bySays.has(says)) state.items[key] = { ...bySays.get(says)! };
+    const says = sha8(item.shown);
+    if (before && (before.says ??= says) === says) state.items[key] = before;
+    else if (bySays.has(says)) state.items[key] = { ...bySays.get(says)! };
     // no day before the last one looked at was asked about these words
-    else if (says) state.items[key] = { born: item.day && item.day > looked ? item.day : looked || changed, says, ...(before?.used ? { used: before.used } : {}) };
-    else if (!here.has(key)) state.items[key] = { born: LONG_AGO, ...(lastUsed ? { used: lastUsed } : {}) };
-    // a note first seen on a later night was written or reworded since: its age starts then, whatever day it names
-    else state.items[key] = { born: saved ? today : item.day ?? changed };
+    else state.items[key] = { born: item.day > looked ? item.day : looked, says, ...(before?.used ? { used: before.used } : {}) };
     // a fresh tap, or the same words picked again, starts a choice's age over
     const each = state.items[key];
     if (state.restarted && state.restarted > each.born && state.restarted <= today) each.born = state.restarted;
-    if (says && item.day && item.day > each.born && item.day <= today) each.born = item.day;
+    if (item.day > each.born && item.day <= today) each.born = item.day;
   }
   const known = (item: { kind: string; id: string }) => state.items[itemKey(item)]!;
   // a return holds the next rest off like a use, but nothing of it may stay once it is undone
@@ -273,23 +266,27 @@ export async function restPlan(botId: string, deps: RestDeps): Promise<RestPlan 
   // no wait reaches back further than the longest one, counted without the gaps a clock that ran ahead leaves
   let lines = 0;
   for (const date of Object.keys(state.days).sort().reverse()) {
-    if (date < oldest && lines >= WAIT.note * FULL_DAY) delete state.days[date];
+    if (date < oldest && lines >= LOOK_DAYS * FULL_DAY) delete state.days[date];
     else lines += Math.min(FULL_DAY, state.days[date]!.wrote ?? 0);
   }
   save();
 
   const plan: RestPlan = { rest: [], back: [] };
-  for (const item of loaded) {
-    if (resting.has(itemKey(item)) || known(item).label !== version) continue;
+  const routine = worksBy(deps.routines(botId));
+  const small = items.filter((item) => !resting.has(itemKey(item)) && !routine(item)).flatMap((item) => {
+    const { born, label } = known(item);
     const used = lastOf(item);
-    const why = restWhy(item, { ...known(item), used }, starts);
-    if (why) plan.rest.push({ kind: item.kind, id: item.id, text: item.text, why, ...(used ? { lastUsed: used } : {}) });
-  }
+    const why = label === version ? restWhy(item, { ...known(item), used }, starts) : null;
+    return why ? [{ item, last: used > born ? used : born, rest: { kind: item.kind, id: item.id, text: item.text, why, ...(used ? { lastUsed: used } : {}) } }] : [];
+  });
+  const wanted = [...[...resting.values()].map(({ id }) => id), ...small.toSorted((a, b) => (a.last < b.last ? -1 : a.last > b.last ? 1 : 0)).map(({ item }) => item.id)];
+  const fits = mayRest(readPicks(decisions), wanted, true);
+  plan.rest = small.filter(({ item }) => fits.has(item.id)).map(({ rest }) => rest);
   const unsure = new Map<string, RestItem[]>();
   for (const item of resting.values()) {
     const { used, harm } = known(item);
     // only for a use its rest did not know of: two PCs seldom count the same days
-    if (!used || used <= (item.lastUsed ?? "") || used < (starts[waitOf(item.kind, item.why === "go-ahead", harm)] ?? "")) continue;
+    if (!used || used <= (item.lastUsed ?? "") || used < (starts[waitOf(item.why === "go-ahead", harm)] ?? "")) continue;
     const { undone = 0 } = item;
     const key = `${used} ${undone}`;
     if (midnight(used) < undone) unsure.set(key, [...(unsure.get(key) ?? []), item]);
@@ -314,7 +311,7 @@ export async function restPlan(botId: string, deps: RestDeps): Promise<RestPlan 
     const candidates = new Set(plan.rest.map(itemKey));
     // the night may cross midnight, and another PC's clock may run ahead
     const rows = dayOf(deps.now?.() ?? Date.now()) === today ? readRows(botId, today, deps, Infinity) : null;
-    const use = deps.generate && rows && await look(rows, loaded.filter((item) => candidates.has(itemKey(item))), today, known, deps);
+    const use = deps.generate && rows && await look(rows, items.filter((item) => candidates.has(itemKey(item))), today, known, deps);
     if (!rows || !use) plan.rest = [];
     else {
       const needed = new Set(use.needed.map(itemKey));

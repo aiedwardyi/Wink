@@ -247,6 +247,34 @@ describe("search_my_chats", () => {
   const question = (subtitle: string, more: Partial<NonNullable<Message["card"]>> = {}): Omit<Message, "id" | "at"> =>
     ({ role: "bot", kind: "options", card: { title: "Ask", subtitle, options: ["Dark blue", "Teal"], askUser: true, ...more } });
 
+  it("finds a question card past an answer the person took back, with the one that stands", async () => {
+    for (const [taken, cardExtra] of [[{}, {}], [{ answersCard: "" }, {}], [{ id: "gone" }, { answered: "Monday", answeredBy: "gone" }]] as Array<[Partial<Message>, object]>) {
+      const { store, rando, say } = world();
+      const find = (words: string) => searchOwnerChats(store, [rando.threadId], words, "Edward");
+      const card = say(rando.threadId, "bot", "", { kind: "options", text: undefined, card: { title: "Your bot has a question", subtitle: "Which day suits the juniper picnic?", askUser: true, staysOpen: true, options: [], ...cardExtra } });
+      say(rando.threadId, "user", "Friday", { ...taken, ...("answersCard" in taken ? { answersCard: card.id } : {}), takenBack: true });
+      const open = await find("juniper picnic");
+      expect(open).toContain("You asked: Which day suits the juniper picnic?");
+      expect(open).not.toContain("Friday");
+      expect(await find("friday")).toContain("no match");
+
+      say(rando.threadId, "user", "Monday", "answersCard" in taken ? { answersCard: card.id } : {});
+      say(rando.threadId, "bot", "Monday it is.");
+      const settled = await find("juniper picnic");
+      expect(settled).toContain("Which day suits the juniper picnic?");
+      expect(settled).toContain("Monday");
+      expect(settled).not.toContain("Friday");
+    }
+  });
+
+  it("finds the reply to a line past one the person took back", async () => {
+    const { store, rando, say } = world();
+    say(rando.threadId, "user", "where does the heron nest");
+    say(rando.threadId, "user", "never mind", { takenBack: true });
+    say(rando.threadId, "bot", "By the north lake.");
+    expect(await searchOwnerChats(store, [rando.threadId], "heron nest", "Edward")).toContain("replied: By the north lake.");
+  });
+
   it("shows a card's recorded answer, never what was said later", async () => {
     const { store, rando, say } = world();
     store.appendMessage(rando.threadId, question("Use dark blue for the quarterly chart?", { answered: "Dark blue" }));

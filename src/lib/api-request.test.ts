@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { api } from "../state/store";
+import { askReadsAgain } from "./api-request";
 import { applyLocale } from "./i18n";
+import { orderedReads } from "./ordered-reads";
 
 afterEach(() => { vi.unstubAllGlobals(); applyLocale("en"); });
 
@@ -57,4 +59,45 @@ it("reaches curated fallbacks while keeping the network line", async () => {
   const { fallbackError, ConnectionError } = await import("./error-text");
   expect(fallbackError(new Error("invalid profile internals"), "Couldn't save your profile.")).toBe("Couldn't save your profile.");
   expect(fallbackError(new ConnectionError(), "Couldn't save your profile.")).toBe("Can't reach Wink. Check your connection.");
+});
+
+/** A page with six connections: a request waits for a free one, and only an abort frees one that is dead. */
+function connections() {
+  const state = { dead: true, open: 0, sent: [] as string[] };
+  const waiting: (() => void)[] = [];
+  const free = () => { state.open -= 1; waiting.shift()?.(); };
+  vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+    if (state.open === 6) await new Promise<void>((resolve) => { waiting.push(resolve); });
+    state.open += 1;
+    state.sent.push(path);
+    if (!state.dead) { free(); return new Response(JSON.stringify({ path })); }
+    return new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => { free(); reject(init.signal!.reason); }));
+  }));
+  return state;
+}
+
+it("lets a call's request out past reads from before the page slept, and still answers them", async () => {
+  const page = connections();
+  const reads = [...Array(5).keys()].map((at) => api(`/api/read/${at}`));
+  const list = orderedReads().read("/api/list");
+  await vi.waitFor(() => expect(page.open).toBe(6));
+  page.dead = false;
+  const offer = api("/api/bots/b1/call/openai", { method: "POST" });
+  expect(page.sent).not.toContain("/api/bots/b1/call/openai");
+  askReadsAgain();
+  await expect(offer).resolves.toEqual({ path: "/api/bots/b1/call/openai" });
+  expect(await Promise.all(reads)).toEqual([...Array(5).keys()].map((at) => ({ path: `/api/read/${at}` })));
+  expect(await list).toEqual({ status: 200, body: { path: "/api/list" } });
+});
+
+it("never sends a write twice, nor a read its caller gave up", async () => {
+  const page = connections();
+  const stop = new AbortController();
+  void api("/api/write", { method: "POST" }).catch(() => {});
+  const read = api("/api/read", { signal: stop.signal });
+  await vi.waitFor(() => expect(page.open).toBe(2));
+  stop.abort();
+  await expect(read).rejects.toThrow();
+  askReadsAgain();
+  expect(page.sent).toEqual(["/api/write", "/api/read"]);
 });

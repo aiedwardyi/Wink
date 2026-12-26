@@ -182,7 +182,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
       interrupts.bind(bot.threadId, `turn-${starts.length}`, bot.id, turnEpoch);
       return {};
     },
-    turnStartClaims: claims,
+    turnStartClaims: claims, preparingSends: new Map(),
     takeStartingHold: () => () => {},
     queueMicrotask,
     continueQueuedDrainIfIdle,
@@ -239,7 +239,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
     taskPacketForWrite: () => ({ flushReason: "stop" }),
     isRecoveryFlushReason: () => true,
     isCompletedTaskRecord: () => false,
-    cutOffBots: () => [],
+    cutOffBots: () => [], settleGroupRecovery: noop,
     resumePaneWakes: noop, cancelUsageWait: noop,
     TASK_RESUME_PROMPT: "resume",
   };
@@ -472,7 +472,7 @@ describe("task resume during cancelled preparation", () => {
     const queued = queueSteeredMessage(f.bot.id, f.bot.threadId, "from phone", { sendId: "send_1234567890123456" });
     const frames: unknown[] = [];
     const cancel = botChatRoute("deleteQueued", {
-      store: { bot: () => f.bot, messagesFor: () => f.messages }, cancelSteeredMessage, broadcast: (frame: unknown) => frames.push(frame),
+      store: { bot: () => f.bot, messagesFor: () => f.messages, withdrawOwedTurn: () => {} }, cancelSteeredMessage, broadcast: (frame: unknown) => frames.push(frame),
       json: (_res: unknown, status: number, body: unknown) => ({ status, body }),
     });
     const send = { threadId: f.bot.threadId, queueId: queued.id, sendId: "send_1234567890123456", text: "from phone" };

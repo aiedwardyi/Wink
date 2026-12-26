@@ -225,6 +225,8 @@ export interface ClaudeConfig {
   disallowedTools?: string[];
   /** Optional fallback cap for the Claude Code skill listing. */
   skillListingMaxDescChars?: number;
+  /** Set by a driver whose model has little room and sees no pictures: no settings, rules or MCP servers of the PC's owner. */
+  bare?: boolean;
 }
 
 // model catalog ported from upstream packages/contracts/src/model.ts
@@ -376,7 +378,8 @@ const rulePath = (path: string) => {
  * the folder stays readable, and the rest of that root is outside it, where reads need an approval nobody gives. */
 function readOnlyReadDeny(cwd: string, env: Record<string, string | undefined>, account?: AccountContext): string[] {
   const home = env.HOME || env.USERPROFILE || homedir();
-  const roots = [DATA_DIR, join(DATA_DIR, "accounts"), join(home, ".ssh"), claudeConfigDir(env),
+  // process.env: an engine carried by this CLI signs in to a folder of its own, the owner's stays closed all the same
+  const roots = [DATA_DIR, join(DATA_DIR, "accounts"), join(home, ".ssh"), claudeConfigDir(env), claudeConfigDir(process.env),
     baseAccount("codex", "codex", env).home, baseAccount("grokAgent", "grokAgent", env).home, ...(account ? [account.home] : [])];
   const inside = (root: string) => {
     const rel = relative(root, cwd);
@@ -1146,7 +1149,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         const status = await authStatus(true);
         if (status.identity !== request.expectedIdentity || s.turn?.launch?.request !== request) return false;
       }
-      const content = attachImages ? claudeUserContent(text) : text;
+      const content = attachImages && !config.bare ? claudeUserContent(text) : text;
       const promptMsg = { type: "user", message: { role: "user", content } };
       if (!s.child.stdin.writable || s.child.stdin.destroyed) return Promise.resolve(false);
       return new Promise((resolve) => {
@@ -1280,7 +1283,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // Wink's acceptEdits default yields to a defaultMode the user set in their own settings;
       // desktop control keeps it, since its guards live in the broker an inherited bypass would skip.
       const ownMode =
-        !asks && !controlsHost && config.permissionMode === "acceptEdits" && turn.leanStartup !== true &&
+        !asks && !controlsHost && config.permissionMode === "acceptEdits" && turn.leanStartup !== true && !config.bare &&
         hasOwnDefaultMode(input.account?.home ?? claudeConfigDir(turnEnvironment), turn.cwd ?? homedir());
       const permissionMode = asks ? "default" : config.permissionMode === "auto" ? "acceptEdits" : config.permissionMode;
 
@@ -1324,10 +1327,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       if (injected.model) args.push("--model", injected.model);
       if (turn.effort) args.push("--effort", turn.effort);
       // read-only: no user, project or local settings, so none of their hooks or enabled plugins run; --settings still applies
-      if (turn.readOnly) args.push("--setting-sources", "");
+      if (turn.readOnly || config.bare) args.push("--setting-sources", "");
       else if (turn.leanStartup === true) args.push("--setting-sources", "project");
       else if (baseHome) args.push(...userSetupArgs(baseHome, baseConfig));
-      if (turn.readOnly) args.push("--strict-mcp-config", "--no-chrome");
+      if (turn.readOnly || config.bare) args.push("--strict-mcp-config", "--no-chrome");
       if (turn.system) args.push("--append-system-prompt", turn.system);
 
       // integrations → MCP servers; pre-allow their tools (a headless
@@ -2819,7 +2822,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         sendTurn,
         // same test as sendTurn's ownMode: the user's own defaultMode replaces Wink's acceptEdits
         access: (turn) => claudeAccess(config, turn,
-          turn.approval !== "ask" && turn.integrations?.localComputer?.scope !== "local-computer" && config.permissionMode === "acceptEdits" && turn.leanStartup !== true &&
+          turn.approval !== "ask" && turn.integrations?.localComputer?.scope !== "local-computer" && config.permissionMode === "acceptEdits" && turn.leanStartup !== true && !config.bare &&
           hasOwnDefaultMode(input.account?.home ?? claudeConfigDir({ ...process.env, ...input.environment }), turn.cwd ?? homedir())),
         steer,
         applyEffort: async (threadId, effort) => {

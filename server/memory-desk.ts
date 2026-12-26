@@ -151,7 +151,7 @@ function headOf(raw: string, maxLines: number, maxBytes: number) {
 export type BudgetWindow = { text: string; truncated: boolean; newest?: string; cut?: number };
 
 /** Where the last lines start that load whatever the length. */
-export function newestFrom(all: string[], maxLines: number, maxBytes: number): number {
+function newestFrom(all: string[], maxLines: number, maxBytes: number): number {
   const end = all.at(-1) === "" ? all.length - 1 : all.length;
   const size = (line: string) => Buffer.byteLength(line, "utf8") + 1;
   let from = end;

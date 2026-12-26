@@ -5,7 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { saveJoinedRoomPin } from "@/lib/sidebar-order";
 import { useSidebarRooms } from "./SidebarRooms";
 
-vi.mock("@/state/store", () => ({ useStore: () => ({ state: { groups: [] }, dispatch: vi.fn() }) }));
+const state = vi.hoisted(() => ({ bots: [], groups: [] }));
+vi.mock("@/state/store", () => ({ sameRows: () => Object.is, useStore: () => ({ state, dispatch: vi.fn() }), useStoreSelect: (select: (store: typeof state) => unknown) => select(state) }));
 vi.mock("@/lib/i18n", async (original) => ({ ...await original<object>(), useI18n: () => ({ t: (key: string, values?: object) => [key, ...Object.values(values ?? {})].join(" ") }) }));
 vi.mock("./SidebarConversations", () => ({ GroupListItem: () => null }));
 vi.mock("@/lib/joined-rooms", () => ({ useJoinedRooms: () => rooms }));
@@ -37,7 +38,7 @@ function openView() {
   render();
   return {
     render,
-    row: (id = "one") => view.state.groups.find((item) => item.id === "joined:" + id)!,
+    row: (id = "one") => view.rooms.find((item) => item.id === "joined:" + id)!,
     edit: () => {
       const { dispatch } = view;
       return (id: string, patch: { pinned?: boolean; section?: string }) =>

@@ -200,7 +200,7 @@ it("shows the card when old bot work passes 20 GB and stays quiet at 20 GB", asy
   await mount();
   const card = host.querySelector("[data-storage-card]")!;
   expect(card.getAttribute("data-storage-card")).toBe("big");
-  expect(card.textContent).toContain("Old bot work is using 42 GB");
+  expect(card.textContent).toContain("Clean up can free 42 GB");
   expect(card.querySelector("[data-update-logo]")?.className).toContain("text-warning");
   const buttons = [...card.querySelectorAll("button")];
   expect(buttons.map((button) => button.textContent?.trim() || button.getAttribute("title"))).toEqual(["Later", "Clean up", "Later"]);
@@ -249,7 +249,7 @@ it("renders Korean copy matching the drawing", async () => {
   onStorageGet = () => Response.json(bigReport);
   await mount();
   const card = host.querySelector("[data-storage-card]")!;
-  expect(card.textContent).toContain("오래된 봇 작업이 42 GB예요");
+  expect(card.textContent).toContain("정리하면 42 GB 비울 수 있어요");
   expect([...card.querySelectorAll("button")].map((b) => b.textContent?.trim() || b.getAttribute("title"))).toEqual(["나중에", "정리", "나중에"]);
   await unmount();
 
@@ -278,7 +278,7 @@ it("Later hides the card for 7 days and it returns after 7 days", async () => {
 
   vi.setSystemTime(new Date("2026-12-18T12:00:00Z").getTime() + 7 * DAY_MS);
   await mount();
-  expect(host.querySelector("[data-storage-card]")?.textContent).toContain("Old bot work is using 42 GB");
+  expect(host.querySelector("[data-storage-card]")?.textContent).toContain("Clean up can free 42 GB");
 });
 
 it.each([["big", bigReport], ["full", fullReport]] as const)("X keeps an unchanged %s warning quiet across restarts", async (_, report) => {
@@ -481,7 +481,7 @@ it("asks before cleaning and shows old work, not free space, on an almost-full d
     expect(storageCalls()).toEqual([{ url: "/api/storage", method: "GET" }]);
     const dialog = document.querySelector('[role="dialog"]')!;
     expect(dialog.querySelector("h2")?.textContent).toBe("Clean up old bot work?");
-    expect(dialog.textContent).toContain("Old bot work is using 2.0 GB.");
+    expect(dialog.textContent).toContain("This frees 2.0 GB.");
     await act(async () => {
       if (dismiss === "Escape") window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
       else dialog.parentElement!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
@@ -865,7 +865,7 @@ it("polls while the initial storage measure is running before deciding to show",
   await mount();
   expect(host.querySelector("[data-storage-card]")).toBeNull();
   await act(async () => vi.advanceTimersByTimeAsync(1500));
-  expect(host.querySelector("[data-storage-card]")?.textContent).toContain("Old bot work is using 42 GB");
+  expect(host.querySelector("[data-storage-card]")?.textContent).toContain("Clean up can free 42 GB");
 });
 
 const tick = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));

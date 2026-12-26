@@ -5,64 +5,27 @@ import { describe, expect, it } from "vitest";
 import { chatRows, dayText, loadedItems, parseUse, usePrompt, type ChatRow } from "./note-use.ts";
 
 const TODAY = "2026-11-26";
-const MEMORY = [
-  "# Memory",
-  "",
-  "- Reports go out as PDF (noted 2026-11-10)",
-  "- Never post on a Sunday",
-  "- Read memory/garden.md before garden work",
-  "- Before a new order, grep orders-*.progress.md",
-  "- The blue folder was sorted on 11-12",
-  "- Trip list:",
-  "  - tent and lamp",
-  "",
-].join("\n");
+const pick = (at: string, key: string, picked: string, more = "") => `## ${at} | ${key} | current\n- Picked: ${picked}\n${more}`;
 const DECISIONS = [
-  "# Decision timeline", "",
-  "## 2026-11-02 09:00 | Page colour | replaced by 2026-11-05 09:00", "- Picked: ~~Red~~", "",
-  "## 2026-11-05 09:00 | Page colour | current", "- Picked: Green", '- Tweak 2026-11-09 10:00: "a bit darker"', "",
-  "## 2026-11-06 09:00 | Garden page | current", "- Picked: Finish the garden page", "- Kind: goal", "",
-  "## 2026-11-07 09:00 | Badge | current", "- Picked: Leave it out", "",
-  "## 2026-11-08 09:00 | Add a lamp icon? | current", "- Picked: No, not needed", "",
+  "# Decision timeline\n",
+  "## 2026-11-02 09:00 | Page colour | replaced by 2026-11-05 09:00\n- Picked: ~~Red~~\n",
+  pick("2026-11-05 09:00", "Page colour", "Green", '- Tweak 2026-11-09 10:00: "a bit darker"\n'),
+  pick("2026-11-06 09:00", "Garden page", "Finish the garden page", "- Kind: goal\n"),
+  pick("2026-11-07 09:00", "Badge", "Leave it out"),
+  pick("2026-11-08 09:00", "Reports", "Go out as PDF"),
+  pick("2026-11-09 09:00", "Blue folder", "Sorted on 11-12"),
 ].join("\n");
-const items = loadedItems(MEMORY, DECISIONS);
+const items = loadedItems(DECISIONS);
 const find = (word: string) => items.find(({ text }) => text.includes(word))!;
 
 describe("what loads", () => {
-  it("lists note lines and current choices with the day they were written, goals and replaced choices left out", () => {
-    expect(items.map(({ text, day }) => [text, day])).toEqual([
-      ["- Reports go out as PDF (noted 2026-11-10)", "2026-11-10"],
-      ["- Never post on a Sunday", undefined],
-      ["- Read memory/garden.md before garden work", undefined],
-      ["- Before a new order, grep orders-*.progress.md", undefined],
-      ["- The blue folder was sorted on 11-12", undefined],
-      ["- Trip list:", undefined],
-      ["Add a lamp icon?: No, not needed", "2026-11-08"],
-      ["Badge: Leave it out", "2026-11-07"],
-      ["Page colour: Green", "2026-11-09"],
+  it("lists the current choices with the day they were last written, goals and replaced choices left out", () => {
+    expect(items.map(({ text, day, stays }) => [text, day, stays])).toEqual([
+      ["Blue folder: Sorted on 11-12", "2026-11-09", false],
+      ["Reports: Go out as PDF", "2026-11-08", false],
+      ["Badge: Leave it out", "2026-11-07", true],
+      ["Page colour: Green", "2026-11-09", false],
     ]);
-  });
-
-  it("marks what always stays: a never or leave-it-out rule, an answer that says no, a line that names a file to read, a line with more under it", () => {
-    expect(items.filter(({ stays }) => stays).map(({ text }) => text)).toEqual([
-      "- Never post on a Sunday", "- Read memory/garden.md before garden work", "- Before a new order, grep orders-*.progress.md", "- Trip list:", "Add a lamp icon?: No, not needed", "Badge: Leave it out",
-    ]);
-  });
-
-  it("keeps permissions and limits on future work even on a small label", () => {
-    const rules = ["Permission to edit", "No paid plans", "Exclude the shed", "Stop sending reminders", "Not only the owner", "Shouldn't use foil", "Should not call"];
-    const picks = rules.map((rule, i) => `## 2026-11-01 09:0${i} | Plan | current\n- Picked: ${rule}\n`).join("\n");
-    expect(loadedItems("", picks).filter(({ stays }) => stays)).toHaveLength(rules.length);
-    expect(loadedItems("- Stop here\n- A paid plan\n- Send once", "").some(({ stays }) => stays)).toBe(false);
-  });
-
-  it("keeps wording choices and conditions on an answer without pinning a one-time edit", () => {
-    const picks = [
-      ["Invitation wording", "Use plain language"],
-      ["Desk lamp", "Keep it dim while the baby sleeps"],
-      ["Permission for the edit?", "Fix this wording once"],
-    ].map(([key, value], i) => `## 2026-11-01 09:0${i} | ${key} | current\n- Picked: ${value}\n`).join("\n");
-    expect(loadedItems("", picks).map(({ stays }) => stays)).toEqual([false, true, true]);
   });
 });
 
@@ -145,12 +108,12 @@ describe("the answer", () => {
   const fresh = new Set([find("PDF"), find("Green")]);
   const at = (word: string) => items.indexOf(find(word)) + 1;
   const read = (answer: unknown) => parseUse(typeof answer === "string" ? answer : JSON.stringify(answer), items, fresh);
-  const good = { used: [at("PDF")], broken: [at("Sunday"), at("PDF")], replaced: [at("folder")], harm: { [at("PDF")]: 1, [at("Green")]: 2 }, once: [at("Green")], keep: [] };
+  const good = { used: [at("PDF")], broken: [at("Badge"), at("PDF")], replaced: [at("folder")], harm: { [at("PDF")]: 1, [at("Green")]: 2 }, once: [at("Green")], keep: [] };
 
   it("marks only the lines that need a label", () => {
     const prompt = usePrompt(items, fresh, TODAY, "09:00 U: hello");
-    expect(prompt).toContain(`${at("PDF")}* N - Reports go out as PDF`);
-    expect(prompt).toContain(`${at("Sunday")} N - Never post`);
+    expect(prompt).toContain(`${at("PDF")}* C Reports: Go out as PDF`);
+    expect(prompt).toContain(`${at("Badge")} C Badge: Leave it out`);
     expect(prompt).toContain(`${at("Green")}* C Page colour: Green + a bit darker`);
     expect(usePrompt(items, new Set(), TODAY, "")).not.toContain('"harm"');
   });
@@ -166,8 +129,8 @@ describe("the answer", () => {
   });
 
   it("counts used and broken once each as needed, and labels only what was asked", () => {
-    const use = read(`Here it is: ${JSON.stringify({ ...good, harm: { ...good.harm, [at("Sunday")]: 0 } })}`)!;
-    expect(use.needed).toEqual([find("PDF"), find("Sunday")]);
+    const use = read(`Here it is: ${JSON.stringify({ ...good, harm: { ...good.harm, [at("Badge")]: 0 } })}`)!;
+    expect(use.needed).toEqual([find("PDF"), find("Badge")]);
     expect(use.replaced).toEqual([find("folder")]);
     expect([...use.labels]).toEqual([[find("PDF"), { harm: 1, once: false, keep: false }], [find("Green"), { harm: 2, once: true, keep: false }]]);
   });
@@ -177,7 +140,7 @@ describe("the answer", () => {
   });
 
   it("is refused when it calls most of a long list needed, yet a short list may all be", () => {
-    const lines = (count: number) => loadedItems(Array.from({ length: count }, (_, at) => `- Plant ${at} likes shade`).join("\n"), "");
+    const lines = (count: number) => loadedItems(Array.from({ length: count }, (_, at) => pick(`2026-11-01 09:${10 + at}`, `Plant ${at}`, "Shade")).join("\n"));
     const all = (list: typeof items) => JSON.stringify({ used: list.map((_, at) => at + 1), broken: [], replaced: [] });
     expect(parseUse(all(lines(40)), lines(40), new Set())).toBeNull();
     expect(parseUse(all(lines(5)), lines(5), new Set())!.needed).toHaveLength(5);

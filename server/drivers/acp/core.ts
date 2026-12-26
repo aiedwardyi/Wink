@@ -1620,8 +1620,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             ? async (threadId, text, consumed, opts) => {
               const result: SteerResult = await (active.get(threadId)?.steer(text, opts?.approval) ?? { taken: false });
               if (result.taken) {
-                if (result.afterReply) consumed?.(true, true);
-                else consumed?.(true);
+                consumed?.(true, result.afterReply === true, true);
               }
               return result.taken;
             }

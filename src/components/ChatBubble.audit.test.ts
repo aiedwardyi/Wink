@@ -19,7 +19,7 @@ it("shows an asked audit as the person's words and the pull request, its title a
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   await act(async () => root.render(createElement(Bubble, {
-    botId: "b1", threadId: "t1", botName: "Bot", botFolder: undefined, busy: false, hasMore: false, pinned: false, message,
+    botId: "b1", threadId: "t1", botName: "Bot", botFolder: undefined, hasMore: false, pinned: false, message,
     ...versionProps([message], message), editing: false, isLastBotText: false,
     onStartEdit: () => {}, onCancelEdit: () => {}, onSubmitEdit: () => {}, onReply: () => {}, onMessageMenu: () => {},
   })));

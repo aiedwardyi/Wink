@@ -99,6 +99,8 @@ export interface Message {
   helperId?: string;
   roomWorker?: { botId: string };
   remoteWorker?: boolean;
+  /** On a note from another PC: its helper's newest launch, which can sit above the page. */
+  workerLaunch?: Message;
   workerActivity?: import("../../shared/helper-job").HelperActivity;
   workerPermission?: "open" | "closed";
   workerPermissionSettled?: true;

@@ -57,7 +57,8 @@ beforeEach(() => {
 const owedRounds = (resumed: Array<{ botId: string; lineId: string; over?: Promise<void>; ok?: boolean }>, deps: Parameters<typeof load>[1] = {}) => {
   const startGroupRound = vi.fn();
   const groupTaskResumes = new Map(resumed.map((turn) => [turn.botId, { groupId: group.id, spoken: new Set([turn.botId]), ...turn }]));
-  const start = load("startOwedGroupRounds", { store, openRoomLines, owedRoomResponders, roomRepliers, groupResponders, groupTaskResumes, groupTurnOperations: new Map(), startGroupRound, openCouncil: () => undefined, ...deps });
+  const owedGroupLines = load("owedGroupLines", { store, openRoomLines, owedRoomResponders, groupResponders, ...deps });
+  const start = load("startOwedGroupRounds", { store, owedGroupLines, roomRepliers, groupTaskResumes, groupTurnOperations: new Map(), startGroupRound, openCouncil: () => undefined, ...deps });
   return { startGroupRound, start, asked: () => startGroupRound.mock.calls.map((call) => [call[3], call[2].map((bot: BotRecord) => bot.id)]) };
 };
 
@@ -830,7 +831,7 @@ describe("a room turn cut off mid-line", () => {
     const [startGroupCardContinuation, startOwedGroupRounds] = [vi.fn(), vi.fn()];
     const record = { flushReason: "crash", instructionId: "line-1" };
     const deps = {
-      store: { bot: () => ({ id: ray.id }), conversationForBot: () => ({ group }) },
+      store: { bot: () => ({ id: ray.id }), conversationForBot: () => ({ group }), groupAnswer: () => undefined }, settleGroupRecovery: () => {},
       json: (_res: unknown, status: number) => status, cancelUsageWait: () => {}, taskPacketForWrite: () => record, isRecoveryFlushReason: () => true,
       isCompletedTaskRecord: () => false, startGroupCardContinuation, startOwedGroupRounds, cutOffBots: () => [], TASK_RESUME_PROMPT: "resume",
       taskResumes: { request: async () => ({ pending: true }) }, queueMark: () => 0, drainQueuedSends: () => {},

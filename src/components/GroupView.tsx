@@ -640,7 +640,7 @@ export const Transcript = memo(function Transcript({
                   ) : markdownText.trim() || (roomBase && m.roomFiles) ? (
                     <MessageBoundary fallbackText={markdownText}>
                       {roomBase && m.roomFiles && <AttachedImageGallery pictures={roomPictures(roomBase, m.roomFiles)} className="justify-start" />}
-                      {markdownText.trim() && <ChatMarkdown savedPictures={m.pictures} text={markdownText} streaming={streaming} whole={m.streamWhole} baseDir={botFolder} threadId={group.threadId} localLinks={!fromTeammate(m.author)} roomLinks={fromTeammate(m.author) ? m.roomLinks : undefined} roomBase={roomBase ?? undefined} pictured={streaming ? tailPictures.has(m.from?.botId ?? "") : pictured.has(m.id)} reply />}
+                      {markdownText.trim() && <ChatMarkdown savedPictures={m.pictures} text={markdownText} streaming={streaming} whole={m.streamWhole} baseDir={botFolder} threadId={group.threadId} localLinks={!fromTeammate(m.author)} roomLinks={fromTeammate(m.author) ? m.roomLinks : undefined} roomBase={roomBase ?? undefined} pictured={streaming ? tailPictures.has(m.from?.botId ?? "") : pictured.has(m.id)} row={m.id} reply />}
                       {translation && <RoomTranslationText translation={translation} markdown threadId={group.threadId} roomLinks={m.roomLinks} roomBase={roomBase ?? undefined} />}
                       {roomBase && m.roomFiles && <RoomFileRows base={roomBase} files={m.roomFiles} threadId={group.threadId} className={cn(m.text && "mt-2")} />}
                     </MessageBoundary>

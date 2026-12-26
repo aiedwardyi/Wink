@@ -4,11 +4,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider, persistPreference } from "@/lib/i18n";
+import { formatCost } from "@/lib/model-index";
 import { applySkin } from "@/lib/skins";
 import * as stats from "@/lib/usage-stats";
 import * as usage from "@/lib/usage-board-client";
 import { usageBoardFixture } from "@/lib/usage-board.fixture";
 import type { Bot, InstanceInfo, ModelSelection } from "@/state/store";
+import { MODEL_INDEX_ENTRIES } from "../../shared/model-index-data.ts";
 
 const RETIRED_KINDS = ["grok", "geminiAgent", "kimiAgent", "droidAgent", "cursorAgent", "qwenAgent", "hermesAgent", "openai-compat", "piAgent", "minimax", "opencodeGo"];
 const instances: InstanceInfo[] = [];
@@ -244,17 +246,18 @@ describe("ModelPicker cross navigation", () => {
     }
   });
 
-  it.each([["en", "$11.00/Task", "$32.63/Task"], ["ko", "$11.00/작업", "$32.63/작업"]] as const)("shows the run cost at the picked effort in %s", async (locale, high, max) => {
+  it.each([["en", "Task"], ["ko", "작업"]] as const)("shows the run cost at the picked effort in %s", async (locale, unit) => {
+    const at = (effort: string) => `${formatCost(MODEL_INDEX_ENTRIES.find((row) => row.index === "intelligence" && row.model === "claude-fable-5-2" && row.effort === effort)!.cost!)}/${unit}`;
     vi.stubGlobal("localStorage", window.localStorage);
     persistPreference(locale);
     mock.instances = [engine("claude", "claudeAgent", ["claude-fable-5-2"], ["low", "medium", "high", "xhigh", "max"])];
     const runCost = () => document.querySelector('[aria-live="polite"] [data-model-run-cost]')?.textContent;
     try {
       await mount({ instanceId: "claude", model: "claude-fable-5-2", mode: "pinned", effort: "high" });
-      expect(runCost()).toBe(high);
+      expect(runCost()).toBe(at("high"));
       await key("ArrowRight");
       await key("ArrowRight");
-      expect(runCost()).toBe(max);
+      expect(runCost()).toBe(at("max"));
       expect(document.querySelector("[data-model-price]")).not.toBeNull();
     } finally {
       persistPreference("en");

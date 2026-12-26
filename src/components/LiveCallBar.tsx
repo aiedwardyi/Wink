@@ -10,15 +10,15 @@ import { lazyView } from "@/lib/stale-build";
 import { CARD_BUTTON, PRIMARY_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { useI18n, type LocaleId } from "@/lib/i18n";
-import { claimCall, dismissCallNote, dropCall, onQueueCancelled, revokeCall, switchAnswer, useActiveCall, type ActiveCall, type CallNote } from "@/lib/live-call/active";
+import { claimCall, dismissCallNote, dropCall, endTaken, onQueueCancelled, revokeCall, switchAnswer, useActiveCall, type ActiveCall, type CallNote, type Owner } from "@/lib/live-call/active";
 import { CallAudio } from "@/lib/live-call/audio";
-import { LiveCall, MIC_BLOCKED, MIC_BUSY, MIC_MISSING, VOICE_OUT, type CallState, type CallStatus, type Posted } from "@/lib/live-call/controller";
+import { LiveCall, MIC_BLOCKED, MIC_BUSY, MIC_MISSING, MIC_STUCK, VOICE_OUT, type CallState, type CallStatus, type Posted } from "@/lib/live-call/controller";
 import { GeminiLive } from "@/lib/live-call/gemini";
 import { SileroGate } from "@/lib/live-call/speech-gate";
 import { useCallVolume } from "@/lib/live-call/volume";
 import { usePresence } from "@/lib/use-presence";
 import { firstNeed } from "../../shared/call-status";
-import { ORDER_EXPIRY_MS } from "../../shared/live-call";
+import { ORDER_EXPIRY_MS, type VoiceRefusal } from "../../shared/live-call";
 import { CallIntro, seenIntro } from "./CallIntro";
 import { DismissButton } from "./DismissButton";
 import { Fold } from "./Fold";
@@ -26,7 +26,7 @@ import { Fold } from "./Fold";
 const PRIVACY_SEEN = "wink.liveCall.privacyNote";
 const ROOM_PRIVACY_SEEN = "wink.liveCall.roomPrivacyNote";
 
-export const WORDS: Record<LocaleId, Record<CallStatus | "send" | "yes" | "no" | "notSent" | "noReply" | "mute" | "unmute" | "end" | "noSound" | "privacy" | "captions" | "you" | "micBlocked" | "micMissing" | "micBusy" | "voiceOut" | "openSettings" | "openCall" | "micSilent" | "soundInput" | "roomPrivacy" | "postRoom" | "postFailed" | "keyChat", string>> = {
+export const WORDS: Record<LocaleId, Record<CallStatus | "send" | "yes" | "no" | "notSent" | "noReply" | "mute" | "unmute" | "end" | "noSound" | "privacy" | "captions" | "you" | "micBlocked" | "micMissing" | "micBusy" | "micStuck" | "voiceOut" | "openSettings" | "openCall" | "micSilent" | "soundInput" | "roomPrivacy" | "postRoom" | "postFailed" | "keyChat", string>> = {
   en: {
     starting: "Connecting…",
     needsKey: "Add a Gemini key in the chat to call.",
@@ -51,6 +51,7 @@ export const WORDS: Record<LocaleId, Record<CallStatus | "send" | "yes" | "no" |
     micBlocked: "Microphone is off for Wink.",
     micMissing: "No microphone found. Plug one in, or type in the chat instead.",
     micBusy: "Your microphone is in use by another app.",
+    micStuck: "Your microphone didn't start. Close Wink and open it again.",
     voiceOut: "Out of voice for today. Keep typing, I'm still here.",
     openSettings: "Open settings",
     openCall: "Back to the call with {bot}",
@@ -85,6 +86,7 @@ export const WORDS: Record<LocaleId, Record<CallStatus | "send" | "yes" | "no" |
     micBlocked: "Wink에서 마이크가 꺼져 있습니다.",
     micMissing: "마이크를 찾을 수 없습니다. 마이크를 연결하거나 채팅으로 입력하세요.",
     micBusy: "다른 앱에서 마이크를 사용 중입니다.",
+    micStuck: "마이크가 켜지지 않았습니다. Wink를 닫았다가 다시 여세요.",
     voiceOut: "오늘 음성 통화는 여기까지입니다. 채팅으로 계속 이야기하세요.",
     openSettings: "설정 열기",
     openCall: "{bot} 통화로 돌아가기",
@@ -103,6 +105,18 @@ const REASONS: Record<LocaleId, Record<string, string>> = {
   ko: { declined: "거절됨", expired: "시간 초과", replaced: "다른 요청으로 바뀜", "needs a yes": "확인 필요", cancelled: "취소됨", "call ended": "통화 종료" },
 };
 
+const NO_ANSWER = { en: "OpenAI didn't answer. Gemini is.", ko: "OpenAI가 응답이 없어 Gemini가 받았어요." };
+const TOOK_OVER: Record<LocaleId, Record<VoiceRefusal, string>> = {
+  en: { key: "OpenAI turned your key down. Gemini is answering.", credit: "Your OpenAI credit is used up. Gemini is answering.", access: NO_ANSWER.en, other: NO_ANSWER.en },
+  ko: { key: "OpenAI가 키를 거절해서 Gemini가 받았어요.", credit: "OpenAI 크레딧이 떨어져서 Gemini가 받았어요.", access: NO_ANSWER.ko, other: NO_ANSWER.ko },
+};
+
+/** Which voice answers a call that was placed on OpenAI, and why. */
+export function TookOver({ why }: { why?: VoiceRefusal }) {
+  const { locale } = useI18n();
+  return why ? <p data-live-call-took-over={why} role="status" className="px-1 pb-2 text-xs text-ink-secondary">{(TOOK_OVER[locale] ?? TOOK_OVER.en)[why]}</p> : null;
+}
+
 export function noticeText(notice: NonNullable<CallState["notice"]>, locale: LocaleId): string {
   if (notice.kind === "unconfirmed") return locale === "ko"
     ? "전송 여부를 확인할 수 없어요. 다시 보내기 전에 채팅을 확인하세요."
@@ -117,6 +131,7 @@ export function failedText(snap: Pick<CallState, "error" | "notice">, locale: Lo
   const words = WORDS[locale] ?? WORDS.en;
   if (snap.error === MIC_MISSING) return words.micMissing;
   if (snap.error === MIC_BUSY) return words.micBusy;
+  if (snap.error === MIC_STUCK) return words.micStuck;
   if (snap.error === MIC_BLOCKED) return words.micBlocked;
   if (snap.error === VOICE_OUT) return words.voiceOut;
   const error = snap.error?.endsWith(".") ? snap.error.slice(0, -1) : snap.error;
@@ -207,7 +222,8 @@ export function callPost(active: ActiveCall): typeof post {
   return async (path, body) => {
     if (!path.includes("/call/")) return post(path, body);
     const result = await post(path, { ...body, threadId: active.bot.threadId });
-    if ([403, 404, 412].includes(result.status)) revokeCall(active);
+    if (result.data.taken) endTaken(active);
+    else if ([403, 404, 412].includes(result.status)) revokeCall(active);
     return result;
   };
 }
@@ -230,7 +246,7 @@ export function useAnswerSwitch(active: ActiveCall, call: { idle(): boolean }, a
   return moved;
 }
 
-export function useCallEnd(active: ActiveCall, call: { revoke(): void }, snap: CallState) {
+export function useCallEnd(active: ActiveCall, call: Owner, snap: CallState) {
   useLayoutEffect(() => claimCall(active, call), [active, call]);
   const owner = useOnCall();
   const owned = useRef(false);
@@ -275,6 +291,7 @@ function Session({ active, bot }: { active: ActiveCall; bot: Bot }) {
       opener: active.opener,
       prefs: bot.call,
       room: active.room && { id: active.room.id, kind: active.room.kind },
+      tookOver: active.tookOver,
     });
     if (active.handoff?.muted || active.muted) call.mute(true);
     return { call, audio, level: (mic: boolean) => audio.level(mic) };
@@ -442,7 +459,8 @@ export function LiveCallBar({ bot, failure }: { bot: Bot; failure?: CallNote }) 
 
 function Bar({ bot, live }: { bot: Bot; live: Live }) {
   const dispatch = useStoreDispatch();
-  const room = useActiveCall()?.room;
+  const active = useActiveCall();
+  const room = active?.room;
   const { locale } = useI18n();
   const words = WORDS[locale] ?? WORDS.en;
   const snap = useSyncExternalStore(live.call.subscribe, live.call.state, live.call.state);
@@ -481,6 +499,7 @@ function Bar({ bot, live }: { bot: Bot; live: Live }) {
         <OrderCard bot={bot} live={live} />
       </Fold>
       {snap.status === "paused" && !snap.noSound && <ResumeButton live={live} />}
+      <TookOver why={active?.tookOver} />
       {note && (
         <p data-live-call-notice={snap.notice?.kind} role={snap.notice ? "status" : undefined} className="px-1 pb-2 text-xs text-ink-secondary">
           {room && snap.status === "needsKey"

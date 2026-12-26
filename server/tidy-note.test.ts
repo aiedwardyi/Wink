@@ -494,7 +494,7 @@ describe("which session gets it", () => {
     const from = source.indexOf("  const shortened = task.shortened");
     const gate = source.slice(from, source.indexOf("\n", source.indexOf("const chatLost = ", from)));
     const lost = (instanceId: string) => new Function("scope", `with (scope) { ${gate}; return { shortened, chatLost }; }`)({
-      ownChat: true, instanceId, task: { resumeCursors: { claude: "s1", second: "s1" }, shortened: { claude: "s1" } },
+      ownChat: true, nearlyFull: false, instanceId, task: { resumeCursors: { claude: "s1", second: "s1" }, shortened: { claude: "s1" } },
     });
     expect(lost("claude")).toEqual({ shortened: "s1", chatLost: true });
     expect(lost("second")).toEqual({ shortened: undefined, chatLost: false });

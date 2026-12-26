@@ -213,7 +213,7 @@ store.onChange((change) => {
       receivedNs: process.hrtime.bigint().toString(),
       importing: store.importingSync,
     });
-  }
+  } else if (change.type === "thread.deleted") wire?.deleted(change.threadId);
 });
 
 const driveClient = createDriveClient({

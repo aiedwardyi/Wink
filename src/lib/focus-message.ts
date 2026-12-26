@@ -145,7 +145,7 @@ export async function landOnSearchHit(
 }
 
 export function useFocusMessage(threadId: string, ready: boolean) {
-  const { state, dispatch } = useStore();
+  const { state, dispatch } = useStore(["focusMessage"]);
   const focus = state.focusMessage;
   // Before paint: a scroll event fired between the window's commit and the landing slides the window back over it.
   useLayoutEffect(() => {

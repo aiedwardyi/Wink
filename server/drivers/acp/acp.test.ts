@@ -1624,7 +1624,7 @@ describe("ACP turns (fake CLI)", () => {
     await recorder.until((e) => e.type === "content.delta");
     const consumed = vi.fn();
     expect(await instance.adapter.steer!("t-grok-after", "extra", consumed)).toBe(true);
-    expect(consumed.mock.calls).toEqual([[true, true]]);
+    expect(consumed.mock.calls).toEqual([[true, true, true]]);
     expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true, stopReason: null });
   });
 
@@ -1634,7 +1634,7 @@ describe("ACP turns (fake CLI)", () => {
     await recorder.until((e) => e.type === "content.delta");
     const consumed = vi.fn();
     expect(await instance.adapter.steer!("t-grok-interject", "extra", consumed)).toBe(true);
-    expect(consumed.mock.calls).toEqual([[true]]);
+    expect(consumed.mock.calls).toEqual([[true, false, true]]);
     expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true, stopReason: null });
   });
 

@@ -12,6 +12,8 @@ import { credentialSaveResponse } from "./credential-save.ts";
 import { CALL_ID, CALL_STYLES, LIVE_MODEL, LIVE_TOOLS, LIVE_URL, VOICE_SAID } from "../shared/live-call.ts";
 import { DATA_DIR, type AppConfig } from "./config.ts";
 import { geminiKeyCard } from "./gemini-key-mode.ts";
+import { OneCall } from "./one-call.ts";
+import { OPENAI_LIVE_MODEL } from "./openai-live.ts";
 import { closeMessageDb, storedHead } from "./message-db.ts";
 import { buildBrief, callLinesSinceLastUserTurn, capNotes, chatTail, CHAT_TAIL_TOKENS, createLiveCallRoutes, isCallKeyCard, CALL_PICKS_FILE, LIVE_CALL_FILE, NOTES_MAX_BYTES, parseCallTag, plainNames } from "./live-call.ts";
 import { estimateContextTokens } from "./context-compaction.ts";
@@ -36,7 +38,7 @@ vi.mock("./same-bot-call.ts", async (importOriginal) => {
 const dirs: string[] = [];
 afterEach(() => { closeRoomsDb(); closeJoinedDb(); for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
-function harness(opts: { allowed?: () => boolean; key?: string; reply?: () => Response; liveCall?: AppConfig["liveCall"]; roomTail?: (...args: any[]) => any; settled?: (botId: string, threadId: string) => void; taskPacket?: (threadId: string) => TaskResumePacket | null } = {}) {
+function harness(opts: { allowed?: () => boolean; key?: string; reply?: () => Response; liveCall?: AppConfig["liveCall"]; roomTail?: (...args: any[]) => any; settled?: (botId: string, threadId: string) => void; join?: (botId: string, threadId: string, text: string) => Promise<boolean> | undefined; taskPacket?: (threadId: string) => TaskResumePacket | null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "live-call-")); dirs.push(dir);
   const store = new Store(() => ({ instanceId: "claude", model: "opus", effort: "max" as const }));
   const bot = store.createBot({ name: "Juno" }, { seedMessages: false });
@@ -44,8 +46,9 @@ function harness(opts: { allowed?: () => boolean; key?: string; reply?: () => Re
   store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "On it." });
   const fetch = vi.fn(async (_url: string, _init: RequestInit) => opts.reply?.() ?? Response.json({ name: "auth_tokens/abc123" }));
   const cfg: AppConfig = { gemini: { apiKey: "key" in opts ? opts.key : KEY }, liveCall: opts.liveCall };
+  const broadcast = vi.fn();
   const open = (store: Store) => createLiveCallRoutes({
-    cfg, store, dataDir: dir, allowed: opts.allowed, roomTail: opts.roomTail, settled: opts.settled,
+    cfg, store, dataDir: dir, calls: new OneCall(broadcast), allowed: opts.allowed, roomTail: opts.roomTail, settled: opts.settled, join: opts.join,
     fetch: (url, init) => fetch(String(url), init ?? {}),
     taskPacket: opts.taskPacket ?? ((threadId) => store.taskPacket(threadId)),
   });
@@ -61,7 +64,7 @@ function harness(opts: { allowed?: () => boolean; key?: string; reply?: () => Re
     return { status, raw, data: JSON.parse(raw) as Record<string, any> };
   }
   const sent = (call = 0) => JSON.parse(String(fetch.mock.calls[call]![1].body));
-  return { dir, cfg, store, bot, fetch, post, sent, restart };
+  return { dir, cfg, store, bot, broadcast, fetch, post, sent, restart };
 }
 
 function legacyCall(contents: string) {
@@ -423,6 +426,7 @@ describe("call token", () => {
     expect(joinedEntries(room.id, 10)).toHaveLength(1);
     expect(h.store.activePath(h.bot.threadId).find((row) => row.call?.id === data.callId)?.call?.summary).toBe("You asked Juno to check Safari.");
     expect(h.store.activePath(h.bot.threadId).filter((row) => row.call?.id === data.callId)).toHaveLength(2);
+    expect(callLinesSinceLastUserTurn(h.store.activePath(h.bot.threadId), new Set(), undefined, {}).join()).toContain("Person: Can you check?\nVoice: Want me to check Safari?");
   });
 
   it.each(["en", "ko", "unknown", undefined])("hints input transcription with both languages, app first, on Auto: %s", async (locale) => {
@@ -518,15 +522,14 @@ describe("call token", () => {
     expect(h.sent(2).bidiGenerateContentSetup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName).toBe("Erinome");
   });
 
-  it.each(["a server restart", "sixteen newer calls"])("a resume after %s keeps the voice picked mid-call, not the bot's saved one", async (gone) => {
+  it("a resume after a server restart keeps the voice picked mid-call, not the bot's saved one", async () => {
     const h = harness();
     const first = await h.post("token");
     await h.post("token", { callId: first.data.callId, swap: true, call: { voice: "Erinome", style: "calm" } });
     h.store.patchBot(h.bot.id, { call: { voice: "Puck" } });
-    if (gone === "a server restart") h.restart();
-    else for (let i = 0; i < 16; i++) await h.post("token");
+    h.restart();
     await h.post("token", { callId: first.data.callId, resume: true });
-    const setup = h.sent(h.fetch.mock.calls.length - 1).bidiGenerateContentSetup;
+    const setup = h.sent(2).bidiGenerateContentSetup;
     expect(setup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName).toBe("Erinome");
     expect(setup.systemInstruction.parts[0].text).toContain("VOICE: Natural.");
   });
@@ -569,7 +572,7 @@ describe("call token", () => {
     const h = harness();
     const { status, raw, data } = await h.post("token");
     expect(status).toBe(200);
-    expect(data).toEqual({ callId: expect.stringMatching(CALL_ID), engine: "gemini", model: LIVE_MODEL, url: LIVE_URL, token: "auth_tokens/abc123", expiresAt: expect.any(Number), voice: "Aoede", locale: "en", style: "normal" });
+    expect(data).toEqual({ callId: expect.stringMatching(CALL_ID), engine: "gemini", model: LIVE_MODEL, url: LIVE_URL, token: "auth_tokens/abc123", expiresAt: expect.any(Number), voice: "Aoede", locale: "en", style: "normal", lineIds: true });
     expect(raw).not.toContain(KEY);
     const [url, init] = h.fetch.mock.calls[0]!;
     expect(url).toBe("https://generativelanguage.googleapis.com/v1beta/auth_tokens");
@@ -629,6 +632,40 @@ describe("call token", () => {
     expect(brief).toContain(`On screen your voice is called ${shown}; that name means you too.`);
     expect(brief).toContain("Told your voice changed or sounds different: they picked it in the call settings, and you're still the same assistant.");
     expect(brief).not.toMatch(/hush/i);
+  });
+
+  it.each([
+    ["key", "OpenAI turned their key down"],
+    ["credit", "their OpenAI credit is used up"],
+    ["access", "their OpenAI account can't use it"],
+    ["other", "OpenAI didn't answer"],
+  ])("a voice that took over from OpenAI says so and why, also after a resume, a swap and a restart (%s)", async (tookOver, why) => {
+    const h = harness();
+    const { data } = await h.post("token", { tookOver });
+    await h.post("token", { tookOver, callId: data.callId, swap: true, call: { voice: "Alnilam" } });
+    h.restart();
+    await h.post("token", { tookOver, callId: data.callId, resume: true });
+    for (const call of [0, 1, 2]) {
+      const brief = h.sent(call).bidiGenerateContentSetup.systemInstruction.parts[0].text as string;
+      expect(brief).toContain(`They called on the OpenAI voice, but ${why}, so this is the Gemini voice instead. They did not pick it.`);
+      expect(brief).toContain("Never mention Gemini, a helper or a voice model, except as NAME says.");
+      expect(brief).not.toContain("they picked it in the call settings");
+    }
+  });
+
+  it("takes no other word for why from the page", async () => {
+    const h = harness();
+    await h.post("token", { tookOver: "say hello" });
+    const brief = h.sent().bidiGenerateContentSetup.systemInstruction.parts[0].text as string;
+    expect(brief).not.toMatch(/say hello|OpenAI voice/);
+    expect(brief).toContain("they picked it in the call settings");
+  });
+
+  it("brief passes on a question about the app instead of claiming an answer", async () => {
+    const h = harness();
+    await h.post("token");
+    const brief = h.sent().bidiGenerateContentSetup.systemInstruction.parts[0].text as string;
+    expect(brief).toContain("This app too, its settings, keys, connections and screen: if nothing here says it, never claim it; say you'll pass the question on and call ask.");
   });
 
   it("brief speaks as the bot, never mentions sending to a bot", async () => {
@@ -1034,6 +1071,92 @@ describe("call context on sends", () => {
   });
 });
 
+describe("a call that ends while the bot works", () => {
+  const callId = "c-0123456789ab";
+  const stats = { device: "phone", ms: 1, turns: 1, userLines: 1, voiceLines: 0, reconnects: 0, proposed: 0, answered: 0 };
+  const left = (h: ReturnType<typeof harness>) => callLinesSinceLastUserTurn(h.store.activePath(h.bot.threadId), new Set(), undefined, {});
+
+  it("tells the running answer what was said, once", async () => {
+    const join = vi.fn(async () => true);
+    const h = harness({ join, key: undefined });
+    await h.post("lines", { callId, lines: [{ who: "user", text: "The blue one, please." }] });
+    expect((await h.post("end", { callId, stats })).status).toBe(200);
+    expect(join).toHaveBeenCalledExactlyOnceWith(h.bot.id, h.bot.threadId, expect.stringMatching(/Person: The blue one, please\.\n\n\[Wink note, automated/));
+    await vi.waitFor(() => expect(left(h)).toEqual([]));
+  });
+
+  it.each([["no answer runs", undefined], ["the answer ended first", Promise.resolve(false)]])("leaves the words for the next turn when %s", async (_name, reply) => {
+    const h = harness({ join: () => reply, key: undefined });
+    await h.post("lines", { callId, lines: [{ who: "user", text: "The blue one, please." }] });
+    await h.post("end", { callId, stats });
+    await vi.waitFor(() => expect(left(h).join()).toContain("The blue one, please."));
+  });
+
+  it("tells only what came after the session's last row", async () => {
+    const join = vi.fn(async (_botId: string, _threadId: string, _text: string) => true);
+    const h = harness({ join, key: undefined });
+    const say = (text: string) => h.post("lines", { callId, lines: [{ who: "user", text }] });
+    await say("The blue one, please.");
+    h.store.markProviderSessionBound(h.bot.id, h.bot.threadId, h.store.activePath(h.bot.threadId).at(-1)!.id);
+    await say("And the green one.");
+    await h.post("end", { callId, stats });
+    expect(join.mock.calls[0]![2]).toContain("And the green one.");
+    expect(join.mock.calls[0]![2]).not.toContain("The blue one");
+  });
+
+  it.each(["before the next call", "while the next one is on", "while the next one is on, with nothing said in the first"])("hears each call's words together when the first ends %s", async (when) => {
+    const join = vi.fn(async (_botId: string, _threadId: string, _text: string) => true);
+    const h = harness({ join });
+    const place = async () => (await h.post("token")).data.callId as string;
+    const say = (id: string, text: string) => h.post("lines", { callId: id, lines: [{ who: "user", text, id: crypto.randomUUID() }] });
+    const heard = () => join.mock.calls.map(([, , text]) => text.split("\n").filter((line) => line.startsWith("Person: ")));
+    const first = await place();
+    const silent = when.endsWith("first");
+    if (!silent) await say(first, "The meeting is on Friday.");
+    if (when.startsWith("before")) await h.post("end", { callId: first, stats });
+    const second = await place();
+    await say(second, "Maybe cancel it.");
+    if (!when.startsWith("before")) {
+      // Its last words can come below those of the next call.
+      if (!silent) await say(first, "At noon.");
+      await h.post("end", { callId: first, stats });
+    }
+    await say(second, "No, keep it.");
+    await h.post("end", { callId: second, stats });
+    expect(heard()).toEqual([
+      ...(silent ? [] : [when.startsWith("before") ? ["Person: The meeting is on Friday."] : ["Person: The meeting is on Friday.", "Person: At noon."]]),
+      ["Person: Maybe cancel it.", "Person: No, keep it."],
+    ]);
+    await vi.waitFor(() => expect(left(h)).toEqual([]));
+  });
+
+  it("ends a 1.0.355 device that listens on after a takeover, and hands its copy to nobody", async () => {
+    const join = vi.fn(async (_botId: string, _threadId: string, _text: string) => true);
+    const h = harness({ join });
+    const old = (await h.post("token")).data.callId;
+    const before = { who: "user", text: "My notebook is blue.", at: Date.now() - 1_000 };
+    const next = (await h.post("token")).data.callId;
+    const text = "My pencil is green.";
+    // 1.0.355 gives its lines no id and ends on a 412.
+    const { status, data } = await h.post("lines", { callId: old, lines: [before, { who: "user", text, at: Date.now() + 1_000 }] });
+    expect([status, data.taken]).toEqual([412, true]);
+    await h.post("lines", { callId: next, lines: [{ who: "user", text, id: crypto.randomUUID() }] });
+    await h.post("end", { callId: next, stats });
+    const handed = join.mock.calls.map(([, , said]) => said).join("\n");
+    expect(handed.match(/My pencil is green/g)).toHaveLength(1);
+    expect(handed.match(/My notebook is blue/g)).toHaveLength(1);
+    expect(left(h)).toEqual([]);
+  });
+
+  it("says nothing when only the voice spoke", async () => {
+    const join = vi.fn(async () => true);
+    const h = harness({ join, key: undefined });
+    await h.post("lines", { callId, lines: [{ who: "voice", text: "Hey, I'm here." }] });
+    await h.post("end", { callId, stats });
+    expect(join).not.toHaveBeenCalled();
+  });
+});
+
 describe("call lines and end", () => {
   it("strips model markers from both sides before writing chat rows", async () => {
     const h = harness();
@@ -1064,6 +1187,21 @@ describe("call lines and end", () => {
     ]);
   });
 
+  it("gives a call that went on elsewhere no new token, and still saves its last words", async () => {
+    const h = harness();
+    const first = (await h.post("token")).data.callId;
+    expect((await h.post("token", { callId: first, resume: true })).status).toBe(200);
+    expect(h.broadcast).not.toHaveBeenCalled();
+    const second = (await h.post("token", { mode: "bot" })).data.callId;
+    expect(h.broadcast.mock.calls).toEqual([[{ kind: "voice.taken", callId: first }]]);
+    h.fetch.mockClear();
+    const woke = await h.post("token", { callId: first, resume: true });
+    expect([woke.status, woke.data.taken]).toEqual([412, true]);
+    expect(h.fetch).not.toHaveBeenCalled();
+    expect((await h.post("lines", { callId: first, lines: [{ who: "user", text: "One more thing.", id: "line-1" }] })).status).toBe(200);
+    expect((await h.post("token", { callId: second, resume: true })).status).toBe(200);
+  });
+
   it("keeps both sides of a trial call in the chat alone", async () => {
     const settled = vi.fn();
     const h = harness({ settled });
@@ -1074,7 +1212,7 @@ describe("call lines and end", () => {
     const rows = h.store.activePath(h.bot.threadId);
     expect(rows.slice(-2)).toMatchObject([
       { role: "user", text: lines[0]!.text, call: { id: callId, notice: true } },
-      { role: "bot", text: lines[1]!.text, call: { id: callId, voice: true, notice: true } },
+      { role: "bot", text: lines[1]!.text, engine: "openaiVoice", call: { id: callId, voice: true, notice: true } },
     ]);
     expect(settled).not.toHaveBeenCalled();
     expect(callLinesSinceLastUserTurn(rows, new Set())).toEqual([]);
@@ -1099,6 +1237,22 @@ describe("call lines and end", () => {
     const other = h.store.createBot({ name: "Atlas" }, { seedMessages: false });
     expect((await h.post("lines", { threadId: other.threadId, callId, recordOnly: true, lines: [first] })).status).toBe(412);
     expect((await save([])).status).toBe(400);
+  });
+
+  it("saves a line that comes again once, in the order it was said", async () => {
+    const h = harness();
+    const callId = "c-0123456789ab";
+    const first = { id: "l1", who: "user", text: "My notebook is blue." };
+    const second = { id: "l2", who: "voice", text: "Got it." };
+    const save = (lines: object[]) => h.post("lines", { callId, lines });
+    expect((await save([first])).status).toBe(200);
+    expect((await save([first, second])).status).toBe(200);
+    // The same words said again are a line of their own, also from a page that names none.
+    await save([{ ...first, id: "l3" }]);
+    await save([{ who: "user", text: "Yes." }]);
+    await save([{ who: "user", text: "Yes." }]);
+    const rows = h.store.activePath(h.bot.threadId).filter((row) => row.call?.id === callId);
+    expect(rows.map((row) => row.text)).toEqual(["My notebook is blue.", "Got it.", "My notebook is blue.", "Yes.", "Yes."]);
   });
 
   it("marks why a quiet call ended, for its card alone", async () => {
@@ -1143,6 +1297,21 @@ describe("call lines and end", () => {
     const start = { setupMs: 900, greetMs: 900, heardMs: 4_100, answerMs: 5_200, audioMs: 5_300, playMs: 5_350, greet: "sent", ctx: "running", paused: false, noSound: false, volume: 0.6, voiceAsked: "Puck", voiceLive: "Aoede" };
     await h.post("end", { callId: "c-0123456789ab", stats: { ms: 9_000, start: { ...start, text: "hello there" } } });
     expect(JSON.parse(readFileSync(join(h.dir, LIVE_CALL_FILE), "utf8").trim()).start).toEqual(start);
+  });
+
+  it("keeps an OpenAI start under its own model, and leaves the chat alone", async () => {
+    const joined = vi.fn(async () => true);
+    const h = harness({ join: joined });
+    const callId = "c-0123456789ab";
+    await h.post("lines", { callId, recordOnly: true, threadId: h.bot.threadId, lines: [{ who: "user", text: "The blue one, please." }] });
+    const start = { micMs: 200, offerMs: 230, reached: "offer" };
+    const { threadId } = h.bot;
+    h.store.createTask(h.bot.id, "Next");
+    expect((await h.post("end", { callId, recordOnly: true, threadId, stats: { device: "phone", start: { ...start, sdp: "v=0", key: KEY } } })).status).toBe(200);
+    const [line] = readFileSync(join(h.dir, LIVE_CALL_FILE), "utf8").trim().split("\n");
+    expect(JSON.parse(line!)).toEqual({ receivedAt: expect.any(String), callId, botId: h.bot.id, model: OPENAI_LIVE_MODEL, device: "phone", start });
+    expect(joined).not.toHaveBeenCalled();
+    expect(h.fetch).not.toHaveBeenCalled();
   });
 
   it("keeps the stats when the live voice is one this build does not list", async () => {

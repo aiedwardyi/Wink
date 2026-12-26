@@ -58,11 +58,14 @@ export interface LiveEventsHandlers {
   /** Rebuild the consumer's complete snapshot after the server says its
    * replay gap cannot be filled. The transport commits the new cursor only
    * after this succeeds; false/rejection closes the stream and retries from
-   * the last known-good boundary. */
-  onSnapshotRequired: (cursor?: string) => Promise<boolean>;
+   * the last known-good boundary. A cursor: the snapshot ends there, before
+   * the hello, and the stream opens again from it. */
+  onSnapshotRequired: (cursor?: string) => Promise<boolean | string>;
   /** `lost`: the link was really down since it last opened, also when `onError` kept quiet about it. */
   onOpen?: (lost: boolean) => void;
   onError?: () => void;
+  /** The link went silent or offline: requests from before may never answer. Runs before the new stream needs a connection. */
+  onSilent?: () => void;
   /** The server's clock off each hello and ping; undefined from a server that sends none. */
   onServerTime?: (now?: number) => void;
   screens?: boolean;
@@ -359,7 +362,7 @@ export function openLiveEvents(
             newestFrameCursor: null,
           };
           void (async () => {
-            let loaded = false;
+            let loaded: boolean | string = false;
             try {
               loaded = await handlers.onSnapshotRequired(frame.cursor);
             } catch {
@@ -377,6 +380,12 @@ export function openLiveEvents(
             if (!loaded) {
               pendingSnapshot = null;
               connectionLost(current);
+              return;
+            }
+            if (loaded !== true) {
+              cursor = loaded;
+              closeSource();
+              connect();
               return;
             }
             // The consumer resolved only after applying every frame it held
@@ -424,6 +433,7 @@ export function openLiveEvents(
       wakePending = wake;
       // Failures from before the page went away say nothing about the network now.
       if (wake) retryAttempt = 0;
+      if (stale || lost) handlers.onSilent?.();
       // A wake replay of a stream that still pinged is not an outage; reporting
       // one re-renders the app twice before the restored window's first frame.
       reconnectNow(source !== null && stale);
