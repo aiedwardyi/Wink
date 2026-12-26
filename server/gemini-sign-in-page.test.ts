@@ -12,14 +12,12 @@ import { helperHome } from "./drivers/antigravity-home.ts";
 import { GEMINI_KEY_ENV } from "./gemini-key-mode.ts";
 import { ProviderRegistry } from "./harness/registry.ts";
 import { KeepGoing, type KeepGoingDeps } from "./keep-going.ts";
-import { createMemorySleep, SLEEP_IDLE_MS } from "./memory-sleep.ts";
 import type { Store } from "./store.ts";
 import { inlineSummarizer } from "./summary-build.ts";
 import { summaryInstance } from "./summary-instance.ts";
 import { recordEvents } from "./testing/events.ts";
 import { createFixtureHome, removeTestData, testHome } from "./testing/test-home.ts";
 import { createUsageRefresh } from "./usage-refresh.ts";
-import { writeMemoryFile } from "./workspace.ts";
 
 // The real pool starts no waiting process on a PC short of memory.
 vi.mock("./drivers/warm-pool.ts", async (original) => {
@@ -98,7 +96,7 @@ afterEach(async () => {
   rmSync(join(DATA_DIR, "gemini-sign-in-refused"), { force: true });
 });
 
-it("tidies memory on an added account whose sign-in has its own session marker, without Google's page", async () => {
+it("runs the notes helper on an added account whose sign-in has its own session marker, without Google's page", async () => {
   says("unified");
   const bases = { antigravity: { driver: "antigravityAgent", config: { cli }, environment } };
   const accounts = new AccountService(dir, () => bases);
@@ -109,19 +107,7 @@ it("tidies memory on an added account whose sign-in has its own session marker, 
   await registry.load(instanceConfigs({ instances: bases }, accounts.snapshot));
   await registry.describe();
   const bots = new BotAccounts(accounts, registry, {} as Store, { captured: () => null });
-  const bot = "bot-sign-in-page";
-  writeMemoryFile(bot, "# Memory\n\n- Uses pnpm\n- Lives in Seoul\n");
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const sleep = createMemorySleep({ dataDir: dir, bots: () => [bot], live: () => true, enabled: () => true, busy: () => false, changed: () => {},
-    judges: () => ({ claude: async () => "{}", gemini: bots.dreamJudges().gemini }) });
-  try {
-    vi.advanceTimersByTime(SLEEP_IDLE_MS);
-    vi.useRealTimers();
-    await sleep.idle();
-  } finally {
-    vi.useRealTimers();
-    sleep.dispose();
-  }
+  await bots.notes({ modelSelection: { instanceId: "antigravity", model: "gemini-4-hydrogen-low" } })!("hi", new AbortController().signal);
   expect(calls()).toEqual([{ home: expect.stringContaining("agy-home"), page: false }]);
 });
 

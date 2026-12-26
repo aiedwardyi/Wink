@@ -7,8 +7,6 @@ import { createMemoryLookup } from "./memory-lookup.ts";
 import { acceptFacts } from "./memory-pass.ts";
 import { memoryNotice } from "./memory-health.ts";
 import { peekMemory, rememberMemoryWrite } from "./memory-save.ts";
-import { loadWindow } from "./memory-sleep.ts";
-import { planDream } from "./dream-judge.ts";
 import { buildBrief } from "./live-call.ts";
 import { syncBotMemory, readMemorySnapshots, type MemorySyncLedger } from "./memory-sync.ts";
 import { systemLedger } from "./drivers/system-ledger.ts";
@@ -74,8 +72,6 @@ it.each([256,64])("holds the server up no longer than 1.0.351 at 2 MiB of %i-byt
     time("toolStart",()=>peekMemory(id));
     time("toolEnd",()=>rememberMemoryWrite(id));
     await gaps("brief",()=>buildBrief(bot,[],"visitor",date));
-    time("sleepWindow",()=>loadWindow(raw));
-    time("livePlanNoFlags",()=>planDream(raw,[],"2026-12-22"));
     const drive = join(testHome(),"sync-" + width + "-" + i);
     mkdirSync(drive);
     const first: MemorySyncLedger = {bots:{}}, second: MemorySyncLedger = {bots:{}};

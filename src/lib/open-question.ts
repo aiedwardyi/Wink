@@ -4,6 +4,7 @@
 // sidebar glow, the pin over the composer and the inline record can never disagree.
 import type { Message } from "@/state/store";
 import { isShownMessage } from "./shown-message";
+import { isVoiceLine, wasTyped } from "../../shared/live-call";
 import { askStates, isAskUserCard, isOpenRequest, isSentByPerson, selectedAskStates, type AskState } from "../../shared/open-question";
 
 export { ANSWERED_IN_CHAT, shownAnswer } from "../../shared/open-question";
@@ -92,8 +93,8 @@ export function chatMovedOn(messages: readonly Message[], question: Message): bo
   const asker = question.from?.botId;
   return at >= 0 && messages.slice(at + 1).some((message) =>
     message.role === "bot"
-      ? message.kind === "text" && message.from?.botId === asker && isShownMessage(message)
-      : isSentByPerson(message) && !message.queueId);
+      ? message.kind === "text" && message.from?.botId === asker && isShownMessage(message) && !isVoiceLine(message)
+      : wasTyped(message) && isSentByPerson(message) && !message.queueId);
 }
 
 /** Where a tap on the open question lands: the text of the turn that asked the pinned one, paged in when older than the loaded tail, else the question's own record. */

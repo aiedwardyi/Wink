@@ -139,7 +139,7 @@ describe("quick route", () => {
     const b = await without.send({ text: QUESTION });
     expect({ ...a.data, threadId: undefined }).toEqual({ ...b.data, threadId: undefined });
     expect(a.status).toBe(b.status);
-    expect(withRouter.startTurn.mock.calls).toEqual([[withRouter.bot.id, QUESTION, { threadId: withRouter.bot.threadId, replyTo: undefined, sendId: undefined }]]);
+    expect(withRouter.startTurn.mock.calls).toEqual([[withRouter.bot.id, QUESTION, { threadId: withRouter.bot.threadId, replyTo: undefined, sendId: undefined, onStored: expect.any(Function) }]]);
     expect(withRouter.ask).not.toHaveBeenCalled();
     expect(withRouter.rows().some((row) => row.quick)).toBe(false);
   });
@@ -1379,7 +1379,7 @@ describe("predicates skip quick rows", () => {
   it("verify human and the sync join's user turns", () => {
     const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     const sync = readFileSync(new URL("./thread-sync-v2-split.ts", import.meta.url), "utf8");
-    expect(index).toMatch(/const human = [^\n]*!message\.steered && !message\.quick/);
+    expect(index).toMatch(/const human = [^\n]*wasTyped\(message\) && !takenBack\(message\) && !message\.steered && !message\.quick/);
     expect(sync).toMatch(/const turns = rows\.filter\(\(row\) => [^\n]*&& !row\.quick\)/);
   });
 });

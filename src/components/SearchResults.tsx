@@ -4,7 +4,7 @@
 // bot, right task, right branch — rather than just opening the chat.
 import { useEffect, useState } from "react";
 import { GitBranch, Wrench } from "lucide-react";
-import { api, useStore, formatTime } from "@/state/store";
+import { api, useStoreDispatch, useStoreRead, useStoreSelect, formatTime } from "@/state/store";
 import { BotAvatar } from "./Avatar";
 import { cn } from "@/lib/cn";
 import type { SearchHit } from "@/lib/search-hit";
@@ -16,46 +16,39 @@ import { serverWords } from "@/lib/server-error-text";
 import { ErrorDetails } from "./ErrorDetails";
 
 export const MIN_QUERY = 2;
-const DEBOUNCE_MS = 250;
 
 export function SearchResults({ query, onLanded }: { query: string; onLanded: () => void }) {
   const { t, locale } = useI18n();
-  const { state, dispatch } = useStore();
-  const [hits, setHits] = useState<SearchHit[] | null>(null);
+  const dispatch = useStoreDispatch();
+  const readStore = useStoreRead();
+  const [found, setFound] = useState<{ query: string; hits: SearchHit[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const state = useStoreSelect((store) => (found ? store : null));
   const q = query.trim();
 
   useEffect(() => {
-    if (q.length < MIN_QUERY) {
-      setHits(null);
-      setError(null);
-      return;
-    }
-    // Do not leave the previous query's hits clickable while the debounced
-    // request for this query is still in flight.
-    setHits(null);
+    setFound(null);
     setError(null);
+    if (q.length < MIN_QUERY) return;
     let alive = true;
     const request = new AbortController();
-    const timer = setTimeout(() => {
-      api(`/api/search?q=${encodeURIComponent(q)}&limit=40`, { signal: request.signal })
-        .then((r: { hits: SearchHit[] }) => alive && (setHits(r.hits), setError(null)))
-        .catch((e: unknown) => alive && setError(serverWords(e)));
-    }, DEBOUNCE_MS);
+    api(`/api/search?q=${encodeURIComponent(q)}&limit=40`, { signal: request.signal })
+      .then((r: { hits: SearchHit[] }) => alive && setFound({ query: q, hits: r.hits }))
+      .catch((e: unknown) => alive && setError(serverWords(e)));
     return () => {
       alive = false;
-      clearTimeout(timer);
       request.abort();
     };
   }, [q]);
 
   if (q.length < MIN_QUERY) return null;
 
-  const shown = hits && listedSearchHits(hits, state.groups);
+  const hits = found?.query === q ? found.hits : null;
+  const shown = hits && state && listedSearchHits(hits, state.groups);
 
   const land = async (hit: SearchHit) => {
     try {
-      if (await landOnSearchHit(hit, state, dispatch, q)) onLanded();
+      if (await landOnSearchHit(hit, readStore(), dispatch, q)) onLanded();
     } catch (e) {
       dispatch({ type: "error", message: e instanceof Error ? e.message : String(e) });
     }
@@ -76,7 +69,7 @@ export function SearchResults({ query, onLanded }: { query: string; onLanded: ()
       )}
       {shown && shown.length === 0 && !error && <div className="px-3 py-3 text-[13px] text-ink-secondary">{t("search.noMatch", { query: q })}</div>}
       {shown?.map((hit) => {
-        const bot = hit.botId ? state.bots.find((b) => b.id === hit.botId) : undefined;
+        const bot = hit.botId ? state?.bots.find((b) => b.id === hit.botId) : undefined;
         return (
           <button
             key={`${hit.threadId}:${hit.messageId}`}

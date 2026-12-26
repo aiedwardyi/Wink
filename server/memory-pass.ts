@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { z } from "zod";
 
 import { answerPrefix, stoppedBeforeRead } from "../shared/open-question.ts";
+import { pathPlaces, rowKind } from "../shared/path-rows.ts";
+import { askCard } from "./ask-user.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import type { ProviderInstance } from "./contracts.ts";
 import { exhaustedWindow, isAgyTextModel, usageLimitFromError } from "./drivers/rate-limits.ts";
@@ -11,18 +13,18 @@ import { deskNotes, newestOf, noteKey } from "./memory-desk.ts";
 import { rememberNoted, type NotedFile } from "./memory-noted.ts";
 import { createMainOrders, orderDue } from "./main-order.ts";
 import { MEMORY_SAVE_TOOL } from "./memory-save.ts";
-import { asking, cardAnswer, labeledOptions, offersOption, QUOTE_LABEL, replyTurns, validatePickBinding, type PickBinding, type ReplyPictures } from "./pick-sources.ts";
+import { asking, cardAnswer, labeledOptions, offersOption, QUOTE_LABEL, replyTurns, validatePickBinding, withoutBlocks, type PickBinding, type ReplyPictures } from "./pick-sources.ts";
 import { applyPicks, cardOver, currentPicks, KEY_MAX, LABELED, onceAnswer, onHold, parseTimeline, PICKS_FILE, PICK_RECOMMENDATION, pickKey, pickKeysList, sameOption, TALK_CHOICE, type PickChange, type PickEntry, type Picture } from "./picks.ts";
 import { lessonNote } from "../shared/lesson-note.ts";
 import { loadProfileSyncSettings } from "./profile-sync.ts";
 import type { RateLimitsMap } from "./rate-limits-store.ts";
 import { redactRoomMemory, redactSecretsInText } from "./redact.ts";
 import { typedByHost } from "./replies.ts";
+import { secretLike, VALUE_PATTERNS } from "./secret-like.ts";
 import type { Message, Store, StoreChange } from "./store.ts";
 import { chatSyncBotId } from "./thread-sync.ts";
 import { startTurnTrace, type UsageObserver } from "./turn-timing.ts";
 import { webhookWork } from "./webhook-work.ts";
-import { saidWords } from "../shared/github-prompt.ts";
 import {
   appendLines,
   editOverflowRows,
@@ -57,6 +59,8 @@ const STATE_FILE = "memory-pass.json";
 // A helper limit that named no reset holds notes for the shortest subscription
 // window: a spent window is back by then, and a throttle long over.
 const BARE_LIMIT_MS = 5 * 60 * 60_000;
+
+const namesCard = rowKind((row: Message) => Boolean(row.answersCard || row.text?.startsWith("Re: “")));
 
 const listSchema = z.union([z.array(z.string()), z.string()]).nullish();
 const factSchema = z.object({
@@ -126,18 +130,14 @@ export interface MemoryPass {
 
 type NoteInstance = Pick<ProviderInstance, "driverKind" | "enabled" | "generateText" | "textModel"> & { instanceId?: string };
 export type NoteLimits = { limits: RateLimitsMap; save(): void; signedOut?: Set<string> };
-export type NoteOut = { why: "usage"; until: number | null } | { why: "signed-out" };
 
-/** Why the helper on this instance cannot run now, or null when it can. */
-export function noteOut(id: string | undefined, textModel: string | undefined, usage?: NoteLimits, now = Date.now()): NoteOut | null {
+function helperOff(id: string | undefined, textModel: string | undefined, usage?: NoteLimits, now = Date.now()): boolean {
   const report = id && usage ? usage.limits.get(id) : undefined;
   // a window spent in one pool while the helper's own pool still has room: the helper's own rejection decides
   // a week of one model family, seven_day_opus, holds no other family's helper
   const others = (window: string) => window.startsWith("seven_day_") && !textModel?.includes(window.slice("seven_day_".length));
-  const spent = report?.windows?.filter((w) => !others(w.id) && (!w.otherPoolLeft || !isAgyTextModel(textModel)) && exhaustedWindow([w], now)) ?? [];
-  const held = report?.noteLimit?.resetsAt ?? 0;
-  if (spent.length || held > now) return { why: "usage", until: Math.max(...spent.map((w) => w.resetsAt ?? 0), held > now ? held : 0) || null };
-  return id && usage?.signedOut?.has(id) ? { why: "signed-out" } : null;
+  const spent = report?.windows?.some((w) => !others(w.id) && (!w.otherPoolLeft || !isAgyTextModel(textModel)) && exhaustedWindow([w], now));
+  return Boolean(spent || (report?.noteLimit?.resetsAt ?? 0) > now || (id && usage?.signedOut?.has(id)));
 }
 
 export function noteGenerator(
@@ -150,7 +150,7 @@ export function noteGenerator(
     : instances.find((instance) => (!account || instance.instanceId === account.instanceId) && instance.driverKind === "claudeAgent" && instance.enabled && instance.generateText);
   if (!helper?.enabled || !helper.generateText) return null;
   const id = helper.instanceId;
-  if (noteOut(id, helper.textModel, usage)) return null;
+  if (helperOff(id, helper.textModel, usage)) return null;
   const generate: NoteGenerator = async (prompt, signal, onUsage, timeoutMs = PASS_TIMEOUT_MS, system) => {
     try {
       const separate = system && helper.driverKind === "claudeAgent";
@@ -178,21 +178,14 @@ export function eligibleRow(message: Message | undefined, { roomTask = false, al
   );
 }
 
-/** The user's own typing: pastes, attachments, code, quotes and long blocks cut; empty when it looks sensitive, unless the caller screens each line. */
-/** The message without pasted blocks and fenced code: what the user did not type. */
-export function withoutBlocks(text: string): string {
-  return saidWords(text)
-    .replace(/<pasted-text\b[^>]*>[\s\S]*?<\/pasted-text>/gi, "")
-    .replace(/<pasted_content\b[^>]*>[\s\S]*?<\/pasted_content>/gi, "")
-    .replace(/(^|\n)(```|~~~)[\s\S]*?(\n\2[^\n]*|$)/g, "$1");
-}
+export { withoutBlocks };
 
 /** The words without what the composer saw pasted into their row; a pasted link, path or name of one word stays in the sentence typed around it. */
 function withoutPastes(words: string, { text = "", pasted = [] }: Pick<Message, "text" | "pasted">): string {
   return pasted.map(([from, to]) => text.slice(from, to)).filter((part) => /\s/.test(part)).reduce((left, part) => left.replace(part, () => ""), words);
 }
 
-/** Card answers and orders have their own length limits. */
+/** The user's own typing: pastes, attachments, code, quotes and long blocks cut; empty when it looks sensitive, unless the caller screens each line. Card answers and orders have their own length limits. */
 export function userTyping(text: string, dropSensitive = true, keepImages = false, whole?: "option" | "answer" | "order"): string {
   const attached = text.replace(/<attached-(image|file)\b[^>]*\/>/gi, (tag, kind) => keepImages && kind.toLowerCase() === "image" ? tag : "");
   const typed = whole === "option" ? attached : withoutBlocks(attached);
@@ -316,18 +309,8 @@ export function parseFacts(output: string, rejected?: unknown[]): Fact[] | null 
   }
 }
 
-const SECRET_WORDS =
-  /\b(?:passwords?|passcodes?|passwd|pins?|otp|2fa|mfa|one[- ]time|verification codes?|security codes?|api[ _-]?keys?|secret|tokens?|private keys?|credentials?|account numbers?|card numbers?|routing numbers?|cvv|ssn|social security)\b/i;
-// No \b here: it never fires between Hangul syllables.
-const SECRET_WORDS_KO =
-  /비밀\s*(?:번호|키)|비번|암호(?!화|학)|패스워드|패스코드|인증\s*(?:번호|코드)|보안\s*코드|일회용\s*(?:코드|번호)|(?:api|에이피아이)\s*키|토큰|개인\s*키(?!보드)|계좌\s*번호|카드\s*번호|주민\s*(?:등록\s*)?번호|핀\s*번호|시크릿/i;
-const VALUE_PATTERNS = [
-  /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}/,
-  /\b(?:ghp|gho|ghu|ghs|ghr|github_pat|xox[abposr])[_-][A-Za-z0-9_-]{8,}/,
-  /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*/,
-  /\b(?=[A-Za-z0-9_+/=-]*\d)(?=[A-Za-z0-9_+/=-]*[A-Za-z])[A-Za-z0-9_+/=-]{24,}/,
-];
-const TOKEN_PATTERNS = [/«redacted/i, ...VALUE_PATTERNS];
+export { secretLike };
+
 // The last VALUE_PATTERN also matches paths, links, model ids, uuids and shas: words of one case or digits, not a key.
 // The part alternatives must not overlap ([A-Z][a-z]+, not [A-Z]?[a-z]+): overlap backtracks exponentially on a long run.
 const PLAIN_RUN = /^[/_-]*(?:[a-z0-9]+|[A-Z][a-z]+|[A-Z]+)(?:[/_-]+(?:[a-z0-9]+|[A-Z][a-z]+|[A-Z]+))*[/_-]*$/;
@@ -341,10 +324,6 @@ function plainValue(value: string, before: string, all: string): boolean {
   if (!/^(?=[a-z0-9]*\d)(?=[a-z0-9]*[a-z])[a-z0-9]{20,}$/.test(last)) return true;
   const prefixed = parts.length > 1 && parts.length <= 3 && parts.slice(0, -1).every((part) => part.length <= 6);
   return /^[0-9a-f]+$/.test(last) && !prefixed && all.trim() !== value;
-}
-
-export function secretLike(text: string): boolean {
-  return redactSecretsInText(text) !== text || SECRET_WORDS.test(text) || SECRET_WORDS_KO.test(text) || TOKEN_PATTERNS.some((pattern) => pattern.test(text));
 }
 
 /** The key values secretLike flags, masked in place; words like "password" or "tokens" and plain names stay, so a goal keeps its sense. */
@@ -1450,10 +1429,10 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
     const replies = replyTurns(messages, eligible, join(deps.dataDir, "attachments"));
     // a group or joined-room Reply names whose message it answers; the bot words around it reach the helper labelled with who wrote them
     const group = deps.store.groupByThread(sourceThread(threadId));
-    const byId = eligible.some((id) => (group && rows.get(id)!.replyToId) || rows.get(id)!.repliedTo) ? new Map(messages.map((message) => [message.id, message])) : undefined;
+    const lineOf = (id: string) => messages.findLast((message) => message.id === id);
     const nameOf = (name?: string) => name?.replace(CONTEXT_TAGS, " ").replace(/\s+/g, " ").trim() || undefined;
     const authorOf = (message: Message) => nameOf(message.author?.name ?? message.from?.name ?? (!group && message.role === "bot" ? sourceBot(threadId)?.name : undefined));
-    const authorsOf = (ids: string[] = []) => [...new Set(ids.flatMap((id) => { const row = byId?.get(id); return row ? [authorOf(row)] : []; }))].filter(Boolean).join(", ") || undefined;
+    const authorsOf = (ids: string[] = []) => [...new Set(ids.flatMap((id) => { const row = lineOf(id); return row ? [authorOf(row)] : []; }))].filter(Boolean).join(", ") || undefined;
     const typed = eligible.flatMap((id) => {
       const row = rows.get(id)!;
       const first = replies.get(id);
@@ -1487,14 +1466,15 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
         line.question = reply.question;
         line.choice = reply.choice;
         if (tap && onceAnswer(text, reply.question)) {
-          const card = messages.find((row) => row.id === reply.cardId);
-          const before = card && messages.slice(0, messages.indexOf(rows.get(id)!)).findLast((row) => row.answersCard === card.id || row.text?.startsWith(answerPrefix(card)));
+          const card = askCard(messages, reply.cardId!);
+          const at = messages.lastIndexOf(rows.get(id)!);
+          const before = card && pathPlaces(messages, namesCard).filter((place) => place < at).map((place) => messages[place]!).findLast((row) => row.answersCard === card.id || row.text?.startsWith(answerPrefix(card)));
           line.revises = before && !onceAnswer(cardAnswer(card!, before).answer, reply.question);
         }
         if (reply.prior) line.prior = { ...reply.prior, context: reply.prior.context ? replyContext(reply.prior.context) : undefined };
       }
       const { replyToId, repliedTo } = rows.get(id)!;
-      const target = group && replyToId ? byId?.get(replyToId) : undefined;
+      const target = group && replyToId ? lineOf(replyToId) : undefined;
       // a local group's own rows carry no author snapshot
       const author = target ? authorOf(target) ?? (typedByHost(target) ? "themselves" : undefined) : nameOf(repliedTo);
       if (author) {

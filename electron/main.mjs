@@ -126,7 +126,7 @@ const { createDisplayMediaGuard, invokeDisplayMediaCallback, selectCaptureSource
 const { STAGE_PREFIX: APPIMAGE_CUA_STAGE_PREFIX } = require("./cua-linux-bundle.cjs");
 const { desktopViewerWindowOptions, sameDesktopViewerOrigin } = require("./desktop-viewer.cjs");
 const { DEVICE_WINDOW_PARTITION, PHONE_COOKIE, relayHandOff, relayHandOffReady, deviceConnectingPage, startDeviceWindow, deviceLinkPage, devicePickTarget, deviceTailnet, deviceUnreachablePage, deviceWindowName, deviceWindowTitle, deviceWindowUrl, normalizedHost, openOrFocus, readyRelayDeviceUrl, relayDeviceUrl, saveDeviceLinkedFile, selfHostFromStatus, tailnetFromStatus, watchDeviceLoad } = require("./device-window.cjs");
-const { handleDeviceLinkedFile, keepFrames, openPeerLinkedFile } = require("./linked-file-window.cjs");
+const { handleDeviceLinkedFile, keepFrames, openElsewhereFile, openPeerLinkedFile } = require("./linked-file-window.cjs");
 const { setDevicePermissions } = require("./device-permissions.cjs");
 const { setMainPermissions } = require("./main-permissions.cjs");
 const { normalizeUnreadCount, parseWindowState, resolveWindowState, revealWindow, showWhenDrawn } = require("./window-state.cjs");
@@ -1124,7 +1124,7 @@ const reviveServer = createServerRevival({
     if (serverReady && !verifyProbe) {
       const mailboxUrl = `http://127.0.0.1:${SERVER_PORT}`;
       const published = terminalBridgeAccess ? publishTerminalDiscovery(app.getPath("userData"), terminalBridgeAccess, mailboxUrl).catch(slog) : Promise.resolve();
-      void published.then(() => deliverMailboxOutbox(app.getPath("userData"), mailboxUrl, paneRuns)).catch(slog);
+      void published.then(() => deliverMailboxOutbox(app.getPath("userData"), mailboxUrl, paneRuns)).then(() => terminalHost.shareOpen()).catch(slog);
     }
     livePackagedWindow()
       ?.loadURL(state === "restarting" ? connectingPageHref(undefined, "packaged.restarting") : packagedWindowHref())
@@ -2061,9 +2061,14 @@ ipcMain.handle("desktop:open-file", async (_event, rawPath, rawBase, copy) => {
   await openLocalFile(rawPath, { base: rawBase, shell, copy });
 });
 
-// A chat link whose file is on another of the user's PCs, read with that PC's sign-in.
-ipcMain.handle("desktop:open-peer-file", async (event, host, threadId, filePath) => {
+// A chat link whose file is on another of the user's PCs, read with that PC's sign-in, or from `deviceId` through this PC's server.
+ipcMain.handle("desktop:open-peer-file", async (event, host, threadId, filePath, deviceId) => {
   if (!trustedTerminalSender(event, mainWindow?.webContents, rendererOrigin())) throw new Error("Untrusted file caller");
+  if (deviceId) {
+    const own = { fetch: (url) => fetch(url, { headers: serverToken ? { Authorization: `Bearer ${serverToken}` } : {} }) };
+    const origin = `http://127.0.0.1:${app.isPackaged ? SERVER_PORT : Number(process.env.OMB_PORT || process.env.OGB_PORT || SERVER_PORT)}`;
+    return openElsewhereFile(threadId, filePath, deviceId, { origin, openFile: (href, name) => openDeviceLinkedFile(own, href, name) });
+  }
   const devices = session.fromPartition(DEVICE_WINDOW_PARTITION);
   setDevicePermissions(devices, { origin: deviceOrigin, micAllowed });
   await openPeerLinkedFile(host, threadId, filePath, { tailnet: await localTailnet(), session: devices, createWindow: (options) => new BrowserWindow(verifyProbe ? verifyProbe.windowOptions(options) : options), openFile: (href, name) => openDeviceLinkedFile(devices, href, name), log: slog });
@@ -2498,6 +2503,7 @@ app.whenReady().then(async () => {
       };
       await recoverWorkers({ runs, host: terminalHost, mailbox: paneMailbox, notePane: postPaneNote, warn: slog, kept });
       if (serverReady) await deliverMailboxOutbox(app.getPath("userData"), mailboxUrl, paneRuns);
+      await terminalHost.shareOpen();
     } }).catch(slog);
     workerHost.onDisconnect((ids, fenced) => {
       if (fenced) return paneRuns.fence();

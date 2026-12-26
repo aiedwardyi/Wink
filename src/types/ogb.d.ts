@@ -280,8 +280,9 @@ declare global {
       readMediaImage?(src: string): Promise<{ bytes: Uint8Array; type: string }>;
       saveMediaImage?(src: string, name: string): Promise<boolean>;
       /** Opens a chat's linked file from the PC that has it, under that PC's
-       * own link checks. Rejects with a readable reason. */
-      openPeerFile?(host: string, threadId: string, filePath: string): Promise<void>;
+       * own link checks. With a `deviceId` this PC's server reads it there
+       * and a copy opens in its app. Rejects with a readable reason. */
+      openPeerFile?(host: string, threadId: string, filePath: string, deviceId?: string): Promise<void>;
       /** Save a provider credential through Electron's OS-backed store. */
       setCredential?(
         name: "composioApiKey" | "xaiApiKey" | "geminiApiKey" | "openaiCompatKey" | "boxToken" | "ttsKey" | "openaiImageApiKey" | "anthropicApiKey" | "vertexApiKey" | `custom:${string}`,

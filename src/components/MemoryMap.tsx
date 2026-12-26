@@ -3,7 +3,7 @@ import { Activity, Archive, BookOpen, Brain, ChevronDown, ChevronRight, FileText
 import type { AppState, Bot } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { localeTag, useI18n, type MessageKey } from "@/lib/i18n";
-import { restCount, type RestRun } from "@/lib/memory-clean";
+import type { MovedOut, RestRow, RestRun } from "@/lib/memory-clean";
 import { memoryMap, LEARNED_SHOWN, type MemoryFact } from "@/lib/memory-map";
 import { memoryLineText } from "@/lib/memory-recent";
 import { currentTask, LONG_SHOWN, MemoryFileLines, NotedLines, useShowAll, type MemoryTopic } from "./MemoryGroups";
@@ -19,10 +19,15 @@ export { warmGlow } from "./MemoryMapGlow";
 
 interface SleepReadout {
   sleptAt: number;
+  /** what that night did */
   rest: RestRun;
+  /** what rests now, whatever night put it there */
+  resting: RestRow[];
+  movedOut: MovedOut[];
   undone: boolean;
   /** missing once it cannot be undone */
   onUndo?: () => void;
+  onUndoNight: (runId: string) => void;
 }
 
 type Kind = "long" | "knowledge" | "muscle" | "resting";
@@ -33,7 +38,7 @@ const UNITS = {
   long: ["bot.memoryFactsOne", "bot.memoryFacts"],
   knowledge: ["bot.memoryFilesOne", "bot.memoryFiles"],
   muscle: ["bot.memoryLessonsOne", "bot.memoryLessons"],
-  resting: ["bot.memoryNotesOne", "bot.memoryNotes"],
+  resting: ["bot.memoryChoicesOne", "bot.memoryChoices"],
 } satisfies Record<string, [MessageKey, MessageKey]>;
 
 const KINDS = {
@@ -43,6 +48,7 @@ const KINDS = {
   resting: { icon: Moon, name: "bot.memoryResting", hint: "bot.memoryRestingHint", slot: "mm-core", side: "top" },
 } as const satisfies Record<Kind, { icon: typeof Archive; name: MessageKey; hint: MessageKey; slot: string; side: OpenParts["side"] }>;
 const BACK = { ...KINDS.resting, name: "bot.memoryBackInUse", hint: "bot.memoryBackInUseHint" } as const;
+const MOVED = { ...KINDS.resting, name: "bot.memoryMovedOut", hint: "bot.memoryMovedOutHint" } as const;
 
 // the map leaves with its tab, so a tap it has answered is remembered out here
 const answered = new WeakSet<object>();
@@ -78,7 +84,7 @@ function SleepLine({ sleep: { sleptAt, undone, onUndo }, children }: { sleep: Sl
   return (
     <div className="mm-sleep">
       <span className="mm-sleep-when"><Moon size={15} aria-hidden="true" />{today ? t("bot.memorySlept", { time }) : t("bot.memorySleptOn", { day: say({ month: "short", day: "numeric" }), time })}</span>
-      <span className="mm-sleep-stats">{undone ? t("bot.memorySleepUndone") : children}</span>
+      <span className="mm-sleep-stats">{undone && <span>{t("bot.memorySleepUndone")}</span>}{children}</span>
       {onUndo && <MemoryUndoButton onUndo={onUndo} />}
     </div>
   );
@@ -327,8 +333,11 @@ export function MemoryMap({ bot, text, topics, target, active, loading = false, 
   useEffect(() => { if (!active) { setOpen(null); setLeaving([]); stop(); setFresh(new Set()); } }, [active]);
 
   const rest = failed ? undefined : sleep?.rest;
-  const listed = rest !== undefined && !sleep!.undone;
-  const kinds = { ...KINDS, resting: rest && !restCount(rest) ? BACK : KINDS.resting };
+  const { resting = [], movedOut = [], undone } = (rest && sleep) || {};
+  const back = rest && !undone ? rest.back : 0;
+  const moved = movedOut.reduce((sum, { items }) => sum + items.length, 0);
+  const listed = resting.length + back + moved > 0;
+  const kinds = { ...KINDS, resting: resting.length ? KINDS.resting : back ? BACK : MOVED };
   useEffect(() => { if (!listed && open === "resting") close(); }, [listed]);
   // the chat's line opens the list once, when its night has arrived
   useEffect(() => {
@@ -380,12 +389,26 @@ export function MemoryMap({ bot, text, topics, target, active, loading = false, 
   const longList = <FactList facts={map.longTerm} day={day} fresh={fresh} long />;
   const topicList = <TopicRows botId={bot.id} topics={topics} />;
   const muscleList = map.muscle.length ? <FactList facts={map.muscle} day={day} fresh={fresh} onUndo={onUndoLesson} /> : <div className="mm-empty">{t("bot.memoryNone")}</div>;
-  const restList = rest && <FactList facts={rest.items.map(({ text, kind, back }, index) => ({
+  const restFacts = (items: (RestRow & { back?: boolean })[]) => items.map(({ text, kind, back }, index) => ({
     line: String(index), fact: text === null ? t("bot.dreamHidden") : memoryLineText(text).replace(/([?？]): /, "$1 "), at: null,
     tag: [kind && t(REST_KINDS[kind]), back && t("bot.restKindBack")].filter(Boolean).join(" · "),
-  }))} day={day} long />;
+  }));
+  const restList = listed && (
+    <>
+      {resting.length + back > 0 && <FactList facts={restFacts([...resting, ...(back ? rest!.items.filter((item) => item.back) : [])])} day={day} long />}
+      {movedOut.map(({ runId, at, items, choices }) => (
+        <section key={runId}>
+          <div className="mm-moved">
+            <span>{t("bot.memoryMovedOutOn", { date: day.format(at) })}{choices > 0 && ` ${t("bot.memoryMovedOutToo", { count: choices })}`}</span>
+            <MemoryUndoButton onUndo={() => sleep!.onUndoNight(runId)} />
+          </div>
+          <FactList facts={restFacts(items)} day={day} long />
+        </section>
+      ))}
+    </>
+  );
   const lists = { long: longList, knowledge: topicList, muscle: muscleList, resting: restList };
-  const counts = { long: map.longTerm.length, knowledge: topics.length, muscle: map.muscle.length, resting: rest ? restCount(rest) || rest.back : 0 };
+  const counts = { long: map.longTerm.length, knowledge: topics.length, muscle: map.muscle.length, resting: resting.length };
   const shown = editingHere ? "file" : stacked ? null : open;
 
   return (
@@ -425,11 +448,14 @@ export function MemoryMap({ bot, text, topics, target, active, loading = false, 
           <div className="mm-night">
             <SleepLine sleep={sleep}>
               {rest.kept !== undefined && <SleepStat text={t("bot.memorySleepKept")} count={rest.kept} />}
-              <button ref={panels.resting} type="button" aria-expanded={open === "resting"} disabled={editingHere} className="mm-sleep-open" onClick={() => toggle("resting")}>
-                {restCount(rest) > 0 && <SleepStat text={t("bot.memorySleepResting")} count={restCount(rest)} />}
-                {rest.back > 0 && <SleepStat text={t("bot.memorySleepBack")} count={rest.back} />}
-                <ChevronDown size={14} aria-hidden="true" className={cn("transition-transform motion-reduce:transition-none", open === "resting" && "rotate-180")} />
-              </button>
+              {listed && (
+                <button ref={panels.resting} type="button" aria-expanded={open === "resting"} disabled={editingHere} className="mm-sleep-open" onClick={() => toggle("resting")}>
+                  {resting.length > 0 && <SleepStat text={t("bot.memorySleepResting")} count={resting.length} />}
+                  {back > 0 && <SleepStat text={t("bot.memorySleepBack")} count={back} />}
+                  {resting.length + back === 0 && <SleepStat text={t("bot.memorySleepMoved")} count={moved} />}
+                  <ChevronDown size={14} aria-hidden="true" className={cn("transition-transform motion-reduce:transition-none", open === "resting" && "rotate-180")} />
+                </button>
+              )}
             </SleepLine>
             {fold("resting", <><div className="mm-sheet-head">{title("resting")}</div>{restList}</>)}
           </div>
@@ -497,7 +523,7 @@ export function MemoryMap({ bot, text, topics, target, active, loading = false, 
           <section key={kind} ref={sheets[kind]} className="mm-sheet" data-kind={kind} data-leaving={kind !== open || undefined} inert={kind !== open} aria-label={t(name)}>
             <div className="mm-sheet-head" data-mm-content="">
               {title(kind)}
-              <Count kind={kind} count={counts[kind]} />
+              {(kind !== "resting" || resting.length > 0) && <Count kind={kind} count={counts[kind]} />}
               {kind === "long" && onEditing && (
                 <button type="button" className="mm-action" onClick={() => onEditing(true)}><Pencil size={13} aria-hidden="true" />{t("bot.memoryEdit")}</button>
               )}

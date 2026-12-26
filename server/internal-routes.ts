@@ -41,7 +41,7 @@ import type { ForumPeerScope } from "./rooms/guards.ts";
 import type { RoutineRequestService } from "./routine-requests.ts";
 import type { RoutineManager, RoutineRun } from "./routines.ts";
 import { cancelWake, setWake } from "./self-wake.ts";
-import { agentRoster, sectionKey, type BotRecord, type GroupDefaultResponder, type GroupRecord, type Store } from "./store.ts";
+import { agentRoster, sectionKey, type BotRecord, type GroupDefaultResponder, type GroupRecord, type OpenCard, type Store } from "./store.ts";
 import { isRecoveryFlushReason } from "./task-recovery-flush.ts";
 import { mergeTaskAsks, type TaskAsk } from "./task-asks.ts";
 import { foldCompletedNextAction } from "./task-state-fold.ts";
@@ -85,6 +85,7 @@ type InternalRouteDeps = {
   /** An answer to that group question is on its way to its bot. */
   answering?: (threadId: string, cardId: string) => boolean;
   joinedAsk?: (threadId: string) => string | undefined;
+  otherChatCards?: (botId: string, threadId: string) => OpenCard[] | undefined;
   /** The last text the bot's current turn in that thread wrote. */
   turnText?: (botId: string, threadId: string) => string | undefined;
   notify: (notification: Notification | null, turnMs?: number, routineRun?: RoutineRun | null) => void;
@@ -577,6 +578,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
           patchMessage: (threadId, messageId, patch) => store.patchMessage(threadId, messageId, patch),
           answering: (threadId, cardId) => deps.answering?.(threadId, cardId) ?? false,
           joinedAsk: (threadId) => deps.joinedAsk?.(threadId),
+          otherChatCards: deps.otherChatCards,
           cancelHeld: (botId, threadId, question, forumOnly) => askHold.cancel(botId, threadId, question, forumOnly),
           alertThread: (bot, threadId) => {
             // A routine run's alert opens the conversation that owns the routine.

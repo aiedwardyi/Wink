@@ -580,7 +580,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       const replyTo = pick && !offerer ? pick : tapped ? undefined : quoted;
       const answers = cardId ?? pick?.id;
       // capped by the client's own rule, so a row stamped ahead of this clock cannot reorder the line on reload
-      const actedAt = acted === undefined ? undefined : Math.min(acted, serverSendClock(store.messagesFor(threadId), cap));
+      const actedAt = acted === undefined ? undefined : Math.min(acted, serverSendClock([{ at: store.newestStamp(threadId) }], cap));
       const waited = body.waited === true || undefined;
       const sendSeq = typeof body.sendSeq === "number" && Number.isSafeInteger(body.sendSeq) && body.sendSeq > 0 ? body.sendSeq : undefined;
       const anchor = body.sentAfterId;

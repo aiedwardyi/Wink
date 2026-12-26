@@ -1,6 +1,6 @@
 // Linked media and pages may leave the bot's output roots, excluding private and system folders; in the owner's own chat any linked file may.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { createReadStream, existsSync, readdirSync, readFileSync, realpathSync, statSync, type Dirent } from "node:fs";
+import { closeSync, createReadStream, existsSync, fstatSync, openSync, readdirSync, readFileSync, realpathSync, statSync, type Dirent } from "node:fs";
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { basename, dirname, isAbsolute, join, parse, relative } from "node:path";
@@ -11,6 +11,7 @@ import { gfm } from "micromark-extension-gfm";
 
 import { cardFile } from "../shared/file-cards.ts";
 import { markdownPictureTargets, spacedLinks } from "../shared/markdown-pictures.ts";
+import { webhookWork } from "../shared/open-question.ts";
 import { fromTeammate } from "../shared/room-routing.ts";
 import { windowsPathLinks } from "../shared/windows-path-links.ts";
 import { byteRange } from "./byte-range.ts";
@@ -60,6 +61,34 @@ export interface LinkedMessage {
   fromBotId?: string;
   /** Who a shared group's line is by; its link opens nothing here when that is not this PC. */
   author?: { kind: string; owner?: string };
+  /** Its text came from outside, so a file it names as attached is not one. */
+  webhook?: true;
+}
+
+/** What another PC of the owner asks with: its own grant for a page, the row whose link was tapped, and that link as written. */
+export interface PeerAsk {
+  grant: string;
+  row: string;
+  link: string;
+}
+
+/** Who asks for a link. Only Wink's own window on this PC may ask another PC, for itself and the pages it opened. */
+export type LinkAsker =
+  | { from: "app" }
+  | { from: "phone"; id: string }
+  /** A phone still on the shared key from before phones had ids. */
+  | { from: "old-phone" }
+  /** Nobody signed in: a page's own files come on its grant alone. */
+  | { from: "page" }
+  /** Another PC of the owner, which checks its own grant. */
+  | { from: "pc"; ask: PeerAsk };
+
+/** `remote` is a sign-in over the Tailscale link; one without a phone is the old shared key. */
+export function linkAsker(bearerOk: boolean, phone: { id: string } | null, remote: { phone: { id: string } | null } | null): LinkAsker {
+  const signedIn = phone ?? remote?.phone;
+  if (signedIn) return { from: "phone", id: signedIn.id };
+  if (remote) return { from: "old-phone" };
+  return { from: bearerOk ? "app" : "page" };
 }
 
 export interface ServeLinkedFileOptions {
@@ -67,8 +96,7 @@ export interface ServeLinkedFileOptions {
   remoteKey: string | undefined;
   /** A valid phone session on a relay request; see requestCredentials. */
   phoneSession?: boolean;
-  /** The phone a page's grant is minted for; this PC when unset. */
-  holder?: string;
+  who: LinkAsker;
   threadId: string;
   /** Every message that may link `target`; more is fine, the text is checked here. */
   messages(target: string): Iterable<LinkedMessage>;
@@ -79,6 +107,8 @@ export interface ServeLinkedFileOptions {
   own?: boolean;
   /** Not even media opens outside the roots: a shared group's current chat. */
   inFolders?: boolean;
+  /** Answers from the PC a tap named, passing on only a `redirect` it allows; false when that PC refused, null when it said nothing. */
+  elsewhere?(deviceId: string, ask: PeerAsk, redirect: (to: string) => boolean): Promise<boolean | null>;
 }
 
 /** A room turn, hosted or joined, keeps the folder limit; `live` loses joined rooms on a restart, so their saved threads count too. */
@@ -103,7 +133,7 @@ function sendMissing(res: ServerResponse): void {
   res.end(`<!doctype html><html lang="${ko ? "ko" : "en"}"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><style>:root{color-scheme:light dark}body{max-width:32em;margin:18vh auto;padding:0 24px;font:15px/1.6 system-ui,sans-serif;text-align:center;word-break:keep-all}h1{font-size:18px}</style><h1>${title}</h1><p>${text}</p></html>`);
 }
 
-export function sendJson(res: ServerResponse, status: number, body: { error: string; deviceId?: string; reason?: "outside" } | { files: LinkedFolderFile[]; more: number }): void {
+export function sendJson(res: ServerResponse, status: number, body: { error: string; deviceId?: string; reason?: "outside"; silent?: boolean } | { files: LinkedFolderFile[]; more: number }): void {
   if (status === 404 && /^(iframe|document)$/.test(header(res.req.headers["sec-fetch-dest"]) ?? "")) return sendMissing(res);
   const data = JSON.stringify(body);
   res.writeHead(status, {
@@ -199,10 +229,6 @@ function linkUrls(text: string): string[] {
   return urls;
 }
 
-function linkTargets(text: string, roots: readonly string[]): string[] {
-  return linkUrls(text).flatMap((dest) => destPaths(dest, roots));
-}
-
 function destPaths(dest: string, roots: readonly string[]): string[] {
   const local = localFilePath(dest);
   if (local) return [local];
@@ -283,10 +309,16 @@ function listable(name: string): boolean {
   return name !== "" && !name.startsWith(".") && !name.startsWith("~$") && !SYSTEM_NAMES.has(name.toLowerCase());
 }
 
+/** On Windows a colon after the drive letter names a hidden part of a file, so no such file is there. */
+function realPath(path: string): string {
+  if (process.platform === "win32" && path.includes(":", 2)) throw Object.assign(new Error("no such file"), { code: "ENOENT" });
+  return realpathSync.native(path);
+}
+
 /** The real path of a linked folder inside one of its message's roots, or null. */
 function folderGrant(folder: string, roots: readonly string[]): string | null {
   try {
-    const real = realpathSync.native(folder);
+    const real = realPath(folder);
     const root = roots.find((root) => insideRoot(real, [root]));
     if (!root || !statSync(real).isDirectory() || systemFolder(real)) return null;
     // A root may be a whole home folder, whose dot folders and AppData stay private.
@@ -297,15 +329,22 @@ function folderGrant(folder: string, roots: readonly string[]): string | null {
   }
 }
 
-function linkingMessages(options: ServeLinkedFileOptions, target: string, folder = false): { id: string; roots: readonly string[] }[] {
+interface LinkingRow {
+  id: string;
+  roots: readonly string[];
+  link: string;
+}
+
+function linkingMessages(options: ServeLinkedFileOptions, target: string, folder = false): LinkingRow[] {
   const forms = nameForms(target);
-  const hits: { id: string; roots: readonly string[] }[] = [];
+  const hits: LinkingRow[] = [];
+  const peer = peerAsk(options);
   const attached = !folder && (options.own || mediaType(target)?.startsWith("image/"));
   for (const message of options.messages(target)) {
-    if (fromTeammate(message.author)) continue;
+    if (fromTeammate(message.author) || (peer && message.id !== peer.row)) continue;
     // A picture the user attached by path shows on its own file chip.
-    if (attached && message.role === "user" && attachedFiles(message.text ?? "").some((path) => samePath(path, target))) {
-      hits.push({ id: message.id, roots: [] });
+    if (attached && message.role === "user" && !webhookWork(message) && attachedFiles(message.text ?? "").some((path) => samePath(path, target))) {
+      hits.push({ id: message.id, roots: [], link: "" });
       continue;
     }
     if (message.role !== undefined && message.role !== "bot") continue;
@@ -313,46 +352,107 @@ function linkingMessages(options: ServeLinkedFileOptions, target: string, folder
     // Parsing every message of a long chat took seconds; only a message naming the file can link it.
     if (!forms.some((form) => text.includes(form)) && !(forms[0] && decodedRuns(text).includes(forms[0]))) continue;
     const roots = options.rootsFor(message);
-    if (!linkTargets(text, roots).some((link) => samePath(folder ? link.replace(/[\\/]+$/, "") : link, target))) continue;
-    hits.push({ id: message.id, roots });
+    const link = linkUrls(text).find((dest) => destPaths(dest, roots).some((path) => samePath(folder ? path.replace(/[\\/]+$/, "") : path, target)));
+    if (link === undefined) continue;
+    hits.push({ id: message.id, roots, link });
   }
   return hits;
 }
 
+/** Where a page another PC has was opened here, by its grant: its parts come from there too. */
+const away = new Map<string, string>();
+
+const peerAsk = ({ who }: ServeLinkedFileOptions) => who.from === "pc" ? who.ask : undefined;
+
+/** The PC a tap in the app named, or the one a page the app opened came from. A page inside the app taps nothing. */
+function otherPc(req: IncomingMessage, { elsewhere, who }: ServeLinkedFileOptions, url: URL, key = ""): string | null | undefined {
+  if (!elsewhere) return undefined;
+  if (key) return who.from === "app" || who.from === "page" ? away.get(key) : undefined;
+  return who.from === "app" && !framed(req) ? url.searchParams.get("elsewhere") : undefined;
+}
+
+/** Answers from `deviceId`, the PC a tap named, else with the 404 that names it. */
+function sendElsewhere(res: ServerResponse, options: ServeLinkedFileOptions, hits: LinkingRow[], deviceId: string, url: URL, asked: string, key = ""): void {
+  const hit = deviceId === options.deviceId ? undefined : hits.find(({ id }) => options.writerDeviceId(id) === deviceId);
+  const missing = (sent?: boolean | null) => sendJson(res, 404, hit ? { error: "not found", deviceId, silent: sent === null || undefined } : { error: "not found" });
+  if (!hit) return missing();
+  const mine = key || grant(options.threadId, asked, PC_HOLDER);
+  if (!key && /\.html?$/i.test(asked)) {
+    for (const old of away.keys()) if (!(Number.parseInt(old, 36) > Date.now())) away.delete(old);
+    away.set(mine, deviceId);
+  }
+  const page = `/api/threads/${encodeURIComponent(options.threadId)}/linked-file/${encodeURIComponent(asked)}/${mine}/`;
+  const outside = key && URL.parse(url.searchParams.get("wink-to") ?? "")?.href;
+  const redirect = (to: string) => key ? to === outside : to.startsWith(page) && URL.parse(to, url)?.pathname === to;
+  void options.elsewhere!(deviceId, { grant: mine, row: hit.id, link: hit.link }, redirect).then((sent) => { if (!sent) missing(sent); }, () => missing());
+}
+
+/** The path here of what another PC asks for: it read a relative link from its own bot folders. */
+function ownPath(options: ServeLinkedFileOptions, asked: string): string {
+  const { link, row } = peerAsk(options) ?? {};
+  if (!link || localFilePath(link)) return asked;
+  const name = asked.split(/[\\/]/).pop()!;
+  return [...options.messages(asked)].filter((message) => message.id === row)
+    .flatMap((message) => destPaths(link, options.rootsFor(message)))
+    .map((path) => path.split(/[\\/]/).pop() === name ? path : join(path, name))
+    .find((path) => existsSync(path)) ?? asked;
+}
+
 function sendFile(req: IncomingMessage, res: ServerResponse, filePath: string, size: number, mime: string, attachment = false, scope?: string, body?: Buffer, name = basename(filePath)): void {
-  const range = byteRange(header(req.headers.range), size);
-  if (range === "bad") {
-    res.writeHead(416, { "content-range": `bytes */${size}`, "accept-ranges": "bytes" });
-    res.end();
-    return;
+  // A viewer closed by now has no one left to answer, and a pipe to it would throw.
+  if (res.destroyed) return;
+  // The size, the range and the bytes come from one open file: a bot may write a new one between two reads.
+  let fd: number | undefined;
+  try {
+    if (!body) {
+      try {
+        fd = openSync(filePath, "r");
+        const stat = fstatSync(fd);
+        size = stat.size;
+        res.setHeader("etag", `"${Math.round(stat.mtimeMs)}-${size}"`);
+      } catch {
+        res.removeHeader("x-file-mark");
+        return sendJson(res, 404, { error: "not found" });
+      }
+    }
+    const unchanged = [undefined, res.getHeader("etag")].includes(header(req.headers["if-range"]));
+    const range = unchanged ? byteRange(header(req.headers.range), size) : "all";
+    if (range === "bad") {
+      res.writeHead(416, { "content-range": `bytes */${size}`, "accept-ranges": "bytes" });
+      res.end();
+      return;
+    }
+    const start = range === "all" ? 0 : range.start;
+    const end = range === "all" ? size - 1 : range.end;
+    const status = range === "all" ? 200 : 206;
+    const shared: OutgoingHttpHeaders = {
+      "content-type": mime,
+      "content-length": String(end - start + 1),
+      "accept-ranges": "bytes",
+      "cache-control": "private",
+      "x-content-type-options": "nosniff",
+      "content-disposition": contentDisposition(name, attachment),
+    };
+    if (body) shared["x-page-kit"] = "1";
+    if (scope && mime === "text/html; charset=utf-8") shared["content-security-policy"] = htmlPolicy(req, scope);
+    else if (scope || mime === "image/svg+xml") {
+      shared["content-security-policy"] = "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:";
+      // Fonts and module scripts load in CORS mode from the page's opaque origin.
+      if (scope) shared["access-control-allow-origin"] = "*";
+    }
+    res.writeHead(status, status === 206 ? { ...shared, "content-range": `bytes ${start}-${end}/${size}` } : shared);
+    if (size === 0 || body) {
+      res.end(body?.subarray(start, end + 1));
+      return;
+    }
+    // An unread 'error' from the file stream is uncaught and kills the utility process.
+    pipeline(createReadStream(filePath, { fd, start, end }), res, (error) => {
+      if (error) res.destroy();
+    });
+    fd = undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
-  const start = range === "all" ? 0 : range.start;
-  const end = range === "all" ? size - 1 : range.end;
-  const status = range === "all" ? 200 : 206;
-  const shared: OutgoingHttpHeaders = {
-    "content-type": mime,
-    "content-length": String(end - start + 1),
-    "accept-ranges": "bytes",
-    "cache-control": "private",
-    "x-content-type-options": "nosniff",
-    "content-disposition": contentDisposition(name, attachment),
-  };
-  if (body) shared["x-page-kit"] = "1";
-  if (scope && mime === "text/html; charset=utf-8") shared["content-security-policy"] = htmlPolicy(req, scope);
-  else if (scope || mime === "image/svg+xml") {
-    shared["content-security-policy"] = "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:";
-    // Fonts and module scripts load in CORS mode from the page's opaque origin.
-    if (scope) shared["access-control-allow-origin"] = "*";
-  }
-  res.writeHead(status, status === 206 ? { ...shared, "content-range": `bytes ${start}-${end}/${size}` } : shared);
-  if (size === 0 || body) {
-    res.end(body?.subarray(start, end + 1));
-    return;
-  }
-  // An unread 'error' from the file stream is uncaught and kills the utility process.
-  pipeline(createReadStream(filePath, { start, end }), res, (error) => {
-    if (error) res.destroy();
-  });
 }
 
 /** Who a page's grant was minted for: this PC, or the id of the phone that opened it. */
@@ -471,6 +571,7 @@ export function serveLinkedFile(req: IncomingMessage, res: ServerResponse, optio
     return;
   }
   let requested = url.searchParams.get("path") ?? "";
+  const peer = peerAsk(options);
   let key = "";
   let asset = "";
   if (scoped) {
@@ -479,7 +580,7 @@ export function serveLinkedFile(req: IncomingMessage, res: ServerResponse, optio
       requested = decodeURIComponent(parts.shift() ?? "");
       key = parts.shift() ?? "";
       asset = parts.map(decodeURIComponent).join("/");
-      if (!/\.html?$/i.test(requested) || !grantValid(options.threadId, requested, key) || asset.split(/[\\/]/).some((part) => part.startsWith(".")) ||
+      if (!key || !/\.html?$/i.test(requested) || !(peer ? key === peer.grant && !ended.has(key) : grantValid(options.threadId, requested, key)) || asset.split(/[\\/]/).some((part) => part.startsWith(".")) ||
           /[\\:\0]/.test(asset) || asset.startsWith("/") || (asset !== "" && !asset.endsWith("/") && !(mediaType(asset) ?? assetType(asset)))) {
         sendJson(res, 404, { error: "not found" });
         return;
@@ -494,6 +595,8 @@ export function serveLinkedFile(req: IncomingMessage, res: ServerResponse, optio
     sendJson(res, 404, { error: "not found" });
     return;
   }
+  const asked = requested;
+  requested = ownPath(options, asked);
   let hits = linkingMessages(options, requested);
   // A file directly inside a linked folder counts as linked.
   const folder = hits.length || !listable(basename(requested)) ? "" : dirname(requested);
@@ -502,9 +605,14 @@ export function serveLinkedFile(req: IncomingMessage, res: ServerResponse, optio
     sendJson(res, 404, { error: "not found" });
     return;
   }
+  const from = otherPc(req, options, url, key);
+  if (from) {
+    if (scoped && url.searchParams.has("wink-end") && pageErrand(req, res, url, key, "", () => "")) return;
+    return sendElsewhere(res, options, hits, from, url, asked, key);
+  }
   let real: string | null = null;
   try {
-    real = realpathSync.native(requested);
+    real = realPath(requested);
   } catch (error) {
     if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
       sendJson(res, 404, { error: "not found" });
@@ -512,7 +620,8 @@ export function serveLinkedFile(req: IncomingMessage, res: ServerResponse, optio
     }
   }
   if (!real) {
-    const writer = hits.map((hit) => options.writerDeviceId(hit.id)).find((id) => id && id !== options.deviceId && DEVICE_ID.test(id));
+    const row = url.searchParams.get("row");
+    const writer = hits.sort((a, b) => Number(b.id === row) - Number(a.id === row)).map((hit) => options.writerDeviceId(hit.id)).find((id) => id && id !== options.deviceId && DEVICE_ID.test(id));
     sendJson(res, 404, writer ? { error: "not found", deviceId: writer } : { error: "not found" });
     return;
   }
@@ -569,7 +678,7 @@ export function serveLinkedFile(req: IncomingMessage, res: ServerResponse, optio
     return;
   }
   if (html && !scoped) {
-    res.writeHead(302, { location: `${prefix}${encodeURIComponent(requested)}/${grant(options.threadId, requested, options.holder ?? PC_HOLDER)}/${pageBase(real).at.split("/").map(encodeURIComponent).join("/")}`, "cache-control": "private, no-store" });
+    res.writeHead(302, { location: `${prefix}${encodeURIComponent(asked)}/${peer?.grant ?? grant(options.threadId, requested, options.who.from === "phone" ? options.who.id : PC_HOLDER)}/${pageBase(real).at.split("/").map(encodeURIComponent).join("/")}`, "cache-control": "private, no-store" });
     res.end();
     return;
   }
@@ -580,9 +689,9 @@ export function serveLinkedFile(req: IncomingMessage, res: ServerResponse, optio
   try {
     // The linked page itself, never a file beside it, may ask for the page kit.
     if (scoped && !asset && size <= PAGE_KIT_MAX) kit = withPageKit(readFileSync(real), url.searchParams);
-    if (scoped && framed(req) && /\.html?$/i.test(real) && size <= SHARED_PAGE_MAX) kit = afterDoctype(kit ?? readFileSync(real), pageLinks(`${prefix}${encodeURIComponent(requested)}/${key}/`, pageWord(key)));
+    if (scoped && framed(req) && /\.html?$/i.test(real) && size <= SHARED_PAGE_MAX) kit = afterDoctype(kit ?? readFileSync(real), pageLinks(`${prefix}${encodeURIComponent(asked)}/${key}/`, pageWord(key)));
   } catch { /* file disappeared */ }
-  sendFile(req, res, real, kit?.length ?? size, mime ?? "application/octet-stream", mime === null, scoped ? `${prefix}${encodeURIComponent(requested)}/${key}/` : undefined, kit ?? undefined);
+  sendFile(req, res, real, kit?.length ?? size, mime ?? "application/octet-stream", mime === null, scoped ? `${prefix}${encodeURIComponent(asked)}/${key}/` : undefined, kit ?? undefined);
 }
 
 export function serveLinkedFolder(req: IncomingMessage, res: ServerResponse, options: ServeLinkedFileOptions): void {
@@ -591,9 +700,13 @@ export function serveLinkedFolder(req: IncomingMessage, res: ServerResponse, opt
     sendJson(res, 401, { error: "unauthorized" });
     return;
   }
-  const requested = (url.searchParams.get("path") ?? "").replace(/(?<=.)[\\/]+$/, "");
+  const asked = (url.searchParams.get("path") ?? "").replace(/(?<=.)[\\/]+$/, "");
+  const requested = ownPath(options, asked).replace(/(?<=.)[\\/]+$/, "");
   // UNC and device paths can block realpath on a network share.
-  const roots = /^[\\/]{2}/.test(requested) ? [] : linkingMessages(options, requested, true).flatMap((hit) => hit.roots);
+  const hits = /^[\\/]{2}/.test(requested) ? [] : linkingMessages(options, requested, true);
+  const from = otherPc(req, options, url);
+  if (from) return sendElsewhere(res, options, hits, from, url, asked);
+  const roots = hits.flatMap((hit) => hit.roots);
   const real = roots.length ? folderGrant(requested, roots) : null;
   let entries: Dirent[] | null = null;
   try {
@@ -608,7 +721,7 @@ export function serveLinkedFolder(req: IncomingMessage, res: ServerResponse, opt
     if (!entry.isFile() || !listable(entry.name)) continue;
     try {
       const stat = statSync(join(real, entry.name));
-      files.push({ name: entry.name, path: join(requested, entry.name), size: stat.size, modified: stat.mtimeMs });
+      files.push({ name: entry.name, path: join(asked, entry.name), size: stat.size, modified: stat.mtimeMs });
     } catch { /* file disappeared */ }
   }
   files.sort((a, b) => b.modified - a.modified || a.name.localeCompare(b.name));
@@ -629,7 +742,7 @@ export function pageBase(page: string): { base: string; at: string } {
 }
 
 function htmlPolicy(req: IncomingMessage, scope: string): string {
-  const host = new URL(`http://${header(req.headers.host) ?? "127.0.0.1"}`).host;
+  const host = new URL(`http://${header(req.headers.host) || "127.0.0.1"}`).host;
   // A shared page's files are inside it, so it loads none of Wink's.
   const sources = scope === "data:" ? scope : `http://${host}${scope} https://${host}${scope}`;
   // Never allow-same-origin: the page would share Wink's storage and session. Its files ride the grant.

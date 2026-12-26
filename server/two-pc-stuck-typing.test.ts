@@ -56,6 +56,35 @@ describe("an answer from A that is saved on B stops showing as being typed there
   });
 });
 
+describe("a chat that is deleted takes A's typing on B with it", () => {
+  it("when the finished answer waited for B's own turn", { timeout: 60_000 }, async () => {
+    const { a, b } = await livePair();
+    await b.call("setRunning", { running: true });
+    await types(a, "Finished on A");
+    await vi.waitFor(async () => expect(typing(await b.snapshot())).toEqual([expect.stringMatching(/^Finished on/)]));
+    await saves(a, "Finished on A");
+    await ends(a);
+    await through(a, b);
+    const { pendingCount } = await b.snapshot();
+    await a.call("deleteTask");
+    await vi.waitFor(async () => expect((await b.snapshot()).pendingCount).toBeGreaterThan(pendingCount));
+    await b.call("setRunning", { running: false });
+    await b.call("settle");
+    const settled = await b.snapshot();
+    expect(settled.pendingCount).toBe(0);
+    expect(rowTexts(settled)).toEqual([]);
+    expect(typing(settled)).toEqual([]);
+  });
+
+  it("when B deletes it while A types", { timeout: 60_000 }, async () => {
+    const { a, b } = await livePair();
+    await types(a, "Still being typed ");
+    await vi.waitFor(async () => expect(typing(await b.snapshot())).toEqual([expect.stringMatching(/^Still being/)]));
+    await b.call("deleteTask");
+    expect(typing(await b.snapshot())).toEqual([]);
+  });
+});
+
 describe("a change of an earlier line from A leaves the answer A is still typing alone on B", () => {
   /** A's first line shows on B, and A types the next one. */
   async function secondLineTyping(busy: boolean) {

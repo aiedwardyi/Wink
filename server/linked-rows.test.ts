@@ -126,6 +126,24 @@ describe("linked file rows", () => {
     expect(store.loaded(threadId)).toBe(false);
   });
 
+  it("says which rows a webhook brought, stored, kept and loaded alike", async () => {
+    const { linkedRows } = await rowsModule();
+    const setup = new Store(selection);
+    const { threadId } = setup.createBot({}, { seedMessages: false });
+    const typed = { role: "user", kind: "text", text: `<attached-file path="${picture}" />` } as const;
+    const posted = { ...typed, webhook: true };
+    setup.appendMessage(threadId, typed);
+    setup.appendMessage(threadId, posted);
+    const store = new Store(selection);
+    const rows = linkedRows(store);
+    const brought = () => [...rows(threadId, picture)].map((row) => Boolean(row.webhook));
+    expect(brought()).toEqual([false, true]);
+    store.appendMessage(threadId, posted);
+    expect(brought()).toEqual([false, true, true]);
+    store.messagesFor(threadId);
+    expect([...linkedRows(store)(threadId, picture)].map((row) => Boolean(row.webhook))).toEqual([false, true, true]);
+  });
+
   it("uses the loaded thread when there is one", async () => {
     const { linkedRows } = await rowsModule();
     const { threadId, link } = chat();
@@ -136,7 +154,7 @@ describe("linked file rows", () => {
 
   function linkedFileRoute(source: string): string {
     const start = source.indexOf("/linked-(file(?:\\/.*)?|folder)$/");
-    const end = source.indexOf("\n    m = path.match(", start);
+    const end = source.indexOf("\n}\n", start);
     expect(start).toBeGreaterThan(0);
     expect(end - start).toBeGreaterThan(0);
     expect(end - start).toBeLessThan(1500);
@@ -144,14 +162,14 @@ describe("linked file rows", () => {
   }
 
   it("the linked-file route never loads the whole thread", () => {
-    const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+    const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
     const route = linkedFileRoute(source);
     expect(route).toContain("messages: (target) => linkedMessages(threadId, target)");
     expect(route).not.toMatch(/store\.(messagesFor|activePath)\(/);
   });
 
   it("checks for whole-thread reads inside the route's messages callback", () => {
-    const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+    const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
     const callback = "messages: (target) => linkedMessages(threadId, target)";
     expect(source).toContain(callback);
     const mutated = source.replace(callback, "messages: () => store.messagesFor(threadId)");

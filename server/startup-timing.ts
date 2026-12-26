@@ -12,6 +12,7 @@ export function createStartupTiming(options: {
   const painted = new Promise<void>((resolve) => { release = resolve; });
   let timer: ReturnType<typeof setTimeout> | undefined;
   let pending = 0;
+  let lookups = 0;
   let serving = false;
   let released = false;
   let logged = false;
@@ -22,14 +23,15 @@ export function createStartupTiming(options: {
   const settled = new Promise<void>((resolve) => { settle = resolve; });
 
   const finish = (force = false) => {
-    if ((!serving && !force) || !released || (!force && pending) || logged) return;
+    if ((!serving && !force) || !released) return;
+    if (!closed && pending === lookups) settle();
+    if ((!force && pending) || logged) return;
     logged = true;
     const values = Object.fromEntries(Object.entries({ ...spans, ...(pending ? { pending, closedAt: now() } : { checksReady: now() }), errors })
       .filter(([, value]) => Number.isFinite(value))
       .map(([key, value]) => [key, Math.round(value)]));
     write(`startup ${JSON.stringify(values)}`);
     done?.(values);
-    if (!closed) settle();
   };
   const mark = (name: string) => { spans[name] = now(); };
   const measure = <T>(name: string, work: () => T): T => {
@@ -63,8 +65,10 @@ export function createStartupTiming(options: {
     measure,
     track,
     paint,
-    afterPaint(name: string, work: () => Promise<unknown>): void {
+    /** `lookup`: only asks the internet, so settled() does not wait for it. */
+    afterPaint(name: string, work: () => Promise<unknown>, kind?: "lookup"): void {
       pending++;
+      if (kind) lookups++;
       const task = painted.then(async () => {
         const start = now();
         try { if (!closed) return await work(); }
@@ -72,6 +76,7 @@ export function createStartupTiming(options: {
         finally {
           spans[name] = now() - start;
           pending--;
+          if (kind) lookups--;
           finish();
         }
       });
@@ -80,10 +85,14 @@ export function createStartupTiming(options: {
     },
     /** Work already running that the server did not wait for before it answered. */
     background(name: string, work: Promise<unknown>): void { tasks.set(name, track(name, () => work)); },
-    /** Every after-paint job has finished; never resolves when startup closed first. */
+    /** Every after-paint job but the lookups has finished; never resolves when startup closed first. */
     settled(): Promise<void> { return settled; },
     waitFor(name: string): Promise<unknown> {
       return tasks.get(name)?.then(() => {}, () => {}) ?? Promise.resolve();
+    },
+    /** Any of these jobs is still running. */
+    starting(...names: string[]): boolean {
+      return names.some((name) => tasks.has(name) && spans[name] === undefined);
     },
     beforeRequest(method: string, path: string): Promise<unknown> | undefined {
       const waits = (...names: string[]) => {
@@ -95,6 +104,10 @@ export function createStartupTiming(options: {
       if (["GET", "HEAD", "OPTIONS"].includes(method) || ["/api/diag/cold-open", "/api/internal/google-account", "/api/internal/terminal-bridge", "/api/attachments"].includes(path)) return;
       // The bot edit route waits on its own, per account for a model switch.
       if (method === "PATCH" && /^\/api\/bots\/[\w-]+$/.test(path)) return;
+      // Stop and the cancel of a send go to a turn that may still wait for its engine.
+      if (method === "POST" ? /^\/api\/(?:(?:bots|groups)\/[\w-]+\/interrupt|joined\/rooms\/[\w-]+\/stop)$/.test(path) : method === "DELETE" && /^\/api\/bots\/[\w-]+\/queue\/[\w-]+$/.test(path)) return;
+      // A send is saved and answered first. A turn and a prewarm wait for their own bot's engine; the rest here judge by no account.
+      if (method === "POST" && /^\/api\/(?:(?:bots|groups)\/[\w-]+\/(?:messages|prewarm|read)|joined\/rooms\/[\w-]+\/read|team\/active|diag\/chat-switch)$/.test(path)) return;
       return waits("accounts", "models");
     },
     close(): void {

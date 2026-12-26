@@ -8,6 +8,14 @@ it("hands back the held answer when nothing changed", () => {
   expect(keepUnchanged(room, copy(room))).toBe(room);
 });
 
+it("doesn't walk a part that is the held one already", () => {
+  let read = 0;
+  const closed = [{ get name() { read += 1; return "a"; } }];
+  const held = { closed, open: [{ name: "b" }] };
+  expect(keepUnchanged(held, { closed, open: [{ name: "c" }] }).closed).toBe(closed);
+  expect(read).toBe(0);
+});
+
 it("keeps every part that did not change, also when rows slide", () => {
   const next = copy(room);
   next.entries = [...next.entries.slice(1), { id: "e3", text: "three", marks: [] }];

@@ -3,19 +3,18 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 
-import { offscreenLimit } from "./chat-tail.ts";
+import { chained, type OffscreenChat, type Tail } from "./chat-tail.ts";
 import type { MediaPage, TailRead, TailReply, TailRequest } from "./cold-thread-worker.ts";
-import { lastCursor, linesUpOn, messageDatabase, messageDbFile, messageTransactionEnd, onMessageChange, readMessage, rowCursor, rowToMessage, scanThreadRows, searchMessages, stampSearchBlock, storedHead, threadOver, threadPageBeforeOn, threadVersion, type FindPlace, type RecallHits, type RecallRead, type SearchHit, type ThreadRows } from "./message-db.ts";
+import { lastCursor, linesUpOn, messageDatabase, messageDbFile, messageTransactionEnd, onMessageChange, readMessage, rowCursor, rowToMessage, scanThreadRows, searchMessages, sentByKey, stampSearchBlock, storedHead, threadOver, threadPageBeforeOn, threadVersion, unfilledRows, type FindPlace, type RecallHits, type RecallRead, type SearchHit, type ThreadRows } from "./message-db.ts";
 import { paneReason, type PaneLine } from "../shared/pane-note.ts";
+import { keepParents, pathRows, placed, rowKind, sortRows } from "../shared/path-rows.ts";
 import type { GroupRead } from "./group-lines.ts";
 import { joinedDbFile } from "./rooms/joined.ts";
 import { fullBlocks, searchIndexFile } from "./search-index.ts";
 import { startupTiming } from "./startup-timing.ts";
 import type { Message, Store } from "./store.ts";
-import { rowChars } from "./thread-cache.ts";
+import { rowChars, stampOf } from "./thread-cache.ts";
 import { workerPage } from "./worker-permissions.ts";
-
-type Tail = ThreadRows & { options: Message[]; lines?: Message[] };
 
 type Read = <R extends TailRead>(request: R) => Promise<TailReply<R>>;
 
@@ -59,16 +58,6 @@ function startReader(): Read {
   return read;
 }
 
-/** The newest `count` rows, chained as Store.thread() chains legacy rows; the oldest stays unchained unless all rows came back. */
-function chained(tail: Tail, count: number): Tail {
-  let previous: string | null | undefined = tail.messages.length < count ? null : undefined;
-  for (const message of tail.messages) {
-    if (message.parentId === undefined && previous !== undefined) message.parentId = previous;
-    previous = message.id;
-  }
-  return tail;
-}
-
 /** A first page with the shown lines it lacks. Its oldest saved row stays first: the next page is asked for from there. */
 export const openedOn = (page: Message[], lines: Message[] = []) => (lines.length ? [page[0]!, ...lines, ...page.slice(1)] : page);
 
@@ -77,7 +66,7 @@ export async function chatListPage(
   store: Pick<Store, "loaded">,
   threadId: string,
   limit: number,
-  offscreen?: { unread?: boolean; readAt?: number },
+  offscreen?: OffscreenChat,
   settle = workerPage,
   flat = false,
 ): Promise<{ messages: Message[]; hasMore: boolean } | null> {
@@ -85,17 +74,15 @@ export async function chatListPage(
   let tail: Tail;
   try {
     // one row past the page: offscreenLimit compares the first page row's parent with it
-    tail = await (reader ??= startReader())({ threadId, count: limit + 1, ...(!flat && { lines: true }) });
+    tail = await (reader ??= startReader())({ threadId, count: limit + 1, ...(!flat && { lines: true }), list: { offscreen } });
   } catch (error) {
     console.error("cold page read failed; the store answers", threadId, error);
     return null;
   }
   // a write during the read loaded the chat, and its newest rows may not be saved yet
-  if (store.loaded(threadId) || !tail.messages.length) return null;
-  const { messages, options, activeLeafId, lines } = chained(tail, limit + 1);
-  const rows = offscreen ? offscreenLimit(messages, limit, offscreen, activeLeafId || messages.at(-1)!.id, options) : limit;
-  const start = Math.max(0, messages.length - rows);
-  return { messages: start ? settle(openedOn(messages.slice(start), lines), threadId, activeLeafId) : messages, hasMore: start > 0 };
+  const { messages, activeLeafId, lines, hasMore = false } = tail;
+  if (store.loaded(threadId) || (!messages.length && !hasMore)) return null;
+  return { messages: hasMore ? settle(openedOn(messages, lines), threadId, activeLeafId) : messages, hasMore };
 }
 
 /** The page messagePage would send before `before`, or null when the store must answer (loaded, an unknown cursor, or the read failed). */
@@ -381,9 +368,9 @@ type SendIds = { cursor: number; ids: Map<string, string> };
 const sendIdReads = new Map<string, { ids: Promise<SendIds | null>; stale: boolean }>();
 let staleOnDelete: (() => void) | undefined;
 
-/** Reads an unloaded chat's sendIds on the reader, beside the scans Map's frame waits on. */
+/** Reads an unloaded chat's sendIds on the reader, beside the scans Map's frame waits on, while sent_lines is not whole: sentRow asks no one else after that. */
 export function coldSendIds(store: Pick<Store, "loaded">, threadId: string): void {
-  if (store.loaded(threadId) || sendIdReads.get(threadId)?.stale === false) return;
+  if (store.loaded(threadId) || sendIdReads.get(threadId)?.stale === false || !unfilledRows(messageDatabase(), "sent_lines")) return;
   // a deleted top row frees its rowid, and a row inserted there would sit behind the cursor
   staleOnDelete ??= onMessageChange((thread, _id, deleted) => {
     const read = sendIdReads.get(thread);
@@ -405,8 +392,16 @@ export function coldSendIds(store: Pick<Store, "loaded">, threadId: string): voi
   for (const older of sendIdReads.keys()) if (sendIdReads.size > 2) sendIdReads.delete(older);
 }
 
-/** The row a send was first accepted as: the store's when the chat is loaded, else by key from Map's sendId read and the rows stored since, else from the chat once it loads off the server thread. */
+const hasSendId = rowKind((row: Message) => row.sendId !== undefined);
+
+/** The row a send was first accepted as: the store's when the chat is loaded, else by key, until that index is built from the chat's sendIds and the rows stored since, else from the chat once it loads off the server thread. */
 export async function sentRow(store: Pick<Store, "adopt" | "loaded" | "messagesFor" | "row">, threadId: string, sendId: string): Promise<Message | undefined> {
+  if (!store.loaded(threadId)) {
+    // no clock or line bounds the search: a synced line can be stamped ahead, and a send goes again under a newer one
+    const stored = sentByKey(threadId, sendId);
+    if (stored !== undefined) return stored ?? undefined;
+    coldSendIds(store, threadId);
+  }
   const read = store.loaded(threadId) ? undefined : sendIdReads.get(threadId);
   const known = await read?.ids;
   if (known && !read!.stale && !store.loaded(threadId)) {
@@ -418,7 +413,7 @@ export async function sentRow(store: Pick<Store, "adopt" | "loaded" | "messagesF
     if (since.messages.length < 1024) return since.messages.find((message) => message.sendId === sendId);
   }
   if (!store.loaded(threadId)) await coldLoad(store, threadId);
-  return store.messagesFor(threadId).find((message) => message.sendId === sendId);
+  return pathRows(store.messagesFor(threadId), hasSendId).find((message) => message.sendId === sendId);
 }
 
 /** sendClock's newest stamp of an unloaded chat, read on the reader; undefined when the store holds the chat and answers itself. */
@@ -461,7 +456,7 @@ export function coldLoad(store: Pick<Store, "adopt" | "loaded">, threadId: strin
 
 const reads = new Map<string, Promise<ColdRead | undefined>>();
 
-type ColdRead = ThreadRows & { chars: number };
+type ColdRead = ThreadRows & { chars: number; newest?: number };
 
 /** One read of a chat's pages at a time, shared by a load and a look. */
 function readPages(store: Pick<Store, "loaded">, threadId: string): Promise<ColdRead | undefined> {
@@ -559,11 +554,14 @@ async function loadPages(store: Pick<Store, "loaded">, threadId: string): Promis
         if (tool.summary) tool.summary = shared(tool.summary);
         if (tool.detail?.input) tool.detail.input = shared(tool.detail.input);
       }
+      if (newest !== undefined) newest = Math.max(newest, stampOf(message));
       const index = messages.push(message) - 1;
       const was = at.get(message.id);
       if (was !== undefined) gone.set(was, index);
       at.set(message.id, index);
     };
+    let sorted = 0;
+    let newest: number | undefined = 0;
     const pages: Array<{ after: number; asked: number; length: number; chars: number; last: string }> = [];
     let cursor = 0;
     const rewind = (from: number) => {
@@ -575,6 +573,8 @@ async function loadPages(store: Pick<Store, "loaded">, threadId: string): Promis
         if (was < length) at.set(messages[was]!.id, was);
       }
       messages.length = length;
+      newest = undefined;
+      sorted = length;
       pages.length = from;
       chars = before;
       cursor = after;
@@ -599,6 +599,8 @@ async function loadPages(store: Pick<Store, "loaded">, threadId: string): Promis
           take(rowToMessage(row));
           chars += row.json.length;
         }
+        sortRows(messages, sorted);
+        sorted = messages.length;
         pages.push({ after: cursor, asked, length, chars: before, last: messages.at(-1)!.id });
         cursor = page.at(-1)!.cursor;
         // a page read ahead is already here, so let the server answer between pages
@@ -622,16 +624,23 @@ async function loadPages(store: Pick<Store, "loaded">, threadId: string): Promis
         changed.delete(message.id);
       }
     }
+    sortRows(messages, sorted);
     for (const id of changed) {
       const index = at.get(id);
       if (index === undefined) continue;
+      newest = undefined;
       const message = readMessage(threadId, id);
-      if (message) messages[index] = message;
-      else gone.set(index, index);
+      if (!message) {
+        gone.set(index, index);
+        continue;
+      }
+      messages[index] = message;
+      placed(messages, index);
     }
+    keepParents(messages, at);
     const activeLeafId = storedHead(threadId);
     if (activeLeafId === undefined) return;
-    return { messages: gone.size ? messages.filter((_, index) => !gone.has(index)) : messages, activeLeafId, chars };
+    return { messages: gone.size ? messages.filter((_, index) => !gone.has(index)) : messages, activeLeafId, chars, newest: gone.size ? undefined : newest };
   } finally {
     stop();
     // the reader holds its handle until the last page, so a load that stops early lets it go

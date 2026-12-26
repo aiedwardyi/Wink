@@ -190,7 +190,7 @@ function sendJson(res: ServerResponse, status: number, body: LiveSyncChallengeRe
   res.end(JSON.stringify(body));
 }
 
-function readTextBody(req: IncomingMessage, maxBytes: number): Promise<string | null> {
+export function readTextBody(req: IncomingMessage, maxBytes: number): Promise<string | null> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let size = 0;

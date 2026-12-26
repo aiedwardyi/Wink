@@ -1,9 +1,11 @@
 // SQLite message-store contract: per-mutation persistence, one-time legacy
 // import, deletion, and the LIKE search used by /api/search.
+import { once } from "node:events";
 import fs, { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { DatabaseSync, type SQLOutputValue, StatementSync } from "node:sqlite";
+import { Worker } from "node:worker_threads";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
@@ -64,6 +66,30 @@ describe("message-db", () => {
     const thread = readThread("t1", legacy("t1"));
     expect(thread.messages.map((m) => m.text)).toEqual(["hello, edited", "world"]);
     expect(thread.activeLeafId).toBe("m2");
+  });
+
+  it("waits for another holder of the file while it opens, and never on a save", async () => {
+    messageDatabase();
+    closeMessageDb();
+    const hold = (sql: string, ms: number) => new Worker(`
+      const { parentPort, workerData } = require("node:worker_threads");
+      const db = new (require("node:sqlite").DatabaseSync)(workerData);
+      db.exec(${JSON.stringify(sql)});
+      parentPort.postMessage("holds");
+      setTimeout(() => db.close(), ${ms});`, { eval: true, workerData: messageDbFile() });
+    const closing = hold("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE", 300);
+    const closed = once(closing, "exit");
+    await once(closing, "message");
+    insertMessage("t1", msg("m1", "hello"));
+    await closed;
+    const writing = hold("BEGIN IMMEDIATE", 1_500);
+    const wrote = once(writing, "exit");
+    await once(writing, "message");
+    const from = performance.now();
+    expect(() => insertMessage("t1", msg("m2", "world"))).toThrow(/locked/);
+    expect(performance.now() - from).toBeLessThan(1_000);
+    await wrote;
+    insertMessage("t1", msg("m2", "world"));
   });
 
   it("loads a chat in order without keeping a second array of raw rows", () => {

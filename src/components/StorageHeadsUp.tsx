@@ -5,6 +5,7 @@ import { BrushCleaning, HardDrive, X } from "lucide-react";
 import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { aiUpdateKey, winkUpdateKey } from "@/lib/ai-updates";
+import { afterFirstList } from "@/lib/first-list";
 import { followWinkUpdate, rememberUpdateRestart, remindFullDrive, startHeadsUpGap, useFirstChecks, useHeadsUpGap } from "@/lib/heads-up-gap";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -137,7 +138,7 @@ export function StorageHeadsUp({ aiChecked = true }: { aiChecked?: boolean }) {
     const load = async () => {
       const gen = ++generation.current;
       try {
-        const next = storageReportSchema.parse(await api("/api/storage"));
+        const next = storageReportSchema.parse(await afterFirstList(() => api("/api/storage")));
         if (!alive || gen !== generation.current) return;
         apply(next);
         if (next.measuring || next.cleaning || cleaningRef.current) schedule(POLL_MS);
@@ -251,7 +252,7 @@ export function StorageHeadsUp({ aiChecked = true }: { aiChecked?: boolean }) {
     setCleaning(true);
     const gen = ++generation.current;
     try {
-      const next = storageReportSchema.parse(await api("/api/storage/clean", { method: "POST" }));
+      const next = storageReportSchema.parse(await api("/api/storage/clean", { method: "POST", body: JSON.stringify({ at: last.current?.at }) }));
       answer?.("ok");
       if (gen !== generation.current) return;
       apply(next);

@@ -261,6 +261,10 @@ export function createPaneRuns(file) {
     },
     /** One bot's closed panes whose conversation can be opened again. */
     shelved: (botId) => closedRuns().filter((run) => run.botId === botId),
+    /** Runs with no open pane whose conversation can still be opened, so their folder has to stay. */
+    reopenable: () => [...runs.values()].filter((run) => !run.recovery?.replacement && (waiting.has(run.id)
+      || prior.has(run.id) && !resumeSessionReason(run)
+      || isClosed(run.id) && Date.now() - run.closedAt < CLOSED_MS && !resumeSessionReason(reopening(run)))),
     /** A deleted bot takes its closed panes along. */
     unshelve(botId) {
       const gone = closedRuns().filter((run) => run.botId === botId);
@@ -313,6 +317,8 @@ export function createPaneRuns(file) {
     },
     /** Every record a previous run left, whether its pane still runs in a worker host or not. */
     left: () => [...prior].map((id) => runs.get(id)).filter(Boolean),
+    /** Panes of a previous run that this start has not settled yet. */
+    unsettled: () => [...prior, ...waiting],
     live: (id) => runs.has(id) && !prior.has(id) && !waiting.has(id) && !isClosed(id),
     /** A kept pane is live again: its record follows the pane from here on. */
     adopted(id, generation) {

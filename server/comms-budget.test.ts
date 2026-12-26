@@ -286,7 +286,7 @@ describe("scheduled fires", () => {
       admit: (_botId, threadId) => admitPaneWake(store, threadId),
       wake: (_bot, threadId, admission) => {
         expect(admission).toEqual({ rootId: null });
-        wakes.push(roots.rootForStart(threadId, paneWakeStart(store.activePath(threadId))));
+        wakes.push(roots.rootForStart(threadId, paneWakeStart(store.activePathBack(threadId))));
       } });
     const note = async (text?: string) => {
       if (text) store.appendMessage(from.threadId, { role: "bot", kind: "note", text });

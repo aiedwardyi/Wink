@@ -744,7 +744,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
 
   for (const [order, home, laptop] of [["higher", "8d89407d-0000-4000-8000-000000000000", "8d98ea7a-0000-4000-8000-000000000000"],
     ["lower", "8d98ea7a-0000-4000-8000-000000000000", "8d89407d-0000-4000-8000-000000000000"]]) {
-    it(`keeps every PC on the main conversation when a stale PC's writer id sorts ${order}`, async () => {
+    it(`keeps a stale PC's edit above the main conversation on every PC when its writer id sorts ${order}`, async () => {
       const folder = temp();
       const a = pc(folder, "a", true, false, false, home);
       const b = pc(folder, "b");
@@ -754,7 +754,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
       await c.call("pull");
       await a.call("batch", { count: 50 });
       await a.call("flush");
-      const main = (await a.snapshot()).leaf;
+      const main = path(await a.snapshot()).slice(1);
       await c.call("branch", { id: base.id, text: "edited" });
       await c.call("batch", { count: 3 });
       const stale = (await c.snapshot()).rows.slice(1);
@@ -763,14 +763,13 @@ describe("store delta sync", { timeout: 60_000 }, () => {
       for (const peer of [a, b]) await peer.call("pull");
       for (const peer of [a, b, c]) {
         const snapshot = await peer.snapshot();
-        expect(tip(snapshot)).toBe(main);
-        expect(snapshot.rows.filter(isConflictNotice)).toHaveLength(peer === c ? 1 : 0);
-        expect(stale.every((row) => snapshot.rows.some((message) => message.id === row.id))).toBe(true);
+        expect(path(snapshot)).toEqual([stale[0]!.id, ...main, ...stale.slice(1).map((row) => row.id)]);
+        expect(snapshot.rows.filter(isConflictNotice)).toHaveLength(0);
         await peer.call("restart");
         await peer.call("poll");
-        expect(tip(await peer.snapshot())).toBe(main);
+        expect(path(await peer.snapshot())).toEqual(path(snapshot));
       }
-      expect(await b.call("head", { id: stale[0].id })).toBe(stale.at(-1)!.id);
+      expect(await b.call("head", { id: base.id })).toBe(base.id);
     });
   }
 
@@ -829,7 +828,9 @@ describe("store delta sync", { timeout: 60_000 }, () => {
   }
 
   it("R12 keeps resume state when another PC imports off-path rows", async () => {
-    const { a, c, main } = await behind();
+    const { a, c } = await behind();
+    const main = (await a.call<Message>("append", { role: "bot", text: "note", patch: { kind: "note" } })).id;
+    await a.call("flush");
     await a.call("continuity");
     const before = (await a.snapshot()).tasks.find((task) => task.threadId === "thread")!;
     await c.call("branch", { id: (await c.snapshot()).rows[0].id, text: "edited" });
@@ -928,6 +929,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
       }
       await c.call("pull");
       await a.call("batch", { count: 50 });
+      if (setup === "edit of a row both PCs had") await a.call("append", { role: "bot", text: "note", patch: { kind: "note" } });
       await a.call("flush");
       const main = (await a.snapshot()).leaf;
       if (setup === "4 user turns") await c.call("batch", { count: 4 });

@@ -4,6 +4,7 @@ import {
   cardQuestion, estimateContextTokens, nativeReplayBudget, replayUnits,
   type CompactionPlan, type PreparedModelContext, type ReplayUnit,
 } from "./context-compaction.ts";
+import { GLIMMER_CHAT_SHARE } from "./drivers/local-inject.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { attachmentLabels, inertMentions, linkedAnswerText, typedByHost } from "./replies.ts";
 import type { Message } from "./store.ts";
@@ -143,6 +144,8 @@ interface PackInput {
   driverKind: string;
   model: string;
   window: number;
+  /** Its window is small and it cannot look up what is left out. */
+  ownTools?: boolean;
   system: string;
   /** Rendered request with the record, notes, late folds and replay framing, before history. */
   request: string;
@@ -150,7 +153,8 @@ interface PackInput {
 }
 
 export function packHandoff(input: PackInput) {
-  const { plan, messages, excludeIds, current, driverKind, model } = input;
+  const { plan, messages, excludeIds, current, driverKind, model, ownTools } = input;
+  const window = ownTools ? Math.floor(input.window * GLIMMER_CHAT_SHARE) : input.window;
   if (!plan.needed && plan.status !== "fits") throw new Error("Missing handoff context");
   const units = plan.needed ? [...plan.old, ...plan.tail] : plan.units ?? [];
   const covered = plan.previous?.coveredIndex ?? -1;
@@ -252,9 +256,9 @@ export function packHandoff(input: PackInput) {
   // message envelopes and the current images that the driver can promote to native blocks.
   const claude = driverKind === "claudeAgent";
   const images = claude ? Math.min(20, input.request.match(/<attached-image\b/g)?.length ?? 0) : 0;
-  const overhead = Math.min(Math.floor(input.window / 10), claude ? 6_144 : 4_096) + images * 2_048;
+  const overhead = Math.min(Math.floor(window / 10), claude ? 6_144 : 4_096) + images * 2_048;
   const header = "[Wink conversation excerpts in order. Later user corrections take precedence.]";
-  const room = nativeReplayBudget(input.window) - overhead - tokens(input.system) - tokens(input.request) - tokens(header) - 32;
+  const room = nativeReplayBudget(window) - overhead - tokens(input.system) - tokens(input.request) - tokens(header) - 32;
   // Leave at least a lookup for the archive even under pressure from a draft or summary.
   const reportCost = reports.reduce((sum, row) => sum + row.cost, 0);
   const archiveReserve = Math.min(reportCost, LOOKUP_TOKENS, Math.max(0, room));
@@ -281,8 +285,9 @@ export function packHandoff(input: PackInput) {
   if (latest) keep(latest, left);
   const historyCost = history.reduce((sum, row) => row === latest ? sum : sum + row.cost, 0);
   const overflow = historyCost > left;
-  const reserved = overflow ? 0 : historyCost;
-  let compactionId: string | null = null;
+  const reserved = !overflow ? historyCost : ownTools ? Math.floor(left / 2) : 0;
+  // A cut summary still belongs to its session there, or every message would start another one.
+  let compactionId = (ownTools && plan.previous?.messageId) || null;
   if (plan.previous) {
     const spare = left - reserved;
     const summary = { ...plan.transcript[0]!, text: plan.transcript[0]!.text.replace("; everything after it follows verbatim.", ".") };

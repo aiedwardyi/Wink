@@ -41,7 +41,6 @@ import { addTeamBot, removeTeamBot } from "./team-bots.ts";
 import { removeTestData } from "../testing/test-home.ts";
 import { evalSlice, sliceBetween } from "../testing/source-slice.ts";
 import { activePeerTurn, resolveForumTurnAccess, sharedTurn } from "./guards.ts";
-import { createStartupTiming } from "../startup-timing.ts";
 import { stoppedReplies, type GroupTurn } from "../stopped-reply.ts";
 import type { RuntimeEvent } from "../contracts.ts";
 import { createWebReader, webReadRoute } from "../web-read.ts";
@@ -392,7 +391,7 @@ describe("a teammate's line in a shared bot group", () => {
     const actualClaimed = load("runClaimedGroupMemberTurn", {
       store, hostedTurnRefused, askById, cfg: {}, currentTurnEpoch: () => 0, laneKey: (id: string) => id, roomTurnInstruction: new Map(),
       roomTurnRoots: new Map(), roomTurnLines: new Map(), taskPacketForWrite: () => null, resolvedBotSelection: select, PANE_WAKE_PROMPT,
-      startupTiming: createStartupTiming({ write: () => {} }),
+      engineReady: async () => {},
       appendDispatchError: (_botId: string, thread: string, _wake: boolean, message: string, from?: Message["from"]) =>
         store.appendMessage(thread, { role: "bot", kind: "activity", ...(from ? { from } : {}), tool: { name: `error: ${message}`, ok: false } }),
     });
@@ -964,8 +963,8 @@ describe("a teammate's request under the host's setting for the bot", () => {
 
   it("keeps About You out of a chained turn that carries a teammate's ask and prior answer", () => {
     const aboutYou = (authority: string | undefined, chainAsk: unknown) => new Function(
-      "authority", "chainAsk", "aboutYouPrompt", "bot",
-      `const asked = ${runnerConst("asked")};\nreturn ${runnerConst("roomSystem").match(/\(\(typeof asked[\s\S]*?aboutYouPrompt\(bot\.id\)\)/)![0]};`,
+      "authority", "chainAsk", "aboutYouPrompt", "bot", "notesShare",
+      `const asked = ${runnerConst("asked")};\nreturn ${runnerConst("roomSystem").match(/\(\(typeof asked[\s\S]*?aboutYouPrompt\(bot\.id, notesShare\?\.facts\)\)/)![0]};`,
     )(authority, chainAsk, () => "owner-about-you", { id: wink });
     expect(aboutYou(undefined, undefined)).toBe("owner-about-you");
     expect(aboutYou(undefined, { answerId: "host-answer" })).toBe("owner-about-you");
@@ -1736,7 +1735,7 @@ describe("group post handoffs", () => {
       broadcast: noop, groupClears: () => ({}), groupPlans: () => [], viewTaskState: noop, roomReplies: new RoomReplies(store, noop), createOwnLines, groupSpeakers: new Map(), roomTurnLines: new Map(), turnCwdByThread: new Map(),
       settleRoomReply: noop, hostedRoomView: noop, liveBotChain: noop, localHelpers: () => [], roomAskDeps: () => ({ hostName: () => "Owner" }),
       guestStartedTurn: (botId: string) => guests.has(botId), roomChain, callerForumScope: () => "private",
-      rootForStart: () => null, roomSetupPending: () => false, noteTalked: noop, resumePaneWakes: noop, taskPacketForWrite: () => null,
+      rootForStart: () => null, roomSetupPending: () => false, noteTalked: noop, resumePaneWakes: noop, taskPacketForWrite: () => null, settleGroupRecovery: noop,
       seedTaskResumePacket: ({ messageId }: { messageId: string }) => ({ instructionId: messageId }), persistTaskPacket: noop,
       botHasActiveTurn: () => false, threadHasLiveTurn: () => false, takeStartingHold: () => noop,
       newId: randomUUID, roomLimits: { finish: noop, cancelThread: noop }, summaryBuild: { onSettled: noop }, restBack: { onSettled: noop }, paneWake: { settled: noop },

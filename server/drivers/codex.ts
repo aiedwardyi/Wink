@@ -401,7 +401,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     const listeners = new Set<RuntimeEventListener>();
     interface Turn {
       stop: (reason?: "sendNow") => void;
-      steer: (text: string, consumed?: (taken: boolean) => void, approval?: "ask" | "auto") => Promise<boolean>;
+      steer: (text: string, consumed?: (taken: boolean, afterReply?: boolean, unproven?: boolean) => void, approval?: "ask" | "auto") => Promise<boolean>;
       /** settle as a clean finish; settle's own stop retires the app-server */
       end?: () => void;
       turnId: string;
@@ -729,7 +729,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       const unread = new Set<{ id: string; text: string; accepted: boolean; taken: (read: boolean) => void }>();
       // an older Codex names no message it reads, not even the turn's first
       let namesReads = false;
-      const steer = async (text: string, consumed?: (taken: boolean) => void, approval?: "ask" | "auto"): Promise<boolean> => {
+      const steer = async (text: string, consumed?: (taken: boolean, afterReply?: boolean, unproven?: boolean) => void, approval?: "ask" | "auto"): Promise<boolean> => {
         if (approval === "ask" && turn.approval === "auto") return false;
         if (state.settled || abandoned || stopRequested || interrupting || asks.size || !nativeThreadId || !nativeTurnId) return false;
         if (voice) voiceSteers = (voiceSteers ?? 0) + 1;
@@ -739,7 +739,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           accepted: false,
           taken: (read: boolean) => {
             unread.delete(sent);
-            consumed?.(read);
+            if (read && !namesReads) consumed?.(true, undefined, true);
+            else consumed?.(read);
           },
         };
         unread.add(sent);

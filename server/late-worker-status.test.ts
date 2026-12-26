@@ -80,6 +80,15 @@ function walkedThreads(from: number, to: number): string[] {
     .map((row) => row.params[0]!))];
 }
 
+const permissions = readFileSync(join(root, "server", "worker-permissions.ts"), "utf8");
+/** Reads of a chat's helpers by the walk that does not pause. */
+function wholeWalks(threadId: string, from: number): number {
+  const line = permissions.slice(0, permissions.indexOf("steps.next()", permissions.indexOf("function permissionHistory("))).split("\n").length;
+  // SAFETY: main-sql-spy.ts writes one JSON record per line, a statement or a mark.
+  return readFileSync(spyLog, "utf8").trim().split("\n").map((row) => JSON.parse(row) as SpyRow)
+    .filter((row) => "sql" in row && row.t >= from && row.sql.includes("worker_step_rows") && row.params[0] === threadId && row.via?.includes(`worker-permissions.ts:${line}`)).length;
+}
+
 type Bots = { bots: Array<{ id: string; threadId: string; messages: Message[]; hasMore?: boolean; workerStatusLater?: boolean; workerPermissions?: Message[] }> };
 async function read<T>(path: string, headers: Record<string, string> = {}): Promise<T> {
   const res = await harnessFetch(`${base}${path}`, { headers });
@@ -111,6 +120,17 @@ beforeAll(async () => {
 afterAll(async () => {
   if (child) await waitForExit(child, { signal: "SIGTERM" });
 });
+
+it("lets other requests in while the open chat's helpers are read for the list", async () => {
+  const sent = Date.now();
+  const list = await read<Bots>("/api/bots?messages=100", { [OPEN_CHAT_HEADER]: chats.waiting, [WORKER_STATUS_HEADER]: "later" });
+  const waiting = list.bots.find((bot) => bot.id === chats.waiting)!;
+  expect(waiting.workerPermissions!.filter((row) => row.workerPermission === "open")).toHaveLength(2);
+  await read<Bots>("/api/bots?messages=200", { [OPEN_CHAT_HEADER]: chats.long, [WORKER_STATUS_HEADER]: "later" });
+  expect(walkedThreads(sent, Date.now())).toEqual(expect.arrayContaining([threads.long]));
+  expect(wholeWalks(threads.long, 0)).toBe(0);
+  expect(wholeWalks(threads.waiting, 0)).toBe(0);
+}, 60_000);
 
 describe("late worker status", () => {
   it("answers the first chat list without reading an offscreen chat's helpers, then gives the page what the whole list has", async () => {

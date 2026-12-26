@@ -71,7 +71,7 @@ for (const [name, channel, args] of [
   ["permOpenSettings", "perm:open-settings", ["mic"]],
   ["openEngineInstall", "engine:install", ["engine", true]],
   ["deviceWindow.open", "device-window:open", ["host", "device", "relay-host"]],
-  ["openPeerFile", "desktop:open-peer-file", ["host", "thread", "C:/a.docx"]],
+  ["openPeerFile", "desktop:open-peer-file", ["host", "thread", "C:/a.docx", "pc"]],
   ["openFile", "desktop:open-file", ["C:/a.html", undefined, new Uint8Array([1])]],
   ["saveFile", "desktop:save-file", ["C:/a.html", new Uint8Array([1])]],
   ["readMediaImage", "desktop:read-media-image", ["https://images.example.test/a.png"]],

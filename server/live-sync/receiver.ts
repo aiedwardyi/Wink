@@ -136,9 +136,12 @@ export interface LiveSyncReceiver {
   importedText(threadId: string, id: string): void;
   /** The chat's rows that waited show; false while some still wait. */
   landed(threadId: string): boolean;
+  deleted(threadId: string): void;
   stop(): Promise<void>;
   cursor(): string | null;
   state(): LiveSyncReceiverState;
+  /** The address the line runs on. */
+  url(): string;
 }
 
 interface ArrivedFrame {
@@ -937,6 +940,8 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
       keptThreads.delete(threadId);
       return true;
     },
+    deleted: (threadId) => emitPreviewClear(threadId, "branch"),
     state: () => currentState,
+    url: () => baseUrls[urlIndex]!.href,
   };
 }

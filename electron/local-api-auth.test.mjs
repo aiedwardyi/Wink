@@ -22,6 +22,8 @@ describe("app authorization", () => {
       { webContentsId: 13 }, { url: "http://127.0.0.1:8799/api/bots" },
       { url: "https://example.com/api/bots" }, { frame: { url: "https://example.com" } },
       { frame: null }, { url: `${origin}/assets/app.js` },
+      // A page in the side pane has the app's own origin once it is loaded.
+      { frame: { url: `${origin}/api/threads/t1/linked-file/page`, parent: { url: origin } } },
     ]) expect(auth.headers({ ...request, ...patch }, app).Authorization).toBeUndefined();
     expect(auth.headers(request, { ...app, getURL: () => "https://example.com" }).Authorization).toBeUndefined();
   });

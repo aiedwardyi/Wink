@@ -9,6 +9,7 @@ import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { botDraftId } from "@/lib/drafts";
 import { useI18n } from "@/lib/i18n";
+import { fresh, Kept, stale, type Answer } from "@/lib/kept";
 import { closePane } from "@/lib/verify-watch";
 import { useStoreDispatch } from "@/state/store";
 import { holdToOpen } from "./MessageMenu";
@@ -23,14 +24,20 @@ const LIST_POLL = 60_000;
 const RUN_POLL = 30_000;
 const COUNT_POLL = 300_000;
 
+/** at: when GitHub said it. here: the server has answered during this visit. */
+interface Got { prs: MapPrs | null; threadId?: string; at?: number; here?: boolean }
+const lists = new Kept<Got>();
+
 /** The open pull requests of the project the pane looks at: the last list at once, then GitHub's answer. Null without a GitHub project. */
-export function usePrs(base: string, threadId: string | undefined, worker: string, active: boolean, listed: boolean) {
-  const [got, setGot] = useState<{ prs: MapPrs | null; threadId?: string }>({ prs: null });
-  const left = Boolean(got.prs?.away) && got.threadId !== threadId;
+export function usePrs(base: string, threadId: string | undefined, worker: string, active: boolean, listed: boolean, project?: string | null) {
+  const key = [base, project, threadId, worker].join("\0");
+  const [got, setGot] = useState<Answer<Got>>(() => lists.get(key) ?? { shown: { prs: null } });
+  const left = Boolean(got.shown.prs?.away) && got.shown.threadId !== threadId;
   const [tries, setTries] = useState(0);
   const shown = useRef<string>(undefined);
   useEffect(() => {
     if (left) shown.current = undefined;
+    setGot(stale);
     if (!active) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -46,24 +53,34 @@ export function usePrs(base: string, threadId: string | undefined, worker: strin
         if (shown.current !== worker) {
           const last = await ask(true);
           if (controller.signal.aborted) return;
+          const first = shown.current === undefined;
           shown.current = worker;
           // The saved list has no minutes: the same project's list on screen is the better one.
-          setGot(old => ({ threadId, prs: last && old.prs?.url === last.url ? { ...old.prs, away: last.away } : last }));
+          setGot(({ shown: old }) => ({ shown: first && !last ? old : { ...old, threadId, here: true, prs: last && old.prs?.url === last.url ? { ...old.prs, away: last.away } : last } }));
           if (hidden()) { asking = false; return; }
         }
         const data = await ask();
         if (controller.signal.aborted) return;
-        setGot({ threadId, prs: data });
-        if (listed && data?.rows.some(row => row.run)) wait = RUN_POLL;
-      } catch { /* the list on screen stays */ }
+        const next: Got = { threadId, prs: data, at: data?.failed ?? Date.now(), here: true };
+        if (data) lists.set(key, { ...next, here: false });
+        else lists.delete(key);
+        setGot(data?.failed ? { shown: next } : fresh(next));
+        if (!data) wait = COUNT_POLL;
+        else if (listed && data.rows.some(row => row.run)) wait = RUN_POLL;
+      } catch {
+        // The list on screen stays and says how old it is.
+        if (!controller.signal.aborted) setGot(({ shown: old }) => ({ shown: old.prs && old.at ? { ...old, prs: { ...old.prs, failed: old.at } } : old }));
+      }
       asking = false;
       if (!controller.signal.aborted) timer = setTimeout(read, wait);
     };
+    const back = () => { if (hidden()) setGot(stale); else void read(); };
     void read();
-    document.addEventListener("visibilitychange", read);
-    return () => { controller.abort(); clearTimeout(timer); document.removeEventListener("visibilitychange", read); };
-  }, [base, threadId, worker, active, listed, tries]);
-  return { prs: left ? null : got.prs, retry: () => setTries(tries + 1) };
+    document.addEventListener("visibilitychange", back);
+    return () => { controller.abort(); clearTimeout(timer); document.removeEventListener("visibilitychange", back); };
+  }, [base, threadId, worker, active, listed, tries, key]);
+  const list: Answer<MapPrs> | null = left || !got.shown.prs ? null : { shown: got.shown.prs, confirmed: got.confirmed?.prs ?? undefined };
+  return { list, here: got.shown.here, retry: () => setTries(tries + 1) };
 }
 
 /** "5 min ago", "2 hours ago", "40 days ago": always days, never weeks. */
@@ -107,7 +124,7 @@ function RunRing({ run, state, url }: { run: MapPrRun; state?: MapPrChecks["stat
   return <a className="pr-ring" data-ci={state} href={url} target="_blank" rel="noopener noreferrer" tabIndex={-1} aria-label={words} data-tooltip={words}>{ring}<b>{t("usage.limits.compactM", { minutes })}</b></a>;
 }
 
-function Rows({ prs, chat }: { prs: MapPrs; chat: PrChat }) {
+function Rows({ list: { shown: prs, confirmed }, chat }: { list: Answer<MapPrs>; chat: PrChat }) {
   const { t } = useI18n();
   const dispatch = useStoreDispatch();
   const [asked, setAsked] = useState<number | null>(null);
@@ -120,9 +137,11 @@ function Rows({ prs, chat }: { prs: MapPrs; chat: PrChat }) {
     document.addEventListener("pointerdown", away);
     return () => document.removeEventListener("pointerdown", away);
   }, [held]);
-  const audit = ({ number, title, red }: MapPrRow, url: string) => {
+  const audit = ({ number }: MapPrRow, url: string) => {
+    const row = confirmed?.rows.find(each => each.number === number);
     // A double press asks once: the button rests until the mouse or the keyboard leaves it.
-    if (asked === number) return;
+    if (!row || asked === number) return;
+    const { title, red } = row;
     setAsked(number);
     setHeld(null);
     const text = auditPrompt(t("code.prs.auditSay"), { number, title, url, red: red?.join(", ") });
@@ -130,7 +149,7 @@ function Rows({ prs, chat }: { prs: MapPrs; chat: PrChat }) {
     if (chat.phone) closePane();
   };
   return (
-    <ul ref={list} className="pr-rows">
+    <ul ref={list} className="pr-rows" inert={!confirmed || undefined}>
       {prs.rows.map(row => {
         const { checks, run } = row;
         const Icon = row.draft ? GitPullRequestDraft : GitPullRequest;
@@ -157,8 +176,9 @@ export function PrSwitch({ total, page, onPage, slot }: { total: number; page: C
   return slot ? createPortal(<span className="pr-switch">{bar}</span>, slot) : <div className="pr-switch-row">{bar}</div>;
 }
 
-export function PrPage({ prs, chat, onRetry }: { prs: MapPrs; chat: PrChat; onRetry: () => void }) {
+export function PrPage({ list, chat, onRetry }: { list: Answer<MapPrs>; chat: PrChat; onRetry: () => void }) {
   const { t } = useI18n();
+  const prs = list.shown;
   return (
     <>
       <header className="code-bar pr-bar">
@@ -170,7 +190,7 @@ export function PrPage({ prs, chat, onRetry }: { prs: MapPrs; chat: PrChat; onRe
       </header>
       <div className="code-stream pr-page">
         {prs.failed && <p className="pr-old" role="status">{t("code.prs.offline", { when: lastText(prs.failed, t) })} <button type="button" onClick={onRetry}>{t("code.retry")}</button></p>}
-        {prs.rows.length ? <div className="pr-card"><Rows prs={prs} chat={chat} /></div> : <p className="code-empty">{t("code.prs.none")}</p>}
+        {prs.rows.length ? <div className="pr-card"><Rows list={list} chat={chat} /></div> : <p className="code-empty">{t("code.prs.none")}</p>}
         {prs.total > prs.rows.length && <p className="pr-more"><a href={`${prs.url}/pulls`} target="_blank" rel="noopener noreferrer">{t("code.prs.all", { count: prs.total })}</a></p>}
       </div>
     </>

@@ -62,33 +62,23 @@ describe("cleanup copy", () => {
   it.each(["en", "ko"] as const)("shows a practice night the same line as would in %s", async (locale) => {
     applyLocale(locale);
     const rest = { goAheads: 116, choices: 255, notes: 1, back: 1, beforeBytes: 88_000, afterBytes: 49_000, items: [{ text: "Sidebar width: 240 px", back: false }] };
-    const dream = { mode: "dry" as const, notes: { state: "checked" as const, items: [] }, asks: { threads: 0, skipped: 0, unchecked: 0, items: [] }, rest, runUntil: run.at, dropUntil: run.at };
+    const dream = { mode: "dry" as const, asks: { threads: 0, skipped: 0, unchecked: 0, items: [] }, rest, runUntil: run.at, dropUntil: run.at };
     await mount(createElement(MemoryCleanRow, { run: { ...run, dream }, onUndo: vi.fn() }));
     expect(host.textContent).toContain(locale === "en"
       ? "116 old go-aheads, 255 small choices and 1 small note would no longer load (86 to 48 KB). Nothing deleted. 1 that rested would load again."
       : "이제 불러오지 않을 예정이에요: 지난 승인 116개, 작은 선택 255개, 작은 메모 1개 (86KB에서 48KB로). 지운 것은 없어요. 쉬던 1개는 다시 불러올 예정이에요.");
-    expect(host.textContent).not.toMatch(/Would move 0|메모 0개/);
+    expect(host.textContent).not.toMatch(/Would close 0|할 일 0개/);
     expect(host.querySelectorAll("button")).toHaveLength(1);
     await act(async () => host.querySelector("button")!.click());
     expect(host.textContent).toContain("Sidebar width: 240 px");
   });
   it("keeps the details open to a dry run whose to-do checks did not finish", async () => {
-    const dream = { mode: "dry" as const, notes: { state: "checked" as const, items: [] }, asks: { threads: 2, skipped: 1, unchecked: 2, items: [] }, runUntil: run.at, dropUntil: run.at };
+    const dream = { mode: "dry" as const, asks: { threads: 2, skipped: 1, unchecked: 2, items: [] }, runUntil: run.at, dropUntil: run.at };
     await mount(createElement(MemoryCleanRow, { run: { ...run, dream }, onUndo: vi.fn() }));
-    expect(host.textContent).not.toContain("Nothing to move or close");
+    expect(host.textContent).not.toContain("Nothing to close");
     await act(async () => host.querySelector("button")!.click());
     expect(host.textContent).toContain("1 busy chats not checked.");
     expect(host.textContent).toContain("2 to-dos' PRs not checked yet.");
-  });
-  it.each(["en", "ko"] as const)("names the judge that is out and when its usage resets in %s", async (locale) => {
-    applyLocale(locale);
-    const dream = { mode: "dry" as const, notes: { state: "no-model" as const, items: [], reason: { judge: "gemini" as const, why: "usage" as const, until: new Date(2026, 11, 3, 16).getTime() } }, asks: { threads: 0, skipped: 0, unchecked: 0, items: [] }, runUntil: run.at, dropUntil: run.at };
-    await mount(createElement(MemoryCleanRow, { run: { ...run, dream }, onUndo: vi.fn() }));
-    expect(host.textContent).toContain(locale === "en" ? "Notes not checked: Gemini is out of usage until Dec 3." : "메모를 확인하지 못했어요: Gemini 사용량이 12월 3일까지 소진됐어요.");
-    await act(async () => root.render(createElement(MemoryCleanRow, { run: { ...run, dream: { ...dream, notes: { ...dream.notes, reason: { judge: "gemini" as const, why: "signed-out" as const } } } }, onUndo: vi.fn() })));
-    expect(host.textContent).toContain(locale === "en" ? "Notes not checked: Gemini is signed out." : "메모를 확인하지 못했어요: Gemini에서 로그아웃됐어요.");
-    await act(async () => root.render(createElement(MemoryCleanRow, { run: { ...run, dream: { ...dream, notes: { ...dream.notes, reason: { judge: "claude" as const, why: "usage" as const, until: new Date(2026, 11, 1, 9).getTime() } } } }, onUndo: vi.fn() })));
-    expect(host.textContent).toContain(locale === "en" ? "Notes not checked: Claude is out of usage until Dec 1." : "메모를 확인하지 못했어요: Claude 사용량이 12월 1일까지 소진됐어요.");
   });
   it("omits zero-count details", async () => {
     await mount(createElement(MemoryCleanRow, { run: { ...run, merged: 0, replaced: 0 }, onUndo: vi.fn() }));

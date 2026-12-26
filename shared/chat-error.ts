@@ -66,6 +66,7 @@ export function classifyChatError(line: string): ChatError {
   const stopped = /^no activity for (\d+) minutes\s*[-\u2014]\s*the turn was stopped$/.exec(reason);
   if (stopped) return { kind: "known", key: "errors.stopped", vars: { minutes: stopped[1] } };
   if (/^(?:provider|model) instance .*unavailable|model is unavailable|no working engine supports/.test(reason)) return { kind: "known", key: "errors.model" };
+  if (reason === "Jennova is not running on this PC") return { kind: "known", key: "errors.model", raw: reason };
   if (/^connected apps are unavailable/.test(reason)) return { kind: "known", key: "errors.apps" };
   if (reason === "This account is signed out. Sign in again, then send your message.") return { kind: "known", key: "errors.signedOut" };
   if (reason === "Google did not accept the saved Gemini API key.") return { kind: "known", key: "errors.geminiKeyRejected" };

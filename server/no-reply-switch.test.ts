@@ -35,7 +35,7 @@ function routes(deps = {}) {
     routines: { activeRunForBot: () => routine ? { id: "r1", threadId: bot.threadId } : null, cancelRun },
     botHasActiveTurn: () => Boolean(bot.busy),
     turnStartClaims: new Map(), dispatchedAt: () => undefined,
-    taskResumes: { forgetThread: vi.fn() },
+    taskResumes: { forgetThread: vi.fn() }, noteTalked: vi.fn(),
     broadcast: vi.fn(), bumpTurnEpoch: () => 1, markThreadInterrupted: vi.fn(), flushInterruptedTask: vi.fn(),
     closeOpenApprovals: vi.fn(), releaseInterruptedBot: release,
     startTurn, resolveReplyTarget: vi.fn(),
@@ -308,6 +308,13 @@ describe("no reply switch acknowledgement", () => {
     expect(store.activeLeaf(bot.threadId)).toBe(source.id);
     expect(startTurn).not.toHaveBeenCalled();
     expect((await request("edit", { text: "ordinary edit" }, source.id)).status).toBe(202);
+  });
+
+  it("reruns the typed line when a line was said on a call after it", async () => {
+    const source = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "hello" });
+    store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "Hm", call: { id: "c-0123456789ab" } });
+    heldUntil = 0;
+    expect((await stopThenRerun(source)).rerun?.status).toBe(202);
   });
 
   it("cannot reuse a settled switch after another save of the same pick", async () => {

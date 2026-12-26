@@ -58,7 +58,9 @@ const newRoom = async (name: string, memberIds: string[], hosted = false): Promi
 const post = async (groupId: string, text: string) => expect((await api("POST", "/api/groups/" + groupId + "/messages", { text })).status).toBe(202);
 const hold = async (groupId: string, name: string, bot: string, words = "work on the video") => {
   await post(groupId, "@" + bot + " hold:" + name + " " + words);
-  await poll(() => turns(name).length).toBe(1);
+  // the last thing a held turn writes, after its prompt
+  await poll(() => existsSync(join(holds, name + ".argv"))).toBe(true);
+  expect(turns(name)).toHaveLength(1);
 };
 const servers = (name: string) => {
   const { argv } = JSON.parse(readFileSync(join(holds, name + ".argv"), "utf8"));

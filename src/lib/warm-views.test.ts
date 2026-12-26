@@ -40,6 +40,22 @@ it("warms each screen in its own idle slot in a window without the desktop bridg
   expect(loads.every((load) => load.mock.calls.length === 1)).toBe(true);
 });
 
+it("warms the pane's own tools too", async () => {
+  const tools = vi.fn(async () => {});
+  vi.doMock("@/components/ShowPane", () => ({ warmPaneTools: tools }));
+  const slots: (() => void)[] = [];
+  vi.stubGlobal("requestIdleCallback", (run: () => void) => slots.push(run));
+  try {
+    warmViews([settings], []);
+    await vi.waitFor(() => {
+      slots.shift()?.();
+      expect(tools).toHaveBeenCalledTimes(1);
+    }, { timeout: 10_000, interval: 1 });
+  } finally {
+    vi.doUnmock("@/components/ShowPane");
+  }
+});
+
 it("stops before the next slot once cancelled", () => {
   const slots: (() => void)[] = [];
   vi.stubGlobal("requestIdleCallback", (run: () => void) => { slots.push(run); return 42; });

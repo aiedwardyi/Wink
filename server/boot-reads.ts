@@ -5,7 +5,7 @@ import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 
 import { MAILBOX_RECEIPT_LIMIT, MAILBOX_RECEIPT_WINDOW_MS, type ReceiptRow } from "./mailbox-receipts.ts";
-import { activePathIdsOn, buildOptionalIndexes, fillWorkerSteps, missingIndexes, notesBackOn, quickAsksOn, readUnfilledSteps, storedHeadOn, storedPathOn, unfilledStepChats } from "./message-db.ts";
+import { activePathIdsOn, buildOptionalIndexes, fillRowLists, fillWorkerSteps, missingIndexes, notesBackOn, quickAsksOn, readUnfilledSteps, ROW_LISTS, saveJumps, storedHeadOn, storedPathOn, unfilledRows, unfilledStepChats, unreadJumpsOn, type ChatJumps } from "./message-db.ts";
 import { bootPaneWakes, endsNoteWindow, isWakeNote, type PaneWakeChat } from "./pane-wake.ts";
 import type { Message } from "./store.ts";
 import { reportNotes } from "./unlanded.ts";
@@ -224,7 +224,7 @@ export function findBootRows(input: BootReadInput): BootRows {
   }
 }
 
-/** Reads what building the missing indexes and copying the worker steps will read, so the thread that serves the app finds it in the system's cache; false when neither is due. */
+/** Reads what building the missing indexes, copying the worker steps and noting the older rows will read, so the thread that serves the app finds it in the system's cache; false when neither is due. */
 export function readForMissingIndexes(dataDir: string): boolean {
   const file = join(dataDir, "messages.db");
   if (!existsSync(file)) return false;
@@ -232,13 +232,27 @@ export function readForMissingIndexes(dataDir: string): boolean {
   try {
     const missing = missingIndexes(db);
     const unfilled = unfilledStepChats(db);
-    if (!missing.length && !unfilled.length) return false;
+    const wanted = missing.map(({ where }) => where);
+    for (const list of ["sent_lines", "ask_rows"] as const) if (unfilledRows(db, list)) wanted.push(ROW_LISTS[list].where);
+    if (!wanted.length && !unfilled.length) return false;
     // short statements: the app cannot quit while one runs
-    const reads = missing.map(({ where }) => db.prepare(`SELECT COUNT(*) FROM messages NOT INDEXED WHERE rowid > ? AND rowid <= ? AND ${where}`));
+    const reads = wanted.map((where) => db.prepare(`SELECT COUNT(*) FROM messages NOT INDEXED WHERE rowid > ? AND rowid <= ? AND ${where}`));
     const last = Number(db.prepare("SELECT MAX(rowid) AS last FROM messages").get()!.last);
     for (let from = 0; from < last; from += INDEX_READ_ROWS) for (const read of reads) read.get(from, from + INDEX_READ_ROWS);
     for (const threadId of unfilled) readUnfilledSteps(db, threadId);
     return true;
+  } finally {
+    db.close();
+  }
+}
+
+/** Where chats older than worker_steps branch, for saveJumps. */
+export function readUnreadJumps(dataDir: string): ChatJumps[] {
+  const file = join(dataDir, "messages.db");
+  if (!existsSync(file)) return [];
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    return unreadJumpsOn(db);
   } finally {
     db.close();
   }
@@ -279,7 +293,7 @@ function runWorker(input: BootReadInput): Promise<void> {
       if (!reply.rows) console.warn("boot reads failed; this run recovers no boot rows", reply.error);
       settle(reply.rows ?? EMPTY);
       // The worker sends a second message only when there is a fill to finish.
-      worker.once("message", () => resolve(buildOptionalIndexes().then(fillWorkerSteps)));
+      worker.once("message", ({ jumps }: { jumps: ChatJumps[] }) => resolve(buildOptionalIndexes().then(fillWorkerSteps).then(() => saveJumps(jumps)).then(fillRowLists)));
     });
     worker.once("error", reject);
     worker.once("exit", () => answered ? resolve() : reject(new Error("the boot reads stopped before they finished")));

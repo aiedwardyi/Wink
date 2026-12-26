@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 
+import { afterFirstList } from "@/lib/first-list";
 import { api } from "@/state/store";
 
 export const CATCHING_UP_POLL_MS = 2_000;
@@ -18,7 +19,7 @@ export function useCatchingUp(threadId: string | null): boolean {
       if (asking) return;
       asking = true;
       clearTimeout(timer);
-      api(`/api/catching-up/${encodeURIComponent(threadId)}`)
+      afterFirstList(() => api(`/api/catching-up/${encodeURIComponent(threadId)}`))
         .then((body: { catchingUp: boolean | null }) => {
           if (!live || again) return;
           setCatchingUp(body.catchingUp === true);

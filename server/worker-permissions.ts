@@ -1,6 +1,9 @@
-import { parseWorkerLaunch, workerProjection, WORKER_STATUS_LIMIT } from "../src/lib/worker-runs.ts";
+import { setImmediate } from "node:timers/promises";
+
+import { parseWorkerLaunch, projectionSteps, workerRuns, WORKER_STATUS_LIMIT, type WorkerRun } from "../src/lib/worker-runs.ts";
+import { finishedWorker } from "../src/lib/worker-state.ts";
 import { parsePaneNote } from "../shared/pane-note.ts";
-import { messageDatabase, missingIndexes, onMessageChange, rowCursor, rowsVersion, rowToMessage, stepParent, storedHead, workerReportFilter, workerTurnEndFilter } from "./message-db.ts";
+import { activePathBack, launchPane, messageDatabase, missingIndexes, onMessageChange, openLaunchChats, readMessage, rowCursor, rowsVersion, rowToMessage, stepParent, storedHead, stretchesUp, workerReportFilter, workerTurnEndFilter } from "./message-db.ts";
 import type { Message } from "./store.ts";
 
 type PermissionHistory = { snapshot: Message[]; settled: ReadonlySet<string> };
@@ -28,6 +31,7 @@ const ANSWER_CHATS = 128;
 const ANSWER_CHARS = 8_000_000;
 const ANSWER_EDITS = 64;
 const HISTORY_PAGE = 64;
+const JUMP_PAGE = 8;
 const PROTECTED_CHARS = 32_000_000;
 const EXPENSIVE_STEPS = 2_048;
 let admissions = 0;
@@ -117,17 +121,19 @@ function keptOf(threadId: string, walking = false): Kept | undefined {
   return held;
 }
 
-/** Reuse a descending page until a parent jumps above it or past its last row. */
-function newestAt<T extends { position: number }>(read: (cursor: number) => T[]) {
+/** Reuse a descending page until a parent jumps above it or past its last row. A page after a jump starts small: the next jump may leave it at once. */
+function newestAt<T extends { position: number }>(read: (cursor: number, count: number) => T[]) {
   let page: T[] = [];
+  let count = 0;
   let upper = -1;
   let index = 0;
   return (cursor: number): T | undefined => {
     if (cursor <= upper) {
       while (index < page.length && page[index]!.position > cursor) index++;
     }
-    if (cursor > upper || (index === page.length && page.length === HISTORY_PAGE)) {
-      page = read(cursor);
+    if (cursor > upper || (index === page.length && page.length === count)) {
+      count = cursor > upper ? JUMP_PAGE : Math.min(count * 2, HISTORY_PAGE);
+      page = read(cursor, count);
       index = 0;
     }
     upper = cursor;
@@ -143,17 +149,17 @@ function* workerHistory(threadId: string, leaf: string, mode: "permissions" | "r
     (unfilled ? `SELECT s.position, m.json, ${stepParent("m.json")} AS parentId, p.rowid AS parent FROM worker_steps s CROSS JOIN messages m ON m.rowid = s.position AND m.thread_id = s.thread_id ` +
       "LEFT JOIN messages p ON p.thread_id = s.thread_id AND p.id = json_extract(m.json, '$.parentId') "
       : "SELECT position, json, parent AS parentId, parent_position AS parent FROM worker_step_rows s ") +
-    `WHERE s.thread_id = ? AND s.position <= ? ORDER BY s.position DESC LIMIT ${HISTORY_PAGE}`,
+    `WHERE s.thread_id = ? AND s.position <= ? ORDER BY s.position DESC LIMIT ?`,
   );
   const report = db.prepare(
     "SELECT rowid AS position, id, json, json_extract(json, '$.workerSessionId') AS session, " +
     "coalesce(json_extract(json, '$.roomWorker.botId'), json_extract(json, '$.from.botId')) AS owner, at FROM messages INDEXED BY messages_worker_reports " +
-    `WHERE thread_id = ? AND rowid <= ? AND rowid > ? AND ${workerReportFilter} ORDER BY rowid DESC LIMIT ${HISTORY_PAGE}`,
+    `WHERE thread_id = ? AND rowid <= ? AND rowid > ? AND ${workerReportFilter} ORDER BY rowid DESC LIMIT ?`,
   );
   // SAFETY: Step positions are rowids. A missing parent's is NULL, and stepParent names it.
-  const stepAt = newestAt(cursor => step.all(threadId, cursor) as Array<{ position: number; json: string | null; parentId: string | null; parent: number | null }>);
+  const stepAt = newestAt((cursor, count) => step.all(threadId, cursor, count) as Array<{ position: number; json: string | null; parentId: string | null; parent: number | null }>);
   // SAFETY: The report index selects stored notes with a session ID.
-  const reportAt = newestAt(cursor => report.all(threadId, cursor, 0) as Array<{ position: number; id: string; json: string; session: string; owner: string | null; at: number }>);
+  const reportAt = newestAt((cursor, count) => report.all(threadId, cursor, 0, count) as Array<{ position: number; id: string; json: string; session: string; owner: string | null; at: number }>);
   const held = keptOf(threadId, true);
   const top = rowCursor(threadId, leaf);
   const stretchAt = (cursor: number): Stretch => {
@@ -208,7 +214,7 @@ function* workerHistory(threadId: string, leaf: string, mode: "permissions" | "r
     }
     if (!stretch.step || seen.has(stretch.step)) break;
     seen.add(stretch.step);
-    yield stretch.event;
+    if (!sessionId || stretch.event?.kind !== "launch" || stretch.event.text?.includes(sessionId)) yield stretch.event;
     cursor = stretch.next;
     if (stretch.missing) missing?.(stretch.missing);
   }
@@ -225,6 +231,99 @@ export function paneLaunch(threadId: string, leaf: string | null, sessionId: str
   for (const message of workerHistory(threadId, leaf, "queued", sessionId)) {
     if (message?.kind === "launch" && parseWorkerLaunch(message).sessionId === sessionId) return message;
   }
+}
+
+/** The newest launch of a pane, on whatever branch. */
+export function newestLaunch(threadId: string, sessionId: string): Message | undefined {
+  const row = messageDatabase().prepare(`SELECT json FROM worker_step_rows INDEXED BY worker_step_rows_pane WHERE thread_id = ? AND ${launchPane} = ? AND json IS NOT NULL AND instr(json, ?) ORDER BY position DESC LIMIT 1`)
+    .get(threadId, sessionId.slice(0, 8), `\\nSession: ${sessionId}`);
+  return row && rowToMessage({ json: String(row.json) });
+}
+
+/** Launch rows of panes still open in one chat, or in every chat. */
+export function openLaunches(threadId?: string) {
+  if (threadId !== undefined && !openLaunchChats().has(threadId)) return [];
+  const rows = messageDatabase().prepare("SELECT s.thread_id, s.json FROM open_launches o CROSS JOIN worker_step_rows s ON s.thread_id = o.thread_id AND s.position = o.position" +
+    (threadId === undefined ? "" : " WHERE o.thread_id = ? ORDER BY o.position"))
+    .all(...(threadId === undefined ? [] : [threadId]));
+  return rows.map((row) => ({ threadId: String(row.thread_id), message: rowToMessage({ json: String(row.json) }) }));
+}
+
+/** Which of these places in a chat sit on the path up from `leaf`, in its order. Only steps that do not follow the row before them are read, from the first place on. */
+function placesOnPath(threadId: string, leaf: string, places: readonly number[], from = Math.min(...places)): number[] {
+  const newest = places.toSorted((a, b) => b - a);
+  const found = new Set<number>();
+  for (const { top, bottom } of stretchesUp(threadId, leaf, from)) for (const place of newest) if (place <= top && place >= bottom) found.add(place);
+  // A synced row can be stored before its parent, so the path may come back up from below the first place.
+  return from && found.size < places.length ? placesOnPath(threadId, leaf, places, 0) : [...found].reverse();
+}
+
+/** The rows of the path up from `leaf` that belong to one pane, all its last run can depend on. `since`: when the pane opened, if known. */
+export function paneRows(threadId: string, leaf: string | null, sessionId: string, since?: number): Message[] {
+  if (!leaf) return [];
+  const db = messageDatabase();
+  if (db.prepare("SELECT 1 FROM worker_steps_unfilled WHERE thread_id = ?").get(threadId)) return [...activePathBack(threadId, leaf) ?? []].reverse();
+  const pane = sessionId.slice(0, 8);
+  const rows = db.prepare(`SELECT position, json FROM worker_step_rows INDEXED BY worker_step_rows_pane WHERE thread_id = ? AND ${launchPane} = ? AND json IS NOT NULL ORDER BY position`).all(threadId, pane);
+  const opened = since === undefined ? 0 : db.prepare("SELECT MIN(rowid) AS position FROM messages INDEXED BY messages_thread_at WHERE thread_id = ? AND at >= ?").get(threadId, since)!.position;
+  const first = Math.min(Number(opened ?? Infinity), Number(rows[0]?.position ?? Infinity));
+  if (first === Infinity) return [];
+  const prefix = `[pane ${pane}]`;
+  const indexed = missingIndexes(db).some(({ name }) => name === "messages_note") ? "" : "INDEXED BY messages_note";
+  rows.push(...db.prepare(`SELECT rowid AS position, json FROM messages ${indexed} WHERE thread_id = ? AND kind = 'note' AND rowid >= ? AND substr(text, 1, ?) = ?`).all(threadId, first, prefix.length, prefix));
+  if (!rows.length) return [];
+  const stored = new Map(rows.map((row) => [Number(row.position), String(row.json)]));
+  return placesOnPath(threadId, leaf, [...stored.keys()]).map((place) => rowToMessage({ json: stored.get(place)! }));
+}
+
+const SWEEP_ROWS = 256;
+const SWEEP_PANES = 64;
+
+/** The newest launch of each session that runs, or whose helper the chat's rows still show at work or waiting, found a few rows at a time. */
+export async function* unfinishedLaunches(threadId: string, runs: (sessionId: string) => boolean): AsyncGenerator<Message> {
+  const panes = new Map<string, Map<number, Message>>();
+  for (const source of [
+    "SELECT position, json FROM worker_step_rows WHERE thread_id = ? AND position > ? AND json IS NOT NULL ORDER BY position",
+    `SELECT rowid AS position, json FROM messages INDEXED BY messages_worker_reports WHERE thread_id = ? AND rowid > ? AND ${workerReportFilter} ORDER BY rowid`,
+  ]) {
+    const page = messageDatabase().prepare(`${source} LIMIT ${SWEEP_ROWS}`);
+    for (let rows = page.all(threadId, 0); rows.length; rows = page.all(threadId, rows.at(-1)!.position!)) {
+      for (const { position, json } of rows) {
+        const message = rowToMessage({ json: String(json) });
+        const pane = message.kind === "launch" ? parseWorkerLaunch(message).pane8 : parsePaneNote(message.text ?? "").pane8;
+        if (!pane) continue;
+        const held = panes.get(pane);
+        if (held) held.set(Number(position), message);
+        else panes.set(pane, new Map([[Number(position), message]]));
+      }
+      await setImmediate();
+    }
+  }
+  let read = 0;
+  for (const held of panes.values()) {
+    const rows = [...held].sort(([a], [b]) => a - b).map(([, message]) => message);
+    const newest = new Map<string, WorkerRun>();
+    for (const run of workerRuns(rows)) {
+      if (run.sessionId && (newest.get(run.sessionId)?.latest.at ?? -1) <= run.latest.at) newest.set(run.sessionId, run);
+    }
+    const launches = new Map<string, string>();
+    for (const row of rows) {
+      const session = row.kind === "launch" && parseWorkerLaunch(row).sessionId;
+      if (session && (runs(session) || !finishedWorker(newest.get(session)?.state ?? "ended"))) launches.set(session, row.id);
+    }
+    for (const id of launches.values()) {
+      const launch = readMessage(threadId, id);
+      if (launch) yield launch;
+    }
+    if (++read % SWEEP_PANES === 0) await setImmediate();
+  }
+}
+
+/** Launches an older version wrote after this one had read the chat, a few at a time. */
+export function unmarkedLaunches() {
+  return messageDatabase().prepare("SELECT u.thread_id, u.position, s.json FROM unmarked_launches u LEFT JOIN worker_step_rows s ON s.thread_id = u.thread_id AND s.position = u.position " +
+    `WHERE u.thread_id NOT IN (SELECT thread FROM unmarked_chats) LIMIT ${SWEEP_PANES}`).all()
+    .map((row) => ({ threadId: String(row.thread_id), position: Number(row.position), message: row.json ? rowToMessage({ json: String(row.json) }) : undefined }));
 }
 
 /** A queued report can arrive after the pane has already accepted a follow-up. `own`: its row, when it was taken in before. */
@@ -260,12 +359,11 @@ function retained(threadId: string, { last }: Kept, leaf: string, cursor: number
   return last;
 }
 
-/** Whether the chat holds a request, a report or a Codex turn end. Without one, no step can show or settle a status. */
+/** Whether the chat holds a report or a Codex turn end. Without one, and without a request, no step can show or settle a status. */
 function hasStatus(threadId: string) {
   const db = messageDatabase();
   const missing = new Set(missingIndexes(db).map(({ name }) => name));
   return [
-    `messages INDEXED BY messages_wait WHERE thread_id = ? AND kind = 'note' AND json_extract(json, '$.workerPermission') = 'open'`,
     `messages INDEXED BY messages_worker_reports WHERE thread_id = ? AND ${workerReportFilter}`,
     !missing.has("messages_turn_end") ? `messages INDEXED BY messages_turn_end WHERE thread_id = ? AND ${workerTurnEndFilter}`
       // every turn end is a worker step too: matching the two indexes reads none of the chat's other notes
@@ -281,9 +379,10 @@ function* permissionSteps(threadId: string, leaf: string | null): Generator<unde
   const cursor = rowCursor(threadId, leaf);
   const last = held && cursor !== undefined ? retained(threadId, held, leaf, cursor) : undefined;
   if (last) return last;
-  if (!hasStatus(threadId)) return { snapshot: [], settled };
-  const db = messageDatabase();
-  const permissions = !!db.prepare("SELECT 1 FROM messages INDEXED BY messages_wait WHERE thread_id = ? AND kind = 'note' AND json_extract(json, '$.workerPermission') = 'open' LIMIT 1").get(threadId);
+  // An open pane is on every PC's list, however far back or on whatever branch it was launched.
+  const open = openLaunches(threadId).map(({ message }) => message);
+  const permissions = !!messageDatabase().prepare("SELECT 1 FROM messages INDEXED BY messages_wait WHERE thread_id = ? AND kind = 'note' AND json_extract(json, '$.workerPermission') = 'open' LIMIT 1").get(threadId);
+  if (!permissions && !hasStatus(threadId)) return { snapshot: open, settled };
   const events: Message[] = [];
   let missing: string | undefined;
   for (const message of workerHistory(threadId, leaf, permissions ? "permissions" : "reports", undefined, (id) => { missing = id; })) {
@@ -296,7 +395,7 @@ function* permissionSteps(threadId: string, leaf: string | null): Generator<unde
       events.push(message);
     }
   }
-  const snapshot = workerProjection(events.reverse(), undefined, settled);
+  const snapshot = [...(yield* projectionSteps(events.reverse(), undefined, settled)).filter((row) => row.kind !== "launch"), ...open];
   if (held && cursor !== undefined) held.last = { leaf, cursor, snapshot, settled, missing };
   return { snapshot, settled };
 }
@@ -320,7 +419,7 @@ export function workerPermissionsJob(threadId: string, leaf: string | null): (de
   };
 }
 
-/** Outstanding requests and the latest report header per session for a clipped branch. */
+/** Outstanding requests, launches of open panes and the latest report header per session for a clipped branch. */
 export function workerPermissions(threadId: string, leaf: string | null, settledIds?: Set<string>): Message[] {
   const { snapshot, settled } = permissionHistory(threadId, leaf);
   if (settledIds) for (const id of settled) settledIds.add(id);

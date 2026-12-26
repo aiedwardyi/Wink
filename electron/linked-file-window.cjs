@@ -61,4 +61,12 @@ async function openPeerLinkedFile(rawHost, threadId, filePath, { tailnet, sessio
   handleDeviceLinkedFile(target, origin, { ...actions, webContents: session });
 }
 
-module.exports = { handleDeviceLinkedFile, keepFrames, openPeerLinkedFile };
+/** Opens a copy of a file another PC has in its own app, read through this PC's server at `origin`. */
+async function openElsewhereFile(threadId, filePath, deviceId, { origin, openFile }) {
+  const target = `${origin}/api/threads/${encodeURIComponent(threadId)}/linked-file?path=${encodeURIComponent(filePath)}&elsewhere=${encodeURIComponent(deviceId)}`;
+  const name = deviceLinkedFileName(target, origin);
+  if (!name) throw new Error("That file path is invalid");
+  await openFile(target, name);
+}
+
+module.exports = { handleDeviceLinkedFile, keepFrames, openElsewhereFile, openPeerLinkedFile };

@@ -23,7 +23,7 @@ let root: Root;
 function makeInstance(
   instanceId: string,
   driverKind: string,
-  options: Array<{ id: string; label: string }>,
+  options: InstanceInfo["models"]["options"],
   effortLevels?: NonNullable<InstanceInfo["capabilities"]>["effortLevels"],
 ): InstanceInfo {
   return {
@@ -411,11 +411,11 @@ describe("Quick picker style", () => {
     const high = dialScore("grok-4.7", "high", "intelligence")?.score.toFixed(1);
     expect(score()).toBe(high);
     await click('[data-quick-effort="medium"]');
-    expect(score()).toBe("27.8 at Low");
+    expect(score()).toBe("27.9 at Low");
     const preview = quickCard()?.querySelector(".quick-head-stat");
-    expect(preview?.textContent).toContain("27.8 at Low");
+    expect(preview?.textContent).toContain("27.9 at Low");
     expect(preview?.textContent).not.toContain(high);
-    expect(preview?.getAttribute("title")).toContain("27.8 at Low");
+    expect(preview?.getAttribute("title")).toContain("27.9 at Low");
     await click('[data-quick-effort="low"]');
     expect(score()).toBe(dialScore("grok-4.7", "low", "intelligence")?.score.toFixed(1));
   });
@@ -438,12 +438,49 @@ describe("Quick picker style", () => {
     expect(score()).toBe(low);
   });
 
+  it("fits Jennova as a sixth lab, says on hover what it is built on and shows its score at every effort, free", async () => {
+    const glimmer = makeInstance("glimmer", "glimmerAgent", [{ id: "glimmer-1.5", label: "Jennova 0.1", builtOn: "Muse Glimmer 1.5" }], ["low", "medium", "high", "xhigh"]);
+    const three = [["grok", "grokAgent", "grok-4.7"], ["antigravity", "antigravityAgent", "gemini-4-neon-high"], ["muse", "museAgent", "muse-ember-1.1"]]
+      .map(([id, kind, model]) => makeInstance(id!, kind!, [{ id: model!, label: model! }]));
+    await mountPicker(atHigh, [glimmer, claude, codex, ...three]);
+    await act(async () => triggerBtn().click());
+    expect([...quickCard()!.querySelectorAll("[data-quick-lab]")].map((lab) => lab.getAttribute("data-quick-lab"))).toEqual(["claude", "codex", "grok", "antigravity", "muse", "glimmer"]);
+    expect(quickCard()!.querySelector(".quick-labs")!.hasAttribute("data-tight")).toBe(true);
+    expect(quickCard()!.querySelector("[data-quick-score-head]")).not.toBeNull();
+    expect(quickCard()!.querySelector('[data-quick-lab="glimmer"]')!.textContent).toBe("Jennova");
+    await click('[data-quick-lab="glimmer"]');
+    const row = quickCard()!.querySelector<HTMLElement>('[data-quick-model="glimmer-1.5"]')!;
+    expect([row.title, row.querySelector(".quick-model-name")!.innerHTML]).toEqual(["Built on Muse Glimmer 1.5, scored at full size", "Jennova 0.1"]);
+    await click('[data-quick-model="glimmer-1.5"]');
+    const levels = [...quickCard()!.querySelectorAll("[data-quick-effort]")].map((level) => level.getAttribute("data-quick-effort"));
+    expect(levels).toEqual(["low", "medium", "high", "xhigh"]);
+    for (const level of levels) {
+      await click(`[data-quick-effort="${level}"]`);
+      const parts = [".quick-model-score", ".quick-model-tier"].map((part) => quickCard()!.querySelector(`[data-quick-model="glimmer-1.5"] ${part}`)!.textContent);
+      expect(parts, level!).toEqual([level === "xhigh" ? "31.0" : "31.0 at Extra High", "Free"]);
+      expect(quickCard()!.textContent).not.toContain("2.77");
+    }
+    expect([...quickCard()!.querySelectorAll("*")].filter((el) => !el.children.length && el.textContent?.trim() === "-")).toEqual([]);
+  });
+
+  it("keeps six names whole by moving a lock out of their line", async () => {
+    const labs = [["grok", "grokAgent"], ["antigravity", "antigravityAgent"], ["muse", "museAgent"], ["glimmer", "glimmerAgent"]]
+      .map(([id, kind]) => ({ ...makeInstance(id!, kind!, [{ id: id!, label: id! }]), snapshot: { state: "unavailable" as const } }));
+    await mountPicker(atHigh, [claude, codex, ...labs]);
+    await act(async () => triggerBtn().click());
+    const style = document.createElement("style");
+    style.textContent = readFileSync(join(here, "QuickModelPicker.css"), "utf8");
+    document.body.append(style);
+    const locks = [...quickCard()!.querySelectorAll("[data-quick-lab] .lucide-lock")];
+    expect(locks.map((lock) => getComputedStyle(lock).position)).toEqual(["absolute", "absolute", "absolute", "absolute"]);
+  });
+
   it("names the score column and its source on hover and on a long press", async () => {
     await mountPicker(atHigh, [claude, codex]);
     await act(async () => triggerBtn().click());
     const head = quickCard()!.querySelector<HTMLElement>("[data-quick-score-head]")!;
     expect(head.textContent).toBe("Intelligence");
-    expect(head.title).toBe("Artificial Analysis Intelligence Index v5.1");
+    expect(head.title).toBe("Artificial Analysis Intelligence Index v5.1.1");
     expect(head.matches("button, [tabindex]")).toBe(true);
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -451,7 +488,7 @@ describe("Quick picker style", () => {
     await act(async () => { vi.advanceTimersByTime(300); });
     expect(quickCard()!.querySelector("[data-quick-score-tip]")).toBeNull();
     await act(async () => { vi.advanceTimersByTime(150); });
-    expect(quickCard()!.querySelector("[data-quick-score-tip]")?.textContent).toBe("Artificial Analysis Intelligence Index v5.1");
+    expect(quickCard()!.querySelector("[data-quick-score-tip]")?.textContent).toBe("Artificial Analysis Intelligence Index v5.1.1");
     await act(async () => { vi.advanceTimersByTime(2400); });
     expect(quickCard()!.querySelector("[data-quick-score-tip]")).toBeNull();
     vi.useRealTimers();

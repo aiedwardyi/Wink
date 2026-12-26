@@ -7,7 +7,7 @@ import { holdOtherNotes, webhookWake, webhookWork } from "./webhook-work.ts";
 import { planPaneDelivery } from "./pane-delivery.ts";
 import * as paneWakes from "./pane-wake.ts";
 import { paneNotesForTurn, paneNotesSinceLastUserTurn } from "./context-compaction.ts";
-import { endsNoteWindow, hasLocalUndeliveredPaneNote, owedNotes, PANE_WAKE_DEBOUNCE_MS, paneNoteWaiting, paneWakeChats, PaneWakeScheduler, paneWakeEnabled, type WakeAdmission } from "./pane-wake.ts";
+import { endsNoteWindow, hasLocalUndeliveredPaneNote, owedNotes, PANE_WAKE_DEBOUNCE_MS, paneNoteWaiting, paneWakeChats, PaneWakeScheduler, paneWakeEnabled, wakeNoteWaiting, type WakeAdmission } from "./pane-wake.ts";
 import { Store, type Message } from "./store.ts";
 import { createPaneOwners, paneStopped } from "./pane-owners.ts";
 import { roomWorkerDelivery, roomWorkerWake, stopRoomWorkers } from "./room-worker.ts";
@@ -46,7 +46,7 @@ describe("PaneWakeScheduler", () => {
     const startTurn = vi.fn().mockResolvedValue({});
     if (failure === "rejected start") startTurn.mockRejectedValueOnce(new Error("offline"));
     const { scheduler, wake } = harness();
-    const scope = { startTurn, webhookWake, reportWake: () => false, paneWake: scheduler, store: { groupByThread: () => null, activePath: () => [], taskByThread: () => undefined },
+    const scope = { startTurn, webhookWake, reportWake: () => false, paneWake: scheduler, store: { groupByThread: () => null, activePathBack: () => [], taskByThread: () => undefined },
       joinedRoomThreads: new Set(), paneWakeStart: () => ({}), PANE_WAKE_PROMPT: "wake", isBusyRejection: () => false,
       console: { warn: vi.fn() }, teamSnags: undefined };
     wake.mockImplementation(new Function("scope", `with (scope) { return ({ ${handler} }).wake; }`)(scope));
@@ -108,6 +108,21 @@ describe("PaneWakeScheduler", () => {
     expect(forgetThread).not.toHaveBeenCalled();
     run({ threadId: "chat", message }, endsNoteWindow, store, { forgetThread });
     expect(forgetThread).toHaveBeenCalledExactlyOnceWith("chat");
+  });
+
+  it.each([
+    ["still wakes the bot after a line said on a call", {}, 1],
+    ["is left to the turn an order from a call starts", { order: true as const }, 0],
+  ])("a helper's report %s", async (_name, kind, wakes) => {
+    const store = new Store(() => ({ instanceId: "claude", model: "opus" }));
+    const { id, threadId } = store.createBot({}, { seedMessages: false });
+    const { scheduler, state, wake } = harness();
+    store.appendMessage(threadId, { role: "bot", kind: "note", text: "Review complete" });
+    scheduler.noteArrived(id, threadId);
+    store.appendMessage(threadId, { role: "user", kind: "text", text: "Which colour?", call: { id: "c-0123456789ab", ...kind } });
+    state.hasNotes = wakeNoteWaiting(store, id, threadId);
+    await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
+    expect(wake).toHaveBeenCalledTimes(wakes);
   });
 
   it("marks group reports as read after a turn whose wake was already forgotten", () => {
@@ -181,7 +196,7 @@ describe("PaneWakeScheduler", () => {
     const { scheduler, wake } = harness();
     const startTurn = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue({});
     const scope = { startTurn, warmLinks: () => {}, webhookWake, paneWake: scheduler, joinedRoomThreads: new Set(), joinedGuestThreads: new Set(),
-      store: { activePath: () => [], taskByThread: () => undefined }, paneWakeStart: () => ({}), PANE_WAKE_PROMPT: "wake", isBusyRejection: () => false };
+      store: { activePathBack: () => [], taskByThread: () => undefined }, paneWakeStart: () => ({}), PANE_WAKE_PROMPT: "wake", isBusyRejection: () => false };
     const joined = new Function("scope", `with (scope) { return ({ ${handler} }).startTurn; }`)(scope);
     // The joined room catches rejected starts itself and the scheduler only sees the enqueue.
     wake.mockImplementation((bot, thread) => {
@@ -249,7 +264,7 @@ describe("PaneWakeScheduler", () => {
     const turns: string[][] = [];
     wake.mockImplementation(() => {
       const rows = store.activePath(threadId);
-      const webhook = webhookWake(rows, task);
+      const webhook = webhookWake(rows.toReversed(), task);
       const skip = new Set<string>();
       store.holdPaneNotes(id, threadId, holdOtherNotes(rows, task, skip, webhook));
       const plan = planPaneDelivery(rows, skip, task, 8192);
@@ -738,6 +753,32 @@ describe("owedNotes", () => {
 
     expect(owedNotes(store, bot.id, bot.threadId, "home")).toEqual([owed]);
     expect(read).toBe(3);
+  });
+
+  it("finds a note above a long stretch of the bot's own work once, and reads no whole chat when there is none", () => {
+    const store = new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));
+    const bot = store.createBot();
+    const chain = Array.from({ length: 10_000 }, (_, i): Message => ({ id: `r${i}`, parentId: i ? `r${i - 1}` : null, at: i, role: "bot", kind: "text", text: `Step ${i}` }));
+    chain[100] = { ...chain[100]!, kind: "note", text: "[pane worker01] DONE: long ago", origin: "home" };
+    store.adoptSyncedTask(bot.id, { threadId: "long", title: "Chat", createdAt: 1 }, chain, "r9999", true);
+    const back = store.activePathBack.bind(store);
+    let read = 0;
+    vi.spyOn(store, "activePathBack").mockImplementation(function* (threadId) {
+      for (const row of back(threadId)) {
+        read++;
+        yield row;
+      }
+    });
+
+    expect(owedNotes(store, bot.id, "long", "home")).toEqual(["r100"]);
+    expect(read).toBe(9_900);
+    read = 0;
+    expect(owedNotes(store, bot.id, "long", "work")).toEqual([]);
+    expect(read).toBeLessThan(5_000);
+    store.holdPaneNotes(bot.id, "long", ["r100"]);
+    read = 0;
+    expect(owedNotes(store, bot.id, "long", "home")).toEqual([]);
+    expect(read).toBeLessThan(5_000);
   });
 });
 

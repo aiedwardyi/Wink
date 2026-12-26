@@ -163,6 +163,7 @@ const afterAt = (line: string, at: number) => line.slice(at + 1).replace(/^[\u20
 /** Fenced code shows words, it speaks to no one. Same length, so positions stay right. */
 const FENCE = /^[ \t]*(`{3,}(?=[^`\n]*$)|~{3,})[^\n]*(?:\n(?![ \t]*\1[`~]*[ \t]*$)[^\n]*)*(?:\n[^\n]*)?/gm;
 const spoken = (text: string) => fold(text).replace(FENCE, (block) => " ".repeat(block.length));
+export const withoutFences = (text: string) => text.replace(FENCE, "");
 
 function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: readonly T[], others: readonly RoomPersonTag[], mentionIds: readonly string[] | undefined, includeArchived = false, onTag?: (at: number, length: number) => void) {
   const picked = mentionIds ?? [];

@@ -1,5 +1,5 @@
 // Budget filing: once MEMORY.md nears its load budget, whole old notes move word for word into a new memory/<topic>.md,
-// leaving one pointer line that says when to read it. It only moves lines; scripts/dream-check.ts runs it on copies.
+// leaving one pointer line that says when to read it. It only moves lines.
 import { z } from "zod";
 
 import { cleanerSkip, historyTarget, noteGroups, sha256 } from "./memory-clean.ts";
@@ -10,7 +10,7 @@ const FILE_FROM_SHARE = 0.8;
 const FILE_TO_BYTES = 16_000;
 const FILE_TO_LINES = 140;
 export const FILE_NIGHT_BYTES = 4_000;
-export const TOPICS_MAX = 3;
+const TOPICS_MAX = 3;
 const PROMPT_NOTES_MAX = 32_000;
 const HEADING = /^(#{1,6})\s/;
 const FENCE = /^\s*(?:```|~~~)/;
@@ -117,9 +117,6 @@ export function parseFiling(output: string, topics = TOPICS_MAX): z.infer<Return
     return {};
   }
 }
-
-/** What to ask the model for: enough to reach FILE_TO_BYTES with room for the pointers, and half again for notes routing turns away. */
-export const filingBytes = (raw: string) => Math.round(1.5 * Math.min(FILE_NIGHT_BYTES, Math.max(0, size(raw) - FILE_TO_BYTES) + 2 * MEMORY_LINE_MAX_BYTES));
 
 /** skip: note refs routing turned away; nightBytes: the night's cap, raised only to route more candidates than the night files; topics: the filingPrompt limit; repoint: existing side files no line points at, which a new pointer may take. */
 export type FilingOptions = { files?: readonly SideFile[]; skip?: ReadonlySet<string>; nightBytes?: number; topics?: number; repoint?: readonly string[] };

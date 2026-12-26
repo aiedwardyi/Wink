@@ -117,7 +117,7 @@ describe("stop with queued sends", () => {
         return posting;
       }
       if (init?.method === "DELETE" && path.includes("/queue/")) {
-        if (path.endsWith("/q1")) return outcome === "late queue"
+        if (path.includes("/queue/q1")) return outcome === "late queue"
           ? Response.json({ cancelled: true, send: queued }) : Response.json({}, { status: 404 });
         return Response.json({ cancelled: outcome !== "landed", ...(outcome === "queued" ? { send: queued } : {}) });
       }

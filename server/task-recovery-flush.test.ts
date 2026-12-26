@@ -299,6 +299,11 @@ describe("unsettled request", () => {
     expect(unsettledRequest({ instructionId: "b" }, path)).toBe(`Review the new script | ${file}`);
   });
 
+  it("a line said on a call is no newer request", () => {
+    const spoken = { ...line("s", "and the blue one"), call: { id: "c-0123456789ab" } };
+    expect(unsettledRequest({ instructionId: "b", settledInstructionId: "a" }, [...path, spoken])).toBe(`Review the new script | ${file}`);
+  });
+
   it("is empty while the record is settled or behind the conversation", () => {
     expect(unsettledRequest({ instructionId: "b", settledInstructionId: "b" }, path)).toBe("");
     expect(unsettledRequest({}, path)).toBe("");

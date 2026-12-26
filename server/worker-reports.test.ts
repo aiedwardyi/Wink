@@ -97,7 +97,7 @@ it.each(["before", "during"] as const)("orders queued reports by send time when 
         expect.soft(result.body).toMatchObject({ resumed: !fresh });
       } else {
         const result = await commitLaunchNote({
-          access: f.context.access, botId: f.id, threadId: f.threadId, activePath: f.rows, submittedAgo,
+          access: f.context.access, botId: f.id, threadId: f.threadId, activeLeaf: (id) => f.store.activeLeaf(id), submittedAgo,
           appendMessage: (thread, text) => f.store.appendMessage(thread, { role: "bot", kind: "launch", text }),
         }, sessionId.slice(0, 8), true, read);
         expect.soft("messageId" in result).toBe(!fresh);
@@ -193,7 +193,7 @@ it("keeps a newer host request actionable in the prompt and roster across a dela
   expect.soft(plan.waitIds).toEqual(new Set([request.id]));
   expect.soft(plan.notes.join(" ")).toContain("PERMISSION: Review");
   expect(state(f.rows())).toBe("waiting");
-  expect(workerPermissions(f.threadId, f.rows().at(-1)!.id).map(row => row.id)).toEqual([request.id]);
+  expect(workerPermissions(f.threadId, f.rows().at(-1)!.id).filter(row => row.kind !== "launch").map(row => row.id)).toEqual([request.id]);
 });
 
 it.each([0, 1, 5, 199])("matches an off-page close at offset %i without hiding a live open", async offset => {

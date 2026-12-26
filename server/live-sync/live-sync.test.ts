@@ -25,6 +25,7 @@ import {
   LIVE_SYNC_CHALLENGE_TTL_MS,
   LIVE_SYNC_FEED_PATH,
   LIVE_SYNC_OWNER_PROOF_HEADER,
+  linkScope,
   peerKeyFromDevices,
   type LiveSyncAuth,
   type LiveSyncAuthError,
@@ -362,6 +363,21 @@ describe("live-sync scoped peer auth", () => {
       setExpectedHostKey: (next: string | null) => { expectedHostKey = next; },
     };
   }
+
+  it("keeps the chat line's questions open while a page asks for many files at once", async () => {
+    const pair = setupPair();
+    const open = (scope?: string) => {
+      const request = pair.client.createChallengeRequest(scope)!;
+      const issued = pair.auth.issueChallenge(request);
+      return issued.ok ? pair.client.completeChallenge(request, issued.response)!.header : "";
+    };
+    const chat = open();
+    const parts = Array.from({ length: 200 }, (_, part) => linkScope(new URLSearchParams({ to: `/part-${part}` })));
+    const asked = parts.map((scope) => [scope, open(scope)] as const);
+    expect((await pair.auth.verifyHandshake(chat)).ok).toBe(true);
+    const answered = await Promise.all(asked.map(([scope, header]) => pair.auth.verifyHandshake(header, undefined, scope)));
+    expect(answered.filter(({ ok }) => ok)).toHaveLength(200);
+  });
 
   it("authenticates mutually with one-time challenges and rejects replay, expiry, wrong workspace, wrong owner, and revocation", async () => {
     const pair = setupPair();

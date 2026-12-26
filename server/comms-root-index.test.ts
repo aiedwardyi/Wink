@@ -82,7 +82,7 @@ it("lists every startTurn caller with its RootStart kind", () => {
     { call: "row.botId, prompt", kind: "inherit-thread", marker: "limitWaitId: row.id" },
     { call: "pendingMove.botId, pendingMove.text", kind: "inherit", marker: "pendingMove.opts" },
     { call: "toBotId, text", kind: "inherit", marker: "commsRoot: root ?? null" },
-    { call: "botId, report ? REPORT_WAKE_PROMPT : PANE_WAKE_PROMPT", kind: "scheduled", marker: "rootStart: paneWakeStart(store.activePath(threadId)), ...replyRoot" },
+    { call: "botId, report ? REPORT_WAKE_PROMPT : PANE_WAKE_PROMPT", kind: "scheduled", marker: "rootStart: paneWakeStart(store.activePathBack(threadId)), ...replyRoot" },
     { call: "botId, prompt", kind: "human", marker: "userMessage: userMessage ?? undefined" },
     { call: "bot.id, TASK_RESUME_PROMPT", kind: "inherit-thread", marker: "cardContinuation: true" },
     { call: "botId, prompt", kind: "scheduled", marker: 'rootStart: { kind: "scheduled", fireKey: runId }' },
@@ -196,7 +196,7 @@ it("lets a reply wake inherit the reply's root instead of minting its own", () =
   const wake = nodes(ts.isPropertyAssignment).find((node) => node.name.getText(source) === "wake" && node.initializer.getText(source).includes("PANE_WAKE_PROMPT"))!;
   const script = ts.transpileModule(`return (${wake.initializer.getText(source)});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const startTurn = vi.fn(async (..._args: unknown[]) => {});
-  const dispatch = new Function("startTurn", "PANE_WAKE_PROMPT", "paneWakeStart", "store", "joinedRoomThreads", "webhookWake", "reportWake", script)(startTurn, PANE_WAKE_PROMPT, paneWakeStart, { activePath: () => [], taskByThread: () => undefined, groupByThread: () => undefined }, new Set(), webhookWake, () => false);
+  const dispatch = new Function("startTurn", "PANE_WAKE_PROMPT", "paneWakeStart", "store", "joinedRoomThreads", "webhookWake", "reportWake", script)(startTurn, PANE_WAKE_PROMPT, paneWakeStart, { activePathBack: () => [], taskByThread: () => undefined, groupByThread: () => undefined }, new Set(), webhookWake, () => false);
   dispatch("bot", threadId, { rootId, reply: true });
   dispatch("bot", threadId, { rootId: null });
   const [reply, note] = startTurn.mock.calls.map((call) => call[2]);

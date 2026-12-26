@@ -484,6 +484,13 @@ export function fileLeftovers(book: AskBook | undefined, left: readonly { ask: s
   return { asks, lastAskId };
 }
 
+/** Drops the questions filed from a line since taken back; one filed before that line, or worked on, stays. Null when none matches. */
+export function dropLeftovers(book: AskBook | undefined, left: readonly { ask: string }[], lineAt: number): SavedAsks | null {
+  const keys = new Set(left.map((item) => filingKey(item.ask)));
+  const asks = book?.asks?.filter((ask) => ask.status !== "open" || ask.kind || isWorked(ask) || !ask.key || !keys.has(ask.key) || ask.at < lineAt);
+  return asks && asks.length < book!.asks!.length ? { asks, lastAskId: lastAskIdOf(book) } : null;
+}
+
 /** A card answered after its question was filed: one filed for this card goes and an older one closes done. A question the bot
  * takes on stops being one; one saved with work on it before that (building, a ref or parts) stays as that work. Null when none matches. */
 export function answerQuestionAsk(existing: readonly TaskAsk[] | undefined, question: string, cardAt: number, now: number): TaskAsk[] | null {
@@ -499,6 +506,18 @@ export function answerQuestionAsk(existing: readonly TaskAsk[] | undefined, ques
   } else if (filed.at >= cardAt) asks.splice(index, 1);
   else Object.assign(filed, { status: "done", changedAt: now });
   return asks;
+}
+
+/** Files a skipped question again once the answer sent at `lineAt` is taken back: one that answer only closed opens again, one settled another way since its card stays. */
+export function reopenQuestionAsk(book: AskBook | undefined, question: string, choices: readonly string[], cardAt: number, lineAt: number, now: number): SavedAsks | null {
+  const ask = words(clip(question, ASK_LIMITS.ask));
+  const asks = (book?.asks ?? []).map((item) => ({ ...item }));
+  const same = asks.filter((item) => words(item.ask) === ask);
+  const closed = same.at(-1);
+  if (same.some(isOpenAsk) || !closed || closed.changedAt < cardAt) return addQuestionAsk(book, question, choices, now);
+  if (!isQuestion(closed) || isWorked(closed) || closed.status !== "done" || closed.changedAt < lineAt) return null;
+  Object.assign(closed, { status: "open", changedAt: now });
+  return { asks, lastAskId: lastAskIdOf(book) };
 }
 
 function day(at: number): string {

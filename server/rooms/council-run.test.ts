@@ -7,6 +7,7 @@ import ts from "typescript";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { councilView, hasSeat } from "../../shared/council.ts";
+import { isHandPickedEngineKind } from "../../shared/model-selection.ts";
 import { answerPrefix } from "../../shared/open-question.ts";
 import { LOCAL_TAG } from "../../shared/room-routing.ts";
 import { DATA_DIR } from "../config.ts";
@@ -21,7 +22,7 @@ import { createRoomLanes, laneKey } from "../room-lane.ts";
 import { steerRoomSend } from "../room-steer.ts";
 import { queuedRoomBotIds } from "../steer-queue.ts";
 import { turnEndStamp } from "../stopped-reply.ts";
-import { Store, type GroupRecord, type Message } from "../store.ts";
+import { Store, type BotRecord, type GroupRecord, type Message } from "../store.ts";
 import { lastUserInstruction, openRoomLines, owedRoomResponders, packetAfterInterruption, roomRepliers, turnCompletionDisposition } from "../task-recovery-flush.ts";
 import { saveCutOffBots } from "../task-cut-off.ts";
 import { seedTaskResumePacket } from "../task-state-fold.ts";
@@ -32,8 +33,9 @@ import { COUNCIL_LINES, councilPrompt, openVerdict, quickTextFor, shortAnswer } 
 import { closeRoomsDb, createRoom, recentRoomEntries, roomsDatabase } from "./db.ts";
 import * as multi from "./multiplayer.ts";
 import { createOwnLines } from "./own-line.ts";
-import { RoomReplies, RoomReply, type CouncilRun, type ShortAnswer } from "./question-replies.ts";
-import { hostedSend } from "./send.ts";
+import { peopleOnlyRoom } from "./people-only.ts";
+import { councilQuestion, RoomReplies, RoomReply, taggedQuestion, type CouncilRun, type ShortAnswer } from "./question-replies.ts";
+import { hostedSend, hostSend } from "./send.ts";
 import { readVote } from "./verdict.ts";
 
 const index = readFileSync(join(import.meta.dirname, "..", "index.ts"), "utf8").replace(/\r\n/g, "\n");
@@ -47,9 +49,9 @@ const built = (code: string, names: string, scope: Record<string, unknown>) =>
   new Function("scope", "with (scope) { " + ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText + "\nreturn { " + names + " }; }")(scope);
 const noop = () => {};
 /** One made-up AI per bot, kept as the registry keeps it. */
-const oneEach = <T,>(make: (bot: { name: string }) => T) => {
+const oneEach = <T,>(make: (bot: BotRecord) => T) => {
   const made = new Map<string, T>();
-  return async (bot: { name: string }) => made.get(bot.name) ?? made.set(bot.name, make(bot)).get(bot.name)!;
+  return async (bot: BotRecord) => made.get(bot.name) ?? made.set(bot.name, make(bot)).get(bot.name)!;
 };
 const gate = <T = void>() => {
   let resolve!: (value: T) => void;
@@ -82,6 +84,9 @@ function room(count = 2, hosted = false) {
   const thread = group.threadId;
   const replies = new RoomReplies(store, noop);
   const seats = bots.map(({ id: botId, name }) => ({ botId, name }));
+  const registry = { accountAvailable: () => true, get: (id: string) => ({ driverKind: id === "glimmer" ? "glimmerAgent" : "codex" }) };
+  const sitsInCouncil = (bot: BotRecord) => built(between("const sitsInCouncil =", "/** What a restart left owing"), "sitsInCouncil", { isHandPickedEngineKind, registry }).sitsInCouncil(bot);
+  const toJennova = (i: number) => store.patchBot(bots[i]!.id, { modelSelection: { instanceId: "glimmer", model: "glimmer-1.5" } });
   const rows = () => store.messagesFor(thread);
   const ask = (text: string, seated = seats): Message => hosted
     ? hostedSend(group as HostedGroup, { kind: "host" }, text, undefined, undefined, [], { council: { seats: seated } }).message
@@ -92,8 +97,11 @@ function room(count = 2, hosted = false) {
   const owedEchoes = echoes();
   const councilRun = (generate: (bot: string, prompt: string, opts: { signal?: AbortSignal }) => Promise<string>, extra: Record<string, unknown> = {}): ((group: GroupRecord, answered: (botId: string) => void) => CouncilRun) =>
     built(between("function councilRun(", "const openCouncil ="), "councilRun", {
-      usageBoard: { turnStarted: noop, turnSettled: noop }, store, owedEchoes, rowsFor, registry: { accountAvailable: () => true },
-      councilInstance: oneEach((bot) => ({ current: () => true, model: "fake", instance: { instanceId: bot.name, driverKind: "codex", adapter: { capabilities: {} }, generateText: (prompt: string, opts: object) => generate(bot.name, prompt, opts) } })),
+      usageBoard: { turnStarted: noop, turnSettled: noop }, store, owedEchoes, rowsFor, registry,
+      councilInstance: oneEach((bot) => ({ current: () => true, model: "fake", instance: {
+        instanceId: bot.name, ...registry.get(bot.modelSelection.instanceId), adapter: { capabilities: {} },
+        generateText: bot.modelSelection.instanceId === "glimmer" ? undefined : (prompt: string, opts: { signal?: AbortSignal }) => generate(bot.name, prompt, opts),
+      } })),
       accountReady: () => true, cfg: {}, COUNCIL_LINES, LOCAL_TAG, contextWindowFor: () => 30_000, roomTurnMessages: async (_: unknown, messages: Message[]) => messages,
       prepareModelContext: async (turn: { messages: Message[]; referenceMessages: Message[] }) => ({ status: "ready", transcript: replayUnits(turn.messages, new Set(), "Sam", turn.referenceMessages, true) }),
       roomPersona: () => [], bulletinLine: noop, lessonsPrompt: () => "", aboutYouPrompt: () => "", supportsWorkspaceFiles: () => false, memoryWords: () => "",
@@ -103,7 +111,7 @@ function room(count = 2, hosted = false) {
   const run = (question: Message, of: ReturnType<typeof councilRun>, dispatch: (member: RoomReply) => Promise<unknown> = async () => {}, cancelled = () => false) =>
     replies.run(store.group(group.id)!, question, bots, () => [], cancelled, dispatch, null, undefined, undefined, of(group, noop));
   const notes = (of = store) => of.messagesFor(bots[0]!.threadId).filter((row) => row.roomEcho).map((row) => row.text!);
-  return { store, bots, group, roomId, thread, replies, seats, rows, ask, view, lines, echoes, owedEchoes, councilRun, run, notes };
+  return { store, bots, group, roomId, thread, replies, seats, registry, sitsInCouncil, toJennova, rows, ask, view, lines, echoes, owedEchoes, councilRun, run, notes };
 }
 const answers = (member: RoomReply, choice: string) => {
   member.save({ role: "bot", kind: "text", text: pick(choice) });
@@ -358,8 +366,8 @@ function rounds(f: ReturnType<typeof room>, councilRunOf: unknown, turn: (member
   const groupLines = createOwnLines({ group: (id: string) => store.group(id), queues, replies, live: () => false, speaker: (slot: string) => groupSpeakers.get(slot) } as unknown as Parameters<typeof createOwnLines>[0]);
   const scope: Record<string, unknown> = {
     ...multi, ...f.lines, store, randomUUID, queuedRoomBotIds, groupSpeakers, groupLines, roomLanes, roomReplies: replies, hostShutdownStarted: false, roomTurnStillAssigned: () => true, publicGroupState: noop, broadcast: noop, botOutputRoots: () => [],
-    turnRegistry: { cancel: noop }, forgetTurnThread: noop, drainQueuedSends: noop, drainSecretResumes: noop, drainConnectorResumes: noop,
-    councilRun: councilRunOf,
+    turnRegistry: { cancel: noop }, forgetTurnThread: noop, drainQueuedSends: noop, drainSecretResumes: noop, drainConnectorResumes: noop, settleGroupRecovery: noop,
+    councilRun: councilRunOf, sitsInCouncil: f.sitsInCouncil,
     runGroupMemberTurn: async (...args: unknown[]) => {
       const botId = args[2] as string;
       const member = args.find((arg): arg is RoomReply => arg instanceof RoomReply);
@@ -489,7 +497,7 @@ it.each([
     "if (!beforeClaim) receive(event);\n" +
     between('if (outcome === "stalled" && authority)', "  } finally {\n    if (owedEcho && !continuation?.next)") + "}",
     "startOwedGroupRounds, start", {
-    ...api, hasSeat, store: f.store, groupResponders, openRoomLines, roomRepliers, owedRoomResponders, openCouncil: (_: string, message: Message) => ({ message, packet: null, council: true }),
+    ...api, hasSeat, sitsInCouncil: f.sitsInCouncil, store: f.store, groupResponders, openRoomLines, roomRepliers, owedRoomResponders, openCouncil: (_: string, message: Message) => ({ message, packet: null, council: true }),
     groupTaskResumes: new Map([[`${botId}\0${threadId}`, resume]]), room: resume, group: f.group, bot: first, botId, threadId, rootForStart: noop,
     beforeClaim: early, event, skipped: end === "skipped", started: { turnId: event.turnId }, boardTurnStarted: noop, reply: ownTurnReply(() => false),
     turnCompletionDisposition, turnInterruptedAt: new Map(), turnDispatchedAt: new Map(), interruptedTurnIds: new Set(end === "interrupted" ? ["mine"] : []),
@@ -506,16 +514,124 @@ it.each([
   expect(asked).toEqual(end === "answered" ? [second!.name] : []);
 });
 
-it("asks only the seats of an open question again, never a bot that joined since", async () => {
-  const f = room(3);
-  const question = f.store.appendMessage(f.thread, { role: "user", kind: "text", text: "@everyone Which?", council: { seats: f.seats.slice(0, 2) } });
+/** The bots a line still owes an answer when a person chooses Continue. */
+const owed = (f: ReturnType<typeof room>, line: Message) => {
   const asked: string[][] = [];
-  const { startOwedGroupRounds } = built(between("function startOwedGroupRounds(", "function startGroupTurn("), "startOwedGroupRounds", {
-    hasSeat, store: f.store, groupResponders, openRoomLines, roomRepliers, owedRoomResponders, openCouncil: noop, groupTaskResumes: new Map(), groupTurnOperations: new Map(),
+  built(between("function startOwedGroupRounds(", "function startGroupTurn("), "startOwedGroupRounds", {
+    hasSeat, sitsInCouncil: f.sitsInCouncil, store: f.store, groupResponders, openRoomLines, roomRepliers, owedRoomResponders, openCouncil: noop, groupTaskResumes: new Map(), groupTurnOperations: new Map(),
     startGroupRound: (_group: string, _thread: string, bots: { name: string }[]) => { asked.push(bots.map(({ name }) => name)); },
+  }).startOwedGroupRounds(f.group.id, f.thread, line.id);
+  return asked;
+};
+
+it("asks the seats of an open question from an earlier version again, but no bot that joined since", () => {
+  const f = room(3);
+  expect(owed(f, f.ask("@everyone Which?", f.seats.slice(0, 2)))).toEqual([["Bot0", "Bot1"]]);
+});
+
+/** startGroupTurn, for a line the person sends. */
+const sending = (f: ReturnType<typeof room>, api: ReturnType<typeof rounds>): ((groupId: string, text: string) => Message) =>
+  built(between("function startGroupTurn(", "/** Who the bot is in this group"), "startGroupTurn", {
+    ...api, store: f.store, registry: f.registry, sitsInCouncil: f.sitsInCouncil, groupResponders, councilQuestion, taggedQuestion, peopleOnlyRoom, hostSend,
+    roomSetupPending: () => false, rootForStart: () => null, noteTalked: noop, resumePaneWakes: noop, taskPacketForWrite: () => null, seedTaskResumePacket, persistTaskPacket: noop,
+  }).startGroupTurn;
+
+/** A question that was cut off before anyone answered; the last bot joins after it. */
+const cutOffQuestion = (f: ReturnType<typeof room>) => {
+  const ids = f.bots.map(({ id }) => id);
+  f.store.patchGroup(f.group.id, { memberIds: ids.slice(0, -1) });
+  const line = sending(f, { ...rounds(f, noop, noop), startGroupRound: noop })(f.group.id, "@everyone Train or bus?");
+  f.store.patchGroup(f.group.id, { memberIds: ids });
+  return line;
+};
+
+it.each(["Jennova", "another AI"])("does not ask a bot on %s that joined after the question", (ai) => {
+  const f = room(3);
+  if (ai === "Jennova") f.toJennova(2);
+  expect(owed(f, cutOffQuestion(f))).toEqual([["Bot0", "Bot1"]]);
+});
+
+it.each([{ bots: 3, card: false }, { bots: 4, card: true }])("asks a bot on Jennova that still owes its answer (card $card)", ({ bots, card }) => {
+  const f = room(bots);
+  f.toJennova(bots - 2);
+  const line = cutOffQuestion(f);
+  expect(Boolean(line.council)).toBe(card);
+  expect(owed(f, line)).toEqual([f.bots.slice(0, -1).map(({ name }) => name)]);
+});
+
+it.each([false, true])("closes the card without a bot on Jennova, whose answer is a normal message (shared %s)", async (shared) => {
+  const f = room(3, shared);
+  f.toJennova(2);
+  const late = gate();
+  const turns: string[] = [];
+  const api = rounds(f, f.councilRun(async () => pick("Train")), async (member) => {
+    turns.push(member!.bot.name);
+    await late.promise;
+    answers(member!, "Bus");
+    return true;
   });
-  startOwedGroupRounds(f.group.id, f.thread, question.id);
-  expect(asked).toEqual([["Bot0", "Bot1"]]);
+  const question = sending(f, api)(f.group.id, "@everyone Train or bus?");
+  expect(question.council?.seats.map(({ name }) => name)).toEqual(["Bot0", "Bot1"]);
+  await vi.waitFor(() => expect(turns).toEqual(["Bot2"]));
+  await vi.waitFor(() => expect(f.replies.live(f.thread)).toEqual([]));
+  expect(f.view(question)).toMatchObject({ total: 2, missing: 0, decided: true, percent: 100 });
+  late.resolve();
+  await api.queues.get(f.group.id);
+  expect(f.rows().filter((row) => row.from?.botId === f.bots[2]!.id).map(({ text, turnEnd, vote }) => ({ text, turnEnd, vote }))).toEqual([{ text: pick("Bus"), turnEnd: true, vote: undefined }]);
+  expect(f.view(question)).toMatchObject({ total: 2, percent: 100 });
+});
+
+it("asks two tagged bots as on any line when one of them runs on Jennova", async () => {
+  const f = room();
+  f.toJennova(1);
+  const api = rounds(f, f.councilRun(async () => { throw new Error("no short answer expected"); }), (member) => { answers(member!, "Tea"); return true; });
+  const question = sending(f, api)(f.group.id, "@Bot0 @Bot1 Tea or coffee?");
+  expect(question.council).toBeUndefined();
+  await api.queues.get(f.group.id);
+  expect(f.rows().flatMap(({ from, turnEnd, vote }) => from ? [[from.name, turnEnd, vote]] : []).sort()).toEqual([["Bot0", true, undefined], ["Bot1", true, undefined]]);
+});
+
+it.each([3, 2])("takes the seat of a bot that moved to Jennova before it is asked again (%i tagged)", async (tagged) => {
+  const f = room(tagged);
+  const question = f.ask("@everyone Tea or coffee?");
+  f.toJennova(tagged - 1);
+  const turns: string[] = [];
+  await rounds(f, f.councilRun(async () => pick("Tea")), (member) => { turns.push(member!.bot.name); answers(member!, "Tea"); return true; }).start(question);
+  const card = tagged > 2 ? ["Bot0", "Bot1"] : [];
+  expect((f.store.row(f.thread, question.id)!.council?.seats ?? []).map(({ name }) => name)).toEqual(card);
+  expect(f.rows().flatMap((row) => row.vote ? [row.from!.name] : []).sort()).toEqual(card);
+  expect(turns.sort()).toEqual(tagged > 2 ? ["Bot2"] : ["Bot0", "Bot1"]);
+});
+
+it("closes the card without a bot whose turn starts on Jennova", async () => {
+  const f = room(3);
+  const late = gate();
+  const question = f.ask("@everyone Tea or coffee?");
+  const { start } = rounds(f, f.councilRun(async (bot) => bot === "Bot2" ? "LOOKUP" : pick("Tea")), async (member) => {
+    const selection = f.toJennova(2)!.modelSelection;
+    built("function starts() { " + between("if (member?.votes && ", "roomLimit?.track(live);") + " }", "starts", { member, bot: member!.bot, selection, groupId: f.group.id, roomThreadId: f.thread, roomReplies: f.replies, sitsInCouncil: f.sitsInCouncil }).starts();
+    await late.promise;
+    answers(member!, "Coffee");
+    return true;
+  });
+  const done = start(question);
+  await vi.waitFor(() => expect(f.replies.live(f.thread)).toEqual([]));
+  expect(f.view(question)).toMatchObject({ total: 2, missing: 0, decided: true, percent: 100 });
+  late.resolve();
+  await done;
+  expect(f.rows().flatMap((row) => row.from ? [[row.from.name, Boolean(row.vote)]] : []).sort()).toEqual([["Bot0", true], ["Bot1", true], ["Bot2", false]]);
+});
+
+it.each([3, 2])("readies only the bots that will vote while a tag is typed (%i in the group)", async (members) => {
+  const f = room(members);
+  f.toJennova(members - 1);
+  const readied: string[] = [];
+  const { prewarmCouncil } = built(between("async function prewarmCouncil(", "/** The short answers to one question"), "prewarmCouncil", {
+    store: f.store, sitsInCouncil: f.sitsInCouncil, accountReady: () => true, COUNCIL_SYSTEM: "", quickTextFor,
+    councilInstance: async (bot: BotRecord) => ({ model: "fake", instance: { driverKind: "codex", keepText: () => readied.push(bot.name) } }),
+  });
+  await prewarmCouncil(f.group);
+  expect(readied).toEqual(members > 2 ? ["Bot0", "Bot1"] : []);
 });
 
 it.each(["file", "lookup"])("continues the interrupted %s question after another poll finishes", async (kind) => {
@@ -525,7 +641,7 @@ it.each(["file", "lookup"])("continues the interrupted %s question after another
   const job = f.ask(kind === "file" ? '@everyone Which logo?\n<attached-file path="logo.txt" />' : "@everyone Which logo?");
   const roomTurnInstruction = new Map<string, string>();
   const { flushInterruptedTask } = built(between("function seedFromLastUser(", "function releaseInterruptedBot("), "flushInterruptedTask", {
-    store, roomReplies: replies, roomTurnInstruction, lastUserInstruction, packetAfterInterruption, saveCutOffBots,
+    store, roomReplies: replies, roomTurnInstruction, roomTurnLines: new Map(), lastUserInstruction, packetAfterInterruption, saveCutOffBots,
     taskPacketForWrite: store.taskPacket.bind(store), persistTaskPacket: store.writeTaskPacket.bind(store),
   });
   await replies.run(group, job, [bot], () => [], () => false, async (member) => {
@@ -541,7 +657,7 @@ it.each(["file", "lookup"])("continues the interrupted %s question after another
   store.flushSaves();
   const resume = vi.fn();
   const routes = createBotChatRoutes({
-    store: openStore(), startGroupCardContinuation: resume, startOwedGroupRounds: noop, drainQueuedSends: noop,
+    store: openStore(), startGroupCardContinuation: resume, startOwedGroupRounds: noop, settleGroupRecovery: noop, drainQueuedSends: noop,
     taskResumes: { request: async () => ({ pending: false }) },
   } as unknown as Parameters<typeof createBotChatRoutes>[0]);
   await routes.resumeTask({ writeHead: noop, end: noop } as unknown as ServerResponse, ["", bot.id, thread] as RegExpMatchArray);
@@ -639,7 +755,7 @@ it.each(["removed", "switched", "signed out", "replaced", "generation changed"])
   const registry = { get: (id: string) => instances.find((instance) => instance.instanceId === id) };
   const judging = () => f.replies.live(f.thread)[0]?.judging;
   const { councilInstance } = built(between("async function councilInstance(", "async function prewarmCouncil("), "councilInstance", {
-    registry, resolvedBotSelection: async (bot: typeof first) => bot!.modelSelection,
+    registry, engineReady: noop, resolvedBotSelection: async (bot: typeof first) => bot!.modelSelection,
     providerReload: { wait: (id: string) => { if (judging() && id === second!.name) return release.promise; } },
   });
   let blocked = false;

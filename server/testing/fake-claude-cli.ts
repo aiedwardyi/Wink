@@ -150,6 +150,7 @@
 import { randomUUID } from "node:crypto";
 import { taggedReply, teamJob } from "./tagged-reply.ts";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { writeFileAtomic } from "../atomic.ts";
 import { execSync, spawn } from "node:child_process";
 import { connect, createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -933,9 +934,8 @@ const playTurn = (prompt: JsonValue, held = false) => {
     const partial = promptText(prompt).slice(holdMatch!.index).match(/\bpartial:([\w-]+)/)?.[1];
     if (partial) out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: partial.replaceAll("-", " ") } } });
     const gate = join(process.env.FAKE_CLAUDE_HOLD_DIR!, hold);
-    const record = `${gate}.argv.${process.pid}.tmp`;
-    writeFileSync(record, JSON.stringify({ pid: process.pid, argv }));
-    renameSync(record, gate + ".argv");
+    // two bots held at one gate save here at the same moment, which a bare rename does not survive on Windows
+    writeFileAtomic(gate + ".argv", JSON.stringify({ pid: process.pid, argv }));
     const poll = setInterval(() => {
       if (!existsSync(gate)) return;
       clearInterval(poll);

@@ -2,6 +2,35 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.356] - 2026-12-26
+
+### Added
+- In synced chats, more of the pictures, clips, sounds, files, folders and saved pages your bots linked on another PC open right where you are, while that PC is on.
+- When Gemini answers a call in place of OpenAI, Wink says so and explains key or credit problems.
+- A bot can find a question it still has open in another of its chats and close it from the chat you are using.
+
+### Changed
+- Wink asks for your chat list first when it opens.
+- The chat list, older messages, search and Timeline open faster in long chats, and Wink spends less time finishing a reply.
+- Wink redraws less of the screen when you pick a bot, send a message, choose a model or open Settings.
+- A side pane you open again can show what you last saw while it checks for changes.
+- On phones, large Forums open faster because Wink draws the posts in view first.
+- On phones, Devices and Import Memory use the same text sizes as the rest of Settings.
+- You can give a working bot more instructions during a call.
+- Clean up finds more finished work folders and checks them again before removing them.
+- The tidy that runs while a bot is quiet no longer moves its notes. Only older choices rest, and one comes back when a message needs it.
+
+### Fixed
+- Wink is better at picking up unfinished replies after a restart and at remembering messages you took back.
+- If you correct a question while another PC is answering, the correction stays visible when the PCs sync.
+- When you correct an earlier question on another PC, a message the bot wrote on its own stays in the chat.
+- Deleting a chat on one PC clears its typing indicator on the other.
+- You can start a call again after your phone wakes, and moving a call to another device ends it on the previous one.
+- The workers list catches up when a helper closes, also on another updated PC.
+- When the same line stands twice in a bot's notes, Wink is better at keeping the copy you meant to keep when PCs sync.
+- Code uses a fresh result for the selected check before showing Passing, and Timeline and Folders try again when the connection returns.
+- Signing out in one tab also clears what another open tab had kept.
+
 ## [1.0.355] - 2026-12-25
 
 ### Changed

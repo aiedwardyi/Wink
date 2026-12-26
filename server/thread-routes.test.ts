@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { BotTrash } from "./bot-trash.ts";
 import { chatListPage, coldPageBefore, indexChats, openedOn } from "./cold-thread.ts";
 import { DATA_DIR } from "./config.ts";
+import { lateWorkerStatus } from "./late-worker-status.ts";
 import { withoutTaker } from "./line-taker.ts";
 import { applySyncedRows, closeMessageDb, deleteThread, messageDbFile, replaceThread, searchMessages, setActiveLeaf, withMessageTransaction } from "./message-db.ts";
 import { RoutineManager } from "./routines.ts";
@@ -104,11 +105,22 @@ describe("pages of an unloaded chat", () => {
     }
     const list = sliceBetween(source, "const open = req.headers[OPEN_CHAT_HEADER]", 'if (typeof open === "string")', "server/index.ts");
     const openChat = (open?: string) => evalSlice<Promise<{ messages: Message[]; hasMore: boolean }>>({
-      store, threadId, limit: 50, req: { headers: { open } }, OPEN_CHAT_HEADER: "open", chatListPage, messagePage: pages.messagePage,
+      store, threadId, limit: 50, req: { headers: { open } }, OPEN_CHAT_HEADER: "open", chatListPage, lateWorkerStatus, clientMessage: undefined, messagePage: pages.messagePage,
       chatRow: pages.slimChatRow, slimMessage: undefined, permissionSnapshot: () => ({}),
     }, ts.transpileModule(list, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText + 'return page({ id: "chat", threadId });', "chat list");
     return { store, threadId, rows, request, ended, route, pullSyncedThread, openChat };
   }
+
+  it("looks for an older page's first line from the newest line back", async () => {
+    const { store, threadId, request } = savedChat();
+    let looks = 0;
+    for (const row of store.messagesFor(threadId)) {
+      const { id } = row;
+      Object.defineProperty(row, "id", { enumerable: true, get: () => { looks++; return id; } });
+    }
+    expect((await request("limit=10&before=r390")).ids).toEqual(Array.from({ length: 10 }, (_, i) => `r${380 + i}`));
+    expect(looks).toBeLessThan(200);
+  });
 
   it.each(["edit", "join"])("pages back on a phone that only prepends unknown rows (%s)", async (kind) => {
     const { store, threadId, rows, request, openChat } = savedChat();

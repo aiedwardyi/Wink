@@ -11,7 +11,7 @@ import { spacedLinks } from "../../shared/markdown-pictures";
 import { ChatMarkdown, isRelativeHref, resolveRelativePath, settleStreamTail, streamBlocks, warmMarkdown } from "./ChatMarkdown";
 import { LinkedText } from "./LinkedText";
 import { applyLocale } from "@/lib/i18n";
-import { closeShow, lastShown, showItem } from "@/lib/show-pane";
+import { closeAllTabs, closeShow, followPane, lastShown, PANE_TABS_KEY, showItem } from "@/lib/show-pane";
 import { applySkin } from "@/lib/skins";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -2176,7 +2176,7 @@ describe("relative file links", () => {
     const file = "C:/Users/홍길동/문서/주간 보고서.docx";
     const missing = () => vi.fn().mockRejectedValue(new Error("That file no longer exists"));
     const invalid = () => vi.fn().mockRejectedValue(new Error("That file path is invalid"));
-    const click = async (ogb: object | undefined, pc: { offline?: boolean; writer?: boolean; locale?: "en" | "ko"; pending?: boolean; link?: string } = {}) => {
+    const click = async (ogb: object | undefined, pc: { offline?: boolean; writer?: boolean; locale?: "en" | "ko"; pending?: boolean; link?: string; gives?: (url: string) => Response | undefined } = {}) => {
       applyLocale(pc.locale ?? "en");
       if (ogb) Object.defineProperty(window, "ogb", { configurable: true, value: ogb });
       vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
@@ -2184,6 +2184,8 @@ describe("relative file links", () => {
         if (String(input).includes("/api/devices")) {
           return new Response(JSON.stringify({ devices: [{ deviceId: "home-pc", name: "Home", host: "home.example", current: false, offline: pc.offline === true }] }));
         }
+        const given = String(input).includes("&elsewhere=home-pc") ? pc.gives?.(String(input)) : undefined;
+        if (given) return given;
         return new Response(JSON.stringify(pc.writer === false ? { error: "not found" } : { error: "not found", deviceId: "home-pc" }), { status: 404 });
       }));
       const host = document.createElement("div");
@@ -2213,6 +2215,42 @@ describe("relative file links", () => {
     it.each([["en", "This file is on Home."], ["ko", "이 파일은 Home에 있어요."]] as const)("says which PC has it in %s when that PC is off", async (locale, line) => {
       const openPeerFile = vi.fn();
       expect(await click({ openFile: missing(), openPeerFile }, { offline: true, locale })).toBe(line);
+      expect(openPeerFile).not.toHaveBeenCalled();
+    });
+
+    it("opens it here once that PC hands it over: a page or PDF in the pane, a document in its app, a folder as its list", async () => {
+      const openPeerFile = vi.fn().mockResolvedValue(undefined);
+      closeAllTabs("t1");
+      const has = (path: string) => `/api/threads/t1/linked-file?path=${encodeURIComponent(path)}&elsewhere=home-pc`;
+      for (const [name, kind] of [["plan.pdf", "pdf"], ["site/index.html", "page"], ["notes.ts", "text"]] as const) {
+        const path = `C:/Users/a/${name}`;
+        expect(await click({ openFile: missing(), openPeerFile }, { link: path, gives: () => new Response("x") })).toBeUndefined();
+        expect(lastShown("t1")).toEqual({ threadId: "t1", path, kind, src: has(path) });
+      }
+      expect(openPeerFile).not.toHaveBeenCalled();
+      expect(await click({ openFile: missing(), openPeerFile }, { gives: () => new Response("x") })).toBeUndefined();
+      expect(openPeerFile.mock.calls).toEqual([["", "t1", file, "home-pc"]]);
+      const folder = "C:/Users/a/drawings";
+      const listing = { files: [{ name: "one.png", path: `${folder}/one.png`, size: 3, modified: 1 }], more: 0 };
+      expect(await click({ openFile: missing(), openPeerFile }, { link: folder, gives: (url) => url.includes("linked-folder") ? Response.json(listing) : undefined })).toBeUndefined();
+      expect(lastShown("t1")).toEqual({ threadId: "t1", path: folder, kind: "folder", src: has(folder) });
+      expect(openPeerFile).toHaveBeenCalledTimes(1);
+      // Coming back to the chat, or starting Wink again, asks that PC nothing until its tab is tapped.
+      expect(followPane("t1", false, false)).toBe("tools");
+      expect(localStorage.getItem(PANE_TABS_KEY) ?? "").not.toContain("elsewhere");
+    });
+
+    it("opens it though the device list still calls that PC off", async () => {
+      expect(await click({ openFile: missing(), openPeerFile: vi.fn() }, { link: "C:/Users/a/plan.pdf", offline: true, gives: () => new Response("x") })).toBeUndefined();
+      expect(lastShown("t1")).toMatchObject({ path: "C:/Users/a/plan.pdf", kind: "pdf" });
+    });
+
+    it("says where it is without asking again once that PC gave no answer", async () => {
+      const openPeerFile = vi.fn().mockResolvedValue(undefined);
+      const urls: string[] = [];
+      const gives = (url: string) => { urls.push(url); return Response.json({ error: "not found", deviceId: "home-pc", silent: true }, { status: 404 }); };
+      expect(await click({ openFile: missing(), openPeerFile }, { gives })).toBe("This file is on Home.");
+      expect(urls).toHaveLength(1);
       expect(openPeerFile).not.toHaveBeenCalled();
     });
 

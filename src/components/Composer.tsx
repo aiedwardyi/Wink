@@ -3,7 +3,7 @@ import { serverWords } from "@/lib/server-error-text";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type SetStateAction } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { ArrowUp, Mic, Paperclip, Phone, Square, TerminalSquare, User, Users, X } from "lucide-react";
-import { useStore, visibleMessages, type Bot, type Group, type Message, api } from "@/state/store";
+import { sameFaces, useStore, useStoreSelect, visibleMessages, type Bot, type Group, type Message, api } from "@/state/store";
 import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { folderFilePath, folderRowDrop, projectFolder } from "@/lib/folder-row-drop";
@@ -295,7 +295,8 @@ export function Composer({
   ownerAsks?: readonly OwnerAskPin[];
 }) {
   const { t } = useI18n();
-  const { state, dispatch } = useStore();
+  const { state, dispatch } = useStore(["acceptedSends", "instances", "config", "composerFocusBotId", "hasConnected", "connected"]);
+  const bots = useStoreSelect((store) => store.bots, sameFaces);
   const preview = useChatPreview();
   const phone = useIsPhone();
   const nativeSizing = phone && window.CSS?.supports?.("field-sizing", "content") === true;
@@ -746,7 +747,7 @@ export function Composer({
           ...(teammateBots ?? []).map((roomBot) => ({ id: roomBot.id, name: roomBot.name, owner: roomBot.owner, agent: true })),
           ...people.map((person) => ({ id: person.id, name: person.name, person: true })),
         ]
-      : state.bots
+      : bots
           .filter((member) => member.id !== bot?.id && !member.hidden)
           .map((member) => ({ id: member.id, name: member.name, bot: member }));
     const q = mention.query.trim().toLowerCase();
@@ -757,7 +758,7 @@ export function Composer({
       const owner = peer.owner && people.find((person) => person.id === peer.owner);
       return owner ? { ...peer, label: t("teamRoom.botOwner", { name: peer.name, owner: owner.name }) } : peer;
     });
-  }, [mention, dismissedAt, state.bots, bot?.id, group, members, teammateBots, people, room?.people, room?.bots, t]);
+  }, [mention, dismissedAt, bots, bot?.id, group, members, teammateBots, people, room?.people, room?.bots, t]);
   const pickerOpen = candidates.length > 0;
   useBackLayer(!preview && pickerOpen, () => setDismissedAt(mention?.start ?? null));
   const pickerRef = useRef<HTMLDivElement>(null);
@@ -1570,7 +1571,6 @@ export function Composer({
                 threadId={threadId}
                 botName={steerBot?.name ?? ""}
                 botFolder={undefined}
-                busy
                 hasMore={false}
                 {...versionProps([message], message)}
                 pinned={false}

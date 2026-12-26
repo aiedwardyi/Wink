@@ -10,7 +10,11 @@ function clamp(value, min, max) {
 }
 
 function blankRow(cols) {
-  return { chars: Array.from({ length: cols }, () => " "), styles: Array(cols).fill(null) };
+  return { chars: Array(cols).fill(" "), styles: Array(cols).fill(null), text: "" };
+}
+
+function rowText(line) {
+  return line.text ??= line.chars.join("").trimEnd();
 }
 
 function spliceBlank(line, start, deleteCount, insertCount) {
@@ -194,8 +198,10 @@ export function createTerminalScreen({ cols = DEFAULT_COLS, rows = DEFAULT_ROWS,
     return { rows: blankBuffer(width, height) };
   }
 
-  function row(y) {
-    return active.rows[clamp(y, 0, height - 1)];
+  function editRow() {
+    const line = active.rows[clamp(cursorY, 0, height - 1)];
+    line.text = undefined;
+    return line;
   }
 
   function normalizeCursor() {
@@ -206,7 +212,7 @@ export function createTerminalScreen({ cols = DEFAULT_COLS, rows = DEFAULT_ROWS,
 
   function addScrollback(line) {
     if (alternateMode || scrollbackLimit === 0) return;
-    scrollbackLines.push(line.chars.join("").replace(/\s+$/u, ""));
+    scrollbackLines.push(rowText(line));
     if (scrollbackLines.length > scrollbackLimit) scrollbackLines = scrollbackLines.slice(-scrollbackLimit);
   }
 
@@ -239,7 +245,7 @@ export function createTerminalScreen({ cols = DEFAULT_COLS, rows = DEFAULT_ROWS,
   }
 
   function eraseLine(start, end) {
-    const current = row(cursorY);
+    const current = editRow();
     for (let x = clamp(start, 0, width); x < clamp(end, 0, width); x += 1) {
       current.chars[x] = " ";
       current.styles[x] = null;
@@ -295,7 +301,7 @@ export function createTerminalScreen({ cols = DEFAULT_COLS, rows = DEFAULT_ROWS,
   function writeChar(char) {
     const widthOfChar = charWidth(char);
     if (widthOfChar === 0) {
-      const { chars } = active.rows[cursorY];
+      const { chars } = editRow();
       if (cursorX > 0 && chars[cursorX - 1].length < MAX_CELL_TEXT) chars[cursorX - 1] += char;
       return;
     }
@@ -308,7 +314,7 @@ export function createTerminalScreen({ cols = DEFAULT_COLS, rows = DEFAULT_ROWS,
       carriageReturn();
       lineFeed();
     }
-    const line = active.rows[cursorY];
+    const line = editRow();
     if (insertMode) spliceBlank(line, cursorX, 0, widthOfChar);
     line.chars[cursorX] = char;
     line.styles[cursorX] = pen;
@@ -382,7 +388,7 @@ export function createTerminalScreen({ cols = DEFAULT_COLS, rows = DEFAULT_ROWS,
       }
       case "P": {
         const amount = first(width - cursorX);
-        const current = active.rows[cursorY];
+        const current = editRow();
         spliceBlank(current, cursorX, amount, 0);
         spliceBlank(current, current.chars.length, 0, amount);
         truncateRow(current, width);
@@ -390,8 +396,9 @@ export function createTerminalScreen({ cols = DEFAULT_COLS, rows = DEFAULT_ROWS,
       }
       case "@": {
         const amount = first(width - cursorX);
-        spliceBlank(active.rows[cursorY], cursorX, 0, amount);
-        truncateRow(active.rows[cursorY], width);
+        const current = editRow();
+        spliceBlank(current, cursorX, 0, amount);
+        truncateRow(current, width);
         break;
       }
       case "X": eraseLine(cursorX, cursorX + first(width - cursorX)); break;
@@ -499,7 +506,7 @@ export function createTerminalScreen({ cols = DEFAULT_COLS, rows = DEFAULT_ROWS,
 
   function screenText() {
     if (!cachedText) {
-      const lines = active.rows.map((line) => line.chars.join("").replace(/\s+$/u, ""));
+      const lines = active.rows.map(rowText);
       cachedText = { lines, text: lines.join("\n") };
     }
     return cachedText;

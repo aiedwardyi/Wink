@@ -9,10 +9,12 @@ import { installRendererErrorReports } from "./lib/error-reports";
 import { startPhoneSeen } from "./lib/phone-seen";
 import { startTeamActive } from "./lib/team-active";
 import { isPhone } from "./lib/phone-swipe";
+import { guardStorage } from "./lib/sign-in-stamp";
 import { startStatsJourney, startUsageStats } from "./lib/usage-stats";
 import { statsUi } from "./lib/usage-stats-ui";
 import "./styles.css";
 
+guardStorage();
 // Resolve the locale before sending the skin font to the window. Korean drops Geist.
 applyLocale(resolveLocale(readPreference(), readOsLocaleTag()));
 applySkin(readSkin());
