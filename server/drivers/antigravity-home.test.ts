@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as auth from "./antigravity-auth.ts";
 import { AntigravityDriver } from "./antigravity.ts";
-import { antigravityHelperHome } from "./antigravity-home.ts";
+import { antigravityFileStore, antigravityHelperHome, assertSafeAntigravityHome, dropAntigravityHelperToken } from "./antigravity-home.ts";
 import { ensureDirs } from "../config.ts";
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-agy-cli.ts");
@@ -101,6 +101,42 @@ describe("antigravityHelperHome", () => {
     rmSync(token);
     helper();
     expect(existsSync(copiedToken)).toBe(false);
+  });
+
+  it("copies the unified token's own session marker exactly while the source has it", () => {
+    const home = scratch("session");
+    const data = scratch("session-data");
+    const token = join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified");
+    mkdirSync(dirname(token), { recursive: true });
+    writeFileSync(token + "-session", "");
+    expect(auth.antigravityCredentialStore({ HOME: home }).hasFile()).toBe(false);
+    const copy = join(antigravityHelperHome({ HOME: home }, data), ".gemini", "antigravity-cli", "antigravity-oauth-token-unified");
+    expect(readIf(copy + "-session")).toBe("");
+    writeFileSync(token, "fixture");
+    antigravityHelperHome({ HOME: home }, data);
+    expect([readIf(copy), readIf(copy + "-session")]).toEqual(["fixture", ""]);
+    dropAntigravityHelperToken({ HOME: home }, data);
+    expect([existsSync(copy), existsSync(copy + "-session")]).toEqual([false, false]);
+    antigravityHelperHome({ HOME: home }, data);
+    rmSync(token + "-session");
+    antigravityHelperHome({ HOME: home }, data);
+    expect([readIf(copy), existsSync(copy + "-session")]).toEqual(["fixture", false]);
+  });
+
+  it("clears an account's session marker at sign-out, and refuses one that is a link", async () => {
+    const home = scratch("session-clear");
+    const token = join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified");
+    mkdirSync(dirname(token), { recursive: true });
+    writeFileSync(token, "fixture");
+    writeFileSync(token + "-session", "");
+    expect(await antigravityFileStore(home).clear()).toBe(true);
+    expect([existsSync(token), existsSync(token + "-session")]).toEqual([false, false]);
+    const elsewhere = join(scratch("session-elsewhere"), "kept");
+    writeFileSync(elsewhere, "kept");
+    linkSync(elsewhere, token + "-session");
+    expect(() => assertSafeAntigravityHome(home)).toThrow("must not use a link or alias");
+    expect(await antigravityFileStore(home).clear()).toBe(false);
+    expect(readFileSync(elsewhere, "utf8")).toBe("kept");
   });
 
   it("drops the helper's token copy at sign-out, before any helper starts", async () => {

@@ -2,14 +2,18 @@
 // muse driver it replaces — stored configs key on the kind, so the fleet
 // swap is one import change in drivers/builtIn.ts. WSL plumbing is shared
 // with the ACP driver by import, never duplicated.
-import { readFileSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 
-import type { ModelCatalog } from "../../contracts.ts";
+import { DATA_DIR } from "../../config.ts";
+import { NeedsTurn, type ModelCatalog, type QuickText } from "../../contracts.ts";
 import { resolveCliSpawn, toWslPath } from "../../env-path.ts";
 import { isWslCommand } from "../../wsl-gate.ts";
-import { createCliText } from "../cli-text.ts";
+import { killCliTree, spawnCli } from "../../procs.ts";
+import { createCliText, type CliText, type CliTextContext } from "../cli-text.ts";
+import { createKeptText } from "../kept-text.ts";
+import { textUsageError } from "../rate-limits.ts";
 import {
   classifyMuseError,
   MuseAgentDriver,
@@ -22,7 +26,8 @@ import {
   resolveWslMuseCli,
   withWslKeySharing,
 } from "../acp/muse.ts";
-import { createMspDriver } from "./runtime.ts";
+import { createMspChannel, uuidv7 } from "./protocol.ts";
+import { createMspDriver, initializeHost, textStreamFor } from "./runtime.ts";
 
 /** Static catalog keeps model discovery off the boot path. */
 export const MSP_MUSE_MODELS: ModelCatalog = STATIC_MUSE_MODELS;
@@ -141,6 +146,87 @@ export function museDirectHost(
   return { command: exe, version, env: out };
 }
 
+const QUICK_CALL_MS = 60_000;
+
+/** A `muse serve` host with its session open, waiting for one prompt. No trust: it starts no MCP server. Only the empty preset takes its read and web tools; a tool call still ends it. */
+function openQuickHost(command: string, baseEnv: Record<string, string | undefined>, model: string) {
+  const direct = museDirectHost(command, baseEnv);
+  const cwd = join(DATA_DIR, "helpers", "muse-text");
+  mkdirSync(cwd, { recursive: true });
+  const serve = museServeArgs(direct?.version ?? null, false).filter((arg) => arg !== "--trust-workspace");
+  const child = spawnCli(direct?.command ?? command, ["serve", ...serve, "--no-session-log", "--preset", "empty", "--disable-write", "--disable-shell", "--disable-request-user-input"],
+    { cwd, env: direct?.env ?? baseEnv, stdio: ["pipe", "pipe", "pipe"] });
+  const channel = createMspChannel(child);
+  let ask!: (prompt: string, effort?: string, signal?: AbortSignal) => void;
+  const answer = new Promise<string>((resolve, reject) => {
+    const kinds = new Map<string, string>();
+    let text = "";
+    channel.onExit(() => reject(new Error("Muse text host exited before its answer")));
+    child.on("error", reject);
+    const refuse = () => {
+      reject(new NeedsTurn("Muse text wanted a tool"));
+      killCliTree(child);
+    };
+    channel.onServerRequest(refuse);
+    channel.onNotification((method, p) => {
+      if (method === "item/started") {
+        kinds.set(p.item?.itemId ?? p.item?.id, p.item?.kind);
+        if (p.item?.kind === "toolCall") refuse();
+      } else if (method === "item/delta" && typeof p.delta === "string" && textStreamFor(kinds, p.itemId, p.field) === "assistant_text") text += p.delta;
+      else if (method === "turn/completed") {
+        const message = p.error?.message ?? p.reason;
+        if (p.terminal === "completed" && text.trim()) resolve(text.trim());
+        else reject(textUsageError(message, p.error) ?? new Error(`Muse text failed${message ? `: ${message}` : ""}`));
+      }
+    });
+    const session = initializeHost(channel).then(() => channel.request("session/start", { commandId: uuidv7(), workspaceRoot: cwd, modelId: model }, QUICK_CALL_MS));
+    session.catch(reject);
+    // stopped while the session opened: the host may outlive the kill long enough to run the prompt
+    ask = (prompt, effort, signal) => void session.then(({ session: { sessionId } }) => signal?.aborted ? undefined : channel.request("turn/start", {
+      commandId: uuidv7(), sessionId, input: [{ type: "text", text: prompt }], ...(effort ? { reasoningEffort: effort } : {}),
+    }, QUICK_CALL_MS)).catch(reject);
+  });
+  answer.catch(() => {});
+  return { child, answer, ask };
+}
+
+const withQuickHost = (helper: (ctx: CliTextContext) => CliText) => (ctx: CliTextContext): CliText => {
+  const text = helper(ctx);
+  const { owner } = ctx;
+  if (!owner) return text;
+  const kept = createKeptText<ReturnType<typeof openQuickHost>>(owner.engine, owner.instanceId, owner.incarnation);
+  const modelOf = (quick: QuickText) => quick.model ?? MSP_MUSE_MODELS.default;
+  return {
+    ...text,
+    keepText: ({ quick }) => void ctx.cli().then((command) => {
+      if (!isWslCommand(command)) kept.keep(modelOf(quick), () => openQuickHost(command, ctx.env(), modelOf(quick)));
+    }).catch(() => {}),
+    generateText: async (prompt, opts) => {
+      const command = opts?.quick && await ctx.cli();
+      if (!command) return text.generateText(prompt, opts);
+      // only the host started here is known to have no tools
+      if (isWslCommand(command)) throw new NeedsTurn("Muse in WSL has no start without tools");
+      const waiting = kept.take(modelOf(opts.quick!));
+      const host = waiting?.helper ?? openQuickHost(command, ctx.env(), modelOf(opts.quick!));
+      let stop!: (error: Error) => void;
+      const stopped = new Promise<never>((_, reject) => { stop = reject; });
+      const onAbort = () => stop(new Error("Muse text aborted"));
+      opts.signal?.addEventListener("abort", onAbort, { once: true });
+      if (opts.signal?.aborted) onAbort();
+      const timer = setTimeout(() => stop(new Error("Muse text timed out")), opts.timeoutMs ?? MUSE_TEXT_TIMEOUT_MS);
+      if (!opts.signal?.aborted) host.ask(prompt, opts.quick!.effort, opts.signal);
+      try {
+        return await Promise.race([host.answer, stopped]);
+      } finally {
+        clearTimeout(timer);
+        opts.signal?.removeEventListener("abort", onAbort);
+        if (waiting) waiting.release();
+        else killCliTree(host.child);
+      }
+    },
+  };
+};
+
 export const MspMuseAgentDriver = createMspDriver({
   driverKind: "museAgent",
   displayName: "Meta Muse",
@@ -162,7 +248,7 @@ export const MspMuseAgentDriver = createMspDriver({
   wslResolveCli: resolveWslMuseCli,
   serveArgs: museServeArgs,
   directHost: museDirectHost,
-  text: ({ cli, env }) => createCliText({
+  text: withQuickHost(({ cli, env }) => createCliText({
     name: "Muse",
     model: MSP_MUSE_MODELS.default,
     timeoutMs: MUSE_TEXT_TIMEOUT_MS,
@@ -181,5 +267,5 @@ export const MspMuseAgentDriver = createMspDriver({
       };
     },
     parse: parseMuseText,
-  }),
+  })),
 });

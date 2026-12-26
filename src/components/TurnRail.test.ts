@@ -79,7 +79,7 @@ async function mount({ width = 1000, height = 800, touch = false, hasMore = true
     if (init?.method === "POST" && path.endsWith("/messages")) return Response.json({ ok: true, queued: true, queueId: "q1", threadId: "thread-b" }, { status: 202 });
     return new Promise<Response>(() => {});
   }));
-  if (touch) vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(hover: none)", media: query, addEventListener() {}, removeEventListener() {} }));
+  if (touch) vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "not all and (hover: hover) and (pointer: fine)", media: query, addEventListener() {}, removeEventListener() {} }));
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(width);
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(width - 8);

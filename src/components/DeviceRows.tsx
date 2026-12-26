@@ -44,7 +44,7 @@ export function DeviceRow({ icon, name, sub, control, ready, quiet, children }: 
         <div className="usage-account-identity min-w-0">
           <span data-device-name="" className={cn("min-w-0 break-words", ready && "flex gap-1.5", quiet && "text-ink-secondary")}>
             {ready ? <>
-              <span className="flex h-[22px] shrink-0 items-center"><StepMark done step={0} label={ready} /></span>
+              <span className="flex h-[22px] shrink-0 items-center"><StepMark done step={0} label={ready} className="size-[22px] [&>svg]:size-3" /></span>
               <span className="min-w-0">{name}</span>
             </> : name}
           </span>

@@ -30,6 +30,8 @@ type Deps = {
   file?: string; store?: LimitWaitStore; now?(): number; deviceId(): string;
   current(botId: string, instanceId?: string, scope?: WaitScope): Current | null;
   canRead?(selection: ModelSelection): boolean;
+  /** The bot list is there but did not load, so a missing bot is not a deleted one. */
+  unread?(): boolean;
   /** undefined for engines without a binding, null for an unverified login. */
   loginKey?(instanceId: string): string | null | undefined;
   rotation?: Rotation;
@@ -565,6 +567,7 @@ export class LimitWaits {
   }
 
   private reconcileControl(row: LimitWait) {
+    if (this.deps.unread?.()) return false;
     if (this.valid(row)) {
       const chain = this.chains.get(row.id);
       if (chain?.afterRelease && !this.currentFor(row.botId, undefined, row)?.busy) {

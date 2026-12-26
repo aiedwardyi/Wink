@@ -79,6 +79,9 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
     chmodSync(FAKE_CLI, 0o755);
     chmodSync(FAKE_CODEX_CLI, 0o755);
     home = createFixtureHome("omb-branch-test-");
+    // Grok is signed in here: without a login, its sends are refused once the first engine check lands.
+    mkdirSync(join(home, ".grok"), { recursive: true });
+    writeFileSync(join(home, ".grok", "auth.json"), JSON.stringify({ account: { key: "test-key" } }));
     fakeCodexDump = join(home, "fake-codex-dump.json");
     fakeHangDump = join(home, "fake-hang-dump.json");
     mkdirSync(join(home, ".orbit"), { recursive: true });

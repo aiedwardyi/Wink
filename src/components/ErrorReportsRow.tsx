@@ -20,7 +20,7 @@ export function ErrorReportsRow() {
     return value.reports || value.usage ? true : value.reports === false && value.usage === false ? false : undefined;
   };
   useEffect(() => {
-    if (ready) return;
+    if (ready || !window.ogb?.setErrorReportConsent) return;
     let gone = false;
     let retry: ReturnType<typeof setTimeout>;
     const refresh = async () => {

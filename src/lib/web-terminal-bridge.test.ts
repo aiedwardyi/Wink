@@ -246,6 +246,24 @@ describe("createWebTerminalBridge", () => {
     expect(seen.at(-1)).toMatchObject({ data: "\x1bcfresh\x1b[?2004l\x1b[?1h", seq: 9 });
   });
 
+  it("repaints after a shorter replay and keeps output ahead of the mounted screen", async () => {
+    const bridge = make();
+    const seen: LiveOutput[] = [];
+    bridge.onData((event) => seen.push(event));
+    await attach(bridge, { seq: 421 });
+    visibility = "hidden";
+    document.dispatchEvent(new Event("visibilitychange"));
+    visibility = "visible";
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flush();
+    lives[1].push(snapshot({ seq: 256, output: "back" }));
+    lives[1].push({ kind: "output", seq: 257, data: "live" });
+    await flush();
+    expect(seen.map(event => event.data)).toEqual(["\x1bcback", "live"]);
+    expect(seen[0].seq).toBeGreaterThan(421);
+    expect(seen[1].seq).toBeGreaterThan(seen[0].seq);
+  });
+
   it("closes the stream on a hidden tab and reopens on show without a replay when nothing was missed", async () => {
     const bridge = make();
     const seen: LiveOutput[] = [];

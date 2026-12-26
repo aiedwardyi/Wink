@@ -338,6 +338,43 @@ describe("Arcade chat background", () => {
     }
   });
 
+  it.each([
+    ["precision-arcade", "direct"],
+    ["precision-arcade-light", "direct"],
+    ["messenger", "direct"],
+    ["precision-arcade", "group"],
+    ["precision-arcade-light", "group"],
+    ["messenger", "group"],
+    ["precision", "direct"],
+  ] as const)("plays the %s dots of a %s chat only while a bot works on screen", async (skin, kind) => {
+    localStorage.setItem("omb-skin", skin);
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const render = (busy: boolean, messages: Message[], hidden = false) => act(async () => {
+      const group: Group = { id: "g", threadId: "thread-g", name: "Room", memberIds: ["a"], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 1, setupCompletedAt: 1, messages, replying: busy ? [{ id: "a", since: 1, slot: "a" }] : [] };
+      root.render(createElement(StoreProvider, null, kind === "group" ? createElement(GroupView, { group, hidden }) : createElement(ChatView, { bot: { ...botA, busy, messages }, hidden })));
+    });
+    // No frame runs here, so no light is on its way and the strips stand for the signal alone.
+    vi.stubGlobal("requestAnimationFrame", () => 0);
+    const plays = () => host.querySelector("[data-prompt-banner] [data-prompt-light]") !== null;
+    const arcade = skin !== "precision";
+    try {
+      for (const messages of [[], botA.messages]) {
+        await render(false, messages);
+        expect(plays()).toBe(false);
+        await render(true, messages);
+        expect(plays()).toBe(arcade);
+        await render(true, messages, true);
+        expect(plays()).toBe(false);
+      }
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
   it("keeps the twinkle marks mounted through send, streaming, and settlement", async () => {
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));

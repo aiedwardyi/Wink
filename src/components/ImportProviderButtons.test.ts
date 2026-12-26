@@ -4,6 +4,8 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { ChatMarkdown } from "./ChatMarkdown";
+import { ImportProviderButtons } from "./ImportProviderButtons";
+import { I18nProvider } from "@/lib/i18n";
 import { catalogs } from "@/lib/i18n-catalog";
 import { IMPORT_OFFER } from "@/lib/import-links";
 
@@ -22,6 +24,7 @@ beforeEach(() => {
 afterEach(() => {
   open.mockClear();
   vi.unstubAllGlobals();
+  localStorage.clear();
   document.body.innerHTML = "";
 });
 
@@ -105,6 +108,27 @@ it.each(["en", "ko"] as const)("puts one %s row under the offer's own box, never
     expect(offerBox.nextElementSibling?.contains(buttons(host)[0])).toBe(true);
     expect([...host.querySelectorAll(".text-ink-secondary")].map((label) => label.textContent).filter((label) => label === "text")).toHaveLength(2);
   }
+});
+
+it.each(["en", "ko"] as const)("stands the import card's %s buttons in an even grid, and its first line names every AI on them", async (locale) => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  localStorage.setItem("omb-locale", locale);
+  const host = document.body.appendChild(document.createElement("div"));
+  await act(async () => createRoot(host).render(createElement(I18nProvider, null, createElement(ImportProviderButtons, { prompt: "p", copy: true }))));
+  const all = buttons(host);
+  const names = all.map((b) => b.textContent!);
+  expect(names).toEqual(["ChatGPT", "Claude", "Grok", "Gemini", "Muse", catalogs[locale]["importCard.otherAi"]]);
+  for (const name of names.slice(0, -1)) expect(catalogs[locale]["importCard.subtitle"]).toContain(name);
+  const columns = [...all[0]!.parentElement!.className.matchAll(/grid-cols-(\d+)/g)].map(([, count]) => Number(count));
+  expect(columns[0], "The buttons need a grid: wrapped by their own width they stand ragged").toBe(2);
+  for (const count of columns) expect(all.length % count, `${all.length} buttons in ${count} columns leave a half-empty last row`).toBe(0);
+  expect(new Set(all.map((b) => b.className)).size).toBe(1);
+  expect(all[0]!.classList.contains("justify-between")).toBe(true);
+  for (const b of all.slice(3)) await act(async () => b.click());
+  expect(writeText.mock.calls).toEqual([["p"], ["p"], ["p"]]);
+  expect(open).not.toHaveBeenCalled();
+  Reflect.deleteProperty(navigator, "clipboard");
 });
 
 it.each(["en", "ko"] as const)("gives no buttons to a stamped %s reply holding the prompt only as prose, a quote or a forged fence label", (locale) => {

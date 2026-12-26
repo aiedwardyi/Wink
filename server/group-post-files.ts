@@ -7,8 +7,8 @@ import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { looksSensitive } from "./auto-approve.ts";
 import { backupSettings } from "./config.ts";
 import type { GroupPostContext, PostTarget, RoomFixDeps } from "./room-fixes.ts";
-import { roomById, type RoomFile } from "./rooms/db.ts";
-import { discardUnpostedRoomFile, DOCUMENT_MAX_BYTES, MAX_MESSAGE_FILES, roomFileCheck, saveRoomStream } from "./rooms/files.ts";
+import { ownerRequest, roomById, type RoomFile } from "./rooms/db.ts";
+import { discardUnpostedRoomFile, DOCUMENT_MAX_BYTES, roomFileCheck, saveRoomStream } from "./rooms/files.ts";
 import { roomFilesFolder } from "./rooms/files-folder.ts";
 import type { GuestResult } from "./rooms/guest-client.ts";
 import { writeRoomEntry } from "./rooms/mirror.ts";
@@ -88,7 +88,6 @@ function received<T>(result: GuestResult<T>): T {
 export async function postGroupFiles(deps: RoomFixDeps, bot: BotRecord, target: PostTarget, text: string, paths: string[], context?: GroupPostContext) {
   let path = paths[0]!;
   if (context?.webhook) return fileRefusal(path, "a webhook started this turn.");
-  if (paths.length > MAX_MESSAGE_FILES) return fileRefusal(paths[MAX_MESSAGE_FILES]!, `at most ${MAX_MESSAGE_FILES} files per message.`);
   const roomId = target.kind === "hosted" ? target.group.hosted?.roomId : target.room.roomId;
   if (!roomId) return fileRefusal(path, "this group has no shared room.");
   const client = target.kind === "joined" ? deps.fileClient?.() : undefined;
@@ -113,7 +112,7 @@ export async function postGroupFiles(deps: RoomFixDeps, bot: BotRecord, target: 
     }
     if (context?.signal?.aborted) throw new Error("the upload took too long.");
     if (target.kind === "joined") {
-      const entry = received(await client!.botFiles(roomId, target.room.roomBotId, text, files.map(file => file.id), target.room.syncId));
+      const entry = received(await client!.botFiles(roomId, target.room.roomBotId, text, files.map(file => file.id), target.room.syncId, context?.unshared, context?.asOwner));
       if (entry.files?.length !== files.length || files.some((file, i) => entry.files?.[i]?.id !== file.id || entry.files[i]?.sha256 !== file.sha256)) {
         throw new Error("the host didn't confirm the files.");
       }
@@ -123,7 +122,7 @@ export async function postGroupFiles(deps: RoomFixDeps, bot: BotRecord, target: 
     const group = deps.store.group(target.group.id);
     if (group?.hosted?.roomId !== roomId || !group.memberIds.includes(bot.id) || !roomById(roomId)) throw new Error("the group changed.");
     const turnRootId = context?.threadId === group.threadId ? context.turnRootId : undefined;
-    const { message } = writeRoomEntry(deps.store, { ...group, hosted: group.hosted }, { author: { kind: "bot", id: bot.id, name: bot.name }, text, files, turnRootId });
+    const { message } = writeRoomEntry(deps.store, { ...group, hosted: group.hosted }, { author: { kind: "bot", id: bot.id, name: bot.name }, text, files, turnRootId, unshared: context?.unshared, requestIds: context?.asOwner ? ownerRequest(roomId) : undefined }, undefined, context?.threadId === group.threadId ? undefined : { posted: true });
     posted = true;
     deps.store.patchGroup(group.id, { unread: true });
     context?.onPosted?.(group, text, message.id);

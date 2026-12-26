@@ -11,10 +11,10 @@ import { applySyncedRows, messageDatabase, withMessageTransaction } from "./mess
 import type { Message } from "./store.ts";
 import { syncRoots, syncWriteRoot } from "./sync-roots.ts";
 import { depthLead } from "./thread-sync-v2-depth.ts";
-import { DRIVE_HEAD_COPY, THREAD_SYNC_V2_HEAD_BYTES } from "./thread-sync-v2.ts";
+import { DRIVE_HEAD_COPY, SYNC_RELAY_FILE, THREAD_SYNC_V2_HEAD_BYTES } from "./thread-sync-v2.ts";
 import { redactToolMessage } from "./tool-detail.ts";
 import { withoutOtherPc } from "./usage-pc.ts";
-import type { SealCrash, SettledQuestions, SyncApplyResult, SyncChange, SyncFlushResult, SyncFragment, SyncHead, SyncKind, SyncMutation, SyncOptions, SyncPacket, SyncRecovery, SyncScope, SyncSeen, SyncState, SyncVariant, SyncVersion } from "./thread-sync-v2.ts";
+import type { SealCrash, SettledQuestions, SyncApplyResult, SyncChange, SyncFlushResult, SyncFragment, SyncGap, SyncHead, SyncKind, SyncMutation, SyncOptions, SyncPacket, SyncRecovery, SyncScope, SyncSeen, SyncState, SyncVariant, SyncVersion } from "./thread-sync-v2.ts";
 
 const idSchema = z.string().min(1).max(96).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
 const threadIdSchema = z.string().min(1).max(96).regex(/^[A-Za-z0-9_-]+$/);
@@ -42,6 +42,11 @@ const headSchema = z.object({
   v: z.literal(2), threadId: threadIdSchema, writerId: idSchema, generation: integer.positive(),
   sealedThrough: integer, firstSeq: integer.positive(), lastSeq: integer, seen: seenSchema,
   versions: z.array(packetSchema),
+}).strict();
+
+const relaySchema = z.object({
+  v: z.literal(1), threadId: threadIdSchema, writerId: idSchema,
+  versions: z.array(packetSchema).nonempty(), hashes: z.array(z.string().regex(/^[a-f0-9]{64}$/)),
 }).strict();
 
 function validateVersion(version: SyncVersion): void {
@@ -112,6 +117,8 @@ export interface RawSyncPacket {
 export interface LivePacketIngestResult extends SyncApplyResult {
   staged: number;
   duplicates: number;
+  /** The batch's new rows that are whole now, also those the folder brought before. */
+  joined?: SyncVersion[];
 }
 
 export const syncOptionsSchema = z.object({ folder: z.string().min(1), dataDir: z.string().min(1), deviceId: idSchema, headBytes: integer.optional(), staged: z.boolean().optional() });
@@ -184,9 +191,14 @@ export function createSyncEngine(input: SyncOptions) {
     db.prepare("INSERT OR IGNORE INTO sync_v2_identity VALUES (1, ?, ?)").run(options.deviceId, randomUUID());
   });
   database.exec("CREATE TEMP TABLE IF NOT EXISTS sync_v2_ancestry (thread TEXT PRIMARY KEY, mark INTEGER NOT NULL)");
+  // `hit`: the head at `down` counts; none above it, up to `through`, does
+  database.exec(`CREATE TEMP TABLE IF NOT EXISTS sync_v2_looked (thread TEXT NOT NULL, writer TEXT NOT NULL, what TEXT NOT NULL,
+    through INTEGER NOT NULL, down INTEGER NOT NULL, hit INTEGER NOT NULL, PRIMARY KEY(thread, writer, what))`);
   const statements = new Map<string, StatementSync>();
   const checkedHeads = new Map<string, number>();
   const storedSegments = new Map<string, string>();
+  /** What a writer's newest applied message names, how far its updates were read for it, and how far the folder holds them. */
+  const movedThrough = new Map<string, { through: number; seen: string | null; held: number }>();
   const disagreed = new Map<string, Map<string, { writer: string; generation: number }>>();
   // ids are JSON text, so a lone surrogate or a number from another build still names the row SQLite would find
   type Ancestry = { mark: number; seen: SyncSeen; parents: Map<string, string[]>; depths: Map<string, number> };
@@ -211,7 +223,10 @@ export function createSyncEngine(input: SyncOptions) {
   const jsonSchema = z.object({ json: z.string() });
   const writerSeqSchema = z.object({ writer: idSchema, seq: integer });
   const writerSchema = z.object({ writer: idSchema });
+  const originSchema = z.object({ origin: idSchema.nullable() });
   const writerJsonSchema = jsonSchema.extend({ writer: idSchema });
+  const seqSchema = z.object({ seq: integer });
+  const localPacketSchema = z.object({ seq: integer.positive(), json: z.string(), hash: z.string().regex(/^[a-f0-9]{64}$/) });
   const seqJsonSchema = jsonSchema.extend({ seq: integer });
   const botSchema = z.object({ bot: idSchema }).optional();
   const hashSchema = z.object({ hash: z.string() }).optional();
@@ -219,6 +234,11 @@ export function createSyncEngine(input: SyncOptions) {
   const sealSchema = jsonSchema.extend({ first_seq: integer, last_seq: integer });
   const localHeadSchema = z.object({ cut: integer, generation: integer, head: z.string().nullable() });
   const peerHeadSchema = z.object({ generation: integer, cut: integer, last_seq: integer, hash: z.string() });
+  const newestSchema = z.object({ through: integer.nullable(), applied: integer.nullable(), seen: z.string().nullable() });
+  const fileSchema = z.object({ file: z.string() });
+  const lineSchema = z.object({ id: z.string(), seq: integer });
+  const lookedSchema = z.object({ through: integer, down: integer, hit: integer }).optional();
+  const childSchema = z.object({ child: z.string() });
   const parentSchema = z.object({ parent: z.string().nullable() });
   const identity = get(z.object({ device: idSchema, writer: idSchema }), "SELECT device, writer FROM sync_v2_identity WHERE id = 1");
   if (identity.device !== options.deviceId) throw new Error("This local sync database belongs to another device");
@@ -258,6 +278,12 @@ export function createSyncEngine(input: SyncOptions) {
     return all(writerJsonSchema, "SELECT writer, json FROM sync_v2_frontier WHERE thread = ? AND kind = ? AND row_id = ? ORDER BY writer DESC, seq DESC", scope.threadId, kind, rowId)
       .map((row): SyncVariant => ({ writerId: row.writer, version: previewVersion(JSON.parse(row.json)) }))
       .sort((a, b) => rank(a) - rank(b));
+  }
+
+  /** variants(scope, "row", rowId)[0]'s origin. A single version is read without its message. */
+  function rowOrigin(scope: SyncScope, rowId: string): string | null {
+    const found = all(originSchema, "SELECT json_extract(json, '$.origin') AS origin FROM sync_v2_frontier WHERE thread = ? AND kind = 'row' AND row_id = ? LIMIT 2", scope.threadId, rowId);
+    return (found.length > 1 ? variants(scope, "row", rowId)[0]!.version.origin : found[0]?.origin) ?? null;
   }
 
   function mainHeadFirst(scope: SyncScope, heads: SyncVariant[]): SyncVariant[] {
@@ -342,6 +368,35 @@ export function createSyncEngine(input: SyncOptions) {
     return Boolean(base) && JSON.parse(base!.json).value === item.version.value;
   }
 
+  /** A writer's newest head above `floor`, up to `top`, that counts. A saved update never changes, so each is looked at once; the notes of a batch that fails go with it. */
+  function newestHead(scope: SyncScope, writer: string, what: "choice" | "join", floor: number, top: number, counts: (head: SyncVariant) => boolean): SyncVariant | undefined {
+    const look = (from: number, to: number): SyncVariant | undefined => {
+      for (let below = from + 1; ;) {
+        const page = all(seqJsonSchema, `SELECT seq, json FROM sync_v2_packets WHERE thread = ? AND writer = ? AND seq < ? AND seq > ?
+          AND json_extract(json, '$.kind') = 'head' ORDER BY seq DESC LIMIT 8`, scope.threadId, writer, below, to);
+        const found = page.map((row): SyncVariant => ({ writerId: writer, version: JSON.parse(row.json) })).find(counts);
+        if (found || page.length < 8) return found;
+        below = page.at(-1)!.seq;
+      }
+    };
+    const saved = get(lookedSchema, "SELECT through, down, hit FROM temp.sync_v2_looked WHERE thread = ? AND writer = ? AND what = ?", scope.threadId, writer, what);
+    const known = saved && saved.through <= top && saved.through > floor ? saved : undefined;
+    let found = look(top, known?.through ?? floor);
+    let looked = { through: top, down: found?.version.seq ?? floor, hit: Number(Boolean(found)) };
+    if (!found && known?.hit) {
+      looked = { ...known, through: top };
+      if (known.down > floor) found = stamped(scope, stamp(writer, known.down));
+    } else if (!found && known) {
+      found = look(known.down, floor);
+      looked = { through: top, down: found?.version.seq ?? Math.min(known.down, floor), hit: Number(Boolean(found)) };
+    }
+    if (!isDeepStrictEqual(looked, saved)) {
+      sql("INSERT INTO temp.sync_v2_looked VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(thread, writer, what) DO UPDATE SET through = excluded.through, down = excluded.down, hit = excluded.hit")
+        .run(scope.threadId, writer, what, looked.through, looked.down, looked.hit);
+    }
+    return found;
+  }
+
   // A head that restates its base head carries no choice, so the pick is made as if it were never written.
   function choiceHeads(scope: SyncScope, native: SyncVariant[]): SyncVariant[] {
     // Progress moves only after a version applies, so the head being applied is found in the frontier.
@@ -350,16 +405,30 @@ export function createSyncEngine(input: SyncOptions) {
       if (found.some((item) => item.writerId === progress.writer)) continue;
       // a head another found head has seen drops out below, so older packets are not read
       const floor = Math.max(0, ...found.map((item) => item.version.seen[progress.writer] ?? 0));
-      for (let below = progress.seq + 1; ;) {
-        const page = all(seqJsonSchema, `SELECT seq, json FROM sync_v2_packets WHERE thread = ? AND writer = ? AND seq < ? AND seq > ?
-          AND json_extract(json, '$.kind') = 'head' AND json_extract(json, '$.legacy') IS NULL ORDER BY seq DESC LIMIT 8`, scope.threadId, progress.writer, below, floor);
-        const item = page.map((row): SyncVariant => ({ writerId: progress.writer, version: JSON.parse(row.json) })).find((head) => !automatic(scope, head));
-        if (item) found.push(item);
-        if (item || page.length < 8) break;
-        below = page.at(-1)!.seq;
-      }
+      const item = newestHead(scope, progress.writer, "choice", floor, progress.seq, (head) => !head.version.legacy && !automatic(scope, head));
+      if (item) found.push(item);
     }
-    return found.filter((item) => !found.some((other) => other !== item && saw(other.version, item.writerId, item.version.seq)));
+    const joins = new Map(found.length > 1 ? found.map((item) => [item, joinedOn(scope, item)]) : []);
+    return found.filter((item) => {
+      const on = joins.get(item);
+      return !found.some((other) => other !== item && (saw(other.version, item.writerId, item.version.seq)
+        || (on && !joins.get(other) && other.version.value !== on.version.rowId && saw(other.version, on.writerId, on.version.seq))));
+    });
+  }
+
+  /** The end a PC put the rows of its last choice below by itself: who had seen that end and chose another has answered this choice too. */
+  function joinedOn(scope: SyncScope, { writerId: writer, version }: SyncVariant): SyncVariant | undefined {
+    const below = ({ version: { seq } }: SyncVariant): string | null | undefined => {
+      const row = seq > 1 ? stamped(scope, stamp(writer, seq - 1)).version : undefined;
+      if (row?.kind !== "row" || !row.baseStamp) return undefined;
+      const parent = z.string().nullish().parse(rowSchema.parse(row.value).parentId);
+      return parent === rowSchema.parse(stamped(scope, row.baseStamp).version.value).parentId ? undefined : parent;
+    };
+    // A packet that only waits can build on one that is not here; the one being applied is in the frontier already.
+    const { n: newest } = get(countSchema, `SELECT MAX(COALESCE((SELECT seq FROM sync_v2_progress WHERE thread = ?1 AND writer = ?2), 0),
+      COALESCE((SELECT MAX(seq) FROM sync_v2_frontier WHERE thread = ?1 AND kind = 'head' AND row_id = '' AND writer = ?2), 0)) AS n`, scope.threadId, writer);
+    const head = newestHead(scope, writer, "join", version.seq - 1, newest, (item) => Boolean(below(item)));
+    return head && kept(scope, "row", below(head)!)[0];
   }
 
   function previewVersion(version: SyncVersion): SyncVersion {
@@ -486,6 +555,13 @@ export function createSyncEngine(input: SyncOptions) {
     return version;
   }
 
+  /** The version a stamp names. */
+  function stamped(scope: SyncScope, baseStamp: string): SyncVariant {
+    const [seq, writer] = baseStamp.split(":");
+    const packet: SyncPacket = JSON.parse(get(jsonSchema, "SELECT json FROM sync_v2_packets WHERE thread = ? AND writer = ? AND seq = ?", scope.threadId, writer, Number(seq)).json);
+    return { writerId: writer, version: packet.kind === "fragment" ? assemble(scope.threadId, writer, packet) : packet };
+  }
+
   function advance(scope: SyncScope, writer: string, packet: SyncPacket, result: SyncApplyResult): void {
     if (packet.kind !== "fragment") applyVersion(scope, writer, packet, result);
     else if (packet.value.index === packet.value.count - 1) applyVersion(scope, writer, assemble(scope.threadId, writer, packet), result);
@@ -518,7 +594,27 @@ export function createSyncEngine(input: SyncOptions) {
     });
   }
 
-  function commit(scope: SyncScope, mutations: Array<SyncMutation | SyncRecovery>, crash?: string, localWrite?: (db: DatabaseSync) => void, recovery = false): SyncApplyResult {
+  /** The head behind the end on screen: another PC's newer one can be known here before it shows. */
+  function headBehind(scope: SyncScope, shown: string | null): SyncVariant | undefined {
+    const heads = variants(scope, "head");
+    const passed = new Set<string>();
+    // one step back on every line at a time: the shown end can belong to any of them
+    for (let items = heads; items.length;) {
+      const found = items.find((item) => item.version.value === shown);
+      if (found) return found;
+      items = items.flatMap(({ version: { baseStamp } }) => {
+        const [seq, writer]: string[] = baseStamp?.split(":") ?? [];
+        if (!writer || passed.has(baseStamp!)) return [];
+        passed.add(baseStamp!);
+        const base = get(jsonSchema.optional(), "SELECT json FROM sync_v2_packets WHERE thread = ? AND writer = ? AND seq = ?", scope.threadId, writer, Number(seq));
+        return base ? [{ writerId: writer, version: JSON.parse(base.json) }] : [];
+      });
+    }
+    return heads[0];
+  }
+
+  /** `shown` is the end a line written here was put below. */
+  function commit(scope: SyncScope, mutations: Array<SyncMutation | SyncRecovery>, crash?: string, localWrite?: (db: DatabaseSync) => void, recovery = false, shown?: string | null): SyncApplyResult {
     scopeDir(scope);
     if (mutations.length > 128) throw new Error("Sync batches are limited to 128 changes");
     const result = emptyResult();
@@ -532,7 +628,7 @@ export function createSyncEngine(input: SyncOptions) {
         const rowId = mutation.kind === "row" ? mutation.value.id : "";
         if (recovery && sql("SELECT 1 FROM sync_v2_content WHERE thread = ? AND kind = ? AND row_id = ? AND hash = ?")
           .get(scope.threadId, mutation.kind, rowId, contentHash(mutation))) continue;
-        const current = variants(scope, mutation.kind, rowId)[0];
+        const current = mutation.kind === "head" && shown !== undefined ? headBehind(scope, shown) : variants(scope, mutation.kind, rowId)[0];
         let origin: string | undefined;
         if (mutation.kind === "row") {
           const { reactions: _reactions, parentId: _parentId, ...content } = mutation.value;
@@ -555,6 +651,8 @@ export function createSyncEngine(input: SyncOptions) {
         }
         seq += packets.length;
         context[writerId] = seq - 1;
+        // the next line saved in the same go is below this one
+        if (mutation.kind === "head") shown = undefined;
       }
       sql("UPDATE sync_v2_threads SET next_seq = ? WHERE thread = ?").run(seq, scope.threadId);
       if (recovery && result.applied) reconcileLegacyHead(scope);
@@ -625,13 +723,109 @@ export function createSyncEngine(input: SyncOptions) {
     return written;
   }
 
-  function flush(scope: SyncScope, crash?: SealCrash, through?: number): SyncFlushResult {
+  function ownDir(scope: SyncScope): string {
     scopeDir(scope);
     const ownerPath = join(scope.botSyncId, scope.threadId, writerId);
     const root = syncRoots(options.folder, "threads-v2").find((path) => existsSync(join(path, ownerPath, "head.json")))
       ?? syncWriteRoot(options.folder, "threads-v2", ownerPath);
     const dir = join(root, ownerPath);
     mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  /** Hands on applied updates of writers that left before their own files held them. */
+  function relay(scope: SyncScope, gaps: SyncGap[]): void {
+    const dir = ownDir(scope);
+    for (const gap of gaps) {
+      const last = takenAlong(scope, gap);
+      for (let next = gap.first; next <= last;) next = relayFile(scope, dir, gap.writer, next, last) + 1;
+    }
+  }
+
+  /** How far messages in the folder take a gap along: one that stands on a row in it takes all it had seen, for it lands with no less.
+   *  A name, a reaction or a pick lies on no path and goes with any message. */
+  function takenAlong(scope: SyncScope, { writer, first, last }: SyncGap): number {
+    const held = (one: string) => movedThrough.get(JSON.stringify([scope.threadId, one]))?.held ?? 0;
+    // the newest first: what stands on those knows the most
+    const rows = new Map(all(lineSchema, `SELECT json_extract(json, '$.rowId') AS id, seq FROM sync_v2_packets WHERE thread = ? AND writer = ? AND seq BETWEEN ? AND ?
+      AND json_extract(json, '$.baseStamp') IS NULL AND (json_extract(json, '$.kind') = 'row' OR json_extract(json, '$.value.index') = json_extract(json, '$.value.count') - 1) ORDER BY seq DESC`,
+    scope.threadId, writer, first, last).map(({ id, seq }): [string, number] => [id, seq]));
+    if (!rows.size || last < held(writer) || deletion(scope).deleted) return last;
+    // while the chat ends on a row nobody wrote below, what was written elsewhere after it waits too
+    const end = rows.get(String(variants(scope, "head")[0]?.version.value)) ?? Infinity;
+    let through = 0;
+    const below = new Set(rows.keys());
+    for (const id of below) {
+      for (const { child } of all(childSchema, "SELECT id AS child FROM messages WHERE thread_id = ? AND json_extract(json, '$.parentId') = ?", scope.threadId, id)) {
+        if (rows.has(child)) continue;
+        below.add(child);
+        // what the row knew when it was written: a later move or reaction is no message
+        let made: SyncVariant | undefined = kept(scope, "row", child)[0];
+        while (made?.version.baseStamp) made = stamped(scope, made.version.baseStamp);
+        const knew = made && made.version.seq <= held(made.writerId) ? made.version.seen[writer] ?? 0 : 0;
+        if (knew < end) through = Math.max(through, knew);
+        if (through >= last) return last;
+      }
+    }
+    return through;
+  }
+
+  /** The updates the folder's messages build on, by writer. What a writer knows only grows, so its newest message there speaks for all:
+   *  an end of the chat put on the new row (or its last piece) just before it. Any other end only picks among rows that were there. */
+  function named(scope: SyncScope, held: NonNullable<SyncApplyResult["held"]>, published: boolean): SyncSeen {
+    const result: SyncSeen = {};
+    const name = (writer: string, seq: number) => {
+      if (writer !== writerId) result[writer] = Math.max(result[writer] ?? 0, seq);
+    };
+    const read = (writer: string, through: string, ...last: number[]) => {
+      const key = JSON.stringify([scope.threadId, writer]);
+      const known = movedThrough.get(key);
+      const row = get(newestSchema, `SELECT ${through} AS through, (SELECT seq FROM sync_v2_progress WHERE thread = ?1 AND writer = ?2) AS applied,
+        (SELECT json_extract(json, '$.seen') FROM sync_v2_packets WHERE thread = ?1 AND writer = ?2 AND seq > ?3 AND seq <= ${through}
+          AND json_extract(json, '$.kind') = 'head' AND json_extract(json, '$.seen') != '{}'
+          AND EXISTS (SELECT 1 FROM sync_v2_packets line WHERE line.thread = ?1 AND line.writer = ?2 AND line.seq = sync_v2_packets.seq - 1
+            AND json_extract(line.json, '$.baseStamp') IS NULL AND json_extract(line.json, '$.rowId') = json_extract(sync_v2_packets.json, '$.value')) ORDER BY seq DESC LIMIT 1) AS seen`, scope.threadId, writer, known?.through ?? 0, ...last);
+      const seen = row.seen ?? known?.seen ?? null;
+      if (seen) for (const [named, seq] of Object.entries(seenSchema.parse(JSON.parse(seen)))) name(named, seq);
+      movedThrough.set(key, { through: Math.min(row.through ?? 0, row.applied ?? 0), seen, held: row.through ?? 0 });
+      return row.through ?? 0;
+    };
+    for (const [writer, ranges] of Object.entries(held)) {
+      if (writer === writerId) continue;
+      const last = Math.max(...ranges.map((range) => range[1]));
+      name(writer, last);
+      read(writer, "?4", last);
+    }
+    if (published) held[writerId] = [[1, read(writerId, "(SELECT json_extract(head, '$.lastSeq') FROM sync_v2_threads WHERE thread = ?1)")]];
+    return result;
+  }
+
+  /** Fills one file from `first` and returns the last update in it. */
+  function relayFile(scope: SyncScope, dir: string, writer: string, first: number, last: number): number {
+    const versions: string[] = [];
+    const hashes: string[] = [];
+    let size = 0;
+    fill: while (first + versions.length <= last) {
+      const page = all(seqJsonSchema.extend({ hash: z.string() }),
+        "SELECT seq, json, hash FROM sync_v2_packets WHERE thread = ? AND writer = ? AND seq >= ? AND seq <= ? AND applied = 1 ORDER BY seq LIMIT 128", scope.threadId, writer, first + versions.length, last);
+      if (page[0]?.seq !== first + versions.length) break;
+      for (const row of page) {
+        if (row.seq !== first + versions.length) break fill;
+        size += Buffer.byteLength(row.json) + row.hash.length + 4;
+        if (versions.length && size > headBytes) break fill;
+        versions.push(row.json);
+        hashes.push(row.hash);
+      }
+    }
+    if (!versions.length) return last;
+    const through = first + versions.length - 1;
+    const path = join(dir, `from-${writer}-${first}-${through}.json.gz`);
+    if (!existsSync(path)) durableFile(path, gzipSync(`{"v":1,"threadId":${JSON.stringify(scope.threadId)},"writerId":${JSON.stringify(writer)},"versions":[${versions.join(",")}],"hashes":${JSON.stringify(hashes)}}`), true);
+    return through;
+  }
+
+  function flush(scope: SyncScope, crash?: SealCrash, through?: number): SyncFlushResult {
+    const dir = ownDir(scope);
     let bytesWritten = 0;
     let state = get(localHeadSchema, "SELECT cut, generation, head FROM sync_v2_threads WHERE thread = ?", scope.threadId);
     const lastSeq = integer.parse(through ?? get(nextSeqSchema, "SELECT next_seq FROM sync_v2_threads WHERE thread = ?", scope.threadId).next_seq - 1);
@@ -698,6 +892,8 @@ export function createSyncEngine(input: SyncOptions) {
         durableFile(path, bytes);
         bytesWritten += bytes.length;
       }
+      const own = JSON.stringify([scope.threadId, writerId]);
+      movedThrough.set(own, { through: 0, seen: null, ...movedThrough.get(own), held: lastSeq });
       const segments = get(countSchema, "SELECT COUNT(*) AS n FROM sync_v2_seals WHERE thread = ?", scope.threadId).n;
       return { bytesWritten, headBytes: bytes.length, segments, sealedThrough: state.cut };
     }
@@ -706,7 +902,7 @@ export function createSyncEngine(input: SyncOptions) {
   function storeValidatedPackets(
     scope: SyncScope,
     writer: string,
-    entries: ReadonlyArray<{ packet: SyncPacket; quarantineBytes: Buffer }>,
+    entries: ReadonlyArray<{ packet: SyncPacket; quarantineBytes: Buffer; handedOn?: string }>,
     result: SyncApplyResult,
     afterInsert?: () => void,
     older = false,
@@ -716,13 +912,14 @@ export function createSyncEngine(input: SyncOptions) {
     let staged = 0;
     let duplicates = 0;
     withMessageTransaction(() => {
-      for (const { packet, quarantineBytes } of entries) {
+      for (const { packet, quarantineBytes, handedOn } of entries) {
         const known = get(hashSchema, "SELECT hash FROM sync_v2_packets WHERE thread = ? AND writer = ? AND seq = ?", scope.threadId, writer, packet.seq);
-        const wireHash = hash(JSON.stringify(packet));
+        const wireHash = handedOn ?? hash(JSON.stringify(packet));
         if (known?.hash === wireHash) {
           duplicates++;
           continue;
         }
+        if (known && handedOn) continue;
         if (known) {
           result.quarantined += quarantine(scope.threadId, writer, quarantineBytes, `Conflicting bytes for sequence ${packet.seq}`);
           if (older) continue;
@@ -748,6 +945,33 @@ export function createSyncEngine(input: SyncOptions) {
       afterInsert?.();
     });
     return conflicted ? { ok: false } : { ok: true, staged, duplicates };
+  }
+
+  function ingestRelay(scope: SyncScope, owner: string, path: string, result: SyncApplyResult): boolean {
+    const name = basename(path);
+    const [, writer, first, last] = SYNC_RELAY_FILE.exec(name)!;
+    let entries: { packet: SyncPacket; quarantineBytes: Buffer; handedOn: string }[];
+    try {
+      // One update fills a file on its own when it is near the limit, so the wrapper gets room.
+      const bytes = gunzipSync(readFileSync(path), { maxOutputLength: headBytes * 2 });
+      const file = relaySchema.parse(JSON.parse(bytes.toString("utf8")));
+      if (file.threadId !== scope.threadId || file.writerId !== writer || file.versions.length !== Number(last) - Number(first) + 1
+        || file.hashes.length !== file.versions.length) throw new Error("Invalid hand-on range");
+      entries = file.versions.map((packet: SyncPacket, index) => {
+        const handedOn = file.hashes[index];
+        if (packet.seq !== Number(first) + index) throw new Error("Invalid version sequence");
+        validatePacket(packet, writer);
+        // Only a row can be stored scrubbed, with a fingerprint its bytes no longer give.
+        if (packet.kind !== "row" && hash(JSON.stringify(packet)) !== handedOn) throw new Error("Hand-on hash mismatch");
+        return { packet, quarantineBytes: bytes, handedOn };
+      });
+    } catch {
+      result.rejected++;
+      return false;
+    }
+    if (!storeValidatedPackets(scope, writer, entries, result).ok) return false;
+    sql("INSERT OR IGNORE INTO sync_v2_files VALUES (?, ?, ?)").run(scope.threadId, owner, name);
+    return true;
   }
 
   function ingest(scope: SyncScope, writer: string, head: SyncHead, bytes: Buffer, segment: boolean, result: SyncApplyResult): boolean {
@@ -779,14 +1003,68 @@ export function createSyncEngine(input: SyncOptions) {
   }
 
   /** Reads this PC's own committed packet range without forwarding peer imports. */
-  function localPackets(threadId: string, afterSeq = 0, limit = 128): RawSyncPacket[] {
+  function localPackets(threadId: string, afterSeq = 0, limit = 128, maxBytes = Infinity): RawSyncPacket[] {
     threadIdSchema.parse(threadId);
     if (!Number.isSafeInteger(afterSeq) || afterSeq < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 128) throw new Error("Invalid packet range");
-    return all(
-      z.object({ seq: integer.positive(), json: z.string(), hash: z.string().regex(/^[a-f0-9]{64}$/) }),
-      "SELECT seq, json, hash FROM sync_v2_packets WHERE thread = ? AND writer = ? AND seq > ? ORDER BY seq LIMIT ?",
-      threadId, writerId, afterSeq, limit,
-    ).map((row) => ({ seq: row.seq, hash: row.hash, bytes: Buffer.from(row.json, "utf8").toString("base64") }));
+    const packets: RawSyncPacket[] = [];
+    let size = 0;
+    for (const row of sql("SELECT seq, json, hash FROM sync_v2_packets WHERE thread = ? AND writer = ? AND seq > ? ORDER BY seq LIMIT ?").iterate(threadId, writerId, afterSeq, limit)) {
+      const { seq, json, hash } = localPacketSchema.parse(row);
+      const bytes = Buffer.from(json, "utf8");
+      size += bytes.length;
+      if (packets.length && size > maxBytes) break;
+      packets.push({ seq, hash, bytes: bytes.toString("base64") });
+    }
+    return packets;
+  }
+
+  const received = new Map<string, { first: number; last: number }>();
+  let checkedGap: { key: string; gap: { first: number; last: number } | null } | undefined;
+
+  /** The first missing run, skipping only absent packets when checking for more than a page. */
+  function missingPackets(threadId: string, writer: string, after: number, through: number, skip = 0): { first: number; last: number } | null {
+    let from = Math.max(after, seen(threadId)[writer] ?? 0) + 1;
+    let first = from + skip;
+    if (first > through) return null;
+    const saved = (start: number, offset = 0) => get(seqSchema.optional(),
+      "SELECT seq FROM sync_v2_packets WHERE thread = ? AND writer = ? AND seq BETWEEN ? AND ? ORDER BY seq LIMIT 1 OFFSET ?",
+      threadId, writer, start, through, offset)?.seq;
+    const next = saved(from);
+    if (next === undefined || next > first) return { first, last: next === undefined ? through : next - 1 };
+    const run = received.get(`${threadId}:${writer}`);
+    if (run && run.first <= next && next <= run.last) {
+      from = run.last + 1;
+      first += from - next;
+      if (first > through) return null;
+    }
+    // total_changes sees this handle's writes, data_version the other handles' commits.
+    const key = !database.isTransaction && JSON.stringify([threadId, writer, from, through, skip, totalChanges(), sql("PRAGMA data_version").get()]);
+    if (key && checkedGap?.key === key) return checkedGap.gap;
+    // Each saved packet at or before the candidate moves the missing update one place further.
+    let end = through;
+    while (first <= end) {
+      const mid = first + Math.floor((end - first) / 2);
+      const seq = saved(from, mid - first);
+      if (seq === undefined || seq > mid) end = mid - 1;
+      else {
+        from = seq + 1;
+        first = mid + 1;
+      }
+    }
+    const following = first <= through ? saved(first) : undefined;
+    const gap = first <= through ? { first, last: following === undefined ? through : following - 1 } : null;
+    if (key) checkedGap = { key, gap };
+    return gap;
+  }
+
+  /** Whether more than one page of a chat is here and can go in now: updates applied after `cursor` and waiting ones. */
+  function piled(scope: SyncScope, cursor: number): boolean {
+    const count = (query: string, ...params: SQLInputValue[]) => get(countSchema, `SELECT COUNT(*) AS n FROM (${query} LIMIT 129)`, scope.threadId, ...params).n;
+    const applied = count("SELECT 1 FROM sync_v2_changes WHERE thread = ? AND cursor > ?", cursor);
+    if (applied > 128 || applied + count("SELECT 1 FROM sync_v2_packets WHERE thread = ? AND applied = 0") <= 128) return applied > 128;
+    const ready = emptyResult();
+    drain(scope, ready, 129 - applied, () => {});
+    return applied + ready.applied > 128;
   }
 
   /** Validates and stages a peer packet range directly without touching mirror files, heads, or holds. */
@@ -840,6 +1118,24 @@ export function createSyncEngine(input: SyncOptions) {
     }
     result.staged = saved.staged;
     result.duplicates = saved.duplicates;
+    // Packet keys are permanent. Only remember a contiguous range once its transaction committed.
+    if (!database.isTransaction) {
+      const key = `${scope.threadId}:${writer}`;
+      const run = received.get(key);
+      const last = firstSeq + packets.length - 1;
+      if (run && run.last + 1 >= firstSeq && last + 1 >= run.first) {
+        run.first = Math.min(run.first, firstSeq);
+        run.last = Math.max(run.last, last);
+      } else received.set(key, { first: firstSeq, last });
+    }
+    for (const { packet } of decoded) {
+      if (packet.baseStamp || (packet.kind === "fragment" ? packet.value.index !== packet.value.count - 1 : packet.kind !== "row")) continue;
+      try {
+        (result.joined ??= []).push(packet.kind === "fragment" ? assemble(scope.threadId, writer, packet) : packet);
+      } catch {
+        // an earlier piece is still on its way
+      }
+    }
     if (!options.staged) drain(scope, result);
     result.sqlRowsTouched = totalChanges() - before;
     return result;
@@ -878,7 +1174,7 @@ export function createSyncEngine(input: SyncOptions) {
     return !files.size;
   }
 
-  function drain(scope: SyncScope, result: SyncApplyResult, limit = Infinity, preview?: (version: SyncVersion) => void): void {
+  function drain(scope: SyncScope, result: SyncApplyResult, limit = Infinity, preview?: (version: SyncVersion) => void): boolean {
     const writers = all(writerSchema, "SELECT DISTINCT writer FROM sync_v2_packets WHERE thread = ? AND applied = 0", scope.threadId);
     const progress = preview && seen(scope.threadId);
     for (;;) {
@@ -904,6 +1200,7 @@ export function createSyncEngine(input: SyncOptions) {
             }
             if (preview) {
               if (version) preview(version);
+              result.applied++;
             } else advance(scope, writer, packet, result);
             context[writer] = packet.seq;
             expected++;
@@ -913,11 +1210,15 @@ export function createSyncEngine(input: SyncOptions) {
         };
         if (preview) visit();
         else withMessageTransaction(visit);
-        if (result.applied >= limit) { reconcilePendingHead(scope); return; }
+        if (result.applied >= limit) {
+          if (!preview) reconcilePendingHead(scope);
+          return false;
+        }
       }
       if (!advanced) break;
     }
     if (!preview) reconcilePendingHead(scope);
+    return !result.applied && writers.length > 0;
   }
 
   function settledQuestions(scope: SyncScope, after: number) {
@@ -965,6 +1266,10 @@ export function createSyncEngine(input: SyncOptions) {
     const before = totalChanges();
     const heads: { writer: string; path: string; relativePath: string; head: SyncHead; bytes: Buffer; canonical: boolean }[] = [];
     const segments: { writer: string; path: string; name: string }[] = [];
+    const relays: { owner: string; path: string; holds: () => void }[] = [];
+    const held: NonNullable<SyncApplyResult["held"]> = {};
+    const holds = (writer: string, first: number, last: number) => (held[writer] ??= []).push([first, last]);
+    let published = false;
     const rejected: typeof heads = [];
     const writers = new Set<string>();
     const writersWithCopies = new Set<string>();
@@ -975,17 +1280,29 @@ export function createSyncEngine(input: SyncOptions) {
       const dir = join(root, scope.botSyncId, scope.threadId);
       if (!existsSync(dir)) continue;
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        if (!entry.isDirectory() || !idSchema.safeParse(entry.name).success || entry.name === writerId) continue;
+        if (!entry.isDirectory() || !idSchema.safeParse(entry.name).success) continue;
         const writer = entry.name;
         if (writers.has(writer)) writersWithCopies.add(writer);
         writers.add(writer);
         const writerDir = join(dir, writer);
         for (const name of readdirSync(writerDir)) {
-          const segment = /^seg-[1-9]\d*-[1-9]\d*\.json\.gz$/.test(name);
+          const relayed = SYNC_RELAY_FILE.exec(name);
+          if (relayed) {
+            const relay = { owner: writer, path: join(writerDir, name), holds: () => holds(relayed[1], Number(relayed[2]), Number(relayed[3])) };
+            if (writer === writerId) relay.holds();
+            else if (relayed[1] !== writerId) relays.push(relay);
+            continue;
+          }
+          if (writer === writerId) {
+            published ||= name === "head.json";
+            continue;
+          }
+          const segment = /^seg-([1-9]\d*)-([1-9]\d*)\.json\.gz$/.exec(name);
           if (!segment && !/^head(?: \([1-9]\d*\))?\.json$/.test(name) && !DRIVE_HEAD_COPY.test(name)) continue;
           const path = join(writerDir, name);
           present.add(path);
           if (segment) {
+            holds(writer, Number(segment[1]), Number(segment[2]));
             segments.push({ writer, path, name });
             continue;
           }
@@ -993,6 +1310,7 @@ export function createSyncEngine(input: SyncOptions) {
           try {
             const bytes = readHead(path, headBytes);
             const head = decodeThreadHead(bytes, scope, writer, headBytes);
+            holds(writer, head.firstSeq, head.lastSeq);
             heads.push({ writer, path, relativePath: `${basename(root)}/${scope.botSyncId}/${scope.threadId}/${writer}/${name}`, head, bytes, canonical: name === "head.json" });
           } catch {
             result.rejected++;
@@ -1001,8 +1319,9 @@ export function createSyncEngine(input: SyncOptions) {
         }
       }
     }
+    const stored = new Set(all(fileSchema, "SELECT writer || '/' || name AS file FROM sync_v2_files WHERE thread = ?", scope.threadId).map(({ file }) => file));
     function ingestSegment({ writer, path, name }: typeof segments[number]): void {
-      if (sql("SELECT 1 FROM sync_v2_files WHERE thread = ? AND writer = ? AND name = ?").get(scope.threadId, writer, name)) {
+      if (stored.has(`${writer}/${name}`)) {
         recorded.push({ writer, path });
         return;
       }
@@ -1017,8 +1336,10 @@ export function createSyncEngine(input: SyncOptions) {
         differing.push({ writer, path });
         return;
       }
-      if (ingest(scope, writer, head, bytes, true, result)) sql("INSERT OR IGNORE INTO sync_v2_files VALUES (?, ?, ?)").run(scope.threadId, writer, name);
-      else differing.push({ writer, path });
+      if (ingest(scope, writer, head, bytes, true, result)) {
+        sql("INSERT OR IGNORE INTO sync_v2_files VALUES (?, ?, ?)").run(scope.threadId, writer, name);
+        stored.add(`${writer}/${name}`);
+      } else differing.push({ writer, path });
     }
     for (const segment of segments) if (!writersWithCopies.has(segment.writer)) ingestSegment(segment);
     // A writer with copies gets its newest valid head before any overlapping segments.
@@ -1029,24 +1350,36 @@ export function createSyncEngine(input: SyncOptions) {
       else rejected.push(copy);
     }
     for (const segment of segments) if (writersWithCopies.has(segment.writer)) ingestSegment(segment);
+    // Last: where a writer's own files hold an update too, theirs is the one this PC keeps.
+    for (const { owner, path, holds } of relays) if (stored.has(`${owner}/${basename(path)}`) || ingestRelay(scope, owner, path, result)) holds();
     // An older copy clears only while every peer file of the thread, in every root, agrees with stored packets.
     const settled = rejected.length > 0 && agrees(scope, present, [...differing,
       ...rejected.filter(({ head }) => !olderCopy(scope, head)), ...recorded.filter(({ writer, path }) => !segmentStored(scope, writer, path))]);
     for (const { relativePath, head, bytes } of rejected) notePulledHead(result, relativePath, head, bytes, settled ? { older: true } : { refused: true });
     if (!options.staged) drain(scope, result);
     result.sqlRowsTouched = totalChanges() - before;
+    result.held = held;
+    result.named = named(scope, held, published);
     return result;
   }
 
   function deletion(scope: SyncScope): Pick<SyncState, "deleted" | "deleteConflicts"> {
     scopeDir(scope);
     const deletes = variants(scope, "delete");
-    let deleteConflicts = 0;
-    if (deletes.length) {
-      const rows = all(writerSeqSchema, "SELECT writer, seq FROM sync_v2_frontier WHERE thread = ? AND kind != 'delete'", scope.threadId);
-      deleteConflicts = rows.filter((row) => !deletes.some((deletion) => saw(deletion.version, row.writer, row.seq))).length;
-    }
-    return { deleted: deletes.some((item) => !item.version.legacy) && deleteConflicts === 0, deleteConflicts };
+    const unseen = (row: { writer: string; seq: number }) => !deletes.some((deletion) => saw(deletion.version, row.writer, row.seq));
+    const missed = deletes.length ? all(writerSeqSchema, "SELECT writer, seq FROM sync_v2_frontier WHERE thread = ? AND kind != 'delete'", scope.threadId).filter(unseen) : [];
+    const content = (version: SyncVersion) => {
+      // SAFETY: Only row versions, which validateVersion checked, are compared.
+      const { parentId: _parentId, answersCard: _answersCard, compaction: _compaction, ...rest } = previewVersion(version).value as Message;
+      return rest;
+    };
+    // PCs pick an end of the chat and put rows elsewhere by themselves: that alone never keeps a chat
+    const keeps = ({ version }: SyncVariant): boolean => {
+      if (version.kind !== "row" || !version.baseStamp) return version.kind !== "head";
+      const base = stamped(scope, version.baseStamp);
+      return !isDeepStrictEqual(content(version), content(base.version)) || (unseen({ writer: base.writerId, seq: base.version.seq }) && keeps(base));
+    };
+    return { deleted: deletes.some((item) => !item.version.legacy) && !missed.some((row) => keeps(stamped(scope, stamp(row.writer, row.seq)))), deleteConflicts: missed.length };
   }
 
   function state(scope: SyncScope): SyncState {
@@ -1065,11 +1398,23 @@ export function createSyncEngine(input: SyncOptions) {
       .map((row) => ({ cursor: row.cursor, kind: row.kind, rowId: row.row_id, value: row.kind === "row" ? redactToolMessage(JSON.parse(row.json)) : JSON.parse(row.json), conflict: Boolean(row.conflict) }));
   }
 
-  function applyPending(scope: SyncScope): SyncApplyResult {
+  function pendingDeletion(scope: SyncScope): SyncVersion | undefined {
+    // A later write from the deleting PC can bring the chat back. Read only each writer's last waiting packet.
+    const waiting = all(jsonSchema, `SELECT p.json FROM (
+        SELECT writer, MAX(seq) AS last FROM sync_v2_packets WHERE thread = ? AND applied = 0 GROUP BY writer
+      ) w CROSS JOIN sync_v2_packets p ON p.thread = ? AND p.writer = w.writer AND p.seq = w.last
+      WHERE json_extract(p.json, '$.kind') = 'delete'`, scope.threadId, scope.threadId);
+    if (!waiting.length) return;
+    const here = Object.entries(seen(scope.threadId));
+    return waiting.map(({ json }) => versionSchema.parse(JSON.parse(json)))
+      .find((version) => !version.legacy && here.every(([writer, seq]) => saw(version, writer, seq)));
+  }
+
+  function applyPending(scope: SyncScope) {
     scopeDir(scope);
     const result = emptyResult();
-    drain(scope, result, 128);
-    return result;
+    const blocked = drain(scope, result, 128);
+    return { ...result, blocked };
   }
 
   function threads(botSyncId: string): string[] {
@@ -1146,5 +1491,5 @@ export function createSyncEngine(input: SyncOptions) {
   }
 
   const recover = (scope: SyncScope, mutations: SyncRecovery[], crash?: string) => commit(scope, mutations, crash, undefined, true);
-  return { writerId, commit, recover, flush, pull, localPackets, ingestLivePackets, state, deletion, seen, variants, automatic, choiceHeads, changes, settledQuestions, applyPending, threads, conflicted, hadNativeConflict, recoveryRows, rebind };
+  return { writerId, commit, recover, flush, relay, pull, localPackets, missingPackets, piled, ingestLivePackets, state, deletion, pendingDeletion, seen, variants, rowOrigin, automatic, choiceHeads, changes, settledQuestions, applyPending, threads, conflicted, hadNativeConflict, recoveryRows, rebind };
 }

@@ -129,7 +129,7 @@ for (const [instanceId, , , model] of engines) {
             await poll(async () => (await host.api("GET", `threads/${group.threadId}/messages`)).messages.find((m: { roomEntryId?: string }) => m.roomEntryId === answer.id)?.text).toBe(reply);
             if (pass) expect((await lines())[1]).toMatchObject({ author: { kind: "bot", name: sender.bot }, text: expect.stringContaining("@" + target.bot) });
             expect(existsSync(sender.note)).toBe(false);
-            expect(reply).toBe(on ? tag + " ok 1" : (target === host ? "The host" : guest.name) + " has to turn this on for you.");
+            expect(reply).toBe(on ? tag + " ok 1" : (target === host ? "The host" : guest.name) + " has to share me first.");
             expect(existsSync(target.note)).toBe(on);
             if (on) {
               expect(readFileSync(target.note, "utf8")).toBe("ok");

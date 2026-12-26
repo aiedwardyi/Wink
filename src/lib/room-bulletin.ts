@@ -1,6 +1,8 @@
 // Unlike a bot name, an emptied bulletin is a real edit - clearing the
 // instructions has to commit.
 
+import type { TypedKey } from "./drafts";
+
 export const BULLETIN_LIMIT = 12_000;
 
 export function nextBulletin(current: string, draft: string): string | null {
@@ -8,7 +10,7 @@ export function nextBulletin(current: string, draft: string): string | null {
 }
 
 // A sent draft stays here until the PC confirms it saved, so a refusal after Details closed keeps the text.
-const heldKey = (groupId: string) => `omb-room-bulletin-draft:${groupId}`;
+const heldKey = (groupId: string): TypedKey => `omb-room-bulletin-draft:${groupId}`;
 
 export function heldBulletin(groupId: string, saved: string): string | null {
   try {

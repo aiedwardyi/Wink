@@ -16,7 +16,6 @@ const WINK_SOURCES = {
   antigravity: [
     ["server/drivers/antigravity.ts", "STATIC_ANTIGRAVITY_MODELS"],
     ["server/drivers/rate-limits.ts", "AGY_TEXT_MODEL"],
-    ["server/dream-judge.ts", "DREAM_GEMINI"],
     ["server/gemini-key-mode.ts", "GEMINI_KEY_MODEL"],
   ],
   codex: [

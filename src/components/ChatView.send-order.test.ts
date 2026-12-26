@@ -18,6 +18,8 @@ vi.mock("shiki", () => ({ codeToHtml: async (code: string) => `<pre><code>${code
 
 class FakeEventSource {
   static last: FakeEventSource;
+  onopen: (() => void) | null = null;
+  onerror: (() => void) | null = null;
   onmessage: ((event: { data: string; lastEventId: string }) => void) | null = null;
   close = vi.fn();
   constructor() {
@@ -488,6 +490,24 @@ describe("ChatView send order", () => {
     await act(async () => sent.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 100, clientY: 100 })));
     expect(document.querySelector("[data-menu-send-now]")).not.toBeNull();
     expect(document.querySelector("[data-menu-cancel-queued]")).not.toBeNull();
+  });
+
+  it("draws lines typed while the link is down as waiting ones, with Cancel and no Send now", async () => {
+    await mount("claude", true, history(2), [], {}, false, { busy: false, activity: "idle" });
+    await act(async () => { FakeEventSource.last.onopen?.(); });
+    await act(async () => { FakeEventSource.last.onerror?.(); });
+    const send = (sendId: string) => act(async () => store.dispatch({ type: "send", botId: "b1", text: `line ${sendId}`, sendId, threadId: "t1", keep: { draftId: "bot:b1:t1", text: `line ${sendId}` } }));
+    await send("s1");
+    await send("s2");
+    const rows = [...host.querySelectorAll("[data-mid]")].slice(-2);
+    expect(rows.map((row) => row.getAttribute("data-mid"))).toEqual(["s1", "s2"]);
+    expect(rows.map((row) => row.textContent?.includes("Sends next"))).toEqual([true, false]);
+    expect(posts.size).toBe(0);
+    await act(async () => rows[0]!.querySelector("[data-orbit-message='user']")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 100, clientY: 100 })));
+    expect(document.querySelector("[data-menu-send-now]")).toBeNull();
+    await act(async () => document.querySelector<HTMLElement>("[data-menu-cancel-queued]")!.click());
+    expect(host.querySelector('[data-mid="s1"]')).toBeNull();
+    expect(host.querySelector('[data-mid="s2"]')?.textContent).toContain("Sends next");
   });
 
   it("still shows Sends next above the working row on an engine that cannot take a line mid-turn", async () => {

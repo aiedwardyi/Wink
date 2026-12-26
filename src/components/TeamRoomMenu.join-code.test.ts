@@ -7,6 +7,8 @@ import { I18nProvider, t } from "@/lib/i18n";
 
 vi.mock("@/state/store", async (original) => ({
   ...await original<typeof import("@/state/store")>(),
+  useStoreRead: () => () => ({ groups: [], bots: [] }),
+  useStoreDispatch: () => vi.fn(),
   useStore: () => ({ state: { config: { profile: { name: "" } }, groups: [], bots: [] }, dispatch: vi.fn() }),
 }));
 

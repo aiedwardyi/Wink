@@ -2,10 +2,11 @@
 // into <sync folder>/pictures/<name> once, and pulls that file back only when
 // /api/attachments misses. The ledger is local, so a PC deletes only what it wrote.
 import { createHash } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, unlinkSync, watch, type FSWatcher } from "node:fs";
+import { isAbsolute, join, relative } from "node:path";
 import { z } from "zod";
 
+import { safeImageMetadata } from "../shared/image-metadata.ts";
 import { attachmentPictureName, markdownPictureTargets, PICTURE_NAME, savedPictureName } from "../shared/markdown-pictures.ts";
 import { isShownMessage } from "../src/lib/shown-message.ts";
 import { IMAGE_MAX_BYTES, sniffImageMime } from "./attachments.ts";
@@ -136,24 +137,29 @@ function picturesDir(root: string): string | null {
   }
 }
 
-// wx so a file another PC already published is left alone, ledger included.
+/** A picture never changes under its name, so a shorter file is what a killed copy left. */
+function lacks(dest: string, size: number): boolean {
+  const there = statSync(dest, { throwIfNoEntry: false });
+  return !there || (there.isFile() && there.size < size);
+}
+
+/** Whether a picture's bytes run to its own end; a type nothing here knows counts as whole. */
+export function wholePicture(bytes: Buffer): boolean {
+  const mime = sniffImageMime(bytes);
+  if (mime !== "image/png") return !mime || safeImageMetadata(bytes, mime, (text) => text);
+  for (let at = 8; at + 12 <= bytes.length;) {
+    const type = bytes.toString("latin1", at + 4, at + 8);
+    at += 12 + bytes.readUInt32BE(at);
+    if (type === "IEND") return at <= bytes.length;
+  }
+  return false;
+}
+
+// A whole file another PC already published is left alone, ledger included.
 function copyOnce(source: string, dest: string): boolean {
-  let fd: number;
-  try {
-    fd = openSync(dest, "wx", 0o600);
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "EEXIST") return false;
-    throw error;
-  }
-  try {
-    writeFileSync(fd, readFileSync(source));
-    closeSync(fd);
-    return true;
-  } catch (error) {
-    try { closeSync(fd); } catch { /* already closed */ }
-    try { unlinkSync(dest); } catch { /* partial copy */ }
-    throw error;
-  }
+  if (!lacks(dest, statSync(source).size)) return false;
+  writeFileAtomic(dest, readFileSync(source), { mode: 0o600 });
+  return true;
 }
 
 /** A new reply carries a snapshot. For history, only already-immutable URLs qualify. */
@@ -329,6 +335,27 @@ export function dropPendingThreadPictures(dataDir: string, threadId: string): vo
   if (changed) saveLedger(dataDir, ledger);
 }
 
+const mended = new Set<string>();
+
+/** Once a run: older versions left short files, and forgot which. */
+function mendShortPictures(root: string, mirror: string, attachmentsRoot: string, ledger: PictureLedger, now: number): boolean {
+  const key = `${mirror}:${attachmentsRoot}`;
+  if (mended.has(key)) return false;
+  let changed = false;
+  try {
+    const dir = statSync(join(root, PICTURES_DIR), { throwIfNoEntry: false })?.isDirectory() && picturesDir(root);
+    if (!dir) return false;
+    for (const name of readdirSync(dir)) {
+      const file = PICTURE_NAME.test(name) && fileInDir(attachmentsRoot, join(attachmentsRoot, name), name);
+      if (file && file.size <= PICTURE_MAX_BYTES && lacks(join(dir, name), file.size)) changed = recordCopy(ledger, root, mirror, name, file.path, now) || changed;
+    }
+    mended.add(key);
+  } catch (error) {
+    console.warn("picture sync: short files not checked", error);
+  }
+  return changed;
+}
+
 /** Backfills fresh immutable references and retries rows that still need a picture. */
 export function publishUnsyncedPictures(input: {
   folder: string;
@@ -345,7 +372,7 @@ export function publishUnsyncedPictures(input: {
   const mirror = mirrorKey(root);
   const ledger = loadLedger(input.dataDir);
   const threads = new Set(input.threadIds);
-  let changed = false;
+  let changed = mendShortPictures(root, mirror, attachmentsRoot, ledger, now);
   for (const [key, pending] of ledger.pending) {
     if (pending.mirror !== mirror) continue;
     const row = threads.has(pending.threadId) ? input.rowFor(pending.threadId, pending.rowId) : undefined;
@@ -400,11 +427,58 @@ export function pullSyncedPicture(folder: string, attachmentsDir: string, name: 
   const dest = join(attachmentsRoot, name);
   if (relative(attachmentsRoot, dest) !== name) return false;
   try {
-    if (statSync(dest).isFile()) return true;
-  } catch { /* local miss */ }
-  try {
-    return copyOnce(source, dest);
+    if (!lacks(dest, size)) return true;
+    const bytes = readFileSync(source);
+    if (!wholePicture(bytes)) return false;
+    writeFileAtomic(dest, bytes, { mode: 0o600 });
+    return true;
   } catch {
     return false;
   }
+}
+
+/** Pictures the window asked for: copied in at once when the folder has them, else the moment they land there. */
+export function pictureArrivals(attachmentsDir: string, landed: (name: string) => void) {
+  const missing = new Set<string>();
+  let folder: string | null = null;
+  let watcher: FSWatcher | undefined;
+
+  const stop = () => {
+    watcher?.close();
+    watcher = undefined;
+  };
+  const arrive = (name: string) => {
+    if (!folder || !pullSyncedPicture(folder, attachmentsDir, name)) return;
+    missing.delete(name);
+    landed(name);
+  };
+
+  return {
+    /** Watches the folder's pictures, and looks again for the missing ones whenever that watch had to begin anew. */
+    follow(next: string | null): void {
+      if (watcher && folder === next) return;
+      stop();
+      folder = next;
+      const root = next && syncRoot(next);
+      if (!root) return;
+      try {
+        const dir = picturesDir(root);
+        if (!dir) return;
+        watcher = watch(dir, { persistent: false }, (_event, name) => {
+          // Windows names a deleted folder by its full path, over and over until the watch ends.
+          if (!name || name === PICTURES_DIR || isAbsolute(name)) stop();
+          else if (missing.has(name)) arrive(name);
+        });
+        watcher.on("error", stop);
+      } catch (error) {
+        console.warn("picture sync: cannot watch for pictures", error);
+      }
+      for (const name of [...missing]) arrive(name);
+    },
+    take(name: string): boolean {
+      if (folder && pullSyncedPicture(folder, attachmentsDir, name)) return true;
+      if (PICTURE_NAME.test(name)) missing.add(name);
+      return false;
+    },
+  };
 }

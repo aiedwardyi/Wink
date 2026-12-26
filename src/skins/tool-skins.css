@@ -150,7 +150,7 @@
     flex: 0 1 auto;
   }
 
-  @media (hover: hover) {
+  @media (hover: hover) and (pointer: fine) {
     .term-status button:hover {
       text-decoration: underline;
     }

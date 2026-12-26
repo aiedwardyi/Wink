@@ -6,10 +6,10 @@ import { runInNewContext } from "node:vm";
 import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { chatListPage, coldLoad, coldLoading, coldPageBefore, coldPaneReason, coldSendIds, coldWriteRows, sentRow, WARM_ROW_CAP, warmChats } from "./cold-thread.ts";
+import { chatListPage, coldLoad, coldLoading, coldPageBefore, coldPaneReason, coldSendIds, coldWriteRows, openedOn, sentRow, WARM_ROW_CAP, warmChats } from "./cold-thread.ts";
 import { offscreenLimit } from "./chat-tail.ts";
 import { DATA_DIR } from "./config.ts";
-import { applySyncedRows, insertMessage, messageDatabase, messageDbFile, readThread, withMessageTransaction } from "./message-db.ts";
+import { applySyncedRows, insertMessage, lastCursor, messageDatabase, messageDbFile, readThread, rowCursor, withMessageTransaction } from "./message-db.ts";
 import { paneLines, paneReason } from "../shared/pane-note.ts";
 import { Store, type Message } from "./store.ts";
 import type { SyncChange } from "./thread-sync-v2.ts";
@@ -24,7 +24,9 @@ function fullPage(threadId: string, limit: number, chat?: Chat) {
   const all = store.messagesFor(threadId);
   const rows = chat ? offscreenLimit(all, limit, chat, store.activeLeaf(threadId)) : limit;
   const start = Math.max(0, all.length - rows);
-  return { messages: all.slice(start), hasMore: start > 0 };
+  const page = all.slice(start);
+  const lines = rows ? store.activePath(threadId).slice(-rows).filter((row) => !page.includes(row)) : [];
+  return { messages: openedOn(page, lines), hasMore: start > 0 };
 }
 
 async function expectSamePages(threadId: string) {
@@ -79,6 +81,21 @@ describe("chat list page from a thread's tail", () => {
     writeFileSync(join(DATA_DIR, `messages-${bot.threadId}.json`), JSON.stringify(legacy));
     fresh();
     await expectSamePages(bot.threadId);
+  });
+
+  it("hands the serving thread only the rows an off-screen chat shows", async () => {
+    const bot = fresh().createBot({}, { seedMessages: false });
+    const store = fresh();
+    for (let i = 0; i < 300; i++) store.appendMessage(bot.threadId, { role: i % 10 ? "bot" : "user", kind: "text", text: `line ${i}` });
+    const handed: number[] = [];
+    const { emit } = Worker.prototype;
+    vi.spyOn(Worker.prototype, "emit").mockImplementation(function (this: Worker, event: string | symbol, ...args: unknown[]) {
+      // SAFETY: the reader's replies are the only messages a worker sends here.
+      if (event === "message") handed.push((args[0] as { value: { messages: Message[] } }).value.messages.length);
+      return Reflect.apply(emit, this, [event, ...args]) as boolean;
+    });
+    expect((await chatListPage(fresh(), bot.threadId, 200, {}))?.messages).toHaveLength(30);
+    expect(handed).toEqual([30]);
   });
 
   it("leaves a loaded thread to the store", async () => {
@@ -392,6 +409,34 @@ describe("Map's reads of an unloaded chat", () => {
   });
 });
 
+const LONG = 20_000;
+
+/** A chat of `count` steps, or as many more in `threadId`. */
+function longChat(count = LONG, threadId = fresh().createBot({}, { seedMessages: false }).threadId): string {
+  const from = lastCursor(threadId);
+  const insert = messageDatabase().prepare("INSERT INTO messages (thread_id, id, at, role, kind, text, json) VALUES (?, ?, 1, 'bot', 'text', '', ?)");
+  withMessageTransaction(() => {
+    for (let n = 0; n < count; n++) insert.run(threadId, `step-${from + n}`, JSON.stringify({ id: `step-${from + n}`, at: 1, role: "bot", kind: "text", text: "" }));
+  });
+  return threadId;
+}
+
+/** As on the first start after the update: no stored send is in sent_lines yet. */
+const unnoted = () => messageDatabase().exec("DELETE FROM sent_lines; DELETE FROM sent_lines_unfilled; INSERT INTO sent_lines_unfilled SELECT MAX(rowid) FROM messages");
+
+/** Acts just before the chat's key read is asked for, or just after, when a request of its own stands right behind it in the reader's queue. */
+function onKeyRead(threadId: string, { before, after }: { before?: (request: { file: string }) => void; after?: () => void }) {
+  const post = Worker.prototype.postMessage;
+  let asked = false;
+  vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (this: Worker, request: { threadId?: string; file: string }, transfer) {
+    const first = !asked && request.threadId === threadId && "sendIds" in request;
+    asked ||= first;
+    if (first) before?.(request);
+    post.call(this, request, transfer);
+    if (first) after?.();
+  });
+}
+
 describe("loading a chat off the server thread", () => {
   it("loads what the store would read, with the rows written meanwhile", async () => {
     const setup = fresh();
@@ -460,6 +505,36 @@ describe("loading a chat off the server thread", () => {
     expect(store.activePath(threadId)).toEqual(read.activePath(threadId));
   });
 
+  it("walks the shown path once, while it loads, without a second index of every row", async () => {
+    const { threadId } = fresh().createBot({}, { seedMessages: false });
+    // two PCs' lines in one chat: each block's parents are stored after it
+    const order = Array.from({ length: 3_000 }, (_, i) => `m${i}`);
+    const stored = Array.from({ length: 30 }, (_, block) => order.slice(block * 100, block * 100 + 100)).toReversed().flat();
+    applySyncedRows(threadId, stored.map((id): Message => ({ id, at: 1, role: "bot", kind: "text", text: id, parentId: order[order.indexOf(id) - 1] ?? null })));
+    const saver = fresh();
+    saver.setActiveLeaf(threadId, "m2999");
+    let indexed = 0;
+    vi.stubGlobal("Map", class<K, V> extends Map<K, V> {
+      constructor(entries?: Iterable<readonly [K, V]> | null) {
+        super(entries);
+        if (this.size === stored.length) indexed++;
+      }
+    });
+    const store = fresh();
+    try {
+      await coldLoad(store, threadId);
+      let read = 0;
+      for (const row of store.messagesFor(threadId)) {
+        const { parentId } = row;
+        Object.defineProperty(row, "parentId", { enumerable: true, get: () => (read++, parentId) });
+      }
+      expect(store.activePath(threadId).map((row) => row.id)).toEqual(order);
+      expect({ read, indexed }).toEqual({ read: 0, indexed: 0 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps each moved row's newest copy when the pages it moved to are read again", async () => {
     const bot = fresh().createBot({}, { seedMessages: false });
     applySyncedRows(bot.threadId, Array.from({ length: 1024 }, (_, n): Message => ({ id: `pad-${n}`, at: n, role: "user", kind: "text", text: "filler" })));
@@ -517,11 +592,24 @@ describe("loading a chat off the server thread", () => {
     const before = setup.appendMessage(bot.threadId, { role: "user", kind: "text", text: "sent before", sendId: "sent-before-map-open" });
     for (let n = 0; n < 50; n++) setup.appendMessage(bot.threadId, { role: "bot", kind: "text", text: `step ${n}` });
     const store = fresh();
+    unnoted();
     coldSendIds(store, bot.threadId);
     expect(await sentRow(store, bot.threadId, "sent-before-map-open")).toEqual(before);
     const after = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "sent after", sendId: "sent-after-map-open" });
     expect(await sentRow(store, bot.threadId, "sent-after-map-open")).toEqual(after);
     expect(await sentRow(store, bot.threadId, "never-sent-anywhere")).toBeUndefined();
+    expect(store.loaded(bot.threadId)).toBe(false);
+  });
+
+  it.each([true, false])("finds a send by its id without loading the chat (every key noted: %s)", async (noted) => {
+    const setup = fresh();
+    const bot = setup.createBot({}, { seedMessages: false });
+    const sent = setup.appendMessage(bot.threadId, { role: "user", kind: "text", text: "sent", sendId: "sent-long-ago", at: Date.now() - 90_000 });
+    setup.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "from a clock ahead", at: Date.now() + 60_000 });
+    if (!noted) unnoted();
+    const store = fresh();
+    expect(await sentRow(store, bot.threadId, "sent-long-ago")).toEqual(sent);
+    expect(await sentRow(store, bot.threadId, "never-sent")).toBeUndefined();
     expect(store.loaded(bot.threadId)).toBe(false);
   });
 
@@ -531,6 +619,7 @@ describe("loading a chat off the server thread", () => {
     for (let n = 0; n < 50; n++) setup.appendMessage(bot.threadId, { role: "bot", kind: "text", text: `step ${n}` });
     const top = setup.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "newest" });
     const store = fresh();
+    unnoted();
     coldSendIds(store, bot.threadId);
     expect(await sentRow(store, bot.threadId, "nothing-sent-yet-here")).toBeUndefined();
     const rowid = (id: string) => Number(messageDatabase().prepare("SELECT rowid FROM messages WHERE thread_id = ? AND id = ?").get(bot.threadId, id)?.rowid);
@@ -539,6 +628,98 @@ describe("loading a chat off the server thread", () => {
     const sent = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "sent", sendId: "sent-behind-the-cursor" });
     expect(rowid(sent.id)).toBe(cursor);
     expect(await sentRow(store, bot.threadId, "sent-behind-the-cursor")).toEqual(sent);
+  });
+
+  it("answers another chat's page and key check while a long chat's key read runs", async () => {
+    const [long, page, sent] = [longChat(), longChat(50), longChat(50)];
+    unnoted();
+    const store = fresh();
+    const answered: string[] = [];
+    const note = (name: string) => () => void answered.push(name);
+    const others: Promise<void>[] = [];
+    onKeyRead(long, { after: () => others.push(chatListPage(store, page, 20).then(note("page")), sentRow(store, sent, "never-sent").then(note("key"))) });
+    await sentRow(store, long, "never-sent").then(note("long key"));
+    await Promise.all(others);
+    expect(answered).toEqual(["page", "key", "long key"]);
+    expect([long, page, sent].some((threadId) => store.loaded(threadId))).toBe(false);
+  });
+
+  it("finds the first of two sends with one key, and one stored while the keys are read", async () => {
+    const threadId = longChat();
+    const setup = fresh();
+    const first = setup.appendMessage(threadId, { role: "user", kind: "text", text: "first", sendId: "sent-twice" });
+    longChat(LONG, threadId);
+    setup.appendMessage(threadId, { role: "user", kind: "text", text: "second", sendId: "sent-twice" });
+    unnoted();
+    const store = fresh();
+    let late: Message | undefined;
+    onKeyRead(threadId, { after: () => { late = store.appendMessage(threadId, { role: "user", kind: "text", text: "late", sendId: "sent-meanwhile" }); } });
+    coldSendIds(store, threadId);
+    expect(await sentRow(store, threadId, "sent-twice")).toEqual(first);
+    expect(late).toBeDefined();
+    expect(await sentRow(store, threadId, "sent-meanwhile")).toEqual(late);
+    expect(store.loaded(threadId)).toBe(false);
+  });
+
+  it("finds a line stored while the keys are read, though sync brings its key later", async () => {
+    const [threadId, other] = [longChat(), longChat(50)];
+    unnoted();
+    const store = fresh();
+    const line: Message = { id: "from-the-other-pc", at: 2, role: "user", kind: "text", text: "sent" };
+    // the other chat's page is answered between two parts of the key read
+    onKeyRead(threadId, { after: () => void chatListPage(store, other, 20).then(() => applySyncedRows(threadId, [line])) });
+    expect(await sentRow(store, threadId, "sent-there")).toBeUndefined();
+    expect(rowCursor(threadId, line.id)).toBe(lastCursor(threadId));
+    applySyncedRows(threadId, [{ ...line, sendId: "sent-there" }]);
+    expect((await sentRow(store, threadId, "sent-there"))?.id).toBe(line.id);
+    expect(store.loaded(threadId)).toBe(false);
+  });
+
+  it("finds a send that took a deleted row's rowid while the keys are read", async () => {
+    const [threadId, other] = [longChat(), longChat(50)];
+    const top = fresh().appendMessage(threadId, { role: "bot", kind: "text", text: "newest" });
+    unnoted();
+    const store = fresh();
+    const cursor = lastCursor(threadId);
+    let sent: Message | undefined;
+    // the other chat's page is answered between two parts of the key read
+    onKeyRead(threadId, { after: () => void chatListPage(store, other, 20).then(() => {
+      messageDatabase().prepare("DELETE FROM messages WHERE thread_id = ? AND id = ?").run(threadId, top.id);
+      sent = store.appendMessage(threadId, { role: "user", kind: "text", text: "sent", sendId: "sent-behind-the-read" });
+    }) });
+    const found = await sentRow(store, threadId, "sent-behind-the-read");
+    expect(sent && rowCursor(threadId, sent.id)).toBe(cursor);
+    expect(found).toEqual(sent);
+  });
+
+  it("goes on with a key read when another request fails beside it", async () => {
+    const [threadId, other] = [longChat(), longChat(50)];
+    const sent = fresh().appendMessage(threadId, { role: "user", kind: "text", text: "sent", sendId: "sent-last" });
+    unnoted();
+    const store = fresh();
+    const failed = vi.spyOn(console, "error").mockImplementation(() => {});
+    let page: ReturnType<typeof chatListPage> | undefined;
+    onKeyRead(threadId, { after: () => {
+      const post = Worker.prototype.postMessage;
+      vi.spyOn(Worker.prototype, "postMessage").mockImplementationOnce(function (this: Worker, request: object, transfer) { post.call(this, { ...request, file: DATA_DIR }, transfer); });
+      page = chatListPage(store, other, 20);
+    } });
+    expect(await sentRow(store, threadId, "sent-last")).toEqual(sent);
+    expect(await page).toBeNull();
+    expect(failed).toHaveBeenCalledTimes(1);
+    expect(store.loaded(threadId)).toBe(false);
+  });
+
+  it("reads the chat when its key read fails", async () => {
+    const threadId = longChat(50);
+    const sent = fresh().appendMessage(threadId, { role: "user", kind: "text", text: "sent", sendId: "sent-last" });
+    unnoted();
+    const store = fresh();
+    const failed = vi.spyOn(console, "error").mockImplementation(() => {});
+    onKeyRead(threadId, { before: (request) => { request.file = DATA_DIR; } });
+    expect(await sentRow(store, threadId, "sent-last")).toEqual(sent);
+    expect(failed).toHaveBeenCalledWith(expect.stringContaining("cold sendId read failed"), threadId, expect.anything());
+    expect(store.loaded(threadId)).toBe(true);
   });
 
   it("dismisses an unloaded chat's first-run quiz by key when the user sends", () => {

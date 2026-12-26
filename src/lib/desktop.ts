@@ -26,6 +26,9 @@ const browserCapabilities: DesktopCapabilities = {
   },
 };
 
+/** Whether dictation ended because the Mac refused the microphone or speech recognition. */
+export const dictationRefused = (reason?: string) => reason === "speech-not-authorized" || reason === "mic-not-authorized";
+
 let cached: DesktopCapabilities | null = null;
 let cacheRevision = 0;
 

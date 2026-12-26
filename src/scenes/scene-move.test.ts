@@ -3,7 +3,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import astra from "./astra-wave";
-import circuit from "./circuit";
 import eventHorizon from "./event-horizon";
 import glassWaves from "./glass-waves";
 import lagoon from "./lagoon";
@@ -15,7 +14,7 @@ import skyPalace from "./sky-palace";
 import snow from "./snow";
 import warp from "./warp";
 
-const SCENES = { astra, circuit, eventHorizon, glassWaves, lagoon, neonGrid, nightRain, samuraiInk, skyPalace, snow, warp };
+const SCENES = { astra, eventHorizon, glassWaves, lagoon, neonGrid, nightRain, samuraiInk, skyPalace, snow, warp };
 const getContext = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, "getContext");
 let lost = false;
 let uploads = 0;

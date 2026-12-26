@@ -137,6 +137,7 @@ export function createCardAnswers(claims?: CardClaims) {
   const local = new KeyedTurns();
   return {
     run: local.run.bind(local),
+    answering: (threadId: string, cardId: string) => local.has(`${threadId}:${cardId}`),
     answer<T>(threadId: string, cardId: string | undefined, answered: string | undefined, work: (settled?: Message) => Promise<T>) {
       if (!cardId) return work();
       return local.run(`${threadId}:${cardId}`, () => claims ? claims.run(threadId, cardId, work, answered) : work());

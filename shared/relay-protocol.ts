@@ -339,6 +339,7 @@ export const ACCOUNT_TICKET_PREFIX = "wka1";
 const SUB_HASH_RE = /^[A-Za-z0-9_-]{43}$/;
 export const INVITE_PREFIX = "wki1";
 const AUTH_CONTEXT = "wink-relay-auth/1";
+const MEMBER_CONTEXT = "wink-room-member/1";
 
 const B64URL_RE = /^[A-Za-z0-9_-]*$/;
 
@@ -563,6 +564,27 @@ export function verifyAuth(pk: string, nonce: string, label: string, sig: string
   if (!publicKey || !payload) return false;
   if (labelForPublicKey(rawPublicKey(publicKey)) !== label) return false;
   return verifySig(publicKey, payload, sig);
+}
+
+/** Bytes a group member's proof covers: context, the host's label, the group's id and the member's id, a line each. */
+function memberPayload(hostLabel: string, roomId: string, personId: string): Buffer | null {
+  if (!LABEL_RE.test(hostLabel) || ![roomId, personId].every((id) => /^[\w-]{1,64}$/.test(id))) return null;
+  return Buffer.from([MEMBER_CONTEXT, hostLabel, roomId, personId].join("\n"), "ascii");
+}
+
+/** Member side: `<pk>.<sig>`, which proves this PC's label to that host for that member of that group only. */
+export function signMember(privateKey: KeyObject, hostLabel: string, roomId: string, personId: string): string | null {
+  const payload = memberPayload(hostLabel, roomId, personId);
+  return payload && `${rawPublicKey(privateKey).toString("base64url")}.${sign(null, payload, privateKey).toString("base64url")}`;
+}
+
+/** Host side: the label of the PC that signed `proof`, or null when it does not hold for this host, group and member. */
+export function provenMemberLabel(proof: string, hostLabel: string, roomId: string, personId: string): string | null {
+  const [pk, sig, ...rest] = proof.split(".");
+  const publicKey = publicKeyFromRaw(pk!);
+  const payload = memberPayload(hostLabel, roomId, personId);
+  if (!publicKey || !payload || !sig || rest.length || !verifySig(publicKey, payload, sig)) return null;
+  return labelForPublicKey(rawPublicKey(publicKey));
 }
 
 // ---------------------------------------------------------------------------

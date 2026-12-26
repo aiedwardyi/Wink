@@ -1,3 +1,4 @@
+import { CARD_BUTTON } from "@/lib/button-style";
 import { closeGroupArchive } from "@/lib/group-archive";
 import { useI18n } from "@/lib/i18n";
 
@@ -9,7 +10,7 @@ export function GroupArchiveBar() {
       <button
         type="button"
         onClick={closeGroupArchive}
-        className="shrink-0 rounded-lg bg-accent px-3 py-2 text-[13px] font-medium text-accent-ink hover:brightness-110"
+        className={`${CARD_BUTTON} shrink-0 bg-accent px-3 py-2 text-[13px] font-medium text-accent-ink hover:brightness-110`}
       >
         {t("room.backToShared")}
       </button>

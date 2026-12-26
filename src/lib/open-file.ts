@@ -31,7 +31,7 @@ export interface FileTap {
   path: string;
   /** the chat whose pane shows it; without one, what the pane would show downloads */
   threadId?: string;
-  /** a room file's own URL; a bot's or attached file goes through linked-file */
+  /** a room file's own URL, or a bot's file read from another PC; any other goes through linked-file */
   src?: string;
   /** A captured picture is identified by its bytes even if the original extension differs. */
   picture?: boolean;
@@ -41,13 +41,15 @@ export interface FileTap {
   text?: boolean;
 }
 
-export const tapOpen = (file: Pick<FileTap, "path" | "type" | "picture">): FileOpen => file.picture ? "picture" : file.type?.startsWith("video/") ? "video" : fileOpen(file.path);
+export const tapOpen = (file: Pick<FileTap, "path" | "type" | "picture">): FileOpen => file.picture ? "picture" : file.type?.startsWith("video/") ? "video" : file.type === "application/zip" ? "download" : fileOpen(file.path);
 
 /** What the surface holding the file can do itself. */
 export interface FileHands {
   view?(media: PreviewImage): void;
   /** plays audio where the file shows */
   play?(src: string): void;
+  /** the button tapped, for a clip on another PC whose card had no frame to show */
+  opener?: HTMLElement;
   /** the desktop's own opener, which says why it could not */
   rest?(): void;
 }
@@ -60,8 +62,7 @@ export function openFile(file: FileTap, hands: FileHands = {}): void {
   if ((open === "picture" || open === "video") && hands.view) return hands.view({ src, name: showName(path), video: open === "video" || undefined, ...(file.picture && { retryPicture: true }) });
   if (open === "audio" && hands.play) return hands.play(src);
   const kind = open === "picture" ? "image" : open === "pdf" || open === "text" || open === "page" ? open : null;
-  // A room serves a page as a download, so the pane draws only its pictures, PDFs and text.
-  if (kind && threadId && !(file.src && kind === "page")) return showItem(file.src ? { threadId, path, kind, src: file.src } : { threadId, path, kind });
+  if (kind && threadId) return showItem(file.src ? { threadId, path, kind, src: file.src } : { threadId, path, kind });
   if (hands.rest) return hands.rest();
   const app = file.src ? undefined : window.ogb?.openFile;
   if (app) return void app(path).catch(() => {});
@@ -109,8 +110,9 @@ export function openInApp(path: string, base?: string): Promise<void> {
   return open ? open(path, base) : Promise.reject(new Error(window.ogb ? "Opening files needs a newer version of the desktop app" : "Files open in the desktop app"));
 }
 
-/** The desktop app opens a file another PC holds; null in a browser. */
-export const openOnPc = (host: string, threadId: string, path: string): Promise<void> | null => window.ogb?.openPeerFile?.(host, threadId, path) ?? null;
+/** The desktop app opens a file another PC holds, read with that PC's sign-in, or from `deviceId` through this PC's server; null in a browser. */
+export const openOnPc = (host: string, threadId: string, path: string, deviceId?: string): Promise<void> | null =>
+  (deviceId ? window.ogb?.openPeerFile?.(host, threadId, path, deviceId) : window.ogb?.openPeerFile?.(host, threadId, path)) ?? null;
 
 /** Whether openOutside would hand a signed-in Wink address to the system browser, which has no Wink session: the desktop app and its windows on other PCs. */
 export const openLosesSignIn = (src: string, path?: string) => !path && src.startsWith("/api/") && (Boolean(window.ogb) || /\bElectron\//.test(navigator.userAgent));

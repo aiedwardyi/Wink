@@ -26,7 +26,7 @@ let child: ChildProcess | undefined;
 let sse: SseRecorder;
 
 const botSchema = z.looseObject({ id: z.string(), threadId: z.string(), busy: z.boolean().optional() });
-const replySchema = z.looseObject({ bot: botSchema.optional(), bots: z.array(botSchema).optional(), queued: z.unknown().optional() });
+const replySchema = z.looseObject({ bot: botSchema.optional(), bots: z.array(botSchema).optional(), queued: z.unknown().optional(), steered: z.boolean().optional() });
 const api = async (method: string, path: string, body?: JsonValue, headers: Record<string, string> = {}) => {
   const res = await harnessFetch(origin + path, { method, headers: { "content-type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
   return { status: res.status, data: replySchema.parse(await res.json()) };
@@ -51,7 +51,8 @@ beforeAll(async () => {
   writeFileSync(join(dir, "config.json"), JSON.stringify({
     imageGen: { key: "fixture" }, features: { memoryNotes: false }, phoneRelay: { base: "wink-check.invalid", enabled: true },
     instances: { claude: { driver: "claudeAgent", config: { cli: fileURLToPath(new URL("./testing/fake-claude-cli.ts", import.meta.url)) },
-      environment: { FAKE_CLAUDE_REPLY_FIXTURE: join(home, "reply.json"), FAKE_CLAUDE_HOLD_DIR: home, FAKE_CLAUDE_DUMP: dump } } },
+      environment: { FAKE_CLAUDE_REPLY_FIXTURE: join(home, "reply.json"), FAKE_CLAUDE_HOLD_DIR: home, FAKE_CLAUDE_DUMP: dump } },
+      late: { driver: "claudeAgent", config: { cli: fileURLToPath(new URL("./testing/fake-claude-cli.ts", import.meta.url)) }, environment: { FAKE_CLAUDE_MODE: "late-steer" } } },
   }));
   const port = await freePortBlock([0, 1]);
   origin = "http://127.0.0.1:" + port;
@@ -70,17 +71,17 @@ afterAll(async () => {
 });
 
 let count = 0;
-async function bot() {
+async function bot(instanceId = "claude") {
   const { data } = await api("POST", "/api/bots", { name: "Sample " + ++count });
   const made = data.bot ?? botSchema.parse(data);
-  await api("PATCH", "/api/bots/" + made.id, { modelSelection: { instanceId: "claude", model: "claude-sonnet-5" } });
+  await api("PATCH", "/api/bots/" + made.id, { modelSelection: { instanceId, model: "claude-sonnet-5" } });
   return { id: made.id, threadId: made.threadId };
 }
-async function speak(to: { id: string; threadId: string }, words: string) {
+async function speak(to: { id: string; threadId: string }, words: string, how: { deliver?: "after" } = {}) {
   const sendId = "openai-" + crypto.randomUUID();
-  const { status, data } = await api("POST", `/api/bots/${to.id}/messages`, { threadId: to.threadId, sendId, text: words, deliver: "after", call: { id: CALL, order: true } });
+  const { status, data } = await api("POST", `/api/bots/${to.id}/messages`, { threadId: to.threadId, sendId, text: words, call: { id: CALL, order: true }, ...how });
   expect(status).toBe(202);
-  return { sendId, queued: Boolean(data.queued) };
+  return { sendId, queued: Boolean(data.queued), steered: data.steered === true };
 }
 const voiceFrames = (sendId: string) => sse.frames.filter(frame => frame.kind.startsWith("voice.") && frame.sendId === sendId);
 const settled = (sendId: string) => sse.until(frame => frame.sendId === sendId && (frame.kind === "voice.answer" || (frame.kind === "voice.outcome" && frame.outcome !== "moving")), 20_000);
@@ -115,12 +116,27 @@ it("proves the answer although the call's own lines are saved while the bot work
   expect(outcomes(sendId)).toEqual(["answer"]);
 }, 60_000);
 
+it("reads out the first text begun after a request joined, never the one the bot was writing", async () => {
+  const to = await bot("late");
+  await api("POST", `/api/bots/${to.id}/messages`, { threadId: to.threadId, text: "Check everything" });
+  // The bot is in the middle of a text by now.
+  await sse.until(frame => JSON.stringify(frame).includes(to.threadId) && JSON.stringify(frame).includes('"reply"'), 20_000);
+  const { sendId, steered } = await speak(to, "How is it going?");
+  expect(steered).toBe(true);
+  const frame = await settled(sendId);
+  await idle(to.id);
+  const texts = sse.frames.filter(shown => shown.kind === "message" && shown.threadId === to.threadId && shown.message.role === "bot" && shown.message.kind === "text").map(shown => shown.message);
+  expect(texts.map(({ text }) => text)).toEqual(["hello from fake claude", "reply to: Check everything", "hello from fake claude", expect.stringContaining("How is it going?")]);
+  expect(frame).toMatchObject({ kind: "voice.answer", joined: true, answerIds: [texts[3].id] });
+  expect(outcomes(sendId)).toEqual(["answer"]);
+}, 60_000);
+
 it("answers a request that waited behind another one", async () => {
   answers();
   const to = await bot();
   const first = await speak(to, "Check hold:queue-a");
   await held("queue-a");
-  const second = await speak(to, "How many are open?");
+  const second = await speak(to, "How many are open?", { deliver: "after" });
   expect(second.queued).toBe(true);
   expect(outcomes(second.sendId)).toEqual([]);
   release("queue-a");

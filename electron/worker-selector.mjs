@@ -155,21 +155,31 @@ function providerAssignments(program, args, names) {
     if (name && ACCOUNT_SELECTOR.test(name)) names.add(name.toUpperCase());
     return;
   }
+  // New-Item can name the variable apart from its drive: -Path Env: -Name CODEX_HOME.
+  const creates = /^(?:new-item|ni)$/i.test(program);
   let skipValue = false;
+  let readName = false;
+  let onDrive = false;
+  let child;
   for (const { word: raw, separator } of commandParts(targets, true)) {
     if (separator === "(") continue;
     if (separator) break;
     if (!raw) continue;
     const word = raw.replace(/['"`^]/g, "");
     if (skipValue) { skipValue = false; continue; }
+    if (readName) { readName = false; child = word; continue; }
+    const named = creates && /^-name(?::(.*))?$/i.exec(word);
+    if (named) { child = named[1]; readName = !child; continue; }
     if (/^-value$/i.test(word)) skipValue = true;
-    if (/^-[\w-]+$/.test(word)) continue;
+    if (/^-[\w-]+$/.test(word) || onDrive) continue;
     for (const path of word.replace(/^-(?:literal)?path:/i, "").split(",")) {
       const name = /^env:[\\/]*(\w+)$/i.exec(path)?.[1];
       if (name && ACCOUNT_SELECTOR.test(name)) names.add(name.toUpperCase());
+      onDrive ||= creates && /^env:[\\/]*$/i.test(path);
     }
-    break;
+    if (!onDrive) break;
   }
+  if (onDrive && child && ACCOUNT_SELECTOR.test(child)) names.add(child.toUpperCase());
 }
 
 function collectAssignments(line, names, nested = false) {

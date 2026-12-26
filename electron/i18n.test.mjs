@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { detectLocale, readPreference, resolveLocale, translate, uiFontStack, writePreference, en, ko } from "./i18n.mjs";
+import * as i18n from "./i18n.mjs";
 
 describe("packaged locale", () => {
   it("maps Korean OS tags onto Korean packaged copy", () => {
@@ -84,5 +85,23 @@ describe("device link copy", () => {
     expect(translate("ko", "packaged.deviceLinkHelp", { name: "Laptop" })).toBe("Laptop에서 설정 > 기기를 열고 링크 복사를 누르세요. 여기에 한 번만 붙여넣으면 됩니다.");
     expect(en["packaged.deviceUnreachableHelp"]).toBe("Check that it's on and Tailscale is connected.");
     expect(ko["packaged.deviceUnreachableHelp"]).toBe("켜져 있고 Tailscale이 연결돼 있는지 확인해 주세요.");
+  });
+});
+
+describe("UTF-8 locale", () => {
+  it("is in the app's own environment before a terminal or the server can start", () => {
+    const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+    const set = main.indexOf("\nObject.assign(process.env, utf8Locale(process.env));");
+    expect(set).toBeGreaterThan(0);
+    expect(set).toBeLessThan(main.indexOf("createTerminalHost({"));
+    expect(set).toBeLessThan(main.indexOf("createWorkerHostClient({"));
+    expect(main.match(/utf8Locale\(/g)).toHaveLength(1);
+  });
+
+  it("sets only how characters are read, only on a Mac, and never over one the person set", () => {
+    expect(i18n.utf8Locale({}, "darwin")).toEqual({ LC_CTYPE: "en_US.UTF-8" });
+    expect(i18n.utf8Locale({ LANG: "", LC_ALL: "", LC_CTYPE: "" }, "darwin")).toEqual({ LC_CTYPE: "en_US.UTF-8" });
+    for (const set of [{ LANG: "C" }, { LC_ALL: "de_DE.UTF-8" }, { LC_CTYPE: "UTF-8" }]) expect(i18n.utf8Locale(set, "darwin")).toEqual({});
+    for (const platform of ["win32", "linux"]) expect(i18n.utf8Locale({}, platform)).toEqual({});
   });
 });

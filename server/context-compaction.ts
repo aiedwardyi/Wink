@@ -4,7 +4,7 @@ import { backwards, isWakeNote, paneNoteWindow } from "./pane-wake.ts";
 import { mailReplayText } from "./mail.ts";
 import { delegationContext, delegationRollup } from "./delegation-context.ts";
 import { redactSecretsInText } from "./redact.ts";
-import { attachmentLabels, duplicateReplies, inertMentions, lineWords, linkedAnswerText, replyExcerpt, summaryLabel, transcriptText, typedByHost } from "./replies.ts";
+import { attachmentLabels, duplicateReplies, inertMentions, lineWords, linkedAnswerText, replyExcerpt, rowsFor, summaryLabel, transcriptText, typedByHost, undelivered } from "./replies.ts";
 import { TYPED_VALUES_HEADER, typedValueLines, typedValuesBlock, withoutTypedValues, type TypedLine } from "./typed-values.ts";
 import { goalLines, type PinnedGoal } from "./picks.ts";
 import type { Message, OptionCardData } from "./store.ts";
@@ -12,11 +12,14 @@ import { STOPPED_PREFIX } from "./stopped-reply.ts";
 import { replayDayLine, type NativePrompt, type ReplayMessage, type ResumeSeed, type SessionPrompt } from "./turn-context.ts";
 import {
   CONTEXT_COMPACTION_VERSION,
+  isCompactionRow,
   readContextCompaction,
+  rowCompaction,
   type ContextCompactionV1,
 } from "../shared/context-compaction.ts";
-import { VOICE_SAID, VOICE_UNHEARD } from "../shared/live-call.ts";
+import { VOICE_SAID, VOICE_UNHEARD, wasTyped } from "../shared/live-call.ts";
 import { parsePaneNote } from "../shared/pane-note.ts";
+import { pathPlaces, rowKind } from "../shared/path-rows.ts";
 import { parseWorkerLaunch, workerTimeline } from "../src/lib/worker-runs.ts";
 import { workerEventsByPath } from "./thread-cache.ts";
 import type { RoutineRunCardData } from "../shared/routine-run.ts";
@@ -111,6 +114,8 @@ export type PreparedModelContext =
   | {
       status: "ready";
       transcript: ReplayMessage[];
+      /** the rows from before the transcript was cut to its budget */
+      untrimmed?: ReplayMessage[];
       budgetTokens: number;
       estimatedTokens: number;
       compacted: boolean;
@@ -594,6 +599,8 @@ export function holdWorkerNotes(messages: Message[], skip: Set<string>, delivere
   }
 }
 
+const isRoutineRow = rowKind((row: Message) => row.kind === "routine.run");
+
 /** Routine cards that landed without a turn (missed, cloud results) since the last user turn.
  * A fired chat card stops the walk: its own turn carried everything pending before it.
  * A cloud card sits where it was queued, so one above that turn counts by when it landed. */
@@ -608,7 +615,7 @@ export function routineCardsSinceLastUserTurn(messages: Message[], excludeIds: R
       break;
     }
     if (excludeIds.has(message.id)) continue;
-    if (message.role === "user" && message.kind === "text" && message.text?.trim() && !message.steered && !message.quick) {
+    if (wasTyped(message) && message.text?.trim() && !message.steered && !message.quick) {
       since = message.at;
       break;
     }
@@ -624,9 +631,10 @@ export function routineCardsSinceLastUserTurn(messages: Message[], excludeIds: R
   }
   if (since === undefined) return lines;
   const late: string[] = [];
-  for (let earlier = 0; earlier < index; earlier++) {
+  for (const earlier of pathPlaces(messages, isRoutineRow)) {
+    if (earlier >= index) break;
     const message = messages[earlier]!;
-    const card = message.kind === "routine.run" && !excludeIds.has(message.id) ? message.routineRun : undefined;
+    const card = excludeIds.has(message.id) ? undefined : message.routineRun;
     if (!card || !routineCardLanded(card) || (card.finishedAt ?? 0) <= since) continue;
     const text = routineRunText(card);
     if (text) late.push(text);
@@ -754,8 +762,9 @@ export function cardQuestion(card: OptionCardData): string {
 function cardText(card: OptionCardData): string | null {
   // A routine confirmation never reaches the bot; Wink's own quiz only does once answered.
   if (card.routineRequest || (!card.requestId && !card.askUser && !card.answered)) return null;
-  const choices = card.options.slice(0, CARD_CHOICES).map((choice) => replyExcerpt(choice, CARD_CHOICE_CHARS));
-  const more = card.options.length - choices.length;
+  const options = card.options ?? [];
+  const choices = options.slice(0, CARD_CHOICES).map((choice) => replyExcerpt(choice, CARD_CHOICE_CHARS));
+  const more = options.length - choices.length;
   const closed = card.answered === "unavailable" || (card.dismissed && !card.answered);
   const answer = card.requestId && !closed ? cardAnswer(card) : null;
   return [
@@ -774,7 +783,7 @@ function routineRunText(card: RoutineRunCardData): string | null {
   const at = card.scheduledFor === undefined ? null : new Date(card.scheduledFor);
   const when = at ? ` ${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}` : "";
   const line = `${card.routineName} ${card.status === "missed" ? "missed" : "fired"}${when}${card.instruction ? `: ${card.instruction}` : ""}`;
-  const result = card.runOn === "cloud" && card.status === "completed" && card.summary
+  const result = card.runOn === "cloud" && card.status === "completed" && card.summary && !card.outside
     ? ` [result: ${replyExcerpt(redactSecretsInText(card.summary), CARD_TEXT_CHARS)}]`
     : "";
   const failed = card.status === "failed"
@@ -793,8 +802,8 @@ export function replayUnits(
   previous?: ContextCompactionV1,
   throughMail: NonNullable<ContextCompactionV1["deferredMail"]> = [],
 ): ReplayUnit[] {
-  const quotable = (row: Message) => row.kind !== "note" || !excludeIds.has(row.id);
-  const messagesById = new Map(startIndex === undefined ? referenceMessages.filter(quotable).map((message) => [message.id, message]) : []);
+  const included = (row: Message) => !excludeIds.has(row.id) && !row.call?.notice;
+  const messagesById = new Map(startIndex === undefined ? referenceMessages.filter(included).map((message) => [message.id, message]) : []);
   // A lazy stand-in for the full map: get() finds rows on demand, values() yields only speakers (all reactorName reads).
   if (startIndex !== undefined) {
     const get = messagesById.get.bind(messagesById);
@@ -804,7 +813,7 @@ export function replayUnits(
       if (!lookedUp.has(id)) {
         lookedUp.add(id);
         const target = referenceMessages.findLast((message) => message.id === id);
-        if (target && quotable(target)) messagesById.set(id, target);
+        if (target && included(target)) messagesById.set(id, target);
       }
       return get(id);
     };
@@ -833,30 +842,35 @@ export function replayUnits(
   const delegations = delegationContext(messages.slice(from).filter((row) => !excludeIds.has(row.id)), referenceMessages);
   const rows = messages.slice(from);
   const duplicates = duplicateReplies(rows, excludeIds);
+  const ownerPosts = new Set(rows.flatMap((row) => row.roomEcho?.post ?? []));
+  let lastLine: string | undefined;
   const units = rows.flatMap((message, index): ReplayUnit[] => {
     const pathIndex = from + index;
     if (pathIndex < offset && !pending.has(message.id)) return [];
-    if (excludeIds.has(message.id) || duplicates.has(message.id)) return [];
+    if (!included(message) || undelivered(message) || duplicates.has(message.id)) return [];
     const mail = mailReplayText(message, pending.get(message.id) ?? 0, through.get(message.id));
     if (mail !== undefined) return mail ? [{ id: message.id, pathIndex, role: "user", text: mail, label: "", mailUpto: through.get(message.id) ?? message.comm?.read?.upto ?? message.text?.length ?? 0 }] : [];
-    // a queued handoff's drained line carries the same words
-    if (message.quick?.state === "handoff" && message.queueId) return [];
-    // the app's own call notice: the bot never said it and never got the send
-    if (message.call?.notice) return [];
     if (message.kind === "text" && message.text?.trim()) {
-      const row = message.answersCard ? { ...message, text: linkedAnswerText(messages, pathIndex, message.answersCard, message.text) } : message;
-      const body = transcriptText(row, messagesById, userName, includeSpeakers);
-      const label = summaryLabel(message);
-      const text = label ? label + body : message.role === "bot" && message.stopped ? `${STOPPED_PREFIX}${body}` : message.role === "bot" && message.quick ? `[your fast reply] ${body}` : message.role === "bot" && message.call?.voice ? `${message.call.unheard ? VOICE_UNHEARD : VOICE_SAID} ${body}` : body;
+      if (message.role === "user") lastLine = message.id;
+      const row = message.answersCard ? { ...message, text: linkedAnswerText(messages, pathIndex, message.answersCard, message.text) }
+        // several questions can be open at once
+        : message.vote && message.turnLineId !== lastLine ? { ...message, replyToId: message.turnLineId } : message;
+      const { text, withoutQuote } = transcriptText(row, messagesById, userName, includeSpeakers);
+      const label = summaryLabel(message) || (message.role === "bot" && message.stopped ? STOPPED_PREFIX : message.role === "bot" && message.quick ? "[your fast reply] " : message.role === "bot" && message.call?.voice ? `${message.call.unheard ? VOICE_UNHEARD : VOICE_SAID} ` : "");
+      const verdict = message.council?.verdict;
       const speaker = message.role === "user" ? (message.author?.kind === "person" ? message.author.name : userName) : (message.from?.name ?? "Bot");
+      const render = (body: string) => redactSecretsInText((includeSpeakers ? `${speaker}: ` : "") + label + body + (verdict ? inertMentions(`\n[What most bots answered to this: ${verdict.decision}. ${verdict.reason}]`) : ""));
       const unit: ReplayUnit = {
         id: message.id,
         pathIndex,
         role: message.role === "user" ? "user" : "assistant",
-        text: redactSecretsInText(includeSpeakers ? `${speaker}: ${text}` : text),
+        text: render(text),
         label: message.role === "user" ? (includeSpeakers ? "User " : "User: ") : includeSpeakers ? "" : "Assistant: ",
       };
+      if (row.replyToId) unit.replyToId = row.replyToId;
+      if (withoutQuote) unit.withoutQuote = render(withoutQuote);
       if (message.role === "user") unit.turn = true;
+      if (ownerPosts.has(message.id)) unit.ownerPost = message.id;
       if (message.role === "bot" && message.engine) {
         unit.engine = message.engine;
         if (includeSpeakers && message.from) unit.speaker = { botId: message.from.botId, name: message.from.name };
@@ -903,7 +917,7 @@ export function replayUnits(
   if (!includeSpeakers) return units;
   // in a group only the host's own lines may name a file with @
   const host = new Set(messages.flatMap((message) => (message.kind === "text" && typedByHost(message) ? [message.id] : [])));
-  return units.map((unit) => (host.has(unit.id) ? unit : { ...unit, text: inertMentions(unit.text) }));
+  return units.map((unit) => (host.has(unit.id) ? unit : { ...unit, text: inertMentions(unit.text), withoutQuote: unit.withoutQuote && inertMentions(unit.withoutQuote) }));
 }
 
 /** Folded chip label: verb when present, else one bounded single line so raw commands never bloat replay. */
@@ -944,11 +958,15 @@ function foldToolRuns(units: ReplayUnit[], includeSpeakers: boolean): ReplayUnit
   return folded;
 }
 
-function replayMessage({ role, text, engine, speaker, day }: ReplayUnit): ReplayMessage {
+function replayMessage({ id, replyToId, withoutQuote, atomic, role, text, engine, speaker, day, ownerPost }: ReplayUnit): ReplayMessage {
   const message: ReplayMessage = { role, text };
+  if (!atomic) message.id = id;
+  if (replyToId) message.replyToId = replyToId;
+  if (withoutQuote) message.withoutQuote = withoutQuote;
   if (engine) message.engine = engine;
   if (speaker) message.speaker = speaker;
   if (day) message.day = day;
+  if (ownerPost) message.ownerPost = ownerPost;
   return message;
 }
 
@@ -963,7 +981,7 @@ function withDays(units: ReplayUnit[], roomMessages?: Message[]): ReplayUnit[] {
     const line = unitDay(unit, roomMessages);
     if (!line || line === day) return unit;
     day = line;
-    return { ...unit, text: line + unit.text, day: line };
+    return { ...unit, text: line + unit.text, withoutQuote: unit.withoutQuote && line + unit.withoutQuote, day: line };
   });
 }
 
@@ -974,7 +992,7 @@ function compactionAt(
 ): ApplicableCompaction | { unsupported: true; messageId: string; version: number } | null {
   const message = messages[pathIndex]!;
   if (message.kind !== "compaction") return null;
-  const parsed = readContextCompaction({ value: message.compaction });
+  const parsed = rowCompaction(message);
   if (parsed.status === "unsupported") {
     return { unsupported: true, messageId: message.id, version: parsed.version };
   }
@@ -988,7 +1006,9 @@ function compactionAt(
   ) {
     return null;
   }
-  return { messageId: message.id, pathIndex, coveredIndex, value: parsed.value };
+  const found = { messageId: message.id, pathIndex, coveredIndex, value: parsed.value };
+  compactionByRow.set(message, { found, firstKeptIndex });
+  return found;
 }
 
 /** A row's index by id, read back from `from`: ids are unique on a path and a summary's bounds sit just before it, so this finds what findIndex would without reading a long chat from its start. */
@@ -1011,14 +1031,23 @@ export function applicableCompaction(
 type PathCompaction = ApplicableCompaction | { unsupported: true; messageId: string; version: number };
 // a turn and its summary check read the same frozen path more than once
 const compactionsByPath = new WeakMap<readonly Message[], readonly PathCompaction[]>();
+// a longer path holds a row's summary and its bounds where the last one did
+const compactionByRow = new WeakMap<Message, { found: ApplicableCompaction; firstKeptIndex: number | null }>();
+
+function knownCompaction(messages: readonly Message[], pathIndex: number): ApplicableCompaction | undefined {
+  const known = compactionByRow.get(messages[pathIndex]!);
+  if (known?.found.pathIndex !== pathIndex) return undefined;
+  const { found: { coveredIndex, value }, firstKeptIndex } = known;
+  if (messages[coveredIndex]!.id !== value.coveredThroughId) return undefined;
+  return firstKeptIndex === null || messages[firstKeptIndex]!.id === value.firstKeptId ? known.found : undefined;
+}
 
 function pathCompactions(messages: Message[]): readonly PathCompaction[] {
   const known = compactionsByPath.get(messages);
   if (known) return known;
   const found: PathCompaction[] = [];
-  for (let pathIndex = 0; pathIndex < messages.length; pathIndex++) {
-    if (messages[pathIndex]!.kind !== "compaction") continue;
-    const row = compactionAt(messages, pathIndex, (id) => indexNear(messages, id, pathIndex));
+  for (const pathIndex of pathPlaces(messages, isCompactionRow)) {
+    const row = knownCompaction(messages, pathIndex) ?? compactionAt(messages, pathIndex, (id) => indexNear(messages, id, pathIndex));
     if (row) found.push(row);
   }
   if (Object.isFrozen(messages)) compactionsByPath.set(messages, found);
@@ -1051,14 +1080,18 @@ export function repairTarget(messages: Message[]): RepairTarget | null {
   if (!target || "unsupported" in target) return null;
   const rows = validCompactions(found);
   // A later row on the same boundary is a repair and replaces the earlier one.
-  const chain = rows.filter((row, index) =>
-    !rows.slice(index + 1).some((later) => later.value.coveredThroughId === row.value.coveredThroughId));
+  const first = new Map<string, ApplicableCompaction>();
+  const last = new Map<string, ApplicableCompaction>();
+  for (const row of rows) {
+    const { coveredThroughId } = row.value;
+    if (!first.has(coveredThroughId)) first.set(coveredThroughId, row);
+    last.set(coveredThroughId, row);
+  }
+  const chain = rows.filter((row) => last.get(row.value.coveredThroughId) === row);
   let fallbackAt = -1;
   chain.forEach((row, index) => {
     if (isFallbackSummary(row.value.summary)) fallbackAt = index;
-    else if (rows.some((earlier) => earlier.pathIndex < row.pathIndex && earlier.value.coveredThroughId === row.value.coveredThroughId)) {
-      fallbackAt = -1;
-    }
+    else if (first.get(row.value.coveredThroughId) !== row) fallbackAt = -1;
   });
   if (fallbackAt < 0) return null;
   const good = chain.slice(0, fallbackAt).findLast((row) => !isFallbackSummary(row.value.summary)) ?? null;
@@ -1066,6 +1099,11 @@ export function repairTarget(messages: Message[]): RepairTarget | null {
 }
 
 /** Folded units the previous summary left out, through the new boundary. */
+/** What a summary may read. A group's bots share theirs, so no bot's question to the owner goes in. */
+function summaryRows(input: { messages: Message[]; referenceMessages?: Message[]; includeSpeakers?: boolean }, rows = input.messages): Message[] {
+  return input.includeSpeakers ? rowsFor(undefined, rows, input.referenceMessages ?? input.messages) : rows;
+}
+
 function spanUnits(input: {
   messages: Message[];
   excludeIds?: ReadonlySet<string>;
@@ -1075,10 +1113,10 @@ function spanUnits(input: {
 }, previous: ApplicableCompaction | null, endIndex: number, throughMail?: ContextCompactionV1["deferredMail"]): ReplayUnit[] {
   return foldToolRuns(
     replayUnits(
-      input.messages,
+      summaryRows(input),
       input.excludeIds ?? new Set(),
       input.userName ?? "User",
-      input.referenceMessages ?? input.messages,
+      summaryRows(input, input.referenceMessages),
       input.includeSpeakers ?? false,
       previous ? previous.coveredIndex + 1 : 0,
       previous?.value,
@@ -1449,7 +1487,7 @@ export function planCompaction(input: {
   // With no saved summary to enrich, a switch replays these rows directly.
   // Defer value extraction until dispatch knows whether late input forces cuts.
   if (input.ownerHandoff && !previous && currentTokens <= budgetTokens) return fits;
-  const typedLines = typedValueLines(input.messages, input.excludeIds);
+  const typedLines = typedValueLines(summaryRows(input), input.excludeIds);
   const replay = input.resumeNativeReplay;
   if (replay && replay.compactionId === (previous?.messageId ?? null) && currentTokens <= replay.budgetTokens) {
     const projection = replayWithTypedValues(currentTranscript, currentTokens, previous, typedLines);
@@ -1488,7 +1526,7 @@ export function planCompaction(input: {
     needed: true,
     previous,
     previousSummary: withoutGoals(withoutTypedValues(storedSummary)),
-    old,
+    old: input.includeSpeakers ? spanUnits(input, previous, coveredThroughIndex) : old,
     tail,
     coveredThrough: input.messages[coveredThroughIndex]!,
     budgetTokens,
@@ -1735,6 +1773,7 @@ export async function prepareModelContext(input: {
     return {
       status: "ready",
       transcript: newestWithin(plan.transcript, grace.budgetTokens, Boolean(plan.previous)),
+      untrimmed: plan.transcript,
       budgetTokens: grace.budgetTokens,
       estimatedTokens: plan.needed ? plan.estimatedTokensBefore : plan.estimatedTokens,
       compacted: Boolean(plan.previous),
@@ -1774,6 +1813,7 @@ export async function prepareModelContext(input: {
     return {
       status: "ready",
       transcript,
+      untrimmed: raw,
       budgetTokens,
       estimatedTokens: estimateContextTokens(transcript),
       compacted: true,
@@ -1956,7 +1996,7 @@ export async function repairModelContext(input: {
   });
   if (segment.status === "too-large") return segment;
   if (segment.status === "error") return { status: "failed", result: segment.result };
-  const typedLines = typedValueLines(input.messages.slice(0, target.coveredIndex + 1), excludeIds);
+  const typedLines = typedValueLines(summaryRows(input).slice(0, target.coveredIndex + 1), excludeIds);
   const compaction: ContextCompactionV1 = {
     v: CONTEXT_COMPACTION_VERSION,
     summary: withTypedValues(segment.summary, typedLines, summaryBudget + valuesRoomFor(typedLines, budgetTokens)),

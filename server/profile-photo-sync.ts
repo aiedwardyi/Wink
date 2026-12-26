@@ -3,8 +3,9 @@ import { stamp, writeSyncOperation, type ProfileSyncOperation, type ProfileSyncS
 
 type Profile = NonNullable<AppConfig["profile"]>;
 
-export function recordPhotoChoice(profile: AppConfig["profile"]): void {
-  if (profile && "avatarUrl" in profile) profile.avatarSync = { recordedAt: Date.now() };
+/** Stamped after the photo it replaces, also when that one came from a PC whose clock runs ahead. */
+export function recordPhotoChoice(profile: AppConfig["profile"], previous?: AppConfig["profile"], now = Date.now()): void {
+  if (profile && "avatarUrl" in profile) profile.avatarSync = { recordedAt: Math.max(now, (previous?.avatarSync?.recordedAt ?? 0) + 1) };
 }
 
 export function publishProfilePhoto(

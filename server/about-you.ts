@@ -277,7 +277,7 @@ export function removeAboutYouSource(source: string): void {
 }
 
 // what rides in every prompt (the first lines under the memory budget) and the saved lines past it
-function readCut(raw: string) {
+function readCut(raw: string, maxBytes = MEMORY_MAX_BYTES) {
   const saved = savedLines(raw);
   const shown: string[] = [];
   let size = 0;
@@ -288,7 +288,7 @@ function readCut(raw: string) {
     if (!fact) continue;
     const date = TAG.exec(line)?.[2];
     const text = `- ${fact}${date ? ` (noted ${date})` : ""}`;
-    if ((size += bytes(text) + 1) > MEMORY_MAX_BYTES) break;
+    if ((size += bytes(text) + 1) > maxBytes) break;
     shown.push(text);
   }
   return { shown, past: saved.slice(at) };
@@ -326,23 +326,23 @@ const onceEach = (raw: string) => {
 };
 
 /** The saved facts as every bot reads them, one per line; empty until something is added. */
-export function aboutYouFacts(): string {
-  return readCut(onceEach(readOrEmpty())).shown.join("\n");
+export function aboutYouFacts(maxBytes?: number): string {
+  return readCut(onceEach(readOrEmpty()), maxBytes).shown.join("\n");
 }
 
 /** The saved lines past the prompt's cut, for memory lookup; empty while everything fits. */
-export function aboutYouPastTheCut(): string {
-  return readCut(onceEach(readOrEmpty())).past.join("\n");
+export function aboutYouPastTheCut(maxBytes?: number): string {
+  return readCut(onceEach(readOrEmpty()), maxBytes).past.join("\n");
 }
 
 /** This bot's own import as it reads it, cut like About You; empty without one. */
-export function botImportFacts(botId: string): string {
-  return readCut(onceEach(readOrEmpty(botImportFile(botId)))).shown.join("\n");
+export function botImportFacts(botId: string, maxBytes?: number): string {
+  return readCut(onceEach(readOrEmpty(botImportFile(botId))), maxBytes).shown.join("\n");
 }
 
 /** This bot's imported lines past the prompt's cut, for its memory lookup. */
-export function botImportPastTheCut(botId: string): string {
-  return readCut(onceEach(readOrEmpty(botImportFile(botId)))).past.join("\n");
+export function botImportPastTheCut(botId: string, maxBytes?: number): string {
+  return readCut(onceEach(readOrEmpty(botImportFile(botId))), maxBytes).past.join("\n");
 }
 
 const FACTS_RULE =
@@ -350,9 +350,9 @@ const FACTS_RULE =
   " Where your own memory has a newer note on the same thing, yours wins.";
 
 /** The shared part of every bot's system text, then the bot's own import; empty until something is added. */
-export function aboutYouPrompt(botId?: string): string {
-  const facts = aboutYouFacts();
-  const own = botId ? botImportFacts(botId) : "";
+export function aboutYouPrompt(botId?: string, maxBytes?: number): string {
+  const facts = aboutYouFacts(maxBytes);
+  const own = botId ? botImportFacts(botId, maxBytes) : "";
   return (
     (facts ? `\n\nAbout the user, shared by all their bots in Wink. The user keeps it in Settings > Import Memory; you only read it.${FACTS_RULE}\n${facts}\n\n` : "") +
     (own ? `\n\nAbout the user, imported for you alone from another AI (memory/${IMPORT_FILE}); keep your own notes in MEMORY.md.${FACTS_RULE}\n${own}\n\n` : "")

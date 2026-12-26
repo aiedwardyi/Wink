@@ -12,6 +12,7 @@ import {
 
 import { chatErrorText } from "@/lib/error-text";
 import { ErrorDetails } from "./ErrorDetails";
+import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { useI18n, type LocaleId, type Translate } from "@/lib/i18n";
 import { planLine } from "./UsageWaitCard";
@@ -146,7 +147,8 @@ export function RoutineRunCard({
             onClick={onOpen}
             aria-label={t("routine.card.actionFor", { action: actionLabel, name: run.routineName })}
             className={cn(
-              "ml-auto flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium transition-colors",
+              CARD_BUTTON,
+              "ml-auto flex shrink-0 items-center gap-1.5 px-2.5 py-1.5 text-[11.5px] font-medium transition-colors",
               run.status === "waiting"
                 ? "bg-warning/15 text-warning hover:bg-warning/25"
                 : "bg-raised text-ink-secondary hover:bg-raised-hover hover:text-ink",

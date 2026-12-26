@@ -1,4 +1,5 @@
 import { useI18n } from "@/lib/i18n";
+import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 
 export function WorkingFolderField({ value, onChange, onSave, disabled, className }: {
@@ -18,7 +19,7 @@ export function WorkingFolderField({ value, onChange, onSave, disabled, classNam
         value={value}
         onChange={(event) => onChange(event.target.value)}
       />
-      <button type="submit" disabled={disabled} className="shrink-0 rounded-lg bg-control px-3 py-2 text-[13px] text-ink hover:bg-raised-hover disabled:opacity-50">
+      <button type="submit" disabled={disabled} className={cn(CARD_BUTTON, "shrink-0 bg-control px-3 py-2 text-[13px] text-ink hover:bg-raised-hover disabled:opacity-50")}>
         {t("bot.workingFolderSave")}
       </button>
     </form>

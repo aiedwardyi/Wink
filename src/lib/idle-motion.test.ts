@@ -263,6 +263,7 @@ describe("idle motion attribute", () => {
       <main data-board-view><span id="forum" class="orbit-ring"></span></main>
       <div><span id="finished"> ·</span></div>
       <div><span id="sidebar" class="orbit-ring"></span></div>
+      <ul class="show-workers"><li data-member="bot"><span id="member" class="orbit-ring"></span></li></ul>
       <button><span id="button" class="animate-spin"></span></button>
     `;
     try {

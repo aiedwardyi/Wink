@@ -43,6 +43,12 @@ describe("defaultModelSelection", () => {
     expect(defaultModelSelection([engine("old", { driverKind })])).toBeNull();
   });
 
+  it("never picks Glimmer by itself", () => {
+    const glimmer = engine("glimmer", { driverKind: "glimmerAgent" });
+    expect(defaultModelSelection([glimmer, engine("ready")])?.instanceId).toBe("ready");
+    expect(defaultModelSelection([glimmer])).toBeNull();
+  });
+
   it("prefers a non-exhausted engine but still falls back to an eligible one", () => {
     const spent = engine("spent", {
       rateLimits: {

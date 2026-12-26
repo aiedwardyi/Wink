@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync as defaultExistsSync, mkdirSync, rmSync, watch, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { basename as basenamePath, join as joinPath } from "node:path";
 import { translate } from "./i18n.mjs";
 import { userPathLines } from "./user-path.mjs";
@@ -110,6 +110,14 @@ function signInEnv(driverKind, platform) {
   return platform === "win32" && driverKind === "claudeAgent" ? CLAUDE_PATH : "";
 }
 
+/** What Terminal types to install: the script itself, or a call that runs it from a file when the login shell (fish) can't read it. */
+function macInstallCommand(script, { shell = userInfo().shell, tempDir = tmpdir() } = {}) {
+  if (!shell || /\/(?:ba|da|k|z)?sh$/.test(shell)) return script;
+  const file = joinPath(tempDir, `wink-install-${randomUUID()}.zsh`);
+  writeFileSync(file, `rm -f -- "$0"\n${script}\n`, { mode: 0o600 });
+  return `/bin/zsh '${file.replaceAll("'", "'\\''")}' && exit`;
+}
+
 /** Terminal opens at 80x24, which hides agy's sign-in code box below the fold. */
 function openMacTerminal(script, run) {
   return launch("osascript", [
@@ -136,7 +144,7 @@ const installSession = [
   "end installSession",
 ];
 
-export function createMacInstallLauncher(run = execFile) {
+export function createMacInstallLauncher(run = execFile, deps = {}) {
   const tabs = new Map();
   const retire = (id, tab) => {
     tabs.delete(id);
@@ -184,7 +192,7 @@ export function createMacInstallLauncher(run = execFile) {
       "set installTTY to tty of terminalTab",
       'if installTTY is "" then error "Terminal tab has no tty"',
       "set sessionMarker to my installSession(installTTY)",
-      `do script ${JSON.stringify(buildInstallScript(install, "darwin", failureFile))} in terminalTab`,
+      `do script ${JSON.stringify(macInstallCommand(buildInstallScript(install, "darwin", failureFile), deps))} in terminalTab`,
       ...sizeMacTerminal,
       'return installTTY & "|" & sessionMarker',
       "end tell",
@@ -398,7 +406,7 @@ export async function openInstallTerminal(install, platform = process.platform, 
     return opened;
   }
   if (platform === "darwin") {
-    return openMacTerminal(buildInstallScript(install, platform), run);
+    return openMacTerminal(macInstallCommand(buildInstallScript(install, platform), deps), run);
   }
   return false;
 }

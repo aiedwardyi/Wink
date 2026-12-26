@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import test from "node:test";
 import { Worker, isMainThread, workerData } from "node:worker_threads";
-import { startTerminal } from "./spawn-gate.mjs";
+import { startProcess, startTerminal } from "./spawn-gate.mjs";
 
 const [ARRIVED, INSIDE, OVERLAPS, RUNS, PAUSE] = [0, 1, 2, 3, 4];
 
@@ -23,6 +23,17 @@ if (!isMainThread) {
 }
 
 if (isMainThread) {
+  test("an expired turn never starts a terminal or process inside another launch", t => {
+    const gate = new Int32Array(new SharedArrayBuffer(8));
+    gate[0] = 1;
+    let now = 0;
+    t.mock.method(Date, "now", () => now += 6000);
+    for (const enter of [startTerminal, startProcess]) {
+      assert.throws(() => enter(gate, () => assert.fail("entered")), /busy/);
+      assert.deepEqual([...gate], [1, 0]);
+    }
+  });
+
   test("a second terminal waits at the gate until the first has left", { timeout: 30_000 }, async () => {
     const gate = new Int32Array(new SharedArrayBuffer(8));
     const state = new Int32Array(new SharedArrayBuffer(20));

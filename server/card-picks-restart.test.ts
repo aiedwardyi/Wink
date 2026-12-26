@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 
@@ -7,12 +7,13 @@ import { askUserRequestSchema, postAskUser } from "./ask-user.ts";
 import { DATA_DIR } from "./config.ts";
 import { prepareModelContext } from "./context-compaction.ts";
 import { createMemoryPass } from "./memory-pass.ts";
+import { MEMORY_SAVE_TOOL } from "./memory-save.ts";
 import { closeMessageDb } from "./message-db.ts";
 import { Store, type Message } from "./store.ts";
-import { applyPicks, currentPicks, PICKS_FILE } from "./picks.ts";
+import { applyPicks, currentPicks, mergeTimelines, PICKS_FILE, picksBlock } from "./picks.ts";
 import { removeTestData } from "./testing/test-home.ts";
 import { buildTurnContext, shouldRecycleProviderSession } from "./turn-context.ts";
-import { memorySystemPrompt, readMemoryTopic, workspaceDir } from "./workspace.ts";
+import { ensureWorkspace, memorySystemPrompt, readMemoryTopic, workspaceDir } from "./workspace.ts";
 
 const MINUTE = 60_000;
 
@@ -194,9 +195,121 @@ describe("every way to answer a card files it under that card", () => {
         pass.dispose();
         pass = notesPass();
       },
-      botId: bot.id, threadId: bot.threadId,
+      botId: bot.id, threadId: bot.threadId, rows: () => store.messagesFor(bot.threadId),
     };
   };
+
+  const PUSH = "The invoice fix passed its checks. Push it?";
+  const saves = (rows: () => Message[]) => rows().filter((row) => row.tool?.name === MEMORY_SAVE_TOOL).map((row) => row.tool!.spoken);
+
+  it.each([
+    { name: "tapped", text: "Push it (my pick)", tapped: true },
+    { name: "typed on the card", text: "push it", tapped: true },
+    { name: "typed in the chat", text: "push it", tapped: false },
+  ])("saves no one-time yes, $name: no file, no receipt, and a restart, an edit or a close files nothing later", async ({ text, tapped }) => {
+    const { ask, send, settle, reopen, branch, close, botId, rows } = setup();
+    const card = ask(PUSH, ["Push it (my pick)", "Not yet"]);
+    const reply = send(text, tapped ? { answersCard: card.id } : { sendId: "send-1" });
+    // the helper files the same yes as a decision, a note and a goal
+    const helper = [
+      { kind: "decision", key: "Invoice fix", fact: text, quote: text, message_id: reply.id, question_id: card.id },
+      { fact: "The invoice fix may be pushed", quote: text },
+      { kind: "goal", fact: "Push the invoice fix", quote: text },
+    ];
+    await settle(...helper);
+    const none = () => {
+      expect(readMemoryTopic(botId, PICKS_FILE)).toBeNull();
+      expect(saves(rows)).toEqual([]);
+      expect(memorySystemPrompt(botId)).not.toMatch(/invoice fix/i);
+    };
+    none();
+    reopen();
+    await settle(...helper);
+    if (!tapped) {
+      close(PUSH, text);
+      await settle(...helper);
+    }
+    none();
+    branch(reply.id, "yes, push it");
+    await settle(...helper.map((note) => ({ ...note, quote: "yes, push it" })));
+    none();
+  });
+
+  it("names only the lasting answer in a receipt that also covers a one-time yes", async () => {
+    const { ask, send, settle, botId, rows } = setup();
+    const push = ask(PUSH, ["Push it (my pick)", "Not yet"]);
+    const paper = ask("Which paper size should invoices use?", ["A4", "Letter"]);
+    send("Push it (my pick)", { answersCard: push.id, actedAt: Date.now() - 2 * MINUTE });
+    send("A4", { answersCard: paper.id });
+    await settle();
+    expect(currentPicks(readMemoryTopic(botId, PICKS_FILE)!).map(({ picked }) => picked)).toEqual(["A4"]);
+    expect(saves(rows)).toHaveLength(1);
+    expect(saves(rows)[0]).not.toMatch(/push/i);
+  });
+
+  it.each([{ first: "Not yet", later: "Push it (my pick)" }, { first: "Only after I test it", later: "push it" }])("ends a saved $first when the same card is answered again with $later", async ({ first, later }) => {
+    const { ask, send, settle, botId, rows } = setup();
+    const card = ask(PUSH, ["Push it (my pick)", "Not yet"]);
+    send(first, { answersCard: card.id, actedAt: Date.now() - 2 * MINUTE });
+    await settle();
+    expect(memorySystemPrompt(botId)).toContain(first);
+    send(later, { answersCard: card.id });
+    await settle();
+    expect(memorySystemPrompt(botId)).not.toContain(first);
+    expect(memorySystemPrompt(botId)).not.toContain(PUSH);
+    expect(currentPicks(readMemoryTopic(botId, PICKS_FILE)!).map(({ picked }) => picked)).toEqual([later]);
+    expect(rows().filter((row) => row.answersCard === card.id)).toHaveLength(2);
+  });
+
+  it("ends a Hold only another PC filed, once both files meet", async () => {
+    const { ask, send, settle, botId } = setup();
+    const card = ask(PUSH, ["Push it (my pick)", "Not yet"]);
+    send("Not yet", { answersCard: card.id, actedAt: Date.now() - 2 * MINUTE });
+    await settle();
+    const there = readMemoryTopic(botId, PICKS_FILE)!;
+    // this PC holds the chat rows, not yet the file the other PC wrote
+    writeFileSync(join(workspaceDir(botId), "memory", PICKS_FILE), "");
+    send("Push it (my pick)", { answersCard: card.id });
+    await settle();
+    const here = readMemoryTopic(botId, PICKS_FILE)!;
+    expect(picksBlock(mergeTimelines(here, there)!)).toBe("");
+    expect(mergeTimelines(there, here)).toBe(mergeTimelines(here, there));
+  });
+
+  it.each([
+    { name: "a decision", note: { kind: "decision", key: "Invoice push", fact: "Push it", quote: "push it" } },
+    { name: "a change to the pick", note: { kind: "tweak", key: "Invoice push", fact: "Push it", quote: "push it" } },
+  ])("ends a saved Hold when the note-taker files a typed yes with no card as $name", async ({ note }) => {
+    const { send, settle, post, botId } = setup();
+    writeFileSync(join(ensureWorkspace(botId), "memory", PICKS_FILE), applyPicks("", [{ kind: "pick", at: Date.now() - 60 * MINUTE, key: "Invoice push", picked: "Hold", said: "hold it" }])!.text);
+    post({ role: "bot", kind: "text", text: "The layout or its colors are for later. The invoice fix passed its checks. Push it?" });
+    send("push it");
+    await settle(note);
+    expect(memorySystemPrompt(botId)).not.toMatch(/Invoice push/);
+  });
+
+  it.each([
+    { line: "Invoice push: ask me before pushing", kept: true },
+    { line: "Invoice push: only from the release branch", kept: true },
+    { line: "Invoice push: hold", kept: false },
+  ])("leaves the old note $line in MEMORY.md: $kept, when a typed yes to one push shares its key", async ({ line, kept }) => {
+    const { send, settle, post, botId } = setup();
+    const file = join(ensureWorkspace(botId), "MEMORY.md");
+    writeFileSync(file, `# Memory\n\n## Decisions\n\n- ${line} (noted 2026-11-02)\n`);
+    post({ role: "bot", kind: "text", text: "The invoice fix passed its checks. Push it?" });
+    send("push it");
+    await settle({ kind: "decision", key: "Invoice push", fact: "Push it", quote: "push it" });
+    expect(readFileSync(file, "utf8").includes(line)).toBe(kept);
+    expect(memorySystemPrompt(botId)).not.toContain("push it");
+  });
+
+  it("saves a yes the card offered beside another way, whatever the note-taker says", async () => {
+    const { ask, send, settle, botId } = setup();
+    const card = ask("Both fixes passed. What next?", ["Merge both", "Keep both branches"]);
+    send("Merge both", { answersCard: card.id });
+    await settle();
+    expect(memorySystemPrompt(botId)).toMatch(/- Both fixes passed\. What next\? \(\d\d-\d\d\): Merge both/);
+  });
 
   it("files a plain composer reply to a question with no buttons", async () => {
     const { ask, send, settle, answeredBy, restarted } = setup();

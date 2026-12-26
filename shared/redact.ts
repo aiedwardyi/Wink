@@ -71,6 +71,40 @@ export function hasMachineKey(text: string): boolean {
   return PEM_MARK.test(text) || KEY_SHAPES.some((shape) => shape.test(text)) || SHORT_KEY_SHAPES.some((shape) => shape.test(text));
 }
 
+/** The long shapes as they start in a file, where a JSON string may write a line break as \n and a web address a sign as %3D. One pass, so a long file cannot hold it up. */
+const FILE_KEYS = new RegExp(`(?:(?<![A-Za-z0-9-])|(?<=\\\\[nrt]|%[0-9A-Fa-f]{2}))(?:${KEY_PREFIXES.map((pattern) => pattern.source.replace(/^\\b/, "")).join("|")})`, "g");
+/** What a guide writes where a key goes, jwt.io's own example among them. */
+const EXAMPLE_KEY = /example|x{4}|12345|abcde|IxMjM0NTY3ODkw/i;
+
+/** Capitals and small letters in no order of words: an hf_ key may have no digit. */
+const mixedCase = (part: string) => 4 * Math.min(part.replace(/[^A-Z]/g, "").length, part.replace(/[^a-z]/g, "").length) >= part.length;
+
+const MAP_ADDRESS = /(?:maps\.googleapis\.com\/maps\/api\/|www\.google\.com\/maps\/embed)[^\s"'`<>]*[?&;]key=$/;
+const FIREBASE_KEY = /(?:\bapiKey["']?\s*:|(?:\b|_)FIREBASE_API_KEY\s*=)\s*["'`]?$/;
+const FIREBASE_BESIDE = /auth_?domain|messaging_?sender_?id|\bappId["']?\s*:\s*["'`]\d+:\d+:/i;
+
+/** A website's own key, meant for every visitor, when the text says so: Google's paid AI keys look like its map and Firebase ones. */
+function publicKey(key: string, text: string, at: number): boolean {
+  if (key.startsWith("eyJ")) {
+    try { return JSON.parse(atob(key.split(".")[1]!.replaceAll("-", "+").replaceAll("_", "/")))?.role === "anon"; } catch { return false; }
+  }
+  if (!key.startsWith("AIza")) return false;
+  const before = text.slice(Math.max(0, at - 400), at);
+  if (MAP_ADDRESS.test(before)) return true;
+  const end = at + key.length;
+  return FIREBASE_KEY.test(before) && FIREBASE_BESIDE.test(`${before.split(/[{}]/).at(-1)} ${text.slice(end, end + 400).split(/[{}]/)[0]}`);
+}
+
+/** True when a file holds a key itself: names like `sk-estimator-doc-link` have a key's shape, but none has a long random part. */
+export function holdsRealKey(text: string): boolean {
+  for (const { 0: key, index } of text.matchAll(FILE_KEYS)) {
+    if (EXAMPLE_KEY.test(key) || publicKey(key, text, index)) continue;
+    // An aws id may hold a single digit, too few to look random.
+    if (/^AKIA(?=.*\d)[A-Z2-7]+$/.test(key) || key.split(/[-_.]/).some((part) => part.length > 12 && /[a-z]/i.test(part) && (looksRandom(part) || mixedCase(part)))) return true;
+  }
+  return false;
+}
+
 const BEARER = /(\bBearer\s+)([A-Za-z0-9._~+/=-]{12,})/gi;
 const PEM_BLOCK = /(-----BEGIN [A-Z ]*PRIVATE KEY-----)([\s\S]*?)(-----END [A-Z ]*PRIVATE KEY-----)/g;
 /** The same block with its END still in flight. PEM_BLOCK cannot match it, so
@@ -151,6 +185,9 @@ const SECRET_NAME_STEMS = [
   "privatekey", "private_key", "private-key",
 ];
 const SECRET_NAME_SUFFIXES = ["", "s", "key", "_key", "-key", "keys", "_keys", "-keys"];
+/** Every beginning of every such name, so a streamed word is looked up instead of compared with each. */
+const SECRET_NAME_STARTS = new Set(SECRET_NAME_STEMS.flatMap((stem) => SECRET_NAME_SUFFIXES.flatMap((suffix) =>
+  Array.from(stem + suffix, (_, i) => (stem + suffix).slice(0, i + 1)))));
 
 const KEY_STARTERS: Array<readonly [string, RegExp]> = [
   ["sk-ant-", /[A-Za-z0-9_-]/],
@@ -278,15 +315,9 @@ function couldBecomeSecretKeyName(id: string): boolean {
   if (SECRET_KEY_NAME.test(id)) return true;
   if (id.endsWith("_") || id.endsWith("-")) return true;
   const lower = id.toLowerCase();
-  for (const stem of SECRET_NAME_STEMS) {
-    for (const suffix of SECRET_NAME_SUFFIXES) {
-      const name = stem + suffix;
-      if (name.startsWith(lower)) return true;
-      for (let i = 1; i < lower.length; i++) {
-        const prev = lower[i - 1];
-        if ((prev === "_" || prev === "-") && name.startsWith(lower.slice(i))) return true;
-      }
-    }
+  if (SECRET_NAME_STARTS.has(lower)) return true;
+  for (let i = 1; i < lower.length; i++) {
+    if ((lower[i - 1] === "_" || lower[i - 1] === "-") && SECRET_NAME_STARTS.has(lower.slice(i))) return true;
   }
   return false;
 }
@@ -314,8 +345,8 @@ function couldBeKeyValue(s: string): boolean {
 }
 
 /** Leftmost index of a suffix that could still complete into a secret match. */
-function secretPrefixStart(text: string): number {
-  for (let i = 0; i < text.length; i++) {
+function secretPrefixStart(text: string, from = 0): number {
+  for (let i = from; i < text.length; i++) {
     const suffix = text.slice(i);
     if (couldBePemBegin(suffix) || couldBeConfigKey(suffix)) return i;
     if (!atWordBoundary(text, i)) continue;
@@ -329,6 +360,8 @@ function secretPrefixStart(text: string): number {
  * in a later chunk with no prefix left to match — so it stays whole in the hold
  * until a non-matching character or flush() ends it. */
 function safeCut(text: string): number {
+  // No match without a hint, and every prefix that has none yet is free of spaces: only the last word can still grow.
+  if (!SECRET_HINT.test(text)) return secretPrefixStart(text, Math.max(text.lastIndexOf(" "), text.lastIndexOf("\n")) + 1);
   let cut = secretPrefixStart(text);
   const spans = STREAM_MATCHERS.flatMap((re) =>
     [...text.matchAll(re)].map((m) => [m.index ?? 0, (m.index ?? 0) + m[0].length] as const),

@@ -131,6 +131,7 @@ describe("POST /api/internal/create-bot", () => {
     expect(created.body.error).toContain('model "not-a-model" is not offered; valid ids:');
     expect(created.body.error).toContain("grok-4.7");
     expect(created.body.error).toContain("claude-sonnet-5");
+    expect(created.body.error).not.toContain("glimmer");
   });
 
   it.each([true, false])("copies the Chief's approval settings (autoApprove %s)", async (on) => {

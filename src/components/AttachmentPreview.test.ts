@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
-import { AttachmentPreviewDialog, ShownImage } from "./AttachmentPreview";
+import { AttachedImageGallery, AttachmentPreviewDialog, previewImage, ShownImage } from "./AttachmentPreview";
 
 // SAFETY: happy-dom has no act flag; the test sets the one React reads.
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -74,21 +74,18 @@ describe("ShownImage", () => {
     }
   });
 
-  it("shows the image after a failed load retries successfully", async () => {
+  it("asks once for a missing picture, then shows it the moment its file lands", async () => {
     vi.useFakeTimers();
     const { host, root } = await renderShownImage("/a/b/abc-123.png");
     try {
-      const first = host.querySelector("img")!;
-      expect(first.getAttribute("src")).toBe("/api/attachments/abc-123.png");
-      await act(async () => first.dispatchEvent(new Event("error")));
-      expect(host.querySelector("img")).toBeNull();
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(5_000);
-      });
-      const second = host.querySelector("img")!;
-      expect(second.getAttribute("src")).toBe("/api/attachments/abc-123.png?retry=1");
-      await act(async () => second.dispatchEvent(new Event("load")));
-      expect(host.querySelector("img")).not.toBeNull();
+      await act(async () => host.querySelector("img")!.dispatchEvent(new Event("error")));
+      await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+      expect(host.querySelector("img") === null).toBe(true);
+      await act(async () => window.dispatchEvent(new CustomEvent("orbit:picture-landed", { detail: "other.png" })));
+      expect(host.querySelector("img") === null).toBe(true);
+      await act(async () => window.dispatchEvent(new CustomEvent("orbit:picture-landed", { detail: "abc-123.png" })));
+      expect(host.querySelector("img")?.getAttribute("src")).toBe("/api/attachments/abc-123.png?retry=1");
+      await act(async () => host.querySelector("img")!.dispatchEvent(new Event("load")));
       expect(host.textContent).not.toContain("Image not available");
     } finally {
       await act(async () => root.unmount());
@@ -97,45 +94,54 @@ describe("ShownImage", () => {
     }
   });
 
-  it("loads a picture the moment its file lands, after the timed retries gave up", async () => {
-    vi.useFakeTimers();
+  it("shows a picture that lands while its request is still out", async () => {
     const { host, root } = await renderShownImage("/a/b/abc-123.png");
     try {
-      for (const wait of [5_000, 15_000, 45_000]) {
-        await act(async () => host.querySelector("img")!.dispatchEvent(new Event("error")));
-        await act(async () => { await vi.advanceTimersByTimeAsync(wait); });
-      }
-      await act(async () => host.querySelector("img")!.dispatchEvent(new Event("error")));
-      await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
-      expect(host.querySelector("img")).toBeNull();
-      await act(async () => window.dispatchEvent(new CustomEvent("orbit:picture-landed", { detail: "other.png" })));
-      expect(host.querySelector("img")).toBeNull();
       await act(async () => window.dispatchEvent(new CustomEvent("orbit:picture-landed", { detail: "abc-123.png" })));
-      expect(host.querySelector("img")?.getAttribute("src")).toBe("/api/attachments/abc-123.png?retry=4");
+      await act(async () => host.querySelector("img")!.dispatchEvent(new Event("error")));
+      expect(host.querySelector("img")?.getAttribute("src")).toBe("/api/attachments/abc-123.png?retry=1");
     } finally {
       await act(async () => root.unmount());
       host.remove();
-      vi.useRealTimers();
     }
   });
 
-  it("loads a picture that lands while the last timed retry is still loading", async () => {
-    vi.useFakeTimers();
-    const { host, root } = await renderShownImage("/a/b/abc-123.png");
+  it("shows a sent picture that lands while the viewer is open on it", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
     try {
-      for (const wait of [5_000, 15_000, 45_000]) {
-        await act(async () => host.querySelector("img")!.dispatchEvent(new Event("error")));
-        await act(async () => { await vi.advanceTimersByTimeAsync(wait); });
-      }
-      expect(host.querySelector("img")?.getAttribute("src")).toBe("/api/attachments/abc-123.png?retry=3");
+      await act(async () => root.render(createElement(AttachmentPreviewDialog, { image: previewImage("/a/b/abc-123.png")!, onClose: () => {} })));
+      await act(async () => dialog()!.querySelector("img")!.dispatchEvent(new Event("error")));
+      expect(dialog()!.querySelector("img") === null).toBe(true);
       await act(async () => window.dispatchEvent(new CustomEvent("orbit:picture-landed", { detail: "abc-123.png" })));
-      await act(async () => host.querySelector("img")!.dispatchEvent(new Event("error")));
-      expect(host.querySelector("img")?.getAttribute("src")).toBe("/api/attachments/abc-123.png?retry=4");
+      expect(dialog()!.querySelector("img")?.getAttribute("src")).toBe("/api/attachments/abc-123.png?retry=1");
     } finally {
       await act(async () => root.unmount());
       host.remove();
-      vi.useRealTimers();
     }
+  });
+
+  it.each([
+    ["wide", 1600, 500, "260px"],
+    ["tall", 500, 1600, "70.75px"],
+    ["tiny", 24, 18, "26px"],
+  ])("holds a sent %s picture's place once its size is known, and leaves an unknown one alone", async (name, w, h, width) => {
+    const draw = async () => {
+      const host = document.createElement("div");
+      document.body.append(host);
+      const root = createRoot(host);
+      await act(async () => root.render(createElement(AttachedImageGallery, { paths: [`/a/b/sent-${name}.png`] })));
+      return { img: host.querySelector("img")!, button: host.querySelector("button")!, end: () => act(async () => root.unmount()) };
+    };
+    const first = await draw();
+    expect([first.button.style.width, first.img.style.aspectRatio]).toEqual(["", ""]);
+    Object.defineProperties(first.img, { naturalWidth: { value: w }, naturalHeight: { value: h } });
+    await act(async () => first.img.dispatchEvent(new Event("load")));
+    await first.end();
+    const again = await draw();
+    expect([again.button.style.width, again.img.style.aspectRatio]).toEqual([width, `auto ${w} / ${h}`]);
+    await again.end();
   });
 
   it("caps the picture like a markdown image without stretching it", async () => {

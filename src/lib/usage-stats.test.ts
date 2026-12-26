@@ -227,6 +227,107 @@ describe("anonymous journey on a fake screen", () => {
   });
 });
 
+it("says a page the offline screen loaded again by itself came from the background, once", async () => {
+  const { stats, events, tick } = await page({ period: 0 });
+  const saved = new Map([["omb-stats-build-reload", "background"]]);
+  vi.stubGlobal("window", Object.assign(window, { sessionStorage: { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => void saved.set(key, value) } }));
+  stats.startStatsJourney();
+  await tick();
+  expect(events()[0]).toMatchObject({ e: "session", source: "background" });
+  expect(saved.get("omb-stats-build-reload")).toBe("");
+});
+
+describe("a switch moved on another screen", () => {
+  const names = (events: Batch["events"]) => events.filter((row) => row.e === "action").map((row) => row.name);
+
+  it("records nothing from the moment the PC tells of Off, also when it is On again before the next send", async () => {
+    const { stats, state, posts, events, tick } = await page({ phone: true, period: 1 });
+    stats.startStatsJourney();
+    stats.trackStream(true);
+    await settle();
+    stats.trackButton("retry");
+    Object.assign(state, { capture: false, period: 2 });
+    stats.statsSwitchMoved(false);
+    stats.trackButton("stop");
+    Object.assign(state, { capture: true });
+    stats.statsSwitchMoved(true);
+    stats.trackButton("usage-open");
+    await settle();
+    stats.trackButton("send");
+    await tick();
+    expect(names(events())).toEqual(["send"]);
+    expect(posts.map((batch) => batch.period)).toEqual([2]);
+  });
+
+  it("asks before the first send too while the PC's stream is not open", async () => {
+    const { stats, state, posts, tick } = await page({ phone: true, period: 1 });
+    stats.trackStream(undefined);
+    Object.assign(state, { capture: false, period: 2 });
+    stats.trackFeature("export");
+    await tick();
+    expect(posts).toEqual([]);
+  });
+
+  it("sends at once as the page closes on an open stream, and asks first after the stream dropped", async () => {
+    const { stats, state, posts, heard } = await page({ period: 1 });
+    stats.trackStream(true);
+    await settle();
+    stats.trackFeature("export");
+    heard.get("pagehide")!();
+    expect(posts).toHaveLength(1);
+    stats.trackStream(false);
+    Object.assign(state, { capture: false, period: 2 });
+    stats.trackFeature("export");
+    heard.get("pagehide")!();
+    await settle();
+    expect(posts).toHaveLength(1);
+  });
+
+  it("drops what waited when the switch went off and on while the stream was down", async () => {
+    const { stats, state, posts, tick } = await page({ period: 1 });
+    stats.trackStream(true);
+    await settle();
+    stats.trackStream(false);
+    stats.trackFeature("export");
+    state.period = 2;
+    stats.trackStream(true);
+    await settle();
+    await tick();
+    expect(posts).toEqual([]);
+  });
+
+  it("does not send a press made while the PC was answering along with what it asked for", async () => {
+    const { stats, state, events, tick } = await page({ period: 1 });
+    stats.trackStream(true);
+    await settle();
+    stats.trackFeature("export");
+    let release = () => {};
+    state.hold = new Promise<void>((resolve) => { release = resolve; });
+    state.tick();
+    // The PC has read the switch as On. Off lands there before its answer lands here.
+    await settle();
+    Object.assign(state, { capture: false, period: 2 });
+    stats.trackFeature("find.use");
+    release();
+    await settle();
+    await tick();
+    expect(events()).toEqual([{ e: "feature", name: "export", c: "browser" }]);
+  });
+
+  it("keeps what waits when the PC cannot be asked", async () => {
+    const { stats, state, events, tick } = await page({ period: 1 });
+    stats.trackStream(true);
+    await settle();
+    stats.trackFeature("export");
+    state.reachable = false;
+    await tick();
+    expect(events()).toEqual([]);
+    state.reachable = true;
+    await tick();
+    expect(events()).toHaveLength(1);
+  });
+});
+
 describe("usage stats on a screen", () => {
   it("sends one keepalive batch a minute with the client, the look and the language", async () => {
     const { stats, posts, inits, tick, fetched } = await page({ desktop: true });
@@ -778,7 +879,7 @@ describe("the look sent with usage stats", () => {
       counts: { bots: 0, rooms: 0, joinedRooms: 0, archived: 0, routines: 0, skills: 0, mcp: 0, phones: 0, pcs: 1 },
       on: { tailscale: false, relay: false, push: false, sync: false, syncChats: false, team: false, chief: false }, keys: [],
     };
-    expect(statsUi()).toMatchObject({ skin: "precision-arcade", shape: "soft", pickerLook: "follow", usageMode: "remaining", skinsTried: 0 });
+    expect(statsUi()).toMatchObject({ skin: "astra-dark", shape: "soft", pickerLook: "follow", usageMode: "remaining", skinsTried: 0 });
     expect(statsEventSchema.safeParse({ ...state, ui: statsUi() }).error?.message).toBeUndefined();
   });
 });

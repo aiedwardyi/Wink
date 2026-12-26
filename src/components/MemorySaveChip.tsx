@@ -23,7 +23,7 @@ function useSaved(at: number): boolean {
   return settled >= at;
 }
 
-const ROW = "flex min-w-0 max-w-full items-center gap-2 border border-transparent px-3 py-1.5 text-[13px] text-ink-secondary";
+export const ROW = "flex min-w-0 max-w-full items-center gap-2 border border-transparent px-3 py-1.5 text-[13px] text-ink-secondary";
 
 export function MemorySaveChip({ summary, at, lines, room = false }: { summary: string; at: number; lines?: string[]; room?: boolean }) {
   const dispatch = useStoreDispatch();

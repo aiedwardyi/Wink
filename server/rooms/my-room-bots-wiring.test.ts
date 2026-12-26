@@ -20,6 +20,7 @@ it("never follows a joined room's task as the user chat", () => {
 
 it("lets the memory pass save from a joined room's task like any other task", () => {
   expect(source).toContain(`memorySleep.onSettled(bot.id);
+          restBack.onSettled(bot.id);
           memoryPass.onSettled(bot.id, event.threadId, flushNotes);
           if (!store.groupByThread(event.threadId)) {`);
   expect(source).not.toMatch(/memoryPass[^\n]*myRoomBot/);
@@ -36,7 +37,7 @@ it("gives all joined room asks the host's room lane", () => {
   expect(between("const myRoomBotTurns: MyRoomBotTurns", "\n});\n")).toContain("laneKey(bot.id)");
   // a lane turn's end leaves the bot's own turn working, with its live screen
   expect(source).toContain("if (onRoomLane(bot.id, event.threadId)) queueMicrotask(drainQueuedSends);");
-  expect(source).toContain("if (screenPollers.has(bot.id) && !onRoomLane(bot.id, event.threadId)) {");
+  expect(source).toContain("if (screenPollers.get(bot.id)?.threadId === event.threadId && !disowned) {");
 });
 
 it.each([

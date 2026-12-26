@@ -158,15 +158,16 @@ function pressScrolled(event: Event): void {
   if (press?.timer && !isBottomFollowScroll(event)) cancelPress();
 }
 
-/** Row props that open the menu after a still, one-finger hold on touch-first devices. */
-export function holdToOpen(open: ((x: number, y: number, opener: HTMLElement) => void) | null) {
+/** Row props that open the menu after a still, one-finger hold on touch-first devices. links: a hold on a link counts too. */
+export function holdToOpen(open: ((x: number, y: number, opener: HTMLElement) => void) | null, links = false) {
   if (!open) return {};
+  const native = (target: Element) => !links && holdsNative(target);
   return {
     "data-hold-menu": "",
     onTouchStart: (e: React.TouchEvent<HTMLElement>) => {
       cancelPress();
       const touch = e.touches[0];
-      if (!touch || e.touches.length > 1 || !isTouchPrimary() || !(e.target instanceof Element) || holdsNative(e.target)) return;
+      if (!touch || e.touches.length > 1 || !isTouchPrimary() || !(e.target instanceof Element) || native(e.target)) return;
       const { clientX: x, clientY: y } = touch;
       const opener = e.currentTarget;
       press = {
@@ -194,7 +195,7 @@ export function holdToOpen(open: ((x: number, y: number, opener: HTMLElement) =>
     },
     onTouchCancel: cancelPress,
     onContextMenuCapture: (e: React.MouseEvent<HTMLElement>) => {
-      if (press && e.target instanceof Element && !holdsNative(e.target)) e.preventDefault();
+      if (press && e.target instanceof Element && !native(e.target)) e.preventDefault();
     },
   };
 }
@@ -546,7 +547,7 @@ export function MessageMenu({
       onKeyDown={(e) => menuKeyDown(ref, e)}
       className={cn(MENU_CLASS, touch ? "w-[304px]" : "w-[248px]")}
     >
-      {!user && onReact && (
+      {!user && onReact && !message.placeholder && (
         <>
           {expanded ? (
             <div className="grid grid-cols-6 justify-items-center gap-0.5 px-2">

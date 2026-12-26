@@ -1,9 +1,11 @@
 import { z } from "zod";
 import { paneActivity, type HelperActivity } from "../shared/helper-job.ts";
 import { latestPaneRun, noteState, samePaneRun, unchangedSince, workerRuns, type WorkerRun } from "../src/lib/worker-runs.ts";
+import { paneStart } from "./pane-owners.ts";
 import { redactSecretsInText } from "./redact.ts";
 import type { Message, Store } from "./store.ts";
 import { terminalSnapshotResponse, type TerminalBridgeAccess } from "./terminal-snapshot.ts";
+import { paneRows } from "./worker-permissions.ts";
 
 // oxlint-disable-next-line no-control-regex -- pane labels and folders come back from the terminal bridge
 const line = (value: string) => value.replace(/[\x00-\x1f\x7f]+/g, " ").trim();
@@ -54,12 +56,13 @@ export async function launchNoteFor(
     `Session: ${resolved}`,
   ].join("\n");
   const note: LaunchNote = { text: redactSecretsInText(text), sessionId: resolved };
-  if (snapshot.body.exited === true) note.activity = { state: "ended", at: Date.now() };
+  const exited = snapshot.body.exited === true;
+  note.activity = { state: exited ? "ended" : "working", at: Date.now(), open: !exited };
   if (Array.isArray(snapshot.body.panes)) {
     const pane = snapshot.body.panes.find(entry => entry?.sessionId === resolved);
     if (pane?.script === true || pane?.script === false) note.script = pane.script;
     const activity = paneActivity.safeParse(pane?.workerActivity);
-    if (!note.activity && activity.success) note.activity = pane?.workerRecorded === true ? { ...activity.data, recorded: true } : activity.data;
+    if (!exited && activity.success) note.activity = { ...activity.data, open: true, ...(pane?.workerRecorded === true && { recorded: true }) };
   }
   return note;
 }
@@ -83,7 +86,7 @@ type LaunchCommit = {
   access: TerminalBridgeAccess | null;
   botId: string;
   threadId: string;
-  activePath: Store["activePath"];
+  activeLeaf: Store["activeLeaf"];
   helperId?: unknown;
   member?: { id: string; name: string; color: string };
   appendMessage: (threadId: string, text: string, activity?: HelperActivity, fields?: LaunchFields) => { id: string };
@@ -100,7 +103,7 @@ export async function commitLaunchNote(
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ error: "Unknown terminal" | "main terminal" } | { skipped: true } | { messageId: string }> {
   const submittedAt = Date.now() - (input.submittedAgo ?? 0);
-  const read = () => workerRuns(input.activePath(input.threadId), undefined, { submittedAt, afterMessageId: input.afterMessageId });
+  const read = () => workerRuns(paneRows(input.threadId, input.activeLeaf(input.threadId), sessionId, paneStart(sessionId)), undefined, { submittedAt, afterMessageId: input.afterMessageId });
   const before = resumed ? read() : [];
   const note = await launchNoteFor(input.access, input.botId, sessionId, resumed, fetchImpl);
   if ("error" in note) return note;

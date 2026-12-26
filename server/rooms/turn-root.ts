@@ -1,4 +1,4 @@
-type RoomLine = { id: string; seq: number; author: { kind: string }; replyToId?: string; turnRootId?: string };
+type RoomLine = { id: string; seq: number; author: { kind: string; id: string }; replyToId?: string; turnRootId?: string; requestIds?: readonly string[] };
 
 export function roomTurnRoot(entry: RoomLine, find: (id: string) => RoomLine | null): string | undefined {
   while (entry.author.kind === "bot") {
@@ -10,4 +10,32 @@ export function roomTurnRoot(entry: RoomLine, find: (id: string) => RoomLine | n
     entry = parent;
   }
   return entry.id;
+}
+
+/** An older Stop with no sender belongs to the host. Only this PC can stop all its own bots. */
+export type RoomStop = { seq: number; until?: number; by?: string; local?: boolean };
+
+export function chainHalted(line: RoomLine, stop: RoomStop | undefined, find: (id: string) => RoomLine | null): boolean {
+  if (!stop) return false;
+  const seen = new Set<string>();
+  const pending = [line];
+  while (pending.length) {
+    const current = pending.pop()!;
+    if (current.author.kind !== "bot") {
+      if (current.seq <= stop.seq && (stop.local || (current.author.kind === "host" ? "host" : current.author.id) === (stop.by ?? "host"))) return true;
+      continue;
+    }
+    if (seen.has(current.id)) continue;
+    seen.add(current.id);
+    let linked = false;
+    for (const id of [current.turnRootId, current.replyToId, ...current.requestIds ?? []]) {
+      const parent = id && find(id);
+      if (parent && parent.seq < current.seq) {
+        linked = true;
+        pending.push(parent);
+      }
+    }
+    if (!linked && (!stop.by || stop.by === "host" || stop.local) && (stop.until === undefined || current.seq < stop.until)) return true;
+  }
+  return false;
 }

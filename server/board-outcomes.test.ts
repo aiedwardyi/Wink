@@ -1,4 +1,5 @@
-// A held call is SIM's prediction: the offered fix helped when the turn ends without calling, missed when the same blocker comes back.
+// A held call is SIM's prediction: missed when the same blocker comes back; a turn that ends without calling proves nothing.
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -22,27 +23,30 @@ const setup = () => {
 };
 
 describe("held call outcomes", () => {
-  it("a hold then an ok turn end logs helped", () => {
-    const { calls, holds, id } = setup();
+  it("a hold then a turn end without calling writes no vote and logs no outcome", () => {
+    const { board, calls, holds, id } = setup();
     expect(calls.hold("ada", "t1", [], [BLOCKER]).blockers).toEqual([]);
-    calls.turnEnded("t1", true);
-    expect(holds).toEqual([{ kind: "call", botId: "ada", threadId: "t1", postIds: [id] }, { kind: "helped", botId: "ada", threadId: "t1", postIds: [id] }]);
+    calls.turnEnded("t1");
+    expect(holds).toEqual([{ kind: "call", botId: "ada", threadId: "t1", postIds: [id] }]);
+    // the file itself: the board leaves a vote with no reply out of what it reads back
+    expect(JSON.parse(readFileSync(join(board.dir, `${id}.json`), "utf8")).helped_bot_ids).toEqual([]);
   });
 
-  it("a hold then the same blocker again logs missed, and the turn end adds no helped", () => {
+  it("a hold then the same blocker again logs missed, and the turn end adds nothing", () => {
     const { board, calls, holds, id } = setup();
     calls.hold("ada", "t1", [], [BLOCKER]);
     expect(calls.hold("ada", "t1", [], [BLOCKER]).blockers).toEqual([BLOCKER]);
-    calls.turnEnded("t1", true);
+    calls.turnEnded("t1");
     expect(holds.map((hold) => [hold.kind, hold.postIds])).toEqual([["call", [id]], ["missed", [id]]]);
     expect(board.get(id)!.helped_bot_ids).toEqual([]);
   });
 
-  it("a failed turn or a turn with no hold logs nothing", () => {
+  it("a blocker held in an ended turn is offered its fix again, not logged missed", () => {
     const { calls, holds } = setup();
-    calls.turnEnded("t1", true);
+    calls.turnEnded("t1");
     calls.hold("ada", "t1", [], [BLOCKER]);
-    calls.turnEnded("t1", false);
-    expect(holds.map((hold) => hold.kind)).toEqual(["call"]);
+    calls.turnEnded("t1");
+    expect(calls.hold("ada", "t1", [], [BLOCKER]).blockers).toEqual([]);
+    expect(holds.map((hold) => hold.kind)).toEqual(["call", "call"]);
   });
 });

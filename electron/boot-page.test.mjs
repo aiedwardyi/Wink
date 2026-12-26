@@ -58,6 +58,13 @@ describe("packaged connecting page", () => {
     expect(html).toContain(`${look.style}<body `);
   });
 
+  it("draws its text in a layer of its own, so a maximized window need not draw it again", () => {
+    const href = buildConnectingPage({ locale: "en", fontStack: "sans-serif", backgroundColor: "#22272e", message: "Connecting…" });
+    const html = decodeURIComponent(href.slice("data:text/html;charset=utf-8,".length));
+    // Text in the page's own layer is redrawn in tiles as wide as the window, and a late one shows as a white strip.
+    expect(html).toMatch(/<div style="[^"]*will-change:transform">\s*<p [^>]*>Connecting…<\/p>/);
+  });
+
   it("reserves a Windows caption drag strip when captionInset is set", () => {
     const href = buildConnectingPage({
       locale: "en",
