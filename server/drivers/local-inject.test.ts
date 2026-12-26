@@ -282,6 +282,15 @@ describe("glimmerWindow", () => {
     expect(await glimmerWindow(on, async () => { throw new TypeError("fetch failed"); })).toBeNull();
   });
 
+  it("finds the room where a real llama-server puts it", async () => {
+    const { reply } = JSON.parse(readFileSync(new URL("../../test/fixtures/recorded/llama-server/models-props.json", import.meta.url), "utf8"));
+    const answers: typeof fetch = async (url) => Response.json(String(url).endsWith("/props") ? reply.props : reply.models);
+    const slot = reply.props.default_generation_settings;
+    expect(await glimmerWindow(on, answers)).toBe(slot.n_ctx);
+    slot.n_ctx = 32_768;
+    expect(await glimmerWindow(on, answers)).toBe(32_768);
+  });
+
   it.each([undefined, {}, { default_generation_settings: {} }, { default_generation_settings: { n_ctx: 0 } }, { default_generation_settings: { n_ctx: "32768" } }])("counts a server that does not say its room (%j) as 16,384", async (props) => {
     expect(await glimmerWindow(on, serving("muse-15", props).fetchImpl)).toBe(16_384);
   });
