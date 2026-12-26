@@ -131,7 +131,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   const moreRow = Boolean(q && moreHits);
   const activeBot = state.bots.find((bot) => bot.id === state.selectedId);
   const commands: PaletteCommand[] =
-    activeBot && "inspector runtime events protocol debug".includes(q)
+    activeBot && [t("palette.openInspector").toLowerCase(), "inspector runtime events protocol debug"].some((name) => name.includes(q))
       ? [
           {
             kind: "command",

@@ -6,7 +6,8 @@ import { parentPort } from "node:worker_threads";
 import { newestPaneLines, paneLines, type PaneLine } from "../shared/pane-note.ts";
 import { listPage, type OffscreenChat, type Tail } from "./chat-tail.ts";
 import { groupHitsOn, type GroupRead } from "./group-lines.ts";
-import { activePathIdsOn, linesUpOn, newestStampOn, notesSinceOn, openCredentialCardsOn, quickAsksOn, recallHitsOn, replyIdOn, rowToMessage, searchBlockRows, searchMessagesOn, sendIdsOn, threadPageBeforeOn, threadRowsOn, threadTailOn, writeRowsOn, type FindPlace, type OpenCredentialCard, type RecallHits, type RecallRead, type SearchHit, type SendIdRows } from "./message-db.ts";
+import { activePathIdsOn, keyPlacesOn, linesUpOn, listRowsOn, newestStampOn, notesSinceOn, openCredentialCardsOn, promptRowsOn, quickAsksOn, recallHitsOn, replyIdOn, rowToMessage, searchBlockRows, searchMessagesOn, sendIdsOn, sentFileIdsOn, threadOverOn, threadPageBeforeOn, threadRowsOn, threadTailOn, writeRowsOn, type FindPlace, type ListRows, type ListStep, type OpenCredentialCard, type PromptRows, type RecallHits, type RecallRead, type SearchHit, type SendIdRows } from "./message-db.ts";
+import { roomPageOn, type RoomPlace } from "./room-page.ts";
 import { addSearchBlock, checkSearchIndex, indexBusy, IndexNotReady, openSearchIndex, removeSearchIndex, SearchIndex, searchIndexFile, sweepSearchIndex } from "./search-index.ts";
 import type { Message } from "./store.ts";
 
@@ -18,8 +19,8 @@ export type SearchRead = { query: string; limit: number; chips?: boolean; skip: 
 export type PathRead = { threadId: string; head: string; ids: string[]; version?: string };
 export type MediaPage = { messages: Message[]; cursor: number; parent?: string | null };
 
-/** The newest `count` rows (before the rowid `before` when given), with `list` cut to the chat list's page, with `lines` also linesUpOn's from there for the page of all but the oldest of them, with `writes` the rows that wrote files, with `notesSince` the newest reason lines of the notes since then, with `after` a page of stored rows past that cursor (`release` ends a load's pages early), with `sendIds` the user rows' sendIds, with `newest` the stamp a send is clocked past, with `asks` its open quick asks, with `find` a page of an in-chat find, with `recall` search_my_chats' hits, with `group` its hits in a group whose lines `file` holds, with `replyTo` the id of the bot's answer to the ask at that rowid, or over all chats with `openCredentials` every unanswered key card, with `search` a search's hits, with `paths` the asked ids on each chat's path (`stop` is a search's), with `unindexed` the full blocks the search index lacks, and with `index` those left once it built one. */
-export type TailRead = { openCredentials: true } | { search: SearchRead } | { paths: PathRead[]; stop?: SearchRead["stop"] } | { unindexed: true; cleanup?: boolean; file?: string } | { index: { block: number; stamp: string } } | ({ threadId: string } & ({ media: { before: number; parent?: string } } | { count: number; before?: number; lines?: string | true; list?: { offscreen?: OffscreenChat } } | { writes: true } | { notesSince: number } | { after: number } | { release: true } | { sendIds: true } | { newest: true } | { asks: true } | { find: FindRead } | { recall: RecallRead } | { group: GroupRead; file: string } | { replyTo: number }));
+/** The newest `count` rows (before the rowid `before` when given), with `list` cut to the chat list's page, with `lines` also linesUpOn's from there for the page of all but the oldest of them, with `room` those of a group in its own order, with `writes` the rows that wrote files, with `notesSince` the newest reason lines of the notes since then, with `after` a page of stored rows past that cursor (`release` ends a load's pages early), with `sendIds` the user rows' sendIds, with `newest` the stamp a send is clocked past, with `cap` whether it has more rows than that, with `asks` its open quick asks, with `find` a page of an in-chat find, with `recall` search_my_chats' hits, with `group` its hits in a group whose lines `file` holds, with `replyTo` the id of the bot's answer to the ask at that rowid, with `keyed` where the rows with that key stand, with `sentFiles` the ids of the person's lines with files since then, or over all chats with `openCredentials` every unanswered key card, with `search` a search's hits, with `paths` the asked ids on each chat's path (`stop` is a search's), with `unindexed` the full blocks the search index lacks, with `index` those left once it built one, and with `fill` the keys a list lacks up to `last`. */
+export type TailRead = { openCredentials: true } | ListStep | { search: SearchRead } | { paths: PathRead[]; stop?: SearchRead["stop"] } | { unindexed: true; cleanup?: boolean; file?: string } | { index: { block: number; stamp: string } } | ({ threadId: string } & ({ media: { before: number; parent?: string } } | { count: number; before?: number; room?: RoomPlace; lines?: string | true; list?: { offscreen?: OffscreenChat } } | { writes: true } | { notesSince: number } | { after: number } | { release: true } | { sendIds: true } | { newest: true } | { cap: number } | { asks: true } | { find: FindRead } | { recall: RecallRead } | { group: GroupRead; file: string } | { replyTo: number } | { keyed: string } | { sentFiles: number } | { promptRows: number }));
 export type TailRequest = TailRead & { id: number; file: string };
 export type TailReply<R extends TailRead> = R extends { notesSince: number } ? PaneLine[]
   : R extends { media: unknown } ? MediaPage
@@ -27,6 +28,7 @@ export type TailReply<R extends TailRead> = R extends { notesSince: number } ? P
   : R extends { openCredentials: true } ? OpenCredentialCard[]
   : R extends { sendIds: true } ? SendIdRows
   : R extends { newest: true } ? number
+  : R extends { cap: number } ? { over: boolean }
   : R extends { asks: true } ? Array<{ id: string; at: number }>
   : R extends { find: FindRead } | { search: SearchRead } ? SearchHit[]
   : R extends { paths: PathRead[] } ? string[][]
@@ -34,6 +36,10 @@ export type TailReply<R extends TailRead> = R extends { notesSince: number } ? P
   : R extends { unindexed: true } | { index: unknown } ? number[]
   : R extends { recall: RecallRead } | { group: GroupRead } ? RecallHits
   : R extends { replyTo: number } ? { replyId?: string }
+  : R extends { keyed: string } ? number[]
+  : R extends { sentFiles: number } ? string[]
+  : R extends ListStep ? ListRows
+  : R extends { promptRows: number } ? { rows?: PromptRows }
   : R extends { release: true } ? true : Tail;
 
 // one read-only handle per burst of requests, kept while a chat load reads its pages: an idle close leaves the file free to be replaced or removed
@@ -61,7 +67,7 @@ parentPort!.on("message", (request: TailRequest) => {
     if (!existsSync(file)) {
       close();
       if ("media" in request) throw new Error("missing media database");
-      parentPort!.postMessage({ id, value: "notesSince" in request ? [] : "after" in request ? [] : "newest" in request ? 0 : "asks" in request ? [] : "recall" in request || "group" in request ? { hits: [], total: 0, open: false } : "replyTo" in request ? {} : "find" in request || "search" in request || "paths" in request || "unindexed" in request || "index" in request || "openCredentials" in request ? [] : { messages: [], options: [], activeLeafId: null } });
+      parentPort!.postMessage({ id, value: "notesSince" in request ? [] : "after" in request ? [] : "newest" in request ? 0 : "cap" in request ? { over: false } : "asks" in request ? [] : "recall" in request || "group" in request ? { hits: [], total: 0, open: false } : "replyTo" in request || "promptRows" in request ? {} : "fill" in request ? { rows: "[]", from: 0 } : "find" in request || "search" in request || "paths" in request || "unindexed" in request || "index" in request || "openCredentials" in request || "keyed" in request || "sentFiles" in request ? [] : { messages: [], options: [], activeLeafId: null } });
       return;
     }
     if (open?.file !== file) {
@@ -70,6 +76,7 @@ parentPort!.on("message", (request: TailRequest) => {
     }
     if ("media" in request) open.loads.add(request.threadId);
     const value = "openCredentials" in request ? openCredentialCardsOn(open.db)
+      : "fill" in request ? listRowsOn(open.db, request)
       : "search" in request ? searchAll(open.db, file, request.search)
       : "unindexed" in request ? indexBlock(open.db, file, undefined, request.cleanup)
       : "index" in request ? indexBlock(open.db, file, request.index)
@@ -79,12 +86,16 @@ parentPort!.on("message", (request: TailRequest) => {
       : "writes" in request ? { messages: writeRowsOn(open.db, request.threadId), options: [], activeLeafId: null }
       : "after" in request ? held(request.threadId, threadRowsOn(open.db, request.threadId, request.after, 1024))
       : "newest" in request ? newestStampOn(open.db, request.threadId)
+      : "cap" in request ? { over: threadOverOn(open.db, request.threadId, request.cap) }
       : "asks" in request ? quickAsksOn(open.db, request.threadId)
       : "find" in request ? searchMessagesOn(open.db, request.find.query, request.find.limit, request.threadId, { before: request.find.before, place: request.find.place, chips: request.find.chips, skip: new Set(request.find.skip) })
       : "recall" in request ? recallHitsOn(open.db, request.threadId, request.recall)
       : "group" in request ? groupHitsOn(open.db, request.threadId, request.group)
       : "replyTo" in request ? { replyId: replyIdOn(open.db, request.threadId, request.replyTo) }
-      : withLines(open.db, request, request.before !== undefined ? threadPageBeforeOn(open.db, request.threadId, request.before, request.count) : threadTailOn(open.db, request.threadId, request.count));
+      : "keyed" in request ? keyPlacesOn(open.db, request.threadId, request.keyed)
+      : "sentFiles" in request ? sentFileIdsOn(open.db, request.threadId, request.sentFiles)
+      : "promptRows" in request ? { rows: promptRowsOn(open.db, request.threadId, request.promptRows) }
+      : withLines(open.db, request, request.room ? roomPageOn(open.db, request.threadId, request.count - 1, request.room) : request.before !== undefined ? threadPageBeforeOn(open.db, request.threadId, request.before, request.count) : threadTailOn(open.db, request.threadId, request.count));
     parentPort!.postMessage({ id, value });
   } catch (error) {
     close();

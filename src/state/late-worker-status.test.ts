@@ -180,6 +180,21 @@ describe("the page asks for late status", () => {
     expect(seen).not.toContain(false);
   });
 
+  it("asks for the open chat's status with every list, also while it shows a saved one", async () => {
+    const asks: Array<Record<string, string>> = [];
+    await mount((path, headers) => {
+      if (path === "/api/bots/worker-status") return { threads: {} };
+      if (!path.startsWith("/api/bots?")) return undefined;
+      asks.push(headers);
+      return { bots: [bot("other", server)], groups: [] };
+    });
+    const first = asks.length;
+    await act(async () => store.dispatch({ type: "select", id: "other" }));
+    await hello();
+    await vi.waitFor(() => expect(asks.length).toBeGreaterThan(first));
+    expect(asks.at(-1)).toEqual({ "x-open-chat": "other", "x-worker-status": "later" });
+  });
+
   it("takes the whole list of a 1.0.350 server and asks for nothing more", async () => {
     const asked = await mount((path) => path.startsWith("/api/bots?") ? { bots: [bot("other", server)], groups: [] } : undefined);
     expect(waits()).toBe(true);

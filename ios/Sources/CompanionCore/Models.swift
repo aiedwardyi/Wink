@@ -172,6 +172,8 @@ public struct Message: Codable, Hashable, Identifiable, Sendable {
     public var mime: String?
 
     public var date: Date { Date(timeIntervalSince1970: at / 1000) }
+    /// False for a notice older computers wrote when two of them changed one chat.
+    public var isShown: Bool { !(kind == .activity && tool?.name.hasPrefix("error: This chat also changed on another PC.") == true) }
 }
 
 // MARK: - Bots and rooms

@@ -28,6 +28,8 @@ import {
   supportsWorkspaceFiles,
   workspaceDir,
   writeMemoryFile,
+  MEMORY_LOAD_BYTES,
+  MEMORY_LOAD_LINES,
   MEMORY_MAX_BYTES,
   MEMORY_MAX_LINES,
   MEMORY_SEED,
@@ -103,23 +105,23 @@ describe("workspace", () => {
 
   it("cuts at the line budget and flags the truncation", () => {
     const dir = ensureWorkspace(BOT);
-    const lines = Array.from({ length: MEMORY_MAX_LINES + 50 }, (_, i) => `- fact ${i}`);
+    const lines = Array.from({ length: MEMORY_LOAD_LINES + 50 }, (_, i) => `- fact ${i}`);
     writeFileSync(join(dir, "MEMORY.md"), lines.join("\n"));
     const memory = loadMemory(BOT, { owner: true });
     expect(memory?.truncated).toBe(true);
-    expect(memory!.text.split("\n")).toHaveLength(MEMORY_MAX_LINES);
+    expect(memory!.text.split("\n")).toHaveLength(MEMORY_LOAD_LINES);
     expect(memory?.text).toContain("- fact 0\n");
-    expect(memory?.text.endsWith(`- fact ${MEMORY_MAX_LINES + 49}`)).toBe(true);
+    expect(memory?.text.endsWith(`- fact ${MEMORY_LOAD_LINES + 49}`)).toBe(true);
     expect(memory?.hidden).toBe(50);
   });
 
   it("cuts at the byte budget without leaving a torn multi-byte character", () => {
     const dir = ensureWorkspace(BOT);
     // one line over budget keeps a byte cut; multi-byte chars so a naive slice would tear one
-    writeFileSync(join(dir, "MEMORY.md"), "é".repeat(MEMORY_MAX_BYTES));
+    writeFileSync(join(dir, "MEMORY.md"), "é".repeat(MEMORY_LOAD_BYTES));
     const memory = loadMemory(BOT, { owner: true });
     expect(memory?.truncated).toBe(true);
-    expect(Buffer.byteLength(memory!.text, "utf8")).toBeLessThanOrEqual(MEMORY_MAX_BYTES);
+    expect(Buffer.byteLength(memory!.text, "utf8")).toBeLessThanOrEqual(MEMORY_LOAD_BYTES);
     expect(memory!.text).not.toContain("�");
   });
 
@@ -131,7 +133,7 @@ describe("workspace", () => {
       writeFileSync(join(dir, "MEMORY.md"), lines.join(eol));
       const memory = loadMemory(BOT, { owner: true });
       expect(memory?.truncated).toBe(true);
-      expect(Buffer.byteLength(memory!.text, "utf8")).toBeLessThanOrEqual(MEMORY_MAX_BYTES);
+      expect(Buffer.byteLength(memory!.text, "utf8")).toBeLessThanOrEqual(MEMORY_LOAD_BYTES);
       const kept = memory!.text.split(eol);
       const top = kept.findIndex((line, i) => line !== lines[i]);
       expect(top).toBeGreaterThan(0);
@@ -151,12 +153,12 @@ describe("workspace", () => {
     expect(readMemoryFile(BOT)).toEqual({ text: "", truncated: false, revision: memoryRevision("") });
 
     const dir = workspaceDir(BOT);
-    const lines = Array.from({ length: MEMORY_MAX_LINES + 50 }, (_, i) => `- fact ${i}`);
+    const lines = Array.from({ length: MEMORY_LOAD_LINES + 50 }, (_, i) => `- fact ${i}`);
     writeFileSync(join(dir, "MEMORY.md"), lines.join("\n"));
     const file = readMemoryFile(BOT);
     // over budget: loadMemory cuts, the editor view must not
     expect(file.truncated).toBe(true);
-    expect(file.text.split("\n")).toHaveLength(MEMORY_MAX_LINES + 50);
+    expect(file.text.split("\n")).toHaveLength(MEMORY_LOAD_LINES + 50);
 
     writeFileSync(join(dir, "MEMORY.md"), "# Memory\n- one fact\n");
     expect(readMemoryFile(BOT)).toEqual({
@@ -465,13 +467,13 @@ describe("workspace", () => {
     const bytes = (count: number) => "x".repeat(count);
     const lines = (count: number) => Array.from({ length: count }, () => "- fact").join("\n");
     for (const [text, notice] of [
-      [bytes(MEMORY_MAX_BYTES * 0.8), null],
-      [bytes(MEMORY_MAX_BYTES), null],
-      [bytes(MEMORY_MAX_BYTES + 1), "\n[MEMORY.md was cut off here.]"],
-      [lines(MEMORY_MAX_LINES * 0.8), null],
-      [lines(MEMORY_MAX_LINES), null],
-      [lines(MEMORY_MAX_LINES + 1), "[1 older note is not shown here.]\n"],
-      [lines(MEMORY_MAX_LINES + 2), "[2 older notes are not shown here.]\n"],
+      [bytes(MEMORY_LOAD_BYTES * 0.8), null],
+      [bytes(MEMORY_LOAD_BYTES), null],
+      [bytes(MEMORY_LOAD_BYTES + 1), "\n[MEMORY.md was cut off here.]"],
+      [lines(MEMORY_LOAD_LINES * 0.8), null],
+      [lines(MEMORY_LOAD_LINES), null],
+      [lines(MEMORY_LOAD_LINES + 1), "[1 older note is not shown here.]\n"],
+      [lines(MEMORY_LOAD_LINES + 2), "[2 older notes are not shown here.]\n"],
     ] as const) {
       writeFileSync(join(dir, "MEMORY.md"), text);
       const prompt = memorySystemPrompt(BOT);
@@ -586,18 +588,18 @@ describe("workspace", () => {
   });
 
   it("keeps the newest notes when MEMORY.md is over the budget and says how many it left out", () => {
-    const lines = Array.from({ length: 163 }, (_, i) => `- note ${i} ${"x".repeat(148)}`.slice(0, 156));
-    lines[162] = "- Likes running a mix of several AI models together (noted 2026-11-21)";
+    const lines = Array.from({ length: 173 }, (_, i) => `- note ${i} ${"x".repeat(148)}`.slice(0, 156));
+    lines[172] = "- Likes running a mix of several AI models together (noted 2026-11-21)";
     const raw = `${lines.join("\n")}\n`;
-    expect(Buffer.byteLength(raw)).toBeGreaterThan(MEMORY_MAX_BYTES);
+    expect(Buffer.byteLength(raw)).toBeGreaterThan(MEMORY_LOAD_BYTES);
     const loaded = ownerMemory(raw);
     expect(loaded.text.startsWith(lines[0]!)).toBe(true);
-    expect(loaded.text.endsWith(lines[162]!)).toBe(true);
-    expect(Buffer.byteLength(loaded.text)).toBeLessThanOrEqual(MEMORY_MAX_BYTES);
-    expect(loaded.text.split("\n").length + loaded.hidden!).toBe(163);
+    expect(loaded.text.endsWith(lines[172]!)).toBe(true);
+    expect(Buffer.byteLength(loaded.text)).toBeLessThanOrEqual(MEMORY_LOAD_BYTES);
+    expect(loaded.text.split("\n").length + loaded.hidden!).toBe(173);
     writeMemoryFile(BOT, raw);
     const prompt = memorySystemPrompt(BOT);
-    expect(prompt).toContain(lines[162]);
+    expect(prompt).toContain(lines[172]);
     expect(prompt).toContain(`\n[${loaded.hidden} older notes are not shown here.]\n${lines[0]}\n`);
   });
 

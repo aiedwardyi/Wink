@@ -23,7 +23,7 @@ export function groupResponders<T extends { id: string; name: string; hidden?: b
   text: string,
   members: T[],
   defaultResponder: GroupDefaultResponder,
-  replyTo?: Pick<Message, "from" | "author">,
+  replyTo?: Pick<Message, "from" | "author" | "noteType">,
   picked?: readonly string[],
   host?: string,
 ): T[] {

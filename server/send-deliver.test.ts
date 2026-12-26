@@ -15,6 +15,7 @@ describe("steersSend", () => {
     const store = {
       bot: () => bot,
       messagesFor: () => messages,
+      row: (_threadId: string, id: string) => messages.find((message) => message.id === id),
       appendMessage: (_threadId: string, message: Omit<Message, "id" | "at">) => {
         const saved = { ...message, id: `m${messages.length}`, at: 1 };
         messages.push(saved);

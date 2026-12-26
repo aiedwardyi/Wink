@@ -101,7 +101,8 @@
 //                      compact_boundary the SessionStart callbacks `initialize` named
 //                      for "compact" are asked, all at once, as 2.1.358 does. Its `ask`
 //                      names other parts or another session, takes every ask back
-//                      (cancel), or leaves the boundary itself out (dropped)
+//                      (cancel), or leaves the boundary itself out (dropped).
+//                      A {wait} holds the rest back that many ms
 //   FAKE_CLAUDE_COMPACT_LOG  path; what those callbacks answered, one JSON array
 //                      of {id, response} per shortening or tool_hook frame
 //   FAKE_CLAUDE_HELPER_REPLY  path; what a one-shot helper answers, its prompts
@@ -118,6 +119,7 @@
 //   FAKE_CLAUDE_INIT_REPLY  error: refuse an `initialize` control request
 //   FAKE_CLAUDE_GET_USAGE  path to the JSON a `get_usage` control request
 //                      answers with; FAKE_USAGE_CALLS gets that path per answer
+//   FAKE_CLAUDE_USAGE_GATE  path; `get_usage` is answered once it exists
 //   FAKE_CLAUDE_RENEW  token endpoint URL: at start the CLI redeems the
 //                      refreshToken in $CLAUDE_CONFIG_DIR/.credentials.json
 //                      there and saves what it answers, as the real CLI renews
@@ -130,7 +132,10 @@
 //   FAKE_CLAUDE_HOLD_DIR  path. The last hold:<name> in a prompt writes
 //                      {pid, argv} to <dir>/<name>.argv and waits for <dir>/<name>.
 //                      A partial:<words> after it streams first as one text
-//                      delta, dashes as spaces
+//                      delta, dashes as spaces. A last:<name> says the reply as
+//                      its last words, and the result waits for <dir>/<name>.
+//                      <name>.steps beside it (JSON {name, input, content,
+//                      is_error}[]) is played once before that hold
 //   FAKE_CLAUDE_HOLD_TOOL  1: bracket a hold with a Read call and its result
 //   FAKE_CLAUDE_SIGNED_OUT  a word; a prompt holding it is answered "Not logged in",
 //                      as auth-recovery is, while the other prompts run as usual
@@ -149,6 +154,7 @@
 // Keep this file dependency-free — it runs as a bare `node` subprocess.
 import { randomUUID } from "node:crypto";
 import { taggedReply, teamJob } from "./tagged-reply.ts";
+import { refusedAsTooLong } from "./too-long.ts";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { writeFileAtomic } from "../atomic.ts";
 import { execSync, spawn } from "node:child_process";
@@ -731,6 +737,12 @@ const answerFlagSettings = (requestId: string, effortLevel: string | undefined) 
     setTimeout(() => process.stderr.write("claude: API error (503): service temporarily unavailable\n", () => process.exit(5)), 100);
   }
 };
+const answerUsage = (requestId: string, source: string) => {
+  const gate = process.env.FAKE_CLAUDE_USAGE_GATE;
+  if (gate && !existsSync(gate)) return void setTimeout(answerUsage, 10, requestId, source);
+  if (process.env.FAKE_USAGE_CALLS) appendFileSync(process.env.FAKE_USAGE_CALLS, `${source}\n`);
+  out({ type: "control_response", response: { subtype: "success", request_id: requestId, response: usageReply(source) } });
+};
 const answerSetModel = (requestId: string, next: string | undefined) => {
   const how = process.env.FAKE_CLAUDE_MODEL_REPLY;
   if (how === "none") return;
@@ -906,6 +918,55 @@ const playCommand = (prompt: JsonValue) => {
   }, 10);
 };
 
+// FAKE_CLAUDE_ROOM names a folder for sessions: each request carries the whole one to ANTHROPIC_BASE_URL, as testing/small-room.ts counts it.
+const roomDir = process.env.FAKE_CLAUDE_ROOM;
+const roomFile = join(roomDir ?? "", `${sessionId}.json`);
+// as long as what the installed CLI (2.1.358) adds of its own: system text, tools, surroundings
+const ROOM_OWN = { system: "s".repeat(4_611), tools: [{ name: "Bash", description: "t".repeat(7_600) }], place: "p".repeat(877) };
+// what the installed CLI (2.1.358) prints when the provider refuses the size; the refused text stays in its session
+const refuse = (text: string, type = "invalid_request_error") => {
+  out({ type: "assistant", message: { id: `refused-${randomUUID()}`, model: "<synthetic>", role: "assistant", content: [{ type: "text", text }] }, error: "invalid_request", is_api_error_message: true, api_error_status: 400, api_error_type: type });
+  out({ type: "result", subtype: "success", is_error: true, result: text, terminal_reason: "prompt_too_long", api_error_status: 400, api_error_type: type, total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 } });
+};
+const playInRoom = async (prompt: JsonValue) => {
+  const session: Array<{ role: string; content: string }> = existsSync(roomFile) ? JSON.parse(readFileSync(roomFile, "utf8")) : [];
+  const hold = (role: string, content: string) => { session.push({ role, content }); writeFileSync(roomFile, JSON.stringify(session)); };
+  const ask = async () => {
+    const response = await fetch(`${process.env.ANTHROPIC_BASE_URL}/v1/messages`, { method: "POST", body: JSON.stringify({ system: `${ROOM_OWN.system}\n${systemPrompt}`, tools: ROOM_OWN.tools, messages: [{ role: "system", content: ROOM_OWN.place }, ...session] }) });
+    return await response.json() as { error?: { message: string; type: string }; content?: Array<{ text: string }>; usage?: { input_tokens: number; output_tokens: number } };
+  };
+  hold("user", promptText(prompt));
+  out({ type: "system", subtype: "init", session_id: sessionId, model });
+  let answer = await ask();
+  // read:<bytes> after the last marker reads a file of that size first, unless the text says it was read
+  const said = promptText(prompt).split("[Now reply to the user's latest message:]").at(-1)!;
+  const bytes = said.includes("tool call: Read") ? 0 : Number(/\bread:(\d+)/.exec(said)?.[1] ?? 0);
+  if (bytes && !answer.error) {
+    out({ type: "assistant", message: { content: [{ type: "tool_use", id: `read-${session.length}`, name: "Read", input: { file_path: "notes.txt" } }] } });
+    out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: `read-${session.length}`, content: "Read completed." }] } });
+    hold("user", "x".repeat(bytes));
+    answer = await ask();
+  }
+  if (answer.error) refuse(`Prompt is too long · the provider said: ${answer.error.message}`, answer.error.type);
+  else {
+    const text = answer.content![0]!.text;
+    hold("assistant", text);
+    out({ type: "assistant", message: { id: `said-${session.length}`, content: [{ type: "text", text }], usage: answer.usage } });
+    out({ type: "result", subtype: "success", is_error: false, result: text, total_cost_usd: 0, usage: answer.usage });
+  }
+  turnRunning = false;
+  finishIfDone();
+};
+
+const playSteps = (path: string) => {
+  const steps: Array<{ name: string; input: unknown; content?: unknown; is_error?: boolean }> = JSON.parse(readFileSync(path, "utf8"));
+  for (const [index, step] of steps.entries()) {
+    const id = `tu-detail-${index}`;
+    out({ type: "assistant", message: { content: [{ type: "tool_use", id, name: step.name, input: step.input }] } });
+    out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: step.content, is_error: step.is_error ?? false }] } });
+  }
+};
+
 const playTurn = (prompt: JsonValue, held = false) => {
   turnRunning = true;
   steered = [];
@@ -931,6 +992,11 @@ const playTurn = (prompt: JsonValue, held = false) => {
     if (heldTool) {
       out({ type: "assistant", message: { content: [{ type: "tool_use", id: "held-read", name: "Read", input: { file_path: "notes.txt" } }] } });
     }
+    const steps = join(process.env.FAKE_CLAUDE_HOLD_DIR!, `${hold}.steps`);
+    if (existsSync(steps)) {
+      playSteps(steps);
+      rmSync(steps);
+    }
     const partial = promptText(prompt).slice(holdMatch!.index).match(/\bpartial:([\w-]+)/)?.[1];
     if (partial) out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: partial.replaceAll("-", " ") } } });
     const gate = join(process.env.FAKE_CLAUDE_HOLD_DIR!, hold);
@@ -945,7 +1011,9 @@ const playTurn = (prompt: JsonValue, held = false) => {
       }
       playTurn(prompt, true);
       // the CLI answers steers that missed the held request as their own query
-      if (late.length) playTurn({ type: "user", message: { role: "user", content: late.join(" | ") } });
+      if (!late.length) return;
+      out({ type: "system", subtype: "status", status: "requesting" });
+      playTurn({ type: "user", message: { role: "user", content: late.join(" | ") } });
     }, 10);
     return;
   }
@@ -1019,6 +1087,10 @@ const playTurn = (prompt: JsonValue, held = false) => {
           void askToolHooks(messages[at].tool_hook).then(() => play(at + 1));
           return;
         }
+        if (messages[at].wait) {
+          setTimeout(() => play(at + 1), messages[at].wait);
+          return;
+        }
         out(messages[at]);
       }
       turnRunning = false;
@@ -1050,13 +1122,22 @@ const playTurn = (prompt: JsonValue, held = false) => {
     return;
   }
   // the installed CLI's own shape: stderr line, then an error result frame, then exit 1
-  if (mode === "resume-fails-real" && argv.includes("--resume")) {
+  if ((mode === "resume-fails-real" || (roomDir && !existsSync(roomFile))) && argv.includes("--resume")) {
     const missing = `No conversation found with session ID: ${sessionId}`;
     process.stderr.write(`${missing}
 `, () => {
       out({ type: "result", subtype: "error_during_execution", is_error: true, num_turns: 0, session_id: sessionId, total_cost_usd: 0, errors: [missing] });
       setTimeout(() => process.exit(1), 50);
     });
+    return;
+  }
+  if (roomDir) return void playInRoom(prompt);
+  const tooLong = refusedAsTooLong(promptText(prompt));
+  if (tooLong) {
+    out({ type: "system", subtype: "init", session_id: sessionId, model });
+    refuse(tooLong);
+    turnRunning = false;
+    finishIfDone();
     return;
   }
   // transient-failure script for retry tests. FAKE_CLAUDE_TRANSIENTS is how
@@ -1267,16 +1348,11 @@ const playTurn = (prompt: JsonValue, held = false) => {
   // bench-quiet is a text-only fixture for latency calibration: same usage
   // figures, no tool_use, so a no-tool workload measures a no-tool turn.
   const toolFixture = process.env.FAKE_CLAUDE_TOOL_FIXTURE;
-  if (toolFixture) {
-    const steps: Array<{ name: string; input: unknown; content?: unknown; is_error?: boolean }> = JSON.parse(readFileSync(toolFixture, "utf8"));
-    for (const [index, step] of steps.entries()) {
-      const id = `tu-detail-${index}`;
-      out({ type: "assistant", message: { content: [{ type: "tool_use", id, name: step.name, input: step.input }] } });
-      out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: step.content, is_error: step.is_error ?? false }] } });
-    }
-  }
-  const quiet = mode === "bench-quiet" || Boolean(toolFixture);
+  if (toolFixture) playSteps(toolFixture);
+  const ending = process.env.FAKE_CLAUDE_HOLD_DIR && /\blast:([\w-]+)/.exec(promptText(prompt))?.[1];
+  const quiet = mode === "bench-quiet" || Boolean(toolFixture) || Boolean(ending);
   logEffort();
+  if (ending) out({ type: "stream_event", event: { type: "message_start" } });
   out({
     type: "assistant",
     message: {
@@ -1389,6 +1465,14 @@ const playTurn = (prompt: JsonValue, held = false) => {
     };
     if (process.env.FAKE_CLAUDE_SLOW_UNTIL_STEER) untilSteer(close);
     else setTimeout(close, 800);
+  } else if (ending) {
+    out({ type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "end_turn" } } });
+    out({ type: "stream_event", event: { type: "message_stop" } });
+    const poll = setInterval(() => {
+      if (!existsSync(join(process.env.FAKE_CLAUDE_HOLD_DIR!, ending))) return;
+      clearInterval(poll);
+      finish();
+    }, 10);
   } else {
     finish();
   }
@@ -1424,6 +1508,7 @@ function usageReply(source: string) {
 }
 
 let buf = "";
+process.stdin.setEncoding("utf8");
 process.stdin.on("data", (c) => {
   buf += c;
   let nl;
@@ -1451,10 +1536,7 @@ process.stdin.on("data", (c) => {
       if (control.request?.subtype === "interrupt" && onInterrupt) onInterrupt(requestId);
       else if (control.request?.subtype === "apply_flag_settings") answerFlagSettings(requestId, control.request.settings?.effortLevel);
       else if (control.request?.subtype === "set_model") answerSetModel(requestId, control.request.model);
-      else if (control.request?.subtype === "get_usage" && process.env.FAKE_CLAUDE_GET_USAGE) {
-        if (process.env.FAKE_USAGE_CALLS) appendFileSync(process.env.FAKE_USAGE_CALLS, `${process.env.FAKE_CLAUDE_GET_USAGE}\n`);
-        out({ type: "control_response", response: { subtype: "success", request_id: requestId, response: usageReply(process.env.FAKE_CLAUDE_GET_USAGE) } });
-      }
+      else if (control.request?.subtype === "get_usage" && process.env.FAKE_CLAUDE_GET_USAGE) answerUsage(requestId, process.env.FAKE_CLAUDE_GET_USAGE);
       else if (control.request?.subtype === "background_tasks" && onBackground) onBackground(requestId, String(control.request.tool_use_id));
       else if (control.request?.subtype === "initialize") {
         if (process.env.FAKE_CLAUDE_INIT_REPLY === "error") out({ type: "control_response", response: { subtype: "error", request_id: requestId, error: "unsupported" } });

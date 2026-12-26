@@ -15,6 +15,7 @@ import {
   noteServerTime,
   receiptRejectsAcceptedSend,
   rememberAcceptedSend,
+  roomSendOrder,
   sendClock,
   sendAnchor,
   settleAcceptedSend,
@@ -164,6 +165,33 @@ describe("inSendOrder", () => {
     expect(sendAnchor([root], stream, "t", true)).toBe(root.id);
     expect(chatSendOrder([root, send], undefined, "new").streamBefore).toBeUndefined();
     expect(ids(chatSendOrder([root, send, row("reply", 4, { replyTurnId: "new" })]).messages)).toEqual(["start", "follow", "reply"]);
+  });
+
+  it.each([
+    ["a bot posts before it is saved", [row("one", 20), row("two", 30), line("asked", 10, 40, { sentAfterId: "start" })], ["asked", "one", "two"]],
+    ["the next one is saved first", [line("second", 11, 40, { sendSeq: 2 }), row("one", 45), line("asked", 10, 50)], ["asked", "second", "one"]],
+    ["it is typed into a running answer", [row("tool", 20), line("asked", 10, 40, { steered: true })], ["asked", "tool"]],
+  ])("keeps a group's line where it was sent when %s", (_, landed, order) => {
+    const sending = { sendId: "send-asked", kind: "thinking" as const, text: "asked", at: 10, sendSeq: 1, sentAfterId: "start" };
+    const shown = (saved: Message[]) => roomSendOrder(saved, [sending]).messages.map((message) => message.sendId ?? message.id);
+    for (let count = 0; count <= landed.length; count++) {
+      const now = shown([row("start", 1), ...landed.slice(0, count)]);
+      expect(now).toEqual(["start", ...order.map((id) => (landed.find((message) => message.id === id)?.sendId ?? id))].filter((id) => now.includes(id)));
+      expect(now).toContain("send-asked");
+    }
+  });
+
+  it("leaves a question of another PC with its answer, below the lines written there meanwhile", () => {
+    const saved = [row("start", 1), row("one", 20), row("two", 30), line("asked", 10, 11, { sentAfterId: "start" }), row("answer", 12)];
+    expect(roomSendOrder(saved).messages).toEqual(saved);
+    const older = [row("start", 1), row("one", 5), line("asked", 10, 11, { sentAfterId: "start" }), row("answer", 12)];
+    expect(roomSendOrder(older).messages).toBe(older);
+  });
+
+  it("puts the answer a group's line was typed into above it", () => {
+    const typing = [row("start", 1), line("asked", 10, 40, { sentAfterId: "stream:turn:start" })];
+    expect(roomSendOrder(typing, [], "turn").streamBefore).toBe(typing[1]);
+    expect(ids(roomSendOrder([...typing, row("reply", 50, { replyTurnId: "turn" })]).messages)).toEqual(["start", "reply", "asked"]);
   });
 
   it("draws a landed line where it was sent, above what landed after it", () => {

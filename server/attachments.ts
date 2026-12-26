@@ -131,7 +131,7 @@ export function sniffImageMime(bytes: Buffer): string | null {
 }
 
 // Reject network paths before fs access, which can block on a share.
-export function resolveLocalFile(path: string, roots: readonly string[], kind = "file"): { path: string; size: number } {
+export function resolveLocalFile(path: string, roots: readonly string[], kind = "file", elsewhere: (real: string) => boolean = () => false): { path: string; size: number } {
   const fail = (status: number, msg: string) => Object.assign(new Error(msg), { status });
   const folders = roots.join(", ") || "none set";
   const outside = `${path}: ${kind} must be inside your project or workspace folder (${folders}); save it there first`;
@@ -145,7 +145,7 @@ export function resolveLocalFile(path: string, roots: readonly string[], kind = 
     throw fail(404, missing);
   }
   if (/^[\\/]{2}/.test(real)) throw fail(403, outside);
-  if (!roots.some((root) => under(root, real) !== null)) throw fail(403, outside);
+  if (!roots.some((root) => under(root, real) !== null) && !elsewhere(real)) throw fail(403, outside);
   let size: number;
   try {
     const stat = statSync(real);
@@ -195,8 +195,9 @@ export async function pickedLocalFile(path: string, roots: readonly string[], up
   return real;
 }
 
-export function importLocalImage(path: string, roots: readonly string[]): SavedAttachment & { name: string } {
-  const { path: real, size } = resolveLocalFile(path, roots, "image");
+/** `anywhere` also takes one outside the roots, unless it lies in a dot folder, AppData or Wink's data. */
+export function importLocalImage(path: string, roots: readonly string[], anywhere = false): SavedAttachment & { name: string } {
+  const { path: real, size } = resolveLocalFile(path, roots, "image", (file) => anywhere && isPublic(file) && under(DATA_DIR, file) === null);
   const fail = (status: number, msg: string) => Object.assign(new Error(msg), { status });
   if (size === 0) throw fail(400, "empty image");
   if (size > IMAGE_MAX_BYTES) throw fail(413, `image exceeds ${IMAGE_MAX_BYTES} bytes`);

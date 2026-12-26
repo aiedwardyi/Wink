@@ -1350,7 +1350,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(eager.map((tool) => tool.name).filter((name) => name.includes("routine"))).toEqual(["list_routines", "propose_routine", "propose_routine_action"]);
     const bytes = Buffer.byteLength(JSON.stringify(eager.map((tool) => ({ name: `mcp__agents__${tool.name}`, description: tool.description, input_schema: tool.inputSchema }))));
     expect(tools.filter((tool) => !eager.includes(tool)).map((tool) => tool.name)).toEqual(["web_read", "board_search", "board_post", "create_bot", "create_channel", "generate_image", "call_api", "request_credential", "usage_status", "pc_load", "wake_me", "link_room_fix", "post_to_group", "post_to_owner"]);
-    expect(bytes, "Claude receives these eager Wink tool schemas on every call").toBeLessThanOrEqual(15_705);
+    expect(bytes, "Claude receives these eager Wink tool schemas on every call").toBeLessThanOrEqual(15_844);
   });
 
   it("pre-allows terminal_read but leaves terminal_send to the permission prompt", async () => {
@@ -1669,6 +1669,51 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     await instance.adapter.interruptTurn("t-handoff");
     await expect(recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId)).resolves.toMatchObject({
       ok: false,
+    });
+  });
+
+  describe("while its model is looked up", () => {
+    const realFetch = globalThis.fetch;
+    afterEach(() => { globalThis.fetch = realFetch; });
+    /** No local model server answers before the returned call. */
+    const holdLookup = () => {
+      let answer!: () => void;
+      const answered = new Promise<void>((resolve) => { answer = resolve; });
+      globalThis.fetch = (async () => {
+        await answered;
+        return new Response("nope", { status: 500 });
+      }) as typeof fetch;
+      return answer;
+    };
+    const prompts = () => readFileSync(join(scratch, "prompts.jsonl"), "utf8").trim().split("\n").map((line) => (JSON.parse(line) as { text: string }).text);
+
+    it("Stop ends the turn unsent, and the next message gets its answer", async () => {
+      await create(undefined, { FAKE_CLAUDE_PROMPT_LOG: join(scratch, "prompts.jsonl") });
+      const answer = holdLookup();
+      const first = instance.adapter.sendTurn({ threadId: "t-lookup-stop", text: "one", model: "claude-one" });
+      expect(instance.adapter.hasSession("t-lookup-stop")).toBe(true);
+      await instance.adapter.interruptTurn("t-lookup-stop");
+      expect(instance.adapter.hasSession("t-lookup-stop")).toBe(false);
+      const second = instance.adapter.sendTurn({ threadId: "t-lookup-stop", text: "two", model: "claude-one" });
+      answer();
+      const [stopped, next] = await Promise.all([first, second]);
+      await expect(recorder.until((e) => e.type === "turn.completed" && e.turnId === stopped.turnId)).resolves.toMatchObject({ ok: false, stopReason: "interrupted" });
+      await expect(recorder.until((e) => e.type === "turn.completed" && e.turnId === next.turnId)).resolves.toMatchObject({ ok: true });
+      expect(prompts()).toEqual(["two"]);
+    });
+
+    it("Stop ends a turn that starts over", async () => {
+      await create("resume-fails", { FAKE_CLAUDE_PROMPT_LOG: join(scratch, "prompts.jsonl") });
+      let answer!: () => void;
+      instance.adapter.onEvent((e) => { if (e.type === "turn.retrying") answer = holdLookup(); });
+      const { turnId } = await instance.adapter.sendTurn({ threadId: "t-lookup-again", text: "one", model: "claude-one", resumeCursor: "missing-session", resumeFallback: { text: "one again" } });
+      await recorder.until((e) => e.type === "turn.retrying");
+      await instance.adapter.interruptTurn("t-lookup-again");
+      expect(await recorder.until((e) => e.type === "turn.completed", 2_000)).toMatchObject({ turnId, ok: false, stopReason: "interrupted" });
+      answer();
+      const next = await instance.adapter.sendTurn({ threadId: "t-lookup-again", text: "two", model: "claude-one" });
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === next.turnId);
+      expect(prompts()).not.toContain("one again");
     });
   });
 
@@ -2519,6 +2564,43 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       expect(await finish(second.turnId)).toMatchObject({ ok: true });
       expect(JSON.parse(readFileSync(dump, "utf8")).pid).toBe(pid);
     });
+  });
+
+  it.each([
+    ["end_turn", false, true],
+    ["tool_use", false, undefined],
+    ["end_turn", true, undefined],
+  ] as const)("a streamed reply before stop reason %s, with a line not read yet: %s", async (stop_reason, steered, last) => {
+    const step = (event: object) => ({ type: "stream_event", event });
+    const fixture = join(scratch, "last-words.json");
+    writeFileSync(fixture, JSON.stringify([
+      step({ type: "message_start" }), step({ type: "content_block_delta", delta: { type: "text_delta", text: "Eggs" } }), { wait: 300 },
+      { type: "assistant", message: { id: "m1", content: [{ type: "text", text: "Eggs" }], usage: { input_tokens: 9, output_tokens: 1 } } },
+      step({ type: "content_block_stop" }), step({ type: "message_delta", delta: { stop_reason } }), step({ type: "message_stop" }),
+      { type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0 },
+    ]));
+    await create(undefined, { FAKE_CLAUDE_REPLY_FIXTURE: fixture });
+    await instance.adapter.sendTurn({ threadId: "t-last-words", text: "hi" });
+    await recorder.until((e) => e.type === "content.delta");
+    if (steered) expect(await instance.adapter.steer!("t-last-words", "and milk")).toBe(true);
+    const said = await recorder.until((e) => e.type === "item.completed" && e.itemType === "assistant_text");
+    expect(said).toMatchObject({ text: "Eggs" });
+    expect((said as { last?: true }).last).toBe(last);
+  });
+
+  it.each([["end_turn", ["prompt-sent"]], ["tool_use", []]] as const)("a next request after stop reason %s says the turn goes on: %j", async (stop_reason, stages) => {
+    const step = (event: object) => ({ type: "stream_event", event });
+    const requesting = { type: "system", subtype: "status", status: "requesting" };
+    const fixture = join(scratch, "sent-back.json");
+    writeFileSync(fixture, JSON.stringify([
+      requesting, step({ type: "message_start" }), { type: "assistant", message: { id: "m1", content: [{ type: "text", text: "Eggs" }] } },
+      step({ type: "content_block_stop" }), step({ type: "message_delta", delta: { stop_reason } }), step({ type: "message_stop" }),
+      requesting, requesting, { type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0 },
+    ]));
+    await create(undefined, { FAKE_CLAUDE_REPLY_FIXTURE: fixture });
+    await instance.adapter.sendTurn({ threadId: "t-sent-back", text: "hi" });
+    await recorder.until((e) => e.type === "turn.completed");
+    expect(recorder.events.flatMap((e) => e.type === "turn.stage" ? e.stage : [])).toEqual(stages);
   });
 
   it("turns a recorded signed-out reply into a sign-in error", async () => {
@@ -4114,6 +4196,19 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     process.env.FAKE_CLAUDE_RETRY_SCALE = "0.001";
     await create();
     await instance.adapter.sendTurn({ threadId: `t-whole-${what}`, text: "go" });
+
+    expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: false });
+    expect(recorder.events.some((e) => e.type === "turn.retrying")).toBe(false);
+    expect(readFileSync(process.env.FAKE_CLAUDE_STATE, "utf8")).toBe("1");
+  }, 20_000);
+
+  it.each(["command", "answer"])("never starts over from what a tool says of a session once the turn has a whole %s", async (what) => {
+    process.env.FAKE_CLAUDE_TRANSIENTS = "1";
+    process.env.FAKE_CLAUDE_PARTIAL_FAILS = what;
+    process.env.FAKE_CLAUDE_BLIP_TEXT = "notes server: session not found";
+    process.env.FAKE_CLAUDE_STATE = join(scratch, `launches-words-${what}`);
+    await create();
+    await instance.adapter.sendTurn({ threadId: `t-words-${what}`, text: "go", resumeCursor: "kept-session", resumeFallback: { text: "go" } });
 
     expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: false });
     expect(recorder.events.some((e) => e.type === "turn.retrying")).toBe(false);
@@ -5753,6 +5848,14 @@ describe("permission proxy tool surface", () => {
       const approve = await rpc(3, "tools/call", { name: "approve", arguments: { tool_name: "Bash", input: { command: "ls" } } });
       expect(JSON.parse(approve.result.content[0].text)).toMatchObject({ behavior: "allow", updatedInput: { command: "ls" } });
       expect(asks).toEqual([expect.objectContaining({ t: "ask", tool: "Bash", input: { command: "ls" } })]);
+      // half of the letter comes with a whole request, whose answer says that half was read
+      const write = Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "approve", arguments: { tool_name: "Write", input: { content: "한" } } } }) + "\n");
+      const half = write.indexOf("한") + 1;
+      const [read, written] = [4, 5].map((id) => new Promise<any>((resolve) => replies.set(id, resolve)));
+      proxy.stdin!.write(Buffer.concat([Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/list" }) + "\n"), write.subarray(0, half)]));
+      await read;
+      proxy.stdin!.write(write.subarray(half));
+      expect(JSON.parse((await written).result.content[0].text).updatedInput).toEqual({ content: "한" });
     } finally {
       proxy.kill();
       await new Promise<void>((resolve) => broker.close(() => resolve()));

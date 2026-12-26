@@ -10,8 +10,7 @@ import { ThreadSyncV2 } from "./thread-sync-v2.ts";
 import { writeDeviceRecord } from "./device-sync.ts";
 import type { LivePacketBatch } from "./thread-sync-v2-store.ts";
 import type { Snapshot } from "./testing/thread-sync-v2-pc.ts";
-import { bootRowsNow, testBootReads } from "./testing/boot-rows.ts";
-import { CONFLICT_NOTICE_V2, isConflictNotice, temp, pc, LOW, MID, HIGH, isolated, share, heads, tip, path, behind, RAN, ranHere, exchange, shown } from "./testing/thread-sync-v2-store-pcs.ts";
+import { isConflictNotice, temp, pc, LOW, MID, HIGH, isolated, share, heads, tip, path, behind, RAN, ranHere, exchange, shown } from "./testing/thread-sync-v2-store-pcs.ts";
 
 describe("store delta sync", { timeout: 60_000 }, () => {
   it("shows a message a bot left from a group once on the owner's other PC", async () => {
@@ -23,7 +22,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     const bot = store.createBot({}, { seedMessages: false });
     const target = { botId: bot.id, botSyncId: "bot" };
     const sync = createThreadSyncV2Store({
-      store, dataDir: DATA_DIR, bootReads: testBootReads(DATA_DIR), deviceId: "a", folder: () => folder, enabled: () => true,
+      store, dataDir: DATA_DIR, deviceId: "a", folder: () => folder, enabled: () => true,
       target: id => store.taskByThread(bot.id, id) ? target : null, bots: () => [target],
       running: () => false, project: message => message, imported: () => {}, maintenance: () => {},
     })!;
@@ -55,7 +54,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     const bot = store.createBot({}, { seedMessages: false });
     const target = { botId: bot.id, botSyncId: "bot" };
     const sync = createThreadSyncV2Store({
-      store, dataDir: DATA_DIR, bootReads: testBootReads(DATA_DIR), deviceId: "a", folder: () => folder, enabled: () => true,
+      store, dataDir: DATA_DIR, deviceId: "a", folder: () => folder, enabled: () => true,
       target: id => store.taskByThread(bot.id, id) ? target : null, bots: () => [target],
       running: () => false, project: message => message, imported: () => {}, maintenance: () => {},
     })!;
@@ -99,7 +98,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     const target = { botId: bot.id, botSyncId: "bot" };
     const runs = new Set<string>();
     const sync = createThreadSyncV2Store({
-      store, dataDir: DATA_DIR, bootReads: testBootReads(DATA_DIR), deviceId: "a", folder: () => folder, enabled: () => true,
+      store, dataDir: DATA_DIR, deviceId: "a", folder: () => folder, enabled: () => true,
       target: id => !runs.has(id) && store.taskByThread(bot.id, id) ? target : null, bots: () => [target],
       running: () => false, project: message => message, imported: () => {}, maintenance: () => {},
     })!;
@@ -243,7 +242,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     const folder = temp();
     const target = { botId: bot.id, botSyncId: "bot" };
     const boot = () => createThreadSyncV2Store({
-      store, dataDir: DATA_DIR, bootReads: testBootReads(DATA_DIR), deviceId: "local", folder: () => folder, enabled: () => true,
+      store, dataDir: DATA_DIR, deviceId: "local", folder: () => folder, enabled: () => true,
       target: () => target, bots: () => [target], running: () => false, project: message => message, imported: () => {}, maintenance: () => {},
     })!;
     const first = boot();
@@ -276,7 +275,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
       return prepare.call(this, sql);
     });
     await createThreadSyncV2Store({
-      store, dataDir: DATA_DIR, bootReads: testBootReads(DATA_DIR), deviceId: "local", folder: () => temp(), enabled: () => true,
+      store, dataDir: DATA_DIR, deviceId: "local", folder: () => temp(), enabled: () => true,
       target: () => ({ botId: bot.id, botSyncId: "bot" }), bots: () => [{ botId: bot.id, botSyncId: "bot" }],
       running: () => false, project: (message) => message, imported: () => {}, maintenance: () => {},
     })!.close();
@@ -294,7 +293,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     store.adoptSyncedTask(bot.id, { threadId: "thread", title: "Chat", createdAt: 1 }, [], null, true);
     const folder = temp();
     const sync = createThreadSyncV2Store({
-      store, dataDir: DATA_DIR, bootReads: testBootReads(DATA_DIR), deviceId: "local", folder: () => folder, enabled: () => true,
+      store, dataDir: DATA_DIR, deviceId: "local", folder: () => folder, enabled: () => true,
       target: () => ({ botId: bot.id, botSyncId: "bot" }), bots: () => [{ botId: bot.id, botSyncId: "bot" }],
       running: () => false, project: (message) => message, imported: () => {}, maintenance: () => {},
     })!;
@@ -327,7 +326,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     expect(prepared.filter((sql) => /COUNT\(\*\)[\s\S]*sync_v2_packets/.test(sql))).toEqual([]);
   });
 
-  it("flushes a task saved at boot as soon as its notice cleanup lands", async () => {
+  it("flushes a task saved at boot without waiting for the boot reads", async () => {
     const { Store } = await import("./store.ts");
     const { createThreadSyncV2Store } = await import("./thread-sync-v2-store.ts");
     const store = new Store(() => ({ instanceId: "test", model: "test" }));
@@ -339,24 +338,20 @@ describe("store delta sync", { timeout: 60_000 }, () => {
       target: () => ({ botId: bot.id, botSyncId: "bot" }), bots: () => [{ botId: bot.id, botSyncId: "bot" }],
       running: () => false, project: (message: Message) => message, imported: () => {}, maintenance: () => {},
     };
-    const first = createThreadSyncV2Store({ ...options, bootReads: testBootReads(DATA_DIR) })!;
+    const first = createThreadSyncV2Store(options)!;
     store.appendMessage("thread", { role: "user", kind: "text", text: "local" });
     expect(await first.flush("thread")).toBe("written");
     await first.close();
-    let release!: () => void;
-    const rows = new Promise<void>((resolve) => { release = resolve; }).then(() => bootRowsNow([], DATA_DIR));
-    const sync = createThreadSyncV2Store({ ...options, bootReads: () => rows })!;
+    const sync = createThreadSyncV2Store(options)!;
     try {
       store.appendMessage("thread", { role: "user", kind: "text", text: "after restart" });
-      const flushed = sync.flush("thread");
-      release();
-      expect(await flushed).toBe("written");
+      expect(await sync.flush("thread")).toBe("written");
     } finally {
       await sync.close();
     }
   });
 
-  it("drops a flush still waiting on boot cleanup when the store closes", async () => {
+  it("drops a flush asked for as the store closes", async () => {
     const { Store } = await import("./store.ts");
     const { createThreadSyncV2Store } = await import("./thread-sync-v2-store.ts");
     const store = new Store(() => ({ instanceId: "test", model: "test" }));
@@ -368,18 +363,14 @@ describe("store delta sync", { timeout: 60_000 }, () => {
       target: () => ({ botId: bot.id, botSyncId: "bot" }), bots: () => [{ botId: bot.id, botSyncId: "bot" }],
       running: () => false, project: (message: Message) => message, imported: () => {}, maintenance: () => {},
     };
-    const first = createThreadSyncV2Store({ ...options, bootReads: testBootReads(DATA_DIR) })!;
+    const first = createThreadSyncV2Store(options)!;
     store.appendMessage("thread", { role: "user", kind: "text", text: "local" });
     expect(await first.flush("thread")).toBe("written");
     await first.close();
-    let release!: () => void;
-    const rows = new Promise<void>((resolve) => { release = resolve; }).then(() => bootRowsNow([], DATA_DIR));
-    const sync = createThreadSyncV2Store({ ...options, bootReads: () => rows })!;
+    const sync = createThreadSyncV2Store(options)!;
     store.appendMessage("thread", { role: "user", kind: "text", text: "after restart" });
-    const flushed = sync.flush("thread");
     const closed = sync.close();
-    release();
-    expect(await flushed).toBe("skipped");
+    expect(await sync.flush("thread")).toBe("skipped");
     await closed;
   });
 
@@ -397,7 +388,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     store.adoptSyncedTask(bot.id, { threadId: "thread", title: "Chat", createdAt: 1 }, [], null, true);
     let folder = original;
     const sync = createThreadSyncV2Store({
-      store, dataDir: DATA_DIR, bootReads: testBootReads(DATA_DIR), deviceId: "local", folder: () => folder, enabled: () => true,
+      store, dataDir: DATA_DIR, deviceId: "local", folder: () => folder, enabled: () => true,
       target: () => ({ botId: bot.id, botSyncId: "bot" }), bots: () => [{ botId: bot.id, botSyncId: "bot" }],
       running: () => false, project: (message) => message, imported: () => {}, maintenance: () => {},
     })!;
@@ -460,59 +451,24 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     }
   });
 
-  it("removes a migration notice on restart and reconnects later messages", async () => {
-    const a = pc(temp(), "a", true, true);
+  it("leaves an old notice where it is on disk and syncs the lines below it on the line above", async () => {
+    const folder = temp();
+    const a = pc(folder, "a", true, true);
     await a.call("poll");
     const before = await a.snapshot();
     await a.call("migrationNotice");
     const child = await a.call<Message>("append", { text: "after migration" });
-    expect((await a.snapshot()).rows.filter(isConflictNotice)).toHaveLength(1);
+    const disk = (await a.snapshot()).disk;
+    await a.call("poll");
     await a.call("restart");
-    const after = await a.snapshot();
-    expect(after.rows.filter(isConflictNotice)).toHaveLength(0);
-    expect(bootRowsNow([], a.dataDir).migration).toEqual([]);
-    expect(after.rows.find((row) => row.id === child.id)?.parentId).toBe(before.leaf);
-    expect(after.leaf).toBe(child.id);
-    expect(after.disk).toEqual(after.rows);
-    await a.call("restart");
-    expect((await a.snapshot()).rows).toEqual(after.rows);
-    await a.call("migrationNotice", { at: 0 });
-    await a.call("restart");
-    expect((await a.snapshot()).rows.some((message) => message.id === "migration-notice")).toBe(true);
-  });
-
-  it("retains an old notice when native edits really conflicted, even after resolution", async () => {
-    const folder = temp();
-    const a = pc(folder, "a");
+    await a.call("poll");
+    expect((await a.snapshot()).disk).toEqual(disk);
+    await a.call("flush");
     const b = pc(folder, "b");
-    const row = await a.call<Message>("append", { text: "base" });
-    await a.call("flush");
-    await b.call("pull");
-    await a.call("patch", { id: row.id, patch: { text: "a" } });
-    await b.call("patch", { id: row.id, patch: { text: "b" } });
-    await a.call("flush");
-    await b.call("pull");
-    expect((await b.snapshot()).rows.some((message) => message.tool?.name === `error: ${CONFLICT_NOTICE_V2}`)).toBe(true);
-    await b.call("migrationNotice");
-    await b.call("patch", { id: row.id, patch: { text: "resolved" } });
-    await b.call("restart");
-    expect((await b.snapshot()).rows.some((message) => message.id === "migration-notice")).toBe(true);
-  });
-
-  it("removes a migration notice when only the branch heads forked", async () => {
-    const folder = temp();
-    const a = pc(folder, "a");
-    const b = pc(folder, "b");
-    await a.call("append", { text: "base" });
-    await a.call("flush");
-    await b.call("pull");
-    await a.call("append", { text: "a" });
-    await b.call("append", { text: "b" });
-    await a.call("flush");
-    await b.call("pull");
-    await b.call("migrationNotice");
-    await b.call("restart");
-    expect((await b.snapshot()).rows.some((message) => message.id === "migration-notice")).toBe(false);
+    await b.call("poll");
+    const there = await b.snapshot();
+    expect(there.disk.filter(isConflictNotice)).toEqual([]);
+    expect(there.disk.find((row) => row.id === child.id)?.parentId).toBe(before.leaf);
   });
 
   it("heals two current PCs and a stale laptop after simultaneous migration into split roots", async () => {
@@ -598,7 +554,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     }
   });
 
-  it("checks the active path once per new conflict and keeps one notice", async () => {
+  it("shows one version of a line two PCs changed, and says nothing about it", async () => {
     const folder = temp();
     const a = pc(folder, "a");
     const b = pc(folder, "b");
@@ -609,20 +565,13 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     await b.call("patch", { id: row.id, patch: { text: "b" } });
     await a.call("flush");
     await b.call("pull");
-    const first = await b.snapshot();
-    expect(first.noticeChecks).toBe(1);
-    await b.call("poll");
-    await b.call("poll");
-    expect((await b.snapshot()).noticeChecks).toBe(first.noticeChecks);
     await a.call("patch", { id: row.id, patch: { text: "a again" } });
     await a.call("flush");
     await b.call("pull");
-    const second = await b.snapshot();
-    expect(second.noticeChecks).toBe(first.noticeChecks + 1);
-    expect(second.rows.filter(isConflictNotice)).toHaveLength(1);
     await b.call("restart");
     await b.call("poll");
-    expect((await b.snapshot()).noticeChecks).toBe(second.noticeChecks);
+    const { disk } = await b.snapshot();
+    expect(disk.map((message) => message.id)).toEqual([row.id]);
   });
 
   it("adds no notice for an old unsettled mail mark when another PC writes during a turn", async () => {
@@ -648,8 +597,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     share([work, main], [home]);
     for (const on of [work, main]) await on.peer.call("pull");
     const before = await main.peer.snapshot();
-    expect(before.rows.filter(isConflictNotice)).toHaveLength(1);
-    expect(before.rows.filter((row) => path(before).includes(row.id) && isConflictNotice(row))).toHaveLength(0);
+    expect(before.disk.filter(isConflictNotice)).toEqual([]);
 
     // The chat is used only here; what arrives waits for the turn to end.
     const stream = async () => {
@@ -683,10 +631,10 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     expect(after.memo).toBeGreaterThan(before.memo!);
     expect(path(after).map((id) => after.rows.find((row) => row.id === id)!).filter((row) => !isConflictNotice(row)).map((row) => row.text))
       .toEqual(["mail", "next row", "question", "tool 1", "message from Wink", "tool 2", "final reply"]);
-    expect(after.rows.filter(isConflictNotice)).toHaveLength(1);
+    expect(after.disk.filter(isConflictNotice)).toEqual([]);
   });
 
-  it("keeps a checked conflict's memo through migration cleanup and never rescans it on boot", async () => {
+  it("keeps a checked conflict's memo through a restart", async () => {
     const folder = temp();
     const a = pc(folder, "a");
     const b = pc(folder, "b");
@@ -699,13 +647,11 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     await b.call("pull");
     const checked = await b.snapshot();
     expect(checked.memo).toBeGreaterThan(0);
-    writeFileSync(join(b.dataDir, "thread-sync-v2-cutover.json"), JSON.stringify({ version: 2, cutoverAt: 1 }));
     for (const _ of [1, 2]) {
       await b.call("restart");
       await b.call("poll");
     }
-    const booted = await b.snapshot();
-    expect({ conflictScans: booted.conflictScans, memo: booted.memo }).toEqual({ conflictScans: checked.conflictScans, memo: checked.memo });
+    expect((await b.snapshot()).memo).toBe(checked.memo);
   });
 
   it("keeps v1 working until both fresh PCs update, then migrates once", async () => {
@@ -915,7 +861,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
   for (const [setup, lines] of [["4 user turns", ["row 0", "row 1", "row 2", "row 3"]], ["outside wake window", ["typed late"]], ["edit of the stale send", ["edited"]],
     ["edit of a row both PCs had", undefined], ["switch back to the stale send", ["typed while stale"]], ["another writer", ["from another PC", "typed while stale"]],
     ["edit, switch back, send again", ["typed while stale", "sent again"]], ["compaction in the stale rows", ["old work", "recent work"]]] as const) {
-    it(lines ? `joins a stale send by time (${setup})` : `keeps a stale send split with a notice and a log line (${setup})`, async () => {
+    it(lines ? `joins a stale send by time (${setup})` : `keeps a stale send split with a log line and no notice (${setup})`, async () => {
       const folder = temp();
       const a = pc(folder, "a", true, false, false, LOW);
       const c = pc(folder, "c", true, false, false, HIGH);
@@ -959,7 +905,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
       for (const peer of [a, c]) {
         const snapshot = await peer.snapshot();
         expect(stale.every((row) => snapshot.rows.some((message) => message.id === row.id))).toBe(true);
-        expect(snapshot.rows.filter(isConflictNotice)).toHaveLength(!lines && peer === c ? 1 : 0);
+        expect(snapshot.disk.filter(isConflictNotice)).toEqual([]);
         if (!lines) {
           expect(tip(snapshot)).toBe(main);
           continue;

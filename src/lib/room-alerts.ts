@@ -1,8 +1,9 @@
 // The rooms that alert on this device, by chat id (group id or `joined:<roomId>`): only the ones switched on by hand.
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 
 export const ROOM_ALERTS_ON_KEY = "openmausbot.roomAlertsOn.v1";
 const ALL_NOTIFICATIONS_KEY = "omb-all-notifications";
+const SAVES_KEY = "openmausbot.alertSaves.v1";
 
 const watchers = new Set<() => void>();
 let cached: { raw: string | null; list: string[] } | null = null;
@@ -27,6 +28,7 @@ export function roomAlertsOn(): string[] {
 }
 
 export function setRoomAlerts(chat: string, on: boolean): void {
+  if (roomAlertsOn().includes(chat) === on) return;
   const rest = roomAlertsOn().filter((each) => each !== chat);
   try {
     globalThis.localStorage?.setItem(ROOM_ALERTS_ON_KEY, JSON.stringify(on ? [...rest, chat] : rest));
@@ -60,4 +62,41 @@ export function useAllNotificationsOn(): boolean {
 
 export function useRoomAlertsOn(chat: string): boolean {
   return useSyncExternalStore(watch, roomAlertsOn).includes(chat);
+}
+
+/** Rises for good, so the PC can tell the newest choice whichever page sent it. Once the storage was emptied the clock keeps it rising, or the number that `stands` on the PC. */
+export function countSave(stands = 0): number | undefined {
+  try {
+    const count = Math.max(Date.now(), Math.max(stands, Number(localStorage.getItem(SAVES_KEY)) || 0) + 1);
+    localStorage.setItem(SAVES_KEY, String(count));
+    return count;
+  } catch {
+    return undefined;
+  }
+}
+
+export type WebPushState = "unsupported" | "install" | "off" | "on" | "blocked";
+/** Phone notifications. A wish ("" from Settings, else the group's chat id) stands from its tap until they are on, it is taken back, or it fails. */
+export interface PhoneAlerts {
+  state: WebPushState | null;
+  permission?: NotificationPermission;
+  wishes: string[];
+  failed?: { cause: unknown; wishes: string[] };
+}
+let phone: PhoneAlerts = { state: null, wishes: [] };
+
+export const phoneAlerts = () => phone;
+
+export function setPhoneAlerts(next: Partial<PhoneAlerts>): void {
+  phone = { ...phone, ...next };
+  for (const watcher of [...watchers]) watcher();
+}
+
+/** A row that opens has them read again, one that closes takes the failure along. */
+export function usePhoneAlerts(read: () => void): PhoneAlerts {
+  useEffect(() => {
+    read();
+    return () => setPhoneAlerts({ failed: undefined });
+  }, [read]);
+  return useSyncExternalStore(watch, phoneAlerts, phoneAlerts);
 }

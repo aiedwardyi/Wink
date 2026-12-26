@@ -24,9 +24,11 @@ export function RoomFolderRow({ group }: { group: Group }) {
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const canPick = Boolean(window.ogb?.pickFolder);
-  // undefined = not pinned yet; after the first turn the room keeps the folder it started in
-  const locked = group.pinnedCwd !== undefined;
-  const folder = locked ? group.pinnedCwd ?? undefined : group.cwd;
+  // undefined = not pinned yet
+  const folder = group.pinnedCwd === undefined ? group.cwd : group.pinnedCwd ?? undefined;
+  // a turn keeps the folder it began in
+  const moved = (group.working || group.busyBotId) && group.tasks?.find((task) => task.threadId === group.threadId)?.leftFolders?.at(-1)?.until;
+  const switching = moved && !group.messages.some((message) => message.role === "user" && message.at > moved);
 
   const save = async (cwd: string | null) => {
     setSaving(true);
@@ -41,21 +43,21 @@ export function RoomFolderRow({ group }: { group: Group }) {
     }
   };
   const pick = async () => {
-    const chosen = await window.ogb?.pickFolder?.(group.cwd);
+    const chosen = await window.ogb?.pickFolder?.(folder);
     if (chosen) void save(chosen);
   };
 
-  if (!folder && (locked || !canPick)) return null;
+  if (!folder && !canPick) return null;
   return (
     <div data-room-folder className={DETAILS_ROW}>
       <div className="flex items-center justify-between gap-3">
         <div className="text-[14px] font-medium text-ink">{t("room.folder")}</div>
-        {!locked && canPick && (
+        {canPick && (
           <div className="flex shrink-0 items-center gap-2">
             <button type="button" onClick={() => void pick()} disabled={saving} className={cn(ROW_BUTTON, "gap-1.5 text-ink")}>
               <FolderOpen size={13} aria-hidden="true" /> {t("room.chooseEllipsis")}
             </button>
-            {group.cwd && (
+            {folder && (
               <button type="button" onClick={() => void save(null)} disabled={saving} className={ROW_BUTTON}>
                 {t("room.clear")}
               </button>
@@ -63,7 +65,7 @@ export function RoomFolderRow({ group }: { group: Group }) {
           </div>
         )}
       </div>
-      {locked || canPick ? (
+      {canPick ? (
         folder && (
           <div className="mt-1 truncate text-[13px] text-ink" title={folder}>
             {shortPath(folder, home)}
@@ -74,14 +76,14 @@ export function RoomFolderRow({ group }: { group: Group }) {
           className="mt-2 flex items-center gap-2"
           onSubmit={(event) => {
             event.preventDefault();
-            void save((draft ?? group.cwd ?? "").trim() || null);
+            void save((draft ?? folder ?? "").trim() || null);
           }}
         >
           <input
             aria-label={t("room.folder")}
             className={cn(DETAILS_INPUT, "min-w-0")}
             placeholder={t("room.eachBotFolder")}
-            value={draft ?? group.cwd ?? ""}
+            value={draft ?? folder ?? ""}
             onChange={(event) => setDraft(event.target.value)}
           />
           <button type="submit" disabled={saving || draft === null} className={ROW_BUTTON}>
@@ -89,7 +91,7 @@ export function RoomFolderRow({ group }: { group: Group }) {
           </button>
         </form>
       )}
-      {locked && <div className="mt-1 text-[12px] text-ink-secondary">{t("room.fixedFolder")}</div>}
+      {group.pinnedCwd && <div className="mt-1 text-[12px] text-ink-secondary">{t("room.fixedFolder")}{switching && ` ${t("room.fixedFolderSoon")}`}</div>}
       {error && <div role="alert" className="mt-2 text-[12px] text-danger">{error}</div>}
     </div>
   );

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { findBootRows, readForMissingIndexes, type BootReadInput } from "./boot-reads.ts";
+import { coldListRows } from "./cold-thread.ts";
 import { DATA_DIR } from "./config.ts";
 import { mailboxGrant, mailboxSecretFor } from "./mailbox.ts";
 import { appendMessage, buildOptionalIndexes, closeMessageDb, fillRowLists, hasCompaction, lastStoredCompaction, messageDatabase, notesBack, readMessage, sentByKey, storedHead, updateMessage } from "./message-db.ts";
@@ -75,7 +76,7 @@ describe("indexes on messages", () => {
   it("every read answers the same without them, and uses them once they are built, with the file still open", async () => {
     writeMessageFile351(FILE, { before: chat(BIG), after: chat(4) });
     const input: BootReadInput = {
-      dataDir: DATA_DIR, now: Date.now(), askThreads: [], cutoverAt: null, notices: { migration: "", conflict: [] }, reportThreads: [], paneWakes: { chats: [], deviceId: "this-pc" },
+      dataDir: DATA_DIR, now: Date.now(), askThreads: [], reportThreads: [], roomThreads: [], paneWakes: { chats: [], deviceId: "this-pc" },
     };
     const answers = (threadId: string) => ({
       status: workerPermissions(threadId, storedHead(threadId) ?? null).map((row) => row.id),
@@ -111,29 +112,45 @@ describe("indexes on messages", () => {
     expect([noted(), left()]).toEqual([0, BIG + 8]);
     expect(readForMissingIndexes(DATA_DIR)).toBe(true);
 
-    const filling = fillRowLists();
-    await new Promise((resolve) => setImmediate(resolve));
-    // written, changed and removed while the keys are noted
-    appendMessage("big", { id: "new", role: "user", kind: "text", text: "new", at: 1, sendId: "key-of-new" });
-    updateMessage("big", { ...readMessage("big", "ask")!, sendId: "key-of-keyed" });
-    messageDatabase().prepare("DELETE FROM messages WHERE id = 'gone'").run();
-    expect(sentByKey("big", "key-of-new")).toBeUndefined();
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    closeMessageDb();
-    await filling;
+    let steps = 0;
+    await fillRowLists(async (step) => {
+      const found = await coldListRows(step);
+      if (++steps > 1) closeMessageDb();
+      else {
+        // written, changed and removed between the read of the keys and their save
+        appendMessage("big", { id: "new", role: "user", kind: "text", text: "new", at: 1, sendId: "key-of-new" });
+        updateMessage("big", { ...readMessage("big", "ask")!, sendId: "key-of-keyed" });
+        messageDatabase().prepare("DELETE FROM messages WHERE id = 'gone'").run();
+        expect(sentByKey("big", "key-of-new")).toBeUndefined();
+      }
+      return found;
+    });
     const stopped = Number(left());
     expect(stopped).toBeGreaterThan(0);
     expect(stopped).toBeLessThan(BIG + 8);
     expect(sentByKey("big", "key-of-oldest")).toBeUndefined();
 
     messageDatabase().exec("DELETE FROM sent_lines WHERE send_id = 'key-of-twice'");
-    await fillRowLists();
+    await fillRowLists(coldListRows);
     expect(left()).toBeUndefined();
     expect(asked(), "read again from the start instead of going on").toEqual(["oldest", undefined, undefined, "new", "ask", undefined]);
     messageDatabase().exec("INSERT INTO sent_lines_unfilled SELECT MAX(rowid) FROM messages");
-    await fillRowLists();
+    await fillRowLists(coldListRows);
     expect(asked()).toEqual(["oldest", "twice", undefined, "new", "ask", undefined]);
-    expect(noted()).toBe(5);
+    // the key of "gone" was read before its line went: it stays, and finds nothing
+    expect(noted()).toBe(6);
+  });
+
+  it("reads the older rows on another thread, and only saves their keys on the one that serves the app", async () => {
+    writeMessageFile351(FILE, { big: [{ id: "oldest", role: "user", kind: "text", text: "hello", sendId: "key-of-oldest" }, ...chat(BIG)] });
+    const prepare = vi.spyOn(messageDatabase(), "prepare");
+    await fillRowLists(coldListRows);
+    const asked = new Set(prepare.mock.calls.map(([sql]) => sql));
+    prepare.mockRestore();
+    expect([...asked].filter((sql) => /\bmessages\b/.test(plan(sql)))).toEqual([]);
+    expect(sentByKey("big", "key-of-oldest")?.id).toBe("oldest");
+    expect(messageDatabase().prepare("SELECT COUNT(DISTINCT position) AS n FROM ask_rows").get()!.n).toBe(BIG / 2 + 2);
   });
 
   it("a stop in the middle, another Wink writing or a full drive leaves the chats whole, and the next try builds them", async () => {

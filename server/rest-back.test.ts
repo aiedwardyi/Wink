@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { NoteGenerator } from "./memory-pass.ts";
-import { lineMark } from "./note-rest.ts";
+import { lineMark, toldMark } from "./note-rest.ts";
 import type { RestItem } from "./note-rest-plan.ts";
 import { itemKey } from "./note-use.ts";
 import { applyPicks, currentPicks } from "./picks.ts";
@@ -49,7 +49,7 @@ beforeEach(() => {
 const says = (sure: number[], maybe: number[] = []) => JSON.stringify({ sure, maybe });
 const asks = async (back: ReturnType<typeof createRestBack>, text: string, fresh = false) => {
   if (fresh) back.opens("b", "t");
-  back.look("b", "t", [line("m0", "bot", "Ready."), line("m1", "user", text)], "m1");
+  back.look("b", "t", [line("m0", "bot", "Ready."), line("m1", "user", text)], "m1", []);
   await back.idle();
 };
 
@@ -75,7 +75,7 @@ it("keeps a match for the next turn of its own room until the thread is deleted"
   answer = () => says([], [3]);
   const back = createRestBack(deps);
   for (const thread of ["east", "west"]) {
-    back.look("b", thread, [line("m1", "user", "the night job was slow")], "m1");
+    back.look("b", thread, [line("m1", "user", "the night job was slow")], "m1", []);
     await back.idle();
     expect(back.opens("b", thread)?.text).toContain("Backup time");
   }
@@ -157,8 +157,8 @@ it("puts a note two looks found back once, and never says a line that was change
   answer = () => says([4]);
   const back = createRestBack(deps);
   working = true;
-  back.look("b", "t", [line("m1", "user", "open the vents?")], "m1");
-  back.look("b", "other", [line("m1", "user", "how warm is the greenhouse?")], "m1");
+  back.look("b", "t", [line("m1", "user", "open the vents?")], "m1", []);
+  back.look("b", "other", [line("m1", "user", "how warm is the greenhouse?")], "m1", []);
   await back.idle();
   working = false;
   back.onSettled("b");
@@ -184,6 +184,71 @@ it("brings a found note again when its message was refused", async () => {
   back.opens("b", "t")!.given();
   back.settled("b", "t", false);
   expect(back.opens("b", "t")!.text).toContain("Backup time");
+});
+
+describe("a choice the search told at the start of the turn", () => {
+  const [sidebar, , backup] = currentPicks(TIMELINE).map(toldMark) as [string, string, string];
+  const session = (told: string[] = []) => ({ system: "You are Pixel.", told });
+  const widened = () => applyPicks(timeline, [{ kind: "tweak", key: "Sidebar width", said: "narrower on phones", at: AT + 86_400_000 }])!.text;
+  const looks = async (told: string[], found: string) => {
+    answer = () => found;
+    const back = createRestBack(deps);
+    back.opens("b", "t", session());
+    back.look("b", "t", [line("m1", "user", "how wide is the sidebar?")], "m1", told);
+    await back.idle();
+    return back;
+  };
+
+  it("is not told again in that turn or after it, and still leaves the list", async () => {
+    const back = await looks([sidebar, backup], says([1], [3, 4]));
+    expect(back.waiting("b", "t")!.text).toBe(`${REST_HEADER}\n- Greenhouse sensor: reads two degrees too high`);
+    expect(resting).toEqual(ITEMS.slice(1));
+    const told = back.settled("b", "t", true);
+    expect(told).toEqual([sidebar, backup]);
+    expect(back.waiting("b", "t")!.text).not.toMatch(/Sidebar|Backup/);
+    expect(back.opens("b", "t", session(told))!.text).not.toMatch(/Sidebar|Backup/);
+    expect(createRestBack(deps).opens("b", "t", session(told))).toBeUndefined();
+  });
+
+  it("is told in its new words once it changed", async () => {
+    const back = await looks([sidebar], says([1]));
+    expect(back.waiting("b", "t")).toBeUndefined();
+    timeline = widened();
+    const changed = `${REST_HEADER}\n- Sidebar width: 240 px + narrower on phones`;
+    expect(back.waiting("b", "t")!.text).toBe(changed);
+    expect(back.opens("b", "t", session(back.settled("b", "t", true)))!.text).toBe(changed);
+  });
+
+  it("is told when the engine never took that turn", async () => {
+    const back = await looks([sidebar], says([1]));
+    expect(back.settled("b", "t", false)).toEqual([]);
+    expect(back.opens("b", "t", session())!.text).toContain("Sidebar width: 240 px");
+  });
+
+  it("is not told again with Auto Notes off", async () => {
+    deps.enabled = () => false;
+    const back = await looks([sidebar], says([]));
+    expect(resting).toEqual([]);
+    expect(back.opens("b", "t", session(back.settled("b", "t", true)))!.text).not.toContain("Sidebar");
+  });
+
+  it("is asked about again in that chat, so it leaves the list when a later message needs it", async () => {
+    const back = await looks([backup], says([]));
+    back.opens("b", "t", session(back.settled("b", "t", true)));
+    answer = () => says([3]);
+    await asks(back, "did the night job run?");
+    expect(resting).toEqual(ITEMS.filter((_, at) => at !== 2));
+    expect(back.waiting("b", "t")).toBeUndefined();
+  });
+
+  it("is no news to a session that starts over, which asks again", async () => {
+    const back = await looks([backup], says([], [3]));
+    back.settled("b", "t", true);
+    expect(back.opens("b", "t")).toBeUndefined();
+    await asks(back, "did the night job run?");
+    expect(prompts[1]).toContain("Backup time");
+    expect(back.waiting("b", "t")!.text).toContain("Backup time");
+  });
 });
 
 it("gives a choice in the words it has now", async () => {
@@ -229,7 +294,7 @@ it("returns before the small model has answered, then takes the choice off the l
   answer = () => new Promise((resolve) => { land = resolve; });
   const back = createRestBack(deps);
   working = true;
-  back.look("b", "t", [line("m1", "user", "set the sidebar width")], "m1");
+  back.look("b", "t", [line("m1", "user", "set the sidebar width")], "m1", []);
   expect(back.waiting("b", "t")).toBeUndefined();
   land(says([1]));
   await back.idle();
@@ -292,6 +357,11 @@ it("shows the model the last rows only, with secrets masked and its own tags tak
   expect(prompt).not.toMatch(/row 4|half/);
   expect(prompt).toMatch(/row 5/);
   expect(prompt.length).toBeLessThan(5_000);
+});
+
+it("shows the model what a card asked and its choices, so an answer in one letter has its question", () => {
+  const card: Message = { ...line("q", "bot", ""), kind: "options", text: undefined, card: { title: "Your bot has a question", subtitle: "Which ink for the card?", options: ["A: Orchid", "B: Moss"], askUser: true, staysOpen: true } };
+  expect(chatLines([line("t", "user", "the card is next"), card])).toEqual(["U: the card is next", "A: asks: Which ink for the card? [A: Orchid | B: Moss]"]);
 });
 
 it("reads an answer with words around it, each note once", () => {

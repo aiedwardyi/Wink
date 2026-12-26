@@ -8,7 +8,7 @@ export { tailscaleCommands };
 const nodeSchema = z.object({
   DNSName: z.string().optional(), UserID: z.number().optional(),
   OS: z.string().optional(), Online: z.boolean().optional(),
-  HostName: z.string().optional(), CapMap: z.record(z.string(), z.unknown()).nullish(),
+  HostName: z.string().optional(), CapMap: z.record(z.string(), z.unknown()).nullish(), Tags: z.array(z.string()).nullish(),
 });
 export const tailscaleStatusSchema = z.object({
   BackendState: z.string(), AuthURL: z.string().optional(), HaveNodeKey: z.boolean().optional(),

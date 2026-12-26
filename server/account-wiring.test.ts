@@ -169,7 +169,7 @@ it("does not record a failed or no-op Main change", async () => {
 });
 
 it("tracks room and continuation turns on their captured accounts", async () => {
-  const oneToOne = section("      accountNote.commit();\n      if (memoryNotes.length)", "\n      if (currentTurnEpoch(turnKey) !== epoch) return;");
+  const oneToOne = section("      accountNote.commit();\n      const told = memoryNotes.length", "\n      if (currentTurnEpoch(turnKey) !== epoch) return;");
   const room = section("          accountNote.commit();", "\n      })\n      .catch((err) => {");
   for (const block of [oneToOne, room]) expect(block).toContain("boardTurnStarted(bot.id, threadId, started.turnId);");
   const settle = section("  if (event.turnId) {\n    settleMail(", "\n  drainQueuedSends();");

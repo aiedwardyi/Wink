@@ -1,9 +1,9 @@
 import { fallbackError } from "@/lib/error-text";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { useI18n } from "@/lib/i18n";
-import { allNotificationsOn, setAllNotifications, useAllNotificationsOn } from "@/lib/room-alerts";
-import { disableWebPush, enableWebPush, readWebPushState, syncWebPushRooms, testWebPush, webPushSupported, type WebPushState } from "@/lib/web-push";
+import { allNotificationsOn, setAllNotifications, useAllNotificationsOn, usePhoneAlerts } from "@/lib/room-alerts";
+import { checkWebPush, disableWebPush, enableWebPush, syncWebPushRooms, testWebPush, webPushSupported } from "@/lib/web-push";
 import { useStore } from "@/state/store";
 import { DETAILS_BOX, SwitchRow } from "./BotDetailsRows";
 
@@ -40,23 +40,9 @@ export function PhoneNotificationSettings() {
   const { t } = useI18n();
   const { state: app } = useStore();
   const on = useAllNotificationsOn();
-  const [state, setState] = useState<WebPushState | null>(null);
-  const [note, setNote] = useState<{ kind: "ok" | "error"; message: string } | null>(null);
+  const { state, permission, wishes, failed } = usePhoneAlerts(checkWebPush);
+  const [own, setNote] = useState<{ kind: "ok" | "error"; message: string } | null>(null);
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    let live = true;
-    readWebPushState()
-      .then((next) => {
-        if (live) setState(next);
-      })
-      .catch(() => {
-        if (live) setState("off");
-      });
-    return () => {
-      live = false;
-    };
-  }, []);
 
   const run = async (action: () => Promise<void>, fallback: string) => {
     if (busy) return;
@@ -73,6 +59,10 @@ export function PhoneNotificationSettings() {
 
   if (!state) return null;
 
+  const wait = permission === "granted" ? "connecting" : "question";
+  const note = state === "off" && failed ? { kind: "error", message: fallbackError(failed.cause, t("settings.phoneNotifications.enableError")) }
+    : state === "off" && wishes.length ? { kind: "ok", message: t(`settings.phoneNotifications.wait.${wait}`) }
+    : own;
   const button = "rounded-lg bg-control px-3 py-2 text-[13px] text-ink hover:bg-raised-hover disabled:cursor-not-allowed disabled:opacity-50";
   return (
     <div>
@@ -88,7 +78,10 @@ export function PhoneNotificationSettings() {
           <button
             type="button"
             disabled={busy}
-            onClick={() => void run(async () => setState(await enableWebPush()), t("settings.phoneNotifications.enableError"))}
+            onClick={() => {
+              setNote(null);
+              enableWebPush();
+            }}
             className={button}
           >
             {t("settings.phoneNotifications.enable")}
@@ -112,12 +105,7 @@ export function PhoneNotificationSettings() {
             <button
               type="button"
               disabled={busy}
-              onClick={() =>
-                void run(async () => {
-                  await disableWebPush();
-                  setState("off");
-                }, t("settings.phoneNotifications.disableError"))
-              }
+              onClick={() => void run(disableWebPush, t("settings.phoneNotifications.disableError"))}
               className={button}
             >
               {t("settings.phoneNotifications.disable")}

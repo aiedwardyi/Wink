@@ -117,6 +117,8 @@ beforeAll(async () => {
       train: instance({ FAKE_CLAUDE_REPLY_FIXTURE: fixture("train", "**Train**\nIt arrives early.") }),
       bus: instance({ FAKE_CLAUDE_REPLY_FIXTURE: fixture("bus", "**Bus**\nIt costs less.") }),
       looksUp: instance({ FAKE_CLAUDE_REPLY_FIXTURE: fixture("looks-up", "LOOKUP"), FAKE_CLAUDE_HOLD_DIR: "" }),
+      failsTwice: instance({ FAKE_CLAUDE_TRANSIENTS: "2", FAKE_CLAUDE_STATE: join(home, "fails-twice") }),
+      failsOnce: instance({ FAKE_CLAUDE_TRANSIENTS: "1", FAKE_CLAUDE_STATE: join(home, "fails-once") }),
       toBee: instance({ FAKE_CLAUDE_TAGS: join(home, "tags"), FAKE_CLAUDE_REPLY_FIXTURE: fixture("to-bee", "@Bee over to you{{step}}") }),
       toAce: instance({ FAKE_CLAUDE_TAGS: join(home, "tags"), FAKE_CLAUDE_REPLY_FIXTURE: fixture("to-ace", "@Ace back to you{{step}}") }),
       toAstra: instance({ FAKE_CLAUDE_TAGS: join(home, "tags"), FAKE_CLAUDE_REPLY_FIXTURE: fixture("to-astra", "@Astra your turn{{step}}") }),
@@ -742,6 +744,16 @@ describe("room lane", () => {
     expect(sent("file-ask").some((prompt) => prompt.text.includes("[Newest lines in the group]"))).toBe(false);
     expect(replies((await groupOf(room.id)).messages)).toBe(2);
   }, 45_000);
+
+  it("keeps each bot's retries on its own line when two try again at once", async () => {
+    const twice = await newBot("failsTwice", "Flo");
+    const once = await newBot("failsOnce", "Gus");
+    const room = await newRoom("Retries", [twice.id, once.id]);
+    await post(room.id, "@Flo @Gus is the build green?");
+    await poll(async () => replies((await groupOf(room.id)).messages), 40_000).toBe(2);
+    const retries = (await groupOf(room.id)).messages.filter((row: any) => row.tool?.name.startsWith("retrying"));
+    expect(retries.map((row: any) => [row.from.name, row.tool.name.match(/attempt \d/)[0]].join()).sort()).toEqual(["Flo,attempt 3", "Gus,attempt 2"]);
+  }, 60_000);
 
   it("runs a chain of three bots from one message, the lead answering again each round", async () => {
     const lead = await newBot("toAstra", "Lead");

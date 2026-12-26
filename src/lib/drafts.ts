@@ -1,9 +1,9 @@
 // Unsent composer input, kept per task. Switching tasks unmounts the Composer
 // and its local state. Drafts live in localStorage, so coming back to a task — in this
 // session or after a restart — finds what you were typing still there.
-import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type SetStateAction } from "react";
 import type { BoxFile } from "../../shared/room-routing.js";
-import { boxFiles, isAttachment, notePaste, pasteMarks, restoredAttachment, type Attachment, type PasteSpan } from "./composer-attachments.js";
+import { boxFiles, broughtPastes, composeMessage, draftPastes, isAttachment, newPastes, notePaste, openedPastes, pasteMarks, restoredAttachment, sentAttachments, sentPastes, splitAttachedImages, unchangedEnds, type Attachment, type Pastes, type PasteSpan } from "./composer-attachments.js";
 
 const KEY = "omb-drafts";
 const ATTACHMENTS_KEY = "omb-draft-attachments";
@@ -12,9 +12,11 @@ const ROOM_HOLDS_KEY = "omb-room-holds";
 const PRIVATE_KEY = "omb-draft-private";
 export const FAILED_SENDS_KEY = "omb-failed-sends";
 const REPLY_DRAFTS_KEY = "omb-reply-drafts";
+const EDIT_DRAFTS_KEY = "omb-edit-drafts";
+const CHANGES_KEY = "omb-waiting-changes";
 /** Where the person's own words are stored, by key or its start: a page whose sign-in has ended still saves these. */
 export const TYPED_KEYS = [
-  KEY, ATTACHMENTS_KEY, SEND_IDS_KEY, ROOM_HOLDS_KEY, PRIVATE_KEY, FAILED_SENDS_KEY, REPLY_DRAFTS_KEY, "omb-memory-draft:", "omb-room-bulletin-draft:",
+  KEY, ATTACHMENTS_KEY, SEND_IDS_KEY, ROOM_HOLDS_KEY, PRIVATE_KEY, FAILED_SENDS_KEY, REPLY_DRAFTS_KEY, EDIT_DRAFTS_KEY, CHANGES_KEY, "omb-memory-draft:", "omb-room-bulletin-draft:",
 ] as const;
 export type TypedKey = `${(typeof TYPED_KEYS)[number]}${string}`;
 // A task can be unmounted and mounted again while its POST is still in
@@ -30,8 +32,12 @@ const replyDrafts = new Map<string, string>();
 // A failed send's restore can come from a view that unmounted; the open one hears it here.
 const replyRestoreListeners = new Map<string, Set<() => void>>();
 type DraftRestore = { text: string; attachments: Attachment[] };
-type DraftRestoreListener = (draft: DraftRestore) => void;
+/** Without `text` only the chips change. */
+type DraftRestoreListener = (draft: { text?: string; attachments: SetStateAction<Attachment[]> }) => void;
 const restoreListeners = new Map<string, Set<DraftRestoreListener>>();
+/** The words in each box open here: the stored ones can be another window's. */
+const openBoxes = new Map<string, string>();
+const boxWords = (id: string): string => openBoxes.get(id) ?? storedDraft(id);
 export interface FailedComposerSend {
   id: string;
   sendId: string;
@@ -94,7 +100,7 @@ export function noteMentionPick(id: string, memberId: string, at: number, text: 
 
 export function mentionPicks(id: string): string[] | undefined {
   const picks = mentionPickIds.get(id)?.picks;
-  return picks?.length ? [...new Set(picks.map((pick) => pick.id))] : undefined;
+  return picks?.length ? picks.map((pick) => pick.id) : undefined;
 }
 
 /** The picks that can be for the tag a line opens with. A restored text keeps no places, so its picks are not sure. */
@@ -136,11 +142,7 @@ export function keepMentionPicks(id: string, text: string, members: readonly { i
     const at = pick.at ?? prevTags.find((tag) => tag.name === nameOf(pick.id) && !placed.some((each) => each.at === tag.at) && !entry.picks.some((each) => each.at === tag.at))?.at;
     if (at !== undefined) placed.push(pick.at === null ? { id: pick.id, at, guess: true } : pick);
   }
-  // the edit sits between the unchanged start and the unchanged end
-  let end = prev.endsWith(text.slice(caret)) ? text.length - caret : 0;
-  let start = 0;
-  while (start < Math.min(prev.length, text.length) - end && prev[start] === text[start]) start++;
-  while (end < prev.length - start && end < text.length - start && prev[prev.length - 1 - end] === text[text.length - 1 - end]) end++;
+  const [start, end] = unchangedEnds(prev, text, caret);
   const nextTags = tagsIn(text);
   const kept = placed.flatMap((pick) => {
     const at = pick.at! + 1 + nameOf(pick.id).length <= start ? pick.at! : pick.at! >= prev.length - end ? pick.at! + text.length - prev.length : -1;
@@ -201,21 +203,27 @@ export function getDraft(store: Store, id: string): string {
   const draft = read(store, KEY)[id];
   if (!draft || typeof draft !== "object" || !("text" in draft) || typeof draft.text !== "string") {
     mentionPickIds.delete(id);
-    return typeof draft === "string" ? draft : "";
+    return loadPastes(id, typeof draft === "string" ? draft : "");
   }
   // Keep live tag positions on remount. A fresh page only has the saved IDs.
   if ("mentionIds" in draft && isIdList(draft.mentionIds) && mentionPickIds.get(id)?.text !== draft.text) {
     setMentionPicks(id, draft.mentionIds, draft.text);
   }
-  if ("pasted" in draft) restorePastes(id, draft.text, draft.pasted);
-  return draft.text;
+  return loadPastes(id, draft.text, "pasted" in draft ? draft.pasted : undefined);
 }
 
+/** Another window may have changed the draft since. What storage refused is newer here. */
+function loadPastes(id: string, text: string, pasted?: unknown): string {
+  const held = draftPastes.get(id);
+  if (!held || (held.text !== text && !late.has(KEY + id))) draftPastes.set(id, newPastes(text, savedSpans(pasted)));
+  return text;
+}
+
+const savedSpans = (pasted: unknown): PasteSpan[] =>
+  (Array.isArray(pasted) ? pasted : []).filter((span) => Array.isArray(span) && span.length === 2 && span.every(Number.isInteger));
+
 function restorePastes(id: string, text: string, pasted: unknown): void {
-  if (!Array.isArray(pasted)) return;
-  for (const span of pasted) {
-    if (Array.isArray(span) && span.length === 2 && span.every(Number.isInteger)) notePaste(id, text.slice(span[0], span[1]));
-  }
+  notePaste(id, ...broughtPastes(text, savedSpans(pasted)));
 }
 
 /** Each entry as this window last found or saved it. */
@@ -240,10 +248,11 @@ function saveEntry(store: Store, key: TypedKey, id: string, value: unknown, befo
   return saved;
 }
 
-export function setDraft(store: Store, id: string, text: string): void {
+export function setDraft(store: Store, id: string, text: string, caret?: number): void {
+  if (openBoxes.has(id)) openBoxes.set(id, text);
   const mentionIds = mentionPicks(id);
   // an emptied composer drops its entry rather than storing "" forever
-  const pasted = pasteMarks(id, text);
+  const pasted = pasteMarks(id, text, caret);
   saveEntry(store, KEY, id, text ? (mentionIds || pasted ? { text, mentionIds, pasted } : text) : undefined);
 }
 
@@ -487,6 +496,160 @@ export function useReplyDraft<T extends { id: string }>(
   return { replyTo, selectReply, clearReply, consumeReply, restoreReply };
 }
 
+/** A sent message or a waiting line being corrected. `sending`, `untouched` and `cursor` are never stored, and of `pastes` only the marks. */
+export interface EditDraft {
+  /** Its place in storage: the message's id, or one of its own when another window's words stand there. */
+  key: string;
+  /** Of a waiting line its queue id. */
+  id: string;
+  /** A waiting line sent at once into the running reply lands without its queue id. */
+  sendId?: string;
+  threadId: string;
+  /** A newer version of the message has the same one. */
+  parentId?: string | null;
+  /** The message as it was opened. Its pasted texts are marked there, a newer version may have others. */
+  said: string;
+  text: string;
+  tags: string[];
+  pastes: Pastes;
+  /** The text that went out, until words are typed again or the PC refuses it. */
+  sent?: string;
+  /** The request it is on its way with; `lost` when that may never answer. */
+  sending?: { lost?: true };
+  untouched?: boolean;
+  /** Where typing goes on once the editor is built. Unset, the editor leaves the cursor alone. */
+  cursor?: [start: number, end: number];
+}
+type StoredEdit = Omit<EditDraft, "key" | "pastes"> & { pasted?: PasteSpan[] };
+type SentRow = { id: string; role: string; kind?: string; text?: string; parentId?: string | null; queueId?: string; sendId?: string; pasted?: PasteSpan[] };
+
+const openEdits = new Map<string, readonly EditDraft[]>();
+const editListeners = new Set<() => void>();
+const NO_EDITS: readonly EditDraft[] = [];
+
+function isStoredEdit(value: unknown): value is StoredEdit {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const edit = value as Record<string, unknown>;
+  return (
+    typeof edit.id === "string" &&
+    (edit.sendId === undefined || typeof edit.sendId === "string") &&
+    typeof edit.threadId === "string" &&
+    (edit.parentId === undefined || edit.parentId === null || typeof edit.parentId === "string") &&
+    typeof edit.said === "string" &&
+    typeof edit.text === "string" &&
+    Array.isArray(edit.tags) && isIdList(edit.tags) &&
+    (edit.sent === undefined || typeof edit.sent === "string")
+  );
+}
+
+function editsIn(threadId: string): readonly EditDraft[] {
+  const open = openEdits.get(threadId);
+  if (open) return open;
+  const all = readStored(getStore(), EDIT_DRAFTS_KEY);
+  if (!all) return NO_EDITS;
+  const edits = Object.entries(all).flatMap(([key, stored]) => {
+    if (!isStoredEdit(stored) || stored.threadId !== threadId) return [];
+    const { pasted, ...edit } = stored;
+    return [{ ...edit, key, pastes: newPastes(edit.text, savedSpans(pasted)) }];
+  });
+  for (const { key } of edits) met.set(EDIT_DRAFTS_KEY + key, JSON.stringify(all[key]));
+  openEdits.set(threadId, edits);
+  return edits;
+}
+
+function setEdits(threadId: string, edits: readonly EditDraft[]): void {
+  openEdits.set(threadId, edits);
+  for (const listener of editListeners) listener();
+}
+
+/** Another window's words stand where this correction is stored. This window never clears or replaces what it has not seen. */
+function takenOver({ key }: EditDraft): boolean {
+  const entry = read(getStore(), EDIT_DRAFTS_KEY)[key];
+  return entry !== undefined && JSON.stringify(entry) !== met.get(EDIT_DRAFTS_KEY + key);
+}
+
+function storeEdit(edit: EditDraft): void {
+  if (takenOver(edit)) edit.key = `${edit.id} ${crypto.randomUUID()}`;
+  const { key, id, sendId, threadId, parentId, said, text, tags, pastes, sent } = edit;
+  edit.untouched = false;
+  saveEntry(getStore(), EDIT_DRAFTS_KEY, key, { id, sendId, threadId, parentId, said, text, tags, pasted: list(pastes.spans), sent });
+}
+
+/** Opens a sent message for correction, or gives `open` the cursor. An editor nobody typed in closes when another opens. */
+export function startEdit(threadId: string, message: SentRow, open?: EditDraft): EditDraft {
+  const said = message.text ?? "";
+  const from = open ?? editsIn(threadId).find((edit) => edit.id === message.id) ?? {
+    key: message.id, id: message.id, sendId: message.sendId, threadId, parentId: message.parentId, said, untouched: true,
+    text: splitAttachedImages(said).display, tags: sentAttachments(said).flatMap((file) => file.tags), pastes: openedPastes(said, message.pasted),
+  };
+  // a new object: an editor that is open already takes the cursor on it
+  const edit: EditDraft = { ...from, cursor: [from.text.length, from.text.length] };
+  setEdits(threadId, [...editsIn(threadId).filter((each) => each.key !== edit.key && !each.untouched), edit]);
+  return edit;
+}
+
+/** Changed in place: the editor shows it already, and drawing the chat again on every key would lag. */
+export function typeEdit(edit: EditDraft, text: string, tags: string[]): void {
+  Object.assign(edit, { text, tags, sent: undefined });
+  storeEdit(edit);
+}
+
+export function endEdit(edit: EditDraft): void {
+  setEdits(edit.threadId, editsIn(edit.threadId).filter((each) => each.key !== edit.key));
+  if (!takenOver(edit)) saveEntry(getStore(), EDIT_DRAFTS_KEY, edit.key, undefined);
+}
+
+/** The link was lost: a correction on its way may never hear back, so it can go out again. */
+export function releaseEdits(): void {
+  for (const edits of openEdits.values()) for (const { sending } of edits) if (sending) sending.lost = true;
+}
+
+/** Sends it out and gives back what takes the PC's answer, which is for this request only. Nothing while it is on its way: a second one would fork it twice. */
+export function sendEdit(edit: EditDraft, text: string): ((taken: boolean) => void) | undefined {
+  const { threadId } = edit;
+  if (edit.sending && !edit.sending.lost) return undefined;
+  const sending: EditDraft["sending"] = {};
+  Object.assign(edit, { sent: text, sending });
+  storeEdit(edit);
+  return (taken) => {
+    const asked = editsIn(threadId).find((each) => each.sending === sending);
+    if (!asked) return;
+    // a refused correction stays open, and so does one typed in since it went out
+    if (taken && asked.sent !== undefined) return endEdit(asked);
+    Object.assign(asked, { sent: undefined, sending: undefined });
+    if (!takenOver(asked)) storeEdit(asked);
+  };
+}
+
+/** The shown row of each correction: its own, or the version that took its place. With neither on screen its words wait. */
+function placeEdits(edits: readonly EditDraft[], shown: readonly SentRow[]) {
+  const open = new Map<string, EditDraft>();
+  const taken: EditDraft[] = [];
+  for (const edit of edits) {
+    const place = shown.find((row) => row.id === edit.id || row.queueId === edit.id || (edit.sendId !== undefined && row.sendId === edit.sendId)) ??
+      shown.find((row) => !edit.untouched && edit.parentId !== undefined && row.parentId === edit.parentId && row.role === "user" && row.kind === "text");
+    if (!place) continue;
+    if (place.id !== edit.id && edit.sent !== undefined && place.text === edit.sent) taken.push(edit);
+    else open.set(place.id, edit);
+  }
+  return { open, taken };
+}
+const NO_PLACES = placeEdits(NO_EDITS, []);
+
+const watchEdits = (listener: () => void) => {
+  editListeners.add(listener);
+  return () => void editListeners.delete(listener);
+};
+
+/** The corrections open in a chat, by the row each one shows on. */
+export function useEdits(threadId: string, shown: readonly SentRow[]): ReadonlyMap<string, EditDraft> {
+  const current = () => editsIn(threadId);
+  const edits = useSyncExternalStore(watchEdits, current, current);
+  const { open, taken } = useMemo(() => (edits.length ? placeEdits(edits, shown) : NO_PLACES), [edits, shown]);
+  useEffect(() => taken.forEach(endEdit), [taken]);
+  return open;
+}
+
 export function draftRevision(draftId: string): number {
   return draftRevisions.get(draftId) ?? 0;
 }
@@ -539,11 +702,19 @@ export function keepPrivateQuestion(draftId: string, question: DraftQuestion | u
 }
 
 /** Restores a rejected send into storage and whichever task view is mounted. */
-export function restoreComposerDraft(id: string, draft: DraftRestore): void {
+export function restoreComposerDraft(id: string, draft: { text: string; attachments: SetStateAction<Attachment[]> }): void {
   const store = getStore();
-  setDraft(store, id, draft.text);
-  setDraftAttachments(store, id, draft.attachments);
+  const { text, attachments } = draft;
+  setDraft(store, id, text);
+  setDraftAttachments(store, id, typeof attachments === "function" ? attachments(getDraftAttachments(store, id)) : attachments);
   for (const listener of restoreListeners.get(id) ?? []) listener(draft);
+}
+
+/** Never the words: the stored ones can be another window's, and the box that is open holds its own. */
+function changeDraftAttachments(id: string, change: (chips: Attachment[]) => Attachment[]): void {
+  const store = getStore();
+  setDraftAttachments(store, id, change(getDraftAttachments(store, id)));
+  for (const listener of restoreListeners.get(id) ?? []) listener({ attachments: change });
 }
 
 /** Saved text under `id` for a view that holds drafts for more than its mounted one. */
@@ -555,7 +726,7 @@ export function botDraftId(botId: string, threadId: string): string {
   return `bot:${botId}:${threadId}`;
 }
 
-type QueuedDraft = DraftRestore & { pasted?: PasteSpan[]; replyToId?: string };
+type QueuedDraft = DraftRestore & { requestText?: string; pasted?: PasteSpan[]; replyToId?: string };
 const queuedDrafts = new Map<string, QueuedDraft>();
 
 /** Keeps a mid-turn send's chips and quote so a Stop can hand them back. */
@@ -564,10 +735,16 @@ export function rememberQueuedDraft(sendId: string, draft: QueuedDraft): void {
   if (queuedDrafts.size > 64) queuedDrafts.delete(queuedDrafts.keys().next().value!);
 }
 
-export function takeQueuedDraft(sendId: string | undefined): QueuedDraft | undefined {
+/** `sent` is the line as it waited: words corrected since win, with the files they still name. */
+export function takeQueuedDraft(sendId: string | undefined, sent?: { text: string; pasted?: PasteSpan[] }): QueuedDraft | undefined {
   const draft = sendId ? queuedDrafts.get(sendId) : undefined;
   if (sendId) queuedDrafts.delete(sendId);
-  return draft;
+  if (!draft || !sent || draft.requestText === undefined || draft.requestText === sent.text) return draft;
+  const { display: text, tags } = splitAttachedImages(sent.text);
+  return {
+    ...draft, text, pasted: sent.pasted,
+    attachments: draft.attachments.filter((chip) => chip.kind !== "paste" && splitAttachedImages(composeMessage("", [chip])).tags.every((tag) => tags.includes(tag))),
+  };
 }
 
 export type ReturnedSend = DraftRestore & { pasted?: PasteSpan[]; requestText: string; replyToId?: string; mentionIds?: string[] };
@@ -576,19 +753,17 @@ export type ReturnedSend = DraftRestore & { pasted?: PasteSpan[]; requestText: s
 export function returnSendsToComposer(id: string, threadId: string, sends: readonly ReturnedSend[]): void {
   const [first, ...rest] = sends;
   if (!first) return;
-  const store = getStore();
-  const typed = { text: getDraft(store, id), attachments: getDraftAttachments(store, id) };
   const shift = first.text.trim() ? first.text.length + 2 : 0;
   // a returned sendId is cancelled server-side, so the next Send needs a fresh one
   markDraftEdited(id);
-  const text = [first, typed].filter((draft) => draft.text.trim()).map((draft) => draft.text).join("\n\n");
+  const text = [first.text, boxWords(id)].filter((part) => part.trim()).join("\n\n");
   restorePastes(id, first.requestText, first.pasted);
   setMentionPicks(id, [...(first.mentionIds ?? []), ...(mentionPicks(id) ?? [])], text);
   restoreComposerDraft(id, {
     text,
-    attachments: [
+    attachments: (chips) => [
       ...first.attachments,
-      ...typed.attachments.map((a) => (a.kind === "paste" && a.at !== undefined ? { ...a, at: a.at + shift } : a)),
+      ...chips.map((a) => (a.kind === "paste" && a.at !== undefined ? { ...a, at: a.at + shift } : a)),
     ],
   });
   chipFiles.toBox(first.attachments);
@@ -598,16 +773,26 @@ export function returnSendsToComposer(id: string, threadId: string, sends: reado
   }
 }
 
+/** Once a waiting line is taken back, the words typed in its editor go on in the box. */
+export function returnLineEdit(id: string, threadId: string, line: { queueId: string; text: string }): void {
+  for (const edit of editsIn(threadId).filter((each) => each.id === line.queueId)) {
+    const { text, pastes } = edit;
+    endEdit(edit);
+    if (!text.trim() || text === splitAttachedImages(line.text).display) continue;
+    // the chat's other window hears of it too and can have put them there already
+    const there = `\n\n${boxWords(id)}\n\n`.includes(`\n\n${text}\n\n`);
+    returnSendsToComposer(id, threadId, [{ text: there ? "" : text, requestText: text, pasted: sentPastes(pastes, text), attachments: [] }]);
+  }
+}
+
 /** A room send's text left the box at send. Success drops its chips; failure puts the text back ahead of anything typed since. */
 export function settleRoomSend(id: string, text: string, chipIds: ReadonlySet<string>, failed: boolean, picks?: readonly string[], sendId?: string, returned: readonly Attachment[] = []): void {
-  const store = getStore();
-  const typed = getDraft(store, id);
-  const attachments = getDraftAttachments(store, id);
-  if (!failed) return restoreComposerDraft(id, { text: typed, attachments: attachments.filter((attachment) => !chipIds.has(attachment.id)) });
+  if (!failed) return changeDraftAttachments(id, (chips) => chips.filter((chip) => !chipIds.has(chip.id)));
+  const typed = boxWords(id);
   const restored = [text, typed].filter((part) => part.trim()).join("\n\n");
   setMentionPicks(id, [...(picks ?? []), ...(mentionPicks(id) ?? [])], restored);
-  restoreComposerDraft(id, { text: restored, attachments: [...returned, ...attachments] });
-  if (sendId && !typed) setStoredSendId(store, id, sendId);
+  restoreComposerDraft(id, { text: restored, attachments: (chips) => [...returned, ...chips] });
+  if (sendId && !typed) setStoredSendId(getStore(), id, sendId);
 }
 
 function subscribeToDraftRestores(id: string, listener: DraftRestoreListener): () => void {
@@ -746,6 +931,12 @@ export function unconfirmedSend(sendId: string): UnconfirmedRecord | null | unde
   return all && (unconfirmedIn(all).find(({ send }) => send.sendId === sendId)?.send ?? null);
 }
 
+/** The changes no PC has answered yet, by id, oldest first. */
+export const waitingChanges = (): Values => read(getStore(), CHANGES_KEY);
+
+/** Keeps a change for the next page; without `change` it is over. */
+export const keepWaitingChange = (id: string, change?: object): boolean => saveEntry(getStore(), CHANGES_KEY, id, change);
+
 export function rememberFailedComposerSend(
   id: string,
   input: FailedComposerSendInput,
@@ -845,7 +1036,7 @@ function getStore(): Store {
 }
 
 /** useState for the composer text, persisted under `id` (a bot or room). */
-export function useDraft(id: string, legacyId?: string): [string, (next: string) => void] {
+export function useDraft(id: string, legacyId?: string): [string, (next: string, caret?: number) => void] {
   const store = getStore();
   const [text, setText] = useState(() => {
     const current = getDraft(store, id);
@@ -857,18 +1048,23 @@ export function useDraft(id: string, legacyId?: string): [string, (next: string)
     return legacy;
   });
   const set = useCallback(
-    (next: string) => {
+    (next: string, caret?: number) => {
       setText(next);
-      setDraft(store, id, next);
+      setDraft(store, id, next, caret);
     },
     [store, id],
   );
   useEffect(() => {
-    const unsubscribe = subscribeToDraftRestores(id, (draft) => setText(draft.text));
+    const unsubscribe = subscribeToDraftRestores(id, (draft) => { if (draft.text !== undefined) setText(draft.text); });
     // Close the render-to-effect race: a rejected request may have restored
     // storage after this mount initialized but before its listener attached.
-    setText(getDraft(store, id));
-    return unsubscribe;
+    const now = getDraft(store, id);
+    openBoxes.set(id, now);
+    setText(now);
+    return () => {
+      openBoxes.delete(id);
+      unsubscribe();
+    };
   }, [id, store]);
   return [text, set];
 }
@@ -880,7 +1076,7 @@ export function useComposerDraft(
   legacyId?: string,
 ): [
   string,
-  (next: string) => void,
+  (next: string, caret?: number) => void,
   Attachment[],
   (next: SetStateAction<Attachment[]>) => void,
 ] {
@@ -895,13 +1091,11 @@ export function useComposerDraft(
     setDraftAttachments(store, legacyId, []);
     return legacy;
   });
-  useEffect(() => {
-    const unsubscribe = subscribeToDraftRestores(id, (draft) => setAttachmentState(draft.attachments));
-    setAttachmentState(getDraftAttachments(store, id));
-    return unsubscribe;
-  }, [id, store]);
+  const open = useRef<string | null>(null);
   const setAttachments = useCallback(
     (next: SetStateAction<Attachment[]>) => {
+      // the chat was left meanwhile: this box's own chips are old, the draft there now is what changes
+      if (typeof next === "function" && open.current !== id) return changeDraftAttachments(id, next);
       if (typeof next !== "function") {
         // Persist literal restores before asking React to render. A failed
         // request may complete after its task was switched away and this
@@ -918,5 +1112,18 @@ export function useComposerDraft(
     },
     [store, id],
   );
+  useEffect(() => {
+    open.current = id;
+    const unsubscribe = subscribeToDraftRestores(id, ({ text: back, attachments: change }) => {
+      // words that come back are stored with this box's own chips: the stored ones can be another window's
+      if (back !== undefined && typeof change === "function") setAttachments(change);
+      else setAttachmentState(change);
+    });
+    setAttachmentState(getDraftAttachments(store, id));
+    return () => {
+      open.current = null;
+      unsubscribe();
+    };
+  }, [id, store, setAttachments]);
   return [text, setText, attachments, setAttachments];
 }

@@ -195,7 +195,7 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
   );
 
   it(
-    "refuses to rewind a live thread, then edits cleanly once it is stopped",
+    "stops a live reply before it edits, and grows one tail",
     async () => {
       const created = (await api("POST", "/api/bots")).body.bot;
       await api("PATCH", `/api/bots/${created.id}`, {
@@ -213,7 +213,7 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
       expect((await getBot(created.id)).cloudBackend).toBe(backendBefore);
 
       // a second send while busy queues (steer-queue) — never a parallel
-      // turn: the words land in the transcript, the live turn keeps running
+      // turn: the live turn keeps running
       const parallel = await api("POST", `/api/bots/${created.id}/messages`, { text: "sneaky second" });
       expect(parallel.status).toBe(202);
       expect(parallel.body.queued).toBe(true);
@@ -224,20 +224,8 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
       const anyMsg = bot0.messages[0];
       expect((await api("POST", `/api/bots/${created.id}/active-branch`, { messageId: anyMsg.id })).status).toBe(409);
 
-      // ...and so is editing: branching under a dying turn is what grows a
-      // second tail, so the thread must be stopped first
+      // an edit stops the live turn itself, and forks only once it has let go
       const first: Msg = bot0.messages.find((m: Msg) => m.role === "user" && m.text === "first try");
-      const midTurn = await api("POST", `/api/bots/${created.id}/messages/${first.id}/edit`, { text: "second try" });
-      expect(midTurn.status).toBe(409);
-      expect((await getBot(created.id)).messages.filter((m: Msg) => m.text === "second try")).toHaveLength(0);
-
-      // stop hands the queued "sneaky second" back instead of running it
-      const stopped = await api("POST", `/api/bots/${created.id}/interrupt`);
-      expect(stopped.status).toBe(200);
-      expect(stopped.body.returned).toEqual([
-        { threadId: parallel.body.threadId, queueId: parallel.body.queueId, text: "sneaky second" },
-      ]);
-      await waitFor(async () => (await getBot(created.id)).busy === false, "the stopped turn to settle", 20_000);
       rmSync(fakeHangDump, { force: true });
       expect((await api("POST", `/api/bots/${created.id}/messages/${first.id}/edit`, { text: "second try" })).status).toBe(202);
 
@@ -251,9 +239,11 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
       // interrupt below from cancelling the dispatch it is supposed to be
       // stopping - an edit that silently never dispatches is the production
       // failure this test exists to catch, and it leaves no message behind.
+      // The line that waited goes along with it.
       await waitFor(async () => {
         try {
-          return readFileSync(fakeHangDump, "utf8").includes("second try");
+          const asked = readFileSync(fakeHangDump, "utf8");
+          return asked.includes("second try") && asked.includes("sneaky second");
         } catch {
           return false; // not written yet
         }
@@ -261,7 +251,9 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
 
       // Only now stop the turn and let it settle, the same way the drained
       // turn above was settled, so the tail is read at a fixed point.
-      expect((await api("POST", `/api/bots/${created.id}/interrupt`)).status).toBe(200);
+      const stopped = await api("POST", `/api/bots/${created.id}/interrupt`);
+      expect(stopped.status).toBe(200);
+      expect(stopped.body.returned).toEqual([]);
       await waitFor(async () => (await getBot(created.id)).busy === false, "the forked turn to settle", 20_000);
 
       const bot = await getBot(created.id);
@@ -274,12 +266,13 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
       expect(forkIndex).toBeGreaterThanOrEqual(0);
       // Dispatch is already proved above, by the engine's own dump. All that
       // is left is the shape of the tail: nothing may follow the fork except
-      // the stop record of the turn we just interrupted. A dispatch failure is
-      // a bot/activity too, so this has to key on the record, not the role.
+      // the line it took along and the stop record of the turn we just
+      // interrupted. A dispatch failure is a bot/activity too, so this has to
+      // key on the record, not the role.
       const stopRecord = (m: Msg) =>
         m.role === "bot" && m.kind === "activity" &&
         /^error: \S+ exited .+ before the prompt result/.test(m.tool?.name ?? "");
-      expect(path.slice(forkIndex + 1).filter((m) => !stopRecord(m))).toHaveLength(0);
+      expect(path.slice(forkIndex + 1).filter((m) => !stopRecord(m)).map((m) => m.text)).toEqual(["sneaky second"]);
       expect(path.map((m) => m.text)).not.toContain("first try");
       // and only one copy of each attempt ever exists — no duplicated turns
       expect(bot.messages.filter((m: Msg) => m.text === "first try")).toHaveLength(1);

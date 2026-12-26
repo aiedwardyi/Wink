@@ -25,6 +25,10 @@ class MemoryStore implements RoutineRequestStore {
     return this.threads.get(threadId) ?? [];
   }
 
+  optionRows(threadId: string): RoutineRequestMessage[] {
+    return this.messagesFor(threadId);
+  }
+
   appendMessage(
     threadId: string,
     message: { role: "bot"; kind: "options"; card: RoutineRequestOptionCard },
@@ -510,6 +514,83 @@ describe("RoutineRequestService", () => {
     })).toEqual({ claimed: false, state: "not_found" });
   });
 
+  it("makes a routine that runs every few minutes or hours", async () => {
+    const { service, routines, store, clock } = harness();
+    const weekdays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+    for (const [minutes, days, words] of [
+      [60, weekdays, "Every hour"],
+      [120, weekdays, "Every 2 hours"],
+      [1, weekdays, "Every minute"],
+      [90, ["friday", "monday"], "Every 90 minutes on Monday, Friday"],
+    ] as const) {
+      const proposal = createProposal({ schedule: { type: "interval", minutes, weekdays: [...days] } });
+      expect((await service.propose({ botId: "bot-a", threadId: "thread-a", atOnce: true, proposal })).applied).toBe(true);
+      expect(store.messagesFor("thread-a").at(-1)!.card!.subtitle).toContain(`Schedule: ${words}\n`);
+      expect(routines.listRoutines()).toContainEqual(expect.objectContaining({
+        nextRunAt: clock.now + minutes * 60_000,
+        schedule: { type: "interval", minutes, weekdays: days.length === 7 ? [0, 1, 2, 3, 4, 5, 6] : [1, 5] },
+      }));
+    }
+    await expect(service.propose({
+      botId: "bot-a", threadId: "thread-a", proposal: createProposal({ schedule: { type: "interval", minutes: 0.5, weekdays } }),
+    })).rejects.toThrow("whole number of minutes");
+  });
+
+  it("says the first run that was saved when Confirm comes minutes after the ask", async () => {
+    const { service, routines, store, clock } = harness();
+    const owner = { botId: "bot-a", threadId: "thread-a" };
+    const weekdays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+    // An alarm rings by this PC's clock, the card is written in the harness's zone.
+    const time = new Date(clock.now + 3 * 60_000).toTimeString().slice(0, 5);
+    for (const [schedule, asked, saved] of [
+      [{ type: "interval", minutes: 5, weekdays }, "3:35 PM", "3:37 PM"],
+      [{ type: "weekly", time, weekdays }, "Aug 28, 2026, 3:33 PM", "Aug 29, 2026, 3:33 PM"],
+    ] as const) {
+      const card = await service.propose({ ...owner, proposal: createProposal({ schedule: { ...schedule, weekdays: [...weekdays] } }) });
+      expect(card.detail).toMatch(new RegExp(`^Next run: .*${asked}$`, "m"));
+      clock.now += 2 * 60_000;
+      service.resolve({ ...owner, requestId: card.requestId, behavior: "allow" });
+      expect(store.messagesFor("thread-a").at(-1)!.card!.subtitle).toMatch(new RegExp(`^Next run: .*${saved}$`, "m"));
+      expect(routines.listRoutines()).toHaveLength(1);
+      routines.remove(routines.listRoutines()[0]!.id);
+    }
+  });
+
+  it.each([
+    ["update", { action: "update", changes: { name: "Evening brief" } }, "3:35 PM", "3:37 PM"],
+    ["run_now", { action: "run_now" }, "3:30 PM", "3:32 PM"],
+  ] as const)("says when it really rings after a late Confirm (%s)", async (_action, proposal, asked, saved) => {
+    const { service, routines, store, clock } = harness();
+    const owner = { botId: "bot-a", threadId: "thread-a" };
+    const routine = routines.create({ botId: "bot-a", name: "Morning brief", prompt: "Next run: read this line", schedule: { type: "interval", minutes: 5, weekdays: [0, 1, 2, 3, 4, 5, 6] } });
+    const card = await service.propose({ ...owner, proposal: { ...proposal, routineId: routine.id } });
+    expect(card.detail).toMatch(new RegExp(`^Next run: .*${asked}$`, "m"));
+    clock.now += 2 * 60_000;
+    service.resolve({ ...owner, requestId: card.requestId, behavior: "allow" });
+    const { subtitle } = store.messagesFor("thread-a").at(-1)!.card!;
+    expect(subtitle).toMatch(new RegExp(`^Next run: .*${saved}$`, "m"));
+    expect(subtitle).toContain("\nNext run: read this line");
+  });
+
+  it("does the person's own ask at once, but never a deletion", async () => {
+    const { service, routines, store } = harness();
+    const source = { botId: "bot-a", threadId: "thread-a", atOnce: true };
+    expect((await service.propose({ ...source, proposal: createProposal() })).applied).toBe(true);
+    const [routine] = routines.listRoutines();
+    expect(store.messagesFor("thread-a")[0]!.card).toMatchObject({ answered: "allow", routineRequest: { atOnce: true, resultId: routine!.id } });
+
+    for (const action of ["pause", "resume", "run_now"] as const) {
+      expect((await service.propose({ ...source, proposal: { action, routineId: routine!.id } })).applied, action).toBe(true);
+    }
+    expect((await service.propose({ ...source, proposal: { action: "update", routineId: routine!.id, changes: { name: "Noon brief" } } })).applied).toBe(true);
+    expect(routines.listRoutines()[0]).toMatchObject({ name: "Noon brief", enabled: true });
+    expect(routines.listRuns()).toHaveLength(1);
+
+    expect((await service.propose({ ...source, proposal: { action: "delete", routineId: routine!.id } })).applied).toBeUndefined();
+    expect(routines.listRoutines()).toHaveLength(1);
+    expect(store.messagesFor("thread-a").at(-1)!.card!.answered).toBeUndefined();
+  });
+
   it("creates only after confirmation, pins ownership, and is durable-idempotent", async () => {
     const { service, routines, store, clock } = harness();
     const proposal = await service.propose({ botId: "bot-a", threadId: "thread-a", proposal: createProposal() });
@@ -953,7 +1034,7 @@ describe("RoutineRequestService", () => {
     const card = store.messagesFor("thread-a")[0]!.card!;
     expect(card.subtitle).toContain("Action: Update routine");
     expect(card.subtitle).toContain("Name: Still paused");
-    expect(card.subtitle).toContain("Next run: None — this routine remains paused");
+    expect(card.subtitle).toContain("Next run: None — this alarm remains paused");
     expect(card.subtitle).toContain("Instructions:\nStay paused");
   });
 

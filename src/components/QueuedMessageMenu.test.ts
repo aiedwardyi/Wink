@@ -247,6 +247,169 @@ describe("queued message menu", () => {
       .toEqual(["Send now", "Cancel", "Copy"]);
   });
 
+  it.each([false, true])("gives a waiting line its new words in place, touch=%s", async (touch) => {
+    const ui = await mount(false, true, touch);
+    await ui.send("tihs");
+    await ui.running();
+    const served = globalThis.fetch;
+    const edits: Array<[string, unknown]> = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (!String(url).endsWith("/edit")) return served(url, init);
+      const { text } = JSON.parse(String(init?.body));
+      edits.push([String(url), { text }]);
+      const queued = ui.store().state.pendingQueued["thread-helper"]!.map((line) => ({ ...line, text }));
+      FakeEventSource.last.onmessage!({ data: JSON.stringify({ kind: "queue.waiting", threadId: "thread-helper", queued }), lastEventId: "q:9" });
+      return Response.json({ ok: true, queued: true }, { status: 202 });
+    });
+    await ui.click("[data-orbit-message='user'] button[aria-label='Edit message']");
+    const box = ui.host.querySelector<HTMLTextAreaElement>(".bg-bubble-user textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "this");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => [...box.parentElement!.querySelectorAll("button")].find((button) => button.textContent === "Send")!.click());
+    expect(edits).toEqual([["/api/bots/helper/messages/queue-1/edit", { text: "this" }]]);
+    expect(ui.store().state.pendingQueued["thread-helper"]).toMatchObject([{ queueId: "queue-1", text: "this" }]);
+    expect(ui.host.querySelector("[data-orbit-message='user']")!.textContent).toContain("this");
+  });
+
+  it.each([
+    ["goes out", false, { queueId: "queue-1" }],
+    ["goes out", true, { queueId: "queue-1" }],
+    ["joins the running reply from another window", false, { steered: true }],
+    ["joins the running reply from another window", true, { steered: true }],
+  ])("keeps the words typed into a waiting line's editor when the line %s, touch=%s", async (_how, touch, landed) => {
+    const ui = await mount(false, true, touch);
+    await ui.send("tihs");
+    await ui.running();
+    const served = globalThis.fetch;
+    const edits: Array<[string, unknown]> = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (!String(url).endsWith("/edit")) return served(url, init);
+      edits.push([String(url), JSON.parse(String(init?.body))]);
+      return Response.json({ ok: true }, { status: 202 });
+    });
+    const editor = () => ui.host.querySelector<HTMLTextAreaElement>(".bg-bubble-user textarea");
+    await ui.click("[data-orbit-message='user'] button[aria-label='Edit message']");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor(), "this one");
+      editor()!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    editor()!.setSelectionRange(2, 4);
+    await ui.emit({ kind: "message", threadId: "thread-helper", message: { id: "sent-1", at: Date.now(), role: "user", kind: "text", text: "tihs", sendId: ui.posts[0].body.sendId, ...landed } });
+    expect([editor()?.value, editor()?.selectionStart, editor()?.selectionEnd]).toEqual(["this one", 2, 4]);
+    expect(document.activeElement).toBe(editor());
+    expect(ui.store().state.pendingQueued["thread-helper"] ?? []).toEqual([]);
+    await act(async () => [...editor()!.parentElement!.querySelectorAll("button")].find((button) => button.textContent === "Send")!.click());
+    expect(edits).toEqual([["/api/bots/helper/messages/sent-1/edit", { text: "this one" }]]);
+    expect(editor()).toBeNull();
+  });
+
+  const type = (box: HTMLTextAreaElement, text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, text);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const openedLine = async () => {
+    const ui = await mount();
+    await ui.send("tihs");
+    await ui.running();
+    await ui.click("[data-orbit-message='user'] button[aria-label='Edit message']");
+    return {
+      ...ui,
+      line: { threadId: "thread-helper", queueId: "queue-1", sendId: ui.posts[0].body.sendId, text: "tihs" },
+      editor: () => ui.host.querySelector<HTMLTextAreaElement>(".bg-bubble-user textarea"),
+      box: () => [...ui.host.querySelectorAll("textarea")].at(-1)!,
+    };
+  };
+
+  it.each([
+    ["an empty box", "", "this one", "this one"],
+    ["a box in use", "already here", "this one", "this one\n\nalready here"],
+    ["the box only when they were changed", "", "tihs", ""],
+  ])("puts the words typed over a line another screen takes back in %s", async (_where, held, typed, after) => {
+    const ui = await openedLine();
+    await type(ui.box(), held);
+    await type(ui.editor()!, typed);
+    await ui.emit({ kind: "queue.cancelled", botId: "helper", sends: [ui.line] });
+    expect(ui.editor()).toBeNull();
+    expect(ui.box().value).toBe(after);
+  });
+
+  it("gives back a line and the words typed over it when Stop is pressed here", async () => {
+    const ui = await openedLine();
+    const served = globalThis.fetch;
+    let answer!: (response: Response) => void;
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+      String(url).endsWith("/interrupt") ? new Promise<Response>((resolve) => { answer = resolve; }) : served(url, init));
+    await type(ui.editor()!, "this one");
+    await ui.click('button[aria-label="Stop this turn"]');
+    await act(async () => {
+      FakeEventSource.last.onmessage!({ data: JSON.stringify({ kind: "queue.cancelled", botId: "helper", sends: [ui.line] }), lastEventId: "q:10" });
+      answer(Response.json({ stopped: true, returned: [ui.line] }));
+      await vi.waitFor(() => expect(localStorage.getItem("omb-drafts")).toContain("tihs"));
+    });
+    expect(ui.editor()).toBeNull();
+    expect(ui.box().value).toBe("tihs\n\nthis one");
+  });
+
+  it("keeps a paste marked on its way from a line's editor to the box", async () => {
+    const ui = await openedLine();
+    await act(async () => ui.editor()!.dispatchEvent(Object.assign(new Event("paste", { bubbles: true }), { clipboardData: { getData: () => "their page" } })));
+    await type(ui.editor()!, "tihs their page");
+    await ui.emit({ kind: "queue.cancelled", botId: "helper", sends: [ui.line] });
+    await ui.send("tihs their page", false);
+    expect(ui.posts.at(-1)!.body).toMatchObject({ text: "tihs their page", pasted: [[5, 15]] });
+  });
+
+  it.each(["here", "in another window"])("keeps the paste a waiting line sent %s came with marked on its way from the editor to the box", async (where) => {
+    const ui = await mount();
+    const line = { threadId: "thread-helper", queueId: "queue-1", sendId: "send_1234567890123456", text: "Sum up Public note", pasted: [[7, 18]] };
+    if (where === "here") {
+      await act(async () => ui.host.querySelector("textarea")!.dispatchEvent(Object.assign(new Event("paste", { bubbles: true }), { clipboardData: { files: [], getData: () => "Public note" } })));
+      await ui.send(line.text);
+      expect(ui.posts[0].body).toMatchObject({ pasted: line.pasted });
+    } else await ui.emit({ kind: "queue.waiting", botId: "helper", threadId: "thread-helper", queued: [line] });
+    await ui.running();
+    await ui.click("[data-orbit-message='user'] button[aria-label='Edit message']");
+    await type(ui.host.querySelector<HTMLTextAreaElement>(".bg-bubble-user textarea")!, "Sum up Team note");
+    await ui.emit({ kind: "queue.cancelled", botId: "helper", sends: [line] });
+    await ui.send("Sum up Team note", false);
+    expect(ui.posts.at(-1)!.body).toMatchObject({ text: "Sum up Team note", pasted: [[12, 16]] });
+  });
+
+  it("gives a waiting line back with its paste marked when Stop catches its Send now", async () => {
+    const ui = await mount();
+    await ui.idle();
+    const line = { queueId: "queue-1", sendId: "send_1234567890123456", text: "Sum up Public note", pasted: [[7, 18]], reason: "sync" };
+    await ui.emit({ kind: "queue.waiting", botId: "helper", threadId: "thread-helper", queued: [line] });
+    const served = globalThis.fetch;
+    let answer!: (response: Response) => void;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) =>
+      init?.method === "DELETE" ? Response.json({ cancelled: true, send: line })
+        : String(url).endsWith("/messages") ? new Promise<Response>((resolve) => { answer = resolve; }) : served(url, init));
+    await ui.open(line.text);
+    await ui.click("[data-menu-send-now]");
+    await ui.click('button[aria-label="Stop this turn"]');
+    await act(async () => answer(Response.json({ cancelled: true })));
+    vi.stubGlobal("fetch", served);
+    await ui.send(line.text, false);
+    expect(ui.posts.at(-1)!.body).toMatchObject({ text: line.text, pasted: line.pasted });
+  });
+
+  it("leaves the message box in use when the edited line goes out", async () => {
+    const ui = await mount();
+    await ui.send("tihs");
+    await ui.running();
+    await ui.click("[data-orbit-message='user'] button[aria-label='Edit message']");
+    const box = [...ui.host.querySelectorAll("textarea")].at(-1)!;
+    box.focus();
+    await ui.emit({ kind: "message", threadId: "thread-helper", message: { id: "sent-1", at: Date.now(), role: "user", kind: "text", text: "tihs", sendId: ui.posts[0].body.sendId, queueId: "queue-1" } });
+    expect(ui.host.querySelector(".bg-bubble-user textarea")).not.toBeNull();
+    expect(document.activeElement).toBe(box);
+    await act(async () => [...ui.host.querySelectorAll<HTMLElement>(".bg-bubble-user button")].find((button) => button.textContent === "Cancel")!.click());
+    expect(ui.host.querySelector(".bg-bubble-user textarea")).toBeNull();
+  });
+
   it("promotes a long-pressed phone bubble through the same message POST", async () => {
     const ui = await mount(false, true, true);
     await ui.send("held");
@@ -431,6 +594,7 @@ describe("queued message menu", () => {
     vi.setSystemTime(new Date("2026-01-01T12:00:00"));
     const chat = await mount(false, false);
     await chat.send("held");
+    chat.host.querySelector("button[aria-label='Edit message']")!.remove();
     const oneToOne = chat.host.querySelector("[data-orbit-message='user']")!.outerHTML;
     await unmount?.();
     unmount = null;

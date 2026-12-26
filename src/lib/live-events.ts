@@ -296,6 +296,7 @@ export function openLiveEvents(
 
   connect = () => {
     if (stopped || source || !platform.isOnline()) return;
+    if (lost) handlers.onSilent?.();
     let current: LiveEventSourceLike;
     try {
       current = platform.createEventSource(
@@ -433,7 +434,6 @@ export function openLiveEvents(
       wakePending = wake;
       // Failures from before the page went away say nothing about the network now.
       if (wake) retryAttempt = 0;
-      if (stale || lost) handlers.onSilent?.();
       // A wake replay of a stream that still pinged is not an outage; reporting
       // one re-renders the app twice before the restored window's first frame.
       reconnectNow(source !== null && stale);

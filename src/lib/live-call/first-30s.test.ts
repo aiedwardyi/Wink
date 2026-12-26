@@ -97,7 +97,7 @@ const HISTORY = [userRow("typed", "Ship the picker fix when CI is green.", { at:
 const replies = (engine: FakeEngine) => engine.texts.filter((text) => text.includes(" replied: "));
 const readouts = (engine: FakeEngine) => engine.texts.filter((text) => text.includes(" asks: "));
 const sentToBot = (posts: Array<{ path: string; body: any }>) => posts.filter((p) => p.path === "/api/bots/b1/messages").map((p) => p.body.text as string);
-const linesOf = (posts: Array<{ path: string; body: any }>) => posts.filter((p) => p.path.endsWith("/call/lines")).flatMap((p) => p.body.lines.map((line: CallLine) => line.text));
+const linesOf = (posts: Array<{ path: string; body: any }>) => [...new Set(posts.filter((p) => p.path.endsWith("/call/lines")).flatMap((p) => p.body.lines as CallLine[]))].map((line) => line.text);
 /** A whole turn: what the person said (if anything), then the voice's answer. */
 const turn = (engine: FakeEngine, heard: string, said: string) => {
   if (heard) engine.events.heard(heard);

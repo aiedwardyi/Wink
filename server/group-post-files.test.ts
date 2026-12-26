@@ -72,9 +72,10 @@ function setup(fixes: Partial<RoomFixDeps> = {}) {
   const guards = load(functions(section("function readOnlyRoomTurn(", "/** The caller's live reply")), { store, readOnlyTurnThreads: new Set(), joinedGuestThreads, guestStartedTurns, readOnlyAskTurn, teammateAskTurn });
   const deps: RoomFixDeps = { store, dataDir: DATA_DIR, pane: vi.fn(), gh: vi.fn(), git: vi.fn(), ...fixes };
   const roomFixes = createRoomFixes(deps);
+  const readByGuests = vi.fn(() => false);
   const post = load('return async (req,res) => { const method="POST", path="/api/internal/post-to-group";\n' +
     section('if (method === "POST" && path === "/api/internal/post-to-group")', "// terminal_spawn, before") + "\n};", {
-    ...guards, commsCallers, groupPostSchema, ROOM_TEXT_MAX, json, readBody, roomFixes,
+    ...guards, readByGuests, commsCallers, groupPostSchema, ROOM_TEXT_MAX, json, readBody, roomFixes,
     roomReplies: { slot: () => threadId }, turnRegistry: { current: () => ({ turnId: "fixture" }), get: () => ({ botId: bot.id, threadId }) },
     staleTurnEvent: () => false, roomTurnRoots: new Map(), routeGroupPost: vi.fn(),
   });
@@ -115,8 +116,19 @@ function setup(fixes: Partial<RoomFixDeps> = {}) {
     expect(publishTurnAnswer(store, group, threadId, bot, since, id)).toBe(true);
     expect(askById(id)?.state).toBe("done");
   };
-  return { deps, ownerTurn, store, bot, roomId, threadId, group, guards, joinedGuestThreads, permission, start, wakeNote, request, finish, attach, run, post, commsCallers };
+  return { deps, ownerTurn, store, bot, roomId, threadId, group, guards, joinedGuestThreads, permission, start, wakeNote, request, finish, attach, run, post, commsCallers, readByGuests };
 }
+
+it("posts nothing in a group, and shows nothing of it, from a turn guests read", async () => {
+  const f = setup();
+  const say = () => f.run(f.post, { group: f.group.name, text: "Our price is 9" }, f.bot.threadId);
+  expect((await say()).status).toBe(200);
+  const lines = recentRoomEntries(f.roomId, 10).length;
+  f.readByGuests.mockReturnValue(true);
+  expect(await say()).toEqual({ status: 403, error: "people outside the team read this answer, so nothing goes from here to another group" });
+  expect(f.readByGuests).toHaveBeenLastCalledWith(f.bot.id, f.bot.threadId);
+  expect(recentRoomEntries(f.roomId, 10)).toHaveLength(lines);
+});
 
 it("sends no file for an owner request, a direct chat, an active hosted guest or a joined guest", async () => {
   const f = setup();

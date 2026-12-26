@@ -226,6 +226,17 @@ describe("missing project folder", () => {
     expect(retries()).toHaveLength(1);
   });
 
+  it("lets an alarm's missing folder be chosen without sending an older request again", async () => {
+    setPicker(vi.fn(async () => replacement));
+    const alarm: Message = { id: "r1", parentId: "u1", role: "bot", kind: "routine.run", at: 2,
+      routineRun: { runId: "run", routineId: "oven", routineName: "Oven", status: "failed", startedAt: 2 } };
+    const host = await mount(undefined, { ...bot, messages: [ask, alarm, { ...failure, parentId: "r1", at: 3, turnStart: "alarm" }] });
+    await click(choose(host));
+    expect(patches()[0]).toMatchObject({ url: "/api/bots/b1", body: { cwd: replacement } });
+    await advance(2000);
+    expect(retries()).toHaveLength(0);
+  });
+
   it("leaves older folder errors without controls", async () => {
     const tail: Message = { id: "done", role: "bot", kind: "text", text: "Later reply", at: 3 };
     const host = await mount(undefined, { ...bot, messages: [...bot.messages, tail] });

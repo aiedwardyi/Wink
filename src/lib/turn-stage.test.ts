@@ -455,7 +455,7 @@ describe("wiring", () => {
     }
     const roomPinDeps =
       groupView.match(
-          /const followTail = useCallback\(\(\) => \{\s*const el = scrollRef\.current;\s*if \(!el \|\| !followRef\.current\) return;\s*el\.scrollTo\(\{\s*top:\s*el\.scrollHeight\s*\}\);\s*previousScrollTop\.current\s*=\s*el\.scrollTop;\s*\}, \[\]\);\s*useEffect\(followTail, \[([^\]]*)\]\)/,
+          /const followTail = useCallback\(\(\) => \{\s*const el = scrollRef\.current;\s*if \(!el \|\| !followRef\.current\) return;\s*previousScrollTop\.current\s*=\s*scrollToFollowBottom\(el\);\s*\}, \[\]\);\s*useEffect\(followTail, \[([^\]]*)\]\)/,
       )?.[1] ?? "";
     // the shown list, so a line held for the server pins like any other
     expect(roomPinDeps).toMatch(/(?<![\w.])messages\.length/);

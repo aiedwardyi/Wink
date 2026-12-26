@@ -429,8 +429,8 @@ export function withBoardRecall(lookup: MemoryLookup, recall: BoardRecall): Memo
     ...lookup,
     take: (botId, threadId, cursor, text) => [...lookup.take(botId, threadId, cursor, text), ...recall.take(botId, threadId, text, cursorKey(cursor))],
     accepted(botId, threadId) {
-      lookup.accepted(botId, threadId);
       recall.accepted(botId, threadId);
+      return lookup.accepted(botId, threadId);
     },
     release(botId, threadId) {
       lookup.release(botId, threadId);

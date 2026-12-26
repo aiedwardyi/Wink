@@ -11,6 +11,7 @@ import { foldPeerQueuedSends } from "./peer-user-reply.ts";
 import { _resetSteerQueue, isSendCancelled, markSendCancelled, queueMark, queueSteeredMessage } from "./steer-queue.ts";
 import { Store } from "./store.ts";
 import { createFixtureHome } from "./testing/test-home.ts";
+import { wholeChat } from "./testing/whole-chat.ts";
 import { turnStartedByUser } from "./turn-context.ts";
 import { createWorkerLaunch } from "./worker-launch.ts";
 import { createWorkerTurns } from "./worker-turn.ts";
@@ -78,15 +79,15 @@ function fixture(routed = false) {
   const task = store.taskByThread(id, threadId)!;
   const skipTranscript = new Set<string>();
   const scope = {
-    bot, botId: id, threadId, store, task, workerTurns, joinRunningTurn, turnStartedByUser, live: provider("codex", "codex"),
-    planPaneDelivery, finalPaneDelivery, guestTurnInput, skipTranscript, currentPrompt: text, turnPrompt: text, text, order: "",
+    bot, botId: id, threadId, store, chat: wholeChat(store, threadId), task, workerTurns, joinRunningTurn, turnStartedByUser, live: provider("codex", "codex"),
+    planPaneDelivery, finalPaneDelivery, startText: (start: object) => start, fitRoom: (start: object) => start, guestTurnInput, skipTranscript, currentPrompt: text, turnPrompt: text, text, order: "",
     modelContextWindow: 200_000, requestedModel: "fixture", effort: undefined, leanStartup: false, astra: false,
     turnMemory: "", systemSeed: undefined,
     resumeCursor: "session", resumeFallback: text, withLate: (body: string) => body, nativeReplayPrefix: undefined,
     ownChat: false, ownWords: false, restNote: undefined, overhead: 0, system: "", allNotes: "", systemUpdate: "", providerTranscript: [], replaysNatively: false, integrations: {},
     approval: "auto", readOnly: false,
     opts: { cardContinuation: true, paneNoteWake: true }, folded: Array<string>(), late: Array<string>(),
-    currentTurnEpoch: () => 1, epoch: 1, lane: false, turnKey: id, isUnattended: () => false, webhook: false, reportTurn: false, session: undefined, isSendCancelled, notOwnerChats: () => new Set<string>(),
+    currentTurnEpoch: () => 1, epoch: 1, lane: false, turnKey: id, registration: undefined, isUnattended: () => false, webhook: false, reportTurn: false, session: undefined, isSendCancelled, notOwnerChats: () => new Set<string>(),
     pauseTarget: null, turnMessageOrder: undefined, deliveredPauseSeq: 0,
     crossChatPause: { orderOf: () => undefined, pauseFor: () => null, noteFor: () => null, noteTurnDispatched: () => {} },
     runningTurnIdByThread: new Map<string, string>(), interruptedTurnIds: new Set(), disownedTurnIds: new Set(),

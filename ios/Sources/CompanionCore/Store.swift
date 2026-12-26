@@ -51,9 +51,9 @@ public struct CompanionState: Sendable {
     /// threads return their full transcript.
     public func visibleTranscript(forThread threadId: String) -> [Message] {
         let all = transcript(forThread: threadId)
-        guard let leafId = bot(forThread: threadId)?.activeLeafId else { return all }
+        guard let leafId = bot(forThread: threadId)?.activeLeafId else { return all.filter(\.isShown) }
         let byId = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { _, newest in newest })
-        guard var current = byId[leafId] else { return all }
+        guard var current = byId[leafId] else { return all.filter(\.isShown) }
         var visible: [Message] = []
         var visited = Set<String>()
         while visited.insert(current.id).inserted {
@@ -61,7 +61,7 @@ public struct CompanionState: Sendable {
             guard let parentId = current.parentId, let parent = byId[parentId] else { break }
             current = parent
         }
-        return visible.reversed()
+        return visible.reversed().filter(\.isShown)
     }
 
     public func bot(_ id: String) -> Bot? {

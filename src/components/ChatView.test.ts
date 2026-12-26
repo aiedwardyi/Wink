@@ -1740,6 +1740,53 @@ describe("agy sign-in notice", () => {
 });
 
 describe("error row Retry", () => {
+  it("never retries an earlier completed request when an alarm hits the plan limit", async () => {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const resetsAt = Date.now() + 60_000;
+    const bot: Bot = {
+      ...botA, modelSelection: { instanceId: "claude", model: "test" }, busy: false, activity: "idle", activeLeafId: "err",
+      messages: [
+        userMsg("ua", "Print a label for the bread."),
+        { id: "done", parentId: "ua", at: 2, role: "bot", kind: "text", text: "One label printed." },
+        { id: "alarm", parentId: "done", at: 3, role: "bot", kind: "routine.run", routineRun: {
+          runId: "run", routineId: "oven", routineName: "Oven", status: "failed", runOn: "maus",
+          instruction: "Check the oven temperature.", error: "usage_limit", usageLimit: { resetsAt, driverKind: "claudeAgent" },
+        } },
+        { id: "err", parentId: "alarm", at: 4, role: "bot", kind: "activity", turnStart: "alarm",
+          tool: { name: "error: Plan spent", ok: false, usageLimit: { resetsAt } } },
+      ],
+    };
+    function Harness() {
+      const { dispatch } = useStore();
+      useEffect(() => {
+        dispatch({ type: "instances", instances: [{ instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude",
+          models: { options: [], default: "test" }, snapshot: { state: "available", billing: "subscription" } }] });
+        dispatch({ type: "connected", value: true });
+        dispatch({ type: "hydrate", bots: [bot], groups: [], sidebarOrder: { sectionOrder: [], itemOrder: {} } });
+      }, [dispatch]);
+      return createElement(ChatView, { bot });
+    }
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(StoreProvider, null, createElement(Harness))));
+      expect(host.textContent).toContain("Check the oven temperature.");
+      expect(host.textContent).toContain("One label printed.");
+      vi.mocked(fetch).mockClear();
+      const retry = [...host.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Retry");
+      if (retry) await act(async () => retry.click());
+      const edits = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/messages/ua/edit"));
+      expect(edits.map(([, init]) => init?.body)).toEqual([]);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
   it.each(["claudeAgent", "codex"])("retains reset and Retry for an untracked %s usage limit", async (driverKind) => {
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
@@ -1784,10 +1831,11 @@ describe("error row Retry", () => {
     }
   });
 
-  it.each([
-    ["a real turn error", "error: the engine stopped", "the engine stopped", true],
-    ["a chat sync notice", "error: This chat also changed on another PC. Both versions were kept.", "This chat was also changed on another PC. Both versions are kept, so nothing is lost.", false],
-  ])("offers Retry on %s: %s", async (_label, name, shown, retry) => {
+  it.each<[string, string, string, boolean, Message[]]>([
+    ["a real turn error", "error: the engine stopped", "the engine stopped", true, []],
+    ["an alarm's own error", "error: the engine stopped", "the engine stopped", false, [{ id: "alarm", parentId: "ua", at: 2, role: "bot", kind: "routine.run",
+      routineRun: { runId: "run", routineId: "oven", routineName: "Oven", status: "failed", startedAt: 2 } }]],
+  ])("offers Retry on %s: %s", async (_label, name, shown, retry, alarm) => {
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
     vi.stubGlobal("ResizeObserver", class {
@@ -1803,7 +1851,8 @@ describe("error row Retry", () => {
       activeLeafId: "err",
       messages: [
         userMsg("ua", "hi"),
-        { id: "err", parentId: "ua", at: 2, role: "bot", kind: "activity", tool: { name, ok: false } },
+        ...alarm,
+        { id: "err", parentId: alarm[0]?.id ?? "ua", at: 2, role: "bot", kind: "activity", turnStart: alarm.length ? "alarm" : "typed", tool: { name, ok: false } },
       ],
     };
     const host = document.createElement("div");

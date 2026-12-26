@@ -56,8 +56,12 @@ afterEach(async () => {
   localStorage.clear();
 });
 
-type Frame = { kind: "hello"; resumed: boolean; cursor: string } | { kind: "message"; threadId: string; message: Message } | { kind: "group"; group: Partial<Group> };
-const frame = (value: Frame) => act(async () => FakeEventSource.last.onmessage?.({ data: JSON.stringify(value), lastEventId: "" }));
+type Frame = { kind: "hello"; resumed: boolean; cursor: string } | { kind: "message"; threadId: string; message: Message; imported?: boolean } | { kind: "message.patch"; threadId: string; message: Message }
+  | { kind: "thread"; threadId: string; activeLeafId: string } | { kind: "group"; group: Partial<Group> };
+const frames = (values: Frame[]) => act(async () => {
+  for (const value of values) FakeEventSource.last.onmessage?.({ data: JSON.stringify(value), lastEventId: "" });
+});
+const frame = (value: Frame) => frames([value]);
 const shown = (text: string) => host.querySelector('[role="log"]')?.textContent?.split(text).length ?? 0;
 const roomPosts = () => vi.mocked(fetch).mock.calls
   .filter(([url]) => String(url) === "/api/groups/g1/messages")
@@ -155,6 +159,67 @@ describe("GroupView sent lines", () => {
     expect(order()).toEqual(["u1", "guest", "h1"]);
   });
 
+  const drawn = () => [...host.querySelectorAll("[data-mid]")].map((el) => el.getAttribute("data-mid"));
+  const answer = (id: string, at: number): Message => ({ id, at, role: "bot", kind: "text", text: id, from: { botId: "b1", name: "Atlas", color: "blue" } });
+  // written on another PC that had only the room's first line yet
+  const asked: Message = { ...line("q1", "asked elsewhere", "s9"), at: 90_600, actedAt: 90_500, sendSeq: 1, sentAfterId: "u1" };
+
+  it("draws another PC's question where the room has it, below the answers that PC had not seen", async () => {
+    await mount(true, [...room.messages, answer("a1", 91_000), answer("a2", 92_000), asked]);
+    expect(drawn()).toEqual(["u1", "a1", "a2", "q1"]);
+  });
+
+  it.each([
+    ["another PC's question", asked],
+    ["a line typed into a long answer", { ...asked, steered: true }],
+  ])("mounts %s when a jump asks for it", async (_, target) => {
+    const rows = [...room.messages, ...Array.from({ length: 199 }, (_, i) => answer(`a${i}`, 91_000 + i))];
+    await mount(true, rows.toSpliced(150, 0, target));
+    await act(async () => store.dispatch({ type: "focusMessage", threadId: "gt", messageId: "q1" }));
+    expect(drawn()).toContain("q1");
+  });
+
+  const linked = Array.from({ length: 400 }, (_, i): Message => ({ ...answer(`r${i}`, 1_000 + i), parentId: i ? `r${i - 1}` : null }));
+  // what sync sends once another PC wrote `count` lines between rows `at` and `at + 1`
+  const late = (at: number, count: number): Frame[] => [
+    ...Array.from({ length: count }, (_, i): Frame => ({ kind: "message", threadId: "gt", imported: true, message: { ...answer(`late${i}`, 1_000 + at), parentId: i ? `late${i - 1}` : `r${at}` } })),
+    { kind: "message.patch", threadId: "gt", message: { ...linked[at + 1]!, parentId: `late${count - 1}` } },
+    { kind: "thread", threadId: "gt", activeLeafId: "r399" },
+  ];
+
+  it.each([["one line", 1], ["a day's lines", 150]])("keeps the rows a reader has open when %s of another PC land above them", async (_, count) => {
+    await mount(true, linked);
+    await act(async () => store.dispatch({ type: "focusMessage", threadId: "gt", messageId: "r100" }));
+    const open = drawn();
+    expect(open).toContain("r100");
+    expect(open).not.toContain("r399");
+    await frames(late(60, count));
+    expect(drawn()).toEqual(open.toSpliced(open.indexOf("r61"), 0, ...Array.from({ length: count }, (_, i) => `late${i}`)));
+  });
+
+  it("draws another PC's line in an open jump, below the line it hangs on", async () => {
+    await mount(true, linked.slice(-40), { hasMore: true });
+    vi.mocked(fetch).mockImplementation(async (url) => String(url).includes("around=r100")
+      ? Response.json({ messages: linked.slice(60, 140), hasMore: true })
+      : new Promise<Response>(() => {}));
+    await act(async () => store.dispatch({ type: "focusMessage", threadId: "gt", messageId: "r100" }));
+    const open = drawn();
+    expect(open).toContain("r100");
+    await frames(late(100, 1));
+    expect(drawn()).toEqual(open.toSpliced(open.indexOf("r101"), 0, "late0"));
+  });
+
+  it("loads the lines above by itself when another PC's change took them along from further up", async () => {
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return this.hasAttribute("data-orbit-transcript") ? 400 : 0; });
+    await mount(true, linked.slice(-40), { hasMore: true });
+    const taken = { ...answer("taken", 1_379), parentId: "r379" };
+    vi.mocked(fetch).mockImplementation(async (url) => String(url).includes("before=r380")
+      ? Response.json({ messages: [...linked.slice(340, 380), taken], hasMore: true })
+      : new Promise<Response>(() => {}));
+    await frames([{ kind: "message.patch", threadId: "gt", message: { ...linked[380]!, parentId: "taken" } }, { kind: "thread", threadId: "gt", activeLeafId: "r399" }]);
+    expect(drawn().slice(-22)).toEqual(["r379", "taken", ...linked.slice(380).map((row) => row.id)]);
+  });
+
   it("draws a line stored before send order where it was stored", async () => {
     // written before lines carried a send order: a sent time, no waited mark
     const earlier = { ...line("g0", "보낸 줄", "s0"), at: 96_000, steered: true, actedAt: 94_000 };
@@ -197,7 +262,7 @@ describe("GroupView sent lines", () => {
     expect(order()).toEqual(["u1", "m1", "g1"]);
   });
 
-  it("keeps every line where it was sent while a member replies, live and after reload", async () => {
+  it.each([["steered into the turn", true], ["saved for a turn of its own", undefined]])("keeps every line %s where it was sent while a member replies, live and after reload", async (_, steered) => {
     await mount();
     const names: Record<string, string> = { u1: "U", s1: "L1", g1: "L1", s2: "L2", g2: "L2", s3: "L3", g3: "L3", m1: "M1", m2: "M2" };
     const order = () => [...host.querySelectorAll("[data-mid]")].map((el) => names[el.getAttribute("data-mid") ?? ""]).filter(Boolean);
@@ -218,7 +283,7 @@ describe("GroupView sent lines", () => {
       return frame({ kind: "message", threadId: "gt", message });
     };
     const member = (id: string, text: string, at: number): Message => ({ id, at, role: "bot", kind: "text", text, from: { botId: "b1", name: "Atlas", color: "blue" } });
-    const mine = (id: string, sendId: string, text: string, at: number): Message => ({ ...line(id, text, sendId), ...roomPosts().find((body) => body.sendId === sendId)!, at, steered: true });
+    const mine = (id: string, sendId: string, text: string, at: number): Message => ({ ...line(id, text, sendId), ...roomPosts().find((body) => body.sendId === sendId)!, at, steered });
 
     await at(100_000, () => send("s1", "이거 이상해"));
     await at(100_600, () => land(member("m1", "답장 1", 100_600)));

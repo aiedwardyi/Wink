@@ -155,7 +155,8 @@ export function ModelPickerControl({
   const followUpRef = useRef(false);
   const queuedReply = useMemo(() => bot.messages.some((message) => message.queued), [bot.messages]);
   followUpRef.current = Boolean(state.pendingQueued?.[bot.threadId]?.length) || queuedReply || Boolean(accepted?.some((send) => send.kind === "sends-next"));
-  const stageRef = useRef<HTMLDivElement>(null);
+  // State, not a ref: each style draws its own stage, and what listens below has to move along with it.
+  const [stage, setStage] = useState<HTMLDivElement | null>(null);
   const touchStartRef = useRef({ x: 0, y: 0, stepped: true });
   const wheelRef = useRef({ at: 0, dir: 0, sum: 0 });
   const [stageWidth, setStageWidth] = useState(0);
@@ -187,7 +188,10 @@ export function ModelPickerControl({
   const modelIndex = Math.max(0, models.findIndex((item) => item.instance === instance && item.cell === cell));
   const efforts = row && cell ? pickerEfforts(row, cell) : [];
   const effortIndex = efforts.findIndex((option) => option.model ? option.model === draft.model : option.effort === draft.effort);
-  const split = Math.ceil(efforts.length / 2);
+  const half = Math.ceil(efforts.length / 2);
+  // Where the whole row has no room, the model stands beside the picked effort, so neither leaves the screen.
+  const narrow = stageWidth > 0 && stageWidth < half * 130 + EFFORT_EDGE_CLEARANCE + 62;
+  const split = narrow && effortIndex >= 0 ? Math.min(Math.max(half, effortIndex), effortIndex + 1) : half;
   const effortPosition = (index: number) => index < split ? index - split : index - split + 1;
   // Level labels live in lib/model-chip so the badge and tooltip localize together.
   const effortLabel = (label: string) => modelEffortLabel(label, t);
@@ -351,8 +355,7 @@ export function ModelPickerControl({
   }, [contained, open, quickView, refreshInstances]);
 
   useEffect(() => {
-    if (!open || quickView) return;
-    const stage = stageRef.current!;
+    if (!open || !stage) return;
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
       event.stopPropagation();
@@ -364,14 +367,13 @@ export function ModelPickerControl({
     };
     stage.addEventListener("wheel", onWheel, { passive: false });
     return () => stage.removeEventListener("wheel", onWheel);
-  }, [open, quickView, rows, state.instances, dialView, chartView]);
+  }, [open, stage, rows, state.instances, dialView, chartView]);
 
   // Touch equivalent of the wheel handler above: the stage isn't a scroll
   // container, so a plain touchmove does nothing. One gesture steps once,
   // on the dominant axis, when it first crosses the threshold.
   useEffect(() => {
-    if (!open || quickView) return;
-    const stage = stageRef.current!;
+    if (!open || !stage) return;
     const THRESHOLD = 40;
     const onTouchStart = (event: TouchEvent) => {
       if (event.touches.length !== 1) return;
@@ -397,11 +399,10 @@ export function ModelPickerControl({
       stage.removeEventListener("touchstart", onTouchStart);
       stage.removeEventListener("touchmove", onTouchMove);
     };
-  }, [open, quickView, rows, state.instances]);
+  }, [open, stage, rows, state.instances]);
 
   useEffect(() => {
-    if (!open || quickView) return;
-    const stage = stageRef.current!;
+    if (!open || !stage) return;
     const resize = () => setStageWidth(stage.getBoundingClientRect().width);
     if (!dialView) resize();
     const observer = dialView ? null : new window.ResizeObserver(([entry]) => {
@@ -414,7 +415,7 @@ export function ModelPickerControl({
       observer?.disconnect();
       document.body.style.overflow = overflow;
     };
-  }, [open, quickView, dialView]);
+  }, [open, stage, dialView]);
 
   // Display-only: the accent dot is engine-driven, so effortless models
   // (wizard bots, muse) still show it; only the effort label stays gated
@@ -575,10 +576,10 @@ export function ModelPickerControl({
         </header>
         <div className={cn("contents", styleOpen && "picker-under-strip")} inert={styleOpen}>
         {/* Releasing the wave canvas while the closing dial is still visible can flash white. */}
-        {dialView ? <ModelDial open={presence.mounted} surface={dialSurface} rows={rows} current={selection} draft={draft} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={stageRef} bindingsId={bindingsId} />
-          : chartView ? <ModelChart rows={rows} draft={draft} current={selection} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={stageRef}>{setup}</ModelChart> : <>
-        <div ref={stageRef} className="model-cross-stage" aria-label={t("engines.models")}>
-          <div className="model-cross-plane" style={planeStyle}>
+        {dialView ? <ModelDial open={presence.mounted} surface={dialSurface} rows={rows} current={selection} draft={draft} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={setStage} bindingsId={bindingsId} />
+          : chartView ? <ModelChart rows={rows} draft={draft} current={selection} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={setStage}>{setup}</ModelChart> : <>
+        <div ref={setStage} className="model-cross-stage" aria-label={t("engines.models")}>
+          <div className="model-cross-plane" data-narrow={narrow || undefined} style={planeStyle}>
             <div className="model-cross-column" style={{ transform: `translateY(calc(${modelIndex} * -1 * var(--picker-y-step)))` }}>
               {models.map((item) => {
                 const selected = item.instance === instance && item.cell === cell;
@@ -630,6 +631,7 @@ export function ModelPickerControl({
                   data-model-tier={option.model}
                   data-picker-effort={option.id}
                   aria-pressed={index === effortIndex}
+                  tabIndex={index === Math.max(effortIndex, 0) ? 0 : -1}
                   style={{ transform: `translateX(calc(${effortPosition(index)} * var(--picker-x-step)))` }}
                   onClick={() => { if (index === effortIndex) save(); else pick(selectPickerEffort(draft, option)); }}
                 >

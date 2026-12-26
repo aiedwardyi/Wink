@@ -14,12 +14,14 @@ import { planPaneDelivery } from "./pane-delivery.ts";
 import { GuestSessions } from "./rooms/guest-sessions.ts";
 import { quickAnswersSinceLastUserTurn } from "./quick-ask.ts";
 import { composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys } from "./replies.ts";
-import { stoppedRepliesSinceLastUserTurn } from "./stopped-reply.ts";
+import { doneForTurn, stoppedRepliesSinceLastUserTurn } from "./stopped-reply.ts";
 import { Store } from "./store.ts";
 import * as taskAsks from "./task-asks.ts";
+import { untaken } from "./task-recovery-flush.ts";
 import type { TaskResumePacket } from "./task-state.ts";
 import * as turns from "./turn-context.ts";
 import { removeTestData } from "./testing/test-home.ts";
+import { wholeChat } from "./testing/whole-chat.ts";
 
 // Run the production turn-text preparation without booting the server.
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -33,7 +35,7 @@ const compile = (result: string, body = source.slice(start, end)) => new Functio
 const prepareTurn = compile("{ turnText, resume }");
 const prepareInputs = compile("{ turnText, resumeFallback, recycled: systemRecycleText() }");
 const stamp = compile('stampShownAsks(threadId, sent, "turn")', source.slice(source.indexOf("function stampShownAsks("), source.indexOf("function saveLandedCloses(")));
-const room = compile("roomContext", source.slice(source.indexOf("  const roomContext = ["), source.indexOf("  const riders = authority")));
+const room = compile("roomContext", source.slice(source.indexOf("  const roomRecord ="), source.indexOf("  const riders = authority")));
 
 const RECORD = "[Wink task record]\nGoal: ship the trim";
 
@@ -77,10 +79,10 @@ function summarizedChat(driverKind = "fake", taskRecord?: Pick<TaskResumePacket,
     const prepared = landed ? { ...ready, compaction: store.activePath(threadId).find((row) => row.id === summary.id)!.compaction } : ready;
     const turn = prepare({
       orderPrompt,
-      ...context, ...turns, ...mail, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, unsettledLines: () => [], priorTaskPacket: null, routineTurn: false, stoppedRepliesSinceLastUserTurn, closedAskNotes, turnStartedByUser: () => typed, composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys, asksNudge: taskAsks.asksNudge, notOwnerChats: () => new Set(), stampShownAsks: () => {}, freshSessionMemory: () => "",
+      ...context, ...turns, ...mail, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, untaken, priorTaskPacket: null, routineTurn: false, doneForTurn, stoppedRepliesSinceLastUserTurn, closedAskNotes, turnStartedByUser: () => typed, composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys, asksNudge: taskAsks.asksNudge, notOwnerChats: () => new Set(), stampShownAsks: () => {}, freshSessionMemory: () => "",
       supportsWorkspaceFiles: () => false, supportsPrivateForumRecall: () => false,
-      store, bot, threadId, task: store.taskByThread(bot.id, threadId)!, instanceId, model, instance,
-      text, userMessage, activeMessages, skipTranscript, prepared,
+      store, chat: wholeChat(store, threadId), bot, threadId, task: store.taskByThread(bot.id, threadId)!, instanceId, model, instance,
+      text, userMessage, activeMessages, skipTranscript, refused: [], prepared,
       latestCompactionId: ready.compactionId ?? null, sessionPrompt: undefined, nativeAt, ownChat: false, chatLost: false, shortened: undefined,
       currentTurnEpoch: () => 1, epoch: 1, ownsSend: () => true, claimMark: 0, foldPeerQueuedSends: () => [],
       ownerHandoff: false, handoffFallback: false,

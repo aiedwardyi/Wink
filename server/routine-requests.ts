@@ -5,6 +5,7 @@ import { z } from "zod";
 import { newId } from "./contracts.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { githubSchedule, githubText } from "./github-schedule.ts";
+import { dayWords, intervalWords } from "./schedule-words.ts";
 import { parseJson, schemaIssue, type JsonObject, type JsonValue } from "./schema.ts";
 import {
   nextOccurrence,
@@ -33,7 +34,6 @@ const WEEKDAY_NUMBER = {
   saturday: 6,
 } as const;
 
-const WEEKDAY_LABEL = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const RFC3339_WITH_OFFSET =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-](\d{2}):(\d{2}))$/i;
 const TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
@@ -52,6 +52,11 @@ const jsonObjectSchema = z.record(z.string(), z.custom<JsonValue>());
 const routineToolScheduleSchema = z.discriminatedUnion("type", [
   githubSchedule,
   z.object({ type: z.literal("once"), at: z.string().max(64) }).strict(),
+  z.object({
+    type: z.literal("interval"),
+    minutes: z.number(),
+    weekdays: z.array(z.string().max(9)).min(1).max(7),
+  }).strict(),
   z.object({
     type: z.literal("weekly"),
     time: z.string().max(5),
@@ -88,6 +93,11 @@ const storedWeekdaysSchema = z.array(z.number().int().min(0).max(6)).min(1).max(
 const storedScheduleSchema = z.discriminatedUnion("type", [
   githubSchedule,
   z.object({ type: z.literal("once"), at: z.number().int().nonnegative() }).strict(),
+  z.object({
+    type: z.literal("interval"),
+    minutes: z.number().int().positive(),
+    weekdays: storedWeekdaysSchema,
+  }).strict(),
   z.object({
     type: z.literal("daily"),
     time: z.string().regex(TIME),
@@ -129,6 +139,7 @@ const routineRequestCardDataSchema = z.object({
   appliedAt: z.number().int().nonnegative().optional(),
   resultId: z.string().min(1).max(128).optional(),
   elsewhere: z.literal(true).optional(),
+  atOnce: z.literal(true).optional(),
 }).strict();
 
 type RoutineToolScheduleInput = z.infer<typeof routineToolScheduleSchema>;
@@ -156,10 +167,13 @@ export interface RoutineRequestMessage {
   card?: RoutineRequestOptionCard;
 }
 
+/** By routine, or by its whole ask for a new one. */
+export type RoutineAsks = Map<string, { ask: string; result: Promise<RoutineProposalResult> }>;
+
 /** Kept narrow so the domain can be tested without constructing the full app store. */
 export interface RoutineRequestStore {
   bot?(id: string): object | null;
-  messagesFor(threadId: string): RoutineRequestMessage[];
+  optionRows(threadId: string): readonly RoutineRequestMessage[];
   appendMessage(
     threadId: string,
     message: {
@@ -194,6 +208,10 @@ export interface RoutineRequestServiceOptions {
 
 export interface ProposeRoutineRequestArgs {
   webhook?: true;
+  /** The person typed the ask in this chat: anything but a deletion is done without a Confirm. */
+  atOnce?: boolean;
+  /** The cards the same line already got in this turn. */
+  asks?: RoutineAsks;
   botId: string;
   threadId: string;
   /** Untrusted model output; normalized by routineProposalSchema in propose(). */
@@ -212,6 +230,7 @@ export interface RoutineProposalResult {
   detail: string;
   nextRunAt: number | null;
   timeZone: string;
+  applied?: true;
 }
 
 interface RoutineCardCopy {
@@ -263,10 +282,10 @@ function runOn(value: RoutineRequestRunOn | undefined): RoutineRequestRunOn {
   return value ?? "maus";
 }
 
-function duration(value: number | undefined): number | undefined {
+function duration(value: number | undefined, field = "durationMinutes"): number | undefined {
   if (value === undefined) return undefined;
   if (!Number.isSafeInteger(value) || value < 1) {
-    throw new RoutineRequestError("durationMinutes must be a whole number of minutes");
+    throw new RoutineRequestError(`${field} must be a whole number of minutes`);
   }
   return value;
 }
@@ -305,7 +324,7 @@ function normalizeSchedule(schedule: RoutineToolScheduleInput, now: number): Rou
     if (at <= now) throw new RoutineRequestError("The scheduled date and time must be in the future");
     return { type: "once", at };
   }
-  if (!TIME.test(schedule.time)) {
+  if (schedule.type === "weekly" && !TIME.test(schedule.time)) {
     throw new RoutineRequestError("Weekly schedule time must use 24-hour HH:MM");
   }
   if (schedule.weekdays.length === 0) throw new RoutineRequestError("Choose at least one weekday");
@@ -316,7 +335,10 @@ function normalizeSchedule(schedule: RoutineToolScheduleInput, now: number): Rou
     if (number === undefined) throw new RoutineRequestError(`Unsupported weekday: ${day}`);
     return number;
   });
-  return { type: "daily", time: schedule.time, weekdays: [...new Set(weekdays)].sort() };
+  const days = [...new Set(weekdays)].sort();
+  if (schedule.type === "weekly") return { type: "daily", time: schedule.time, weekdays: days };
+  duration(schedule.minutes, "The interval");
+  return { type: "interval", minutes: schedule.minutes, weekdays: days };
 }
 
 function normalizeDefinition(input: RoutineToolDefinitionInput, now: number): RoutineRequestDefinition {
@@ -378,9 +400,7 @@ function normalizedOperation(
 }
 
 function asSchedule(schedule: RoutineRequestSchedule): RoutineSchedule {
-  return schedule.type !== "daily"
-    ? { ...schedule }
-    : { type: "daily", time: schedule.time, weekdays: [...schedule.weekdays] };
+  return "weekdays" in schedule ? { ...schedule, weekdays: [...schedule.weekdays] } : { ...schedule };
 }
 
 function nextForOperation(operation: RoutineRequestOperation, manager: RoutineManager, now: number): number | null {
@@ -411,8 +431,8 @@ function formatInstant(at: number, timeZone: string): string {
 function scheduleText(schedule: RoutineRequestSchedule, timeZone: string): string {
   if (schedule.type === "github") return githubText(schedule);
   if (schedule.type === "once") return `${formatInstant(schedule.at, timeZone)} (${timeZone})`;
-  const days = schedule.weekdays.map((day) => WEEKDAY_LABEL[day]).join(", ");
-  return `${days} at ${schedule.time} (${timeZone})`;
+  if (schedule.type === "interval") return intervalWords(schedule.minutes, schedule.weekdays);
+  return `${dayWords(schedule.weekdays)} at ${schedule.time} (${timeZone})`;
 }
 
 /** The first lines of a card's text. They name the schedule in the time zone of the PC that made the card. */
@@ -443,7 +463,7 @@ function cardCopy(
   const definition = effectiveDefinition(operation, manager);
   const actionCopy = ACTION_COPY[operation.action];
   const actionLabel = actionCopy.title;
-  const name = redactSecretsInText(definition?.name ?? "routine");
+  const name = redactSecretsInText(definition?.name ?? "alarm");
   const title = `${actionLabel} “${name}”?`;
   if (!definition) {
     return {
@@ -464,11 +484,11 @@ function cardCopy(
   const nextDescription = nextRunAt !== null
     ? formatInstant(nextRunAt, timeZone)
     : remainsPaused
-      ? "None — this routine remains paused"
+      ? "None — this alarm remains paused"
       : operation.action === "pause"
-        ? "None — this routine will be paused"
+        ? "None — this alarm will be paused"
         : operation.action === "delete"
-          ? "None — this routine will be deleted"
+          ? "None — this alarm will be deleted"
           : definition.schedule.type === "github" ? "On the next matching event" : "None";
   const status = remainsPaused ? " · Remains paused" : "";
   // Existing routines may predate nested-card redaction. The approval still
@@ -637,6 +657,18 @@ export class RoutineRequestService {
       throw new RoutineRequestError(schemaIssue(parsedProposal.error, "Invalid routine proposal"));
     }
     const operation = normalizedOperation(this.routines, parsedProposal.data, at);
+    // the first card's own change moves a routine's updatedAt
+    const ask = JSON.stringify({ ...operation, expectedUpdatedAt: undefined });
+    const key = operation.action === "create" ? ask : operation.routineId;
+    const earlier = args.asks?.get(key);
+    if (earlier?.ask === ask) return earlier.result;
+    const result = this.card(args, botId, threadId, operation);
+    args.asks?.set(key, { ask, result });
+    result.catch(() => args.asks?.delete(key));
+    return result;
+  }
+
+  private async card(args: ProposeRoutineRequestArgs, botId: string, threadId: string, operation: RoutineRequestOperation): Promise<RoutineProposalResult> {
     // The guest's turn may end before the host confirms the card.
     const requestedBy = operation.action === "create" ? this.roomRequesters?.(botId, threadId) : undefined;
     await this.requireCloudReadiness(operation);
@@ -679,6 +711,8 @@ export class RoutineRequestService {
       throw new RoutineRequestError(persistence.error, persistence.status);
     }
     const message = this.store.appendMessage(threadId, messageInput);
+    const applied = args.atOnce && operation.action !== "delete" && !requestedBy?.length
+      && this.resolve({ botId, threadId, requestId, behavior: "allow", atOnce: true }).state === "applied";
     return {
       requestId,
       messageId: message.id,
@@ -687,6 +721,7 @@ export class RoutineRequestService {
       detail: copy.detail,
       nextRunAt: copy.nextRunAt,
       timeZone,
+      ...(applied && { applied: true }),
     };
   }
 
@@ -718,9 +753,10 @@ export class RoutineRequestService {
     threadId: string;
     requestId: string;
     behavior: string | undefined;
+    atOnce?: true;
   }): ResolveRoutineRequestResult {
     const message = this.store
-      .messagesFor(args.threadId)
+      .optionRows(args.threadId)
       .find((candidate) => candidate.card?.requestId === args.requestId && candidate.card.routineRequest);
     const card = message?.card;
     const rawPayload = card?.routineRequest;
@@ -821,7 +857,7 @@ export class RoutineRequestService {
   }
 
   private settleApplied(
-    { botId, threadId }: { botId: string; threadId: string },
+    { botId, threadId, atOnce }: { botId: string; threadId: string; atOnce?: true },
     messageId: string,
     card: RoutineRequestOptionCard,
     payload: RoutineRequestCardData,
@@ -833,9 +869,13 @@ export class RoutineRequestService {
       appliedAt,
       resultId,
       ...(botId !== payload.botId && { elsewhere: true }),
+      ...(atOnce && { atOnce }),
     };
+    // The card was written at the ask; an interval counts from the Confirm.
+    const next = payload.operation.action === "run_now" ? appliedAt : existingRoutine(this.routines, resultId)?.nextRunAt;
+    const subtitle = next ? card.subtitle.replace(/^Next run: .*$/m, `Next run: ${formatInstant(next, this.timeZone())}`) : card.subtitle;
     const settled = this.store.patchMessage(threadId, messageId, {
-      card: { ...card, answered: "allow", held: undefined, routineRequest: applied },
+      card: { ...card, subtitle, answered: "allow", held: undefined, routineRequest: applied },
     });
     if (!settled) throw new RoutineRequestError("This routine confirmation card is no longer available", 409);
     this.forgetSettledReceipt(payload, messageId);

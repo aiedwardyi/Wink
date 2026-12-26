@@ -8,7 +8,7 @@ export function uploadedFile(id: string, result: UploadDone, uploadId?: string, 
   const file = fileAttachment(result.name, result.path, result.size, result.type);
   file.id = id;
   file.uploadId = uploadId;
-  if (result.preview) file.preview = result.preview;
+  if (result.preview) file[picture ? "copy" : "preview"] = result.preview;
   return file;
 }
 
@@ -21,7 +21,7 @@ export async function uploadPicture(file: File, signal?: AbortSignal) {
 export const sendPicture = (file: File, chip: UploadAttachment): UploadJob["send"] => chip.document ? async (signal) => {
   const saved = await uploadAttachmentFile(file, true, signal);
   return { path: saved.path, name: saved.name ?? attachmentBasename(file.name), size: saved.bytes, type: file.type };
-} : chip.picture ? async (signal) => {
+} : chip.picture && !chip.shrink ? async (signal) => {
   const saved = await uploadPicture(file, signal);
   return { path: saved.path, name: file.name || "pasted image", size: saved.bytes, type: saved.mime };
 } : undefined;

@@ -36,7 +36,7 @@ it.each([
   });
   try {
     const text = "Remember the staging settings\n" + suffix;
-    const pasted = paste ? parsePasted(pasteSpans(text, [suffix]), text) : undefined;
+    const pasted = paste ? parsePasted(pasteSpans(text, [suffix]), text, false) : undefined;
     if (paste) expect(pasted).toEqual([[text.indexOf(suffix), text.length]]);
     store.appendMessage(bot.threadId, { role: "user", kind: "text", text, pasted });
     store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "Received." });
@@ -72,7 +72,7 @@ it.each([table, noOuter, table.replace("DB pass", "DBPASS")])(
     });
     try {
       const text = "Check these staging settings\n" + paste;
-      const pasted = parsePasted(pasteSpans(text, [paste]), text);
+      const pasted = parsePasted(pasteSpans(text, [paste]), text, false);
       expect(pasted).toEqual([[text.indexOf(paste), text.length]]);
       store.appendMessage(bot.threadId, { role: "user", kind: "text", text, pasted });
       store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "Received." });

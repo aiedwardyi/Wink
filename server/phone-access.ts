@@ -38,8 +38,9 @@ import type { PhoneRelay, PhoneRelayConfig, PhoneRelayEnrollOptions, PhoneRelayO
 import { frontDoorHost, relayMode } from "./phone-relay/mode.ts";
 import { createSyncRelay } from "./phone-relay/live-sync.ts";
 import { relayDir } from "./phone-relay/store.ts";
-import { isRelayRequest } from "./phone-relay/via.ts";
+import { isRelayRequest, keepRelayPlace } from "./phone-relay/via.ts";
 import { parseJson } from "./schema.ts";
+import { visitorCard } from "./visitor-card.ts";
 import { removePhonePushSubscriptions, removeSignedOutPushSubscriptions } from "./web-push.ts";
 
 const MINUTE_MS = 60_000;
@@ -48,6 +49,8 @@ const OPEN_CODE_REFRESH_MS = 24 * 60 * MINUTE_MS;
 const OPEN_CODE_FILE = "open-code.json";
 const openCodeSchema = z.object({ code: z.string().regex(ROOM_CODE_RE), exp: z.number(), host: z.string() });
 const MAX_BODY_BYTES = 4096;
+/** Somebody outside the team writes into what this page shows, so nothing on it runs or loads but its own files. */
+const GUEST_PAGE_POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'";
 /** Room for a Google ID token, which runs to a few KB. */
 const GOOGLE_BODY_BYTES = 16 * 1024;
 /** States in which this PC holds a ticket for its relay host. */
@@ -122,6 +125,8 @@ export interface PhoneAccessOptions {
   onPoked?(): void;
   /** A phone of the Tailscale link was removed. */
   onTailnetRemoved?(): void;
+  /** A phone was signed out or removed. */
+  onCut?(): void;
 }
 
 /** This PC's Google sign-in, as phone sign-in needs it. */
@@ -476,7 +481,10 @@ export class PhoneAccess {
         send(res, 200, { ok: true });
         return HANDLED;
       case "pair-page":
-        this.pairPage(res);
+        this.openPage(res, "pair.html");
+        return HANDLED;
+      case "guest-page":
+        this.openPage(res, "guest.html", { "content-security-policy": GUEST_PAGE_POLICY, "x-robots-tag": "noindex" }, (page) => visitorCard(page, req.headers));
         return HANDLED;
       case "pair":
         await this.pair(req, res);
@@ -548,6 +556,7 @@ export class PhoneAccess {
     const auth = token ? this.phones.authenticate(token) : null;
     if (!token || !auth) return null;
     this.track(auth.phone.id, req.socket);
+    keepRelayPlace(res);
     if (auth.refreshCookie) res.setHeader("set-cookie", phoneSetCookie(token));
     return auth.phone;
   }
@@ -604,6 +613,7 @@ export class PhoneAccess {
   /** Ends a phone everywhere it is open. `answering` is the socket still owed a reply. */
   private cut(id: string, answering?: Duplex, tailnet = false): void {
     this.google?.dropPhone(id);
+    this.options.onCut?.();
     for (const socket of this.sockets.get(id) ?? []) if (socket !== answering) socket.destroy();
     this.sockets.delete(id);
     try {
@@ -630,11 +640,12 @@ export class PhoneAccess {
     });
   }
 
-  private pairPage(res: ServerResponse): void {
-    let page: Buffer;
+  /** A page anyone may open, whoever they are. */
+  private openPage(res: ServerResponse, name: "pair.html" | "guest.html", headers: Record<string, string> = {}, words = (page: string) => page): void {
+    let page: string;
     try {
       if (!this.options.staticDir) throw new Error("no UI");
-      page = readFileSync(join(this.options.staticDir, "pair.html"));
+      page = words(readFileSync(join(this.options.staticDir, name), "utf8"));
     } catch {
       return send(res, 404, { error: "not found" });
     }
@@ -644,6 +655,7 @@ export class PhoneAccess {
       "referrer-policy": "no-referrer",
       "x-frame-options": "DENY",
       "x-content-type-options": "nosniff",
+      ...headers,
     });
     res.end(page);
   }

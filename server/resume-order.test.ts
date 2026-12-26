@@ -134,20 +134,21 @@ describe("terminal_send resume ordering", () => {
     expect(f.stateNow()).toBe("working");
   });
 
-  // The bridge answers the Enter write 50 ms late; the worker may report meanwhile.
-  async function lateEnter(f: ReturnType<typeof fixture>, reports: boolean) {
+  // The line waits 50 ms for its Enter and the bridge answers 50 ms after that; the worker may report meanwhile.
+  async function lateEnter(f: ReturnType<typeof fixture>, reportsAt?: number) {
     let note: Promise<unknown> = Promise.resolve();
     const fetchImpl: typeof fetch = async (url, init) => {
       if (String(url).endsWith("/launch-note")) {
         note = f.commit(async () => Response.json(f.snapshot), true, JSON.parse(String(init?.body)).submittedAgo);
         return Response.json(await note);
       }
-      if (init?.method === "POST" && JSON.parse(String(init.body)).text === "\r") {
+      if (init?.method !== "POST") return Response.json(f.snapshot);
+      expect(JSON.parse(String(init.body))).toMatchObject({ text: "echo ok", enter: true });
+      for (const at of [25, 50, 75, 100]) {
         await new Promise((resolve) => setTimeout(resolve, 25));
-        if (reports) f.report("DONE A branch=x sha=z dirty=no");
-        await new Promise((resolve) => setTimeout(resolve, 25));
+        if (at === reportsAt) f.report("DONE A branch=x sha=z dirty=no");
       }
-      return Response.json(f.snapshot);
+      return Response.json({ ...f.snapshot, untilEnter: 50 });
     };
     vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
     try {
@@ -164,14 +165,21 @@ describe("terminal_send resume ordering", () => {
 
   it("stays done when the follow-up reports during the Enter write", async () => {
     const f = fixture();
-    expect(await lateEnter(f, true)).toEqual({ skipped: true });
+    expect(await lateEnter(f, 75)).toEqual({ skipped: true });
     expect(f.resumes()).toEqual([]);
     expect(f.stateNow()).toBe("done");
   });
 
+  it("shows working when the line before it reports while the follow-up waits for its Enter", async () => {
+    const f = fixture();
+    expect(await lateEnter(f, 25)).toMatchObject({ messageId: expect.any(String) });
+    expect(f.resumes()).toHaveLength(1);
+    expect(f.stateNow()).toBe("working");
+  });
+
   it("shows working through a slow Enter write when the follow-up has not reported", async () => {
     const f = fixture();
-    expect(await lateEnter(f, false)).toMatchObject({ messageId: expect.any(String) });
+    expect(await lateEnter(f)).toMatchObject({ messageId: expect.any(String) });
     expect(f.resumes()).toHaveLength(1);
     expect(f.stateNow()).toBe("working");
   });

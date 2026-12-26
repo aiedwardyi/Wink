@@ -172,10 +172,12 @@ describe("waiting sends across restart", () => {
     const bot = store.createBot();
     const sendId = identity === "sendId" ? "restart-send-000003" : undefined;
     const receipt = queue.queueSteeredMessage(bot.id, bot.threadId, "already saved", { after: true, sendId });
-    store.appendMessage(bot.threadId, {
+    const row = store.appendMessage(bot.threadId, {
       role: "user", kind: "text", text: "already saved",
       ...(identity === "sendId" ? { sendId } : { queueId: receipt.id }),
     });
+    const { seedTaskResumePacket } = await import("./task-state-fold.ts");
+    store.writeTaskPacket(seedTaskResumePacket({ botId: bot.id, threadId: bot.threadId, text: "already saved", messageId: row.id, now: 1, turnsAtWrite: 0 }));
     const restarted = await boot();
     expect(restarted.queue._queuedCount(bot.threadId)).toBe(0);
     expect(savedQueue()).toEqual([]);

@@ -8,7 +8,7 @@ import { joinedRoomIdOf } from "./team-rooms";
 import { trackScreen } from "./usage-stats";
 import { isVoiceLine } from "../../shared/live-call";
 
-export { elsewhereOf, elsewhereSrc, linkedFileSrc, localLinks, showKind, showName, type ShowKind } from "./chat-media";
+export { elsewhereOf, elsewhereSrc, linkedFileSrc, localLinks, rowOf, showKind, showName, type ShowKind } from "./chat-media";
 
 export type PaneKind = ShowKind | "text" | "folder";
 
@@ -25,38 +25,42 @@ const folderSchema = z.object({
   more: z.number(),
 });
 
+const silentSchema = z.object({ silent: z.literal(true) });
+
 export type FolderListing = z.infer<typeof folderSchema>;
 
 const listed = new Map<string, FolderListing>();
 const folderViews = new Map<string, (listing: FolderListing) => void>();
 
-/** A linked folder's files from this PC's server, or null when it won't list them; `deviceId` asks that PC instead. */
-export async function linkedFolder(threadId: string, path: string, deviceId?: string | null): Promise<FolderListing | null> {
-  const res = await fetch(`/api/threads/${encodeURIComponent(threadId)}/linked-folder?path=${encodeURIComponent(path)}${deviceId ? `&elsewhere=${encodeURIComponent(deviceId)}` : ""}`).catch(() => null);
-  const body = res?.ok ? folderSchema.safeParse(await res.json().catch(() => null)) : null;
-  return body?.success ? body.data : null;
+/** A linked folder's files from this PC's server: null when it won't list them, undefined when nothing answered; `deviceId` asks that PC instead. */
+export async function linkedFolder(threadId: string, path: string, deviceId?: string | null, row?: string): Promise<FolderListing | null | undefined> {
+  const res = await fetch(`/api/threads/${encodeURIComponent(threadId)}/linked-folder?path=${encodeURIComponent(path)}${row ? `&row=${encodeURIComponent(row)}` : ""}${deviceId ? `&elsewhere=${encodeURIComponent(deviceId)}` : ""}`).catch(() => null);
+  const body: unknown = await res?.json().catch(() => null);
+  if (!res || silentSchema.safeParse(body).success) return undefined;
+  return (res.ok && folderSchema.safeParse(body).data) || null;
 }
 
 /** Shows a folder its link just listed, so the pane draws that listing without asking again. */
 export function showFolder(threadId: string, path: string, listing: FolderListing, src?: string) {
-  const key = `${threadId}\n${path}`;
+  const item: ShowItem = src ? { threadId, path, kind: "folder", src } : { threadId, path, kind: "folder" };
+  const key = viewKey(item);
   const view = folderViews.get(key);
   if (view) view(listing);
   else listed.set(key, listing);
-  showItem(src ? { threadId, path, kind: "folder", src } : { threadId, path, kind: "folder" });
+  showItem(item);
 }
 
 /** An open folder takes each listing its link hands over, since showItem keeps the same item as it is. */
-export function watchFolder(threadId: string, path: string, take: (listing: FolderListing) => void): () => void {
-  const key = `${threadId}\n${path}`;
+export function watchFolder(item: ShowItem, take: (listing: FolderListing) => void): () => void {
+  const key = viewKey(item);
   folderViews.set(key, take);
   return () => {
     if (folderViews.get(key) === take) folderViews.delete(key);
   };
 }
 
-export function takeFolder(threadId: string, path: string): FolderListing | null {
-  const key = `${threadId}\n${path}`;
+export function takeFolder(item: ShowItem): FolderListing | null {
+  const key = viewKey(item);
   const listing = listed.get(key) ?? null;
   listed.delete(key);
   return listing;
@@ -78,8 +82,20 @@ let workerFocus: { threadId: string; workerId?: string; seq: number } | null = n
 let workerFocusSeq = 0;
 const last = new Map<string, ShowItem>();
 const listeners = new Set<() => void>();
-const emit = () => { for (const listener of listeners) listener(); };
+let turn = 0;
+const emit = () => { turn++; for (const listener of listeners) listener(); };
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
+
+let front = "";
+/** App names the chat on screen and what lies over it. The pane is left out: it can open or shut by itself, and `turn` tells when the person did it. */
+export const setFront = (layers: string[]) => { front = layers.filter((layer) => layer !== "pane").join(); };
+
+/** Takes the turn for a tap whose answer comes later. The check it returns stays true while the person is still there: nothing tapped, opened or shut since, no other chat, nothing laid over this one. */
+export function takeTurn(): () => boolean {
+  const mine = ++turn;
+  const at = front;
+  return () => turn === mine && front === at;
+}
 
 export const PANE_TAB_KEY = "omb-pane-tab";
 const fileTab = z.object({ threadId: z.string(), path: z.string(), kind: z.enum(["image", "pdf", "page", "text", "folder"]), src: z.string().optional() });
@@ -411,6 +427,8 @@ export function endPaneHop(hop: PaneHop) {
 
 export function closeShow() {
   parked = null;
+  // App shuts the pane at each chat switch, also one that is shut already.
+  turn++;
   if (!showing && !media && !checking && !mapping && !working && !timeline && !tools && !terminal && !folders && !groupTab) return;
   showing = null;
   media = null;
@@ -740,7 +758,13 @@ export function useAutoShow(threadId: string | undefined, messages: readonly Mes
       probe.current?.abort();
       const { signal } = probe.current = new AbortController();
       fetch(linkedFileSrc(item.threadId, item.path), { headers: { Range: "bytes=0-0" }, signal })
-        .then((res) => { if (!signal.aborted && (res.ok || res.status === 416)) openItem(item); }, () => {});
+        .then((res) => {
+          if (signal.aborted || !(res.ok || res.status === 416)) return;
+          // Nobody tapped, so a tap still waiting for its answer keeps its turn.
+          const kept = turn;
+          openItem(item);
+          turn = kept;
+        }, () => {});
     }
   }, [threadId, messages, shown, free, onMedia, onMap, onWorkers, onTimeline, onTerminal, onFolders]);
 }

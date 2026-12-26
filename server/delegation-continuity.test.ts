@@ -8,6 +8,7 @@ import { loadDelegationReceipts } from "./delegation-ledger.ts";
 import { _resetPending, finishDelegatedTurn, queueDelegation, recordDelegationReceipt } from "./delegations.ts";
 import { createInternalRoutes } from "./internal-routes.ts";
 import { markMailRead } from "./mail.ts";
+import { messageDatabase } from "./message-db.ts";
 import { Store, type Message } from "./store.ts";
 import { turnRegistry } from "./turn-registry.ts";
 
@@ -78,6 +79,15 @@ it("carries two delegation ids and bounded reply gists without changing other ro
   expect(carried.map((row) => ({ ...row, text: row.text.replace(/ \(task [^\n]*?\)/g, "") }))).toEqual(plain);
   expect(added).toBeGreaterThan(0);
   expect(added).toBeLessThan(500);
+});
+
+it("knows a reply was read before the lines had keys, with its chat not loaded", async () => {
+  const { id } = delegate("All green");
+  store.flushSaves();
+  messageDatabase().exec(`DELETE FROM row_keys; INSERT INTO row_keys_since VALUES (${Date.now() + 1})`);
+  store = new Store(() => ({ instanceId: "claude", model: "fake" }));
+  expect((await check(id)).body).toMatchObject({ status: "done", result: "already in your context" });
+  expect(store.loaded(bot.threadId)).toBe(false);
 });
 
 it("keeps a queued id when tool detail capture is disabled", async () => {

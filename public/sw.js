@@ -108,12 +108,9 @@ async function face(request) {
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();
-  event.waitUntil(
-    Promise.all([
-      RELAY_ORIGIN && caches.open(OFFLINE_CACHE).then((cache) => cache.add(new Request(OFFLINE_URL, { cache: "reload" }))),
-      fetch(SHELL_URL, { cache: "no-store" }).then(keepShell, () => {}),
-    ]),
-  );
+  // Not waited for: push cannot turn on before the install ends, and every page load saves the page again.
+  fetch(SHELL_URL, { cache: "no-store" }).then(keepShell, () => {});
+  if (RELAY_ORIGIN) event.waitUntil(caches.open(OFFLINE_CACHE).then((cache) => cache.add(new Request(OFFLINE_URL, { cache: "reload" }))));
 });
 
 self.addEventListener("activate", (event) => {
@@ -128,7 +125,7 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return;
+  if (url.origin !== self.location.origin || url.pathname === "/guest") return;
   const app = url.pathname === SHELL_URL;
   if (request.mode === "navigate") {
     if (app || RELAY_ORIGIN) event.respondWith(navigate(event, app));

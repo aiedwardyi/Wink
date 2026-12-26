@@ -1,7 +1,5 @@
 import "@/components/ProfileFields.test-dom.ts";
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { dirname, resolve } from "node:path";
 import { act, createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -15,8 +13,10 @@ import { ProviderMark } from "./ProviderIcons";
 import { applyLocale } from "@/lib/i18n";
 import { PHONE_SHEET_MAX, SWIPE_MOTION_MS } from "@/lib/phone-swipe";
 import { contrast, hex } from "@/lib/terminal-appearance";
-import { WORKER_STATUS, WorkerChip, WorkerPage, WorkerRow, listedFor, useSharedWorkers, useShareWorkers, useWorkerRows, type ShownRun, type WorkerSource } from "./WorkerRows";
+import { PeoplePage, WORKER_STATUS, WorkerChip, WorkerPage, WorkerRow, listedFor, useSharedWorkers, useShareWorkers, useWorkerRows, type PeopleRoster, type ShownRun, type WorkerSource } from "./WorkerRows";
 import { MediaViewer } from "./MediaViewer";
+import { activeMemberWorkers } from "./MemberWorkers";
+import { paint, PLAYWRIGHT } from "./paint.test-dom";
 import { hostRoomBase, joinedRoomBase, roomPictureUrl } from "@/lib/team-rooms";
 
 // round 1's crest read the whole store; this stand-in keeps the render count honest against it
@@ -403,46 +403,156 @@ describe("WorkerPage", () => {
     await unmount();
   });
 
-  const PLAYWRIGHT = process.env.PLAYWRIGHT;
   it.skipIf(!PLAYWRIGHT)("keeps same-prefix names distinct on phones and a short model visible beside a long name", async () => {
     const astra = (nick: string, id: string): ShownRun => ({ run: { ...run(`${nick} | GPT-6.2 Astra | high`), id, nick, sessionId: id, at: 1 }, state: "working" });
     const shortModel: ShownRun = { run: { ...run("ARGON-RELEASE-CANDIDATE-VALIDATION-WORKER-02 | o3 | high"), id: "s-3", sessionId: "s-3" }, state: "working" };
     const { host, unmount } = await page([astra("ARGON-TEST-LANE1", "s-1"), astra("ARGON-TEST-LANE2", "s-2"), shortModel]);
-    const html = host.innerHTML;
+    const tab = await paint(`<div class="show-pane" style="display: flex; max-width: 500px">${host.innerHTML}</div>`);
     await unmount();
-    const require = createRequire(import.meta.url);
-    const { compile } = await import("tailwindcss");
-    const sheet = (path: string) => ({ path, base: dirname(path), content: readFileSync(path, "utf8") });
-    const compiler = await compile(["styles.css", "components/VerifyWatch.css", "components/ShowPane.css", "components/PaneTray.css"].map((css) => `@import "./src/${css}";`).join("\n"), {
-      base: process.cwd(),
-      loadStylesheet: async (id, base) => sheet(id === "tailwindcss" ? resolve(dirname(require.resolve("tailwindcss")), "../index.css") : resolve(base, id)),
-    });
-    const css = compiler.build([...html.matchAll(/class="([^"]*)"/g)].flatMap(([, names]) => names!.split(" ")));
-    const { chromium } = require(PLAYWRIGHT!);
-    const browser = await chromium.launch({ headless: true, args: ["--mute-audio"] });
-    try {
-      const tab = await browser.newPage();
-      // The app's fonts load from /fonts, so the names measure as they do in the app.
-      await tab.route("http://wink.test/**", (route: { request(): { url(): string }; fulfill(response: { contentType?: string; body?: string; path?: string }): Promise<void> }) => {
-        const path = new URL(route.request().url()).pathname;
-        return route.fulfill(path === "/" ? { contentType: "text/html", body: `<html data-skin="samurai-ink"><style>${css}</style><body style="margin: 0"><div class="show-pane" style="display: flex; max-width: 500px">${html}</div></body></html>` } : { path: `public${path}` });
+    const widths = [360, 375, 390, 1440];
+    const models = [];
+    for (const width of widths) {
+      await tab.setViewportSize({ width, height: 800 });
+      await tab.goto("http://wink.test/");
+      await tab.evaluate(() => document.fonts.ready);
+      const whole = await tab.$$eval(".show-workers li span.min-w-0 > span:first-child", (nicks: HTMLElement[]) => nicks.slice(0, 2).map((nick) => nick.scrollWidth <= nick.clientWidth));
+      expect({ width, whole }).toEqual({ width, whole: [true, true] });
+      const model = await tab.$eval(".show-workers li:last-child span.min-w-0 > span:nth-child(2)", (element: HTMLElement) => ({
+        text: element.textContent,
+        whole: element.clientWidth > 0 && element.scrollWidth <= element.clientWidth,
+      }));
+      models.push({ width, ...model });
+    }
+    expect(models).toEqual(widths.map((width) => ({ width, text: "o3", whole: true })));
+  });
+
+  const HELPERS = [["DREAM-NEXT-B-357 | Sonnet 5.6 | high", "Office West", true], ["DREAM-NEXT-B-357 | Sonnet 5.6 | high", "Office East", true], ["Review | GPT-6.3 Astra | high", "Office West", true], ["Review | GPT-6.3 Astra | high", "Office East", true], ["KIT | Opus 5.6 | max", "Gaming-Laptop", false]] as const;
+  /** The PC of every row in both lists, top to bottom. */
+  const PCS = [...HELPERS.map(([, pc]) => pc), "Studio PC", ...HELPERS.map(([, pc]) => pc)];
+  /** Window and list: the whole window on a phone, else the pane beside the chat. */
+  const WIDTHS = [[320, 320], [360, 360], [390, 390], [400, 400], [768, 380], [1440, 500], [1440, 586]] as const;
+  /** The same helpers in a bot's list and under their bot in a group, where one more is still to start. */
+  const bothLists = (named: boolean) => {
+    const runs = HELPERS.map(([label, pc, remote], i): ShownRun => ({ run: { ...run(label), id: `s-${i}`, sessionId: `s-${i}`, botId: "scout", remote, pc: named ? pc : undefined }, state: "working" }));
+    const source: WorkerSource = { name: "Crew", runs, livePanes: new Set(["s-4"]), onOpenTerminalPane() {} };
+    const helpers = [{ id: "helper:deploy-check", botId: "scout", bot: "Scout", pc: named ? "Studio PC" : null, state: "queued" as const, since: 1 }];
+    const roster: PeopleRoster = { name: "Crew", bots: [], people: [{ id: "host", name: "Sam", kind: "you", here: true, bots: [{ id: "scout", name: "Scout", owner: "host", avatar: { name: "Scout", color: "blue" }, status: "idle", isLead: false }] }] };
+    return [createElement(WorkerPage, { source, maximized: false, onClose() {} }), createElement(PeoplePage, { roster, workers: activeMemberWorkers({ ...source, helpers }), maximized: false })]
+      .map((list) => `<div class="show-pane" style="display: flex">${renderToStaticMarkup(list)}</div>`).join("");
+  };
+  const paintLists = async (options = {}) => {
+    const tab = await paint(bothLists(true) + bothLists(false), { reducedMotion: "reduce", ...options });
+    /** Each list's helper rows: where all but the PC stands, and the PC's name with whatever keeps it from being read. */
+    const read = (): Promise<{ still: number[][]; pc: string | null }[][]> => tab.evaluate(() => [...document.querySelectorAll(".show-workers")].map((list) => {
+      type Box = Pick<DOMRect, "left" | "right" | "top" | "bottom">;
+      const from = list.getBoundingClientRect();
+      const place = ({ left, right, top, bottom }: Box) => [left - from.left, right - from.left, top - from.top, bottom - from.top].map((n) => Math.round(n * 10) / 10);
+      const pen = document.createElement("canvas").getContext("2d")!;
+      /** The letters themselves, without the empty rim of their line. */
+      const ink = (el: Element): Box => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const [text, box, { fontWeight, fontSize, fontFamily }] = [range.getBoundingClientRect(), el.getBoundingClientRect(), getComputedStyle(el)];
+        // A small size is measured in whole pixels, so take it a hundred times as large. The line letters stand on is painted on a whole pixel.
+        pen.font = `${fontWeight} ${parseFloat(fontSize) * 100}px ${fontFamily}`;
+        const letters = pen.measureText(el.textContent!);
+        const line = Math.round(text.top + Math.round(letters.fontBoundingBoxAscent / 100));
+        return { left: text.left, right: Math.min(text.right, box.right), top: line - letters.actualBoundingBoxAscent / 100, bottom: line + letters.actualBoundingBoxDescent / 100 };
+      };
+      return [...list.querySelectorAll("li:not([data-room-bot]):has(> * > [data-worker-state])")].map((li) => {
+        const row = li.firstElementChild!;
+        const words = [...row.querySelectorAll("span")].filter((el) => el.firstChild?.nodeType === Node.TEXT_NODE);
+        const pc = words.find((el) => el.matches("[data-job-pc]"));
+        const [name, ...model] = words.filter((el) => el !== pc);
+        const [frame, icon, status] = [row, row.firstElementChild!, row.querySelector("[data-worker-state]")!].map((el) => el.getBoundingClientRect());
+        let shown: string | null = null;
+        if (pc && Number(getComputedStyle(pc).opacity)) {
+          const at = ink(pc);
+          const line = [icon!, ink(name!), ...model.map(ink), status!];
+          const room = Math.max(...line.slice(2).map((part, i) => part.left - line[i + 1]!.right));
+          const { outlineStyle, outlineOffset } = getComputedStyle(row);
+          const ring = outlineStyle === "none" ? 0 : Math.max(0, -parseFloat(outlineOffset));
+          // less than a pixel is only a letter's soft edge
+          const past = (n: number) => n > 1;
+          const faults = {
+            cut: pc.scrollWidth > pc.clientWidth,
+            "on another part": line.some((part) => [at.right - part.left, part.right - at.left, at.bottom - part.top, part.bottom - at.top].every(past)),
+            "on the row's edge": [frame!.top + ring - at.top, at.bottom - frame!.bottom + ring].some(past),
+            "not beside the name": at.left < line[1]!.right && room > at.right - at.left + 24,
+          };
+          shown = [pc.textContent, ...Object.entries(faults).flatMap(([fault, is]) => is ? [fault] : [])].join(", ");
+        }
+        return { still: [frame!, icon!, ink(name!), ...model.map((el) => el.getBoundingClientRect()), status!].map(place), pc: shown };
       });
-      const widths = [360, 375, 390, 1440];
-      const models = [];
-      for (const width of widths) {
-        await tab.setViewportSize({ width, height: 800 });
-        await tab.goto("http://wink.test/");
-        await tab.evaluate(() => document.fonts.ready);
-        const whole = await tab.$$eval(".show-workers li span.min-w-0 > span:first-child", (nicks: HTMLElement[]) => nicks.slice(0, 2).map((nick) => nick.scrollWidth <= nick.clientWidth));
-        expect({ width, whole }).toEqual({ width, whole: [true, true] });
-        const model = await tab.$eval(".show-workers li:last-child span.min-w-0 > span:nth-child(2)", (element: HTMLElement) => ({
-          text: element.textContent,
-          whole: element.clientWidth > 0 && element.scrollWidth <= element.clientWidth,
-        }));
-        models.push({ width, ...model });
+    }));
+    /** Opens the lists anew at a width and reads them at rest, where a PC takes no room and shows nothing. */
+    const open = async ([width, list]: readonly [number, number]) => {
+      await tab.setViewportSize({ width, height: 1600 });
+      await tab.goto("http://wink.test/");
+      await tab.evaluate(async (px: number) => {
+        await document.fonts.ready;
+        for (const pane of document.querySelectorAll<HTMLElement>(".show-pane")) pane.style.width = `${px}px`;
+      }, list);
+      const rest = await read();
+      expect(rest.slice(0, 2)).toEqual(rest.slice(2));
+      return rest;
+    };
+    const rows = tab.locator(".show-pane:nth-child(-n+2) li:not([data-room-bot]):has(> * > [data-worker-state]) > *");
+    /** The PC of each row once `show` was done to it, while all else in the lists stands as at rest. */
+    const each = async (show: (at: number) => Promise<void>, rest: Awaited<ReturnType<typeof read>>) => {
+      const seen = [];
+      for (let at = 0; at < PCS.length; at++) {
+        await show(at);
+        // a row that opens goes back from its press first
+        seen.push(await vi.waitFor(async () => {
+          const now = await read();
+          const { pc } = now.flat()[at]!;
+          expect(now).toEqual(rest.map((list) => list.map((row) => row === rest.flat()[at] ? { ...row, pc } : row)));
+          return pc;
+        }, { timeout: 5_000 }));
       }
-      expect(models).toEqual(widths.map((width) => ({ width, text: "o3", whole: true })));
-    } finally { await browser.close(); }
+      return seen;
+    };
+    return { tab, rows, open, each };
+  };
+
+  it.skipIf(!PLAYWRIGHT)("names the whole PC of the helper under the mouse or the keyboard's focus, and nothing else in the list moves", { timeout: 120_000 }, async () => {
+    const { tab, rows, open, each } = await paintLists();
+    const seen = [];
+    for (const width of WIDTHS) {
+      await tab.mouse.move(1, 1590);
+      const rest = await open(width);
+      // low in the row, where the next one's PC reaches up
+      const byMouse = await each((at) => rows.nth(at).hover({ position: { x: 100, y: 30 } }), rest);
+      await tab.mouse.move(1, 1590);
+      const byKey = await each(async (at) => {
+        for (let i = 0; i < 9 && !(await rows.nth(at).evaluate((row: Element) => row === document.activeElement)); i++) await tab.keyboard.press("Tab");
+      }, rest);
+      seen.push({ width, byMouse, byKey });
+    }
+    expect(seen).toEqual(WIDTHS.map((width) => ({ width, byMouse: PCS, byKey: PCS })));
+    // only a PC longer than the whole line ends in dots, before the status
+    const rest = await open(WIDTHS[0]);
+    const long = "Desktop-In-The-Living-Room-Next-To-The-Window-01";
+    await tab.$$eval("[data-job-pc]", (pcs: Element[], text: string) => { for (const pc of pcs) pc.textContent = text; }, long);
+    expect(await each((at) => rows.nth(at).hover(), rest)).toEqual(PCS.map(() => `${long}, cut`));
+  });
+
+  it.skipIf(!PLAYWRIGHT)("names the whole PC of a helper that opens nothing after a tap, until the next one", { timeout: 120_000 }, async () => {
+    const { rows, open, each } = await paintLists({ hasTouch: true, isMobile: true });
+    const seen = [];
+    for (const width of WIDTHS) seen.push({ width, byTap: await each((at) => rows.nth(at).tap(), await open(width)) });
+    // the one on this PC opens instead, and says its PC there
+    expect(seen).toEqual(WIDTHS.map((width) => ({ width, byTap: PCS.map((pc) => pc === "Gaming-Laptop" ? null : pc) })));
+  });
+
+  it("lets the focus reach a helper that opens nothing, for its PC", () => {
+    const lists = (named: boolean) => {
+      const host = document.createElement("div");
+      host.innerHTML = bothLists(named);
+      return [...host.querySelectorAll("li:not([data-room-bot]) > div:has(> [data-worker-state])")].map((row) => row.getAttribute("tabindex"));
+    };
+    expect([lists(true), lists(false)]).toEqual([Array(9).fill("0"), Array(9).fill(null)]);
   });
 
   it.each(["chat", "group"] as const)("lists a %s's workers as flat rows with a hairline between them, not in slots", async (kind) => {
@@ -604,6 +714,20 @@ describe("WorkerChip", () => {
     }
     await toggle();
     expect(document.body.querySelector("[data-worker-list]:not([data-closing])")).toBeNull();
+  });
+
+  it("keeps a helper's PC out of the terminal's list and its chat row", async () => {
+    const helper = (pc?: string): ShownRun => ({ run: { ...run("WORK | Opus 5.5 | high"), sessionId: "work-1", pc }, state: "working" });
+    const list = async (pc?: string) => {
+      const { host, chip, unmount } = await mount([helper(pc)], { livePanes: new Set(["work-1"]), onOpenTerminalPane() {} });
+      await act(async () => chip()!.click());
+      const html = host.querySelector("[data-worker-list] ul")!.outerHTML;
+      await unmount();
+      return html;
+    };
+    expect(await list("Home PC")).toBe(await list());
+    const [named, plain] = ["Home PC", undefined].map((pc) => renderToStaticMarkup(createElement(WorkerRow, { ...helper(pc), live: null })));
+    expect(named).toBe(plain);
   });
 
   it("keeps the phone worker list at most a phone wide", async () => {

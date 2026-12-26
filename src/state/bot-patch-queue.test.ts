@@ -141,7 +141,7 @@ describe("bot patch queue", () => {
     queue.enqueue("bot-1", { name: "x".repeat(101) }, bot());
     await vi.advanceTimersByTimeAsync(400);
 
-    expect(authoritative).toHaveBeenCalledWith(serverBot, {});
+    expect(authoritative).toHaveBeenCalledWith({ id: "bot-1", name: "Server name" }, {});
     expect(onError).toHaveBeenCalledWith(
       expect.objectContaining({ message: "name must be at most 100 characters" }),
     );

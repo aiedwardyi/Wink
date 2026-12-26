@@ -5,6 +5,7 @@ import {
   type CompactionPlan, type PreparedModelContext, type ReplayUnit,
 } from "./context-compaction.ts";
 import { GLIMMER_CHAT_SHARE } from "./drivers/local-inject.ts";
+import { PAIR_BYTES } from "./fit-room.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { attachmentLabels, inertMentions, linkedAnswerText, typedByHost } from "./replies.ts";
 import type { Message } from "./store.ts";
@@ -210,7 +211,7 @@ export function packHandoff(input: PackInput) {
     if (i <= covered && !retained?.has(row.id)) {
       // Retained questions appear in the handoff but are absent from this replay pass.
       sources.push(retained && row.answersCard && row.text
-        ? { ...row, text: linkedAnswerText(messages, i, row.answersCard, row.text) }
+        ? { ...row, text: linkedAnswerText(messages, i, row.answersCard, row.text), answersCard: undefined }
         : row);
       indexes.set(row.id, i);
     }
@@ -258,7 +259,9 @@ export function packHandoff(input: PackInput) {
   const images = claude ? Math.min(20, input.request.match(/<attached-image\b/g)?.length ?? 0) : 0;
   const overhead = Math.min(Math.floor(window / 10), claude ? 6_144 : 4_096) + images * 2_048;
   const header = "[Wink conversation excerpts in order. Later user corrections take precedence.]";
-  const room = nativeReplayBudget(window) - overhead - tokens(input.system) - tokens(input.request) - tokens(header) - 32;
+  const spare = nativeReplayBudget(window) - overhead - tokens(input.system) - tokens(input.request) - tokens(header) - 32;
+  // fitRoom makes this room out of the files and asks
+  const room = ownTools ? Math.max(spare, PAIR_BYTES / 3) : spare;
   // Leave at least a lookup for the archive even under pressure from a draft or summary.
   const reportCost = reports.reduce((sum, row) => sum + row.cost, 0);
   const archiveReserve = Math.min(reportCost, LOOKUP_TOKENS, Math.max(0, room));

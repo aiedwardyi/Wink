@@ -13,6 +13,8 @@ export function createStartupTiming(options: {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let pending = 0;
   let lookups = 0;
+  let lists = 0;
+  let due = false;
   let serving = false;
   let released = false;
   let logged = false;
@@ -58,6 +60,19 @@ export function createStartupTiming(options: {
     release();
     queueMicrotask(() => finish());
   };
+  const fallBack = () => {
+    if (released) return;
+    spans.paintTimeout = 1;
+    paint();
+  };
+  const armFallback = () => {
+    timer = setTimeout(() => {
+      if (!lists || due) return fallBack();
+      due = true;
+      armFallback();
+    }, options.fallbackMs ?? 5_000);
+    timer.unref?.();
+  };
   return {
     /** Runs once with the spans the startup line logs. */
     onDone(listener: (values: Record<string, number>) => void): void { done = listener; },
@@ -65,6 +80,15 @@ export function createStartupTiming(options: {
     measure,
     track,
     paint,
+    /** A chat list being read: no page can paint before it, so a fallback due meanwhile comes with its end, or after its own time once more. */
+    async listing<T>(work: Promise<T>): Promise<T> {
+      lists++;
+      try { return await work; }
+      finally {
+        lists--;
+        if (due) fallBack();
+      }
+    },
     /** `lookup`: only asks the internet, so settled() does not wait for it. */
     afterPaint(name: string, work: () => Promise<unknown>, kind?: "lookup"): void {
       pending++;
@@ -119,11 +143,7 @@ export function createStartupTiming(options: {
     serving(): void {
       serving = true;
       mark("serverReady");
-      timer = setTimeout(() => {
-        spans.paintTimeout = 1;
-        paint();
-      }, options.fallbackMs ?? 5_000);
-      timer.unref?.();
+      armFallback();
     },
   };
 }

@@ -4,7 +4,7 @@
 // pure; everything async lives in the wrapped dispatch + SSE fold.
 import { noteMemoryFrame, noteMemorySnapshot } from "@/lib/memory-clean-events";
 import { forgetMemory } from "@/lib/memory-last";
-import { askReadsAgain, fetchResponse, request, responseBody } from "@/lib/api-request";
+import { askReadsAgain, fetchResponse, once, request, responseBody } from "@/lib/api-request";
 import { createErrorBanner } from "@/lib/error-banner";
 import { activeLocale, t } from "@/lib/i18n";
 import {
@@ -21,7 +21,6 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { sameModelSelection } from "../../shared/model-selection";
 import { SAME_BOT_SEND_PREFIX, isVoiceLine } from "../../shared/live-call";
 import { pickedList } from "../../shared/chat-options";
 import { answerText } from "../../shared/open-question";
@@ -40,12 +39,12 @@ import { loadSidebarOrder } from "@/lib/sidebar-preferences";
 import { loadReplyStyle } from "@/lib/reply-style";
 import { nextTurnOrigins, noteRoomStep, stepClock, turnOriginRow, TurnSteps } from "@/lib/turn-origin";
 import { appSettingsNavigation } from "@/lib/settings-chrome";
-import { createBotPatchQueue } from "./bot-patch-queue";
-import { setSaveStatus } from "./description-save-status";
+import { createBotPatchQueue, type GroupUpdatePatch } from "./bot-patch-queue";
 import { createViewedReplies } from "./viewed-replies";
 import { canPrefetchChat, chatFrameAfterSnapshot, createChatSnapshotLoad, firstChatPeripherals, reconcileCoveredChatFrame, scheduleDeferredInstancesLoad } from "./first-chat-snapshot";
 import { readSnapshotCache, writeSnapshotCache } from "./snapshot-cache";
 import { useGroupQuestionAlerts } from "./group-question-alerts";
+import { botCopy } from "./bot-copy";
 import { keepFaces, retryAvatars } from "@/lib/avatar-keep";
 import { botFace } from "@/components/Avatar";
 import { ReconnectingCueProvider } from "@/components/ReconnectingCue";
@@ -72,11 +71,11 @@ import { cutRoomSends, resumeRoomSend, returnRoomLine } from "@/lib/room-drafts"
 import { boxFiles, composeMessage, type Attachment } from "@/lib/composer-attachments";
 import { cutWaitingUploads, dropWaitingFiles, filesOf, keepWaitingFiles, loadWaitingFiles, needsUpload, uploadWaitingFiles, waitingFiles, waitingText } from "@/lib/waiting-files";
 import { claimLine, hasLineLocks, letLineGo } from "@/lib/line-lock";
-import { FAILED_SENDS_KEY, botDraftId, boxInUse, confirmUnconfirmedSend, keepUnconfirmedSend, recoverFailedComposerSend, rememberFailedComposerSend, returnSendsToComposer, saveLate, takeClosedRoomHold, takeQueuedDraft, unconfirmedSend, unconfirmedSends, unsentChips, type UnconfirmedRecord } from "@/lib/drafts";
+import { FAILED_SENDS_KEY, botDraftId, boxInUse, confirmUnconfirmedSend, keepUnconfirmedSend, keepWaitingChange, recoverFailedComposerSend, releaseEdits, rememberFailedComposerSend, returnLineEdit, returnSendsToComposer, saveLate, takeClosedRoomHold, takeQueuedDraft, unconfirmedSend, unconfirmedSends, unsentChips, waitingChanges, type UnconfirmedRecord } from "@/lib/drafts";
 import { ConnectionError } from "@/lib/error-text";
 import { hapticTick } from "@/lib/phone-swipe";
 import { bulletinSaved } from "@/lib/room-bulletin";
-import { isShownMessage } from "@/lib/shown-message";
+import { isShownMessage, withoutNotices } from "@/lib/shown-message";
 import { arrivalChatForFrame, arrivalChatForRoutinePatch, noteArrival } from "@/lib/arrival-glow";
 import {
   acceptedSendPaint,
@@ -122,9 +121,9 @@ import {
 } from "@/lib/turn-stage";
 import { WORKER_STATUS_LIMIT, workerProjection } from "@/lib/worker-runs";
 import { needsPointFlush } from "@/lib/point-stream";
-import { placedRow, settledRows, withOlderRows } from "./row-places";
-import { heldRows, sameAnswer, shownModelSelection, terminalAttentionKey, messageIsAncestor, configStatusFromFrame, holdStopping, rememberConsumedQueueId, reconcileSnapshotQueues, visibleNotificationThread, autoSpeaks, shouldClearSelectedUnread, notificationOwner, notificationGroup, updateBot, withMascotMotion, patchCard, patchGroupCard, patchGroupMessage, openOnboardingCard, dismissOnboardingCard, holdOlderPatch, keepNewestScreenFrames, cachedTail, applyAnswerCard, applyReopenCard, claimCardAnswer, CACHED_TAIL_MESSAGES } from "./store-transforms";
-import type { OptionCardData, Message, Group, Bot, InstanceInfo, ModelSelection, AppState, StopHold, BotAnnouncement, Action, NotificationRoutingState, PeripheralSnapshotLoad, PendingDeltas } from "./store-types";
+import { placedRow, roomRows, settledRows, withOlderRows } from "./row-places";
+import { heldRows, sameAnswer, shownModelSelection, terminalAttentionKey, messageIsAncestor, configStatusFromFrame, holdStopping, rememberConsumedQueueId, reconcileSnapshotQueues, visibleNotificationThread, autoSpeaks, shouldClearSelectedUnread, notificationOwner, notificationGroup, updateBot, withMascotMotion, withModelPick, patchCard, patchGroupCard, patchGroupMessage, openOnboardingCard, dismissOnboardingCard, holdOlderPatch, keepNewestScreenFrames, cachedTail, applyAnswerCard, applyReopenCard, claimCardAnswer, CACHED_TAIL_MESSAGES } from "./store-transforms";
+import type { OptionCardData, Message, Group, Bot, InstanceInfo, ModelSelection, TaskResumePacket, AppState, StopHold, BotAnnouncement, Action, NotificationRoutingState, PeripheralSnapshotLoad, PendingDeltas } from "./store-types";
 
 export type { MausColor } from "@/lib/mascot";
 export type { RoutineRunCardData } from "../../shared/routine-run";
@@ -134,6 +133,10 @@ export { shownModelSelection, terminalAttentionKey, terminalAttentionForBot, ter
 /** The visible conversation: walk parentId links from the active leaf back
  * to the root. Falls back to the flat list for pre-branching payloads. */
 export function visibleMessages(bot: Pick<Bot, "messages" | "activeLeafId" | "hasMore">): Message[] {
+  return withoutNotices(storedPath(bot));
+}
+
+function storedPath(bot: Pick<Bot, "messages" | "activeLeafId" | "hasMore">): Message[] {
   const leafId = bot.activeLeafId;
   if (!leafId) return bot.messages;
   const hasMore = Boolean(bot.hasMore);
@@ -370,6 +373,35 @@ function withWorkerProjection<T extends Bot | Group>(chat: T, replacement?: Mess
   return next;
 }
 
+/** From where on a group's rows miss none: the first loaded one on the way to the end, below the last that `moved` here from above, maybe with more beside it. */
+function wayTop(rows: Message[], moved: string[] = []): number {
+  let top = rows.length - 1;
+  let up = rows[top]?.id;
+  for (let index = top; index >= 0 && !moved.includes(rows[index].id); index--) if (rows[index].id === up) {
+    top = index;
+    up = rows[index].parentId ?? "";
+  }
+  return top;
+}
+
+/** A group with its rows in place; those still waiting for theirs stay in olderPatches. */
+function placedRoom(state: AppState, group: Group | undefined, head?: string, line?: Message, cut = head !== undefined && head !== line?.id): AppState {
+  if (!group || group.hosted) return state;
+  const held = state.olderPatches[group.threadId];
+  // the first row moved below one that is not here: an older page on its way ends above its old place
+  const rows = line && group.hasMore && group.messages[1] && group.messages[0].id === line.id && !held?.[line.parentId ?? ""] ? group.messages.slice(1) : group.messages;
+  const { messages, waiting } = roomRows({ ...group, messages: rows }, { ...held, ...(line && { [line.id]: line }) }, head);
+  // a line that waited here comes along with the moved one above it, maybe without all of its own
+  const moved = messages.reduce((ids, row) => (ids && held?.[row.id] && ids.includes(row.parentId ?? "") ? [...ids, row.id] : ids), group.moved);
+  const top = cut && group.hasMore ? wayTop(messages, moved) : 0;
+  // only a sync that moved rows, a page read before that, or an end in another branch leaves a gap above it
+  const hole = top && (group.moved || messages[top] !== group.messages[wayTop(group.messages)]) ? top : 0;
+  return {
+    ...state, olderPatches: { ...state.olderPatches, [group.threadId]: { ...waiting, ...Object.fromEntries(messages.slice(0, hole).map((row) => [row.id, row])) } },
+    groups: state.groups.map((g) => (g.id === group.id ? withWorkerProjection({ ...group, messages: messages.slice(hole), moved: cut ? undefined : moved ?? (line && waiting[line.id] && messages.some((row) => row.parentId === line.parentId) ? [] : undefined) }) : g)),
+  };
+}
+
 // A long chat's worker status can follow the chat list; until then the chat keeps what it showed.
 function keepWorkerStatus<T extends Bot | Group>(chats: T[], next: T): T {
   if (!next.workerStatusLater) return next;
@@ -387,6 +419,22 @@ function patchMessage<T extends Bot | Group>(chat: T, message: Message): T {
   return workerEvent(message) ? withWorkerProjection(next) : next;
 }
 
+const taskPackets = ({ bots, groups }: Pick<AppState, "bots" | "groups">) => [
+  ...bots.flatMap((bot) => (bot.tasks ?? []).map((task) => task.taskState)),
+  ...groups.flatMap((group) => [group.taskState, ...(group.tasks ?? []).map((task) => task.taskState)]),
+];
+
+/** The waiting lines shown here with the PC's words, and the ones this window has not seen. */
+function withWaiting(state: AppState, threadId: string, told: AppState["pendingQueued"][string]) {
+  const held = state.pendingQueued[threadId] ?? [];
+  const fresh = told.filter((entry) => !state.consumedQueueIds[entry.queueId] && !held.some((shown) => shown.queueId === entry.queueId));
+  return [...held.map((shown) => {
+    const { text, pasted } = told.find((entry) => entry.queueId === shown.queueId) ?? shown;
+    return { ...shown, text, pasted };
+  }), ...fresh]
+    .sort((a, b) => a.sendSeq && b.sendSeq ? a.sendSeq - b.sendSeq : 0);
+}
+
 export function reducer(state: AppState, action: Action): AppState {
   switch (action.type) {
     case "hydrate": {
@@ -397,9 +445,8 @@ export function reducer(state: AppState, action: Action): AppState {
           : preferredStartupSelectionId(action.bots, action.groups, action.sidebarOrder);
       const pendingQueued = { ...state.pendingQueued };
       for (const [threadId, entries] of Object.entries(action.queued ?? {})) {
-        const held = pendingQueued[threadId] ?? [];
-        const fresh = entries.filter((entry) => !state.consumedQueueIds[entry.queueId] && !held.some((shown) => shown.queueId === entry.queueId));
-        if (fresh.length) pendingQueued[threadId] = [...held, ...fresh];
+        const waiting = withWaiting(state, threadId, entries);
+        if (waiting.length) pendingQueued[threadId] = waiting;
       }
       const hydrated = reconcileSnapshotQueues(
         {
@@ -421,13 +468,6 @@ export function reducer(state: AppState, action: Action): AppState {
         dropIdleAcceptedThinking(hydrated.acceptedSends, hydrated.bots),
         hydrated.groups,
       );
-      const leftoverPackets = [
-        ...hydrated.bots.flatMap((bot) => (bot.tasks ?? []).map((task) => task.taskState)),
-        ...hydrated.groups.flatMap((group) => [
-          group.taskState,
-          ...(group.tasks ?? []).map((task) => task.taskState),
-        ]),
-      ];
       return {
         ...holdStopping({ ...hydrated, bots: applyOptimisticBusy(hydrated.bots, acceptedSends) }, action.bots),
         hydrated: true,
@@ -436,7 +476,7 @@ export function reducer(state: AppState, action: Action): AppState {
         acceptedSends,
         dismissedTaskRecovery: {
           ...hydrated.dismissedTaskRecovery,
-          ...completedReopenDismissals(leftoverPackets),
+          ...completedReopenDismissals(taskPackets(hydrated)),
         },
       };
     }
@@ -463,8 +503,10 @@ export function reducer(state: AppState, action: Action): AppState {
       const groups = state.groups.map(prepend);
       if (!landed) return state;
       const page = new Set([...action.messages, ...action.lines ?? []].map((message) => message.id));
-      const waiting = Object.entries(patches).filter(([id]) => !page.has(id));
-      return { ...state, bots, groups, olderPatches: { ...state.olderPatches, [action.threadId]: Object.fromEntries(waiting) } };
+      const olderPatches = { ...state.olderPatches, [action.threadId]: Object.fromEntries(Object.entries(patches).filter(([id]) => !page.has(id))) };
+      const moved = action.messages.some((row) => patches[row.id] && patches[row.id].parentId !== row.parentId);
+      const group = groups.find((g) => g.threadId === action.threadId && g.messages.every((row) => row.parentId !== undefined));
+      return placedRoom({ ...state, bots, groups, olderPatches }, group && moved ? { ...group, moved: group.moved ?? [] } : group, undefined, undefined, moved);
     }
     case "routinesHydrated":
       return { ...state, routines: action.routines, routineRuns: action.runs };
@@ -646,6 +688,8 @@ export function reducer(state: AppState, action: Action): AppState {
       // team import), so add it now; the following message frames will fill
       // its greeting without waiting for a full-page hydration.
       if (!before) {
+        // the answer to an edit of a bot deleted meanwhile
+        if (!patch.threadId) return state;
         const added = {
           ...state,
           bots: [withWorkerProjection({ ...patch, ...freshMessagePage(messages ?? [], hasMore) }), ...state.bots],
@@ -673,7 +717,7 @@ export function reducer(state: AppState, action: Action): AppState {
         ? {
             ...animated,
             bots: animated.bots.map((b) =>
-              b.id === action.bot.id || (b.section?.trim() || "") !== (action.bot.section?.trim() || "")
+              b.id === action.bot.id || (b.section?.trim() || "") !== ((action.bot.section ?? before.section)?.trim() || "")
                 ? b
                 : { ...b, chiefOfStaff: false },
             ),
@@ -718,6 +762,7 @@ export function reducer(state: AppState, action: Action): AppState {
         const group = state.groups.find((g) => g.threadId === action.threadId);
         if (!group) return state;
         if (group.messages.some((m) => m.id === action.message.id)) return state;
+        if (!group.hosted && action.message.parentId !== undefined && action.message.parentId !== group.messages.at(-1)?.id) return placedRoom(state, group, action.imported ? undefined : action.message.id, action.message);
         const messages = [...group.messages, action.message];
         updateOpenRequests(group.messages, messages, action.message);
         return {
@@ -786,14 +831,10 @@ export function reducer(state: AppState, action: Action): AppState {
       if (!bot) {
         const group = state.groups.find((g) => g.threadId === action.threadId);
         if (!group) return state;
-        return {
-          ...holdOlderPatch(state, group, action.message),
-          groups: state.groups.map((g) =>
-            g.id === group.id
-              ? patchMessage({ ...g, messages: patchGroupMessage(g.messages, action.message.id, () => action.message) }, action.message)
-              : g,
-          ),
-        };
+        const next = patchMessage({ ...group, messages: patchGroupMessage(group.messages, action.message.id, () => action.message) }, action.message);
+        const held = { ...holdOlderPatch(state, group, action.message), groups: state.groups.map((g) => (g.id === group.id ? next : g)) };
+        const row = group.messages.find((m) => m.id === action.message.id);
+        return (row ? action.message.parentId === undefined || row.parentId === action.message.parentId : !action.moved) ? held : placedRoom(held, { ...next, moved: [...group.moved ?? [], ...(row ? [] : [action.message.id])] }, undefined, row && action.message);
       }
       const motion =
         action.message.kind === "activity"
@@ -823,11 +864,7 @@ export function reducer(state: AppState, action: Action): AppState {
         provisioning: { ...state.provisioning, [action.botId]: action.on },
       };
     case "setModel":
-      return updateBot(state, action.botId, (b) =>
-        b.busy
-          ? { ...b, pendingModelSelection: sameModelSelection(b.modelSelection, action.selection) ? null : action.selection }
-          : { ...b, modelSelection: action.selection, pendingModelSelection: null },
-      );
+      return updateBot(state, action.botId, (b) => ({ ...b, ...withModelPick(b, action.selection) }));
     case "notice":
       // a clear takes down only its own notice, never one that came after
       if (!action.clear) return { ...state, notice: action.notice };
@@ -956,7 +993,7 @@ export function reducer(state: AppState, action: Action): AppState {
     }
     case "threadActive": {
       const bot = state.bots.find((b) => b.threadId === action.threadId);
-      if (!bot) return state;
+      if (!bot) return placedRoom(state, state.groups.find((g) => g.threadId === action.threadId && (state.olderPatches[g.threadId]?.[action.activeLeafId] || g.messages.some((m) => m.id === action.activeLeafId))), action.activeLeafId);
       return updateBot(rememberBranch(state, bot.id), bot.id, (b) => {
         const activeLeafId = followPendingAnswers(b.messages, action.activeLeafId);
         return { ...b, messages: settledRows(b.messages, activeLeafId, true), activeLeafId, workerPermissions: action.workerPermissions, workerStatusLater: undefined };
@@ -1027,11 +1064,13 @@ export function reducer(state: AppState, action: Action): AppState {
         ...state,
         pendingQueued: {
           ...state.pendingQueued,
-          [action.threadId]: [...prev, { queueId: action.queueId, text: action.text, turnModel: action.turnModel, at: action.at, sendId: action.sendId, replyToId: action.replyToId, reason: action.reason, waited: action.waited, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId }]
+          [action.threadId]: [...prev, { queueId: action.queueId, text: action.text, pasted: action.pasted, turnModel: action.turnModel, at: action.at, sendId: action.sendId, replyToId: action.replyToId, reason: action.reason, waited: action.waited, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId }]
             .sort((a, b) => a.sendSeq && b.sendSeq ? a.sendSeq - b.sendSeq : 0),
         },
       };
     }
+    case "queueWaiting":
+      return { ...state, pendingQueued: { ...state.pendingQueued, [action.threadId]: withWaiting(state, action.threadId, action.queued) } };
     case "consumePendingQueued": {
       const prev = state.pendingQueued[action.threadId] ?? [];
       const at = prev.findIndex((entry) => entry.queueId === action.queueId);
@@ -1255,7 +1294,7 @@ export function reducer(state: AppState, action: Action): AppState {
 
 function saveSnapshotCache(state: AppState): void {
   writeSnapshotCache({
-    bots: state.bots.map((b) => ({ ...b, messages: cachedTail(previewMessages(b)) })),
+    bots: state.bots.map((b) => ({ ...b, messages: cachedTail(storedPath(b).length ? storedPath(b) : previewMessages(b)) })),
     groups: state.groups.map((g) => ({ ...g, messages: cachedTail(g.messages) })),
     selectedId: state.selectedId,
     // preserveRateLimits would keep a stale usage window past the live fetch.
@@ -1340,8 +1379,18 @@ type KeptAction = Extract<Action, { type: "send" | "sendGroup" | "sendRoom" }> &
  * `posted`: a request for it was started, so the PC may have it. */
 type WaitingSend = { action: KeptAction; posted: boolean };
 type PostingSend = { cut: AbortController; action?: KeptAction; takenBack?: true; stop?: Promise<{ removed: boolean; returned: boolean }> };
+/** A click on Resume until it ends. `waits`: the server took it and ends it with an event. `cut`: its live stream lost events, maybe that one. */
+type ResumeClick = { packet: TaskResumePacket; settle: (error: string | null, waits?: boolean) => void; waits?: boolean; cut?: true };
 /** A line taken back that the PC may have. `asked`: the live link on which the PC was told. `saved`: storage knows it was taken back. */
 type Withdrawal = { draftId: string; threadId: string; sendId: string; botId: string; asked?: number; saved: boolean };
+
+type ChangeAction = Extract<Action, { type: "updateBot" | "patchGroup" | "setModel" }>;
+/** A change until the PC has answered it: the values it was made on, the lines of its chat still on their way before it, and the lines of any chat sent after it. By name, so no line is ever both. */
+type WaitingChange = { action: ChangeAction; was: Record<string, unknown>; threadId: string; behind: string[]; lines?: string[] };
+const changedFields = (action: ChangeAction): Record<string, unknown> => (action.type === "setModel" ? { modelSelection: action.selection } : action.patch);
+const changedRow = (action: ChangeAction): string => (action.type === "patchGroup" ? action.groupId : action.botId);
+/** The PC may write the parts of a value in another order. */
+const inOrder = (value: unknown) => JSON.stringify(value && typeof value === "object" && !Array.isArray(value) ? Object.entries(value).sort() : value);
 
 const keepWithdrawal = ({ draftId, threadId, sendId, botId }: Omit<Withdrawal, "saved">): boolean =>
   keepUnconfirmedSend(draftId, { sendId, threadId, text: "", requestText: "", sending: { botId, withdrawn: true } });
@@ -1604,11 +1653,22 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     cutRoomSends();
     cutWaitingUploads();
   };
+  /** The kept changes that are this window's, by id. False: a closed window left it, and it is not in the lane here yet. */
+  const ownChanges = useRef(new Map<string, boolean>());
+  /** The newest edit of a bot as it is kept, for those that leave with it. */
+  const newestEdit = useRef<{ name: string; id: string; was: Record<string, unknown> } | null>(null);
+  // SAFETY: only this file writes them
+  const changesKept = () => waitingChanges() as Record<string, WaitingChange>;
+  const keptChanges = () => Object.entries(changesKept());
+  const leftChanges = () => keptChanges().filter(([id]) => ownChanges.current.get(id) === false);
   const isMine = (sendId: string) => waitingSends.current.has(sendId) || withdrawals.current.has(sendId) || unanswered.current.has(sendId);
-  /** Takes over every stored line whose window is gone, all of them before the first goes out. */
+  /** Takes over every stored line and change whose window is gone, all of them before the first goes out. */
   const takeOver = async (): Promise<void> => {
     const left = unconfirmedSends().filter(({ send }) => (!send.sending.room || send.sending.waiting) && !isMine(send.sendId));
-    const free = await Promise.all(left.map(({ send }) => claimLine(send.sendId, () => void takeOver())));
+    const changes = Object.keys(waitingChanges()).filter((id) => !ownChanges.current.has(id));
+    const claim = (ids: string[]) => Promise.all(ids.map((id) => claimLine(id, () => void takeOver())));
+    const [free, freeChanges] = await Promise.all([claim(left.map(({ send }) => send.sendId)), claim(changes)]);
+    for (const id of changes.filter((id, at) => freeChanges[at] && !ownChanges.current.has(id))) ownChanges.current.set(id, false);
     // read once more: gone means the line's window finished it
     const records = unconfirmedSends();
     const theirs = left.filter((_, at) => !free[at]).flatMap(({ send }) => records.filter((record) => record.send.sendId === send.sendId));
@@ -1646,21 +1706,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("storage", onStorage);
   }, []);
   const postingBotSends = useRef(new Map<string, PostingSend>());
+  const decisions = useRef(new Map<string, { click: Extract<Action, { type: "decideRequest" }> }>());
   const reorderGeneration = useRef(0);
   const groupReorderGeneration = useRef(0);
-  const groupPatchGeneration = useRef(new Map<string, number>());
-  const groupPatchSettledGeneration = useRef(new Map<string, number>());
-  const groupBulletinGeneration = useRef(new Map<string, number>());
-  // only the edited fields: a task switch can land before a failed edit rolls back
-  const groupPatchFallback = useRef(new Map<string, Extract<Action, { type: "patchGroup" }>["patch"]>());
-  const groupPatchLatestSuccess = useRef(new Map<string, Group>());
-  const modelPicks = useRef(new Map<string, { saving?: Promise<void>; taken?: ModelSelection }>());
+  const modelPicks = useRef(new Map<string, { saving?: Promise<void>; taken?: ModelSelection; waits?: ModelSelection }>());
   const instanceReads = useRef({ asked: 0, landed: 0 });
   const instancesVersion = useRef(0);
   const taskSwitchGeneration = useRef(0);
   const searchLanding = useRef<{ id: string; threadId: string; request: AbortController } | null>(null);
   const pendingNotificationSwitch = useRef<NotificationTarget | null>(null);
-  const pendingTaskResumes = useRef(new Map<string, (error: string | null, pending?: boolean) => void>());
+  const pendingTaskResumes = useRef(new Map<string, ResumeClick>());
+  const listCurrent = useRef(false);
   // per-frame stream-delta batching (see the "runtime" SSE case); stream
   // state is intentionally OUTSIDE the reducer so token frames re-render
   // only StreamContext consumers
@@ -1772,7 +1828,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const bot = stateRef.current.bots.find((candidate) => candidate.threadId === threadId);
     if (bot) return visibleMessages(bot).at(-1)?.id ?? "";
     const group = stateRef.current.groups.find((candidate) => candidate.threadId === threadId);
-    return group?.messages.at(-1)?.id ?? "";
+    return withoutNotices(group?.messages ?? []).at(-1)?.id ?? "";
   };
   peerTail.current = (threadId) => lastMessageIdFor(threadId) || undefined;
   const noteStreamTail = (threadId: string, messageId?: string) => {
@@ -1783,7 +1839,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const receiving = imported ? stateRef.current.bots.find(bot => bot.threadId === threadId) : undefined;
     peerPreviews.row(threadId, message, lastMessageIdFor(threadId) || undefined, imported, Boolean(receiving?.activeLeafId && receiving.activeLeafId !== message.id));
     noteCallSend(threadId, message);
-    if (receiving) {
+    if (imported) {
       rawDispatch({ type: "messageAdded", threadId, message, workerPermissions, imported });
       return;
     }
@@ -1873,9 +1929,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         },
         reconcile: async (botId, signal) => {
           const { bots }: { bots: BotAnnouncement[] } = await api("/api/bots?messages=0", { signal });
-          const bot = bots.find((candidate) => candidate.id === botId);
-          // its empty list would read as the whole chat
-          return bot ? { ...bot, messages: undefined } : null;
+          return bots.find((candidate) => candidate.id === botId) ?? null;
         },
         onAuthoritative: (bot, optimisticOverlay) => {
           rawDispatch({ type: "botPatched", bot: { ...bot, ...optimisticOverlay } });
@@ -1885,12 +1939,49 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [errorBanner],
   );
 
+  const groupPatchQueue = useMemo(
+    () =>
+      createBotPatchQueue<Partial<Group> & { id: string }, GroupUpdatePatch>({
+        separate: true,
+        send: async (groupId, { removeMemberId, ...patch }, signal) => {
+          const { group }: { group?: Group } = await api(`/api/groups/${groupId}`, {
+            method: "PATCH",
+            body: JSON.stringify(removeMemberId ? { removeMemberId } : patch),
+            signal,
+          });
+          if (group && patch.bulletin !== undefined) bulletinSaved(groupId, patch.bulletin);
+          return group;
+        },
+        reconcile: async (groupId, signal) => {
+          const { groups }: { groups: Group[] } = await api("/api/bots?messages=0", { signal });
+          return groups.find((candidate) => candidate.id === groupId) ?? null;
+        },
+        onAuthoritative: (group, optimisticOverlay) => {
+          rawDispatch({ type: "groupPatched", group: { ...group, ...optimisticOverlay } });
+        },
+        onError: errorBanner.show,
+      }),
+    [errorBanner],
+  );
+
+  /** A row from the PC with the changes made here that it has not got yet, so an answer to something else never takes them off the screen. */
+  const withChanges = useMemo(() => ({
+    bot: <Row extends Partial<Bot> & { id: string }>(row: Row): Row => {
+      const waits = row.modelSelection && modelPicks.current.get(row.id)?.waits;
+      return { ...row, ...(waits && withModelPick(row, waits)), ...botPatchQueue.overlayFor(row.id) };
+    },
+    group: <Row extends { id: string }>(row: Row): Row => ({ ...row, ...groupPatchQueue.overlayFor(row.id) }),
+  }), [botPatchQueue, groupPatchQueue]);
+
   useEffect(() => {
     // StrictMode's dev probe runs this cleanup once against the same memoized
     // queue; revive undoes it so profile saves survive development mounts.
-    botPatchQueue.revive();
-    return () => botPatchQueue.dispose();
-  }, [botPatchQueue]);
+    const queues = [botPatchQueue, groupPatchQueue];
+    for (const queue of queues) queue.revive();
+    return () => {
+      for (const queue of queues) queue.dispose();
+    };
+  }, [botPatchQueue, groupPatchQueue]);
 
   const dispatch = useMemo(() => {
     const showError = errorBanner.show;
@@ -1931,6 +2022,29 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }).then((res) => stillOpen(res, threadId), () => true);
       void holdReload(saving);
       return saving;
+    };
+
+    /** Waiting lines a Stop or an edit took out of the queue go back into the box. */
+    const takeReturned = (botId: string, body: any) => {
+      const returned: Array<{ threadId: string; queueId: string; sendId?: string; text: string; replyToId?: string; pasted?: Array<[number, number]> }> =
+        Array.isArray(body?.returned) ? body.returned : [];
+      for (const threadId of new Set(returned.map((send) => send.threadId))) {
+        const sends = returned.filter((send) => send.threadId === threadId);
+        // a queue.cancelled frame can empty pendingQueued first, so the quote comes from the send itself
+        const held = [...(stateRef.current.pendingQueued[threadId] ?? []), ...sends];
+        const restored = sends.map((send) => ({
+          replyToId: held.find((entry) => entry.queueId === send.queueId)?.replyToId,
+          ...(takeQueuedDraft(send.sendId, send) ?? { text: send.text, pasted: send.pasted, attachments: [] }),
+          requestText: send.text,
+        }));
+        for (const send of sends) {
+          cardAnswerGate.current.cancel(send);
+          rawDispatch({ type: "cancelQueued", botId, threadId, queueId: send.queueId });
+          returnLineEdit(botDraftId(botId, threadId), threadId, send);
+        }
+        returnSendsToComposer(botDraftId(botId, threadId), threadId, restored);
+      }
+      return returned;
     };
 
     const cancelSearchForTaskSwitch = (id: string, threadId: string) => {
@@ -2032,6 +2146,63 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       sendEnded(threadId, sendId, link);
     };
+    const rowOf = (action: ChangeAction): Record<string, unknown> | undefined => {
+      if (action.type === "patchGroup") {
+        const group = stateRef.current.groups.find((candidate) => candidate.id === action.groupId);
+        return group && { ...group };
+      }
+      const bot = stateRef.current.bots.find((candidate) => candidate.id === action.botId);
+      return bot && { ...bot, modelSelection: shownModelSelection(bot) };
+    };
+    const endChange = (id: string) => {
+      ownChanges.current.delete(id);
+      keepWaitingChange(id);
+      letLineGo(id);
+    };
+    /** Writes a change down until the PC has answered it, so the next page can go on with it. */
+    const keepChange = (action: ChangeAction): (() => void) | undefined => {
+      const row = rowOf(action);
+      if (!row) return;
+      const threadId = String(row.threadId);
+      const behind = [...waitingSends.current, ...unanswered.current].filter(([, line]) => ("action" in line ? line.action : line).threadId === threadId).map(([sendId]) => sendId);
+      const fields = Object.keys(changedFields(action));
+      const edit = action.type === "updateBot" && !action.keptAs ? action : undefined;
+      const name = `${edit?.botId} ${fields}`;
+      const newest = newestEdit.current;
+      // a typed text is one edit for every key: those that leave together are kept once, unless a line was sent between them
+      const last = edit && newest?.name === name && botPatchQueue.merges(edit.botId) && !changesKept()[newest.id]?.lines ? newest : undefined;
+      const id = action.keptAs ?? last?.id ?? crypto.randomUUID();
+      const was = last?.was ?? Object.fromEntries(fields.map((field) => [field, row[field]]));
+      newestEdit.current = edit ? { name, id, was } : null;
+      ownChanges.current.set(id, true);
+      if (!last && !action.keptAs) void claimLine(id);
+      if (!action.keptAs) keepWaitingChange(id, { action, was, threadId, behind } satisfies WaitingChange);
+      return last ? undefined : () => endChange(id);
+    };
+    /** Goes on with the changes a closed window left for the bot or group of a chat, from all its chats in the order they were made, up to one that waits behind a line. One made on an older value than the PC has now is dropped. */
+    const resumeChanges = (threadId: string) => {
+      const left = leftChanges();
+      const first = left.find(([, made]) => made.threadId === threadId);
+      const lines: string[] = [];
+      let row: Record<string, unknown> | undefined;
+      for (const [id, { action, was, ...made }] of left) {
+        if (!first || changedRow(action) !== changedRow(first[1].action)) continue;
+        if (made.behind.some((sendId) => waitingSends.current.has(sendId))) break;
+        lines.push(...(made.lines ?? []));
+        const now = (row ??= rowOf(action));
+        const fields = changedFields(action);
+        if (!now || Object.keys(fields).some((field) => inOrder(now[field]) !== inOrder(was[field]))) {
+          endChange(id);
+          continue;
+        }
+        row = { ...now, ...fields };
+        // the Switch it was made for ended with its page
+        if (action.type === "setModel") delete action.holdForSwitch;
+        wrapped({ ...action, keptAs: id });
+      }
+      const chats = new Set(lines.map((sendId) => waitingSends.current.get(sendId)?.action.threadId));
+      for (const chat of chats) if (chat && chat !== threadId) void sendNextWaiting(chat);
+    };
     const sendNextWaiting = async (threadId: string): Promise<void> => {
       dropEnded(threadId);
       if (!stateRef.current.hydrated || linkDown()) return;
@@ -2039,9 +2210,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (goingOut.current.has(threadId)) return;
       const [held] = [...waitingSends.current.values()].filter(({ action }) => action.threadId === threadId)
         .sort((a, b) => (a.action.sendSeq ?? 0) - (b.action.sendSeq ?? 0) || (a.action.actedAt ?? 0) - (b.action.actedAt ?? 0));
-      if (!held) return;
+      if (!held) return resumeChanges(threadId);
       const { action } = held;
       if ([...unanswered.current.values()].some((first) => first.threadId === threadId && (first.sendSeq ?? 0) < (action.sendSeq ?? 0))) return;
+      resumeChanges(threadId);
+      // a change made before it still waits behind a line of another chat
+      if (leftChanges().some(([, { lines }]) => lines?.includes(action.sendId))) return;
       if (action.type === "sendRoom") return sendRoomLine(held, action);
       const { sendId, keep } = action;
       const { bots, groups } = stateRef.current;
@@ -2098,11 +2272,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     };
     sendWaitingRef.current = () => {
       saveEnds();
-      const lines = [...[...waitingSends.current.values()].map(({ action }) => action), ...withdrawals.current.values()];
+      const lines = [...[...waitingSends.current.values()].map(({ action }) => action), ...withdrawals.current.values(), ...leftChanges().map(([, change]) => change)];
       for (const threadId of new Set(lines.map((line) => line.threadId))) void sendNextWaiting(threadId);
     };
 
     const wrapped: React.Dispatch<Action> = (dispatched) => {
+      if (dispatched.type === "groupPatched") return rawDispatch({ ...dispatched, group: withChanges.group(dispatched.group) });
+      if (dispatched.type === "botPatched") return rawDispatch({ ...dispatched, bot: withChanges.bot(dispatched.bot) });
+      if (dispatched.type === "taskSwitched") return rawDispatch({ ...dispatched, bot: withChanges.bot(dispatched.bot) });
       // a line this window holds is taken back one way, also after it has left "waiting"
       if (dispatched.type === "cancelQueued" && waitingSends.current.has(dispatched.queueId)) return wrapped({ type: "cancelWaiting", threadId: dispatched.threadId, sendId: dispatched.queueId });
       if (dispatched.type === "cancelWaiting") {
@@ -2184,18 +2361,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (action.type === "interruptGroup") {
         const group = stateRef.current.groups.find((candidate) => candidate.id === action.groupId);
         for (const entry of group ? (stateRef.current.acceptedSends[group.threadId] ?? []) : []) {
-          if (entry.kind === "thinking" && entry.posting) cancelledSendsRef.current.add(entry.sendId);
+          if (entry.kind !== "thinking" || !entry.posting) continue;
+          cancelledSendsRef.current.add(entry.sendId);
+          groupPatchQueue.drop(action.groupId, entry.sendId);
         }
       }
       const kept = (action.type === "send" || action.type === "sendGroup") && action.keep ? action : undefined;
       if (!kept?.resend) trackAction(action, stateRef.current);
       if (kept?.keep && kept.sendId && !kept.resend) {
         const { keep, sendId } = kept;
+        for (const [id, made] of keptChanges()) {
+          if (ownChanges.current.has(id) && changedRow(made.action) === (kept.type === "send" ? kept.botId : kept.groupId)) keepWaitingChange(id, { ...made, lines: [...(made.lines ?? []), sendId] } satisfies WaitingChange);
+        }
         const threadId = kept.threadId ?? (kept.type === "send"
           ? stateRef.current.bots.find((bot) => bot.id === kept.botId)
           : stateRef.current.groups.find((group) => group.id === kept.groupId))?.threadId;
         const behind = [...waitingSends.current.values()].some((held) => held.action.threadId === threadId) ||
-          [...withdrawals.current.values()].some((back) => back.threadId === threadId && back.asked !== liveLinks.current);
+          [...withdrawals.current.values()].some((back) => back.threadId === threadId && back.asked !== liveLinks.current) ||
+          // a correction said on a call never passes what it corrects
+          (sendId.startsWith(SAME_BOT_SEND_PREFIX) && [...unanswered.current.values()].some((first) => first.threadId === threadId));
         if (threadId && (behind || linkDown() || needsUpload(keep.attachments))) {
           if (holdSend({ ...kept, keep, sendId, threadId }, false)) void sendNextWaiting(threadId);
           else {
@@ -2237,7 +2421,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           if (!pending?.sendId || bot?.threadId !== action.threadId || (pending.reason !== "sync" && !canSendNow)) break;
           wrapped({
             type: "send", botId: action.botId, threadId: action.threadId, text: pending.text,
-            sendId: pending.sendId, replyToId: pending.replyToId, queueId: pending.queueId,
+            sendId: pending.sendId, replyToId: pending.replyToId, queueId: pending.queueId, pasted: pending.pasted,
           });
           break;
         }
@@ -2268,6 +2452,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const sendId = action.sendId;
           if (!sendId) break;
           const keep = typeof threadId === "string" ? action.keep : undefined;
+          const { pasted } = keep ?? action;
           const cut = new AbortController();
           const link = liveLinks.current;
           let held = false;
@@ -2277,8 +2462,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               stored = keepSend({ ...action, sendId, threadId: threadId!, keep });
               unanswered.current.set(sendId, { threadId: threadId!, sendSeq: action.sendSeq });
             }
-            keptPosts.current.add(cut);
           }
+          cut.signal.addEventListener("abort", () => botPatchQueue.drop(action.botId, sendId));
           const pending: PostingSend = { cut, action: keep && { ...action, sendId, threadId: threadId!, keep } };
           const over = () => {
             if (!pending.takenBack && keep && stored && endedElsewhere(sendId)) {
@@ -2295,7 +2480,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             if (stopped?.returned) return true;
             if (!stopped?.removed && !cancelled) return false;
             returnSendsToComposer(botDraftId(action.botId, threadId), threadId, [
-              { ...(takeQueuedDraft(sendId) ?? { text: keep?.text ?? action.text, pasted: keep?.pasted, attachments: [] }), requestText: action.text, replyToId: action.replyToId },
+              { ...(takeQueuedDraft(sendId, { text: action.text, pasted }) ?? { text: keep?.text ?? action.text, pasted, attachments: [] }), requestText: action.text, replyToId: action.replyToId },
             ]);
             return true;
           };
@@ -2303,8 +2488,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const dispatchKey = action.queueId
             ? (origin?.active && origin.dispatchKey) || stateRef.current.bots.find(bot => bot.id === action.botId)?.dispatchKey || null
             : undefined;
-          const post = () =>
-            api(`/api/bots/${action.botId}/messages`, {
+          const post = () => {
+            // the lost link cuts only what has left; the rest keeps its place
+            if (keep) keptPosts.current.add(cut);
+            return api(`/api/bots/${action.botId}/messages`, {
               method: "POST",
               signal: cut.signal,
               body: JSON.stringify({
@@ -2312,7 +2499,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 replyToId: action.replyToId,
                 threadId,
                 sendId,
-                pasted: keep?.pasted,
+                pasted,
                 deliver: action.after ? "after" : undefined,
                 queueId: action.queueId,
                 dispatchKey,
@@ -2322,6 +2509,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 locale: activeLocale(),
               }),
             });
+          };
           const settle = async (body: any) => {
             if (pending.takenBack) return;
             if (action.queueId && !body?.queued && typeof threadId === "string") {
@@ -2361,6 +2549,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 threadId: body.threadId,
                 queueId: body.queueId,
                 text: action.text,
+                pasted,
                 turnModel: body.turnModel,
                 // the server's sent time, not this window's clock
                 at: typeof body.actedAt === "number" ? body.actedAt : accepted?.at ?? Date.now(),
@@ -2378,8 +2567,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             }
             action.onAccepted?.();
           };
-          const saving = modelPicks.current.get(action.botId)?.saving;
-          const sending = (saving ? saving.then(post) : post())
+          const sending = botPatchQueue.inTurn(action.botId, post, sendId, !sendStartsTurnOn)
             .then(settle)
             .catch(async (error) => {
               if (over()) return;
@@ -2435,11 +2623,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         case "editMessage": {
           const bot = stateRef.current.bots.find((candidate) => candidate.id === action.botId);
-          if (bot) clearStream(bot.threadId, "edited");
-          api(`/api/bots/${action.botId}/messages/${action.messageId}/edit`, {
+          // a running reply keeps its words until its stop lands them in the older version
+          if (bot && (!bot.busy || action.expectedSelection)) clearStream(bot.threadId, "edited");
+          // an answer typed before it may still wait behind a change, and would answer what the edit brings
+          once(JSON.stringify(action), () => botPatchQueue.inTurn(action.botId, () => api(`/api/bots/${action.botId}/messages/${action.messageId}/edit`, {
             method: "POST",
-            body: JSON.stringify({ text: action.text, ...(action.expectedSelection ? { expectedSelection: action.expectedSelection } : {}) }),
-          }).then(() => action.onSettled?.()).catch((error) => {
+            body: JSON.stringify({ text: action.text, pasted: action.pasted, ...(action.expectedSelection ? { expectedSelection: action.expectedSelection } : {}) }),
+          }), `edit ${action.messageId}`, true, true).then((body) => takeReturned(action.botId, body))).then(() => action.onSettled?.()).catch((error) => {
             showError(error);
             action.onSettled?.(error);
           });
@@ -2452,18 +2642,30 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }).catch(showError);
           break;
         case "decideRequest": {
-          const respond = () =>
-            api(`/api/threads/${action.threadId}/respond`, {
+          const request = `${action.threadId} ${action.requestId}`;
+          const turns = decisions.current;
+          // the newest press counts until an answer has gone out
+          const going = turns.get(request);
+          if (going) going.click = action;
+          const respond = (turn: { click: typeof action }): Promise<void> => {
+            const { behavior, message, onError } = turn.click;
+            return api(`/api/threads/${action.threadId}/respond`, {
               method: "POST",
-              body: JSON.stringify({
-                requestId: action.requestId,
-                behavior: action.behavior,
-                message: action.message,
-              }),
-            }).catch((error) => {
+              body: JSON.stringify({ requestId: action.requestId, behavior, message }),
+            }).then(() => void turns.delete(request), (error) => {
+              if (turns.get(request) !== turn) return; // clicked again on a new link: that one speaks
+              // refused, so none is out yet; after a lost connection one may be
+              if (!(error instanceof ConnectionError) && turn.click.behavior !== behavior) return respond(turn);
+              turns.delete(request);
               showError(error);
-              action.onError?.(error instanceof Error ? error.message : String(error));
+              onError?.(error instanceof Error ? error.message : String(error));
             });
+          };
+          const decide = (saved?: Promise<void>) => void once(request, () => {
+            const turn = { click: action };
+            turns.set(request, turn);
+            return saved ? saved.then(() => turns.get(request) === turn ? respond(turn) : undefined) : respond(turn);
+          });
           if (action.alwaysAllow) {
             const bot = stateRef.current.bots.find((b) => b.id === action.alwaysAllow!.botId);
             const next = [...new Set([...(bot?.alwaysAllow ?? []), action.alwaysAllow.key])];
@@ -2472,15 +2674,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             // would make "always allow" ask a second time. A failed save
             // still lets this one through — losing a preference must not
             // strand the turn — but it says so.
-            void api(`/api/bots/${action.alwaysAllow.botId}`, {
+            const saved = once(`${request} always`, () => api(`/api/bots/${action.alwaysAllow!.botId}`, {
               method: "PATCH",
               body: JSON.stringify({ alwaysAllow: next }),
-            })
-              .catch(showError)
-              .finally(respond);
+            })).catch(showError);
+            decide(saved);
             break;
           }
-          void respond();
+          decide();
           break;
         }
         case "answerCard": {
@@ -2580,20 +2781,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "duplicateBot": {
           const source = stateRef.current.bots.find((b) => b.id === action.botId);
           if (!source) break;
-          const duplicateProfile = {
-            name: `${source.name} copy`,
-            title: source.title,
-            description: source.description,
-            notifications: source.notifications,
-            modelSelection: shownModelSelection(source),
-            computer: source.computer,
-            cloudBackend: source.cloudBackend,
-            autoStartVps: source.autoStartVps,
-            color: source.color,
-            mascotStyle: source.mascotStyle,
-            avatarUrl: source.avatarUrl,
-            avatarCrop: source.avatarCrop,
-          };
+          const duplicateProfile = botCopy(source);
           // the create checks the copy's name and Instructions, so a source the server refuses leaves no blank bot behind
           api("/api/bots", { method: "POST", body: JSON.stringify({ name: duplicateProfile.name, title: duplicateProfile.title, description: duplicateProfile.description }) })
             .then(({ bot }) =>
@@ -2620,7 +2808,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               botPatchQueue.cancel(action.botId);
               forgetMemory(action.botId);
               action.onDeleted?.();
-            }
+            } else groupPatchQueue.cancel(action.groupId);
           }, showError).finally(() => setDeleting(rows => rows.filter(row => row !== removal)));
           break;
         }
@@ -2750,14 +2938,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               }
               unanswered.current.set(sendId, { threadId: threadId!, sendSeq: action.sendSeq });
             }
-            keptPosts.current.add(cut);
           }
           // Rooms hold follow-ups in the composer; this POST never returns queued.
-          const sending = api(`/api/groups/${action.groupId}/messages`, {
-            method: "POST",
-            signal: cut.signal,
-            body: JSON.stringify({ text: action.text, replyToId: action.pickOf ?? action.replyToId, threadId, sendId, pasted: keep?.pasted, attached: keep?.attached, mentionIds: action.mentionIds, cardId: action.cardId, questionId: action.questionId, answered: action.pickOf ? action.text.trim() : action.answered, actedAt, waited: action.waited, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId }),
-          })
+          const post = () => {
+            if (keep) keptPosts.current.add(cut);
+            return api(`/api/groups/${action.groupId}/messages`, {
+              method: "POST",
+              signal: cut.signal,
+              body: JSON.stringify({ text: action.text, replyToId: action.pickOf ?? action.replyToId, threadId, sendId, pasted: keep?.pasted ?? action.pasted, attached: keep?.attached, mentionIds: action.mentionIds, cardId: action.cardId, questionId: action.questionId, answered: action.pickOf ? action.text.trim() : action.answered, actedAt, waited: action.waited, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId }),
+            });
+          };
+          const sending = groupPatchQueue.inTurn(action.groupId, post, sendId)
             .then((body) => {
               cancelledSendsRef.current.delete(sendId);
               if (receiptRejectsAcceptedSend(body)) {
@@ -2825,55 +3016,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           void holdReload(sending);
           break;
         }
-        case "patchGroup":
-          {
-            const previous = stateRef.current.groups.find((group) => group.id === action.groupId);
-            if (previous) {
-              const fallback = groupPatchFallback.current.get(action.groupId) ?? {};
-              for (const key of Object.keys(action.patch) as (keyof typeof fallback)[]) {
-                if (!(key in fallback)) Object.assign(fallback, { [key]: previous[key] });
-              }
-              groupPatchFallback.current.set(action.groupId, fallback);
-            }
-            const generation = (groupPatchGeneration.current.get(action.groupId) ?? 0) + 1;
-            groupPatchGeneration.current.set(action.groupId, generation);
-            const bulletin = "bulletin" in action.patch;
-            if (bulletin) {
-              groupBulletinGeneration.current.set(action.groupId, generation);
-              setSaveStatus(action.groupId, "saving");
-            }
-            const lastBulletin = () => bulletin && generation === groupBulletinGeneration.current.get(action.groupId);
-            api(`/api/groups/${action.groupId}`, {
-              method: "PATCH",
-              body: JSON.stringify(action.removeMemberId ? { removeMemberId: action.removeMemberId } : action.patch),
-            })
-              .then((body: { group?: Group }) => {
-                if (action.patch.bulletin !== undefined) bulletinSaved(action.groupId, action.patch.bulletin);
-                if (lastBulletin()) setSaveStatus(action.groupId, "saved");
-                if (generation <= (groupPatchSettledGeneration.current.get(action.groupId) ?? 0)) return;
-                if (body.group) groupPatchLatestSuccess.current.set(action.groupId, body.group);
-                if (generation !== groupPatchGeneration.current.get(action.groupId)) return;
-                groupPatchSettledGeneration.current.set(action.groupId, generation);
-                groupPatchFallback.current.delete(action.groupId);
-                groupPatchLatestSuccess.current.delete(action.groupId);
-                if (body.group) rawDispatch({ type: "groupPatched", group: body.group });
-              })
-              .catch((error) => {
-                if (lastBulletin()) setSaveStatus(action.groupId, "idle");
-                if (generation !== groupPatchGeneration.current.get(action.groupId)) return;
-                groupPatchSettledGeneration.current.set(action.groupId, generation);
-                const fallback = groupPatchFallback.current.get(action.groupId);
-                const latest = groupPatchLatestSuccess.current.get(action.groupId);
-                groupPatchFallback.current.delete(action.groupId);
-                groupPatchLatestSuccess.current.delete(action.groupId);
-                if (fallback) {
-                  const saved = latest ? Object.fromEntries(Object.keys(fallback).filter((key) => key in latest).map((key) => [key, latest[key as keyof Group]])) : {};
-                  rawDispatch({ type: "groupPatched", group: { ...fallback, ...saved, id: action.groupId } });
-                }
-                showError(error);
-              });
-          }
+        case "patchGroup": {
+          const previous = stateRef.current.groups.find((group) => group.id === action.groupId) ?? { id: action.groupId };
+          groupPatchQueue.enqueue(action.groupId, { ...action.patch, removeMemberId: action.removeMemberId }, previous, undefined, keepChange(action));
+          // sent at once; the update reload waits until the last one is saved
+          void holdReload(groupPatchQueue.flush(action.groupId));
           break;
+        }
         case "toggleReaction":
           api(`/api/threads/${action.threadId}/messages/${action.messageId}/reactions`, {
             method: "POST",
@@ -2884,11 +3033,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const saved = stateRef.current.bots.find((bot) => bot.id === action.botId);
           const picks = modelPicks.current.get(action.botId) ?? { taken: saved && shownModelSelection(saved) };
           modelPicks.current.set(action.botId, picks);
-          const save = () => api(`/api/bots/${action.botId}`, {
-            method: "PATCH",
-            body: JSON.stringify({ modelSelection: action.selection, ...(action.holdForSwitch ? { holdForSwitch: true } : {}) }),
-          });
-          const saving = (picks.saving ? picks.saving.then(save) : save()).then(body => {
+          picks.waits = action.selection;
+          const ended = keepChange(action);
+          const saving = botPatchQueue.inTurn(action.botId, (signal) => {
+            if (picks.waits === action.selection) picks.waits = undefined;
+            return api(`/api/bots/${action.botId}`, {
+              method: "PATCH",
+              signal,
+              body: JSON.stringify({ modelSelection: action.selection, ...(action.holdForSwitch ? { holdForSwitch: true } : {}) }),
+            });
+          }).then(body => {
             if (body.bot) picks.taken = shownModelSelection(body.bot);
             action.onApplied?.(body.bot);
           }).catch(error => {
@@ -2896,6 +3050,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             if (action.onFailure) action.onFailure();
             else showError(error);
           }).finally(() => {
+            ended?.();
             if (picks.saving === saving) modelPicks.current.delete(action.botId);
           });
           picks.saving = saving;
@@ -2918,23 +3073,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const dispatchKey = (origin?.active && origin.dispatchKey) || stopped?.dispatchKey || null;
           const interrupting = api(`/api/bots/${action.botId}/interrupt`, { method: "POST", body: JSON.stringify({ threadId, dispatchKey, requireSettled: !!action.switchThreadId }) })
             .then((body) => {
-              const returned: Array<{ threadId: string; queueId: string; sendId?: string; text: string; pasted?: Array<[number, number]> }> =
-                Array.isArray(body?.returned) ? body.returned : [];
-              for (const threadId of new Set(returned.map((send) => send.threadId))) {
-                const sends = returned.filter((send) => send.threadId === threadId);
-                const held = stateRef.current.pendingQueued[threadId] ?? [];
-                // a queue.cancelled frame can empty pendingQueued first, so the quote comes from the send's own draft
-                const restored = sends.map((send) => ({
-                  replyToId: held.find((entry) => entry.queueId === send.queueId)?.replyToId,
-                  ...(takeQueuedDraft(send.sendId) ?? { text: send.text, pasted: send.pasted, attachments: [] }),
-                  requestText: send.text,
-                }));
-                for (const send of sends) {
-                  cardAnswerGate.current.cancel(send);
-                  rawDispatch({ type: "cancelQueued", botId: action.botId, threadId, queueId: send.queueId });
-                }
-                returnSendsToComposer(botDraftId(action.botId, threadId), threadId, restored);
-              }
+              const returned = takeReturned(action.botId, body);
               if (body.stopped === false || (action.switchThreadId && body.stopped !== true)) release();
               action.onStopped?.({ stopped: body.stopped === true, returned });
               return returned;
@@ -2953,19 +3092,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               removed: Boolean(deleted?.send),
               returned: returned.some((send) => send.sendId === sendId),
             }));
+            botPatchQueue.drop(action.botId, sendId);
           }
           break;
         }
         case "resumeTask": {
-          const key = `${action.botId}\0${action.threadId}`;
-          const settle = (error: string | null, pending = false) => {
-            if (pendingTaskResumes.current.get(key) !== settle) return;
-            if (!pending) pendingTaskResumes.current.delete(key);
-            action.onSettled?.(error, pending);
+          const { packet } = action;
+          const key = `${action.botId}\0${packet.threadId}`;
+          const settle = (error: string | null, waits = false) => {
+            if (pendingTaskResumes.current.get(key) !== click) return;
+            click.waits = waits && !click.cut;
+            if (click.waits) return;
+            pendingTaskResumes.current.delete(key);
+            // the bot is at work, which only the list still loading can show
+            if (!error && !waits && !listCurrent.current) rawDispatch({ type: "taskPacket", threadId: packet.threadId, packet: { ...packet, flushReason: "progress" } });
+            action.onSettled?.(error);
             if (error && !action.onSettled) showError(error);
           };
-          pendingTaskResumes.current.set(key, settle);
-          api(`/api/bots/${action.botId}/tasks/${action.threadId}/resume`, { method: "POST" }).then(
+          const click: ResumeClick = { packet, settle };
+          pendingTaskResumes.current.set(key, click);
+          api(`/api/bots/${action.botId}/tasks/${packet.threadId}/resume`, { method: "POST" }).then(
             (result) => settle(null, result?.pending === true),
             (error) => settle(error instanceof Error ? error.message : String(error)),
           );
@@ -3020,7 +3166,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         case "updateBot": {
           if (botBeforeUpdate) {
-            botPatchQueue.enqueue(action.botId, action.patch, botBeforeUpdate, action.onError);
+            botPatchQueue.enqueue(action.botId, action.patch, botBeforeUpdate, action.onError, keepChange(action));
           }
           break;
         }
@@ -3032,7 +3178,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
     };
     return wrapped;
-  }, [botPatchQueue, errorBanner]);
+  }, [botPatchQueue, groupPatchQueue, errorBanner]);
 
   useEffect(() => {
     const target = pendingNotificationSwitch.current;
@@ -3205,8 +3351,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         } : undefined;
         rawDispatch({
           type: "hydrate",
-          bots,
-          groups: groups ?? [],
+          bots: bots.map(withChanges.bot),
+          groups: (groups ?? []).map(withChanges.group),
           botsUnreadable: snapshot.botsUnreadable,
           createdSections: snapshot.createdSections,
           queued,
@@ -3247,7 +3393,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
         }
         for (const group of groups ?? []) {
-          noteStreamTail(group.threadId, group.messages?.at(-1)?.id);
+          noteStreamTail(group.threadId, withoutNotices<Message>(group.messages ?? []).at(-1)?.id);
           const messages = group.messages ?? [];
           for (const { id, since, slot } of group.replying ?? []) {
             markTurnSignal(slot, "hydrated");
@@ -3293,6 +3439,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return hydrationPromise;
       }
       hydrated = false;
+      listCurrent.current = false;
       hydrationPromise = (async () => {
         let loaded = false;
         do {
@@ -3301,6 +3448,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         } while (alive && rehydrateRequested);
         if (!alive || !loaded) return false;
         hydrated = true;
+        listCurrent.current = true;
         const older = olderList();
         const covered: any[] = [];
         for (const frame of pendingFrames.splice(0)) {
@@ -3313,6 +3461,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (receipt) api(receipt.path, { method: "PATCH", body: JSON.stringify(receipt.patch) }).catch(() => {});
         // Text held behind the snapshot is history now: it lands whole.
         flushDeltas();
+        // a Stop the stream lost ended every Resume clicked before it
+        const stopped = taskPackets(appliedSnapshot).filter((packet) => packet?.flushReason === "stop");
+        for (const { packet, settle } of pendingTaskResumes.current.values()) {
+          if (stopped.some((stop) => stop?.threadId === packet.threadId && stop.updatedAt > packet.updatedAt)) settle(null);
+        }
         // A chat snapshot can cover save frames, but it does not include memory files.
         noteMemorySnapshot();
         return true;
@@ -3391,13 +3544,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           // the sidebar's one-shot arrival glow; per-chat, store state untouched
           const arrivalId = arrivalChatForFrame(frame, stateRef.current);
           if (arrivalId) noteArrival(arrivalId);
-          if (frame.message?.role === "user" && typeof frame.message.queueId === "string") {
-            rawDispatch({
-              type: "consumePendingQueued",
-              threadId: frame.threadId,
-              queueId: frame.message.queueId,
-            });
-          }
+          const line = frame.message?.role === "user" && (frame.message.queueId ??
+            stateRef.current.pendingQueued[frame.threadId]?.find((entry) => entry.sendId && entry.sendId === frame.message.sendId)?.queueId);
+          if (typeof line === "string") rawDispatch({ type: "consumePendingQueued", threadId: frame.threadId, queueId: line });
           // a settled assistant bubble replaces the in-flight stream
           const reset = frame.message && streamResetFor(frame.message);
           const streamThread = frame.message?.roomReplyId ? `room-reply-${frame.message.roomReplyId}` : frame.threadId;
@@ -3424,7 +3573,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "message.patch": {
           // read before the patch lands: the glow needs the card's old status
           const arrivalId = arrivalChatForRoutinePatch(frame, stateRef.current);
-          rawDispatch({ type: "messagePatched", threadId: frame.threadId, message: frame.message });
+          rawDispatch({ type: "messagePatched", threadId: frame.threadId, message: frame.message, moved: frame.moved });
           if (arrivalId) noteArrival(arrivalId);
           break;
         }
@@ -3433,13 +3582,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           // a rewind also invalidates any half-streamed text from the old branch
           clearStream(frame.threadId, "rewound");
           peerPreviews.thread(frame.threadId, frame.activeLeafId ?? null);
-          if (frame.activeLeafId) noteStreamTail(frame.threadId, frame.activeLeafId);
+          if (frame.activeLeafId) noteStreamTail(frame.threadId, visibleMessages({ messages: stateRef.current.bots.find((bot) => bot.threadId === frame.threadId)?.messages ?? [], activeLeafId: frame.activeLeafId, hasMore: true }).at(-1)?.id ?? frame.activeLeafId);
           break;
         case "task.packet":
           rawDispatch({ type: "taskPacket", threadId: frame.threadId, packet: frame.packet });
           break;
         case "task.resume":
-          pendingTaskResumes.current.get(`${frame.botId}\0${frame.threadId}`)?.(frame.error ?? null);
+          pendingTaskResumes.current.get(`${frame.botId}\0${frame.threadId}`)?.settle(frame.error ?? null);
           break;
         case "bot": {
           const bot = frame.bot as BotAnnouncement;
@@ -3456,7 +3605,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           rawDispatch({
             type: "botPatched",
-            bot: { ...bot, ...botPatchQueue.overlayFor(bot.id) },
+            bot: withChanges.bot(bot),
           });
           break;
         }
@@ -3472,8 +3621,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               body: JSON.stringify(readPatch),
             }).catch(() => {});
           }
-          // every group frame is a full snapshot, so a missing pinnedCwd means not pinned
-          rawDispatch({ type: "groupPatched", group: { pinnedCwd: undefined, ...group } });
+          // every group frame is a full snapshot, so a missing pinnedCwd means not pinned, and missing visitors a guest link that ended
+          rawDispatch({ type: "groupPatched", group: withChanges.group({ pinnedCwd: undefined, visitors: undefined, ...group }) });
           break;
         }
         // the harness decided this was worth interrupting for; the toggle
@@ -3594,10 +3743,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "voice.taken":
           callTaken(frame.callId);
           break;
+        case "queue.waiting":
+          rawDispatch({ type: "queueWaiting", threadId: frame.threadId, queued: frame.queued ?? [] });
+          break;
         case "queue.cancelled":
           for (const send of frame.sends ?? []) {
             cardAnswerGate.current.cancel(send);
             rawDispatch({ type: "cancelQueued", botId: frame.botId, threadId: send.threadId, queueId: send.queueId });
+            returnLineEdit(botDraftId(frame.botId, send.threadId), send.threadId, send);
             if (send.sendId) dispatch({ type: "cancelWaiting", threadId: send.threadId, sendId: send.sendId, heard: true });
           }
           queueCancelled((frame.sends ?? []).flatMap((send: { sendId?: string }) => send.sendId ? [send.sendId] : []));
@@ -3646,6 +3799,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
     };
     trackStream(undefined);
+    let oldSaves: AbortController[] = [];
     const stopLive = openLiveEvents({
       wakeQuietMs: window.ogb ? 0 : LIVE_EVENTS_WAKE_QUIET_MS,
       onServerTime: noteServerTime,
@@ -3656,6 +3810,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (lost) {
           liveLinks.current++;
           cutKeptPosts();
+          for (const save of oldSaves) save.abort(new ConnectionError());
         }
         setOpened((count) => count + 1);
         pictureLanded();
@@ -3664,7 +3819,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (!prefetchStarted && !hydrated && !hydrationPromise) snapshots.prefetch();
         prefetchStarted = true;
       },
-      onSilent: askReadsAgain,
+      onSilent: () => {
+        askReadsAgain();
+        releaseEdits();
+        // may never answer; one sent from here on goes over the new link
+        oldSaves = [...botPatchQueue.requests(), ...groupPatchQueue.requests()];
+      },
       onError: () => {
         trackStream(false);
         rawDispatch({ type: "connected", value: false });
@@ -3680,10 +3840,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         // Frames buffered before this non-resumable stream belong to an
         // abandoned generation. Keep the new generation behind hydrate().
         pendingFrames.splice(0);
+        for (const click of pendingTaskResumes.current.values()) {
+          click.cut = true;
+          if (click.waits) click.settle(null, true);
+        }
         settling.current.clear();
         peerPreviews.reset();
-        // a held resume's task.resume frame may be lost in the gap
-        for (const settle of pendingTaskResumes.current.values()) settle(null);
         noteJoinedFrame(null);
         // The mount's deferred load covers the first boundary; a later one may follow a missed instances frame.
         const instances = partByKey.get("instances");
@@ -3703,7 +3865,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           statsSwitchMoved("capture" in frame && frame.capture === true);
           return;
         }
-        if (!hydrated) {
+        // the end of a Resume too: a list can hang
+        if (!hydrated && frame.kind !== "task.resume") {
           pendingFrames.push(frame);
           return;
         }

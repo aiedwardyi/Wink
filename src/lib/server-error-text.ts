@@ -11,6 +11,7 @@ const EXACT = new Map<string, MessageKey>([
   ["credential-rejected", "serverErrors.keyRejected"],
   ["no such bot", "serverErrors.botGone"],
   ["question already settled", "serverErrors.questionSettled"],
+  ["A question opened in the terminal first", "serverErrors.questionOpened"],
   ["the bot switched tasks before it could receive the message", "serverErrors.botSwitched"],
   ["the bot is working - stop it before editing", "serverErrors.busyEdit"],
   ["this bot is running a routine in another conversation", "serverErrors.busyRoutine"],
@@ -18,7 +19,6 @@ const EXACT = new Map<string, MessageKey>([
   ["this bot is working - stop it before switching tasks", "serverErrors.busySwitch"],
   ["conflict", "serverErrors.changedElsewhere"],
   ["no such room", "serverErrors.groupGone"],
-  ["the room's working folder is fixed after its first turn", "serverErrors.groupFolderFixed"],
   ["not found", "serverErrors.pageGone"],
   ["terminal bridge must be a loopback HTTP endpoint", "serverErrors.terminalAway"],
   ["no such routine", "serverErrors.routineGone"],
@@ -49,11 +49,24 @@ const EXACT = new Map<string, MessageKey>([
 const BUILT: [RegExp, MessageKey][] = [
   [/^this workspace is limited to \d+ bots$/, "serverErrors.workspaceFull"],
   [/^Could not reach Google: /, "serverErrors.googleUnreachable"],
+  // Google says INVALID_ARGUMENT for a wrong key too.
+  [/^Google refused the call token\b.*\bAPI key\b/is, "errors.geminiKeyRejected"],
+  [/^Google refused the call token\b.*\bhas not been used in project\b/s, "chatNotice.serviceOff"],
+  [/^Google refused the call token \(\d+ INVALID_ARGUMENT\)/, "serverErrors.callSettings"],
+  [/^Google refused the call token\b/, "serverErrors.callNotStarted"],
+  [/^listing voices failed \(402\)/, "serverErrors.voiceNoCredit"],
+  [/^listing voices failed \(429\)/, "serverErrors.voicesBusy"],
+  [/^ElevenLabs rejected that key\./, "serverErrors.voiceKeyRejected"],
 ];
 
+/** The calm line's key, when what the service said is listed. */
+export function serverErrorKey(raw: string): MessageKey | undefined {
+  return EXACT.get(raw) ?? BUILT.find(([words]) => words.test(raw))?.[1];
+}
+
 /** The calm line for what the service said; anything not listed is the shared line. */
-export function serverErrorText(raw: string): string {
-  return t(EXACT.get(raw) ?? BUILT.find(([words]) => words.test(raw))?.[1] ?? "errors.request");
+export function serverErrorText(raw: string, shared: MessageKey = "errors.request"): string {
+  return t(serverErrorKey(raw) ?? shared);
 }
 
 /** An error answer from the service: the message is the calm line, raw keeps the service's own words. */

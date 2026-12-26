@@ -64,7 +64,8 @@ describe("SettingsPanel Instructions limit", () => {
   let root: ReturnType<typeof createRoot>;
   const field = () => host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Instructions"]')!;
   const descriptionPatches = () =>
-    mockDispatch.mock.calls.map(([action]) => action).filter((action) => action.type === "updateBot" && "description" in action.patch);
+    mockDispatch.mock.calls.map(([action]) => action).filter((action) => action.type === "updateBot" && "description" in action.patch)
+      .map(({ type, botId, patch }) => ({ type, botId, patch }));
   // a paste lands as one insertText edit; the browser trims it to maxlength before React sees it
   const paste = (value: string) =>
     act(async () => {

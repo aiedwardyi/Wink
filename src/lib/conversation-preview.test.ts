@@ -126,7 +126,7 @@ describe("conversationPreview after first-turn ignore", () => {
       createdAt: 1,
       operation: { action: "delete" as const, routineId: "routine-1", expectedUpdatedAt: 1 },
     };
-    expect(conversationPreview(decided("allow", { tool: "manage_routine", routineRequest }))).toBe("Routine deleted");
+    expect(conversationPreview(decided("allow", { tool: "manage_routine", routineRequest }))).toBe("Alarm deleted");
     expect(conversationPreview(decided("deny", { tool: "manage_routine", routineRequest }))).toBe("Cancelled");
   });
 
@@ -233,6 +233,11 @@ describe("sidebar preview hides tool names when Show tool calls is off", () => {
     const line = (id: string, kind: "host" | "person", name: string): Message => ({ id, role: "user", kind: "text", text: `hi from ${name}`, at: 1, author: { kind, id, name }, roomEntryId: id });
     expect(roomConversationPreview({ messages: [line("e1", "person", "Mina")] })).toBe("Mina: hi from Mina");
     expect(roomConversationPreview({ messages: [line("e2", "host", "Edward")] })).toBe("You: hi from Edward");
+  });
+
+  it("names a guest without the mark the log keeps", () => {
+    const line: Message = { id: "e1", role: "user", kind: "text", text: "The second one", at: 1, author: { kind: "person", id: `visitor-${"k".repeat(22)}`, name: "Kim (guest)" }, roomEntryId: "e1" };
+    expect(roomConversationPreview({ messages: [line] })).toBe("Kim: The second one");
   });
 
   it("passes Show tool calls into Sidebar 1:1 and room preview chrome", () => {

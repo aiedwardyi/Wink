@@ -8,6 +8,7 @@ import * as context from "./context-compaction.ts";
 import { joinRunningTurn } from "./continuation-turn.ts";
 import { _resetPending, drainDelegations, finishDelegatedTurn, queueDelegation, type DelegatedTurn } from "./delegations.ts";
 import { guestTurnInput } from "./drivers/turn-access.ts";
+import { fitRoom } from "./fit-room.ts";
 import * as mail from "./mail.ts";
 import { callLinesSinceLastUserTurn } from "./live-call.ts";
 import { orderPrompt } from "./main-order.ts";
@@ -18,12 +19,14 @@ import { GuestSessions } from "./rooms/guest-sessions.ts";
 import { quickAnswersSinceLastUserTurn } from "./quick-ask.ts";
 import { composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys } from "./replies.ts";
 import { _resetSteerQueue, foldQueuedSends, queueMark } from "./steer-queue.ts";
-import { stoppedRepliesSinceLastUserTurn } from "./stopped-reply.ts";
+import { doneForTurn, stoppedRepliesSinceLastUserTurn } from "./stopped-reply.ts";
 import { Store } from "./store.ts";
 import { asksNudge } from "./task-asks.ts";
+import { untaken } from "./task-recovery-flush.ts";
 import * as turns from "./turn-context.ts";
 import { currentTurnTrace, tracePart } from "./turn-timing.ts";
 import { removeTestData } from "./testing/test-home.ts";
+import { wholeChat } from "./testing/whole-chat.ts";
 import { VoiceRequests } from "./voice-outcome.ts";
 import { voiceTurn } from "./voice-answer.ts";
 
@@ -103,17 +106,17 @@ it.each([false, true])("delivers a full reply once after session recycle (arrive
     const task = store.taskByThread(sender.id, threadId)!;
     const capture = vi.fn();
     const result = await runDispatch({
-      ...context, ...turns, ...mail, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, unsettledLines: () => [], priorTaskPacket: null, routineTurn: false, stoppedRepliesSinceLastUserTurn, closedAskNotes, orderPrompt, ownerHandoff: false, handoffFallback: false, turnStartedByUser: () => false, composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys, asksNudge, stampShownAsks: () => {}, freshSessionMemory: () => "", foldPeerQueuedSends: (store: Parameters<typeof foldQueuedSends>[0], botId: string, threadId: string, since: number) => foldQueuedSends(store, botId, threadId, since), tracePart, trace: currentTurnTrace(),
-      inlineNotes, holdNotes: undefined, finalPaneDelivery, paneDeliveries: new PaneDeliveries(store),
-      store, bot: sender, threadId, task, instanceId, model, instance,
+      ...context, ...turns, ...mail, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, untaken, priorTaskPacket: null, routineTurn: false, doneForTurn, stoppedRepliesSinceLastUserTurn, closedAskNotes, orderPrompt, ownerHandoff: false, handoffFallback: false, turnStartedByUser: () => false, composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys, asksNudge, stampShownAsks: () => {}, freshSessionMemory: () => "", foldPeerQueuedSends: (store: Parameters<typeof foldQueuedSends>[0], botId: string, threadId: string, since: number) => foldQueuedSends(store, botId, threadId, since), tracePart, trace: currentTurnTrace(),
+      inlineNotes, holdNotes: undefined, finalPaneDelivery, fitRoom, ownTools: false, paneDeliveries: new PaneDeliveries(store),
+      store, chat: wholeChat(store, threadId), bot: sender, threadId, task, instanceId, model, instance,
       requestedModel: model, astra: false,
-      text, userMessage, activeMessages, skipTranscript, transcript: prepared.transcript, prepared,
+      text, userMessage, activeMessages, skipTranscript, refused: [], transcript: prepared.transcript, prepared,
       finishedNotice: "", compactedThisTurn: false, latestCompactionId: null, sessionPrompt: undefined, nativeAt: null, ownChat: false, chatLost: false, shortened: undefined, memoryShareOf: () => undefined,
       currentTurnEpoch: () => 1, epoch: 1, lane: false, beside: false, turnKey: sender.id, claimMark: queueMark(), isSendCancelled: () => false,
       clearUnattended: () => {}, resumePaneWakes: () => {}, ownerChats: () => [], myRoomBotTurns: { workerAsk: () => undefined },
       crossChatPause: { orderOf: () => undefined, pauseFor: () => null, noteFor: () => null, noteTurnDispatched: () => {} },
       rewound: false, recovering: false, unsettled: "", recoveryLatestUserText: text,
-      continuation: undefined, opts: {}, cfg: {}, reactions: {}, guestSessions: new GuestSessions(), joinedRoomThreads: new Set(), threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, modelContextWindow: 200_000, closes: { notes: () => [] },
+      registration: undefined, continuation: undefined, opts: {}, cfg: {}, reactions: {}, guestSessions: new GuestSessions(), joinedRoomThreads: new Set(), threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, modelContextWindow: 200_000, closes: { notes: () => [] },
       taskRecord: undefined, durableTaskRecordText: "",
       watch: undefined, watchdog: { watch() {} }, providerReload: { started: () => instance }, aboutYouPrompt: () => "", roomTaskThreads: () => new Set(), notOwnerChats: () => new Set(), privateWorkspace: false, opensHostFiles: () => false, LIMIT_TRACK_DRIVERS: [],
       accounts: { snapshot: [] }, workerTurns: { capture, settled() {} },

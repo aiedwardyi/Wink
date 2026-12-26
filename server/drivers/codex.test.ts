@@ -22,6 +22,7 @@ import type { Message } from "../store.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
 import { withSystemChanges } from "../turn-context.ts";
 import { CodexDriver } from "./codex.ts";
+import * as codexText from "./codex-text.ts";
 import { resetFromText } from "./rate-limits.ts";
 import { accessRules } from "./turn-access.ts";
 import { warmPool } from "./warm-pool.ts";
@@ -192,7 +193,7 @@ describe("CodexDriver turns (fake app-server)", () => {
     const dump = join(scratch, "astra-app-server");
     const cli = join(scratch, "fake-codex.ts");
     copyFileSync(FAKE_CLI, cli);
-    copyFileSync(join(dirname(FAKE_CLI), "tagged-reply.ts"), join(scratch, "tagged-reply.ts"));
+    for (const name of ["tagged-reply.ts", "too-long.ts"]) copyFileSync(join(dirname(FAKE_CLI), name), join(scratch, name));
     chmodSync(cli, 0o755);
     vi.stubEnv("FAKE_CODEX_VERSION", "0.177.0");
     try {
@@ -369,6 +370,59 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(row.engine).toBe("codex");
   });
 
+  it.each([60, 61, undefined])("requires a measured job line of at most sixty tokens (%s)", async (visible) => {
+    const model = "gpt-6.3-astra";
+    const text = "You are in the middle of: packing. Next step: count boxes.";
+    const last = visible && { outputTokens: 100 + visible, reasoningOutputTokens: 100 };
+    writeFileSync(join(scratch, "models_cache.json"), JSON.stringify({ models: [{ slug: model }] }));
+    const helper = codexText.createCodexText(FAKE_CLI, () => ({
+      ...process.env, CODEX_HOME: scratch, FAKE_CODEX_PROFILES: "1", FAKE_CODEX_MODE: "bench-quiet",
+      FAKE_CODEX_USAGE: JSON.stringify([{ last }]), FAKE_CODEX_MESSAGES: JSON.stringify([{ text }]),
+    }), () => model);
+    try {
+      expect(await helper.generateText("Pack the crates.", { jobLine: true })).toBe(visible === 60 ? text : "");
+    } finally {
+      helper.dispose();
+    }
+  });
+
+  it.each(["ready", "late", "superseded"])("sends a job line only when ready at the matching shortening (%s)", async (mode) => {
+    const helpers = vi.spyOn(codexText, "createCodexText");
+    const spawn = vi.spyOn(procs, "spawnCli");
+    const fixture = astraFixture();
+    fixture.reject("");
+    await create({ mode: "steer", environment: { ...fixture.environment, FAKE_CODEX_VERSION: "0.180.0" } });
+    const line = "You are in the middle of: checking seed orders. Next step: compare the peach invoices.";
+    let deliver!: (text: string) => void;
+    const answer = new Promise<string>((resolve) => { deliver = resolve; });
+    const write = vi.spyOn(helpers.mock.results.at(-1)!.value, "generateText").mockReturnValue(answer);
+    await instance.adapter.sendTurn({
+      threadId: "t-short", model: "gpt-6.3-astra", text: "Check seed orders.", chatBack: () => ["The price changed."],
+    });
+    await recorder.until((e) => e.type === "content.delta");
+    const child = spawn.mock.results.at(-1)!.value;
+    const sent = vi.spyOn(child.stdin, "write");
+    const notify = (method: string, item: object) => child.stdout.emit("data", JSON.stringify({
+      method, params: { threadId: "codex-thread-1", turnId: "native-turn-1", item },
+    }) + "\n");
+    const compact = { type: "contextCompaction", id: "short" };
+    notify("item/completed", { type: "agentMessage", phase: "commentary", text: "Totals checked." });
+    notify("item/started", compact);
+    if (mode === "superseded") notify("item/started", { type: "userMessage", content: [{ type: "text", text: "Pause." }] });
+    if (mode === "late") notify("item/completed", compact);
+    deliver(line);
+    await answer;
+    if (mode !== "late") notify("item/completed", compact);
+    notify("item/completed", compact);
+    const messages = sent.mock.calls.map(([raw]) => JSON.parse(String(raw))).filter((call) => call.method === "turn/steer");
+    if (!messages.length) await instance.adapter.steer!("t-short", "Finish.");
+    await recorder.until((e) => e.type === "turn.completed");
+    expect(messages.map((call) => call.params.input[0].text)).toEqual(mode === "ready" ? [line] : []);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(write.mock.calls[0]![0]).toContain("Totals checked.");
+    expect(write.mock.calls[0]![0]).toContain("The price changed.");
+  });
+
   it("steers the native running turn without starting another turn", async () => {
     await create({ mode: "steer" });
     expect(instance.adapter.capabilities.queueing).toBe(true);
@@ -408,7 +462,7 @@ describe("CodexDriver turns (fake app-server)", () => {
       const beforeAnswer = JSON.parse(readFileSync(new URL("../../test/fixtures/recorded/codex/steer-before-answer.json", import.meta.url), "utf8"));
       stdout.emit("data", `${JSON.stringify(beforeAnswer.reply.events[0])}\n`);
     }
-    expect(recorder.events).toContainEqual(expect.objectContaining({ type: "item.completed", itemType: "assistant_text", phase: "final_answer" }));
+    expect(recorder.events).toContainEqual(expect.objectContaining({ type: "item.completed", itemType: "assistant_text", phase: "final_answer", last: true }));
     expect(await instance.adapter.steer!("t-c13", recorded.stamp.steer)).toBe(true);
     expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
     const calls = sentCalls(dump);
@@ -425,6 +479,17 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(messages).toHaveLength(2);
     expect(messages[0].text.match(/^\d+\. /gm)).toHaveLength(40);
     expect(messages[1]).toMatchObject({ text: "CONDOR-8868", phase: "final_answer" });
+  });
+
+  it("a final answer before a steer is read is not the turn's last", async () => {
+    await create({ mode: "steer", environment: { FAKE_CODEX_STEERS: JSON.stringify([["read:0", "accept"], ["accept", "done"]]), FAKE_CODEX_MESSAGES: JSON.stringify([{ text: "Eggs", phase: "final_answer" }]) } });
+    await instance.adapter.sendTurn({ threadId: "t-unread", text: "first" });
+    await recorder.until((e) => e.type === "content.delta");
+    expect(await instance.adapter.steer!("t-unread", "one")).toBe(true);
+    expect(await instance.adapter.steer!("t-unread", "two")).toBe(true);
+    const said = await recorder.until((e) => e.type === "item.completed" && e.itemType === "assistant_text");
+    expect(said).not.toHaveProperty("last");
+    await recorder.until((e) => e.type === "turn.completed");
   });
 
   it.each([0, 1, 2])("sends a steer unchanged before any final answer (%s commentary messages)", async (count) => {

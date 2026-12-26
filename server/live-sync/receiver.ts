@@ -112,6 +112,7 @@ export interface LiveSyncReceiverOptions {
   /** `missed`: older lines this PC asked for, not new ones. */
   onPackets?(frame: LiveSyncPacketsFrame, result: LiveIngestResult, missed: boolean): void;
   onStateChange?(state: LiveSyncReceiverState): void;
+  onHeartbeat?(): void;
   onRejected?(reason: string, status: number): void;
   onGap?(frame: LiveSyncHelloFrame): void;
   onError?(error: Error): void;
@@ -508,6 +509,7 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
         if (activeWriterId && frame.source === peerClient.hostDeviceId) options.onMissing?.(frame);
         return;
       case "heartbeat":
+        options.onHeartbeat?.();
         return;
       case "hello": {
         if (!activeBinding || frame.source !== peerClient.hostDeviceId || frame.workspaceId !== activeBinding.workspaceId) {

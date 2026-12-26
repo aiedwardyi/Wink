@@ -78,7 +78,7 @@ for (const [engine, screen, input, mail] of [
   ["claude", "  ⎿  You've reached your Fable limit. Switch to another model, or manage usage credits at\r\n     https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.\r\n", /^LIMIT: Claude hit its Fable limit/, {}],
   ["claude", "  ⎿  You've hit your session limit · resets 3am (Asia/Seoul)\r\n\r\n  What do you want to do?\r\n  ❯ 1. Stop and wait for limit to reset\r\n    2. Upgrade your plan\r\n", /^LIMIT:/, {}],
   ["claude", "\x1b[2J\x1b[H✻ Working… (5s · esc to interrupt)\r\n───────────────────\r\n> \r\n───────────────────\r\n  ⏵⏵ bypass permissions on · 3% until auto-compact\r\n", /^Context is getting full/],
-  ["codex", "\x1b[2J\x1b[H■ Selected model is at capacity. Please try a different model.\r\n\r\n› \r\n\r\n  100% context left · ? for shortcuts\x1b[3;3H", /^continue\r$/],
+  ["codex", "\x1b[2J\x1b[H■ Selected model is at capacity. Please try a different model.\r\n\r\n› \r\n\r\n  100% context left · ? for shortcuts\x1b[3;3H", /^continue\S+\r$/],
 ]) {
   test(`taking back the same ${engine} screen does not repeat ${input}`, async (t) => {
     const row = record(engine, { engine });

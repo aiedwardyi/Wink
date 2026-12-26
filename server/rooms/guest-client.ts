@@ -20,6 +20,7 @@ import { TOOL_STEPS, type ToolStep } from "../../shared/tool-step.ts";
 import { redactSecretsInText } from "../../shared/redact.ts";
 import { askEndLine, type AskEnd, type AskWhy } from "../../shared/ask-end.ts";
 import { cleanRoomText, roomAuthorIsMine, roomMentionsHost } from "../../shared/room-routing.ts";
+import { visitorName } from "../../shared/visitors.ts";
 import { HttpsError, httpsRequest, type HttpsDeps } from "../phone-relay/https.ts";
 import { answerLesson } from "../lesson-notes.ts";
 import { mayLink } from "../shared-files.ts";
@@ -53,6 +54,7 @@ import {
   keepSentLine,
   keepsBotShare,
   nextBotAnswer,
+  openJoined,
   botAnswerWaits,
   closeJoinedGap,
   endJoinedGap,
@@ -96,6 +98,7 @@ import { cachedJoinedFile, dropJoinedFiles, keepJoinedFile, removeJoinedFiles } 
 import { NAME_MAX } from "./names.ts";
 import { isOwnerRoomCode } from "./seat-key.ts";
 import { PHOTO_VERSION, portraitBytes, portraitVersion, validPortrait } from "./portrait.ts";
+import { readable } from "./visitor-lines.ts";
 
 const CODE = /^wkr1:([a-z0-9.-]{1,253}):([\w-]{1,64})\.(wki_[A-Za-z0-9_-]{43})$/;
 const SEND_ID = /^[A-Za-z0-9_-]{16,80}$/;
@@ -177,6 +180,7 @@ const stateSchema = z.object({
   host: name,
   me: meSchema.extend({ pinned: z.boolean().optional().catch(undefined) }),
   hostSeats: z.array(id).optional(),
+  visitors: z.object({ since: z.number().int().nonnegative(), here: z.number().int().nonnegative() }).optional().catch(undefined),
   botSyncIds: z.record(id, z.string().min(1).max(96)).optional().catch(undefined),
   lessons: ownerAsksSchema.optional(),
   hostPhoto: z.string().regex(PHOTO_VERSION).optional().catch(undefined),
@@ -435,8 +439,8 @@ export class GuestClient {
     const notice = room.state?.notice && joinedEntry(roomId, room.state.notice.entryId);
     const open = Math.trunc((joinedEntries(roomId, 1)[0]?.seq ?? 0) - from) + 1;
     const count = Math.max(1, Math.trunc(limit) || VIEW_ENTRIES, open);
-    const entries = joinedEntries(roomId, Number.isSafeInteger(count) ? count : VIEW_ENTRIES);
-    return { ...this.view(room), plans: this.syncs.get(roomId)?.plans, entries, hasMore: (entries[0]?.seq ?? 1) > 1, ...(notice ? { noticeEntry: notice } : {}) };
+    const entries = joinedEntries(roomId, Number.isSafeInteger(count) ? count : VIEW_ENTRIES).map((line) => openJoined(roomId, line));
+    return { ...this.view(room), plans: this.syncs.get(roomId)?.plans, entries, hasMore: (entries[0]?.seq ?? 1) > 1, ...(notice ? { noticeEntry: openJoined(roomId, notice) } : {}) };
   }
 
   /** Local rows first; else the host's page before `before`. False when nothing older can be had. */
@@ -1204,7 +1208,7 @@ export class GuestClient {
   private async call(
     relayHost: string, method: "GET" | "POST", path: string, key: string | null, body?: string | Buffer | Readable, length?: string, timeoutMs = REQUEST_MS, picture?: { metadata: string; signal: AbortSignal },
   ): Promise<GuestResult<unknown>> {
-    const headers: Record<string, string> = { host: relayHost, "x-orbit-room-files": "1", "x-orbit-room-media": "1", "x-orbit-room-many-files": "1", ...(method === "POST" ? { origin: `https://${relayHost}` } : {}) };
+    const headers: Record<string, string> = { host: relayHost, "x-orbit-room-files": "1", "x-orbit-room-media": "1", "x-orbit-room-many-files": "1", "x-orbit-room-visitors": "1", ...(method === "POST" ? { origin: `https://${relayHost}` } : {}) };
     if (key) {
       headers.authorization = `Bearer ${key}`;
       headers["x-wink-device"] = this.deps.joiner().device;
@@ -1269,6 +1273,7 @@ export class GuestClient {
       canReact: link === "live" && Boolean(sync?.reacts), works: [...joinedWorks(room.roomId)], myBots,
       working, online: status?.online ?? [], waiting: status?.waiting ?? [], botChain: this.deps.botChain?.(room.roomId) ?? 0,
     };
+    if (view.lastEntry) view.lastEntry = openJoined(room.roomId, view.lastEntry);
     if (syncedBotIds.length) view.syncedBotIds = syncedBotIds;
     // only the owner's own other PCs draw a question the host sends
     const hostAsks = sync?.ownerAsks && isOwnerRoomCode(joinedCode(room.roomId)) ? sync.ownerAsks : [];
@@ -1292,7 +1297,7 @@ export class GuestClient {
     if (state && handsOff(entry, [...state.bots, ...(state.teamBots ?? [])], [state.host, ...state.people.map((person) => person.name)])) return;
     if (room.me.host && state && roomMentionsHost(entry.text, state.host, [...state.bots, ...(state.teamBots ?? []), ...state.people].map((person) => person.name))) return;
     const chat = `joined:${roomId}`;
-    const line = { chat, threadId: chat, room: room.state?.roomName ?? "", name: entry.author.name, text: roomLineText(entry.text, entry.files) };
+    const line = { chat, threadId: chat, room: room.state?.roomName ?? "", name: visitorName(entry.author), text: roomLineText(entry.text, entry.files) };
     alertWhenUnread(line, () => joinedSummary(room).unread > 0, this.deps.alert, this.deps.timing?.alertMs, this.alerts);
   }
 
@@ -1554,7 +1559,7 @@ export class GuestClient {
       servername: host,
       port: https.port ?? 443,
       path: `/room/v1/rooms/${roomId}/stream?after=${head}&with=bots&deleted=${joinedDeletedCount(roomId)}`,
-      headers: { host, accept: "text/event-stream", authorization: `Bearer ${creds.key}`, "x-wink-device": this.deps.joiner().device, "x-orbit-room-files": "1", "x-orbit-room-media": "1", "x-orbit-room-many-files": "1", ...(proof ? { "x-wink-member": proof } : {}) },
+      headers: { host, accept: "text/event-stream", authorization: `Bearer ${creds.key}`, "x-wink-device": this.deps.joiner().device, "x-orbit-room-files": "1", "x-orbit-room-media": "1", "x-orbit-room-many-files": "1", "x-orbit-room-visitors": "1", ...(proof ? { "x-wink-member": proof } : {}) },
       ca: https.ca,
       lookup: https.lookup,
       agent: false,
@@ -1634,7 +1639,7 @@ export class GuestClient {
         this.changed(roomId);
         this.alertLine(roomId, parsed.entry);
         // one that lands while a reset's snapshot loads is asked for with the gap
-        if (!sync.needsSnapshot || !sync.takesMissed) this.deps.onLine?.(roomId, parsed.entry, !sync.caughtUp);
+        if (!sync.needsSnapshot || !sync.takesMissed) this.deps.onLine?.(roomId, readable(parsed.entry), !sync.caughtUp);
       }
     } else if (parsed.kind === "state") {
       if (setJoinedState(roomId, parsed.state)) {

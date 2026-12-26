@@ -4,8 +4,9 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const src = join(dirname(fileURLToPath(import.meta.url)), "..");
+// the guests' page (src/guest) has no themes, so no scene
 const files = readdirSync(src, { recursive: true, encoding: "utf8" })
-  .filter((file) => file.endsWith(".tsx") && !file.endsWith(".test.tsx"))
+  .filter((file) => file.endsWith(".tsx") && !file.endsWith(".test.tsx") && !file.startsWith("guest"))
   .map((file) => ({ file: relative(src, join(src, file)).replaceAll("\\", "/"), code: readFileSync(join(src, file), "utf8").replaceAll(/\/\*[\s\S]*?\*\/|(?:^|\s)\/\/.*$/gm, "") }));
 const renders = (code: string, name: string) => new RegExp(`<${name}[\\s/>]`).test(code);
 

@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { paneActivity, type HelperActivity } from "../shared/helper-job.ts";
 import { latestPaneRun, noteState, samePaneRun, unchangedSince, workerRuns, type WorkerRun } from "../src/lib/worker-runs.ts";
+import { noteOlderRows } from "./cold-thread.ts";
+import { paneKey } from "./message-db.ts";
 import { paneStart } from "./pane-owners.ts";
 import { redactSecretsInText } from "./redact.ts";
 import type { Message, Store } from "./store.ts";
@@ -103,7 +105,8 @@ export async function commitLaunchNote(
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ error: "Unknown terminal" | "main terminal" } | { skipped: true } | { messageId: string }> {
   const submittedAt = Date.now() - (input.submittedAgo ?? 0);
-  const read = () => workerRuns(paneRows(input.threadId, input.activeLeaf(input.threadId), sessionId, paneStart(sessionId)), undefined, { submittedAt, afterMessageId: input.afterMessageId });
+  const read = () => workerRuns(paneRows(input.threadId, input.activeLeaf(input.threadId), sessionId), undefined, { submittedAt, afterMessageId: input.afterMessageId });
+  if (resumed) await noteOlderRows(input.threadId, paneKey(sessionId), paneStart(sessionId) ?? 0);
   const before = resumed ? read() : [];
   const note = await launchNoteFor(input.access, input.botId, sessionId, resumed, fetchImpl);
   if ("error" in note) return note;

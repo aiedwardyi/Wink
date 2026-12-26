@@ -2,6 +2,55 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.357] - 2026-12-27
+
+### Added
+- Invite people from outside your team into a group with a link. They open it in a browser with nothing to install, read what is written after the link was made, and can answer with messages, photos and PDFs. Bots do not answer guests, and you can end the link at any time.
+- In the Alt + right click box, Enter without a word sends just the screenshot.
+- In your own chats, a bot can show you pictures from outside its work folder.
+- A routine can run every few minutes or every few hours.
+
+### Changed
+- Wink shows your chats sooner after a restart or an update while it checks unfinished work between bots.
+- After you reopen Wink, the first reply in a very long chat can start sooner.
+- Bots understand more ways to ask about past choices, in English and in Korean.
+- When a long chat is shortened, a ChatGPT bot can get a reminder of the job it is on.
+- You can edit a message while the bot replies. You can also change a group's folder at any time, bots use it from their next message.
+- In Bot Details, Alarms scrolls into view when you open it. On a PC, you can scroll its lists and type a time, like 7:40 pm.
+- Lists for alarms, new bots and the Model Index on a phone look like the rest of Wink.
+- After you confirm or cancel an alarm, its card says what happened.
+- A helper's PC shows when you point at its name.
+- On a PC, you can keep typing after Send without clicking back into the box.
+- Exported bots list their alarms with day names and readable dates.
+
+### Fixed
+- Wink sends less history when a smaller model needs it, and says in plain words when a message or a chat is still too long.
+- Chats no longer show warnings about changes on another PC.
+- A bot's note is much less likely to get lost when two PCs change the same notes.
+- After a crash, Wink is less likely to offer Continue for a question your bot already answered.
+- If you edit a question after its answer has synced, the old answer stays with the old wording on both PCs.
+- Once your PCs are updated and synced, a group shows its messages in the same order on all of them.
+- Wink keeps the order of waiting messages and of changes to a bot or a group, also after a reload.
+- Stop puts your words back into the box when a message still waits for a setting to save.
+- If your edit removes a question, your waiting answer goes back into the message box.
+- Wink is better at saving the last words of a call when you close the tab or lose the connection.
+- When work goes on after a plan limit, bots can pass results back. A failed alarm no longer offers Retry for an older message.
+- If a long chat kept your bot from reading an alarm or another bot's request, it can catch up with your next message.
+- A deleted chat stays deleted when a bot on another PC only saves a note or shortens the chat.
+- Wink shows when phone alerts need your permission. Muting a group leaves alerts on for the others.
+- Settings waits for the first sync to finish before it says Synced. You can find a message by the name of its file.
+- More call and sign-in problems are explained in plain words.
+- An unsent correction stays when you switch chats or reload. Pictures you send as files can sync to your other PC.
+- Wink keeps what you type in your profile name, bot instructions and notes to import. Quick group edits are saved in order.
+- A tapped answer stays with its question, the bot you picked is the one that is asked, and an upload goes on only with the same file.
+- A copied bot keeps its voice and call settings. Mentioning a cancel button is less likely to pause group work.
+- The arrows between two versions of a message are back in chats that had an old sync warning.
+- An exported chat shows what a card asked and the answer you gave.
+- Messages to a busy helper go in one after the other, and Wink checks whether the question on its screen changed before it presses Enter.
+- On phones, you can jump to search results in the open chat and browse linked folders on a connected PC. Send, Stop and Attach are easier to tap.
+- On phones, the model list scrolls again after you leave Chart or Dial. Prices, scores and the NOW label are easier to read.
+- In a group on a phone, holding a message opens its menu while a bot is still writing.
+
 ## [1.0.356] - 2026-12-26
 
 ### Added

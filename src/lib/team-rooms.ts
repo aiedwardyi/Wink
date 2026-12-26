@@ -6,10 +6,11 @@ import type { LiveCouncil, RoomCouncil } from "../../shared/council";
 import type { RoomModel } from "../../shared/room-model";
 import type { RoomRule } from "../../shared/room-routing";
 import type { ToolStep } from "../../shared/tool-step";
+import type { VisitorsHere } from "../../shared/visitors";
 
 import { cleanRoomText, roomTextTooLong } from "../../shared/room-routing";
 
-import { fetchResponse, request, responseBody } from "./api-request";
+import { fetchResponse, once, request, responseBody } from "./api-request";
 import { measurePicture, rememberFile } from "./chat-image";
 import { groupPictureRoom } from "../../shared/group-picture";
 import { hostRoomBase, isRoomPicture, roomFileUrl } from "./chat-media";
@@ -115,7 +116,7 @@ export interface JoinedView {
   status: "joined" | "removed" | "left";
   link: JoinedLink | null;
   me: JoinedPerson & { host?: true };
-  state: { roomName: string; host: string; me?: { id: string; host?: true; pinned?: boolean }; hostSeats?: string[]; hostPhoto?: string; people: Array<JoinedPerson & { works?: boolean; photo?: string }>; workers?: string[]; answers?: RoomRule; picture?: string; bots?: JoinedBot[]; teamBots?: TeamBot[]; notice?: { entryId: string; by: string; at: number; text?: string } } | null;
+  state: { roomName: string; host: string; me?: { id: string; host?: true; pinned?: boolean }; hostSeats?: string[]; hostPhoto?: string; people: Array<JoinedPerson & { works?: boolean; photo?: string }>; workers?: string[]; answers?: RoomRule; picture?: string; bots?: JoinedBot[]; teamBots?: TeamBot[]; notice?: { entryId: string; by: string; at: number; text?: string }; visitors?: VisitorsHere } | null;
   unread?: number;
   lastEntry?: JoinedEntry;
   /** False for an older host: no emoji row and no notice pin. */
@@ -328,7 +329,14 @@ export async function shareGroup(groupId: string): Promise<RoomInviteCode & { gr
   }
 }
 
-export const typedRoomName = (value: string) => [...value.normalize("NFC").replace(/[@\r\n]/g, "").trim()].slice(0, 36).join("").trim();
+export const typedRoomName = (value: string) => value.normalize("NFC").trim();
+
+/** What joinerName on the PC takes whole. */
+export const OWN_NAME_MAX = 36;
+
+/** Why a group can't take `name` as the person's own. */
+export const ownNameProblem = (name: string): MessageKey | null =>
+  !name ? "teamRoom.nameRequired" : /[@<\r\n]/.test(name) ? "accounts.name.invalidCharacter" : [...name].length > OWN_NAME_MAX ? "groupWizard.nameTooLong" : null;
 
 export const shareErrorKey = ({ status, error }: Refused): MessageKey =>
   error === "phone access is off" ? "teamRoom.phoneOff" : status === 409 ? "teamRoom.shareBusy" : "errors.request";
@@ -380,7 +388,8 @@ export function removeMyBot(roomId: string, id: string): Promise<unknown> {
 }
 
 export function letBackIn(roomId: string, personId: string): Promise<{ ok: true }> {
-  return request(`${hostRoomBase(roomId)}/people/${personId}/back`, { method: "POST" });
+  const path = `${hostRoomBase(roomId)}/people/${personId}/back`;
+  return once(path, () => request(path, { method: "POST" }));
 }
 
 export async function joinRoom(code: string): Promise<{ room: JoinedView } | Refused> {

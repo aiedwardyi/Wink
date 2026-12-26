@@ -1,4 +1,5 @@
-import type { Bot, Message } from "./store-types";
+import type { Bot, Group, Message } from "./store-types";
+import { roomOrder } from "../../shared/room-order";
 
 // Lines from another PC can be joined in above a row that is on screen while they themselves are still on an
 // older page. Moved at once, that row would take every line above it out of the window. It keeps its place and
@@ -75,4 +76,20 @@ export function withOlderRows({ messages, activeLeafId }: Pick<Bot, "messages" |
   const saved = new Set(page);
   const lines = older.lines?.filter((message) => !held.has(message.id)).map(patched) ?? [];
   return settledRows([...page.slice(0, 1), ...lines, ...page.slice(1), ...messages.filter((message) => !saved.has(message))], activeLeafId, true);
+}
+
+type PlacedRows = { messages: Message[]; waiting: Record<string, Message> };
+/** A group's rows where every PC has them, with the `waiting` ones that hang on them. The others wait for the page that brings their place. */
+export function roomRows({ messages, hasMore }: Pick<Group, "messages" | "hasMore">, waiting: Record<string, Message> = {}, head = messages.at(-1)?.id): PlacedRows {
+  const [line, ...more] = Object.values(waiting);
+  // a long group's old lines come by the thousand, nearly all alone below their own
+  if (line && !more.length && !hasMore && line.id !== head && !messages.some((row) => row.parentId === line.parentId || row.parentId === line.id)) {
+    const at = messages.findIndex((row) => row.id === line.parentId);
+    if (at >= 0) return { messages: messages.toSpliced(at + 1, 0, line), waiting: {} };
+  }
+  const ids = new Set(messages.map((row) => row.id));
+  const lines = Object.values(waiting).filter((row) => !ids.has(row.id) && (!hasMore || row.id === head || ids.has(row.parentId ?? "")) && ids.add(row.id));
+  // others can hang on these
+  if (lines.length) return roomRows({ messages: [...messages, ...lines], hasMore }, waiting, head);
+  return { messages: roomOrder(messages, head, hasMore), waiting: Object.fromEntries(Object.entries(waiting).filter(([id]) => !ids.has(id))) };
 }

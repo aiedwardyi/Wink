@@ -58,7 +58,7 @@ const KEY_PREFIXES: RegExp[] = [
   /\b(?:hf|api_org)_[A-Za-z0-9]{34,}/g, // hugging face user / org
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, // jwt
   /\b[a-f0-9]{8}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g, // mailbox pane grant
-  /\bwk[pdig]_[A-Za-z0-9_-]{43,}/g, // wink phone pairing / device token, team room invite / guest key
+  /\bw(?:k[pdig]|gk)_[A-Za-z0-9_-]{43,}/g, // wink phone pairing / device token, team room invite / member / guest key
 ];
 /** Each key shape once, without /g, so a test never carries lastIndex over. */
 const KEY_SHAPES = KEY_PREFIXES.map((pattern) => new RegExp(pattern.source));
@@ -169,7 +169,7 @@ const PEM_TAIL_HOLD = 96;
 const STREAM_MATCHERS: RegExp[] = [PEM_BLOCK, ...KEY_PREFIXES, BEARER, KEY_VALUE, CONFIG_KEY_FIELD];
 
 /** A literal every content pattern above needs; text with none has nothing to mask. */
-const SECRET_HINT = /-----BEGIN |sk-|gh[pousr]_|github_pat_|xox[abposr]-|AKIA|AIza|ya29\.|npm_|xai-|[sr]k_|ak_|hf_|api_org_|wk[pdig]_|eyJ|\.[A-Za-z0-9_-]{43}|bearer|api[_-]?key|secret|token|passw|authorization|access[_-]?key|private[_-]?key|["']key["']/i;
+const SECRET_HINT = /-----BEGIN |sk-|gh[pousr]_|github_pat_|xox[abposr]-|AKIA|AIza|ya29\.|npm_|xai-|[sr]k_|ak_|hf_|api_org_|w(?:k[pdig]|gk)_|eyJ|\.[A-Za-z0-9_-]{43}|bearer|api[_-]?key|secret|token|passw|authorization|access[_-]?key|private[_-]?key|["']key["']/i;
 
 const WORD_CHAR = /[A-Za-z0-9_]/;
 const JWT_SEG_CHAR = /[A-Za-z0-9_-]/;
@@ -225,6 +225,7 @@ const KEY_STARTERS: Array<readonly [string, RegExp]> = [
   ["wkd_", /[A-Za-z0-9_-]/],
   ["wki_", /[A-Za-z0-9_-]/],
   ["wkg_", /[A-Za-z0-9_-]/],
+  ["wgk_", /[A-Za-z0-9_-]/],
 ];
 
 function atWordBoundary(text: string, i: number): boolean {

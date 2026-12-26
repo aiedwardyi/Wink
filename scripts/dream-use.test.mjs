@@ -77,7 +77,7 @@ it("runs on a copy of a folder, writes the list and leaves the copy as it was", 
   const memory = "# Memory\n\n- Never post on a Sunday\n";
   writeFileSync(join(folder, "MEMORY.md"), memory);
   const old = new Date(Date.now() - 30 * 86_400_000).toLocaleDateString("sv-SE");
-  const decisions = `## ${old} 08:00 | House style | current\n- Picked: ${HOUSE}\n\n## ${old} 09:00 | Print it tonight? | current\n- Picked: Yes, print it\n`;
+  const decisions = `## ${old} 08:00 | House style | current\n- Picked: ${HOUSE}\n\n## ${old} 09:00 | Print it tonight? | current\n- Picked: Yes, print it on plain paper from the big tray by the door, two copies, and put both on the desk beside the window\n`;
   writeFileSync(join(folder, "memory", "decisions.md"), decisions);
   const db = new DatabaseSync(join(home, "messages.db"));
   db.exec("CREATE TABLE messages (thread_id TEXT, id TEXT, at INTEGER, role TEXT, kind TEXT, text TEXT, json TEXT)");
@@ -92,7 +92,7 @@ it("runs on a copy of a folder, writes the list and leaves the copy as it was", 
   const { VITEST: _vitest, ...env } = process.env;
   const ran = spawnSync(process.execPath, ["--experimental-strip-types", SCRIPT, "--bot", folder, "--thread", "one", "--days", "1", "--db", join(home, "messages.db"), "--out", out, "--memory", home], { encoding: "utf8", env: { ...env, HOME: home, USERPROFILE: home, OMB_DATA_DIR: join(home, "data"), CLAUDE_CLI: stub }, windowsHide: true });
   expect(ran.stderr).not.toMatch(/Error/);
-  expect(JSON.parse(readFileSync(out, "utf8"))).toEqual({ rest: [{ kind: "pick", id: `${old} 09:00`, text: "Print it tonight?: Yes, print it", why: "go-ahead" }], back: [] });
+  expect(JSON.parse(readFileSync(out, "utf8"))).toEqual({ rest: [{ kind: "pick", id: `${old} 09:00`, text: "Print it tonight?: Yes, print it on plain paper from the big tray by the door, two copies, and put both on the desk beside the window", why: "go-ahead" }], back: [] });
   expect(ran.stdout).toContain("tokens 105");
   expect(readFileSync(join(folder, "MEMORY.md"), "utf8")).toBe(memory);
   expect(readFileSync(join(folder, "memory", "decisions.md"), "utf8")).toBe(decisions);

@@ -569,6 +569,7 @@ describe("summary repair across native recycles", () => {
           driverKind: "claude",
           textModel: "claude-haiku-5-5",
           textTimeoutMs: 90_000,
+          contextWindow: 200_000,
           generateText: async (prompt: string) => {
             prompts.push(prompt);
             return "SUMMARY\nRepaired: QA, patents, swipe, shop meals and gifts";

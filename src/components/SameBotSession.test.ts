@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { StoreProvider, useStore, type Bot } from "@/state/store";
 import { turnCompleted } from "@/lib/call";
+import { unconfirmedSends } from "@/lib/drafts";
 import { I18nProvider } from "@/lib/i18n";
 import { answerCall } from "@/lib/live-call/active";
 import type { LiveEvents } from "@/lib/live-call/engine";
@@ -13,7 +14,7 @@ import { speaker } from "@/lib/tts";
 import { CallHostSlot } from "./CallSlots";
 import { ChatView } from "./ChatView";
 
-const fakes = vi.hoisted(() => ({ loads: 0, built: 0, engines: [] as Array<{ events: LiveEvents; closed: boolean; texts: string[] }>, sse: undefined as { onmessage: ((event: { data: string; lastEventId: string }) => void) | null } | undefined }));
+const fakes = vi.hoisted(() => ({ loads: 0, built: 0, engines: [] as Array<{ events: LiveEvents; closed: boolean; texts: string[] }>, sse: undefined as { onopen?: (() => void) | null; onerror?: (() => void) | null; onmessage: ((event: { data: string; lastEventId: string }) => void) | null } | undefined }));
 vi.mock("shiki", () => ({ codeToHtml: async (code: string) => `<pre><code>${code}</code></pre>` }));
 // Counts every load of the same-bot code: a Gemini voice call must never pull it in.
 vi.mock("@/lib/live-call/same-bot", async (importOriginal) => {
@@ -382,8 +383,52 @@ describe("who answers a call", () => {
     await vi.waitFor(() => expect(host.textContent).toContain("Fixture engine could not start."));
     await vi.waitFor(() => expect(host.querySelector("[data-call-box]")?.getAttribute("data-call-box")).toBe("listening"));
     expect(host.textContent).toContain("Not sent: Check the fixture engine.");
+    expect(unconfirmedSends()).toEqual([]);
     expect(posts.filter(({ path }) => path.endsWith("/messages"))).toHaveLength(1);
     expect(engine.texts).toEqual([]);
+  });
+
+  it("Same bot sends what was said, in order, on the next open when the page closed before the server answered", async () => {
+    await mount("bot");
+    const engine = await call();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const answer = original(input, init);
+      return String(input).endsWith("/messages") ? new Promise(() => {}) : answer;
+    });
+    const said = ["Check the green folder.", "Count the red pens."];
+    for (const line of said) {
+      await act(async () => {
+        engine.events.heard(line);
+        engine.events.turnDone();
+      });
+    }
+    const sent = () => posts.filter(({ path }) => path === "/api/bots/atlas/messages").map(({ body }) => [body.text, body.sendId]);
+    await vi.waitFor(() => expect(sent().map(([text]) => text)).toEqual([said[0]]));
+    const before = unconfirmedSends().map(({ send }) => [send.text, send.sendId]);
+    expect(before.map(([text]) => text)).toEqual(said);
+    await act(async () => root.unmount());
+    host.remove();
+    posts.length = 0;
+    await mount("bot");
+    await vi.waitFor(() => expect(sent()).toEqual(before));
+  });
+
+  it("Same bot leaves Working when a line that waits for the network is taken back", async () => {
+    await mount("bot");
+    const engine = await call();
+    await act(async () => fakes.sse!.onopen!());
+    await act(async () => fakes.sse!.onerror!());
+    await act(async () => {
+      engine.events.heard("Check the green folder.");
+      engine.events.turnDone();
+    });
+    expect(posts.filter(({ path }) => path === "/api/bots/atlas/messages")).toEqual([]);
+    expect(box()).toBe("working");
+    const [{ send: { sendId } }] = unconfirmedSends() as [ReturnType<typeof unconfirmedSends>[number]];
+    await act(async () => dispatch({ type: "cancelWaiting", threadId: atlas.threadId, sendId }));
+    expect(box()).toBe("listening");
+    expect(host.textContent).not.toContain("Not sent");
   });
 
   it("Same bot says Not sent when the send's turn could not start", async () => {

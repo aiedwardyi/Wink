@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { leftFolder } from "../../shared/group-folder.ts";
 import { groupFolderLine } from "../room-lane.ts";
 import type { JsonObject } from "../schema.ts";
 import { waitForExit } from "../testing/cleanup.ts";
@@ -81,6 +82,7 @@ async function boot() {
       OMB_USER_DATA: join(home, "user-data"),
       OMB_TERMINAL_URL: terminal.access.url,
       OMB_TERMINAL_TOKEN: terminal.access.token,
+      WINK_ROUTINES_AT_ONCE: "1",
     },
   });
   child.stderr!.on("data", (chunk) => (stderr += chunk));
@@ -118,6 +120,7 @@ beforeAll(async () => {
     claude: claude(),
     helpers: claude({ FAKE_CLAUDE_HELPERS: holds }),
     broken: claude({ FAKE_CLAUDE_MODE: "exit-early" }),
+    linker: claude({ FAKE_CLAUDE_REPLY_FIXTURE: fixture("links", "See [the memo](memo.txt).") }),
     toCee: claude({ FAKE_CLAUDE_REPLY_FIXTURE: fixture("to-cee", "@Cee your turn hold:cee-from-bee") }),
     ending: {
       driver: "codex", environment: { FAKE_CODEX_MODE: "bench-quiet", FAKE_CODEX_TOOL_GATE: ending, FAKE_CODEX_TURN_LOG: ending + ".turns", FAKE_CODEX_STEERS: '[["reject"]]' },
@@ -417,6 +420,124 @@ describe("each bot's own line in a group", () => {
     await idle(room.id);
   }, 60_000);
 
+  it("moves to a new folder from the next turn, and still answers for the bot that waits", async () => {
+    const [ann, bee] = [await newBot("claude", "Ann"), await newBot("claude", "Bee")];
+    const room = await newRoom("Moving", [ann, bee]);
+    const [before, after] = ["folder-before", "folder-after"].map((name) => join(home, name));
+    for (const cwd of [before!, after!]) mkdirSync(cwd, { recursive: true });
+    const folder = (cwd: string) => api("PATCH", "/api/groups/" + room.id, { cwd });
+    const folders = () => turns("moving").map((turn) => /folder-(before|after)/.exec(turn.systemPrompt)?.[1]);
+    expect((await folder(before!)).status).toBe(200);
+    try {
+      await post(room.id, "@Ann @Bee hold:moving tidy up");
+      await poll(folders).toEqual(["before"]);
+      expect((await folder(after!)).status).toBe(200);
+    } finally {
+      open("moving");
+    }
+    await idle(room.id);
+    expect([...(await said(room.id, ann)), ...(await said(room.id, bee))]).toHaveLength(2);
+    expect(folders()).toEqual(["before", "after"]);
+  }, 60_000);
+
+  it("opens a line's links where its turn ran, also when the group moved since", async () => {
+    const ann = await newBot("linker", "Ann");
+    const room = await newRoom("Memos", [ann]);
+    const [before, after] = ["memos-before", "memos-after"].map((name) => join(home, name)) as [string, string];
+    for (const cwd of [before, after]) {
+      mkdirSync(cwd, { recursive: true });
+      writeFileSync(join(cwd, "memo.txt"), cwd);
+    }
+    const folder = async (cwd: string) => expect((await api("PATCH", "/api/groups/" + room.id, { cwd })).status).toBe(200);
+    const lines = async () => (await groupOf(room.id)).messages.filter((row: any) => row.role === "bot" && row.kind === "text");
+    const opens = async () => {
+      const [task] = (await groupOf(room.id)).tasks;
+      return Promise.all((await lines()).map(async (row: any) => {
+        const path = join(leftFolder(task, row) ?? task.pinnedCwd, "memo.txt");
+        return (await fetch(BASE + "/api/threads/" + room.threadId + "/linked-file?path=" + encodeURIComponent(path) + "&row=" + row.id)).text();
+      }));
+    };
+    await folder(before);
+    await post(room.id, "@Ann hold:memo-one the memo");
+    open("memo-one");
+    await poll(async () => (await lines()).length).toBe(1);
+    await idle(room.id);
+    try {
+      await hold(room.id, "memo-two", "Ann");
+      await folder(after);
+      expect(await opens()).toEqual([before]);
+    } finally {
+      open("memo-two");
+    }
+    await poll(async () => (await lines()).length).toBe(2);
+    await idle(room.id);
+    expect(await opens()).toEqual([before, before]);
+    await post(room.id, "@Ann hold:memo-three the memo");
+    open("memo-three");
+    await poll(async () => (await lines()).length).toBe(3);
+    expect(await opens()).toEqual([before, before, after]);
+    await folder(before);
+    expect(await opens()).toEqual([before, before, after]);
+  }, 60_000);
+
+  it("shares the file a turn linked from the folder it ran in, also when the group moved meanwhile", async () => {
+    const ann = await newBot("linker", "Ann");
+    const room = await newRoom("Shared memos", [ann], true);
+    const [before, after] = ["shared-before", "shared-after"].map((name) => join(home, name)) as [string, string];
+    for (const cwd of [before, after]) {
+      mkdirSync(cwd, { recursive: true });
+      writeFileSync(join(cwd, "memo.txt"), cwd);
+    }
+    const folder = async (cwd: string) => expect((await api("PATCH", "/api/groups/" + room.id, { cwd })).status).toBe(200);
+    await folder(before);
+    try {
+      await hold(room.id, "shared-memo", "Ann");
+      await folder(after);
+    } finally {
+      open("shared-memo");
+    }
+    await poll(async () => (await groupOf(room.id)).messages.find((row: any) => row.role === "bot" && row.kind === "text")?.roomLinks?.["memo.txt"]?.bytes).toBe(before.length);
+    await idle(room.id);
+  }, 60_000);
+
+  it("shows a picture from any folder in a chat the owner typed in, and only there", async () => {
+    const ann = await newBot("claude", "Ann");
+    const own = (await api("GET", "/api/bots")).body.bots.find((bot: any) => bot.id === ann);
+    const room = await newRoom("Pictures", [ann]);
+    const shared = await newRoom("Shared pictures", [ann], true);
+    const picture = join(ROOT, "build", "icon.iconset", "icon_16x16.png");
+    const tokenOf = (name: string): string => servers(name).agents.env.OMB_COMMS_TOKEN;
+    const show = async (threadId: string, token: string, path = picture) => (await fetch(BASE + "/api/internal/show-image", {
+      method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + token },
+      body: JSON.stringify({ fromBotId: ann, fromThreadId: threadId, path }),
+    })).status;
+    const hidden = join(home, ".keys", "a.png");
+    mkdirSync(dirname(hidden));
+    writeFileSync(hidden, readFileSync(picture));
+    try {
+      expect((await api("POST", "/api/bots/" + ann + "/messages", { text: "hold:own-pic show me" })).status).toBe(202);
+      await poll(() => existsSync(join(holds, "own-pic.argv"))).toBe(true);
+      const token = tokenOf("own-pic");
+      expect(await show(own.threadId, token)).toBe(201);
+      const { messages } = (await api("GET", "/api/threads/" + own.threadId + "/messages")).body;
+      const shown = await fetch(BASE + "/api/threads/" + own.threadId + "/messages/" + messages.at(-1).id + "/image");
+      expect([shown.status, shown.headers.get("x-content-type-options")]).toEqual([200, "nosniff"]);
+      expect(await show(own.threadId, token, hidden)).toBe(403);
+      open("own-pic");
+      await poll(async () => (await api("GET", "/api/bots")).body.bots.find((bot: any) => bot.id === ann).busy, 30_000).toBeFalsy();
+      expect(await show(own.threadId, token)).toBe(403);
+      await hold(room.id, "room-pic", "Ann");
+      expect(await show(room.threadId, tokenOf("room-pic"))).toBe(201);
+      open("room-pic");
+      await idle(room.id);
+      await hold(shared.id, "shared-pic", "Ann");
+      expect(await show(shared.threadId, tokenOf("shared-pic"))).toBe(403);
+    } finally {
+      for (const name of ["own-pic", "room-pic", "shared-pic"]) open(name);
+    }
+    await idle(shared.id);
+  }, 60_000);
+
   it("tells a bot who is at work here and on what, and once more as it saves its plan", async () => {
     const [ann, bee, cee, dot] = [await newBot("claude", "Ann"), await newBot("claude", "Bee"), await newBot("claude", "Cee"), await newBot("claude", "Dot")];
     const room = await newRoom("Halls", [ann, bee, cee]);
@@ -505,6 +626,45 @@ describe("each bot's own line in a group", () => {
     await boot();
     return async () => expect((await api("POST", "/api/routines/" + id + "/run", {})).status).toBeLessThan(300);
   };
+
+  it("makes a routine at once for the person's own line in a group, and asks when an alarm wants one", async () => {
+    const ann = await newBot("claude", "Ann");
+    const room = await newRoom("Routines", [ann]);
+    const shared = await newRoom("Shared routines", [ann], true);
+    const ring = await setAlarm("routine-alarm", ann, room, "plan the week hold:routine-woken");
+    const propose = async (threadId: string, held: string, name = held) => ((await (await fetch(BASE + "/api/internal/routine-requests", {
+      method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + servers(held).agents.env.OMB_COMMS_TOKEN },
+      body: JSON.stringify({ fromBotId: ann, fromThreadId: threadId, action: "create", routine: { name, instructions: "Look.", schedule: { type: "weekly", time: "09:00", weekdays: ["monday"] }, runOn: "maus" } }),
+    })).json()) as { applied?: boolean }).applied;
+    try {
+      await hold(room.id, "routine-typed", "Ann");
+      expect(await propose(room.threadId, "routine-typed")).toBe(true);
+      const page = "@Ann this page wants a routine";
+      expect((await api("POST", "/api/groups/" + room.id + "/messages", { text: page, pasted: [[5, page.length]] })).status).toBe(202);
+      expect(await propose(room.threadId, "routine-typed", "routine-joined")).toBeUndefined();
+      open("routine-typed");
+      await idle(room.id);
+      const text = page + " hold:routine-pasted";
+      expect((await api("POST", "/api/groups/" + room.id + "/messages", { text, pasted: [[5, page.length]] })).status).toBe(202);
+      await poll(() => existsSync(join(holds, "routine-pasted.argv"))).toBe(true);
+      expect(await propose(room.threadId, "routine-pasted")).toBeUndefined();
+      open("routine-pasted");
+      await idle(room.id);
+      await hold(shared.id, "routine-shared", "Ann");
+      expect(await propose(shared.threadId, "routine-shared")).toBe(true);
+      open("routine-shared");
+      await idle(shared.id);
+      await ring();
+      await poll(() => existsSync(join(holds, "routine-woken.argv"))).toBe(true);
+      expect(await propose(room.threadId, "routine-woken")).toBeUndefined();
+    } finally {
+      for (const name of ["routine-typed", "routine-pasted", "routine-shared", "routine-woken"]) open(name);
+    }
+    await idle(room.id);
+    const made = (await api("GET", "/api/routines")).body.routines.filter((routine: any) => routine.botId === ann).map((routine: any) => routine.name);
+    expect(made).toEqual(expect.arrayContaining(["routine-typed", "routine-shared"]));
+    expect(made).not.toContain("routine-woken");
+  }, 90_000);
 
   it("rings a bot's alarm while another bot works", async () => {
     const [ann, bee] = [await newBot("claude", "Ann"), await newBot("claude", "Bee")];

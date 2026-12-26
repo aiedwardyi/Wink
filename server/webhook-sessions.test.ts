@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { IncomingMessage, ServerResponse } from "node:http";
 import { Socket } from "node:net";
+import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 
 import { rootForStart } from "./comms-root.ts";
@@ -126,6 +127,49 @@ it.each([false, true])("refuses bot creation from a webhook at depth zero (backg
     await pending;
     expect(res.statusCode).toBe(403);
     expect(store.bots).toHaveLength(count);
+  } finally {
+    for (const id of ["hook", "owner", credentials.key]) turnRegistry.settle(id);
+  }
+});
+
+it("never acts for the owner's running turn from a webhook's background call", async () => {
+  const store = new Store(() => ({ instanceId: "claude", model: "fake" }));
+  const { id: botId, threadId } = store.createBot();
+  const { bus, adapter, credentials, input, base, header } = harness(botId, threadId);
+  await bus.send(adapter, { ...input, threadId }, credentials);
+  turnRegistry.start("hook", { botId, threadId, owner: "user", depth: 0 });
+  try {
+    bus.publish({ ...base, type: "turn.completed", ok: true });
+    turnRegistry.settle("hook");
+    turnRegistry.start("owner", { botId, threadId, owner: "user", attended: true, depth: 0, asOwner: true, typed: true });
+    const create = vi.fn(() => ({ id: "wake", nextRunAt: Date.now() + 120_000 }));
+    // SAFETY: a wake only creates its routine.
+    const routines = { create, listRoutines: () => [] } as unknown as Parameters<typeof createInternalRoutes>[0]["routines"];
+    const deps: Partial<Parameters<typeof createInternalRoutes>[0]> = {
+      store, routines, readOnlyTurn: () => false, connectorThread: (id, thread) => store.conversationForBot(id, thread),
+      resolveCommsCaller: bus.callers.resolve.bind(bus.callers),
+    };
+    const routes = createInternalRoutes(deps as Parameters<typeof createInternalRoutes>[0]);
+    const call = async (route: "showImage" | "wake", authorization: string, body: object) => {
+      const req = new IncomingMessage(new Socket());
+      req.headers = { authorization };
+      const res = new ServerResponse(req);
+      vi.spyOn(res, "end").mockReturnValue(res);
+      const pending = routes[route](req, res);
+      req.emit("data", JSON.stringify({ fromBotId: botId, fromThreadId: threadId, ...body }));
+      req.emit("end");
+      await pending;
+      return res.statusCode;
+    };
+    const picture = { path: join(import.meta.dirname, "..", "build", "icon.iconset", "icon_16x16.png") };
+    const owner = "Bearer " + bus.callers.token(botId, threadId);
+    expect(await call("showImage", owner, picture)).toBe(201);
+    expect.soft(await call("showImage", header, picture)).toBe(403);
+    const wake = { at: new Date(Date.now() + 120_000).toISOString(), note: "look again" };
+    for (const [authorization, asOwner] of [[owner, true], [header, undefined]] as const) {
+      expect(await call("wake", authorization, wake)).toBe(200);
+      expect.soft(create).toHaveBeenLastCalledWith(expect.anything(), undefined, expect.objectContaining({ asOwner }));
+    }
   } finally {
     for (const id of ["hook", "owner", credentials.key]) turnRegistry.settle(id);
   }

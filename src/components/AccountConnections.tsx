@@ -21,7 +21,7 @@ import { ordered, reorderable, useUsageDrag } from "@/lib/use-usage-drag";
 import { AccountNameEditor, type SavedAccountName } from "./AccountNameEditor";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Fold } from "./Fold";
-import { engineChecking, joinable, useEngineSignIn } from "./EngineSetup";
+import { engineChecking, joinable, loginFailure, useEngineSignIn } from "./EngineSetup";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { ROW_BUTTON } from "./SettingsPrimitives";
 import { ACCOUNT_ROW, AccountGroup, OrderFailed } from "./UsageDesk";
@@ -233,7 +233,7 @@ export function AccountConnections({ accounts, reload, update }: { accounts: Usa
         }
         if (["complete", "failed", "cancelled"].includes(result.state)) {
           // A failed addition is retired with its row, so the failure line stays here.
-          if (result.state === "failed") setError({ message: t("engines.didntFinish"), signInIds: [] });
+          if (result.state === "failed") setError({ message: t(loginFailure({ loginError: result.error })), signInIds: [] });
           setAdding(null);
           return;
         }

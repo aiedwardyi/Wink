@@ -18,6 +18,7 @@ vi.mock("@/state/store", async () => {
 
 import { I18nProvider, translate } from "@/lib/i18n";
 import { ConnectionError } from "@/lib/error-text";
+import { ServerError } from "@/lib/server-error-text";
 import { lastViewedPanes } from "@/lib/terminal-panes";
 import * as usageStats from "@/lib/usage-stats";
 import { PHONE_QUERY } from "@/lib/phone-swipe";
@@ -232,6 +233,20 @@ describe("RemoteTerminalView", () => {
       try {
         expect(host.querySelector("header p")?.textContent).toBe("The terminal closed.");
         expect(host.querySelector("header details")?.textContent).toContain("Exit code 2");
+      } finally {
+        await act(async () => root.unmount());
+      }
+    });
+
+    it.each([[false, "Work PC"], [true, "Work PC · The terminal closed."]])("names the PC of an opened helper (closed %s)", async (exited, line) => {
+      phoneOnly();
+      const [sessionId, label] = ["aaaaaaaa-1", "BUILD | Opus 5.5 | high"];
+      store.api.mockResolvedValue({ screenText: "$", cwd: "D:\\wink\\scratch", exited, panes: [{ sessionId: "main", main: true }, { sessionId, label, main: false }] });
+      lastViewedPanes.set("bot-1", sessionId);
+      const { host, root } = await renderView(true, [{ id: "l1", at: 1, role: "bot", kind: "launch", workerPc: "Work PC", text: `Launched ${label}\nLabel: ${label}\nSession: ${sessionId}` }]);
+      try {
+        expect(host.querySelector("header h1")?.textContent).toContain("BUILD");
+        expect([...host.querySelectorAll("header p")].map((el) => el.textContent)).toEqual([line]);
       } finally {
         await act(async () => root.unmount());
       }
@@ -1516,7 +1531,32 @@ describe("RemoteTerminalView", () => {
     }
   });
 
-  it.each([new TypeError("Load failed"), new ConnectionError(), Object.assign(new ConnectionError(), { name: "Error" }), new Error("terminal bridge unreachable")])("warns the line may have run after %s", async (failure) => {
+  it.each<["en" | "ko", string, string]>([
+    ["en", "Send", "A question opened in the terminal first. Answer it, then send again."],
+    ["ko", "보내기", "터미널에 질문이 먼저 떴어요. 답한 뒤 다시 보내 주세요."],
+  ])("says in %s that a question opened first, and reads it at once", async (locale, label, words) => {
+    localStorage.setItem("omb-locale", locale);
+    let asked = false;
+    store.api.mockImplementation(async (path: string) => {
+      if (!path.endsWith("/send")) return { screenText: asked ? "❯ 1. Yes" : "❯", sessionId: "s1", generation: 2 };
+      asked = true;
+      throw new ServerError("A question opened in the terminal first");
+    });
+    const { host, root } = await renderView();
+    try {
+      const box = host.querySelector<HTMLTextAreaElement>("textarea")!;
+      await act(async () => typeLine(box, "check my notes"));
+      await act(async () => click(button(host, label)));
+      expect(host.querySelector('[role="status"]')?.textContent).toBe(`${translate(locale, "terminal.sendFailed")}: ${words}`);
+      expect(host.querySelector("pre")?.textContent).toBe("❯ 1. Yes");
+      expect(store.api.mock.calls.map(([path]) => String(path).split("/").at(-1))).toEqual(["terminal", "send", "terminal"]);
+      expect(box.value).toBe("check my notes");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it.each([new TypeError("Load failed"), new ConnectionError(), Object.assign(new ConnectionError(), { name: "Error" }), new Error("terminal bridge unreachable"), new ServerError("Enter was pressed, the screen does not show yet that the program took the line")])("warns the line may have run after %s", async (failure) => {
     let ran = false;
     store.api.mockImplementation(async (path: string) => {
       if (!path.endsWith("/send")) return { screenText: ran ? "$ make deploy" : "$", sessionId: "s1", generation: 2 };

@@ -3,6 +3,7 @@ import { freemem } from "node:os";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { VERIFY_LIMITS } from "../shared/live-verify.ts";
+import { onlyLooks } from "../shared/tool-verb.ts";
 import { DATA_DIR } from "./config.ts";
 import type { RuntimeEvent } from "./contracts.ts";
 import { appEntry, type AppOptions } from "./verify-app.ts";
@@ -13,7 +14,7 @@ import { WORKSPACES_DIR } from "./workspace.ts";
 const WEB = new Set([".html", ".htm", ".css", ".js", ".mjs", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".astro", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".ico"]);
 const SKIP = new Set(["node_modules", "coverage"]);
 const OPT_OUT = /(?:^|[.!?,;:\n]|\b(?:but|and|then)\b)\s*(?:please\s+)?(?:(?:don['’]?t|do\s+not|never)\s+(?:(?:check|verify|test)(?:\s*[/,]\s*(?:check|verify|test))*|run\s+(?:checks?|verification|tests?))|(?:skip|no)\s+(?:checks?|verification|tests?|testing))\b|(?:확인|검사|검증|테스트)\s*(?:하지\s*마|하지\s*말|빼고|없이|안\s*해도\s*(?:돼|되))/i;
-const READ_ONLY = /^(?:Read|Grep|Glob|LS|WebFetch|WebSearch|TodoWrite|verify_site)$|^mcp__/i;
+const READ_ONLY = /^verify_site$|^mcp__/i;
 const DOC_ASK = /\b(?:translat|proofread)\w*|번역|교정|맞춤법|\b(?:write|draft|rewrite|revise|edit|check|review)\b[^.!?\n]{0,40}?\b(?:docs?|documents?|essays?|reports?|letters?|articles?|resumes?|memos?|proposals?)\b|(?:문서|보고서|에세이|편지|대본|이력서|자기소개서)[^.!?\n]{0,20}?(?:써|작성|검토|확인|고쳐|다듬)/i;
 
 export interface VerifyAutoTurn {
@@ -135,7 +136,8 @@ export function createVerifyAuto(deps: VerifyAutoDeps) {
     if (event.type === "item.started") {
       turn.tools++;
       // Only MCP calls omit a verb in this driver.
-      if (event.itemId) turn.names.set(event.itemId, { title: event.title ?? "", readOnly: READ_ONLY.test(event.verb ?? event.title ?? "") || event.provider === "codex" && !event.verb });
+      const name = event.verb ?? event.title ?? "";
+      if (event.itemId) turn.names.set(event.itemId, { title: event.title ?? "", readOnly: onlyLooks(name) || READ_ONLY.test(name) || event.provider === "codex" && !event.verb });
       return;
     }
     const name = event.itemId ? turn.names.get(event.itemId) : undefined;

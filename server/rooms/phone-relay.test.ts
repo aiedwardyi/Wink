@@ -132,7 +132,7 @@ beforeAll(async () => {
     authorizedComms: (value: string) => value === `Bearer ${COMMS}` || value === BOT,
     isLoopbackHost: () => true, hostMatchesRemote: () => false, isAllowedOrigin: () => true, originAllowedByRemote: () => false, linkedFileGrant: () => null,
     peopleRoute, hostFileRoute, joinedRoute, joinedFileRoute, commsCallers: { resolve: (value: string) => value === BOT },
-    traceOpenBots: () => {}, pageSize: () => undefined, OPEN_CHAT_HEADER: "x-open-chat", offscreenLimit: () => 0,
+    traceOpenBots: () => {}, desktopRequest: () => false, pageSize: () => undefined, OPEN_CHAT_HEADER: "x-open-chat", offscreenLimit: () => 0,
     publicBotRecord: (bot: unknown) => bot, messagePage: (id: string) => ({ messages: store.messagesFor(id) }), publicGroupState: (group: unknown) => group,
     computerControl: { snapshot: () => ({ held: false }) }, waitingSends: () => ({}), STREAM_ID: "s", lastSeq: 0,
     createdSections: [], liveTurnSteps: new Map(),

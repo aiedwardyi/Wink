@@ -43,6 +43,7 @@ function setOgbPick(pickFolder: (current?: string) => Promise<string | null>) {
 
 async function renderSheet(options: {
   required?: boolean;
+  providerKind?: "local";
   initialSection?: string;
   onCreated?: (bot: Bot) => void;
 } = {}) {
@@ -324,6 +325,39 @@ describe("CreateBotSheet with no engine", () => {
       await act(async () => {
         root.unmount();
       });
+    }
+  });
+});
+
+describe("CreateBotSheet local model", () => {
+  it("picks a model by its letter, and Escape closes the list before the sheet", async () => {
+    const options = ["Qwen 3 14B", "Llama 4 Scout"].map((label) => ({ id: `ollama::${label.replaceAll(" ", "-")}`, label, custom: true }));
+    mockState.value = { instances: [{ ...availableEngine("claude"), driverKind: "claudeAgent", models: { default: "default", options } }], bots: [] };
+    const { host, root, dialog } = await renderSheet({ required: false, providerKind: "local" });
+    const press = (key: string) => act(async () => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    });
+    const lines = () => [...document.querySelectorAll('[role="listbox"]:not([data-closing]) [role="option"]')].map((line) => line.textContent);
+    try {
+      const field = dialog.querySelector<HTMLButtonElement>('[role="combobox"]')!;
+      expect(field.getAttribute("aria-label")).toBe("Use a local model (2 available)");
+      expect(field.textContent).toBe("Choose model");
+      expect(submitButton(host).disabled).toBe(true);
+      field.focus();
+      await press("l");
+      expect(lines()).toEqual(["Choose model", "Qwen 3 14B · claude", "Llama 4 Scout · claude"]);
+      await press("Escape");
+      expect(lines()).toEqual([]);
+      expect(mockDispatch).not.toHaveBeenCalledWith({ type: "closeCreateBot" });
+      expect(field.textContent).toBe("Choose model");
+      await press("l");
+      await press("Enter");
+      expect(field.textContent).toBe("Llama 4 Scout · claude");
+      expect(submitButton(host).disabled).toBe(false);
+      await press("Escape");
+      expect(mockDispatch).toHaveBeenCalledWith({ type: "closeCreateBot" });
+    } finally {
+      await act(async () => root.unmount());
     }
   });
 });

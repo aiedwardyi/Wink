@@ -14,6 +14,7 @@ import { hasLocalUndeliveredPaneNote, paneWakeEnabled, PaneWakeScheduler, PANE_W
 import { Store } from "./store.ts";
 import { claimTeamReports, reportOwnerPost } from "./team-report-owner.ts";
 import { postChiefNote } from "./team-snags-owner.ts";
+import { wholeChat } from "./testing/whole-chat.ts";
 import { turnStartedByUser } from "./turn-context.ts";
 import { holdOtherNotes, webhookWake, webhookWork } from "./webhook-work.ts";
 
@@ -146,7 +147,7 @@ function turns(f: ReturnType<typeof fixture>) {
   const hold = `${source.match(/const reportTurn = .*/)?.[0] ?? ""}\n${source.match(/store\.holdPaneNotes\(.*holdOtherNotes\(.*/)![0]}`;
   const startTurn = async (_id: string, text: string, opts: { webReader?: boolean; automationSource?: string; cardContinuation?: boolean }) => {
     const skipTranscript = new Set<string>();
-    run(hold, { store, bot, threadId, task, skipTranscript, webhook: false, opts, holdOtherNotes, turnStartedByUser });
+    run(hold, { store, chat: wholeChat(store, threadId), bot, threadId, task, skipTranscript, webhook: false, opts, holdOtherNotes, turnStartedByUser });
     const plan = planPaneDelivery(store.activePath(threadId), skipTranscript, task, 8192);
     prompts.push(text);
     started.push({ notes: plan.ids.map((id) => store.row(threadId, id)!).map((row) => row.reportIds?.[0]?.[0] ?? row.text!.split(" ")[0]!), readOnly: opts.webReader === true });

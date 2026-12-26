@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Copy, Download, ExternalLink, FolderOpen, Trash2, type LucideIcon } from "lucide-react";
 
 import { request } from "@/lib/api-request";
+import { isBottomFollowScroll } from "@/lib/bottom-follow";
 import { cn } from "@/lib/cn";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { useI18n, type MessageKey } from "@/lib/i18n";
@@ -291,7 +292,7 @@ export function FileMenu({ at, path, base, src, onOpen, onError, onClose }: { at
     if (!at) return;
     const close = () => onCloseRef.current();
     const inside = (event: Event) => event.target instanceof Node && Boolean(box.current?.contains(event.target));
-    const outside = (event: Event) => { if (!inside(event)) close(); };
+    const outside = (event: Event) => { if (!inside(event) && !isBottomFollowScroll(event)) close(); };
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();

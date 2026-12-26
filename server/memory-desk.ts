@@ -160,39 +160,50 @@ function newestFrom(all: string[], maxLines: number, maxBytes: number): number {
   return from;
 }
 
-/** The top of MEMORY.md and its last lines, as every version since 1.0.350 loads them. */
-export function windowOf(raw: string, maxLines: number, maxBytes: number): BudgetWindow {
-  const whole = headOf(raw, maxLines, maxBytes);
-  if (!whole.truncated) return whole;
+/** What a prompt can hold past the budget. */
+type Load = { lines: number; bytes: number };
+
+/** The top of MEMORY.md and its last lines, as every version since 1.0.350 loads them, then with `load` the lines right above the last ones while they fit. */
+export function windowOf(raw: string, maxLines: number, maxBytes: number, load?: Load): BudgetWindow {
+  const whole = headOf(load ? raw.replace(/\n$/, "") : raw, load?.lines ?? maxLines, load?.bytes ?? maxBytes);
+  if (!whole.truncated) return { text: raw, truncated: false };
   const all = raw.split("\n");
   const end = all.at(-1) === "" ? all.length - 1 : all.length;
-  const from = newestFrom(all, maxLines, maxBytes);
-  const newestBytes = all.slice(from, end).reduce((sum, line) => sum + Buffer.byteLength(line, "utf8") + 1, 0);
-  const head = headOf(all.slice(0, from).join("\n"), maxLines - (end - from), maxBytes - newestBytes);
-  const cut = from - head.text.split("\n").length;
+  const size = (line: string) => Buffer.byteLength(line, "utf8") + 1;
+  let from = newestFrom(all, maxLines, maxBytes);
+  const newestBytes = all.slice(from, end).reduce((sum, line) => sum + size(line), 0);
+  const { text } = headOf(all.slice(0, from).join("\n"), maxLines - (end - from), maxBytes - newestBytes);
+  const top = text.split("\n").length;
   // nothing between them: a full file whose last line ends in a break loses nothing
-  if (from === end || cut <= 0) return whole;
-  return { text: head.text, truncated: true, newest: all.slice(from, end).join("\n"), cut };
+  if (from === end || from <= top) return whole;
+  if (load) for (let room = load.bytes - size(text) - newestBytes; from > top + 1 && top + end - from < load.lines && (room -= size(all[from - 1]!)) >= 0;) from--;
+  return { text, truncated: true, newest: all.slice(from, end).join("\n"), cut: from - top };
 }
 
 export type Desk = { text: string; at: ReadonlySet<number>; hidden: number; cut: boolean };
 
 /** What the owner's own turns load of MEMORY.md and of `side`, the rows beside it under their heading: the text, the lines on it and how many notes are not.
- * A line of the window never makes room for another. `cut`: a lone line over the budget, loaded in part. */
-export function deskOf(main: string, maxLines: number, maxBytes: number, now: number, side = "", recentBytes = RECENT_MAX_BYTES, heldSide?: ReadonlySet<string>): Desk {
-  const window = windowOf(main, maxLines, maxBytes);
+ * A line of the window never makes room for another. `cut`: a lone line over the budget, loaded in part. `load` as in windowOf. */
+export function deskOf(main: string, maxLines: number, maxBytes: number, now: number, side = "", recentBytes = RECENT_MAX_BYTES, heldSide?: ReadonlySet<string>, load?: Load): Desk {
+  const window = windowOf(main, maxLines, maxBytes, load);
   const own = main.split("\n").length;
   if (!window.truncated && !side) return { text: main, at: new Set(span(0, own)), hidden: 0, cut: false };
   // below MEMORY.md, under the heading they start with
   const gap = main.endsWith("\n") ? "\n" : "\n\n";
   const lines = (side ? `${main}${gap}${side}` : main).split("\n");
   const beside = own + gap.length - 1;
-  const head = window.text.split("\n");
-  const at = head.length - 1;
-  const cut = head[at]!.trimEnd() === lines[at]!.trimEnd() ? undefined : { at, text: head[at]! };
   const end = lines[own - 1] === "" ? own - 1 : own;
-  const on = new Set([...span(0, head.length), ...(window.newest === undefined ? [] : span(end - window.newest.split("\n").length, end))]);
-  if (cut) on.delete(cut.at);
+  const placed = ({ text, newest }: BudgetWindow) => {
+    const head = text.split("\n");
+    const at = head.length - 1;
+    const cut = head[at]!.trimEnd() === lines[at]!.trimEnd() ? undefined : { at, text: head[at]! };
+    const on = new Set([...span(0, head.length), ...(newest === undefined ? [] : span(end - newest.split("\n").length, end))]);
+    if (cut) on.delete(cut.at);
+    return { on, cut };
+  };
+  const { on: wide, cut } = placed(window);
+  // the dated notes are picked beside the budget's own window: room the wider one saves could go to a long note and cost a short one its place
+  const { on, cut: short } = load && recentBytes > 0 ? placed(windowOf(main, maxLines, maxBytes)) : { on: wide, cut };
   const notes = deskNotes(lines);
   const missing = ({ at, end }: DeskNote) => {
     for (let index = at; index < end; index++) if (!on.has(index) && lines[index]!.trim()) return true;
@@ -217,13 +228,16 @@ export function deskOf(main: string, maxLines: number, maxBytes: number, now: nu
       for (const index of more) on.add(index);
       room -= total;
     };
-    for (const note of notes) {
-      if (!note.needs.some((index) => !on.has(index))) continue;
-      if (on.has(note.at)) add({ ...note, end: note.at });
-      else if (on.has(note.end - 1)) add(note);
-      else continue;
-      if (note.needs.some((index) => !on.has(index))) for (let i = note.at; i < note.end; i++) on.delete(i);
-    }
+    const underHeadings = () => {
+      for (const note of notes) {
+        if (!note.needs.some((index) => !on.has(index))) continue;
+        if (on.has(note.at)) add({ ...note, end: note.at });
+        else if (on.has(note.end - 1)) add(note);
+        else continue;
+        if (note.needs.some((index) => !on.has(index))) for (let i = note.at; i < note.end; i++) on.delete(i);
+      }
+    };
+    underHeadings();
     const dated = notes.flatMap((note) => {
       const day = dayOf(lines, note.at, note.end, today);
       return day ? [{ note, day }] : [];
@@ -234,7 +248,7 @@ export function deskOf(main: string, maxLines: number, maxBytes: number, now: nu
     // Midnight ages a row out of fresh starts, but the open chat still holds it.
     const sideSince = monthTo(today);
     const recent = dated.filter(({ note, day }) => {
-      if (note.at === cut?.at || !missing(note)) return false;
+      if (note.at === short?.at || !missing(note)) return false;
       return note.at > beside ? day >= sideSince || heldSide?.has(lines[note.at]!) : day >= since;
     }).flatMap(({ note, day }) => {
       if (note.end === note.at + 1) return [{ note, day }];
@@ -244,6 +258,10 @@ export function deskOf(main: string, maxLines: number, maxBytes: number, now: nu
       return all.filter((index) => lines[index]!.trim()).map((at) => ({ note: { at, end: at + 1, needs: at === note.at ? note.needs : [...note.needs, note.at] }, day: dayOf(lines, at, at + 1, today) || day }));
     });
     for (const { note } of recent.sort((a, b) => (a.day === b.day ? b.note.at - a.note.at : a.day < b.day ? 1 : -1))) add(note);
+    if (load) {
+      for (const index of wide) on.add(index);
+      underHeadings();
+    }
   }
   const shown = [...on, ...(cut ? [cut.at] : [])].sort((a, b) => a - b).map((index) => (index === cut?.at ? cut.text : lines[index]!)).join("\n");
   const text = cut ? shown : (main.trim() ? shown : shown.trimStart()).trimEnd();

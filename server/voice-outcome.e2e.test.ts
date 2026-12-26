@@ -1,7 +1,7 @@
 // A spoken request through the real server and a stand-in Claude: what the call hears about it.
 import type { ChildProcess } from "node:child_process";
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -10,7 +10,7 @@ import type { JsonValue } from "./schema.ts";
 import { signTicket } from "../shared/relay-protocol.ts";
 import { loadOrCreateIdentity, writeTicket } from "./phone-relay/store.ts";
 import { waitForExit } from "./testing/cleanup.ts";
-import { harnessFetch, spawnHarness } from "./testing/harness-auth.ts";
+import { harnessFetch, spawnHarness, stopHarness } from "./testing/harness-auth.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { openSse, type SseRecorder } from "./testing/sse.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
@@ -56,7 +56,7 @@ beforeAll(async () => {
   }));
   const port = await freePortBlock([0, 1]);
   origin = "http://127.0.0.1:" + port;
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, OMB_PORT: String(port), OMB_WEBHOOK_PORT: String(port + 1), WINK_TEAM_OWNER: OWNER };
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, OMB_PORT: String(port), OMB_WEBHOOK_PORT: String(port + 1), WINK_TEAM_OWNER: OWNER, WINK_STATS_URL: "http://127.0.0.1:1" };
   delete env.WINK_OPENAI_LIVE;
   child = spawnHarness(process.execPath, [fileURLToPath(new URL("./index.ts", import.meta.url))], { env, windowsHide: true });
   await vi.waitFor(async () => expect((await harnessFetch(origin + "/api/health")).ok).toBe(true), { timeout: 30_000, interval: 100 });
@@ -216,3 +216,24 @@ it("gives a window that lost its connection the outcomes it missed", async () =>
   expect(await back.until(frame => frame.sendId === sendId, 5_000)).toMatchObject({ kind: "voice.answer" });
   back.close();
 }, 60_000);
+
+it("counts a request that waited as spoken, like one that started at once", async () => {
+  answers();
+  const stats = (enabled: boolean) => api("PUT", "/api/analytics", { enabled });
+  await stats(true);
+  await expect.poll(() => existsSync(join(home, ".orbit", "stats-active")), { timeout: 20_000 }).toBe(true);
+  // turned on while it runs, it can write its rows at a quit within the first minute
+  for (const on of [false, true]) await stats(on);
+  const to = await bot();
+  const first = await speak(to, "Check hold:count-a");
+  await held("count-a");
+  const second = await speak(to, "How many are open?", { deliver: "after" });
+  expect(second.queued).toBe(true);
+  release("count-a");
+  await settled(first.sendId);
+  await settled(second.sendId);
+  await idle(to.id);
+  await stopHarness(child);
+  const turns = readFileSync(join(home, ".orbit", "stats-queue.ndjson"), "utf8").trim().split("\n").map(line => JSON.parse(line)).filter(row => row.e === "turn");
+  expect(turns.map(row => row.c)).toEqual(["voice", "voice"]);
+}, 90_000);

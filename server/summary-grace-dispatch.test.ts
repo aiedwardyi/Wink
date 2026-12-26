@@ -8,6 +8,7 @@ import { closedAskNotes } from "./ask-user.ts";
 import { estimateContextTokens, holdWorkerNotes, paneNotesForTurn, planCompaction, planSummaryGrace, prepareModelContext, routineCardsSinceLastUserTurn, summarizesOnEstimate, withoutTurnNotes } from "./context-compaction.ts";
 import { joinRunningTurn } from "./continuation-turn.ts";
 import { guestTurnInput } from "./drivers/turn-access.ts";
+import { fitRoom } from "./fit-room.ts";
 import { composeUserTurnPrompt, userTurnReactionKeys } from "./replies.ts";
 import { adoptHumanRoot } from "./comms-root.ts";
 import { KEEP_GOING_RULES, keepGoingTurnOptions } from "./keep-going.ts";
@@ -16,16 +17,18 @@ import { orderPrompt } from "./main-order.ts";
 import { roomEchoesSinceLastUserTurn } from "./one-mind.ts";
 import { quickAnswersSinceLastUserTurn } from "./quick-ask.ts";
 import { _resetSteerQueue, foldQueuedSends, queueMark, queueSteeredMessage } from "./steer-queue.ts";
-import { stoppedRepliesSinceLastUserTurn } from "./stopped-reply.ts";
+import { doneForTurn, stoppedRepliesSinceLastUserTurn } from "./stopped-reply.ts";
 import type { Message } from "./store.ts";
 import { createSummaryBuild, type SummaryWait } from "./summary-build.ts";
 import { asksNudge } from "./task-asks.ts";
+import { untaken } from "./task-recovery-flush.ts";
 import { nativeReplayBudget } from "./context-compaction.ts";
-import { buildResumeFallback, buildTurnContext, resumeSessionUnseeded, systemTurnInput, withoutRolledNotes, withRolledNotes, withSystemChanges, withTaskRecord } from "./turn-context.ts";
+import { buildResumeFallback, buildTurnContext, replayLine, resumeSessionUnseeded, systemTurnInput, withoutRolledNotes, withRolledNotes, withSystemChanges, withTaskRecord } from "./turn-context.ts";
 import { currentTurnTrace, tracePart } from "./turn-timing.ts";
 import type { ContextCompactionV1 } from "../shared/context-compaction.ts";
 import { VoiceRequests } from "./voice-outcome.ts";
 import { voiceTurn } from "./voice-answer.ts";
+import { wholeChat } from "./testing/whole-chat.ts";
 
 // Execute the production folds and dispatch without booting the server.
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -128,6 +131,7 @@ describe("summary grace dispatch", () => {
       pathTail: (_threadId: string, count: number) => messages.slice(-count),
       activeLeaf: () => messages.at(-1)?.id ?? null,
       messagesFor: () => messages,
+      row: (_threadId: string, id: string) => messages.find((message) => message.id === id),
       appendMessage: (_threadId: string, row: Omit<Message, "id" | "at">) => {
         const saved = { ...row, id: `m${messages.length}`, at: 1 };
         messages.push(saved);
@@ -201,7 +205,7 @@ describe("summary grace dispatch", () => {
         });
         expect(planSummaryGrace({ ...graceInputs, grace: { ...summaryGrace, recycle: plannedRecycle } })).toEqual({ safe: false, reason: "session-recycle" });
       }
-      const seed = { cursor: "session" as unknown, compactionId: null as string | null };
+      const seed = { question: "asked", cursor: "session" as unknown, compactionId: null as string | null };
       const model = "claude-opus-5-5";
       const scope = {
         orderPrompt,
@@ -212,8 +216,8 @@ describe("summary grace dispatch", () => {
           if (event === "setup note" || event === "held setup note") store.appendMessage("thread", { role: "bot", kind: "note", text: "[pane build] setup finished" });
           return live;
         } },
-        instanceId: "claude", threadId: "thread", bot: { id: "bot" }, claimMark, store, instance, routineTurnThreads: new Set(),
-        ownerHandoff: false, handoffFallback: false, turnStartedByUser: () => false, userMessageId: undefined, foldPeerQueuedSends: (store: Parameters<typeof foldQueuedSends>[0], botId: string, threadId: string, since: number) => foldQueuedSends(store, botId, threadId, since), adoptHumanRoot, rootId: null, composeUserTurnPrompt, userTurnReactionKeys, paneNotesForTurn, routineCardsSinceLastUserTurn, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, unsettledLines: () => [], priorTaskPacket: null, routineTurn: false, stoppedRepliesSinceLastUserTurn, closedAskNotes, withoutTurnNotes,
+        instanceId: "claude", threadId: "thread", bot: { id: "bot" }, claimMark, store, chat: wholeChat(store, "thread"), instance, routineTurnThreads: new Set(),
+        ownerHandoff: false, handoffFallback: false, turnStartedByUser: () => false, userMessageId: undefined, foldPeerQueuedSends: (store: Parameters<typeof foldQueuedSends>[0], botId: string, threadId: string, since: number) => foldQueuedSends(store, botId, threadId, since), adoptHumanRoot, rootId: null, composeUserTurnPrompt, userTurnReactionKeys, paneNotesForTurn, routineCardsSinceLastUserTurn, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, untaken, priorTaskPacket: null, routineTurn: false, doneForTurn, stoppedRepliesSinceLastUserTurn, closedAskNotes, withoutTurnNotes,
         buildTurnContext, buildResumeFallback, resumeSessionUnseeded, systemTurnInput, withoutRolledNotes, withRolledNotes, withSystemChanges, withTaskRecord, planSummaryGrace, summarizesOnEstimate, asksNudge, stampShownAsks: () => {}, freshSessionMemory: () => "", memoryShareOf: () => undefined,
         clearUnattended: () => {}, resumePaneWakes: () => {}, paneNoteTurnThreads: new Set(),
         ownerChats: () => [], myRoomBotTurns: { workerAsk: () => undefined }, turnMessageOrder: undefined,
@@ -226,20 +230,20 @@ describe("summary grace dispatch", () => {
         taskStatePrompt: "", reactPrompt: "", showImagePrompt: "", detailedRepliesEnabled: () => false, cfg: {},
         ALWAYS_REPLY_INSTRUCTIONS: "", DEFAULT_RULES: "", inAGroup: () => true, roomLocalBotId: undefined, accessRules: () => "", keepGoing: { rules: () => "" },
         skillInstructions: "", packagePlaybooks: "", harnessPlaybookPrompt: () => "", pcGit: { hint: () => false }, joinedLessons: () => "", opts: {}, tagged: [],
-        text: "next request", activeMessages, skipTranscript, userMessage, replaysTranscript: false, replaysNatively: false,
+        text: "next request", activeMessages, skipTranscript, refused: [], userMessage, replaysTranscript: false, replaysNatively: false,
         reactions: {}, rewound: false, fresh: false, recycled: false, recycleReason: undefined, modelContextWindow: 200_000,
         recycleDeferred: false, ownChat: false, shortened: undefined, coldLoading: () => undefined,
         transcript: prepared.transcript, finishedNotice: "", compactedThisTurn: Boolean(prepared.compaction), taskRecord: undefined, durableTaskRecordText: taskRecordText,
         recovering: false, unsettled: "", recoveryLatestUserText: "next request", latestCompactionId: null, sessionCompactionId: null, seed,
         seedInputs: { instanceId: "claude", cursor: "session", seed: summaryGrace.native.seed, latestCompactionId: null },
         summarySkipped: true, codexHistory: false, summaryGrace, graceInputs, planBeforeSummary, summaryBuild: build, prepareContext,
-        finalPaneDelivery, paneDeliveries: new PaneDeliveries(store),
+        finalPaneDelivery, fitRoom, ownTools: false, sessionPrompt: undefined, replayLine, paneDeliveries: new PaneDeliveries(store),
         planNotes: (rows: Message[]) => planPaneDelivery(rows, skipTranscript, {}, 200_000),
         inlineNotes: planPaneDelivery(activeMessages, skipTranscript, {}, 200_000), threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, askNotes: [], closes: { notes: () => [] },
         onSummaryWait, logSummaryWait, latencySendId: "send", isSendCancelled: () => false,
         systemSeeds: { set: () => ({}) }, systemSeed: undefined, lastTurnToolRounds: 0, sessionToolRounds: 0,
         pendingInterruptThreads: { started: () => {} }, model, requestedModel: model, astra: false, effort: undefined,
-        leanStartup: false, webhook: false, reportTurn: false, session: undefined, isUnattended: () => false, turnCwdByThread: new Map(), joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, voiceRequests: new VoiceRequests(() => {}), voiceTurn, readOnly: false, keyModelMoves: new Map(), runsOnGeminiKey: () => false,
+        leanStartup: false, webhook: false, reportTurn: false, session: undefined, registration: undefined, isUnattended: () => false, turnCwdByThread: new Map(), joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, voiceRequests: new VoiceRequests(() => {}), voiceTurn, readOnly: false, keyModelMoves: new Map(), runsOnGeminiKey: () => false,
       };
       const dispatched = runDispatch(scope);
       await vi.advanceTimersByTimeAsync(0);
@@ -299,7 +303,7 @@ describe("summary grace dispatch", () => {
       expect(foldQueuedSends(store, "bot", "thread", claimMark)).toEqual([]);
       expect(prepareContext).toHaveBeenCalledOnce();
       expect(store.clearResumeCursors).toHaveBeenCalledTimes(event === "background" ? 0 : 1);
-      expect(seed).toEqual(event === "background" ? { cursor: "session", compactionId: "summary" } : { cursor: undefined, compactionId: "summary", turnId: "turn" });
+      expect(seed).toEqual({ question: "asked", ...(event === "background" ? { cursor: "session", compactionId: "summary" } : { cursor: undefined, compactionId: "summary", turnId: "turn" }) });
       expect(generateText).toHaveBeenCalledOnce();
       expect(summarize).not.toHaveBeenCalled();
       const lines = vi.mocked(console.info).mock.calls.map(([line]) => String(line)).filter((line) => line.startsWith("[summary-wait] "));
@@ -372,7 +376,7 @@ describe("summary grace dispatch", () => {
     const live = { adapter: { capabilities: { pinnedSystem: false }, sendTurn, access: () => ({}), hasBackgroundWork: () => false } };
     const instance = { driverKind: "codex", adapter: live.adapter };
     const model = "gpt-6.2-sol";
-    const seed: { cursor: unknown; compactionId: string | null; nativeReplay?: true } = { cursor: undefined, compactionId: null, nativeReplay: true };
+    const seed: { question: string; cursor: unknown; compactionId: string | null; nativeReplay?: true } = { question: "asked", cursor: undefined, compactionId: null, nativeReplay: true };
     const scope = {
       orderPrompt,
       currentTurnEpoch: () => epoch, epoch: 1, lane: false, beside: false, turnKey: "bot", tracePart, trace: currentTurnTrace(),
@@ -381,8 +385,8 @@ describe("summary grace dispatch", () => {
         queueSteeredMessage("bot", "thread", payload);
         return live;
       } },
-      instanceId: "codex", threadId: "thread", bot: { id: "bot" }, claimMark, store, instance, routineTurnThreads: new Set(),
-      ownerHandoff, handoffFallback: false, ownTools: false, eligibleOwner: () => true, messagesBeforeSummary: activeMessages, packHandoff, turnStartedByUser: () => false, userMessageId: undefined, foldPeerQueuedSends: (store: Parameters<typeof foldQueuedSends>[0], botId: string, threadId: string, since: number) => foldQueuedSends(store, botId, threadId, since), adoptHumanRoot, rootId: null, composeUserTurnPrompt, userTurnReactionKeys, paneNotesForTurn, routineCardsSinceLastUserTurn, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, unsettledLines: () => [], priorTaskPacket: null, routineTurn: false, stoppedRepliesSinceLastUserTurn, closedAskNotes, withoutTurnNotes,
+      instanceId: "codex", threadId: "thread", bot: { id: "bot" }, claimMark, store, chat: wholeChat(store, "thread"), instance, routineTurnThreads: new Set(),
+      ownerHandoff, handoffFallback: false, ownTools: false, eligibleOwner: () => true, messagesBeforeSummary: activeMessages, packHandoff, turnStartedByUser: () => false, userMessageId: undefined, foldPeerQueuedSends: (store: Parameters<typeof foldQueuedSends>[0], botId: string, threadId: string, since: number) => foldQueuedSends(store, botId, threadId, since), adoptHumanRoot, rootId: null, composeUserTurnPrompt, userTurnReactionKeys, paneNotesForTurn, routineCardsSinceLastUserTurn, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, untaken, priorTaskPacket: null, routineTurn: false, doneForTurn, stoppedRepliesSinceLastUserTurn, closedAskNotes, withoutTurnNotes,
       buildTurnContext, buildResumeFallback, resumeSessionUnseeded, systemTurnInput, withoutRolledNotes, withRolledNotes, withSystemChanges, withTaskRecord, planSummaryGrace, summarizesOnEstimate, asksNudge, stampShownAsks: () => {}, freshSessionMemory: () => "", memoryShareOf: () => undefined,
       estimateContextTokens, nativeReplayBudget, replayRoom: 0, limitWaits: { track() {}, bind() {} }, selection: {},
       clearUnattended: () => {}, resumePaneWakes: () => {}, paneNoteTurnThreads: new Set(),
@@ -396,20 +400,20 @@ describe("summary grace dispatch", () => {
       taskStatePrompt: "", reactPrompt: "", showImagePrompt: "", detailedRepliesEnabled: () => false, cfg: {},
       ALWAYS_REPLY_INSTRUCTIONS: "", DEFAULT_RULES: "", inAGroup: () => true, roomLocalBotId: undefined, accessRules: () => "", keepGoing: { rules: () => "" },
       skillInstructions: "", packagePlaybooks: "", harnessPlaybookPrompt: () => "", pcGit: { hint: () => false }, joinedLessons: () => "", opts: {}, tagged: [],
-      text: "next request", activeMessages, skipTranscript, userMessage, replaysTranscript: true, replaysNatively: false,
+      text: "next request", activeMessages, skipTranscript, refused: [], userMessage, replaysTranscript: true, replaysNatively: false,
       reactions: {}, rewound: false, fresh: true, recycled: false, recycleReason: undefined, modelContextWindow: 200_000,
       recycleDeferred: false, ownChat: false, shortened: undefined, coldLoading: () => action === "stop while loading" ? Promise.resolve().then(() => { epoch++; }) : undefined,
       transcript: planBeforeSummary.transcript, finishedNotice: "", compactedThisTurn: false, taskRecord: undefined, durableTaskRecordText: taskRecordText,
       recovering: false, unsettled: "", recoveryLatestUserText: "next request", latestCompactionId: null, sessionCompactionId: null, seed,
       seedInputs: { instanceId: "codex", cursor: undefined, seed: undefined, latestCompactionId: null },
       summarySkipped: false, codexHistory: true, summaryGrace, graceInputs, planBeforeSummary, summaryBuild, prepareContext,
-      finalPaneDelivery, paneDeliveries: new PaneDeliveries(store),
+      finalPaneDelivery, fitRoom, sessionPrompt: undefined, replayLine, paneDeliveries: new PaneDeliveries(store),
       planNotes: (rows: Message[]) => planPaneDelivery(rows, skipTranscript, {}, 200_000),
       inlineNotes, threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, askNotes: [], closes: { notes: () => [] },
       onSummaryWait: () => {}, logSummaryWait: () => {}, latencySendId: "send", isSendCancelled: (id: string) => id === "send" && cancelled,
       systemSeeds: { set: () => ({}) }, systemSeed: undefined, lastTurnToolRounds: 0, sessionToolRounds: 0,
       pendingInterruptThreads: { started: () => {} }, model, requestedModel: model, astra: false, effort: undefined,
-      leanStartup: false, webhook: false, reportTurn: false, session: undefined, isUnattended: () => false, turnCwdByThread: new Map(), joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, voiceRequests: new VoiceRequests(() => {}), voiceTurn, readOnly: false, keyModelMoves: new Map(), runsOnGeminiKey: () => false,
+      leanStartup: false, webhook: false, reportTurn: false, session: undefined, registration: undefined, isUnattended: () => false, turnCwdByThread: new Map(), joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, voiceRequests: new VoiceRequests(() => {}), voiceTurn, readOnly: false, keyModelMoves: new Map(), runsOnGeminiKey: () => false,
     };
     return { scope, messages, store, live, sendTurn, payload, summaryBuild, prepareContext, summarize, seed, cancel: () => { cancelled = true; } };
   }
@@ -535,6 +539,6 @@ describe("summary grace dispatch", () => {
     expect(turn.text.split(payload)).toHaveLength(2);
     expect(turn.nativeReplayPrefix && turn.text.startsWith(turn.nativeReplayPrefix)).toBeFalsy();
     expect(store.clearResumeCursors).toHaveBeenCalledOnce();
-    expect(seed).toEqual({ cursor: undefined, compactionId: "summary", turnId: "turn" });
+    expect(seed).toEqual({ question: "asked", cursor: undefined, compactionId: "summary", turnId: "turn" });
   });
 });

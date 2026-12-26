@@ -8,14 +8,15 @@ import { botChain, CHAIN_LINES, handoffTargets, republishWhenLapsed, type ChainL
 import type { AskEnd, AskWhy } from "../../shared/ask-end.ts";
 import { pickedList } from "../../shared/chat-options.ts";
 import { isAskUserCard, plainAnswer, scanQuestion } from "../../shared/open-question.ts";
-import { LOCAL_TAG, roomMentionsHost, typedText, unwrapPastes, type BoxFile } from "../../shared/room-routing.ts";
+import { fromMember, LOCAL_TAG, roomMentionsHost, typedText, unwrapPastes, type BoxFile } from "../../shared/room-routing.ts";
+import { isVisitor } from "../../shared/visitors.ts";
 import { settledAsk } from "../ask-user.ts";
 import { pickedLocalFile, sharableLocalFile } from "../attachments.ts";
 import { groupResponders } from "../group-responders.ts";
 import type { BotRecord, Message, Store } from "../store.ts";
 import { alertWhenUnread, roomLineText, type RoomAlert } from "./alerts.ts";
 import { broadcastDoorEntry, broadcastDoorStop, teamBotsWorking } from "./door-streams.ts";
-import { appendRoomEntry, checkRoomText, committedRoomText, ownerRequest, recentRoomEntries, roomById, roomEntry, RoomError, roomHostSeats, roomPeople, roomStops, stopRoom, type RoomAuthor, type RoomEntry, type RoomPerson } from "./db.ts";
+import { appendRoomEntry, checkRoomText, committedRoomText, ownerRequest, recentRoomEntries, recentTeamEntries, roomById, roomEntry, RoomError, roomHostSeats, roomPeople, roomStops, stopRoom, type RoomAuthor, type RoomEntry, type RoomPerson } from "./db.ts";
 import { copyRoomFile, discardUnpostedRoomFile, ownRoomFiles, roomFile } from "./files.ts";
 import { writeRoomEntry, type LocalRow } from "./mirror.ts";
 import { peopleOnlyRoom } from "./people-only.ts";
@@ -56,7 +57,7 @@ export function hostedSend(group: HostedGroup, sender: RoomSender, text: string,
   if (asked && !answerer) throw new RoomError(409, "the member who asked this question is unavailable");
   // one of the choices a bot offered goes to that bot alone, also when its words hold a tag
   const line = (entry: RoomEntry) => ({ ...entry, role: entry.author.kind === "bot" ? "bot" : "user" });
-  const list = person && !asked ? pickedList(recentRoomEntries(roomId, CHAIN_LINES).map(line), text, picked.length > 0, quoted && line(quoted)) : undefined;
+  const list = person && !asked ? pickedList(recentTeamEntries(roomId, CHAIN_LINES).map(line), text, picked.length > 0, quoted && line(quoted)) : undefined;
   const offerer = list && (list.author.owner || members.some((bot) => bot.id === list.author.id && !bot.hidden)) ? list.author : undefined;
   if (offerer || asked) typed = "";
   // a teammate's bot is found by the quote
@@ -70,6 +71,7 @@ export function hostedSend(group: HostedGroup, sender: RoomSender, text: string,
     : offerer ? members.filter((bot) => !offerer.owner && bot.id === offerer.id && !bot.hidden)
     : groupResponders(group, committedRoomText("person", text), members, openAsker ? { kind: "member", botId: openAsker } : group.defaultResponder, quote ? { author: quote.author } : undefined, picked, hostName());
   const ended = author.kind === "host" && liveBotChain(group) > 0;
+  if (person && !bots.length && isVisitor(quoted?.author)) local = { ...local, toVisitor: true };
   const { entry, message } = writeRoomEntry(store, group, { author, text, ...(person?.host ? { seat: person.id } : {}), ...(quote ? { replyToId: quote.id } : {}), ...(files.length ? { files } : {}), ...(typed === undefined ? {} : { typed }) }, sendId, asked ? { ...local, answersCard: asked.id } : local);
   // the host's line ends a handoff; republish the group so its strip clears
   if (ended) store.patchGroup(group.id, {});
@@ -90,7 +92,7 @@ export function hostedSend(group: HostedGroup, sender: RoomSender, text: string,
   return { entry, message, ask: live[0] ?? null, asks: live };
 }
 
-function markPersonLine(group: HostedGroup, entry: RoomEntry, name: string, ping = true): void {
+export function markPersonLine(group: HostedGroup, entry: RoomEntry, name: string, ping = true): void {
   const { store, alert } = roomAskDeps();
   store.patchGroup(group.id, { unread: true });
   const line = { chat: group.id, threadId: group.threadId, room: group.name, name, text: roomLineText(entry.text, entry.files) };
@@ -129,7 +131,7 @@ export function liveBotChain(group: HostedGroup): number {
   try {
     const { store, hostName, replying } = roomAskDeps();
     const beside = replying?.(group.threadId) ?? [];
-    const lines = recentRoomEntries(roomId, CHAIN_LINES);
+    const lines = recentTeamEntries(roomId, CHAIN_LINES);
     const last = lines.at(-1);
     if (last && chainStopped(roomId, last)) return 0;
     const hostBots = groupBots(group);
@@ -323,12 +325,12 @@ export function captureHostBotPicture(store: Pick<Store, "groupByThread" | "mess
 /** The host's line from the group box. In a bot group the thread row keeps the full text for the bots; the room gets a tag-free copy, with `files` from hostRoomFiles in place of the tags. */
 export function hostSend(group: HostedGroup, text: string, replyTo?: Pick<Message, "id" | "roomEntryId">, sendId?: string, files?: HostFiles, marks: Omit<LocalRow, "text" | "replyToId"> = {}) {
   const full = !peopleOnlyRoom(group.hosted.roomId);
-  const said = marks.answersCard ? plainAnswer(text, roomAskDeps().store.messagesFor(group.threadId).find((row) => row.id === marks.answersCard)) : text;
+  const said = marks.answersCard ? plainAnswer(text, roomAskDeps().store.row(group.threadId, marks.answersCard)) : text;
   const room = full ? (said === text ? files?.text : undefined) ?? hostRoomText(said) : unwrapPastes(text);
   // A choice goes to the host's asker. Other PCs route on typed words, excluding the choice and file labels.
   const typed = marks.answersCard ? "" : room === text ? undefined : typedText(text);
   return hostedSend(group, { kind: "host" }, room, replyTo?.roomEntryId, sendId, files?.ids, { ...marks, ...(full || room !== text ? { text } : {}), ...(replyTo ? { replyToId: replyTo.id } : {}) }, typed);
 }
 
-/** Every member's line counts like the host's; a bot's quote is clean when its answer was. */
-const cleanQuote = (quote: RoomEntry | null) => quote?.author.kind !== "bot" || quote.clean === true;
+/** Every member's line counts like the host's, a guest's never; a bot's quote is clean when its answer was. */
+const cleanQuote = (quote: RoomEntry | null) => !quote || fromMember(quote.author) || quote.clean === true;

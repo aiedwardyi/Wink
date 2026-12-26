@@ -46,6 +46,7 @@ describe("a network path in a room name or picture tag", () => {
     writeFileSync(join(dataDir, "attachments", "a.png"), "x");
     publishThreadPictures({ folder, dataDir, now: 1_700_000_000_000, messages: [
       { id: "m1", role: "user", kind: "text", text: '<attached-image path="\\\\192.0.2.1\\s\\a.png" />', at: 1_700_000_000_000 },
+      { id: "m2", role: "user", kind: "text", text: '<attached-file path="\\\\192.0.2.1\\s\\a.png" name="a.png" size="1" />', at: 1_700_000_000_000 },
     ] } as unknown as Parameters<typeof publishThreadPictures>[0]);
     expect(opened).toEqual([]);
   });

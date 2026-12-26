@@ -148,7 +148,7 @@ posixOnly("routine failure notification wiring", () => {
         expect(frame.notification).toMatchObject({
           kind: "routine-failed",
           botId: bot.id,
-          title: "Routine Scout's routine failed",
+          title: "Routine Scout's alarm failed",
         });
         expect(frame.notification.threadId).toBe(bot.threadId);
         expect(frame.notification.body).toBe("Routine Scout couldn't finish that.");

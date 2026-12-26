@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { completedVoiceAnswer } from "../../server/testing/voice-answer";
 import { StoreProvider, type Bot } from "@/state/store";
-import { answerCall, answerOnThread, dropCall, placeCall, useActiveCall, useCallNote, useEndCallUnlessAllowed } from "@/lib/live-call/active";
+import { answerCall, answerOnThread, claimCall, dropCall, endTaken, placeCall, useActiveCall, useCallNote, useEndCallUnlessAllowed } from "@/lib/live-call/active";
 
 import { callAudio } from "@/lib/live-call/warm-audio";
 import { CallHostSlot } from "./CallSlots";
@@ -493,11 +493,55 @@ it("shows the words an OpenAI call could not send", async () => {
   await act(async () => root.unmount());
 });
 
-it("lets the save of a call outlive the page while it is small enough", async () => {
+it("tells the server with the next call which one ended here, unless that went on elsewhere", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => { bodies.push(JSON.parse(String(init.body))); return Response.json({}); }));
+  const call = (callId: string) => {
+    // SAFETY: a call that is only dropped touches no more of its sound.
+    const active = placeCall(atlas, { ctx: { close: async () => {} }, voice: new Audio() } as never);
+    claimCall(active, { callId, revoke() {}, takenOver() {} });
+    return active;
+  };
+  dropCall(call("c-hungup"));
+  await post("/api/bots/atlas/call/token", {});
+  const taken = call("c-taken");
+  endTaken(taken);
+  dropCall(taken);
+  await post("/api/bots/atlas/call/openai", { sdp: "offer" });
+  const replaced = call("c-replaced");
+  dropCall(call("c-next"));
+  dropCall(replaced);
+  await post("/api/bots/atlas/call/end", {});
+  await post("/api/bots/atlas/call/token", {});
+  expect(bodies.map((body) => body.ended)).toEqual(["c-hungup", "c-hungup", undefined, "c-next"]);
+});
+
+it("lets the last words of a call outlive the page while they are small enough", async () => {
   const sent: (boolean | undefined)[] = [];
   vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => { sent.push(init.keepalive); return Response.json({}); }));
-  await post("/api/bots/atlas/call/lines", { recordOnly: true, lines: ["short"] });
-  await post("/api/bots/atlas/call/lines", { recordOnly: true, lines: ["가".repeat(30_000)] });
+  await post("/api/bots/atlas/call/lines", { recordOnly: true, lines: ["short"], ms: undefined });
+  await post("/api/bots/atlas/call/lines", { recordOnly: true, lines: ["short"], ms: 20 });
+  await post("/api/bots/atlas/call/lines", { recordOnly: true, lines: ["가".repeat(30_000)], ms: 20 });
   await post("/api/bots/atlas/messages", { text: "short" });
-  expect(sent).toEqual([true, false, false]);
+  await post("/api/bots/atlas/call/end", { callId: "c-0123456789ab" });
+  await post("/api/bots/atlas/call/openai", { sdp: "offer" });
+  expect(sent).toEqual([false, true, false, true, true, false]);
+});
+
+it("counts the last words still under way, for the browser refuses more than 64 KB of them together", async () => {
+  const sent: (boolean | undefined)[] = [], answers: (() => void)[] = [];
+  vi.stubGlobal("fetch", vi.fn((_url: string, init: RequestInit) => new Promise((resolve, reject) => {
+    sent.push(init.keepalive);
+    answers.push(sent.length === 1 ? () => reject(new TypeError("offline")) : () => resolve(Response.json({})));
+  })));
+  const words = () => post("/api/bots/atlas/messages", { text: "a".repeat(40_000) });
+  const first = words(), second = words();
+  answers[0]!();
+  await expect(first).rejects.toThrow();
+  const third = words();
+  answers[1]!();
+  answers[2]!();
+  await Promise.all([second, third]);
+  void words();
+  expect(sent).toEqual([true, false, true, true]);
 });

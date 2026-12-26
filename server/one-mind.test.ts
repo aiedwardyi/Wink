@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { StatementSync } from "node:sqlite";
 import { Readable } from "node:stream";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { auditPrompt } from "../shared/github-prompt.ts";
 import { estimateContextTokens, paneNotesForTurn, prepareModelContext } from "./context-compaction.ts";
@@ -11,8 +11,12 @@ import type { RuntimeEvent } from "./contracts.ts";
 import { recallInChat } from "./cold-thread.ts";
 import { DATA_DIR } from "./config.ts";
 import { messageDatabase, recallHitsOn } from "./message-db.ts";
-import { activeOwnerTopics, answerTaken, myChatsRoute, ownerChats, ownerSearchListed, ownerSearchOpen, ownerTopics, roomEchoesSinceLastUserTurn, roomEchoesTaken, roomEchoRow, searchOwnerChats, searchOwnerChatsFromRoom, writeOwnerPost, writeRoomEcho } from "./one-mind.ts";
+import { activeOwnerTopics, answerTaken, myChatsRoute, ownerChats, ownerSearchListed, ownerSearchOpen, ownerTopics, roomEchoesSinceLastUserTurn, roomEchoesTaken, roomEchoRow, searchOwnerChats, searchOwnerChatsFromRoom, type SearchGrant, writeOwnerPost, writeRoomEcho } from "./one-mind.ts";
+import { guestShutLine } from "./owner-search.ts";
+import type { HostedGroup } from "./rooms/asks.ts";
+import { closeRoomsDb, createRoom, type RoomAuthor, type RoomEntryDraft } from "./rooms/db.ts";
 import { finishBotAnswer, keepBotAnswer, saveJoined, saveMyRoomBot, takenEchoes } from "./rooms/joined.ts";
+import { writeRoomEntry } from "./rooms/mirror.ts";
 import { Store, type Message } from "./store.ts";
 
 vi.mock("./message-db.ts", async (actual) => ({
@@ -28,6 +32,8 @@ vi.mock("./cold-thread.ts", async (actual) => {
 const CANARY = "canary-7f3e1b9d";
 const selection = () => ({ instanceId: "claude", model: "opus" });
 
+afterAll(closeRoomsDb);
+
 function world() {
   const store = new Store(selection);
   const rando = store.createBot({ name: "Rando" }, { seedMessages: false });
@@ -37,7 +43,7 @@ function world() {
   return { store, rando, other, say };
 }
 
-function myChats(store: Store, grant: () => { before?: string } | undefined = () => ({}), over: Partial<Parameters<typeof myChatsRoute>[2]> = {}) {
+function myChats(store: Store, grant: () => SearchGrant | undefined = () => ({}), over: Partial<Parameters<typeof myChatsRoute>[2]> = {}) {
   return async (caller: { botId: string; threadId: string } | undefined, query = "starzum") => {
     const req = Object.assign(Readable.from([JSON.stringify({ query })]), { headers: { authorization: "Bearer t" } }) as unknown as IncomingMessage;
     let status = 0;
@@ -197,6 +203,8 @@ describe("search_my_chats", () => {
   it("opens to the owner's own typed turn only, never a teammate bot's ask, a routine or a wake in the 1:1", async () => {
     const { store, rando } = starzum();
     // the chat's token outlives the owner's turn: the peer turn dispatched after it is refused at the search
+    const forGuests = await myChats(store, () => ({ forGuests: true }))({ botId: rando.id, threadId: rando.threadId });
+    expect(forGuests).toEqual({ status: 200, body: { text: guestShutLine("Edward") } });
     const peer = await myChats(store, () => undefined)({ botId: rando.id, threadId: rando.threadId });
     expect(peer.status).toBe(403);
     expect(JSON.stringify(peer.body)).not.toContain("starzum.com");
@@ -605,6 +613,25 @@ describe("room echo", () => {
     const since = w.store.messagesFor(room.threadId).length;
     w.say(room.threadId, "bot", "Landing page with a waitlist.");
     expect(writeRoomEcho(w.store, w.rando, room, room.threadId, since, "Edward", ask.id)!.text).toContain("Mina said: \"@Rando what's the starzum plan?\"");
+  });
+
+  it("tells the 1:1 that a guest's line was answered and not one word of it, also after a hand-off", () => {
+    const w = world();
+    const roomId = createRoom("Menu").id;
+    const room = w.store.createGroup("Menu", [w.rando.id], false, undefined, undefined, { roomId }) as HostedGroup;
+    const says = (author: RoomAuthor, text: string, extra: Partial<RoomEntryDraft> = {}) => writeRoomEntry(w.store, room, { author, text, ...extra });
+    const edward: RoomAuthor = { kind: "host", id: "host", name: "Edward" };
+    const guest = says({ kind: "person", id: `visitor-${"k".repeat(22)}`, name: "Kim (guest)" }, "qorvex", { typed: "" }).entry;
+    const echo = (ask: ReturnType<typeof says>) => {
+      const since = w.store.messagesFor(room.threadId).length;
+      says({ kind: "bot", id: w.rando.id, name: "Rando" }, "It says qorvex.", { replyToId: ask.entry.id });
+      return writeRoomEcho(w.store, w.rando, room, room.threadId, since, "Edward", ask.message.id)!.text;
+    };
+    const tagged = says(edward, "@Rando what do we say?", { replyToId: guest.id });
+    const plain = says(edward, "@Rando lunch?");
+    expect(echo(tagged)).toBe("In \"Menu\" you answered a guest's line.");
+    expect(echo(says({ kind: "bot", id: "b9", name: "Pete" }, "@Rando they wrote qorvex", { replyToId: tagged.entry.id }))).toBe("In \"Menu\" you answered a guest's line.");
+    expect(echo(plain)).toBe("In \"Menu\", Edward said: \"@Rando lunch?\"\nYou answered: \"It says qorvex.\"");
   });
 
   it("skips ask-end failure lines so a failed turn never leaves a phantom echo", () => {

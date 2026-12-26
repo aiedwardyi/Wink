@@ -64,10 +64,11 @@ export class VoiceRequests {
     request.due = read;
   }
 
-  /** The person went on in another call. It hears what the one before had asked. */
-  movedOn(from: string, to: string) {
-    for (const [before, now] of this.movedTo) if (now === from) this.movedTo.set(before, to);
-    this.movedTo.set(from, to);
+  /** The person went on in another call. It hears what the one before had asked. Without `to` they had hung up. */
+  movedOn(from: string, to?: string) {
+    if (to) this.movedTo.set(from, to);
+    // A call that opens has moved nowhere yet, so the links never form a ring.
+    this.movedTo.delete(to ?? from);
   }
 
   /** A turn that carries the thread's requests goes to its engine. Codex checks its own items, so only the others are followed here. */
@@ -206,7 +207,11 @@ export class VoiceRequests {
   }
 
   /** Only a request that joined goes on in the person's next call. */
-  private callOf({ callId, joined }: Request) { return joined && this.movedTo.get(callId) || callId; }
+  private callOf({ callId, joined }: Request) {
+    let call = callId;
+    for (let next: string | undefined = call; joined && next; next = this.movedTo.get(call)) call = next;
+    return call;
+  }
 
   private of(threadId: string) { return this.open.get(threadId) ?? []; }
   private sent(threadId: string) { return this.of(threadId).filter(request => request.sent); }

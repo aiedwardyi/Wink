@@ -4,6 +4,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { botAvatarChoiceSchema } from "../shared/bot-avatar.ts";
 import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts";
 import { githubSchedule, githubText } from "./github-schedule.ts";
+import { dayWords, intervalWords } from "./schedule-words.ts";
 import { schemaIssue, type JsonValue } from "./schema.ts";
 import type { MausColor } from "./store.ts";
 import type { TeamManifestMember } from "./team-manifest.ts";
@@ -101,6 +102,11 @@ const packageSchema = z.object({
       schedule: z.discriminatedUnion("type", [
         githubSchedule,
         z.object({ type: z.literal("once"), at: z.number().int() }),
+        z.object({
+          type: z.literal("interval"),
+          minutes: z.number().int().positive(),
+          weekdays: z.array(z.number().int().min(0).max(6)).min(1).max(7),
+        }),
         z.object({
           type: z.literal("daily"),
           time: requiredText(5).regex(/^([01]\d|2[0-3]):[0-5]\d$/, { message: "must use HH:MM" }),
@@ -211,6 +217,13 @@ const list = (values: string[]) => values.map((value) => `- ${value}`).join("\n"
 /** Render the public artifact. The frontmatter enables deterministic imports;
  * the body is deliberately complete enough for any Chief-of-Staff agent to
  * run without OpenMausBot or another proprietary parser. */
+function scheduleWords(schedule: NonNullable<BotPackageDefinition["routines"]>[number]["schedule"]): string {
+  if (schedule.type === "github") return githubText(schedule);
+  if (schedule.type === "once") return `Once at ${new Date(schedule.at).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+  if (schedule.type === "interval") return intervalWords(schedule.minutes, schedule.weekdays, true);
+  return `${schedule.weekdays.length === 7 ? "Every day" : dayWords(schedule.weekdays, true)} at ${schedule.time}`;
+}
+
 export function renderBotPackageMarkdown(document: ParsedBotPackage): string {
   const pkg = parseBotPackage(document).package;
   const frontmatter = stringifyYaml({ botmrr: BOTMRR_MARKDOWN_VERSION, ...pkg }, { lineWidth: 0 }).trim();
@@ -231,7 +244,7 @@ export function renderBotPackageMarkdown(document: ParsedBotPackage): string {
   const routines = (pkg.routines ?? []).map((routine) => [
     `### ${routine.name}`,
     `**Owner:** \`${routine.agent}\`  `,
-    `**Schedule:** ${routine.schedule.type === "github" ? githubText(routine.schedule) : routine.schedule.type === "daily" ? `${routine.schedule.time} on weekdays ${routine.schedule.weekdays.join(", ")}` : `once at ${routine.schedule.at}`}  `,
+    `**Schedule:** ${scheduleWords(routine.schedule)}  `,
     "**Initial state:** paused — the user must enable it",
     "",
     routine.prompt,

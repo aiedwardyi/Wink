@@ -8,6 +8,7 @@ import { chipEffortLabel, chipEffortShortLabel } from "@/lib/model-chip";
 import { alignLabel, BADGE, effortRadius, effortSegments, FREE_ROOM, nearestEffort, plotCost, spreadEfforts, type ChartSelection, type PhoneModel, type Segment, type Spot } from "./ModelIndexPlot";
 import { brandInk, ProviderMark } from "./ProviderIcons";
 import { edgeFade } from "./Segmented";
+import { AccountPicker } from "./UsageAccounts";
 
 export const PROVIDER_NAME = {
   anthropic: "Anthropic",
@@ -206,11 +207,11 @@ export function PhoneRanked({
               data-mi-row={row.model}
               aria-expanded={expanded}
               onClick={() => setOpen(expanded ? null : row.model)}
-              className="grid min-h-[58px] w-full grid-cols-[22px_32px_minmax(0,1fr)_minmax(76px,auto)] items-center gap-2.5 border-t border-hairline/45 px-4 py-2 text-left first:border-t-0"
+              className="flex min-h-[58px] w-full flex-wrap items-center gap-x-2.5 gap-y-1 border-t border-hairline/45 px-4 py-2 text-left first:border-t-0"
             >
-              <span className="text-right text-[13px] tabular-nums text-ink-secondary">{row.rank}</span>
+              <span className="w-[22px] shrink-0 text-right text-[13px] tabular-nums text-ink-secondary">{row.rank}</span>
               <Avatar provider={row.provider} size={32} />
-              <span className="min-w-0">
+              <span className="min-w-min flex-1">
                 <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                   <span data-mi-name className="text-[15px] font-semibold leading-5 text-ink">{row.label}</span>
                   {row.best.effort !== "all" && (
@@ -241,7 +242,7 @@ export function PhoneRanked({
                   <span className="mt-1.5 block text-[12px] text-ink-secondary">{t("modelIndex.blendedLine", { value: `$${Number(row.best.score.toPrecision(3))}` })}</span>
                 )}
               </span>
-              <span data-mi-value className="self-start text-right tabular-nums">
+              <span data-mi-value className="ml-auto min-w-[76px] self-start text-right tabular-nums">
                 <span className="block text-[18px] font-semibold leading-[22px] text-ink">{valueText(row.best)}</span>
                 {row.best.cost ? <span className="block whitespace-nowrap text-[12px] text-ink-secondary">{t("modelIndex.perUnit", { cost: formatCost(row.best.cost), unit })}</span> : row.best.cost === 0 ? <span className="block whitespace-nowrap text-[12px] text-ink-secondary">{t("model.free")}</span> : null}
                 {row.model === value && <span className="block whitespace-nowrap text-[11.5px] font-semibold lowercase text-accent-text">{t("modelIndex.bestValue")}</span>}
@@ -391,12 +392,12 @@ export function ChartDetails({
   if (!active || !model) return null;
   const cost = (point: ModelIndexPoint) => point.cost
     ? t("modelIndex.chart.perUnit", { cost: formatCost(point.cost), unit })
-    : t(point.cost === 0 ? "modelIndex.free" : "modelIndex.chart.noPrice");
+    : t(point.cost === 0 ? "model.free" : "modelIndex.chart.noPrice");
   const effort = effortLabel(active, t);
   return (
     <div data-mi-details className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-hairline bg-raised p-2.5" style={seriesStyle(model.provider)}>
       <div className="flex min-w-0 flex-[1_1_232px] items-center gap-2">
-        <div className="relative min-w-0 flex-1 rounded-md focus-within:outline-2 focus-within:outline-focus">
+        <div data-mi-model className="relative min-w-0 flex-1 rounded-md focus-within:outline-2 focus-within:outline-focus">
           <div className="flex min-h-11 items-center gap-2">
             <Avatar provider={model.provider} size={26} />
             <div className="min-w-0">
@@ -409,15 +410,15 @@ export function ChartDetails({
               </div>
             </div>
           </div>
-          <select
-            aria-label={t("model.choose")}
-            data-mi-model
-            className="absolute inset-0 h-full w-full cursor-pointer bg-panel text-ink opacity-0"
-            value={model.model}
-            onChange={(e) => onPick(rows.find((row) => row.model === e.currentTarget.value)!.dot)}
-          >
-            {rows.map((row) => <option key={row.model} value={row.model} className="bg-panel text-ink">{row.label}</option>)}
-          </select>
+          <AccountPicker
+            field="combobox"
+            label={t("model.choose")}
+            accounts={rows.map((row) => ({ id: row.model, name: row.label }))}
+            viewedId={model.model}
+            select={(id) => onPick(rows.find((row) => row.model === id)!.dot)}
+            className="absolute inset-0"
+            triggerClassName="h-full opacity-0 [@media(pointer:coarse)]:h-full"
+          />
         </div>
         <div data-mi-callout={active.key} aria-live="polite" aria-atomic="true" className="shrink-0 text-right tabular-nums">
           <span className="sr-only">{model.label} {effort} </span>
@@ -521,7 +522,7 @@ export function PhoneChart({
   const action = (point: ModelIndexPoint) => ({
     role: "button",
     tabIndex: 0,
-    "aria-label": `${point.label} ${effortLabel(point, t)}, ${tick(Number(point.score.toFixed(1)))}, ${point.cost ? formatCost(point.cost) : t("modelIndex.free")}`,
+    "aria-label": `${point.label} ${effortLabel(point, t)}, ${tick(Number(point.score.toFixed(1)))}, ${point.cost ? formatCost(point.cost) : t("model.free")}`,
     "aria-pressed": point === active,
     "data-mi-stop": point.key,
     className: "cursor-pointer outline-none focus-visible:stroke-focus focus-visible:stroke-[3px]",

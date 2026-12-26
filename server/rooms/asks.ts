@@ -13,7 +13,7 @@ import type { OwnerAsk } from "../owner-search.ts";
 import { cancelQueuedAsk } from "../steer-queue.ts";
 import type { GroupRecord, Store } from "../store.ts";
 import type { RoomAlert } from "./alerts.ts";
-import { appendRoomEntry, readAnswersWith, recentRoomEntries, roomEntriesById, roomEntry, roomPeople, RoomError, runningRequests, type RoomEntry, type RoomGrant, type RoomPerson } from "./db.ts";
+import { appendRoomEntry, openLine, readAnswersWith, recentRoomEntries, roomEntriesById, roomEntry, roomPeople, RoomError, runningRequests, type RoomEntry, type RoomGrant, type RoomPerson } from "./db.ts";
 import { questionText } from "./alerts.ts";
 import { botShared, hostBotAccess } from "./bot-sharing.ts";
 import { chainWorks } from "./member-access.ts";
@@ -52,7 +52,7 @@ export interface RoomAsk {
 export type HostedGroup = GroupRecord & { hosted: { roomId: string } };
 
 export interface RoomAskDeps {
-  store: Pick<Store, "groups" | "group" | "groupByThread" | "bot" | "appendMessage" | "messagesFor" | "patchGroup">;
+  store: Pick<Store, "groups" | "group" | "groupByThread" | "bot" | "appendMessage" | "messagesFor" | "row" | "patchGroup">;
   hostName(): string;
   /** Where the message box's uploads land. */
   uploadsDir?(): string;
@@ -556,7 +556,8 @@ export function ownerAsks(roomId: string): OwnerAsk[] {
       continue;
     }
     const key = `${ask.botId} ${ask.asker.id}`;
-    const text = questionText(entry, ask.quoteId ? entries.get(ask.quoteId) : null);
+    const quote = ask.quoteId ? entries.get(ask.quoteId) : undefined;
+    const text = questionText(entry, quote && openLine(quote));
     const first = open.get(key);
     if (first) first.text += `\n${text}`;
     else open.set(key, { id: ask.id, botId: ask.botId, person: { id: ask.asker.id, name: entry.author.name }, text });

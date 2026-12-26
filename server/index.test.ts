@@ -1214,12 +1214,10 @@ describe("harness HTTP API", () => {
     expect((await api("DELETE", "/api/groups/test-dm")).status).toBe(200);
   });
 
-  it("rejects working-folder changes after a room has pinned its first turn", async () => {
-    const attempted = await api("PATCH", "/api/groups/test-pinned-room", { cwd: home });
-    expect(attempted.status).toBe(409);
-    expect(attempted.body.error).toMatch(/fixed after its first turn/i);
+  it("changes a room's working folder after its first turn", async () => {
+    expect((await api("PATCH", "/api/groups/test-pinned-room", { cwd: home })).status).toBe(200);
     const state = await api("GET", "/api/bots");
-    expect(state.body.groups.find((group: { id: string }) => group.id === "test-pinned-room").cwd).toBeNull();
+    expect(state.body.groups.find((group: { id: string }) => group.id === "test-pinned-room")).toMatchObject({ cwd: home, pinnedCwd: home });
     expect((await api("DELETE", "/api/groups/test-pinned-room")).status).toBe(200);
   });
 
@@ -4276,7 +4274,7 @@ describe("harness HTTP API", () => {
     }
   }, 30_000);
 
-  it("keeps chat-created routines inert until their durable card is confirmed", async () => {
+  it("keeps chat-created routines inert until their durable card is confirmed, also for the person's own words", async () => {
     const bot = (await api("POST", "/api/bots", {})).body.bot;
     let routineId = "";
     let orphanRoutineId = "";
@@ -4347,7 +4345,8 @@ describe("harness HTTP API", () => {
         }),
       });
       expect(proposed.status).toBe(201);
-      const proposal = z.object({ requestId: z.string() }).passthrough().parse(await proposed.json());
+      const proposal = z.object({ requestId: z.string(), applied: z.boolean().optional() }).passthrough().parse(await proposed.json());
+      expect(proposal.applied).toBeUndefined();
 
       const stillInert = await api("GET", "/api/routines");
       expect(stillInert.body.routines.filter((routine: { botId: string }) => routine.botId === bot.id)).toEqual([]);
@@ -4381,6 +4380,13 @@ describe("harness HTTP API", () => {
         botId: bot.id,
         sourceThreadId: bot.threadId,
       });
+      const deletion = await fetch(`${BASE}/api/internal/routine-requests`, {
+        method: "POST",
+        headers: internalHeaders,
+        body: JSON.stringify({ fromBotId: bot.id, fromThreadId: bot.threadId, action: "delete", routineId }),
+      });
+      expect(deletion.status).toBe(201);
+      expect(await deletion.json()).not.toHaveProperty("applied");
       const duplicate = await api("POST", `/api/threads/${bot.threadId}/respond`, {
         requestId: proposal.requestId,
         behavior: "allow",
@@ -4518,7 +4524,9 @@ describe("harness HTTP API", () => {
         }),
       });
       expect(orphanProposalResponse.status).toBe(201);
-      const orphanProposal = z.object({ requestId: z.string() }).parse(await orphanProposalResponse.json());
+      const orphanProposal = z.object({ requestId: z.string(), applied: z.boolean().optional() }).parse(await orphanProposalResponse.json());
+      expect(orphanProposal.applied).toBeUndefined();
+      expect((await api("GET", "/api/routines")).body.routines.some((routine: { name: string }) => routine.name === "Orphan-safe brief")).toBe(false);
       const orphanConfirmed = await api("POST", `/api/threads/${orphanThreadId}/respond`, {
         requestId: orphanProposal.requestId,
         behavior: "allow",

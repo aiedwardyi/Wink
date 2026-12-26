@@ -30,7 +30,7 @@ import {
   editOverflowRows,
   ensureWorkspace,
   loadMemory,
-  MEMORY_MAX_BYTES,
+  MEMORY_LOAD_BYTES,
   MEMORY_SEED,
   OVERFLOW_FILE,
   OVERFLOW_HEAD,
@@ -1293,7 +1293,7 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
         // at the limit a correction still swaps in place, or its old line comes out and the new one goes beside
         const swaps = own.filter(({ replaces }) => replaces);
         text = appendNotes(raw, [...swaps, ...moved], batch.at ?? now());
-        const fits = Buffer.byteLength(text, "utf8") <= MEMORY_MAX_BYTES;
+        const fits = Buffer.byteLength(text, "utf8") <= MEMORY_LOAD_BYTES;
         if (!fits) text = moved.length ? appendNotes(raw, moved, batch.at ?? now()) : raw;
         aside = noted.filter((note) => aside.includes(note) || (own.includes(note) && (!fits || !note.replaces)));
       }
@@ -1497,7 +1497,7 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
     let outcome = "helper-failed";
     let output: string;
     try {
-      output = await generate(notePrompt(loaded ? shownMemory(loaded) : "", asked, pickKeysList(readMemoryTopic(botId, PICKS_FILE))), signal, trace ? (usage, id) => {
+      output = await generate(notePrompt(loaded ? shownMemory(loaded) : "", asked, pickKeysList(readMemoryTopic(botId, PICKS_FILE), asked.map(({ text }) => text).join("\n"))), signal, trace ? (usage, id) => {
         request++;
         trace.request(id ?? `helper:${request}`, usage);
       } : undefined);

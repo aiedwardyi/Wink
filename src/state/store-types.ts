@@ -7,6 +7,7 @@ import type { BoxFile } from "../../shared/room-routing";
 import type { RoutineRequestCardData } from "../../shared/routine-request";
 import type { RoutineRunCardData } from "../../shared/routine-run";
 import type { ToolDetail } from "../../shared/tool-detail";
+import type { VisitorsHere } from "../../shared/visitors";
 import type { CallAnswer, CallPrefs, LiveVoice } from "../../shared/live-call";
 import type { Routine, RoutineRun } from "@/lib/routines";
 import type { NotificationTarget, TerminalAttentionReason } from "@/lib/notify";
@@ -16,7 +17,7 @@ import type { RestCounts } from "@/lib/memory-clean";
 import type { SkinId } from "@/lib/skins";
 import type { BotUpdatePatch } from "./bot-patch-queue";
 import type { AcceptedSend, AcceptedSends } from "@/lib/send-accept";
-import type { Attachment } from "@/lib/composer-attachments";
+import type { Attachment, PasteSpan } from "@/lib/composer-attachments";
 import type { StreamBuffers, StreamRamp } from "@/lib/turn-stage";
 
 export interface OptionCardData {
@@ -99,6 +100,7 @@ export interface Message {
   helperId?: string;
   roomWorker?: { botId: string };
   remoteWorker?: boolean;
+  workerPc?: string;
   /** On a note from another PC: its helper's newest launch, which can sit above the page. */
   workerLaunch?: Message;
   workerActivity?: import("../../shared/helper-job").HelperActivity;
@@ -112,6 +114,8 @@ export interface Message {
   secret?: SecretRequestCardData;
   /** Lifecycle mirror for a routine whose real work lives in a fresh task. */
   routineRun?: RoutineRunCardData;
+  /** On a routine's card: the id of the PC that ran it. */
+  origin?: string;
   /** activity messages: tool name + outcome. `spoken` is the server's
    * narration of the same chip ("reading a file"), used by call mode. */
   /** `setup` marks an error fixed by installing something, not by retrying. */
@@ -149,6 +153,7 @@ export interface Message {
   summarized?: boolean;
   replySource?: "summary" | "commentary" | "partial_answer" | "final_answer" | "answer";
   replyTurnId?: string;
+  turnStart?: "typed" | "alarm" | "note";
   webhook?: true;
   /** The turn ended before this reply finished. */
   stopped?: true;
@@ -185,7 +190,7 @@ export interface Message {
   from?: { botId: string; name: string; color: MausColor };
   /** rooms: the bot whose question card this typed line answers. */
   askedBy?: string;
-  /** rooms: the line the bot's turn that posted this row answers. */
+  /** The line the bot's turn that posted this row answers: in rooms, and where a stopped or limited 1:1 answer went on. */
   turnLineId?: string;
   roomReplyId?: string;
   verdict?: import("../components/VerdictCard").VerdictCardProps;
@@ -222,6 +227,8 @@ export interface Message {
   actedAt?: number;
   /** The ask_user card this line answers. */
   answersCard?: string;
+  /** Its pasted parts, here only while it waits: the PC keeps those of a sent line to itself. */
+  pasted?: PasteSpan[];
   /** Waited below the turn (after this turn, sync hold, Send now): drawn where it landed, not by actedAt. */
   waited?: boolean;
   /** One past every send the sending window knew: orders two lines the server stamped alike. */
@@ -295,8 +302,12 @@ export interface Group {
   hasMore?: boolean;
   /** First row of the page the chat opened with; rows paged in above it never pin a question. */
   pageHead?: string;
+  /** Set once a row moved or a new one waits for a place between shown ones, until the next end: the ones that moved here from above. */
+  moved?: string[];
   /** A team room this PC hosts; `room` is its live roster. */
   hosted?: { roomId: string };
+  /** Only while its guest link is on. */
+  visitors?: VisitorsHere;
   room?: { name: string; host?: string; people: Array<{ id: string; name: string; works?: boolean; photo?: string }>; joins: RoomJoin[]; teamBots?: TeamBot[]; online?: string[]; working?: Array<{ id: string; since: number; stepAt?: number }>; hostSeats?: string[]; shared?: string[]; ownerAsks?: OwnerAsk[]; lessons?: OwnerAsk[]; removed?: Array<{ id: string; name: string }>; noticeText?: string } | { missing: true };
 }
 
@@ -338,6 +349,7 @@ export interface GroupTask {
   title: string;
   createdAt: number;
   pinnedCwd?: string | null;
+  leftFolders?: import("../../shared/group-folder").LeftFolder[];
   pinnedMessageId?: string;
   taskState?: TaskResumePacket;
 }
@@ -700,7 +712,7 @@ export interface AppState {
   } | null;
   /** 1:1 queue-fallback lines waiting for drain; keyed by threadId.
    * Each entry is identified by the server queueId, not by text. */
-  pendingQueued: Record<string, Array<{ queueId: string; text: string; turnModel?: ModelSelection; at?: number; sendId?: string; replyToId?: string; reason?: "sync"; waited?: boolean; sendSeq?: number; sentAfterId?: string | null }>>;
+  pendingQueued: Record<string, Array<{ queueId: string; text: string; pasted?: PasteSpan[]; turnModel?: ModelSelection; at?: number; sendId?: string; replyToId?: string; reason?: "sync"; waited?: boolean; sendSeq?: number; sentAfterId?: string | null }>>;
   /** queueIds whose drain frame beat the POST continuation. One-shot and
    * bounded to a short event window so other clients cannot grow it forever. */
   consumedQueueIds: Record<string, true>;
@@ -810,6 +822,8 @@ export type Action =
       answered?: string;
       /** The message whose numbered choice this line is: its bot replies, whoever else is at work. */
       pickOf?: string;
+      /** The parts the person did not type; a line out of the box has them in `keep`. */
+      pasted?: PasteSpan[];
       keep?: KeptSend;
       /** A waiting line going out: already kept and counted. */
       resend?: true;
@@ -841,6 +855,7 @@ export type Action =
       patch: Partial<Pick<Group, "name" | "bulletin" | "memberIds" | "defaultResponder" | "pinnedMessageId" | "section" | "pinned">>;
       /** sent instead of patch, so the server drops this one bot from its own roster */
       removeMemberId?: string;
+      keptAs?: string;
     }
   | { type: "removeGroupBot"; groupId: string; botId: string }
   | { type: "deleteGroup"; groupId: string }
@@ -861,6 +876,8 @@ export type Action =
       /** Wait for the running turn instead of steering into it. */
       after?: boolean;
       queueId?: string;
+      /** The pasted parts of a waiting line sent now; any other send has them in `keep`. */
+      pasted?: PasteSpan[];
       actedAt?: number;
       sendSeq?: number;
       sentAfterId?: string | null;
@@ -872,16 +889,17 @@ export type Action =
       /** The send will never run though nothing threw: Stop took it back (stopped), or its turn could not start. */
       onRejected?: (stopped: boolean) => void;
     }
-  | { type: "pendingQueued"; promoted?: boolean; threadId: string; queueId: string; text: string; turnModel?: ModelSelection; at?: number; sendId?: string; replyToId?: string; reason?: "sync"; waited?: boolean; sendSeq?: number; sentAfterId?: string | null }
+  | { type: "pendingQueued"; promoted?: boolean; threadId: string; queueId: string; text: string; pasted?: PasteSpan[]; turnModel?: ModelSelection; at?: number; sendId?: string; replyToId?: string; reason?: "sync"; waited?: boolean; sendSeq?: number; sentAfterId?: string | null }
   | { type: "sendQueuedNow"; botId: string; threadId: string; queueId: string }
   | { type: "consumePendingQueued"; threadId: string; queueId: string }
+  | { type: "queueWaiting"; threadId: string; queued: AppState["pendingQueued"][string] }
   | { type: "cancelQueued"; botId: string; threadId: string; queueId: string }
   | { type: "sendWaiting"; threadId: string; botId?: string; send: AcceptedSend }
   /** `heard`: the PC says so, whoever took it back. */
   | { type: "cancelWaiting"; threadId: string; sendId: string; heard?: true }
   | { type: "sendSettled"; threadId: string; sendId: string; queued?: boolean }
   | { type: "sendRejected"; threadId: string; sendId: string; botId?: string }
-  | { type: "editMessage"; botId: string; messageId: string; text: string; expectedSelection?: ModelSelection; onSettled?: (error?: unknown) => void }
+  | { type: "editMessage"; botId: string; messageId: string; text: string; pasted?: PasteSpan[]; expectedSelection?: ModelSelection; onSettled?: (error?: unknown) => void }
   | { type: "switchBranch"; botId: string; messageId: string }
   | { type: "threadActive"; threadId: string; activeLeafId: string; workerPermissions?: Message[] }
   | { type: "workerStatus"; threads: Record<string, { workerPermissions: Message[]; open: string[] }> }
@@ -908,7 +926,7 @@ export type Action =
   | { type: "notificationSwitchPending"; target: NotificationTarget }
   | { type: "taskSwitched"; bot: Bot; generation?: number }
   | { type: "taskPacket"; threadId: string; packet: TaskResumePacket }
-  | { type: "resumeTask"; botId: string; threadId: string; onSettled?: (error: string | null, pending?: boolean) => void }
+  | { type: "resumeTask"; botId: string; packet: TaskResumePacket; onSettled?: (error: string | null) => void }
   | {
       type: "dismissTaskRecovery";
       botId: string;
@@ -937,10 +955,10 @@ export type Action =
   | { type: "setBotTerminalPanes"; botId: string; labels: string[] }
   | { type: "botPatched"; bot: BotAnnouncement }
   | { type: "messageAdded"; threadId: string; message: Message; workerPermissions?: Message[]; keepLeaf?: boolean; imported?: boolean }
-  | { type: "messagePatched"; threadId: string; message: Message }
+  | { type: "messagePatched"; threadId: string; message: Message; moved?: boolean }
   | { type: "screenFrame"; botId: string; png: string; mime: string }
   | { type: "provisioning"; botId: string; on: boolean }
-  | { type: "setModel"; botId: string; selection: ModelSelection; holdForSwitch?: boolean; onApplied?: (bot: Bot) => void; onFailure?: () => void }
+  | { type: "setModel"; botId: string; selection: ModelSelection; holdForSwitch?: boolean; keptAs?: string; onApplied?: (bot: Bot) => void; onFailure?: () => void }
   | { type: "interrupt"; botId: string; until?: number; onSettled?: () => void; switchThreadId?: string; onStopped?: (result: { stopped: boolean; returned: unknown[] }) => void; onFailure?: () => void }
   | { type: "stopReleased"; botId: string; until: number }
   | { type: "connected"; value: boolean }
@@ -961,6 +979,8 @@ export type Action =
       type: "updateBot";
       botId: string;
       patch: BotUpdatePatch;
+      /** where the change is written down already */
+      keptAs?: string;
       onError?: () => void;
     };
 

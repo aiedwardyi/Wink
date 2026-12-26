@@ -2,6 +2,7 @@
 // Host and joined PCs read it from their own copy of the log for the strip and pings.
 import type { AskEnd } from "./ask-end.ts";
 import { botLineResponders, roomResponders, roomTextParts, typedText, type RoomReplyTo } from "./room-routing.ts";
+import { isVisitor } from "./visitors.ts";
 
 /** The strip's count reads this far back. */
 export const CHAIN_LINES = 100;
@@ -30,8 +31,9 @@ export function answerParts<L extends Line>(line: L, before: () => readonly L[])
   return [...own.slice(own.findLastIndex((each) => each.typed !== "") + 1), line];
 }
 
-/** The bots a room line wakes: a person's by its @s or the bot it replies to, a bot's by its @s. */
+/** The bots a room line wakes: a person's by its @s or the bot it replies to, a bot's by its @s, a guest's none. */
 export function lineWakes<T extends Bot & { hidden?: boolean; owner?: string }>(line: Line, quote: RoomReplyTo | null, bots: readonly T[], people: readonly string[]): T[] {
+  if (isVisitor(line.author)) return [];
   if (line.author.kind !== "bot") return roomResponders(typedText(line.typed ?? line.text), bots, { kind: "mentions" }, quote, undefined, people);
   return handoffTargets(line, bots, people);
 }

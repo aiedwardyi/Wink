@@ -2,11 +2,12 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { z } from "zod";
 
 import { writeFileAtomic } from "./atomic.ts";
 import { peerMessagePrompt } from "./chief-of-staff.ts";
-import { findDelegationReceipt, loadDelegationReceipts, recordDelegationReceipt, receiptSnapshot, resetDelegationReceipts } from "./delegation-ledger.ts";
+import { droppedLine, findDelegationReceipt, loadDelegationReceipts, orphanEnd, orphans, recordDelegationReceipt, receiptSnapshot, resetDelegationReceipts, stillQueued, toldReceipts } from "./delegation-ledger.ts";
 import { terminalMailState, type MailDestination, type MailState } from "./mail-types.ts";
 import { publishPeerReply, replyDestinations, wakeForPeerReply } from "./peer-reply-publication.ts";
 import { turnRegistry } from "./turn-registry.ts";
@@ -82,6 +83,8 @@ export interface DelegationReceipt {
   publish?: MailDestination[];
   root?: string;
   fallback?: string;
+  /** Failed for a spent plan: until then its reset can still finish the job. `said` is what it wrote before. */
+  late?: { until: number; said?: string };
 }
 
 export { findDelegationReceipt, recordDelegationReceipt } from "./delegation-ledger.ts";
@@ -184,7 +187,7 @@ export async function pollDelegation(
 ): Promise<DelegationPollResult> {
   const deadline = Date.now() + waitMs;
   for (;;) {
-    const receipt = findDelegationReceipt(taskId);
+    const receipt = toldReceipts().find((row) => row.id === taskId);
     if (receipt && (!receipt.state || terminalMailState(receipt.state))) {
       if (receipt.sourceThreadId !== fromThreadId) return { code: 403, body: { error: "that task belongs to a different conversation" } };
       return { code: 200, body: { status: receipt.status, toBotName: receipt.toBotName, result: receipt.result ?? "" } };
@@ -221,6 +224,7 @@ function savePending(): void {
 /** Load what a previous process left queued. Missing or corrupt → empty. */
 export function _loadPending(): void {
   pendingDelegations.clear();
+  orphans.clear();
   dispatchingTargets.clear();
   approvingItems.clear();
   savedPending = undefined;
@@ -298,7 +302,7 @@ function appendDelegationActivity(
   const activity: Omit<Message, "id" | "at"> = { role: "bot", kind: "activity", tool };
   if (text) activity.text = text;
   const receipt = taskId ? findDelegationReceipt(taskId) : undefined;
-  if (receipt) activity.comm = { groupId: channel?.id ?? "", withBotId: receipt.toBotId, withName: receipt.toBotName, withColor: "", taskId, mailKey: `${taskId}:status:${sourceThreadId}`, state: receipt.state, deliver: receipt.deliver };
+  if (receipt) activity.comm = { groupId: channel?.id ?? "", withBotId: receipt.toBotId, withName: receipt.toBotName, withColor: "", taskId, mailKey: `${taskId}:status:${sourceThreadId}`, state: receipt.state, deliver: receipt.deliver, ...(receipt.kind === "ask" && { asked: true }) };
   if (from && sourceThreadId !== from.threadId) {
     activity.from = { botId: from.id, name: from.name, color: from.color };
   }
@@ -385,9 +389,11 @@ export function drainDelegations(
   ) => void | Promise<void>,
   sourceBotId?: string,
   waitingOn?: string,
+  moving?: ReadonlyMap<string, string>,
 ): void {
   for (const item of pendingDelegations.get(threadId) ?? []) {
     if (sourceBotId && item.fromBotId !== sourceBotId) continue;
+    if (item.turnId && moving?.has(item.turnId)) continue;
     if (!waitingOn && !waitingForSend(item) && findDelegationReceipt(item.id)?.state === "held") readyItem(item);
   }
   savePending();
@@ -458,6 +464,8 @@ export function updateReceipt(id: string, patch: Partial<DelegationReceipt>): vo
   if (receipt) recordDelegationReceipt({ ...receipt, ...patch });
 }
 
+const liveReceipts = () => receiptSnapshot().filter((receipt) => !orphans.has(receipt.id));
+
 export function bindPeerTurn(threadId: string, turnId: string): void {
   for (const item of pendingDelegations.get(threadId) ?? []) {
     const sendId = afterSend.get(item);
@@ -466,10 +474,17 @@ export function bindPeerTurn(threadId: string, turnId: string): void {
     item.turnId = turnId;
     if (!queuedSteeredMessage(item.fromBotId, threadId, sendId)) afterSend.delete(item);
   }
-  for (const receipt of receiptSnapshot()) {
+  // an alarm can run here while the job changes accounts
+  if ((turnRegistry.current(threadId)?.owner ?? "peer") !== "peer") return;
+  for (const receipt of liveReceipts()) {
     if (receipt.target?.threadId !== threadId || receipt.state !== "dispatching" && receipt.state !== "running") continue;
     updateReceipt(receipt.id, { state: "running", status: "running", target: { ...receipt.target, turnId } });
   }
+}
+
+/** The next account's turn owns what the ended one queued: its end sends it, its failure or Stop drops it. */
+export function passDelegations(threadId: string, endedId: string, nextId: string): void {
+  for (const item of pendingDelegations.get(threadId) ?? []) if (item.turnId === endedId) item.turnId = nextId;
 }
 
 const failedLine = (error: unknown) => `error: delegation failed — ${(error instanceof Error ? error.message : String(error)).slice(0, 120)}`;
@@ -493,14 +508,12 @@ function acknowledgeDelegation(threadId: string, itemId: string): void {
   savePending();
 }
 
-const stillQueued = (task: DelegationReceipt) => task.state === "held" || task.state === "ready" || task.state === "approval";
-const droppedLine = (name: string) => `Delegation to @${name} dropped - the turn did not finish`;
-
 export function stopPeerTasks(bus: CommsBus, threadId: string, interrupt: (botId: string, threadId: string, turnId?: string) => void): void {
-  const receipts = receiptSnapshot();
-  const open = receipts.filter(task => task.state && !terminalMailState(task.state));
+  const receipts = liveReceipts();
   const roots = new Set(receipts.flatMap(task => task.sourceThreadId === threadId && task.root ? [task.root] : []));
-  const tasks = open.filter(task => task.sourceThreadId === threadId || (task.root && roots.has(task.root)));
+  const own = receipts.filter(task => task.sourceThreadId === threadId || (task.root && roots.has(task.root)));
+  const tasks = own.filter(task => task.state && !terminalMailState(task.state));
+  for (const task of own) if (task.late) updateReceipt(task.id, { late: undefined });
   cancelPeerApprovalsForThread(threadId);
   for (const task of tasks) {
     updateReceipt(task.id, { state: "dropped", status: "dropped", result: "Cancelled.", finishedAt: Date.now() });
@@ -567,19 +580,20 @@ export function discardDelegations(bus: CommsBus, threadId: string, sourceBotId?
 }
 
 function settleOrphan(bus: CommsBus, receipt: DelegationReceipt): void {
+  const end = orphanEnd(receipt);
   if (receipt.state === "finishing") {
     publishPeerReply(bus, receipt, true);
-    recordDelegationReceipt({ ...receipt, state: receipt.status === "done" ? "done" : "failed" });
+    recordDelegationReceipt(end);
   } else if (receipt.state && !terminalMailState(receipt.state)) {
-    const queued = stillQueued(receipt);
-    finishDelegatedTurn(bus, { taskId: receipt.id, toBotId: receipt.toBotId, sourceThreadId: receipt.sourceThreadId, sourceBotId: receipt.source?.botId }, false, "", queued ? droppedLine(receipt.toBotName) : "interrupted by a restart");
-    if (queued) {
+    finishDelegatedTurn(bus, { taskId: receipt.id, toBotId: receipt.toBotId, sourceThreadId: receipt.sourceThreadId, sourceBotId: receipt.source?.botId }, false, "", end.result);
+    if (end.state === "dropped") {
       updateReceipt(receipt.id, { status: "dropped", state: "dropped" });
       patchDelegationChip(bus, receipt.id, { name: droppedLine(receipt.toBotName), ok: false });
     }
   }
 }
 
+/** Drops what a dead run left queued. Its open handoffs are told their ends by settleOrphans, once the first page stands. */
 export function discardOrphanedDelegations(bus: CommsBus): number {
   // with a list unread nobody can be told: the receipts keep it all for the next start
   if (bus.store.botsFile === "unreadable" || bus.store.groupsFile === "unreadable") {
@@ -587,14 +601,7 @@ export function discardOrphanedDelegations(bus: CommsBus): number {
     return 0;
   }
   const threads = pendingThreads();
-  for (const receipt of receiptSnapshot()) {
-    try {
-      settleOrphan(bus, receipt);
-    } catch (error) {
-      // its receipt still says "finishing", so the next start tells it; one that fails never stops the rest
-      console.error("delegations: could not tell a handoff's end, it waits for the next start", error);
-    }
-  }
+  for (const receipt of receiptSnapshot()) if (receipt.state && !terminalMailState(receipt.state)) orphans.set(receipt.id, undefined);
   for (const threadId of threads) {
     for (const item of pendingDelegations.get(threadId) ?? []) {
       if (!findDelegationReceipt(item.id)) recordDelegationReceipt({ id: item.id, sourceThreadId: threadId, toBotId: item.toBotId, toBotName: bus.store.bot(item.toBotId)?.name ?? item.toBotId, status: "dropped", result: "the delegating turn did not finish" });
@@ -603,6 +610,35 @@ export function discardOrphanedDelegations(bus: CommsBus): number {
   pendingDelegations.clear();
   savePending();
   return threads.length;
+}
+
+type NoteOlder = (threadId: string, mailKey: string, at: number) => Promise<void>;
+let turns = Promise.resolve<unknown>(undefined);
+const nextTurn = () => (turns = turns.then(() => setImmediate()));
+
+async function tellOrphan(bus: CommsBus, receipt: DelegationReceipt, noteOlder: NoteOlder): Promise<void> {
+  const { id, sourceThreadId, publish = [] } = receipt;
+  // an ask that never queued got no line
+  const queued = receipt.kind !== "ask" || receipt.seq ? [{ threadId: sourceThreadId, mailKey: `${id}:status:${sourceThreadId}` }] : [];
+  try {
+    await nextTurn();
+    await Promise.all([...queued, ...publish].map(({ threadId, mailKey }) => noteOlder(threadId, mailKey, receipt.finishedAt)));
+    await nextTurn();
+    settleOrphan(bus, receipt);
+    orphans.delete(id);
+  } catch (error) {
+    // its receipt is still open, so the next start tells it; one that fails never stops the rest
+    console.error("delegations: could not tell a handoff's end, it waits for the next start", error);
+  }
+}
+
+/** Tells the open handoffs of a dead run their ends, one a turn, and ends once those with a line in `threadId` are told. `noteOlder` finds the lines the store does not know by their key yet. */
+export async function settleOrphans(bus: CommsBus, noteOlder: NoteOlder, threadId?: string): Promise<void> {
+  for (const [id, begun] of orphans) if (!begun) orphans.set(id, tellOrphan(bus, findDelegationReceipt(id)!, noteOlder));
+  await Promise.all([...orphans].map(([id, told]) => {
+    const { sourceThreadId, publish = [] } = findDelegationReceipt(id)!;
+    return !threadId || threadId === sourceThreadId || publish.some((line) => line.threadId === threadId) ? told : undefined;
+  }));
 }
 
 /** Drop every queue this bot owns, wherever it queued them. A room queue lives
@@ -622,7 +658,7 @@ export function discardDelegationsFrom(bus: CommsBus, sourceBotId: string): void
       patchDelegationChip(bus, item.id, { name: droppedLine(bus.store.bot(item.toBotId)?.name ?? item.toBotId), ok: false });
     }
   }
-  for (const receipt of receiptSnapshot()) {
+  for (const receipt of liveReceipts()) {
     if (receipt.toBotId !== sourceBotId || !receipt.state || terminalMailState(receipt.state)) continue;
     finishDelegatedTurn(bus, { taskId: receipt.id, toBotId: sourceBotId, sourceThreadId: receipt.sourceThreadId, sourceBotId: receipt.source?.botId }, false, "", `error: delegation to ${receipt.toBotId} failed — no such bot`);
     acknowledgeDelegation(receipt.sourceThreadId, receipt.id);
@@ -741,6 +777,7 @@ export function _pendingCount(threadId: string): number {
 /** Test helper: forget the in-memory queue (a simulated restart). */
 export function _resetPending(): void {
   pendingDelegations.clear();
+  orphans.clear();
   dispatchingTargets.clear();
   approvingItems.clear();
   savedPending = undefined;

@@ -25,11 +25,12 @@ import type { PhoneAccess } from "./phone-access.ts";
 import { TAILNET_PREFIX, mintToken, sameText, sha256, type PublicPhone } from "./phone-devices.ts";
 import { parseJson } from "./schema.ts";
 import { loginText, signInTailscale, tailnetDevices, tailscaleCommands, tailscaleStatusSchema, winkPeers } from "./tailscale-setup.ts";
+import { WINK_COOKIES } from "./wink-cookies.ts";
 
 /** The one key every phone shared up to 1.0.351. Never written, so going back there keeps its phones in. */
 const REMOTE_KEY_FILE = "remote-key.json";
 const REMOTE_LINK_FILE = "remote-link.json";
-const REMOTE_COOKIE = "orbit_remote";
+const REMOTE_COOKIE = WINK_COOKIES.remote;
 const REMOTE_KEY_RE = /^[a-f0-9]{64}$/;
 const remoteKeyFileSchema = z.object({
   key: z.string().regex(REMOTE_KEY_RE),
@@ -118,15 +119,12 @@ export function remoteKeyMatches(provided: string | undefined | null, expected: 
   return got.length === want.length && timingSafeEqual(got, want);
 }
 
-/** Value of the remote cookie in a Cookie header, if present. */
-function remoteCookieValue(cookieHeader: string | undefined): string | undefined {
-  if (!cookieHeader) return undefined;
-  for (const part of cookieHeader.split(";")) {
+/** Every value of the remote cookie in a Cookie header: a page on another port of this host can set one of that name, too. */
+function remoteCookieValues(cookieHeader = ""): string[] {
+  return cookieHeader.split(";").flatMap((part) => {
     const eq = part.indexOf("=");
-    if (eq < 0) continue;
-    if (part.slice(0, eq).trim() === REMOTE_COOKIE) return part.slice(eq + 1).trim();
-  }
-  return undefined;
+    return eq >= 0 && part.slice(0, eq).trim() === REMOTE_COOKIE ? [part.slice(eq + 1).trim()] : [];
+  });
 }
 
 const REMOTE_COOKIE_MAX_AGE_S = 30 * 24 * 60 * 60;
@@ -149,12 +147,12 @@ export function remoteLinkUrl(host: string | undefined, key: string | undefined)
 /** True when the request carries the remote cookie with the current key. */
 export function remoteCookieAuthorized(cookieHeader: string | undefined, remoteKey: string | undefined): boolean {
   if (remoteKey === undefined) return false;
-  return remoteKeyMatches(remoteCookieValue(cookieHeader), remoteKey);
+  return remoteCookieValues(cookieHeader).some((value) => remoteKeyMatches(value, remoteKey));
 }
 
 /** Set-Cookie dropping a sign-in this PC no longer knows, so its page leaves once instead of on every reply. */
 export function endedRemoteCookie(cookieHeader: string | undefined): string | undefined {
-  return remoteCookieValue(cookieHeader)?.startsWith(TAILNET_PREFIX) ? `${REMOTE_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax` : undefined;
+  return remoteCookieValues(cookieHeader).some((value) => value.startsWith(TAILNET_PREFIX)) ? `${REMOTE_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax` : undefined;
 }
 
 /** What the browser says it runs on, in its own language: the names phoneName() in public/pair.html gives. */
@@ -208,8 +206,15 @@ export class RemoteSignIns {
 
   /** `app`: the app itself asks. A bare page load can be a link preview, which must not use the link up. */
   open(cookieHeader: string | undefined, app = false): RemoteSignIn | null {
-    const value = remoteCookieValue(cookieHeader);
-    if (!value || !this.keys) return null;
+    for (const value of remoteCookieValues(cookieHeader)) {
+      const signIn = value ? this.signIn(value, app) : null;
+      if (signIn) return signIn;
+    }
+    return null;
+  }
+
+  private signIn(value: string, app: boolean): RemoteSignIn | null {
+    if (!this.keys) return null;
     const hash = sha256(value);
     const name = app ? this.waiting.get(hash) : undefined;
     if (name !== undefined) {
@@ -293,7 +298,7 @@ export function initRemoteAccess(
 /** stdout of a finished command; rejects with its stderr (or stdout) on failure. */
 export type ExecText = (file: string, args: string[]) => Promise<string>;
 
-const execText: ExecText = (file, args) =>
+export const execText: ExecText = (file, args) =>
   new Promise((resolve, reject) => {
     execFile(file, args, { timeout: 15_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
       if (!error) return resolve(stdout);

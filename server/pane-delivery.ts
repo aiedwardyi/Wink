@@ -1,5 +1,5 @@
 import { isNoteRow, pathRows } from "../shared/path-rows.ts";
-import { estimateContextTokens, fitPaneNotes, nativeReplayBudget, paneNotesForTurn } from "./context-compaction.ts";
+import { estimateContextTokens, fitPaneNotes, nativeReplayBudget, noteShare, paneNotesForTurn } from "./context-compaction.ts";
 import type { TurnStartResult } from "./contracts.ts";
 import { wakesElsewhere } from "./pane-wake.ts";
 import type { Message, Store, TaskRecord } from "./store.ts";
@@ -18,7 +18,7 @@ export function planPaneDelivery(rows: Message[], skip: ReadonlySet<string>, tas
   // budgets before charging it to history again on the draining turn.
   const carriedIds = new Set(carried);
   const draining = carriedIds.size && pendingIds.some((id) => carriedIds.has(id));
-  const reserveTokens = draining ? Math.max(0, tokens - (nativeReplayBudget(window) - Math.floor(window / 2))) : tokens;
+  const reserveTokens = Math.min(noteShare(window), draining ? Math.max(0, tokens - (nativeReplayBudget(window) - Math.floor(window / 2))) : tokens);
   return { notes: batch.notes, ids, pendingIds, excludeIds, tokens, reserveTokens, waitIds: batch.waitIds, sent };
 }
 
@@ -49,7 +49,7 @@ function refreshPermissions(plan: PanePlan, path: SummaryPath, window: number) {
 /** A late fold or failed resume can shrink the reservation. Narrow both prompts together. */
 export function finalPaneDelivery(plan: PanePlan, input: {
   window: number; text: string; fallback?: string; system: string; systemUpdate: string;
-  transcript?: { text: string }[]; prompt: string; overhead?: number; afterSummary?: SummaryPath;
+  transcript?: { text: string }[]; prompt: string; overhead?: number; spare?: number; woken?: boolean; afterSummary?: SummaryPath;
 }) {
   const { prompt, window, afterSummary } = input;
   const batch = afterSummary ? refreshPermissions(plan, afterSummary, window) : plan;
@@ -78,7 +78,10 @@ export function finalPaneDelivery(plan: PanePlan, input: {
   if (excess <= 0) return delivery;
   // Reprice the refreshed prefix with its waiting notice already in both prompts.
   const room = batch === plan ? plan.tokens - excess - 32 : budget - used(render([]));
-  return render(fitPaneNotes(batch.sent, room, batch.waitIds));
+  const lone = room + (input.spare ?? 0);
+  // a wake has only its note to say, so there none waits for a shorter message
+  const message = input.woken ? 0 : estimateContextTokens([{ text: prompt }]) - plan.tokens;
+  return render(fitPaneNotes(batch.sent, room, batch.waitIds, lone, lone + message));
 }
 
 interface Dispatch {

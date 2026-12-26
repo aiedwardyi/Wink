@@ -18,8 +18,8 @@ export function useTeamRoomReply(base: string, draftId: string, messages: Messag
   return { ...reply, selectReply };
 }
 
-export function TeamRoomComposer({ name, base, draftId, people, bots, replyTo, onClearReply, onConsumeReply, onRestoreReply, offline, status, onStop, chain, readOnly, onSend, call, mentionRef, questionRef, away, ownerAsks, heldSlot }: {
-  name: string; base: string; draftId: string; people?: readonly RoomPerson[]; bots?: readonly RoomPerson[]; replyTo: Message | null; onClearReply: () => void; offline?: boolean; readOnly?: ComposerRoom["readOnly"];
+export function TeamRoomComposer({ name, guests, base, draftId, people, bots, replyTo, onClearReply, onConsumeReply, onRestoreReply, offline, status, onStop, chain, readOnly, onSend, call, mentionRef, questionRef, away, ownerAsks, heldSlot }: {
+  name: string; guests?: boolean; base: string; draftId: string; people?: readonly RoomPerson[]; bots?: readonly RoomPerson[]; replyTo: Message | null; onClearReply: () => void; offline?: boolean; readOnly?: ComposerRoom["readOnly"];
   onConsumeReply: () => void; onRestoreReply: (message: Message, threadId: string) => void;
   status?: readonly RoomBotStatus[]; onStop?: () => void; chain?: number; onSend?: () => void;
   call?: ReturnType<typeof useCallControls>;
@@ -34,7 +34,7 @@ export function TeamRoomComposer({ name, base, draftId, people, bots, replyTo, o
     <ChatPeekPart part="composer">
       {call?.bar}
       {!preview && <CallWidgetSlot className="px-3 pb-2 md:hidden" />}
-      <Composer room={{ name, base, draftId, people, bots, offline, status, onStop, chain, readOnly }} focusBlocked={preview} replyTo={replyTo} onSend={onSend} onClearReply={onClearReply} onConsumeReply={onConsumeReply} onRestoreReply={onRestoreReply} mentionRef={mentionRef} questionRef={questionRef} away={away} ownerAsks={ownerAsks} heldSlot={heldSlot} {...call?.composer} />
+      <Composer room={{ name, guests, base, draftId, people, bots, offline, status, onStop, chain, readOnly }} focusBlocked={preview} replyTo={replyTo} onSend={onSend} onClearReply={onClearReply} onConsumeReply={onConsumeReply} onRestoreReply={onRestoreReply} mentionRef={mentionRef} questionRef={questionRef} away={away} ownerAsks={ownerAsks} heldSlot={heldSlot} {...call?.composer} />
     </ChatPeekPart>
   );
 }

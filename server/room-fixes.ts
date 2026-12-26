@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 
+import { sameName } from "../shared/folders-pane.ts";
 import { parsePaneNote } from "../shared/pane-note.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { committedRoomText, ownerRequest, ROOM_TEXT_MAX, roomPeople } from "./rooms/db.ts";
@@ -92,9 +93,9 @@ function cleanTitle(value: string): string {
 
 function roomFor(store: RoomFixStore, bot: BotRecord, name: string | undefined, threadId?: string): { group: GroupRecord } | { error: string } {
   const mine = store.groups.filter((group) => !group.dm && group.memberIds.includes(bot.id));
-  const wanted = name?.trim().toLowerCase();
+  const wanted = name && sameName(name.trim());
   if (wanted) {
-    const named = mine.filter((group) => group.name.trim().toLowerCase() === wanted);
+    const named = mine.filter((group) => sameName(group.name.trim()) === wanted);
     if (named.length === 1) return { group: named[0]! };
     return { error: named.length ? `Several of your rooms are named "${name}".` : `You have no room named "${name}". Your rooms: ${mine.map((group) => group.name).join(", ") || "none"}.` };
   }
@@ -113,7 +114,7 @@ function hasOtherPeople(target: PostTarget): boolean {
 }
 
 function groupForPost({ store, botSend, localBotId }: RoomFixDeps, bot: BotRecord, name: string): PostTarget | { error: string } {
-  const wanted = name.trim().toLowerCase();
+  const wanted = sameName(name.trim());
   const hosted = store.groups.filter((group) => !group.dm && group.memberIds.includes(bot.id));
   const remote = botSend ? joinedBotGroups(bot.id, localBotId) : [];
   const active: PostTarget[] = [
@@ -121,10 +122,10 @@ function groupForPost({ store, botSend, localBotId }: RoomFixDeps, bot: BotRecor
     ...remote.filter((room) => room.status === "joined").map((room): PostTarget => ({ kind: "joined", room })),
   ];
   const label = (target: PostTarget) => (target.kind === "hosted" ? target.group.name : target.room.name);
-  const named = active.filter((target) => label(target).trim().toLowerCase() === wanted);
+  const named = active.filter((target) => sameName(label(target).trim()) === wanted);
   if (named.length === 1) return named[0]!;
   if (named.length > 1) return { error: `Several of your groups are named "${name}".` };
-  const ended = remote.filter((room) => room.status !== "joined" && room.name.trim().toLowerCase() === wanted);
+  const ended = remote.filter((room) => room.status !== "joined" && sameName(room.name.trim()) === wanted);
   if (ended.length) {
     const why = ended.every((room) => room.status === "removed") ? "this PC was removed from the group" : "this PC left the group";
     return { error: `Can't post in "${ended[0]!.name}": ${why}, so it is read-only.` };

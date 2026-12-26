@@ -6,12 +6,14 @@ import { Copy, KeyRound, LogIn, LogOut, Trash2, UsersRound } from "lucide-react"
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { request } from "@/lib/api-request";
 import { forgetJoinedRoom, noteJoinedRoom, useJoinedRooms } from "@/lib/joined-rooms";
+import { phoneAlerts } from "@/lib/room-alerts";
 import { openGroupPeople } from "@/lib/show-pane";
-import { inviteErrorKey, inviteToRoom, isTeamRoom, joinedRoomIdOf, joinedRoomBase, joinErrorKey, joinedSelection, joinRoom, looksLikeRoomCode, rejoinRoom, typedRoomName } from "@/lib/team-rooms";
+import { inviteErrorKey, inviteToRoom, isTeamRoom, joinedRoomIdOf, joinedRoomBase, joinErrorKey, joinedSelection, joinRoom, looksLikeRoomCode, OWN_NAME_MAX, ownNameProblem, rejoinRoom, typedRoomName } from "@/lib/team-rooms";
 import { CodeBoxes, sendableShortCode } from "./CodeBoxes";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { Presence } from "@/lib/use-presence";
+import { syncWebPushRooms } from "@/lib/web-push";
 import { api, useStore, useStoreDispatch, useStoreRead, type Group } from "@/state/store";
 
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -178,7 +180,8 @@ function JoinSheet({ closing, onClose, rejoin }: { closing: boolean; onClose: ()
     if (busy.current) return;
     waiting.current = value;
     const typed = askName ? typedRoomName(name) : "";
-    if (askName && !typed) return setProblem("teamRoom.nameRequired");
+    const wrong = askName && ownNameProblem(typed);
+    if (wrong) return setProblem(wrong);
     waiting.current = null;
     busy.current = true;
     setJoining(true);
@@ -281,7 +284,7 @@ function JoinSheet({ closing, onClose, rejoin }: { closing: boolean; onClose: ()
         />
       </div>}
       <p role={problem ? "alert" : "status"} className={problem ? "mt-2 text-[12.5px] text-danger" : "mt-2 min-h-[1.25rem] text-[12.5px] text-ink-secondary"}>
-        {problem ? t(problem) : joining ? t("teamRoom.joining") : ""}
+        {problem ? t(problem, { max: OWN_NAME_MAX }) : joining ? t("teamRoom.joining") : ""}
       </p>
     </Shell>
   );
@@ -321,6 +324,7 @@ export function TeamRoomDialogs() {
     try {
       const { room } = await request(`${joinedRoomBase(joinedId)}/leave`, { method: "POST" });
       noteJoinedRoom(room);
+      if (phoneAlerts().wishes.includes(joinedSelection(joinedId))) void syncWebPushRooms(joinedSelection(joinedId)).catch(() => {});
       close();
     } catch {
       setLeaveFailed(true);

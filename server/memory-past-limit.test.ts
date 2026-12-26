@@ -8,7 +8,7 @@ import { appendNotes } from "./memory-pass.ts";
 import { syncBotMemory, type MemorySyncLedger } from "./memory-sync.ts";
 import { syncBotMemory as syncBotMemory345 } from "./testing/memory-sync-1.0.345.ts";
 import { removeTestData, testHome } from "./testing/test-home.ts";
-import { appendLines, ensureWorkspace, listMemoryTopics, loadMemory, MEMORY_MAX_BYTES, MEMORY_MAX_LINES, MEMORY_SEED, memoryFileRaw, memorySystemPrompt, OVERFLOW_FILE, readMemoryFile, readMemoryTopic, saveMemoryFile, workspaceDir, writeMemoryFile } from "./workspace.ts";
+import { appendLines, ensureWorkspace, listMemoryTopics, loadMemory, MEMORY_LOAD_BYTES, MEMORY_LOAD_LINES, MEMORY_SEED, memoryFileRaw, memorySystemPrompt, OVERFLOW_FILE, readMemoryFile, readMemoryTopic, saveMemoryFile, workspaceDir, writeMemoryFile } from "./workspace.ts";
 
 const bot = "museum";
 const peer = "annex";
@@ -19,7 +19,7 @@ const visits = (count: number, from = 0) => Array.from({ length: count }, (_, i)
 const fact = "- Opal lantern opens on Tuesday (noted 2026-05-02)";
 const query = "opal lantern";
 // every line of it still loads; one more line and the fact is the first that does not
-const full = [...visits(150), fact, ...visits(MEMORY_MAX_LINES - 151, 150), ""].join("\n");
+const full = [...visits(150), fact, ...visits(MEMORY_LOAD_LINES - 151, 150), ""].join("\n");
 const note = (line: string, id = bot) => {
   const raw = memoryFileRaw(id);
   appendLines(main(id), appendNotes(raw, [{ line }], NOW).slice(raw.length));
@@ -42,7 +42,7 @@ describe("notes past the load budget", () => {
     expect(memoryFileRaw(bot)).toBe(`${before || MEMORY_SEED}- Uses pnpm (noted 2026-10-15)\n`);
     const loaded = loadMemory(bot, { owner: true })!;
     expect(loaded.text.trimEnd().endsWith("- Uses pnpm (noted 2026-10-15)")).toBe(true);
-    expect(Buffer.byteLength(loaded.text)).toBeLessThanOrEqual(MEMORY_MAX_BYTES);
+    expect(Buffer.byteLength(loaded.text)).toBeLessThanOrEqual(MEMORY_LOAD_BYTES);
     expect(loaded.text.trimEnd().split("\n").length + (loaded.hidden ?? 0)).toBe(memoryFileRaw(bot).trimEnd().split("\n").length);
     expect(memorySystemPrompt(bot)).toContain("- Uses pnpm (noted 2026-10-15)");
   });

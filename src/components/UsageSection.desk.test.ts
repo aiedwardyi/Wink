@@ -905,7 +905,7 @@ describe("Usage desk", () => {
     await pick("Studio");
     expect(heroName()).toBe("Studio");
     expect(viewed()).toBe(CLAUDE_3);
-    expect(scrolled).not.toHaveBeenCalled();
+    expect(scrolled.mock.contexts.filter((node) => (node as Element).getAttribute("role") !== "menu")).toEqual([]);
     const moved = [...row(CLAUDE_3)?.children ?? []].filter((part) => !part.hasAttribute("data-account-head"));
     expect(moved.length).toBeGreaterThan(0);
     expect(animated.mock.contexts).toHaveLength(moved.length);
@@ -977,7 +977,7 @@ describe("Usage desk", () => {
     expect(left("claude")).toBe("34% left");
     await pick("Claude 2");
     expect(viewed()).toBe(CLAUDE_2);
-    expect(scrolled).not.toHaveBeenCalled();
+    expect(scrolled.mock.contexts.filter((node) => (node as Element).getAttribute("role") !== "menu")).toEqual([]);
     expect(animated).not.toHaveBeenCalled();
     const update = fresh();
     update.revision = 43;

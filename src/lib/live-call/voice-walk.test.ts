@@ -472,7 +472,7 @@ describe("his 15:56 call, replayed", () => {
 
 describe("his 11-15 calls, replayed: a turn he did not prompt never says his last line again", () => {
   const INVESTIGATING = "I'm actively investigating the code that manages your typing preferences right now.";
-  const voiced = (posts: Array<{ path: string; body: any }>) => posts.filter((p) => p.path.endsWith("/call/lines")).flatMap((p) => p.body.lines).filter((line: any) => line.who === "voice").map((line: any) => line.text);
+  const voiced = (posts: Array<{ path: string; body: any }>) => [...new Set(posts.filter((p) => p.path.endsWith("/call/lines")).flatMap((p) => p.body.lines))].filter((line: any) => line.who === "voice").map((line: any) => line.text);
   const prompts = (engine: FakeEngine) => engine.texts.filter((text) => !GREETING.test(text));
   const speak = (engine: FakeEngine, said: string) => {
     engine.events.answering();

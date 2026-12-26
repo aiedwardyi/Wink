@@ -64,7 +64,32 @@ it.each([false, true])("Auto continues a partial Claude reply once on Codex Main
   const rows = await h.rows();
   expect(rows.filter(row => row.role === "user")).toMatchObject([{ turnModel: { instanceId: "deskClaude" } }]);
   expect(rows.find(row => row.tool?.usageWait)?.turnModel?.instanceId).toBe("deskCodex");
+  expect(rows.find(row => row.text === "done from fake codex")?.turnLineId).toBe(rows.find(row => row.role === "user")?.id);
   expect((await h.current()).modelSelection.mode).toBe("automatic");
+}, 60_000);
+
+it.each([false, true])("the part after a limit names the last line that joined the turn (resumed: %s)", async resumed => {
+  const h = await chat("claude", { alternatives: 1, errors: [undefined], hold: true });
+  await until(async () => expect((await h.rows()).some(row => row.text === "hello from fake claude")).toBe(true));
+  await until(async () => expect((await h.current()).busy).toBeFalsy());
+  writeFileSync(join(h.claude, "reply.json"), JSON.stringify([
+    { type: "system", subtype: "status", status: "requesting" },
+    { type: "assistant", error: "rate_limit", message: { content: [{ type: "text", text: "You've hit your limit. Send Continue after it resets." }] } },
+    { type: "result", is_error: true, errors: ["You've hit your limit. Send Continue after it resets."] },
+  ]));
+  await h.say("Choose a color hold:color");
+  await until(async () => expect(read(join(h.claude, "prompts"))).toContain("hold:color"));
+  expect(await h.say("Pick a dark one")).toMatchObject({ steered: true });
+  if (resumed) {
+    await h.stopChat();
+    await until(async () => expect((await h.current()).busy).toBeFalsy());
+    const { id, threadId } = await h.current();
+    await h.api(`bots/${id}/tasks/${threadId}/resume`, "POST", {});
+  }
+  for (const folder of [h.claude, h.profiles[0]!.home]) for (const gate of ["gate0", "color"]) writeFileSync(join(folder, gate), "");
+  await until(async () => expect(await h.wait()).toBe("finished"));
+  const rows = await h.rows();
+  expect(rows.at(-1)).toMatchObject({ text: "hello from fake claude", turnLineId: rows.find(row => row.text === "Pick a dark one")!.id });
 }, 60_000);
 
 it.each([false, true])("preserves the original wait with exhausted Codex (pinned: %s)", async pinned => {
@@ -119,6 +144,24 @@ it("resumes private work at reset with a group still queued", async () => {
   } finally {
     writeFileSync(join(h.claude, "review"), "");
   }
+}, 75_000);
+
+it("tells a typed turn's rows from those of an alarm that ran while it waited", async () => {
+  const h = await chat("claude", { weekOnly: true, spent: true, resetReply: true });
+  await until(async () => expect(await h.wait()).toBe("waiting"));
+  const { id: botId, threadId } = await h.current();
+  const { routine } = z.object({ routine: z.object({ id: z.string() }) }).parse(await h.api("routines", "POST", {
+    name: "Oven", prompt: "Check the oven.", botId, runOn: "maus", enabled: false, schedule: { type: "once", at: Date.now() + 86_400_000 },
+  }));
+  await h.api("routines/" + routine.id + "/run", "POST");
+  const starts = async () => z.object({ messages: z.array(z.object({ turnStart: z.string().optional() })) })
+    .parse(await h.api("threads/" + threadId + "/messages")).messages.flatMap(row => row.turnStart ?? []);
+  await until(async () => expect(await starts()).toEqual(["typed", "alarm"]));
+  answer(h.claude);
+  h.advance();
+  await until(async () => expect(await h.wait()).toBe("finished"));
+  expect((await h.rows()).at(-1)?.text).toBe("hello from fake claude");
+  expect(await starts()).toEqual(["typed", "alarm", "typed"]);
 }, 75_000);
 
 it("moves a limited private chat to the next login while its room stays on the first", async () => {

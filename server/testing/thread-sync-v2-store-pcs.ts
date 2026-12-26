@@ -6,17 +6,15 @@ import { afterEach, beforeEach, expect, vi } from "vitest";
 import { setSafeTimers } from "vitest/internal/browser";
 import type { Message } from "../store.ts";
 import { DATA_DIR } from "../config.ts";
-import { CONFLICT_NOTICE } from "../thread-sync.ts";
+import { CONFLICT_NOTICE, CONFLICT_NOTICE_V2 } from "../../shared/sync-notice.ts";
 import { writeDeviceRecord } from "../device-sync.ts";
 import { removeTempDir } from "./cleanup.ts";
 import type { LivePacketBatch } from "../thread-sync-v2-store.ts";
 import type { Snapshot, TestArgs, TestResult } from "./thread-sync-v2-pc.ts";
-import { testBootReads } from "./boot-rows.ts";
 import { removeTestData, testHome } from "./test-home.ts";
 
 const roots: string[] = [];
 const peers: Array<{ close(): Promise<void> }> = [];
-export const CONFLICT_NOTICE_V2 = "This chat also changed on another PC. Both versions were kept.";
 export const isConflictNotice = (message: Message) => [CONFLICT_NOTICE, CONFLICT_NOTICE_V2].some((notice) => message.tool?.name === `error: ${notice}`);
 export const temp = () => {
   const root = mkdtempSync(join(testHome(), "sync-v2-store-"));
@@ -250,7 +248,7 @@ export async function ranHere(folder: string) {
   const target = { botId: bot.id, botSyncId: "bot" };
   const runs = new Set<string>();
   const open = () => createThreadSyncV2Store({
-    store, dataDir: DATA_DIR, bootReads: testBootReads(DATA_DIR), deviceId: "a", folder: () => folder, enabled: () => true,
+    store, dataDir: DATA_DIR, deviceId: "a", folder: () => folder, enabled: () => true,
     target: (id) => !runs.has(id) && store.taskByThread(bot.id, id) ? target : null, bots: () => [target],
     running: () => false, project: (message) => message, imported: () => {}, maintenance: () => {},
   })!;

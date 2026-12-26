@@ -1,4 +1,24 @@
+import { isSentByPerson } from "../shared/open-question.ts";
+import { ownTyping } from "../shared/room-routing.ts";
 import type { PeerForumContext } from "./rooms/guards.ts";
+import type { RoutineAsks } from "./routine-requests.ts";
+import type { Message } from "./store.ts";
+
+type Line = Pick<Message, "text" | "pasted" | "replyToId" | "repliedTo">;
+
+/** What lets a turn make a routine with no Confirm: a person's own typing in it, no line it replies to and no other text beside that. */
+export const onlyTyped = (lines: readonly (Line | null | undefined)[], beside: readonly (string | null | undefined)[] = []) => !beside.some(Boolean) && lines.every((line) => line && !line.replyToId && !line.repliedTo && ownTyping(line));
+
+/** A group's lines since the bot's last answer there, and those it never read because they came while it worked on that: a guest's, a post, an answer given side by side. Null for each the person did not send. */
+export function unreadLines(botId: string, rows: readonly Message[]): (Message | null)[] {
+  const own = rows.findLastIndex((row) => row.from?.botId === botId && row.kind === "text" && row.turnLineId);
+  const asked = rows.findIndex((row) => row.id === rows[own]?.turnLineId);
+  return rows.flatMap((row, at) => {
+    if (at <= asked || (row.from ? row.from.botId === botId : row.kind !== "text")) return [];
+    if (isSentByPerson(row)) return at > own ? [row] : [];
+    return at > own || !row.turnLineId || row.roomReplyId ? [null] : [];
+  });
+}
 
 export interface LiveTurn {
   botId: string;
@@ -21,6 +41,10 @@ export interface LiveTurn {
   unshared?: boolean;
   /** Only this PC's owner is behind it: their own words, alarm or routine, or a helper such a turn started. */
   asOwner?: boolean;
+  /** `onlyTyped` for all it holds so far. */
+  typed?: boolean;
+  /** The routine cards made for its newest line. */
+  routineAsks?: RoutineAsks;
   /** `over` settles once the turn and the tags in its last words are done: a tag it posts on the way waits for that. */
   roomMentionChain?: { spoken: Set<string>; readOnly: boolean; chainAsk?: import("./steer-queue.ts").ChainAsk; over?: Promise<void>; tagged?: ReadonlySet<string> };
   /** Forum privacy scope carried onto this peer turn; ends with the turn. */
@@ -59,7 +83,7 @@ export class TurnRegistry {
   start(turnId: string, turn: TurnStart, slot = turn.threadId): void {
     const previous = this.threads.get(slot);
     if (previous && previous !== turnId) this.turns.delete(previous);
-    const live = { ...turn, rootId: turn.rootId ?? null, nowWatch: [] };
+    const live = { ...turn, rootId: turn.rootId ?? null, nowWatch: [], routineAsks: new Map() };
     this.runs.set(live, this.runs.get(turn) ?? {});
     this.turns.set(turnId, live);
     this.threads.set(slot, turnId);
@@ -102,6 +126,14 @@ export class TurnRegistry {
     const turnId = this.threads.get(threadId);
     const turn = turnId ? this.turns.get(turnId) : undefined;
     if (turn) turn.rootId = rootId;
+  }
+
+  /** Before a person's line, or a note without one, goes into the running turn: its bot can act on it before anything says it was read. */
+  joins(slot: string, line?: Line, beside?: readonly string[]): void {
+    const turn = this.turns.get(this.threads.get(slot) ?? "") ?? this.starting.get(slot);
+    if (!turn) return;
+    if (line) turn.routineAsks?.clear();
+    if (!onlyTyped([line], beside)) turn.typed = false;
   }
 
   /** Something that isn't the owner's joined the running turn. */

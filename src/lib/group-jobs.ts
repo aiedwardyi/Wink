@@ -5,6 +5,7 @@ import type { BotAvatarCrop } from "../../shared/bot-avatar";
 import type { RoomModel } from "../../shared/room-model";
 import type { ToolStep } from "../../shared/tool-step";
 import type { HelperStatus } from "../../shared/helper-job";
+import { isVisitor } from "../../shared/visitors";
 import type { Message } from "@/state/store";
 import type { MediaFile } from "./show-media";
 import type { JoinedEntry } from "./team-rooms";
@@ -152,7 +153,8 @@ export function roomBotReachable(bot: JobBot, room: Pick<GroupJobsInput, "here" 
 function liveTarget({ id, since, asker, askId }: LiveBot, { lines, bots, people, answers }: GroupJobsInput, index: Map<string, number>) {
   if (askId) return askId;
   const addressed = lines.findLast(line => {
-    if (line.author.kind === "bot" || (since && line.at > since)) return false;
+    // no bot ever answers a guest
+    if (line.author.kind === "bot" || isVisitor(line.author) || (since && line.at > since)) return false;
     if (asker && asker !== (line.author.kind === "host" ? "host" : `person:${line.author.id}`)) return false;
     const quoted = line.replyToId ? index.get(line.replyToId) : undefined;
     const reply = quoted === undefined ? undefined : lines[quoted];

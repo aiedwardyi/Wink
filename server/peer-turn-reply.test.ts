@@ -40,6 +40,28 @@ describe("peerTurnReplies", () => {
     expect(wink.text()).toBe("Yes, the ko check runs in the release gate.\nDone.");
   });
 
+  it("goes on with the job's next turn when asked, and takes no other", () => {
+    const r = rig();
+    const reply = r.replies.start("wink");
+    r.text("wink", "t1", "The first shelf holds nine trays.");
+    r.completed("wink", "t1", false);
+    r.text("wink", "t2", "Another chat's answer.");
+    reply.next();
+    r.text("wink", "t3", "The second shelf is empty.");
+    r.completed("wink", "t3");
+    r.text("wink", "t4", "A later answer.");
+    expect(reply.text()).toBe("The first shelf holds nine trays.\nThe second shelf is empty.");
+  });
+
+  it("starts with what the job said before its plan was spent", () => {
+    const r = rig();
+    const reply = r.replies.start("wink", "The first shelf holds nine trays.");
+    r.text("wink", "t1", "The second shelf is empty.");
+    r.completed("wink", "t1");
+    expect(reply.text()).toBe("The first shelf holds nine trays.\nThe second shelf is empty.");
+    expect(r.replies.start("wink", "The first shelf holds nine trays.").text()).toBe("The first shelf holds nine trays.");
+  });
+
   it("gives only the final answer once one arrives after commentary", () => {
     const r = rig();
     const codex = r.replies.start("codex");

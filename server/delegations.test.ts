@@ -21,12 +21,14 @@ import {
   findDelegationReceipt,
   finishDelegatedTurn,
   holdDelegationsForSend,
+  passDelegations,
   pendingDelegationInfo,
   pendingDelegationSnapshot,
   pollDelegation,
   queueDelegation,
   recordDelegationReceipt,
   resolveDelegationId,
+  updateReceipt,
   _pendingCount,
   type DelegatedTurn,
 } from "./delegations.ts";
@@ -136,6 +138,18 @@ describe("queueDelegation", () => {
     expect(chips.at(-1)?.comm?.groupId).toBe(channel.id);
   });
 
+  it("marks the row of a question that waits for a busy bot, also once no answer came, and none of a job handed over", () => {
+    const row = (kind: "ask" | "delegation", ok: boolean) => {
+      const id = queueDelegation(commsBus, from, { toBotId: target.id, message: "How many pears?", depth: 0 }, 1, from.threadId, { kind }).id!;
+      const said = () => store.messagesFor(from.threadId).find((m) => m.comm?.taskId === id && !m.comm.peer)?.comm?.asked;
+      const queued = said();
+      finishDelegatedTurn(commsBus, { taskId: id, toBotId: target.id, sourceThreadId: from.threadId, sourceBotId: from.id }, ok, ok ? "Seven." : "");
+      return [queued, said()];
+    };
+    expect([row("ask", true), row("ask", false), row("delegation", true), row("delegation", false)])
+      .toEqual([[true, true], [true, true], [undefined, undefined], [undefined, undefined]]);
+  });
+
   it("queues, broadcasts, and drops a 'Queued for @Target' chip on the source thread", () => {
     const result = queueDelegation(commsBus, from, {
       toBotId: target.id,
@@ -195,6 +209,7 @@ describe("queueDelegation", () => {
       toBotName: "Helper",
       status: "done",
       result: `it answered with ${key}`,
+      late: { until: Date.now() + 60_000, said: `it began with ${key}` },
     });
     expect(findDelegationReceipt(queued.id!)?.result).not.toContain(key);
     expect(readFileSync(join(DATA_DIR, "delegation-receipts.json"), "utf8")).not.toContain(key);
@@ -612,7 +627,7 @@ describe("drainDelegations", () => {
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { _loadPending, _resetPending, discardDelegations, discardDelegationsFrom, discardOrphanedDelegations, pendingThreads } from "./delegations.ts";
+import { _loadPending, _resetPending, discardDelegations, discardDelegationsFrom, discardOrphanedDelegations, pendingThreads, settleOrphans } from "./delegations.ts";
 import { removeTestData } from "./testing/test-home.ts";
 
 describe("delegations survive a restart", () => {
@@ -731,7 +746,7 @@ describe("delegations survive a restart", () => {
     expect([marked("delegated from the hook"), marked("asked from the hook"), marked("from the owner"), marked("from an older build")]).toEqual([true, true, false, true]);
   });
 
-  it("drops what a dead process left queued instead of running it with nobody present", () => {
+  it("drops what a dead process left queued instead of running it with nobody present", async () => {
     const queued = queueDelegation(buses.commsBus, from, { toBotId: target.id, message: "left over", depth: 0 }, 1);
     _resetPending();
     _loadPending();
@@ -740,6 +755,7 @@ describe("delegations survive a restart", () => {
     expect(discardOrphanedDelegations(buses.commsBus)).toBe(1);
 
     expect(pendingThreads()).toEqual([]);
+    await settleOrphans(buses.commsBus, async () => {});
     expect(findDelegationReceipt(queued.id!)).toMatchObject({ status: "dropped" });
     // and the user is told, rather than finding a turn they never asked for
     const chip = store.messagesFor(from.threadId).at(-1)!;
@@ -1040,6 +1056,22 @@ describe("busy retries and receipts", () => {
     expect(findDelegationReceipt("bulk-3")).toBeNull(); // oldest pruned
   });
 
+  it("keeps a failed job until its plan's reset, past the age and the count", () => {
+    const now = Date.now();
+    for (const [id, until] of [["week", now + 3_600_000], ["over", now - 1], ["none", 0]] as const) {
+      recordDelegationReceipt({
+        id, sourceThreadId: from.threadId, toBotId: target.id, toBotName: "Helper", status: "failed", finishedAt: now - 72 * 3_600_000,
+        ...(until && { late: { until, said: "First half." } }),
+      });
+    }
+    for (let index = 0; index < 105; index++) {
+      recordDelegationReceipt({ id: `bulk-${index}`, sourceThreadId: from.threadId, toBotId: target.id, toBotName: "Helper", status: "done" });
+    }
+    _loadPending();
+    expect(findDelegationReceipt("week")).toMatchObject({ state: "failed", late: { said: "First half." } });
+    expect(["over", "none", "bulk-3"].map(findDelegationReceipt)).toEqual([null, null, null]);
+  });
+
   it("writes a dropped receipt for every handoff a failed turn discards", async () => {
     const queued = queueDelegation(commsBus, from, { toBotId: target.id, message: "never runs", depth: 0 }, 1);
     const { discardDelegations } = await import("./delegations.ts");
@@ -1091,7 +1123,17 @@ describe("boot does not run a dead process's handoffs", () => {
     expect(start).toBeGreaterThan(0);
     const bootBlock = index.slice(start, start + 700);
     expect(bootBlock).toContain("discardOrphanedDelegations(commsBus)");
+    expect(bootBlock).toContain('startupTiming.afterPaint("handoffs", () => settleOrphans(');
     expect(bootBlock).not.toContain("drainDelegations(");
+  });
+
+  it("holds handed mail and a wake for the handoffs of their own chat only", () => {
+    const index = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "index.ts"), "utf8");
+    const [handed, wakes] = ["rows.handed.map(", "...rows.roomWakes].map("].map((from) => index.slice(index.indexOf(from), index.indexOf(".catch(", index.indexOf(from))));
+    expect(handed).toContain("await settleOrphans(commsBus, noteOlderRows, row.threadId);");
+    expect(handed).toContain("recoverHandedMail(store, [row],");
+    expect(wakes).toContain("await settleOrphans(commsBus, noteOlderRows, threadId);");
+    expect(index).not.toContain('waitFor("handoffs")');
   });
 });
 
@@ -1198,6 +1240,18 @@ describe("user messages during a delegated turn", () => {
     finishDelegatedTurn(commsBus, turn, true, "Two bullets were reworded.");
     expect(channelTexts(channel)).toEqual(["What changed in the resume?", "Two bullets were reworded."]);
     expect(findDelegationReceipt(taskId)).toMatchObject({ status: "done", result: "Two bullets were reworded." });
+    expect(chip()).toMatchObject({ name: "@Wink replied", ok: true });
+  });
+
+  it("tells a failed job's late answer in both chats, once", async () => {
+    const { taskId, channel, turn } = await handoff();
+    finishDelegatedTurn(commsBus, turn, false);
+    expect(channelRows(channel)).toEqual(["Delegated turn did not finish"]);
+    updateReceipt(taskId, { state: "running", status: "running" });
+    finishDelegatedTurn(commsBus, turn, true, "Two bullets were reworded.");
+    expect(finishDelegatedTurn(commsBus, turn, true, "Two bullets were reworded.")).toBe(false);
+    expect(channelTexts(channel)).toEqual(["What changed in the resume?", "Two bullets were reworded."]);
+    expect(store.messagesFor(career.threadId).filter((m) => m.comm?.peer === "reply").map((m) => m.text)).toEqual(["Two bullets were reworded."]);
     expect(chip()).toMatchObject({ name: "@Wink replied", ok: true });
   });
 
@@ -1341,6 +1395,19 @@ describe("user messages during a delegated turn", () => {
     turnRegistry.settle("target");
   });
 
+  it("stops a helper's next turn while it starts, after an alarm ran in the helper's chat", () => {
+    const { id: botId, threadId } = wink;
+    acceptPeerTask(career, wink, career.threadId, "ask", "dispatching", "moved", root);
+    turnRegistry.start("alarm", { botId, threadId, owner: "user", depth: 0, rootId: "alarm" });
+    bindPeerTurn(threadId, "alarm");
+    turnRegistry.settle("alarm");
+    turnRegistry.prepare({ botId, threadId, owner: "peer", depth: 1, rootId: root });
+    const interrupt = vi.fn();
+    stopPeerTasks(commsBus, career.threadId, interrupt);
+    expect(interrupt).toHaveBeenCalledExactlyOnceWith(botId, threadId, undefined);
+    turnRegistry.cancel(threadId);
+  });
+
   it.each([true, false])("stops work passed on again without dropping another request on the same PC (first hop settled %s)", settled => {
     const third = store.createBot();
     const first = acceptPeerTask(career, wink, career.threadId, "ask", "dispatching", "first", root);
@@ -1354,6 +1421,19 @@ describe("user messages during a delegated turn", () => {
     expect(findDelegationReceipt(next.id!)?.state).toBe("dropped");
     expect(pendingDelegationInfo(next.id!)).toBeNull();
     expect(pendingDelegationInfo(other.id!)).not.toBeNull();
+  });
+
+  it("gives up a failed job's late answer when the asking chat stops", () => {
+    const late = { until: Date.now() + 60_000 };
+    for (const [id, taskRoot, thread] of [["late", root, career.threadId], ["passed on", root, wink.threadId], ["other", "independent", wink.threadId]] as const) {
+      acceptPeerTask(career, wink, thread, "delegation", "dispatching", id, taskRoot);
+      updateReceipt(id, { late });
+      finishDelegatedTurn(commsBus, { taskId: id, toBotId: wink.id, sourceThreadId: thread, sourceBotId: career.id }, false);
+    }
+    stopPeerTasks(commsBus, career.threadId, vi.fn());
+    expect(findDelegationReceipt("late")).toMatchObject({ state: "failed", result: "Delegated turn did not finish" });
+    expect(["late", "passed on"].map((id) => findDelegationReceipt(id)?.late)).toEqual([undefined, undefined]);
+    expect(findDelegationReceipt("other")).toMatchObject({ state: "failed", late });
   });
 
   it("detaches a stopped ask when a person took over the target", () => {
@@ -1406,6 +1486,35 @@ describe("user messages during a delegated turn", () => {
     if (action === "stop") expect(findDelegationReceipt(taskId)?.state).toBe("dropped");
     else await waitFor(() => dispatched.length === 1);
     expect(dispatched.map(call => call.taskId)).toEqual(action === "stop" ? [] : [taskId]);
+  });
+
+  it.each(["finish", "stop"])("keeps a handoff for the next account's turn (%s)", async action => {
+    const { id, threadId } = career;
+    turnRegistry.start("spent", { botId: id, threadId, owner: "user", depth: 0, rootId: root });
+    const taskId = queueDelegation(commsBus, career, { toBotId: wink.id, message: "Check the appendix", depth: 0, root }, 1).id!;
+    turnRegistry.settle("spent");
+    passDelegations(threadId, "spent", "next");
+    discardDelegations(commsBus, threadId, id, "spent");
+    expect(findDelegationReceipt(taskId)?.state).toBe("held");
+    if (action === "stop") discardDelegations(commsBus, threadId, id, "next", "interrupted");
+    drain();
+    if (action === "stop") expect(findDelegationReceipt(taskId)?.state).toBe("dropped");
+    else await waitFor(() => dispatched.length === 1);
+    expect(dispatched.map(call => call.taskId)).toEqual(action === "stop" ? [] : [taskId]);
+  });
+
+  it("leaves a handoff with the turn that changes accounts when another one ends", async () => {
+    const { id, threadId } = career;
+    turnRegistry.start("spent", { botId: id, threadId, owner: "user", depth: 0, rootId: root });
+    const taskId = queueDelegation(commsBus, career, { toBotId: wink.id, message: "Check the appendix", depth: 0, root }, 1).id!;
+    turnRegistry.settle("spent");
+    const alarmEnds = () => drainDelegations(commsBus, approvalBus, threadId, runTarget, id, undefined, new Map([["spent", threadId]]));
+    alarmEnds();
+    expect(findDelegationReceipt(taskId)?.state).toBe("held");
+    passDelegations(threadId, "spent", "next");
+    drain();
+    await waitFor(() => dispatched.length === 1);
+    expect(dispatched.map(call => call.taskId)).toEqual([taskId]);
   });
 
   it("keeps a question waiting for approval past Send now", async () => {

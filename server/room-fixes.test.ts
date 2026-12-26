@@ -245,6 +245,26 @@ describe("post_to_group", () => {
     expect(botSend).not.toHaveBeenCalled();
   });
 
+  it("posts in neither of two groups whose Korean names look the same", async () => {
+    const names = ["회의".normalize("NFD"), "회의"];
+    const groups = names.map((name) => store.createGroup(name, [bot.id]));
+    for (const name of names) {
+      expect(await fixes().postToGroup(bot.id, { group: name, text: "Lunch moved to Friday" }, { threadId: groups[0]!.threadId })).toEqual({ error: expect.stringMatching(/several/i) });
+      expect(await fixes().link({ botId: bot.id, threadId: bot.threadId, sessionId: SESSION, title: "Export button", room: name })).toEqual({ error: expect.stringMatching(/several/i) });
+    }
+    expect(groups.flatMap((group) => store.messagesFor(group.threadId))).toEqual([]);
+  });
+
+  it("finds a group by its Korean name however its letters are stored", async () => {
+    const name = "회의".normalize("NFD");
+    seedJoined("r-left", name, bot.id);
+    endJoined("r-left", "left");
+    expect(await fixes().postToGroup(bot.id, { group: "회의", text: "Hi" })).toEqual({ error: expect.stringMatching(/read-only/i) });
+    const group = store.createGroup(name, [bot.id]);
+    expect(await fixes().postToGroup(bot.id, { group: "회의", text: "Hi" })).toEqual({ text: `Posted in "${name}".` });
+    expect(store.messagesFor(group.threadId)).toMatchObject([{ text: "Hi" }]);
+  });
+
   it("uses the currently listed room bot id when my_room_bots has a stale entry and refuses removed bots", async () => {
     const me = { id: "p-mina", name: "Mina" };
     saveJoined("r-tk", RELAY, me, KEY);

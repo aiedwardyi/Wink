@@ -50,7 +50,6 @@ import { missingRow } from "@/state/row-places";
 import { CodexAstraUpdateNotice, EngineSetup, engineOffline, setupErrorAction } from "./EngineSetup";
 import { CODEX_ASTRA_FALLBACK, CODEX_ASTRA_UPDATE, isCodexAstraNotice } from "../../shared/codex-astra";
 import { AccountSignInCard, SignedInCard, SignInCard } from "./SignInCard";
-import { LinkedText } from "./LinkedText";
 import { GeminiKeyCard } from "./GeminiKey";
 import { DockCard } from "./DockCard";
 import { BotAvatar } from "./Avatar";
@@ -71,6 +70,7 @@ import { liveActivityLabel } from "@/lib/live-activity";
 import { warmMedia } from "@/lib/media-index";
 import { useNoReply } from "@/lib/no-reply";
 import { useNoReplySwitch } from "@/lib/no-reply-switch";
+import { turnRequest } from "@/lib/turn-request";
 import { hydrationTurnThread, turnPhase, turnStageLabel } from "@/lib/turn-stage";
 import { withTypedRows } from "@/lib/peer-typed";
 import { useLiveRow, useThreadTurn, useTypedLines, useTypedRow } from "@/lib/thread-stream";
@@ -109,6 +109,7 @@ import { ChatScene, sceneOf } from "./ChatScene";
 import { PromptBanner } from "./PromptBanner";
 import { CHAT_IMAGE } from "@/lib/chat-image";
 import { CARD_BUTTON } from "@/lib/button-style";
+import type { PasteSpan } from "@/lib/composer-attachments";
 import { cn } from "@/lib/cn";
 import { copyNumbered, selectedText } from "@/lib/selected-text";
 import { trackButton } from "@/lib/usage-stats";
@@ -120,7 +121,7 @@ import { activityVisibleInChat, busyRetryLabel, groupActivityRuns, isCommsNotice
 import { chatTranscriptRows, messageVisible } from "@/lib/chat-transcript";
 import { isShownMessage } from "@/lib/shown-message";
 import { importOfferId } from "@/lib/import-links";
-import { focusComposerOnActivation, shouldFocusComposerOnTranscriptClick } from "@/lib/focus-composer";
+import { focusComposerOnActivation, focusComposerOnSend, shouldFocusComposerOnTranscriptClick } from "@/lib/focus-composer";
 import { MemoryCleanSave } from "./MemoryTidyLine";
 import { MemorySaveRun } from "./MemorySaveChip";
 import { PeerMessageBody, commLabel } from "./PeerMessage";
@@ -144,7 +145,7 @@ import {
   tailWindowStart,
 } from "@/lib/transcript-window";
 import { timelineEvents } from "@/lib/taskTimeline";
-import { useReplyDraft } from "@/lib/drafts";
+import { endEdit, sendEdit, startEdit, useEdits, useReplyDraft, type EditDraft } from "@/lib/drafts";
 import { useReplyFocus, useReplyTargetInView } from "@/lib/reply-focus";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { usageAccount } from "@/lib/accounts";
@@ -175,8 +176,6 @@ const PROMPT_PAGES = 3;
 /** Tries at a scrollback page during an edit join before it waits for Show earlier. */
 const JOIN_TRIES = 3;
 const JOIN_RETRY_MS = 1000;
-/** Chat sync notices share this lead; Retry there would re-run the last turn. */
-const SYNC_NOTICE = "error: This chat also changed on another PC.";
 
 function TaskTimeline({ messages, busy }: { messages: Message[]; busy: boolean }) {
   const { t, locale } = useI18n();
@@ -267,7 +266,7 @@ export function ErrorRow({
   otherPc?: NonNullable<Message["tool"]>["otherPc"];
   driverKind?: string;
   signIn?: boolean;
-  /** message is the provider's own line about the account: shown as written. */
+  /** message is the provider's own line about the account. */
   accountRefused?: boolean;
   /** setupInstance is the account the turn failed on, not the bot's engine. */
   bound?: boolean;
@@ -278,9 +277,10 @@ export function ErrorRow({
   const { t } = useI18n();
   if (folder) return <FolderFix folder={folder} botId={botId} onRetry={onRetry} />;
   const action = setupErrorAction(setupInstance, signIn);
+  const shown = chatErrorText(message, botName ?? t("errors.bot"), t, accountRefused);
   if (setupInstance && (bound || !engineOffline(setupInstance))) {
     return (
-      <div className="flex max-w-[min(42rem,100%)] justify-start" title={message}>
+      <div className="flex max-w-[min(42rem,100%)] justify-start" title={shown?.text}>
         {bound ? <AccountSignInCard instance={setupInstance} onRetry={onRetry} />
           : action === "cli"
           ? <SignInCard instance={setupInstance} help={t("chat.signInRetryHelp")} onRetry={signIn ? onRetry : undefined} />
@@ -289,8 +289,7 @@ export function ErrorRow({
     );
   }
   if (usageLimit || usageWait?.account) return <UsageWaitCard message={message} receivedAt={receivedAt} botId={botId} usageLimit={usageLimit ?? { resetsAt: null }} usageWait={usageWait} limitHandoff={limitHandoff} otherPc={otherPc} driverKind={driverKind ?? setupInstance?.driverKind} onRetry={onRetry} retryDisabled={retryDisabled} identities={identities} dismissed={dismissedLimit} />;
-  const shown = accountRefused ? { text: message, raw: undefined } : chatErrorText(message, botName ?? t("errors.bot"), t);
-  if (!setupInstance && !shown) return null;
+  if (!shown) return null;
   if (!setupInstance && shown?.card === "line") return (
     <div className="flex justify-start">
       <span className="min-w-0 max-w-[480px] break-words px-3 py-1.5 text-[13px] text-ink-secondary">{shown.text}</span>
@@ -307,11 +306,11 @@ export function ErrorRow({
     </button>
   );
   return (
-    <ChatGuide notice={!setupInstance && shown?.card === "notice"} text={setupInstance ? (shown?.card === "setup" || shown?.card === "engine" ? shown.text : localizeServerLine(message, t)) : accountRefused ? <LinkedText text={message} /> : shown?.text ?? message}>
-      {!setupInstance && <ErrorDetails raw={shown?.raw} />}
+    <ChatGuide notice={!setupInstance && shown?.card === "notice"} text={shown.text}>
+      <ErrorDetails raw={shown.raw} />
       {!setupInstance && shown?.link && (
         <a href={shown.link} target="_blank" rel="noreferrer" className={cn(CARD_BUTTON, "mt-1.5 flex w-fit items-center gap-1.5 border border-warning/30 px-2.5 py-1 text-[12.5px] text-ink hover:bg-warning/15")}>
-          {t("chatNotice.billingOpen")}
+          {t(shown.linkKey ?? "chatNotice.billingOpen")}
         </a>
       )}
       {action === "cli" && setupInstance ? (
@@ -653,7 +652,7 @@ const MessagesList = memo(function MessagesList({
   bot,
   messages,
   transcript,
-  editingId,
+  edits,
   lastBotTextId,
   canonicalLastMessageId,
   lastTurnInstanceId,
@@ -683,7 +682,7 @@ const MessagesList = memo(function MessagesList({
   messages: Message[];
   /** Active-branch messages, including ones outside the mounted window. */
   transcript: Message[];
-  editingId: string | null;
+  edits: ReadonlyMap<string, EditDraft>;
   lastBotTextId: string | undefined;
   canonicalLastMessageId: string | undefined;
   lastTurnInstanceId?: string;
@@ -695,9 +694,9 @@ const MessagesList = memo(function MessagesList({
   canRetryLast: boolean;
   /** This bot's engine, for rendering setup help on a `setup` error. */
   engine: InstanceInfo | undefined;
-  onStartEdit: (id: string) => void;
-  onCancelEdit: () => void;
-  onSubmitEdit: (id: string, text: string) => void;
+  onStartEdit: (message: Message) => void;
+  onCancelEdit: (edit: EditDraft) => void;
+  onSubmitEdit: (id: string, text: string, pasted?: PasteSpan[]) => void;
   onRegenerate: (() => void) | undefined;
   onRetryLast: () => void;
   onReply: (message: Message) => void;
@@ -925,7 +924,7 @@ const MessagesList = memo(function MessagesList({
               if (m.tool?.name.startsWith("error:")) {
                 const current = m.id === canonicalLastMessageId;
                 if (current && noticeRow === "docked") return null;
-                const retry = current && canRetryLast && noticeRow !== "read-only" && !m.tool.name.startsWith(SYNC_NOTICE) ? onRetryLast : undefined;
+                const retry = current && canRetryLast && noticeRow !== "read-only" ? onRetryLast : undefined;
                 const source = m.turnModel?.instanceId ?? (current && (m.tool.usageLimit || m.tool.signIn) ? lastTurnInstanceId : undefined);
                 return (
                   <ErrorRow
@@ -970,7 +969,7 @@ const MessagesList = memo(function MessagesList({
                   pinned={bot.pinnedMessageId === m.id}
                   message={m}
                   laterAnswer={laterAnswers.get(m.id)}
-                  editing={editingId === m.id}
+                  editing={edits.get(m.id) ?? false}
                   isLastBotText={m.id === lastBotTextId}
                   streaming={streaming}
                   pictured={streaming ? tailPictures.has(m.from?.botId ?? "") : pictured.has(m.id)}
@@ -1373,22 +1372,19 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
   const [revealing, setRevealing] = useState(false);
   useEffect(() => onStopFollow(scrollRef.current, () => { setBottomFollow(false); setRevealing(true); }, () => setRevealing(false)), [setBottomFollow]);
 
-  // one message at a time may be in edit mode
-  const [editingId, setEditingId] = useState<string | null>(null);
-  useEffect(() => setEditingId(null), [bot.id]);
+  const edits = useEdits(bot.threadId, shown);
   // stable handler identities — MessagesList is memo'd on them
-  const startEdit = useCallback((id: string) => setEditingId(id), []);
-  const cancelEdit = useCallback(() => setEditingId(null), []);
+  const openEdit = useCallback((message: Message) => {
+    void startEdit(bot.threadId, { ...message, sendId: pending?.find((entry) => entry.queueId === message.id)?.sendId });
+  }, [bot.threadId, pending]);
   // An edit in a jump window forks off an old parent: back to the tail, paging until the parent lands.
   const [editJoin, setEditJoin] = useState<{ key: string; parentId: string } | null>(null);
   const joinFails = useRef(0);
   const [joinRetry, setJoinRetry] = useState(0);
   const { close: closeJump } = jump;
   // latest closure behind a stable identity: every row would re-render on each append otherwise
-  const submitEditLatest = useRef((_messageId: string, _text: string) => {});
+  const submitEditLatest = useRef((_messageId: string, _text: string, _pasted?: PasteSpan[]) => {});
   const editTakenLatest = useRef((_botId: string, _edited: Message | undefined) => {});
-  // the editor stays open until the edit is taken, so a failed one keeps its words
-  const editSending = useRef(false);
   editTakenLatest.current = (botId: string, edited: Message | undefined) => {
     if (botId !== bot.id || !edited) return;
     closeJump();
@@ -1399,19 +1395,23 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
       setEditJoin({ key: transcriptKey, parentId: edited.parentId });
     }
   };
-  submitEditLatest.current = (messageId: string, text: string) => {
-    if (editSending.current) return; // a double Enter can't fork twice
-    editSending.current = true;
+  submitEditLatest.current = (messageId, text, pasted) => {
+    const edit = edits.get(messageId);
+    const settle = edit && sendEdit(edit, text);
+    if (!settle) return; // a double Enter can't fork twice
     const botId = bot.id;
     const edited = jump.messages?.find((message) => message.id === messageId);
-    dispatch({ type: "editMessage", botId, messageId, text, onSettled: (error) => {
-      editSending.current = false;
-      if (error) return;
-      setEditingId((current) => (current === messageId ? null : current));
-      editTakenLatest.current(botId, edited);
+    focusComposerOnSend(composerInputRef.current);
+    dispatch({ type: "editMessage", botId, messageId, text, pasted, onSettled: (error) => {
+      settle(!error);
+      if (!error) editTakenLatest.current(botId, edited);
     } });
   };
-  const submitEdit = useCallback((messageId: string, text: string) => submitEditLatest.current(messageId, text), []);
+  const submitEdit = useCallback((messageId: string, text: string, pasted?: PasteSpan[]) => submitEditLatest.current(messageId, text, pasted), []);
+  const cancelEdit = useCallback((edit: EditDraft) => {
+    endEdit(edit);
+    focusComposerOnSend(composerInputRef.current);
+  }, []);
   const lastUserMessage = useMemo(
     () => [...canonicalMessages].reverse().find(wasTyped),
     [canonicalMessages],
@@ -1420,12 +1420,10 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
   // older page. Page back until the leaf lands; the prompt gets a few pages.
   const leafPaging = !preview && Boolean(bot.hasMore) && canonicalMessages.length === 0 && !jump.messages && !jump.pending;
   // Regenerate reruns the request its answer belongs to; a later send with no answer is not it.
-  const answeredMessage = useMemo(() => {
-    const at = canonicalMessages.findIndex((m) => m.id === lastBotTextId);
-    return at < 0 ? undefined : canonicalMessages.slice(0, at).reverse().find(wasTyped);
-  }, [canonicalMessages, lastBotTextId]);
+  const answeredMessage = useMemo(() => turnRequest(canonicalMessages, lastBotTextId), [canonicalMessages, lastBotTextId]);
+  const failedMessage = useMemo(() => turnRequest(canonicalMessages, lastMessage?.id), [canonicalMessages, lastMessage?.id]);
   const answerUnprompted = useMemo(
-    () => !answeredMessage && canonicalMessages.some((m) => m.id === lastBotTextId),
+    () => answeredMessage === undefined && canonicalMessages.some((m) => m.id === lastBotTextId),
     [answeredMessage, canonicalMessages, lastBotTextId],
   );
   const promptPaging = !preview && Boolean(bot.hasMore) && Boolean(canonicalMessages[0]?.parentId) && (!lastUserMessage || answerUnprompted);
@@ -1471,6 +1469,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
       ? () => dispatch({ type: "sendQueuedNow", botId: bot.id, threadId: bot.threadId, queueId })
       : undefined,
     cancel: () => dispatch({ type: "cancelQueued", botId: bot.id, threadId: bot.threadId, queueId }),
+    // a line this window still holds has not reached the queue
+    editable: pending?.some((entry) => entry.queueId === queueId),
   }), [bot.id, bot.threadId, canSendNow, dispatch, pending, turnSignal]);
   const toolInFlight = lastMessage?.kind === "activity" && lastMessage.tool?.ok === undefined;
   const phase = turnPhase({ signal: turn.signal, lastMessage, messages: canonicalMessages, streaming: turn.streaming, reasoning: turn.reasoning });
@@ -1536,19 +1536,19 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
 
   // rerun = fork a user message with the same text — reuses the
   // existing branch machinery, so the old answer stays reachable via ‹ ›
-  const rerun = useCallback((message: Message | undefined) => {
+  const rerun = useCallback((message: Message | null | undefined) => {
     if (message?.text && !bot.busy) {
       dispatch({ type: "editMessage", botId: bot.id, messageId: message.id, text: message.text });
     }
   }, [bot.busy, bot.id, dispatch]);
   const regenerate = useCallback(() => rerun(answeredMessage), [rerun, answeredMessage]);
   const retryLast = useCallback(() => {
-    if (lastUserMessage?.text && !bot.busy && !lastMessage?.tool?.folder) trackButton("retry", lastUserMessage.sendId ?? lastUserMessage.id);
-    rerun(lastUserMessage);
-  }, [rerun, lastUserMessage, bot.busy, lastMessage?.tool?.folder]);
+    if (failedMessage?.text && !bot.busy && !lastMessage?.tool?.folder) trackButton("retry", failedMessage.sendId ?? failedMessage.id);
+    rerun(failedMessage);
+  }, [rerun, failedMessage, bot.busy, lastMessage?.tool?.folder]);
   const notice = useChatNotice({
     bot, state, last: lastMessage, question: lastUserMessage, engine: signInEngine, showSignIn: Boolean(showSignIn),
-    keyMode: geminiKeyMode, paused: chatCovered || preview || sendsNext || modelSwitch.active || turnSignal !== undefined, onRetry: retryLast,
+    keyMode: geminiKeyMode, paused: chatCovered || preview || sendsNext || modelSwitch.active || turnSignal !== undefined, onRetry: failedMessage ? retryLast : undefined,
   });
 
   const wakeRuns = useMemo(() => unseenRunsInChat(state.routineRuns, bot.threadId).filter((run) => run.wakeChat),
@@ -1830,7 +1830,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
 
   return (
     <MediaViewerProvider threadId={bot.threadId} messages={shown}>
-    <ChatBusyContext.Provider value={Boolean(bot.busy)}>
+    <ChatBusyContext.Provider value={bot.busy && !turnHere ? "elsewhere" : Boolean(bot.busy)}>
     <main data-scene={scene} className="relative flex h-full min-w-0 flex-1 flex-col bg-app">
       {scene && <ChatScene scene={scene} skin={skin} working={waiting} threadId={bot.threadId} hidden={hidden} sendRef={sceneSend} />}
       {/* Call mode covers the thread while the bot is on the line */}
@@ -1944,7 +1944,10 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
           threadId={bot.threadId}
           initialQuery={find.findSeed?.query ?? ""}
           initialMessageId={find.findSeed?.messageId ?? null}
-          onClose={find.closeFind}
+          onClose={() => {
+            find.closeFind();
+            focusComposerOnSend(composerInputRef.current);
+          }}
         />
       )}
 
@@ -2090,7 +2093,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
             bot={bot}
             messages={drawn}
             transcript={shown}
-            editingId={editingId}
+            edits={edits}
             lastBotTextId={lastBotTextId}
             canonicalLastMessageId={lastMessage?.id}
             lastTurnInstanceId={lastUserMessage?.turnModel?.instanceId}
@@ -2099,9 +2102,9 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
             streamingMessage={listedStreaming}
             streamBefore={streamBefore}
             dock={dock}
-            canRetryLast={!bot.busy && Boolean(lastUserMessage)}
+            canRetryLast={!bot.busy && Boolean(lastMessage?.tool?.folder ? lastUserMessage : failedMessage)}
             engine={signInEngine ?? engine}
-            onStartEdit={startEdit}
+            onStartEdit={openEdit}
             onCancelEdit={cancelEdit}
             onSubmitEdit={submitEdit}
             onRegenerate={answeredMessage ? regenerate : undefined}
@@ -2142,13 +2145,13 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
                 {...versionProps(bot.messages, m)}
                 pinned={bot.pinnedMessageId === m.id}
                 message={m}
-                editing={false}
+                editing={edits.get(m.id) ?? false}
                 isLastBotText={false}
                 sendsNext={sendsNext && index === 0}
                 queuedModel={queuedModelLabel(m.turnModel, shownModelSelection(bot), state.instances, t)}
                 sendsAfterSync={pending?.some((entry) => entry.queueId === m.id && entry.reason === "sync")}
                 queuedActions={queuedActions(m.id)}
-                onStartEdit={startEdit}
+                onStartEdit={openEdit}
                 onCancelEdit={cancelEdit}
                 onSubmitEdit={submitEdit}
                 onReply={selectReply}
@@ -2215,7 +2218,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
         {!preview && <CallWidgetSlot className="px-3 pb-2 md:hidden" />}
         {notice.bar}
         <DockCard open={Boolean(geminiKeyMode && !bot.busy && (showSignIn || keyRefusedRow) && !lastMessage?.tool?.setup && !keyCardInChat)}>
-          <div className="px-5 pb-2"><GeminiKeyCard onSaved={keyRefusedRow && lastUserMessage ? () => rerun(lastUserMessage) : undefined} /></div>
+          <div className="px-5 pb-2"><GeminiKeyCard onSaved={keyRefusedRow && failedMessage ? () => rerun(failedMessage) : undefined} /></div>
         </DockCard>
         <TaskRecoveryCard
           key={`${bot.id}:${activeTask?.threadId ?? bot.threadId}`}
@@ -2248,7 +2251,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
           onClearReply={clearReply}
           onConsumeReply={consumeReply}
           onRestoreReply={restoreReply}
-          onEditLast={lastUserMessage && !bot.busy ? () => setEditingId(lastUserMessage.id) : undefined}
+          onEditLast={lastUserMessage && (!bot.busy || turnHere) ? () => startEdit(bot.threadId, lastUserMessage, edits.get(lastUserMessage.id)) : undefined}
           {...calls.composer}
         />
         {terminal && <TermStatusLine bot={bot} engine={engine} hidden={hidden || preview} cwd={activeTask?.cwd === undefined ? bot.cwd : activeTask.cwd} />}

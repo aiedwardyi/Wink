@@ -123,7 +123,6 @@ export class RoomReply {
   private engine?: string;
   private failed = false;
   private readonly cwd?: string;
-  private readonly desk?: string | null;
   /** ends the short answer's call with the reply */
   readonly abort = new AbortController();
   /** the bot answers in short words outside its own turn, so no event of that turn belongs here */
@@ -149,7 +148,6 @@ export class RoomReply {
     this.groupId = group.id;
     this.bot = bot;
     this.cwd = store.bot(bot.id)?.cwd;
-    this.desk = group.pinnedCwd === undefined ? group.cwd ?? null : group.pinnedCwd;
     this.questionId = line?.id;
     this.question = line?.text ?? "";
     this.snapshot = snapshot;
@@ -165,9 +163,7 @@ export class RoomReply {
 
   canStart() {
     if (!this.snapshot) return !this.end && this.eligible();
-    const group = this.store.group(this.groupId);
-    const desk = group?.pinnedCwd === undefined ? group?.cwd ?? null : group.pinnedCwd;
-    return this.eligible() && desk === this.desk && this.store.bot(this.bot.id)?.cwd === this.cwd;
+    return this.eligible() && this.store.bot(this.bot.id)?.cwd === this.cwd;
   }
 
   /** Without a seat on the question's row there is no vote. */
@@ -594,7 +590,7 @@ export class RoomReplies {
     for (const { threadId, lineId } of this.asking.all()) {
       const council = this.store.row(threadId, lineId)?.council;
       if (council) {
-        const answered = new Set(this.store.messagesFor(threadId).flatMap((row) => row.vote && row.turnLineId === lineId && row.from ? [row.from.botId] : []));
+        const answered = new Set(this.store.rowsFrom(threadId, new Set([lineId])).flatMap((row) => row.vote && row.turnLineId === lineId && row.from ? [row.from.botId] : []));
         const cut = council.seats.map(({ botId }) => botId).filter((botId) => !answered.has(botId) && !council.ends?.[botId] && !asked(lineId).includes(botId));
         if (cut.length) this.store.patchRow(threadId, lineId, { council: { ...council, ends: { ...council.ends, ...Object.fromEntries(cut.map((botId): [string, CouncilEnd] => [botId, "stopped"])) } } });
       }

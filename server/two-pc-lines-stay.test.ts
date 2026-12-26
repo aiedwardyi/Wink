@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { Message } from "./store.ts";
-import { closeTwoPcs, copy, HIGH, LOW, meet, texts, twoPc, type TwoPc } from "./testing/two-pcs.ts";
+import { closeTwoPcs, copy, edits, HIGH, LOW, meet, texts, twoPc, type TwoPc } from "./testing/two-pcs.ts";
 
 const MIDDLE = "5b000000-0000-4000-8000-000000000000";
 const T = Date.parse("2026-12-24T10:00:00Z");
@@ -10,7 +10,6 @@ afterEach(closeTwoPcs);
 
 const types = (pc: TwoPc, text: string, at: number, patch: Partial<Message> = {}) => pc.call<Message>("append", { text, at, patch });
 const says = (pc: TwoPc, text: string, at: number, patch: Partial<Message> = {}) => pc.call<Message>("append", { role: "bot", text, at, patch: { replySource: "final_answer", ...patch } });
-const edits = (pc: TwoPc, row: Message, text = row.text!) => pc.call<Message>("branch", { id: row.id, text });
 
 async function start(...pcs: TwoPc[]): Promise<void> {
   for (const pc of pcs) await pc.call("still");

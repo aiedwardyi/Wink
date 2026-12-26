@@ -119,9 +119,9 @@ describe("linked file rows", () => {
     const figure = setup.appendMessage(threadId, { role: "bot", kind: "text", text: afterNul });
     const store = new Store(selection);
     expect([...linkedRows(store)(threadId, "/tmp/chart.png")]).toEqual([
-      { id: chart.id, role: "bot", text },
-      { id: table.id, role: "bot", text: beforeNul },
-      { id: figure.id, role: "bot", text: afterNul },
+      { id: chart.id, at: chart.at, role: "bot", text },
+      { id: table.id, at: table.at, role: "bot", text: beforeNul },
+      { id: figure.id, at: figure.at, role: "bot", text: afterNul },
     ]);
     expect(store.loaded(threadId)).toBe(false);
   });

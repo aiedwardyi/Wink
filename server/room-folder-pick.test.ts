@@ -41,7 +41,7 @@ function fixture() {
   return { store, a, b, group, missing, replacement, patch };
 }
 
-describe("room folder recovery", () => {
+describe("a room's folder", () => {
   it("re-pins a missing folder without replacing the task and clears only its members' cursors", async () => {
     const { store, a, b, group, replacement, patch } = fixture();
     const threadId = group.threadId;
@@ -58,11 +58,13 @@ describe("room folder recovery", () => {
     expect(saved.find((entry: { id: string }) => entry.id === group.id)).toMatchObject({ pinnedCwd: replacement });
   });
 
-  it("keeps the original 409 for an existing pinned directory", async () => {
-    const { store, group, missing, replacement, patch } = fixture();
+  it.each(["another folder", "each bot's own folder"])("moves a room off a folder that still exists, to %s", async (to) => {
+    const { store, a, group, missing, replacement, patch } = fixture();
     mkdirSync(missing);
-    expect(await patch(replacement)).toEqual({ status: 409, body: { error: "the room's working folder is fixed after its first turn" } });
-    expect(store.group(group.id)?.pinnedCwd).toBe(missing);
+    const cwd = to === "another folder" ? replacement : null;
+    expect((await patch(cwd)).status).toBe(200);
+    expect(store.group(group.id)?.pinnedCwd).toBe(cwd);
+    expect(store.taskByThread(a.id, group.threadId)?.resumeCursors).toEqual({});
   });
 
   it("recovers a pinned path that became a file", async () => {

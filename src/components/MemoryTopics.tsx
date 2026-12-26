@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { api } from "@/state/store";
 import { cn } from "@/lib/cn";
+import { byteLength } from "@/lib/composer-attachments";
 import { formatBytes, useShowAll, type MemoryTopic } from "./MemoryGroups";
 
 /** A file opens under its row, so nothing needs a Back. */
@@ -45,7 +46,7 @@ export function TopicRows({ botId, topics }: { botId: string; topics: MemoryTopi
             <li key={entry.name}>
               <button type="button" className="mm-topic" data-topic={entry.name} aria-expanded={here} onClick={() => { picked.current = entry.name; void open(entry.name); }}>
                 <span className="mm-list-text">{entry.name}</span>
-                <span className="mm-date">{formatBytes(entry.bytes)}</span>
+                <span className="mm-date">{formatBytes(here ? byteLength(shown.text) : entry.bytes)}</span>
                 <ChevronDown size={14} aria-hidden="true" className={cn("mm-chev transition-transform motion-reduce:transition-none", here && "rotate-180")} />
               </button>
               {here && (

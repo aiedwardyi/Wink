@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Message } from "./store.ts";
+import { prepareModelContext, repairTarget } from "./context-compaction.ts";
 import { createSummaryRepair } from "./summary-repair.ts";
 import { TYPED_VALUES_HEADER } from "./typed-values.ts";
 import type { ContextCompactionV1 } from "../shared/context-compaction.ts";
@@ -62,7 +63,7 @@ const afterGood = (text: string) => expect.stringMatching(new RegExp(
 function setup(generateText?: (prompt: string, opts?: { signal?: AbortSignal }) => Promise<string>) {
   const threads = new Map<string, Message[]>();
   const appended: Array<{ threadId: string; compaction: ContextCompactionV1 }> = [];
-  const state = { busy: false, generateText, pending: new Set<string>(), selection: undefined as Promise<void> | undefined };
+  const state = { busy: false, generateText, window: 8_192, pending: new Set<string>(), selection: undefined as Promise<void> | undefined };
   const store = {
     activePath: (threadId: string) => threads.get(threadId) ?? [],
     messagesFor: (threadId: string) => threads.get(threadId) ?? [],
@@ -77,7 +78,7 @@ function setup(generateText?: (prompt: string, opts?: { signal?: AbortSignal }) 
     store,
     instanceFor: async () => {
       if (state.selection) await state.selection;
-      return { driverKind: "claude", generateText: state.generateText, textModel: "claude-haiku-5-5", textTimeoutMs: 90_000 };
+      return { driverKind: "claude", generateText: state.generateText, textModel: "claude-haiku-5-5", textTimeoutMs: 90_000, contextWindow: state.window };
     },
     busy: () => state.busy,
     excludeIds: () => state.pending,
@@ -300,6 +301,110 @@ describe("summary repair queue", () => {
     expect(appended).toEqual([]);
     expect(repair.gaveUp(threads.get("t")!)).toBe(true);
     expect(repair.gaveUp(fallbackThread("b"))).toBe(false);
+  });
+
+  it("repairs a fallback that was too large for a small model once a bigger one answers", async () => {
+    const generateText = vi.fn(async () => "SUMMARY\nrepaired");
+    const { threads, appended, state, repair } = setup(generateText);
+    threads.set("t", fallbackThread("a", "x".repeat(6_000)));
+    const calls: number[] = [];
+    for (state.window of [8_192, 8_192, 200_000]) {
+      repair.onSettled("bot", "t");
+      await repair.idle();
+      calls.push(generateText.mock.calls.length);
+    }
+    expect(calls).toEqual([0, 0, 1]);
+    expect(appended).toHaveLength(1);
+  });
+
+  it("rebuilds a stand-in cut for a small model in the room of the model that answers now", async () => {
+    const lines = Array.from({ length: 460 }, (_, index) => message(`m${index}`, `${index} ${"The lid is on. ".repeat(60)}`, { role: index % 2 ? "bot" : "user" }));
+    const good = row("", { summary: "Every crate has a number. ".repeat(1_190).trim(), coveredThroughId: "m39", firstKeptId: "m40", contextWindow: 200_000 });
+    const short = row("", { summary: `${NOTICE}\n${"cut ".repeat(2_450)}`, coveredThroughId: "m459", firstKeptId: null, contextWindow: 16_384, previousCompactionId: "good" });
+    const healed: Record<number, [calls: number, letters: number]> = {};
+    for (const window of [16_384, 200_000, 1_000_000]) {
+      const generateText = vi.fn(async () => `SUMMARY\n${"The lids are counted and signed for. ".repeat(500)}`);
+      const { threads, appended, state, repair } = setup(generateText);
+      state.window = window;
+      const path = [...lines.slice(0, 50), compaction("good", good), ...lines.slice(50), compaction("short", short)];
+      threads.set("t", [...path]);
+      repair.onSettled("bot", "t");
+      await repair.idle();
+      healed[window] = [generateText.mock.calls.length, appended[0]?.compaction.summary.length ?? 0];
+      if (appended[0]) expect(appended[0].compaction).toMatchObject({ contextWindow: 200_000, coveredThroughId: "m459", previousCompactionId: "good" });
+      expect(threads.get("t")!.slice(0, path.length)).toEqual(path);
+    }
+    expect(healed).toEqual({ 16_384: [0, 0], 200_000: [4, expect.any(Number)], 1_000_000: [4, expect.any(Number)] });
+    expect(healed[200_000]![1]).toBeGreaterThan(20_000);
+  });
+
+  describe("a stand-in cut for a small model, with later summaries on it", () => {
+    const talk = (from: number, to: number) => Array.from({ length: to - from }, (_, index) =>
+      message(`m${from + index}`, "The lid is on. ".repeat(60), { at: (from + index) * MINUTE, role: index % 2 ? "bot" : "user" }));
+    const good = row("", { summary: "Every crate has a number. ".repeat(100).trim(), coveredThroughId: "m39", firstKeptId: "m40", contextWindow: 200_000 });
+    const start = [...talk(0, 50), compaction("good", good), ...talk(50, 460)];
+    const summed = async (path: Message[], id: string, contextWindow: number, text?: string) => {
+      const built = await prepareModelContext({ messages: path, contextWindow, taskRecordText: "", summarize: text ? async () => `SUMMARY\n${text}` : undefined });
+      if (built.status !== "ready" || !built.compaction) throw new Error(`no ${id}`);
+      return [...path, compaction(id, built.compaction)];
+    };
+    const later = async (path: Message[], from: number, id: string, text: string) => summed([...path, ...talk(from, from + 340)], id, 200_000, text.repeat(20));
+    const heal = async (path: Message[]) => {
+      const generateText = vi.fn(async () => `SUMMARY\n${"The lids are counted and signed for. ".repeat(90)}`);
+      const { threads, appended, state, repair } = setup(generateText);
+      state.window = 200_000;
+      threads.set("t", [...path]);
+      const calls: number[] = [];
+      for (let run = 0; run < 4; run++) {
+        repair.onSettled("bot", "t");
+        await repair.idle();
+        calls.push(generateText.mock.calls.length - calls.reduce((sum, count) => sum + count, 0));
+      }
+      expect(threads.get("t")!.slice(0, path.length)).toEqual(path);
+      return { calls, rows: appended.map(({ compaction }) => compaction), left: repairTarget(threads.get("t")!) };
+    };
+
+    it("reads only that gap again, and keeps what the later ones wrote", async () => {
+      const short = await summed(start, "short", 16_384);
+      const path = await later(await later(short, 460, "ropes", "The ropes are coiled. "), 800, "sails", "The sails are mended. ");
+      const { calls, rows, left } = await heal(path);
+      expect(calls).toEqual([4, 0, 0, 0]);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ previousCompactionId: "good", contextWindow: 200_000 });
+      expect(path.at(-1)!.compaction).toMatchObject({ coveredThroughId: rows[0]!.coveredThroughId });
+      const order = ["Every crate has a number. ".repeat(99), "The lids are counted", "The ropes are coiled. ".repeat(19), "The sails are mended. ".repeat(19)].map((words) => rows[0]!.summary.indexOf(words));
+      expect(order.every((at, index) => at > (order[index - 1] ?? -1))).toBe(true);
+      expect(rows[0]!.summary).not.toMatch(/The lid is on|stand-in|unavailable/);
+      expect(left).toBeNull();
+    });
+
+    it("tells it from a summary that ended in the same minute", async () => {
+      const within = start.map((row) => Number(row.id.slice(1)) > 39 ? { ...row, at: 39 * MINUTE + 30_000 } : row);
+      const { calls, rows } = await heal(await later(await summed(within, "short", 16_384), 460, "ropes", "The ropes are coiled. "));
+      expect(calls).toEqual([4, 0, 0, 0]);
+      expect(rows[0]!.summary).toContain("The ropes are coiled. ".repeat(19));
+      expect(rows[0]!.summary).not.toMatch(/The lid is on|stand-in|unavailable/);
+    });
+
+    it("heals two stays one after the other", async () => {
+      const ropes = await later(await summed(start, "short", 16_384), 460, "ropes", "The ropes are coiled. ");
+      const again = await summed([...ropes, ...talk(800, 830)], "again", 16_384);
+      const path = await later(again, 830, "sails", "The sails are mended. ");
+      const { calls, rows, left } = await heal(path);
+      expect(rows.map(({ previousCompactionId }) => previousCompactionId)).toEqual(["ropes", "good"]);
+      expect(calls).toEqual([1, 4, 0, 0]);
+      for (const words of ["Every crate has a number. ".repeat(99), "The ropes are coiled. ".repeat(19), "The sails are mended. ".repeat(19)]) expect(rows[1]!.summary).toContain(words);
+      expect(left).toBeNull();
+    });
+
+    it.each([["was as long as any", 48_000, true], ["is no longer told from", 16_384, false]])("reads all of it again when the stand-in %s", async (_, window, told) => {
+      const path = [...await summed(start.slice(0, 131), "stand", window), ...talk(130, 240)];
+      const ropes = row("", { summary: "The ropes are coiled.", coveredThroughId: "m199", firstKeptId: null, contextWindow: 200_000, previousCompactionId: "stand" });
+      const { calls, rows } = await heal(told ? await summed(path, "ropes", 60_000, "The ropes are coiled. ".repeat(20)) : [...path, compaction("ropes", ropes)]);
+      expect(calls).toEqual([2, 0, 0, 0]);
+      expect(rows[0]).toMatchObject({ previousCompactionId: "good" });
+      expect(rows[0]!.summary).not.toContain("The ropes are coiled.");
+    });
   });
 
   it("keeps a fallback reserved while its last run can still land", async () => {

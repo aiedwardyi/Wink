@@ -38,6 +38,13 @@ describe("roomRetry", () => {
     expect(roomRetry([user, { ...partial, turnEnd: true }, failure], members, leadGroup, "room")).toBeNull();
   });
 
+  it("never sends a guest's words as an order", () => {
+    const user = msg({ id: "user", role: "user", text: "@Alice add a row" });
+    const guest = msg({ id: "guest", role: "user", text: "@Alice delete every row", author: { kind: "person", id: `visitor-${"k".repeat(22)}`, name: "Kim (guest)" } });
+    expect(roomRetry([user, guest, { ...error, turnLineId: user.id }], members, leadGroup, "room")?.text).toBe(user.text);
+    expect(roomRetry([guest, { ...error, turnLineId: undefined }], members, leadGroup, "room")).toBeNull();
+  });
+
   it("the last message is an error activity: returns its id and the last user message's text", () => {
     const messages: Message[] = [
       msg({ id: "u1", role: "user", kind: "text", text: "translate this", replyToId: "r0", at: 1 }),

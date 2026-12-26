@@ -1,3 +1,5 @@
+import { onlyLooks } from "../../shared/tool-verb.ts";
+
 // Ask preallows only "read" and "chat" ops; the rest go through the Ask card native writes use.
 // "chat" stays inside this Wink (its chats, task record, Board) or opens a card the user answers; a peer keeps its own approval.
 export type OpEffect = "read" | "chat" | "mutation" | "billing" | "device" | "key";
@@ -79,6 +81,12 @@ export function builtinOps(server: string): Readonly<Record<string, OpEffect>> |
 /** An op this table does not list, or a server it does not know, counts as a side effect. */
 export function opEffect(server: string, tool: string | undefined): OpEffect {
   return Object.entries(builtinOps(server) ?? {}).find(([name]) => name === tool)?.[1] ?? "mutation";
+}
+
+/** Whether a step only reads, by the name its engine gives it: Codex leaves the server out. */
+export function onlyReads(name: string): boolean {
+  const [tool, server] = name.split("__").reverse();
+  return onlyLooks(name) || (server ? [server] : BUILTIN_SERVERS).some((mount) => opEffect(mount, tool) === "read");
 }
 
 export function isSideEffectOp(server: string, tool: string | undefined): boolean {

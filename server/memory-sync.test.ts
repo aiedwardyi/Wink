@@ -792,6 +792,32 @@ describe("memory sync", () => {
     expect(parked(a)).toEqual([]);
   });
 
+  it("keeps a copy it sets aside again after the one of the same name was cleared", () => {
+    const [a, b] = pcs();
+    const noon = Date.UTC(2026, 0, 5, 12);
+    let seconds = 0;
+    const save = (pc: PC, text: string) => {
+      edit(pc, text, "MEMORY.md", noon + 1_000 * ++seconds);
+      sync(pc);
+    };
+    const send = (from: PC, to: PC) => {
+      receive(from, to);
+      sync(to);
+    };
+    seed("tea\n", a, b);
+    save(a, "tea\nbasil\n");
+    save(a, "tea\n");
+    save(b, "tea\nbasil\n");
+    send(b, a);
+    send(a, b);
+    save(a, "tea\nbasil\n");
+    save(b, "tea\napron\n");
+    send(a, b);
+    settle(a, b);
+    for (const pc of [a, b]) expect([read(pc), ...parked(pc)].join("")).toContain("basil\n");
+    expect(capture(a)).toBe((settle(a, b), capture(a)));
+  });
+
   it("drops a set-aside copy right away when it adds nothing to the copy kept", () => {
     const [h, w] = pcs();
     seed("pnpm\n", h, w);
@@ -1469,6 +1495,613 @@ describe("memory sync", () => {
       expect(read(pc)).toBe("# Memory\n- tea\n## Seoul\n- ext 12\n## Busan\n- desk\n");
       expect(parked(pc)).toEqual([]);
     }
+  });
+
+  describe("a new PC that writes on before it has met the full notes", () => {
+    const full = `# Memory\n\n${Array.from({ length: 30 }, (_, n) => `- fact ${n + 1} the user told this bot`).join("\n")}\n`;
+    // a holds the full notes and has b's first ones; b has not seen a yet
+    const metOnOneSide = (count = 2) => {
+      const all = pcs(count);
+      const [a, b] = all;
+      edit(a, full);
+      sync(a);
+      edit(b, "# Memory\n\n- Likes tea\n");
+      sync(b);
+      receive(b, a);
+      sync(a);
+      return all;
+    };
+
+    it("keeps the full notes and both PCs' later lines, whoever talked last", () => {
+      for (const last of [0, 1]) {
+        const all = metOnOneSide();
+        const [a, b] = all;
+        edit(a, `${read(a)}- fact from a\n`);
+        edit(b, "# Memory\n\n- Likes tea\n- fact from b\n");
+        markTalked(all[last].ledger, "bot-1", 9_000);
+        sync(a);
+        sync(b);
+        settle(a, b);
+        for (const pc of all) {
+          expect(nonblankLines(read(pc)!).sort(), `${last}`).toEqual(nonblankLines(`${full}- Likes tea\n- fact from a\n- fact from b\n`).sort());
+          expect(parked(pc)).toEqual([]);
+        }
+      }
+    });
+
+    it("keeps what either PC took out before they met", () => {
+      const [a, b] = metOnOneSide();
+      edit(a, read(a)!.replace("- fact 3 the user told this bot\n", ""));
+      edit(b, "# Memory\n\n- Likes green tea\n");
+      markTalked(b.ledger, "bot-1", 9_000);
+      sync(a);
+      sync(b);
+      settle(a, b);
+      for (const pc of [a, b]) {
+        expect(nonblankLines(read(pc)!).sort()).toEqual(nonblankLines(`${full.replace("- fact 3 the user told this bot\n", "")}- Likes green tea\n`).sort());
+        expect(parked(pc)).toEqual([]);
+      }
+    });
+
+    it("keeps the full notes when the new PC cleared its own before they met", () => {
+      const [a, b] = metOnOneSide();
+      edit(b, null);
+      markTalked(b.ledger, "bot-1", 9_000);
+      edit(a, `${read(a)}- fact from a\n`);
+      sync(a);
+      sync(b);
+      settle(a, b);
+      for (const pc of [a, b]) expect(nonblankLines(read(pc)!)).toEqual(expect.arrayContaining(nonblankLines(`${full}- fact from a\n`).slice(1)));
+    });
+
+    it("keeps every line and every cut on three PCs that met two by two", () => {
+      const [a, b, c] = metOnOneSide(3);
+      edit(c, "# Memory\n\n- Has a cat\n");
+      sync(c);
+      receive(c, b);
+      sync(b);
+      edit(b, read(b)!.replace("- Likes tea\n", ""));
+      edit(a, `${read(a)!.replace("- fact 3 the user told this bot\n", "")}- fact from a\n`);
+      edit(c, "# Memory\n\n- Has a cat\n- fact from c\n");
+      markTalked(c.ledger, "bot-1", 9_000);
+      for (const pc of [a, b, c]) sync(pc);
+      settle(a, b, c);
+      for (const pc of [a, b, c]) {
+        expect(nonblankLines(read(pc)!).sort()).toEqual(nonblankLines(`${full.replace("- fact 3 the user told this bot\n", "")}- Has a cat\n- fact from a\n- fact from c\n`).sort());
+        expect(parked(pc)).toEqual([]);
+      }
+    });
+
+    it("shows an older build a join nobody edited as one, without the cuts and texts from before it", () => {
+      const [a, b] = pcs();
+      edit(a, full);
+      sync(a);
+      edit(a, full.replace("- fact 3 the user told this bot\n", ""));
+      sync(a);
+      edit(a, `${read(a)}- fact from a\n`);
+      const mine = read(a)!;
+      sync(a);
+      edit(b, "# Memory\n\n- Likes tea\n");
+      sync(b);
+      receive(b, a);
+      sync(a);
+      const { joined, edits } = JSON.parse(capture(a)).files["MEMORY.md"];
+      expect(joined).toEqual([...[mine, read(b)!].sort((x, y) => (sha(x) < sha(y) ? -1 : 1)), read(a)!].map((text) => sha(text).slice(0, 16)));
+      expect(edits).toEqual([]);
+    });
+
+    it.each([["keeps a line out that one PC took out before another joined and edited its copy", 1], ["takes one of two equal lines out when both took one out after that", 2]])("%s", (_, mints) => {
+      const [a, b, c] = pcs(3);
+      const talk = (pc: PC, at: number) => markTalked(pc.ledger, "bot-1", at);
+      for (const [pc, text] of [[a, `# Memory\n- Tea\n${"- Mint\n".repeat(mints)}`], [b, "# Memory\n- Desk\n"], [c, "# Memory\n- Box\n"]] as const) {
+        edit(pc, text);
+        sync(pc);
+      }
+      for (const pc of [c, a]) {
+        receive(b, pc);
+        sync(pc);
+      }
+      talk(a, 1_000);
+      edit(a, read(a)!.replace("- Tea\n", ""));
+      sync(a);
+      talk(c, 2_000);
+      edit(c, `${read(c)}- Blue\n`);
+      sync(c);
+      receive(a, c);
+      sync(c);
+      edit(c, read(c)!.replace("- Box\n", "").replace(mints > 1 ? "- Mint\n" : "", ""));
+      sync(c);
+      edit(a, read(a)!.replace("- Mint\n", ""));
+      sync(a);
+      settle(a, b, c);
+      for (const pc of [a, b, c]) expect(nonblankLines(read(pc)!).sort()).toEqual(["# Memory", "- Blue", "- Desk", ...(mints > 1 ? ["- Mint"] : [])]);
+    });
+
+    it("takes notes emptied or rewritten on purpose once the two have met", () => {
+      for (const text of [null, "# Memory\n\n- Only this\n"]) {
+        const [a, b] = metOnOneSide();
+        edit(b, "# Memory\n\n- Likes tea\n- fact from b\n");
+        sync(b);
+        settle(a, b);
+        edit(b, text);
+        sync(b);
+        settle(a, b);
+        for (const pc of [a, b]) expect(read(pc)).toBe(text);
+      }
+    });
+
+    it("keeps a line out that one PC took out before two pairs that shared the notes as a file met", () => {
+      const [a, b, c, d] = pcs(4);
+      const shared = "# Memory\n- pnpm\n- incorrect deployment\n- desk\n";
+      edit(a, shared);
+      sync(a);
+      edit(b, shared);
+      sync(b);
+      edit(a, "# Memory\n- pnpm\n- desk\n");
+      edit(c, "# Memory\n- pnpm\n");
+      edit(d, "# Memory\n- desk\n");
+      for (const pc of [c, d]) sync(pc);
+      markTalked(a.ledger, "bot-1", 9_000);
+      sync(a);
+      settle(a, c);
+      settle(b, d);
+      settle(a, b, c, d);
+      for (const pc of [a, b, c, d]) expect(nonblankLines(read(pc)!).sort()).toEqual(["# Memory", "- desk", "- pnpm"]);
+    });
+
+    it("keeps a line that was cut and written again while the other PC took it out", () => {
+      const [a, b] = pcs();
+      edit(a, "# Memory\n- pnpm\n");
+      edit(b, "# Memory\n- tea\n- desk\n");
+      sync(a);
+      sync(b);
+      receive(b, a);
+      sync(a);
+      edit(a, "# Memory\n- pnpm\n- desk\n");
+      sync(a);
+      for (const text of ["# Memory\n- desk\n", "# Memory\n- tea\n- desk\n", "# Memory\n- desk\n", "# Memory\n- tea\n- desk\n"]) {
+        edit(b, text);
+        sync(b);
+      }
+      settle(a, b);
+      for (const pc of [a, b]) expect(nonblankLines(read(pc)!)).toContain("- tea");
+    });
+  });
+
+  describe("a join an older build made or passed on", () => {
+    const lives = (count: number, older: number) => {
+      const all = pcs(count);
+      let old: PC | undefined = all[older];
+      const update = () => { old = undefined; };
+      const run = (pc: PC) => (pc === old ? syncBotMemory345(pc.folder, "bot-1", pc.workspace, pc.ledger as never, { legacy: pc.legacy, host: pc.host }) : sync(pc));
+      const save = (at: number, ...lines: string[]) => {
+        edit(all[at]!, ["# Memory", ...lines, ""].join("\n"));
+        run(all[at]!);
+      };
+      const send = (from: number, to: number) => {
+        receive(all[from]!, all[to]!);
+        run(all[to]!);
+      };
+      const meet = () => {
+        for (let round = 0; round < 4; round++) {
+          for (const from of all) for (const to of all) if (from !== to && from.ledger.device) receive(from, to);
+          all.forEach(run);
+        }
+        return all.map(capture);
+      };
+      const restart = () => all.forEach((pc) => { pc.ledger = JSON.parse(JSON.stringify(pc.ledger)); });
+      return { all, save, send, meet, update, restart };
+    };
+
+    it.each<[string, number, number, (life: ReturnType<typeof lives>) => void]>([
+      ["an older build joined it with a new PC's first notes", 3, 1, () => {}],
+      ["another PC joined that join with its own notes first", 4, 1, ({ save, send }) => {
+        save(3, "- Desk");
+        send(1, 3);
+        send(3, 0);
+      }],
+      ["an older build passed on the join", 4, 3, ({ send }) => {
+        send(1, 3);
+        send(3, 0);
+      }],
+    ])("keeps a line cut on two PCs and written again in a set-aside copy when %s, and in the notes when all are updated", (_, count, older, way) => {
+      for (const at of [older, -1]) {
+        const life = lives(count, at);
+        const { all, save, send, meet } = life;
+        save(0, "- Mint");
+        send(0, 1);
+        save(0);
+        save(1);
+        save(1, "- Mint");
+        save(2, "- Lamp");
+        send(2, 1);
+        way(life);
+        const still = meet();
+        expect(meet()).toEqual(still);
+        const aside = parked(all[0]!);
+        expect(aside).toEqual(at < 0 ? [] : [expect.stringContaining("- Mint\n")]);
+        for (const pc of all) {
+          expect(nonblankLines(read(pc)!).includes("- Mint")).toBe(at < 0);
+          expect(parked(pc)).toEqual(aside);
+          // an older build would take the mark for a text two copies share
+          expect(JSON.parse(capture(pc)).files["MEMORY.md"].joined ?? []).not.toContain("");
+        }
+      }
+    });
+
+    it("keeps a line out that nobody wrote again, for one set-aside copy at most, and none when all are updated", () => {
+      for (const older of [1, -1]) {
+        const { all, save, send, meet } = lives(3, older);
+        save(0, "- Mint");
+        send(0, 1);
+        save(0);
+        save(2, "- Lamp");
+        send(2, 1);
+        const still = meet();
+        expect(meet()).toEqual(still);
+        for (const pc of all) {
+          expect(nonblankLines(read(pc)!)).toEqual(["# Memory", "- Lamp"]);
+          expect(parked(pc).length).toBeLessThanOrEqual(older < 0 ? 0 : 1);
+        }
+      }
+    });
+
+    it.each<[string, number, number, boolean, (life: ReturnType<typeof lives>, again: string[]) => void]>([
+      ["a new PC writes it before the notes reached it", 2, -1, true, ({ save, send }, again) => {
+        save(0, "- Keep", "- Mint");
+        save(0, "- Keep");
+        save(1, "- Lamp");
+        send(1, 0);
+        save(1, "- Lamp", ...again);
+      }],
+      ["a third PC joins it before the cut arrives", 3, -1, true, ({ save, send }, again) => {
+        save(0, "- Keep", "- Mint");
+        send(0, 1);
+        save(2, "- Lamp");
+        save(0, "- Keep");
+        save(1, "- Keep", "- Mint", "- Cup");
+        save(1, "- Keep", "- Cup");
+        save(1, "- Keep", "- Cup", ...again);
+        send(1, 2);
+      }],
+      ["an older build passes it into a tie", 3, 2, false, ({ all, save, send }, again) => {
+        save(0, "- Mint");
+        send(0, 1);
+        save(2, "- Lamp");
+        save(0);
+        send(0, 1);
+        save(1, ...again);
+        save(0, "- Cup");
+        send(1, 2);
+        send(0, 1);
+        save(2, ...nonblankLines(read(all[2]!)!).slice(1), "- Apple");
+      }],
+      ["more than 32 saves came after it", 2, -1, false, ({ save, send, meet }, again) => {
+        save(0, "- Mint");
+        save(1, "- Lamp");
+        send(1, 0);
+        meet();
+        save(0, "- Lamp");
+        save(1, "- Lamp");
+        save(1, "- Lamp", ...again);
+        for (let day = 1; day <= 33; day++) save(1, "- Lamp", ...again, `- Day ${day}`);
+      }],
+    ])("keeps a line cut on two PCs and written again when %s, and keeps it out when nobody wrote it", (_, count, older, noted, story) => {
+      for (const again of [["- Mint"], []]) {
+        const life = lives(count, older);
+        story(life, again);
+        const still = life.meet();
+        expect(life.meet()).toEqual(still);
+        const holds = (text: string) => nonblankLines(text).includes("- Mint");
+        for (const pc of life.all) {
+          expect(parked(pc)).toEqual(parked(life.all[0]!));
+          if (!again.length) expect(holds(read(pc)!)).toBe(false);
+          else if (noted) expect([holds(read(pc)!), parked(pc)]).toEqual([true, []]);
+          else expect([read(pc)!, ...parked(pc)].filter(holds)).toHaveLength(1);
+        }
+      }
+    });
+
+    it("still knows a cut when it joins after more saves than a lineage keeps", () => {
+      const { all, save, send, meet } = lives(3, -1);
+      const days = Array.from({ length: 40 }, (_, day) => `- Day ${day}`);
+      save(0, "- Mint", "- Rope");
+      for (let day = 1; day <= 40; day++) save(0, "- Mint", ...(day < 30 ? ["- Rope"] : []), ...days.slice(0, day));
+      send(0, 1);
+      save(2, "- Lamp");
+      send(2, 1);
+      send(1, 2);
+      save(0, ...days);
+      send(1, 0);
+      save(2, ...nonblankLines(read(all[2]!)!).slice(1), "- Cup");
+      send(0, 2);
+      meet();
+      for (const pc of all) expect(nonblankLines(read(pc)!)).not.toContain("- Mint");
+    });
+
+    it("keeps a written line in the lineage as a short hash, not in full", () => {
+      const { all, save } = lives(1, -1);
+      save(0, "- Keep");
+      save(0, "- Keep", "- Mint");
+      expect(JSON.parse(capture(all[0]!)).files["MEMORY.md"].edits.at(-1).wrote).toEqual([expect.stringMatching(/^[0-9a-f]{16}$/)]);
+    });
+
+    it("holds a line written again once when an older build dropped what a join handed on", () => {
+      const { all, save, send, meet } = lives(3, 0);
+      save(0, "- Mint");
+      save(1, "- Lamp");
+      save(1, "- Lamp", "- Mint");
+      send(0, 1);
+      send(1, 0);
+      save(0, "- Lamp");
+      send(1, 2);
+      save(1, "- Lamp");
+      save(0, "- Lamp", "- Mint");
+      send(0, 1);
+      meet();
+      for (const pc of all) expect([read(pc)!, ...parked(pc)].filter((text) => nonblankLines(text).includes("- Mint"))).toHaveLength(1);
+    });
+
+    it("keeps a line a new PC wrote when a third PC's first notes are joined before the cut arrives", () => {
+      const { all, save, send, meet } = lives(3, -1);
+      save(0, "- Keep", "- Mint");
+      save(0, "- Keep");
+      save(1, "- Lamp");
+      send(1, 0);
+      save(1, "- Lamp", "- Mint");
+      save(2, "- Desk");
+      send(2, 1);
+      meet();
+      for (const pc of all) expect([...nonblankLines(read(pc)!)].sort()).toEqual(["# Memory", "- Desk", "- Keep", "- Lamp", "- Mint"]);
+    });
+
+    it("keeps a line an older PC put back after a new one wrote and cut the same line unseen", () => {
+      const { all, save, send, meet } = lives(3, 1);
+      save(0, "- Keep");
+      send(0, 1);
+      save(2, "- Lamp");
+      send(2, 0);
+      const lines = nonblankLines(read(all[0]!)!).slice(1);
+      save(0, ...lines, "- Mint");
+      save(0, ...lines);
+      save(1, "- Keep", "- Mint", "- Cup");
+      save(1, "- Keep", "- Cup");
+      save(1, "- Keep", "- Cup", "- Mint");
+      meet();
+      for (const pc of all) expect(nonblankLines(read(pc)!)).toContain("- Mint");
+    });
+
+    it.each<[string, (life: ReturnType<typeof lives>) => void]>([
+      ["joined", ({ save, send }) => {
+        save(1, "- Lamp");
+        send(0, 1);
+        send(1, 0);
+      }],
+      ["share", ({ send }) => send(0, 1)],
+    ])("keeps a line one PC wrote when the other wrote and cut the same one in notes they %s", (_, way) => {
+      const life = lives(2, -1);
+      const { all, save, meet } = life;
+      save(0, "- Keep");
+      way(life);
+      const lines = nonblankLines(read(all[0]!)!).slice(1);
+      save(0, ...lines, "- Mint");
+      save(0, ...lines);
+      save(1, ...lines, "- Mint");
+      const still = meet();
+      expect(meet()).toEqual(still);
+      for (const pc of all) expect([read(pc), ...parked(pc)].join("\n")).toContain("- Mint\n");
+    });
+
+    it("sets a copy aside when its list is too full to say whether a cut line was written again", () => {
+      const { all, save, send, meet } = lives(3, -1);
+      save(0, "- Keep", "- Mint");
+      save(0, "- Keep");
+      const [lamp, desk] = ["Lamp", "Desk"].map((name) => Array.from({ length: 34 }, (_, day) => `- ${name} ${day}`));
+      lamp!.forEach((_, day) => save(1, ...lamp!.slice(0, day + 1)));
+      send(1, 0);
+      save(1, ...lamp!, "- Mint");
+      desk!.forEach((_, day) => save(2, ...desk!.slice(0, day + 1)));
+      send(2, 1);
+      const still = meet();
+      expect(meet()).toEqual(still);
+      for (const pc of all) expect([read(pc), ...parked(pc)].join("\n")).toContain("- Mint\n");
+    });
+
+    const days = (name: string, count: number) => Array.from({ length: count }, (_, day) => `- ${name} ${day}`);
+
+    it.each<[string, (life: ReturnType<typeof lives>) => void]>([
+      ["in the save that cleared a long list", ({ save, send }) => {
+        save(1, ...days("Lamp", 401));
+        send(1, 0);
+        save(2, "- Desk");
+        send(2, 1);
+        save(1, "- Desk", "- Mint");
+      }],
+      ["before a save that cleared a long list", ({ save, send }) => {
+        save(1, ...days("Lamp", 401));
+        send(1, 0);
+        save(2, "- Desk");
+        send(2, 1);
+        save(1, ...days("Lamp", 401), "- Desk", "- Mint");
+        save(1, "- Desk", "- Mint");
+      }],
+      ["before a join of two long lists of cuts", ({ save, send }) => {
+        save(1, ...days("Lamp", 250));
+        send(1, 0);
+        save(1, "- Mint");
+        save(2, ...days("Desk", 250));
+        save(2, "- Desk");
+        send(2, 1);
+      }],
+      ["and 32 more saves, in notes made apart with the same words", ({ save }) => {
+        save(1, "- Keep");
+        save(1, "- Keep", "- Mint");
+        days("Lamp", 32).forEach((_, day, lines) => save(1, "- Keep", "- Mint", ...lines.slice(0, day + 1)));
+      }],
+    ])("keeps a line cut on one PC that another wrote %s", (_, way) => {
+      const life = lives(3, -1);
+      const { all, save, meet } = life;
+      save(0, "- Keep", "- Mint");
+      save(0, "- Keep");
+      way(life);
+      const still = meet();
+      expect(meet()).toEqual(still);
+      for (const pc of all) expect([read(pc), ...parked(pc)].join("\n")).toContain("- Mint\n");
+    });
+
+    it("keeps a line in a set-aside copy when the PC that cuts it out took the join in before its own update", () => {
+      const { all, save, send, meet, update } = lives(3, 1);
+      save(1, "- Lamp");
+      save(2, "- Desk");
+      save(0, "- Keep", "- Mint");
+      send(0, 2);
+      save(0, "- Keep");
+      save(0, "- Keep", "- Mint");
+      send(1, 0);
+      send(0, 1);
+      update();
+      save(2, "- Desk", "- Keep");
+      send(2, 1);
+      send(1, 0);
+      const still = meet();
+      expect(meet()).toEqual(still);
+      for (const pc of all) expect([read(pc), ...parked(pc)].join("\n")).toContain("- Mint\n");
+    });
+
+    const cups = (lines: string[]) => lines.map((line) => line.replace("Cup", "Cups"));
+    it.each<[string, string[], (lines: string[]) => string[]]>([
+      ["under another heading", ["## Kitchen", "- Mint", "## Market", "- Oil"], (lines) => [...lines, "- Mint"]],
+      ["to the end of its list", ["- Mint", "- Oil", "- Salt"], (lines) => [...lines, "- Mint"]],
+      ["under a new heading, beside a line it reworded", ["## Kitchen", "- Mint", "- Cup"], (lines) => [...cups(lines), "## Herbs", "- Mint"]],
+      ["into the list above when it took its heading out", ["## Kitchen", "- Cup", "## Herbs", "- Mint"], (lines) => lines.map((line) => line.replace("## Herbs", "- Mint"))],
+      ["under a second heading of the same words, beside a line it reworded", ["## Kitchen", "- Mint", "- Cup"], (lines) => [...cups(lines), "## Kitchen", "- Mint"]],
+      ["under the same words one level lower", ["## Kitchen", "- Mint", "- Cup"], (lines) => [...cups(lines), "### Kitchen", "- Mint"]],
+      ["under a heading an example above has the words of", ["## Kitchen", "```md", "## Herbs", "```", "- Mint", "- Cup"], (lines) => [...cups(lines), "## Herbs", "- Mint"]],
+      ["to the same list of a new day below", ["# Monday", "## Shopping", "- Mint", "- Cup"], (lines) => [...cups(lines), "# Tuesday", "## Shopping", "- Mint"]],
+      ["to the same list of a new day on top", ["# Monday", "## Shopping", "- Mint", "- Cup"], (lines) => ["# Tuesday", "## Shopping", "- Mint", ...cups(lines)]],
+      ["under a heading it swapped with another", ["## Kitchen", "- Mint", "- Cup", "## Kitchen", "- Oil"], (lines) => ["## Kitchen", "- Oil", "## Kitchen", "- Mint", ...lines.slice(lines.indexOf("- Oil") + 1), "- Cups"]],
+      ["under a heading with a space in front", ["## Kitchen", "- Mint", "- Cup"], (lines) => [...cups(lines), " ## Herbs", "- Mint"]],
+      ["under an underlined heading", ["## Kitchen", "- Mint", "- Cup"], (lines) => [...cups(lines), "Herbs", "-----", "- Mint"]],
+      ["within its list, beside a line it reworded", ["## Kitchen", "- Mint", "- Cup"], (lines) => [...cups(lines), "- Mint"]],
+      ["from the end under a heading with a space in front", ["## Kitchen", "- Cup", "- Mint"], (lines) => [...lines, " ## Herbs", "- Mint"]],
+      ["from the end under a heading with a space in front, beside a line it reworded", ["## Kitchen", "- Cup", "- Mint"], (lines) => [...cups(lines), " ## Herbs", "- Mint"]],
+      ["from the end under an underlined heading", ["## Kitchen", "- Cup", "- Mint"], (lines) => [...cups(lines), "Herbs", "-----", "- Mint"]],
+      ["alone under a heading with a space in front", ["## Kitchen", "- Mint"], (lines) => [...lines, " ## Herbs", "- Mint"]],
+      ["alone under an underlined heading", ["## Kitchen", "- Mint"], (lines) => [...lines, "Herbs", "-----", "- Mint"]],
+      ["with all below it under a heading with a space in front", ["## Kitchen", "- Cup", "- Mint", "- Oil"], (lines) => lines.flatMap((line) => (line === "- Oil" ? [" ## Herbs", "- Mint", line] : cups([line])))],
+      ["with the line below it under a heading with a space in front", ["## Kitchen", "- Mint", "- Tea", "- Cup"], (lines) => [...cups(lines.filter((line) => line !== "- Tea")), " ## Herbs", "- Mint", "- Tea"]],
+      ["with the line below it under an underlined heading", ["## Kitchen", "- Mint", "- Tea", "- Cup"], (lines) => [...cups(lines.filter((line) => line !== "- Tea")), "Herbs", "=====", "- Mint", "- Tea"]],
+      ["under a new heading put above its underlined one", ["## Kitchen", "- Cup", "Herbs", "-----", "- Mint"], (lines) => [...lines.flatMap((line) => (line === "Herbs" ? ["## Market", line] : [line])), "- Mint"]],
+    ])("keeps a line cut on one PC that another moved %s", (_, lines, move) => {
+      for (const [cutter, mover] of [[0, 1], [1, 0]] as const) for (const late of [0, 1]) {
+        const { all, save, send, meet, restart } = lives(3, -1);
+        save(cutter, ...lines);
+        send(cutter, mover);
+        save(2, "- Bucket");
+        send(2, mover);
+        const cut = () => save(cutter, ...lines.filter((line) => line !== "- Mint"));
+        if (!late) cut();
+        save(mover, ...move(nonblankLines(read(all[mover]!)!).slice(1).filter((line) => line !== "- Mint")));
+        if (late) cut();
+        restart();
+        const still = meet();
+        expect(meet()).toEqual(still);
+        for (const pc of all) expect(read(pc)).toContain("- Mint\n");
+      }
+    });
+
+    it.each([
+      ["an empty", "- Mint\n- Cup\n", "- Cups\n- Bucket\n## \n- Mint\n"],
+      ["an underlined", "- Cup\n- Mint\n", "- Cups\nHerbs\n-----\n- Mint\n- Bucket\n"],
+    ])("keeps a line cut on one PC that another moved under %s heading of a note that had none", (_, start, moved) => {
+      for (const [cutter, mover] of [[0, 1], [1, 0]] as const) for (const late of [0, 1]) {
+        const { all, send, meet, restart } = lives(3, -1);
+        const save = (at: number, text: string) => {
+          edit(all[at]!, text);
+          sync(all[at]!);
+        };
+        save(cutter, start);
+        send(cutter, mover);
+        save(2, "- Bucket\n");
+        send(2, mover);
+        if (!late) save(cutter, "- Cup\n");
+        save(mover, moved);
+        if (late) save(cutter, "- Cup\n");
+        restart();
+        const still = meet();
+        expect(meet()).toEqual(still);
+        for (const pc of all) expect(read(pc)).toContain("- Mint\n");
+      }
+    });
+
+    it("keeps a line another PC moved within its list when an old text with one new line comes in without it", () => {
+      const { all, save, send, meet, restart } = lives(2, -1);
+      save(0, "## Kitchen", "- Cup");
+      send(0, 1);
+      save(1, "## Kitchen", "- Mint", "- Cup");
+      send(1, 0);
+      save(0, "## Kitchen", "- Cup", "- Plate");
+      save(1, "## Kitchen", "- Cups", "- Mint");
+      restart();
+      const still = meet();
+      expect(meet()).toEqual(still);
+      for (const pc of all) expect([read(pc), ...parked(pc)].join("\n")).toContain("- Mint\n");
+    });
+
+    it.each<[string, string, string, string[]]>([
+      ["under a heading another only gave a new name", "Kitchen", "Cooking", ["## Kitchen"]],
+      ["under an underlined heading another only gave a new name", "Kitchen", "Cooking", ["Kitchen", "-----"]],
+      ["while another reworded one line beside it", "Oil", "Oils", ["## Kitchen"]],
+      ["while another cut the list line above a row of dashes", "- Cup", "", ["- Cup", "---"]],
+    ])("takes a line out that one PC cut %s", (_, word, other, above) => {
+      const { all, save, send, meet } = lives(3, -1);
+      save(0, ...above, "- Mint", "- Oil");
+      send(0, 1);
+      save(0, ...above, "- Oil");
+      save(2, "- Bucket");
+      send(2, 1);
+      save(1, ...nonblankLines(read(all[1]!)!).slice(1).map((line) => line.replace(word, other)));
+      meet();
+      for (const pc of all) {
+        expect(nonblankLines(read(pc)!)).not.toContain("- Mint");
+        expect(parked(pc)).toEqual([]);
+      }
+    });
+
+    it("sets no copy aside for a cut when the other copy's list is full but whole", () => {
+      const { all, save, send, meet } = lives(2, -1);
+      save(0, "- Keep", "- Mint");
+      save(1, "- Lamp");
+      send(0, 1);
+      const lines = nonblankLines(read(all[1]!)!).slice(1);
+      days("Desk", 32).forEach((_, day, desk) => save(1, ...lines, ...desk.slice(0, day + 1)));
+      save(0, "- Keep");
+      meet();
+      for (const pc of all) {
+        expect(nonblankLines(read(pc)!)).not.toContain("- Mint");
+        expect(parked(pc)).toEqual([]);
+      }
+    });
+
+    it("still ties two copies that share no text, only such a join before them", () => {
+      const { all, save, send, meet } = lives(3, 1);
+      save(1, "- Bread");
+      save(0, "- Desk");
+      send(0, 1);
+      save(0, "- Desk", "- Dill");
+      send(1, 0);
+      save(1, ...nonblankLines(read(all[1]!)!).slice(1), "- Blue");
+      save(2, "- Egg");
+      send(2, 1);
+      save(2, "- Egg", "- Elm");
+      send(1, 2);
+      send(0, 2);
+      meet();
+      for (const pc of all) {
+        expect(nonblankLines(read(pc)!)).not.toContain("- Dill");
+        expect(parked(pc)).toEqual([expect.stringContaining("- Dill\n")]);
+      }
+    });
   });
 
   it.each([2, 3])("takes out both copies of a line when one of %i PCs did so in two saves and another took out one", (count) => {

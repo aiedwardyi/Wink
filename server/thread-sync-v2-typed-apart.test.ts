@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { Message } from "./store.ts";
-import { arrives, closeTwoPcs, HIGH, isNotice, LOW, texts, twoPc, visible, type TwoPc } from "./testing/two-pcs.ts";
+import { arrives, closeTwoPcs, edits, HIGH, isNotice, LOW, texts, twoPc, visible, type TwoPc } from "./testing/two-pcs.ts";
 
 const MIDDLE = "5b000000-0000-4000-8000-000000000000";
 const T = Date.parse("2026-12-24T10:00:00Z");
@@ -17,7 +17,6 @@ afterEach(closeTwoPcs);
 
 const says = (pc: TwoPc, text: string, at: number) => pc.call<Message>("append", { role: "bot", text, at });
 const types = (pc: TwoPc, text: string, at: number) => pc.call<Message>("append", { text, at });
-const edits = (pc: TwoPc, row: Message, text: string) => pc.call<Message>("branch", { id: row.id, text });
 const lines = async (pc: TwoPc) => texts(await pc.snapshot());
 
 async function meet(...pcs: TwoPc[]): Promise<void> {

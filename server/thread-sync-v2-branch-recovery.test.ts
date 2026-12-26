@@ -7,7 +7,7 @@ import { afterEach, expect, it } from "vitest";
 
 import { askStates } from "../shared/open-question.ts";
 import type { Message } from "./store.ts";
-import { CONFLICT_NOTICE, CONFLICT_NOTICE_V2 } from "./thread-sync.ts";
+import { CONFLICT_NOTICE, CONFLICT_NOTICE_V2 } from "../shared/sync-notice.ts";
 import { removeTestData, testHome } from "./testing/test-home.ts";
 import type { Snapshot, TestArgs, TestResult } from "./testing/thread-sync-v2-pc.ts";
 
@@ -272,7 +272,6 @@ it("shows an interleaved group turn in merged order on the receiving PC", async 
   const { Store } = await import("./store.ts");
   const { createThreadSyncV2Store } = await import("./thread-sync-v2-store.ts");
   const { ThreadSyncV2 } = await import("./thread-sync-v2.ts");
-  const { testBootReads } = await import("./testing/boot-rows.ts");
   const client = "../src/lib/send-accept.ts";
   const { inSendOrder }: { inSendOrder(rows: Message[]): Message[] } = await import(client);
   const folder = temp();
@@ -281,7 +280,7 @@ it("shows an interleaved group turn in merged order on the receiving PC", async 
   const group = store.createGroup("Room", [bot.id]);
   const rooms = createRoomThreads({ store, botMap: () => ({ [bot.id]: "remote-bot" }), syncId: () => "remote-bot" });
   const sync = createThreadSyncV2Store({
-    store, dataDir: DATA_DIR, bootReads: testBootReads(DATA_DIR), deviceId: "local", folder: () => folder, enabled: () => true,
+    store, dataDir: DATA_DIR, deviceId: "local", folder: () => folder, enabled: () => true,
     target: rooms.target, bots: () => [], running: () => false, project: (message) => message, imported: () => {}, maintenance: () => {}, rooms,
   })!;
   const peer = new ThreadSyncV2({ dataDir: temp(), folder, deviceId: "other" });
@@ -307,7 +306,7 @@ it("shows an interleaved group turn in merged order on the receiving PC", async 
       cursor: 0, kind: "row", rowId: "side", conflict: false,
       value: { ...remote, id: "side", text: "side", at: t + 4 },
     }]);
-    expect(store.messagesFor(threadId).map((row) => row.text)).toEqual([...expected, "side"]);
+    expect(store.messagesFor(threadId).map((row) => row.text)).toEqual(["start", "side", "first", "middle", "last"]);
   } finally {
     await peer.close();
     sync.stop();

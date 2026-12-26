@@ -134,7 +134,7 @@ beforeAll(async () => {
 }, 90_000);
 
 afterAll(async () => {
-  for (const name of ["typed1", "one1", "lane1", "one2", "own2", "own3", "one3", "one4", "l4a", "l4b", "one9", "privateAuto"]) if (holds) open(name);
+  for (const name of ["typed1", "one1", "lane1", "one2", "own2", "own3", "one3", "one4", "l4a", "l4b", "one9", "privateAuto", "read-theirs", "read-mine"]) if (holds) open(name);
   child?.kill();
   await new Promise<void>((resolve) => (!child || child.exitCode !== null ? resolve() : child.once("close", () => resolve())));
   removeTestData(home);
@@ -174,6 +174,38 @@ describe("a joined room's mention while the bot's own turn runs", () => {
     await poll(() => turnOf(room)).toEqual({});
     expect((await api("GET", "/api/joined/rooms")).body.rooms.find((each: any) => each.roomId === room.roomId).unread).toBe(2);
     expect(Boolean((await api("GET", "/api/bots")).body.bots.find((each: any) => each.id === bot.id).unread)).toBe(false);
+  }, 60_000);
+
+  it.each([["read-theirs", TEAMMATE, false], ["read-mine", { kind: "person", ...ME }, true]] as const)("keeps the bot's own chat unread when a line in the room starts it (%s)", async (read, author, mine) => {
+    const bot = await newBot("Una");
+    const room = await joinRoom(bot, "UnaBot");
+    const unread = async () => (await api("GET", "/api/bots")).body.bots.find((each: any) => each.id === bot.id).unread;
+    expect((await api("PATCH", `/api/bots/${bot.id}`, { unread: true })).status).toBe(200);
+    const ask = await hear(room, author, "@UnaBot is the deck ready?", mine);
+    await poll(() => answers(room)).toEqual([ask]);
+    await poll(() => turnOf(room)).toEqual({});
+    expect(await unread()).toBe(true);
+    await holdOneOnOne(bot, read);
+    expect(await unread()).toBe(false);
+    open(read);
+  }, 60_000);
+
+  it("takes the bot's project folder from its person's own words only", async () => {
+    const project = join(home, "kim-project");
+    mkdirSync(project);
+    const bot = await newBot("Fay");
+    const room = await joinRoom(bot, "FayBot");
+    const folder = async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((each: any) => each.id === bot.id).rememberedProjectCwd;
+    const asks: string[] = [];
+    const say = async (author: Record<string, unknown>, text: string, mine: boolean) => {
+      asks.push(await hear(room, author, `@FayBot ${text}`, mine));
+      await poll(() => answers(room)).toEqual(asks);
+      await poll(() => turnOf(room)).toEqual({});
+      return folder();
+    };
+    expect(await say(TEAMMATE, `what is in ${project}?`, false)).toBeNull();
+    expect(await say({ kind: "person", ...ME }, "and in short?", true)).toBeNull();
+    expect(await say({ kind: "person", ...ME }, `look in ${project}`, true)).toBe(project);
   }, 60_000);
 
   it("answers a teammate's read-only ask on the room lane, once", async () => {

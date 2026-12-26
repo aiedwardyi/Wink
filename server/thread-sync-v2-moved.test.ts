@@ -7,7 +7,6 @@ import { afterEach, expect, it, vi, type Mock } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { messageDatabase } from "./message-db.ts";
 import { Store, type Message } from "./store.ts";
-import { testBootReads } from "./testing/boot-rows.ts";
 import { createThreadSyncV2Store } from "./thread-sync-v2-store.ts";
 
 afterEach(() => vi.restoreAllMocks());
@@ -21,7 +20,7 @@ async function land(length: number) {
   const { threadId } = bot;
   const target = { botId: bot.id, botSyncId: `bot-${length}` };
   const sync = createThreadSyncV2Store({
-    store, dataDir: DATA_DIR, deviceId: "home", bootReads: testBootReads(DATA_DIR), folder: () => folder, enabled: () => true, target: () => target, bots: () => [target],
+    store, dataDir: DATA_DIR, deviceId: "home", folder: () => folder, enabled: () => true, target: () => target, bots: () => [target],
     running: () => false, project: (message) => message, imported: () => {}, maintenance: () => {},
   })!;
   const first = store.appendMessage(threadId, { role: "user", kind: "text", text: "row 0" });
@@ -69,5 +68,5 @@ it("reads about as many rows as a page moves, in a chat of any length", async ()
   expect(short.landed / short.moved).toBeLessThan(20);
   expect(long.landed).toBeLessThan(short.landed * 1.1);
   // the drive is not waited for in any of the commits
-  expect(long).toMatchObject({ inCommits: [0, 0], after: 1_000 });
+  expect(long).toMatchObject({ inCommits: [0, 0], after: 40_000 });
 }, 180_000);

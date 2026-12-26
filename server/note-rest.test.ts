@@ -9,7 +9,7 @@ import { backNow, mayRest, mergeResting, parseResting, pickMark, renderResting, 
 import { applyPicks, currentPicks, picksBlock, PICKS_PROMPT_TOKENS } from "./picks.ts";
 import type { BotRecord } from "./store.ts";
 import { withSystemChanges } from "./turn-context.ts";
-import { memoryHealth, memorySystemPrompt, memoryWords, picksPrompt, restingNow, returnedSince, workspaceDir, writeMemoryFile } from "./workspace.ts";
+import { memoryHealth, memoryShare, memorySystemPrompt, memoryWords, picksPrompt, restingNow, returnedSince, workspaceDir, writeMemoryFile } from "./workspace.ts";
 
 const NOW = Date.UTC(2026, 11, 20, 3, 12, 45);
 const DAY = 24 * 60 * 60_000;
@@ -169,7 +169,44 @@ describe("what may rest", () => {
     return keys.map((_, n) => away.has(wanted[n]!));
   };
 
+  it("treats standing and one-time choices alike in both languages", () => {
+    const rests = (key: string, picked: string) => fits(of([key, picked], ["house style", `Always plain. ${filler}`]), key)[0];
+    const pairs = [
+      ["leaflet", "전단"], ["ticket", "승차권"], ["invite", "초대장"], ["poster", "포스터"], ["label", "라벨"],
+    ].flatMap(([en, ko]) => [
+      [`every ${en}`, "blue", `모든 ${ko}`, "파랑", false],
+      [`all ${en}s`, "always green", `${ko}`, "언제나 초록", false],
+      [`each ${en}`, "yellow", `${ko}마다`, "노랑", false],
+      [`${en} from now on`, "white", `앞으로 ${ko}`, "흰색", false],
+      [`${en} by default`, "matte", `${ko}`, "기본으로 무광", false],
+      [en, "always orange", ko, "늘 주황색", false],
+      [`today's ${en}`, "red", `오늘 ${ko}`, "빨강", true],
+      [`${en} sample`, "indigo", `${ko} 견본`, "남색", true],
+      [`${en} proof`, "thin paper", `${ko} 교정본`, "얇은 종이", true],
+      [`${en} mockup`, "rounded corners", `${ko} 시안`, "둥근 모서리", true],
+      [`${en} for the fair`, "horizontal", `행사용 ${ko}`, "가로", true],
+      [`${en} contact`, "Miri", `${ko} 담당자`, "미리", false],
+    ] as const);
+    const results = pairs.map(([en, a, ko, b]) => [rests(en!, a), rests(ko!, b)]);
+    expect(results.filter(([en, ko]) => en === ko)).toHaveLength(60);
+    expect(results).toEqual(pairs.map(([, , , , rest]) => [rest, rest]));
+  });
+
   it.each([
+    ["tabs", "close all 3 tabs", "Always open 3 panes", true],
+    ["tabs", "always close all 3 tabs", "Always open 3 panes", false],
+    ["인쇄 담당자", "새봄", "Always plain", false],
+    ["인쇄 담당자", "새봄", "Always ask 새봄", true],
+    ["배지", "이름은 새봄", "Always plain", false],
+    ["배지", "이름은 짙은 남색으로 적자.", "Always plain", true],
+    ["인쇄 일정", "다온 님에게 전달", "Always plain", false],
+    ["인쇄 일정", "다온님에게 전달", "Always plain", false],
+    ["초대장 문구", "최선아님", "Always plain", false],
+    ["인쇄 일정", "다온씨와 확인", "Always plain", false],
+    ["운행 일정", "기사님께 명단을 전달", "Always plain", false],
+    ["인쇄 일정", "사장님에게 전달", "Always plain", false],
+    ["목재", "목수 아저씨가 골라 둔 참나무", "Always plain", true],
+    ["인쇄 일정", "매번 확인", "Always plain", false],
     ["shed boxes", "8 days", "Always 8 days", true],
     ["shed boxes", "8 days", "Always 18 days, 1.8 or 08:30", false],
     ["shed boxes", "-8", "Always 8", false],
@@ -361,6 +398,19 @@ describe("what a bot's prompt loads", () => {
         expect(returnedSince(bot, resting).map(({ text }) => text)).toContain("Sidebar width: 240 px");
         expect(returnedSince(bot, started)).toEqual([]);
       }
+    });
+
+    it("brings a choice back with its change when the chat's own line left that out", () => {
+      const text = applyPicks(timeline, [{ kind: "tweak", key: "Sidebar width", said: "280 px on a wide screen", at: NOW - 35 * DAY }])!.text;
+      memoryFile("decisions.md", text);
+      const started = (picks: number, delivered?: string) => memorySystemPrompt(bot, false, true, true, delivered, { ...memoryShare(4_096), picks });
+      const room = Array.from({ length: 400 }, (_, picks) => picks).find((picks) => started(picks).includes("Sidebar width (10-21): 240 px (+1 tweak on file)"))!;
+      const [short, full] = [started(room), started(10_000)];
+      expect(short).not.toContain("280 px on a wide screen");
+      list({ ...night("a1b2c3d4", [rests("Sidebar width", text), rests("Merge the login fix", text)]), undoneAt: NIGHT + DAY });
+      expect(returnedSince(bot, short).map(({ text }) => text)).toContain("Sidebar width: 240 px");
+      expect(started(room, short)).toBe(short);
+      expect(returnedSince(bot, full)).toEqual([]);
     });
 
     it("still tells the chat what the person changed", () => {

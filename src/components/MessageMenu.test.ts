@@ -69,19 +69,21 @@ afterEach(async () => {
   Object.assign(document, { caretRangeFromPoint: undefined, caretPositionFromPoint: undefined, execCommand: undefined });
 });
 
+const stubResizeObserver = () => vi.stubGlobal("ResizeObserver", class {
+  constructor(private callback: ResizeObserverCallback) {}
+  observe(target: Element) {
+    if (target.hasAttribute("data-orbit-transcript")) resizeTranscript = this.callback;
+  }
+  unobserve() {}
+  disconnect() {}
+});
+
 async function mountChat(current: Bot) {
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal("fetch", vi.fn(async (url: string) => url === "/api/bots?messages=200"
     ? Response.json({ bots: [current], groups: [], computerControl: {} })
     : new Response("{}", { status: 404 })));
-  vi.stubGlobal("ResizeObserver", class {
-    constructor(private callback: ResizeObserverCallback) {}
-    observe(target: Element) {
-      if (target.hasAttribute("data-orbit-transcript")) resizeTranscript = this.callback;
-    }
-    unobserve() {}
-    disconnect() {}
-  });
+  stubResizeObserver();
   vi.spyOn(console, "warn").mockImplementation(() => {});
   const host = document.createElement("div");
   document.body.append(host);
@@ -124,7 +126,7 @@ function transcriptScroll(host: HTMLElement) {
       resizeTranscript!([], {} as ResizeObserver);
       expect(el.scrollTop).toBe(0);
     }),
-    user: () => act(async () => { el.scrollTop = 250; notify(); }),
+    user: (top = 250) => act(async () => { el.scrollTop = top; notify(); }),
   };
 }
 
@@ -134,11 +136,7 @@ async function mountRoom(members: Bot[], group: Group) {
   vi.stubGlobal("fetch", vi.fn(async (url: string) => url === "/api/bots?messages=200"
     ? Response.json({ bots: members, groups: [group], computerControl: {} })
     : new Response("{}", { status: 404 })));
-  vi.stubGlobal("ResizeObserver", class {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  });
+  stubResizeObserver();
   vi.spyOn(console, "warn").mockImplementation(() => {});
   const host = document.createElement("div");
   document.body.append(host);
@@ -161,6 +159,10 @@ const room = (messages: Message[]): Group => ({
   defaultResponder: { kind: "everyone" }, bulletin: "", unread: false,
   createdAt: 1, setupCompletedAt: 1, hasMore: false, messages,
 });
+
+const mountView = (view: "chat" | "room", message: Message) => view === "chat"
+  ? mountChat(bot([message]))
+  : mountRoom([member("m1", "Ada"), member("m2", "Bo")], room([{ ...message, from: { botId: "m1", name: "Ada", color: "blue" } }]));
 
 const rightClick = (el: Element, x = 100, y = 100) =>
   act(async () => {
@@ -278,22 +280,54 @@ describe("message menu helpers", () => {
   });
 });
 
-describe("message menu in 1:1 chats", () => {
-  it("has no Take notes home row outside a group", async () => {
-    const host = await mountChat(bot([botMsg("b1", "hello")]));
-    await rightClick(host.querySelector('[data-mid="b1"] [data-orbit-message-content]')!);
-    expect(messageMenu()!.querySelector("[data-menu-take-home]")).toBeNull();
-  });
+describe.each(["chat", "room"] as const)("a menu in a %s while a bot writes", (view) => {
+  const messageBody = (host: Element) => host.querySelector('[data-mid="b1"] [data-orbit-message-content]')!;
 
-  it("keeps the menu through bottom follow and dismisses on a user scroll", async () => {
-    const host = await mountChat(bot([botMsg("b1", "hello")]));
+  it("stays through bottom follow and dismisses on a user scroll", async () => {
+    const host = await mountView(view, botMsg("b1", "hello"));
     const scroll = transcriptScroll(host);
-    await rightClick(host.querySelector('[data-mid="b1"] [data-orbit-message-content]')!);
+    await rightClick(messageBody(host));
     expect(messageMenu()).not.toBeNull();
     await scroll.follow();
     expect(messageMenu()).not.toBeNull();
     await scroll.user();
     expect(messageMenu()).toBeNull();
+  });
+
+  it("dismisses on a user scroll that ends where an earlier follow did", async () => {
+    const host = await mountView(view, botMsg("b1", "hello"));
+    const scroll = transcriptScroll(host);
+    await scroll.follow();
+    await scroll.user(100);
+    await rightClick(messageBody(host));
+    expect(messageMenu()).not.toBeNull();
+    await scroll.user(300);
+    expect(messageMenu()).toBeNull();
+  });
+
+  it("stays on a file through bottom follow and dismisses on a user scroll", async () => {
+    window.ogb = { openFile: vi.fn() } as unknown as NonNullable<typeof window.ogb>;
+    try {
+      const host = await mountView(view, botMsg("b1", "here\n[clip.mp4](C:/clips/clip.mp4)"));
+      const scroll = transcriptScroll(host);
+      const open = () => Boolean(document.querySelector("[data-file-menu]:not([data-closing])"));
+      await rightClick(host.querySelector('[data-mid="b1"] [data-show-card]')!);
+      expect(open()).toBe(true);
+      await scroll.follow();
+      expect(open()).toBe(true);
+      await scroll.user();
+      expect(open()).toBe(false);
+    } finally {
+      window.ogb = undefined;
+    }
+  });
+});
+
+describe("message menu in 1:1 chats", () => {
+  it("has no Take notes home row outside a group", async () => {
+    const host = await mountChat(bot([botMsg("b1", "hello")]));
+    await rightClick(host.querySelector('[data-mid="b1"] [data-orbit-message-content]')!);
+    expect(messageMenu()!.querySelector("[data-menu-take-home]")).toBeNull();
   });
 
   it("opens a bot menu with quick reactions, Reply and Copy", async () => {
@@ -488,8 +522,8 @@ describe("message menu in 1:1 chats", () => {
   });
 
   it("leaves the edit box to the native menu", async () => {
-    const host = await mountChat(bot([userMsg("u1", "fix me")]));
-    await act(async () => { host.querySelector('[data-mid="u1"] button[aria-label="Edit message"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    const host = await mountChat(bot([userMsg("edited", "fix me")]));
+    await act(async () => { host.querySelector('[data-mid="edited"] button[aria-label="Edit message"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
     await rightClick(host.querySelector("[data-orbit-transcript] textarea")!);
     expect(messageMenu()).toBeNull();
     expect(selectionMenu()).toBeNull();
@@ -814,8 +848,8 @@ describe("message menu on touch", () => {
     for (const button of menu.querySelectorAll("button")) expect(button.className).toMatch(/\b(size-10|min-h-10)\b/);
   });
 
-  it("keeps a phone hold still through a growing reply", async () => {
-    const host = await mountChat(bot([botMsg("b1", "hello")]));
+  it.each(["chat", "room"] as const)("keeps a phone hold in a %s still through a growing reply", async (view) => {
+    const host = await mountView(view, botMsg("b1", "hello"));
     const scroll = transcriptScroll(host);
     stubTouchScreen();
     const el = content(host, "b1");

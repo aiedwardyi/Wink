@@ -36,6 +36,9 @@ interface Slot {
   sending: boolean;
   saves: number;
   edits: number;
+  reads: number;
+  // the newest read that landed
+  landed: number;
   // a refused save waits for Load latest or Keep mine
   held: boolean;
   pause: ReturnType<typeof setTimeout> | null;
@@ -57,7 +60,7 @@ function readStored(botId: string): Draft | null {
 function slot(botId: string): Slot {
   let found = slots.get(botId);
   if (!found) {
-    found = { draft: readStored(botId), sending: false, saves: 0, edits: 0, held: false, pause: null, view: null };
+    found = { draft: readStored(botId), sending: false, saves: 0, edits: 0, reads: 0, landed: 0, held: false, pause: null, view: null };
     slots.set(botId, found);
   }
   return found;
@@ -87,13 +90,24 @@ export function memoryEdits(botId: string): number {
   return slot(botId).edits;
 }
 
+/** Numbers a read as it goes out. */
+export function askMemory(botId: string): number {
+  return ++slot(botId).reads;
+}
+
+/** Whether a read asked for later has landed, so this one is old. */
+export function memoryOvertaken(botId: string, asked: number): boolean {
+  return asked < slot(botId).landed;
+}
+
 export function watchMemory(botId: string, view: MemoryView | null): void {
   slot(botId).view = view;
 }
 
 /** Takes a fresh read. Returns the draft to show instead, if any, and whether it conflicts. */
-export function openMemory(botId: string, latest: MemoryLatest): { text: string; conflict: boolean } | null {
+export function openMemory(botId: string, latest: MemoryLatest, asked: number): { text: string; conflict: boolean } | null {
   const s = slot(botId);
+  s.landed = Math.max(s.landed, asked);
   s.revision = latest.revision;
   const draft = s.draft;
   if (draft && !s.sending && draft.text === latest.text) setDraft(botId, null);

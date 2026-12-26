@@ -109,6 +109,18 @@ type Saved = { status: RelayStatus | null; google: GoogleAccountStatus | null; p
 const KEY = "omb-phone-relay";
 let last: Saved | null = null;
 let pending: Promise<unknown> | null = null;
+// a list asked for before the newest one shown, or before a removal, is old when it lands
+const phoneReads = { asked: 0, shown: 0 };
+
+/** The signed-in phones, or null for a list that landed late. */
+function readPhones(request: typeof api): Promise<Phone[] | null> {
+  const turn = ++phoneReads.asked;
+  return request("/api/phone/devices").then((body: { phones: Phone[] }) => {
+    if (turn <= phoneReads.shown) return null;
+    phoneReads.shown = turn;
+    return body.phones;
+  });
+}
 
 function saved(): Saved {
   if (last) return last;
@@ -136,7 +148,7 @@ export function warmRelay(): Promise<unknown> {
   pending ??= Promise.all([
     api("/api/phone-relay/status").then((status: RelayStatus) => keep({ status }), () => {}),
     api("/api/google-account").then((google: GoogleAccountStatus) => keep({ google }), () => {}),
-    api("/api/phone/devices").then((body: { phones: Phone[] }) => keep({ phones: body.phones }), () => {}),
+    readPhones(api).then((phones) => { if (phones) keep({ phones }); }, () => {}),
   ]).finally(() => { pending = null; });
   return pending;
 }
@@ -236,9 +248,10 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
   );
 
   const loadPhones = useCallback(
-    () => request("/api/phone/devices").then((body: { phones: Phone[] }) => {
-      if (!mobile) keep({ phones: body.phones });
-      return body.phones;
+    () => readPhones(request).then((list) => {
+      if (mobile) return list;
+      if (list) keep({ phones: list });
+      return saved().phones;
     }),
     [request, mobile],
   );
@@ -301,7 +314,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
     if (!answered) return;
     let live = true;
     const load = () => void loadPhones().then((list) => {
-      if (live) setPhones(list);
+      if (live && list) setPhones(list);
       // The PC page holds its code back until this answers: no answer must not hide the code.
     }, () => { if (live && !mobile) setPhones((list) => list ?? []); });
     load();
@@ -339,7 +352,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
   // The phones come with the switch: the code must not flash by on a PC that had devices before.
   const switched = async (next: RelayStatus) => {
     flipped.current = next.enabled;
-    if (next.enabled) await loadPhones().then(setPhones, () => {});
+    if (next.enabled) await loadPhones().then((list) => { if (list) setPhones(list); }, () => {});
     setStatus(next);
     return next;
   };
@@ -386,6 +399,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
     run(
       async () => {
         await request(`/api/phone/devices/${encodeURIComponent(phone.id)}`, { method: "DELETE" });
+        phoneReads.shown = phoneReads.asked;
         if (!mobile) keep({ phones: saved().phones?.filter((candidate) => candidate.id !== phone.id) ?? null });
         setPhones((list) => list && list.filter((candidate) => candidate.id !== phone.id));
         trackFeature("phone.unpair");

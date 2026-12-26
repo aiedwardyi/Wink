@@ -631,9 +631,9 @@ export function SettingsModal({
 
         {page && (
         <div data-settings-page={phone ? section : undefined} className={cn("flex min-h-0 min-w-0 flex-1 flex-col", phone && "relative bg-panel")}>
-          <div className={phone ? "relative flex shrink-0 items-center gap-3 px-2 py-3" : "flex shrink-0 items-center justify-between px-5 py-3 gap-3"}>
+          <div className={phone ? "grid shrink-0 grid-cols-[1fr_minmax(0,auto)_1fr] items-center justify-items-start px-2 py-3" : "flex shrink-0 items-center justify-between px-5 py-3 gap-3"}>
             {phone && <BackButton label={t("settings.title")} ariaLabel={t("settings.sync.back")} onClick={back} />}
-            <span id={phone ? "app-settings-title" : undefined} className={cn("text-[15px] font-semibold text-ink", phone && "pointer-events-none absolute left-1/2 -translate-x-1/2")}>
+            <span id={phone ? "app-settings-title" : undefined} className={cn("text-[15px] font-semibold text-ink", phone && "px-1 text-center [overflow-wrap:anywhere]")}>
               {t(SECTION_KEY[section])}
             </span>
             <div className="ml-auto flex items-center gap-3">

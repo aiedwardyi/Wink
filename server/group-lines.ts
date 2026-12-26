@@ -3,6 +3,8 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { bestRows, type RecallHits, type RecallRead } from "./message-db.ts";
 import { clean } from "./recall-row.ts";
+import type { JoinedEntry } from "./rooms/joined.ts";
+import { readable } from "./rooms/visitor-lines.ts";
 import { shownAnswer } from "../shared/open-question.ts";
 
 export type People = readonly { id: string; name: string }[];
@@ -56,7 +58,7 @@ function* joinedLines(handle: DatabaseSync, roomId: string, { name, people, owne
   const rows = handle.prepare("SELECT body FROM entries WHERE room_id = ? ORDER BY seq DESC");
   // SAFETY: This SELECT list is body, a JoinedEntry as JSON.
   for (const { body } of rows.iterate(roomId) as Iterable<{ body: string }>) {
-    const entry: GroupLine & { id: string; at: number } = JSON.parse(body);
+    const entry = readable(JSON.parse(body) as JoinedEntry);
     const text = shown(entry.text ?? "");
     if (text) yield [entry.id, entry.at, "", groupLineWords(name, entry, text, owner, people)];
   }

@@ -4,6 +4,7 @@ import { AskUserRecord } from "@/components/AskUserRecord";
 import { OptionCard } from "@/components/OptionCard";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
+import { askReadsAgain } from "@/lib/api-request";
 import { canAnswerBotCard, pinnedQuestion } from "@/lib/open-question";
 import { loadSidebarOrder } from "@/lib/sidebar-preferences";
 import { StoreProvider, useStore, visibleMessages, type Bot, type Group, type Message } from "./store";
@@ -129,6 +130,87 @@ it("does not send a stale question as ordinary text to a different task", async 
   await act(async () => choice!.click());
   const sent = post.mock.calls.map(([init]) => JSON.parse(String(init?.body))).map(({ text, threadId, cardId }) => ({ text, threadId, cardId }));
   expect(sent).toEqual([]);
+});
+
+const decide = (button: "allow" | "always allow" | "deny", onError?: (message: string) => void) => store.dispatch({
+  type: "decideRequest", threadId: bot.threadId, requestId: "r1", behavior: button === "deny" ? "deny" : "allow", onError,
+  alwaysAllow: button === "always allow" ? { botId: bot.id, key: "Bash" } : undefined,
+});
+const answers = (post: { mock: { calls: [RequestInit?][] } }) => post.mock.calls.map(([init]) => JSON.parse(String(init?.body)).behavior);
+
+it.each([
+  ["always allow", "deny", "deny", 1],
+  ["allow", "deny", "allow", 0],
+  ["deny", "allow", "deny", 0],
+  ["always allow", "always allow", "allow", 1],
+  ["allow", "always allow", "allow", 1],
+] as const)("answers an approval once when %s and then %s are clicked: %s, %i grant saved", async (first, then, sent, grants) => {
+  const post = vi.fn(ok);
+  const fetch = await mount(page, post);
+  await act(async () => {
+    decide(first);
+    decide(then);
+  });
+  expect(answers(post)).toEqual([sent]);
+  expect(fetch.mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(grants);
+});
+
+it.each([
+  ["refused", "deny", ["allow", "deny"]],
+  ["refused", "allow", ["allow"]],
+  // the PC may have taken it
+  ["lost", "deny", ["allow"]],
+] as const)("when Allow is %s, %s clicked meanwhile sends %j", async (end, then, sent) => {
+  const post = vi.fn(ok).mockImplementationOnce(async () => {
+    if (end === "lost") throw new TypeError("Load failed");
+    return Response.json({ error: "Could not save changes" }, { status: 409 });
+  });
+  await mount(page, post);
+  await act(async () => {
+    decide("allow");
+    decide(then);
+  });
+  expect(answers(post)).toEqual(sent);
+});
+
+it.each([
+  ["allow", () => Response.json({ error: "already answered" }, { status: 409 })],
+  ["always allow", () => Response.json({})],
+] as const)("hears Deny once the link that %s went out on is lost, and nothing of what comes back late", async (first, answer) => {
+  const post = vi.fn(ok);
+  const failed = vi.fn();
+  const fetch = await mount(page, post);
+  let late!: (res: Response) => void;
+  fetch.mockReturnValueOnce(new Promise((resolve) => { late = resolve; }));
+  await act(async () => decide(first, failed));
+  await act(async () => decide("deny", failed));
+  expect(answers(post)).toEqual([]);
+  askReadsAgain();
+  await act(async () => decide("deny", failed));
+  await act(async () => late(answer()));
+  expect(answers(post)).toEqual(["deny"]);
+  expect(failed).not.toHaveBeenCalled();
+});
+
+it.each(["grant", "answer"])("answers for an Always allow pressed again on a new link when the first one's %s fails late", async (lost) => {
+  const failed = vi.fn();
+  const fetch = await mount(page, vi.fn(ok));
+  const asked: { path: string; end: (res: Response | Promise<never>) => void }[] = [];
+  fetch.mockImplementation((path) => new Promise((end) => asked.push({ path: path.split("/").at(-1)!, end })));
+  const press = () => act(async () => decide("always allow", failed));
+  const end = (at: number, res: Response | Promise<never>) => act(async () => asked[at]!.end(res));
+  await press();
+  if (lost === "answer") await end(0, Response.json({}));
+  askReadsAgain();
+  await press();
+  const first = lost === "answer" ? 1 : 0;
+  await end(first, Promise.reject(new TypeError("Load failed")));
+  expect(asked).toHaveLength(first + 2);
+  await end(first + 1, Response.json({}));
+  expect(asked.map(({ path }) => path)).toEqual(lost === "answer" ? ["b1", "respond", "b1", "respond"] : ["b1", "b1", "respond"]);
+  await end(first + 2, Response.json({}));
+  expect(failed).not.toHaveBeenCalled();
+  expect(store.state.error).toBeNull();
 });
 
 it("can answer the pin when an older routine card arrived after the local typed reply", async () => {

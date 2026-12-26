@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { z } from "zod";
 
 import { parsePaneNote } from "../shared/pane-note.ts";
+import { isConflictNotice } from "../shared/sync-notice.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { dropPendingThreadPictures, hasThreadPictures, publishThreadPictures } from "./picture-sync.ts";
 import type { Message } from "./store.ts";
@@ -114,14 +115,10 @@ export interface ThreadSyncHost {
   running(threadId: string): boolean;
   adopt(botId: string, file: SyncedThreadFile): void;
   remove(botId: string, threadId: string): void;
-  conflicted(threadId: string): void;
   now?(): number;
 }
 
 export type ThreadSyncResult = "written" | "imported" | "current" | "conflict" | "running" | "skipped" | "deleted";
-
-export const CONFLICT_NOTICE = "This chat also changed on another PC. The other PC's copy was saved as a conflict file.";
-export const CONFLICT_NOTICE_V2 = "This chat also changed on another PC. Both versions were kept.";
 
 export function loadThreadSyncLedger(dataDir: string): ThreadSyncLedger {
   const ledger: ThreadSyncLedger = {};
@@ -240,8 +237,9 @@ function canonical(message: Message): string {
       : value);
 }
 
-export const isConflictNotice = (message: Message) => message.kind === "activity"
-  && [CONFLICT_NOTICE, CONFLICT_NOTICE_V2].some((notice) => message.tool?.name === `error: ${notice}`);
+export function isBotInitiated(row: Message): boolean {
+  return row.role === "bot" || Boolean(row.from) || Boolean(row.comm) || Boolean(row.origin);
+}
 
 /** Conflict notices stay on the PC that showed them; rows under one hang off its parent instead. */
 export function shared(local: LocalThread): { messages: Message[]; activeLeafId: string | null } {
@@ -312,7 +310,7 @@ function rowWriter(rows: SyncedRows | null, messageId: string) {
 }
 
 /** Older launches have no origin on the row. Read the legacy ledger at most once per page. */
-export function workerRows<T>(threadId: string, project: (row: Message) => T, deviceId: string, dataDir: string, writer?: (id: string) => string | null) {
+export function workerRows<T>(threadId: string, project: (row: Message) => T, deviceId: string, dataDir: string, writer?: (id: string) => string | null, pcName?: (deviceId: string) => string | undefined) {
   let rows: SyncedRows | null | undefined;
   return (message: Message) => {
     if (message.kind !== "launch" && !(message.kind === "note" && message.workerSessionId)) return project(message);
@@ -326,7 +324,8 @@ export function workerRows<T>(threadId: string, project: (row: Message) => T, de
     const remoteWorker = origin !== deviceId;
     // A page can start below the launch this PC's window needs to tell a waiting helper from one that ended.
     const launch = remoteWorker && message.kind === "note" && message.workerPermission !== "open" && !parsePaneNote(message.text ?? "").status && newestLaunch(threadId, message.workerSessionId!);
-    return { ...shown, remoteWorker, ...(launch && { workerLaunch: { ...project(launch), remoteWorker } }) };
+    const ran = { remoteWorker, workerPc: pcName?.(origin) };
+    return { ...shown, ...ran, ...(launch && { workerLaunch: { ...project(launch), ...ran } }) };
   };
 }
 
@@ -428,7 +427,9 @@ function parkConflict(host: ThreadSyncHost, dir: string, threadId: string, file:
 /** Parks the remote copy beside the thread file, then rebases on it so the next upload publishes ours. */
 function keepConflict(host: ThreadSyncHost, dir: string, threadId: string, remote: SyncedThreadFile): ThreadSyncResult {
   parkConflict(host, dir, threadId, remote);
-  host.conflicted(threadId);
+  const here = new Set(host.local(threadId)?.messages.map((message) => message.id));
+  const lines = remote.messages.filter((message) => !isBotInitiated(message) && !here.has(message.id)).length;
+  if (lines) console.log(`chat sync: ${threadId} does not show ${lines} typed there (old folder format, by ${remote.writerDeviceId.slice(0, 8)})`);
   host.ledger[threadId] = { syncedRevision: remote.revision, syncedWriter: remote.writerDeviceId, dirty: true };
   host.saveLedger();
   return "conflict";

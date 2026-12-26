@@ -1,7 +1,7 @@
 {
   "name": "orbit-desktop",
   "private": true,
-  "version": "1.0.356",
+  "version": "1.0.357",
   "description": "A local-first desktop workspace for AI teammates.",
   "homepage": "https://github.com/aiedwardyi/Wink",
   "repository": {
@@ -28,7 +28,9 @@
     "check:ko-keys": "node scripts/check-ko-keys.mjs",
     "check:fixture-dates": "node scripts/check-fixture-dates.mjs",
     "check:hidden-starts": "node scripts/check-hidden-starts.mjs",
+    "check:old-browsers": "node scripts/check-old-browsers.mjs",
     "check:test-sleeps": "node scripts/check-test-sleeps.mjs",
+    "check:whole-chat": "node scripts/check-whole-chat.mjs",
     "check:gemini-links": "node scripts/check-gemini-links.mjs",
     "check:ui-kit": "node scripts/check-ui-kit.mjs",
     "check:dead-code": "knip --no-progress",

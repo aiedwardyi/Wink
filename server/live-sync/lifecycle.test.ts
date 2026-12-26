@@ -13,11 +13,11 @@ import { seatKey } from "../rooms/seat-key.ts";
 import { removeTestData, testHome } from "../testing/test-home.ts";
 import type { RawSyncPacket } from "../thread-sync-v2-engine.ts";
 import type { LivePacketBatch } from "../thread-sync-v2-store.ts";
-import { createLiveSyncAuth, createLiveSyncPeerClient, LIVE_SYNC_CHALLENGE_PATH, LIVE_SYNC_FEED_PATH } from "./auth.ts";
+import { createLiveSyncAuth, createLiveSyncPeerClient, LIVE_SYNC_AUTH_HEADER, LIVE_SYNC_CHALLENGE_PATH, LIVE_SYNC_FEED_PATH, LIVE_SYNC_LINK_PATH, linkScope } from "./auth.ts";
 import { createLiveSyncFeed } from "./feed.ts";
 import { liveSyncOwner } from "./owner.ts";
 import { createLiveSyncReceiver, type LiveSyncReceiver } from "./receiver.ts";
-import { createLiveSyncWire, type LiveSyncStore, type LiveSyncWire, type PeerPreviewBroadcast } from "./wire.ts";
+import { createLiveSyncWire, type LiveSyncStore, type LiveSyncWire, type LiveSyncWireHost, type PeerPreviewBroadcast } from "./wire.ts";
 
 const roots: string[] = [];
 const servers: Server[] = [];
@@ -74,7 +74,7 @@ interface Pc {
 
 const pcs = new Map<string, Pc>();
 
-async function makePc(id: string, writerId: string): Promise<Pc> {
+async function makePc(id: string, writerId: string, more: Partial<LiveSyncWireHost> = {}): Promise<Pc> {
   const dir = tempDir(`${id}-`);
   const store: LiveSyncStore = {
     writerId,
@@ -99,9 +99,11 @@ async function makePc(id: string, writerId: string): Promise<Pc> {
     isThreadEligible: () => true,
     preview: (frame) => pc.previews.push(frame),
     pull: () => {},
+    serveLink: (_req, res) => void res.end("theirs"),
     peerUrls: (device) => pc.urls.get(device.deviceId) ?? [pcs.get(device.deviceId)!.url],
     receiverOptions: { allowInsecureHttp: true, retryMinMs: 20, retryMaxMs: 100, staleMs: 0 },
     feedOptions: { heartbeatMs: 0 },
+    ...more,
   });
   wires.push(wire);
   const server = createServer((req, res) => void wire.handle(req, res));
@@ -115,10 +117,10 @@ function record(pc: Pc, extra: Partial<DeviceListItem> = {}): DeviceListItem {
   return { deviceId: pc.id, name: pc.id, host: `${pc.id}.test-net.ts.net`, lastSeen: Date.now(), current: false, offline: false, syncWriter: pc.writerId, syncKey: pc.key, ...extra };
 }
 
-async function pair() {
+async function pair(ofA: Partial<LiveSyncWireHost> = {}, ofB: Partial<LiveSyncWireHost> = {}) {
   pcs.clear();
-  const a = await makePc("pc-a", "1a000000-0000-4000-8000-000000000000");
-  const b = await makePc("pc-b", "fc000000-0000-4000-8000-000000000000");
+  const a = await makePc("pc-a", "1a000000-0000-4000-8000-000000000000", ofA);
+  const b = await makePc("pc-b", "fc000000-0000-4000-8000-000000000000", ofB);
   a.devices = [record(a, { current: true }), record(b)];
   b.devices = [record(b, { current: true }), record(a)];
   return { a, b };
@@ -221,6 +223,25 @@ describe("live chat sync and the PCs a record names", () => {
     expect((await challenge(b)).status).toBe(200);
   });
 
+  it("reads the PCs again for a link, so one just removed gets nothing", async () => {
+    const { a, b } = await pair();
+    a.wire.recheck();
+    const client = createLiveSyncPeerClient({ dataDir: b.dir, deviceId: "pc-b", hostDeviceId: "pc-a", ownerSub: () => "owner-1", workspaceId: () => "ws-1", hostPublicKey: () => a.key });
+    const query = new URLSearchParams({ to: "/api/threads/t1/linked-file?path=notes.txt" });
+    const link = async (before = () => {}) => {
+      const question = client.createChallengeRequest(linkScope(query))!;
+      const issued = await fetch(`${a.url}${LIVE_SYNC_CHALLENGE_PATH}`, { method: "POST", body: JSON.stringify(question) });
+      const { header } = client.completeChallenge(question, client.parseChallengeResponse(await issued.text())!)!;
+      before();
+      return (await fetch(`${a.url}${LIVE_SYNC_LINK_PATH}?${query}`, { headers: { [LIVE_SYNC_AUTH_HEADER]: header } })).status;
+    };
+    expect(await link()).toBe(200);
+    expect(await link(() => { a.devices = [record(a, { current: true })]; })).toBe(403);
+    let reads = 0;
+    Object.defineProperty(a, "devices", { get: () => { reads++; return [record(a, { current: true }), record(b)]; } });
+    expect([(await fetch(`${a.url}${LIVE_SYNC_LINK_PATH}?${query}`)).status, reads]).toEqual([403, 0]);
+  });
+
   it("starts nothing toward a record Drive has not confirmed that is older than the presence window", async () => {
     const { a, b } = await pair();
     b.devices = [record(b, { current: true }), record(a, { checking: true, lastSeen: Date.now() - DEVICE_STALE_MS - 60_000 })];
@@ -254,6 +275,15 @@ describe("live chat sync and the PCs a record names", () => {
     b.wire.recheck();
     await vi.waitFor(() => connected(b, "pc-a"));
     await vi.waitFor(() => connected(a, "pc-b"));
+  });
+
+  it("tells of each sign of life of a PC it reads from", async () => {
+    const heard = vi.fn();
+    const { a, b } = await pair({ feedOptions: { heartbeatMs: 20 } }, { heard });
+    a.wire.recheck();
+    b.wire.recheck();
+    await vi.waitFor(() => expect(heard.mock.calls.length).toBeGreaterThan(1));
+    expect(new Set(heard.mock.calls.flat())).toEqual(new Set(["pc-a"]));
   });
 
   it("moves to the relay when the direct address stops answering", async () => {

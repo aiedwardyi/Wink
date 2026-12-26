@@ -1,4 +1,4 @@
-import type { BotUpdatePatch } from "./bot-patch-queue";
+import type { QueuedEdit } from "./bot-patch-queue";
 
 type Save = "saving" | number;
 const saves = new Map<string, Save>();
@@ -18,8 +18,11 @@ export function watchDescriptionSaveStatus(botId: string, changed: () => void): 
   };
 }
 
-export function setDescriptionSaveStatus(botId: string, patch: BotUpdatePatch, status: "saving" | "saved" | "idle", pending: BotUpdatePatch = {}): void {
-  if (!Object.hasOwn(patch, "description") || Object.hasOwn(pending, "description")) return;
+// a bot's instructions are its description, a room's its bulletin
+const hasInstructions = (edit: QueuedEdit) => Object.hasOwn(edit, "description") || Object.hasOwn(edit, "bulletin");
+
+export function setDescriptionSaveStatus(botId: string, patch: QueuedEdit, status: "saving" | "saved" | "idle", pending: QueuedEdit = {}): void {
+  if (!hasInstructions(patch) || hasInstructions(pending)) return;
   setSaveStatus(botId, status);
 }
 

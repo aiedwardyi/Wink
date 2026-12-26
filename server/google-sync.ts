@@ -42,6 +42,7 @@ export interface GoogleSyncStatus {
   boundEmail: string | null;
   join: { first: boolean; pcs: number } | null;
   progress: { done: number; total: number } | null;
+  /** Null before the first full transfer; Settings says "Synced" by it. */
   lastSyncAt: number | null;
   move?: true;
   problem?: string;
@@ -442,7 +443,6 @@ export function createGoogleSync(options: Options) {
       return passMs;
     }
     problem = null;
-    lastSyncAt = now();
     if (summary.uploaded.length) options.uploaded?.();
     if (bound.phase === "ready" && summary.retryAfterMs === null && !summary.failed.some((path) => path.startsWith("threads-v2"))) chatFirst = false;
     if (!summary.driveFull) {
@@ -465,6 +465,7 @@ export function createGoogleSync(options: Options) {
     const maintenance = summary.kindRescan && summary.failed.length === 0 && !retry.success;
     catching = (!maintenance && moved > 0) || summary.failed.length > 0 || retry.success || republishing;
     if (!catching) total = 0;
+    if (!catching && !summary.driveFull) lastSyncAt = now();
     rateLimited = retry.success;
     if (retry.success) return retry.data.retryAfterMs;
     return !maintenance && moved > 0 ? 0 : republishing ? REPUBLISH_MS : passMs;

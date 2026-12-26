@@ -48,8 +48,10 @@ describe("the plan", () => {
   };
   // every line is a small one no day used
   const small = async (prompt: string) => JSON.stringify({ used: [], broken: [], replaced: [], once: [], keep: [], harm: Object.fromEntries([...prompt.matchAll(/^(\d+)\* C /gm)].map(([, n]) => [n, 1])) });
-  const write = (picks: readonly (readonly [string, string, string])[]) =>
-    writeFileSync(join(folder, "memory", "decisions.md"), [HOUSE, ...picks].map(([id, key, picked]) => `## ${id} | ${key} | current\n- Picked: ${picked}\n`).join("\n"));
+  // A picture makes even a single choice longer than the rest notice in the day-count tests.
+  const picture = "- Picture: mockups/studio/print/production/samples/letterpress/colour-swatches/approved/green.png\n";
+  const write = (picks: readonly (readonly [string, string, string])[], extra = picture) =>
+    writeFileSync(join(folder, "memory", "decisions.md"), [HOUSE, ...picks].map(([id, key, picked]) => `## ${id} | ${key} | current\n- Picked: ${picked}\n${extra}`).join("\n"));
   const night = (date: string, more: Partial<RestDeps> = {}) => restPlan("bot-a", { ...deps, now: () => at(date), ...more });
   const texts = (items: readonly RestItem[] | undefined) => items?.map(({ text }) => text).sort();
   const file = () => join(home, "note-use", "bot-a.json");
@@ -98,6 +100,18 @@ describe("the plan", () => {
     expect(texts((await night("2026-11-26", { routines: () => ["Check the page colours at 8"] }))!.rest)).toEqual(["Print it tonight?: Yes, print it", REPORTS]);
   });
 
+  it("counts the first notice against the group left after today's uses", async () => {
+    const picks = ["pear", "apple", "peach", "plum", "berry"].map((key, n) => [`2026-10-10 09:0${n}`, key, "Green"] as const);
+    write(picks, "");
+    uses = { "2026-11-26": ["apple", "peach", "plum", "berry"] };
+    expect((await night("2026-11-26"))!.rest).toEqual([]);
+    uses = {};
+    const all = (await night("2026-11-26", { generate: small }))!.rest;
+    expect(all).toHaveLength(5);
+    resting = all.slice(1);
+    expect((await night("2026-11-26", { generate: small }))!.rest).toEqual(all.slice(0, 1));
+  });
+
   it("rests no more than a fifth of the choices at once, the longest unused first", async () => {
     const picks = Array.from({ length: 40 }, (_, i) => [`2026-10-${10 + (i % 20)} 09:${10 + i}`, `choice ${"abcdefghij"[i % 10]}${"abcd"[Math.floor(i / 10)]}`, "green"] as const);
     writeFileSync(join(folder, "memory", "decisions.md"), picks.map(([id, key, picked]) => `## ${id} | ${key} | current\n- Picked: ${picked}\n`).join("\n"));
@@ -106,6 +120,27 @@ describe("the plan", () => {
     expect(rest.map(({ id }) => id.slice(0, 10)).sort().at(-1)).toBe("2026-10-13");
     resting = rest;
     expect((await night("2026-11-27", { generate: small }))!.rest).toEqual([]);
+  });
+
+  it("leaves protected choices off a repeat night only while all labels are current", async () => {
+    const prompts: string[] = [];
+    const generate = async (prompt: string) => {
+      prompts.push(prompt);
+      return answer(prompt);
+    };
+    await night("2026-11-19", { generate });
+    expect(prompts[0]).toContain("Never on a Sunday");
+    prompts.length = 0;
+    uses = { "2026-11-19": ["PDF"] };
+    await night("2026-11-20", { generate });
+    expect(prompts[0]).toContain(REPORTS);
+    expect(prompts[0]).not.toContain("Never on a Sunday");
+    expect(learned().items[`pick:${REPORTS_ID}`]!.used).toBe("2026-11-19");
+    prompts.length = 0;
+    write([...PICKS, ["2026-11-20 11:00", "Trim", "Always gold"]]);
+    await night("2026-11-21", { generate });
+    expect(prompts[0]).toContain("Never on a Sunday");
+    expect(prompts[0]).toContain("Always gold");
   });
 
   it("reads each finished day once and checks only tonight's candidates against today without saving it", async () => {
@@ -380,6 +415,16 @@ describe("the plan", () => {
       expect(texts((await night("2026-12-05", { dataDir }))!.rest)).toEqual(["Print it tonight?: Yes, print it"]);
       expect(texts((await night("2026-12-08", { dataDir }))!.rest)).toEqual(["Page colour: Green", "Print it tonight?: Yes, print it", REPORTS]);
     }
+  });
+
+  it("brings choices back after a day that used every open choice but not most of the full list", async () => {
+    write(Array.from({ length: 36 }, (_, n) => [
+      `2026-10-10 09:${10 + n}`, n < 24 ? `panel ${String.fromCharCode(97 + n)}` : `rule ${n}`, n < 24 ? "Green" : "Always grey",
+    ] as const));
+    resting = (await night("2026-11-26"))!.rest;
+    expect(resting.length).toBeGreaterThan(0);
+    uses = { "2026-11-26": ["panel"] };
+    expect(texts((await night("2026-11-27"))?.back)).toEqual(texts(resting));
   });
 
   it("brings a resting choice back on a PC that never looked before", async () => {

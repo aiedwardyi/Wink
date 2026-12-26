@@ -2,7 +2,7 @@
 // rule as the box and computer-proxy contract tests: what we send, and how
 // a refusal is reported, are the things that break.
 import { createServer, type Server } from "node:http";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { AppConfig } from "../config.ts";
 
@@ -123,11 +123,35 @@ describe("ElevenLabs", () => {
     if (!result.ok) expect(result.message).toMatch(/permission|restricted/i);
   });
 
+  it.each([402, 429])("tells a pasted key's %i as the voice list does, not with ElevenLabs' code", async (status) => {
+    refuse = { status, body: { detail: "some_code" } };
+    const { verifyKey } = await voice();
+    const result = await verifyKey("el-key");
+    refuse = null;
+    expect(result).toEqual({ ok: false, message: `listing voices failed (${status}): some_code` });
+  });
+
   it("lists voices with their labels", async () => {
     const { listVoices } = await voice();
     expect(await listVoices(cfg(ready))).toEqual([
       { id: "v-1", label: "Rachel", description: "american · calm" },
     ]);
+  });
+
+  it.each([
+    [429, "too_many_concurrent_requests", "listing voices failed (429): too_many_concurrent_requests"],
+    [402, "payment_required", "listing voices failed (402): payment_required"],
+    [500, "internal_server_error", "listing voices failed: internal_server_error"],
+  ])("logs why the voice list came back with a %i", async (status, detail, words) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    refuse = { status, body: { detail: { message: detail } } };
+    const { listVoices } = await voice();
+    const error = await listVoices(cfg(ready)).catch((e: Error) => e.message);
+    refuse = null;
+    const logged = warn.mock.calls.map(String);
+    warn.mockRestore();
+    expect(error).toBe(words);
+    expect(logged).toEqual([`voices: ${words}`]);
   });
 
   it("asks for mp3 and sends the key as a header, never in the URL", async () => {

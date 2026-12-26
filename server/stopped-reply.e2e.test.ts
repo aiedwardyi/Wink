@@ -15,6 +15,7 @@ const FAKE_CLAUDE = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
 const FAKE_CODEX = join(SERVER_DIR, "testing", "fake-codex-app-server.ts");
 const PORT = 18800 + Math.floor(Math.random() * 10_000);
 const BASE = `http://127.0.0.1:${PORT}`;
+type Engine = "claude" | "codex" | "steered";
 
 describe.skipIf(process.platform !== "win32")("a stopped reply keeps the text written so far", () => {
   let child: ChildProcess;
@@ -23,7 +24,7 @@ describe.skipIf(process.platform !== "win32")("a stopped reply keeps the text wr
   let prompts: string;
   let stderr = "";
   let stream: SseRecorder;
-  const bots: Record<"claude" | "codex", { id: string; threadId: string }> = {} as never;
+  const bots: Record<Engine, { id: string; threadId: string }> = {} as never;
 
   const api = async (method: string, path: string, body?: unknown) => {
     const res = await fetch(`${BASE}${path}`, {
@@ -46,16 +47,16 @@ describe.skipIf(process.platform !== "win32")("a stopped reply keeps the text wr
     stream.until((frame) => frame.kind === "runtime" && frame.event?.threadId === threadId && match(frame.event) && stream.frames.indexOf(frame) >= from, 12_000).catch((error) => {
       throw new Error(`${error.message}\n${JSON.stringify(stream.frames.slice(from).filter((f) => f.kind === "runtime" || f.kind === "message").map((f) => f.kind === "runtime" ? [f.event.threadId === threadId, f.event.type, f.event.delta] : [f.kind, f.message?.text]))}\n${stderr.slice(-3000)}`);
     });
-  const send = async (engine: "claude" | "codex", text: string) => {
+  const send = async (engine: Engine, text: string) => {
     const from = stream.frames.length;
     expect((await api("POST", `/api/bots/${bots[engine].id}/messages`, { text })).status).toBe(202);
     return from;
   };
-  const stop = async (engine: "claude" | "codex") => {
+  const stop = async (engine: Engine) => {
     expect((await api("POST", `/api/bots/${bots[engine].id}/interrupt`, {})).status).toBe(200);
     await waitFor(async () => !(await bot(bots[engine].id)).busy, "the stop to settle");
   };
-  const settled = (engine: "claude" | "codex", from: number) => runtime(bots[engine].threadId, (event) => event.type === "turn.completed", from);
+  const settled = (engine: Engine, from: number) => runtime(bots[engine].threadId, (event) => event.type === "turn.completed", from);
 
   beforeAll(async () => {
     home = createFixtureHome("omb-stopped-reply-");
@@ -68,6 +69,7 @@ describe.skipIf(process.platform !== "win32")("a stopped reply keeps the text wr
       instances: {
         claude: { driver: "claudeAgent", environment: { FAKE_CLAUDE_MODE: "stream", FAKE_CLAUDE_HOLD_DIR: holds, FAKE_CLAUDE_PROMPT_LOG: prompts }, config: { cli: `"${process.execPath}" "${FAKE_CLAUDE}"`, permissionMode: "bypassPermissions" } },
         codex: { driver: "codex", environment: { FAKE_CODEX_MODE: "steer" }, config: { cli: FAKE_CODEX } },
+        steered: { driver: "codex", environment: { FAKE_CODEX_MODE: "steer", FAKE_CODEX_COMMENTARY: JSON.stringify([{ text: "On it" }]), FAKE_CODEX_STEERS: JSON.stringify([["accept", "read:0", "work"], ["accept", "done"]]) }, config: { cli: FAKE_CODEX } },
       },
     }));
     child = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], {
@@ -90,9 +92,9 @@ describe.skipIf(process.platform !== "win32")("a stopped reply keeps the text wr
     }, "the server");
     await waitFor(async () => {
       const instances = (await api("GET", "/api/instances")).body.instances;
-      return ["claude", "codex"].every((id) => instances.find((row: any) => row.instanceId === id)?.snapshot.state === "available");
+      return ["claude", "codex", "steered"].every((id) => instances.find((row: any) => row.instanceId === id)?.snapshot.state === "available");
     }, "both engines");
-    for (const [engine, model] of [["claude", "claude-fake"], ["codex", "gpt-fake-default"]] as const) {
+    for (const [engine, model] of [["claude", "claude-fake"], ["codex", "gpt-fake-default"], ["steered", "gpt-fake-default"]] as const) {
       const created = (await api("POST", "/api/bots")).body.bot;
       await api("PATCH", `/api/bots/${created.id}`, { name: engine, notifications: false, modelSelection: { instanceId: engine, model } });
       bots[engine] = { id: created.id, threadId: created.threadId };
@@ -124,6 +126,62 @@ describe.skipIf(process.platform !== "win32")("a stopped reply keeps the text wr
     await settled("claude", next);
     const last = readFileSync(prompts, "utf8").trim().split("\n").map((line) => JSON.parse(line)).findLast((line) => String(line.text).includes("Go on"));
     expect(last.text).toMatch(/stopped (mid-reply|before you finished)[^\n]*\n?[^]*Half of the answer/);
+  });
+
+  it("Continue after Stop saves the rest of the answer under its question's name, a later answer has none", async () => {
+    const from = await send("claude", "Write it whole. hold:four partial:The-first-half");
+    await runtime(bots.claude.threadId, (event) => event.type === "content.delta" && event.delta === "The first half", from);
+    await stop("claude");
+    await settled("claude", from);
+    writeFileSync(join(holds, "four"), "");
+    const asked = (await bot(bots.claude.id)).messages.findLast((m: any) => m.role === "user");
+    const resumed = stream.frames.length;
+    expect((await api("POST", `/api/bots/${bots.claude.id}/tasks/${bots.claude.threadId}/resume`, {})).status).toBe(202);
+    await settled("claude", resumed);
+    await settled("claude", await send("claude", "Thanks"));
+    const rows = (await replies(bots.claude.id)).slice(-3);
+    expect(rows.map((m: any) => [m.stopped, m.turnLineId])).toEqual([[true, undefined], [undefined, asked.id], [undefined, undefined]]);
+  });
+
+  it("a line typed into the continued answer gives its name to what follows", async () => {
+    const from = await send("claude", "Write it whole. hold:five partial:The-first-half");
+    await runtime(bots.claude.threadId, (event) => event.type === "content.delta" && event.delta === "The first half", from);
+    await stop("claude");
+    await settled("claude", from);
+    const resumed = stream.frames.length;
+    expect((await api("POST", `/api/bots/${bots.claude.id}/tasks/${bots.claude.threadId}/resume`, {})).status).toBe(202);
+    await runtime(bots.claude.threadId, (event) => event.type === "content.delta" && event.delta === "The first half", resumed);
+    expect((await api("POST", `/api/bots/${bots.claude.id}/messages`, { text: "Add the date too" })).body).toMatchObject({ steered: true });
+    writeFileSync(join(holds, "five"), "");
+    await settled("claude", resumed);
+    const { messages } = await bot(bots.claude.id);
+    const typed = messages.findLastIndex((m: any) => m.role === "user");
+    const after = messages.slice(typed + 1).filter((m: any) => m.role === "bot" && m.kind === "text");
+    const asked = messages.findLast((m: any) => m.text?.startsWith("Write it whole. hold:five"));
+    expect(after.map((m: any) => m.turnLineId)).toEqual([asked.id, messages[typed].id]);
+  });
+
+  it("the rest of a stopped answer names the last line the bot has read, never one it handed back", async () => {
+    const { id, threadId } = bots.steered;
+    const says = (text: string, from: number) => runtime(threadId, (event) => event.type === "content.delta" && event.delta.endsWith(text), from);
+    const type = async (text: string) => expect((await api("POST", `/api/bots/${id}/messages`, { text })).body).toMatchObject({ steered: true });
+    const from = await send("steered", "Write it whole");
+    await says("working", from);
+    await type("Add the date too");
+    await says("Add the date too", from);
+    await stop("steered");
+    const resumed = stream.frames.length;
+    expect((await api("POST", `/api/bots/${id}/tasks/${threadId}/resume`, {})).status).toBe(202);
+    await says("working", resumed);
+    await type("And the place");
+    await says("And the place", resumed);
+    await type("And the hour");
+    await settled("steered", resumed);
+    const { messages } = await bot(id);
+    const line = (text: string) => messages.find((m: any) => m.text === text);
+    expect(line("And the hour").steered).toBeFalsy();
+    expect(messages.filter((m: any) => m.kind === "text" && m.turnLineId).map((m: any) => [m.text, m.turnLineId]))
+      .toEqual([["On it", line("Add the date too").id], ["done from fake codex", line("And the place").id]]);
   });
 
   it("Stop on Claude before any text saves nothing", async () => {

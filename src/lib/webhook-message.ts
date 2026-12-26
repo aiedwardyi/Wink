@@ -1,7 +1,11 @@
 import { askedPull, type AskedPull } from "../../shared/github-prompt.ts";
 
+/** What starts an alarm on GitHub, in the words of its form. */
+export const triggers = { opened: "bot.prOpened", checks: "bot.prChecks", comment: "bot.prComment" } as const;
+
 export interface WebhookMessageView {
   task: string;
+  started?: (typeof triggers)[keyof typeof triggers];
   payload?: string;
   pull?: AskedPull;
 }
@@ -31,5 +35,6 @@ export function webhookMessageView(text: string): WebhookMessageView | null {
 
   const splitAt = eventData.indexOf("\n\n");
   const payload = (splitAt >= 0 ? eventData.slice(splitAt + 2) : "").trim();
-  return { task, payload: payload || undefined };
+  const started = Object.entries(triggers).find(([event]) => eventData.startsWith(`Event: ${event}\n`))?.[1];
+  return { task, started, payload: payload || undefined };
 }

@@ -14,12 +14,15 @@ import { lateWorkerStatus } from "./late-worker-status.ts";
 import { withoutTaker } from "./line-taker.ts";
 import { applySyncedRows, closeMessageDb, deleteThread, messageDbFile, replaceThread, searchMessages, setActiveLeaf, withMessageTransaction } from "./message-db.ts";
 import { RoutineManager } from "./routines.ts";
+import { closeRoomsDb, createRoom } from "./rooms/db.ts";
 import { closeJoinedDb, myRoomBotThreads, saveMyRoomBot, setMyRoomBotTurn } from "./rooms/joined.ts";
+import { screenRow, writeRoomEntry } from "./rooms/mirror.ts";
 import { searchIndexFile } from "./search-index.ts";
-import { redactBotAuthored, Store, type Message } from "./store.ts";
+import { redactBotAuthored, Store, type GroupRecord, type Message } from "./store.ts";
 import { evalSlice, sliceBetween } from "./testing/source-slice.ts";
 import { createThreadRoutes } from "./thread-routes.ts";
 import { removeTestData } from "./testing/test-home.ts";
+import { removeRows } from "./testing/remove-rows.ts";
 import { workerRows } from "./thread-sync.ts";
 import { createThreadSyncV2Gate } from "./thread-sync-v2-gate.ts";
 import type { SyncChange } from "./thread-sync-v2.ts";
@@ -90,7 +93,7 @@ describe("pages of an unloaded chat", () => {
     const threadSyncGate = createThreadSyncV2Gate(DATA_DIR, v2 ? "1" : "0");
     const pages = evalSlice<Partial<Parameters<typeof createThreadRoutes>[0]>>({
       store, threadSyncGate, DATA_DIR, profileSyncSettings: { deviceId: "here" }, threadSyncV2: undefined,
-      clientUsageNote, usagePc, withoutTaker, redactBotAuthored, workerRows, workerPage, openedOn,
+      clientUsageNote, usagePc, withoutTaker, redactBotAuthored, screenRow, workerRows, workerPage, openedOn, syncedDevices: () => [{ deviceId: "there", name: "Home PC" }],
     }, js + "return { DEFAULT_PAGE, pageSize, messagePage, messageWindow, slimChatRow: id => chatRow(id, slimMessage) };", "message pages");
     // SAFETY: The slice supplies the page handlers and projection used by listMessages.
     const route = createThreadRoutes({ ...pages, store, dataDir: DATA_DIR, threadSyncGate, pullSyncedThread } as Parameters<typeof createThreadRoutes>[0]);
@@ -240,7 +243,7 @@ describe("pages of an unloaded chat", () => {
       expect(await scroll()).toEqual(pages);
     });
 
-    it("sends a group, and a window that names no line, the saved rows alone", async () => {
+    it("sends a team room, and a window that names no line, the saved rows alone", async () => {
       const { store, threadId, request } = joined(ids(351, 401), ids(0, 351));
       const sent = async (query: string) => {
         const page = await request(query);
@@ -250,8 +253,8 @@ describe("pages of an unloaded chat", () => {
       for (const loaded of [false, true]) {
         if (loaded) store.messagesFor(threadId);
         expect(store.loaded(threadId)).toBe(loaded);
-        // SAFETY: The page only asks whether the chat is a group.
-        group.mockReturnValue({} as ReturnType<Store["groupByThread"]>);
+        // SAFETY: The page only asks whether the chat is a group, and whether a host writes it.
+        group.mockReturnValue({ hosted: { roomId: "r1" } } as ReturnType<Store["groupByThread"]>);
         expect(await sent("limit=150")).toEqual({ ids: ids(251, 401) });
         expect(await sent("limit=150&before=r251&from=r200")).toEqual({ ids: ids(101, 251) });
         group.mockReturnValue(undefined);
@@ -290,7 +293,7 @@ describe("pages of an unloaded chat", () => {
     const ask: Message = { ...rows[399]!, kind: "note", workerPermission: "open", text: "[pane abc00001] [Check] PERMISSION: Review", mailbox: { key: "private" }, workerSessionId: "abc00001-first", origin: "there" };
     duringPage(() => applySyncedRows(threadId, [close, ask]));
     const page = await request("limit=2");
-    expect(page.messages?.[0]).toMatchObject({ id: "r399", workerPermissionSettled: true, remoteWorker: true });
+    expect(page.messages?.[0]).toMatchObject({ id: "r399", workerPermissionSettled: true, remoteWorker: true, workerPc: "Home PC" });
     expect(page.messages![0]).not.toHaveProperty("mailbox");
     expect(store.loaded(threadId)).toBe(false);
   });
@@ -584,6 +587,25 @@ describe("search", () => {
     expect(JSON.parse(body).hits.map((hit: { botId: string }) => hit.botId)).toEqual([live.id, live.id, live.id]);
   });
 
+  it("quotes a sent file by its name, over all chats and in one", async () => {
+    removeTestData(DATA_DIR);
+    const store = new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));
+    const bot = store.createBot({ name: "Live" }, { seedMessages: false });
+    store.appendMessage(bot.threadId, { role: "user", kind: "text", text: 'Picnic basket\n\n<attached-file path="C:\\Temp\\attachments\\b290883e.txt" name="cups.txt" size="20" type="text/plain" />' });
+    const route = createThreadRoutes({ dataDir: DATA_DIR, store, clientMessage: (message: unknown) => message } as unknown as Parameters<typeof createThreadRoutes>[0]);
+    const search = async (query: string) => {
+      let body = "";
+      const res = { writeHead: () => {}, end: (text: string) => { body = text; } } as unknown as ServerResponse;
+      await route.search(res, new URL(`http://localhost/search?${query}`));
+      return JSON.parse(body).hits;
+    };
+
+    for (const where of ["", `&threadId=${bot.threadId}&view=chips`]) {
+      expect(await search(`q=cups${where}`)).toMatchObject([{ snippet: "Picnic basket cups.txt", matchStart: 14, matchLength: 4, matches: 1 }]);
+      expect(await search(`q=b290883e${where}`)).toEqual([]);
+    }
+  });
+
   it("keeps room work out of search but includes routines, hidden bots and the visible answer", async () => {
     removeTestData(DATA_DIR);
     const store = new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));
@@ -798,7 +820,7 @@ describe("find in a chat not in memory", () => {
     afterEach(() => vi.restoreAllMocks());
 
     it.each([
-      ["removed", (s: ReturnType<typeof synced>, id: string) => s.store.removeSyncNotices(s.threadId, [id])],
+      ["removed", (s: ReturnType<typeof synced>, id: string) => removeRows(s.store, s.threadId, [id])],
       ["edited", (s: ReturnType<typeof synced>, id: string) => s.sync(rows(row(id, "mid", 1_000, "now amber")))],
     ])("pages past a newest hit %s after it was found", async (_, write) => {
       const s = synced();
@@ -841,7 +863,7 @@ describe("find in a chat not in memory", () => {
     it.each([
       ["a branch switch", (s: ReturnType<typeof synced>) => s.sync([head("right")])],
       ["an edit", (s: ReturnType<typeof synced>) => s.sync(rows(row("right", "root", 3, "changed to amber")))],
-      ["a removal", (s: ReturnType<typeof synced>) => s.store.removeSyncNotices(s.threadId, ["right"])],
+      ["a removal", (s: ReturnType<typeof synced>) => removeRows(s.store, s.threadId, ["right"])],
     ])("%s after the scan is in the answer as the next find has it", async (_, write) => {
       const s = synced();
       s.sync([...rows(row("root", null, 1), row("left", "root", 2), row("right", "root", 3)), head("left")]);
@@ -960,7 +982,7 @@ describe("a search over all chats", () => {
     const { store, bots, search } = home();
     const [newest, second] = searchMessages("kiwi", 3);
     const wrote = afterScan(() => {
-      store.removeSyncNotices(newest!.threadId, [newest!.messageId]);
+      removeRows(store, newest!.threadId, [newest!.messageId]);
       applySyncedRows(bots[1]!, [{ ...store.row(bots[1]!, second!.messageId)!, text: "now amber" }]);
     });
     const page = await search("q=kiwi&limit=2").done;
@@ -989,5 +1011,31 @@ describe("media", () => {
     const first = await get(bot.threadId);
     expect(first).toMatchObject({ status: 200, body: { ids: [sent.id], kind: "l", name: ["a.png"], ref: ["C:\\w\\a.png"] } });
     expect(await get(bot.threadId, `?v=${first.body.v}`)).toEqual({ status: 200, body: { v: first.body.v } });
+  });
+});
+
+describe("export", () => {
+  afterEach(closeRoomsDb);
+
+  it("names who said each line, the host only on the host's own", async () => {
+    removeTestData(DATA_DIR);
+    const store = new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));
+    const bot = store.createBot({ name: "Scout" }, { seedMessages: false });
+    const group = store.createGroup("Team", [bot.id], false, undefined, undefined, { roomId: createRoom("Team").id }) as GroupRecord & { hosted: { roomId: string } };
+    const said = [["host", "Hana", "Who has the report?"], ["person", "유진", "I do"], ["person", "Sora", "I'll read it"], ["bot", "Scout", "Noted"]] as const;
+    for (const [kind, name, text] of said) writeRoomEntry(store, group, { author: { kind, id: kind === "bot" ? bot.id : name, name }, text });
+    store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "Any news?" });
+    store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "Send me the draft", from: { botId: "peer", name: "Career", color: "blue" } });
+    store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "On it" });
+    const route = createThreadRoutes({ dataDir: DATA_DIR, store, cfg: { profile: { name: "Hana" } }, clientMessage: (message: Message) => message } as unknown as Parameters<typeof createThreadRoutes>[0]);
+    const lines = async (threadId: string) => {
+      let body = "";
+      const res = { writeHead: () => {}, end: (text: string) => { body = text; } } as unknown as ServerResponse;
+      await route.exportThread(res, ["", threadId] as RegExpMatchArray, new URL("http://localhost/export"));
+      return [...body.matchAll(/^\*\*(.+):\*\*\n\n(.+)$/gm)].map(([, who, text]) => [who, text]);
+    };
+
+    expect(await lines(group.threadId)).toEqual(said.map(([, name, text]) => [name, text]));
+    expect(await lines(bot.threadId)).toEqual([["Hana", "Any news?"], ["Career", "Send me the draft"], ["Scout", "On it"]]);
   });
 });

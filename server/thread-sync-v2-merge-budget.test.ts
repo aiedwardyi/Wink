@@ -4,7 +4,6 @@ import { expect, it, vi } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { messageDatabase, withMessageTransaction } from "./message-db.ts";
 import { Store, type Message } from "./store.ts";
-import { testBootReads } from "./testing/boot-rows.ts";
 import { createThreadSyncV2Store } from "./thread-sync-v2-store.ts";
 import { ThreadSyncV2, type SyncMutation } from "./thread-sync-v2.ts";
 
@@ -16,7 +15,7 @@ it("yields between merge writes without searching the loaded transcript for each
   const target = { botId: bot.id, botSyncId: "bot" };
   const scope = { threadId, botSyncId: target.botSyncId };
   const sync = createThreadSyncV2Store({
-    store, dataDir: DATA_DIR, bootReads: testBootReads(DATA_DIR), deviceId: "home", folder: () => folder, enabled: () => true,
+    store, dataDir: DATA_DIR, deviceId: "home", folder: () => folder, enabled: () => true,
     target: (id) => id === threadId ? target : null, bots: () => [target], running: () => false,
     project: (message) => message, imported: () => {}, maintenance: () => {},
   })!;

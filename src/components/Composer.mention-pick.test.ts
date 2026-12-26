@@ -8,6 +8,7 @@ import { getRoomHolds, setDraftAttachments } from "@/lib/drafts";
 import { StoreProvider, useStore, type Bot, type Group } from "@/state/store";
 
 import * as usageStats from "@/lib/usage-stats";
+import { roomResponders } from "../../shared/room-routing";
 import { Composer } from "./Composer";
 
 class FakeEventSource {
@@ -142,6 +143,26 @@ it("restores the broadcast pick on a fresh page until its tag is edited", async 
   const next = await import("@/lib/drafts");
   expect(next.getDraft(localStorage, id)).toBe(edited);
   expect(next.mentionPicks(id)).toBeUndefined();
+});
+
+it.each([
+  ["Sam", "Sam Lee", "@Sam Lee has the figures"],
+  ["봄", "봄이", "@봄이 숫자를 봐 줘"],
+])("asks only the picked %s when the words typed after the pick complete %s", async (name, longer, line) => {
+  const members = [member("short", name, "steers", false), member("long", longer, "waits", false)];
+  const ui = await mount(members, idle(members.map((m) => m.id)));
+  const asked = async (text: string) => {
+    await ui.send(text);
+    const { text: sent, mentionIds } = ui.sent().at(-1) as { text: string; mentionIds?: string[] };
+    return roomResponders(sent, members, { kind: "mentions" }, undefined, mentionIds).map((m) => m.id);
+  };
+  await ui.pick(name, `@${name}`);
+  expect(ui.box.value).toBe(`@${name} `);
+  expect(await asked(line)).toEqual(["short"]);
+  await ui.pick(name, `@${name}`);
+  await ui.pick(name, `${line} @${name}`);
+  expect(await asked(`${line} @${name} 1`)).toEqual(["short"]);
+  expect(await asked(line)).toEqual(["long"]);
 });
 
 describe("two bots with one name", () => {

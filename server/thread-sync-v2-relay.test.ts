@@ -684,6 +684,23 @@ describe("a PC that left with updates nobody wrote on", { timeout: 60_000 }, () 
     expect(new Set(all.map(({ rows }) => JSON.stringify(rows.filter((row) => row.kind === "text").map((row) => [row.text, row.reactions?.length ?? 0]).toSorted()))).size).toBe(1);
   });
 
+  it("deletes the chat everywhere, also when the turn whose last words were seen went on or was stopped", async () => {
+    const folder = syncFolder();
+    const { a, b, c } = await meet(folder);
+    const { id: lastWords } = await a.call<Message>("append", { text: "Color?" });
+    const { id } = await a.call<Message>("append", { role: "bot", text: "Blue", patch: { lastWords } });
+    await live(a, b, 0);
+    for (const method of ["create", "delete", "flush"]) await b.call(method);
+    await a.call("patch", { id, patch: { lastWords: undefined } });
+    await a.call("flush");
+    for (let round = 0; round < 2; round++) for (const pc of [a, b, c]) for (const method of ["poll", "flush"]) await pc.call(method);
+    for (const pc of [a, b, c]) {
+      await pc.call("restart");
+      await pc.call("poll");
+      expect(await chats(pc)).not.toContain("thread");
+    }
+  });
+
   it("keeps the changed question on screen everywhere, also when the PC that met both sides settled by itself which one leads", async () => {
     const { a, b, c, fa, fb, fc, asked, reach } = await split();
     await reach(a, fa, fb, B);

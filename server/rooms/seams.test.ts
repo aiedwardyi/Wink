@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { leftFolder } from "../../shared/group-folder.ts";
 import { DATA_DIR } from "../config.ts";
 import { groupPlans } from "../group-steps.ts";
 import { ownChat, serveLinkedFile, serveLinkedFolder } from "../linked-files.ts";
@@ -91,16 +92,19 @@ describe("team rooms on the phone", () => {
     expect(wants(phone, "screen")).toBe(true);
   });
 
-  it("keeps the same manual group order for relay callers", async () => {
+  it("keeps the same manual group order for relay callers, and only this PC's own window holds put-off work back for its list", async () => {
+    const listing = vi.fn((work: Promise<unknown>) => work);
     const deps = (relay: boolean) => ({
-      relay, store, json, traceOpenBots: () => {}, pageSize: () => undefined, OPEN_CHAT_HEADER: "x-open-chat", offscreenLimit: () => 0,
+      relay, store, json, traceOpenBots: () => {}, startupTiming: { listing }, desktopRequest: (_req: unknown, relayed: boolean) => !relayed, pageSize: () => undefined, OPEN_CHAT_HEADER: "x-open-chat", offscreenLimit: () => 0,
       publicBotRecord: (bot: unknown) => bot, messagePage: () => ({}), publicGroupState: (group: GroupRecord) => group,
       computerControl: { snapshot: () => ({ held: false }) }, waitingSends: () => ({}), STREAM_ID: "s", lastSeq: 0,
       createdSections: [], liveTurnSteps: new Map(),
     });
     const run = (relay: boolean) => routeBlock('path === "/api/bots"', deps(relay))({ headers: {} }, {}, "/api/bots", "GET", new URL("http://x/api/bots"));
     expect((await run(true)).body.groups.map((g: GroupRecord) => g.id)).toEqual([hosted.id, plain.id]);
+    expect(listing).not.toHaveBeenCalled();
     expect((await run(false)).body.groups.map((g: GroupRecord) => g.id)).toEqual([hosted.id, plain.id]);
+    expect(listing).toHaveBeenCalledOnce();
   });
 
   it("includes hosted threads in relay search", async () => {
@@ -161,7 +165,7 @@ describe("files linked in a shared group's current chat", () => {
     const serveLink = load("serveLink", {
       ...guards, LINKED_ROUTE: load("LINKED_ROUTE", {}), store: from, json: reply, serveLinkedFile, serveLinkedFolder, ownChat,
       linkedMessages: linkedRows(from), profileSyncSettings: { deviceId: "home" }, joinedRoomThreads: new Set(), threadSyncGate: { enabled: false },
-      messageWriter: () => null, DATA_DIR, botOutputRoots: load("botOutputRoots", { store: from, workspaceDir: () => join(folder, "workspace") }),
+      messageWriter: () => null, DATA_DIR, botOutputRoots: load("botOutputRoots", { store: from, leftFolder, workspaceDir: () => join(folder, "workspace") }),
     });
     const server = createServer((req, res) => {
       serveLink(req, res, new URL(req.url!, "http://x").pathname, { bearerOk: true, who: { from: "app" } });
@@ -262,7 +266,7 @@ describe("hosted thread seams", () => {
 
   it("reports a restored room's missing data on the group", () => {
     const state = load("publicGroupState", {
-      store, viewTaskState, groupPlans, roomReplies: { snapshot: () => [], active: () => [], live: () => [] }, groupClears: () => ({}), groupIsWorking: () => false, queuedRoomBotIds: () => [], wireGroupTask: (task: unknown) => task, hostedRoomView, liveBotChain: () => 0,
+      store, viewTaskState, groupPlans, roomReplies: { snapshot: () => [], active: () => [], live: () => [] }, groupClears: () => ({}), groupIsWorking: () => false, queuedRoomBotIds: () => [], wireGroupTask: (task: unknown) => task, hostedRoomView, visitorsHere: () => undefined, liveBotChain: () => 0,
       roomAskDeps: () => ({ hostName: () => "Edward" }),
       localHelpers: () => [],
       groupDispatchKey: load("groupDispatchKey", { store, lastRoomPersonLine }),

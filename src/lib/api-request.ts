@@ -24,6 +24,7 @@ const reads = new Set<AbortController>();
 
 /** A read from before the page slept may never answer, and a phone page has only six connections. Asking again frees the one it holds. */
 export function askReadsAgain(): void {
+  for (const press of presses.values()) press.lost = true; // nor may a press: made again, it goes out
   for (const read of reads) read.abort();
 }
 
@@ -72,10 +73,30 @@ export function request(path: string, init?: RequestInit, onResponse?: () => voi
   return repeatRead(init, (each) => requestOnce(path, each, onResponse));
 }
 
+interface Press { going: Promise<any>; lost?: true; again?: Promise<any> }
+const presses = new Map<string, Press>();
+
+/** For a button that starts something on the PC: pressed again before the answer, it gets the first press's answer.
+ * One made again over a new link stands for the lost one, whose late failure then says nothing. */
+export function once<T>(press: string, start: () => Promise<T>): Promise<T> {
+  const before = presses.get(press);
+  if (before && !before.lost) return before.going;
+  const mine: Press = {
+    going: start().catch((error) => {
+      if (!mine.again) throw error;
+      return mine.again;
+    }).finally(() => { if (presses.get(press) === mine) presses.delete(press); }),
+  };
+  if (before) before.again = mine.going;
+  presses.set(press, mine);
+  return mine.going;
+}
+
 async function requestOnce(path: string, init?: RequestInit, onResponse?: () => void): Promise<any> {
   const res = await fetchResponse(path, init);
   onResponse?.();
   const body = await responseBody(res);
+  init?.signal?.throwIfAborted(); // an answer cut half way reads as an empty one
   if (!res.ok) {
     if (res.status === 401 && body?.code === SIGNED_OUT) void leaveSignedOut();
     if (body?.code === "INTERNAL_ERROR") throw new Error(t("errors.request"));

@@ -39,6 +39,7 @@ function fakeStore(bots: BotRecord[]): SteerStore & { messages: Message[] } {
     messages,
     bot: (id) => bots.find((b) => b.id === id) ?? null,
     messagesFor: () => messages,
+    row: (_threadId, id) => messages.find((message) => message.id === id),
     appendMessage: (threadId, message) => {
       const full: Message = { id: `m${messages.length + 1}-${threadId}`, at: Date.now(), ...message };
       messages.push(full);
@@ -73,10 +74,16 @@ describe("user stop on queued sends", () => {
     expect(cancelQueuedSends(bot.id)).toEqual([]);
   });
 
+  it("returns a waiting reply with the message it quotes", () => {
+    const { id: queueId } = queueSteeredMessage("quote-bot", "quote-thread", "do the second one", { replyToId: "asked" });
+    expect(cancelQueuedSends("quote-bot")).toEqual([{ threadId: "quote-thread", queueId, text: "do the second one", replyToId: "asked" }]);
+  });
+
   it.each(["Stop", "remove"])("keeps a requeued line only in chat on %s", action => {
     const store = fakeStore([]);
-    const queued = queueSteeredMessage("one", "main", "written");
-    const row = store.appendMessage("main", { role: "user", kind: "text", text: "written", queueId: queued.id, queued: true });
+    const row = store.appendMessage("main", { role: "user", kind: "text", text: "written", queued: true });
+    const queued = queueSteeredMessage("one", "main", "written", { rowId: row.id });
+    row.queueId = queued.id;
     store.patchMessage = (_, id, patch) => id === row.id ? Object.assign(row, patch) : null;
     if (action === "Stop") expect(cancelQueuedSends("one", "main", store)).toEqual([]);
     else expect(cancelSteeredMessage("one", queued.id, store)).toEqual({ cancelled: true });
@@ -88,8 +95,8 @@ describe("user stop on queued sends", () => {
 
   it("keeps a quick ask handed to the queue in chat once", () => {
     const store = fakeStore([]);
-    const queued = queueSteeredMessage("one", "main", "check this");
-    const row = store.appendMessage("main", { role: "user", kind: "text", text: "check this", queueId: queued.id, quick: { state: "handoff" } });
+    const row = store.appendMessage("main", { role: "user", kind: "text", text: "check this", quick: { state: "handoff" } });
+    row.queueId = queueSteeredMessage("one", "main", "check this", { rowId: row.id }).id;
     store.patchMessage = (_, id, patch) => id === row.id ? Object.assign(row, patch) : null;
     expect(cancelQueuedSends("one", "main", store)).toEqual([]);
     expect(row.stopped).toBe(true);
@@ -172,21 +179,23 @@ describe("user stop on queued sends", () => {
 
   it("is what the bot Stop route does before it releases the bot", () => {
     const source = readFileSync(new URL("./bot-chat-routes.ts", import.meta.url), "utf8");
-    const start = source.indexOf("    interrupt: async (");
-    const end = source.indexOf("    resumeTask: async (", start);
-    expect(start).toBeGreaterThan(-1);
-    expect(end).toBeGreaterThan(start);
-    const sections = source.slice(start, end).split("const instance = instanceForBot(bot, stoppedThreadId);");
-    expect(sections).toHaveLength(2);
-    const [routine, turn] = sections;
-    for (const [branch, release] of [
-      [routine!, "await routines!.cancelRun(routineRun.id)"],
-      [turn!, "releaseInterruptedBot("],
-    ] as const) {
-      const cancel = branch.indexOf("const returned = cancelQueuedSends(bot.id, stoppedThreadId, store);");
-      expect(cancel).toBeGreaterThan(-1);
-      expect(branch.indexOf(release)).toBeGreaterThan(cancel);
-      expect(branch).toContain("return json(res, 200, { ok: true, returned });");
+    const section = (from: string, to: string) => {
+      const start = source.indexOf(from);
+      const end = source.indexOf(to, start);
+      expect(start).toBeGreaterThan(-1);
+      expect(end).toBeGreaterThan(start);
+      return source.slice(start, end);
+    };
+    const stop = section("  const stopReply = async (", "  const taskFrame = async ");
+    const cancel = stop.indexOf("const returned = editing ? [] : cancelQueuedSends(bot.id, threadId, store);");
+    expect(cancel).toBeGreaterThan(-1);
+    for (const release of ["await routines!.cancelRun(routineRun.id)", "releaseInterruptedBot("]) {
+      expect(stop.indexOf(release)).toBeGreaterThan(cancel);
+    }
+    expect(stop).toContain(", returned } : { returned };");
+    const route = section("    interrupt: async (", "    resumeTask: async (");
+    for (const call of ["{ routineRun, requireSettled }", "{ requireSettled }"]) {
+      expect(route).toContain(`return json(res, 200, { ok: true, ...await stopReply(bot, stoppedThreadId, ${call}) });`);
     }
   });
 });

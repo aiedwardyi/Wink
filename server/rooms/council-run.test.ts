@@ -9,7 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { councilView, hasSeat } from "../../shared/council.ts";
 import { isHandPickedEngineKind } from "../../shared/model-selection.ts";
 import { answerPrefix } from "../../shared/open-question.ts";
-import { LOCAL_TAG } from "../../shared/room-routing.ts";
+import { fromVisitor, LOCAL_TAG } from "../../shared/room-routing.ts";
 import { DATA_DIR } from "../config.ts";
 import { createBotChatRoutes } from "../bot-chat-routes.ts";
 import { replayUnits } from "../context-compaction.ts";
@@ -37,6 +37,8 @@ import { peopleOnlyRoom } from "./people-only.ts";
 import { councilQuestion, RoomReplies, RoomReply, taggedQuestion, type CouncilRun, type ShortAnswer } from "./question-replies.ts";
 import { hostedSend, hostSend } from "./send.ts";
 import { readVote } from "./verdict.ts";
+import { writeRoomEntry } from "./mirror.ts";
+import { GUESTS_WROTE, guestsHere } from "./visitor-prompt.ts";
 
 const index = readFileSync(join(import.meta.dirname, "..", "index.ts"), "utf8").replace(/\r\n/g, "\n");
 const between = (from: string, to: string) => {
@@ -102,7 +104,7 @@ function room(count = 2, hosted = false) {
         instanceId: bot.name, ...registry.get(bot.modelSelection.instanceId), adapter: { capabilities: {} },
         generateText: bot.modelSelection.instanceId === "glimmer" ? undefined : (prompt: string, opts: { signal?: AbortSignal }) => generate(bot.name, prompt, opts),
       } })),
-      accountReady: () => true, cfg: {}, COUNCIL_LINES, LOCAL_TAG, contextWindowFor: () => 30_000, roomTurnMessages: async (_: unknown, messages: Message[]) => messages,
+      accountReady: () => true, cfg: {}, COUNCIL_LINES, LOCAL_TAG, fromVisitor, guestsHere, contextWindowFor: () => 30_000, roomTurnMessages: async (_: unknown, messages: Message[]) => messages,
       prepareModelContext: async (turn: { messages: Message[]; referenceMessages: Message[] }) => ({ status: "ready", transcript: replayUnits(turn.messages, new Set(), "Sam", turn.referenceMessages, true) }),
       roomPersona: () => [], bulletinLine: noop, lessonsPrompt: () => "", aboutYouPrompt: () => "", supportsWorkspaceFiles: () => false, memoryWords: () => "",
       replayMessageText: (message: { text: string }) => message.text, councilPrompt, shortAnswer, quickTextFor, openVerdict,
@@ -307,6 +309,24 @@ it("gives each of two questions answered at the same moment its own answers in t
   const under = (question: Message) => recentRoomEntries(roomId, 50).filter((entry) => entry.author.kind === "bot" && entry.turnRootId === question.roomEntryId).map((entry) => entry.text);
   expect(under(trip)).toEqual([pick("Bus"), pick("Bus")]);
   expect(under(color)).toEqual([pick("Blue"), pick("Blue")]);
+});
+
+it("leaves a question about a guest's line to the whole turn, and tells a short answer only that guests wrote", async () => {
+  const f = room(2, true);
+  const group = f.group as HostedGroup;
+  const guest = writeRoomEntry(f.store, group, { author: { kind: "person", id: `visitor-${"k".repeat(22)}`, name: "Kim (guest)" }, text: "qorvex", typed: "" }).entry;
+  const prompts: string[] = [];
+  const whole: string[] = [];
+  const answered = async (replyToId?: string) => {
+    const { message } = hostedSend(group, { kind: "host" }, "@Bot0 @Bot1 what do we say?", replyToId, undefined, [], { council: { seats: f.seats } });
+    await f.run(message, f.councilRun(async (_, prompt) => { prompts.push(prompt); return pick("Friday"); }), async (member) => { whole.push(member.bot.name); member.finish(); });
+  };
+  await answered(guest.id);
+  expect([whole.sort(), prompts]).toEqual([["Bot0", "Bot1"], []]);
+  await answered();
+  expect(whole).toHaveLength(2);
+  expect(prompts.filter((prompt) => !reading(prompt)).map((prompt) => prompt.includes(GUESTS_WROTE))).toEqual([true, true]);
+  expect(prompts.join()).not.toMatch(/qorvex|Kim/);
 });
 
 it("starts no bot with a tag in a short answer", async () => {
@@ -532,7 +552,7 @@ it("asks the seats of an open question from an earlier version again, but no bot
 /** startGroupTurn, for a line the person sends. */
 const sending = (f: ReturnType<typeof room>, api: ReturnType<typeof rounds>): ((groupId: string, text: string) => Message) =>
   built(between("function startGroupTurn(", "/** Who the bot is in this group"), "startGroupTurn", {
-    ...api, store: f.store, registry: f.registry, sitsInCouncil: f.sitsInCouncil, groupResponders, councilQuestion, taggedQuestion, peopleOnlyRoom, hostSend,
+    ...api, store: f.store, registry: f.registry, sitsInCouncil: f.sitsInCouncil, groupResponders, councilQuestion, taggedQuestion, fromVisitor, peopleOnlyRoom, hostSend,
     roomSetupPending: () => false, rootForStart: () => null, noteTalked: noop, resumePaneWakes: noop, taskPacketForWrite: () => null, seedTaskResumePacket, persistTaskPacket: noop,
   }).startGroupTurn;
 
@@ -818,7 +838,7 @@ it("tells a turn on a question with a file no more than a turn without a card", 
   const told: boolean[] = [];
   const line = index.split("\n").find((one) => one.includes('voteInstruction : ""'))!.trim().slice("text: ".length, -1);
   await f.run(f.ask('@Bot0 @Bot1 Which logo?\n<attached-file path="logo.txt" />'), f.councilRun(async () => { throw new Error("no short answer expected"); }), async (member) => {
-    const { output } = built("const output = " + line, "output", { accountNote: { text: "" }, topics: "", atWork: "", restNote: undefined, finishedNotice: "", roomPauseNotice: () => "", detailedRepliesEnabled: () => true, cfg: {}, member, voteInstruction: "HOW TO VOTE", sharing: [], text: "" });
+    const { output } = built("const output = " + line, "output", { accountNote: { text: "" }, topics: "", atWork: "", restNote: undefined, guests: { here: "", quote: "" }, finishedNotice: "", roomPauseNotice: () => "", detailedRepliesEnabled: () => true, cfg: {}, member, voteInstruction: "HOW TO VOTE", sharing: [], text: "" });
     told.push(String(output).includes("HOW TO VOTE"));
     answers(member, "Logo");
   });

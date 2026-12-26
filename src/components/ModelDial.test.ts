@@ -438,6 +438,15 @@ describe("ModelDial", () => {
     expect(Array.from(document.querySelectorAll(".dial-odo"), spoken)).toEqual(values);
   });
 
+  it("turns a digit by whole lines, so larger text never shows parts of two", async () => {
+    media();
+    await mount();
+    const sheet = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "ModelDial.css"), "utf8");
+    const odometer = sheet.match(/^\.dial-odo.*/gm)!.join("\n");
+    expect(odometer).toContain(`translateY(calc(var(--d, 0) * -100% / ${document.querySelector(".dial-odo .strip")!.children.length}))`);
+    expect(odometer).not.toMatch(/(?<!line-)height:|line-height: [^;]*[a-z(]/);
+  });
+
   it.each([
     ["en", "/Task"],
     ["ko", "/작업"],

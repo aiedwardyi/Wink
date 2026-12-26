@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { VERIFY_ROUTES, verifyCardStale, type VerifyCardData, type VerifyCounts, type VerifyIssue, type VerifyTile } from "../../shared/live-verify";
 import { request } from "@/lib/api-request";
-import { checkThread, closeShow, followPane, groupTabKind, onTab, parkShow, groupTabThread, showCheck, showFolders, showMap, showMedia, showTerminal, showTimeline, showWorkers, unparkShow, type PaneTool } from "@/lib/show-pane";
+import { checkThread, closeShow, followPane, groupTabKind, onTab, parkShow, groupTabThread, showCheck, showFolders, showMap, showMedia, showTerminal, showTimeline, showWorkers, takeTurn, unparkShow, type PaneTool } from "@/lib/show-pane";
 import type { Message } from "@/state/store";
 import { trackFeature, trackScreen } from "./usage-stats";
 
@@ -21,6 +21,8 @@ export function openVerifyWatch(next: VerifyWatchOpen) {
   trackScreen("watch");
   trackFeature("watch.open");
   open = next;
+  // Its tab can still be the picked one, where showCheck does nothing.
+  takeTurn();
   showCheck(next.threadId);
   emit();
 }
@@ -34,8 +36,10 @@ export function closeVerifyWatch() {
 /** The header's checker button: fronts the Check tab, or shuts the checker from there. */
 export function toggleVerifyWatch(next: VerifyWatchOpen) {
   if (open?.threadId !== next.threadId) openVerifyWatch(next);
-  else if (checkThread() === next.threadId) closeVerifyWatch();
-  else showCheck(next.threadId);
+  else if (checkThread() === next.threadId) {
+    takeTurn();
+    closeVerifyWatch();
+  } else showCheck(next.threadId);
 }
 
 let parked: VerifyWatchOpen | null = null;

@@ -142,7 +142,7 @@ export function watchUiBuild(page: UiBuildPage) {
 }
 
 export const TEXT_FIELD =
-  'textarea, input:not([type]), input[type="text"], input[type="search"], input[type="email"], input[type="url"], input[type="password"], input[type="tel"], input[type="number"], input[type="date"], input[type="time"], input[type="datetime-local"], input[type="month"], input[type="week"], select';
+  'textarea, input:not([type]), input[type="text"], input[type="search"], input[type="email"], input[type="url"], input[type="password"], input[type="tel"], input[type="number"], input[type="date"], input[type="time"], input[type="datetime-local"], input[type="month"], input[type="week"]';
 
 function browserPage(): UiBuildPage {
   return {
@@ -154,7 +154,7 @@ function browserPage(): UiBuildPage {
     },
     typing: () => {
       const active = document.activeElement;
-      return active instanceof HTMLElement && (active.matches(TEXT_FIELD) || active.isContentEditable);
+      return active instanceof HTMLElement && (active.matches(`${TEXT_FIELD}, [role="combobox"], [role="option"]`) || active.isContentEditable);
     },
     visible: () => document.visibilityState === "visible",
     held: reloadHeld,

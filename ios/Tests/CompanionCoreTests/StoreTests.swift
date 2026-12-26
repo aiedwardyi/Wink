@@ -153,6 +153,25 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(state.visibleTranscript(forThread: bot.threadId).map(\.id), ["root", "fork", "tail"])
     }
 
+    func testAnOldSyncNoticeIsNeverShown() throws {
+        var state = try hydrated()
+        let bot = try XCTUnwrap(state.bots.first)
+        let root = message("root")
+        var notice = Message(id: "notice", role: .bot, kind: .activity, at: 2)
+        notice.parentId = root.id
+        notice.tool = ToolActivity(name: "error: This chat also changed on another PC. Both versions were kept.", ok: false)
+        var below = message("below", at: 3)
+        below.parentId = notice.id
+        state.messages[bot.threadId] = [root, notice, below]
+
+        state.apply(.thread(threadId: bot.threadId, activeLeafId: below.id))
+        XCTAssertEqual(state.visibleTranscript(forThread: bot.threadId).map(\.id), ["root", "below"])
+        state.apply(.thread(threadId: bot.threadId, activeLeafId: notice.id))
+        XCTAssertEqual(state.visibleTranscript(forThread: bot.threadId).map(\.id), ["root"])
+        state.messages["room"] = [root, notice]
+        XCTAssertEqual(state.visibleTranscript(forThread: "room").map(\.id), ["root"])
+    }
+
     func testVersionsAreUserMessagesWithTheSameParent() {
         var state = CompanionState()
         let root = message("root")

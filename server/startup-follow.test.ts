@@ -75,7 +75,7 @@ it("sends the whole switch to a connected client after dropping an empty chat", 
   expect(broadcast).toHaveBeenCalledExactlyOnceWith({ kind: "bot", bot: { id, threadId: newer, activeLeafId: line.id, messages: [line] } });
 });
 
-it("keeps a switched chat ready without projecting its history until a live switch", () => {
+it("switches a chat at the start without reading it, and projects its history at a live switch", () => {
   const seed = open();
   const { id, threadId } = seed.createBot({}, { seedMessages: false });
   seed.appendMessage(threadId, { role: "user", kind: "text", text: "older", at: 1 });
@@ -100,7 +100,7 @@ it("keeps a switched chat ready without projecting its history until a live swit
   expect(events).toEqual([{ type: "bot", botId: id, switched: true }]);
   expect(publicBot).not.toHaveBeenCalled();
   expect(broadcast).toHaveBeenCalledExactlyOnceWith({ kind: "bot", bot: { id, threadId: newer } });
-  expect(store.loaded(newer)).toBe(true);
+  expect(store.loaded(newer)).toBe(false);
   expect(store.activeLeaf(newer)).toBe("5998");
   expect(store.row(newer, "2")?.card).toEqual(card);
   for (const other of [threadId, ...skipped, notes.threadId]) expect(store.loaded(other)).toBe(false);

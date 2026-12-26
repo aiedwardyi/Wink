@@ -5,7 +5,7 @@ import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 
 import { MAILBOX_RECEIPT_LIMIT, MAILBOX_RECEIPT_WINDOW_MS, type ReceiptRow } from "./mailbox-receipts.ts";
-import { activePathIdsOn, buildOptionalIndexes, fillRowLists, fillWorkerSteps, missingIndexes, notesBackOn, quickAsksOn, readUnfilledSteps, ROW_LISTS, saveJumps, storedHeadOn, storedPathOn, unfilledRows, unfilledStepChats, unreadJumpsOn, type ChatJumps } from "./message-db.ts";
+import { activePathIdsOn, buildOptionalIndexes, fillWorkerSteps, missingIndexes, notesBackOn, quickAsksOn, readUnfilledSteps, saveJumps, storedHeadOn, unfilledStepChats, unreadJumpsOn, type ChatJumps } from "./message-db.ts";
 import { bootPaneWakes, endsNoteWindow, isWakeNote, type PaneWakeChat } from "./pane-wake.ts";
 import type { Message } from "./store.ts";
 import { reportNotes } from "./unlanded.ts";
@@ -15,22 +15,16 @@ export interface BootReadInput {
   now: number;
   /** Open chats plus the threads of asks still running at the last shutdown. */
   askThreads: string[];
-  /** thread-sync-v2-cutover.json's cutoverAt, or null before a cutover. */
-  cutoverAt: number | null;
-  /** The tool names of a v1 notice and of any conflict notice. */
-  notices: { migration: string; conflict: string[] };
   /** Chats whose orbit-msg reports the unlanded header reads after paint. */
   reportThreads: string[];
+  /** Every room and its tasks. */
+  roomThreads: string[];
   /** Chats that track pane note delivery, and this device's id that marks a local note. */
   paneWakes: { chats: PaneWakeChat[]; deviceId: string };
 }
 
 export interface BootRows {
   receipts: ReceiptRow[];
-  /** Saved sync tasks with a sync_v2_notices row and no sync_v2_cleaned row: their v1 notices written since the cutover and never synced. */
-  migration: Array<{ threadId: string; ids: string[] }>;
-  /** Eligible saved tasks whose latest conflict change is not their sync_v2_notices memo: conflict notices on their active path. */
-  conflicts: Array<{ threadId: string; notices: string[] }>;
   asks: Array<{ threadId: string; id: string; at: number }>;
   peerCards: Array<{ threadId: string; id: string }>;
   handed: Array<{ threadId: string; id: string; turnId?: string }>;
@@ -38,14 +32,30 @@ export interface BootRows {
   reports: Array<{ threadId: string; notes: Message[] }>;
   /** Chats with stored local pane notes never delivered, in bot order. */
   paneWakes: Array<{ botId: string; threadId: string }>;
+  /** Bots with a helper's note in a room that no turn took. */
+  roomWakes: Array<{ botId: string; threadId: string }>;
 }
 
-const EMPTY: BootRows = { receipts: [], migration: [], conflicts: [], asks: [], peerCards: [], handed: [], reports: [], paneWakes: [] };
+const EMPTY: BootRows = { receipts: [], asks: [], peerCards: [], handed: [], reports: [], paneWakes: [], roomWakes: [] };
 const TAIL_STEP_LIMIT = 64;
 const INDEX_READ_ROWS = 1_000;
 
 const isLocalWake = (message: Message, deviceId: string) =>
   !message.quiet && isWakeNote(message) && Boolean(message.text?.trim()) && message.origin === deviceId;
+
+/** Replies in the hand of a turn of this PC, from their index. */
+export function handedOn(db: DatabaseSync): BootRows["handed"] {
+  const synced = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('sync_v2_frontier', 'sync_v2_identity')").all().length === 2;
+  // The handoff changes the row's content origin, which survives a later reparent by another PC.
+  const localHandoff = synced ? `AND NOT EXISTS (
+    SELECT 1 FROM sync_v2_frontier f WHERE f.thread = m.thread_id AND f.kind = 'row' AND f.row_id = m.id
+      AND json_extract(f.json, '$.value.comm.read.turnId') = json_extract(m.json, '$.comm.read.turnId')
+      AND json_extract(f.json, '$.origin') <> (SELECT device FROM sync_v2_identity WHERE id = 1)
+  )` : "";
+  return db.prepare(`SELECT thread_id AS threadId, id, json_extract(json, '$.comm.read.turnId') AS turnId
+    FROM messages m WHERE json_extract(json, '$.comm.read.state') = 'handed' ${localHandoff}`).all()
+    .map(({ threadId, id, turnId }) => ({ threadId: String(threadId), id: String(id), ...(turnId != null && { turnId: String(turnId) }) }));
+}
 
 /** Runs in boot-reads-worker.ts on its own read-only handle; never call it on the thread that serves the app. */
 export function findBootRows(input: BootReadInput): BootRows {
@@ -63,50 +73,17 @@ export function findBootRows(input: BootReadInput): BootRows {
     const receipts = db.prepare("SELECT json_extract(json, '$.mailbox.key') AS key, id, at FROM messages WHERE kind = 'note' AND at >= ? AND json_type(json, '$.mailbox.key') = 'text' ORDER BY at DESC LIMIT ?")
       .all(input.now - MAILBOX_RECEIPT_WINDOW_MS, MAILBOX_RECEIPT_LIMIT) as ReceiptRow[];
 
-    const synced = tables.has("sync_v2_store") && tables.has("sync_v2_notices") && tables.has("sync_v2_changes") && tables.has("sync_v2_snapshot");
-    // SAFETY: Both task queries select sync_v2_store's text threadId.
-    const migration = synced && input.cutoverAt !== null
-      ? (db.prepare(`SELECT s.threadId FROM sync_v2_store s JOIN sync_v2_notices n ON n.thread = s.threadId${tables.has("sync_v2_cleaned") ? " WHERE NOT EXISTS (SELECT 1 FROM sync_v2_cleaned c WHERE c.thread = s.threadId)" : ""}`).all() as Array<{ threadId: string }>).map(({ threadId }) => ({
-        threadId,
-        // SAFETY: The query selects the message table's typed id.
-        ids: (db.prepare(`SELECT id FROM messages m WHERE thread_id = ? AND at >= ? AND kind = 'activity'
-          AND json_extract(json, '$.tool.name') = ?
-          AND NOT EXISTS (SELECT 1 FROM sync_v2_snapshot s WHERE s.thread = m.thread_id AND s.row_id = m.id)`)
-          .all(threadId, input.cutoverAt, input.notices.migration) as Array<{ id: string }>).map((row) => row.id),
-      }))
-      : [];
-    const conflictNames = JSON.stringify(input.notices.conflict);
-    const conflicts = synced
-      ? (db.prepare(`SELECT s.threadId FROM sync_v2_store s WHERE s.eligible = 1 AND EXISTS (
-          SELECT 1 FROM sync_v2_changes c WHERE c.thread = s.threadId AND c.conflict = 1 AND c.cursor <= s.cursor)
-        AND NOT EXISTS (SELECT 1 FROM sync_v2_notices n WHERE n.thread = s.threadId AND n.cursor = (SELECT MAX(c.cursor) FROM sync_v2_changes c
-          WHERE c.thread = s.threadId AND c.conflict = 1 AND c.cursor <= s.cursor))`).all() as Array<{ threadId: string }>).map(({ threadId }) => {
-        // SAFETY: active_leaf_id is TEXT or NULL.
-        const leaf = (db.prepare("SELECT active_leaf_id AS leaf FROM thread_state WHERE thread_id = ?").get(threadId) as { leaf: string | null } | undefined)?.leaf;
-        if (!leaf) return { threadId, notices: [] };
-        // SAFETY: The query selects the message table's typed id.
-        const found = (db.prepare("SELECT id FROM messages WHERE thread_id = ? AND kind = 'activity' AND json_extract(json, '$.tool.name') IN (SELECT value FROM json_each(?))")
-          .all(threadId, conflictNames) as Array<{ id: string }>).map((row) => row.id);
-        if (!found.length) return { threadId, notices: [] };
-        const path = storedPathOn(db, threadId, leaf);
-        return { threadId, notices: found.filter((id) => path.has(id)).slice(0, 16) };
-      })
-      : [];
-
     const asks = input.askThreads.flatMap((threadId) => quickAsksOn(db, threadId).map((row) => ({ threadId, ...row })));
     // SAFETY: Both queries select the message table's typed thread id and id.
     const peerCards = db.prepare(`SELECT thread_id AS threadId, id FROM messages WHERE kind = 'options'
       AND json_extract(json, '$.card.requestId') IS NOT NULL AND json_extract(json, '$.card.tool') IN ('ask_bot', 'delegate_bot')`).all() as BootRows["peerCards"];
-    // The handoff changes the row's content origin, which survives a later reparent by another PC.
-    const localHandoff = tables.has("sync_v2_frontier") && tables.has("sync_v2_identity") ? `AND NOT EXISTS (
-      SELECT 1 FROM sync_v2_frontier f WHERE f.thread = m.thread_id AND f.kind = 'row' AND f.row_id = m.id
-        AND json_extract(f.json, '$.value.comm.read.turnId') = json_extract(m.json, '$.comm.read.turnId')
-        AND json_extract(f.json, '$.origin') <> (SELECT device FROM sync_v2_identity WHERE id = 1)
-    )` : "";
-    const handed = db.prepare(`SELECT thread_id AS threadId, id, json_extract(json, '$.comm.read.turnId') AS turnId
-      FROM messages m WHERE json_extract(json, '$.comm.read.state') = 'handed' ${localHandoff}`).all()
-      .map(({ threadId, id, turnId }) => ({ threadId: String(threadId), id: String(id), ...(turnId != null && { turnId: String(turnId) }) }));
     const reports = input.reportThreads.map((threadId) => ({ threadId, notes: [...reportNotes(notesBackOn(db, threadId))] }));
+
+    // SAFETY: Selects a bot id checked to be text and the message table's typed thread id.
+    const roomWakes = db.prepare(`SELECT DISTINCT json_extract(json, '$.roomWorker.botId') AS botId, thread_id AS threadId FROM messages
+      WHERE thread_id IN (SELECT value FROM json_each(?)) AND kind = 'note'
+      AND json_type(json, '$.roomWorker.botId') = 'text' AND json_extract(json, '$.roomWorker.delivered') IS NULL`)
+      .all(JSON.stringify(input.roomThreads)) as BootRows["roomWakes"];
 
     const wakeNoteStmt = db.prepare("SELECT id, json FROM messages WHERE thread_id = ? AND kind = 'note'");
     const wakeReplyStmt = db.prepare(
@@ -218,13 +195,13 @@ export function findBootRows(input: BootReadInput): BootRows {
     };
     const paneWakes = wakeChats.flatMap((chat) => bootPaneWakes([chat], () => tailBack(chat), input.paneWakes.deviceId));
 
-    return { receipts, migration, conflicts, asks, peerCards, handed, reports, paneWakes };
+    return { receipts, asks, peerCards, handed: handedOn(db), reports, paneWakes, roomWakes };
   } finally {
     db.close();
   }
 }
 
-/** Reads what building the missing indexes, copying the worker steps and noting the older rows will read, so the thread that serves the app finds it in the system's cache; false when neither is due. */
+/** Reads what building the missing indexes and copying the worker steps will read, so the thread that serves the app finds it in the system's cache; false when neither is due. */
 export function readForMissingIndexes(dataDir: string): boolean {
   const file = join(dataDir, "messages.db");
   if (!existsSync(file)) return false;
@@ -232,11 +209,9 @@ export function readForMissingIndexes(dataDir: string): boolean {
   try {
     const missing = missingIndexes(db);
     const unfilled = unfilledStepChats(db);
-    const wanted = missing.map(({ where }) => where);
-    for (const list of ["sent_lines", "ask_rows"] as const) if (unfilledRows(db, list)) wanted.push(ROW_LISTS[list].where);
-    if (!wanted.length && !unfilled.length) return false;
+    if (!missing.length && !unfilled.length) return false;
     // short statements: the app cannot quit while one runs
-    const reads = wanted.map((where) => db.prepare(`SELECT COUNT(*) FROM messages NOT INDEXED WHERE rowid > ? AND rowid <= ? AND ${where}`));
+    const reads = missing.map(({ where }) => db.prepare(`SELECT COUNT(*) FROM messages NOT INDEXED WHERE rowid > ? AND rowid <= ? AND ${where}`));
     const last = Number(db.prepare("SELECT MAX(rowid) AS last FROM messages").get()!.last);
     for (let from = 0; from < last; from += INDEX_READ_ROWS) for (const read of reads) read.get(from, from + INDEX_READ_ROWS);
     for (const threadId of unfilled) readUnfilledSteps(db, threadId);
@@ -293,7 +268,7 @@ function runWorker(input: BootReadInput): Promise<void> {
       if (!reply.rows) console.warn("boot reads failed; this run recovers no boot rows", reply.error);
       settle(reply.rows ?? EMPTY);
       // The worker sends a second message only when there is a fill to finish.
-      worker.once("message", ({ jumps }: { jumps: ChatJumps[] }) => resolve(buildOptionalIndexes().then(fillWorkerSteps).then(() => saveJumps(jumps)).then(fillRowLists)));
+      worker.once("message", ({ jumps }: { jumps: ChatJumps[] }) => resolve(buildOptionalIndexes().then(fillWorkerSteps).then(() => saveJumps(jumps))));
     });
     worker.once("error", reject);
     worker.once("exit", () => answered ? resolve() : reject(new Error("the boot reads stopped before they finished")));

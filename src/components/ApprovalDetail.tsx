@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 import { cn } from "@/lib/cn";
 import { activeLocale, localeTag, t } from "@/lib/i18n";
+import { routineCardText } from "@/lib/routine-card";
 import { markCut } from "@/lib/scroll-cut";
 import type { OptionCardData } from "@/state/store";
 import { countBlanks, LONG_BLANK } from "../../shared/blank-runs";
@@ -26,6 +27,7 @@ export function ApprovalDetail({ card, label, className }: { card: OptionCardDat
   const box = useRef<HTMLPreElement>(null);
   const whole = card.full !== undefined;
   const cut = card.fullCut;
+  const line = routineCardText(card, activeLocale(), t);
   const operation = card.routineRequest?.operation;
   const schedule = operation?.action === "create" ? operation.routine.schedule : operation?.action === "update" ? operation.changes.schedule : undefined;
   useLayoutEffect(() => {
@@ -44,7 +46,7 @@ export function ApprovalDetail({ card, label, className }: { card: OptionCardDat
       onScroll={whole ? (event) => markCut(event.currentTarget) : undefined}
       className={cn(className, "data-[cut]:[mask-image:linear-gradient(to_bottom,black_calc(100%-2.5rem),transparent)]")}
     >
-      {card.full === undefined ? card.subtitle : namedBlanks(card.full.slice(0, cut?.at ?? 0))}
+      {card.full === undefined ? line : namedBlanks(card.full.slice(0, cut?.at ?? 0))}
       {card.fullHidden ? (
         <span data-hidden-chars="" className="my-2 block select-none border-y border-warning/40 py-1 text-warning">
           {t("approval.charsHidden", { count: amount(card.fullHidden) })}

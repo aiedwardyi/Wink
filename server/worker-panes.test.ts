@@ -1,30 +1,39 @@
 import { readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { describe, expect, it, vi } from "vitest";
 
-import { hasAccountSelectorAssignment, readWorkerCommand } from "../electron/worker-selector.mjs";
+import { createTerminalHost } from "../electron/terminal-host.mjs";
 import { terminalPaneCountsGrant } from "./terminal-grant.ts";
 import * as panes from "./worker-panes.ts";
 
 const ACCESS = { url: "http://127.0.0.1:52150", token: "bridge-secret" };
 const RUN = { botId: "bot-1", paneId: "pane", label: "builder", engine: "claude", accountId: "claude.fixture", accountGeneration: 3, state: "busy" };
 
-it("checks engine starts from an idle shell without intercepting running command input", async () => {
-  const source = readFileSync(new URL("../electron/terminal-host.mjs", import.meta.url), "utf8").replace(/\r\n/g, "\n");
-  const start = source.indexOf("      if (!person && workerLaunch", source.indexOf("    sendBot(botId,"));
-  const body = source.slice(start, source.indexOf("\n    },", start));
+it.each([{ text: "ok\r" }, { text: "ok", enter: true }])("checks engine starts from an idle shell without intercepting running command input: %j", async (input) => {
   const workerLaunch = vi.fn(async () => { throw new Error("updating"); });
-  const write = vi.fn();
-  const session = { worker: false, shellExecuting: false, commandInput: "gr" };
-  const send = new Function("person", "workerLaunch", "workerAccountsEnabled", "botId", "input", "session", "terminalEnvironment", "env", "botWrite", "snapshot",
-    "readWorkerCommand", "windows", "hasAccountSelectorAssignment", body);
-  const run = async () => send(false, workerLaunch, false, "bot", { text: "ok\r" }, session, () => ({}), {}, write, () => ({}),
-    readWorkerCommand, true, hasAccountSelectorAssignment);
-  await expect(run()).rejects.toThrow("updating");
-  expect(write).not.toHaveBeenCalled();
-  session.shellExecuting = true;
-  await run();
-  expect(workerLaunch).toHaveBeenCalledOnce();
-  expect(write).toHaveBeenCalledWith(session, "ok\r");
+  const writes: string[] = [];
+  let output = (_data: string) => {};
+  const host = createTerminalHost({
+    authorize() {}, owner: () => ({ id: 1, isDestroyed: () => false, send() {} }), resolveCwd: async () => tmpdir(),
+    workerLaunch, workerAccountsEnabled: false, setPriority() {}, freeMemory: () => 1024 ** 4,
+    loadPty: () => ({ spawn: () => ({
+      onData(handler?: (data: string) => void) { if (handler) output = handler; },
+      onExit() {}, write(data: string) { writes.push(data); if (data === "ok") output(data); }, resize() {}, kill() {},
+    }) }),
+  });
+  try {
+    const { sessionId, generation } = await host.openForBot("bot", { label: "Shell" });
+    const send = async (sent: { text: string; enter?: boolean }) => host.sendBot("bot", { sessionId, generation, ...sent });
+    await send({ text: "gr" });
+    await expect(send(input)).rejects.toThrow("updating");
+    expect(writes).toEqual(["gr"]);
+    output(`\x1b]133;C;${sessionId};\x07`);
+    await send(input);
+    expect(workerLaunch).toHaveBeenCalledOnce();
+    expect(writes.join("")).toBe("grok\r");
+  } finally {
+    await host.dispose();
+  }
 });
 
 it("counts local openings and active panes without blocking on remote engines", () => {

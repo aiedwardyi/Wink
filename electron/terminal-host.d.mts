@@ -17,9 +17,9 @@ export interface TerminalHost {
   ): Promise<{ sessionId: string; generation: number; hold?: string; line?: string }>;
   sendBot(
     botId: string,
-    input: { sessionId: string; generation: number; text: string; threadId?: string },
-    options?: { person?: boolean; typed?: boolean },
-  ): Promise<{ sessionId: string; generation: number }>;
+    input: { sessionId: string; generation: number; text: string; enter?: boolean; paste?: boolean; threadId?: string },
+    options?: { person?: boolean; typed?: boolean; gone?: () => boolean },
+  ): Promise<{ sessionId: string; generation: number; undrawn?: boolean; untilEnter?: number }>;
   livePanesForAccount(accountId: string, engine?: string): { count: number; unknown: number; generations: Record<string, number> };
   liveAccountRuns(filter?: { botId?: string; engine?: string }): TerminalHostRun[];
   dispose(): Promise<void>;

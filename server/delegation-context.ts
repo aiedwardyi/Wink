@@ -1,5 +1,5 @@
 import { pathRows, rowKind } from "../shared/path-rows.ts";
-import { findDelegationReceipt } from "./delegation-ledger.ts";
+import { findDelegationReceipt, toldReceipts } from "./delegation-ledger.ts";
 import { terminalMailState, type MailState } from "./mail-types.ts";
 import { redactSecretsInText } from "./redact.ts";
 import type { Message } from "./store.ts";
@@ -7,14 +7,14 @@ import type { Message } from "./store.ts";
 export const delegationGist = (text = "") => redactSecretsInText(text).split(/\r\n?|\n/)[0]!.slice(0, 100);
 
 function taskContext(id: string, peer?: string, reply?: Message, state?: MailState): string {
-  const receipt = findDelegationReceipt(id);
+  const receipt = toldReceipts().find((row) => row.id === id);
   peer ??= receipt?.toBotName ?? reply?.comm?.withName;
   state = receipt?.state ?? state ?? reply?.comm?.state;
   const gist = state && terminalMailState(state) ? delegationGist(reply?.text ?? receipt?.result) : "";
   return `task ${id.slice(0, 8)}${peer ? ` -> @${peer}` : ""}${gist ? `: ${JSON.stringify(gist)}` : ""}`;
 }
 
-const isTaskReply = rowKind((row: Message) => Boolean(row.comm?.taskId && row.comm.peer === "reply"));
+export const isTaskReply = rowKind((row: Message) => Boolean(row.comm?.taskId && row.comm.peer === "reply"));
 
 export function delegationContext(messages: Message[], referenceMessages: Message[]): Map<string, string> {
   const details = new Map<string, string>();

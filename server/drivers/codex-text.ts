@@ -53,7 +53,7 @@ interface TextSpec { saved: string; model: string; modelProvider: string | null;
 /** An app-server with its thread already open, waiting for its one prompt. */
 function openTextHost(cli: string, env: Record<string, string | undefined>, home: string, cwd: string, spec: TextSpec, account?: AccountContext) {
   const catalogDir = textCatalog(env, spec.model, cwd, account);
-  const served: { model?: string; userAgent?: string } = {};
+  const served: { model?: string; userAgent?: string; visible?: number } = {};
   let resolve!: (text: string) => void;
   let reject!: (error: Error) => void;
   const answer = new Promise<string>((ok, no) => { resolve = ok; reject = no; });
@@ -122,6 +122,11 @@ function openTextHost(cli: string, env: Record<string, string | undefined>, home
         continue;
       }
       const params = msg.params ?? {};
+      if (msg.method === "thread/tokenUsage/updated") {
+        const last = params.tokenUsage?.last;
+        const visible = last?.outputTokens - (last?.reasoningOutputTokens ?? 0);
+        if (Number.isSafeInteger(visible) && visible > 0) served.visible = (served.visible ?? 0) + visible;
+      }
       if (msg.method === "model/rerouted") served.model = z.string().safeParse(params.toModel).data ?? served.model;
       if (msg.method === "error" && !params.willRetry) {
         const message = params.message ?? params.error?.message;
@@ -187,7 +192,8 @@ export function createCodexText(
     return { env, home, cwd };
   };
 
-  const generateText: NonNullable<ProviderInstance["generateText"]> = async (prompt, opts) => {
+  type TextOptions = Parameters<NonNullable<ProviderInstance["generateText"]>>[1];
+  const generateText = async (prompt: string, opts?: TextOptions & { jobLine?: true }): Promise<string> => {
     if (disposed) throw new Error("Codex text helper disposed");
     const controller = new AbortController();
     controllers.add(controller);
@@ -220,6 +226,7 @@ export function createCodexText(
       const result = await host.answer.finally(() => waiting?.release());
       astra?.succeeded(served.model ?? selection.model!);
       opts?.onModel?.(served.model ?? selection.model!);
+      if (opts?.jobLine && (host.served.model !== CODEX_ASTRA.id || !host.served.visible || host.served.visible > 60)) return "";
       return result;
     } catch (error) {
       const remaining = deadline - Date.now();

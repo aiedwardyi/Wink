@@ -5,7 +5,7 @@ import { takenBack } from "../shared/open-question.ts";
 import { maskSecretValues, withoutBlocks, type NoteGenerator } from "./memory-pass.ts";
 import { pickText, toldMark } from "./note-rest.ts";
 import type { RestItem } from "./note-rest-plan.ts";
-import { itemKey } from "./note-use.ts";
+import { askedLine, itemKey } from "./note-use.ts";
 import { currentPicks, KEY_MAX } from "./picks.ts";
 import type { Message } from "./store.ts";
 
@@ -34,8 +34,8 @@ export interface RestBack {
   forgetThread(threadId: string): void;
   forgetBot(botId: string): void;
   restore(botId: string): void;
-  /** Call once a message the user typed is on its way. */
-  look(botId: string, threadId: string, chat: readonly Message[], messageId: string): void;
+  /** Call once a message the user typed is on its way. told: the marks of the choices the search told with it. */
+  look(botId: string, threadId: string, chat: readonly Message[], messageId: string, told: readonly string[]): void;
   /** What came back and the chat has not seen yet, for the message about to go. session: the one it resumes, with the marks `settled` gave for it. */
   opens(botId: string, threadId: string, session?: { system: string; told: readonly string[] }, view?: "owner" | "group" | "none"): RestNote | undefined;
   /** What a look found while the turn runs. */
@@ -55,7 +55,7 @@ const USER_CHARS = 600;
 const REPLY_CHARS = 500;
 const LAST_REPLY_CHARS = 1_500;
 const TYPED_CHARS = 2_000;
-const CHAT_ROWS = 5;
+export const CHAT_ROWS = 5;
 const PROMPT_TAGS = /<\/?(?:notes|chat|message)\b[^>]*>/gi;
 
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
@@ -66,7 +66,7 @@ export function chatLines(chat: readonly Message[], end = chat.length): string[]
   const rows: Array<{ who: "U" | "A" | "O"; text: string }> = [];
   for (let at = end - 1; at >= 0 && rows.length < CHAT_ROWS; at--) {
     const row = chat[at]!;
-    if (row.kind === "options" && row.card) rows.unshift({ who: "A", text: `asks: ${row.card.title}` });
+    if (row.kind === "options" && row.card) rows.unshift({ who: "A", text: askedLine(row.card) });
     if (row.kind !== "text" || !row.text || takenBack(row)) continue;
     if (row.role === "user") rows.unshift({ who: row.from ? "O" : "U", text: withoutBlocks(row.text) });
     else if (!row.replyTurnId || at + 1 === end || chat[at + 1]!.replyTurnId !== row.replyTurnId) rows.unshift({ who: "A", text: row.text });
@@ -119,13 +119,14 @@ export function parseBack<T>(output: string, items: readonly T[]): { sure: T[]; 
 }
 
 export function createRestBack(deps: RestBackDeps): RestBack {
-  const chats = new Map<string, { found: Map<string, RestItem>; given: Set<string>; told: ReadonlySet<string>; turn: Map<string, () => void> }>();
+  // told: the marks its session holds; turn: those of this turn; searched: those the search told, which a look can still take off the list
+  const chats = new Map<string, { found: Map<string, RestItem>; given: Set<string>; told: Set<string>; searched: Set<string>; turn: Map<string, () => void> }>();
   const owed = new Map<string, { threadId: string; run(): void }>();
   const off = new Map<string, Map<string, RestItem>>();
   const running = new Map<Promise<void>, { botId: string; controller: AbortController }>();
   const chatOf = (botId: string, threadId: string) => {
     const key = `${botId} ${threadId}`;
-    if (!chats.has(key)) chats.set(key, { found: new Map(), given: new Set(), told: new Set(), turn: new Map() });
+    if (!chats.has(key)) chats.set(key, { found: new Map(), given: new Set(), told: new Set(), searched: new Set(), turn: new Map() });
     return chats.get(key)!;
   };
 
@@ -148,28 +149,31 @@ export function createRestBack(deps: RestBackDeps): RestBack {
     });
   }, []) : [];
 
-  const noteOf = ({ found, given, turn }: ReturnType<typeof chatOf>, shown: ReturnType<typeof worded>): RestNote | undefined => shown.length ? {
-    text: [REST_HEADER, ...shown.map(({ text }) => `- ${text.replace(/^[-*+]\s+/, "").replace(/[\r\n]+/g, " ")}`)].join("\n"),
-    marks: shown.map(({ mark }) => mark),
-    given() {
-      const marks = shown.map((note) => {
-        const key = itemKey(note.item);
-        const waited = found.delete(key);
-        given.add(key);
-        turn.set(note.mark, () => {
-          given.delete(key);
-          if (waited) found.set(key, note.item);
+  const noteOf = ({ found, given, told, turn }: ReturnType<typeof chatOf>, notes: ReturnType<typeof worded>): RestNote | undefined => {
+    const shown = notes.filter(({ mark }) => !told.has(mark) && !turn.has(mark));
+    return shown.length ? {
+      text: [REST_HEADER, ...shown.map(({ text }) => `- ${text.replace(/^[-*+]\s+/, "").replace(/[\r\n]+/g, " ")}`)].join("\n"),
+      marks: shown.map(({ mark }) => mark),
+      given() {
+        const marks = shown.map((note) => {
+          const key = itemKey(note.item);
+          const waited = found.delete(key);
+          given.add(key);
+          turn.set(note.mark, () => {
+            given.delete(key);
+            if (waited) found.set(key, note.item);
+          });
+          return note.mark;
         });
-        return note.mark;
-      });
-      return () => {
-        for (const mark of marks) {
-          turn.get(mark)?.();
-          turn.delete(mark);
-        }
-      };
-    },
-  } : undefined;
+        return () => {
+          for (const mark of marks) {
+            turn.get(mark)?.();
+            turn.delete(mark);
+          }
+        };
+      },
+    } : undefined;
+  };
 
   const takeOff = (botId: string) => {
     const items = off.get(botId);
@@ -186,11 +190,11 @@ export function createRestBack(deps: RestBackDeps): RestBack {
 
   const ask = async (botId: string, threadId: string, before: readonly string[], typed: string, signal: AbortSignal) => {
     if (!deps.enabled(botId)) return;
-    const { found, given, told } = chatOf(botId, threadId);
+    const { found, given, told, searched } = chatOf(botId, threadId);
     const items = deps.resting(botId).filter((item) => !found.has(itemKey(item)) && !given.has(itemKey(item)));
     const generate = items.length ? deps.generate(botId) : null;
     if (!generate) return;
-    const shown = worded(botId, items).filter(({ mark }) => !told.has(mark));
+    const shown = worded(botId, items).filter(({ mark }) => !told.has(mark) || searched.has(mark));
     if (!shown.length) return;
     const answer = parseBack(await generate(backPrompt(shown, before, typed), signal), shown);
     if (!answer || signal.aborted || chats.get(`${botId} ${threadId}`)?.found !== found) return;
@@ -224,7 +228,12 @@ export function createRestBack(deps: RestBackDeps): RestBack {
       owed.delete(botId);
       off.delete(botId);
     },
-    look(botId, threadId, chat, messageId) {
+    look(botId, threadId, chat, messageId, told) {
+      const { searched, turn } = chatOf(botId, threadId);
+      for (const mark of told) {
+        searched.add(mark);
+        if (!turn.has(mark)) turn.set(mark, () => {});
+      }
       if (!deps.enabled(botId)) return restore(botId);
       const at = chat.findLastIndex(({ id }) => id === messageId);
       const typed = chat[at]?.text;
@@ -237,13 +246,16 @@ export function createRestBack(deps: RestBackDeps): RestBack {
     opens(botId, threadId, session, view = "owner") {
       const chat = chatOf(botId, threadId);
       chat.turn.clear();
-      if (!session) chat.given.clear();
+      if (!session) {
+        chat.given.clear();
+        for (const { item, mark } of worded(botId, [...chat.found.values()])) if (chat.told.has(mark)) chat.found.delete(itemKey(item));
+      }
       chat.told = new Set(session?.told);
       const loaded = view !== "none" && (session || chat.found.size)
         ? attempt(() => deps.returned(botId, session?.system ?? "", view === "owner"), [])
         : [];
       if (!session) for (const item of loaded) chat.found.delete(itemKey(item));
-      const returned = session ? worded(botId, loaded).filter(({ mark }) => !chat.told.has(mark)) : [];
+      const returned = session ? worded(botId, loaded) : [];
       return noteOf(chat, [...new Map([...worded(botId, [...chat.found.values()]), ...returned].map((note) => [itemKey(note.item), note])).values()]);
     },
     waiting(botId, threadId) {
@@ -252,12 +264,13 @@ export function createRestBack(deps: RestBackDeps): RestBack {
       return noteOf(chat, worded(botId, [...chat.found.values()]));
     },
     settled(botId, threadId, took) {
-      const turn = chats.get(`${botId} ${threadId}`)?.turn;
-      if (!turn) return [];
-      const marks = [...turn.keys()];
-      if (!took) for (const undo of turn.values()) undo();
-      turn.clear();
-      return took ? marks : [];
+      const chat = chats.get(`${botId} ${threadId}`);
+      if (!chat) return [];
+      const marks = took ? [...chat.turn.keys()] : [];
+      if (!took) for (const undo of chat.turn.values()) undo();
+      for (const mark of marks) chat.told.add(mark);
+      chat.turn.clear();
+      return marks;
     },
     onTurn(botId) {
       for (const look of running.values()) if (look.botId === botId) look.controller.abort();

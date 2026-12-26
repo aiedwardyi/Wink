@@ -19,6 +19,61 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
+it("distinguishes an offline sign-in from a rejected code", async () => {
+  const reasons = [];
+  for (const reason of ["Network error: getaddrinfo ENOTFOUND", "Invalid authorization code"]) {
+    const { manager, dir } = fixture();
+    const script = join(dir, "refused.cjs");
+    writeFileSync(script, `process.stderr.write(${JSON.stringify(reason)}, () => process.exit(1));`);
+    await manager.start("added", `"${process.execPath}" "${script}"`, ["auth", "login"], {}, [], { ...ME, scope: "claudeAgent", paste: true });
+    await manager.wait("added");
+    expect(manager.state("added")).toBe("failed");
+    reasons.push(manager.capture("added").error);
+  }
+  expect(reasons[0]).not.toBe(reasons[1]);
+});
+
+it.each([
+  // the last words of the installed programs
+  ["claudeAgent", "Login failed: Authentication failed: Invalid authorization code", "code_refused"],
+  ["claudeAgent", "Login failed: Token exchange failed (400): Bad Request", "code_refused"],
+  ["antigravityAgent", 'Error: failed to exchange authorization code for token: oauth2: "invalid_grant" "Malformed auth code."', "code_refused"],
+  ["claudeAgent", "Login failed: Unable to connect. Is the computer able to access the url?", "unreachable"],
+  ["claudeAgent", "Login failed: connect ECONNREFUSED 127.0.0.1:443", "unreachable"],
+  ["codex", "Error logging in: error sending request for url (https://auth.openai.com/oauth/token)", "unreachable"],
+  ["grokAgent", "Error: error sending request for url (https://auth.x.ai/oauth2/device/code)", "unreachable"],
+  ["museAgent", "login failed: error sending request for url (https://muse.example.test/device)", "unreachable"],
+  ["antigravityAgent", 'Error: failed to exchange authorization code for token: Post "https://oauth2.googleapis.com/token": dial tcp: lookup oauth2.googleapis.com: no such host', "unreachable"],
+  ["claudeAgent", "Login failed: Token exchange failed (429): Too Many Requests", undefined],
+  ["claudeAgent", "Login failed: Token exchange failed (500): Internal Server Error", undefined],
+  ["codex", "Error logging in with device code: device auth timed out after 15 minutes", undefined],
+  ["grokAgent", "Authorization denied. The user rejected the request.", undefined],
+  ["museAgent", "login failed: the request expired", undefined],
+])("tells %s's \"%s\" apart as %s and keeps the words out of the log", async (scope, words, reason) => {
+  const { manager, dir } = fixture();
+  const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const script = join(dir, "refused.cjs");
+  writeFileSync(script, `process.stderr.write(${JSON.stringify(`${words}\n`)}, () => process.exit(1));`);
+  await manager.start("added", `"${process.execPath}" "${script}"`, ["login"], {}, [], { ...ME, scope, paste: true, logExit: true });
+  await manager.wait("added");
+  expect(manager.capture("added")).toEqual(reason ? { error: reason } : {});
+  expect(log.mock.calls).toEqual([[`sign-in CLI exit code=1 reason=${reason ?? "-"}`]]);
+});
+
+it.each([
+  ["worked", "process.exit(0)", "complete", ME],
+  ["ran out of time", "setInterval(() => {}, 1000)", "failed", ME],
+  ["was a sign-out", "process.exit(1)", "failed", { mode: "sign-out" as const }],
+])("keeps no reason from a lost connection when it %s", async (_end, then, state, mode) => {
+  const { manager, dir } = fixture(1_000);
+  const script = join(dir, "retried.cjs");
+  writeFileSync(script, `process.stderr.write("error sending request for url (https://auth.example.test)\\n", () => { ${then}; });`);
+  await manager.start("added", `"${process.execPath}" "${script}"`, ["login"], {}, [], { ...mode, scope: "codex" });
+  await manager.wait("added");
+  expect(manager.state("added")).toBe(state);
+  expect(manager.capture("added")).toEqual({});
+});
+
 it("logs one CLI exit with its parsed reason and none of the CLI's text", async () => {
   const { manager, cli } = fixture();
   const log = vi.spyOn(console, "warn").mockImplementation(() => {});

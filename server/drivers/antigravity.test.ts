@@ -2107,6 +2107,55 @@ else require("node:readline").createInterface({ input: process.stdin }).on("line
     }
   });
 
+  it("starts a turn that waited for a Sign out whose delete broke", async () => {
+    const fixture = heldGeminiFixture("omb-agy-broken-delete-");
+    writeFileSync(fixture.hold, "");
+    let registry: ProviderRegistry | undefined;
+    try {
+      ({ registry } = await freshGeminiRun(fixture.cli, fixture.entry, { refuse: false, deletes: 0 }));
+      const fresh = await import("./antigravity-auth.ts");
+      let fail!: (error: Error) => void;
+      const forget = vi.spyOn(fresh, "forgetAntigravitySignIn").mockImplementation(() => new Promise((_, reject) => { fail = reject; }));
+      const signOut = expect(registry.signOut("one")).rejects.toThrow("store is busy");
+      await vi.waitFor(() => expect(forget).toHaveBeenCalled(), { timeout: 5_000 });
+      const waiting = geminiTurn(registry, "two", "t-after");
+      fail(new Error("store is busy"));
+      expect(await waiting).toEqual({ ok: true, signIn: false, reply: true });
+      await signOut;
+      expect(registry.get("two")!.adapter.hasSession("t-after")).toBe(false);
+    } finally {
+      await registry?.disposeAll();
+      rmSync(SIGNED_OUT_MARK, { force: true });
+      rmSync(fixture.dir, { recursive: true, force: true });
+    }
+  });
+
+  it("ends a turn unsent when Stop comes while it waits for Sign out", async () => {
+    const fixture = heldGeminiFixture("omb-agy-stop-waiting-");
+    let registry: ProviderRegistry | undefined;
+    try {
+      ({ registry } = await freshGeminiRun(fixture.cli, fixture.entry, { refuse: true, deletes: 0 }));
+      const held = geminiTurn(registry, "one", "t-held");
+      await expect.poll(() => existsSync(fixture.ready), { timeout: 5_000 }).toBe(true);
+      const signOut = registry.signOut("one");
+      await vi.waitFor(() => expect(existsSync(SIGNED_OUT_MARK)).toBe(true));
+      const { adapter } = registry.get("two")!;
+      const recorder = recordEvents(adapter);
+      const waiting = adapter.sendTurn({ threadId: "t-waiting", text: "hi" });
+      expect(adapter.hasSession("t-waiting")).toBe(true);
+      await adapter.interruptTurn("t-waiting");
+      expect(adapter.hasSession("t-waiting")).toBe(false);
+      writeFileSync(fixture.hold, "");
+      await Promise.all([held, signOut, waiting]);
+      expect(recorder.events.filter((event) => event.threadId === "t-waiting")).toMatchObject([{ type: "turn.started" }, { type: "turn.completed", ok: false, stopReason: "interrupted" }]);
+    } finally {
+      writeFileSync(fixture.hold, "");
+      await registry?.disposeAll();
+      rmSync(SIGNED_OUT_MARK, { force: true });
+      rmSync(fixture.dir, { recursive: true, force: true });
+    }
+  });
+
   // Gate 2120F: the second instance's Sign out found the saved sign-in already deleted and said "Didn't finish".
   it("signs two Gemini instances out one after the other with one delete, both done", async () => {
     const fixture = heldGeminiFixture("omb-agy-two-out-");

@@ -11,6 +11,7 @@ import { listDevices, writeDeviceRecord } from "../device-sync.ts";
 import { createPcLoadPeerAuth, PC_LOAD_PROOF_HEADER } from "../pc-load.ts";
 import { PHONE_COOKIE } from "../phone-auth.ts";
 import { FakeClock } from "../phone-relay/testing/fake-clock.ts";
+import { keepsRelayPlace } from "../phone-relay/via.ts";
 import { seatKey } from "../rooms/seat-key.ts";
 import type { Message } from "../store.ts";
 import { syncHold } from "../sync-hold.ts";
@@ -377,6 +378,23 @@ describe("live-sync scoped peer auth", () => {
     expect((await pair.auth.verifyHandshake(chat)).ok).toBe(true);
     const answered = await Promise.all(asked.map(([scope, header]) => pair.auth.verifyHandshake(header, undefined, scope)));
     expect(answered.filter(({ ok }) => ok)).toHaveLength(200);
+  });
+
+  it("turns new link questions away while full, so nobody pushes out one that waits", async () => {
+    const pair = setupPair();
+    const scope = linkScope(new URLSearchParams({ to: "/waits" }));
+    const request = pair.client.createChallengeRequest(scope)!;
+    const waiting = pair.auth.issueChallenge(request);
+    if (!waiting.ok) throw new Error(waiting.error);
+    const flood = pair.client.createChallengeRequest(linkScope(new URLSearchParams({ to: "/flood" })))!;
+    let taken = 1;
+    while (taken < 4_200 && pair.auth.issueChallenge(flood).ok) taken++;
+    expect(taken).toBe(4_096);
+    expect((await pair.auth.verifyHandshake(pair.client.completeChallenge(request, waiting.response)!.header, undefined, scope)).ok).toBe(true);
+    expect(pair.auth.issueChallenge(flood).ok).toBe(true);
+    expect(pair.auth.issueChallenge(flood).ok).toBe(false);
+    pair.clock.advance(LIVE_SYNC_CHALLENGE_TTL_MS + 1);
+    expect(pair.auth.issueChallenge(flood).ok).toBe(true);
   });
 
   it("authenticates mutually with one-time challenges and rejects replay, expiry, wrong workspace, wrong owner, and revocation", async () => {
@@ -1168,6 +1186,18 @@ describe("live-sync receiver recovers from a host or PC that is not ready yet", 
     await vi.waitFor(() => expect(rejections).toContainEqual({ reason: "forbidden", status: 403 }));
     state.hostOwner = "owner-1";
     await vi.waitFor(() => expect(receiver.state()).toBe("connected"));
+  });
+
+  it("keeps its place on a full PC once it proved itself, not before", async () => {
+    const { state, receiver, rejections } = await setup();
+    const sockets: Socket[] = [];
+    servers.at(-1)!.on("connection", (socket) => sockets.push(socket));
+    receiver.start();
+    await vi.waitFor(() => expect(rejections).toContainEqual({ reason: "forbidden", status: 403 }));
+    expect(sockets.some(keepsRelayPlace)).toBe(false);
+    state.hostOwner = "owner-1";
+    await vi.waitFor(() => expect(receiver.state()).toBe("connected"));
+    expect(sockets.some(keepsRelayPlace)).toBe(true);
   });
 
   it("connects once the host learns about a newly added PC", async () => {

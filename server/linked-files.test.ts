@@ -100,7 +100,6 @@ function syncedPc(folder: string, deviceId: string) {
       });
     },
     remove: (_botId, threadId) => void threads.delete(threadId),
-    conflicted: () => {},
     now: () => 1_700_000_000_500,
   };
   return { host, dataDir, threads };
@@ -153,6 +152,28 @@ describe("a file from another PC", () => {
     await at.close();
   });
 
+  it("opens the tapped line's file, and a page's own parts, when two bots of one PC linked the same path", async () => {
+    const lines = [["m1", "ann"], ["m2", "ben"], ["m3", "ben"]].map(([id, fromBotId]) => ({ id: id!, fromBotId, role: "bot", text: "[page](site.html)" }));
+    const page = join(temp("linked-bots-"), "site.html");
+    const asked: string[] = [];
+    const at = await listen((req, res) => serveLinkedFile(req, res, {
+      bearerOk: true, remoteKey: undefined, who: APP, threadId: "t1", deviceId: "desk", messages: () => lines,
+      writerDeviceId: () => "studio", rootsFor: () => [dirname(page)],
+      elsewhere: async (_deviceId, ask) => { asked.push(ask.row); res.end(ask.grant); return true; },
+    }));
+    const get = async (path: string) => (await fetch(`${at.url}/api/threads/t1/linked-file${path}`)).text();
+    const of = `?path=${encodeURIComponent(page)}`;
+    const named = async (row: string) => JSON.parse(await get(`${of}&row=${row}`));
+    expect([await named("m1"), await named("m2"), await named("m3")]).toEqual([
+      { error: "not found", deviceId: "studio" }, { error: "not found", deviceId: "studio", row: "m2" }, { error: "not found", deviceId: "studio", row: "m2" },
+    ]);
+    const key = await get(`${of}&row=m2&elsewhere=studio`);
+    await get(`/${encodeURIComponent(page)}/${key}/app.js`);
+    await get(`${of}&elsewhere=studio`);
+    expect(asked).toEqual(["m2", "m2", "m1"]);
+    await at.close();
+  });
+
   it("asks for no phone, no PC the link does not name, and follows only the page's own address", async () => {
     const phone = await tapped({ who: PHONE });
     expect((await phone.open()).status).toBe(302);
@@ -169,6 +190,32 @@ describe("a file from another PC", () => {
     const own = await tapped({}, "PAGE/GRANT/");
     expect((await own.open()).status).toBe(302);
     await own.server.close();
+  });
+
+  async function listed(who: LinkAsker, pc = "studio") {
+    const folder = join(temp("linked-there-"), "drawings");
+    const asked: string[] = [];
+    const server = await listen((req, res) => serveLinkedFolder(req, res, {
+      bearerOk: true, remoteKey: undefined, who, threadId: "t1", deviceId: "desk",
+      messages: () => [{ id: "m1", text: `[drawings](${folder})` }],
+      writerDeviceId: () => "studio", rootsFor: () => [dirname(folder)],
+      elsewhere: async (deviceId) => { asked.push(deviceId); res.end("their list"); return true; },
+    }));
+    const { status } = await fetch(`${server.url}/api/threads/t1/linked-folder?path=${encodeURIComponent(folder)}&elsewhere=${pc}`);
+    await server.close();
+    return { status, asked };
+  }
+
+  it("lists that PC's folder for a phone with its own sign-in", async () => {
+    expect(await listed(PHONE)).toEqual({ status: 200, asked: ["studio"] });
+  });
+
+  it("lists it for no phone on the old shared key and no page", async () => {
+    for (const who of [OLD_PHONE, { from: "page" }] as const) expect(await listed(who)).toEqual({ status: 404, asked: [] });
+  });
+
+  it("lists nothing for a phone from a PC the link does not name", async () => {
+    expect(await listed(PHONE, "robin")).toEqual({ status: 404, asked: [] });
   });
 });
 

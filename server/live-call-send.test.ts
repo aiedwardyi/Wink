@@ -24,7 +24,7 @@ afterEach(() => { _resetSteerQueue(); });
 
 type Steer = (threadId: string, prompt: string, taken: (ok: boolean) => void) => Promise<boolean>;
 
-function harness(opts: { quick?: boolean; activeTurn?: boolean; steer?: Steer; drain?: () => void; engine?: { queueing: boolean; steerConsumed?: boolean }; note?: () => Promise<null> } = {}) {
+function harness(opts: { quick?: boolean; activeTurn?: boolean; steer?: Steer; drain?: () => void; engine?: { queueing: boolean; steerConsumed?: boolean }; note?: () => Promise<null>; callSaid?: () => boolean } = {}) {
   const store = new Store(() => ({ instanceId: "claude", model: "opus", effort: "max" as const }));
   const bot = store.createBot({}, { seedMessages: false });
   store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "earlier" });
@@ -37,6 +37,7 @@ function harness(opts: { quick?: boolean; activeTurn?: boolean; steer?: Steer; d
     resolveReplyTarget: () => undefined, ensureChatLatency: noop, markChatLatency: noop, broadcast: noop, clearUnattended: noop, resumePaneWakes: noop,
     botHasActiveTurn: () => Boolean(opts.activeTurn || store.bot(bot.id)?.busy), paneNoteTurnThreads: new Set(), busyResumeThreads: new Set(), drainQueuedSends: opts.drain ?? noop,
     routines: { activeRunForBot: () => null }, taskResumes: { forgetThread: noop }, closeOpenApprovals: noop,
+    callSaid: opts.callSaid,
     ...(opts.note ? { queuePressure: { note: opts.note } } : {}),
     ...(opts.quick ? { quick: { ask: {}, accountReady: () => true } } : {}),
   } as unknown as Parameters<typeof createBotChatRoutes>[0]);
@@ -57,6 +58,16 @@ it("an idle order starts a turn with the call tag and the same text", async () =
   await h.send({ text: "fix the login page" });
   expect(h.startTurn.mock.calls[0]).toEqual([h.bot.id, "fix the login page", { threadId: h.bot.threadId, replyTo: undefined, sendId: undefined, call: { ...CALL, order: true }, onStored: expect.any(Function) }]);
   expect(h.startTurn.mock.calls[1]).toEqual([h.bot.id, "fix the login page", { threadId: h.bot.threadId, replyTo: undefined, sendId: undefined, call: undefined, onStored: expect.any(Function) }]);
+});
+
+it.each([true, false])("saves the lines a message brings before its turn starts, and starts none when the call takes no more (%s)", async (taken) => {
+  const callSaid = vi.fn(() => taken);
+  const h = harness({ callSaid });
+  const said = { callId: CALL.id, lines: [{ id: "l1", who: "user", text: "My notebook is blue." }] };
+  expect((await h.send({ text: "fix the login page", said })).status).toBe(taken ? 202 : 403);
+  expect(callSaid).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: h.bot.id }), h.bot.threadId, said);
+  expect(h.startTurn).toHaveBeenCalledTimes(taken ? 1 : 0);
+  if (taken) expect(callSaid.mock.invocationCallOrder[0]!).toBeLessThan(h.startTurn.mock.invocationCallOrder[0]!);
 });
 
 it("keeps a reviewed send through queue drain without accepting reply evidence from the caller", async () => {

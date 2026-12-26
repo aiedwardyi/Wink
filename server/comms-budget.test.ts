@@ -104,6 +104,24 @@ describe("the owner's chats across bots", () => {
     expect((askBotAndWait.mock.calls[0]![4] as { ownerChats?: boolean }).ownerChats).toBe(carried);
   });
 
+  it("shows no routine to a turn guests read", async () => {
+    const list = async (readByGuests: boolean) => {
+      const res = { writeHead: vi.fn(), getHeader() {}, setHeader() {}, end() {} };
+      const route = createInternalRoutes({ store, connectorThread: (botId: string, threadId: string) => store.conversationForBot(botId, threadId), routines: { listRuns: () => [], listRoutines: () => [] }, routineTimeZone: () => "UTC", readByGuests: () => readByGuests } as unknown as Parameters<typeof createInternalRoutes>[0]);
+      await route.listRoutines(res as unknown as ServerResponse, new URL(`http://x/?fromBotId=${from.id}&fromThreadId=${from.threadId}`));
+      return res.writeHead.mock.calls[0]![0];
+    };
+    expect([await list(false), await list(true)]).toEqual([200, 403]);
+  });
+
+  it.each(["askBot", "delegateBot"] as const)("%s reaches no other bot from a turn guests read", async (method) => {
+    start();
+    const askBotAndWait = completingAsk();
+    expect((await call(method, askBotAndWait, {}, undefined, { readByGuests: () => true })).error).toMatch(/^people outside the team read this answer/);
+    expect(askBotAndWait).not.toHaveBeenCalled();
+    expect(pendingDelegationInfo(from.threadId)).toBeNull();
+  });
+
   it.each(["askBot", "delegateBot"] as const)("a queued %s keeps it until it runs, across a restart", async (method) => {
     start();
     if (method === "askBot") store.setActivity(target.id, "working", target.threadId);

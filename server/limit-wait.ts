@@ -54,7 +54,7 @@ export class LimitWaits {
   private readonly faulted = new Map<string, string>();
   private readonly chains = new Map<string, Chain>();
   private readonly scans = new Map<string, Promise<void>>();
-  private readonly recoveries = new Map<string, { botId: string; work: Promise<boolean> }>();
+  private readonly recoveries = new Map<string, { botId: string; work: Promise<boolean>; peerTaskId?: string; turnId?: string }>();
   private pulse?: Promise<void>;
 
   constructor(deps: Deps) {
@@ -92,9 +92,23 @@ export class LimitWaits {
     return this.pendingFailure(threadId, turnId) || Boolean(this.turns.get(threadId)?.turnId === turnId && this.turns.get(threadId)?.rejection);
   }
 
-  /** The work is on its way to another account or AI, not waiting for a reset. */
-  moving(threadId: string): boolean {
-    return this.recoveries.has(threadId) || this.store.all().some(row => row.threadId === threadId && row.state === "dispatching" && !this.faulted.has(row.id));
+  /** The work is on its way to another account or AI, not waiting for a reset. With `peerTaskId` or `turnId`, only that teammate's job or ended turn counts. */
+  moving(threadId: string, peerTaskId?: string, turnId?: string): boolean {
+    const counts = (task?: string, ended?: string) => (!peerTaskId || task === peerTaskId) && (!turnId || ended === turnId);
+    const recovery = this.recoveries.get(threadId);
+    return Boolean(recovery && counts(recovery.peerTaskId, recovery.turnId)) || this.store.all().some(row => row.threadId === threadId && row.state === "dispatching" && !this.faulted.has(row.id) && counts(row.origin.peerTaskId, row.turnId));
+  }
+
+  /** The ended turn whose work this chat's turn goes on with, until `settled`. */
+  resumes(threadId: string): string | undefined {
+    const waitId = this.turns.get(threadId)?.waitId;
+    return waitId && this.store.get(waitId)?.turnId;
+  }
+
+  /** The teammate's job this turn works on, until `settled`. */
+  peerTask(threadId: string, turnId: string | undefined): string | undefined {
+    const turn = this.turns.get(threadId);
+    return turn?.turnId === turnId ? turn?.origin.peerTaskId : undefined;
   }
 
   continuation(id?: string) {
@@ -177,7 +191,7 @@ export class LimitWaits {
     const work: Promise<boolean> = Promise.resolve().then(run).catch(() => false).finally(() => {
       if (this.recoveries.get(threadId)?.work === work) this.recoveries.delete(threadId);
     });
-    this.recoveries.set(threadId, { botId, work });
+    this.recoveries.set(threadId, { botId, work, peerTaskId: resume ? turn?.origin.peerTaskId : undefined, turnId: turn?.turnId });
     return work;
   }
 
@@ -198,7 +212,7 @@ export class LimitWaits {
     }
     const chain = previous && this.chains.get(previous.id);
     if (previous && chain?.rejected && !ok && !interrupted && !promptAccepted) {
-      this.scan(previous, {}, chain);
+      this.scan({ ...previous, turnId: turnId ?? "" }, {}, chain);
       return;
     }
     if (!turn.failure || ok || interrupted) {

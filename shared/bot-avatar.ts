@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { BOT_AVATAR_FILES } from "./bot-avatar-files.ts";
 
 /** The mascot is a first-class avatar choice; the other values crop an image.
  *  `circle` here is a photo crop, not MASCOT_STYLES.circle. Distinct namespaces. */
@@ -88,66 +89,7 @@ export type BotAvatarId = z.infer<typeof botAvatarIdSchema>;
 export type BotAvatarChoice = MascotStyle | BotAvatarId;
 export const botAvatarChoiceSchema = z.union([mascotStyleSchema, botAvatarIdSchema]);
 
-export const BOT_AVATAR_ASSETS = {
-  "icon-01": "icon-01-cobalt-planet.png",
-  "icon-02": "icon-02-phosphor.png",
-  "icon-03": "icon-03-amber-tui.png",
-  "icon-04": "icon-04-calm-dark.png",
-  "icon-05": "icon-05-ledger-white.png",
-  "icon-06": "icon-06-pure-white-ink.png",
-  "icon-07": "icon-07-soft-graphite.png",
-  "icon-08": "icon-08-tokyo-lavender.png",
-  "icon-09": "icon-09-ice-blue.png",
-  "icon-10": "icon-10-mint-field.png",
-  "icon-11": "icon-11-peach-warm.png",
-  "icon-12": "icon-12-mono-O.png",
-  "icon-13": "icon-13-mono-O-invert.png",
-  "icon-14": "icon-14-double-ring.png",
-  "icon-15": "icon-15-soft-squircle-face.png",
-  "icon-16": "icon-16-pill-orbit.png",
-  "icon-17": "icon-17-gem-crystal.png",
-  "icon-18": "icon-18-terminal-block.png",
-  "icon-19": "icon-19-soft-cloud.png",
-  "icon-20": "icon-20-sunrise.png",
-  "icon-21": "icon-21-star-burst.png",
-  "icon-22": "icon-22-radar-rings.png",
-  "icon-23": "icon-23-hex-badge.png",
-  "icon-24": "icon-24-half-moon.png",
-  "icon-25": "icon-25-pixel-bot.png",
-  "icon-26": "icon-26-crescent-orbit.png",
-  "icon-27": "icon-27-delta-mark.png",
-  "icon-28": "icon-28-wave-bars.png",
-  "icon-29": "icon-29-infinity-knot.png",
-  "icon-30": "icon-30-shield-orbit.png",
-  "icon-31": "icon-31-wink.png",
-  "icon-32": "icon-32-wink-light.png",
-  "icon-33": "icon-33-wink-mint.png",
-  "icon-34": "icon-34-wink-peach.png",
-  "icon-35": "icon-35-wink-lavender.png",
-  "icon-36": "icon-36-wink-calm.png",
-  "icon-37": "icon-37-job-code.png",
-  "icon-38": "icon-38-job-research.png",
-  "icon-39": "icon-39-job-design.png",
-  "icon-40": "icon-40-job-ops.png",
-  "icon-41": "icon-41-job-writing.png",
-  "icon-42": "icon-42-job-data.png",
-  "icon-43": "icon-43-job-review.png",
-  "icon-44": "icon-44-job-chat.png",
-  "icon-45": "icon-45-engine-claude.png",
-  "icon-46": "icon-46-engine-codex.png",
-  "icon-47": "icon-47-engine-gemini.png",
-  "icon-48": "icon-48-engine-grok.png",
-  "icon-49": "icon-49-engine-muse.png",
-  "icon-50": "icon-50-wink-geometric.png",
-  "icon-51": "icon-51-wink-ink.png",
-  "icon-52": "icon-52-wink-warp.png",
-  "icon-53": "icon-53-wink-neon.png",
-  "icon-54": "icon-54-wink-arcade.png",
-  "icon-55": "icon-55-wink-gold.png",
-  "icon-56": "icon-56-wink-circuit.png",
-  "icon-57": "icon-57-wink-glass.png",
-  "icon-58": "icon-58-wink-sakura.png",
-} satisfies Record<BotAvatarId, string>;
+export const BOT_AVATAR_ASSETS = BOT_AVATAR_FILES satisfies Record<BotAvatarId, string>;
 
 export const BOT_AVATAR_LABELS = {
   "icon-01": "Cobalt planet",

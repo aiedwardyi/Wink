@@ -17,7 +17,7 @@ it("ends the person's call when they place another, once that one has opened", (
   expect(broadcast).not.toHaveBeenCalled();
   expect(calls.place()("c-desktop")).toBe(true);
   expect(broadcast.mock.calls).toEqual([[taken("c-phone")]]);
-  expect([calls.taken("c-phone"), calls.taken("c-desktop")]).toEqual([expect.any(Number), undefined]);
+  expect([calls.taken("c-phone"), calls.taken("c-desktop")]).toEqual(["c-desktop", undefined]);
   expect(calls.replay()).toEqual([taken("c-phone")]);
   // The page has its moment for the last words, then a sleeping one is hung up.
   expect(hangUp).not.toHaveBeenCalled();
@@ -66,4 +66,51 @@ it("hands what was asked on only when a call takes over, not after the person hu
   expect(calls.place()("c-later")).toBe(true);
   expect(movedOn).toHaveBeenCalledTimes(2);
   expect(broadcast).toHaveBeenLastCalledWith(taken("c-desktop"));
+});
+
+it("tells a call from before a restart that the one that is on took it over, but none the person hung up", () => {
+  const calls = new OneCall(vi.fn());
+  expect(calls.taken("c-before")).toBeUndefined();
+  calls.place()("c-now");
+  expect([calls.taken("c-before"), calls.taken("c-now")]).toEqual(["c-now", undefined]);
+  calls.place("c-before");
+  expect(calls.taken("c-before")).toBeUndefined();
+  expect(calls.replay()).toEqual([]);
+});
+
+it("hands on a call whose page went away, whichever comes first, its end or the next call", () => {
+  const movedOn = vi.fn();
+  const calls = new OneCall(vi.fn(), movedOn);
+  calls.place()("c-first");
+  calls.ended("c-first", false);
+  calls.place()("c-second");
+  calls.place()("c-third");
+  calls.ended("c-second", false);
+  expect(movedOn.mock.calls).toEqual([["c-first", "c-second"], ["c-second", "c-third"]]);
+  calls.ended("c-third", true);
+  calls.place()("c-later");
+  expect(movedOn).toHaveBeenCalledTimes(2);
+  movedOn.mockClear();
+  // The page is still there and names the call it ended.
+  calls.ended("c-later", false);
+  calls.place("c-later")("c-fourth");
+  calls.ended("c-fourth", true);
+  calls.place()("c-fifth");
+  // A page on 1.0.356 does not say how its call ended.
+  calls.ended("c-fifth");
+  calls.place()("c-sixth");
+  expect(movedOn.mock.calls.filter(([, to]) => to)).toEqual([]);
+});
+
+it("takes nothing over from a call the person hung up, though its end comes late or never", () => {
+  const movedOn = vi.fn();
+  const calls = new OneCall(vi.fn(), movedOn);
+  calls.place()("c-first");
+  // The page names the call it ended, and that one's own end never came.
+  calls.place("c-first")("c-second");
+  expect(movedOn).not.toHaveBeenCalled();
+  // On another device the next call opens before the end of this one is known.
+  calls.place()("c-desktop");
+  calls.ended("c-second", true);
+  expect(movedOn.mock.calls).toEqual([["c-second", "c-desktop"], ["c-second"]]);
 });

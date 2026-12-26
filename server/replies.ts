@@ -6,6 +6,7 @@ import {
   type ReactionMessage,
 } from "../shared/reactions.ts";
 import { answerPrefix, isAskUserCard, plainAnswer, stoppedBeforeRead, webhookWork } from "../shared/open-question.ts";
+import { fromVisitor, PASTED } from "../shared/room-routing.ts";
 import type { Message } from "./store.ts";
 import { mutableWorkerPath } from "./thread-cache.ts";
 
@@ -72,13 +73,19 @@ export function unstampedAsGuest(rows: Message[]) {
   return mutableWorkerPath(stamped, rows);
 }
 
-export const attachmentLabels = (text: string) =>
+const unescaped = (value: string) => value.replaceAll("&quot;", "\"").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+
+export const attachmentLabels = (text: string, image = "[image]", file = (name: string) => `[file: ${name}]`) =>
   text
-    .replace(/<attached-image\s+path="[^"]*"\s*\/>/g, "[image]")
-    .replace(/<attached-file\s+path="([^"]*)"((?:\s+[a-z]+="[^"]*")*)\s*\/?>/g, (_tag, path: string, attrs: string) => {
-      const name = /\sname="([^"]*)"/.exec(attrs)?.[1] ?? path.split(/[\\/]/).pop() ?? "";
-      return `[file: ${name.replaceAll("&quot;", "\"").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&")}]`;
-    });
+    .replace(/<attached-image\s+path="[^"]*"\s*\/>/g, image)
+    .replace(/<attached-file\s+path="([^"]*)"((?:\s+[a-z]+="[^"]*")*)\s*\/?>/g, (_tag, path: string, attrs: string) =>
+      file(unescaped(/\sname="([^"]*)"/.exec(attrs)?.[1] ?? path.split(/[\\/]/).pop() ?? "")));
+
+/** A person's line as its bubble draws it: a file as its name, a picture as nothing, pasted text without its tags. */
+export const drawnWords = (text: string) =>
+  attachmentLabels(text, "", (name) => name)
+    .replace(PASTED, (_block, xml: string | undefined, inner: string) => (xml ? unescaped(inner) : inner))
+    .trim();
 
 export function replyExcerpt(text: string, limit = MAX_REPLY_EXCERPT): string {
   const clean = attachmentLabels(text).replace(/\s+/g, " ").trim();
@@ -117,6 +124,7 @@ export function transcriptText(message: Message, messagesById: ReadonlyMap<strin
   const annotation = formatReactionAnnotation(message, userName, messagesById.values());
   const text = annotation ? (body ? `${body}\n${annotation}` : annotation) : body;
   const target = message.text && message.replyToId ? messagesById.get(message.replyToId) : undefined;
+  if (fromVisitor(target)) return { text: `[replying to a guest from outside the team]\n${text}` };
   if (!target?.text) return { text };
   const speaker = replySpeaker(target, userName);
   return {
@@ -157,19 +165,21 @@ function reactionIdsAlreadyInTranscript(
 }
 
 // A held answer can become an older-card answer between the tap and the write.
-export function linkedAnswerText(messages: readonly Message[], end: number, cardId: string, text: string): string {
+export function linkedAnswerText(messages: readonly Message[], end: number, cardId: string, text: string, stored?: (id: string) => Message | undefined): string {
   let newer = false;
-  for (let i = end - 1; i >= 0; i--) {
+  let card: Message | undefined;
+  for (let i = end - 1; i >= 0 && !card; i--) {
     const row = messages[i]!;
     if (!isAskUserCard(row)) continue;
-    if (row.id === cardId) {
-      if (!newer) return text;
-      const prefix = answerPrefix(row);
-      return text.startsWith(prefix) ? text : prefix + text;
-    }
-    newer = true;
+    if (row.id !== cardId) newer = true;
+    else if (newer) card = row;
+    else return text;
   }
-  return text;
+  // another version of the chat can hold it
+  card ??= stored?.(cardId);
+  if (!card) return text;
+  const prefix = answerPrefix(card);
+  return text.startsWith(prefix) ? text : prefix + text;
 }
 
 /** The chat as `botId` reads it: another bot's question to the owner, and its words in the owner's answer, stay out. With no bot, every question does. */
@@ -185,6 +195,7 @@ export function rowsFor(botId: string | undefined, rows: Message[], cards: reado
 type UserTurnOpts = {
   replyTo?: Message;
   messages: readonly Message[];
+  row?: (id: string) => Message | undefined;
   userMessage?: Message | null;
   userName?: string;
   replayedTranscript?: readonly { text: string }[];
@@ -218,7 +229,7 @@ export function composeUserTurnPrompt(text: string, opts: UserTurnOpts): string 
   const userName = opts.userName ?? "User";
   const { messages, userMessage = messages.at(-1) } = opts;
   if (userMessage?.answersCard && userMessage.text === text) {
-    text = linkedAnswerText(messages, messages.length, userMessage.answersCard, text);
+    text = linkedAnswerText(messages, messages.length, userMessage.answersCard, text, opts.row);
   }
   return promptWithReactions(
     promptWithReply(text, opts.replyTo, userName),

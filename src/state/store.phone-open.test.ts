@@ -8,7 +8,7 @@ import { applyLocale } from "@/lib/i18n";
 import { afterFirstList } from "@/lib/first-list";
 import { lastMemory, rememberMemory } from "@/lib/memory-last";
 import { SNAPSHOT_CACHE_KEY } from "./snapshot-cache";
-import { StoreProvider, useStore, useStreaming, type Bot, type Message } from "./store";
+import { StoreProvider, useStore, useStreaming, type Bot, type Message, type TaskResumePacket } from "./store";
 
 class FakeEventSource {
   static last: FakeEventSource;
@@ -361,18 +361,22 @@ describe("phone cold open", () => {
     expect(store.state.pendingQueued.tb1).toBeUndefined();
   });
 
-  it("settles a covered task resume acknowledgement after hydration", async () => {
+  it("settles a task resume at its event, while the list that covers it still loads", async () => {
     await mount(true);
     await hello();
     fetchMock.mockImplementation((url: string) => url.endsWith("/resume")
       ? Promise.resolve(Response.json({ pending: true }))
       : Promise.resolve(Response.json({})));
     const settled = vi.fn();
-    await act(async () => store.dispatch({ type: "resumeTask", botId: "b1", threadId: "tb1", onSettled: settled }));
-    expect(settled).toHaveBeenCalledWith(null, true);
-    settled.mockClear();
+    const packet: TaskResumePacket = {
+      v: 1, threadId: "tb1", botId: "b1", goal: "Draft", plan: [], completed: [], evidence: [], artifacts: [], blockers: [], nextAction: "Review",
+      flushReason: "stop", updatedAt: 1, updatedBy: "harness", turnsAtWrite: 0,
+    };
+    await act(async () => store.dispatch({ type: "resumeTask", botId: "b1", packet, onSettled: settled }));
+    expect(settled).not.toHaveBeenCalled();
     await emit({ kind: "task.resume", seq: 2, botId: "b1", threadId: "tb1" }, "s:2");
+    expect(settled).toHaveBeenCalledExactlyOnceWith(null);
     await finish(0, "s:2");
-    expect(settled).toHaveBeenCalledExactlyOnceWith(null, false);
+    expect(settled).toHaveBeenCalledOnce();
   });
 });

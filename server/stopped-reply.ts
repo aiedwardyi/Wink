@@ -1,9 +1,17 @@
 import type { AskEnd } from "../shared/ask-end.ts";
+import { clip } from "../shared/call-status.ts";
+import { askedBy } from "./comm-pairs.ts";
 import type { RuntimeEvent } from "./contracts.ts";
+import { onlyReads } from "./drivers/builtin-ops.ts";
 import { hasSeat } from "../shared/council.ts";
+import { MEMORY_SAVE_TOOL } from "./memory-save.ts";
+import { addedByWink } from "./message-marks.ts";
 import { isHandPickedEngineKind } from "../shared/model-selection.ts";
+import { redactSecretsInText } from "./redact.ts";
+import { inertMentions } from "./replies.ts";
 import { readVote } from "./rooms/verdict.ts";
 import type { Message } from "./store.ts";
+import { termVerb } from "../shared/tool-verb.ts";
 import { wasTyped } from "../shared/live-call.ts";
 
 /** Replay mark on a stopped row: the engine never finished it, so the next turn must not read it as a whole answer. */
@@ -16,7 +24,7 @@ type Open = { turnId?: string; text: string; engine?: string; turn?: GroupTurn }
 export type StoppedRow = Pick<Message, "text" | "engine" | "from" | "turnLineId" | "askEnd">;
 
 /** Keeps each thread's reply block while it streams; a turn that ends before the block completes saves what was on screen. */
-export function stoppedReplies(save: (threadId: string, row: StoppedRow) => void, speaker: (threadId: string) => GroupTurn | undefined = () => undefined) {
+export function stoppedReplies(save: (threadId: string, row: StoppedRow, turnId?: string) => void, speaker: (threadId: string) => GroupTurn | undefined = () => undefined) {
   const open = new Map<string, Open>();
   return {
     /** `cut` reads how a turn.completed ended the turn early: cancelled by Stop, failed by a crash or timeout; undefined when it finished. */
@@ -37,7 +45,7 @@ export function stoppedReplies(save: (threadId: string, row: StoppedRow) => void
         const row: StoppedRow = { text: block.text, engine: block.engine };
         const turn = block.turn;
         if (turn) Object.assign(row, { from: turn.from }, turn.ask ? {} : { askEnd: end, ...(turn.turnLineId ? { turnLineId: turn.turnLineId } : {}) });
-        save(event.threadId, row);
+        save(event.threadId, row, block.turnId);
       }
     },
   };
@@ -67,4 +75,45 @@ export function stoppedRepliesSinceLastUserTurn(messages: readonly Message[], ex
     if (message.role === "bot" && message.stopped) lines.unshift(message.text.trim());
   }
   return lines.length ? [[STOPPED_HEAD, ...lines].join("\n")] : [];
+}
+
+const MAX_DONE_CHARS = 2_000;
+/** Steps whose outcome was a row, a card or a session that went with the reply. A question or job another bot still had was called off with it, and the task record rides every turn. */
+const WENT_WITH_IT = new Set(["ask_user", "request_credential", "show_image", "generate_image", "react", "no_reply_needed", "update_task_state", "propose_routine", "propose_routine_action", "ask_bot", "delegate_bot", "Skill", "ToolSearch"]);
+
+/** What the replies an edit takes away had done and what stands, in order. Past the limit the newest stay, and shell and file steps go first. */
+export function doneSteps(gone: readonly Message[]): string[] {
+  const about = (text = "") => clip(inertMentions(redactSecretsInText(text)), 400);
+  const questions = askedBy(gone);
+  const steps = gone.flatMap((row): Array<{ line: string; own?: boolean }> => {
+    const { card, comm, tool } = row;
+    if (row.doneBefore) return row.doneBefore.map((line) => ({ line }));
+    if (comm?.peer === "reply") {
+      const question = about(questions.get(row)?.text);
+      return [{ line: `ask_bot (${comm.withName}${question && `: ${question}`}), answered: ${about(row.text)}` }];
+    }
+    if (card?.routineRequest?.appliedAt) return [{ line: `propose_routine (${about(`${card.title}: ${card.subtitle}`)})` }];
+    // a name in words is a line of Wink's own
+    if (!tool?.ok || tool.approval || comm || addedByWink(row) || (!tool.verb && /\s/.test(tool.name))) return [];
+    if (tool.name === MEMORY_SAVE_TOOL) return [{ line: `memory note (${about(tool.spoken)})` }];
+    const name = tool.verb ?? tool.name.replace(/^(?:mcp__)?agents__/, "");
+    if (WENT_WITH_IT.has(name) || onlyReads(tool.verb ?? tool.name)) return [];
+    const own = ["Bash", "Update", "Write"].includes(termVerb(name));
+    const what = about(tool.detail?.input ?? tool.summary ?? (tool.verb && tool.name));
+    // a bare "Bash" would read as an order to leave the shell alone
+    return what ? [{ line: `${name} (${what})`, own }] : own ? [] : [{ line: name }];
+  });
+  let left = MAX_DONE_CHARS;
+  const kept = new Set([...steps.filter((step) => !step.own).reverse(), ...steps.filter((step) => step.own).reverse()].filter(({ line }) => (left -= line.length) >= 0));
+  return steps.filter((step) => kept.has(step)).map(({ line }) => line);
+}
+
+export const doneNote = (lines: readonly string[] = []): string[] => (lines.length
+  ? [`[Wink note, automated: your reply to the earlier wording was stopped. Already done, and it stands:\n${lines.map((line) => `- ${line}`).join("\n")}\nDo not do these again, except to read or check something. If the new words make one of them wrong, correct or undo it.]`]
+  : []);
+
+/** For the corrected line's own turn, and again for a line asked again behind it: that one can go out in a prompt of its own. */
+export function doneForTurn(path: readonly Message[], line: Message, askedBefore: (row: Message) => boolean): string[] {
+  const above = () => path.slice(0, path.findLastIndex(({ id }) => id === line.id)).findLast((row) => wasTyped(row) && !askedBefore(row));
+  return doneNote((line.doneBefore || !askedBefore(line) ? line : above())?.doneBefore);
 }

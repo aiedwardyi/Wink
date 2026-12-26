@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -178,6 +180,33 @@ describe("MCP tool execution", () => {
     expect(result.messages[0].card).not.toHaveProperty("allowKey");
     expect(result.messages[0].card).not.toHaveProperty("requestId");
     expect(result.hasMore).toBe(true);
+  });
+
+  it("leaves out what a channel's guest wrote, and still sees that the last order failed", async () => {
+    const messages = [
+      { id: "m1", role: "user", kind: "text", text: "ship it" },
+      { id: "m2", role: "bot", kind: "activity", tool: { name: "error: offline", ok: false } },
+      { id: "m3", role: "user", kind: "text", text: "qorvex", author: { kind: "person", id: `visitor-${"k".repeat(22)}`, name: "Kim (guest)" } },
+    ];
+    const fetcher = vi.fn(async (path: string) => (path === "/api/bots?messages=0" ? { bots: [], groups: [{ id: "channel-1", threadId: "task-1" }] } : { messages }));
+    const page: any = await handleToolCall("get_channel_messages", { channel_id: "channel-1" }, fetcher);
+    const waited: any = await handleToolCall("wait_for_conversation", { target_type: "channel", target_id: "channel-1" }, fetcher);
+    for (const answer of [page, waited]) expect(answer.messages.map(({ id }: { id: string }) => id)).toEqual(["m1", "m2"]);
+    expect(waited.status).toBe("failed");
+  });
+
+  it("answers what a real engine asks, and hands it no line of a channel's guest", async () => {
+    const { reply } = JSON.parse(readFileSync(new URL("../test/fixtures/recorded/claude/team-report-mcp.json", import.meta.url), "utf8"));
+    const messages = [
+      { id: "m1", role: "user", kind: "text", text: "ship it" },
+      { id: "m2", role: "user", kind: "text", text: "qorvex", author: { kind: "person", id: `visitor-${"k".repeat(22)}`, name: "Kim (guest)" } },
+    ];
+    const fetcher = async (path: string) => (path === "/api/bots?messages=0" ? { bots: [], groups: [{ id: "channel-1", threadId: "task-1" }] } : { messages });
+    const ask = async (message: unknown) => JSON.parse((await processMcpMessage(JSON.stringify(message), (name, args) => handleToolCall(name, args, fetcher)))!);
+    expect((await ask(reply.initialize)).result.protocolVersion).toBe(reply.initialize.params.protocolVersion);
+    expect((await ask(reply.list)).result.tools).toHaveLength(TOOLS.length);
+    const read = await ask({ ...reply.call, params: { ...reply.call.params, name: "get_channel_messages", arguments: { channel_id: "channel-1" } } });
+    expect(read.result.structuredContent.messages.map(({ id }: { id: string }) => id)).toEqual(["m1"]);
   });
 
   it("pins bot and channel sends to the active task", async () => {

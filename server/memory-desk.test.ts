@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { datesIn, deskNotes, deskOf, notedRows, RECENT_MAX_BYTES } from "./memory-desk.ts";
-import { MEMORY_MAX_BYTES, MEMORY_MAX_LINES } from "./workspace.ts";
+import { type BudgetWindow, datesIn, deskNotes, deskOf, notedRows, RECENT_MAX_BYTES, windowOf } from "./memory-desk.ts";
+import { loadedMemory, MEMORY_LOAD_BYTES, MEMORY_LOAD_LINES, MEMORY_MAX_BYTES, MEMORY_MAX_LINES, ownerMemory } from "./workspace.ts";
 
 const NOW = new Date(2026, 9, 15, 12).getTime();
 const old = (count: number, from = 0) => Array.from({ length: count }, (_, i) => `- Visit ${from + i} (noted 2026-05-01)`);
@@ -176,4 +176,47 @@ it("keeps every loaded line as the file has it, in its order, within the budget 
     expect(lines.flatMap((line, at) => (line.trim() && !held.has(at) ? [line] : []))).toEqual([]);
     expect(picked.hidden > 0).toBe(notes.some(({ at }) => !picked.at.has(at)));
   }
+});
+
+describe("the room past the budget", () => {
+  const rows = (count: number, bytes: number, from = 0) => Array.from({ length: count }, (_, i) => `- Shelf ${from + i} `.padEnd(bytes, "x"));
+  const station = "- Send parcels to the side door";
+  const stair = [...rows(164, 78), "## Station", station, "## Boxes", ...rows(29, 12, 200), ...rows(25, 239, 300)];
+  const tea = `- Likes tea ${"in the gallery ".repeat(4)}(noted 2026-10-10)`;
+  const long = `- Tour ${"x".repeat(11_900)} (noted 2026-10-12)`;
+  const dated = [...old(170), tea, long, ...old(40, 170), `- Call ${"about the gallery ".repeat(5)}(noted 2026-10-14)`, ...old(50, 210)];
+  const group = ({ text, newest = "" }: BudgetWindow) => `${text}\n${newest}`.split("\n");
+  const shapes: [string, string[]][] = [
+    ["short lines before long ones", stair], ["a long note between two dated ones", dated], ["many lines", rows(300, 60)], ["long lines", rows(210, 140)],
+    ["a huge last line", [...rows(205, 100), "y".repeat(6_200)]], ["a huge first line", ["y".repeat(6_200), ...rows(205, 100)]],
+  ];
+
+  it.each(shapes)("only ever adds to what the budget alone shows: %s", (_, lines) => {
+    const raw = lines.join("\n");
+    const loaded = loadedMemory(raw);
+    const shown = group(loaded);
+    expect(shown).toEqual(expect.arrayContaining(group(windowOf(raw, MEMORY_MAX_LINES, MEMORY_MAX_BYTES))));
+    expect(ownerMemory(raw, undefined, NOW).text.split("\n")).toEqual(expect.arrayContaining(desk(lines).text.split("\n")));
+    expect(shown.length).toBeLessThanOrEqual(MEMORY_LOAD_LINES);
+    expect(Buffer.byteLength(shown.join("\n"))).toBeLessThanOrEqual(MEMORY_LOAD_BYTES);
+  });
+
+  it("shows a note under its heading that short lines before long ones left out", () => {
+    for (const shown of [group(loadedMemory(stair.join("\n"))), ownerMemory(stair.join("\n"), undefined, NOW).text.split("\n")]) expect(shown).toContain(station);
+  });
+
+  it.each([3_072, 16_304])("is not there for an engine with a share of %i bytes", (bytes) => {
+    for (const lines of [[...rows(131, 124), ...rows(60, 10, 200)], ...shapes.map(([, lines]) => lines)]) {
+      const raw = lines.join("\n");
+      expect(loadedMemory(raw, bytes)).toMatchObject(windowOf(raw, MEMORY_MAX_LINES, bytes));
+      expect(ownerMemory(raw, bytes, NOW).text).toBe(desk(lines, undefined, bytes).text);
+    }
+  });
+
+  it("leaves nothing out of a file whose last line ends in a break", () => {
+    const raw = `${rows(MEMORY_LOAD_LINES, 60).join("\n")}\n`;
+    expect(loadedMemory(raw)).toMatchObject({ text: raw, truncated: false });
+    expect(ownerMemory(raw, undefined, NOW)).toMatchObject({ text: raw, truncated: false });
+    expect(loadedMemory(`${raw}- One more\n`).truncated).toBe(true);
+  });
 });

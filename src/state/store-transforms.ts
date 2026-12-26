@@ -4,11 +4,16 @@ import { isShownMessage } from "@/lib/shown-message";
 import { canAnswerBotCard, canAnswerCard, updateOpenRequests, type CardAnswerGate } from "@/lib/open-question";
 import { joinedRoomIdOf } from "@/lib/team-rooms";
 import { routineChatOnScreen, unseenWakeChat } from "@/lib/routine-ring";
+import { sameModelSelection } from "../../shared/model-selection";
 import type { Action, AppState, Bot, ConfigStatus, ConfigStatusFrame, Group, Message, ModelSelection, NotificationRoutingState, OptionCardData, QueueReceiptSnapshot, TerminalAttention, TerminalAttentionMap } from "./store-types";
 
 /** What the UI shows as chosen: a mid-reply pick wins over the running model. */
 export const shownModelSelection = (bot: Pick<Bot, "modelSelection" | "pendingModelSelection">): ModelSelection =>
   bot.pendingModelSelection ?? bot.modelSelection;
+
+/** A pick on a row of the bot: a running reply keeps its model. */
+export const withModelPick = (bot: Pick<Partial<Bot>, "modelSelection" | "busy">, pick: ModelSelection): Pick<Partial<Bot>, "modelSelection" | "pendingModelSelection"> =>
+  bot.busy ? { pendingModelSelection: bot.modelSelection && sameModelSelection(bot.modelSelection, pick) ? null : pick } : { modelSelection: pick, pendingModelSelection: null };
 
 export function terminalAttentionKey(botId: string, sessionId: string): string {
   return `${botId}:${sessionId}`;

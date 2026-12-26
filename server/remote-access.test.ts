@@ -183,6 +183,15 @@ describe("remote access", () => {
     }
   });
 
+  it("goes by the right one when a page of this host set a cookie of the same name", () => {
+    const { link, signIns } = world();
+    const token = link();
+    for (const cookies of [`orbit_remote=wkt_fake; orbit_remote=${token}`, `orbit_remote=${token}; orbit_remote=`]) {
+      expect([cookies, signIns.open(cookies, true)?.key, remoteCookieAuthorized(cookies, token)]).toEqual([cookies, token, true]);
+    }
+    expect([signIns.open("orbit_remote=wkt_fake; orbit_remote=x", true), remoteCookieAuthorized("orbit_remote=wkt_fake; orbit_remote=x", token)]).toEqual([null, false]);
+  });
+
   it("lets nobody in who opened a link before the phone that used it up", () => {
     const { signIns, phones, open } = world();
     const [first, stranger] = [1, 2].map(() => value(signIns.redeem(signIns.linkKey!, {})));

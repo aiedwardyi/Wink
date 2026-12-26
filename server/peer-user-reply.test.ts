@@ -226,6 +226,15 @@ describe("peer user replies", () => {
     expect(texts()[0]!.from).toBeUndefined();
   });
 
+  it("names the question of a folded answer when the chat shows another version by then", () => {
+    end();
+    const card = store.appendMessage(bot.threadId, { role: "bot", kind: "options", card: { title: "Q", subtitle: "Book lunch?", options: ["Yes", "No"], askUser: true, staysOpen: true } });
+    const since = queueMark();
+    queueSteeredMessage(bot.id, bot.threadId, "Yes", { answersCard: card.id });
+    store.branchMessage(bot.threadId, card.id, "Start over");
+    expect(foldPeerQueuedSends(store, bot.id, bot.threadId, since, true)).toEqual(["Re: “Book lunch?”\nYes"]);
+  });
+
   it("leaves input for a non-steering engine queued until the peer turn ends", () => {
     const since = queueMark();
     queueSteeredMessage(bot.id, bot.threadId, "User question");

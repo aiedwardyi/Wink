@@ -4,7 +4,7 @@ import { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { STATUS_MAX_BYTES } from "../shared/call-status.ts";
 import { createBotChatRoutes } from "./bot-chat-routes.ts";
@@ -15,7 +15,7 @@ import { geminiKeyCard } from "./gemini-key-mode.ts";
 import { OneCall } from "./one-call.ts";
 import { OPENAI_LIVE_MODEL } from "./openai-live.ts";
 import { closeMessageDb, storedHead } from "./message-db.ts";
-import { buildBrief, callLinesSinceLastUserTurn, capNotes, chatTail, CHAT_TAIL_TOKENS, createLiveCallRoutes, isCallKeyCard, CALL_PICKS_FILE, LIVE_CALL_FILE, NOTES_MAX_BYTES, parseCallTag, plainNames } from "./live-call.ts";
+import { buildBrief, callLinesSinceLastUserTurn, callLinesTaken, capNotes, chatTail, CHAT_TAIL_TOKENS, createLiveCallRoutes, isCallKeyCard, CALL_PICKS_FILE, LIVE_CALL_FILE, NOTES_MAX_BYTES, parseCallTag, plainNames } from "./live-call.ts";
 import { estimateContextTokens } from "./context-compaction.ts";
 import { queueSteeredMessage, _resetSteerQueue } from "./steer-queue.ts";
 import { Store } from "./store.ts";
@@ -38,7 +38,7 @@ vi.mock("./same-bot-call.ts", async (importOriginal) => {
 const dirs: string[] = [];
 afterEach(() => { closeRoomsDb(); closeJoinedDb(); for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
-function harness(opts: { allowed?: () => boolean; key?: string; reply?: () => Response; liveCall?: AppConfig["liveCall"]; roomTail?: (...args: any[]) => any; settled?: (botId: string, threadId: string) => void; join?: (botId: string, threadId: string, text: string) => Promise<boolean> | undefined; taskPacket?: (threadId: string) => TaskResumePacket | null } = {}) {
+function harness(opts: { allowed?: () => boolean; key?: string; reply?: () => Response; liveCall?: AppConfig["liveCall"]; roomTail?: (...args: any[]) => any; settled?: (botId: string, threadId: string) => void; join?: (botId: string, threadId: string, text: string) => Promise<boolean> | undefined; taskPacket?: (threadId: string) => TaskResumePacket | null; movedOn?: (from: string, to?: string) => void } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "live-call-")); dirs.push(dir);
   const store = new Store(() => ({ instanceId: "claude", model: "opus", effort: "max" as const }));
   const bot = store.createBot({ name: "Juno" }, { seedMessages: false });
@@ -48,7 +48,7 @@ function harness(opts: { allowed?: () => boolean; key?: string; reply?: () => Re
   const cfg: AppConfig = { gemini: { apiKey: "key" in opts ? opts.key : KEY }, liveCall: opts.liveCall };
   const broadcast = vi.fn();
   const open = (store: Store) => createLiveCallRoutes({
-    cfg, store, dataDir: dir, calls: new OneCall(broadcast), allowed: opts.allowed, roomTail: opts.roomTail, settled: opts.settled, join: opts.join,
+    cfg, store, dataDir: dir, calls: new OneCall(broadcast, opts.movedOn), allowed: opts.allowed, roomTail: opts.roomTail, settled: opts.settled, join: opts.join,
     fetch: (url, init) => fetch(String(url), init ?? {}),
     taskPacket: opts.taskPacket ?? ((threadId) => store.taskPacket(threadId)),
   });
@@ -64,7 +64,7 @@ function harness(opts: { allowed?: () => boolean; key?: string; reply?: () => Re
     return { status, raw, data: JSON.parse(raw) as Record<string, any> };
   }
   const sent = (call = 0) => JSON.parse(String(fetch.mock.calls[call]![1].body));
-  return { dir, cfg, store, bot, broadcast, fetch, post, sent, restart };
+  return { dir, cfg, store, bot, broadcast, fetch, post, sent, restart, said: (said: object) => routes.said(bot, bot.threadId, said) };
 }
 
 function legacyCall(contents: string) {
@@ -297,6 +297,7 @@ describe("call token", () => {
     h.restart();
     const lines = [{ who: "voice", text: "Earlier task" }];
     expect((await h.post("lines", { callId, lines })).status).toBe(412);
+    expect(h.said({ callId, lines })).toBe(false);
     expect((await h.post("task-context", { threadId })).status).toBe(412);
     expect((await h.post("token", { mode, threadId })).status).toBe(412);
     expect((await h.post("token", { mode, callId, resume: true })).status).toBe(412);
@@ -572,7 +573,7 @@ describe("call token", () => {
     const h = harness();
     const { status, raw, data } = await h.post("token");
     expect(status).toBe(200);
-    expect(data).toEqual({ callId: expect.stringMatching(CALL_ID), engine: "gemini", model: LIVE_MODEL, url: LIVE_URL, token: "auth_tokens/abc123", expiresAt: expect.any(Number), voice: "Aoede", locale: "en", style: "normal", lineIds: true });
+    expect(data).toEqual({ callId: expect.stringMatching(CALL_ID), engine: "gemini", model: LIVE_MODEL, url: LIVE_URL, token: "auth_tokens/abc123", expiresAt: expect.any(Number), voice: "Aoede", locale: "en", style: "normal", lineIds: true, now: expect.any(Number), held: expect.any(Number) });
     expect(raw).not.toContain(KEY);
     const [url, init] = h.fetch.mock.calls[0]!;
     expect(url).toBe("https://generativelanguage.googleapis.com/v1beta/auth_tokens");
@@ -592,6 +593,16 @@ describe("call token", () => {
     expect(brief).toContain("You are Juno");
     expect(brief).toContain("fix the login page");
     expect(brief).toContain("STATUS:\nJuno is idle.\nLocal time ");
+  });
+
+  it("says how long a token request stayed here, so its page knows what the way took", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 10_000 });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const h = harness({
+      roomTail: () => { vi.setSystemTime(10_400); return { name: "Launch", caller: "Edward", people: [], tail: "" }; },
+      reply: () => { vi.setSystemTime(13_000); return Response.json({ name: "auth_tokens/abc123" }); },
+    });
+    expect((await h.post("token", { room: { id: "launch", kind: "host" } })).data).toMatchObject({ now: 13_000, held: 3_000 });
   });
 
   it("keeps the brief for a resumed callId", async () => {
@@ -863,11 +874,20 @@ describe("call token", () => {
     expect(status).toBe(429);
   });
 
-  it("502s with Google's message", async () => {
-    const h = harness({ reply: () => Response.json({ error: { message: "Model not supported for ephemeral tokens" } }, { status: 400 }) });
-    const { status, data } = await h.post("token");
+  it.each([
+    ["a code and words", () => Response.json({ error: { message: "Request contains an invalid argument.", status: "INVALID_ARGUMENT" } }, { status: 400 }), "Google refused the call token (400 INVALID_ARGUMENT): Request contains an invalid argument."],
+    ["words alone", () => Response.json({ error: { message: "Model not supported for ephemeral tokens" } }, { status: 400 }), "Google refused the call token (400): Model not supported for ephemeral tokens"],
+    ["no words", () => new Response("", { status: 503 }), "Google refused the call token (503)"],
+    ["no answer", () => { throw new TypeError("fetch failed"); }, "Could not reach Google: fetch failed"],
+    ["no token", () => Response.json({}), "Google returned no call token"],
+  ])("502s when Google gives %s, and logs it", async (_name, reply, words) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { status, data } = await harness({ reply }).post("token");
+    const logged = warn.mock.calls.map(String).filter((line) => line.startsWith("call: "));
+    warn.mockRestore();
     expect(status).toBe(502);
-    expect(data.error).toBe("Model not supported for ephemeral tokens");
+    expect(data.error).toBe(words);
+    expect(logged).toEqual([`call: ${words}`]);
   });
 
   it("404s an unknown bot", async () => {
@@ -1055,6 +1075,15 @@ describe("call styles", () => {
 });
 
 describe("call context on sends", () => {
+  it("a turn reads a long call whole, for it marks every line as taken; the voice gets its newest", () => {
+    const call = { id: "c-0123456789ab" };
+    const rows = Array.from({ length: 80 }, (_, n) => ({ id: `l${n}`, role: "user", kind: "text", text: `Line ${n}: ${"check the build again ".repeat(10)}`, call, at: n })) as Parameters<typeof callLinesSinceLastUserTurn>[0];
+    const read = (carrier?: object) => callLinesSinceLastUserTurn(rows, new Set(), undefined, carrier)[0]!.match(/Line \d+/g)!;
+    expect(read({})).toHaveLength(80);
+    expect(read().at(-1)).toBe("Line 79");
+    expect(read().length).toBeLessThan(80);
+  });
+
   it("a call turn reads the lines said before it, skipping its own row and a line written after it", () => {
     const call = { id: "c-0123456789ab" };
     const at = 1;
@@ -1130,7 +1159,139 @@ describe("a call that ends while the bot works", () => {
     await vi.waitFor(() => expect(left(h)).toEqual([]));
   });
 
-  it("ends a 1.0.355 device that listens on after a takeover, and hands its copy to nobody", async () => {
+  it("reads the chat once, however many sentences a call saves, while no call was taken over", async () => {
+    const h = harness();
+    const { callId } = (await h.post("token")).data;
+    const reads = vi.spyOn(h.store, "activePath");
+    const save = async (texts: string[]) => {
+      reads.mockClear();
+      await h.post("lines", { callId, lines: texts.map((text, at) => ({ id: `${text}-id`, who: "user", text, at })) });
+      return reads.mock.calls.length;
+    };
+    expect([await save(["one"]), await save(["two", "three", "four", "five"])]).toEqual([1, 1]);
+  });
+
+  it.each([
+    ["the old call's copy lands first", ["first", "second"], false, false],
+    ["the new call's copy lands first", ["second", "first"], false, false],
+    ["the server restarted between the calls", ["first", "second"], true, false],
+    ["the person ends the old one by hand", ["first", "second"], false, true],
+  ])("keeps a sentence two devices heard once when %s", async (_, order, restarted, hungUp) => {
+    const join = vi.fn(async (_botId: string, _threadId: string, _text: string) => true);
+    const h = harness({ join });
+    const first = (await h.post("token")).data.callId as string;
+    if (restarted) h.restart();
+    const second = (await h.post("token")).data.callId as string;
+    const copy = {
+      first: { callId: first, lines: [{ id: "a1", who: "user", text: "My pencil is green.", spokenAt: 1_000 }] },
+      second: { callId: second, lines: [{ id: "b1", who: "user", text: "my pencil is green", spokenAt: 2_500 }] },
+    };
+    for (const which of order as ("first" | "second")[]) {
+      const { status, data } = await h.post("lines", copy[which]);
+      // The device that lost its call ends on this, if no frame told it.
+      expect([status, data.taken]).toEqual([200, which === "first" ? true : undefined]);
+    }
+    await h.post("end", { callId: first, hungUp, said: copy.first, stats });
+    // The same line again is still that copy; the same words again are a sentence of their own.
+    await h.post("lines", { ...copy.second, lines: [...copy.second.lines, { id: "b2", who: "user", text: "Blue." }, { id: "b3", who: "user", text: "Blue." }] });
+    await h.post("end", { callId: second, hungUp: true, stats });
+    const handed = join.mock.calls.map(([, , said]) => said).join("\n");
+    expect(handed.match(/my pencil is green/gi)).toHaveLength(1);
+    expect(handed.match(/Blue/g)).toHaveLength(2);
+    expect(left(h)).toEqual([]);
+  });
+
+  type Said = [text: string, spokenAt?: number, who?: "voice"];
+  it.each<[string, number, Said[], Said[]]>([
+    ["said again later", 2, [["Yes.", 0]], [["Yes.", 33_000]]],
+    ["said 1.5 s after the old call's", 2, [["Yes.", 0]], [["Yes.", 1_501]]],
+    ["with the other sign", 2, [["The formula is 24 + 9.", 0]], [["The formula is 24 - 9.", 0]]],
+    ["with the other sign before the money", 2, [["The change is +$17.", 0]], [["The change is -$17.", 0]]],
+    ["with no sign", 2, [["The balance is +17.", 0]], [["The balance is 17.", 0]]],
+    ["with another mark between the numbers", 2, [["It is 10:30.", 0]], [["It is 10.30.", 0]]],
+    ["that answers its own voice", 2, [["Yes.", 0]], [["And the blue one?", 700, "voice"], ["Yes.", 1_400]]],
+    ["that answers the old call's voice", 2, [["Yes.", 0], ["And the blue one?", 700, "voice"]], [["Yes.", 1_400]]],
+    ["when the old page gives no time", 2, [["Yes."]], [["Yes.", 0]]],
+    ["when the new page gives no time", 2, [["Yes.", 0]], [["Yes."]]],
+    ["said again after one both heard", 2, [["Yes.", 0]], [["Yes.", 400], ["Yes.", 1_400]]],
+    ["said again after two the old one heard", 3, [["Yes.", 0], ["Yes.", 1_300]], [["Yes.", 1_200], ["Yes.", 2_500]]],
+  ])("keeps a sentence of the new call %s, whichever call is saved first", async (_name, stand, before, after) => {
+    for (const order of [["first", "second"], ["second", "first"]] as const) {
+      const h = harness();
+      const first = (await h.post("token")).data.callId as string;
+      const second = (await h.post("token")).data.callId as string;
+      const lines = (call: string, said: Said[]) => ({ callId: call, lines: said.map(([text, spokenAt, who = "user"], i) => ({ id: `${call}-${i}`, who, text, spokenAt })) });
+      const said = { first: lines(first, before), second: lines(second, after) };
+      for (const which of order) await h.post("lines", said[which]);
+      expect(h.store.activePath(h.bot.threadId).filter((row) => row.role === "user" && row.call)).toHaveLength(stand);
+    }
+  });
+
+  it("keeps two quick answers once each when two devices heard both", async () => {
+    const h = harness();
+    const first = (await h.post("token")).data.callId as string;
+    const second = (await h.post("token")).data.callId as string;
+    const yes = (id: string, spokenAt: number) => ({ id, who: "user", text: "Yes.", spokenAt });
+    await h.post("lines", { callId: first, lines: [yes("a1", 0), yes("a2", 1_000)] });
+    for (const line of [yes("b1", 100), yes("b2", 1_100)]) await h.post("lines", { callId: second, lines: [line] });
+    expect(h.store.activePath(h.bot.threadId).filter((row) => row.text === "Yes.").map((row) => row.call!.line)).toEqual(["a1", "a2"]);
+  });
+
+  it("keeps a sentence again that was saved before the next call began", async () => {
+    const h = harness();
+    const first = (await h.post("token")).data.callId as string;
+    await h.post("lines", { callId: first, lines: [{ id: "a1", who: "user", text: "Hello?", spokenAt: 0 }] });
+    const second = (await h.post("token")).data.callId as string;
+    await h.post("lines", { callId: first, lines: [{ id: "a2", who: "user", text: "One moment.", spokenAt: 1_200 }] });
+    await h.post("lines", { callId: second, lines: [{ id: "b1", who: "user", text: "Hello?", spokenAt: 1_000 }] });
+    expect(h.store.activePath(h.bot.threadId).filter((row) => row.text === "Hello?").map((row) => row.call!.id)).toEqual([first, second]);
+  });
+
+  it.each([
+    ["before the other device's copy comes", "first", "sent"],
+    ["with that copy there already", "second", "sent"],
+    ["after its copy was left out", "later", "sent"],
+    ["after its copy was left out, and that was not sent either", "later", "not sent"],
+    ["after its copy was left out, and that was not sent before", "later", "not sent before"],
+  ])("gives the bot the copy that was sent when one device says not sent %s", async (_, when, other) => {
+    const h = harness();
+    const text = "The balance is +17.";
+    const first = (await h.post("token")).data.callId as string;
+    const second = (await h.post("token")).data.callId as string;
+    const copy = {
+      first: { callId: first, lines: [{ id: "a1", who: "user", text, spokenAt: 0 }] },
+      second: { callId: second, lines: [{ id: "b1", who: "user", text, spokenAt: 0 }] },
+    };
+    const notSent = (which: "first" | "second") => {
+      const [line] = copy[which].lines;
+      return h.post("lines", { ...copy[which], lines: [line, { id: `${line!.id}-n`, who: "notice", text: "Not sent (call ended)", unsent: [line!.id] }] });
+    };
+    if (when === "second") await h.post("lines", copy.second);
+    if (when === "later") await h.post("lines", copy.first);
+    if (when === "later") await h.post("lines", copy.second);
+    if (other === "not sent before") await notSent("second");
+    await notSent("first");
+    if (when === "first") await h.post("lines", copy.second);
+    if (other === "not sent") await notSent("second");
+    // What was lost with its answer comes again.
+    await h.post("lines", copy.first);
+    await h.post("lines", copy.second);
+    expect(left(h).join("\n").match(/balance/g) ?? []).toHaveLength(other === "sent" ? 1 : 0);
+    const rows = h.store.activePath(h.bot.threadId).filter((row) => row.text === text);
+    expect(rows.filter((row) => !row.call!.notice).map((row) => row.call!.id)).toEqual(other === "sent" ? [second] : []);
+    expect(rows).toHaveLength(when === "first" ? 2 : 1);
+  });
+
+  it("keeps the last words of a call the person hung up, though they say the same in the next", async () => {
+    const h = harness({ key: KEY });
+    const first = (await h.post("token")).data.callId as string;
+    const second = (await h.post("token", { ended: first })).data.callId as string;
+    await h.post("lines", { callId: second, lines: [{ id: "b1", who: "user", text: "Check the build.", spokenAt: 1_000 }] });
+    await h.post("end", { callId: first, hungUp: true, said: { callId: first, lines: [{ id: "a1", who: "user", text: "Check the build.", spokenAt: 0 }] }, stats });
+    expect(h.store.activePath(h.bot.threadId).filter((row) => row.text === "Check the build.").map((row) => row.call?.id)).toEqual([second, first]);
+  });
+
+  it("ends a 1.0.355 device that listens on after a takeover, and hands on what it heard", async () => {
     const join = vi.fn(async (_botId: string, _threadId: string, _text: string) => true);
     const h = harness({ join });
     const old = (await h.post("token")).data.callId;
@@ -1143,9 +1304,41 @@ describe("a call that ends while the bot works", () => {
     await h.post("lines", { callId: next, lines: [{ who: "user", text, id: crypto.randomUUID() }] });
     await h.post("end", { callId: next, stats });
     const handed = join.mock.calls.map(([, , said]) => said).join("\n");
-    expect(handed.match(/My pencil is green/g)).toHaveLength(1);
+    // It gives no time either, so both devices' copies stand.
+    expect(handed.match(/My pencil is green/g)).toHaveLength(2);
     expect(handed.match(/My notebook is blue/g)).toHaveLength(1);
     expect(left(h)).toEqual([]);
+  });
+
+  it.each(["read", "on its way"])("brings nothing again when the newest line the bot has is %s and then called not sent", (how) => {
+    const store = new Store(() => ({ instanceId: "claude", model: "opus" }));
+    const { threadId } = store.createBot({ name: "Juno" }, { seedMessages: false });
+    const say = (role: "user" | "bot", text: string) => store.appendMessage(threadId, { role, kind: "text", text, call: { id: callId, ...(role === "bot" && { voice: true }) } });
+    say("user", "The folder is green.");
+    say("bot", "Okay.");
+    const last = say("user", "Turn the notebook blue.");
+    const carrier = {};
+    expect(callLinesSinceLastUserTurn(store.activePath(threadId), new Set(), undefined, carrier)).toHaveLength(1);
+    if (how === "read") callLinesTaken(store, threadId, carrier, true);
+    store.patchMessage(threadId, last.id, { call: { ...last.call!, notice: true } });
+    expect(callLinesSinceLastUserTurn(store.activePath(threadId), new Set(), undefined, {})).toEqual([]);
+    if (how !== "read") callLinesTaken(store, threadId, carrier, false);
+  });
+
+  it.each(["read", "on its way"])("brings nothing again when a sentence both devices heard is %s and then called not sent by one", async (how) => {
+    const h = harness();
+    const text = "Turn the notebook blue.";
+    const first = (await h.post("token")).data.callId as string;
+    const second = (await h.post("token")).data.callId as string;
+    await h.post("lines", { callId: first, lines: [{ who: "user", text: "The folder is green.", id: "a0" }, { who: "user", text, id: "a1", spokenAt: 0 }] });
+    const again = () => callLinesSinceLastUserTurn(h.store.activePath(h.bot.threadId), new Set(), undefined, {});
+    const carrier = {};
+    expect(callLinesSinceLastUserTurn(h.store.activePath(h.bot.threadId), new Set(), undefined, carrier)).toHaveLength(1);
+    if (how === "read") callLinesTaken(h.store, h.bot.threadId, carrier, true);
+    await h.post("lines", { callId: second, lines: [{ who: "user", text, id: "b1", spokenAt: 0 }] });
+    await h.post("lines", { callId: first, lines: [{ who: "notice", text: "Not sent (call ended)", id: "a2", unsent: ["a1"] }] });
+    expect(again()).toEqual([]);
+    if (how !== "read") callLinesTaken(h.store, h.bot.threadId, carrier, false);
   });
 
   it("says nothing when only the voice spoke", async () => {
@@ -1202,6 +1395,19 @@ describe("call lines and end", () => {
     expect((await h.post("token", { callId: second, resume: true })).status).toBe(200);
   });
 
+  it("hands on what was asked only when the person did not hang up", async () => {
+    const movedOn = vi.fn();
+    const h = harness({ movedOn });
+    const place = async (body = {}) => (await h.post("token", body)).data.callId as string;
+    const first = await place();
+    const second = await place({ ended: first });
+    expect(movedOn).not.toHaveBeenCalled();
+    const third = await place();
+    await h.post("end", { callId: first, stats: { ms: 1 } });
+    await h.post("end", { callId: second, hungUp: true, stats: { ms: 1 } });
+    expect(movedOn.mock.calls).toEqual([[second, third], [second]]);
+  });
+
   it("keeps both sides of a trial call in the chat alone", async () => {
     const settled = vi.fn();
     const h = harness({ settled });
@@ -1255,6 +1461,37 @@ describe("call lines and end", () => {
     expect(rows.map((row) => row.text)).toEqual(["My notebook is blue.", "Got it.", "My notebook is blue.", "Yes.", "Yes."]);
   });
 
+  it("saves a line once whichever request brings it, and tells the bot what the end brings", async () => {
+    const join = vi.fn(async (_botId: string, _threadId: string, _text: string) => true);
+    const h = harness({ join });
+    const callId = "c-0123456789ab";
+    const lines = [{ id: "l1", who: "user", text: "My notebook is blue." }, { id: "l2", who: "voice", text: "Got it." }];
+    const said = { callId, lines: [...lines, { id: "l3", who: "user", text: "My pencil is green." }] };
+    expect(h.said({ callId, lines })).toBe(true);
+    await h.post("lines", { callId, lines });
+    const stats = { ms: 9_000 };
+    // Its message is still on its way, and takes the words along.
+    expect((await h.post("end", { callId, said, ordered: true, stats })).status).toBe(200);
+    expect(join).not.toHaveBeenCalled();
+    await h.post("end", { callId, said, stats });
+    expect(h.store.activePath(h.bot.threadId).filter((row) => row.call?.id === callId).map((row) => row.text)).toEqual(["My notebook is blue.", "Got it.", "My pencil is green."]);
+    expect(join).toHaveBeenCalledOnce();
+    expect(join.mock.calls[0]![2]).toContain("My pencil is green.");
+  });
+
+  it("never gives the bot the words a notice calls not sent, whichever request brings them", async () => {
+    const join = vi.fn(async (_botId: string, _threadId: string, _text: string) => true);
+    const h = harness({ join });
+    const callId = "c-0123456789ab";
+    const lines = [{ id: "l1", who: "user", text: "My notebook is blue." }, { id: "l2", who: "user", text: "Delete the old logs." }];
+    await h.post("lines", { callId, lines });
+    const notice = { id: "l3", who: "notice", text: "Not sent (call ended): Delete the old logs.", unsent: ["l2"] };
+    await h.post("end", { callId, said: { callId, lines: [...lines, notice] }, stats: { ms: 9_000 } });
+    expect(h.store.activePath(h.bot.threadId).slice(-3).map((row) => row.text)).toEqual([...lines.map(({ text }) => text), notice.text]);
+    expect(join.mock.calls[0]![2]).toContain("My notebook is blue.");
+    expect(join.mock.calls[0]![2]).not.toContain("Delete the old logs");
+  });
+
   it("marks why a quiet call ended, for its card alone", async () => {
     const h = harness();
     const callId = "c-0123456789ab";
@@ -1287,9 +1524,11 @@ describe("call lines and end", () => {
     const stats = { device: "phone", ms: 61_000, turns: 4, userLines: 4, voiceLines: 4, hangulShare: 0.5, ttfaMs: { p50: 1_100, p90: 1_900 }, interrupted: 1, orders: { proposed: 1, confirmed: 1, declined: 0, expired: 0 }, doneGuard: 0, hidden: { spans: 0, ms: 0 }, reconnects: 0, closeCodes: [1000], usage: { total: 900 } };
     expect((await h.post("end", { callId: "c-0123456789ab", stats })).data).toEqual({ ok: true });
     const full = { ...stats, asks: { sent: 2, retried: 0, answered: 1, ms: { p50: 9_000, p90: 9_000 } }, guard: { nudges: 1, failLines: 0, promise: 1, cant: 0, unsure: 0 }, ackMs: { p50: 1_200, p90: 2_400 } };
-    expect((await h.post("end", { callId: "c-0123456789ab", stats: full })).data).toEqual({ ok: true });
+    expect((await h.post("end", { callId: "c-ba9876543210", stats: full })).data).toEqual({ ok: true });
+    // Its receipt was lost, so it comes again.
+    await h.post("end", { callId: "c-ba9876543210", stats: full });
     const lines = readFileSync(join(h.dir, LIVE_CALL_FILE), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-    expect(lines).toEqual([{ receivedAt: expect.any(String), callId: "c-0123456789ab", botId: h.bot.id, model: LIVE_MODEL, ...stats }, { receivedAt: expect.any(String), callId: "c-0123456789ab", botId: h.bot.id, model: LIVE_MODEL, ...full }]);
+    expect(lines).toEqual([{ receivedAt: expect.any(String), callId: "c-0123456789ab", botId: h.bot.id, model: LIVE_MODEL, ...stats }, { receivedAt: expect.any(String), callId: "c-ba9876543210", botId: h.bot.id, model: LIVE_MODEL, ...full }]);
   });
 
   it("keeps the start steps and drops speech text from them", async () => {

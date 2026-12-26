@@ -95,6 +95,7 @@ async function mount() {
 
 const inRow = (element: Element) => Boolean(element.closest("[data-account-row]"));
 const line = (host: HTMLElement) => [...host.querySelectorAll('[role="status"]')].find((status) => !inRow(status))?.textContent ?? null;
+const subtitle = (host: HTMLElement) => [...host.querySelectorAll("div")].find((div) => div.textContent === "Sync")?.nextElementSibling?.textContent;
 const rowError = (host: HTMLElement) => host.querySelector('[data-account-row] [role="status"]')?.textContent ?? null;
 const buttons = (host: HTMLElement) => [...host.querySelectorAll("button")].filter((button) => !inRow(button)).map((button) => button.textContent);
 const rowButtons = (host: HTMLElement) => [...host.querySelectorAll("[data-account-row] button")].map((button) => button.textContent);
@@ -154,17 +155,17 @@ describe("SyncPanel Google states", () => {
     expect(host.textContent).not.toMatch(/null|undefined/);
   });
 
-  it("shows nothing but the title and subtitle until the first read lands", async () => {
+  it("shows nothing but the title until the first read lands", async () => {
     ogbStub();
     routes.set(GOOGLE, () => new Promise<GoogleBody>(() => {}));
     const host = await mount();
-    expect(host.textContent).toBe("SyncSynced across your PCs.");
+    expect(host.textContent).toBe("Sync");
     expect(buttons(host)).toEqual([]);
   });
 
   it("drops the help text, the chats switch and the refresh button", async () => {
     ogbStub();
-    routes.set(GOOGLE, () => google("up-to-date"));
+    routes.set(GOOGLE, () => google("up-to-date", { lastSyncAt: 1 }));
     const host = await mount();
     expect(host.querySelector('[role="switch"]')).toBeNull();
     expect(host.querySelector("p")).toBeNull();
@@ -218,6 +219,60 @@ describe("SyncPanel Google states", () => {
     });
     await act(async () => vi.advanceTimersByTimeAsync(5000));
     expect(line(host)).toBe("Up to date");
+  });
+});
+
+describe("SyncPanel subtitle", () => {
+  const OFF = "Syncing across your PCs is off.";
+  const SYNCED = "Synced across your PCs.";
+
+  it.each<[string, GoogleBody, string]>([
+    ["ready, second PC", google("ready", { join: { first: false, pcs: 3 } }), OFF],
+    ["needs-sign-in", google("needs-sign-in", { lastSyncAt: 1 }), OFF],
+    ["blocked", google("blocked"), OFF],
+    ["other-account", google("other-account", { boundEmail: "work@example.com" }), OFF],
+    ["joining", google("joining", { progress: { done: 2, total: 9 } }), ""],
+    ["first transfer", google("syncing", { progress: { done: 4, total: 9 } }), ""],
+    ["first transfer, offline", google("offline"), ""],
+    ["first transfer, drive-full", google("drive-full"), ""],
+    ["first transfer, error", google("error"), ""],
+    ["up-to-date", google("up-to-date", { lastSyncAt: 1 }), SYNCED],
+    ["later changes", google("syncing", { lastSyncAt: 1 }), SYNCED],
+    ["later, offline", google("offline", { lastSyncAt: 1 }), SYNCED],
+    ["later, drive-full", google("drive-full", { lastSyncAt: 1 }), SYNCED],
+  ])("%s", async (_name, body, expected) => {
+    ogbStub();
+    routes.set(GOOGLE, () => body);
+    expect(subtitle(await mount())).toBe(expected);
+  });
+
+  it.each<[string, string, GoogleBody, string]>([
+    ["folder", "up-to-date", google("folder"), SYNCED],
+    ["folder", "waiting", google("folder"), ""],
+    ["folder", "needs-review", google("folder"), ""],
+    ["a Move before Start", "up-to-date", google("ready", { move: true }), SYNCED],
+    ["a Move before Start", "waiting", google("ready", { move: true }), ""],
+  ])("%s, %s", async (_name, status, body, expected) => {
+    ogbStub();
+    routes.set(GOOGLE, () => body);
+    routes.set(FOLDER, () => folderStatus({ status }));
+    expect(subtitle(await mount())).toBe(expected);
+  });
+
+  it("stays off while Google's page is open", async () => {
+    ogbStub().account.signIn.mockReturnValue(new Promise(() => {}));
+    const host = await mount();
+    await click(button(host, "Google Sign-in"));
+    expect(line(host)).toBe("Waiting for Google…");
+    expect(subtitle(host)).toBe(OFF);
+  });
+
+  it("claims nothing when the first read fails", async () => {
+    ogbStub();
+    routes.set(GOOGLE, () => {
+      throw new Error("Failed to fetch");
+    });
+    expect(subtitle(await mount())).toBe("");
   });
 });
 
@@ -275,6 +330,15 @@ describe("SyncPanel actions", () => {
     expect(account.signOut).toHaveBeenCalledOnce();
     expect(buttons(host)).toEqual(["Drive Folder"]);
     expect(rowButtons(host)).toEqual(["Google Sign-in"]);
+  });
+
+  it("keeps sync off before Start on the first PC", async () => {
+    ogbStub();
+    routes.set(GOOGLE, () => google("ready", { join: { first: true, pcs: 0 } }));
+    const host = await mount();
+    expect(buttons(host)).toEqual(["Start"]);
+    expect(host.textContent).not.toContain("Synced across your PCs.");
+    expect(host.textContent).toContain("Syncing across your PCs is off.");
   });
 
   it("starts sync and shows the state it returns", async () => {

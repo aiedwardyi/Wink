@@ -1,9 +1,13 @@
 // @vitest-environment happy-dom
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { Readable } from "node:stream";
 import { act, createElement, createRef } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ModelPickerControl } from "@/components/ModelPicker";
+import { createBotRoutes } from "../../server/bot-routes.ts";
+import { Store, type BotRecord } from "../../server/store.ts";
 import { StoreProvider, useStore, type Bot, type InstanceInfo, type ModelSelection } from "./store";
 
 class FakeEventSource {
@@ -338,7 +342,69 @@ describe("setModel", () => {
   });
 });
 
+// the server's own create and PATCH, on bots of their own
+function realBots() {
+  const bots = new Store(() => running);
+  const route = createBotRoutes({
+    store: bots,
+    registry: { get: () => undefined },
+    checkedModelSelection: (selection: ModelSelection) => ({ ok: true, selection }),
+    defaultSelection: async () => running,
+    storedAvatarExists: () => true,
+    activeVpsThreads: new Map(),
+    wireBot: (bot: BotRecord) => bot,
+    clientMessage: (message: unknown) => message,
+  } as unknown as Parameters<typeof createBotRoutes>[0]);
+  const fetchBefore = fetch;
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    const at = /^\/api\/bots(?:\/([^/]+))?$/.exec(String(url));
+    if (!at || init?.method !== (at[1] ? "PATCH" : "POST")) return fetchBefore(url, init);
+    let status = 0;
+    let body = "";
+    const req = Readable.from([String(init.body)]) as unknown as IncomingMessage;
+    const res = { writeHead: (code: number) => { status = code; }, end: (text: string) => { body = text; } } as unknown as ServerResponse;
+    await (at[1] ? route.patch(req, res, at) : route.create(req, res));
+    return new Response(body, { status });
+  });
+  return bots;
+}
+
 describe("duplicateBot", () => {
+  it("gives the copy every setting its owner chose, and nothing that is the bot's own", async () => {
+    const chosen = {
+      title: "Editor", description: "Fix my drafts", notifications: false, color: "blue", mascotStyle: "icon-50", mascotExpression: "happy",
+      avatarUrl: "/api/attachments/face.png", avatarCrop: "rounded", leanStartup: true, computer: "vm", cloudBackend: "vps", autoStartVps: true,
+      autoApprove: false, approvePeerComms: true, memoryNotes: false, composio: false, shareTerminalWithChat: false,
+      speakReplies: true, voice: "nova", call: { voice: "Kore", speed: 1.1, style: "calm", language: "ko" },
+    } satisfies Partial<Bot>;
+    const own = {
+      id: "b1", threadId: "t-b1", createdAt: 1, unread: true, readAt: 1, busy: true, pinned: true, hidden: true, section: "Work", chiefOfStaff: true,
+      pinnedMessageId: "m1", cwd: "C:/made-up", rememberedProjectCwd: "C:/made-up", projectNotes: "notes.md", alwaysAllow: ["Bash"], autoReview: "enforce",
+    } satisfies Partial<Bot>;
+    await mount({ ...botOf(true, next), ...chosen, ...own });
+    const bots = realBots();
+    await act(async () => store.dispatch({ type: "duplicateBot", botId: "b1" }));
+    await vi.waitFor(() => expect(store.state.bots).toHaveLength(2));
+    const copy = bots.bots[0]!;
+    expect(copy).toMatchObject({ ...chosen, name: "b1 copy", modelSelection: next });
+    for (const [field, value] of Object.entries(own)) expect(copy).not.toMatchObject({ [field]: value });
+    expect(store.state.bots.find((bot) => bot.id === copy.id)).toMatchObject(chosen);
+  });
+
+  // Auto on this PC starts with a warning confirmed for that one bot
+  it.each([
+    ["asks first", {}, false],
+    ["asks first on this PC", { computer: "local" }, false],
+    ["acts by itself", { autoApprove: true }, true],
+    ["acts by itself on this PC", { autoApprove: true, computer: "local" }, false],
+  ] as const)("copies a bot that %s whole, and the copy never acts with less asking", async (_name, setting, autoApprove) => {
+    await mount({ ...botOf(false), title: "Editor", ...setting });
+    const bots = realBots();
+    await act(async () => store.dispatch({ type: "duplicateBot", botId: "b1" }));
+    await vi.waitFor(() => expect(store.state.bots).toHaveLength(2));
+    expect(bots.bots[0]).toMatchObject({ ...setting, title: "Editor", notifications: false, autoApprove });
+  });
+
   it("copies a pending pick, the model the UI shows", async () => {
     await mount(botOf(true, next));
     await act(async () => store.dispatch({ type: "duplicateBot", botId: "b1" }));

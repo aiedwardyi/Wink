@@ -1,7 +1,7 @@
 // Who may start the host's other bots from a group turn that a helper's report wakes, on the
 // real server with fake engines. Helpers are opened over the terminal host's own launch route.
 import { expect, it } from "vitest";
-import { until, SENT, REFUSED, lead, api, newGroup, teammate, hostSays, held, idle, letGo, end, prompts, promptOf, notices, tool, messages, rebootWith, claim, recover, report, woken, reaches, reachesNobody, ownHelper, sharedHelper, routine } from "./testing/report-wake-host.ts";
+import { until, SENT, REFUSED, lead, side, api, newGroup, teammate, hostSays, held, idle, letGo, end, prompts, promptOf, notices, tool, messages, rebootWith, claim, recover, report, woken, reaches, reachesNobody, ownHelper, sharedHelper, routine } from "./testing/report-wake-host.ts";
 
 it.each([["a group with teammates", true], ["a group of only the host's bots", false]])("in %s, a bot woken by its helper's report can message the other bots", async (_where, hosted) => {
   const tag = hosted ? "shared" : "own";
@@ -211,4 +211,16 @@ it("gives a helper opened on the report of an owner's helper that a webhook used
   const next = await claim(first);
   await reachesNobody(first);
   await reachesNobody(await woken(next, "hooked-child"));
+}, 180_000);
+
+it("says on a reply in the bot's own chat that a helper's report began its turn", async () => {
+  await api(`bots/${side.id}/messages`, "POST", { text: "open a helper hold:chat-typed" });
+  const typed = await held("chat-typed");
+  const pane = await claim(typed, undefined, side);
+  await end(typed);
+  await report(pane, "DONE chat-report", side);
+  await until(async () => {
+    const { messages: rows } = await api(`threads/${side.threadId}/messages`);
+    expect(rows.flatMap((row: any) => (row.role === "bot" && row.kind === "text" ? [row.turnStart] : []))).toEqual(["typed", "note"]);
+  });
 }, 180_000);

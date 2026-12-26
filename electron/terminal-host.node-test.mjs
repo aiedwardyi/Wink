@@ -3988,6 +3988,24 @@ test("a bot send mid-respawn waits for the new shell", async (t) => {
   assert.deepEqual(f.children[1].writes, ["codex go\r", "y\r"]);
 });
 
+test("a line sent mid-respawn is typed into the new shell", async (t) => {
+  const f = slowRespawnFixture();
+  t.after(() => f.host.dispose());
+  const pane = await f.host.openForBot("bot-1", { label: "AGENT", command: "codex go" });
+  f.children[0].exit({ exitCode: DLL_INIT_FAILED });
+  await f.settle();
+  const sent = f.host.sendBot("bot-1", { sessionId: pane.sessionId, generation: pane.generation, text: "ls", enter: true });
+  assert.deepEqual(f.children[0].writes, ["codex go\r"]);
+  f.release();
+  await f.settle();
+  assert.deepEqual(f.children[1].writes, ["codex go\r", "ls"]);
+  f.children[1].data("ls");
+  await f.settle();
+  assert.deepEqual(f.children[1].writes, ["codex go\r", "ls", "\r"]);
+  f.children[1].data("\r\nnotes.txt\r\n");
+  assert.equal((await sent).undrawn, undefined);
+});
+
 test("a respawned shell gives way before its command, and one that ends meanwhile reports its own exit code", async (t) => {
   for (const ends of [false, true]) {
     let release;
@@ -4103,11 +4121,41 @@ test("a reused pane that exits before reporting its new task sends EXITED", asyn
   assert.match(f.notes[0].text, /^EXITED: pane shell ended with code 1 /);
 });
 
+test("what runs in a pane comes from its prompt, never from the words of a line", async (t) => {
+  const f = stallFixture();
+  t.after(() => f.host.dispose());
+  const pane = await f.host.openForBot("bot-1", { label: "W", command: "codex go" });
+  const [child] = f.children;
+  const enter = async (line) => {
+    for (const text of [line, "\r"]) await f.host.sendBot("bot-1", { ...pane, text });
+    return child.writes.at(-1);
+  };
+  const runs = () => f.host.readBot("bot-1", { sessionId: pane.sessionId }).engine;
+  await enter("Claude comes before the shell is up");
+  assert.equal(runs(), null);
+  child.data(finishedMark(pane, 0) + startedMark(pane, "codex go"));
+  assert.deepEqual([await enter("go on"), await enter("Claude wrote this. Check it."), await enter("go on")], Array(3).fill("\x1b[1;2F\r"));
+  assert.equal(runs(), "codex");
+  child.data(finishedMark(pane));
+  assert.equal(runs(), null);
+  await enter("node ask.mjs");
+  child.data(startedMark(pane, "node ask.mjs"));
+  assert.equal(runs(), null);
+  assert.deepEqual([await enter("codex is the topic"), await enter("continue")], ["\r", "\r"]);
+  // Typed ahead: the shell reads it once the script has ended.
+  await enter("muse");
+  child.data(finishedMark(pane, 2) + startedMark(pane, "muse"));
+  assert.equal(await enter("go on"), "\x1b[1;2F\r");
+  assert.equal(runs(), "muse");
+});
+
 const CODEX_CAPACITY = "■ Selected model is at capacity. Please try a different model.";
+// Screens of the real Codex 0.180.0: a ruled box with a dim hint in it, its own notices above and below.
+const CODEX_180 = JSON.parse(fs.readFileSync(new URL("./terminal-host.codex-180.fixture.json", import.meta.url), "utf8"));
 const codexCapacityScreen = (output = CODEX_CAPACITY, input = "") => `\x1b[2J\x1b[H${output}\r\n\r\n› ${input}\r\n\r\n  100% context left · ? for shortcuts\x1b[3;${3 + input.length}H`;
 
 test("Codex capacity waits a minute, continues once without a note and leaves other screens alone", async (t) => {
-  const f = stallFixture();
+  const f = stallFixture({ shellIntegration: true });
   t.after(() => f.host.dispose());
   await f.host.openForBot("bot-1", { label: "W", command: "codex go" });
   const child = f.children[0];
@@ -4117,9 +4165,9 @@ test("Codex capacity waits a minute, continues once without a note and leaves ot
   assert.deepEqual(child.writes, ["codex go\r"]);
   assert.equal(f.notes.length, 0);
   await f.advance(1);
-  assert.deepEqual(child.writes, ["codex go\r", "continue\r"]);
+  assert.deepEqual(child.writes, ["codex go\r", "continue\x1b[1;2F\r"]);
   await f.advance(120_000);
-  assert.deepEqual(child.writes, ["codex go\r", "continue\r"]);
+  assert.deepEqual(child.writes, ["codex go\r", "continue\x1b[1;2F\r"]);
   assert.equal(f.notes.length, 0);
 
   for (const [command, screen] of [
@@ -4143,6 +4191,19 @@ test("Codex capacity waits a minute, continues once without a note and leaves ot
   }
 });
 
+test("Codex 0.180 at capacity continues after a minute, but not into a draft", async (t) => {
+  for (const [screen, typed] of [["capacity", ["continue\r"]], ["capacity, draft", []]]) {
+    const f = stallFixture();
+    t.after(() => f.host.dispose());
+    await f.host.openForBot("bot-1", { label: "W", command: "codex go", cols: CODEX_180.cols, rows: CODEX_180.rows });
+    f.children[0].data(CODEX_180.screens[screen]);
+    await f.settle();
+    await f.advance(60_000);
+    assert.deepEqual(f.children[0].writes, ["codex go\r", ...typed], screen);
+    assert.equal(f.notes.length, 0);
+  }
+});
+
 test("Codex capacity leaves input typed before the screen echoes it alone", async (t) => {
   const f = stallFixture();
   t.after(() => f.host.dispose());
@@ -4154,6 +4215,24 @@ test("Codex capacity leaves input typed before the screen echoes it alone", asyn
   f.host.write(f.event, pane.sessionId, "please wait");
   await f.advance(60_001);
   assert.deepEqual(child.writes, ["codex go\r", "please wait"]);
+});
+
+test("Codex capacity adds nothing to a line that is being typed", async (t) => {
+  const f = stallFixture({ shellIntegration: true });
+  t.after(() => f.host.dispose());
+  const pane = await f.host.openForBot("bot-1", { label: "W", command: "codex go" });
+  const child = f.children[0];
+  child.data(codexCapacityScreen());
+  await f.settle();
+  await f.advance(59_999);
+  const sent = f.host.sendBot("bot-1", { sessionId: pane.sessionId, generation: pane.generation, text: "go on", enter: true });
+  await f.advance(60_001);
+  assert.deepEqual(child.writes, ["codex go\r", "go on"]);
+  child.data(codexCapacityScreen(CODEX_CAPACITY, "go on"));
+  await f.settle();
+  assert.deepEqual(child.writes, ["codex go\r", "go on", "\x1b[1;2F\r"]);
+  child.data("\x1b[2J\x1b[H› go on\r\n\r\n• Working (esc to interrupt)\r\n\r\n› ");
+  assert.equal((await sent).undrawn, undefined);
 });
 
 test("Codex capacity still continues when the error wraps onto two rows", async (t) => {
@@ -5157,6 +5236,9 @@ for (const [name, command, screen, note] of [
   ["Gemini's quota on a model", "agy go", "You have exhausted your quota on this model.\r\n  Select another model\r\n", plainLimitNote("Gemini")],
   ["Gemini's 5-hour limit", "agy go", "5-hour usage limit reached\r\n", plainLimitNote("Gemini")],
   ["Muse's usage limit", "muse go", MUSE_LIMIT, limitNote("Muse", "4:15 PM")],
+  ["Codex 0.180's usage limit", "codex go", CODEX_180.screens["usage limit"], limitNote("Codex", "9:18 PM")],
+  ["Codex 0.180's free plan limit", "codex go", CODEX_180.screens["usage limit, free plan"], limitNote("Codex", "9:06 PM")],
+  ["Codex 0.180's limit without a reset", "codex go", CODEX_180.screens["usage limit, no reset"], plainLimitNote("Codex")],
 ]) {
   test(`${name} sends one LIMIT note, not STALLED`, async () => {
     const f = stallFixture();
@@ -5884,9 +5966,9 @@ test("a save line left in the input after a compaction gets an Enter, not a seco
   assert.deepEqual(contextNotes(f), []);
 });
 
-for (const engine of ["claude", "codex"]) {
+for (const [engine, enter] of [["claude", "\r"], ["codex", "\x1b[1;2F\r"]]) {
   test(`${engine} submits a queued save line once when the pane goes idle`, async (t) => {
-    const f = stallFixture();
+    const f = stallFixture({ shellIntegration: true });
     t.after(() => f.host.dispose());
     const footer = engine === "claude" ? "ctx 245k/300k" : "Context 40% left";
     await f.host.openForBot("bot-1", { label: "W", command: `${engine} go` });
@@ -5894,12 +5976,12 @@ for (const engine of ["claude", "codex"]) {
     await f.advance(10_000);
     f.children[0].data(idleSaveScreen(footer));
     await f.advance(10_000);
-    assert.deepEqual(f.children[0].writes.slice(1), [SAVE_LINE, "\r"]);
+    assert.deepEqual(f.children[0].writes.slice(1), [SAVE_LINE, enter]);
     for (let tick = 0; tick < 3; tick += 1) {
       f.children[0].data(idleSaveScreen(footer));
       await f.advance(10_000);
     }
-    assert.deepEqual(f.children[0].writes.slice(1), [SAVE_LINE, "\r"]);
+    assert.deepEqual(f.children[0].writes.slice(1), [SAVE_LINE, enter]);
     assert.deepEqual(contextNotes(f), []);
   });
 }

@@ -1,11 +1,12 @@
 import { expect, it } from "vitest";
-import { TurnRegistry } from "./turn-registry.ts";
+import type { Message } from "./store.ts";
+import { TurnRegistry, unreadLines } from "./turn-registry.ts";
 
 it("binds a prepared user turn before its tools run", () => {
   const registry = new TurnRegistry();
   registry.prepare({ botId: "a", threadId: "t", owner: "user", depth: 0 });
   registry.started("one", "t");
-  expect(registry.current("t")).toEqual({ turnId: "one", botId: "a", threadId: "t", owner: "user", depth: 0, rootId: null, nowWatch: [] });
+  expect(registry.current("t")).toEqual({ turnId: "one", botId: "a", threadId: "t", owner: "user", depth: 0, rootId: null, nowWatch: [], routineAsks: new Map() });
 });
 
 it("scopes Stop to live senders in that room", () => {
@@ -57,4 +58,22 @@ it("cancels a failed start without registering a live turn", () => {
   registry.cancel("t");
   registry.started("one", "t");
   expect(registry.current("t")).toBeUndefined();
+});
+
+const line = (id: string, more: Partial<Message> = {}): Message => ({ id, at: 0, role: "user", kind: "text", text: id, ...more });
+const said = (id: string, botId: string, turnLineId: string, more: Partial<Message> = {}) => line(id, { role: "bot", from: { botId, name: botId, color: "blue" }, turnLineId, ...more });
+const guest = line("guest", { author: { kind: "person", id: "mina", name: "Mina" } });
+
+it.each<[string, Message[], (string | null)[]]>([
+  ["nothing after its own answer", [guest, line("one"), said("a", "me", "one"), line("two")], ["two"]],
+  ["another bot's answer", [line("one"), said("a", "me", "one"), line("two"), said("b", "other", "two"), line("three")], ["two", null, "three"]],
+  ["a guest's line", [line("one"), said("a", "me", "one"), guest, line("two")], [null, "two"]],
+  ["a guest's line that came while it worked", [line("one"), guest, said("a", "me", "one"), line("two")], [null, "two"]],
+  ["another bot's post that came while it worked", [line("one"), said("b", "other", "one", { turnLineId: undefined, posted: true }), said("a", "me", "one"), line("two")], [null, "two"]],
+  ["an answer given beside its own", [line("one"), said("b", "other", "one", { roomReplyId: "b" }), said("a", "me", "one", { roomReplyId: "a" }), line("two")], [null, "two"]],
+  ["no answer before its own, which it read", [line("one"), said("b", "other", "one"), said("a", "me", "one"), line("two")], ["two"]],
+  ["what a failed turn was sent", [line("one"), said("a", "me", "one"), said("b", "other", "one"), line("two"), said("x", "me", "two", { kind: "activity" }), line("three")], [null, "two", "three"]],
+  ["all of it before its first answer", [line("one"), said("b", "other", "one"), line("two")], ["one", null, "two"]],
+])("knows what a group's bot has not read yet: %s", (_what, rows, unread) => {
+  expect(unreadLines("me", rows).map((row) => row && row.id)).toEqual(unread);
 });

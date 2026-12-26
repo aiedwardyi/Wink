@@ -1,6 +1,6 @@
-// A bot's open question in one chat, settled in another, on the real server with fake engines.
+// A bot's open question in one chat, or one version of it, settled in another, on the real server with fake engines.
 import { expect, it } from "vitest";
-import { api, end, held, hostSays, newBot, newGroup, promptOf, teammate, tool } from "./testing/report-wake-host.ts";
+import { api, end, held, hostSays, idle, newBot, newGroup, promptOf, prompts, teammate, tool, until } from "./testing/report-wake-host.ts";
 
 const cardIn = async (threadId: string, question: string) =>
   (await api(`threads/${threadId}/messages`)).messages.find((row: any) => row.card?.subtitle === question)?.card;
@@ -43,4 +43,35 @@ it("never names a 1:1 question in a group, and lets only the owner's turn close 
   expect(await tool(own, "ask_user", close)).toBe("Closed as answered in chat.");
   await end(own);
   expect(await cardIn(ben.threadId, close.question)).toMatchObject({ answered: "Answered in chat" });
+}, 120_000);
+
+it("tells the bot which question a tap answers when the chat shows another version by then", async () => {
+  const cam = await newBot("Cam");
+  const chat = `bots/${cam.id}/messages`;
+  const newest = async (match: (row: any) => boolean) => (await api(`threads/${cam.threadId}/messages`)).messages.findLast(match);
+  const edit = async (row: { id: string }, text: string) => api(`${chat}/${row.id}/edit`, "POST", { text });
+  const asks = async (name: string, question: string) => {
+    const turn = await held(name);
+    await tool(turn, "ask_user", { question, choices: ["Yes", "No"] });
+    await end(turn);
+  };
+  const reads = async (words: RegExp) => {
+    await until(() => expect(prompts().at(-1)).toMatch(words));
+    await idle();
+  };
+
+  await api(chat, "POST", { text: "Plan the day hold:lunch" });
+  await asks("lunch", "Book lunch?");
+  const lunch = await newest((row) => row.card?.subtitle === "Book lunch?");
+  await edit(await newest((row) => row.role === "user"), "Plan the evening hold:dinner");
+  await asks("dinner", "Book dinner?");
+
+  await api(chat, "POST", { text: "Yes", cardId: lunch.id, answered: "Yes" });
+  await reads(/Re: “Book lunch\?”\nYes/);
+  await edit(await newest((row) => row.answersCard === lunch.id), "No");
+  await reads(/Re: “Book lunch\?”\nNo/);
+  await api(chat, "POST", { text: "What did I say?" });
+  await reads(/What did I say\?/);
+  await edit(await newest((row) => row.role === "user"), "What was my answer?");
+  await reads(/Re: “Book lunch\?”\nNo[\s\S]*What was my answer\?/);
 }, 120_000);

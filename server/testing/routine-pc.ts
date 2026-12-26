@@ -68,6 +68,7 @@ function start(opened: Store) {
   const service = new RoutineRequestService({ store: opened, routines, now: clock });
   const once = keepRoutinesOnce({
     row: (...args) => older ? undefined : opened.row(...args),
+    optionRows: (...args) => older ? [] : opened.optionRows(...args),
     patchMessage: (...args) => opened.patchMessage(...args),
     onChange: (listener) => opened.onChange(listener),
     get importingSync() { return opened.importingSync; },

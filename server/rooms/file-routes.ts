@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 
 import { groupPictureRoom } from "../../shared/group-picture.ts";
+import { isVisitorId } from "../../shared/visitors.ts";
 import { attachmentExists, ATTACHMENTS_DIR } from "../attachments.ts";
 import { json, readBody } from "../http-helpers.ts";
 import { sendJson, serveSharedPage } from "../linked-files.ts";
@@ -15,6 +16,7 @@ import { committedRoomText, roomEntry, type RoomFile } from "./db.ts";
 import { broadcastDoorDeleted, doorEntry } from "./door-streams.ts";
 import { deletedRoomFiles, deleteRoomFile, listRoomFiles, roomFile, roomFilePath, roomFilesState, saveRoomFile, serveRoomFile } from "./files.ts";
 import { moveRoomFiles, roomFilesFolder } from "./files-folder.ts";
+import { screenRow } from "./mirror.ts";
 import { hostedSend } from "./send.ts";
 import { unlinkRoomFile } from "./shared-links.ts";
 
@@ -119,13 +121,20 @@ export async function hostFileRoute(
   }
   if (file && group && (method === "DELETE" || (method === "GET" && !file[2]))) {
     try {
-      if (method === "GET") reply(res, 200, listRoomFiles(roomId!, deps.hostName?.() ?? "The host"));
-      else if (!file[2] || file[3]) reply(res, 404, { error: "not found" });
+      const list = listRoomFiles(roomId!, deps.hostName?.() ?? "The host");
+      const kept = deps.botCaller ? list.files.filter((each) => isVisitorId(each.owner)) : [];
+      if (method === "GET") reply(res, 200, kept.length ? { ...list, files: list.files.filter((each) => !kept.includes(each)) } : list);
+      else if (!file[2] || file[3] || kept.some((each) => each.id === file[2])) reply(res, 404, { error: "not found" });
       else {
         await deleteRoomFile(roomId!, file[2]);
         if (group.picture === file[2]) deps.store.patchGroup(group.id, { picture: undefined });
         const marked = (files: readonly RoomFile[]) => files.map((each) => each.id === file[2] ? { ...each, deleted: true } : each);
         for (const message of deps.store.messagesFor(group.threadId)) {
+          if (message.noteType === "visitor") {
+            // its files stand in the log alone: an empty patch shows the row anew
+            if (screenRow(message).roomFiles?.some((each) => each.id === file[2])) deps.store.patchMessage(group.threadId, message.id, {});
+            continue;
+          }
           if (message.roomCopies?.some((each) => each.id === file[2])) deps.store.patchMessage(group.threadId, message.id, { roomCopies: marked(message.roomCopies) });
           const legacy = message.kind === "screen" && !message.roomFiles ? message.image : undefined;
           const files = message.roomFiles ?? (legacy && message.roomEntryId

@@ -30,7 +30,7 @@ export function messageVisible(message: Message, showToolCalls: boolean, showAct
     case "text":
       return Boolean(message.text || message.roomFiles?.length) && isShownMessage(message);
     case "activity":
-      return activityVisibleInChat(message, showActivities);
+      return isShownMessage(message) && activityVisibleInChat(message, showActivities);
     case "secret":
       return Boolean(message.secret && message.from?.botId);
     case "connector":

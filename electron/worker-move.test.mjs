@@ -202,7 +202,7 @@ describe.each(["claude", "codex"])("a %s helper at its usage limit", (engine) =>
     expect(record).toHaveLength(1);
     expect(record[0]).toMatchObject({ label: "ONE", state: "running", account: { id: f.logins[engine][1] }, session: { nativeId: next.id, accountId: f.logins[engine][1] } });
     await f.host.sendBot("bot", { sessionId: pane.sessionId, generation: pane.generation, text: "go on\r" });
-    expect(next.child.writes.at(-1)).toBe("go on\r");
+    expect(next.child.writes.at(-1)).toBe(engine === "claude" ? "go on\r" : "go on\x1b[1;2F\r");
   });
 
   it("a person typed in stays theirs on the next sign-in, one nobody typed in is finished with its report", async () => {
@@ -440,6 +440,79 @@ it("what a person types while the programs change places reaches the new one", a
   await sent;
   expect(next.child.writes.at(-1)).toBe("note this");
   expect(f.programs[0].child.writes).not.toContain("note this");
+});
+
+it("a line sent while the programs change places is typed into the new one", async () => {
+  const f = await fixture();
+  const pane = await f.open("ONE");
+  f.hold();
+  await f.limit(pane);
+  await until(() => expect(f.log).toContain("stop 0"));
+  const sent = f.host.sendBot("bot", { sessionId: pane.sessionId, generation: pane.generation, text: "note this", enter: true });
+  f.release();
+  const next = await f.starts(2);
+  await until(() => expect(next.child.writes.at(-1)).toBe("note this"));
+  next.child.data("\x1b[2J\x1b[H❯ note this");
+  await until(() => expect(next.child.writes.at(-1)).toBe("\r"));
+  next.child.data("\x1b[2J\x1b[H❯ note this\r\n\r\n❯ ");
+  expect(await sent).toMatchObject({ sessionId: pane.sessionId });
+  expect((await sent).undrawn).toBeUndefined();
+  expect(f.programs[0].child.writes.join("")).not.toContain("note this");
+});
+
+// The next sign-in is being looked for until the answer is called.
+async function choosing(f, pane, screen) {
+  const usage = f.usage.getMockImplementation();
+  let choose;
+  const chosen = new Promise((resolve) => { choose = resolve; });
+  f.usage.mockImplementation(async (asked) => { await chosen; return usage(asked); });
+  await f.show(pane, screen);
+  f.clock += 121_000;
+  await until(() => expect(f.usage).toHaveBeenCalled());
+  return choose;
+}
+const sender = (f, { sessionId, generation }) => (text) => f.host.sendBot("bot", { sessionId, generation, text, enter: true }).then(() => "sent", (cause) => cause.message);
+
+it.each([
+  ["claude", "goes on in the new one with its conversation", LIMIT.claude.split("\r\n\r\n")[0]],
+  ["grok", "is not sent when that starts again on its card", LIMIT.grok],
+])("a line that waits while the next sign-in of %s is chosen %s", async (engine, _name, screen) => {
+  const f = await fixture(engine);
+  const pane = await f.open("ONE", undefined, { cols: 120, rows: 30 });
+  const choose = await choosing(f, pane, screen);
+  const send = sender(f, pane);
+  const [first, second] = [send("the first line"), send("the second line")];
+  choose();
+  const next = await f.starts(2);
+  expect(await first).toMatch(/stale/);
+  if (engine === "claude") {
+    await until(() => expect(next.child.writes.at(-1)).toBe("the second line"));
+    next.child.data("\x1b[2J\x1b[H❯ the second line");
+    await until(() => expect(next.child.writes.at(-1)).toBe("\r"));
+    next.child.data("\x1b[2J\x1b[H❯ the second line\r\n\r\n❯ ");
+    expect(await second).toBe("sent");
+  } else {
+    expect(await second).toMatch(/stale/);
+    expect(next.child.writes.join("")).not.toContain("line");
+  }
+  expect(f.programs[0].child.writes.join("")).not.toContain("the second line");
+});
+
+it("an answer that the change of sign-in cut off does not hide the next limit", async () => {
+  const f = await fixture();
+  const pane = await f.open("ONE");
+  const choose = await choosing(f, pane, LIMIT.claude);
+  const { setTimeout: later } = globalThis;
+  const looks = [];
+  const timer = vi.spyOn(globalThis, "setTimeout").mockImplementation((run, ms, ...rest) => ms === 100 ? looks.push(run) : later(run, ms, ...rest));
+  const answer = sender(f, pane)("1");
+  choose();
+  await f.starts(2);
+  timer.mockRestore();
+  for (const look of looks) look();
+  expect(await answer).toMatch(/stale/);
+  await f.limit(pane);
+  await f.starts(3);
 });
 
 it.each([
