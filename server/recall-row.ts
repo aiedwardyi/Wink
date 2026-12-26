@@ -1,6 +1,6 @@
 // What a recall row may hold, kept apart from the index so Dreaming checks a note without loading SQLite.
-import { secretLike } from "./memory-pass.ts";
 import { redactSecretsInText } from "./redact.ts";
+import { secretLike } from "./secret-like.ts";
 
 const SEPARATOR = /^\|[\s:|-]+\|?$/;
 const STRUCK = /^[-*\s|]*(?:\d+\s*\|\s*)?~~/;
@@ -52,6 +52,10 @@ export function clean(line: string, placeholders = false): string {
     .replace(/^[\s|]+|[\s|]+$/g, "");
   return redactSecretsInText(text);
 }
+
+/** A part of a choice as recall sends it; empty when it is withheld. */
+// the dash keeps "#fff" from reading as a heading
+export const choicePart = (part: string) => (hiddenFromRecall(`- ${part}`) ? "" : clean(part));
 
 /** A line recall never returns as a row; Dreaming keeps such a note in MEMORY.md. */
 export function hiddenFromRecall(raw: string): boolean {

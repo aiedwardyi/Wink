@@ -75,6 +75,7 @@ function computer(answers: { lookup?: () => Promise<Response> } = {}) {
     queueMicrotask(() => run({ didTimeout: false, timeRemaining: () => 10 }));
     return ++idleId;
   });
+  vi.stubGlobal("cancelIdleCallback", () => {});
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
     const path = String(url);

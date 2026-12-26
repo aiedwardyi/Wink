@@ -14,8 +14,10 @@ import { seatKey } from "../rooms/seat-key.ts";
 import { awakeSince } from "../pc-wake.ts";
 import type { Store } from "../store.ts";
 import { createCardClaims, type CardClaims } from "./card-claims.ts";
-import { createLiveSyncAuth, createLiveSyncPeerClient, LIVE_SYNC_CHALLENGE_PATH, LIVE_SYNC_FEED_PATH, refuseLiveSync } from "./auth.ts";
+import { createLiveSyncAuth, createLiveSyncPeerClient, LIVE_SYNC_CHALLENGE_PATH, LIVE_SYNC_FEED_PATH, LIVE_SYNC_LINK_PATH, refuseLiveSync, type LiveSyncAuth } from "./auth.ts";
 import { createLiveSyncFeed, type LiveSyncFeed, type LiveSyncFeedOptions, type LocalPacketRange } from "./feed.ts";
+import type { PeerAsk } from "../linked-files.ts";
+import { answerLink, askLink } from "./links.ts";
 import { livePeers } from "./peers.ts";
 import { createPeerPreviewSnapshot } from "./preview-snapshot.ts";
 import { LIVE_SYNC_MAX_PACKETS_PER_FRAME, LIVE_SYNC_PROTOCOL_VERSION, type LiveSyncDeltaFrame, type LiveSyncPreviewClearFrame, type LiveSyncProgressFrame } from "./protocol.ts";
@@ -66,6 +68,8 @@ export interface LiveSyncWireHost {
   openThread?(): string | null;
   /** More than one page of a chat is on its way from another PC. */
   catchingUp?(threadId: string): void;
+  /** Serves a file or folder link of this PC to another PC of the owner. */
+  serveLink?(req: IncomingMessage, res: ServerResponse, ask: PeerAsk): void;
   /** Where to reach a PC, best first; a later one is tried when the one before stops answering. */
   peerUrls?(device: DeviceListItem, self: DeviceListItem | undefined): string[];
   receiverOptions?: Partial<Pick<LiveSyncReceiverOptions, "allowInsecureHttp" | "retryMinMs" | "retryMaxMs" | "staleMs" | "clock">>;
@@ -75,12 +79,15 @@ export interface LiveSyncWireHost {
 export interface LiveSyncWire {
   cardClaims?: CardClaims;
   handle(req: IncomingMessage, res: ServerResponse): Promise<void>;
+  /** Answers a linked file or folder from the PC that has it; false, with nothing sent, when that PC gave none. */
+  askLink(deviceId: string, req: IncomingMessage, res: ServerResponse, ask: PeerAsk, redirect: (to: string) => boolean): Promise<boolean | null>;
   runtime(event: LiveSyncRuntimeEvent): void;
   localCommit(commit: LocalCommitNotice): void;
   /** Call before the row goes to the windows, so they swap its typed line for it in one step. */
   imported(threadId: string, message: Message): void;
   /** No turn runs here and the rows that waited show. */
   landed(threadId: string): void;
+  deleted(threadId: string): void;
   /** Sign-in, workspace, chat sync or device list changed. */
   recheck(): void;
   /** A device record arrived; records come in bursts, so this rechecks once after them. */
@@ -102,12 +109,12 @@ const UNKNOWN_PEER_REREAD_MS = 5_000;
 // A short network drop, a start or a wake is over by then; a PC still not back has left.
 const AWAY_MS = 60_000;
 
-/** Exactly the two live sync routes, query aside. */
+/** Exactly the live sync routes, query aside. */
 export function isLiveSyncPath(target: string | undefined): boolean {
   if (!target) return false;
   const query = target.indexOf("?");
   const path = query < 0 ? target : target.slice(0, query);
-  return path === LIVE_SYNC_CHALLENGE_PATH || path === LIVE_SYNC_FEED_PATH;
+  return path === LIVE_SYNC_CHALLENGE_PATH || path === LIVE_SYNC_FEED_PATH || path === LIVE_SYNC_LINK_PATH;
 }
 
 /** Same tailnet goes direct, then the relay when the direct host stops answering; otherwise the relay when the PC has one. */
@@ -132,6 +139,7 @@ interface Hole {
 
 interface PeerEntry {
   key: string;
+  urls: string[];
   receiver: LiveSyncReceiver;
   writerId: string;
   publicKey: string;
@@ -141,6 +149,7 @@ interface PeerEntry {
 
 export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
   let feed: LiveSyncFeed | null = null;
+  let auth: LiveSyncAuth | null = null;
   // The owner, workspace, PC and writer the feed and receivers serve; any change starts both over.
   let context: string | null = null;
   let closed = false;
@@ -175,6 +184,7 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
     contextSince = performance.now();
     feed?.close();
     feed = null;
+    auth = null;
     for (const deviceId of [...peers.keys()]) stopPeer(deviceId);
     pulledTo.clear();
   }
@@ -200,7 +210,7 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
   function ensureFeed(): LiveSyncFeed | null {
     followContext();
     if (feed || !ready()) return feed;
-    const auth = createLiveSyncAuth({
+    auth = createLiveSyncAuth({
       dataDir: host.dataDir,
       deviceId: host.deviceId(),
       ownerSub: host.ownerSub,
@@ -286,8 +296,16 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
     if (peer) askNext(frame.source, peer);
   }
 
+  const peerClient = (hostDeviceId: string) => createLiveSyncPeerClient({
+    dataDir: host.dataDir,
+    deviceId: host.deviceId(),
+    hostDeviceId,
+    ownerSub: host.ownerSub,
+    workspaceId: host.workspaceId,
+    hostPublicKey: () => peers.get(hostDeviceId)?.publicKey ?? null,
+  });
+
   function startPeer(device: DeviceListItem, urls: string[], writerId: string, publicKey: string, key: string): PeerEntry | null {
-    const deviceId = host.deviceId();
     const started = context;
     let receiver: LiveSyncReceiver;
     let linked = false;
@@ -296,14 +314,7 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
       receiver = createLiveSyncReceiver({
         url: urls[0]!,
         fallbackUrls: urls.slice(1),
-        peerClient: createLiveSyncPeerClient({
-          dataDir: host.dataDir,
-          deviceId,
-          hostDeviceId: device.deviceId,
-          ownerSub: host.ownerSub,
-          workspaceId: host.workspaceId,
-          hostPublicKey: () => peers.get(device.deviceId)?.publicKey ?? null,
-        }),
+        peerClient: peerClient(device.deviceId),
         hostWriterId: () => peers.get(device.deviceId)?.writerId ?? null,
         sink: { ingestLivePackets: (input) => {
           const sync = host.sync();
@@ -350,7 +361,7 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
     } catch {
       return null;
     }
-    entry = { key, receiver, writerId, publicKey, holes: new Map(), asked: null };
+    entry = { key, urls: [...urls], receiver, writerId, publicKey, holes: new Map(), asked: null };
     peers.set(device.deviceId, entry);
     receiver.start();
     return entry;
@@ -380,6 +391,7 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
           try {
             existing.receiver.start(urls);
             existing.key = key;
+            existing.urls = [...urls];
           } catch {
             stopPeer(device.deviceId);
           }
@@ -421,10 +433,15 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
       // A PC this one has not heard of yet may be newly added; its record can be here already, and this PC reads from it too.
       if (Date.now() - keysReadAt > UNKNOWN_PEER_REREAD_MS) recheck();
       try {
-        if (!(await active.handle(req, res))) refuseLiveSync(res);
+        if (auth && host.serveLink && new URL(req.url ?? "/", "https://live-sync.invalid").pathname === LIVE_SYNC_LINK_PATH) await answerLink(auth, req, res, host.serveLink);
+        else if (!(await active.handle(req, res))) refuseLiveSync(res);
       } catch {
         refuseLiveSync(res);
       }
+    },
+    async askLink(deviceId, req, res, ask, redirect) {
+      const peer = ensureFeed() && peers.get(deviceId);
+      return peer && peer.receiver.state() === "connected" ? askLink(peerClient(deviceId), peer.receiver.url(), req, res, ask, redirect) : false;
     },
     runtime: createRuntimeText(() => feed),
     localCommit(commit) {
@@ -444,6 +461,9 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
           if (ended && (row || all)) showPreview({ kind: "peer.preview", threadId, clear: { source, threadId, turnId, itemId, reason: "completed" } });
         }
       }
+    },
+    deleted(threadId) {
+      for (const peer of peers.values()) peer.receiver.deleted(threadId);
     },
     recheck,
     devicesChanged() {
@@ -467,6 +487,7 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
       if (recheckSoon) clearImmediate(recheckSoon);
       feed?.close();
       feed = null;
+      auth = null;
       await Promise.all([...peers.values()].map((entry) => entry.receiver.stop()));
       peers.clear();
     },

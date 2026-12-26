@@ -77,6 +77,8 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  // an App that mounts on a leftover entry waits for its rewind and pushes none of its own
+  window.history.replaceState(null, "");
   host.remove();
   localStorage.clear();
   changes.clear();
@@ -117,6 +119,12 @@ describe("phone Settings navigation", () => {
     // the Activity card holds its place while its numbers load
     expect([...pane.children].map((child) => child.textContent?.startsWith("Activity"))).toEqual([false, true]);
     expect(pane.textContent).not.toContain("Sync");
+  });
+
+  it("lets no page end a text on a line with one word, and leaves typed text alone", async () => {
+    await open();
+    expect([...dialog()!.classList], "The Settings box needs NO_LONE_WORD (SettingsPrimitives): every page inherits its line breaks")
+      .toEqual(expect.arrayContaining(["max-md:text-pretty", "max-md:[&_textarea:not(:placeholder-shown)]:text-wrap"]));
   });
 
   it("keeps one size on the list and every page, and scrolls inside it", async () => {

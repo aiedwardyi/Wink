@@ -279,7 +279,7 @@ export function TeamRoomRow({ threadId, paneId = threadId, line, mine, named, ne
 const RoomRow = memo(TeamRoomRow);
 
 function RoomCard({ card, live, opened, renderAnswer, onJump }: { card: NonNullable<RoomLine["card"]>; live?: LiveCouncil; opened?: string; renderAnswer: (id: string) => ReactNode; onJump: (id: string) => void }) {
-  const { state } = useStore();
+  const { state } = useStore(["instances"]);
   const rows = card.answers.map(({ id, botId, vote }) => ({ id, turnLineId: card.id, from: { botId }, vote }));
   return (
     <CouncilCard

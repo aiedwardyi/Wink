@@ -3,6 +3,8 @@
 import type { RuntimeEvent } from "./contracts.ts";
 import type { Message } from "./store.ts";
 import { webhookWork } from "./webhook-work.ts";
+import { isVoiceLine } from "../shared/live-call.ts";
+import { takenBack } from "../shared/open-question.ts";
 
 // Claude names it mcp__agents__no_reply_needed, Codex bare; a shell command quoting it must not match.
 export const QUIET_TOOL = /^(?:(?:mcp[_./:]+)?agents[_./:]+)?no_reply_needed$/;
@@ -16,12 +18,13 @@ export const choseSilence = (rows: readonly Message[], ok: boolean): boolean => 
 
 export const failedRow = (m: Message) => m.kind === "activity" && Boolean(m.tool?.name.startsWith("error:"));
 
-const typed = (m: Message) => m.role === "user" && m.kind === "text" && !webhookWork(m) && !m.from?.botId;
+const typed = (m: Message) => m.role === "user" && m.kind === "text" && !webhookWork(m) && !takenBack(m) && !m.from?.botId;
 
-/** Started by, or joined by, a message the user typed. Notes can land between a send and its start, so they are skipped. */
+/** Started by, or joined by, a message the user typed. Notes and spoken lines can land between a send and its start, so they are skipped. */
 export function userInTurn(messages: readonly Message[], startedAt: number): boolean {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]!;
+    if (isVoiceLine(m) || takenBack(m)) continue;
     if (m.at >= startedAt) {
       if (typed(m)) return true;
     } else if (m.role === "user" || m.kind === "text") return typed(m);

@@ -962,6 +962,22 @@ describe("account lifecycle", () => {
     expect(f.registry.accountAvailable(account.id)).toBe(false);
   });
 
+  it("checks a restoring account's login only after its own model list, which reads the login too", async () => {
+    const f = await fixture();
+    const account = await f.add("codex");
+    const live = f.registry.get(account.id)!;
+    let listed!: () => void;
+    Object.assign(live, { modelsReady: new Promise<void>((resolve) => { listed = resolve; }) });
+    const snapshot = vi.spyOn(live, "snapshot");
+    const restored = f.controller.restore();
+    await new Promise(setImmediate);
+    expect(snapshot).not.toHaveBeenCalled();
+    expect(f.registry.accountChecking(account.id)).toBe(true);
+    listed();
+    await restored;
+    expect(snapshot).toHaveBeenCalledWith({ refresh: true });
+  });
+
   it.each([true, false])("keeps a cached read from verifying an account ahead of restore (deferred at boot: %s)", async (deferAccountAuth) => {
     const f = await fixture();
     const account = await f.add();

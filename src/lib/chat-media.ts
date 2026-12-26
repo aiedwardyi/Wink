@@ -35,9 +35,16 @@ export const isRoomPicture = (file: { type: string }) => PICTURE_TYPES.has(file.
 /** A drawing is text to the room, and a picture to whoever sees it. */
 export const isRoomImage = (file: { name: string; type: string }) => isRoomPicture(file) || file.type === "text/plain" && /\.svg$/i.test(file.name);
 
-export function linkedFileSrc(threadId: string, filePath: string): string {
-  return `/api/threads/${encodeURIComponent(threadId)}/linked-file?path=${encodeURIComponent(filePath)}`;
+/** `row` is the tapped line, for a path that two PCs' bots linked. */
+export function linkedFileSrc(threadId: string, filePath: string, row?: string): string {
+  return `/api/threads/${encodeURIComponent(threadId)}/linked-file?path=${encodeURIComponent(filePath)}${row ? `&row=${encodeURIComponent(row)}` : ""}`;
 }
+
+/** The same file from the owner's PC whose bot linked it. Only a tap may lead here, since every read asks that PC. */
+export const elsewhereSrc = (threadId: string, filePath: string, deviceId: string): string => `${linkedFileSrc(threadId, filePath)}&elsewhere=${encodeURIComponent(deviceId)}`;
+
+/** The PC an `elsewhereSrc` leads to. */
+export const elsewhereOf = (src?: string): string | null => src?.startsWith("/api/threads/") ? new URLSearchParams(src.split("?")[1]).get("elsewhere") : null;
 
 const LINK = /\]\(\s*(?:<([^<>\n]+)>|((?:(?!\]\()[^\s)])+)(?=\s*[)"']))/g;
 const CODE = /```[\s\S]*?(?:```|$)|`[^`\n]*`/g;

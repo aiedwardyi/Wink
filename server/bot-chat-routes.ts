@@ -1,13 +1,13 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { credentialCardTarget, credentialIsConfigured, credentialResumeOutcome } from "../shared/credential-request.ts";
-import type { CallTag } from "../shared/live-call.ts";
+import { wasTyped, type CallTag } from "../shared/live-call.ts";
 import { isCompletedTaskRecord } from "../shared/task-resume.ts";
 import { canSwitchWhileWorking, runThread, workingThreadId } from "../shared/working-thread.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
 import { serverClockCap, serverSendClock } from "./send-clock.ts";
 import { isAskUserCard, shownAnswer } from "../shared/open-question.ts";
-import { askUserCardPatchSchema, cardIdSchema, cardPrompt, closedAskNotes, settledAsk } from "./ask-user.ts";
+import { askCard, askUserCardPatchSchema, cardIdSchema, cardPrompt, closedAskNotes, settledAsk } from "./ask-user.ts";
 import { coldLoad, coldLoading, coldNewestStamp, sentRow } from "./cold-thread.ts";
 import * as composio from "./composio.ts";
 import type { AppConfig } from "./config.ts";
@@ -17,7 +17,7 @@ import type { ProviderRegistry } from "./harness/registry.ts";
 import { json, readBody } from "./http-helpers.ts";
 import { noteSendLocale } from "./memory-import-offer.ts";
 import { withoutTaker } from "./line-taker.ts";
-import { callLinesSinceLastUserTurn, parseCallTag } from "./live-call.ts";
+import { callLinesSinceLastUserTurn, callLinesTaken, parseCallTag } from "./live-call.ts";
 import { resolvePeerComms, type ApprovalBus } from "./peer-approval.ts";
 import { hasPeerWatch } from "./peer-takeover.ts";
 import { beginPeerUserReply, cancelPeerUserReplies } from "./peer-user-reply.ts";
@@ -29,7 +29,7 @@ import type { RoutineManager } from "./routines.ts";
 import { steersSend } from "./send-deliver.ts";
 import { acceptedSendMatch, parsePasted, parseSendId, sendFingerprint, type SendSequencer } from "./send-idempotency.ts";
 import { createCardAnswers, type CardClaims } from "./live-sync/card-claims.ts";
-import { sendPostReceipt, type StartedTurn } from "./send-receipt.ts";
+import { onceStored, sendPostReceipt, type StartedTurn } from "./send-receipt.ts";
 import { bindQueuedInterrupt, cancelQueuedSends, cancelSteeredMessage, hasQueuedSwitch, isSendCancelled, queuedCardAnswer, queuedSteeredMessage, queueMark, queueSteeredMessage, retryAccountFor, sendPlace, withQueuedSend, type RetryAccount, type SendPromotion } from "./steer-queue.ts";
 import type { BotRecord, Message, Store, TaskRecord } from "./store.ts";
 import { syncHold } from "./sync-hold.ts";
@@ -39,6 +39,7 @@ import { cutOffBots } from "./task-cut-off.ts";
 import type { TaskResumePacket } from "./task-state.ts";
 import type { createThreadSyncV2Gate } from "./thread-sync-v2-gate.ts";
 import { TASK_RESUME_PROMPT } from "./turn-context.ts";
+import { isSpokenRequest } from "./voice-outcome.ts";
 
 // A stopped thread stays held through the driver's cancel grace (ACP and MSP: 5 s), and an edit inside it is refused.
 const STOP_RELEASE_MS = 6_000;
@@ -57,6 +58,8 @@ type BotChatRouteDeps = {
   instanceForBot?: (bot: BotRecord, threadId?: string) => ProviderInstance | null;
   prepareLaunch?: (bot: BotRecord, instance: ProviderInstance) => Pick<PrepareFocus, "fresh" | "resume"> | null;
   afterStartup?: () => Promise<void>;
+  /** The start's wait for this bot's own engine; nothing once every engine is ready. */
+  engineReady?: (bot: BotRecord) => Promise<unknown> | undefined;
   store: Store;
   clientMessage: (message: Message) => Message;
   sendSequencer: SendSequencer;
@@ -78,7 +81,10 @@ type BotChatRouteDeps = {
   bumpTurnEpoch: (botId: string) => number;
   dispatchedAt: (threadId: string) => number | undefined;
   onSendNow?: (botId: string, threadId: string, sendId: string) => void;
+  spokenJoined?: (threadId: string, sendId: string | undefined, read: boolean) => void;
   onStop?: (botId: string, threadId: string) => void;
+  /** A saved send still gets its turn ready; Stop ends that at once. */
+  preparing?: (botId: string) => boolean;
   dispatchKey?: (threadId: string) => string | undefined;
   markThreadInterrupted: (threadId: string, botId: string, epoch: number) => void;
   flushInterruptedTask: (threadId: string, botId: string, reason: RecoveryFlushReason) => TaskResumePacket | null;
@@ -91,11 +97,12 @@ type BotChatRouteDeps = {
   turnStartClaims: Map<string, string | undefined>;
   botHasActiveTurn: (botId: string, threadId?: string) => boolean;
   taskResumes: TaskResumeScheduler;
-  startTurn: (botId: string, text: string, opts?: { retryAccount?: RetryAccount; queuedModel?: BotRecord["modelSelection"]; threadId?: string; userMessage?: Message; replyTo?: Message; sendId?: string; pasted?: Message["pasted"]; call?: CallTag; answersCard?: string; actedAt?: number; sendSeq?: number; sentAfterId?: string | null; waited?: boolean; ownerOrder?: number }) => Promise<StartedTurn>;
+  startTurn: (botId: string, text: string, opts?: { retryAccount?: RetryAccount; queuedModel?: BotRecord["modelSelection"]; threadId?: string; userMessage?: Message; replyTo?: Message; sendId?: string; pasted?: Message["pasted"]; call?: CallTag; answersCard?: string; actedAt?: number; sendSeq?: number; sentAfterId?: string | null; waited?: boolean; ownerOrder?: number; onStored?: (message: Message) => void }) => Promise<StartedTurn>;
   resolveAndSendRoutine: (res: ServerResponse, args: { botId: string; botName?: string; threadId: string; requestId: string; behavior: string }) => boolean;
   approvalBus: ApprovalBus;
   startGroupCardContinuation: (groupId: string, threadId: string, botId: string, prompt: string, lineId?: string) => void;
-  startOwedGroupRounds: (groupId: string, threadId: string, newestLineId: string) => void;
+  startOwedGroupRounds: (groupId: string, threadId: string, ...lineIds: string[]) => void;
+  settleGroupRecovery: (groupId: string, threadId: string) => void;
   resolveReplyTarget: (threadId: string, value: unknown) => Message | undefined;
   connectorMessage: (botId: string, threadId: string, messageId: string) => Message | null;
   maybeResumeConnectors: (botId: string, threadId: string, resumeKey: string) => boolean;
@@ -134,13 +141,21 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
   const instanceForBot = deps.instanceForBot ?? ((bot: BotRecord) => deps.registry.get(bot.modelSelection.instanceId));
   const cardAnswers = createCardAnswers(deps.cardClaims);
   const preflights = new WeakSet<Message>();
+  /** A send reads the whole chat and its path, so one not in memory loads and is walked beside the engine, not after the send. */
+  const loadChat = (threadId: string) => {
+    const started = deps.afterStartup?.();
+    void Promise.resolve(started).then(() => store.loaded(threadId) ? undefined : coldLoad(store, threadId))
+      .then(() => { if (store.loaded(threadId)) store.activePath(threadId); });
+    return started;
+  };
   const prewarmBot = (bot: BotRecord, instance: ProviderInstance) => {
     const { model, effort } = bot.modelSelection;
     const launch = deps.prepareLaunch?.(bot, instance) ?? undefined;
     const focus = { threadId: bot.threadId, model, effort, approval: bot.autoApprove ? "auto" as const : "ask" as const, ...launch };
     const prepare = async () => instance.prepare?.(undefined, focus);
+    const started = loadChat(bot.threadId);
     // a stored session waits out the after-paint jobs, so its spawn never lands on paint or the first keystroke
-    void (launch?.resume && deps.afterStartup ? deps.afterStartup().then(prepare) : prepare()).catch(() => {});
+    void (launch?.resume && started ? started.then(prepare) : prepare()).catch(() => {});
   };
   const {
     cfg,
@@ -178,6 +193,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     approvalBus,
     startGroupCardContinuation,
     startOwedGroupRounds,
+    settleGroupRecovery,
     resolveReplyTarget,
     connectorMessage,
     maybeResumeConnectors,
@@ -232,7 +248,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     let peerInput: ReturnType<typeof beginPeerUserReply>;
     // a held switch: the adapter is still the old turn's engine, so this send queues for the chip's model
     const switched = hasQueuedSwitch(bot, threadId, queuedModel, queueId);
-    const input = answersCard ? cardPrompt(store.activePath(threadId), store.messagesFor(threadId).find((row) => row.id === answersCard), text) : text;
+    const input = answersCard ? cardPrompt(store.activePath(threadId), askCard(store.messagesFor(threadId), answersCard), text) : text;
     const interruptOnSend = adapter?.capabilities.interruptOnSend === true;
     const record = () => {
       clearUnattended(bot.id, threadId);
@@ -291,7 +307,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       const moved = !latest || latest.threadId !== threadId || switchHeld(latest);
       const prompt = [
         ...closedAskNotes(turnOpts.messages, input, ask?.id),
-        ...(call ? callLinesSinceLastUserTurn(turnOpts.messages, new Set()) : []),
+        ...callLinesSinceLastUserTurn(store.activePath(threadId), new Set(), store.taskByThread(bot.id, threadId)?.providerSessionBoundId, turnOpts),
         ...(covered ? [ANSWER_NOW] : []),
         ...(pressure ? [pressure.text] : []),
         consumable ? composeUserTurnPrompt(input, turnOpts) : promptWithReply(input, replyTo, turnOpts.userName),
@@ -299,8 +315,9 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       peerInput = beginPeerUserReply(bot.id, threadId, prompt, consumable ? "pending" : "taken");
       const reactions = consumable ? userTurnReactionKeys(turnOpts) : [];
       steered = !moved && await adapter
-        .steer(threadId, peerInput?.prompt ?? prompt, (taken) => {
+        .steer(threadId, peerInput?.prompt ?? prompt, (taken, _afterReply, unproven) => {
           pressure?.settle(taken);
+          callLinesTaken(store, threadId, turnOpts, taken);
           // the note on a covered send promises it a reply, so a late drop requeues it like a call
           const requeues = Boolean(ask || call || covered || answersCard);
           // A dropped line already has a queue owner. Never hand it to the peer as well.
@@ -323,12 +340,16 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
                 console.warn(`[send] could not record a taken line yet: ${error instanceof Error ? error.message : String(error)}`);
               }
             }
+            deps.spokenJoined?.(threadId, sendId, !unproven);
           } else dropped = true;
           if (peerInput?.consumed(taken)) drainQueuedSends();
         }, { fromUser: true, peerTurn: hasPeerWatch(threadId), typed, approval: bot.autoApprove ? "auto" : "ask" })
         .catch(() => false);
       // an engine that cannot tell took the note with the line
-      if (!steered || !consumable) pressure?.settle(steered);
+      if (!steered || !consumable) {
+        pressure?.settle(steered);
+        callLinesTaken(store, threadId, turnOpts, steered);
+      }
       // a line the engine already dropped goes once down the idle or queue path
       if (dropped) {
         steered = false;
@@ -375,7 +396,8 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       replyToId: replyTo?.id,
       sendId,
       pasted,
-      after: after || switched || interruptOnSend,
+      // a spoken line the running turn did not take keeps a turn of its own
+      after: after || switched || interruptOnSend || isSpokenRequest({ sendId, call }),
       call,
       answersCard,
       actedAt,
@@ -432,8 +454,9 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       const body = await readBody(req);
       const { threadId } = bot;
       return cardAnswers.run(`${threadId}:${m[2]}`, async () => {
+        if (!store.loaded(threadId)) await coldLoad(store, threadId);
         const rows = store.messagesFor(threadId);
-        const existing = rows.find((msg) => msg.id === m[2]);
+        const existing = store.row(threadId, m[2]!);
         if (!existing?.card) return json(res, 404, { error: "no such card" });
         const settled = body.answered !== undefined && settledAsk(rows, existing.id, store.activePath(threadId));
         if (settled) return json(res, 409, { error: "question already settled", message: clientMessage(settled.message), answer: settled.answer && clientMessage(settled.answer) });
@@ -497,13 +520,13 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       const acted = typeof body.actedAt === "number" && Number.isFinite(body.actedAt) && body.actedAt >= 0 ? body.actedAt : undefined;
       // the clock is read as the send arrives: waiting for the chat below must not raise the cap a stamp ahead of it is held to
       const cap = acted === undefined ? undefined : serverClockCap();
-      // the card and a keyed send's clock read the chat: an unloaded one loads off the server thread rather than be read here
-      const loading = (cardId === undefined && (acted === undefined || !sendId)) || store.loaded(threadId) ? undefined : coldLoad(store, threadId);
-      if (loading) await loading;
-      // an unkeyed send reads only the chat's newest stamp there, so it lands before the load as a direct write did
-      const newest = acted === undefined || loading ? undefined : await coldNewestStamp(store, threadId);
-      const asked = cardId === undefined ? undefined : store.messagesFor(threadId).find((message) => message.id === cardId);
-      if (cardId !== undefined && (!asked || !isAskUserCard(asked))) {
+      // the card reads the chat: an unloaded one loads off the server thread rather than be read here
+      if (cardId !== undefined && !store.loaded(threadId)) await coldLoad(store, threadId);
+      // only a stamp ahead of the clock is held to the chat's newest one
+      const ahead = acted !== undefined && acted > cap!;
+      const newest = ahead ? await coldNewestStamp(store, threadId) : undefined;
+      const asked = cardId === undefined ? undefined : askCard(store.messagesFor(threadId), cardId);
+      if (cardId !== undefined && !asked) {
         return json(res, 404, { error: "no such question card" });
       }
       const answersCard = asked?.id;
@@ -530,7 +553,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
           return json(res, 409, { error: "question already settled", message: clientMessage(message), queueId: held.queueId });
         }
         // capped by the client's own rule, so a row stamped ahead of this clock cannot reorder the line on reload
-        const sentAt = acted === undefined ? undefined : Math.min(acted, newest === undefined ? serverSendClock(store.messagesFor(threadId), cap) : Math.max(cap!, newest + 1));
+        const sentAt = !ahead ? acted : Math.min(acted, newest === undefined ? serverSendClock([{ at: store.newestStamp(threadId) }], cap) : Math.max(cap!, newest + 1));
         // Send now on a held send: the user acted when they queued it
         const pasted = queuedSend?.pasted ?? parsePasted(body.pasted, text);
         const actedAt = queuedSend?.actedAt ?? sentAt;
@@ -575,7 +598,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
             }
 
             // a busy send is routed and steered off the active branch: a chat Map is loading lands first rather than be read here
-            const busyLoad = store.bot(bot.id)?.busy ? coldLoading(threadId) : undefined;
+            const busyLoad = botHasActiveTurn(bot.id, threadId) ? coldLoading(threadId) : undefined;
             if (busyLoad) await busyLoad;
             if (latestStop.get(bot) !== stop || isSendCancelled(sendId) || isSendCancelled(queueId)) {
               return { ok: true as const, cancelled: true as const, threadId };
@@ -636,8 +659,8 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
                 startQuick(quick, bot.id, threadId, message);
                 return { ok: true as const, quick: true as const, threadId, message };
               }
-              // a call line is spoken back and a peer-watched turn owes the person its own tagged line, so only other typed sends get the note to answer now
-              const ack = Boolean(quick && gate && !call && !hasPeerWatch(threadId) && routesAck(gate));
+              // a peer-watched turn owes the person its own tagged line; the voice reads out the short answer to a spoken one
+              const ack = !hasPeerWatch(threadId) && (isSpokenRequest({ sendId, call }) || Boolean(quick && gate && !call && routesAck(gate)));
               return await deliverBusy(currentAtStart, threadId, text, { queuedModel, instance, promotion, replyTo, sendId, pasted, queueId, dispatchKey: body.dispatchKey, after, call, answersCard, actedAt, sendSeq, sentAfterId, waited: queuedSend?.waited, covered: ack, ownerOrder, typed: Boolean(sendId) && !deps.botCaller?.(req) });
             }
             if (earlier) return { ok: true as const, queued: true as const, queueId, threadId, actedAt, sentAfterId, waited: true };
@@ -651,8 +674,9 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
               markChatLatency({ sendId, threadId }, "queue.decided", { queueId: held.id });
               return { ok: true as const, queued: true as const, reason: "sync" as const, queueId: held.id, threadId, turnModel: queuedModel, actedAt, sentAfterId };
             }
-            const started = await startTurn(bot.id, text, { threadId, queuedModel: queuedModel === currentAtStart.modelSelection ? undefined : queuedModel, replyTo, sendId, pasted, call, answersCard, actedAt, sendSeq, sentAfterId, waited: queuedSend?.waited, ...(ownerOrder !== undefined ? { ownerOrder } : {}) });
-            return sendPostReceipt(started, threadId);
+            const start = (onStored?: (message: Message) => void) => startTurn(bot.id, text, { threadId, queuedModel: queuedModel === currentAtStart.modelSelection ? undefined : queuedModel, replyTo, sendId, pasted, call, answersCard, actedAt, sendSeq, sentAfterId, waited: queuedSend?.waited, ...(ownerOrder !== undefined ? { ownerOrder } : {}), onStored });
+            // a card's answer and a held send are settled by how the start ends
+            return sendPostReceipt(await (answersCard || queueId ? start() : onceStored(start)), threadId);
           }, selectedModel),
         ).catch((error) => {
           releasePreflight();
@@ -660,22 +684,23 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         }).finally(() => { if (queueId) drainQueuedSends(); });
         if ("cancelled" in receipt) releasePreflight();
         else if (answersCard && !preflight) {
-          const card = store.messagesFor(threadId).find((message) => message.id === answersCard)?.card;
+          const card = askCard(store.messagesFor(threadId), answersCard)?.card;
           if (card) store.patchMessage(threadId, answersCard, { card: { ...card, answered } });
         }
         markChatLatency({ sendId, threadId }, "post.receipt");
         return json(res, 202, receipt);
       });
     },
-    deleteQueued: async (res: ServerResponse, m: RegExpMatchArray) => {
+    deleteQueued: async (res: ServerResponse, m: RegExpMatchArray, stopped = false) => {
       const bot = store.bot(m[1]);
       if (!bot) return json(res, 404, { error: "no such bot" });
       const queueId = m[2];
-      const result = cancelSteeredMessage(bot.id, queueId, store);
+      const result = cancelSteeredMessage(bot.id, queueId, store, stopped);
       if (!result.cancelled) {
         if (result.running) return json(res, 200, { cancelled: false, running: true });
         return json(res, 404, { error: "no such queued message" });
       }
+      store.withdrawOwedTurn(bot.id, queueId, stopped);
       if (result.send) broadcast({ kind: "queue.cancelled", botId: bot.id, sends: [result.send] });
       return json(res, 200, { ok: true, cancelled: true, send: result.send });
     },
@@ -686,6 +711,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       const body = await readBody(req);
       const text = String(body.text ?? "").trim();
       if (!text) return json(res, 400, { error: "text required" });
+      noteTalked(bot.id);
       // everything from here down is synchronous, so two racing edits can
       // never both get past this check: startTurn acquires the turn-start
       // claim before the next request is handled
@@ -700,7 +726,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         // branch gets a fresh id, even when the prompt text is identical.
         const stop = latestStop.get(bot);
         if (!stop?.settled || stop.threadId !== bot.threadId || stop.selection !== bot.modelSelection ||
-            store.findLastOnPath(bot.threadId, (row) => row.role === "user" && row.kind === "text" && !row.queued)?.id !== messageId) {
+            store.findLastOnPath(bot.threadId, (row) => wasTyped(row) && !row.queued)?.id !== messageId) {
           return json(res, 409, { error: "the switch was cancelled" });
         }
       }
@@ -729,11 +755,15 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     activeBranch: async (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray) => {
       const bot = store.bot(m[1]);
       if (!bot) return json(res, 404, { error: "no such bot" });
-      if (bot.busy) return json(res, 409, { error: "the bot is working - stop it before switching versions" });
-      const body = await readBody(req);
-      if (!store.messagesFor(bot.threadId).some((message) => message.id === String(body.messageId ?? ""))) return json(res, 404, { error: "no such message" });
+      const working = () => bot.busy || deps.preparing?.(bot.id);
+      if (working()) return json(res, 409, { error: "the bot is working - stop it before switching versions" });
+      const messageId = String((await readBody(req)).messageId ?? "");
+      if (!store.row(bot.threadId, messageId)) return json(res, 404, { error: "no such message" });
+      const { threadId } = bot;
+      if (!store.loaded(threadId)) await coldLoad(store, threadId);
+      if (working() || bot.threadId !== threadId) return json(res, 409, { error: "the bot is working - stop it before switching versions" });
       cancelUsageWait?.(bot.id);
-      const leaf = store.setActiveLeaf(bot.threadId, String(body.messageId ?? ""));
+      const leaf = store.setActiveLeaf(bot.threadId, messageId);
       if (!leaf) return json(res, 404, { error: "no such message" });
       // provider sessions still hold the other branch - next turn replays
       store.patchBot(bot.id, { rewound: true });
@@ -765,9 +795,18 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     prewarm: async (res: ServerResponse, m: RegExpMatchArray) => {
       const bot = store.bot(m[1]);
       if (!bot) return json(res, 404, { error: "no such bot" });
+      const starting = deps.engineReady?.(bot);
+      if (starting) {
+        void starting.then(() => {
+          const instance = store.bot(bot.id) === bot ? instanceForBot(bot) : null;
+          if (instance) prewarmBot(bot, instance);
+        });
+        return json(res, 200, { ok: true, prepared: false, reason: "the engine is starting" });
+      }
       const instance = instanceForBot(bot);
       if (!instance) return json(res, 404, { error: "no such provider instance" });
       if (typeof instance.prepare !== "function") {
+        loadChat(bot.threadId);
         return json(res, 200, { ok: true, prepared: false, reason: "driver has no prepare" });
       }
       prewarmBot(bot, instance);
@@ -867,6 +906,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         if (conversation.group.threadId !== m[2]) {
           return json(res, 409, { error: "switch to this channel task before continuing it" });
         }
+        settleGroupRecovery(conversation.group.id, m[2]);
       } else if (bot.threadId !== m[2]) {
         return json(res, 409, { error: "switch to this task before continuing it" });
       }
@@ -884,14 +924,17 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         };
         // each bot goes back to its own line
         const own = cutOff.length ? cutOff.find((cut) => cut.botId === bot.id)?.lineId : newest;
-        startGroupCardContinuation(conversation.group.id, m[2], bot.id, prompt(own), own);
+        const answered = (botId: string, lineId?: string) => Boolean(newest && lineId && store.groupAnswer(m[2], lineId, botId));
+        const over = answered(bot.id, own);
+        if (!over) startGroupCardContinuation(conversation.group.id, m[2], bot.id, prompt(own), own);
         // bots the restart cut off beside this one continue beside it again
         for (const { botId, lineId } of cutOff) {
-          if (botId === bot.id || !store.conversationForBot(botId, m[2])) continue;
+          if (botId === bot.id || answered(botId, lineId) || !store.conversationForBot(botId, m[2])) continue;
           startGroupCardContinuation(conversation.group.id, m[2], botId, prompt(lineId), lineId);
           void taskResumes.request(botId, m[2], queueMark()).catch(() => {});
         }
-        if (newest) startOwedGroupRounds(conversation.group.id, m[2], newest);
+        if (newest) startOwedGroupRounds(conversation.group.id, m[2], newest, ...cutOff.flatMap(({ lineId }) => lineId ?? []));
+        if (over) return json(res, 202, { ok: true, pending: false });
       }
       const result = await taskResumes.request(bot.id, m[2], queueMark());
       drainQueuedSends();

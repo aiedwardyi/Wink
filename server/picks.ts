@@ -34,6 +34,7 @@ const GOALS_CUT = `A goal ending in "..." is cut here; its whole text is in memo
 const DONE = "Done";
 const ID = String.raw`\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2}(?::\d{2}\.\d{3})?)?(?: \(\d+\))?`;
 const ENTRY = new RegExp(String.raw`^## (${ID}) \| (.+?) \| (?:current|replaced by (${ID}))\s*$`);
+export const startsEntry = (line: string) => ENTRY.test(line);
 const TWEAK = new RegExp(String.raw`^- Tweak (${ID}): "(.*)"\s*$`);
 const FIELD = /^- (Picked|Kind|Done|Picture|Over|Over pictures|Said|Files|Source|At|Tapped|Typed|Thread|Message|Question|Asked|Binding): ?(.*?)\s*$/;
 const SEPARATOR = "; ";
@@ -305,6 +306,9 @@ const identity = (entry: PickEntry) => entry.source ?? createHash("sha256").upda
   : [pickKey(entry.key), entry.id, entry.picked, entry.said, entry.at])).digest("hex");
 
 export { entryTime, pickStamp } from "../shared/timeline-time.ts";
+
+/** The newest time the user touched it: the pick, a fresh tap or a tweak. */
+export const touchedAt = (entry: PickEntry) => Math.max(...[entry, ...entry.tweaks.map(({ at }) => ({ id: at }))].map(entryTime));
 
 /** Entries and the text above them; lines it does not know stay with their entry. */
 export function parseTimeline(text: string): Timeline {
@@ -769,9 +773,13 @@ export function pickKeysList(text: string | null | undefined): string {
     .join("\n");
 }
 
-function pickLine(entry: PickEntry): string {
+/** The tweaks a full prompt line shows, as it shows them. */
+export const tweaksShown = (entry: PickEntry) =>
   // a card answer's follow-up is the user's words on it, shown whole: its last words can hold the pick back
-  const shown = entry.tweaks.slice(-TWEAKS_SHOWN).map(({ at, said }) => `"${questionOf(entry) ? said : clip(said, TWEAK_SHOWN_MAX)}" (${monthDay(at)})`);
+  entry.tweaks.slice(-TWEAKS_SHOWN).map(({ at, said }) => ({ at, said: questionOf(entry) ? said : clip(said, TWEAK_SHOWN_MAX) }));
+
+function pickLine(entry: PickEntry): string {
+  const shown = tweaksShown(entry).map(({ at, said }) => `"${said}" (${monthDay(at)})`);
   const earlier = entry.tweaks.length - shown.length;
   const tweaks = shown.length ? ` + tweaks: ${shown.join(", ")}${earlier ? ` (+${earlier} earlier in memory/${PICKS_FILE})` : ""}` : "";
   const head = `- ${pickHead(entry)}${entry.picture ? ` (${entry.picture.path})` : ""}`;
@@ -787,7 +795,8 @@ const ASKED_SHOWN_MS = 3 * 24 * 60 * 60_000;
 const shownAsked = (entry: PickEntry, now: number): PickEntry =>
   entry.asked && entry.key.includes("...") && now - entryTime(entry) <= ASKED_SHOWN_MS ? entry : { ...entry, asked: undefined };
 
-const pickHead = (entry: PickEntry) => (pickKey(entry.key) === pickKey(entry.picked) ? `${entry.picked} (${monthDay(entry.id)})` : `${entry.asked ?? entry.key} (${monthDay(entry.id)}): ${entry.picked}`);
+const headFields = (entry: PickEntry) => (pickKey(entry.key) === pickKey(entry.picked) ? [entry.picked] : [entry.asked ?? entry.key, entry.picked]);
+const pickHead = (entry: PickEntry) => headFields(entry).map((field, index) => (index ? field : `${field} (${monthDay(entry.id)})`)).join(": ");
 
 /** The pick alone, its picture and tweaks left to the file. */
 function shortLine(entry: PickEntry): string {
@@ -898,8 +907,19 @@ function goalsBlock(entries: PickEntry[], byUnits = false, max = GOALS_PROMPT_TO
   return [GOALS_HEADER, ...formatGoalLines(goals.map((entry) => ({ name: `${entry.key} (${monthDay(entry.id)})`, goal: entry.picked })), max - promptTokens(`${GOALS_HEADER}\n`), byUnits)].join("\n");
 }
 
-/** One of these prompt lines is the pick's, with or without its whole question. */
-export const pickShown = (entry: PickEntry, lines: ReadonlySet<string>) => [entry, { ...entry, asked: undefined }].some((each) => lines.has(pickLine(each)));
+/** The lines of a prompt's own block of current picks: a copy of one elsewhere in it is no pick. */
+export function shownPicks(prompt: string): ReadonlySet<string> {
+  const at = prompt.lastIndexOf(`${HEADER}\n`);
+  const lines = at < 0 ? [] : prompt.slice(at + HEADER.length + 1).split("\n");
+  const end = lines.findIndex((line) => !line.startsWith("- "));
+  return new Set(end < 0 ? lines : lines.slice(0, end));
+}
+
+/** The fields the pick's line among these prompt lines shows, each as it stands there, with or without its whole question; undefined when none is the pick's. */
+export function pickShown(entry: PickEntry, lines: ReadonlySet<string>): string[] | undefined {
+  const shown = [entry, { ...entry, asked: undefined }].find((each) => lines.has(pickLine(each)));
+  return shown && [...headFields(shown), ...tweaksShown(shown).map(({ said }) => said)];
+}
 
 /** The prompt's open goals, then its current picks less the one-time yeses and the `resting` ids, newest first, within `max` estimated tokens (every pick in full by default): whole lines while every other key still fits, then the pick alone, then its key. Empty when there are none. */
 export function picksBlock(text: string | null | undefined, max = Infinity, now = Date.now(), resting: ReadonlySet<string> = new Set(), notesEnabled = true): string {

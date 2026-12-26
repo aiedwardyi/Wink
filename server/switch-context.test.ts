@@ -175,6 +175,21 @@ it("shares one projection across inline, native, unsupported injection and faile
   }
 });
 
+it("gives an engine with only its own tools the newest rows before an old summary", () => {
+  const rows = Array.from({ length: 400 }, (_, day) => [
+    user(`q${day}`, `There were ${day} crates on pier 4.`, { at: boundary - 1 }),
+    user(`a${day}`, `Day ${day} is noted.`, { role: "bot", at: boundary - 1 }),
+  ]).flat();
+  const data = input([rows[0]!, saved(rows[0]!, "Earlier decision. ".repeat(1_600)), ...rows.slice(1)], 8_192);
+  const { transcript, compactionId } = packHandoff({ ...data, ownTools: true });
+  const texts = transcript.map((row) => row.text);
+  for (const text of ["There were 380 crates on pier 4.", "Day 398 is noted."]) expect(texts).toContain(text);
+  expect(texts[0]).toContain("Earlier decision.");
+  // The cut summary still belongs to the session, or each message would start another one.
+  expect(compactionId).toBe("saved");
+  expect(estimateContextTokens([...transcript, { text: data.system }, { text: data.request }])).toBeLessThan(data.window / 2);
+});
+
 it("never certifies an omitted summary and never bypasses a newer unsupported format", () => {
   const row = user("source", "Keep the latest message.");
   const summary = saved(row, "Earlier decision. ".repeat(1_600));

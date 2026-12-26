@@ -375,7 +375,7 @@ describe("native send path", () => {
     const noop = () => {};
     const idle = () => { h.bot.busy = false; };
     release({
-      summaryBuild: h.build, restBack: { onSettled: noop }, bot: h.bot, botId: h.bot.id, threadId: "other", group: { id: "room" }, groupSpeakers: new Map(), groupLines: { busy: () => undefined }, freed: false,
+      summaryBuild: h.build, preparingSends: new Map(), restBack: { onSettled: noop }, bot: h.bot, botId: h.bot.id, threadId: "other", group: { id: "room" }, groupSpeakers: new Map(), groupLines: { busy: () => undefined }, freed: false,
       store: { bot: () => h.bot, group: () => ({ busyBotId: h.bot.id }), messagesFor: () => [], patchGroup: idle, setActivity: idle },
       turnStartClaims: { delete: idle }, releaseTurnStart: noop, drainWaitingOn: vi.fn(), commsBus: {}, approvalBus: {}, runDelegatedTurn: vi.fn(), releaseLane: idle, slot: "other", botHasActiveTurn: () => h.bot.busy, continueQueuedDrainIfIdle,
       applyPendingModel, lane: false, member: undefined, outcome: "dispatch_failed", keepRoomTurnInstruction: true, messagesAtStart: 0, turnAddedMessage: () => false, showToolCallsEnabled: () => false, cfg: {},
@@ -935,7 +935,7 @@ describe("native send path", () => {
     const begin = source.indexOf("  const task = store.taskByThread(botId, threadId);", source.indexOf("async function startClaimedTurn("));
     const selection = source.indexOf("\n  const selection =", begin);
     expect(selection).toBeGreaterThan(begin);
-    const beforeRoot = source.slice(begin, source.indexOf("  await startupTiming.waitFor(", begin)) +
+    const beforeRoot = source.slice(begin, source.indexOf("  await engineReady(", begin)) +
       source.slice(selection, source.indexOf("  let rootId = rootForStart", selection));
     const claim = new Function("scope", "with (scope) { return (async () => {" + ts.transpile(beforeRoot, { target: ts.ScriptTarget.ESNext }) + "return { userMessage }; })(); }");
     const wait = vi.fn(async () => { if (reload) await delayed; });

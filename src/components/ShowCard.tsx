@@ -62,7 +62,7 @@ export function ShowCard({ threadId, path, note, room, pictureSrc, onOpen, bare 
         title={path}
         onClick={(event) => {
           const opener = event.currentTarget;
-          const hands: FileHands = { view: viewer && (!clip || poster) ? (media) => viewer.open(media, opener) : undefined, play: setPlaying };
+          const hands: FileHands = { view: viewer && (!clip || poster) ? (media) => viewer.open(media, opener) : undefined, play: setPlaying, opener };
           if (onOpen) onOpen(hands);
           else openFile({ threadId, path, ...room }, hands);
         }}

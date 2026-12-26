@@ -114,9 +114,14 @@ function statusCodes(text: string): string[] {
   return codes;
 }
 
-const postWords = (post: BoardPost) => {
-  const text = [post.title, post.body, post.fix].join("\n");
-  return new Set([...boardWords(text), ...statusCodes(text)]);
+const FIX_LABEL = /\bFix\b[^:\n]{0,20}:/;
+type PostWords = { all: Set<string>; problem: Set<string> };
+const wordSet = (text: string) => new Set([...boardWords(text), ...statusCodes(text)]);
+
+/** A fix post's fix is its whole body, so its problem ends where the Fix label starts. */
+const postWords = (post: BoardPost): PostWords => {
+  const problem = wordSet([post.title, post.body.split(FIX_LABEL, 1)[0]].join("\n"));
+  return { problem, all: new Set([...problem, ...wordSet(post.body === post.fix ? post.fix : [post.body, post.fix].join("\n"))]) };
 };
 
 const GENERIC_PROJECT_IDS = new Set(["user", "users", "appdata", "desktop", "documents", "downloads", "home", "recent", "tmp", "temp"]);
@@ -265,7 +270,7 @@ export function createBoard(options: BoardOptions) {
   const gone = () => (deleted ??= readDeleted(options.dir));
 
   // keyed by post id and checked against the text it was built from, so an edit never reads stale words
-  const wordSets = new Map<string, { title: string; body: string; fix: string; words: Set<string> }>();
+  const wordSets = new Map<string, { title: string; body: string; fix: string; words: PostWords }>();
   const wordsOf = (post: BoardPost) => {
     const held = wordSets.get(post.id);
     if (held && held.title === post.title && held.body === post.body && held.fix === post.fix) return held.words;
@@ -587,6 +592,8 @@ const OWN_PROJECT = 0.2;
 /** Outcome scores break close ties without pushing a stronger text match out of the top results. */
 const OUTCOME_STEP = 0.01;
 const OUTCOME_MAX_BOOST = 0.03;
+/** Past this many times the usual words, a post holds common ones by its length alone. */
+const LONG_POST = 2;
 const ERROR_FLEX_HITS = 4;
 const ERROR_FLEX_MATCH = 0.35;
 const SEARCH_QUERY_MAX_CHARS = 4_000;
@@ -595,8 +602,8 @@ const SYSTEM_ERRORS = new Set(Object.keys(constants.errno).map((name) => name.to
 const PRIORITY_WORD =
   /^(?:err_[a-z0-9_]+|sqlite_[a-z0-9_]+|(?:ts|cs)\d{4,5}|server_error|edge_error|connection_reset|rate_limited|service_unavailable|overloaded|invalid_request|unknown_model|tool_error|command_failed|exit_code_[1-9]\d*|rpc_error|spawn_error|terminal_exit)$/;
 const GENERIC_FAILURE = /^command failed:|\b(?:command[ _]failed|terminal_exit|exit(?:ed)?[ _](?:with )?(?:(?:code|status)[ _])?-?\d+)[.!\s]*$/i;
-const BROAD_ERROR = /^(?:err_module_not_found|modulenotfounderror|typeerror|keyerror|syntaxerror|valueerror|assertionerror|referenceerror|parsererror|runtimeerror|oserror)$/;
 const ERROR_NOISE = new Set("error err failed command code file path name find cannot found between test module package named winerror tool_error bash npm pnpm run install build python node".split(" "));
+export const isSystemError = (word: string) => SYSTEM_ERRORS.has(word.toLowerCase());
 const isCode = (word: string) => SYSTEM_ERRORS.has(word) || (PRIORITY_WORD.test(word) && word !== "tool_error" && !GENERIC_FAILURE.test(word));
 
 function boundedQuery(query: string): string {
@@ -646,37 +653,43 @@ export function searchBoard(
   const counted = minShare ? asked.filter((word) => !NUMBER.test(word)) : asked;
   const wantedProject = normalizeProjectId(input.projectId);
   const useOutcome = outcomeScore && input.roomThread === undefined ? outcomeScore : undefined;
-  const seen: Array<{ post: BoardPost; held: Set<string> }> = [];
+  // what comes unasked or holds a question back must fit the problem; a search a bot makes may also hit the fix
+  const strict = Boolean(minShare || input.errorQuery);
+  const seen: Array<{ post: BoardPost; held: Set<string>; told: Set<string> }> = [];
   for (const post of posts) {
     if ((input.solvedOnly && (post.status !== "solved" || !post.fix)) || (input.withoutRoom && fromRoom(post))) continue;
     if (input.roomThread !== undefined && !post.source_ref.startsWith(`${ROOM_REF}${input.roomThread}:`)) continue;
-    seen.push({ post, held: wordsOf(post) });
+    const words = wordsOf(post);
+    seen.push({ post, held: words.all, told: strict ? words.problem : words.all });
   }
-  // a word few posts have says more than one they all have, and a word none has says nothing
+  const usualSize = seen.reduce((sum, { held }) => sum + held.size, 0) / seen.length;
+  // a word few posts have says more than one they all have; one none has says the most against a match, and cannot rank
   const frequency: number[] = [];
   const weights: number[] = [];
   let total = 0;
+  let known = 0;
   for (let at = 0; at < asked.length; at++) {
     const word = asked[at]!;
     let holding = 0;
     for (let i = 0; i < seen.length; i++) if (seen[i]!.held.has(word)) holding++;
     const clue = input.errorQuery && holding <= Math.max(1, seen.length / 8) && !NUMBER.test(word) && !ERROR_NOISE.has(word);
     frequency.push(clue ? holding : 0);
-    const weight = holding ? Math.log(1 + seen.length / (1 + holding)) : 0;
+    const weight = holding || !NUMBER.test(word) ? Math.log(1 + seen.length / (1 + holding)) : 0;
     weights.push(weight);
     total += weight;
+    if (holding) known += weight;
   }
-  if (!total) total = 1;
-  const specific = diagnostic && !BROAD_ERROR.test(diagnostic) && seen.filter(({ held }) => held.has(diagnostic)).length === 1;
+  const specific = code && code !== "err_module_not_found" && seen.filter(({ told }) => told.has(code)).length === 1;
   const scored: Array<{ post: BoardPost; score: number; net: number }> = [];
   for (let i = 0; i < seen.length; i++) {
-    const { post, held } = seen[i]!;
-    if ((code && !held.has(code)) || (missing && !held.has(missing))) continue;
+    const { post, held, told } = seen[i]!;
+    if ((code && !told.has(code)) || (missing && !told.has(missing))) continue;
     const sig = Boolean(input.errorSig && post.error_sig === input.errorSig);
     let hits = 0;
-    for (let j = 0; j < counted.length; j++) if (held.has(counted[j]!)) hits++;
+    for (let j = 0; j < counted.length; j++) if (told.has(counted[j]!)) hits++;
     const share = counted.length ? hits / counted.length : 0;
     let matchWeight = 0;
+    let toldWeight = 0;
     let shared = 0;
     let distinctive = false;
     let context = false;
@@ -684,16 +697,18 @@ export function searchBoard(
       const word = asked[at]!;
       if (!held.has(word)) continue;
       matchWeight += weights[at]!;
+      if (!told.has(word)) continue;
+      toldWeight += weights[at]!;
       if (!frequency[at]) continue;
       shared++;
       if (frequency[at] === 1) distinctive = true;
-      if (word !== diagnostic) context = true;
+      if (word !== code) context = true;
     }
-    const match = matchWeight / total;
+    const match = known ? matchWeight / known / Math.sqrt(Math.max(1, held.size / (LONG_POST * usualSize))) : 0;
     const basePass = hits >= minHits && share >= minShare;
-    const sigPass = sig && (!input.sigRanksOnly || (input.errorQuery === true && hits >= Math.min(2, counted.length)));
-    const flexPass = shared >= 2 && match >= ERROR_FLEX_MATCH && (distinctive || hits >= ERROR_FLEX_HITS);
-    const codePass = diagnostic && held.has(diagnostic) && (specific || context);
+    const sigPass = sig && (!input.sigRanksOnly || (input.errorQuery === true && hits >= (code ? Math.min(2, counted.length) : 2)));
+    const flexPass = shared >= 2 && toldWeight / total >= ERROR_FLEX_MATCH && (distinctive || hits >= ERROR_FLEX_HITS);
+    const codePass = code && (specific || context);
     if (!basePass && !sigPass && !flexPass && !codePass) continue;
     const own = Boolean(wantedProject && normalizeProjectId(post.project_id) === wantedProject);
     const net = useOutcome ? useOutcome(post) : 0;

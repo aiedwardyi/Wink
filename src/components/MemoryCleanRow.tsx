@@ -38,7 +38,6 @@ function DreamList({ dream }: { dream: DreamRun }) {
   const lands = { stays: () => t("bot.dreamStays"), "leaves-now": () => t("bot.dreamLeavesNow", { date: day(dream.dropUntil) }), "leaves-next": () => t("bot.dreamLeavesNext", { date: day(dream.dropUntil) }) };
   const lines = [
     ...restLines(t, dream.rest),
-    ...dream.notes.items.map((item) => t(item.why === "duplicate" ? "bot.dreamMoveDuplicate" : item.why === "replaced" ? "bot.dreamMoveReplaced" : "bot.dreamMoveExpired", { text: quote(item.text), by: quote(item.by), file: item.history })),
     ...dream.asks.items.map((item) => item.op === "close"
       ? `${t("bot.dreamClose", { ask: quote(item.ask), prs: prs(item.prs), date: merged(item.prs) })} ${lands[item.lands ?? "stays"]()}`
       : item.op === "ask"
@@ -51,27 +50,16 @@ function DreamList({ dream }: { dream: DreamRun }) {
   return <Lines lines={lines} />;
 }
 
-const JUDGE_OUT = { off: "bot.dreamJudgeOff", unavailable: "bot.dreamJudgeUnavailable", "signed-out": "bot.dreamJudgeSignedOut", failed: "bot.dreamJudgeFailed", unreadable: "bot.dreamJudgeUnreadable" } as const;
-
 function DreamRow({ run, className }: { run: MemoryCleanRun & { dream: DreamRun }; className?: string }) {
   const { t, locale } = useI18n();
   const [open, setOpen] = useState(false);
   const { dream } = run;
   const time = new Intl.DateTimeFormat(localeTag(locale), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(run.at);
-  const moves = dream.notes.items.length;
   const closes = dream.asks.items.filter((item) => item.op === "close").length;
-  const count = (n: number, one: "bot.dreamNote" | "bot.dreamTodo", many: "bot.dreamNotes" | "bot.dreamTodos") => t(n === 1 ? one : many, { count: n });
-  const judgeOut = (reason: DreamRun["notes"]["reason"]) => {
-    if (!reason) return t("bot.dreamNotesNotChecked");
-    const judge = reason.judge === "claude" ? "Claude" : "Gemini";
-    if (reason.why !== "usage") return t(JUDGE_OUT[reason.why], { judge });
-    return reason.until ? t("bot.dreamJudgeUsage", { judge, date: new Intl.DateTimeFormat(localeTag(locale), { month: "short", day: "numeric" }).format(reason.until) }) : t("bot.dreamJudgeUsageNoDate", { judge });
-  };
-  const notes = dream.notes.state === "off-here" ? t("bot.dreamNotesOffHere") : ["checked", "unchanged"].includes(dream.notes.state) ? "" : judgeOut(dream.notes.reason);
-  const listed = moves + dream.asks.items.length + dream.asks.skipped + dream.asks.unchecked > 0;
+  const listed = dream.asks.items.length + dream.asks.skipped + dream.asks.unchecked > 0;
   const would = [
     dream.rest ? restLine(t, dream.rest) : "",
-    listed ? t("bot.dreamWould", { notes: count(moves, "bot.dreamNote", "bot.dreamNotes"), asks: count(closes, "bot.dreamTodo", "bot.dreamTodos") }) : dream.rest ? "" : t("bot.dreamNothing"),
+    listed ? t("bot.dreamWould", { asks: t(closes === 1 ? "bot.dreamTodo" : "bot.dreamTodos", { count: closes }) }) : dream.rest ? "" : t("bot.dreamNothing"),
   ].filter(Boolean).join(" ");
   return (
     <div className={cn("mx-4 mb-4 border-t border-hairline/40 pt-3", className)}>
@@ -79,7 +67,6 @@ function DreamRow({ run, className }: { run: MemoryCleanRun & { dream: DreamRun 
         <span>{t("bot.dreamDry", { time })} {would}</span>
         {(listed || dream.rest) && <> <MemoryListToggle open={open} onToggle={() => setOpen(!open)} /></>}
       </div>
-      <div className="break-keep text-[12px] leading-relaxed text-ink-secondary">{[t("bot.dreamPaused"), notes].filter(Boolean).join(" ")}</div>
       {open && <div className="break-keep text-[12px] leading-relaxed text-ink-secondary"><DreamList dream={dream} /></div>}
     </div>
   );

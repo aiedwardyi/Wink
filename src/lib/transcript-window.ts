@@ -5,6 +5,8 @@
 export const TRANSCRIPT_WINDOW_SIZE = 120;
 /** A fresh tail (open, switch, Jump to latest): about two tall screens, since every mounted row is paid for on each switch. */
 export const TRANSCRIPT_TAIL_SIZE = 40;
+/** What a switch mounts before its first paint; the rest of the tail follows at once, above it. */
+export const TRANSCRIPT_FIRST_SIZE = 10;
 
 export interface TranscriptWindow<T> {
   visible: T[];

@@ -1,4 +1,5 @@
 import "./ProfileFields.test-dom.ts";
+import { readFileSync } from "node:fs";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -33,13 +34,14 @@ function media() {
   }));
 }
 
-async function mount({ view = "chart", grokSignedIn = true, slow = false, model = "claude-opus-5-6" } = {}) {
+async function mount({ view = "chart", grokSignedIn = true, slow = false, model = "claude-opus-5-6", six = false } = {}) {
   localStorage.setItem("omb-model-picker-view", view);
   const instances = [
     engine("claude", "claudeAgent", ["claude-opus-5-6", "claude-sonnet-5-6"]),
     engine("codex", "codex", ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna"]),
     engine("grok", "grokAgent", ["grok-4.7"], grokSignedIn),
   ];
+  if (six) instances.push(engine("antigravity", "antigravityAgent", ["gemini-4-neon-high"]), engine("muse", "museAgent", ["muse-ember-1.1"]), { ...engine("glimmer", "glimmerAgent", ["glimmer-1.5"]), capabilities: { effortLevels: ["low", "medium", "high", "xhigh"] }, models: { default: "glimmer-1.5", options: [{ id: "glimmer-1.5", label: "Jennova 0.1", builtOn: "Muse Glimmer 1.5" }] } });
   if (slow) instances[2]!.snapshot = { state: "unavailable", cliMissing: false };
   const bot: Bot = { id: "bot-1", threadId: "thread-1", name: "Chart", title: "", description: "", color: "green", notifications: false, unread: false, messages: [], modelSelection: { instanceId: "claude", model, effort: "high", mode: "pinned" } };
   const host = document.createElement("div");
@@ -97,12 +99,40 @@ describe("ModelChart", () => {
     expect(document.querySelector("[data-chart-now]")?.textContent).toBe("Nowclaude-opus-5-6 · high");
   });
 
+  it("reaches Jennova with 6, says on hover what it is built on and shows its score at every effort, free", async () => {
+    await mount({ six: true });
+    expect(document.querySelector(".chart-keys")!.textContent).toContain("1-6");
+    expect(stat("intelligence")).toBe("61.2");
+    await key("6");
+    expect(model()).toBe("glimmer-1.5");
+    expect(document.querySelector('[data-chart-lab="glimmer"]')!.textContent).toBe("Jennova");
+    const row = document.querySelector<HTMLElement>('.chart-mrow[data-model-cell="glimmer-1.5"]')!;
+    expect([row.title, row.querySelector("span")!.innerHTML, row.querySelector(".chart-tier")!.textContent]).toEqual(["Built on Muse Glimmer 1.5, scored at full size", "Jennova 0.1", "Free"]);
+    expect([".chart-rlab", ".chart-rname > span"].map((part) => document.querySelector(part)!.textContent)).toEqual(["Jennova", "0.1"]);
+    for (const [level, at] of [["low", " at Extra High"], ["medium", " at Extra High"], ["high", " at Extra High"], ["xhigh", ""]]) {
+      await click(`[data-picker-effort="${level}"]`);
+      expect([effort(), stat("intelligence"), stat("coding"), stat("cost")]).toEqual([level, `31.0${at}`, `26.2${at}`, "$0"]);
+      expect([...document.querySelectorAll("[data-picker-effort] span")].map((cost) => cost.textContent)).toEqual(["$0", "$0", "$0", "$0"]);
+    }
+    expect(document.querySelector(".model-chart")!.textContent).not.toContain("2.77");
+    const at = (part: string, axis: string) => Number(document.querySelector(part)!.getAttribute(axis));
+    expect(at(".labels [data-sel]", "x") - at(".mdl[data-sel] .dot", "cx"), "the name starts past the reticle").toBeGreaterThan(17);
+  });
+
+  it("writes Jennova once in its cell, and in full in the line under the list", async () => {
+    await mount({ view: "list", six: true });
+    await click('[data-model-cell="glimmer-1.5"]');
+    const cell = document.querySelector<HTMLElement>('[data-model-cell="glimmer-1.5"]')!;
+    expect([cell.title, ...[...cell.querySelectorAll(".model-cross-engine, .model-cross-name")].map((el) => el.textContent)]).toEqual(["Built on Muse Glimmer 1.5, scored at full size", "Jennova", "0.1"]);
+    expect(document.querySelector(".model-cross-options")!.textContent).toMatch(/^(?!.*(?:Glimmer|\$)).*Jennova 0\.1.*Free/i);
+  });
+
   it("shows the Intelligence score, FrontierCode score and Intelligence cost at each Astra stop", async () => {
     await mount();
     expect(document.querySelector(".chart-plot .cap")?.textContent).toContain("Intelligence v5.1");
     for (const [level, intelligence, coding, cost] of [
       ["low", "38.6", "23.3", "$0.41"], ["medium", "53.7", "44.8", "$1.20"], ["high", "57.6", "45.0", "$2.39"],
-      ["xhigh", "58.9", "44.6", "$3.37"], ["max", "61.5", "48.4", "$8.06"],
+      ["xhigh", "58.9", "44.6", "$3.38"], ["max", "61.5", "48.4", "$8.71"],
     ]) {
       await click(`[data-stop="gpt-6.3-astra:${level}"]`);
       expect([model(), effort(), stat("intelligence"), stat("coding"), stat("cost")]).toEqual(["gpt-6.3-astra", level, intelligence, coding, cost]);
@@ -156,16 +186,17 @@ describe("ModelChart", () => {
     await key("ArrowLeft");
     expect(model()).toBe("grok-4.7");
     expect(effort()).toBe("medium");
-    expect(stat("intelligence")).toBe("27.8 at Low");
+    expect(stat("intelligence")).toBe("27.9 at Low");
     expect(stat("coding")).toBe("21.8 at Low");
     expect(document.querySelector(".chart-delta")?.textContent).toContain("chart shows low");
+    expect(readFileSync("src/components/ModelChart.css", "utf8"), "a long line breaks before it reaches the scores").not.toMatch(/\.chart-delta \{[^}]*nowrap/);
     expect(stat("cost")).toBe("-");
     const reticle = document.querySelector("[data-chart-reticle]");
     expect(reticle?.hasAttribute("data-ghost")).toBe(true);
     expect(document.querySelector('[data-picker-effort="medium"] span')?.textContent).toBe("-");
     await key("ArrowRight");
     expect(effort()).toBe("high");
-    expect(stat("intelligence")).toBe("33.3");
+    expect(stat("intelligence")).toBe("33.7");
     expect(document.querySelector("[data-chart-reticle]")?.hasAttribute("data-ghost")).toBe(false);
   });
 

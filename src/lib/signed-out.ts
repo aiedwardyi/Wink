@@ -1,7 +1,9 @@
 import { dropSnapshotCache } from "@/state/snapshot-cache";
 
 import { dropAvatars } from "./avatar-keep";
+import { dropKept } from "./kept";
 import { LIVE_EVENTS_PATH } from "./live-events";
+import { endSignIn } from "./sign-in-stamp";
 
 /** The relay gate's 401 code once this browser's session is gone (server/phone-access.ts). */
 export const SIGNED_OUT = "SIGNED_OUT";
@@ -15,7 +17,9 @@ export function signedOutLanding(url?: string): void {
 
 /** Opening the landing page offline would strand the tab on the browser's error page; the live stream's next refusal tries again. `cleared`: the Sign Out reply itself arrived. */
 export async function leaveSignedOut(cleared = false): Promise<void> {
+  endSignIn();
   dropSnapshotCache();
+  dropKept();
   await dropAvatars();
   if (!(await reachable(landing))) return;
   // A lost Sign Out reply lost its Clear-Site-Data too; sign-out answers a gone session the same way, so ask again.

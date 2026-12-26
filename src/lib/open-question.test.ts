@@ -292,6 +292,8 @@ describe("the chat moving on from a question", () => {
     expect(chatMovedOn([question, typed("u1")], question)).toBe(true);
     expect(chatMovedOn([question, botText("b1")], question)).toBe(true);
     expect(chatMovedOn([typed("u2"), botText("b2")], question)).toBe(false);
+    const call = { id: "c-0123456789ab" };
+    expect(chatMovedOn([question, { ...typed("s1"), call }, { ...botText("v1"), call }], question)).toBe(false);
   });
 });
 

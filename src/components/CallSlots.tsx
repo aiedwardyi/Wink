@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 
-import { useStore } from "@/state/store";
+import { useStore, useStoreSelect, type Group } from "@/state/store";
 import { useLoadedJoinedRooms } from "@/lib/joined-rooms";
 import { isTeamRoom } from "@/lib/team-rooms";
 import { useActiveCall, useCallNote, useEndCallUnlessAllowed } from "@/lib/live-call/active";
@@ -10,13 +10,16 @@ const LiveCallHost = lazyView(() => import("./LiveCallBar").then((m) => ({ defau
 const CallWidget = lazyView(() => import("./CallWidget").then((m) => ({ default: m.CallWidget })));
 export const warmCallSlots = () => Promise.all([LiveCallHost.preload(), CallWidget.preload()]);
 
+const NO_GROUPS: Group[] = [];
+
 // Both load with the first call, so a chat without one pays nothing.
 export function CallHostSlot() {
   const active = useActiveCall();
-  const { state: { bots, groups, hydrated, config } } = useStore();
+  const { state: { hydrated, config } } = useStore(["hydrated", "config"]);
   const joined = useLoadedJoinedRooms();
-  const bot = active && bots.find(candidate => candidate.id === active.botId);
+  const bot = useStoreSelect((store) => active && store.bots.find(candidate => candidate.id === active.botId));
   const room = active?.room;
+  const groups = useStoreSelect((store) => room ? store.groups : NO_GROUPS);
   const inRoom = !room || (room.kind === "host"
     ? groups.some(group => isTeamRoom(group) && group.hosted.roomId === room.id)
     : joined.some(view => view.roomId === room.id && view.status === "joined"));

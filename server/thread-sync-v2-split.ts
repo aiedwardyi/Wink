@@ -315,18 +315,15 @@ export function findLeftLines(db: DatabaseSync, engine: ReturnType<typeof create
   /** The rows without the prompts a person replaced, their answers, and what was typed by somebody who had seen them. */
   const notReplaced = (rows: string[]) => {
     const left: Array<Written | undefined> = [];
-    let gone = false;
+    const goes = goesWith();
     return rows.filter((id) => {
       // SAFETY: Row versions carry validated Message envelopes.
       const asked = answersLeft(id) ? (written(id)!.version.value as Message).parentId! : others(id).some((other) => gaveWay(id, other)) ? id : undefined;
-      if (asked) {
-        left.push(written(asked));
-        gone = true;
-      } else if (left.length && prompt(id)) {
-        const by = written(id);
-        gone = !by || left.some((row) => !row || versionSaw(by.version, by.writerId, row.writerId, row.version.seq));
-      }
-      return !gone;
+      if (asked) left.push(written(asked));
+      if (!left.length) return true;
+      const typed = prompt(id);
+      const by = typed ? written(id) : firstOf(id);
+      return !goes(firstOf(id)?.writerId, Boolean(asked) || typed, Boolean(asked) || !by || left.some((row) => !row || versionSaw(by.version, by.writerId, row.writerId, row.version.seq)));
     });
   };
 
@@ -403,6 +400,13 @@ export function findLeftLines(db: DatabaseSync, engine: ReturnType<typeof create
   }
   const order: string[] = [];
   const moves = new Map<string, string | null>();
+  // what stays off closes the gap where a row goes back from the middle of its line: below that row it would come back itself at the next look
+  for (const [id, { notice }] of byId) {
+    if (notice || shown.has(id) || back.has(id) || !back.has(parentOf(id)!)) continue;
+    let above = parentOf(id);
+    while (above && back.has(above)) above = parentOf(above);
+    if (above && !shown.has(above) && !others(id).some((other) => back.has(other) && (replaces(other, id) || replaces(id, other)))) moves.set(id, above);
+  }
   for (let id = up.at(-1); id; id = next.get(id)) {
     const above = order.at(-1);
     if (above && parentOf(id) !== above) {
@@ -792,12 +796,13 @@ function isBotInitiated(row: Message): boolean {
 const before = (a: Message, b: Message) => a.at < b.at || (a.at === b.at && a.id < b.id);
 const independent = (row: Message) => !row.turnLineId && !row.replySource && Boolean(row.kind === "note" || row.routineRun || row.comm || row.from || row.origin);
 const isPrompt = (row: Message) => !isBotInitiated(row) && !isVoiceLine(row);
-/** Whether a turn of `above`, read upwards, goes on in `below`, so that no other prompt goes between the two. A prompt is answered on the PC it was typed on (`by`), and after its answer only the same turn goes on: what a note or a routine woke the bot for is its own. */
+/** Whether a turn of `above`, read upwards, goes on in `below`, so that no other prompt goes between the two. A prompt is answered on the PC it was typed on (`by`), and after its answer only the same turn goes on, or what the person answers to its question card: what a note or a routine woke the bot for is its own. */
 function turnGoesOn(above: Iterable<Message>, below: Iterable<Message>, by: (row: Message) => string | undefined): boolean {
   const beside = (row: Message) => independent(row) || isVoiceLine(row);
   const replies = (row: Message) => isAskUserCard(row) || (row.kind === "text" && row.replySource !== "commentary");
   const last = new Map<string | undefined, Message>();
   const apart = new Set<string | undefined>();
+  const begun = new Set<string | undefined>();
   for (const row of above) {
     if (last.has(by(row))) {
       if (isPrompt(row)) break;
@@ -805,16 +810,16 @@ function turnGoesOn(above: Iterable<Message>, below: Iterable<Message>, by: (row
     else if (isPrompt(row) || replies(row)) {
       last.set(by(row), row);
       if (isPrompt(row)) break;
-    }
+    } else begun.add(by(row));
   }
   const more = new Set<string | undefined>();
   for (const row of below) {
-    if (isPrompt(row)) break;
     const writer = by(row);
     const from = last.get(writer);
+    if (isPrompt(row)) return more.size > 0 || (from !== undefined && row.answersCard === from.id);
+    if (from && isPrompt(from) && (!beside(row) || begun.has(writer))) return true;
     if (beside(row)) apart.add(writer);
     else if (!from) continue;
-    else if (isPrompt(from)) return true;
     else if (!replies(row)) {
       if (!apart.has(writer)) more.add(writer);
     } else if (from.replyTurnId && row.replyTurnId === from.replyTurnId) return true;
@@ -833,6 +838,20 @@ function withoutParent(message: Message): Omit<Message, "parentId"> {
 
 function versionSaw(version: SyncVersion, writer: string, otherWriter: string, otherSeq: number): boolean {
   return (writer === otherWriter && version.seq >= otherSeq) || (version.seen[otherWriter] ?? 0) >= otherSeq;
+}
+
+/** Tells of each row below a replaced prompt, from the top down, whether it goes away with it: `saw` is whether the PC that wrote it had the prompt. A bot's row goes as the typed one above it, but all a PC wrote before it had the prompt stays, with the rest of that turn. */
+function goesWith(): (writer: string | undefined, typed: boolean, saw: boolean) => boolean {
+  const apart = new Set<string | undefined>();
+  let gone = true;
+  return (writer, typed, saw) => {
+    if (typed) {
+      gone = saw;
+      apart.delete(writer);
+    }
+    if (!saw) apart.add(writer);
+    return gone && !apart.has(writer);
+  };
 }
 
 /** What a run changes on its card. A row that differs in nothing else is the same card. */
@@ -1238,6 +1257,33 @@ export function findConcurrentMerge(
     touched.set(row.id, { message, origin: originOf(row.id) });
   };
 
+  /** The edited or retried versions of `row` that hang on `parent` beside it. */
+  function* versionsBeside(row: Message, parent: string | null): Generator<Message> {
+    const createdRow = creationOf(row.id);
+    if (!createdRow) return;
+    // A version written on this PC can hang under a notice of its own below that parent.
+    const parents = new Set([parent]);
+    for (const at of parents) {
+      // SAFETY: Both statements select the messages.json TEXT column.
+      const rawSiblings = (at === null ? rootChildrenStmt.all(task.threadId) : childrenStmt.all(task.threadId, at)) as Array<{ json: string }>;
+      for (const sibRow of rawSiblings) {
+        const sib = rowToMessage(sibRow);
+        if (isConflictNotice(sib)) {
+          parents.add(sib.id);
+          continue;
+        }
+        if (sib.id === row.id || sib.role !== row.role || parentOf(sib.id) !== parent) continue;
+        const createdSib = creationOf(sib.id);
+        if (!createdSib || concurrentCreations(createdRow, createdSib)) continue;
+        // A writer can see the earlier row before its head and still append to the previous end.
+        const later = versionSaw(createdRow.version, createdRow.writer, createdSib.writer, createdSib.version.seq) ? createdRow : createdSib;
+        const head = creationHead(later);
+        if (head && based(head.baseStamp) === (initialRow(later).parentId ?? null)) continue;
+        yield sib;
+      }
+    }
+  }
+
   const findFork = (headA: string, headB: string) => {
     const chainA: string[] = [];
     const chainB: string[] = [];
@@ -1299,12 +1345,23 @@ export function findConcurrentMerge(
       while (at < line.length) yield line[at++]!;
     }
     const goesOn = (line: Message[], at: number) => turnGoesOn(above(line, at), below(line, at), (row) => creationOf(row.id)?.writer);
+    let top: Message | undefined;
+    for (const row of above([], 0)) if (isPrompt(row)) {
+      top = row;
+      break;
+    }
+    const asked = { a: top, b: top };
+    /** Whether `row` waits for the turn that goes on in the other line: a prompt does, and what is older than the question there. */
+    const waits = (row: Message, question: Message | undefined, line: Message[], at: number) => (isPrompt(row) || Boolean(question && before(row, question))) && goesOn(line, at);
     const merged: Message[] = [];
     let i = 0;
     let j = 0;
     while (i < a.length && j < b.length) {
       const [x, y] = [a[i]!, b[j]!];
-      const first = isPrompt(y) && goesOn(a, i) ? true : isPrompt(x) && goesOn(b, j) ? false : before(x, y);
+      const waitsForA = waits(y, asked.a, a, i);
+      const first = waitsForA === waits(x, asked.b, b, j) ? before(x, y) : waitsForA;
+      if (first && isPrompt(x)) asked.a = x;
+      if (!first && isPrompt(y)) asked.b = y;
       merged.push(first ? a[i++]! : b[j++]!);
     }
     return [...merged, ...a.slice(i), ...b.slice(j)];
@@ -1316,6 +1373,9 @@ export function findConcurrentMerge(
   const ends = [main];
   const onPath = new Set<string>();
 
+  // an end further up another one's line comes after it: joined first, it leaves the rest of that line without its question
+  const inner = new Set(candidates.filter((id) => candidates.some((end) => end !== id && isAncestor(id, end))));
+  candidates.sort((a, b) => Number(inner.has(a)) - Number(inner.has(b)));
   for (const rawOther of candidates) {
     const other = lift(rawOther);
     const split: ReturnType<typeof findFork> = other && other !== currentTip ? findFork(currentTip, other) : undefined;
@@ -1345,16 +1405,24 @@ export function findConcurrentMerge(
       const tail = (original === firstA.id ? split.branchA : split.branchB).slice(1);
       const edit = creationOf(edited[0]!.id);
       // a question whose author had not seen the original was joined below it: it keeps its place in the chat, with its answer
-      const stay: Message[] = [];
-      let own = true;
-      for (const row of tail) {
-        const asked = isBotInitiated(row) ? undefined : creationOf(row.id);
-        if (!isBotInitiated(row)) own = !asked || versionSaw(asked.version, asked.writer, createdA.writer, createdA.version.seq);
-        if (!own) stay.push(row);
-      }
+      const goes = goesWith();
+      const stay = tail.filter((row) => {
+        const added = creationOf(row.id);
+        return !goes(added?.writer, !isBotInitiated(row), !added || versionSaw(added.version, added.writer, createdA.writer, createdA.version.seq));
+      });
       // Comparing two parents of a moved answer must not switch it back onto the edit.
       if (original === firstA.id && !frontierHeads.some(({ version }) => version.value === main) && !tail.some(independent) && !stay.length) continue;
       if (!edit || !tail.length || picked(split.setA, split.setB, split.fork)) continue;
+      // a later question goes with the original only once the author of the edit had seen the end of all of it
+      if (!stay.some(isPrompt) && (stay.length || !tail.some(independent)) && ![...edited, ...tail].some(isAskUserCard)) {
+        const asked = tail.findIndex(isPrompt);
+        const unseen = tail.findIndex((row, at) => {
+          const added = asked >= 0 && at >= asked ? creationOf(row.id) : null;
+          const head = added && creationHead(added);
+          return head && !versionSaw(edit.version, edit.writer, added.writer, head.seq);
+        });
+        if (unseen >= 0) stay.push(...tail.slice(tail.findLastIndex((row, at) => at <= unseen && isPrompt(row))));
+      }
       // the author of the edit can have seen the start of an answer that went on
       const late = tail.every(isBotInitiated) && tail.some((row) => {
         const added = creationOf(row.id);
@@ -1362,14 +1430,20 @@ export function findConcurrentMerge(
       });
       if (late) stay.push(...tail.filter(independent));
       if (!late && !stay.length) continue;
+      const lines = new Set([...split.setA, ...split.setB]);
+      const moveVersions = (row: Message, parent: string | null) => {
+        const old = parentOf(row.id) ?? null;
+        move(row, parent);
+        if (old !== parent) for (const sib of versionsBeside(row, old)) if (!lines.has(sib.id)) move(sib, parent);
+      };
       let kept = original;
       for (const row of tail) if (!stay.includes(row)) {
-        move(row, kept);
+        moveVersions(row, kept);
         kept = row.id;
       }
       currentTip = edited[0]!.id;
-      for (const row of byTurns(edited.slice(1), stay, currentTip)) {
-        move(row, currentTip);
+      for (const row of byTurns(edited.slice(1), tail.filter((row) => stay.includes(row)), currentTip)) {
+        moveVersions(row, currentTip);
         currentTip = row.id;
       }
       ends.push(rawOther);
@@ -1383,6 +1457,8 @@ export function findConcurrentMerge(
       const parent = parentOf(source.version.rowId);
       if (parent && parent !== split.fork && !isAncestor(lateEdit.id, parent)) {
         move(lateEdit, parent);
+        // the other end may be this PC's own, which its next head replaces: join the two now
+        candidates.push(lateEdit === firstA ? rawOther : currentTip);
         currentTip = lateEdit === firstA ? currentTip : other;
         mergedAny = true;
       }
@@ -1440,34 +1516,10 @@ export function findConcurrentMerge(
       if (currentParent === undefined || currentParent === expected) continue;
 
       // Keep intentional edit/retry siblings sharing the same parentId so version switching stays intact.
-      const createdRow = creationOf(row.id);
-      if (createdRow) {
-        // A version written on this PC can hang under a notice of its own below that parent.
-        const parents = new Set([currentParent]);
-        for (const parent of parents) {
-          // SAFETY: Both statements select the messages.json TEXT column.
-          const rawSiblings = (parent === null
-            ? rootChildrenStmt.all(task.threadId)
-            : childrenStmt.all(task.threadId, parent)) as Array<{ json: string }>;
-          for (const sibRow of rawSiblings) {
-            const sib = rowToMessage(sibRow);
-            if (isConflictNotice(sib)) {
-              parents.add(sib.id);
-              continue;
-            }
-            if (sib.id === row.id || positions.has(sib.id) || sib.role !== row.role) continue;
-            const sibParent = parentOf(sib.id);
-            if (sibParent !== currentParent) continue;
-            const createdSib = creationOf(sib.id);
-            if (!createdSib || concurrentCreations(createdRow, createdSib)) continue;
-            // A writer can see the earlier row before its head and still append to the previous end.
-            const later = versionSaw(createdRow.version, createdRow.writer, createdSib.writer, createdSib.version.seq) ? createdRow : createdSib;
-            const head = creationHead(later);
-            if (head && based(head.baseStamp) === (initialRow(later).parentId ?? null)) continue;
-            move(sib, expected, sib.answersCard, compactionAt(sib, k));
-            positions.set(sib.id, k);
-          }
-        }
+      for (const sib of versionsBeside(row, currentParent)) {
+        if (positions.has(sib.id)) continue;
+        move(sib, expected, sib.answersCard, compactionAt(sib, k));
+        positions.set(sib.id, k);
       }
     }
     // An inactive edit inherits the merged prefix up to the point where it branches off.

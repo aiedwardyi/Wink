@@ -12,11 +12,14 @@ import { STOPPED_PREFIX } from "./stopped-reply.ts";
 import { replayDayLine, type NativePrompt, type ReplayMessage, type ResumeSeed, type SessionPrompt } from "./turn-context.ts";
 import {
   CONTEXT_COMPACTION_VERSION,
+  isCompactionRow,
   readContextCompaction,
+  rowCompaction,
   type ContextCompactionV1,
 } from "../shared/context-compaction.ts";
-import { VOICE_SAID, VOICE_UNHEARD } from "../shared/live-call.ts";
+import { VOICE_SAID, VOICE_UNHEARD, wasTyped } from "../shared/live-call.ts";
 import { parsePaneNote } from "../shared/pane-note.ts";
+import { pathPlaces, rowKind } from "../shared/path-rows.ts";
 import { parseWorkerLaunch, workerTimeline } from "../src/lib/worker-runs.ts";
 import { workerEventsByPath } from "./thread-cache.ts";
 import type { RoutineRunCardData } from "../shared/routine-run.ts";
@@ -596,6 +599,8 @@ export function holdWorkerNotes(messages: Message[], skip: Set<string>, delivere
   }
 }
 
+const isRoutineRow = rowKind((row: Message) => row.kind === "routine.run");
+
 /** Routine cards that landed without a turn (missed, cloud results) since the last user turn.
  * A fired chat card stops the walk: its own turn carried everything pending before it.
  * A cloud card sits where it was queued, so one above that turn counts by when it landed. */
@@ -610,7 +615,7 @@ export function routineCardsSinceLastUserTurn(messages: Message[], excludeIds: R
       break;
     }
     if (excludeIds.has(message.id)) continue;
-    if (message.role === "user" && message.kind === "text" && message.text?.trim() && !message.steered && !message.quick) {
+    if (wasTyped(message) && message.text?.trim() && !message.steered && !message.quick) {
       since = message.at;
       break;
     }
@@ -626,9 +631,10 @@ export function routineCardsSinceLastUserTurn(messages: Message[], excludeIds: R
   }
   if (since === undefined) return lines;
   const late: string[] = [];
-  for (let earlier = 0; earlier < index; earlier++) {
+  for (const earlier of pathPlaces(messages, isRoutineRow)) {
+    if (earlier >= index) break;
     const message = messages[earlier]!;
-    const card = message.kind === "routine.run" && !excludeIds.has(message.id) ? message.routineRun : undefined;
+    const card = excludeIds.has(message.id) ? undefined : message.routineRun;
     if (!card || !routineCardLanded(card) || (card.finishedAt ?? 0) <= since) continue;
     const text = routineRunText(card);
     if (text) late.push(text);
@@ -986,7 +992,7 @@ function compactionAt(
 ): ApplicableCompaction | { unsupported: true; messageId: string; version: number } | null {
   const message = messages[pathIndex]!;
   if (message.kind !== "compaction") return null;
-  const parsed = readContextCompaction({ value: message.compaction });
+  const parsed = rowCompaction(message);
   if (parsed.status === "unsupported") {
     return { unsupported: true, messageId: message.id, version: parsed.version };
   }
@@ -1000,7 +1006,9 @@ function compactionAt(
   ) {
     return null;
   }
-  return { messageId: message.id, pathIndex, coveredIndex, value: parsed.value };
+  const found = { messageId: message.id, pathIndex, coveredIndex, value: parsed.value };
+  compactionByRow.set(message, { found, firstKeptIndex });
+  return found;
 }
 
 /** A row's index by id, read back from `from`: ids are unique on a path and a summary's bounds sit just before it, so this finds what findIndex would without reading a long chat from its start. */
@@ -1023,14 +1031,23 @@ export function applicableCompaction(
 type PathCompaction = ApplicableCompaction | { unsupported: true; messageId: string; version: number };
 // a turn and its summary check read the same frozen path more than once
 const compactionsByPath = new WeakMap<readonly Message[], readonly PathCompaction[]>();
+// a longer path holds a row's summary and its bounds where the last one did
+const compactionByRow = new WeakMap<Message, { found: ApplicableCompaction; firstKeptIndex: number | null }>();
+
+function knownCompaction(messages: readonly Message[], pathIndex: number): ApplicableCompaction | undefined {
+  const known = compactionByRow.get(messages[pathIndex]!);
+  if (known?.found.pathIndex !== pathIndex) return undefined;
+  const { found: { coveredIndex, value }, firstKeptIndex } = known;
+  if (messages[coveredIndex]!.id !== value.coveredThroughId) return undefined;
+  return firstKeptIndex === null || messages[firstKeptIndex]!.id === value.firstKeptId ? known.found : undefined;
+}
 
 function pathCompactions(messages: Message[]): readonly PathCompaction[] {
   const known = compactionsByPath.get(messages);
   if (known) return known;
   const found: PathCompaction[] = [];
-  for (let pathIndex = 0; pathIndex < messages.length; pathIndex++) {
-    if (messages[pathIndex]!.kind !== "compaction") continue;
-    const row = compactionAt(messages, pathIndex, (id) => indexNear(messages, id, pathIndex));
+  for (const pathIndex of pathPlaces(messages, isCompactionRow)) {
+    const row = knownCompaction(messages, pathIndex) ?? compactionAt(messages, pathIndex, (id) => indexNear(messages, id, pathIndex));
     if (row) found.push(row);
   }
   if (Object.isFrozen(messages)) compactionsByPath.set(messages, found);
@@ -1063,14 +1080,18 @@ export function repairTarget(messages: Message[]): RepairTarget | null {
   if (!target || "unsupported" in target) return null;
   const rows = validCompactions(found);
   // A later row on the same boundary is a repair and replaces the earlier one.
-  const chain = rows.filter((row, index) =>
-    !rows.slice(index + 1).some((later) => later.value.coveredThroughId === row.value.coveredThroughId));
+  const first = new Map<string, ApplicableCompaction>();
+  const last = new Map<string, ApplicableCompaction>();
+  for (const row of rows) {
+    const { coveredThroughId } = row.value;
+    if (!first.has(coveredThroughId)) first.set(coveredThroughId, row);
+    last.set(coveredThroughId, row);
+  }
+  const chain = rows.filter((row) => last.get(row.value.coveredThroughId) === row);
   let fallbackAt = -1;
   chain.forEach((row, index) => {
     if (isFallbackSummary(row.value.summary)) fallbackAt = index;
-    else if (rows.some((earlier) => earlier.pathIndex < row.pathIndex && earlier.value.coveredThroughId === row.value.coveredThroughId)) {
-      fallbackAt = -1;
-    }
+    else if (first.get(row.value.coveredThroughId) !== row) fallbackAt = -1;
   });
   if (fallbackAt < 0) return null;
   const good = chain.slice(0, fallbackAt).findLast((row) => !isFallbackSummary(row.value.summary)) ?? null;

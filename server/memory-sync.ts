@@ -53,9 +53,9 @@ const time = z.number().int().nonnegative().max(8.64e15);
 const rankSchema = z.object({ device: z.string().regex(DEVICE), talkedAt: time });
 type Rank = z.infer<typeof rankSchema>;
 
-// a copy's lineage: joined, the texts (short hashes) a join built it from; edits, each local edit since, as the text it started from and the lines it cut; tie: cuts taken over from the copy that lost; hand: the cuts no night made, true for all of them
-const lineage = { joined: z.array(z.string()).optional(), edits: z.array(z.object({ from: z.string(), cut: z.array(z.string()), tie: z.boolean().optional(), hand: z.union([z.boolean(), z.array(z.string())]).optional() })).optional() };
-type Edit = { from: string; cut: string[]; tie?: boolean; hand?: boolean | string[] };
+// a copy's lineage: joined, the texts (short hashes) a join built it from; edits, each local edit since, as the text it started from and the lines it cut; twice: the copies it wrote of a line that then stood there more than once; tie: cuts taken over from the copy that lost; hand: the cuts no night made, true for all of them
+const lineage = { joined: z.array(z.string()).optional(), edits: z.array(z.object({ from: z.string(), cut: z.array(z.string()), twice: z.array(z.string()).optional(), tie: z.boolean().optional(), hand: z.union([z.boolean(), z.array(z.string())]).optional() })).optional() };
+type Edit = { from: string; cut: string[]; twice?: string[]; tie?: boolean; hand?: boolean | string[] };
 type Lineage = { joined?: string[]; edits?: Edit[] };
 
 // an older PC may publish a name this build cannot hold (aux.md on a Mac); only that entry is skipped, not the whole snapshot
@@ -461,23 +461,133 @@ function counts(lines: string[]): Map<string, number> {
   return out;
 }
 
-// what the other copy's own edits cut stays cut
-function without(text: string, cut: string[]): string {
-  const left = counts(cut);
-  return text.split("\n").filter((raw) => {
-    const line = raw.replace(/\r$/, "");
-    const n = left.get(line) ?? 0;
-    if (n) left.set(line, n - 1);
-    return !n;
-  }).join("\n");
+// the lines of a that b holds in the same order, each with its line there: once the later of two that fit alike, once the earlier
+function aligned(a: string[], b: string[]): Map<number, number>[] {
+  const width = b.length + 1;
+  const best = new Uint32Array((a.length + 1) * width);
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j < width; j++) {
+    best[i * width + j] = a[i - 1] === b[j - 1] ? best[(i - 1) * width + j - 1]! + 1 : Math.max(best[(i - 1) * width + j]!, best[i * width + j - 1]!);
+  }
+  return [true, false].map((later) => {
+    const held = new Map<number, number>();
+    for (let i = a.length, j = b.length; i && j;) {
+      const [up, back] = [best[(i - 1) * width + j]!, best[i * width + j - 1]!];
+      if (a[i - 1] === b[j - 1] && (later || Math.max(up, back) < best[i * width + j]!)) held.set(--i, --j);
+      else if (later ? back >= up : back > up) j--;
+      else i--;
+    }
+    return held;
+  });
 }
 
-// the most copies of a line one edit cut, so as many stood in the shared text or were written since
-const mostAtOnce = (edits: Edit[], line: string) => Math.max(0, ...edits.map(({ cut }) => cut.filter((each) => each === line).length));
+// the headings above each line, and which section it stands in
+function placesIn(lines: string[]) {
+  const above: string[] = [];
+  const headings: string[] = [];
+  const section: number[] = [];
+  for (const [at, line] of lines.entries()) {
+    const level = HEADING.test(line) ? line.search(/\s/) : 0;
+    if (level) above.length = level - 1;
+    headings.push(above.join("\n"));
+    section.push((section[at - 1] ?? 0) + Number(level > 0));
+    if (level) above[level - 1] = line;
+  }
+  return { headings, section };
+}
+
+// how surely the other copy still holds each of these lines, 0 when it does not: the same lines right beside it, the same lines in its section, the same heading, and where both texts run alike.
+// Infinity for every copy of a line when one of these signs speaks for a copy that would go, or when a join took the old name of one out of the other copy: the wrong one gone is never noticed.
+function heldBy(lines: string[], other: string[], among: [string, number][], joined: boolean): number[] {
+  const sure = lines.map(() => 0);
+  const [later, earlier] = aligned(lines, other);
+  const [ours, theirs] = [placesIn(lines), placesIn(other)];
+  const [here, there] = [counts(lines), counts(other)];
+  // a line that stands more than once, or whose name moves on, tells no place
+  const telling = new Set(lines.filter((line) => here.get(line) === 1 && there.get(line) === 1 && !HEADING.test(line)));
+  const pair = (at: number, to: number) => ours.section[at]! * other.length + theirs.section[to]!;
+  const alike = new Map<number, number>();
+  const told = new Set<number>();
+  for (const [to, line] of other.entries()) {
+    if (!telling.has(line)) continue;
+    const at = lines.indexOf(line);
+    told.add(ours.section[at]!);
+    alike.set(pair(at, to), (alike.get(pair(at, to)) ?? 0) + 1);
+  }
+  // the nearest telling line above each line in its section: the task or the office it belongs to
+  const [names, theirNames] = [[lines, ours.section] as const, [other, theirs.section] as const].map(([text, section]) => {
+    let name = "";
+    return text.map((line, at) => {
+      if (section[at] !== section[at - 1]) name = "";
+      const above = name;
+      if (telling.has(line)) name = line;
+      return above;
+    });
+  });
+  // a line new to the other copy stands above it, before any that tells: it may have a new name
+  const renamed = (at: number): boolean => {
+    const line = lines[at - 1];
+    return line !== undefined && (!there.has(line) || (!telling.has(line) && !HEADING.test(line) && renamed(at - 1)));
+  };
+  const stands = new Set(theirs.headings);
+  for (const [line, n] of among) {
+    const [copies, twins] = [lines, other].map((text) => [...text.keys()].filter((at) => text[at] === line)) as [number[], number[]];
+    const pairs = copies.flatMap((at) => {
+      // its heading still stands there, and no line tells the two sections apart
+      const left = stands.has(ours.headings[at]!) && !told.has(ours.section[at]!) ? -1 : 0;
+      return twins.map((to) => {
+        const signs = [
+          [-1, 1].filter((step) => lines[at + step] === other[to + step] && telling.has(lines[at + step]!)).length,
+          alike.get(pair(at, to)) ?? 0,
+          ours.headings[at] === theirs.headings[to] ? 1 : left,
+          Number(later!.get(at) === to || earlier!.get(at) === to),
+        ];
+        const rank = signs.reduce((sum, sign) => sum + sign, later!.get(at) === to ? 0.5 : 0);
+        // the same name chooses no copy, it only speaks against the wrong one
+        return { at, to, signs: [...signs, Number(Boolean(names![at]) && names![at] === theirNames![to])], rank };
+      });
+    }).sort((a, b) => b.rank - a.rank || b.at - a.at || b.to - a.to);
+    const holds = new Map<number, number[]>();
+    for (const [k, { at, to, signs }] of pairs.entries()) {
+      if (sure[at] || holds.has(to)) continue;
+      holds.set(to, signs);
+      sure[at] = pairs.length - k;
+    }
+    const going = new Set(copies.toSorted((a, b) => sure[a]! - sure[b]! || a - b).slice(0, n));
+    if ((joined && copies.some(renamed)) || pairs.some(({ at, to, signs }) => going.has(at) && signs.some((sign, k) => sign > (holds.get(to)?.[k] ?? sign)))) for (const at of copies) sure[at] = Infinity;
+  }
+  return sure;
+}
+
+// what the other copy's own edits cut stays cut; of equal lines the one it no longer holds goes, and none when that is not sure
+function without(text: string, cut: string[], other: string, joined = false): string {
+  const raw = text.split("\n");
+  const lines = linesOf(text);
+  const full = [...lines.keys()].filter((at) => lines[at]!.trim());
+  const have = counts(lines);
+  const left = counts(cut);
+  const some = [...left].filter(([line, n]) => n < (have.get(line) ?? 0));
+  const sure = some.length ? heldBy(full.map((at) => lines[at]!), nonblank(other), some, joined) : [];
+  const gone = new Set<number>();
+  for (const k of [...full.keys()].sort((a, b) => (sure[a] ?? 0) - (sure[b] ?? 0) || a - b)) {
+    const line = lines[full[k]!]!;
+    const n = left.get(line) ?? 0;
+    if (!n || sure[k] === Infinity) continue;
+    left.set(line, n - 1);
+    gone.add(full[k]!);
+  }
+  return raw.filter((_, at) => !gone.has(at)).join("\n");
+}
+
+// the most copies of a line that stood there at once: one edit cut them, or the first edits since the shared text did, one after the other
+const mostAtOnce = (edits: Edit[], line: string) => {
+  const times = edits.map(({ cut }) => cut.filter((each) => each === line).length);
+  const end = times.indexOf(0);
+  return Math.max(times.slice(0, end < 0 ? undefined : end).reduce((sum, n) => sum + n, 0), ...times);
+};
 
 // stays: a note a night cut there and that loads again by now. Only remove lines cut since the last shared text. A line both sides cut
 // and the winner wrote again belongs to the new edit; one that stood in more sections than the winner cut goes there too.
-function applyTieCuts(text: string, kept: Lineage, other: string, lost: Lineage, stays: (line: string) => boolean): string {
+function applyTieCuts(text: string, kept: Lineage, other: string, lost: Lineage, stays: (line: string) => boolean): [text: string, open: boolean] {
   const theirs = lost.edits ?? [];
   const ours = kept.edits ?? [];
   for (let i = ours.length - 1; i >= 0; i--) {
@@ -486,6 +596,7 @@ function applyTieCuts(text: string, kept: Lineage, other: string, lost: Lineage,
     const j = theirs.findIndex((edit) => edit.from === ours[i]!.from);
     if (j < 0) continue;
     const removed = counts(theirs.slice(j).flatMap((edit) => edit.cut));
+    const twice = counts(theirs.slice(j).flatMap((edit) => edit.twice ?? []));
     const here = counts(ours.slice(i).flatMap((edit) => edit.cut));
     const remaining = counts(linesOf(other));
     const cut: string[] = [];
@@ -493,12 +604,16 @@ function applyTieCuts(text: string, kept: Lineage, other: string, lost: Lineage,
       if (stays(line)) continue;
       const missing = n - (remaining.get(line) ?? 0);
       const own = here.get(line) ?? 0;
-      const extra = own ? mostAtOnce(theirs.slice(j), line) - own : removed.get(line) ?? 0;
+      const shared = (removed.get(line) ?? 0) - (twice.get(line) ?? 0);
+      const extra = own ? Math.min(mostAtOnce(theirs.slice(j), line), shared) - own : shared;
       for (let k = 0; k < Math.min(missing, extra); k++) cut.push(line);
     }
-    return without(text, cut);
+    // that PC's own join took lines out since the person's cut
+    const joined = theirs.slice(j).some((edit) => edit.tie && edit.cut.length > 0);
+    const left = without(text, cut, other, joined);
+    return [left, cut.length > 0 && left === text];
   }
-  return text;
+  return [text, false];
 }
 
 // a copy only its own PC ever edited, and not one the older build handed over
@@ -628,17 +743,9 @@ function joinCopies(a: string, b: string, cutA: string[] = [], cutB: string[] = 
   for (const line of new Set([...inBase.keys(), ...inOther.keys()])) {
     want.set(line, Math.max(0, (inBase.get(line) ?? 0) - (cutOfBase.get(line) ?? 0), (inOther.get(line) ?? 0) - (cutOfOther.get(line) ?? 0)));
   }
-  const raw = base.split("\n");
-  const out: string[] = [];
-  const have = new Map<string, number>();
-  for (let at = raw.length - 1; at >= 0; at--) {
-    const line = raw[at]!.replace(/\r$/, "");
-    if (line.trim()) {
-      if ((have.get(line) ?? 0) >= want.get(line)!) continue;
-      have.set(line, (have.get(line) ?? 0) + 1);
-    }
-    out.unshift(raw[at]!);
-  }
+  const frame = without(base, [...inBase].flatMap(([line, n]) => Array<string>(Math.max(0, n - want.get(line)!)).fill(line)), other);
+  const out = frame.split("\n");
+  const have = counts(linesOf(frame));
   const key = (at: number) => out[at]!.replace(/\r$/, "");
   // before the blank lines that close the section starting at `from` (the whole file when -1)
   const sectionEnd = (from: number) => {
@@ -844,8 +951,10 @@ export function syncBotMemory(
       const before = own?.files[file]?.text;
       const from = !state || before === undefined || hash(before) !== state.hash ? undefined : before ?? (file === MEMORY_FILE ? "" : undefined);
       const cut = from === undefined ? [] : cutLines(from, text ?? "");
+      const held = counts(linesOf(text ?? ""));
+      const twice = from === undefined ? [] : cutLines(text ?? "", from).filter((line) => held.get(line)! > 1);
       const hand = file === MEMORY_FILE && !tidied ? markHand(cut, (line) => noteOn(ownLists, line)?.back !== false) : {};
-      const edits = from === undefined || (text === null && file !== MEMORY_FILE) ? undefined : recent([...(state?.edits ?? []), { from: short(from), cut, ...hand }]);
+      const edits = from === undefined || (text === null && file !== MEMORY_FILE) ? undefined : recent([...(state?.edits ?? []), { from: short(from), cut, ...(twice.length ? { twice } : {}), ...hand }]);
       // only lines of an earlier text came back: an Undo a stop kept from saying so
       const undone = state?.tidied && text !== null && from !== undefined && ancestors(state).includes(short(text)) && !cutLines(from, text).length ? state.tidied : undefined;
       const next: FileState = { vv, hash: localHash, at: editedAt(path, now), by: legacyCopy ? { device: me, talkedAt: 0 } : undefined, tidied: tidied ?? undone };
@@ -951,8 +1060,8 @@ export function syncBotMemory(
         if (merged !== null) {
           // a line the join dropped or moved, beyond what a side cut on purpose, keeps a set-aside copy
           if (cuts) {
-            for (const [copy, at, cut] of [[here!, state.at, cuts[1]], [there!, entry.at, cuts[0]]] as const) {
-              if (covered(merged, without(copy, cut))) continue;
+            for (const [copy, at, cut, other] of [[here!, state.at, cuts[1], there!], [there!, entry.at, cuts[0], here!]] as const) {
+              if (covered(merged, without(copy, cut, other))) continue;
               const parked = park(workspace, file, copy, at);
               if (!bot.files[parked.name]) {
                 bot.files[parked.name] = { vv: joined(state.vv, entry.vv), hash: hash(parked.body), at };
@@ -1001,14 +1110,19 @@ export function syncBotMemory(
           bot.files[parked.name] = { vv, hash: hash(parked.body), at: lostAt };
           texts.set(parked.name, parked.body);
         }
-        const resolved: string | null = winner !== null && lost !== null
-          ? keepReturned(applyTieCuts(winner, keep ? mineCopy : theirCopy, lost, keep ? theirCopy : mineCopy, tookBack(keep ? thereList : hereList)), keep ? mineCopy : theirCopy, lost, keep ? theirCopy : mineCopy, returned, tookBack(keep ? hereList : thereList))
+        const [left, open]: [string | null, boolean] = winner !== null && lost !== null
+          ? applyTieCuts(winner, keep ? mineCopy : theirCopy, lost, keep ? theirCopy : mineCopy, tookBack(keep ? thereList : hereList))
+          : [winner, false];
+        const resolved: string | null = left !== null && lost !== null
+          ? keepReturned(left, keep ? mineCopy : theirCopy, lost, keep ? theirCopy : mineCopy, returned, tookBack(keep ? hereList : thereList))
           : winner;
         if (resolved !== text) writeText(path, resolved);
         text = resolved;
         state = bot.files[file] = keep ? { ...state, vv } : { vv, hash: theirs, at: entry.at, by, tidied: entry.tidied, joined: entry.joined, edits: entry.edits };
         // an older build settles an edit against a delete by rank and time; a newer version here makes it take the edit too
         if (sideDeleted) state = bot.files[file] = { ...state, vv: { ...vv, [me]: tick(ledger) } };
+        // a cut left standing is a version too, or a PC that saw this tie the other way overwrites this copy
+        if (open && winner === resolved) state = bot.files[file] = { ...state, vv: { ...vv, [me]: tick(ledger) } };
         if (winner !== null && resolved !== null && winner !== resolved) {
           const other: Copy = keep ? theirCopy : mineCopy;
           const persons: Set<string> = new Set(cutByHand(other, sharedText(other, keep ? mineCopy : theirCopy)));

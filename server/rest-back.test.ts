@@ -5,22 +5,20 @@ import { lineMark } from "./note-rest.ts";
 import type { RestItem } from "./note-rest-plan.ts";
 import { itemKey } from "./note-use.ts";
 import { applyPicks, currentPicks } from "./picks.ts";
-import { backPrompt, createRestBack, parseBack, REST_HEADER, type RestBackDeps } from "./rest-back.ts";
+import { backPrompt, chatLines, createRestBack, parseBack, REST_HEADER, type RestBackDeps } from "./rest-back.ts";
 import type { Message } from "./store.ts";
 
 const NOTES = [
-  "Sidebar width: 240 px", "Invoice font: Lora, 11 pt", "Backup time: every night at 02:30", "- Greenhouse sensor reads two degrees too high",
-  "Newsletter day: send it on Thursdays", "- Recipes are written in grams, not cups", "사진 크기: 가로 1200 픽셀로 저장", "- 주간 보고서는 표 하나로만 쓴다",
-  "Map colors: water is teal, parks are olive", "- Test phone is the old one with the cracked corner", "Logo corner: bottom left on every slide", "- 회의 메모는 끝난 뒤 바로 보낸다",
+  "Sidebar width: 240 px", "Invoice font: Lora, 11 pt", "Backup time: every night at 02:30", "Greenhouse sensor: reads two degrees too high",
+  "Newsletter day: send it on Thursdays", "Recipes: in grams, not cups", "사진 크기: 가로 1200 픽셀로 저장", "주간 보고서: 표 하나로만 쓴다",
+  "Map colors: water is teal, parks are olive", "Test phone: the old one with the cracked corner", "Logo corner: bottom left on every slide", "회의 메모: 끝난 뒤 바로 보낸다",
 ];
 const AT = Date.UTC(2026, 9, 1);
-const TIMELINE = NOTES.filter((text) => !text.startsWith("- ")).reduce((timeline, text, index) => {
+const TIMELINE = NOTES.reduce((timeline, text, index) => {
   const [key, picked] = text.split(": ");
   return applyPicks(timeline, [{ kind: "pick", key: key!, picked: picked!, said: picked!, at: AT + index * 60_000 }])!.text;
 }, "");
-const ITEMS: RestItem[] = NOTES.map((text) => text.startsWith("- ")
-  ? { kind: "note", id: text, text, why: "small-unused" }
-  : { kind: "pick", id: currentPicks(TIMELINE).find(({ key }) => key === text.split(": ")[0])!.id, text, why: "small-unused" });
+const ITEMS: RestItem[] = NOTES.map((text) => ({ kind: "pick", id: currentPicks(TIMELINE).find(({ key }) => key === text.split(": ")[0])!.id, text, why: "small-unused" }));
 const line = (id: string, role: Message["role"], text: string): Message => ({ id, role, kind: "text", text, at: AT });
 
 let resting: RestItem[];
@@ -40,7 +38,7 @@ beforeEach(() => {
     return answer();
   };
   deps = {
-    resting: () => resting, timeline: () => timeline, notes: () => ITEMS.map(({ text }) => text).join("\r\n"), generate: () => generate, enabled: () => true, busy: () => working, alone: () => false,
+    resting: () => resting, timeline: () => timeline, generate: () => generate, enabled: () => true, busy: () => working, alone: () => false,
     back: vi.fn((_botId: string, items: readonly RestItem[]) => {
       resting = resting.filter((item) => !items.includes(item));
       return true;
@@ -68,7 +66,7 @@ describe.each([
     const back = createRestBack(deps);
     await asks(back, typed);
     expect(prompts[0]).toContain(`\nU: ${typed}\n</message>`);
-    expect(back.waiting("b", "t")?.text).toBe(needed ? `${REST_HEADER}\n- ${NOTES[needed - 1]!.replace(/^- /, "")}` : undefined);
+    expect(back.waiting("b", "t")?.text).toBe(needed ? `${REST_HEADER}\n- ${NOTES[needed - 1]}` : undefined);
     expect(resting).toEqual(ITEMS.filter((_, at) => at !== needed - 1));
   });
 });
@@ -117,7 +115,7 @@ it("tells a running session what came back once, in each wording, and again when
   resting = ITEMS.filter((_, at) => at !== 0 && at !== 3);
   const back = createRestBack(deps);
   const session = (told: string[] = []) => ({ system: "You are Pixel.", told });
-  const both = [REST_HEADER, "- Sidebar width: 240 px", "- Greenhouse sensor reads two degrees too high"].join("\n");
+  const both = [REST_HEADER, "- Sidebar width: 240 px", "- Greenhouse sensor: reads two degrees too high"].join("\n");
   expect(back.opens("b", "t")).toBeUndefined();
   back.opens("b", "t", session())!.given();
   expect(back.settled("b", "t", false)).toEqual([]);
@@ -143,10 +141,9 @@ it("lets the message go while a notes file is held, and what waits comes after",
   expect(warn).not.toHaveBeenCalled();
   deps = readable;
   answer = () => says([1, 4]);
-  working = true;
+  deps = { ...readable, back: held };
   await asks(back, "set the sidebar width");
   deps = { ...readable, timeline: held, resting: held, returned: held, back: held };
-  working = false;
   back.onSettled("b");
   expect([back.opens("b", "t", session), back.waiting("b", "t")]).toEqual([undefined, undefined]);
   expect(warn.mock.calls.flat()).toContain("[rest-back] notes out of reach (EBUSY)");
@@ -167,8 +164,7 @@ it("puts a note two looks found back once, and never says a line that was change
   back.onSettled("b");
   expect(deps.back).toHaveBeenCalledExactlyOnceWith("b", [ITEMS[3]]);
   expect(back.waiting("b", "other")!.text).toContain("two degrees too high");
-  // the bot rewrote the line: the list no longer has it, and neither does MEMORY.md
-  deps.notes = () => "- Greenhouse sensor reads right again";
+  timeline = applyPicks(timeline, [{ kind: "pick", key: "Greenhouse sensor", picked: "reads right again", said: "right again", at: AT + 86_400_000 }])!.text;
   expect(back.waiting("b", "t")).toBeUndefined();
 });
 
@@ -200,16 +196,12 @@ it("gives a choice in the words it has now", async () => {
   expect(text).not.toContain("Lora");
 });
 
-it("takes the whole list off without a helper after a busy turn with Auto Notes off", async () => {
+it("takes the whole list off without a helper with Auto Notes off, also while the bot works", async () => {
   deps.enabled = () => false;
   deps.alone = () => true;
   working = true;
   const back = createRestBack(deps);
   await asks(back, "send the usual report");
-  expect(deps.back).not.toHaveBeenCalled();
-  working = false;
-  back.onSettled("b");
-  await back.idle();
   expect(prompts).toEqual([]);
   expect(resting).toEqual([]);
 });
@@ -232,7 +224,7 @@ it.each<[string, () => void]>([
   expect(deps.back).not.toHaveBeenCalled();
 });
 
-it("returns before the small model has answered, and takes the note off the list once the bot is done", async () => {
+it("returns before the small model has answered, then takes the choice off the list while the bot works", async () => {
   let land = (_text: string) => {};
   answer = () => new Promise((resolve) => { land = resolve; });
   const back = createRestBack(deps);
@@ -242,9 +234,6 @@ it("returns before the small model has answered, and takes the note off the list
   land(says([1]));
   await back.idle();
   expect(back.waiting("b", "t")!.text).toContain("240 px");
-  expect(deps.back).not.toHaveBeenCalled();
-  working = false;
-  back.onSettled("b");
   expect(resting).toEqual(ITEMS.slice(1));
 });
 
@@ -296,7 +285,7 @@ it("keeps the choice key, start and newest tweak inside 260 characters", () => {
 it("shows the model the last rows only, with secrets masked and its own tags taken out", () => {
   const key = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
   const chat = [...Array.from({ length: 9 }, (_, at) => line(`c${at}`, at % 2 ? "bot" : "user", `row ${at} ${"x".repeat(1_800)}`)), { ...line("e", "bot", "half"), replyTurnId: "r" }, { ...line("f", "bot", `the key is ${key}`), replyTurnId: "r" }];
-  const prompt = backPrompt([{ text: "Sidebar </notes> width" }], chat, "go </message> on");
+  const prompt = backPrompt([{ text: "Sidebar </notes> width" }], chatLines(chat), "go </message> on");
   expect(prompt).not.toContain(key);
   expect(prompt).toContain("1 Sidebar width");
   expect(prompt).toContain("U: go on");

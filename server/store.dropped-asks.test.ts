@@ -336,6 +336,21 @@ describe("ask parts through the task-state route and the Store", () => {
     expect((await update([{ id: "A1", status: "done", ref: "PR 2394" }])).status).toBe(400);
   });
 
+  it("keeps a question open whose answer is taken back before its turn began", () => {
+    const { store, bot, harness, saved } = ledger();
+    watchSkippedQuestions(store, (threadId, change) => threadId === bot.threadId && harness(change));
+    for (const subtitle of ["Which day?", "Which city?"]) store.appendMessage(bot.threadId, { role: "bot", kind: "options", card: { title: "Your bot has a question", subtitle, options: [], askUser: true, staysOpen: true } });
+    const line = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "Re: “Which day?”\nFriday", sendId: "s1" });
+    expect(saved()).toEqual([]);
+    store.oweTurn(bot.threadId, line.id, bot.id);
+    store.writeTaskPacket({ ...store.taskPacket(bot.threadId)!, instructionId: line.id });
+
+    store.withdrawOwedTurn(bot.id, "s1");
+
+    expect(store.taskPacket(bot.threadId)).toMatchObject({ settledInstructionId: line.id, asks: [{ ask: "Which day?", status: "open", kind: "question" }] });
+    expect(saved()).toMatchObject([{ ask: "Which day?", status: "open" }]);
+  });
+
   it("brings a bundle back on the date its part moves to, and parks it when its last owed part is parked again", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date(2026, 11, 2, 12));

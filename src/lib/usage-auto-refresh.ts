@@ -3,7 +3,7 @@ import { accountReady } from "@/lib/accounts";
 import { usageIdentity } from "../../shared/usage-identity";
 import type { UsageBoard } from "@/lib/usage-board";
 import { api, useStore, type InstanceInfo } from "@/state/store";
-import { localUsageObservation } from "@/state/usage-instances";
+import { localUsageObservation, onUsageAged } from "@/state/usage-instances";
 import { optionTypes, shortcutCode } from "@/lib/shortcuts";
 
 const MANUAL_DRIVERS = ["claudeAgent", "codex", "grokAgent", "antigravityAgent", "museAgent"];
@@ -128,7 +128,7 @@ const refreshAt = (instance: InstanceInfo, maxAge: number) => {
 };
 
 export function useAutoRefresh(board?: UsageBoard | null, surface?: "desk" | "quick") {
-  const { state, dispatch } = useStore();
+  const { state, dispatch } = useStore(["instances"]);
   const latest = useRef({ instances: state.instances, dispatch });
   latest.current = { instances: state.instances, dispatch };
   useEffect(() => {
@@ -168,10 +168,12 @@ export function useAutoRefresh(board?: UsageBoard | null, surface?: "desk" | "qu
       schedule();
     };
     const stop = subscribe(schedule);
+    const stopAged = onUsageAged(schedule);
     run();
     document.addEventListener("visibilitychange", run);
     return () => {
       stop();
+      stopAged();
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", run);
     };

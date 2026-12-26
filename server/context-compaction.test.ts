@@ -2425,6 +2425,8 @@ describe("routine cards in replay", () => {
     expect(routineCardsSinceLastUserTurn(path, new Set(["m6"]))).toEqual([missed, cloud]);
     // a session bound at the missed card already replayed it
     expect(routineCardsSinceLastUserTurn(path, new Set(["m6"]), "m3")).toEqual([cloud]);
+    // a line said on a call took nothing in
+    expect(routineCardsSinceLastUserTurn([...path.slice(0, 5), message("s1", "Any news?", { call: { id: "c-0123456789ab" } }), path[5]!], new Set(["m6"]))).toEqual([missed, cloud]);
     // the next turn finds them behind a user turn
     expect(routineCardsSinceLastUserTurn([...path, message("m7", "Here", { role: "bot" }), message("m8", "Thanks")], new Set(["m8"]))).toEqual([]);
 

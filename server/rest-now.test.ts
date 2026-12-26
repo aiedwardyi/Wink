@@ -17,12 +17,14 @@ it("puts one plan in from a file, and only says what it would do for a bot set t
   const bot = join(home, "workspaces", "bot-1");
   mkdirSync(join(bot, "memory"), { recursive: true });
   const at = Date.now() - 40 * 24 * 60 * 60_000;
-  const picks = applyPicks("", [{ kind: "pick", key: "Sidebar width", picked: "240 px", said: "240 px", at }])!.text;
+  const house = "Always keep the sidebar width at 240 px. " + "plain words ".repeat(40);
+  const picks = applyPicks("", [{ kind: "pick", key: "Sidebar width", picked: "240 px", said: "240 px", at }, { kind: "pick", key: "House style", picked: house, said: house, at: at + 60_000 }])!.text;
+  const id = currentPicks(picks).find(({ key }) => key === "Sidebar width")!.id;
   writeFileSync(join(bot, "memory", "decisions.md"), picks);
   writeFileSync(join(bot, "MEMORY.md"), "# Memory\n- Likes tea\n- Works in Lisbon\n");
   const plan = join(home, "plan.json");
   writeFileSync(plan, JSON.stringify({
-    rest: [{ kind: "pick", id: currentPicks(picks)[0]!.id, text: "Sidebar width: 240 px", why: "small-unused" }, { kind: "note", id: sha8("- Likes tea"), text: "- Likes tea", why: "small-unused" }],
+    rest: [{ kind: "pick", id, text: "Sidebar width: 240 px", why: "small-unused" }, { kind: "note", id: sha8("- Likes tea"), text: "- Likes tea", why: "small-unused" }],
     back: [],
   }));
   const run = async () => {
@@ -35,9 +37,9 @@ it("puts one plan in from a file, and only says what it would do for a bot set t
   expect(existsSync(join(bot, "memory", "resting.md"))).toBe(false);
   expect(readFileSync(join(bot, "MEMORY.md"), "utf8")).toContain("- Likes tea");
   rmSync(join(home, "dream-live.json"));
-  expect(await run()).toMatch(/1 small choice.*1 small note/s);
-  expect(parseResting(readFileSync(join(bot, "memory", "resting.md"), "utf8"))![0]!.lines).toHaveLength(2);
-  expect(readFileSync(join(bot, "MEMORY.md"), "utf8")).toBe("# Memory\n- Works in Lisbon\n");
+  expect(await run()).toContain("1 small choice; 0 load again");
+  expect(parseResting(readFileSync(join(bot, "memory", "resting.md"), "utf8"))![0]!.lines.map((line) => line.id)).toEqual([id]);
+  expect(readFileSync(join(bot, "MEMORY.md"), "utf8")).toBe("# Memory\n- Likes tea\n- Works in Lisbon\n");
   expect(readFileSync(join(bot, "memory", "decisions.md"), "utf8")).toBe(picks);
   expect(existsSync(join(home, "memory-sleep.json"))).toBe(true);
 }, 60_000);

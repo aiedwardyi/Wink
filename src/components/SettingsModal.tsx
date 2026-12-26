@@ -13,7 +13,7 @@ import { EnginesSettings } from "./EnginesSettings";
 import { useDevices } from "./DeviceSwitcher";
 import { ProfileFields } from "./ProfileFields";
 import { ReadingVoice } from "./ReadingVoice";
-import { Card, ROW_BUTTON } from "./SettingsPrimitives";
+import { Card, NO_LONE_WORD, ROW_BUTTON } from "./SettingsPrimitives";
 import { SegmentedRow } from "./Segmented";
 import { RainbowRing } from "./RainbowRing";
 import { UsageSection } from "./UsageSection";
@@ -573,7 +573,7 @@ export function SettingsModal({
         tabIndex={-1}
         // h-* alone overflows the 600x480 window floor above and below; max-h-full
         // hands the excess to the content pane, which is the only thing that scrolls.
-        className="animate-pop-in flex h-[560px] max-h-full max-md:h-[640px] w-full max-w-[860px] overflow-hidden rounded-2xl border border-hairline/50 bg-panel shadow-2xl outline-none max-md:relative max-md:flex-col"
+        className={cn(NO_LONE_WORD, "animate-pop-in flex h-[560px] max-h-full max-md:h-[640px] w-full max-w-[860px] overflow-hidden rounded-2xl border border-hairline/50 bg-panel shadow-2xl outline-none max-md:relative max-md:flex-col")}
         style={phone ? { maxWidth: PHONE_SHEET_MAX } : undefined}
       >
         {phone && (

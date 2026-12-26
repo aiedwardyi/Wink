@@ -143,6 +143,7 @@ function reactionIdsAlreadyInTranscript(
   userName: string,
 ): Set<string> {
   const ids = new Set<string>();
+  if (!transcript.some((line) => line.text.includes("[reactions: "))) return ids;
   for (const message of reactedRows(messages)) {
     if (message.role === "user") continue;
     const annotation = formatReactionAnnotation(message, userName, messages);

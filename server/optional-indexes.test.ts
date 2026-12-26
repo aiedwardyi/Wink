@@ -9,7 +9,7 @@ import { z } from "zod";
 import { findBootRows, readForMissingIndexes, type BootReadInput } from "./boot-reads.ts";
 import { DATA_DIR } from "./config.ts";
 import { mailboxGrant, mailboxSecretFor } from "./mailbox.ts";
-import { appendMessage, buildOptionalIndexes, closeMessageDb, hasCompaction, lastStoredCompaction, messageDatabase, notesBack, readMessage, storedHead } from "./message-db.ts";
+import { appendMessage, buildOptionalIndexes, closeMessageDb, fillRowLists, hasCompaction, lastStoredCompaction, messageDatabase, notesBack, readMessage, sentByKey, storedHead, updateMessage } from "./message-db.ts";
 import { Store, type Message } from "./store.ts";
 import { harnessFetch, spawnHarness, stopHarness } from "./testing/harness-auth.ts";
 import { writeMessageFile351 } from "./testing/message-file-351.ts";
@@ -100,6 +100,40 @@ describe("indexes on messages", () => {
     expect(plan(compaction)).toContain("messages_compaction");
     expect(plan(turnEnd)).toContain("messages_turn_end");
     expect(answers("after")).toEqual(without);
+  });
+
+  it("notes the older send keys a few rows a turn, goes on where a quit left it, and answers from them only once all are in", async () => {
+    const sent = (id: string): Row => ({ id, role: "user", kind: "text", text: id, sendId: `key-of-${id}` });
+    writeMessageFile351(FILE, { big: [sent("oldest"), ...chat(BIG), sent("twice"), { ...sent("again"), sendId: "key-of-twice" }, sent("gone")] });
+    const noted = () => Number(messageDatabase().prepare("SELECT count(*) AS n FROM sent_lines").get()!.n);
+    const left = () => messageDatabase().prepare("SELECT last FROM sent_lines_unfilled").get()?.last;
+    const asked = () => ["oldest", "twice", "gone", "new", "keyed", "never"].map((name) => sentByKey("big", `key-of-${name}`)?.id);
+    expect([noted(), left()]).toEqual([0, BIG + 8]);
+    expect(readForMissingIndexes(DATA_DIR)).toBe(true);
+
+    const filling = fillRowLists();
+    await new Promise((resolve) => setImmediate(resolve));
+    // written, changed and removed while the keys are noted
+    appendMessage("big", { id: "new", role: "user", kind: "text", text: "new", at: 1, sendId: "key-of-new" });
+    updateMessage("big", { ...readMessage("big", "ask")!, sendId: "key-of-keyed" });
+    messageDatabase().prepare("DELETE FROM messages WHERE id = 'gone'").run();
+    expect(sentByKey("big", "key-of-new")).toBeUndefined();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    closeMessageDb();
+    await filling;
+    const stopped = Number(left());
+    expect(stopped).toBeGreaterThan(0);
+    expect(stopped).toBeLessThan(BIG + 8);
+    expect(sentByKey("big", "key-of-oldest")).toBeUndefined();
+
+    messageDatabase().exec("DELETE FROM sent_lines WHERE send_id = 'key-of-twice'");
+    await fillRowLists();
+    expect(left()).toBeUndefined();
+    expect(asked(), "read again from the start instead of going on").toEqual(["oldest", undefined, undefined, "new", "ask", undefined]);
+    messageDatabase().exec("INSERT INTO sent_lines_unfilled SELECT MAX(rowid) FROM messages");
+    await fillRowLists();
+    expect(asked()).toEqual(["oldest", "twice", undefined, "new", "ask", undefined]);
+    expect(noted()).toBe(5);
   });
 
   it("a stop in the middle, another Wink writing or a full drive leaves the chats whole, and the next try builds them", async () => {

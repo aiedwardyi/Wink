@@ -55,8 +55,8 @@ describe("closeReadAlerts", () => {
       sweeps.push(pending);
       return pending;
     };
-    const mount = new Function("navigator", "window", "latestState", "closeReadAlerts", `return ${ts.transpile(`(${effect})`, { target: ts.ScriptTarget.ES2022 })};`);
-    const cleanup = mount(navigator, {}, latestState, sweep)();
+    const mount = new Function("navigator", "window", "readStore", "closeReadAlerts", `return ${ts.transpile(`(${effect})`, { target: ts.ScriptTarget.ES2022 })};`);
+    const cleanup = mount(navigator, {}, () => latestState.current, sweep)();
     const handlers: Record<string, (event: any) => void> = {};
     const self = {
       location: new URL("https://phone.test"),

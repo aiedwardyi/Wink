@@ -205,9 +205,14 @@ export function drainWaitingOn(bus: CommsBus, approvalBus: ApprovalBus, runTarge
   pumpReady(bus, approvalBus, runTarget);
 }
 
+let savedPending: string | undefined;
+
 function savePending(): void {
+  const text = JSON.stringify(Object.fromEntries(pendingDelegations), null, 2);
+  if (text === savedPending) return;
   try {
-    writeFileAtomic(DELEGATIONS_FILE, JSON.stringify(Object.fromEntries(pendingDelegations), null, 2), { mode: 0o600 });
+    writeFileAtomic(DELEGATIONS_FILE, text, { mode: 0o600 });
+    savedPending = text;
   } catch (error) {
     console.error("delegations: could not persist queue", error);
   }
@@ -218,8 +223,11 @@ export function _loadPending(): void {
   pendingDelegations.clear();
   dispatchingTargets.clear();
   approvingItems.clear();
+  savedPending = undefined;
   try {
-    const raw = JSON.parse(readFileSync(DELEGATIONS_FILE, "utf8")) as Record<string, unknown>;
+    const text = readFileSync(DELEGATIONS_FILE, "utf8");
+    const raw = JSON.parse(text) as Record<string, unknown>;
+    savedPending = text;
     for (const [threadId, list] of Object.entries(raw)) {
       if (!Array.isArray(list)) continue;
       const items = list.flatMap((value): PendingDelegationItem[] => {
@@ -735,6 +743,7 @@ export function _resetPending(): void {
   pendingDelegations.clear();
   dispatchingTargets.clear();
   approvingItems.clear();
+  savedPending = undefined;
   readySeq = 0;
   resetDelegationReceipts();
 }

@@ -24,13 +24,13 @@ const PORT = 18800 + Math.floor(Math.random() * 10_000);
 const BASE = `http://127.0.0.1:${PORT}`;
 const AT = Date.now() - 40 * 24 * 60 * 60_000;
 const TIMELINE = applyPicks("", [
+  { kind: "pick", key: "House style", picked: `Always a sidebar of 240 px and a card that is round. ${"plain words ".repeat(30)}`, said: "plain", at: AT - 60_000 },
   { kind: "pick", key: "Sidebar width", picked: "240 px", said: "240 px", at: AT },
   { kind: "pick", key: "Card corners", picked: "Round", said: "Round", at: AT + 60_000 },
 ])!.text;
-const LINES = currentPicks(TIMELINE).map((entry): RestLine => ({ kind: "pick", id: entry.id, text: `${entry.key}: ${entry.picked}`, why: "small-unused", back: false, mark: pickMark(entry) }));
+const LINES = currentPicks(TIMELINE).filter(({ key }) => key !== "House style").map((entry): RestLine => ({ kind: "pick", id: entry.id, text: `${entry.key}: ${entry.picked}`, why: "small-unused", back: false, mark: pickMark(entry) }));
 const NOTE = "- Test phone is the old one with the cracked corner";
 const NIGHT = { runId: "night-1", at: AT + 120_000, lines: LINES };
-const NOTE_NIGHT = { runId: "night-2", at: AT + 180_000, lines: [{ kind: "note", id: "0a1b2c3d", text: NOTE, why: "small-unused", back: false, mark: "00000000" } satisfies RestLine] };
 let home: string;
 let child: ChildProcess;
 const at = (name: string) => join(home, name);
@@ -133,20 +133,16 @@ it("rides in front of the next message, once, when the answer was done first", a
 it("restores everything at switch-off and before a missed switch's first message without a helper or a chat line", async () => {
   const bot = await newBot();
   const notes = memory(bot.id, "../MEMORY.md");
-  const reset = () => {
-    writeFileSync(notes, "# Notes\n- Recipes are written in grams\n");
-    writeFileSync(memory(bot.id, "resting.md"), renderResting([NIGHT, NOTE_NIGHT]));
-  };
-  reset();
+  const kept = "# Notes\n- Recipes are written in grams\n";
+  writeFileSync(notes, kept);
   await api("PATCH", `/api/bots/${bot.id}`, { memoryNotes: false });
   expect(resting(bot.id)).toEqual([]);
-  expect(readFileSync(notes, "utf8")).toContain(NOTE);
-  reset();
+  writeFileSync(memory(bot.id, "resting.md"), renderResting([NIGHT]));
   const prompt = await talk(bot, "claude")("how wide is the bar");
   expect(prompt).toContain("240 px");
-  expect(prompt).toContain(NOTE);
+  expect(readFileSync(notes, "utf8")).toBe(kept);
   expect(resting(bot.id)).toEqual([]);
-  expect(JSON.stringify((await shown(bot.id)).messages)).not.toMatch(/Wink recall|older choices rest|240 px|Test phone/);
+  expect(JSON.stringify((await shown(bot.id)).messages)).not.toMatch(/Wink recall|older choices rest|240 px/);
   expect(rows("helper.txt.asked").filter((prompt: string) => prompt.includes("no longer load by themselves") && prompt.includes("how wide is the bar"))).toEqual([]);
 }, 60_000);
 
@@ -172,27 +168,35 @@ const talk = (bot: { id: string }, engine: Engine) => {
       expect(now.busy).toBe(false);
       expect(now.messages.filter((row: any) => row.role === "bot" && row.kind === "text").length).toBeGreaterThanOrEqual(replies);
     }, { timeout: 25_000, interval: 50 });
-    return JSON.stringify(rows(engine === "claude" ? "prompts.ndjson" : `${engine}.ndjson`).filter((row) => JSON.stringify(row).includes(text)).at(-1));
+    // the small look runs on the bot's own AI, so its question can stand in the same log, before or after the turn's
+    return rows(engine === "claude" ? "prompts.ndjson" : `${engine}.ndjson`).map((row) => JSON.stringify(row)).filter((row) => row.includes(text) && !row.includes("no longer load by themselves")).at(-1)!;
   };
 };
 
 it.each(Object.keys(ENGINES) as Engine[])("tells an open chat on %s once what a night and an Undo brought back", async (engine) => {
   const bot = await newBot(engine);
   finds([]);
-  const notes = join(home, ".orbit", "workspaces", bot.id, "MEMORY.md");
-  const kept = "# Notes\n- Recipes are written in grams\n";
-  writeFileSync(notes, kept);
-  writeFileSync(memory(bot.id, "resting.md"), renderResting([NIGHT, NOTE_NIGHT]));
   const say = talk(bot, engine);
-  const told = (prompt: string) => [prompt.split("Sidebar width: 240 px").length - 1, prompt.split("Test phone is the old one").length - 1];
+  const told = (prompt: string) => LINES.map(({ text }) => prompt.split(text).length - 1);
   expect(told(await say("draw the first card"))).toEqual([0, 0]);
-  writeFileSync(notes, `${kept}${NOTE}\n`);
-  writeFileSync(memory(bot.id, "resting.md"), renderResting(backNow([NIGHT, { ...NOTE_NIGHT, undoneAt: AT + 240_000 }], LINES.slice(0, 1), AT + 300_000)));
+  const other = { ...NIGHT, runId: "night-2", at: AT + 180_000, undoneAt: AT + 240_000, lines: LINES.slice(1) };
+  writeFileSync(memory(bot.id, "resting.md"), renderResting(backNow([{ ...NIGHT, lines: LINES.slice(0, 1) }, other], LINES.slice(0, 1), AT + 300_000)));
   const next = await say("Do the next one the same way");
   expect(told(next)).toEqual([1, 1]);
   expect(next).toMatch(/Wink recall.*Do the next one the same way/);
   expect(told(await say("and the third"))).toEqual([0, 0]);
 }, 90_000);
+
+it("sends a choice that came back once when the message asks for it", async () => {
+  const bot = await newBot();
+  finds([]);
+  const say = talk(bot, "claude");
+  const count = (prompt: string) => prompt.split("Sidebar width: ").length - 1;
+  await say("draw the first card");
+  writeFileSync(memory(bot.id, "resting.md"), renderResting(backNow([NIGHT], LINES.slice(0, 1), AT + 300_000)));
+  expect(count(await say("what is the sidebar width?"))).toBe(1);
+  expect(count(await say("so the sidebar width is right"))).toBe(0);
+}, 60_000);
 
 it("starts from current notes when a held chat cannot resume", async () => {
   const bot = await newBot("gemini");
@@ -203,7 +207,7 @@ it("starts from current notes when a held chat cannot resume", async () => {
   const say = talk(bot, "gemini");
   expect(await say("make a sketch")).toContain(NOTE);
   writeFileSync(notes, kept);
-  writeFileSync(memory(bot.id, "resting.md"), renderResting(backNow([NIGHT, NOTE_NIGHT], LINES.slice(0, 1), AT + 300_000)));
+  writeFileSync(memory(bot.id, "resting.md"), renderResting(backNow([NIGHT], LINES.slice(0, 1), AT + 300_000)));
   writeFileSync(at("missing"), "");
   try {
     const fresh = await say("add the details");
@@ -228,7 +232,7 @@ it("records the notes the replacement session received when its instructions are
   await say("open the map");
   expect(held()).toContain(NOTE);
   writeFileSync(notes, kept);
-  writeFileSync(memory(bot.id, "resting.md"), renderResting([NIGHT, NOTE_NIGHT]));
+  writeFileSync(memory(bot.id, "resting.md"), renderResting([NIGHT]));
   await api("PATCH", `/api/bots/${bot.id}`, { autoApprove: false });
   await say("draw a route");
   const { calls } = JSON.parse(readFileSync(at("calls.json"), "utf8"));

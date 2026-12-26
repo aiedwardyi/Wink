@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { isVoiceLine } from "../shared/live-call.ts";
+import { takenBack } from "../shared/open-question.ts";
 import type { PhoneRelayStatus } from "../shared/relay-protocol.ts";
 import { REPORT_ID, teamReportSchema, type ReportReceipt, type TeamReport } from "../shared/team-report.ts";
 import { writeFileAtomic } from "./atomic.ts";
@@ -76,7 +77,7 @@ export class TeamReports {
     this.prompt();
     if (!this.canDraft()) return { error: "Authenticated team reporting unavailable. No report sent." };
     const path = o.store.activePath(body.fromThreadId);
-    const request = path.findLast((message) => message.role === "user" && message.kind === "text");
+    const request = path.findLast((message) => message.role === "user" && message.kind === "text" && !takenBack(message));
     if (!request || request.comm || request.from || request.queued || /(?:UNTRUSTED WEBHOOK|AUTHENTICATED WEBHOOK)/i.test(request.text ?? "")) return { error: "A direct user report request is required." };
     if (reportIntent(request.text ?? "") !== "send") return { error: "No report call phrase. No report sent." };
     mkdirSync(o.dir, { recursive: true, mode: 0o700 });
@@ -139,7 +140,7 @@ export class TeamReports {
     writeFileAtomic(contextFile, JSON.stringify({ requestId: report.requestMessageId, reportId: report.id }), { mode: 0o600 });
     if (body.action === "collect" || body.action === "draft") {
       return { id: report.id, state: "draft", sent: false, checklist: REPORT_CHECKLIST,
-        earlierReferences: path.slice(0, path.findIndex((message) => message.id === report.selectedMessageId)).filter((message) => message.role === "user" && message.kind === "text" && !message.comm && !isVoiceLine(message)).slice(-8).map((message) => ({ id: message.id, text: reportText(message.text ?? "").slice(0, 360) })),
+        earlierReferences: path.slice(0, path.findIndex((message) => message.id === report.selectedMessageId)).filter((message) => message.role === "user" && message.kind === "text" && !message.comm && !isVoiceLine(message) && !takenBack(message)).slice(-8).map((message) => ({ id: message.id, text: reportText(message.text ?? "").slice(0, 360) })),
         recentAnswers: path.slice(0, path.indexOf(request)).filter((message) => message.role === "bot" && message.kind === "text" && !message.comm && !isVoiceLine(message)).slice(-8).map((message) => ({ id: message.id, text: reportText(message.text ?? "").slice(0, 360) })),
         report: { ...report, images: report.images.map(({ base64, ...image }) => ({ ...image, bytes: Buffer.from(base64, "base64").length })) } };
     }

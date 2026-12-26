@@ -1,5 +1,5 @@
 import { saidWords } from "./github-prompt.ts";
-import { webhookWork } from "./open-question.ts";
+import { takenBack, webhookWork } from "./open-question.ts";
 import { holdsTag } from "./room-routing.ts";
 
 const MIN_OPTIONS = 2;
@@ -122,7 +122,7 @@ type Line = {
   id: string; role: string; kind?: string; text?: string | null; answersCard?: string; replyToId?: string; mentionIds?: readonly string[];
   card?: { askUser?: boolean; requestId?: string };
 };
-const personWords = (line: Line) => (line.role === "user" && (line.kind ?? "text") === "text" && !webhookWork(line) && line.text && saidWords(line.text).trim()) || "";
+const personWords = (line: Line) => (line.role === "user" && (line.kind ?? "text") === "text" && !webhookWork(line) && !takenBack(line) && line.text && saidWords(line.text).trim()) || "";
 
 /**
  * The list a person's typed line picks from, as a tap on it does: the one it quotes, else the newest

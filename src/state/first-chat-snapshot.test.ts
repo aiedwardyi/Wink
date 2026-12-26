@@ -30,7 +30,7 @@ describe("chat snapshot prefetch", () => {
 
 describe("chat snapshot retry failure", () => {
   it("returns after a failed retry and waits for the next hello to load again", async () => {
-    const fetch = vi.fn().mockResolvedValueOnce({ cursor: "s:1" })
+    const fetch = vi.fn().mockResolvedValueOnce({ cursor: "r:1" })
       .mockRejectedValueOnce(new TypeError("offline"))
       .mockResolvedValueOnce({ cursor: "s:3" });
     const snapshots = createChatSnapshotLoad(fetch, () => true);

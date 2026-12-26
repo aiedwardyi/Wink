@@ -1,15 +1,22 @@
-import { messageDatabase } from "./message-db.ts";
+import { setImmediate } from "node:timers/promises";
+
+import { fillWorkerSteps, messageDatabase } from "./message-db.ts";
 import type { HelperActivity } from "../shared/helper-job.ts";
 import type { Message, Store } from "./store.ts";
-import { paneLaunch } from "./worker-permissions.ts";
+import { openLaunches, paneLaunch, unfinishedLaunches, unmarkedLaunches } from "./worker-permissions.ts";
 import type { PaneCounts } from "./terminal-snapshot.ts";
-import type { PaneRequest } from "./worker-panes.ts";
+import { parseWorkerLaunch } from "../src/lib/worker-runs.ts";
+import type { OpenPanes, PaneRequest } from "./worker-panes.ts";
 import type { WorkerTurnResolver } from "./worker-turn.ts";
 
 interface PaneDeps {
   store?: Pick<Store, "activeLeaf" | "patchRow">;
   caller(token: string): { botId: string; threadId: string; webhook?: true } | undefined;
   resolve: WorkerTurnResolver;
+  /** Whether this PC, not another one of the owner's, launched the row's pane. */
+  launchedHere?(threadId: string): (row: Message) => boolean;
+  /** Puts a launch row in the chat for a pane a restart opened again. */
+  launched?(botId: string, threadId: string, pane: string): Promise<unknown>;
   room(slot: string): string;
   ask?(slot: string): string | undefined;
   /** Whether someone else had a part in the bot's turn in this chat. */
@@ -23,6 +30,7 @@ interface PaneDeps {
 function database() {
   const db = messageDatabase();
   db.exec("CREATE TABLE IF NOT EXISTS pane_origins (pane TEXT PRIMARY KEY, bot TEXT NOT NULL, thread TEXT NOT NULL, ask TEXT)");
+  db.exec("CREATE TABLE IF NOT EXISTS pane_starts (pane TEXT PRIMARY KEY, at INTEGER NOT NULL)");
   db.exec("CREATE TABLE IF NOT EXISTS webhook_panes (pane TEXT PRIMARY KEY, bot TEXT NOT NULL)");
   db.exec("CREATE TABLE IF NOT EXISTS stopped_panes (pane TEXT PRIMARY KEY, bot TEXT NOT NULL)");
   db.exec("CREATE TABLE IF NOT EXISTS own_panes (pane TEXT PRIMARY KEY, bot TEXT NOT NULL)");
@@ -70,6 +78,12 @@ export function paneOrigin(bot: string, pane: string): string | undefined {
   return database().prepare("SELECT thread FROM pane_origins WHERE pane = ? AND bot = ?").get(pane, bot)?.thread as string | undefined;
 }
 
+/** When a pane opened, by its session or the start of it; unknown for one from before this was kept. */
+export function paneStart(pane: string): number | undefined {
+  const at = database().prepare("SELECT MIN(at) AS at FROM pane_starts WHERE substr(pane, 1, 8) = ?").get(pane.slice(0, 8))?.at;
+  return typeof at === "number" ? at : undefined;
+}
+
 type InRoom = (bot: string, thread: string) => boolean;
 
 /** The group a pane works for. Once the group is gone or its bot left, the pane's news goes to the bot's open chat, like any other pane's. */
@@ -103,6 +117,9 @@ export function paneAsk(bot: string, pane: string): string | undefined {
 
 export function createPaneOwners(deps: PaneDeps) {
   const writers = new Map<string, string>();
+  const recovered = new Map<string, string>();
+  let running = new Set<string>();
+  const session = (row: Message) => parseWorkerLaunch(row).sessionId ?? "";
   function remember(bot: string, pane: string, thread: string, ask?: string, webhook = false) {
     if (webhook) database().prepare("INSERT OR IGNORE INTO webhook_panes VALUES (?, ?)").run(pane, bot);
     database().prepare("INSERT OR IGNORE INTO pane_origins VALUES (?, ?, ?, ?)").run(pane, bot, thread, ask ?? null);
@@ -111,14 +128,65 @@ export function createPaneOwners(deps: PaneDeps) {
     const thread = paneOrigin(bot, pane);
     if (!thread || !deps.store) return;
     const launch = paneLaunch(thread, deps.store.activeLeaf(thread), pane);
+    if (next.open === false) {
+      running.delete(pane);
+      const open = openLaunches().filter(({ message }) => message.id !== launch?.id && session(message) === pane);
+      for (const { threadId, message } of launch ? [...open, { threadId: thread, message: launch }] : open) close(threadId, message, next.at);
+      return;
+    }
     if (!launch) return;
     const prior = launch.workerActivity;
+    if (prior?.open === false) return;
     if (prior && (prior.at > next.at || (prior.state === next.state && (prior.recorded || !next.recorded)) || prior.state === "done" || prior.state === "failed")) return;
-    deps.store.patchRow(thread, launch.id, { workerActivity: next });
+    deps.store.patchRow(thread, launch.id, { workerActivity: prior?.open ? { ...next, open: true } : next });
+  }
+  function close(thread: string, { id, workerActivity: prior }: Message, at: number) {
+    if (prior?.open === false) return;
+    const state = prior?.state === "done" || prior?.state === "failed" ? prior.state : "ended";
+    deps.store?.patchRow(thread, id, { workerActivity: { state, at, open: false } });
+  }
+  /** Says of a row from an older version whether its pane still runs. */
+  function mark(threadId: string, row: Message, at: number, here = deps.launchedHere?.(threadId)) {
+    if (row.workerActivity?.open !== undefined || row.at > at || !here?.(row)) return;
+    if (running.has(session(row))) deps.store?.patchRow(threadId, row.id, { workerActivity: { state: "working", at: row.at, ...row.workerActivity, open: true } });
+    else close(threadId, row, at);
+  }
+  /** Ends the rows of every pane this PC ran that no longer runs. Chats from before rows said so are read once. */
+  async function started({ at, open }: OpenPanes) {
+    running = new Set(open);
+    for (const { threadId, message } of openLaunches()) {
+      if (message.at <= at && !running.has(session(message)) && deps.launchedHere?.(threadId)(message)) close(threadId, message, at);
+    }
+    const reopened = [...recovered];
+    recovered.clear();
+    await Promise.all(reopened.map(([pane, bot]) => {
+      const thread = paneOrigin(bot, pane);
+      return thread && running.has(pane) ? deps.launched?.(bot, thread, pane) : undefined;
+    }));
+    await fillWorkerSteps();
+    const db = database();
+    db.exec("CREATE TABLE IF NOT EXISTS unmarked_chats AS SELECT DISTINCT thread_id AS thread FROM worker_steps");
+    for (const { thread } of db.prepare("SELECT thread FROM unmarked_chats WHERE thread NOT IN (SELECT thread_id FROM worker_steps_unfilled)").all()) {
+      const threadId = String(thread);
+      const here = deps.launchedHere?.(threadId);
+      for await (const row of unfinishedLaunches(threadId, (id) => running.has(id))) {
+        mark(threadId, row, at, here);
+        await setImmediate();
+      }
+      db.prepare("DELETE FROM unmarked_launches WHERE thread_id = ?").run(threadId);
+      db.prepare("DELETE FROM unmarked_chats WHERE thread = ?").run(threadId);
+      await setImmediate();
+    }
+    for (let rows; (rows = unmarkedLaunches()).length; await setImmediate()) for (const { threadId, position, message } of rows) {
+      if (message) mark(threadId, message, at);
+      db.prepare("DELETE FROM unmarked_launches WHERE thread_id = ? AND position = ?").run(threadId, position);
+    }
   }
   return {
     activity,
+    started,
     claim({ botId, paneId, caller, recoveredFrom, opening, activity: update }: PaneRequest) {
+      if (opening || recoveredFrom) database().prepare("INSERT OR IGNORE INTO pane_starts VALUES (?, ?)").run(paneId, Date.now());
       if (update) {
         activity(botId, paneId, update);
         return;
@@ -126,6 +194,8 @@ export function createPaneOwners(deps: PaneDeps) {
       if (recoveredFrom) {
         const origin = paneOrigin(botId, recoveredFrom);
         if (origin) remember(botId, paneId, origin, paneAsk(botId, recoveredFrom), webhookPane(botId, recoveredFrom));
+        // A send that opens a closed pane posts its own launch row.
+        if (origin && !caller) recovered.set(paneId, botId);
         database().prepare("INSERT OR REPLACE INTO guest_panes SELECT ?, bot, at FROM guest_panes WHERE pane = ? AND bot = ?").run(paneId, recoveredFrom, botId);
         for (const table of ["own_panes", "owner_panes", "stopped_panes"]) database().prepare(`INSERT OR REPLACE INTO ${table} SELECT ?, bot FROM ${table} WHERE pane = ? AND bot = ?`).run(paneId, recoveredFrom, botId);
         return;

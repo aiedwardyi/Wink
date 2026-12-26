@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
 import { beforeAll, describe, expect, it, onTestFinished } from "vitest";
-import { serveLinkedFile, serveSharedPage } from "../../server/linked-files";
+import { serveLinkedFile, serveSharedPage, type LinkAsker } from "../../server/linked-files";
 
 const PLAYWRIGHT = process.env.PLAYWRIGHT;
 
@@ -44,7 +44,7 @@ describe.skipIf(!PLAYWRIGHT).each(["chromium", "webkit"])("a linked page in the 
 
   /** The pane showing `index.html` of `files`, beside another site that notes who comes. */
   async function pane(files: (site: string) => Record<string, string>, where = "pane") {
-    const holder = where.startsWith("phone") ? "phone-1" : undefined;
+    const who: LinkAsker = where.startsWith("phone") ? { from: "phone", id: "phone-1" } : { from: "app" };
     const attached = `/api/rooms/r1/files/${"A".repeat(24)}/page`;
     const visits: string[] = [];
     const site = `http://localhost:${await serve((req, res) => { if (req.url !== "/favicon.ico") visits.push(req.url!); res.end("other site"); })}`;
@@ -60,7 +60,7 @@ describe.skipIf(!PLAYWRIGHT).each(["chromium", "webkit"])("a linked page in the 
       if (req.url === "/app.js") return void res.setHeader("content-type", "text/javascript").end(script);
       if (!req.url!.startsWith("/api/")) return void res.setHeader("content-type", "text/html").end(shell);
       if (req.url!.startsWith(attached)) return void serveSharedPage(req, res, "r1", { id: "A".repeat(24), name: "index.html", bytes: statSync(file).size }, file);
-      serveLinkedFile(req, res, { bearerOk: true, remoteKey: undefined, holder, threadId: "t1", deviceId: "pc", messages: () => [{ id: "m1", text: `[page](${file})` }], writerDeviceId: () => null, rootsFor: () => [folder] });
+      serveLinkedFile(req, res, { bearerOk: true, remoteKey: undefined, who, threadId: "t1", deviceId: "pc", messages: () => [{ id: "m1", text: `[page](${file})` }], writerDeviceId: () => null, rootsFor: () => [folder] });
     })}`;
     const browser = await createRequire(import.meta.url)(PLAYWRIGHT!)[engine].launch({ headless: true, args: engine === "chromium" ? ["--mute-audio"] : [] });
     onTestFinished(() => browser.close());

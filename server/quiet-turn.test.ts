@@ -123,6 +123,21 @@ describe("quiet turns", () => {
     expect(chat).toEqual(["delta:All green.", "All green."]);
   });
 
+  it("a line said on a call neither shows a woken turn's leftover nor hides the reply to a typed line", () => {
+    const say = (role: "user" | "bot") => store.appendMessage(threadId, { role, kind: "text", text: "Hm", call: { id: "c-0123456789ab" } });
+    wake();
+    tool("mcp__agents__no_reply_needed");
+    say("user");
+    text("Already answered.");
+    expect(chat).toEqual([]);
+    store.appendMessage(threadId, { role: "user", kind: "text", text: "status?" });
+    say("bot");
+    publish({ type: "turn.started" }, "t2");
+    tool("no_reply_needed", "t2");
+    text("All green.", "t2");
+    expect(chat).toEqual(["delta:All green.", "All green."]);
+  });
+
   it("keeps text written before the call and in the next turn", () => {
     wake();
     text("Merged.");

@@ -194,6 +194,9 @@
 .mm-sheet-body > .mm-asks-more { width: auto; margin: -12px 18px 6px; }
 .mm-list li { break-inside: avoid; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--mm-line); font-size: 13px; line-height: 18px; }
 .mm-list-text { overflow-wrap: anywhere; }
+.mm-moved { display: flex; align-items: center; gap: 12px; padding: 12px 18px 0; font-size: 12.5px; line-height: 18px; color: var(--color-ink-secondary); word-break: keep-all; }
+.mm-moved span { flex: 1; }
+.mm-fold .mm-moved { padding-inline: 0; }
 .mm-date { font-size: 12px; color: var(--color-ink-secondary); white-space: nowrap; }
 .mm-list li[data-fresh] { position: relative; }
 .mm-list li[data-fresh]::before { content: ""; position: absolute; z-index: -1; inset: 1px -8px; border-radius: 7px; background: rgb(var(--mm-cyan) / calc(0.14 * var(--mem-glow))); border-left: 2px solid rgb(var(--mm-cyan)); }

@@ -8,8 +8,9 @@ import { ASK_USER_QUESTION_MAX, askTurnTexts, askUserCardPatchSchema, askUserCho
 import { orderPrompt } from "./main-order.ts";
 import { buildNotification, type Notification } from "./notify.ts";
 import type { MausColor, Message, StoreChange } from "./store.ts";
-import type { TaskAsk } from "./task-asks.ts";
+import { fileLeftovers, type TaskAsk } from "./task-asks.ts";
 import { evalSlice, sliceBetween } from "./testing/source-slice.ts";
+import { turnLeftovers } from "./turn-leftovers.ts";
 
 type Bot = { id: string; name: string; color: MausColor };
 
@@ -152,7 +153,7 @@ describe("ask-user endpoint", () => {
       const resume = () => { ${replay} };
     `;
     const run = evalSlice<{ hooks: Pick<AskUserDeps<Bot>, "notifyQuestion">; resume(): void }>({
-      buildNotification, alerts, settledReplayQuestions, store: { messagesFor: () => rows },
+      buildNotification, alerts, settledReplayQuestions, store: { messagesFor: () => rows, rowsFrom: () => rows },
     }, ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText + "\nreturn { hooks, resume };", "question replay");
     ask({ ...h.deps, ...run.hooks }, { fromBotId: "bot-a", fromThreadId: "room-1", question: "Which?", choices: ["One", "Two"] });
     rows.push({ ...h.appended[0]!.message, id: "m-1", at: 1 });
@@ -250,7 +251,7 @@ describe("closed ask_user card note", () => {
     compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None },
   }).outputText}\nreturn run;`, "turnPrompt scope in server/ask-user.test.ts");
   const turnPrompt = (activeMessages: Message[], userMessage: Message) => run({
-    opts: undefined, activeMessages, userMessage, text: userMessage.text, closedAskNotes, currentPrompt: userMessage.text,
+    opts: undefined, ownWords: false, activeMessages, userMessage, text: userMessage.text, closedAskNotes, currentPrompt: userMessage.text,
     recallNotes: [], threadSyncV2: null, webhook: false,
     ownChat: true, commsDepth: 0, memoryPass: { mainOrder: () => "" }, orderPrompt,
     mailForTurn: () => [], store: {}, threadId: "t1", paneNoteIds: [], modelContextWindow: 200_000, paneTokens: 0,
@@ -267,6 +268,11 @@ describe("closed ask_user card note", () => {
     expect(turnPrompt([askCard("c1", "Ship it?", {}, { dismissed: true }), typed], typed)).toBe("ok");
     expect(turnPrompt([askCard("c1", "Ship it?"), said("u1", "later"), typed], typed)).toBe("ok");
     expect(turnPrompt([said("u0", "hi"), typed], typed)).toBe("ok");
+  });
+
+  it("tells the bot its card closed when a line was said on a call in between", () => {
+    const typed = said("u1", "later");
+    expect(closedAskNotes([askCard("c1", "Ship it?"), said("s1", "hm", { call: { id: "c-0123456789ab" } }), typed], "later", "u1")).toEqual([CLOSED]);
   });
 
   it("tells the bot its card is still open when it stays open past the typed message", () => {
@@ -426,6 +432,25 @@ describe("skipped ask_user questions", () => {
     expect(h.asks()).toEqual([]);
   });
 
+  it("drops a filed question once its line is taken back, on the other PC too", () => {
+    const line = said("u1", "Could you send the icon? Is the build green?", { at: 10 });
+    const book = (now: number) => fileLeftovers(undefined, turnLeftovers([line, said("u2", "Handle it", { at: 11 })]), now)!.asks;
+    for (const importingSync of [false, true]) {
+      const h = watched([...book(20), filed("A9", "Ship it?")]);
+      h.store.importingSync = importingSync;
+      h.patch({ ...line, steered: true });
+      expect(h.asks()).toHaveLength(3);
+      h.patch({ ...line, takenBack: true });
+      expect(h.asks()).toEqual([filed("A9", "Ship it?")]);
+    }
+    const [asked, taken] = book(20);
+    for (const kept of [book(5), [{ ...asked!, status: "building" as const }, { ...taken!, status: "done" as const }]]) {
+      const h = watched(kept);
+      h.patch({ ...line, takenBack: true });
+      expect(h.asks()).toEqual(kept);
+    }
+  });
+
   it("closes an older filed question once a re-asked card is answered", () => {
     const h = watched([filed("A1", "Ship it?", 0)]);
     const card = askCard("c1", "Ship it?", { at: 10 });
@@ -443,6 +468,80 @@ describe("skipped ask_user questions", () => {
     expect(h.asks()).toHaveLength(1);
     h.append(said("u2", "Re: “Ship it when?”\nFriday"));
     expect(h.asks()).toEqual([]);
+  });
+
+  describe("an answer taken back", () => {
+    const day = askCard("c1", "Which day?", {}, { staysOpen: true, options: [] });
+    const city = askCard("c2", "Which city?", { at: 3 }, { staysOpen: true, options: [] });
+    const open: TaskAsk = { id: "A1", ask: "Which day?", status: "open", kind: "question", at: 50, changedAt: 50 };
+    function closedBy(line: Message, initial?: TaskAsk[]) {
+      const h = watched(initial);
+      h.append(day);
+      h.append(city);
+      h.append(said("u0", "Seoul", { at: 9 }));
+      h.append(line);
+      return h;
+    }
+
+    it.each([
+      ["typed", said("u1", "Friday", { at: 10 })],
+      ["quoted", said("u1", "Re: “Which day?”\nFriday", { at: 10 })],
+      ["linked", said("u1", "Friday", { at: 10, answersCard: "c1" })],
+    ])("files the question again: %s", (_case, line) => {
+      const h = closedBy(line);
+      expect(h.asks()).toEqual([]);
+      h.patch({ ...line, queueId: "q1", stopped: true, takenBack: true });
+      expect(h.asks()).toEqual([open]);
+      h.patch({ ...line, takenBack: true });
+      expect(h.asks()).toEqual([open]);
+    });
+
+    it("opens a question again that was only marked done", () => {
+      const line = said("u1", "Friday", { at: 10 });
+      const h = closedBy(line, [{ ...open, id: "A4", at: 0, changedAt: 0 }]);
+      expect(h.asks()).toMatchObject([{ id: "A4", status: "done" }]);
+      h.patch({ ...line, takenBack: true });
+      expect(h.asks()).toEqual([{ ...open, id: "A4", at: 0 }]);
+    });
+
+    it("files nothing for a question that is settled or stands in the chat", () => {
+      const line = said("u1", "Friday", { at: 10 });
+      const stopped = closedBy(line);
+      stopped.patch({ ...line, stopped: true });
+      expect(stopped.asks()).toEqual([]);
+
+      const later = closedBy(line);
+      later.append(said("u2", "Re: “Which day?”\nMonday", { at: 11 }));
+      later.patch({ ...line, takenBack: true });
+      expect(later.asks()).toEqual([]);
+
+      const byBot = closedBy(line);
+      byBot.patch({ ...day, card: { ...day.card!, answered: "Friday" } });
+      byBot.patch({ ...line, takenBack: true });
+      expect(byBot.asks()).toEqual([]);
+
+      const synced = closedBy(line);
+      synced.store.importingSync = true;
+      synced.patch({ ...line, takenBack: true });
+      expect(synced.asks()).toEqual([]);
+
+      const newest = watched();
+      newest.append(day);
+      newest.append(line);
+      newest.patch({ ...line, takenBack: true });
+      expect(newest.asks()).toEqual([]);
+    });
+
+    it("keeps a question someone worked on as it is", () => {
+      const line = said("u1", "Friday", { at: 10 });
+      for (const work of [{ status: "building" as const }, { ref: "PR 2394" }, { parts: [{ ask: "Which day?", status: "open" as const, changedAt: 0 }] }]) {
+        const h = closedBy(line, [{ ...open, at: 0, changedAt: 0, ...work }]);
+        const kept = h.asks();
+        expect(kept).toHaveLength(1);
+        h.patch({ ...line, takenBack: true });
+        expect(h.asks()).toEqual(kept);
+      }
+    });
   });
 
   it("files a question once while it stays open", () => {

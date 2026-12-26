@@ -129,7 +129,7 @@ export class RoomReply {
   /** the bot answers in short words outside its own turn, so no event of that turn belongs here */
   short = false;
   /** a council seat's normal turn carries its vote on its last row; `full` keeps that answer a message of its own */
-  votes?: Pick<CouncilVote, "full">;
+  voting?: Pick<CouncilVote, "full">;
   end?: End;
   /** the question's other answers: a bot tagged in one of them starts once, after all of them are in */
   round?: { over: Promise<void>; tagged: Set<string> };
@@ -168,6 +168,12 @@ export class RoomReply {
     const group = this.store.group(this.groupId);
     const desk = group?.pinnedCwd === undefined ? group?.cwd ?? null : group.pinnedCwd;
     return this.eligible() && desk === this.desk && this.store.bot(this.bot.id)?.cwd === this.cwd;
+  }
+
+  /** Without a seat on the question's row there is no vote. */
+  get votes() {
+    const council = this.voting && this.store.row(this.threadId, this.questionId ?? "")?.council;
+    return council && hasSeat(council, this.bot.id) ? this.voting : undefined;
   }
 
   request(id: string) {
@@ -238,9 +244,10 @@ export class RoomReply {
     this.abort.abort();
     const unfinished = this.text.trim();
     if (unfinished) cut ??= "failed";
-    const read = this.votes && !cut && !this.failed ? this.read(this.texts()) : undefined;
+    const { votes } = this;
+    const read = votes && !cut && !this.failed ? this.read(this.texts()) : undefined;
     // without a pick the card has nothing to show for it: a turn's work must not stand folded there
-    const vote = read && { vote: { ...read, ...(read.pick ? this.votes : { full: true as const }) } };
+    const vote = read && { vote: { ...read, ...(read.pick ? votes : { full: true as const }) } };
     const ended = (end?: "cancelled" | "failed") => ({ turnEnd: this.questionId ? true as const : undefined, askEnd: this.ask ? undefined : end, ...vote });
     if (!this.failed && unfinished) {
       const row = { role: "bot", kind: "text", text: this.text, engine: this.engine, stopped: true } as const;
@@ -390,6 +397,25 @@ export class RoomReplies {
     });
   }
 
+  /** Asked for the card, a bot answers with an AI that has no seat there. A card needs two. */
+  leaveCouncil(groupId: string, threadId: string, lineId: string, botId: string) {
+    const council = this.store.row(threadId, lineId)?.council;
+    if (!council || !hasSeat(council, botId)) return;
+    delete this.councils.get(lineId)?.seats[botId];
+    const seats = council.seats.filter((seat) => seat.botId !== botId);
+    if (seats.length > 1) this.store.patchRow(threadId, lineId, { council: { ...council, seats } });
+    else this.dissolve(threadId, lineId);
+    this.changed(groupId, threadId);
+    this.wake();
+  }
+
+  /** From here on the answers are normal messages. */
+  private dissolve(threadId: string, lineId: string) {
+    this.councils.delete(lineId);
+    this.store.patchRow(threadId, lineId, { council: undefined });
+    this.asking.delete(lineId);
+  }
+
   /** The bot's short answer, saved as its message. False: its normal turn answers. */
   private async short(run: RoomReply, council: CouncilRun, seats: LiveCouncil["seats"]): Promise<boolean> {
     const { id: botId } = run.bot;
@@ -401,7 +427,7 @@ export class RoomReplies {
     if (!run.end && !run.eligible()) run.finish("cancelled");
     if (!run.end && "turn" in answer) {
       run.short = run.active = false;
-      run.votes = answer.turn === "asked" && !answer.file ? {} : { full: true };
+      run.voting = answer.turn === "asked" && !answer.file ? {} : { full: true };
       run.limited = answer.limit;
       run.file = answer.file;
       this.runs.delete(run.slot);
@@ -439,11 +465,15 @@ export class RoomReplies {
     packet: TaskResumePacket | null = null,
     settled?: (run: RoomReply) => void,
     available: (bot: BotRecord) => boolean = () => true,
-    council?: CouncilRun,
+    councilRun?: CouncilRun,
     before?: Promise<unknown>,
   ): Promise<void> {
-    if (!council) await before;
     const threadId = group.threadId;
+    const card = this.store.row(threadId, line.id)?.council;
+    const sits = ({ id }: BotRecord) => Boolean(card && hasSeat(card, id));
+    // with no seat among them the bots answer a normal line
+    const council = bots.some(sits) ? councilRun : undefined;
+    if (!council) await before;
     const through = (rows: Message[]) => rows.slice(0, rows.findIndex(row => row.id === line.id) + 1);
     const snapshot = { messages: through(this.store.activePath(threadId)), reference: through(this.store.messagesFor(threadId)), packet };
     if (!snapshot.messages.length || !snapshot.reference.length) return;
@@ -451,27 +481,22 @@ export class RoomReplies {
     let over!: () => void;
     const round = { over: new Promise<void>((resolve) => { over = resolve; }), tagged: new Set<string>() };
     for (const run of runs) run.round = round;
-    const seats: Record<string, CouncilSeatState> = Object.fromEntries(runs.map(run => [run.bot.id, "asked" as const]));
+    const seats: Record<string, CouncilSeatState> = Object.fromEntries(runs.filter(run => sits(run.bot)).map(run => [run.bot.id, "asked" as const]));
     const live = { id: line.id, threadId, seats };
     if (council) {
       this.councils.set(line.id, live);
       this.asking.add(threadId, line.id);
     }
     const seated = () => this.councils.get(line.id) === live;
-    // a restart asks only the seats still owed, and those alone never close the card
-    const seatCount = Math.max(runs.length, this.store.row(threadId, line.id)?.council?.seats.length ?? 0);
     const change = () => {
+      // a restart asks only the seats still owed, and those alone never close the card
+      const seatCount = this.store.row(threadId, line.id)?.council?.seats.length ?? 0;
       // most were asked to do something: these are normal answers, not votes
-      if (seated() && Object.values(seats).filter(state => state === "work").length * 2 > seatCount) {
-        this.councils.delete(line.id);
-        for (const run of runs) run.votes = undefined;
-        this.store.patchRow(threadId, line.id, { council: undefined });
-        this.asking.delete(line.id);
-      }
+      if (seated() && Object.values(seats).filter(state => state === "work").length * 2 > seatCount) this.dissolve(threadId, line.id);
       this.changed(group.id, threadId);
     };
     const short = runs.map(async run => {
-      if (!council || cancelled() || !run.eligible()) return false;
+      if (!council || !seats[run.bot.id] || cancelled() || !run.eligible()) return false;
       const done = await this.short(run, council, seats);
       change();
       return done;
@@ -479,6 +504,7 @@ export class RoomReplies {
     const desk = group.pinnedCwd === undefined ? group.cwd : group.pinnedCwd;
     const folders = await Promise.all(runs.map(run => Promise.all((desk ? [desk] : roots(run.bot.id)).map(canonical)).catch(() => [])));
     const pending: Promise<void>[] = [];
+    const out = new Set(runs);
     // only a normal turn works in its folder: a look-up never waits for another bot's short answer
     const claimed: { folders: string[]; over: Promise<void> }[] = [];
     for (const [i, run] of runs.entries()) {
@@ -495,7 +521,7 @@ export class RoomReplies {
           console.error("Room reply failed", error);
         } finally {
           await this.close(run, settled);
-          if (run.end !== "answered") seats[run.bot.id] = run.end === "cancelled" ? "stopped" : run.limited ? "limit" : "failed";
+          if (seats[run.bot.id] && run.end !== "answered") seats[run.bot.id] = run.end === "cancelled" ? "stopped" : run.limited ? "limit" : "failed";
         }
       };
       pending.push((async () => {
@@ -503,16 +529,19 @@ export class RoomReplies {
         const over = work(claimed.filter((other) => overlap(folders[i], other.folders)).map((other) => other.over));
         claimed.push({ folders: folders[i], over });
         await over;
-      })());
+      })().finally(() => {
+        out.delete(run);
+        this.wake();
+      }));
     }
     const all = Promise.allSettled(pending).then(over);
-    if (council) await this.decide(line, live, runs, council, Promise.all(short), all, cancelled);
+    if (council) await this.decide(line, live, group.id, council, Promise.all(short), this.wait(() => ![...out].some(run => seats[run.bot.id])), cancelled);
     await all;
   }
 
   /** What the answers' own rows cannot say goes on the question once: the seats that ended without one, and an open question's verdict. A Stop settles it right then. */
-  private async decide(line: Message, live: LiveCouncil, runs: RoomReply[], council: CouncilRun, short: Promise<unknown>, all: Promise<unknown>, cancelled: () => boolean) {
-    const { groupId, threadId } = runs[0]!;
+  private async decide(line: Message, live: LiveCouncil & { threadId: string }, groupId: string, council: CouncilRun, short: Promise<unknown>, all: Promise<unknown>, cancelled: () => boolean) {
+    const { threadId } = live;
     const seated = () => this.councils.get(line.id) === live;
     const until = async (done: Promise<unknown>) => {
       let over = false;
@@ -547,10 +576,7 @@ export class RoomReplies {
     this.councils.delete(line.id);
     const saved = this.store.row(threadId, line.id)?.council;
     const answered = new Set(answers().map(({ botId }) => botId));
-    const ended = runs.map((run): [string, CouncilEnd] => {
-      const state = live.seats[run.bot.id];
-      return [run.bot.id, state === "failed" || state === "limit" ? state : "stopped"];
-    });
+    const ended = Object.entries(live.seats).map(([botId, state]): [string, CouncilEnd] => [botId, state === "failed" || state === "limit" ? state : "stopped"]);
     const ends = Object.fromEntries([...Object.entries(saved?.ends ?? {}), ...ended].filter(([botId]) => !answered.has(botId)));
     const settled = saved && { ...saved, ends: Object.keys(ends).length ? ends : undefined, ...(live.verdict ? { verdict: live.verdict } : {}) };
     if (settled?.verdict) {

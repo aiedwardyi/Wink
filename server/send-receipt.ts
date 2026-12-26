@@ -20,6 +20,13 @@ export function startedTurn(
   };
 }
 
+/** A start's receipt: ready once its line is stored, or the start's own end when that comes first. */
+export function onceStored(start: (onStored: (message: Message) => void) => Promise<StartedTurn>): Promise<StartedTurn> {
+  return new Promise((resolve, reject) => {
+    start((message) => resolve(startedTurn(message))).then(resolve, reject);
+  });
+}
+
 export function sendPostReceipt(started: StartedTurn, threadId: string) {
   return {
     ok: true as const,

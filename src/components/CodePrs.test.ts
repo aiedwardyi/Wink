@@ -33,7 +33,7 @@ const auditSend = (threadId: string, pr: { number: number; title: string; url: s
 
 let root: Root;
 let host: HTMLDivElement;
-interface Stream { close(): void; onmessage?: (event: MessageEvent<string>) => void }
+interface Stream { close(): void; onmessage?: (event: MessageEvent<string>) => void; onerror?: () => void }
 let stream: Stream;
 let last: MapPrs | null;
 let fresh: () => MapPrs | null;
@@ -347,4 +347,89 @@ it("drops a list that a file outside the folder brought when the task changes", 
   await snapshot([]);
   await release("t2");
   expect(host.querySelector(".pr-repo")?.textContent).toBe("harbor-shop");
+});
+
+it("shows the last visit's list without acting on it until the server answers, and says how old it is when that fails", async () => {
+  const at = () => act(async () => root.render(createElement(CodePane, { botId: "revisit", botName: "Skye", threadId: "t1" })));
+  const leave = async () => { await act(async () => root.unmount()); root = createRoot(host); };
+  const audit = () => act(async () => host.querySelector<HTMLElement>(".pr-audit")!.click());
+  const busy = () => host.querySelector(".code-pane")?.getAttribute("aria-busy");
+  await at();
+  await snapshot([]);
+  await leave();
+  await wait(5 * MIN);
+
+  vi.mocked(fetch).mockRejectedValue(new TypeError("offline"));
+  await at();
+  expect(rows()).toHaveLength(1);
+  expect(busy()).toBe("true");
+  expect(host.querySelector(".pr-rows")?.hasAttribute("inert")).toBe(true);
+  await audit();
+  await snapshot([]);
+  await audit();
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(host.querySelector(".pr-old")?.textContent).toContain("Can't reach GitHub. List from 5 min ago.");
+  expect(busy()).toBeNull();
+
+  vi.mocked(fetch).mockImplementation(async path => Response.json(String(path).includes("/prs?") ? list([row(2)]) : null));
+  await act(async () => host.querySelector<HTMLElement>(".pr-old button")!.click());
+  await settle();
+  expect(rows().map(each => each.querySelector(".pr-title")?.textContent)).toEqual(["Change 2"]);
+  expect(host.querySelector(".pr-rows")?.hasAttribute("inert")).toBe(false);
+  await audit();
+  expect(dispatch).toHaveBeenCalledTimes(1);
+});
+
+it("audits no pull request on the PC's saved list, or after coming back, until a fresh list has it", async () => {
+  const audit = () => act(async () => host.querySelector<HTMLElement>(".pr-audit")!.click());
+  const locked = () => host.querySelector(".pr-rows")?.hasAttribute("inert");
+  let answer!: (response: Response) => void;
+  const hold = () => vi.mocked(fetch).mockImplementation(path => String(path).includes("/prs?") && !String(path).includes("cached=1") ? new Promise(done => { answer = done; }) : Promise.resolve(Response.json(String(path).includes("/prs?") ? last : null)));
+  last = list([row(12)]);
+  hold();
+  await show();
+  expect(rows()).toHaveLength(1);
+  expect(locked()).toBe(true);
+  await audit();
+  await act(async () => answer(Response.json(list([row(12)]))));
+  await settle();
+  expect(locked()).toBe(false);
+
+  await see(true);
+  await see(false);
+  expect(locked()).toBe(true);
+  await audit();
+  await act(async () => answer(Response.json(list([row(12)]))));
+  await settle();
+  expect(locked()).toBe(false);
+
+  await render(false);
+  await render();
+  expect(locked()).toBe(true);
+  await audit();
+  await snapshot([]);
+  await audit();
+  // a link that drops keeps the list on screen
+  await act(async () => { stream.onerror?.(); });
+  expect(rows()).toHaveLength(1);
+  expect(locked()).toBe(true);
+  await snapshot([]);
+  await act(async () => answer(Response.json({ error: "gone" }, { status: 503 })));
+  await settle();
+  expect(host.querySelector(".pr-old")?.textContent).toContain("Can't reach GitHub.");
+  await audit();
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+it("opens on a helper that started since the last visit, not on the list that was open", async () => {
+  const at = () => act(async () => root.render(createElement(CodePane, { botId: "started", botName: "Skye", threadId: "t1" })));
+  await at();
+  await snapshot([]);
+  expect(host.querySelector(".pr-page")).toBeTruthy();
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await at();
+  await snapshot([helper]);
+  expect(host.querySelector(".pr-page")).toBeNull();
+  expect(host.querySelector(".code-changes")?.hasAttribute("data-kept")).toBe(false);
 });

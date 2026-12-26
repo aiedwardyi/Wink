@@ -160,7 +160,7 @@ function MobileGoogle({ name, site, qr, code, copy, copied }: {
   const [find, setFind] = useState(false);
   return (
     <DeviceRow name={t("settings.devices.addGoogle")} sub={t("settings.devices.addGoogleHelp", { name, site })}>
-      <div className="mt-[11px] flex flex-wrap gap-[9px]">
+      <div className="mt-[9px] flex flex-wrap gap-[7px]">
         <button type="button" className={cn(ROW_BUTTON, "device-action flex-auto")} aria-expanded={showQr} aria-controls="device-qr" onClick={() => setShowQr(!showQr)}>
           {t(showQr ? "settings.devices.hideQr" : "settings.devices.showQr")}
         </button>
@@ -170,13 +170,14 @@ function MobileGoogle({ name, site, qr, code, copy, copied }: {
       </div>
       <Fold open={showQr} id="device-qr"><div className="mt-3 flex justify-center">{qr}</div></Fold>
       {code && <>
-        <button type="button" className="device-disclosure" aria-expanded={find} aria-controls="device-find" onClick={() => setFind(!find)}>
+        <button type="button" className="device-disclosure text-[12px]" aria-expanded={find} aria-controls="device-find" onClick={() => setFind(!find)}>
           <span>{t("settings.devices.findByCode", { name })}</span>
-          <ChevronDown size={16} aria-hidden="true" className="shrink-0" />
+          <ChevronDown size={13} aria-hidden="true" className="shrink-0" />
         </button>
         <Fold open={find} id="device-find">
           <div data-open-code="">
-            <RoomCode code={code} short={code} label="" hint={t("settings.devices.findByCodeHelp", { name, site })} />
+            <span className="usage-email" style={{ whiteSpace: "normal" }}>{t("settings.devices.findByCodeHelp", { name, site })}</span>
+            <RoomCode code={code} short={code} label="" hint="" />
           </div>
         </Fold>
       </>}
@@ -597,12 +598,13 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
   const phoneRow = (phone: Phone) => {
     const twin = listed?.some((other) => other.id !== phone.id && other.name === phone.name);
     const Icon = phoneIcon[phoneKind(phone.name)];
+    const dates = twin ? t("settings.phoneAccess.phoneMeta", { paired: moment(phone.createdAt), seen: moment(phone.lastSeenAt) }) : lastUsed(phone.lastSeenAt);
     return (
       <DeviceRow
         key={phone.id}
         icon={mobile ? undefined : <Icon className={ROW_ICON} />}
         name={phone.name}
-        sub={twin ? t("settings.phoneAccess.phoneMeta", { paired: moment(phone.createdAt), seen: moment(phone.lastSeenAt) }) : lastUsed(phone.lastSeenAt)}
+        sub={mobile ? dates.split(" · ").map((date) => <span key={date} className="block">{date}</span>) : dates}
         control={
           <button type="button" disabled={busy} onClick={() => mobile ? setRemoving(phone) : void remove(phone)} aria-label={t("settings.phoneAccess.removeAria", { name: twin ? `${phone.name} (${moment(phone.createdAt)})` : phone.name })} className={ROW_BUTTON}>
             {t("settings.phoneAccess.remove")}

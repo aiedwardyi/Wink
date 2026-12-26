@@ -9,10 +9,10 @@ import { observeUsageBoard, usageBoardState } from "@/lib/usage-board-client";
 import { useVisibleClock } from "@/lib/use-visible-clock";
 import { meterTarget } from "./ChatPlanMeters";
 import { filterCustomModels } from "@/lib/custom-models";
-import { chipEffortLabel, chipEffortShortLabel, chipPhoneName,displayedChipEffort, engineBadgeText, modelChipText, modelChipTitle, modelEffortLabel, modelFamilyAccent } from "@/lib/model-chip";
+import { besideLab, chipEffortLabel, chipEffortShortLabel, chipPhoneName,displayedChipEffort, engineBadgeText, modelChipText, modelChipTitle, modelEffortLabel, modelFamilyAccent } from "@/lib/model-chip";
 import { movePicker, pickerColumn, pickerEfforts, pickerModels, pickerRows, selectPickerEffort, selectPickerModel, withPickerEffort } from "@/lib/cross-model-picker";
 import { focusComposerOnActivation } from "@/lib/focus-composer";
-import { formatCost, pickerPrice } from "@/lib/model-index";
+import { formatCost, pickerPrice, runsFree } from "@/lib/model-index";
 import { dialRunCost, dialWheel } from "@/lib/model-dial";
 import { usePresence } from "@/lib/use-presence";
 import { useBackLayer } from "@/lib/use-back-layer";
@@ -78,7 +78,7 @@ function EngineBadge({ instances, instance, model, custom }: {
 }
 
 export function ModelPicker(props: ModelPickerProps) {
-  const store = useStore();
+  const store = useStore(["instances", "selectedId", "pendingQueued", "config", "acceptedSends"]);
   return <ModelPickerControl {...props} store={store} accepted={store.state.acceptedSends[props.bot.threadId]} dial={modelDialEnabled(store.state.config)} />;
 }
 
@@ -99,7 +99,7 @@ export function ModelPickerControl({
   const [open, setOpen] = useState(defaultOpen);
   const presence = usePresence(open);
   const [draftSelection, setDraft] = useState(selection);
-  const draft = withPickerEffort(state.instances.find((instance) => instance.instanceId === draftSelection.instanceId), draftSelection);
+  const draft = useMemo(() => withPickerEffort(state.instances.find((instance) => instance.instanceId === draftSelection.instanceId), draftSelection), [state.instances, draftSelection]);
   const [customOpen, setCustomOpen] = useState(false);
   const [styleOpen, setStyleOpen] = useState(false);
   // A look pick recolors everything under the strip, so it leaves at once instead of fading out in the new look.
@@ -161,7 +161,7 @@ export function ModelPickerControl({
   const [stageWidth, setStageWidth] = useState(0);
   const bindingsId = useId();
   const quickDialogId = useId();
-  const rows = pickerRows(state.instances, selection, draft);
+  const rows = useMemo(() => pickerRows(state.instances, selection, draft), [state.instances, selection, draft]);
   const resolvedSelection = withPickerEffort(active, selection);
   const closedFlowTier = selectionFlowTier(rows, resolvedSelection);
   const maxStillGlow = dial && !contained && !open && closedFlowTier === "max";
@@ -183,7 +183,7 @@ export function ModelPickerControl({
     return target.models.options.some((option) => option.id === candidate.model);
   };
   const canSave = canCommit(draft);
-  const models = pickerModels(rows);
+  const models = useMemo(() => pickerModels(rows), [rows]);
   const modelIndex = Math.max(0, models.findIndex((item) => item.instance === instance && item.cell === cell));
   const efforts = row && cell ? pickerEfforts(row, cell) : [];
   const effortIndex = efforts.findIndex((option) => option.model ? option.model === draft.model : option.effort === draft.effort);
@@ -196,7 +196,7 @@ export function ModelPickerControl({
   const planeStyle: CSSProperties & { "--picker-offset": string } = {
     "--picker-offset": `${offset}px`,
   };
-  const families = new Map([["codex", "gpt"], ["grokAgent", "grok"], ["antigravityAgent", "gemini"], ["geminiAgent", "gemini"], ["claudeAgent", "claude"], ["museAgent", "metamuse"]]);
+  const families = new Map([["codex", "gpt"], ["grokAgent", "grok"], ["antigravityAgent", "gemini"], ["geminiAgent", "gemini"], ["claudeAgent", "claude"], ["museAgent", "metamuse"], ["glimmerAgent", "glimmer"]]);
   const family = families.get((instance ?? active)?.driverKind ?? "") ?? "grok";
   const custom = instance?.models.options.filter((option) => option.custom) ?? [];
   const filteredCustom = filterCustomModels(custom, query);
@@ -606,12 +606,12 @@ export function ModelPickerControl({
                     aria-label={shortContrib ? fullName : undefined}
                     tabIndex={selected ? 0 : -1}
                     className="model-cross-cell"
-                    title={shortContrib ? fullName : option.options.map((model) => model.id).join("\n")}
+                    title={shortContrib ? fullName : option.options.map((model) => (model.builtOn ? t("model.builtOn", { name: model.builtOn }) : model.id)).join("\n")}
                     onClick={() => { if (selected) save(); else pick(selectPickerModel(item.instance, id, draft)); }}
                   >
-                    {item.instance.driverKind === "museAgent" ? <ProviderBrandMark driverKind={item.instance.driverKind} size={30} /> : <ModelIcon size={30} strokeWidth={1.1} aria-hidden />}
+                    {item.instance.driverKind === "museAgent" || item.instance.driverKind === "glimmerAgent" ? <ProviderBrandMark driverKind={item.instance.driverKind} size={30} /> : <ModelIcon size={30} strokeWidth={1.1} aria-hidden />}
                     <span className="model-cross-engine">{gpt ? gpt[1]!.replace("gpt-", "GPT ") : item.label}</span>
-                    <span className="model-cross-name">{gpt ? gpt[2]![0]!.toUpperCase() + gpt[2]!.slice(1) : shortName}</span>
+                    <span className="model-cross-name">{gpt ? gpt[2]![0]!.toUpperCase() + gpt[2]!.slice(1) : besideLab(shortName)}</span>
                     {shortContrib && <span className="model-cross-badge">Contrib</span>}
                     {option.offList && <span className="model-cross-note">{t("model.offList")}</span>}
                   </button>
@@ -652,9 +652,10 @@ export function ModelPickerControl({
         <div className="model-cross-options">
           <div aria-live="polite" className="flex min-w-0 flex-wrap items-center justify-center gap-2 text-xs text-ink-secondary">
             <span data-picker-current-model>{t("model.automatic")}</span>
-            <span data-picker-current-model className="break-all text-ink">{t("model.automaticHelp", { name: draft.model || t("model.unresolved") })}</span>
+            <span data-picker-current-model className="break-all text-ink">{t("model.automaticHelp", { name: (cell?.options[0]?.builtOn ? cell.label : draft.model) || t("model.unresolved") })}</span>
             {effortIndex >= 0 && <span>{t("model.effort")}: {effortLabel(efforts[effortIndex]!.label)}</span>}
             {price && <span data-model-price className="shrink-0 whitespace-nowrap" title={t("model.priceUnits")}>{price} {t("model.pricePerMillion")}</span>}
+            {runsFree(draft.model) && <span data-model-price className="shrink-0 whitespace-nowrap">{t("model.free")}</span>}
             {runCost != null && <span data-model-run-cost className="shrink-0 whitespace-nowrap">{formatCost(runCost)}{t("model.dial.perTask")}</span>}
             {!instance && <span>{t("model.offList")}</span>}
             {instance && <EngineBadge instances={state.instances} instance={instance} model={draft.model} custom={isCustom} />}

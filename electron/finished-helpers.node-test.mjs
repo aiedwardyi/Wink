@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -8,6 +9,7 @@ import test from "node:test";
 
 import { finishedPanesNotice } from "../server/terminal-snapshot.ts";
 import { livePanesForAccount } from "../server/worker-panes.ts";
+import { createPaneCleanup } from "./pane-cleanup.mjs";
 import { createPaneRuns } from "./pane-runs.mjs";
 import { createTerminalBridge } from "./terminal-bridge.mjs";
 import { createTerminalHost } from "./terminal-host.mjs";
@@ -34,7 +36,7 @@ function desk(t, overrides = {}) {
       freeMemory: () => 8 * 1024 ** 3, setPriority() {}, stallCheckMs: 5, now: () => f.at, paneRuns: f.runs, notePane: async () => {},
       sessionBridge: () => "http://127.0.0.1:9", mailbox: async () => ({ url: "http://127.0.0.1:9", token: "fixture", binDir: "C:/bin" }),
       processes: { list: async () => f.table, tagged: async () => f.tagged, stop() {} },
-      paneCleanup: { saved: (cwd) => f.saved(cwd), opened() {}, exited() {}, mark() {}, start() {}, dispose() {}, closed: async (session, keep) => { f.kept.push([session.id, keep]); } },
+      paneCleanup: { saved: (cwd) => f.saved(cwd), opened() {}, exited() {}, mark() {}, start(panes) { f.panes = panes; }, dispose() {}, closed: async (session, keep) => { f.kept.push([session.id, keep]); } },
       workerLaunch: async (input) => {
         if (input.mode === "pane") return { kind: "pane" };
         const engine = /^\S+/.exec(input.command)[0];
@@ -465,6 +467,30 @@ async function adopted(f, one, change = {}) {
   while (f.pane(one.id).workerActivity.state !== "ended") await new Promise((resolve) => setImmediate(resolve));
 }
 
+test("a pane taken back after a restart gets the full record of its checkout again", async (t) => {
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "record-home-")));
+  const main = path.join(home, "repo");
+  const cwd = path.join(home, "orbit-wt", "worker");
+  const git = (...args) => execFileSync("git", ["-C", main, "-c", "user.name=Test", "-c", "user.email=test@example.test", ...args], { windowsHide: true, stdio: "ignore" });
+  fs.mkdirSync(main);
+  git("init", "--quiet");
+  git("commit", "--quiet", "--allow-empty", "-m", "fixture");
+  git("worktree", "add", "--quiet", "-b", "worker", cwd);
+  let cleanup;
+  const f = desk(t, { get paneCleanup() { return cleanup = createPaneCleanup({ home, tempRoot: home, worktreeRoot: path.join(home, "orbit-wt"), schedule: () => ({ unref() {} }), cancel() {} }); } });
+  const one = await f.helper({ cwd });
+  await cleanup.flush();
+  const ledger = path.join(home, ".orbit", "pane-ledger.json");
+  const [{ checkout }] = JSON.parse(fs.readFileSync(ledger, "utf8"));
+  await f.restart();
+  await adopted(f, one);
+  await cleanup.flush();
+  const rows = JSON.parse(fs.readFileSync(ledger, "utf8"));
+  assert.deepEqual(rows.map((row) => [row.id, row.repo, row.checkout]), Array(2).fill([one.id, path.join(main, ".git"), checkout]));
+  assert.equal(Object.keys(checkout).length, 4);
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+});
+
 test("a restart between the report and the closing still closes the helper", async (t) => {
   const f = desk(t);
   const one = await f.helper();
@@ -537,6 +563,22 @@ test("a closed helper whose folder is gone says how to bring it back and stays r
   assert.ok((await send()).sessionId);
 });
 
+test("the folder of a closed helper is held for it until its conversation opens in a new pane", async (t) => {
+  const f = desk(t);
+  const cwd = path.join(f.dir, "work");
+  fs.mkdirSync(cwd);
+  const one = await f.helper({ cwd });
+  const held = () => f.panes().map(({ id, cwd: folder, closed }) => [id, folder, !!closed]);
+  assert.deepEqual(held(), [[one.id, cwd, false]]);
+  await f.pass(0);
+  await f.pass(30 * MINUTE);
+  assert.deepEqual(held(), [[one.id, cwd, true]]);
+  await f.restart();
+  assert.deepEqual(held(), [[one.id, cwd, true]]);
+  const { sessionId } = await f.host.sendBot("bot", { sessionId: one.id, generation: one.generation, text: "more\r" });
+  assert.deepEqual(held(), [[sessionId, cwd, false]]);
+});
+
 test("a helper stays open when its record cannot be saved", async (t) => {
   const f = desk(t);
   const one = await f.helper();
@@ -558,6 +600,7 @@ test("a closed conversation is kept for 30 days and goes with its bot", async (t
   assert.deepEqual(createPaneRuns(f.file).shelved("bot").map(({ id }) => id), [one.id]);
   fs.writeFileSync(f.closedFile, JSON.stringify([{ ...run, closedAt: Date.now() - 31 * 24 * 60 * MINUTE }]));
   assert.deepEqual(createPaneRuns(f.file).shelved("bot"), []);
+  assert.deepEqual(createPaneRuns(f.file).reopenable(), []);
   assert.deepEqual(f.shelf(), []);
   fs.writeFileSync(f.closedFile, JSON.stringify([run, { ...run, id: "other", botId: "bot-2" }]));
   await f.restart();
@@ -777,6 +820,27 @@ for (const engine of ["claude", "codex"]) {
     await heard("ended");
   });
 }
+
+for (const [how, end] of [["was closed", (f, one) => f.host.closeForBot("bot", one.id)], ["ended by itself", (_, one) => one.child.exit({ exitCode: 0 })]]) test(`the chat hears that a helper's terminal ${how} after its turn had ended, and which ones are open`, async (t) => {
+  const shared = [];
+  const f = desk(t, { workerLaunch: async (input) => {
+    if (input.mode) { shared.push(input); return { kind: "pane" }; }
+    return { kind: "managed", executable: "claude", args: [], account: { id: "account-3", generation: 3 }, environment: {},
+      session: { engine: "claude", launchGeneration: randomUUID(), nativeId: randomUUID(), model: "fixture", effort: "high", template: { executable: "claude", args: [] } } };
+  } });
+  const one = await f.helper({ report: "" });
+  const two = await f.helper({ label: "TWO", report: "" });
+  const heard = () => shared.filter(({ paneId, activity }) => paneId === one.id && activity).map(({ activity }) => [activity.state, activity.open]);
+  assert.deepEqual(heard(), [["ended", undefined]]);
+  f.at += 1_000;
+  await end(f, one);
+  assert.deepEqual(heard(), [["ended", undefined], ["ended", false]]);
+  await f.host.shareOpen();
+  assert.deepEqual(shared.at(-1), { mode: "panes", at: f.at, open: [two.id] });
+  await f.restart();
+  await f.host.shareOpen();
+  assert.deepEqual(shared.at(-1).open, [two.id]);
+});
 
 test("a Claude helper closes with the tool servers Claude started for itself still open", async (t) => {
   const f = desk(t);

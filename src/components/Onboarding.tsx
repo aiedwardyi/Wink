@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { useStore } from "@/state/store";
-import { isRetiredEngineKind } from "../../shared/model-selection.ts";
+import { isHandPickedEngineKind, isRetiredEngineKind } from "../../shared/model-selection.ts";
 import { OrbitMark } from "./OrbitMark";
 import { claudeNeedsNewerMac, isEmptyEngineLaunch, supportedForSetup } from "@/lib/engine-rail";
 import { EngineConnect } from "./EngineConnect";
@@ -36,9 +36,9 @@ export function Onboarding({ onDone, refused = false }: { onDone: () => void; re
   const [step, setStep] = useState(0);
   const [connectSession, setConnectSession] = useState(false);
   const { state, refreshInstances, instancesVersion } = useStore();
-  const [checked, setChecked] = useState(false);
+  const [checks, setChecks] = useState(0);
   // The app's own rows, shown once setup's first check has answered.
-  const instances = checked ? state.instances : null;
+  const instances = checks ? state.instances : null;
   const [instancesError, setInstancesError] = useState(false);
   const [unknown, setUnknown] = useState(false);
   const signedOut = refused || unknown;
@@ -50,7 +50,7 @@ export function Onboarding({ onDone, refused = false }: { onDone: () => void; re
   const welcomed = useRef(false);
   const claudeInstall = useClaudeInstall(instances);
   const hasReadyEngine = instances?.map(claudeInstall.check).some((row) =>
-    supportedForSetup(row) && !isRetiredEngineKind(row.driverKind) && (!row.accountOf || row.accountOf === row.instanceId) &&
+    supportedForSetup(row) && !isRetiredEngineKind(row.driverKind) && !isHandPickedEngineKind(row.driverKind) && (!row.accountOf || row.accountOf === row.instanceId) &&
     engineReady({ ...row, snapshot: row.pickerSnapshot ?? row.snapshot })) ?? false;
 
   useEffect(() => {
@@ -77,7 +77,7 @@ export function Onboarding({ onDone, refused = false }: { onDone: () => void; re
           }
           if (!active) return;
           setUnknown(unpaired);
-          if (!unpaired) setChecked(true);
+          if (!unpaired) setChecks((count) => count + 1);
         })
         .catch(() => {
           if (!active) return;
@@ -96,12 +96,12 @@ export function Onboarding({ onDone, refused = false }: { onDone: () => void; re
     };
   }, [refreshInstances]);
 
-  // Ask again until every first check lands.
+  // Ask again until every first check lands; an answer without news keeps the same rows, so `checks` counts it.
   useEffect(() => {
     if (!instances?.some((row) => row.snapshot.state === "checking")) return;
     const recheck = setTimeout(() => void checkRef.current(false), 500);
     return () => clearTimeout(recheck);
-  }, [instances]);
+  }, [instances, checks]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -133,7 +133,7 @@ export function Onboarding({ onDone, refused = false }: { onDone: () => void; re
     };
     dialog.addEventListener("keydown", onKey);
     return () => dialog.removeEventListener("keydown", onKey);
-  }, [step, instances, instancesError, signedOut, hasReadyEngine]);
+  }, [step, instances, checks, instancesError, signedOut, hasReadyEngine]);
 
   const hidden = browser && instances === null && !signedOut && !instancesError;
   // A browser on a PC that already has bots closes setup before showing it.

@@ -1,6 +1,6 @@
 // Puts one rest plan (server/note-rest-plan.ts) in from a file, as a night would: for a bot's first night.
 // node scripts/rest-now.ts <bot folder, .../workspaces/<bot id>> <plan.json>
-// For a bot dream-live.json sets to practice it only says what it would do. A choice changed after the plan file was saved stays.
+// For a bot dream-live.json sets to practice it only says what it would do. A choice changed after the plan file was saved stays, and so does every note.
 import { readFileSync, statSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { z } from "zod";
@@ -23,7 +23,7 @@ const done = sleep.rest(botId, plan, statSync(file).mtimeMs);
 const some = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
 if (!done) console.log("Nothing in this plan can rest or load again.");
 else {
-  const { goAheads, choices, notes, back, beforeBytes, afterBytes } = done.rest;
-  console.log(`${done.live ? "Resting now" : "Practice, nothing changed. It would rest"}: ${some(goAheads, "go-ahead")}, ${some(choices, "small choice")}, ${some(notes, "small note")}; ${back} load again (${Math.round(beforeBytes / 1024)} to ${Math.round(afterBytes / 1024)} KB).`);
+  const { goAheads, choices, back, beforeBytes, afterBytes } = done.rest;
+  console.log(`${done.live ? "Resting now" : "Practice, nothing changed. It would rest"}: ${some(goAheads, "go-ahead")}, ${some(choices, "small choice")}; ${back} load again (${Math.round(beforeBytes / 1024)} to ${Math.round(afterBytes / 1024)} KB).`);
 }
 sleep.dispose();

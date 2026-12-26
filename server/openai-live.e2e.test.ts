@@ -12,6 +12,7 @@ import { loadOrCreateIdentity, writeTicket } from "./phone-relay/store.ts";
 import { waitForExit } from "./testing/cleanup.ts";
 import { harnessFetch, spawnHarness } from "./testing/harness-auth.ts";
 import { freePortBlock } from "./testing/ports.ts";
+import { openSse } from "./testing/sse.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
 const OWNER = createHash("sha256").update("placeholder").digest("hex");
@@ -131,6 +132,26 @@ it.each(["End is pressed", "the page goes away", "the bot is deleted", "access i
   await vi.waitFor(() => expect(hungUp()).toHaveLength(ended + 1));
   if (why === "the bot is deleted") await makeBot();
 });
+
+it("ends the call on one device once the person calls on another, also for a page that was away", async () => {
+  enroll();
+  const awake = await openSse(origin + "/api/events");
+  const phone = offer();
+  expect((await phone.reply).status).toBe(200);
+  const ended = hungUp().length;
+  const desktop = offer();
+  expect((await desktop.reply).status).toBe(200);
+  const taken = (frame: { kind?: string; callId?: string }) => frame.kind === "voice.taken" && frame.callId === phone.callId;
+  await awake.until(taken, 5_000);
+  const back = await openSse(origin + "/api/events");
+  await back.until(taken, 5_000);
+  // The phone says no goodbye, so the server hangs up for it.
+  await vi.waitFor(() => expect(hungUp()).toHaveLength(ended + 1), { timeout: 10_000 });
+  expect([...awake.frames, ...back.frames].some(frame => frame.kind === "voice.taken" && frame.callId === desktop.callId)).toBe(false);
+  await send(`/api/bots/${bot.id}/call/openai/end`, { callId: desktop.callId });
+  awake.close();
+  back.close();
+}, 30_000);
 
 it("hangs up a running call when access is taken away", async () => {
   enroll();

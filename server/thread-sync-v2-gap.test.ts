@@ -172,7 +172,8 @@ describe("a turn nobody waits for", () => {
     const [home, other] = await chat(holdsLook("slow"), laptop);
     await home.call("seed", { threadId: "slow" });
     await home.call("append", { threadId: "slow", text: "Slow", at: T });
-    const slow = home.call("pull", { threadId: "slow" });
+    await home.call("open", { threadId: "slow" });
+    const slow = home.call("poll");
     await vi.waitFor(async () => expect((await home.snapshot()).looks).toBe(1), { timeout: 30_000 });
     await home.call("live", { value: true });
     await other!.call("append", { role: "bot", text: "Laptop", at: T + 10 });
@@ -249,6 +250,150 @@ describe("a turn nobody waits for", () => {
     await poll;
   });
 
+  it("has the send after an edit wait for the look that brings back what stood beside it, and looks no second time", async () => {
+    const [home] = await chat(busyLooks);
+    const looks = async (count: number) => vi.waitFor(async () => expect((await home.snapshot()).looks).toBe(count), { timeout: 30_000 });
+    const asked = await home.call<Message>("append", { text: "Color?", at: T + 10 });
+    await home.call("append", { role: "bot", text: "Blue", at: T + 20 });
+    await home.call("open", { threadId: "thread" });
+    const first = home.call("poll");
+    await looks(1);
+    await home.call("allowCursor");
+    await first;
+    await home.call("branch", { id: asked.id, text: "Shade?" });
+    await home.call("append", { role: "bot", text: "Navy", at: T + 40 });
+    const send = home.call("pull");
+    await looks(2);
+    await home.call("allowCursor");
+    await send;
+    expect(await lines(home)).toEqual(["Start", "Shade?", "Navy"]);
+    await home.call("poll");
+    await looks(2);
+  });
+
+  it("brings back what another PC typed beside an edited line before the next send", async () => {
+    const [home, other] = await chat(busyLooks, laptop);
+    const looks = async (count: number) => vi.waitFor(async () => expect((await home.snapshot()).looks).toBe(count), { timeout: 30_000 });
+    const asked = await home.call<Message>("append", { text: "Day?", at: T + 10 });
+    await home.call("append", { role: "bot", text: "Monday", at: T + 11 });
+    await other!.call("append", { text: "Room?", at: T + 20 });
+    await other!.call("append", { role: "bot", text: "Blue", at: T + 21, patch: { replySource: "final_answer" } });
+    await takes(home, other!);
+    await home.call("open", { threadId: "thread" });
+    const first = home.call("poll");
+    await looks(1);
+    await home.call("allowCursor");
+    await first;
+    expect(await lines(home)).toEqual(["Start", "Day?", "Monday", "Room?", "Blue"]);
+    await home.call("branch", { id: asked.id, text: "Next day?" });
+    await home.call("append", { role: "bot", text: "Tuesday", at: Date.now() });
+    await home.call("settle");
+    const send = home.call("pull").then(() => lines(home));
+    await looks(2);
+    await home.call("allowCursor");
+    expect(await send).toEqual(["Start", "Room?", "Blue", "Next day?", "Tuesday"]);
+  });
+
+  /** Home shows its own pair and the laptop's, corrects its question, and reads chat "slow" until "startNow". */
+  async function editedWhileReading(): Promise<{ home: TwoPc; other: TwoPc; poll: Promise<unknown> }> {
+    const [home, other] = await chat(`import { ThreadSyncV2 } from "${worker}"; import { parentPort } from "node:worker_threads";
+      const pull = ThreadSyncV2.prototype.pull; let done; const held = new Promise((resolve) => { done = resolve; }); let reads = 0;
+      ThreadSyncV2.prototype.pull = function (scope) { return scope.threadId === "slow" && reads++ ? held.then(() => pull.call(this, scope)) : pull.call(this, scope); };
+      parentPort.on("message", ({ method }) => method === "startNow" && done());`, laptop);
+    const asked = await home.call<Message>("append", { text: "Day?", at: T + 10 });
+    await home.call("append", { role: "bot", text: "Monday", at: T + 11 });
+    await other!.call("append", { text: "Room?", at: T + 20 });
+    await other!.call("append", { role: "bot", text: "Blue", at: T + 21, patch: { replySource: "final_answer" } });
+    await takes(home, other!);
+    await home.call("seed", { threadId: "slow" });
+    await home.call("append", { threadId: "slow", text: "slow", at: T });
+    await home.call("flush", { threadId: "slow" });
+    await home.call("poll");
+    expect(await lines(home)).toEqual(["Start", "Day?", "Monday", "Room?", "Blue"]);
+    await home.call("branch", { id: asked.id, text: "Next day?" });
+    await home.call("append", { role: "bot", text: "Tuesday", at: Date.now() });
+    await home.call("open", { threadId: "slow" });
+    await home.snapshot();
+    const poll = home.call("poll");
+    await vi.waitFor(async () => expect((await home.snapshot()).pulls).toContain("slow"), { timeout: 30_000 });
+    return { home, other: other!, poll };
+  }
+
+  it.each(["pull", "letIn"])("shows the next turn what stood beside an edited line while another chat is read (%s)", async (way) => {
+    const { home, poll } = await editedWhileReading();
+    const settled = home.call("settle");
+    await home.call(way);
+    expect(await lines(home)).toEqual(["Start", "Room?", "Blue", "Next day?", "Tuesday"]);
+    await home.call("live", { value: false });
+    await home.call("startNow");
+    await Promise.all([settled, poll]);
+  });
+
+  it("shows it also when the send brings in newer lines of that PC", async () => {
+    const { home, other, poll } = await editedWhileReading();
+    await writes(other, home, "Later", T + 30);
+    const settled = home.call("settle");
+    await home.call("pull");
+    expect(await lines(home)).toEqual(["Start", "Next day?", "Tuesday", "Room?", "Blue", "Later"]);
+    await home.call("startNow");
+    await Promise.all([settled, poll]);
+  });
+
+  it("lets two sends through, one behind an edit's look and one in the chat that is read", async () => {
+    const { home, poll } = await editedWhileReading();
+    const settled = home.call("settle");
+    const slow = home.call("pull", { threadId: "slow" });
+    await home.call("pull");
+    expect(await lines(home)).toContain("Blue");
+    await home.call("startNow");
+    await Promise.all([settled, slow, poll]);
+  });
+
+  it("does not hold a person's send that comes between two looks for the looks still to come", async () => {
+    const [home] = await chat(`${busyLooks}
+      const pull = ThreadSyncV2.prototype.pull; let reads;
+      ThreadSyncV2.prototype.pull = function (scope) { return scope.threadId === "slow" && !reads ? new Promise((done) => { reads = done; }).then(() => pull.call(this, scope)) : pull.call(this, scope); };
+      parentPort.on("message", ({ method }) => method === "startNow" && reads?.());`);
+    for (const threadId of ["slow", "second"]) {
+      await home.call("seed", { threadId });
+      await home.call("append", { threadId, text: threadId, at: T });
+      await home.call("flush", { threadId });
+    }
+    await home.call("open", { threadId: "slow" });
+    const poll = home.call("poll");
+    await vi.waitFor(async () => expect((await home.snapshot()).pulls).toContain("slow"), { timeout: 30_000 });
+    await home.call("pull");
+    await home.call("startNow");
+    await poll;
+  });
+
+  it("gives way to a send of its own chat that comes while it waits for another chat's, and looks at the next poll", async () => {
+    const [home] = await chat(`import { ThreadSyncV2 } from "${worker}"; import { parentPort } from "node:worker_threads";
+      const pull = ThreadSyncV2.prototype.pull; const held = []; let reads = 0;
+      ThreadSyncV2.prototype.pull = function (scope) { return pull.call(this, scope).then((read) => reads++ < 2 ? new Promise((done) => { held.push(() => done(read)); console.log("held " + scope.threadId); }) : read); };
+      parentPort.on("message", ({ method }) => method === "startNow" && held.shift()?.());`);
+    const holds = (threadId: string) => vi.waitFor(async () => expect((await home.snapshot()).logs).toContain(`held ${threadId}`), { timeout: 30_000 });
+    for (const threadId of ["slow", "second"]) {
+      await home.call("seed", { threadId });
+      await home.call("append", { threadId, text: threadId, at: T });
+      await home.call("flush", { threadId });
+    }
+    await home.call("open", { threadId: "slow" });
+    const poll = home.call("poll");
+    await holds("slow");
+    const second = home.call("pull", { threadId: "second" });
+    await holds("second");
+    await home.call("startNow");
+    // enough turns of its event loop for the read chat to reach its look
+    for (let i = 0; i < 20; i++) await home.snapshot();
+    const slow = home.call("pull", { threadId: "slow" });
+    await home.call("startNow");
+    await Promise.all([second, slow, poll]);
+    expect((await home.snapshot()).looks).toBe(1);
+    await home.call("poll");
+    expect((await home.snapshot()).looks).toBe(2);
+  });
+
   it("ends a waiting send when the sync worker dies under it, and the next one has the line", async () => {
     const { home, other, poll } = await whileLooking(0);
     await writes(other, home, "Laptop", T + 10);
@@ -294,6 +439,27 @@ describe("a turn nobody waits for", () => {
     await slow;
     await home.call("letIn");
     expect((await home.snapshot()).looks).toBe(1);
+  });
+
+  it("takes in the lines that came while the folder's read of the same chat waits its turn", async () => {
+    const [home, other] = await chat(`import { ThreadSyncV2 } from "${worker}"; import { parentPort } from "node:worker_threads";
+      const merge = ThreadSyncV2.prototype.merge; let held;
+      ThreadSyncV2.prototype.merge = function (...args) { return held ? merge.apply(this, args) : new Promise((done) => { held = done; }).then(() => merge.apply(this, args)); };
+      parentPort.on("message", ({ method }) => method === "allowCursor" && held?.());`, laptop);
+    await home.call("append", { role: "bot", text: "Mine", at: T + 5 });
+    await other!.call("append", { role: "bot", text: "Laptop", at: T + 10 });
+    const first = takes(home, other!);
+    await vi.waitFor(async () => expect((await home.snapshot()).endsAsked).toBe(1), { timeout: 30_000 });
+    const read = home.call("pull");
+    await home.call("snapshot");
+    const { seq } = (await other!.call<LivePacketBatch>("packets")).packets.at(-1)!;
+    await other!.call("append", { role: "bot", text: "Again", at: T + 20 });
+    const again = home.call("ingest", { batch: await other!.call<LivePacketBatch>("packets", { after: seq }) });
+    const start = home.call("letIn").then(() => lines(home));
+    await home.call("snapshot");
+    await home.call("allowCursor");
+    expect([...await start].sort()).toEqual(["Again", "Laptop", "Mine", "Start"]);
+    await Promise.all([first, read, again]);
   });
 
   it("lets in what only the folder brought during the turn before", async () => {

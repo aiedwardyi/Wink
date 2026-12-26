@@ -2,7 +2,7 @@ import { useMemo } from "react";
 
 import { useStreamSelect, type Message } from "@/state/store";
 import { sameTyped, typedText } from "./peer-typed";
-import { liveReply, sameLiveReply, sameThreadTurn, threadTurn, type ThreadTurn } from "./turn-stage";
+import { liveReply, sameLiveReply, sameThreadTurn, threadTurn, type LiveReply, type ThreadTurn } from "./turn-stage";
 
 export function useThreadTurn(threadId: string, lastMessageId?: string): ThreadTurn {
   return useStreamSelect((stream) => threadTurn(stream, threadId, lastMessageId), sameThreadTurn);
@@ -12,6 +12,14 @@ export function useThreadTurn(threadId: string, lastMessageId?: string): ThreadT
 export function useLiveReply(row: Message | null, threadId: string): Message | null {
   const reply = useStreamSelect((stream) => (row ? liveReply(stream, threadId, row.parentId ?? undefined) : null), sameLiveReply);
   return useMemo(() => (row && reply ? { ...row, text: reply.text, streamWhole: reply.whole } : null), [row, reply]);
+}
+
+const blank = (reply: LiveReply | null) => reply && !reply.text.trim();
+
+/** The live reply for a list: it changes when the reply starts and at its first word, and its bubble reads the rest. */
+export function useLiveRow(row: Message | null, threadId: string): Message | null {
+  const reply = useStreamSelect((stream) => (row ? liveReply(stream, threadId, row.parentId ?? undefined) : null), (a, b) => blank(a) === blank(b));
+  return useMemo(() => (row && reply ? { ...row, text: reply.text } : null), [row, reply]);
 }
 
 export const useTypedLines = (threadId: string) => useStreamSelect((stream) => stream.beside?.[threadId], sameTyped);

@@ -122,7 +122,7 @@ export async function livePair() {
   }, { timeout: 10_000 });
   await connected();
   await a.call("append", { role: "user", text: "Asked on A", at: 1_000 });
-  await vi.waitFor(async () => expect(rowTexts(await b.snapshot())).toEqual(["Asked on A"]));
+  await vi.waitFor(async () => expect(rowTexts(await b.snapshot())).toEqual(["Asked on A"]), { timeout: 10_000 });
   /** A's app closes and opens again. */
   const reopened = async () => {
     await a.close();

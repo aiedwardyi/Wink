@@ -6,6 +6,8 @@ import {
 } from "./task-state-fold.ts";
 import type { TaskResumePacket } from "./task-state.ts";
 import { lineWords } from "./replies.ts";
+import { isVoiceLine, type CallTag } from "../shared/live-call.ts";
+import { takenBack } from "../shared/open-question.ts";
 
 const RECOVERY_FLUSH_REASONS = ["crash", "shutdown", "stop"] as const;
 
@@ -61,6 +63,8 @@ export function shutdownStampsForClose(input: {
   /** Bots answering beside a group's named one. */
   replying?: (threadId: string) => ReadonlyArray<{ id: string }>;
   routineThreadByBotId?: Readonly<Record<string, string>>;
+  /** Answered lines whose turn has not begun. */
+  owed?: ReadonlyArray<{ threadId: string; botId: string }>;
   packetFor: (threadId: string) => { flushReason: string; goal?: string; botId?: string } | null;
 }): ShutdownStamp[] {
   const stamps: ShutdownStamp[] = [];
@@ -98,6 +102,8 @@ export function shutdownStampsForClose(input: {
     if (!group.busyBotId) continue;
     add(group.threadId, group.busyBotId, "shutdown");
   }
+
+  for (const { threadId, botId } of input.owed ?? []) add(threadId, botId, "shutdown");
 
   for (const bot of input.bots) {
     if (bot.busy) continue;
@@ -138,7 +144,7 @@ export function lastUserInstruction(
 ): { text: string; messageId: string; at: number } | null {
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]!;
-    if (message.role !== "user" || (message.kind !== undefined && message.kind !== "text") || skipIds?.has(message.id)) continue;
+    if (message.role !== "user" || (message.kind !== undefined && message.kind !== "text") || skipIds?.has(message.id) || takenBack(message)) continue;
     const text = message.text?.trim();
     if (!text) continue;
     return { text, messageId: message.id, at: message.at };
@@ -146,24 +152,30 @@ export function lastUserInstruction(
   return null;
 }
 
-/** The request no completion settled, with the lines steered into its turn.
+type RequestLine = { id: string; role: string; kind?: string; text?: string; steered?: boolean; guest?: boolean; call?: CallTag };
+
+/** The lines of the request no completion settled, those steered into its turn too.
  *  Pass the packet from before this send: recording a send moves instructionId to it. */
-export function unsettledRequest(
+export function unsettledLines(
   packet: { instructionId?: string; settledInstructionId?: string } | null | undefined,
-  messages: ReadonlyArray<{ id: string; role: string; kind?: string; text?: string; steered?: boolean; guest?: boolean }>,
+  messages: readonly RequestLine[],
   skipIds?: ReadonlySet<string>,
-): string {
+): RequestLine[] {
   // a settled packet reads no lines: a long chat's path is not copied for it
-  if (!packet?.instructionId || packet.instructionId === packet.settledInstructionId) return "";
+  if (!packet?.instructionId || packet.instructionId === packet.settledInstructionId) return [];
   const lines = messages.filter((message) =>
-    message.role === "user" && (message.kind === undefined || message.kind === "text") && message.text?.trim() && !skipIds?.has(message.id));
+    message.role === "user" && (message.kind === undefined || message.kind === "text") && message.text?.trim() && !isVoiceLine(message) && !skipIds?.has(message.id));
   const index = lines.findIndex((line) => line.id === packet.instructionId);
   // Each local send records its instruction, so a later unsteered line synced in from another device.
-  if (index < 0 || lines.slice(index + 1).some((line) => !line.steered)) return "";
+  if (index < 0 || lines.slice(index + 1).some((line) => !line.steered)) return [];
   const settled = lines.findIndex((line) => line.id === packet.settledInstructionId);
   let start = settled < 0 ? index : settled + 1;
   while (start < index && lines[start]!.steered) start++;
-  return lines.slice(start).map((line) => lineWords(line, line.text!.trim())).join(" | ");
+  return lines.slice(start);
+}
+
+export function unsettledRequest(...args: Parameters<typeof unsettledLines>): string {
+  return unsettledLines(...args).map((line) => lineWords(line, line.text!.trim())).join(" | ");
 }
 
 /** Decide whether a turn.completed belongs to the live turn or to a Stop/crash

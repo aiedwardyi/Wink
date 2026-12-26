@@ -15,7 +15,7 @@ import { useNow } from "./PlanUsageBar";
 import { ProviderBrandMark } from "./ProviderIcons";
 import "./ModelDividers.css";
 
-const ENGINE = new Map([["claudeAgent", "Claude"], ["codex", "Codex"], ["antigravityAgent", "Gemini"], ["geminiAgent", "Gemini"], ["grokAgent", "Grok"], ["museAgent", "Muse"]]);
+const ENGINE = new Map([["claudeAgent", "Claude"], ["codex", "Codex"], ["antigravityAgent", "Gemini"], ["geminiAgent", "Gemini"], ["grokAgent", "Grok"], ["museAgent", "Muse"], ["glimmerAgent", "Jennova"]]);
 
 const clockFormat = (locale: LocaleId) => new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 

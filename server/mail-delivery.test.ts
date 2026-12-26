@@ -50,7 +50,7 @@ it.each(["reply", "question", "room"].flatMap(kind => ["next message", "account 
     const mailParts = mail.mailForTurn(store, threadId, paneNoteIds);
     const scope = {
       ...mail, store, bot, threadId, roomThreadId: threadId, mailParts, roomMail: mailParts, paneNoteIds, deliveryIds: paneNoteIds,
-      paneDeliveries, lane: false, voiceRequests: new VoiceRequests(() => {}), voiceTurn, captureWorkerTurn: vi.fn(), pauseTarget: undefined, session: undefined, live: { adapter: { sendTurn: async () => ({ turnId }) } },
+      paneDeliveries, lane: false, voiceRequests: new VoiceRequests(() => {}), voiceTurn, captureWorkerTurn: vi.fn(), pauseTarget: undefined, session: undefined, live: { adapter: { capabilities: {}, sendTurn: async () => ({ turnId }) } },
       wordlessReply: { dispatched: vi.fn() }, typed: false, ownWords: false, restNote: undefined, guestTurnInput: () => ({}), roomLimit: undefined, topics: "", text: "", finishedNotice: "", roomPauseNotice: () => "",
       detailedRepliesEnabled: () => true, cfg: {}, member: undefined, vote: undefined, sharing: [], atWork: "", roomSystem: "", access: {}, webhook: false, reportTurn: false, attended: true,
       cwd: undefined, integrations: {}, memberTurnSelection: () => ({}), selection: {},

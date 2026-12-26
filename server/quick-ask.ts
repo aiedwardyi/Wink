@@ -4,12 +4,12 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { isVoiceLine } from "../shared/live-call.ts";
-import { isOpenRequest, scanQuestion } from "../shared/open-question.ts";
+import { isOpenRequest, scanQuestion, takenBack } from "../shared/open-question.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { logReplyClaims } from "./claim-check.ts";
 import { DATA_DIR } from "./config.ts";
 import { estimateContextTokens } from "./context-compaction.ts";
-import { callLinesSinceLastUserTurn } from "./live-call.ts";
+import { callLinesSinceLastUserTurn, callLinesTaken } from "./live-call.ts";
 import type { ModelSelection, ProviderInstance, RuntimeEvent } from "./contracts.ts";
 import { steerUntilTaken } from "./note-steer.ts";
 import { endsNoteWindow } from "./pane-wake.ts";
@@ -86,7 +86,7 @@ function unansweredBefore(path: Message[], ask: Message, botId: string): Message
     const row = path[index]!;
     // the bot's own reply answered what came before it; a line that started the turn is that turn's work
     if (endsNoteWindow(row) || (row.role === "bot" && row.kind === "text" && !row.quick && !isVoiceLine(row) && row.text?.trim())) break;
-    if (row.role !== "user" || row.kind !== "text" || !row.text?.trim() || row.from || row.call || row.answersCard || row.quick?.state === "asked") continue;
+    if (row.role !== "user" || row.kind !== "text" || !row.text?.trim() || row.from || row.call || row.answersCard || row.quick?.state === "asked" || takenBack(row)) continue;
     if (!replied.has(row.id) && !covering.has(row.id) && !takenByBot(row, botId)) found.push(row);
   }
   return found.reverse();
@@ -148,11 +148,13 @@ export function quickAnswersSinceLastUserTurn(messages: Message[], excludeIds: R
   return pairs.length ? [[BLOCK_HEAD, ...pairs].join("\n")] : [];
 }
 
-/** Marks the carried answers noted on the turn's first model event; a turn that ends before it leaves them for the next. */
-export function quickAnswersTaken(store: Pick<Store, "row" | "patchRow">, event: RuntimeEvent): void {
+/** Marks the carried answers noted, and the carried spoken lines taken, on the turn's first model event; a turn that ends before it leaves them for the next. */
+export function quickAnswersTaken(store: Pick<Store, "row" | "patchRow" | "botByThread">, event: RuntimeEvent): void {
   const ids = carried.get(event.threadId);
   const ended = event.type === "turn.completed" || event.type === "session.exited";
-  if (!ids || (!ended && !MODEL_EVENTS.has(event.type))) return;
+  if (!ended && !MODEL_EVENTS.has(event.type)) return;
+  callLinesTaken(store, event.threadId, event.threadId, !ended);
+  if (!ids) return;
   carried.delete(event.threadId);
   if (ended) return;
   for (const id of ids.toReversed()) {
