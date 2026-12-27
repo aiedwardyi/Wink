@@ -15,6 +15,7 @@ import { EXTENDED_REACTIONS } from "../../shared/reactions.ts";
 import { provenMemberLabel } from "../../shared/relay-protocol.ts";
 import { slotStep } from "../../shared/tool-step.ts";
 import { RateLimiter, rateKey } from "../phone-auth.ts";
+import { keepRelayPlace } from "../phone-relay/via.ts";
 import { parseSendId } from "../send-idempotency.ts";
 import { helperJobs, type RoomSeat } from "../helper-jobs.ts";
 import type { HelperStatus } from "../../shared/helper-job.ts";
@@ -26,8 +27,9 @@ import { isLessonAnswer, isOwnerAnswer, OWNER_ANSWERS, type OwnerAnswer } from "
 import { memoryFileRaw } from "../workspace.ts";
 import { answerHeld, askById, askedBy, endAsk, roomAsks, ownerAsks, revalidatePersonAsks, startHeld, type HostedGroup } from "./asks.ts";
 import { botShares, shareBot } from "./bot-sharing.ts";
-import { botRoomText, committedAs, committedRoomText, hostPortrait, lastRoomPersonLine, noticeText, personPortrait, recentRoomEntries, renameRoomPerson, roomEntriesAfter, roomEntry, RoomError, roomHostSeats, roomPeople, roomStops, ROOM_TEXT_MAX, setPersonPortrait, type RoomPerson } from "./db.ts";
+import { botRoomText, committedAs, committedRoomText, hostPortrait, lastRoomPersonLine, personPortrait, pinnedText, recentRoomEntries, renameRoomPerson, roomEntriesAfter, roomEntry, RoomError, roomHostSeats, roomPeople, roomStops, ROOM_TEXT_MAX, setPersonPortrait, type RoomPerson } from "./db.ts";
 import { hostBotPhoto } from "./bot-photos.ts";
+import { bearerOf, readJson, record } from "./door-body.ts";
 import { portraitVersion, validPortrait } from "./portrait.ts";
 import {
   anyDoorStreams,
@@ -72,6 +74,8 @@ import { holdsRoomLine } from "./mirror.ts";
 import { lineLinks, linkRoomFiles, rowLinks } from "./shared-links.ts";
 import { addTeamBot, removePersonTeamBots, removeTeamBot, teamBot, teamBots, updateTeamBotLook, updateTeamBotModel, type TeamBot } from "./team-bots.ts";
 import { hostBotModel } from "./models.ts";
+import { anyVisitorStreams, configureVisitorDoor, dropVisitorRooms, handleVisitorDoor, tellVisitors, tellVisitorsWho, visitorsHere } from "./visitor-door.ts";
+import { VISITOR_DOOR } from "../../shared/visitors.ts";
 
 const MINUTE = 60_000;
 /** A line at the limit in any script (JSON spends at most 6 bytes a unit) and its other fields. */
@@ -160,9 +164,24 @@ let door: {
   unsubscribe: () => void;
 } | null = null;
 
+const anyStreams = () => anyDoorStreams() || anyVisitorStreams();
+
 export function configureRoomDoor(deps: RoomDoorDeps | null): void {
   door?.unsubscribe();
   door = null;
+  configureVisitorDoor(deps && {
+    store: deps.store,
+    group: doorGroup,
+    taken: takenNames,
+    faces: sharedState,
+    working: (group) => roomStatus(group, []).working.map((bot) => bot.id),
+    portrait: (group, id) => teamBot(group.hosted.roomId, id)?.portrait ?? portraitOf(group, id),
+    opened: (group) => void door!.watched.set(group.id, group.hosted.roomId),
+    changed: (group) => {
+      pushRoomState(group.hosted.roomId);
+      tellHost(group.hosted.roomId);
+    },
+  });
   if (!deps) return;
   const now = () => Date.now();
   door = {
@@ -189,7 +208,7 @@ export function configureRoomDoor(deps: RoomDoorDeps | null): void {
     status: new Map(),
     unsubscribe: deps.store.onChange((change) => {
       // a question or approval opening or closing changes who waits on a person; a tool starting or ending, the step
-      if ((change.type === "message" || change.type === "message.patch") && (change.message.kind === "options" || change.message.kind === "activity" || change.message.role === "user") && anyDoorStreams()) {
+      if ((change.type === "message" || change.type === "message.patch") && (change.message.kind === "options" || change.message.kind === "activity" || change.message.role === "user") && anyStreams()) {
         const group = deps.store.groups.find((candidate) => candidate.hosted && candidate.threadId === change.threadId) as HostedGroup | undefined;
         if (group && door?.watched.has(group.id)) pushRoomStatus(group.hosted.roomId);
       }
@@ -203,8 +222,9 @@ export function configureRoomDoor(deps: RoomDoorDeps | null): void {
         return;
       }
       if (change.type === "bot") return hostBotChanged(change.botId);
+      if (change.type === "group.deleted" && change.hosted) dropVisitorRooms();
       const roomId = (change.type === "group" || change.type === "group.deleted") && door?.watched.get(change.groupId);
-      if (!roomId || !anyDoorStreams()) return;
+      if (!roomId || !anyStreams()) return;
       if (doorGroup(roomId)) {
         pushRoomStatus(roomId);
         return pushRoomState(roomId);
@@ -345,6 +365,7 @@ export function pushRoomStatus(roomId: string): void {
   const host = JSON.stringify([teamBotsWorking(roomId), status.online, ...(status.helpers ? [status.helpers] : [])]);
   door!.status.set(roomId, { sent, host, speaking: status.working.find((bot) => bot.id === group.busyBotId) });
   if (last?.sent !== sent) broadcastDoorStatus(roomId, status);
+  tellVisitorsWho(group, status.working.map((bot) => bot.id));
   // the host's own views read teammates' bots and who is on from the group frame
   if ((last?.host ?? JSON.stringify([[], []])) !== host) tellHost(roomId);
 }
@@ -373,6 +394,7 @@ function sharedState(group: HostedGroup) {
   const shared = (id: string) => (shares.has(id) ? { shared: shares.get(id)! } : {});
   const hostPhoto = hostPortrait(door!.deps.hostAvatar?.())?.v;
   const hostSeats = roomHostSeats(group.hosted.roomId);
+  const outside = visitorsHere(group.hosted.roomId);
   const pinned = group.notice && roomEntry(group.hosted.roomId, group.notice.entryId);
   const bots = group.memberIds.flatMap((id) => {
     const bot = door!.deps.store.bot(id);
@@ -387,7 +409,8 @@ function sharedState(group: HostedGroup) {
     ...(hostSeats.length ? { hostSeats } : {}),
     ...(hostPhoto ? { hostPhoto } : {}),
     ...(group.picture ? { picture: group.picture } : {}),
-    ...(group.notice ? { notice: { ...group.notice, ...(pinned ? { text: noticeText(pinned.text) } : {}) } } : {}),
+    ...(outside ? { visitors: outside } : {}),
+    ...(group.notice ? { notice: { ...group.notice, ...(pinned ? { text: pinnedText(pinned) } : {}) } } : {}),
   };
 }
 
@@ -422,6 +445,7 @@ function doorState(group: HostedGroup, person: RoomPerson, state = versionedStat
 function pushRoomState(roomId: string): void {
   const group = doorGroup(roomId);
   if (!group) return;
+  tellVisitors(group);
   const state = versionedState(group);
   const asks = JSON.stringify(ownerAsks(roomId));
   const sameAsks = asks === (door!.asks.get(roomId) ?? "[]");
@@ -523,7 +547,7 @@ function markFrames(group: HostedGroup): DoorFrame[] {
 }
 
 export function hostBotChanged(botId?: string): void {
-  if (!door || !anyDoorStreams()) return;
+  if (!door || !anyStreams()) return;
   const { store, botSyncId } = door.deps;
   for (const roomId of new Set(door.watched.values())) {
     const previous = door.versions.get(roomId)?.botSyncIds;
@@ -595,7 +619,7 @@ async function pinNotice(req: IncomingMessage, res: ServerResponse, roomId: stri
   if (typeof entryId !== "string") return send(res, 400, { error: "bad request" });
   const entry = /^[\w-]{1,64}$/.test(entryId) ? roomEntry(roomId, entryId) : null;
   if (!entry) return send(res, 404, { error: "no such message in this room" });
-  const notice = { entryId, by, at: Date.now(), text: noticeText(entry.text) };
+  const notice = { entryId, by, at: Date.now(), text: pinnedText(entry) };
   door!.deps.store.patchGroup(call.group.id, { notice });
   send(res, 200, { notice });
 }
@@ -667,11 +691,18 @@ async function personPhoto(req: IncomingMessage, res: ServerResponse, roomId: st
   send(res, 200, { ok: true });
 }
 
-/** One person's photo, the host's, or one of the host's bots'; the frame only names its version. */
+/** One person's photo, the host's, or one of the host's bots'. */
+function portraitOf(group: HostedGroup, id: string): string | null | undefined {
+  const { roomId } = group.hosted;
+  const bot = group.memberIds.includes(id) ? door!.deps.store.bot(id) : null;
+  return bot ? hostBotPhoto(bot)?.portrait : id === "host" ? hostPortrait(door!.deps.hostAvatar?.())?.portrait : roomPeople(roomId).some((each) => each.id === id) ? personPortrait(roomId, id) : null;
+}
+
+/** The frame only names a photo's version. */
 function photoOf(res: ServerResponse, roomId: string, person: RoomPerson, id: string): void {
   if (!door!.photos.take(person.id)) return send(res, 429, { error: "rate-limited" });
-  const bot = doorGroup(roomId)?.memberIds.includes(id) ? door!.deps.store.bot(id) : null;
-  const portrait = bot ? hostBotPhoto(bot)?.portrait : id === "host" ? hostPortrait(door!.deps.hostAvatar?.())?.portrait : roomPeople(roomId).some((each) => each.id === id) ? personPortrait(roomId, id) : null;
+  const group = doorGroup(roomId);
+  const portrait = group && portraitOf(group, id);
   if (!portrait) return notFound(res);
   send(res, 200, { portrait });
 }
@@ -1004,37 +1035,6 @@ async function botSend(req: IncomingMessage, res: ServerResponse, roomId: string
   }
 }
 
-type Body = { ok: true; value: unknown } | { ok: false; status: 400 | 413 };
-
-/** Counted while reading; past `max` it answers 413 and never parses. */
-function readJson(req: IncomingMessage, max: number): Promise<Body> {
-  return new Promise((resolve) => {
-    if (Number(req.headers["content-length"] ?? 0) > max) return resolve({ ok: false, status: 413 });
-    const chunks: Buffer[] = [];
-    let size = 0;
-    let done = false;
-    const finish = (body: Body) => {
-      if (done) return;
-      done = true;
-      resolve(body);
-    };
-    req.on("data", (chunk: Buffer) => {
-      if (done) return;
-      size += chunk.length;
-      if (size > max) return finish({ ok: false, status: 413 });
-      chunks.push(chunk);
-    });
-    req.on("end", () => {
-      try {
-        finish({ ok: true, value: JSON.parse(Buffer.concat(chunks).toString("utf8")) });
-      } catch {
-        finish({ ok: false, status: 400 });
-      }
-    });
-    req.on("error", () => finish({ ok: false, status: 400 }));
-  });
-}
-
 function bodyError(res: ServerResponse, status: 400 | 413): void {
   if (status === 413) send(res, 413, { error: "too large" }, { connection: "close" });
   else send(res, 400, { error: "bad request" });
@@ -1042,9 +1042,6 @@ function bodyError(res: ServerResponse, status: 400 | 413): void {
 
 /** Each peer gets its own share, so one stranger can't spend every guest's. */
 const unauthenticatedOk = (peer: string | null) => door!.unauthenticated.take(rateKey(peer)) && door!.everyone.take("door");
-
-const record = (value: unknown): Record<string, unknown> | null =>
-  value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 
 async function join(req: IncomingMessage, res: ServerResponse, relayHost: string, peer: string | null): Promise<void> {
   const { deps } = door!;
@@ -1095,13 +1092,14 @@ function mergeHostSeat(group: HostedGroup, person: RoomPerson): void {
   if (notice || (group.unread && hadOwnUnread && !otherUnread)) store.patchGroup(group.id, { ...(notice ? { notice } : {}), ...(hadOwnUnread && !otherUnread ? { unread: false } : {}) });
 }
 
-const bearerOf = (req: IncomingMessage) => /^Bearer (\S{1,256})$/.exec(req.headers.authorization ?? "")?.[1];
-
 function guestFor(req: IncomingMessage, res: ServerResponse, peer: string | null): Guest | null {
   const { badKeys } = door!;
   const bearer = bearerOf(req);
   const guest = bearer ? guestByKey(bearer, req.headers["x-wink-device"]) : null;
-  if (guest) return guest;
+  if (guest) {
+    keepRelayPlace(res);
+    return guest;
+  }
   const limited = !unauthenticatedOk(peer) || (bearer !== undefined && !badKeys.take(rateKey(peer)));
   send(res, limited ? 429 : 401, { error: limited ? "rate-limited" : "unauthorized" });
   return null;
@@ -1272,6 +1270,7 @@ export async function handleRoomDoor(req: IncomingMessage, res: ServerResponse, 
   if (!door) return notFound(res);
   const url = new URL(req.url ?? "/", "https://relay.invalid");
   const method = req.method ?? "GET";
+  if (url.pathname.startsWith(VISITOR_DOOR)) return handleVisitorDoor(req, res, url, relay.peer);
   if (url.pathname === "/room/v1/join") return method === "POST" ? join(req, res, relay.host, relay.peer) : notFound(res);
   const file = url.pathname.startsWith("/room/v1/") ? FILE_PATH.exec(url.pathname.slice("/room/v1".length)) : null;
   const route = file ?? ROUTE.exec(url.pathname);

@@ -144,6 +144,20 @@ describe("subscription store", () => {
     expect(loadPushSubscriptions(dir).map((s) => s.endpoint)).toEqual(["https://fcm.googleapis.com/fcm/send/a"]);
   });
 
+  it("keeps the newest choice when an older save arrives late, and takes one without a number as it comes", () => {
+    const save = (group: string, sent?: number) => addPushSubscription(dir, pushSubscriptionSchema.parse({ ...sub("a"), on: [group], sent }), "phone-1");
+    const on = () => loadPushSubscriptions(dir).map((s) => s.on);
+    save("newer", 20);
+    save("older", 10);
+    expect(on()).toEqual([["newer"]]);
+    save("newest", 21);
+    expect(on()).toEqual([["newest"]]);
+    save("no number");
+    expect(on()).toEqual([["no number"]]);
+    save("first number", 5);
+    expect(on()).toEqual([["first number"]]);
+  });
+
   it("accepts only browsers' push services as endpoints", () => {
     const ok = ["https://fcm.googleapis.com/fcm/send/a", "https://web.push.apple.com/Q", "https://updates.push.services.mozilla.com/wpush/v2/a", "https://wns2-par02p.notify.windows.com/w/?token=a"];
     const bad = ["https://attacker.example/x", "https://192.168.1.1/x", "http://fcm.googleapis.com/a", "https://fcm.googleapis.com:8443/a", "https://push.apple.com.attacker.example/a", "https://evilpush.apple.com.x/a", "not a url"];

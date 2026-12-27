@@ -58,6 +58,7 @@ function setup(token: Posted = { status: 200, data: { callId: "c-0123456789ab", 
   const rejects: Array<(stopped?: boolean) => void> = [];
   const audio = fakeAudio();
   const gate: SpeechGate = { push: vi.fn(), close: vi.fn(), onSpeech: () => {} };
+  const net = { up: true };
   let minted = token;
   let clock = 1_000;
   const call = new SameBotCall({
@@ -66,10 +67,10 @@ function setup(token: Posted = { status: 200, data: { callId: "c-0123456789ab", 
     audio,
     gate,
     now: () => clock,
-    post: async (path, body) => { posts.push({ path, body }); return path.endsWith("/call/token") ? minted : { status: 200, data: {} }; },
+    post: async (path, body) => { if (!net.up) throw new TypeError("offline"); posts.push({ path, body }); return path.endsWith("/call/token") ? minted : { status: 200, data: {} }; },
     send: (text, sendId, onError) => { sent.push(text); ids.push(sendId); rejects.push(onError); },
   });
-  return { call, audio, gate, posts, sent, ids, rejects, engines, mint: (next: Posted) => { minted = next; }, engine: () => engines.at(-1)!, tick: (ms: number) => { clock += ms; } };
+  return { call, audio, gate, net, posts, sent, ids, rejects, engines, mint: (next: Posted) => { minted = next; }, engine: () => engines.at(-1)!, tick: (ms: number) => { clock += ms; } };
 }
 
 async function started() {
@@ -987,5 +988,37 @@ it("its own voice transcribed after the read ended is still its own, and what he
     expect(s.engine().closed).toBe(true);
     expect(s.call.state().status).toBe("ended");
     expect(s.posts.some((post) => post.path.endsWith("/call/end"))).toBe(true);
+  });
+
+  it.each(["while the server opens it", "before the voice is ready"])("ends on the server when hung up %s", async (when) => {
+    const s = setup();
+    const starting = s.call.start();
+    if (when.startsWith("before")) await starting;
+    s.call.end();
+    await starting;
+    expect(s.posts.filter((post) => post.path.endsWith("/call/end")).map((post) => post.body.callId)).toEqual(["c-0123456789ab"]);
+  });
+
+  it.each(["the page goes away", "the network is back after a hang-up without one"])("ends on the server once %s", async (when) => {
+    const page = new EventTarget();
+    vi.stubGlobal("addEventListener", page.addEventListener.bind(page));
+    vi.stubGlobal("removeEventListener", page.removeEventListener.bind(page));
+    const s = await started();
+    const ends = () => s.posts.filter((post) => post.path.endsWith("/call/end")).length;
+    if (when.startsWith("the network")) {
+      s.net.up = false;
+      s.call.end();
+      await Promise.resolve();
+      expect(ends()).toBe(0);
+      s.net.up = true;
+    }
+    for (const event of ["pagehide", "online", "pagehide", "online"]) {
+      page.dispatchEvent(new Event(event));
+      await Promise.resolve();
+    }
+    expect(s.call.state().status).toBe("ended");
+    expect(ends()).toBe(1);
+    expect(s.posts.at(-1)!.body.hungUp).toBe(when.startsWith("the network"));
+    vi.unstubAllGlobals();
   });
 });

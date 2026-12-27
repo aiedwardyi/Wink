@@ -1,5 +1,7 @@
 import { readFileSync } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname, join } from "node:path";
+import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
@@ -15,6 +17,11 @@ import {
   reactionTone,
   reactorName,
 } from "../shared/reactions.ts";
+import { createInternalRoutes } from "./internal-routes.ts";
+import { requeueDroppedCall } from "./quick-ask.ts";
+import { undelivered } from "./replies.ts";
+import { cancelSteeredMessage } from "./steer-queue.ts";
+import { Store } from "./store.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const indexSource = readFileSync(join(here, "index.ts"), "utf8").replace(/\r\n/g, "\n");
@@ -269,7 +276,7 @@ describe("reaction plumbing", () => {
   });
 
   it("leaves reactions to the next turn on an engine that cannot report a steer consumed", () => {
-    expect(botChatSource).toContain("consumable ? composeUserTurnPrompt(input, turnOpts) : promptWithReply(input, replyTo, turnOpts.userName),");
+    expect(botChatSource).toContain("consumable ? composeUserTurnPrompt(line, turnOpts) : promptWithReply(line, replyTo, turnOpts.userName);");
     expect(botChatSource).toContain("const reactions = consumable ? userTurnReactionKeys(turnOpts) : [];");
   });
 
@@ -309,14 +316,14 @@ describe("bot self-reactions", () => {
     const deps = {
       deps: { answeredLine: () => room?.answered }, // becomes the `deps` param of the eval'd route function
       readBody: async () => ({ fromBotId: "bot-1", fromThreadId: "thread-1", emoji }),
-      req: {}, res: {}, EXTENDED_REACTIONS,
+      req: {}, res: {}, EXTENDED_REACTIONS, undelivered,
       json: (_res: unknown, status: number, body: unknown) => ({ status, body }),
       connectorThread: () => true,
       store: {
         bot: () => ({ id: "bot-1" }),
-        activePath: () => room
+        findLastOnPath: (_thread: string, match: (row: object) => boolean) => (room
           ? [...room.lines.map((id) => ({ id, role: "user", kind: "text" })), { id: "bot-line", role: "bot", kind: "text" }]
-          : [{ id: "user-1", role: "user", kind: "text", reactions }],
+          : [{ id: "user-1", role: "user", kind: "text", reactions }]).findLast(match),
         toggleReaction: (_thread: string, id: string) => { toggled = true; reacted = id; return {}; },
       },
     };
@@ -346,6 +353,29 @@ describe("bot self-reactions", () => {
     const lines = ["peter-line", "eddie-line"];
     expect(await react("👍", [], { lines })).toMatchObject({ reacted: "eddie-line" });
     expect(await react("👍", [], { lines, answered: "deleted-line" })).toMatchObject({ reacted: "eddie-line" });
+  });
+
+  it("skips a line the bot has not read: one that waits and one taken back", async () => {
+    const store = new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));
+    const { id, threadId } = store.createBot({}, { seedMessages: false });
+    const say = (text: string, extra: object = {}) => store.appendMessage(threadId, { role: "user", kind: "text", text, ...extra });
+    const routes = createInternalRoutes({ store, connectorThread: () => ({}), answeredLine: () => undefined } as unknown as Parameters<typeof createInternalRoutes>[0]);
+    const marked = async () => {
+      const req = Readable.from([JSON.stringify({ fromBotId: id, fromThreadId: threadId, emoji: "👍" })]) as unknown as IncomingMessage;
+      await routes.react(req, { writeHead: () => {}, setHeader: () => {}, getHeader: () => undefined, end: () => {} } as unknown as ServerResponse);
+      const rows = store.activePath(threadId).filter((row) => row.reactions?.length);
+      for (const row of rows) store.toggleReaction(threadId, row.id, "👍", id);
+      return rows.map((row) => row.text);
+    };
+    say("I won!");
+    // the running turn dropped the line, so it waits for the next one
+    const late = say("Wrong chat", { steered: true });
+    requeueDroppedCall(store, id, threadId, late, () => {}, "Wrong chat");
+    expect(await marked()).toEqual(["I won!"]);
+    expect(cancelSteeredMessage(id, store.row(threadId, late.id)!.queueId!, store).cancelled).toBe(true);
+    expect(await marked()).toEqual(["I won!"]);
+    say("And I leave today");
+    expect(await marked()).toEqual(["And I leave today"]);
   });
 
   it("lets the react tool submit a retired emoji for removal", () => {
@@ -379,7 +409,7 @@ describe("bot self-reactions", () => {
   it("reacts to the calling bot's own latest user message, never an arbitrary thread", () => {
     expect(indexSource).toContain('path === "/api/internal/react"');
     expect(internalSource).toContain("connectorThread(from.id, fromThreadId)");
-    expect(internalSource).toContain("store.activePath(fromThreadId).filter");
+    expect(internalSource).toContain("store.findLastOnPath(fromThreadId, ");
     expect(internalSource).toContain("store.toggleReaction(fromThreadId, target.id, emoji, fromBotId)");
   });
 

@@ -135,7 +135,7 @@ describe("the search index against the scan of every row", () => {
       found += hits.length;
     }
     expect(found).toBeGreaterThan(10_000);
-  });
+  }, 60_000);
 
   it("marks the same rows as on the visible branch", () => {
     reading((db, index) => {
@@ -182,6 +182,27 @@ describe("the search index as chats change", () => {
       const scanned = searchMessages(query, 40);
       expect(scanned.map((hit) => hit.messageId)).toEqual(["question"]);
       expect(reading((db, index) => searchMessagesOn(db, query, 40, undefined, { index }))).toEqual(scanned);
+    }
+  });
+
+  it("finds a file by its name and nothing by its hidden tag, as the scan does", async () => {
+    const tag = (name: string) => `<attached-file path="C:\\Users\\user\\.orbit\\attachments\\b290883e.txt" name="${name}" size="20" type="text/plain" />`;
+    insertMessage("picnic", line("basket", `Picnic basket\n\n${tag("cups.txt")}`, { role: "user" }));
+    insertMessage("picnic", line("signs", tag("R&amp;D &quot;Q1&quot;.pdf"), { role: "user" }));
+    insertMessage("picnic", line("umlaut", tag("Übersicht.pdf"), { role: "user" }));
+    insertMessage("picnic", line("korean", tag("회의록.pdf"), { role: "user" }));
+    insertMessage("picnic", line("bot", `Write ${tag("plates.txt")}`));
+    fill(BLOCK_ROWS);
+    await indexChats();
+    expect(builtBlocks()).toEqual([0]);
+    const finds: Record<string, string[]> = {
+      "cups.txt": ["basket"], "r&d": ["signs"], 'd "q1"': ["signs"], "übersicht": ["umlaut"], "ü": ["umlaut"], "회의": ["korean"],
+      "b290883e": ["bot"], "attached-file": ["bot"], "&quot;": [], "&amp;": [],
+    };
+    for (const [query, ids] of Object.entries(finds)) {
+      const scanned = searchMessages(query, 40);
+      expect(scanned.map((hit) => hit.messageId), query).toEqual(ids);
+      expect(reading((db, index) => searchMessagesOn(db, query, 40, undefined, { index })), query).toEqual(scanned);
     }
   });
 

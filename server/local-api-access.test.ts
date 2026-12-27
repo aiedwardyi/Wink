@@ -62,6 +62,7 @@ beforeAll(async () => {
   writeFileSync(join(home, "case", "brief.pdf"), "brief");
   mkdirSync(join(home, "ui/assets"), { recursive: true });
   writeFileSync(join(home, "ui/index.html"), "<h1>Public shell</h1>");
+  writeFileSync(join(home, "ui/guest.html"), "<h1>Guests</h1>");
   writeFileSync(join(home, "ui/assets/app.css"), "body { color: black; }");
   writeFileSync(join(home, "data/config.json"), JSON.stringify({
     instances: { ghost: { driver: "not-a-real-driver", displayName: "Ghost" } },
@@ -115,6 +116,10 @@ describe("local API access", () => {
     const response = await fetch(`${base}${path}`);
     expect(response.status).toBe(200);
     expect(await response.text()).not.toContain(token);
+  });
+
+  it.each(["/guest.html", "/Guest.html", "/.../guest.html"])("never gives the guests' page without its policy: %s", async (path) => {
+    expect(await (await fetch(`${base}${path}`)).text()).toBe("<h1>Public shell</h1>");
   });
 
   it("protects attachment upload and image reads", async () => {

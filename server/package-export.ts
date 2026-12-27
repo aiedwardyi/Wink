@@ -98,9 +98,9 @@ export function createBotPackageExport(input: {
       agent,
       prompt: routine.prompt,
       runOn: routine.runOn,
-      schedule: routine.schedule.type !== "daily"
-        ? { ...routine.schedule }
-        : { type: "daily", time: routine.schedule.time, weekdays: [...routine.schedule.weekdays] },
+      schedule: "weekdays" in routine.schedule
+        ? { ...routine.schedule, weekdays: [...routine.schedule.weekdays] }
+        : { ...routine.schedule },
       durationMinutes: routine.durationMinutes,
       enabledAfterInstall: false as const,
     }];
@@ -127,7 +127,7 @@ export function createBotPackageExport(input: {
     release: "1.0.0",
     name: input.name,
     tagline: `A portable Wink setup with ${bots.length} ${bots.length === 1 ? "bot" : "bots"}.`,
-    summary: "Exported from Wink. Review the roles, rooms, playbooks, connector requirements, and paused routines before sharing or publishing.",
+    summary: "Exported from Wink. Review the roles, rooms, playbooks, connector requirements, and paused alarms before sharing or publishing.",
     category: "Community",
     author: { name: input.authorName?.trim() || "Wink user" },
     license: "Unspecified",

@@ -51,4 +51,31 @@ describe("Join", () => {
     expect(fetch).not.toHaveBeenCalled();
     await act(async () => root.unmount());
   });
+
+  it.each([
+    ["민@수", "accounts.name.invalidCharacter"],
+    ["가".repeat(37), "groupWizard.nameTooLong"],
+  ] as const)("never saves another name than the one typed (%s)", async (typed, sentence) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({}));
+    vi.stubGlobal("fetch", fetch);
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(TeamRoomMenuItems, { onPick: () => {} }), createElement(TeamRoomDialogs))));
+    await act(async () => [...document.querySelectorAll("button")].find((button) => button.textContent?.includes(t("teamRoom.joinMenu")))!.click());
+    const name = document.querySelector<HTMLInputElement>("[data-join-name]")!;
+    const write = (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, value);
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await write(typed);
+    const paste = Object.assign(new Event("paste", { bubbles: true, cancelable: true }), { clipboardData: { getData: () => "ABCD2345" } });
+    await act(async () => void document.querySelector("[data-join-boxes] input")!.dispatchEvent(paste));
+    expect(fetch).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe(t(sentence, { max: 36 }));
+    expect(name.value).toBe(typed);
+    await write("민수");
+    await key(name, "Enter");
+    expect(fetch.mock.calls[0]).toEqual(["/api/config", expect.objectContaining({ method: "PUT", body: JSON.stringify({ profile: { name: "민수" } }) })]);
+    await act(async () => root.unmount());
+  });
 });

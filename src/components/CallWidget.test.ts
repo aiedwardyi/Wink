@@ -288,10 +288,27 @@ describe("call follows you", () => {
     expect(widget()!.querySelector("[role=alert]")?.textContent).toBe("Call failed: The call dropped. Not sent: Fix the login bug. (call ended)");
   });
 
-  it("a server error that ends in a period gets no second one", () => {
+  it("a reason that ends in a period gets no second one", () => {
     const notice = { kind: "notSent" as const, text: "Fix the login bug.", why: "call ended" };
-    expect(failedText({ error: "Could not reach Google: fetch failed.", notice }, "en")).toBe("Call failed: Could not reach Google: fetch failed. Not sent: Fix the login bug. (call ended)");
+    expect(failedText({ error: "Could not reach Google: fetch failed", notice }, "en")).toBe("Call failed: Couldn't reach Google. Check your internet and try again. Not sent: Fix the login bug. (call ended)");
     expect(failedText({ error: "The call dropped." }, "en")).toBe("Call failed: The call dropped");
+  });
+
+  it.each([
+    ["Could not reach Google: fetch failed", ": Couldn't reach Google. Check your internet and try again", ": Google에 연결하지 못했어요. 인터넷을 확인한 뒤 다시 해 보세요"],
+    ["Google refused the call token (400 INVALID_ARGUMENT): Request contains an invalid argument.", ": Google couldn't use these call settings", ": Google에서 이 통화 설정을 사용할 수 없어요"],
+    ...["INVALID_ARGUMENT: provider configuration invalid", "call failed (500)", "AbortError: Timeout starting audio source", "Error: mic failed", "invalid room", ""].map((unknown) =>
+      [unknown, ": Wink couldn't finish that. Try again", ": Wink가 작업을 마치지 못했어요. 다시 시도해 주세요"]),
+    ["The call dropped", ": The call dropped", ": 중간에 연결이 끊겼어요"],
+    ["The call is no longer available.", ": The call is no longer available", ": 이 통화는 더 이상 사용할 수 없어요"],
+    ["The call went on elsewhere.", ": The call went on elsewhere", ": 다른 곳에서 통화가 이어졌어요"],
+    ["Voice calls unavailable.", ": Voice calls unavailable", ": 음성 통화를 사용할 수 없어요"],
+    ["no such bot", ": That bot isn't here anymore. It may have been deleted or moved", ": 그 봇은 이제 없어요. 삭제되거나 옮겨졌을 수 있어요"],
+    ["OpenAI ended the call.", ": OpenAI ended the call", ": OpenAI가 통화를 끝냈어요"],
+    ["OpenAI 음성 연결을 확인해 주세요.", ": Check the OpenAI voice connection", ": OpenAI 음성 연결을 확인해 주세요"],
+  ])("says why a call failed in the app's language, never in a service's words: %s", (error, english, korean) => {
+    expect(failedText({ error }, "en")).toBe(`Call failed${english}`);
+    expect(failedText({ error }, "ko")).toBe(`통화 실패${korean}`);
   });
 
   it("opens the call's chat from the widget and hangs up from it", async () => {

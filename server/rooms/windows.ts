@@ -1,4 +1,5 @@
 // What a team room's bot reads: committed log entries only, newest last.
+import { fromMember } from "../../shared/room-routing.ts";
 import type { RoomEntry } from "./db.ts";
 
 export const WINDOW_ENTRIES = 30;
@@ -24,7 +25,7 @@ export function wordsWindow(entries: readonly RoomEntry[]): RoomEntry[] {
  * them. An answer whose ask is not in `entries` is dropped. */
 export function workWindow(entries: readonly RoomEntry[]): RoomEntry[] {
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
-  const member = (entry: RoomEntry | undefined) => entry?.author.kind === "host" || entry?.author.kind === "person";
+  const member = (entry: RoomEntry | undefined) => entry !== undefined && fromMember(entry.author);
   return newest(entries.filter((entry) => entry.author.kind === "bot"
     ? entry.clean === true && entry.replyToId !== undefined && member(byId.get(entry.replyToId))
     : member(entry)));

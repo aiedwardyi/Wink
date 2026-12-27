@@ -7,11 +7,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { GroupListItem } from "@/components/SidebarConversations";
 import { pinnedQuestion } from "@/lib/open-question";
 import { descriptionSaveStatus } from "./description-save-status";
-import { StoreProvider, useStore, type Action, type AppState, type Message } from "./store";
+import { StoreProvider, useStore, type Action, type AppState, type Group, type Message } from "./store";
 
 type LiveFrame =
   | { kind: "hello"; resumed: false; cursor: string }
   | { kind: "bots.order"; botIds: string[] }
+  | { kind: "group"; group: Partial<Group> & { id: string } }
   | { kind: "group.deleted"; groupId: string };
 
 class FakeEventSource {
@@ -95,6 +96,7 @@ async function mountGroupPatchStore(messages: Message[] = [], hasMore = false) {
     if (path === "/api/groups/g1" && init.method === "PATCH") {
       return new Promise<Response>((resolve) => answers.push(resolve));
     }
+    if (path === "/api/groups/g1" && init.method === "DELETE") return new Response("{}", { status: 200 });
     return respond(404, { error: "not in this test" });
   }));
   vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -111,6 +113,7 @@ async function mountGroupPatchStore(messages: Message[] = [], hasMore = false) {
     current: () => store!,
     dispatch: (action: Action) => act(async () => store!.dispatch(action)),
     answerPatch: (index: number, response: Response) => answers[index]!(response),
+    sent: () => vi.mocked(fetch).mock.calls.filter(([path, init]) => path === "/api/groups/g1" && init?.method === "PATCH").map(([, init]) => JSON.parse(String(init!.body))),
     unmount: () => act(async () => root.unmount()),
   };
 }
@@ -322,6 +325,71 @@ describe("group patches", () => {
       store.answerRefetch(0, new Response(JSON.stringify({ bots: [{ ...bot("a"), threadId: "next" }], groups: [] }), { status: 200 }));
       await vi.waitFor(() => expect(store.bot("a").name).toBe("a"));
       expect(store.bot("a").messages.map((message) => message.id)).toEqual(["m1"]);
+    } finally {
+      await store.unmount();
+    }
+  });
+  it.each<[string, Action[], Partial<Group>]>([
+    ["the last instruction stands", [
+      { type: "patchGroup", groupId: "g1", patch: { bulletin: "Share the draft." } },
+      { type: "patchGroup", groupId: "g1", patch: { bulletin: "Keep it private." } },
+    ], { bulletin: "Keep it private." }],
+    ["a bot taken out stays out", [
+      { type: "patchGroup", groupId: "g1", patch: { memberIds: ["w", "c"] } },
+      { type: "removeGroupBot", groupId: "g1", botId: "c" },
+    ], { memberIds: ["w"] }],
+  ])("%s when the first of two quick changes is the slower one", async (_what, changes, last) => {
+    const store = await mountGroupPatchStore();
+    try {
+      const pc = { id: "g1", bulletin: "", memberIds: ["w"] };
+      await store.dispatch({ type: "groupPatched", group: { ...pc } });
+      for (const change of changes) await store.dispatch(change);
+      const landed = new Set<number>();
+      while (landed.size < changes.length) {
+        // of the requests on their way, the newest reaches the PC first
+        const at = await vi.waitFor(() => {
+          const open = store.sent().findLastIndex((_, index) => !landed.has(index));
+          expect(open).toBeGreaterThan(-1);
+          return open;
+        });
+        landed.add(at);
+        const { removeMemberId, ...patch } = store.sent()[at];
+        Object.assign(pc, patch, removeMemberId && { memberIds: pc.memberIds.filter((id) => id !== removeMemberId) });
+        await act(async () => FakeEventSource.current!.send({ kind: "group", group: { ...pc } }));
+        expect.soft(store.current().state.groups[0]).toMatchObject(last);
+        store.answerPatch(at, new Response(JSON.stringify({ group: pc }), { status: 200 }));
+      }
+      expect(pc).toMatchObject(last);
+      await act(async () => {});
+      expect(store.current().state.groups[0]).toMatchObject(last);
+    } finally {
+      await store.unmount();
+    }
+  });
+  it("takes back a refused change, says so and sends the next one", async () => {
+    const store = await mountGroupPatchStore();
+    try {
+      await store.dispatch({ type: "patchGroup", groupId: "g1", patch: { name: "refused" } });
+      await store.dispatch({ type: "patchGroup", groupId: "g1", patch: { bulletin: "Cite sources." } });
+      store.answerPatch(0, respond(409, { error: "conflict" }));
+      await vi.waitFor(() => expect(store.current().state.error).toEqual(expect.any(String)));
+      expect(store.current().state.groups[0]).toMatchObject({ name: "before", bulletin: "Cite sources." });
+      expect(store.sent()).toEqual([{ name: "refused" }, { bulletin: "Cite sources." }]);
+    } finally {
+      await store.unmount();
+    }
+  });
+  it("drops the changes still on their way once the person deletes the group", async () => {
+    const store = await mountGroupPatchStore();
+    try {
+      await store.dispatch({ type: "patchGroup", groupId: "g1", patch: { name: "first" } });
+      await store.dispatch({ type: "patchGroup", groupId: "g1", patch: { bulletin: "Cite sources." } });
+      await store.dispatch({ type: "deleteGroup", groupId: "g1" });
+      await vi.waitFor(() => expect(store.current().state.groups).toEqual([]));
+      store.answerPatch(0, new Response(JSON.stringify({ group: { id: "g1", threadId: "g1-thread", name: "first", memberIds: [] } }), { status: 200 }));
+      await settle();
+      expect.soft(store.sent()).toEqual([{ name: "first" }]);
+      expect(store.current().state.groups).toEqual([]);
     } finally {
       await store.unmount();
     }

@@ -59,7 +59,7 @@ export function optionTypes(event: Pick<KeyboardEvent, "altKey" | "ctrlKey" | "m
   const key = `${event.shiftKey ? "Shift+" : ""}${event.code.replace(/^(Key|Digit)/, "")}`;
   if (/^[a-z0-9\s]$/i.test(event.key) || US_OPTION.get(key)?.includes(event.key)) return false;
   const active = document.activeElement;
-  return active instanceof HTMLElement && ((active.matches(TEXT_FIELD) && !active.matches("select")) || active.isContentEditable);
+  return active instanceof HTMLElement && (active.matches(TEXT_FIELD) || active.isContentEditable);
 }
 
 /** Bot rows in sidebar order: Ctrl+1 opens the first. */

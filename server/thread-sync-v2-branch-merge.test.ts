@@ -12,9 +12,9 @@ import { estimateContextTokens, prepareModelContext } from "./context-compaction
 import { handFoldedMail, mailForTurn } from "./mail.ts";
 import { recoverHandedMail } from "./mail-index.ts";
 import { Store, type Message } from "./store.ts";
-import { bootRowsNow, testBootReads } from "./testing/boot-rows.ts";
+import { bootRowsNow } from "./testing/boot-rows.ts";
 import { createThreadSyncV2Store } from "./thread-sync-v2-store.ts";
-import { CONFLICT_NOTICE, CONFLICT_NOTICE_V2 } from "./thread-sync.ts";
+import { CONFLICT_NOTICE, CONFLICT_NOTICE_V2 } from "../shared/sync-notice.ts";
 import { FakeDrive } from "./testing/fake-drive.ts";
 import { removeTestData, testHome } from "./testing/test-home.ts";
 import type { Snapshot, TestArgs, TestResult } from "./testing/thread-sync-v2-pc.ts";
@@ -232,7 +232,7 @@ it("does not redeliver a peer reply after only the receiving PC restarts during 
   const sync = createThreadSyncV2Store({
     store: b, dataDir: DATA_DIR, deviceId: "b", folder: () => folder, enabled: () => true,
     target: t => t === threadId ? target : null, bots: () => [target], running: () => false,
-    project: m => m, imported: () => {}, maintenance: () => {}, bootReads: testBootReads(DATA_DIR),
+    project: m => m, imported: () => {}, maintenance: () => {},
   })!;
   let closed = false;
   try {

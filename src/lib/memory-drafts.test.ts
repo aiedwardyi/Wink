@@ -19,7 +19,7 @@ it.each(["network", "gateway", "limit"])("uses plain words when autosave hits %s
   const drafts = await tab();
   const failed = vi.fn();
   drafts.watchMemory("error", { saved: vi.fn(), conflict: vi.fn(), failed });
-  drafts.openMemory("error", { text: "old", revision: "r0" });
+  drafts.openMemory("error", { text: "old", revision: "r0" }, 1);
   drafts.editMemory("error", "new");
   vi.stubGlobal("fetch", failure === "network"
     ? vi.fn().mockRejectedValue(new TypeError("Load failed"))
@@ -43,8 +43,8 @@ it("keeps another tab's stored draft when this tab's save lands", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const a = await tab();
   const b = await tab();
-  a.openMemory("two-tabs", { text: "base", revision: "r0" });
-  b.openMemory("two-tabs", { text: "base", revision: "r0" });
+  a.openMemory("two-tabs", { text: "base", revision: "r0" }, 1);
+  b.openMemory("two-tabs", { text: "base", revision: "r0" }, 1);
   let finish: (response: Response) => void = () => undefined;
   vi.stubGlobal("fetch", () => new Promise<Response>((resolve) => (finish = resolve)));
   a.editMemory("two-tabs", "tab A text");
@@ -63,7 +63,7 @@ it("does not clear a draft or stall the next edit on a 200 save with an empty bo
   const failed = vi.fn();
   const conflict = vi.fn();
   drafts.watchMemory("empty-receipt", { saved, failed, conflict });
-  drafts.openMemory("empty-receipt", { text: "v0", revision: "r0" });
+  drafts.openMemory("empty-receipt", { text: "v0", revision: "r0" }, 1);
 
   // 1) Empty 200 body + failed reconcile read: keep draft & revision so next edit still flushes
   const requests: { method: string; body?: string }[] = [];

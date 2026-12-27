@@ -1,10 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { pictureArrivals, publishThreadPictures, publishUnsyncedPictures, pruneSyncedPictures, pullSyncedPicture, PICTURE_MAX_BYTES, PICTURE_MAX_AGE_MS, PICTURES_DIR } from "./picture-sync.ts";
+import { composeMessage, type FileAttachment } from "../src/lib/composer-attachments.ts";
+import { dropPendingThreadPictures, hasThreadPictures, pictureArrivals, publishThreadPictures, publishUnsyncedPictures, pruneSyncedPictures, pullSyncedPicture, PICTURE_MAX_BYTES, PICTURE_MAX_AGE_MS, PICTURES_DIR } from "./picture-sync.ts";
+import type { Message } from "./store.ts";
 import { loadThreadSyncLedger, saveThreadSyncLedger, uploadThread, type LocalThread, type ThreadSyncHost } from "./thread-sync.ts";
 
 const roots: string[] = [];
@@ -38,7 +40,6 @@ function hostFor(dataDir: string, folder: string, threads: Map<string, LocalThre
       });
     },
     remove: (_botId, threadId) => void threads.delete(threadId),
-    conflicted: () => {},
     now: () => 1_700_000_000_500,
   };
   return host;
@@ -267,6 +268,7 @@ describe("picture sync", () => {
     let reads = 0;
     const pass = () => publishUnsyncedPictures({
       rowFor: () => undefined,
+      sentFiles: async () => [], syncs: () => true,
       folder,
       dataDir,
       now,
@@ -312,6 +314,7 @@ describe("picture sync", () => {
       threadIds: ["t1"],
       messagesFor: () => messages,
       rowFor: () => messages[0],
+      sentFiles: async () => [], syncs: () => true,
     };
     publishUnsyncedPictures(input);
     let blocked = true;
@@ -338,7 +341,7 @@ describe("picture sync", () => {
     writeFileSync(join(attachments, name), bytes);
     const now = 1_700_000_000_500;
     const row = { id: "m1", image: name, at: now };
-    const input = { folder, dataDir, now, threadIds: ["t1"], messagesFor: () => [], rowFor: () => row };
+    const input = { folder, dataDir, now, threadIds: ["t1"], messagesFor: () => [], rowFor: () => row, sentFiles: async () => [], syncs: () => true };
     publishUnsyncedPictures(input);
     writeFileSync(join(folder, PICTURES_DIR), "blocked");
     publishThreadPictures({ folder, dataDir, threadId: "t1", now, messages: [row] });
@@ -376,7 +379,7 @@ describe("picture sync", () => {
     ];
     mkdirSync(attachments);
     for (const row of rows) writeFileSync(join(attachments, row.image), "pixels");
-    const input = { folder, dataDir, now, threadIds: ["t1"], messagesFor: () => rows, rowFor: (_: string, id: string) => rows.find((row) => row.id === id) };
+    const input = { folder, dataDir, now, threadIds: ["t1"], messagesFor: () => rows, rowFor: (_: string, id: string) => rows.find((row) => row.id === id), sentFiles: async () => [], syncs: () => true };
     writeFileSync(mirror, "blocked");
     publishUnsyncedPictures(input);
     expect(Object.keys(JSON.parse(readFileSync(ledger, "utf8")).pending)).toHaveLength(3);
@@ -408,6 +411,7 @@ describe("picture sync", () => {
       threadIds: ["t1"],
       messagesFor: () => [{ image: name, at: 1_700_000_000_000 }],
       rowFor: () => undefined,
+      sentFiles: async () => [], syncs: () => true,
     });
     let published = true;
     try {
@@ -486,7 +490,7 @@ describe("picture sync", () => {
     }
   });
 
-  it("never copies an attached-file tag, even one named like a picture", () => {
+  it("never copies an attached file from outside the attachments folder, even one named like a picture", () => {
     const folder = temp("pic-bigfile-");
     const dataDir = temp("pic-bigfile-a-");
     mkdirSync(join(dataDir, "attachments"), { recursive: true });
@@ -499,7 +503,7 @@ describe("picture sync", () => {
       folder,
       dataDir,
       now: 1_700_000_000_000,
-      messages: [{ text: `<attached-file path="${path}" name="big.jpg" size="14" type="image/jpeg" />`, at: 1_700_000_000_000 }],
+      messages: [{ role: "user", kind: "text", text: `<attached-file path="${path}" name="big.jpg" size="14" type="image/jpeg" />`, at: 1_700_000_000_000 }],
     });
     let published = true;
     try {
@@ -508,5 +512,184 @@ describe("picture sync", () => {
       published = false;
     }
     expect(published).toBe(false);
+  });
+});
+
+describe("a picture sent to a bot that opens it as a file", () => {
+  const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  const NAME = "55555555-5555-4555-8555-555555555555.png";
+  const now = 1_700_000_000_000;
+
+  function pc(bytes = PNG) {
+    const [folder, dataDir, second] = [temp("pic-file-"), temp("pic-file-a-"), join(temp("pic-file-b-"), "attachments")];
+    const saved = join(dataDir, "attachments", NAME);
+    mkdirSync(join(dataDir, "attachments"));
+    writeFileSync(saved, bytes);
+    return { folder, dataDir, saved, onSecondPc: () => pullSyncedPicture(folder, second, NAME) };
+  }
+
+  const line = (file: Partial<FileAttachment>, more: Partial<Message> = {}): Message => ({
+    id: "m1", role: "user", kind: "text", at: now, ...more,
+    text: composeMessage("look", [{ kind: "file", id: "f1", path: "C:\\Users\\me\\Pictures\\cat.png", name: "cat.png", size: PNG.length, type: "image/png", ...file }]),
+  });
+
+  it.each(["path", "copy"] as const)("reaches the second PC by the saved file its %s names", (by) => {
+    const { folder, dataDir, saved, onSecondPc } = pc();
+    const message = line({ [by]: saved });
+    expect(hasThreadPictures(message)).toBe(true);
+    publishThreadPictures({ folder, dataDir, threadId: "t1", messages: [message], now });
+    expect(onSecondPc()).toBe(true);
+  });
+
+  it.each<[string, Partial<Message>]>([
+    ["a bot", { role: "bot" }],
+    ["another bot", { from: { botId: "b2", name: "Scout", color: "blue" } }],
+    ["a webhook", { webhook: true } as Partial<Message>],
+    ["a teammate", { author: { kind: "person", id: "p1", name: "Mina" } }],
+  ])("stays on its PC when %s wrote the line", (_who, more) => {
+    const { folder, dataDir, saved, onSecondPc } = pc();
+    publishThreadPictures({ folder, dataDir, threadId: "t1", messages: [line({ path: saved }, more)], now });
+    expect(onSecondPc()).toBe(false);
+  });
+
+  it("stays on its PC when the saved file is no picture", () => {
+    const { folder, dataDir, saved, onSecondPc } = pc(Buffer.from("%PDF-1.4 named like one"));
+    publishThreadPictures({ folder, dataDir, threadId: "t1", messages: [line({ path: saved })], now });
+    expect(onSecondPc()).toBe(false);
+  });
+
+  it("is looked for once more in a chat an older version went through, without reading the whole chat", async () => {
+    const { folder, dataDir, saved, onSecondPc } = pc();
+    const messagesFor = vi.fn(() => []);
+    const sentFiles = vi.fn(async () => ["m1"]);
+    const pass = () => publishUnsyncedPictures({ folder, dataDir, now, threadIds: ["t1"], messagesFor, rowFor: () => line({ path: saved }), sentFiles, syncs: () => true });
+    const ledger = join(dataDir, "picture-sync.json");
+    const olderKey = (key: string) => key.replace(":files:", ":");
+    await pass();
+    const first = JSON.parse(readFileSync(ledger, "utf8"));
+    writeFileSync(ledger, JSON.stringify({ ...first, scanned: first.scanned.map(olderKey) }));
+    await pass();
+    await pass();
+    expect(sentFiles.mock.calls).toEqual([["t1", now - PICTURE_MAX_AGE_MS]]);
+    expect(onSecondPc()).toBe(true);
+    // an older version ran in between and noted the chat its own way
+    writeFileSync(ledger, JSON.stringify({ ...first, scanned: [...first.scanned, ...first.scanned.map(olderKey)] }));
+    await pass();
+    await pass();
+    expect(sentFiles).toHaveBeenCalledTimes(2);
+    expect(messagesFor).toHaveBeenCalledOnce();
+  });
+
+  /** A chat with a line for each picture, noted by an older version. A pass finds the lines once `found` runs. */
+  async function olderChat(...names: string[]) {
+    const [folder, dataDir] = [temp("pic-older-"), temp("pic-older-a-")];
+    mkdirSync(join(dataDir, "attachments"));
+    const row = (name: string) => {
+      const path = join(dataDir, "attachments", name);
+      writeFileSync(path, PNG);
+      return line({ path }, { id: name });
+    };
+    const rows = new Map(names.map((name) => [name, row(name)]));
+    let found = () => {};
+    const sentFiles = vi.fn(() => new Promise<string[]>((resolve) => { found = () => resolve(names); }));
+    const input = { folder, dataDir, now, threadIds: ["t1"], messagesFor: () => [], rowFor: (_: string, id: string) => rows.get(id), sentFiles, syncs: () => true };
+    const file = join(dataDir, "picture-sync.json");
+    const ledger = () => JSON.parse(readFileSync(file, "utf8"));
+    await publishUnsyncedPictures(input);
+    writeFileSync(file, JSON.stringify({ ...ledger(), scanned: ledger().scanned.map((key: string) => key.replace(":files:", ":")) }));
+    return { input, rows, row, sentFiles, found: () => found(), ledger, sent: () => existsSync(join(folder, PICTURES_DIR)) ? readdirSync(join(folder, PICTURES_DIR)).sort() : [] };
+  }
+
+  it("keeps the note of a picture sent while an older chat is looked through", async () => {
+    const { input, row, found, ledger, sent } = await olderChat("old.png");
+    const looked = publishUnsyncedPictures(input);
+    publishThreadPictures({ ...input, threadId: "t1", messages: [row("new.png")] });
+    found();
+    await looked;
+    expect(sent()).toEqual(["new.png", "old.png"]);
+    expect(Object.keys(ledger().pictures).map((key) => key.split(":")[1]).sort()).toEqual(["new.png", "old.png"]);
+  });
+
+  it("stays on its PC when its older chat is deleted meanwhile", async () => {
+    const { input, rows, found, ledger, sent } = await olderChat("old.png");
+    const looked = publishUnsyncedPictures(input);
+    rows.clear();
+    dropPendingThreadPictures(input.dataDir, "t1");
+    found();
+    await looked;
+    expect(sent()).toEqual([]);
+    expect(ledger().scanned).toEqual([]);
+  });
+
+  it.each(["sync ends", "its line is deleted"])("stays on its PC when %s while its copy is written", async (what) => {
+    const { input, rows, found, sent } = await olderChat("old.png");
+    let on = true;
+    const syncs = () => {
+      if (sent().includes("old.png.tmp")) {
+        if (what === "sync ends") on = false;
+        else rows.clear();
+      }
+      return on;
+    };
+    const looked = publishUnsyncedPictures({ ...input, syncs });
+    found();
+    await looked;
+    expect(sent()).toEqual([]);
+    const again = publishUnsyncedPictures(input);
+    found();
+    await again;
+    expect(sent()).toEqual(what === "sync ends" ? ["old.png"] : []);
+  });
+
+  it("follows at the next start when Wink closed on the way through an older chat", async () => {
+    const { input, found, ledger, sent } = await olderChat("one.png", "two.png");
+    const looked = publishUnsyncedPictures({ ...input, syncs: () => !sent().includes("one.png") });
+    found();
+    await looked;
+    expect(sent()).toEqual(["one.png"]);
+    expect(Object.keys(ledger().pictures)).toContainEqual(expect.stringMatching(/:one\.png$/));
+    writeFileSync(join(input.folder, PICTURES_DIR, "two.png.tmp"), "cut sh");
+    const again = publishUnsyncedPictures(input);
+    found();
+    await again;
+    expect(sent()).toEqual(["one.png", "two.png"]);
+    expect(ledger().scanned).toEqual([expect.stringMatching(/:files:t1$/)]);
+  });
+
+  it.each<[string, (path: string) => void]>([
+    ["no picture", (path) => writeFileSync(path, "%PDF-1.4 named like one")],
+    ["empty", (path) => writeFileSync(path, "")],
+    ["a link", (path) => { rmSync(path); symlinkSync(temp("pic-elsewhere-"), path, "junction"); }],
+  ])("stays on its PC when the file an older chat names is %s", async (_what, spoil) => {
+    const { input, found, ledger, sent } = await olderChat("old.png");
+    spoil(join(input.dataDir, "attachments", "old.png"));
+    const looked = publishUnsyncedPictures(input);
+    found();
+    await looked;
+    expect(sent()).toEqual([]);
+    expect(ledger()).toMatchObject({ pictures: {}, pending: {} });
+  });
+
+  it("follows on the next pass when its copy fails", async () => {
+    const { input, row, found, ledger, sent } = await olderChat("old.png");
+    // a folder in the way of the copy
+    mkdirSync(join(input.folder, PICTURES_DIR, "old.png.tmp", "x"), { recursive: true });
+    const looked = publishUnsyncedPictures(input);
+    found();
+    await looked;
+    expect(Object.values(ledger().pending)).toEqual([expect.objectContaining({ rowId: "old.png", name: "old.png" })]);
+    await publishUnsyncedPictures({ ...input, rowFor: () => row("old.png") });
+    expect(sent()).toContain("old.png");
+    expect(ledger().pending).toEqual({});
+  });
+
+  it("is looked for by one pass at a time", async () => {
+    const { input, sentFiles, found, sent } = await olderChat("old.png");
+    const looked = publishUnsyncedPictures(input);
+    await publishUnsyncedPictures(input);
+    expect(sentFiles).toHaveBeenCalledOnce();
+    found();
+    await looked;
+    expect(sent()).toEqual(["old.png"]);
   });
 });

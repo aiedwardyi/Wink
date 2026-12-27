@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { pasteAttachment } from "@/lib/composer-attachments";
 import { failedComposerSends, getDraftAttachments, getRoomHolds, replyDraft, setDraftAttachments } from "@/lib/drafts";
 import { StoreProvider, useStore, type Bot, type Group, type Message } from "@/state/store";
+import { cancelQueuedSends, queueSteeredMessage, waitingSends } from "../../server/steer-queue.ts";
 
 import { Composer } from "./Composer";
 
@@ -47,7 +48,7 @@ async function mount(target: { bot?: Bot; group?: Group; replyTo?: Message }, re
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const path = String(url);
     if (path === "/api/bots?messages=200") {
-      return Response.json({ bots: [target.bot ?? bot], groups: target.group ? [target.group] : [], computerControl: {} });
+      return Response.json({ bots: [target.bot ?? bot], groups: target.group ? [target.group] : [], computerControl: {}, queued: waitingSends() });
     }
     if (path === "/api/instances") return Response.json({ instances: [{ instanceId: "waits", capabilities: {} }] });
     const response = request?.(path, init);
@@ -110,10 +111,11 @@ describe("stop with queued sends", () => {
     let finish!: (receipt: Response) => void;
     const posting = new Promise<Response>((resolve) => { finish = resolve; });
     let sendId = "";
-    const queued = { threadId: bot.threadId, queueId: "q1", get sendId() { return sendId; }, text: "first" };
+    let text = "";
+    const queued = { threadId: bot.threadId, queueId: "q1", get sendId() { return sendId; }, get text() { return text; } };
     const ui = await mount({ bot: { ...bot, busy: false, activity: "idle" } }, (path, init) => {
       if (path.endsWith("/messages") && init?.method === "POST") {
-        sendId = JSON.parse(String(init.body)).sendId;
+        ({ sendId, text } = JSON.parse(String(init.body)));
         return posting;
       }
       if (init?.method === "DELETE" && path.includes("/queue/")) {
@@ -175,6 +177,31 @@ describe("stop with queued sends", () => {
     await vi.waitFor(() => expect(ui.box.value).toBe("use this one"), { timeout: 5000 });
     expect(replyDraft(bot.threadId)).toBe("asked");
     expect(failedComposerSends(draftId).map(({ text, replyToId }) => ({ text, replyToId }))).toContainEqual({ text: "and this one", replyToId: "asked" });
+  });
+
+  it.each([["Stop", "frame"], ["Stop", "answer"], ["an edit", "frame"], ["an edit", "answer"]])("gives a reply that waited through a reload back with its quote after %s, the %s first", async (by, first) => {
+    const asked: Message = { id: "asked", role: "bot", kind: "text", text: "which one?", at: 1 };
+    const chat: Bot = { ...bot, threadId: `thread-reloaded-${by}-${first}`, messages: [asked] };
+    queueSteeredMessage(chat.id, chat.threadId, "the second one", { sendId: `send_waited_${by}_${first}`, replyToId: asked.id });
+    let returned: ReturnType<typeof cancelQueuedSends> = [];
+    const cancelled = () => FakeEventSource.last!.onmessage!({ data: JSON.stringify({ kind: "queue.cancelled", botId: chat.id, sends: returned }), lastEventId: "" });
+    const ui = await mount({ bot: chat }, (path) => {
+      if (!path.endsWith(by === "Stop" ? "/interrupt" : "/messages/corrected/edit")) return undefined;
+      returned = cancelQueuedSends(chat.id, chat.threadId);
+      return (async () => {
+        if (first === "frame") {
+          cancelled();
+          await vi.waitFor(() => expect(ui.store().state.pendingQueued[chat.threadId]).toBeUndefined());
+        }
+        return Response.json({ ok: true, returned });
+      })();
+    });
+    expect(ui.store().state.pendingQueued[chat.threadId]).toHaveLength(1);
+    if (by === "Stop") await ui.stop();
+    else await act(async () => ui.store().dispatch({ type: "editMessage", botId: chat.id, messageId: "corrected", text: "which two?" }));
+    await vi.waitFor(() => expect(ui.box.value).toBe("the second one"), { timeout: 5000 });
+    if (first === "answer") await act(async () => cancelled());
+    expect(replyDraft(chat.threadId)).toBe(asked.id);
   });
 
   it("keeps the indentation of what is already typed", async () => {

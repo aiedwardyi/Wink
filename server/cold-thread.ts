@@ -5,11 +5,12 @@ import { Worker } from "node:worker_threads";
 
 import { chained, type OffscreenChat, type Tail } from "./chat-tail.ts";
 import type { MediaPage, TailRead, TailReply, TailRequest } from "./cold-thread-worker.ts";
-import { lastCursor, linesUpOn, messageDatabase, messageDbFile, messageTransactionEnd, onMessageChange, readMessage, rowCursor, rowToMessage, scanThreadRows, searchMessages, sentByKey, stampSearchBlock, storedHead, threadOver, threadPageBeforeOn, threadVersion, unfilledRows, type FindPlace, type RecallHits, type RecallRead, type SearchHit, type ThreadRows } from "./message-db.ts";
+import { keyUnread, lastCursor, linesUpOn, messageDatabase, messageDbFile, messageTransactionEnd, noteKeys, onMessageChange, readMessage, rowCursor, rowToMessage, scanThreadRows, searchMessages, sentByKey, stampSearchBlock, storedHead, threadPageBeforeOn, threadVersion, unfilledRows, type FindPlace, type ListStep, type PromptRows, type RecallHits, type RecallRead, type SearchHit, type ThreadRows } from "./message-db.ts";
 import { paneReason, type PaneLine } from "../shared/pane-note.ts";
 import { keepParents, pathRows, placed, rowKind, sortRows } from "../shared/path-rows.ts";
 import type { GroupRead } from "./group-lines.ts";
 import { joinedDbFile } from "./rooms/joined.ts";
+import type { RoomPlace } from "./room-page.ts";
 import { fullBlocks, searchIndexFile } from "./search-index.ts";
 import { startupTiming } from "./startup-timing.ts";
 import type { Message, Store } from "./store.ts";
@@ -61,20 +62,20 @@ function startReader(): Read {
 /** A first page with the shown lines it lacks. Its oldest saved row stays first: the next page is asked for from there. */
 export const openedOn = (page: Message[], lines: Message[] = []) => (lines.length ? [page[0]!, ...lines, ...page.slice(1)] : page);
 
-/** The rows messagePage would send, or null when the store must answer (loaded, or no rows here so a legacy file imports). `flat` for a group, which shows every row. */
+/** The rows messagePage would send, or null when the store must answer (loaded, or no rows here so a legacy file imports). `flat` for a group, which shows every row: "room" in shared/room-order.ts's order. */
 export async function chatListPage(
   store: Pick<Store, "loaded">,
   threadId: string,
   limit: number,
   offscreen?: OffscreenChat,
   settle = workerPage,
-  flat = false,
+  flat: boolean | "room" = false,
 ): Promise<{ messages: Message[]; hasMore: boolean } | null> {
   if (store.loaded(threadId)) return null;
   let tail: Tail;
   try {
     // one row past the page: offscreenLimit compares the first page row's parent with it
-    tail = await (reader ??= startReader())({ threadId, count: limit + 1, ...(!flat && { lines: true }), list: { offscreen } });
+    tail = await (reader ??= startReader())({ threadId, count: limit + 1, ...(flat === "room" ? { room: {} } : !flat && { lines: true }), list: { offscreen } });
   } catch (error) {
     console.error("cold page read failed; the store answers", threadId, error);
     return null;
@@ -122,6 +123,26 @@ export async function coldMessagePage(store: Pick<Store, "loaded">, threadId: st
   const settle = (page: Message[]) => (start ? workerPage(page, threadId, null) : page);
   return before ? { messages: settle(rows), ...(lines.length && { lines: workerPage(lines, threadId, null) }), hasMore: start > 0 }
     : { messages: settle(openedOn(rows, lines)), hasMore: start > 0 };
+}
+
+/** coldMessagePage for a group in shared/room-order.ts's order, or the rows around one of its lines. */
+export async function coldRoomPage(store: Pick<Store, "loaded" | "pathHead">, threadId: string, limit: number, place: RoomPlace): Promise<{ messages: Message[]; lines?: Message[]; hasMore: boolean } | "missing" | null> {
+  await committed();
+  const version = threadVersion(threadId);
+  if (store.loaded(threadId) || version === undefined) return null;
+  // a jump keeps the last line it found as the end until one is saved, as Store.storedWindow does
+  if (place.around) store.pathHead(threadId);
+  const page = await (reader ??= startReader())({ threadId, count: limit + 1, room: place }).catch((error) => {
+    console.error("cold page read failed; the store answers", threadId, error);
+    return null;
+  });
+  if (!page || store.loaded(threadId)) return null;
+  const id = place.before || place.around;
+  if (id && rowCursor(threadId, id) === undefined) return "missing";
+  let rows = page.hasMore ? page.messages.slice(1) : page.messages;
+  // sync edits and removes rows without loading the chat
+  if (threadVersion(threadId) !== version) rows = rows.flatMap(({ id, parentId }) => { const row = readMessage(threadId, id); return row ? { parentId, ...row } : []; });
+  return { messages: page.hasMore && !place.around ? workerPage(rows, threadId, null) : rows, hasMore: Boolean(page.hasMore) };
 }
 
 // per unloaded chat, Map's reads of one version of it: each Map refresh asks again, a change to its rows or a load drops them, and the two chats read last keep theirs
@@ -316,6 +337,12 @@ export function indexChats(): Promise<void> {
     .finally(() => { indexing = undefined; });
 }
 
+/** A step of fillRowLists, read on the builder: it goes through every stored row. */
+export const coldListRows = (step: ListStep) => (builder ??= startReader())(step);
+
+/** sentFileIdsOn, read on the builder: it goes through every line of the chat since then. */
+export const sentFileIds = (threadId: string, since: number) => (builder ??= startReader())({ threadId, sentFiles: since });
+
 /** search_my_chats' hits in one chat, read on the scan worker; a failed read throws, never falling back to the thread that serves the app. */
 export async function recallInChat(threadId: string, read: RecallRead): Promise<RecallHits> {
   await committed();
@@ -430,6 +457,12 @@ export async function coldNewestStamp(store: Pick<Store, "adopt" | "loaded">, th
   }
 }
 
+/** Finds a chat's rows from before row_keys by their key, once and on the scan worker. `at`: when the key was in use. */
+export async function noteOlderRows(threadId: string, key: string, at: number): Promise<void> {
+  if (!keyUnread(threadId, key, at)) return;
+  noteKeys(threadId, key, await (scans ??= startReader())({ threadId, keyed: key }));
+}
+
 /** A chat's open quick asks as the boot reads find them, read on the reader: a send before those land recovers its own chat. */
 export async function coldQuickAsks(threadId: string): Promise<Array<{ id: string; at: number }>> {
   await committed();
@@ -496,7 +529,7 @@ async function scanMedia(store: MediaStore, threadId: string, head: string, vers
 export async function coldMediaPath(store: MediaStore, threadId: string): Promise<readonly Message[]> {
   if (store.loaded(threadId)) return store.activePath(threadId);
   await committed();
-  if (!reads.has(threadId) && !store.loaded(threadId) && threadOver(threadId, WARM_ROW_CAP)) {
+  if (!reads.has(threadId) && !store.loaded(threadId) && (await overCap(threadId).catch(() => false))) {
     const version = threadVersion(threadId);
     const head = store.activeLeaf(threadId);
     if (head && version) {
@@ -557,7 +590,10 @@ async function loadPages(store: Pick<Store, "loaded">, threadId: string): Promis
       if (newest !== undefined) newest = Math.max(newest, stampOf(message));
       const index = messages.push(message) - 1;
       const was = at.get(message.id);
-      if (was !== undefined) gone.set(was, index);
+      if (was !== undefined) {
+        gone.set(was, index);
+        chars -= rowChars(messages[was]!);
+      }
       at.set(message.id, index);
     };
     let sorted = 0;
@@ -595,9 +631,15 @@ async function loadPages(store: Pick<Store, "loaded">, threadId: string): Promis
         const length = messages.length;
         const before = chars;
         labels.clear();
+        let since = performance.now();
         for (const row of page) {
           take(rowToMessage(row));
           chars += row.json.length;
+          // a page of long rows is more than one turn's work
+          if (performance.now() - since > 20) {
+            await new Promise((resolve) => setImmediate(resolve));
+            since = performance.now();
+          }
         }
         sortRows(messages, sorted);
         sorted = messages.length;
@@ -630,6 +672,7 @@ async function loadPages(store: Pick<Store, "loaded">, threadId: string): Promis
       if (index === undefined) continue;
       newest = undefined;
       const message = readMessage(threadId, id);
+      chars += (message ? rowChars(message) : 0) - rowChars(messages[index]!);
       if (!message) {
         gone.set(index, index);
         continue;
@@ -651,9 +694,21 @@ async function loadPages(store: Pick<Store, "loaded">, threadId: string): Promis
 /** Chats past this many rows keep their tail page until a write or an older page loads them: a 237k-row chat took 3 s. */
 export const WARM_ROW_CAP = 5_000;
 
+export async function coldPromptRows(threadId: string): Promise<PromptRows | undefined> {
+  try {
+    return (await (reader ??= startReader())({ threadId, promptRows: WARM_ROW_CAP })).rows;
+  } catch (error) {
+    console.error("the whole chat loads for its prompt", threadId, error);
+  }
+}
+
+async function overCap(threadId: string): Promise<boolean> {
+  return (await (reader ??= startReader())({ threadId, cap: WARM_ROW_CAP })).over;
+}
+
 /** Loads the chats' transcripts after the first paint, one per task and the open chat first, so a switch or send rarely waits on a load. */
 export function warmChats(
-  store: Pick<Store, "loaded" | "warm">,
+  store: Pick<Store, "loaded" | "look" | "warm">,
   chats: () => ReadonlyArray<{ id: string; threadId: string }>,
   afterPaint: (start: () => Promise<void>) => void,
 ): (open: string) => void {
@@ -664,12 +719,18 @@ export function warmChats(
     const cold = chats().filter((chat) => !store.loaded(chat.threadId) && !tried.has(chat.threadId));
     return cold.find((chat) => chat.id === first) ?? cold[0];
   };
-  const settle = (threadId: string) => {
-    // a chat coldLoad is reading lands off this thread, and a warm would read it whole here; one that ends without landing it is warmed then
+  const settle = async (threadId: string): Promise<void> => {
+    // a chat coldLoad is reading lands by itself; one that ends without landing it is warmed then
     const load = loads.get(threadId);
     if (load) return void load.then(() => settle(threadId));
     try {
-      if (!store.loaded(threadId) && !threadOver(threadId, WARM_ROW_CAP)) store.warm(threadId);
+      if (store.loaded(threadId) || await overCap(threadId)) return;
+      const read = await readPages(store, threadId);
+      // a load that shared this read lands it as a chat in use
+      await loads.get(threadId);
+      if (store.loaded(threadId)) return;
+      if (read) store.look(threadId, read);
+      else if (chats().some((chat) => chat.threadId === threadId)) store.warm(threadId);
     } catch (error) {
       // a failed thread stays cold, and loads (or fails) on its own request
       console.error("warm chats failed", threadId, error);
@@ -679,7 +740,7 @@ export function warmChats(
     for (let chat = next(); chat; chat = next()) {
       tried.add(chat.threadId);
       await new Promise((resolve) => setImmediate(resolve));
-      settle(chat.threadId);
+      await settle(chat.threadId);
     }
   };
   // not awaited: the warm stays out of the startup line's checks time

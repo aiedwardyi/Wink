@@ -57,6 +57,13 @@ function statusLabel(status: SyncStatus["status"], t: ReturnType<typeof useI18n>
   return t("settings.sync.disconnected");
 }
 
+// Nothing syncs in these, whatever an earlier run transferred.
+const STOPPED: (GoogleSync["state"] | undefined)[] = ["signed-out", "ready", "needs-sign-in", "blocked", "other-account"];
+
+// The shared folder carries sync here; a Move keeps it going until Start.
+const onFolder = (google: GoogleSync | null) =>
+  google?.state === "unavailable" || google?.state === "folder" || (google?.state === "ready" && google.move === true);
+
 // api() drops the status, so a build without the Google route shows up as the server's "no route" error
 const missingRoute = (cause: unknown) => cause instanceof Error && /^(no route|404\b)/.test(serverWords(cause));
 
@@ -96,7 +103,7 @@ export function SyncPanel({ onAccountEmail, rowOnly }: { onAccountEmail?: (email
     setGoogle(next);
     onAccountEmail?.(next.email ?? null);
     setLoadError("");
-    if (next.state === "unavailable" || next.state === "folder" || showFolderNow.current) await loadFolder();
+    if (onFolder(next) || showFolderNow.current) await loadFolder();
   };
 
   useEffect(() => {
@@ -252,7 +259,10 @@ export function SyncPanel({ onAccountEmail, rowOnly }: { onAccountEmail?: (email
   }
 
   const shown = notice || (ready ? line : loadError);
-  const off = !signingIn && (folderView ? folder?.configured === false : state === "signed-out");
+  const shared = folderView || onFolder(google) ? folder : null;
+  const off = shared ? !shared.configured : !onFolder(google) && STOPPED.includes(state);
+  // before the first full transfer neither sentence is true, so only the status line speaks
+  const synced = shared ? shared.status === "up-to-date" : typeof google?.lastSyncAt === "number";
   const row = ready && desktop && (account.length > 0 || accountError) ? (
     <AccountRow email={google?.email ?? ""} actions={account} error={accountError} busy={busy} className="mb-4" />
   ) : null;
@@ -262,7 +272,9 @@ export function SyncPanel({ onAccountEmail, rowOnly }: { onAccountEmail?: (email
     <div className="min-w-0">
       {row}
       <div className="text-[15px] font-medium text-ink">{t("settings.section.sync")}</div>
-      <div className="mt-0.5 text-[13px] leading-relaxed text-ink-secondary">{t(off ? window.ogb?.platform === "darwin" ? "settings.sync.offSubtitleMac" : "settings.sync.offSubtitle" : "settings.sync.subtitle")}</div>
+      <div className="mt-0.5 min-h-[1lh] text-[13px] leading-relaxed text-ink-secondary">
+        {off ? t(window.ogb?.platform === "darwin" ? "settings.sync.offSubtitleMac" : "settings.sync.offSubtitle") : synced ? t("settings.sync.subtitle") : null}
+      </div>
       {shown || (ready && desktop && (main || quiets.length > 0)) ? (
         <div className="mt-4 flex flex-col gap-2">
           {shown ? <div role="status" className="text-[13px] text-ink [overflow-wrap:anywhere]">{shown}</div> : null}

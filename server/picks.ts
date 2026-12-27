@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { entryTime, pickStamp } from "../shared/timeline-time.ts";
 import { holdSources, sharedSources, type PickBinding } from "./pick-sources.ts";
+import { skipped, withNouns, withoutParticle, words } from "./recall-row.ts";
 
 export const PICKS_FILE = "decisions.md";
 /** Estimated tokens of the current-picks block in a voice call's brief, header included; the chat prompt shows every lasting pick. */
@@ -758,19 +759,27 @@ export function mergeTimelines(a: string, b: string): string | null {
   return renderTimeline({ head, entries });
 }
 
-/** Current picks for the note-taker, newest last, the newest with what they beat, so a change of mind reuses the key and can name an option it beat. */
-export function pickKeysList(text: string | null | undefined): string {
-  const live = currentPicks(text).slice(-KEYS_LISTED);
-  return live
-    .map((entry, index) => {
+/** Older keys the user mentioned, then current picks newest last, the newest with what they beat. */
+export function pickKeysList(text: string | null | undefined, said = ""): string {
+  const current = currentPicks(text);
+  const mentioned = new Set(withNouns(words(said)).filter((word) => !skipped(word)));
+  const overlap = (key: string) => new Set(withNouns(words(key)).filter((word) => mentioned.has(word)).map(withoutParticle)).size;
+  const older = mentioned.size ? current.slice(0, -KEYS_LISTED)
+    .map(({ key }, index) => ({ key, index, score: overlap(key) }))
+    .filter(({ score }) => score)
+    .sort((a, b) => b.score - a.score || b.index - a.index)
+    .slice(0, KEYS_LISTED)
+    .map(({ key }) => `- ${key}`) : [];
+  const recent = current.slice(-KEYS_LISTED)
+    .map((entry, index, list) => {
       const lines = [`- ${entry.key}: ${entry.picked}${entry.tweaks.length ? ` (${entry.tweaks.length === 1 ? "1 tweak" : `${entry.tweaks.length} tweaks`})` : ""}`];
-      if (index < live.length - KEYS_DETAILED) return lines[0];
+      if (index < list.length - KEYS_DETAILED) return lines[0];
       if (entry.picture) lines.push(`  picture: ${pictureText(entry.picture)}`);
       if (entry.over.length) lines.push(`  over: ${entry.over.join(SEPARATOR)}`);
       if (entry.overPictures.length) lines.push(`  over pictures: ${entry.overPictures.map(pictureText).join(SEPARATOR)}`);
       return lines.join("\n");
-    })
-    .join("\n");
+    });
+  return [...older, ...recent].join("\n");
 }
 
 /** The tweaks a full prompt line shows, as it shows them. */
@@ -778,14 +787,19 @@ export const tweaksShown = (entry: PickEntry) =>
   // a card answer's follow-up is the user's words on it, shown whole: its last words can hold the pick back
   entry.tweaks.slice(-TWEAKS_SHOWN).map(({ at, said }) => ({ at, said: questionOf(entry) ? said : clip(said, TWEAK_SHOWN_MAX) }));
 
+const plainOption = (option: string) => option.replace(PICK_RECOMMENDATION, " ").trim();
+function turnedDown({ picked, over }: PickEntry): string | undefined {
+  const option = over.find((each) => PICK_RECOMMENDATION.test(each));
+  const plain = option && plainOption(option);
+  return plain && plain !== plainOption(picked) && !TALK_CHOICE.test(plainOption(picked)) ? option : undefined;
+}
 function pickLine(entry: PickEntry): string {
   const shown = tweaksShown(entry).map(({ at, said }) => `"${said}" (${monthDay(at)})`);
   const earlier = entry.tweaks.length - shown.length;
   const tweaks = shown.length ? ` + tweaks: ${shown.join(", ")}${earlier ? ` (+${earlier} earlier in memory/${PICKS_FILE})` : ""}` : "";
   const head = `- ${pickHead(entry)}${entry.picture ? ` (${entry.picture.path})` : ""}`;
-  const picked = entry.picked.replace(PICK_RECOMMENDATION, " ").trim();
-  const recommended = entry.over.find((option) => PICK_RECOMMENDATION.test(option))?.replace(PICK_RECOMMENDATION, " ").trim();
-  const override = recommended && recommended !== picked && !TALK_CHOICE.test(picked) ? ` (over your pick: ${recommended})` : "";
+  const option = turnedDown(entry);
+  const override = option ? ` (over your pick: ${plainOption(option)})` : "";
   // never cut: a later condition in a tweak shows however long the pick is
   return `${head}${tweaks}${override}`;
 }
@@ -915,10 +929,15 @@ export function shownPicks(prompt: string): ReadonlySet<string> {
   return new Set(end < 0 ? lines : lines.slice(0, end));
 }
 
-/** The fields the pick's line among these prompt lines shows, each as it stands there, with or without its whole question; undefined when none is the pick's. */
-export function pickShown(entry: PickEntry, lines: ReadonlySet<string>): string[] | undefined {
-  const shown = [entry, { ...entry, asked: undefined }].find((each) => lines.has(pickLine(each)));
-  return shown && [...headFields(shown), ...tweaksShown(shown).map(({ said }) => said)];
+export function pickShown(entry: PickEntry, lines: ReadonlySet<string>): { fields: string[]; last?: string } | undefined {
+  const forms = [entry, { ...entry, asked: undefined }];
+  const full = forms.find((each) => lines.has(pickLine(each)));
+  const shown = full ?? forms.find((each) => lines.has(shortLine(each)));
+  if (!shown) return;
+  if (!full) return { fields: headFields(shown) };
+  const tweaks = tweaksShown(full).map(({ said }) => said);
+  const option = turnedDown(full);
+  return { fields: [...headFields(full), ...tweaks, ...(full.picture ? [`Picture: ${full.picture.path}`] : []), ...(option ? [`Over: ${option}`] : [])], last: tweaks.at(-1) };
 }
 
 /** The prompt's open goals, then its current picks less the one-time yeses and the `resting` ids, newest first, within `max` estimated tokens (every pick in full by default): whole lines while every other key still fits, then the pick alone, then its key. Empty when there are none. */
@@ -970,6 +989,10 @@ export function picksBlock(text: string | null | undefined, max = Infinity, now 
   }
   out += keyIndex(listed, fits - used, KEYS_LEAD, omit);
   return out === HEADER ? [goals, left.trim()].filter(Boolean).join("\n\n") : `${head}${out}${left}`;
+}
+
+export function restSaves(text: string, now: number, ids: ReadonlySet<string>): boolean {
+  return units(picksBlock(text, Infinity, now, ids)) < units(picksBlock(text, Infinity, now));
 }
 
 /** The file with replaced entries and one-time yeses blanked, so recall never finds an old pick and line numbers still match. */

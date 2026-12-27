@@ -116,7 +116,7 @@ beforeAll(async () => {
   writeFileSync(
     join(home, ".orbit", `messages-${GROUP_THREAD_ID}.json`),
     JSON.stringify({
-      activeLeafId: "room-secret",
+      activeLeafId: "room-approval",
       messages: [
         {
           id: "room-secret",
@@ -125,6 +125,33 @@ beforeAll(async () => {
           role: "bot",
           kind: "text",
           text: `room nearby ${SECRET}`,
+          from: { botId: BOT_ID, name: "Historian", color: "blue" },
+        },
+        {
+          id: "room-pick",
+          at: 2,
+          parentId: "room-secret",
+          role: "bot",
+          kind: "options",
+          card: { title: "Your bot has a question", subtitle: "Which color should the map get?\nBoth are free.", options: ["Blue", "Gold"], askUser: true, answered: "Blue" },
+          from: { botId: BOT_ID, name: "Historian", color: "blue" },
+        },
+        {
+          id: "room-ask",
+          at: 3,
+          parentId: "room-pick",
+          role: "bot",
+          kind: "options",
+          card: { title: "Your bot has a question", subtitle: "Who draws it?", options: [], requestId: "ask-1", answered: "answer", answerText: "Maple does" },
+          from: { botId: BOT_ID, name: "Historian", color: "blue" },
+        },
+        {
+          id: "room-approval",
+          at: 4,
+          parentId: "room-ask",
+          role: "bot",
+          kind: "options",
+          card: { title: "Approval needed", subtitle: "npm run map", options: ["Allow", "Deny"], requestId: "ask-2", tool: "Bash", answered: "allow" },
           from: { botId: BOT_ID, name: "Historian", color: "blue" },
         },
       ],
@@ -241,6 +268,17 @@ describe("historical transcript export projection", () => {
     const md = await markdown.text();
     expect(md).toContain(PEM_MARKER);
     expect(md).not.toContain(PEM_LINE);
+  });
+
+  it("prints what a card asked and what was answered, not its heading", async () => {
+    const markdown = await fetch(`http://127.0.0.1:${port}/api/threads/${GROUP_THREAD_ID}/export`);
+    const cards = (await markdown.text()).split("\n").filter((line) => line.startsWith(">"));
+    expect(cards).toEqual([
+      "> Which color should the map get?",
+      "> Both are free. - answered: Blue",
+      "> Who draws it? - answered: Maple does",
+      "> Approval needed: npm run map - answered: allow",
+    ]);
   });
 
   it("redacts a stored bot secret from group hydration", async () => {

@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { Lock } from "lucide-react";
 import type { ModelSelection } from "@/state/store";
 import { pickerEfforts, pickerModels, selectPickerEffort, selectPickerModel, withPickerEffort, type PickerEffort, type PickerRow } from "@/lib/cross-model-picker";
@@ -31,13 +31,15 @@ type Item = ReturnType<typeof pickerModels>[number];
 export type Line = { row: Item; key: string; name: string; tag: string; builtOn?: string; offList?: boolean; stops: Stop[] };
 type Point = { x: number; y: number };
 type Box = Point & { w: number; h: number };
-type Plot = { W: number; H: number; phone: boolean; pad: { l: number; r: number; t: number; b: number }; cw: number };
+type Word = Point & { anchor: "start" | "middle" | "end" };
+type Plot = { W: number; H: number; phone: boolean; pad: { l: number; r: number; t: number; b: number }; cw: number; k: number };
 
 const charted = (stop: Stop | undefined) => stop?.score != null && stop.cost != null;
 const usd = (cost: number | undefined) => cost == null ? "-" : cost === 0 ? "$0" : `$${cost < 0.1 ? cost.toFixed(3) : cost.toFixed(2)}`;
 const one = (value: number | undefined) => value == null ? "-" : value.toFixed(1);
 const signed = (n: number, format: (value: number) => string) => (n < 0 ? "−" : "+") + format(Math.abs(n));
 const px = (n: number) => Math.round(n) + 0.5;
+const about = (p: Point, rx: number, ry: number): Box => ({ x: p.x - rx, y: p.y - ry, w: rx * 2, h: ry * 2 });
 const hit = (a: Box, b: Box) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 
 // The reticle stays on a measured stop, preferring the lower effort on a tie.
@@ -100,9 +102,9 @@ function Flag({ text, x, y, cw }: { text: string; x: number; y: number; cw: numb
   return <g className="flag"><rect x={x - w / 2} y={y - 9} width={w} height={18} rx={2} /><text x={x} y={y + 4} textAnchor="middle">{text}</text></g>;
 }
 
-function Overlay({ plot, target, mark, ghost, now, nowLabel, same, under, instant }: { plot: Plot; target: Point | null; mark: string; ghost: boolean; now: Point | null; nowLabel: string; same: boolean; under: boolean; instant: boolean }) {
+function Overlay({ plot, target, mark, ghost, now, nowLabel, same, word, instant }: { plot: Plot; target: Point | null; mark: string; ghost: boolean; now: Point | null; nowLabel: string; same: boolean; word?: Word; instant: boolean }) {
   const pos = useTween(target, instant);
-  const { W, H, pad, phone, cw } = plot;
+  const { W, H, pad, phone, cw, k } = plot;
   const X = (cost: number) => cost === 0 ? pad.l + FREE_X : pad.l + Math.log(cost / XMIN) / Math.log(XMAX / XMIN) * (W - pad.l - pad.r);
   const Y = (score: number) => H - pad.b - score / YMAX * (H - pad.t - pad.b);
   const xText = pos ? usd(Math.abs(pos.x - X(0)) < 0.5 ? 0 : XMIN * Math.pow(XMAX / XMIN, (pos.x - pad.l) / (W - pad.l - pad.r))) : "";
@@ -113,14 +115,14 @@ function Overlay({ plot, target, mark, ghost, now, nowLabel, same, under, instan
   const u = pos && now && d ? { x: (pos.x - now.x) / d, y: (pos.y - now.y) / d } : { x: 0, y: 0 };
   return (
     <>
-      {[20, 40, 60].map((v) => <text key={v} className="ax" x={pad.l - 9} y={Y(v) + 4} textAnchor="end" visibility={pos && Math.abs(Y(v) - pos.y) < 15 ? "hidden" : undefined}>{v}</text>)}
+      {[20, 40, 60].map((v) => <text key={v} className="ax" x={pad.l - 9} y={Y(v) + 4} textAnchor="end" visibility={pos && Math.abs(Y(v) - pos.y) < 9 + 6 * k ? "hidden" : undefined}>{v}</text>)}
       {([[0.01, "1¢"], [0.1, "10¢"], [1, "$1"], [10, "$10"]] as const).map(([v, label]) => (
         <text key={v} className="ax" x={X(v)} y={H - pad.b + (phone ? 15 : 20)} textAnchor="middle" visibility={pos && Math.abs(X(v) - fx) < half + 14 ? "hidden" : undefined}>{label}</text>
       ))}
       {pos && now && d > 44 && <line className="course" x1={now.x + u.x * 12} y1={now.y + u.y * 12} x2={pos.x - u.x * 22} y2={pos.y - u.y * 22} />}
       {now && <g className="nowm" transform={`translate(${now.x.toFixed(1)} ${now.y.toFixed(1)})`}>
         {!same && <path d="M0-5.5L5.5 0L0 5.5L-5.5 0Z" />}
-        <text y={same ? -24 : under ? 19 : -12} textAnchor="middle">{nowLabel}</text>
+        {word && <text x={word.x} y={word.y} textAnchor={word.anchor}>{nowLabel}</text>}
       </g>}
       {/* Keyed on the stop, not its pixels: the first measure or a resize must not remount it. */}
       {target && <circle key={mark} className="ping" cx={target.x} cy={target.y} r={11} />}
@@ -147,7 +149,7 @@ type ModelChartProps = {
   onDraft: (next: ModelSelection) => void;
   onSave: (next?: ModelSelection, fromKeyboard?: boolean) => boolean;
   handle: Ref<ModelDialHandle | null>;
-  stageRef: RefObject<HTMLDivElement | null>;
+  stageRef: Ref<HTMLDivElement>;
   children?: ReactNode;
 };
 
@@ -168,14 +170,15 @@ export function ModelChart({ rows, draft, current, canCommit, onDraft, onSave, h
 
   const root = useRef<HTMLDivElement>(null);
   const plotRef = useRef<HTMLDivElement>(null);
-  const [size, setSize] = useState({ w: 0, h: 0, rw: 0, rh: 0 });
+  const [size, setSize] = useState({ w: 0, h: 0, rw: 0, rh: 0, k: 1 });
   const [tip, setTip] = useState<{ x: number; y: number; id: string; line: Line; stop: Stop } | null>(null);
   const drawn = useRef(false);
   useLayoutEffect(() => {
     const measure = () => {
       const plot = plotRef.current!.getBoundingClientRect();
       const box = root.current!.getBoundingClientRect();
-      setSize({ w: Math.round(plot.width), h: Math.round(plot.height), rw: box.width, rh: box.height });
+      // A phone's text size grows the plot's letters with the root's 14px.
+      setSize({ w: Math.round(plot.width), h: Math.round(plot.height), rw: box.width, rh: box.height, k: parseFloat(getComputedStyle(root.current!).fontSize) / 14 || 1 });
     };
     measure();
     const observer = window.ResizeObserver ? new window.ResizeObserver(measure) : null;
@@ -186,8 +189,10 @@ export function ModelChart({ rows, draft, current, canCommit, onDraft, onSave, h
   const phone = size.rw > 0 && size.rw <= 800;
   const W = size.w || FALLBACK.w;
   const H = size.h || FALLBACK.h;
-  const plot: Plot = { W, H, phone, pad: phone ? { l: 38, r: 10, t: 20, b: 24 } : { l: 46, r: 26, t: 30, b: 40 }, cw: phone ? 5.8 : 6.7 };
+  const { k } = size;
+  const plot: Plot = { W, H, phone, pad: phone ? { l: 38, r: 10, t: 15 + 9 * k, b: 22 } : { l: 46, r: 26, t: 30, b: 40 }, cw: (phone ? 5.8 : 6.7) * k, k };
   const { pad, cw } = plot;
+  const capY = pad.t - (phone ? 15 : 11);
   const X = (cost: number) => cost === 0 ? pad.l + FREE_X : pad.l + Math.log(cost / XMIN) / Math.log(XMAX / XMIN) * (W - pad.l - pad.r);
   const Y = (score: number) => H - pad.b - score / YMAX * (H - pad.t - pad.b);
   const spot = (s: Stop | undefined): Point | null => charted(s) ? { x: X(s!.cost!), y: Y(s!.score!) } : null;
@@ -198,8 +203,25 @@ export function ModelChart({ rows, draft, current, canCommit, onDraft, onSave, h
   const nowAim = anchor(now.line, now.level);
   const nowPos = now.line ? spot(now.line.stops[nowAim]) : null;
   const same = Boolean(target && nowPos && Math.hypot(target.x - nowPos.x, target.y - nowPos.y) < 1);
-  // The Now label sits on the side away from the selection, clear of the chosen line.
-  const under = Boolean(target && nowPos && !same && target.y < nowPos.y);
+  // Hangul stands taller than capitals and hangs a little below the line.
+  const [nowUp, nowDown] = /[A-Z]/i.test(t("model.chart.now")) ? [7, 1] : [9.5, 1.5];
+  const nowBox = (at: Word, w = 15, up = nowUp, down = nowDown): Box => about({ x: nowPos!.x + at.x + (at.anchor === "middle" ? 0 : at.anchor === "end" ? -14 : 14) * k, y: nowPos!.y + at.y - (up - down) / 2 * k }, w * k, (up + down) / 2 * k);
+  // The word Now goes to the side away from the selection, or else to the next side with room. Over a phone's ring the chip above says it already.
+  const nowWord = ((): Word | undefined => {
+    if (!nowPos || (same && phone)) return undefined;
+    if (same) return { x: 0, y: -24, anchor: "middle" };
+    const over: Word = { x: 0, y: -12, anchor: "middle" };
+    const under: Word = { x: 0, y: 7 + 12 * k, anchor: "middle" };
+    const right: Word = { x: 11, y: 3 * k, anchor: "start" };
+    const left: Word = { x: -11, y: 3 * k, anchor: "end" };
+    const sides = [...(target && target.y < nowPos.y ? [under, over] : [over, under]), ...(target && target.x > nowPos.x ? [left, right] : [right, left])];
+    const corners = [under, over].flatMap((row) => [right, left].map((side): Word => ({ x: side.x * 0.6, y: row.y, anchor: side.anchor })));
+    return [...sides, ...corners].find((at) => {
+      const box = nowBox(at);
+      const toRing = target ? Math.hypot(Math.max(box.x - target.x, 0, target.x - box.x - box.w), Math.max(box.y - target.y, 0, target.y - box.y - box.h)) : Infinity;
+      return box.x > pad.l && box.x + box.w < W && box.y > capY + 2 && box.y + box.h < H - pad.b - 2 && toRing > 12;
+    });
+  })();
   const instant = !drawn.current;
   useEffect(() => { drawn.current = true; });
 
@@ -229,14 +251,13 @@ export function ModelChart({ rows, draft, current, canCommit, onDraft, onSave, h
   }));
 
   // Labels for the selected lab's lines, placed clear of the dots, the reticle and the crosshair.
-  const labels: Array<Box & { text: string; sel: boolean; tx: number; anchor: "start" | "middle" | "end" }> = [];
+  const labels: Array<Box & { text: string; sel: boolean; tx: number; anchor: Word["anchor"] }> = [];
   if (line) {
     const blocks: Box[] = lines.filter((item) => item.row.instance === line.row.instance).flatMap((item) => item.stops.map(spot).filter((p): p is Point => Boolean(p)).map((p) => ({ x: p.x - 6, y: p.y - 6, w: 12, h: 12 })));
     if (target) blocks.push({ x: target.x - 4, y: target.y, w: 8, h: H }, { x: pad.l, y: target.y - 9, w: target.x - pad.l, h: 18 });
     // In a crowded plot a label may sit on a dot, never on the reticle or the Now marker.
-    const marks: Box[] = [];
-    if (target) marks.push({ x: target.x - 17, y: target.y - 17, w: 34, h: 34 });
-    if (nowPos) marks.push({ x: nowPos.x - 18, y: nowPos.y - (same ? 36 : under ? 8 : 24), w: 36, h: same ? 44 : 32 });
+    const marks = [...(target ? [about(target, 17, 17)] : []), ...(nowPos ? [about(nowPos, 18, 8)] : []), ...(nowWord ? [nowBox(nowWord, 18, 12, 5)] : [])];
+    const edges = [...(target ? [about(target, 13, 13)] : []), ...(nowPos ? [about(nowPos, 8, 8)] : []), ...(nowWord ? [nowBox(nowWord, 16, nowUp + 2, nowDown + 2)] : [])];
     for (const item of [line, ...lines.filter((other) => other !== line && other.row.instance === line.row.instance)]) {
       if (phone && item !== line) continue;
       const pts = item.stops.map(spot).filter((p): p is Point => Boolean(p));
@@ -245,24 +266,24 @@ export function ModelChart({ rows, draft, current, canCommit, onDraft, onSave, h
       const b = pts[pts.length - 1]!;
       const text = item.name + (item.tag ? ` ${item.tag}` : "");
       const w = text.length * cw;
-      const h = 14;
+      const h = 14 * k;
       // Anchored on the dot's side, so a font wider or narrower than the guess still hugs it.
-      const cands = ([
-        { tx: a.x - 12, y: a.y - 7, anchor: "end" }, { tx: b.x + 12, y: b.y - 7, anchor: "start" }, { tx: b.x, y: b.y - 26, anchor: "middle" }, { tx: a.x, y: a.y + 12, anchor: "middle" },
-        { tx: b.x - 6, y: b.y - 24, anchor: "end" }, { tx: a.x + 6, y: a.y + 12, anchor: "start" }, { tx: a.x - 12, y: a.y + 10, anchor: "end" }, { tx: b.x + 12, y: b.y - 22, anchor: "start" },
-      ] as const).map((c) => ({ ...c, x: c.anchor === "end" ? c.tx - w : c.anchor === "middle" ? c.tx - w / 2 : c.tx, w, h }));
-      const inside = (c: Box) => c.x > pad.l + 3 && c.x + w < W - pad.r - 2 && c.y > pad.t + 2 && c.y + h < H - pad.b - 3;
+      const seat = (tx: number, y: number, anchor: Word["anchor"]) => ({ tx, y, anchor, x: anchor === "end" ? tx - w : anchor === "middle" ? tx - w / 2 : tx, w, h });
+      const cands = [
+        seat(a.x - 12, a.y - h / 2, "end"), seat(b.x + 12, b.y - h / 2, "start"), seat(b.x, b.y - 12 - h, "middle"), seat(a.x, a.y + 12, "middle"),
+        seat(b.x - 6, b.y - 10 - h, "end"), seat(a.x + 6, a.y + 12, "start"), seat(a.x - 12, a.y + 10, "end"), seat(b.x + 12, b.y - 8 - h, "start"),
+      ];
+      const inside = (c: Box) => c.x > pad.l + 3 && c.x + w < W - pad.r - 2 && c.y > (phone ? capY : pad.t + 2) && c.y + h < H - pad.b - 3;
       const hard = [...marks, ...labels];
       const all = [...blocks, ...hard];
       const free = (c: Box, among: Box[]) => inside(c) && !among.some((o) => hit(c, o));
-      // Around a line's only dot every place touches the reticle, so its label starts past it.
-      const past = { tx: b.x + 20, y: b.y - 7, anchor: "start" as const, x: b.x + 20, w, h };
-      const box = cands.find((c) => free(c, all)) ?? [...cands, past].find((c) => free(c, hard)) ?? cands.find(inside) ?? cands[0]!;
-      labels.push({ ...box, text, sel: item === line });
+      // Around a line's only dot every place touches the reticle, so its label starts past it. No room at all: no label, the row beside the plot names the line.
+      const past = [b, ...pts].flatMap((p) => [seat(p.x + 20, p.y - h / 2, "start"), seat(p.x - 20, p.y - h / 2, "end"), seat(p.x, p.y - 18 - h, "middle"), seat(p.x, p.y + 18, "middle")]);
+      const box = cands.find((c) => free(c, all)) ?? [...cands, past[0]!].find((c) => free(c, hard)) ?? [...cands, ...past].find((c) => free(c, [...edges, ...labels]));
+      if (box) labels.push({ ...box, text, sel: item === line });
     }
   }
 
-  const capY = pad.t - (phone ? 7 : 11);
   const arrow = phone ? 7 : 9;
   const rank = (item: Line) => item === line ? 2 : item.row.instance === line?.row.instance ? 1 : 0;
   const drawOrder = lines.map((item, j) => ({ item, j })).sort((a, b) => rank(a.item) - rank(b.item) || a.j - b.j);
@@ -399,8 +420,8 @@ export function ModelChart({ rows, draft, current, canCommit, onDraft, onSave, h
               );
             })}
             {line && aim < 0 && <text className="none" x={W - pad.r - 14} y={H - pad.b - 16} textAnchor="end">{t("model.chart.noScore")}</text>}
-            <Overlay plot={plot} target={target} mark={`${aimed?.cost}:${aimed?.score}`} ghost={aim !== level} now={nowPos} nowLabel={t("model.chart.now")} same={same} under={under} instant={instant} />
-            <g className="labels">{labels.map((label) => <text key={label.text} className="lbl" data-sel={label.sel || undefined} x={label.tx} y={label.y + 11} textAnchor={label.anchor}>{label.text}</text>)}</g>
+            <Overlay plot={plot} target={target} mark={`${aimed?.cost}:${aimed?.score}`} ghost={aim !== level} now={nowPos} nowLabel={t("model.chart.now")} same={same} word={nowWord} instant={instant} />
+            <g className="labels">{labels.map((label) => <text key={label.text} className="lbl" data-sel={label.sel || undefined} x={label.tx} y={label.y + 11 * k} textAnchor={label.anchor}>{label.text}</text>)}</g>
             {tip && (() => {
               const name = `${tip.line.name}${tip.line.tag ? ` ${tip.line.tag}` : ""}${tip.stop.option ? ` · ${modelEffortLabel(tip.stop.label, t)}` : ""}`;
               const detail = `${t("modelIndex.axis.intelligence", intelligence)} ${one(tip.stop.score)} · ${usd(tip.stop.cost)}`;

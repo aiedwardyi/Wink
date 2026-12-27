@@ -1,6 +1,6 @@
 import type { CredentialId } from "../../shared/credential-request";
 import type { Translate } from "@/lib/i18n";
-import { serverWords } from "@/lib/server-error-text";
+import { serverErrorKey, serverWords } from "@/lib/server-error-text";
 import { api, type ConfigStatus } from "@/state/store";
 
 const CREDENTIAL_ERROR_KEY = {
@@ -13,7 +13,7 @@ const CREDENTIAL_ERROR_KEY = {
 
 export function credentialErrorMessage(error: unknown, t: Translate): string {
   const reason = serverWords(error);
-  const key = Object.hasOwn(CREDENTIAL_ERROR_KEY, reason) ? CREDENTIAL_ERROR_KEY[reason as keyof typeof CREDENTIAL_ERROR_KEY] : undefined;
+  const key = Object.hasOwn(CREDENTIAL_ERROR_KEY, reason) ? CREDENTIAL_ERROR_KEY[reason as keyof typeof CREDENTIAL_ERROR_KEY] : serverErrorKey(reason);
   return key ? t(key) : reason;
 }
 

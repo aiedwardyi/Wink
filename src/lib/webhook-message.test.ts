@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { auditPrompt } from "../../shared/github-prompt";
+import { auditPrompt, githubPrompt } from "../../shared/github-prompt";
 import { conversationPreview } from "./conversation-preview";
 import { pinPreview } from "./pin-preview";
 import { replySnippet } from "./replies";
@@ -26,6 +26,10 @@ describe("webhookMessageView", () => {
       task: "Summarize the failed deploy and suggest the first check.",
       payload: JSON.stringify({ task: "Summarize the failed deploy and suggest the first check.", service: "checkout-api", environment: "production" }, null, 2),
     });
+  });
+
+  it("names what started a GitHub alarm", () => {
+    expect(webhookMessageView(githubPrompt("Look for risks", [{ event: "checks", data: "{}" }]))).toEqual({ task: "Look for risks", started: "bot.prChecks", payload: "{}" });
   });
 
   it("shows an asked audit as the words and the pull request, in every short line too", () => {

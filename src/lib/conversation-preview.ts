@@ -7,30 +7,13 @@ import { activityVisibleInChat, localizeServerLine } from "@/lib/activity-runs";
 import { attachedFilePreview, linkWords } from "@/lib/composer-attachments";
 import { t, type Translate } from "@/lib/i18n";
 import { notePreview } from "@/lib/pane-note";
+import { cardOutcome } from "@/lib/routine-card";
 import { isShownMessage } from "@/lib/shown-message";
-import { previewMessages, type Bot, type Group, type OptionCardData } from "@/state/store";
+import { previewMessages, type Bot, type Group } from "@/state/store";
 import { parsePaneNote } from "../../shared/pane-note";
+import { visitorName } from "../../shared/visitors";
 
 export type PreviewBot = Pick<Bot, "activity" | "busy" | "messages" | "activeLeafId">;
-
-const ROUTINE_SETTLED_KEY = {
-  create: "approval.routineScheduled",
-  update: "approval.routineUpdated",
-  pause: "approval.routinePaused",
-  resume: "approval.routineResumed",
-  run_now: "approval.routineRunQueued",
-  delete: "approval.routineDeleted",
-} as const;
-
-/** Same settled line ApprovalCard shows, so an answered ask stops reading as open. */
-function settledApproval(card: OptionCardData, translate: Translate): string {
-  const routineAction = card.routineRequest?.operation.action;
-  if (card.answered === "allow") {
-    if (routineAction) return translate(ROUTINE_SETTLED_KEY[routineAction]);
-    return translate(card.routineRequest ? "approval.routineConfirmed" : "approval.allowed");
-  }
-  return translate(card.routineRequest ? "approval.cancelled" : "approval.denied");
-}
 
 /** A seeded quiz nobody answered: nothing to show. Choosing sets answered. */
 function isIgnoredOnboardingCard(message: PreviewBot["messages"][number]): boolean {
@@ -51,7 +34,8 @@ function messagePreview(last: PreviewBot["messages"][number], translate: Transla
   if (!isShownMessage(last)) return "";
   if (last.kind === "options" && last.card) {
     if (shouldHideOnboardingCard(last)) return last.card.answered || "";
-    if (last.card.requestId && last.card.tool && last.card.answered) return settledApproval(last.card, translate);
+    const outcome = last.card.requestId && last.card.tool ? cardOutcome(last.card) : null;
+    if (outcome) return translate(outcome.said);
     return last.card.title;
   }
   if (last.kind === "activity" && last.tool) return activityVisibleInChat(last, showToolCalls) ? localizeServerLine(last.tool.name, translate) : "";
@@ -98,7 +82,7 @@ export function roomConversationPreview(
     const last = group.messages[i];
     const text = messagePreview(last, translate, showToolCalls);
     if (!text) continue;
-    if (last.author?.kind === "person") return translate("chrome.speakerPrefix", { name: last.author.name, text });
+    if (last.author?.kind === "person") return translate("chrome.speakerPrefix", { name: visitorName(last.author), text });
     if (last.role === "user") return translate("chrome.youPrefix", { text });
     return last.from ? translate("chrome.speakerPrefix", { name: last.from.name, text }) : text;
   }

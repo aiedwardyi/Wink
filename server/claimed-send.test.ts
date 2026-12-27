@@ -37,6 +37,7 @@ import { makeFakeDriver } from "./testing/fake-driver.ts";
 import { deferred } from "./testing/fragile.ts";
 import { runTestNode } from "./testing/harness-auth.ts";
 import { createFixtureHome } from "./testing/test-home.ts";
+import { loadsWhole } from "./testing/whole-chat.ts";
 import * as turnContext from "./turn-context.ts";
 import { currentTurnTrace, traceClaimedTurn } from "./turn-timing.ts";
 import { VoiceRequests } from "./voice-outcome.ts";
@@ -114,7 +115,7 @@ async function fixture(selection: ModelSelection, waits = {}, letIn = vi.fn(asyn
   let queued = false;
   const queue = () => { queued = true; };
   const turn = setup({
-    ...compaction, ...turnContext, ...recovery, ...packets, store, botAccounts, accounts, registry, cfg: {}, preparedTurn,
+    ...compaction, ...turnContext, ...recovery, ...packets, alongside: () => [], routines: undefined, store, botAccounts, accounts, registry, cfg: {}, preparedTurn,
     sameModelSelection, applyPendingModel, isEffortOffered, currentModel, savedModel, replacedModelLine, resolveAutomaticSelection, automaticContinuity,
     hasExplicitProvider, supportsAutomaticBot, SIGN_IN_UNCONFIRMED, memoryNotesEnabled,
     automaticAvailability: new Map(), providerSnapshots: new Map(), rateLimitsByInstance: new Map(), modelWindows, signInWarm: { observe },
@@ -125,7 +126,7 @@ async function fixture(selection: ModelSelection, waits = {}, letIn = vi.fn(asyn
     crossChatPause: createCrossChatPause(), noteOwnerPrivateMessage: noop,
     keepGoing: { turnStarted: noop }, ensureChatLatency: noop, markChatLatency: noop, broadcast, dispatchKeys: new Map(),
     decodeCodexSelection, OFFICIAL_CODEX_PROVIDER, CODEX_ASTRA, isSendCancelled, takenBack, startedTurn, rootForStart: noop, peerReplyComm: new Map(),
-    taskPacketForWrite: store.taskPacket.bind(store), persistTaskPacket: store.writeTaskPacket.bind(store), coldLoad: load,
+    taskPacketForWrite: store.taskPacket.bind(store), persistTaskPacket: store.writeTaskPacket.bind(store), coldLoad: load, promptChat: loadsWhole(load),
     roomTaskThreads: () => new Set(), joinedRoomThreads: new Set(), hasPeerWatch: () => false, instanceConfigs: () => ({ claude: { environment: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000" } } }), heldQuestions: new Map(),
     closeMergedAsks: () => ({ shown: (value: unknown) => value }), paneDeliveries: new PaneDeliveries(store), planPaneDelivery,
     holdOtherNotes, webhookWork, randomUUID, profileSyncSettings: { deviceId: "home" }, threadSyncV2: { letIn }, privateChat: { queuedSends: () => queued }, voiceRequests: new VoiceRequests(() => {}), isBusyRejection: () => false,

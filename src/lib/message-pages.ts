@@ -7,6 +7,7 @@ import { missingRow, withOlderRows } from "@/state/row-places";
 import { captureTranscriptAnchor, distanceFromTranscriptEdge, restoreTranscriptAnchor, restoreTranscriptScroll, type TranscriptAnchor } from "./bottom-follow";
 import { TRANSCRIPT_WINDOW_SIZE, advanceWindow, shouldAdvanceWindow } from "./transcript-window";
 import { groupActivityRuns } from "./activity-runs";
+import { withoutNotices } from "./shown-message";
 import { workerAnchors, type WorkerRun } from "./worker-runs";
 import { useChatPreview } from "./chat-preview";
 
@@ -260,11 +261,12 @@ export function useJumpWindow(
   const committed = useRef({ current, key, loaded, leafId, snapshot });
   useLayoutEffect(() => { committed.current = { current, key, loaded, leafId, snapshot }; });
   const head = loaded[0]?.id;
-  const messages = useMemo(() => {
+  const saved = useMemo(() => {
     if (!current) return null;
     const rows = patches ? current.messages.map((message) => patches[message.id] ?? message) : current.messages;
     return jumpWindowMessages(rows, loaded, current.targetId, leafId);
   }, [current, patches, leafId, loaded]);
+  const messages = saved && withoutNotices(saved);
   const open = useCallback(
     (messageId: string, nonce: number) => {
       const generation = ++latest.current;
@@ -316,7 +318,7 @@ export function useJumpWindow(
     },
     [current, key, threadId],
   );
-  const cursor = messages?.at(-1)?.id;
+  const cursor = saved?.at(-1)?.id;
   const forwardKey = current && cursor ? `${key}:${current.targetId}:${cursor}:${snapshot}` : null;
   const newer = useCallback(
     (beforeCommit: (rows: Message[]) => void) => {
@@ -349,7 +351,7 @@ export function useJumpWindow(
             return;
           }
           const joined = joins >= 0 ? [...next.slice(0, joins), ...loaded] : next;
-          beforeCommit(jumpWindowMessages(joined, loaded, held.targetId, leafId));
+          beforeCommit(withoutNotices(jumpWindowMessages(joined, loaded, held.targetId, leafId)));
           if (joins >= 0) {
             dispatch({ type: "olderMessages", threadId, before: head!, messages: next.slice(0, joins), hasMore: held.hasMore });
             setHeld(null);

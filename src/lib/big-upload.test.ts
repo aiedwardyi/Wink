@@ -1,6 +1,12 @@
 // @vitest-environment happy-dom
+import { mkdtempSync, readFileSync, rmSync, truncateSync } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createUploads } from "../../server/uploads.ts";
 import { dropUpload, forgetUpload, queueUpload, startUpload, uploadJobs, UploadError, uploadErrorKey } from "./big-upload";
 
 const ID = "0f0e0d0c-0b0a-4000-8000-000000000001";
@@ -131,6 +137,128 @@ describe("startUpload", () => {
   });
 });
 
+describe("a file picked while another one's upload is unfinished", () => {
+  const LEFT = 40;
+  const dirs: string[] = [];
+  let sent: number[] = [];
+  let compare: () => void = () => {};
+  afterEach(() => {
+    compare = () => {};
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** The page's fetch, answered by the PC's own upload routes. */
+  function openPc() {
+    const dir = mkdtempSync(join(tmpdir(), "picked-again-"));
+    dirs.push(dir);
+    sent = [];
+    const uploads = createUploads({ dir: () => dir, statfs: () => ({ bavail: 2 ** 50, bsize: 1 }) });
+    vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
+      const url = new URL(path, "http://wink.test");
+      if (url.searchParams.has("from")) compare();
+      if (url.searchParams.has("offset")) sent.push(Number(url.searchParams.get("offset")));
+      const body = init.body instanceof Blob ? Buffer.from(await init.body.arrayBuffer()) : Buffer.from(String(init.body ?? ""));
+      return new Promise<Response>((resolve, reject) => {
+        let status = 200;
+        const res = { writeHead: (code: number) => (status = code), end: (text?: string) => resolve(new Response(text, { status })) };
+        const req = Object.assign(Readable.from([body]), { headers: {} });
+        uploads.handle(req as unknown as IncomingMessage, res as unknown as ServerResponse, init.method ?? "GET", url.pathname, url).catch(reject);
+      });
+    });
+  }
+
+  /** Same name, size and date for every one; only `at` holds another byte. */
+  const pick = (at: number) => new File([Uint8Array.from({ length: 100 }, (_, i) => (i === at ? 0 : i + 1))], "disk.img", { lastModified: 7 });
+  const bytesOf = async (file: File) => Buffer.from(await file.arrayBuffer());
+
+  /** An upload of `file` whose page closed after `bytes` arrived. */
+  async function leave(file: File, bytes: number, except: string[] = []): Promise<string> {
+    const { name, size, type, lastModified } = file;
+    const { id } = await (await fetch("/api/uploads", { method: "POST", body: JSON.stringify({ name, size, type, lastModified, except }) })).json();
+    await fetch(`/api/uploads/${id}/chunk?offset=0`, { method: "POST", body: file.slice(0, bytes) });
+    sent = [];
+    return id;
+  }
+
+  it.each([["in the box", false], ["on the first one's chip", true]])("sends every byte of a second file that only looks the same, picked %s", async (_where, onChip) => {
+    openPc();
+    const [first, second] = [pick(LEFT / 2), pick(LEFT / 2 + 1)];
+    const id = await leave(first, LEFT);
+    const done = await startUpload(second, onChip ? { uploadId: id } : {});
+    expect(readFileSync(done.path)).toEqual(await bytesOf(second));
+    sent = [];
+    const again = await startUpload(first);
+    expect(sent).toEqual([LEFT]);
+    expect(readFileSync(again.path)).toEqual(await bytesOf(first));
+  });
+
+  it("goes on with the same file where it stopped, also after the line drops while the two compare", async () => {
+    openPc();
+    const file = pick(0);
+    await leave(file, LEFT);
+    compare = () => {
+      compare = () => {};
+      window.dispatchEvent(new Event("online"));
+      throw new TypeError("network down");
+    };
+    const done = await startUpload(file);
+    expect(sent).toEqual([LEFT]);
+    expect(readFileSync(done.path)).toEqual(await bytesOf(file));
+  });
+
+  it("does not take the line dropping while the two compare for a match", async () => {
+    openPc();
+    const second = pick(LEFT / 2);
+    await leave(pick(0), LEFT);
+    compare = () => {
+      compare = () => {};
+      window.dispatchEvent(new Event("online"));
+      throw new TypeError("network down");
+    };
+    expect(readFileSync((await startUpload(second)).path)).toEqual(await bytesOf(second));
+  });
+
+  it.each([0, 1, 2, 3, 4])("sees one other byte in the 16 MB after %i times 16 MB", async (nth) => {
+    openPc();
+    const part = 16 * 1024 ** 2;
+    const file = {
+      name: "disk.img", size: 5 * part + 1, type: "", lastModified: 7,
+      slice: (from = 0, to = 0) => {
+        const bytes = new Uint8Array(to - from);
+        bytes[nth * part + 9 - from] = 1;
+        return new Blob([bytes]);
+      },
+    };
+    const id = await leave(file as File, 0);
+    truncateSync(join(dirs[0]!, ".uploading", `${id}.part`), 5 * part);
+    const stop = new AbortController();
+    const onProgress = (at: number) => at === 0 && stop.abort();
+    await expect(startUpload(file, { signal: stop.signal, onProgress })).rejects.toThrow("upload cancelled");
+  });
+
+  it("finds its own part among two that look the same", async () => {
+    openPc();
+    const [first, second] = [pick(0), pick(1)];
+    await leave(second, LEFT + 10, [await leave(first, LEFT)]);
+    await startUpload(second);
+    expect(sent).toEqual([LEFT + 10]);
+    sent = [];
+    await startUpload(first);
+    expect(sent).toEqual([LEFT]);
+  });
+
+  it("hands back a finished file only to the pick it came from", async () => {
+    openPc();
+    const [first, second] = [pick(0), pick(1)];
+    const id = await leave(first, first.size);
+    const done = await startUpload(first, { uploadId: id });
+    expect(sent).toEqual([]);
+    const other = await startUpload(second, { uploadId: id });
+    expect(readFileSync(done.path)).toEqual(await bytesOf(first));
+    expect(readFileSync(other.path)).toEqual(await bytesOf(second));
+  });
+});
+
 describe("queueUpload", () => {
   it("saves a big picture whole and its smaller copy, and hands back both paths", async () => {
     vi.stubGlobal("OffscreenCanvas", class {});
@@ -154,6 +282,26 @@ describe("queueUpload", () => {
     await vi.waitFor(() => expect(uploadJobs().get("chip")?.phase).toBe("done"));
     expect(save).toHaveBeenCalledWith({ path: "/Downloads/Wink/big.png", name: "big.png", size: 10, type: "image/png", preview: "/data/attachments/small.webp" }, ID);
     forgetUpload("chip");
+  });
+
+  it("goes on with the next file when a picture is taken away before its smaller copy is made", async () => {
+    const terminate = vi.fn();
+    vi.stubGlobal("OffscreenCanvas", class {});
+    vi.stubGlobal("Worker", class {
+      postMessage() {}
+      terminate = terminate;
+    });
+    vi.stubGlobal("fetch", vi.fn(async (url: string) =>
+      url === "/api/uploads"
+        ? Response.json({ id: ID, offset: 0, chunkBytes: 16 }, { status: 201 })
+        : Response.json({ offset: 10, done: true, path: "/Downloads/Wink/a", name: "a", size: 10, type: "image/png" })));
+    queueUpload("big", new File([new Uint8Array(10)], "big.png", { type: "image/png" }), undefined, undefined, true);
+    queueUpload("next", file());
+    await vi.waitFor(() => expect(uploadJobs().get("big")?.sent).toBe(10));
+    dropUpload("big");
+    await vi.waitFor(() => expect(uploadJobs().get("next")?.phase).toBe("done"));
+    expect(terminate).toHaveBeenCalledOnce();
+    forgetUpload("next");
   });
 });
 

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
+import { isBottomFollowScroll } from "@/lib/bottom-follow";
 import { placeTooltip } from "@/lib/tooltip-position";
 import { PLAIN_TOOLTIP_CLASS } from "@/lib/tooltips";
 
@@ -9,7 +10,7 @@ export function useBarTip() {
   const tipRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!tip) return;
-    const close = () => setTip(null);
+    const close = (event: Event) => { if (!isBottomFollowScroll(event)) setTip(null); };
     document.addEventListener("scroll", close, true);
     return () => document.removeEventListener("scroll", close, true);
   }, [tip]);

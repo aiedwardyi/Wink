@@ -3,7 +3,7 @@ import { askEndLine } from "../../shared/ask-end.ts";
 import { lineWakes, tagsAgain } from "../../shared/bot-chain.ts";
 import { ROOM_LINE_WAKES_MS } from "../../shared/room-routing.ts";
 import { roomAskDeps, type HostedGroup } from "./asks.ts";
-import { recentRoomEntries, roomBotEntries, roomBotReplies, roomCallsAfter, roomEntry, roomPeople, type RoomEntry, type RoomPerson } from "./db.ts";
+import { recentTeamEntries, roomBotEntries, roomBotReplies, roomCallsAfter, roomEntry, roomPeople, type RoomEntry, type RoomPerson } from "./db.ts";
 import { hostedBotAnswered } from "./multiplayer.ts";
 import { teamBotsWorking } from "./door-streams.ts";
 import { chainStopped, teamBotSend } from "./send.ts";
@@ -23,7 +23,7 @@ function linesOf(roomId: string, entry: RoomEntry): RoomEntry[] {
       pending.push(earlier);
     }
   }
-  for (const line of wordsWindow(recentRoomEntries(roomId, WINDOW_ENTRIES, entry.seq))) lines.set(line.id, line);
+  for (const line of wordsWindow(recentTeamEntries(roomId, WINDOW_ENTRIES, entry.seq))) lines.set(line.id, line);
   return [...lines.values()].sort((a, b) => a.seq - b.seq);
 }
 

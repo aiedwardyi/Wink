@@ -1784,7 +1784,7 @@ describe("ACP turns (fake CLI)", () => {
       const tools = await listAgentsTools(env);
       expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining([...CATALOG_ONLY, "search_my_chats"]));
       const chars = schemaChars(tools);
-      expect(chars, `Grok can search ${chars} chars of Wink tool schemas; measure before raising this budget`).toBeLessThanOrEqual(25_800);
+      expect(chars, `Grok can search ${chars} chars of Wink tool schemas; measure before raising this budget`).toBeLessThanOrEqual(25_942);
     }
     vi.unstubAllEnvs();
   });

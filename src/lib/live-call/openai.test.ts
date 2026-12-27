@@ -120,7 +120,7 @@ describe("the record of a start", () => {
     expect(r.record).not.toHaveBeenCalled();
     await end(r);
     r.call.revoke();
-    expect(r.record).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(CALL_ID), { ms: expect.any(Number), start: { micMs: 200, offerMs: 230, answerMs: 930, eventMs: 1_000, soundMs: 1_050 } });
+    expect(r.record).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(CALL_ID), { ms: expect.any(Number), start: { micMs: 200, offerMs: 230, answerMs: 930, eventMs: 1_000, soundMs: 1_050 } }, true);
   });
 
   it.each([
@@ -616,7 +616,7 @@ describe("OpenAI voice chat", () => {
     expect(r.post.mock.calls.filter(([path]) => path.endsWith("/messages"))).toHaveLength(1);
   });
 
-  it("saves an entire long call in ordered batches and ignores replayed events", async () => {
+  it("saves an entire long call in order and ignores replayed events", async () => {
     const r = rig();
     await r.start();
     for (let i = 0; i < 52; i++) {
@@ -627,7 +627,7 @@ describe("OpenAI voice chat", () => {
     }
     r.channel.onclose();
     await vi.runAllTimersAsync();
-    expect(r.post).toHaveBeenCalledTimes(3);
+    expect(r.post).toHaveBeenCalledTimes(2);
     const lines = r.post.mock.calls.flatMap(([, body]) => "lines" in body ? body.lines : []);
     expect(lines.map(line => line.text)).toEqual(Array.from({ length: 52 }, (_, i) => "말 " + i));
   });
@@ -870,7 +870,7 @@ describe("OpenAI End", () => {
     const text = "Review the draft";
     expect(r.post.mock.calls.slice(1)).toEqual([
       ["/api/bots/bot-1/call/lines", { threadId: "original", callId: expect.stringMatching(CALL_ID), recordOnly: true, lines: [{ id: expect.any(String), who: "user", text, at: expect.any(Number) }], ms: expect.any(Number) }],
-      ["/api/bots/bot-1/messages", { threadId: "original", text, sendId: expect.any(String) }],
+      ["/api/bots/bot-1/messages", { threadId: "original", text, sendId: expect.any(String), said: { threadId: "original", callId: expect.stringMatching(CALL_ID), recordOnly: true, lines: [expect.objectContaining({ text })] } }],
     ]);
     expect(r.sent.map(e => e.type)).toEqual(transcribing ? ["session.thinking.append", "session.close"] : ["session.close"]);
     expect(r.delivery).not.toHaveBeenCalled();
@@ -884,9 +884,9 @@ describe("OpenAI End", () => {
     r.call.end();
     r.fragment(" and June", 510, 800);
     r.event("session.closed");
-    await vi.waitFor(() => expect(r.post).toHaveBeenCalledWith("/api/bots/bot-1/messages", {
+    await vi.waitFor(() => expect(r.post).toHaveBeenCalledWith("/api/bots/bot-1/messages", expect.objectContaining({
       threadId: "original", text: "Check May and June", sendId: expect.any(String),
-    }));
+    })));
     expect(r.call.state().caption).toBeUndefined();
   });
 
@@ -914,7 +914,7 @@ describe("OpenAI End", () => {
     r.event("session.closed");
     await vi.runAllTimersAsync();
     expect(r.post.mock.calls.filter(([path]) => path.endsWith("/messages"))).toEqual([
-      ["/api/bots/bot-1/messages", { threadId: "original", text: "Don't publish it", sendId: expect.any(String) }],
+      ["/api/bots/bot-1/messages", expect.objectContaining({ threadId: "original", text: "Don't publish it", sendId: expect.any(String) })],
     ]);
   });
 
@@ -932,7 +932,7 @@ describe("OpenAI End", () => {
       ["/api/bots/bot-1/call/lines", expect.objectContaining({ lines: [
         expect.objectContaining({ text: "Publish the draft" }), expect.objectContaining({ text: "Check the spelling" }),
       ] })],
-      ["/api/bots/bot-1/messages", { threadId: "original", text: "Check the spelling", sendId: expect.any(String) }],
+      ["/api/bots/bot-1/messages", expect.objectContaining({ threadId: "original", text: "Check the spelling", sendId: expect.any(String) })],
     ]);
   });
 
@@ -969,6 +969,37 @@ describe("OpenAI End", () => {
     expect(saved).toHaveLength(["silence", "muted"].includes(mode) ? 0 : 1);
   });
 
+  it("sends the last words though the save of their lines never answers, and brings those lines", async () => {
+    const r = rig();
+    await r.start();
+    r.post.mockImplementation(path => path.endsWith("/call/lines") ? new Promise(() => {}) : Promise.resolve({ status: 202, data: {} }));
+    r.fragment("Review the draft");
+    r.call.end();
+    r.channel.onclose();
+    await vi.waitFor(() => expect(r.post).toHaveBeenLastCalledWith("/api/bots/bot-1/messages", expect.objectContaining({
+      text: "Review the draft", said: expect.objectContaining({ lines: [expect.objectContaining({ who: "user", text: "Review the draft" })] }),
+    })));
+  });
+
+  it.each([[500, 2], [404, 1]])("asks again after the final save's %i once the link is back, with the same line (%i saves)", async (status, times) => {
+    const page = new EventTarget();
+    vi.stubGlobal("addEventListener", page.addEventListener.bind(page));
+    vi.stubGlobal("removeEventListener", page.removeEventListener.bind(page));
+    const r = rig();
+    await r.start();
+    r.post.mockResolvedValueOnce({ status, data: { error: "internal error" } });
+    r.output("Tea is ready.", 10, 420);
+    r.call.end();
+    r.event("session.closed");
+    await vi.runAllTimersAsync();
+    for (let i = 0; i < 2; i++) {
+      page.dispatchEvent(new Event("online"));
+      await vi.runAllTimersAsync();
+    }
+    const saves = r.post.mock.calls.flatMap(([, body]) => "lines" in body ? [body.lines.map(({ id, text }) => [id, text])] : []);
+    expect(saves).toEqual(Array(times).fill([[saves[0]![0]![0], "Tea is ready."]]));
+  });
+
   it("records one Not sent notice only when the message was refused", async () => {
     const r = rig();
     await r.start();
@@ -978,7 +1009,7 @@ describe("OpenAI End", () => {
     r.channel.onclose();
     await vi.waitFor(() => expect(r.post).toHaveBeenCalledTimes(4));
     expect(r.post.mock.calls[3]).toEqual(["/api/bots/bot-1/call/lines", expect.objectContaining({
-      lines: [expect.objectContaining({ who: "notice", text: "Not sent: Review the draft (busy)" })],
+      lines: [expect.objectContaining({ who: "notice", text: "Not sent: Review the draft (busy)" })], ms: expect.any(Number),
     })]);
   });
 });
@@ -1451,9 +1482,9 @@ describe("OpenAI team voice trial", () => {
     r.call.end();
     expect(r.post).toHaveBeenCalledOnce();
     r.event("session.closed");
-    await vi.waitFor(() => expect(r.post).toHaveBeenCalledWith("/api/bots/bot-1/messages", {
+    await vi.waitFor(() => expect(r.post).toHaveBeenCalledWith("/api/bots/bot-1/messages", expect.objectContaining({
       threadId: "original", text: "review the shortcut", sendId: expect.any(String),
-    }));
+    })));
     expect(r.post).toHaveBeenCalledTimes(3);
   });
 
@@ -1609,7 +1640,7 @@ describe("Voice questions and chat replies", () => {
       const told: unknown[] = [];
       const requests = new VoiceRequests(frame => told.push("callId" in frame && frame.callId));
       const calls = new OneCall(() => {}, (from, to) => requests.movedOn(from, to));
-      record.mockImplementation((id: string) => calls.ended(id));
+      record.mockImplementation((id: string, _stats, hungUp?: boolean) => calls.ended(id, hungUp));
       calls.place()(proof.callId);
       requests.landed("bot-1", "original", ask as Parameters<VoiceRequests["landed"]>[2]);
       requests.joined("original", ask.sendId, true);
@@ -1693,6 +1724,7 @@ describe("Voice questions and chat replies", () => {
     await vi.advanceTimersByTimeAsync(2 * MINUTE);
     expect(r.call.state()).toMatchObject({ status: "ended", error: undefined });
     expect(r.sent.at(-1)?.type).toBe("session.close");
+    expect(r.record).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.any(Object), false);
     expect(r.post.mock.calls.map(([, body]) => body)).toContainEqual(expect.objectContaining({
       recordOnly: true, lines: [{ id: expect.any(String), who: "notice", text, at: expect.any(Number), quiet: true }],
     }));
@@ -2008,6 +2040,16 @@ describe("Voice questions and chat replies", () => {
       type: "session.commentary.append", event_id: expect.any(String), delegation_id: "d1",
       content: "There is a reply in the selected chat. Do not describe its contents or assume success.",
     }]);
+    call.end();
+    event("session.closed");
+  });
+
+  it("tells of an answer that went on after a stop and names the asked line", async () => {
+    const { call, ask, neutral: final, sent, event } = await sentQuestion();
+    const before = sent.length;
+    const cut = { ...final, id: "cut", stopped: true, replySource: undefined, replyTurnId: undefined } as const;
+    call.observe([ask, cut, { ...final, turnLineId: ask.id }], false);
+    expect(sent).toHaveLength(before + 1);
     call.end();
     event("session.closed");
   });

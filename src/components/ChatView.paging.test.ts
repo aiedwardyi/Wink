@@ -9,7 +9,7 @@ import { applyLocale } from "@/lib/i18n";
 import { REVEALED_EVENT, STOP_FOLLOW_EVENT } from "@/lib/bottom-follow";
 import { applySkin } from "@/lib/skins";
 import { landOnSearchHit } from "@/lib/focus-message";
-import { deferred, expectBehavior, fragile } from "../../server/testing/fragile.ts";
+import { deferred, expectBehavior } from "../../server/testing/fragile.ts";
 
 import { closeShow, useWorkersThread } from "@/lib/show-pane";
 import { ChatView, clearLivePaneCache } from "./ChatView";
@@ -278,7 +278,7 @@ async function submitEdit(host: HTMLElement, id: string) {
   await act(async () => editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
 }
 
-fragile("B1 a pending edit in one chat does not block another chat's edit", async () => {
+it("B1 a pending edit in one chat does not block another chat's edit", async () => {
   const fixture = editFixture();
   const host = await mount("chat");
   try {
@@ -292,7 +292,7 @@ fragile("B1 a pending edit in one chat does not block another chat's edit", asyn
   }
 });
 
-fragile("B2 rapid duplicate Regenerate clicks only post one fork", async () => {
+it("B2 rapid duplicate Regenerate clicks only post one fork", async () => {
   const fixture = editFixture();
   const host = await mount("chat");
   try {
@@ -953,6 +953,20 @@ describe("paged transcripts", () => {
     expect(calls).not.toContain("/api/bots/a/messages/m1/edit");
   });
 
+  it("offers no Regenerate on an alarm's answer, which no typed request started", async () => {
+    const thread: Message[] = [
+      { id: "m0", at: 1, role: "user", kind: "text", text: "print a label", parentId: null },
+      { id: "m1", at: 2, role: "bot", kind: "text", text: "one label printed;", parentId: "m0" },
+      { id: "m2", at: 3, role: "bot", kind: "routine.run", parentId: "m1", routineRun: { runId: "run", routineId: "oven", routineName: "Oven", status: "completed", startedAt: 3 } },
+      { id: "m3", at: 4, role: "bot", kind: "text", text: "the oven is at 200;", parentId: "m2" },
+    ];
+    pagedServer("thread-a", thread, { bots: [{ ...bot(thread, false), activeLeafId: "m3" }], groups: [] });
+    const host = await mount("chat");
+    await vi.waitFor(() => expect(host.textContent).toContain("the oven is at 200;"));
+    expect(host.querySelector('[aria-label="Copy message"]')).not.toBeNull();
+    expect(host.querySelector('[aria-label="Regenerate response"]')).toBeNull();
+  });
+
   it("pages in the prompt its answer belongs to when a later send with no answer is already loaded", async () => {
     const thread: Message[] = [
       { id: "m0", at: 1, role: "user", kind: "text", text: "the prompt;", parentId: null },
@@ -1257,6 +1271,30 @@ describe("paged transcripts", () => {
     await vi.waitFor(() => expect(host.querySelector('[data-mid="m499"]')).not.toBeNull());
     expect(host.querySelector('[data-mid="e1"]')).not.toBeNull();
     expect(host.querySelector('[data-mid="m500"]')).toBeNull();
+  });
+
+  it("keeps the words of an edit when its jump window is left and opened again", async () => {
+    const thread = rows(0, 1000);
+    pagedServer("thread-a", thread, { bots: [bot(thread.slice(-200), true)], groups: [] });
+    const host = await mount("chat");
+    await vi.waitFor(() => expect(host.textContent).toContain("row 999;"));
+    const editor = () => host.querySelector<HTMLTextAreaElement>('[data-mid="m500"] textarea');
+    const jump = async () => {
+      await act(async () => store.dispatch({ type: "focusMessage", threadId: "thread-a", messageId: "m500" }));
+      await vi.waitFor(() => expect(host.querySelector('[data-mid="m500"]')).not.toBeNull());
+    };
+    await jump();
+    await act(async () => (host.querySelector('[data-mid="m500"] [aria-label="Edit message"]') as HTMLElement).click());
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor()!, "rewritten;");
+      editor()!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => button(host, "Jump to latest")!.click());
+    expect(editor()).toBeNull();
+    await jump();
+    expect(editor()?.value).toBe("rewritten;");
+    await act(async () => button(host, "Cancel")!.click());
+    expect(editor()).toBeNull();
   });
 
   it("keeps a failed edit open with the new words and closes it once the edit is taken", async () => {
@@ -2001,10 +2039,10 @@ describe("open window and jump pill", () => {
     expect(scroller.scrollTop).toBe(1800);
   });
 
-  it("moves a streaming chat only with the finger until it lifts, then follows again", async () => {
+  it.each(["chat", "room"] as const)("moves a streaming %s only with the finger until it lifts, then follows again", async (view) => {
     const thread = lettered("x", 30);
-    pagedServer("thread-x", [], { bots: [bot(thread, false)], groups: [] });
-    const host = await mount("chat");
+    pagedServer("thread-x", [], snapshotOf(view, thread, false));
+    const host = await mount(view);
     await vi.waitFor(() => expect(host.textContent).toContain("x row 29;"));
     const scroller = host.querySelector<HTMLElement>("[data-orbit-transcript]")!;
     const size = { client: 400, scroll: 1000 };
@@ -2019,7 +2057,7 @@ describe("open window and jump pill", () => {
     await act(async () => scroller.dispatchEvent(new Event("scroll")));
     size.scroll = 1400;
     await resize();
-    await arrive("thread-a", { id: "x30", at: 1, role: "user", kind: "text", text: "x row 30;" });
+    await arrive(threadOf(view), { id: "x30", at: 1, role: "user", kind: "text", text: "x row 30;" });
     await act(async () => vi.advanceTimersByTimeAsync(16));
     expect(scroller.scrollTop).toBe(594);
     await act(async () => touch(scroller, "touchend", 106));

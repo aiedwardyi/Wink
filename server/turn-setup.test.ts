@@ -182,10 +182,10 @@ describe("turn setup", () => {
     }).outputText;
     const dispatchAdapterTurn = vi.fn(async () => true);
     const snapshot = vi.fn(() => new Promise(() => {}));
-    const run = new Function("deps", `return (async () => { let watch, registration; const webhook = false; const { checkpoints, checkpointCwd, bot, threadId, checkPreparation, rewound, watchdog, turnRegistry, verifyDoc, text, commsDepth, rootId, dispatchAdapterTurn, turnStartedByUser, opts, integrations, importOpen, isUnattended } = deps; ${script} })();`);
+    const run = new Function("deps", `return (async () => { let watch, registration; const webhook = false; const { checkpoints, checkpointCwd, bot, threadId, checkPreparation, rewound, watchdog, turnRegistry, verifyDoc, text, commsDepth, rootId, dispatchAdapterTurn, turnStartedByUser, opts, integrations, importOpen, isUnattended, resumedLine } = deps; ${script} })();`);
     const pending = run({
       checkpoints: { snapshot }, checkpointCwd: "/project", bot: { id: "bot" }, threadId: "thread",
-      checkPreparation: vi.fn(), rewound: false, watchdog: { watch: vi.fn() }, turnRegistry: { prepare: vi.fn() }, verifyDoc: { fixTurn: () => undefined }, text: "", commsDepth: 0, rootId: null, dispatchAdapterTurn, turnStartedByUser: () => true, opts: undefined, integrations: {}, importOpen: false, isUnattended: () => false,
+      checkPreparation: vi.fn(), rewound: false, watchdog: { watch: vi.fn() }, turnRegistry: { prepare: vi.fn() }, verifyDoc: { fixTurn: () => undefined }, text: "", commsDepth: 0, rootId: null, dispatchAdapterTurn, turnStartedByUser: () => true, opts: undefined, integrations: {}, importOpen: false, isUnattended: () => false, resumedLine: () => undefined,
     });
     await Promise.resolve();
     expect(snapshot).not.toHaveBeenCalled();
@@ -212,7 +212,7 @@ describe("turn setup", () => {
     const turn = run({
       watch: undefined, registration: undefined, webhook: false, bot: { id: "bot" }, threadId: "thread", checkPreparation: vi.fn(), rewound: false, watchdog, turnRegistry: { prepare: vi.fn() },
       verifyDoc: { fixTurn: () => undefined }, text: "", commsDepth: 0, rootId: null, dispatchAdapterTurn: (_threadId: string, send: () => Promise<void>) => update.then(send),
-      turnStartedByUser: () => true, opts: undefined, integrations: {}, importOpen: false, isUnattended: () => false,
+      turnStartedByUser: () => true, opts: undefined, integrations: {}, importOpen: false, isUnattended: () => false, resumedLine: () => undefined,
     });
     now = 25;
     watchdog.sweep();

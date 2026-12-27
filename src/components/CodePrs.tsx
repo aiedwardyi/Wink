@@ -145,7 +145,7 @@ function Rows({ list: { shown: prs, confirmed }, chat }: { list: Answer<MapPrs>;
     setAsked(number);
     setHeld(null);
     const text = auditPrompt(t("code.prs.auditSay"), { number, title, url, red: red?.join(", ") });
-    dispatch({ type: "send", botId: chat.botId, threadId: chat.threadId, text, keep: { draftId: botDraftId(chat.botId, chat.threadId ?? ""), text } });
+    dispatch({ type: "send", botId: chat.botId, threadId: chat.threadId, text, keep: { draftId: botDraftId(chat.botId, chat.threadId ?? ""), text, pasted: [[0, text.length]] } });
     if (chat.phone) closePane();
   };
   return (

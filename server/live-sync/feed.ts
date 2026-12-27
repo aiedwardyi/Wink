@@ -7,6 +7,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { StreamSecretMasker } from "../../shared/redact.ts";
 import { realClock, type Cancel, type Clock } from "../phone-relay/clock.ts";
+import { keepRelayPlace } from "../phone-relay/via.ts";
 import { THREAD_SYNC_V2_HEAD_BYTES } from "../thread-sync-v2.ts";
 import type { RawSyncPacket } from "../thread-sync-v2-engine.ts";
 import type { LiveThreadProgress, LocalCommitNotice } from "../thread-sync-v2-store.ts";
@@ -715,6 +716,7 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
     const ownerProof = firstHeader(req.headers[LIVE_SYNC_OWNER_PROOF_HEADER]);
     const verified = await auth.verifyHandshake(authHeader, ownerProof);
     if (!verified.ok) return refused(res);
+    keepRelayPlace(res);
     recheckEligibility();
     const session = verified.session;
     const cards = req.headers["x-wink-card-claims"] === "1";

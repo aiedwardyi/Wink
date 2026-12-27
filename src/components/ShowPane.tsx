@@ -10,7 +10,7 @@ import { focusComposerIfAllowed } from "@/lib/focus-composer";
 import { pageTheme } from "@/lib/page-theme";
 import { openLosesSignIn, openOutside, saveFile } from "@/lib/open-file";
 import { usePaneWidth } from "@/lib/pane-width";
-import { closeAllTabs, closeOtherTabs, closeTab, elsewhereOf, elsewhereSrc, linkedFileSrc, linkedFolder, PANE_TOOLS, showItem, showName, showGroupTab, tabKey, takeFolder, usePanePulse, usePaneTabs, useGroupTab, useWorkerFocus, watchFile, watchFolder, type FolderListing, type PaneEntry, type ShowItem } from "@/lib/show-pane";
+import { closeAllTabs, closeOtherTabs, closeTab, elsewhereOf, elsewhereSrc, linkedFileSrc, linkedFolder, PANE_TOOLS, rowOf, showItem, showName, showGroupTab, tabKey, takeFolder, usePanePulse, usePaneTabs, useGroupTab, useWorkerFocus, watchFile, watchFolder, type FolderListing, type PaneEntry, type ShowItem } from "@/lib/show-pane";
 import { hapticTick } from "@/lib/phone-swipe";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useSkin } from "@/lib/skins";
@@ -330,7 +330,7 @@ export const ShowPane = memo(function ShowPane({ item, watch, media = false, che
         </span>
       </div>
       {keep.map((entry) => typeof entry === "string" ? null : entry.kind === "folder"
-        ? <ShowFolder key={`${entry.threadId}:${entry.path}`} item={entry} maximized={expanded} kept={hides(entry)} />
+        ? <ShowFolder key={`${entry.threadId}:${entry.src ?? entry.path}`} item={entry} maximized={expanded} kept={hides(entry)} />
         : <ShowFrame key={`${entry.threadId}:${entry.src ?? entry.path}`} item={entry} maximized={expanded} kept={hides(entry)} />)}
       {watch && (watch.card.doc
         ? <VerifyDocWatchFrame key={`${watch.card.runId}:${watch.live}`} {...watch} hidden={hidden || Boolean(hides("check"))} closing={closing} hosted={{ maximized: expanded }} kept={hides("check")} onClose={closeVerifyWatch} />
@@ -530,20 +530,20 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
 /** A linked folder through the Media list: pictures step with the arrows, a page or PDF shows here, the rest download. */
 const ShowFolder = memo(function ShowFolder({ item, maximized, kept }: { item: ShowItem; maximized: boolean; kept?: boolean }) {
   const { t } = useI18n();
-  const [listing, setListing] = useState<FolderListing | null>(() => takeFolder(item.threadId, item.path));
+  const [listing, setListing] = useState<FolderListing | null>(() => takeFolder(item));
   const [failed, setFailed] = useState(false);
   const name = showName(item.path.replace(/[\\/]+$/, ""));
 
-  useEffect(() => watchFolder(item.threadId, item.path, (got) => {
+  useEffect(() => watchFolder(item, (got) => {
     setFailed(false);
     setListing(got);
-  }), [item.threadId, item.path]);
+  }), [item]);
 
   // Reopened from the Show tab, the folder lists again.
   useEffect(() => {
     if (listing) return;
     let alive = true;
-    void linkedFolder(item.threadId, item.path, elsewhereOf(item.src)).then((got) => {
+    void linkedFolder(item.threadId, item.path, elsewhereOf(item.src), rowOf(item.src)).then((got) => {
       if (!alive) return;
       if (got) setListing(got);
       else setFailed(true);
@@ -555,7 +555,10 @@ const ShowFolder = memo(function ShowFolder({ item, maximized, kept }: { item: S
     const media = mediaFile(item.threadId, { kind: "l", name: file.name, ref: file.path, size: file.size }, file.modified);
     const from = elsewhereOf(item.src);
     if (!from) return media;
-    const src = elsewhereSrc(item.threadId, file.path, from);
+    const there = item.src!.slice(0, item.src!.indexOf("/api/"));
+    // A phone can load none of them here, so each is a row that opens on that PC.
+    if (there) return { key: media.key, name: media.name, at: media.at, size: file.size, tap: { threadId: item.threadId, path: file.path, src: there + linkedFileSrc(item.threadId, file.path) } };
+    const src = elsewhereSrc(item.threadId, file.path, from, rowOf(item.src));
     return { ...media, src, path: undefined, tap: { threadId: item.threadId, path: file.path, src } };
   }) ?? null, [item.threadId, item.src, listing]);
 
@@ -567,7 +570,7 @@ const ShowFolder = memo(function ShowFolder({ item, maximized, kept }: { item: S
       </div>
       {failed
         ? <div className="verify-watch-banner" role="status">{t("show.folderFailed")}</div>
-        : <MediaFiles files={files} pickFor={`${item.threadId}\n${item.path}`} empty="chat.folder.empty">
+        : <MediaFiles files={files} pickFor={`${item.threadId}\n${item.src ?? item.path}`} empty="chat.folder.empty">
           {listing && listing.more > 0 && <p data-folder-more className="show-media-empty">{t(listing.more === 1 ? "chat.folder.moreOne" : "chat.folder.more", { count: listing.more })}</p>}
         </MediaFiles>}
     </div>

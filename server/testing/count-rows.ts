@@ -1,14 +1,17 @@
 import { StatementSync } from "node:sqlite";
 import { vi } from "vitest";
 
-/** Counts the rows and statements this thread takes from the database until vi.restoreAllMocks. */
+/** Counts the rows and statements this thread takes from the tables until vi.restoreAllMocks. */
 export function countRows(): { rows: number; statements: number } {
   const count = { rows: 0, statements: 0 };
+  // the look at the log's length once a turn reads no table
+  const isLog = (statement: StatementSync) => statement.sourceSQL === "PRAGMA wal_checkpoint(NOOP)";
   // SAFETY: the three methods share one argument list; their overloads only split off the named parameters.
   const { get, all, iterate } = StatementSync.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
   vi.spyOn(StatementSync.prototype, "get").mockImplementation(function (this: StatementSync, ...args: unknown[]) {
-    count.statements++;
     const row = get!.apply(this, args) as ReturnType<StatementSync["get"]>;
+    if (isLog(this)) return row;
+    count.statements++;
     if (row) count.rows++;
     return row;
   });

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Message } from "@/state/store";
 import { paneKind } from "./open-file";
 import * as usageStats from "./usage-stats";
-import { autoShowStep, closeShow, PANE_TAB_KEY, picturedReplies, showableLinks, showCheck, showItem, showKind, showMap, showMedia, showTimeline, togglePane, useAutoShow, useMapThread, useMediaThread, usePanePulse, useShowItem, useToolsThread, type AutoShow, type ShowItem } from "./show-pane";
+import { autoShowStep, closeShow, PANE_TAB_KEY, picturedReplies, showableLinks, showCheck, showItem, showKind, showMap, showMedia, showTerminal, showTimeline, takeTurn, togglePane, useAutoShow, useMapThread, useMediaThread, usePanePulse, useShowItem, useToolsThread, type AutoShow, type ShowItem } from "./show-pane";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -181,6 +181,22 @@ it("drops a pending probe once the user opens another tab", async () => {
   await act(async () => showMedia("t1"));
   await act(async () => { for (const reply of replies) reply(); });
   expect([shown, media]).toEqual([null, "t1"]);
+});
+
+it("ends a tap's turn with the next tap, a tab opened or shut and another chat, but not with a PDF that opens by itself", async () => {
+  await render("t1", [user("u1")]);
+  const first = takeTurn();
+  const second = takeTurn();
+  expect([first(), second()]).toEqual([false, true]);
+  await render("t1", [user("u1"), deck]);
+  expect(shown?.path).toBe("C:\\work\\launch-deck.pdf");
+  expect(second()).toBe(true);
+  // App shuts the pane at each chat switch, also one that is shut already.
+  for (const goOn of [() => showMedia("t1"), () => showTerminal("t1"), closeShow, closeShow, () => togglePane("t1")]) {
+    const here = takeTurn();
+    await act(async () => goOn());
+    expect(here(), String(goOn)).toBe(false);
+  }
 });
 
 it("never lets an older probe replace a newer file", async () => {

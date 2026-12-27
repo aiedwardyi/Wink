@@ -475,7 +475,7 @@ it.each([
   { provider: "codex", title: "update_task_state" },
   { provider: "codex", title: "web_search", verb: "WebSearch" },
   ...["grokAgent", "museAgent"].flatMap(provider => ["Read", "Grep", "WebFetch"].map(verb => ({ provider, title: "index.html", verb }))),
-  { provider: "antigravityAgent", title: "Read" },
+  ...["Read", "view_file", "list_dir"].map(title => ({ provider: "antigravityAgent", title })),
 ])("does no scan or filesystem work for read-only %o", async fields => {
   auto.event(event({ ...fields, type: "item.started", itemType: "tool", itemId: "read" }));
   auto.event(event({ provider: fields.provider, type: "item.completed", itemType: "tool", itemId: "read", ok: true }));

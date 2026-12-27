@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import type { RuntimeEvent } from "./contracts.ts";
 import type { Message } from "./store.ts";
-import { stoppedReplies, stoppedRepliesSinceLastUserTurn, turnEndRow, turnEndStamp, type GroupTurn, type StoppedRow } from "./stopped-reply.ts";
+import { planCompaction } from "./context-compaction.ts";
+import { doneForTurn, doneNote, doneSteps, stoppedReplies, stoppedRepliesSinceLastUserTurn, turnEndRow, turnEndStamp, type GroupTurn, type StoppedRow } from "./stopped-reply.ts";
 
 const event = (turnId: string, patch: Record<string, unknown>) => ({
   provider: "claudeAgent", eventId: crypto.randomUUID(), createdAt: new Date().toISOString(), threadId: "t1", turnId, ...patch,
@@ -144,5 +145,93 @@ describe("stoppedRepliesSinceLastUserTurn", () => {
 
   it("is empty when the last reply finished", () => {
     expect(stoppedRepliesSinceLastUserTurn([row("u1", { role: "user", text: "Hi" }), row("b1", { text: "Hello" }), row("u2", { role: "user", text: "More" })], new Set(["u2"]))).toEqual([]);
+  });
+});
+
+describe("what the replies an edit takes away had done", () => {
+  let n = 0;
+  const line = (patch: Partial<Message>): Message => ({ id: `d${n++}`, role: "bot", kind: "activity", at: 1, ...patch });
+  const step = (name: string, tool: Partial<NonNullable<Message["tool"]>> = {}) => line({ tool: { name, ok: true, ...tool } });
+  const ivy = { groupId: "g", withBotId: "ivy", withName: "Ivy", withColor: "blue" };
+
+  it("names each step and what it was about, as every engine saves it", () => {
+    expect(doneSteps([
+      step("mcp__agents__post_to_group", { summary: "Garden" }),
+      step("post_to_group", { detail: { input: '{"group":"Kitchen","text":"Check the pears"}' } }),
+      step("agents__wake_me", { summary: "05:31" }),
+      step("npm publish", { verb: "Bash" }),
+      step("wake_me"),
+      step("mcp__gmail__send_email", { summary: "To Ann\nabout pears" }),
+      step("memory.save", { spoken: "Recorded pear shipment 41." }),
+    ])).toEqual([
+      "post_to_group (Garden)",
+      'post_to_group ({"group":"Kitchen","text":"Check the pears"})',
+      "wake_me (05:31)",
+      "Bash (npm publish)",
+      "wake_me",
+      "mcp__gmail__send_email (To Ann about pears)",
+      "memory note (Recorded pear shipment 41.)",
+    ]);
+  });
+
+  it("leaves out what only read, failed, was still running or went with the reply, and Wink's own lines", () => {
+    const names = ["Read", "WebSearch", "view_file", "list_dir", "mcp__agents__list_routines", "agents__board_search", "list_routines", "mcp__terminal__terminal_read", "ask_user", "mcp__agents__delegate_bot", "ask_bot", "show_image", "update_task_state", "Skill", "Searched your chats: pears"];
+    expect(doneSteps([
+      ...names.map((name) => step(name)),
+      step("Bash"),
+      step("write_to_file"),
+      step("index.html", { verb: "Read" }),
+      step("post_to_group", { ok: false }),
+      step("post_to_group", { ok: undefined }),
+      step("auto-approved Bash: npm publish", { approval: true }),
+      step("memory.save", { spoken: "Tidied", memoryBotId: "b" }),
+    ])).toEqual([]);
+  });
+
+  it("tells another bot's answer; a question still open was called off", () => {
+    const ask = line({ tool: { name: "Message to @Ivy" }, comm: { ...ivy, peer: "message" }, text: "Are the pears here?" });
+    expect(doneSteps([ask])).toEqual([]);
+    expect(doneSteps([ask, line({ tool: { name: "Reply from @Ivy" }, comm: { ...ivy, peer: "reply", taskId: "t1" }, text: "Yes,\nall six." })])).toEqual(["ask_bot (Ivy: Are the pears here?), answered: Yes, all six."]);
+  });
+
+  it("puts each answer to its own question when the same bot was asked twice", () => {
+    const row = (name: string, text: string, comm: object) => line({ tool: { name }, comm: { ...ivy, ...comm }, text });
+    const pears = row("Message to @Ivy", "How many pears?", { peer: "message" });
+    const came = [row("Reply from @Ivy", "Seven.", { peer: "reply", taskId: "t1" }), row("Reply from @Ivy", "Nine.", { peer: "reply", taskId: "t2" })];
+    const told = ["ask_bot (Ivy: How many pears?), answered: Seven.", "ask_bot (Ivy: How many apples?), answered: Nine."];
+    expect(doneSteps([pears, came[0]!, row("Message to @Ivy", "How many apples?", { peer: "message" }), came[1]!])).toEqual(told);
+    // asked while Ivy was busy with the first: the row names its task and says no "message"
+    expect(doneSteps([pears, row("@Ivy replied", "How many apples?", { taskId: "t2" }), ...came])).toEqual(told);
+    // the first answer outlived the wait, the second came first
+    expect(doneSteps([{ ...pears, comm: { ...pears.comm!, taskId: "t1" } }, row("Message to @Ivy", "How many apples?", { peer: "message" }), came[1]!, came[0]!])).toEqual(told.toReversed());
+    // in a group the question is a line of its own
+    expect(doneSteps([row("Message to @Ivy", "", { peer: "message" }), came[0]!])).toEqual(["ask_bot (Ivy), answered: Seven."]);
+  });
+
+  it("takes secrets out, names no file, and past the limit keeps the newest, shell steps last", () => {
+    const secret = "sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefg";
+    expect(doneSteps([step("post_to_group", { summary: `Key ${secret}` })])[0]).not.toContain(secret);
+    // Claude attaches the file an "@" names, unasked
+    expect(doneSteps([step("post_to_group", { summary: "@notes.txt" })])).toEqual(["post_to_group (@\u200Bnotes.txt)"]);
+    const many = Array.from({ length: 40 }, (_, index) => step(`run ${index} ${"x".repeat(90)}`, { verb: "Bash" }));
+    const kept = doneSteps([step("post_to_group", { summary: "Garden" }), ...many]);
+    expect(kept[0]).toBe("post_to_group (Garden)");
+    expect(kept.at(-1)).toContain("run 39 ");
+    expect(kept.join("").length).toBeLessThanOrEqual(2_000);
+  });
+
+  it("carries on what an earlier edit was told", () => {
+    expect(doneSteps([line({ role: "user", kind: "text", doneBefore: ["post_to_group (Garden)"] }), step("wake_me", { summary: "05:31" })])).toEqual(["post_to_group (Garden)", "wake_me (05:31)"]);
+  });
+
+  it("goes with the corrected line, a line asked again behind it and every later replay", () => {
+    const user = (id: string, patch: Partial<Message> = {}) => line({ id, role: "user", kind: "text", text: id, ...patch });
+    const path = [user("before"), user("corrected", { doneBefore: ["post_to_group (Garden)"] }), user("again", { sendId: "s1" }), user("new", { sendId: "s2" })];
+    const note = doneNote(["post_to_group (Garden)"]);
+    const told = (id: string) => doneForTurn(path, path.find((row) => row.id === id)!, (row) => row.sendId === "s1");
+    expect(["before", "corrected", "again", "new"].map(told)).toEqual([[], note, note, []]);
+    const plan = planCompaction({ messages: path, contextWindow: 200_000 });
+    if (!("transcript" in plan)) throw new Error(plan.status);
+    expect(plan.transcript.filter(({ text }) => text.includes(note[0]!)).map(({ text }) => text.split("\n")[0])).toEqual([expect.stringContaining("corrected")]);
   });
 });

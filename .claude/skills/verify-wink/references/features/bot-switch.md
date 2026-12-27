@@ -41,7 +41,7 @@ $C shot bot-switch-phone
 
 - Bot rows are `div[role=button]` with no label; their name is the row text (name, title, preview). Pin it with `name=/^Name/`, and run `snapshot --selector 'aside[aria-label="Bots and navigation"]'` when a row will not match.
 - The phone drawer is the same `aside` as the desktop sidebar, translated off screen when closed. Playwright still calls it visible, so check `in-view` or the menu button's `aria-expanded`, never `visible` or `hidden`.
-- The menu button's name grows when something needs you (`Open bot list, a bot has a question`, `Open bot list, a routine rang`), and a quoted name must match whole. Use `name=/^Open bot list/` when one may be pending.
+- The menu button's name grows when something needs you (`Open bot list, a bot has a question`, `Open bot list, an alarm rang`), and a quoted name must match whole. Use `name=/^Open bot list/` when one may be pending.
 - The drawer slides; `expect` polls, so do not add sleeps.
 
 ## Last proven

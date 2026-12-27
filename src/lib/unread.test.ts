@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { collapsedUnreadCount, formatCollapsedUnreadBadge, markUnreadReadAt, unreadConversationCount, unreadReplyCount } from "./unread";
+import type { Message } from "../state/store-types";
+import { collapsedUnreadCount, formatCollapsedUnreadBadge, groupUnreadCount, markUnreadReadAt, unreadConversationCount, unreadReplyCount } from "./unread";
 
 describe("restored room unread", () => {
   const wake = { id: "w", role: "bot", kind: "routine.run", at: 5,
@@ -33,6 +34,36 @@ describe("restored room unread", () => {
     expect(groupUnreadCount({ ...group, messages })).toBe(2);
     expect(groupUnreadCount({ ...group, messages: [...messages, { ...line, id: "third", at: 9 }] })).toBe(3);
     expect(groupUnreadCount({ ...group, messages: [wake, { ...tool, tool: { name: "error: stopped", ok: false } }] })).toBe(1);
+  });
+});
+
+describe("an older line of another PC between unread replies", () => {
+  const row = (at: number, own = false): Message => ({ id: `m${at}`, at, role: own ? "user" : "bot", kind: "text", text: "line" });
+
+  it("counts the replies on both sides of it", () => {
+    const messages = [row(5), row(20), row(21), row(6), row(25)];
+    expect(groupUnreadCount({ unread: true, readAt: 10, messages })).toBe(3);
+  });
+
+  it("counts one new reply after read ones of a PC whose clock runs ahead", () => {
+    const messages = [row(40), row(41), row(12, true), row(15)];
+    expect(groupUnreadCount({ unread: true, readAt: 13, messages })).toBe(1);
+    expect(unreadReplyCount(true, 13, messages)).toBe(1);
+    expect(unreadReplyCount(true, markUnreadReadAt(messages), messages)).toBe(1);
+  });
+
+  it("still counts from the last own line without a read marker", () => {
+    const messages = [row(20), row(21), row(6, true), row(25)];
+    expect(groupUnreadCount({ unread: true, messages })).toBe(1);
+    expect(unreadReplyCount(true, undefined, messages)).toBe(1);
+  });
+
+  it("goes through a long group once", () => {
+    const messages = [row(20), ...Array.from({ length: 1_000 }, () => row(6))];
+    const read = vi.fn(() => 6);
+    Object.defineProperty(messages[500], "at", { get: read });
+    expect(groupUnreadCount({ unread: true, readAt: 10, messages })).toBe(1);
+    expect(read).toHaveBeenCalledOnce();
   });
 });
 
@@ -106,6 +137,12 @@ describe("unreadReplyCount", () => {
   it("counts shown text replies since the chat was last read", () => {
     const read = [mine(5), reply(10), reply(11), reply(12)];
     expect(unreadReplyCount(true, 20, [...read, reply(30), { role: "bot", kind: "activity", at: 31 }, { ...reply(32), summarized: true }, reply(33)])).toBe(2);
+  });
+
+  it("counts a guest's line like a teammate's", () => {
+    const guest = { role: "user", kind: "text", at: 30, author: { kind: "person", id: `visitor-${"k".repeat(22)}`, name: "Kim (guest)" } };
+    expect(unreadReplyCount(true, 20, [reply(10), guest])).toBe(1);
+    expect(unreadReplyCount(true, 20, [reply(10), guest, { ...guest, at: 31 }])).toBe(2);
   });
 
   it("counts 1 after Mark as Unread", () => {

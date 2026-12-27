@@ -118,7 +118,7 @@ describe("SettingsModal friends chrome", () => {
     expect(html).not.toContain("Longer Replies");
     expect(html).not.toContain("Terminal Alerts");
     expect(html).not.toContain("Reading voice");
-    expect(html).not.toContain("Free AI voice, made on your PC.");
+    expect(html).not.toContain("This is an AI voice.");
     expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain("data-settings-preferences");
     expect(html).toContain(">Auto<");

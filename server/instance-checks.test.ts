@@ -3,6 +3,7 @@ import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 
 import type { ProviderSnapshot } from "./contracts.ts";
+import { settleSizeRefusals } from "./drivers/size-refusal.ts";
 import { ProviderRegistry } from "./harness/registry.ts";
 import { createInstanceChecks } from "./instance-checks.ts";
 import { makeFakeDriver } from "./testing/fake-driver.ts";
@@ -308,7 +309,7 @@ describe("an engine whose own server may be silent", () => {
     const code = index.slice(index.indexOf("const startupModels: "), index.indexOf('await startupTiming.track("registry"'));
     const { drivers } = pc();
     const { registry, startupModels } = new Function("scope", `with (scope) { ${ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText}\nreturn { registry, startupModels }; }`)({
-      ProviderRegistry, BUILT_IN_DRIVERS: drivers, starting: true, DATA_DIR: undefined, store: { bots: [] }, providerUpdates: { pending: () => undefined, guardHelpers: () => {} },
+      ProviderRegistry, BUILT_IN_DRIVERS: drivers, starting: true, DATA_DIR: undefined, store: { bots: [] }, providerUpdates: { pending: () => undefined, guardHelpers: () => {} }, settleSizeRefusals,
     });
     await registry.load(configs);
     expect(registry.get("local").modelsReady).toBeInstanceOf(Promise);

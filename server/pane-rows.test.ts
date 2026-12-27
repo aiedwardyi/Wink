@@ -90,6 +90,33 @@ it("reads only one helper's rows for a line sent to it, in a chat of 10,000 rows
   expect(read.rows).toBeLessThan(200);
 });
 
+it("never walks the chat's notes for a line sent to a helper, and looks once for those of a helper from before their keys were kept", async () => {
+  const [old, late] = [randomUUID(), randomUUID()];
+  const { id: botId, threadId } = newStore().createBot({}, { seedMessages: false });
+  busyChat(threadId, old);
+  messageDatabase().exec(`DELETE FROM row_keys; INSERT INTO row_keys_since VALUES (${Date.now()})`);
+  const store = newStore();
+  createPaneOwners({ store, caller: () => ({ botId, threadId }), resolve: () => ({ instanceId: "test", driverKind: "test" }), room: (slot) => slot })
+    .claim({ mode: "pane", botId, paneId: late, caller: "test", opening: true });
+  store.appendMessage(threadId, launchRow("late", late));
+  const db = messageDatabase();
+  const prepare = db.prepare.bind(db);
+  const asked = new Set<string>();
+  vi.spyOn(db, "prepare").mockImplementation((sql) => {
+    asked.add(sql);
+    return prepare(sql);
+  });
+  for (const [turn, pane] of [old, late, old].entries()) {
+    store.appendMessage(threadId, noteRow(`again${turn}`, pane, DONE));
+    expect(await terminalResumeResponse({ store, access, credentials: requestCredentials(false, false, true, undefined) }, botId, { sessionId: pane }, bridge(pane))).toMatchObject({ status: 201 });
+    const mine = store.activePath(threadId).filter((row) => row.text?.includes(pane.slice(0, 8)));
+    expect(paneRows(threadId, store.activeLeaf(threadId)!, pane).map((row) => row.id)).toEqual(mine.map((row) => row.id));
+  }
+  const plans = [...asked].filter((sql) => sql.startsWith("SELECT")).flatMap((sql) => prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(({ detail }) => String(detail)));
+  expect(plans.filter((plan) => /INDEX messages_note \(thread_id=\?( AND rowid[<>]\?)?\)/.test(plan))).toEqual([]);
+  expect(db.prepare("SELECT key FROM row_keys WHERE position = 0").all()).toEqual([{ key: `[pane ${old.slice(0, 8)}]` }]);
+});
+
 it("puts 20 helpers a restart opened again in the chat without reading the other helpers' rows", async () => {
   const { id: botId, threadId } = newStore().createBot({}, { seedMessages: false });
   busyChat(threadId, randomUUID());
@@ -152,7 +179,6 @@ it("finds the same last run in a pane's own rows as in the whole path, on every 
       messageDatabase().prepare("UPDATE thread_state SET active_leaf_id = ? WHERE thread_id = ?").run(leaf, threadId);
       const path = newStore().activePath(threadId);
       for (const pane of sessions) {
-        const opened = path.find((row) => row.text?.includes(pane.slice(0, 8)))?.at;
         const run = (messages: Message[]) => {
           const found = latestPaneRun(workerRuns(messages, undefined, { submittedAt: 60 }), pane);
           return found && { ...found, latest: found.latest.at };
@@ -160,8 +186,6 @@ it("finds the same last run in a pane's own rows as in the whole path, on every 
         const whole = run(path);
         kinds.add(whole?.state ?? "none");
         expect(run(paneRows(threadId, leaf, pane)), `${threadId} ${leaf} ${pane}`).toEqual(whole);
-        const first = messageDatabase().prepare("SELECT MIN(at) AS at FROM messages WHERE thread_id = ? AND instr(text, ?)").get(threadId, pane.slice(0, 8))!.at;
-        if (opened) expect(run(paneRows(threadId, leaf, pane, Number(first)))).toEqual(whole);
       }
     }
   }

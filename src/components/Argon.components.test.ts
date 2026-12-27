@@ -19,7 +19,7 @@ vi.mock("./DesktopCapabilities", async (importOriginal) => {
 
 import { initialState } from "@/state/store";
 import { composeMessage, splitAttachedImages } from "@/lib/composer-attachments";
-import { botDraftId, rememberFailedComposerSend, setDraft } from "@/lib/drafts";
+import { botDraftId, rememberFailedComposerSend, setDraft, startEdit } from "@/lib/drafts";
 import { applyLocale } from "@/lib/i18n";
 import { applySkin } from "@/lib/skins";
 import { startCall, endCall } from "@/lib/call";
@@ -95,7 +95,7 @@ it("C1 edits display text while preserving escaped attachment metadata and a sin
   const message: Message = { id: "u1", kind: "text", role: "user", at: 1, text };
   const submit = vi.fn();
   await render(createElement(Bubble, {
-    ...bubbleBot(bot), ...versionProps([message], message), message, pinned: false, editing: true, isLastBotText: false,
+    ...bubbleBot(bot), ...versionProps([message], message), message, pinned: false, editing: startEdit("c1", message), isLastBotText: false,
     onStartEdit: vi.fn(), onCancelEdit: vi.fn(), onSubmitEdit: submit, onReply: vi.fn(), onMessageMenu: vi.fn(),
   }));
   const editor = host.querySelector("textarea")!;
@@ -119,11 +119,11 @@ it("preserves pasted boundaries when a bubble edit is saved unchanged", async ()
   const message: Message = { id: "u1", kind: "text", role: "user", at: 1, text };
   const submit = vi.fn();
   await render(createElement(Bubble, {
-    ...bubbleBot(bot), ...versionProps([message], message), message, pinned: false, editing: true, isLastBotText: false,
+    ...bubbleBot(bot), ...versionProps([message], message), message, pinned: false, editing: startEdit("pasted", message), isLastBotText: false,
     onStartEdit: vi.fn(), onCancelEdit: vi.fn(), onSubmitEdit: submit, onReply: vi.fn(), onMessageMenu: vi.fn(),
   }));
   await click(button("Send"));
-  expect(submit).toHaveBeenCalledWith(message.id, text);
+  expect(submit).toHaveBeenCalledWith(message.id, text, [[0, 0]]);
   expect(splitAttachedImages(submit.mock.calls[0][1]).images).toEqual(["real.png"]);
 });
 

@@ -121,7 +121,7 @@ describe("group post cards", () => {
     expect(document.body.textContent).toContain(handoff);
     const retry = [...document.querySelectorAll("button")].find(button => button.textContent?.trim() === "Retry");
     if (retry) await act(async () => retry.click());
-    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "sendGroup", text: handoff, threadId: "group-thread" }));
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "sendGroup", text: handoff, threadId: "group-thread", pasted: [[0, 0]] }));
     expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: "sendGroup", text: oldRequest }));
   });
 

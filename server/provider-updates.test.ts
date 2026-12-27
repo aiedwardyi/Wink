@@ -7,6 +7,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { afterEach, expect, it, vi } from "vitest";
 import { CodexDriver } from "./drivers/codex.ts";
+import { settleSizeRefusals } from "./drivers/size-refusal.ts";
 import { createWarmPool } from "./drivers/warm-pool.ts";
 import { cliLauncher, findCliCandidates, refreshPathCache, resetCliPath, resetPathCacheForTests } from "./env-path.ts";
 import type { ProviderSnapshot } from "./contracts.ts";
@@ -660,7 +661,7 @@ it("does not block app startup on launcher recovery and only holds launches of t
         instanceId: input.instanceId, driverKind: kind, displayName: kind, enabled: input.enabled,
         models: { default: "m1", options: [{ id: "m1", label: "M1" }] },
         modelsReady,
-        adapter: { capabilities: {} },
+        adapter: { capabilities: {}, sendTurn: async () => ({}), onEvent: () => () => {} },
         generateText: hooks.generate,
         snapshot: hooks.snapshot,
         refreshModels: async () => hooks.catalog?.(),
@@ -675,7 +676,7 @@ it("does not block app startup on launcher recovery and only holds launches of t
   let registry!: ProviderRegistry;
   // SAFETY: the VM snippet runs server/index.ts's boot slice and returns its ProviderRegistry.
   const boot = (runInNewContext(`(async () => { ${ts.transpile(slice, { target: ts.ScriptTarget.ES2022 })}\n return registry; })()`, {
-    providerUpdates, keptLaunchers, DATA_DIR: d.data, ProviderRegistry,
+    providerUpdates, keptLaunchers, DATA_DIR: d.data, ProviderRegistry, settleSizeRefusals,
     BUILT_IN_DRIVERS: [
       fakeDriver("codex", { catalog: codexCatalog, generate: codexGenerate, snapshot: codexSnapshot }),
       fakeDriver("claudeAgent", { generate: claudeGenerate, snapshot: claudeSnapshot }),

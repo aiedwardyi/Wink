@@ -7,7 +7,7 @@ import {
 import type { TaskResumePacket } from "./task-state.ts";
 import { lineWords } from "./replies.ts";
 import { isVoiceLine, type CallTag } from "../shared/live-call.ts";
-import { takenBack } from "../shared/open-question.ts";
+import { takenBack, toVisitor } from "../shared/open-question.ts";
 
 const RECOVERY_FLUSH_REASONS = ["crash", "shutdown", "stop"] as const;
 
@@ -25,6 +25,9 @@ export function isRecoveringPacket(
 ): boolean {
   return Boolean(packet && isRecoveryFlushReason(packet.flushReason) && !isCompletedTaskRecord(packet));
 }
+
+/** A Stop that came after these words keeps the turn open, as it does without a crash. */
+export const stoppedSince = (packet: { updatedAt: number; flushReason: string }, at: number) => packet.flushReason === "stop" && packet.updatedAt >= at;
 
 /** A delayed dismiss must not overwrite a newer Stop / crash packet. */
 export function shouldStampRecoveryDismiss(
@@ -144,7 +147,7 @@ export function lastUserInstruction(
 ): { text: string; messageId: string; at: number } | null {
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]!;
-    if (message.role !== "user" || (message.kind !== undefined && message.kind !== "text") || skipIds?.has(message.id) || takenBack(message)) continue;
+    if (message.role !== "user" || (message.kind !== undefined && message.kind !== "text") || skipIds?.has(message.id) || takenBack(message) || toVisitor(message)) continue;
     const text = message.text?.trim();
     if (!text) continue;
     return { text, messageId: message.id, at: message.at };
@@ -152,15 +155,15 @@ export function lastUserInstruction(
   return null;
 }
 
-type RequestLine = { id: string; role: string; kind?: string; text?: string; steered?: boolean; guest?: boolean; call?: CallTag };
+type RequestLine = { id: string; role: string; kind?: string; text?: string; steered?: boolean; guest?: boolean; call?: CallTag; from?: { botId: string } };
 
 /** The lines of the request no completion settled, those steered into its turn too.
  *  Pass the packet from before this send: recording a send moves instructionId to it. */
-export function unsettledLines(
+export function unsettledLines<Line extends RequestLine>(
   packet: { instructionId?: string; settledInstructionId?: string } | null | undefined,
-  messages: readonly RequestLine[],
+  messages: readonly Line[],
   skipIds?: ReadonlySet<string>,
-): RequestLine[] {
+): Line[] {
   // a settled packet reads no lines: a long chat's path is not copied for it
   if (!packet?.instructionId || packet.instructionId === packet.settledInstructionId) return [];
   const lines = messages.filter((message) =>
@@ -172,6 +175,11 @@ export function unsettledLines(
   let start = settled < 0 ? index : settled + 1;
   while (start < index && lines[start]!.steered) start++;
   return lines.slice(start);
+}
+
+/** What a look back for the last line a turn took goes past: the rows left out and the lines no turn settled. */
+export function untaken(packet: Parameters<typeof unsettledLines>[0], messages: readonly RequestLine[], skipIds: ReadonlySet<string>): Set<string> {
+  return new Set([...skipIds, ...unsettledLines(packet, messages, skipIds).map((line) => line.id)]);
 }
 
 export function unsettledRequest(...args: Parameters<typeof unsettledLines>): string {

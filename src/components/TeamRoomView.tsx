@@ -117,7 +117,7 @@ export function TeamRoomView({ group, hidden = false }: { group: TeamRoom; hidde
     <main data-team-room="host" data-scene={scene} className="relative flex h-full min-w-0 flex-1 flex-col bg-app">
       {scene && <ChatScene scene={scene} skin={skin} working={working} threadId={group.threadId} hidden={hidden} sendRef={sceneSend} />}
       <div className={cn("flex items-center justify-between px-5 py-3", sidebarOnRight ? DRAWER_HEADER_RIGHT : DRAWER_HEADER_LEFT)}>
-        <RoomTitle name={group.name} picture={!missing && <RoomPicture key={group.id} src={picture} />} disabled={missing} />
+        <RoomTitle name={group.name} picture={!missing && <RoomPicture key={group.id} src={picture} />} guests={group.visitors} disabled={missing} />
         {!missing && (
           <div data-no-swipe className="flex shrink-0 items-center gap-1">
             <ShowPaneButton threadId={group.threadId} workers={workers} />
@@ -134,7 +134,7 @@ export function TeamRoomView({ group, hidden = false }: { group: TeamRoom; hidde
         empty={missing ? undefined : { name: group.name, members: [state.config?.profile?.name ?? "", ...roomPeople(group).map((person) => person.name)].filter(Boolean), picture: roomPictureUrl(base, group.picture) }}
       />
       <div className={cn("w-full shrink-0", CHAT_COLUMN_CLASS)}>
-        {missing ? <TeamRoomStatus text={t("teamRoom.unavailable")} /> : <TeamRoomComposer key={group.id} name={group.name} base={base} draftId={group.id} people={composerPeople} bots={teamBots} replyTo={replyTo} onClearReply={clearReply} onConsumeReply={consumeReply} onRestoreReply={restoreReply} onSend={() => { jumpRef.current?.(null); sceneSend.current?.(); }} chain={group.botChain} onStop={group.botChain ? () => dispatch({ type: "interruptGroup", groupId: group.id }) : undefined} call={call} mentionRef={mentionRef} away={away} />}
+        {missing ? <TeamRoomStatus text={t("teamRoom.unavailable")} /> : <TeamRoomComposer key={group.id} name={group.name} guests={Boolean(group.visitors)} base={base} draftId={group.id} people={composerPeople} bots={teamBots} replyTo={replyTo} onClearReply={clearReply} onConsumeReply={consumeReply} onRestoreReply={restoreReply} onSend={() => { jumpRef.current?.(null); sceneSend.current?.(); }} chain={group.botChain} onStop={group.botChain ? () => dispatch({ type: "interruptGroup", groupId: group.id }) : undefined} call={call} mentionRef={mentionRef} away={away} />}
       </div>
     </main>
   );

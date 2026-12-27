@@ -162,10 +162,10 @@ export function TaskRecoveryCard({
             dispatch({
               type: "resumeTask",
               botId: bot.id,
-              threadId: packet.threadId,
-              onSettled: (error, pending) => {
+              packet,
+              onSettled: (error) => {
                 if (gen !== settleGen.current) return;
-                setResuming(pending === true);
+                setResuming(false);
                 if (error) setResumeError(error);
               },
             });

@@ -546,6 +546,49 @@ describe("thread sync v2", () => {
     expect(await rows(a)).toHaveLength(2);
   });
 
+  const read = { state: "read", via: "fold", turnId: "turn-1", at: 3 } as const;
+  const letter = { groupId: "g", withBotId: "b", withName: "Bo", withColor: "red" };
+  it.each<[string, Partial<Message>, boolean]>([
+    ["takes last words back", { lastWords: undefined }, true],
+    ["ends the turn of a group", { turnEnd: true }, true],
+    ["hands a waiting line on", { queued: undefined, steered: true, takenBy: "b" }, true],
+    ["hands a quick line on", { quick: { state: "handoff" } }, true],
+    ["notes that a letter was read", { comm: { ...letter, read } }, true],
+    ["folds a reply", { summarized: true, restated: true, pictures: { "a.png": "b.png" } }, true],
+    ["drops an old screen", { png: undefined, mime: "image/png" }, true],
+    ["goes on with the reply", { text: "base and more", lastWords: undefined }, false],
+    ["answers the card", { card: { title: "Gate", subtitle: "Open it?", options: ["Yes"], askUser: true, answered: "Yes" } }, false],
+    ["reacts", { reactions: [{ emoji: "👍", by: "user" }] }, false],
+    ["stops the reply", { stopped: true }, false],
+    ["takes a line back", { stopped: true, takenBack: true }, false],
+  ])("a PC that %s after the chat was deleted elsewhere", async (_does, patch, deleted) => {
+    const folder = temp();
+    const [a, b] = [pc(folder, "a").client, pc(folder, "b").client];
+    const before = { lastWords: "asked", queued: true, png: "pixels", comm: letter, card: { title: "Gate", subtitle: "Open it?", options: ["Yes"], askUser: true } } as const;
+    await put(a, "base", "base", { ...before, card: { ...before.card, options: ["Yes"] } });
+    await converge(a, b);
+    await b.commit(scope, [{ kind: "delete", value: { deletedAt: 2 } }]);
+    await put(a, "base", "base", { ...before, card: { ...before.card, options: ["Yes"] }, ...patch });
+    await converge(a, b);
+    for (const peer of [a, b]) expect(await peer.state(scope)).toMatchObject({ deleted });
+  });
+
+  it.each<[string, Partial<Message>, boolean]>([
+    ["a note saved to memory", { role: "bot", kind: "activity", tool: { name: "memory.save", ok: true, memoryBotId: "b" } }, true],
+    ["a chat made shorter for the model", { role: "bot", kind: "compaction", compaction: { v: 1 } }, true],
+    ["a bot's step", { role: "bot", kind: "activity", tool: { name: "Bash", ok: true } }, false],
+    ["a line somebody typed", {}, false],
+  ])("a PC that adds %s after the chat was deleted elsewhere", async (_line, fields, deleted) => {
+    const folder = temp();
+    const [a, b] = [pc(folder, "a").client, pc(folder, "b").client];
+    await put(a, "base", "base");
+    await converge(a, b);
+    await b.commit(scope, [{ kind: "delete", value: { deletedAt: 2 } }]);
+    await put(a, "late", "late", { parentId: "base", ...fields });
+    await converge(a, b);
+    for (const peer of [a, b]) expect(await peer.state(scope)).toMatchObject({ deleted });
+  });
+
   it("keeps undated versions concurrent even when their sequence numbers differ", async () => {
     const folder = temp();
     const a = pc(folder, "a").client;

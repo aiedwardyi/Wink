@@ -1,3 +1,5 @@
+import { basename } from "node:path";
+
 import { STALE_RELOAD_KEY, STALE_RELOAD_WINDOW_MS } from "../shared/stale-reload.ts";
 
 export type MissingStaticResponse = { status: number; headers: Record<string, string>; body: string };
@@ -16,6 +18,12 @@ if (reload) {
 }
 throw new Error("this page's UI build is gone; reload to update");
 `;
+
+/** The built file a path asks for. The guests' page goes out by the front check alone, with its policy, and Windows opens it by many names. */
+export function staticName(pathname: string): string {
+  const name = pathname.replace(/\.\./g, "");
+  return pathname === "/" || /^guest[.~]/i.test(basename(name)) ? "/index.html" : name;
+}
 
 /** What a missing static file answers. Null keeps the SPA fallback (the app shell). */
 export function missingStaticResponse(pathname: string): MissingStaticResponse | null {

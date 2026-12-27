@@ -30,7 +30,7 @@ import { loopbackLookup } from "./phone-relay/testing/fake-relay.ts";
 import { FakeGoogle, WEB_CLIENT } from "./phone-relay/testing/google-issuer.ts";
 import { BASE, StatusLog, rig, tempDataDir, type Rig } from "./phone-relay/testing/harness.ts";
 import { listenLocal } from "./phone-relay/testing/net.ts";
-import { isRelayRequest, markRelaySocket } from "./phone-relay/via.ts";
+import { isRelayRequest, keepsRelayPlace, markRelaySocket } from "./phone-relay/via.ts";
 import { apiRequestAuthorized } from "./remote-access.ts";
 import { createTerminalLive } from "./terminal-live.ts";
 import { runTestNode } from "./testing/harness-auth.ts";
@@ -1345,6 +1345,7 @@ describe("phone removal that fails to save", () => {
     phone.req.headers.cookie = cookie;
     markRelaySocket(phone.socket);
     expect(await access.gate(phone.req, phone.res)).toMatchObject({ handled: false, phone: { id: paired.phone.id } });
+    expect(keepsRelayPlace(phone.socket)).toBe(true);
 
     vi.spyOn(atomic, "writeFileAtomic").mockImplementationOnce(() => {
       throw Object.assign(new Error("phone registry is busy"), { code: "EBUSY" });
@@ -1359,6 +1360,7 @@ describe("phone removal that fails to save", () => {
     markRelaySocket(again.socket);
     expect(await access.gate(again.req, again.res)).toEqual({ handled: true });
     expect(again.res.statusCode).toBe(401);
+    expect(keepsRelayPlace(again.socket)).toBe(false);
 
     const retry = exchange(path, "DELETE");
     expect(await access.handle(retry.req, retry.res, path, "DELETE", true)).toBe(true);

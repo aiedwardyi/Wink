@@ -44,7 +44,7 @@ const say = (text: string) => rows.push({ role: "user", kind: "text", text, at: 
 /** One send, the way server/index.ts resolves its folder; counts the old lines and files it read on the server thread. */
 async function send(text: string, recentPaths: string[] = []) {
   if (rows.at(-1)?.text !== text) say(text);
-  const input = { remembered, userTexts: userProjectTexts(rows, text), recentPaths, searchRoots: [join(root, "home")], history: rows };
+  const input = { remembered, userTexts: userProjectTexts(rows), recentPaths, searchRoots: [join(root, "home")], history: rows };
   const matchAll = vi.spyOn(String.prototype, "matchAll");
   reads.files = 0;
   try {
@@ -66,6 +66,17 @@ describe("a send in a long chat", () => {
       expect(cwd).toBeUndefined();
       expect(patterns).toBeLessThan(40);
       expect(files).toBeLessThan(5);
+    }
+  });
+
+  it("reads no older line again when the last one is corrected, and corrected again", async () => {
+    const projects = Array.from({ length: 20 }, (_, i) => folder(`home/project-${i}`));
+    for (let i = 0; i < 2000; i++) say(`Please make page ${i} calmer`);
+    await send("And now the header", projects);
+    await send("And the foter", projects);
+    for (const text of ["And the footer", "And the footer, in blue"]) {
+      rows.pop();
+      expect((await send(text, projects)).patterns).toBeLessThan(40);
     }
   });
 

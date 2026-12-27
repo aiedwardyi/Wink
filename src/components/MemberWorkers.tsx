@@ -79,13 +79,11 @@ export function MemberWorkerRows({
                 data-group-job={job.id}
                 data-job-state={job.state}
                 title={title}
+                tabIndex={job.pc ? 0 : undefined}
                 className={cn("flex min-h-[32px] items-center gap-2 py-1 text-[12.5px] hover:bg-raised/50", indent)}
               >
                 <WorkerMark provider={null} small />
-                <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-                  <span className="truncate font-medium text-ink">{stray && job.bot ? `${job.bot} · ${label}` : label}</span>
-                  {job.pc && <span data-job-pc className="min-w-0 shrink truncate text-[12px] text-ink-secondary">{job.pc}</span>}
-                </span>
+                <WorkerName nick={stray && job.bot ? `${job.bot} · ${label}` : label} pc={job.pc} className="gap-1.5" />
                 <WorkerStatus
                   state={job.state === "unreachable" ? "ended" : JOB_MARK[job.state]}
                   label={t(job.state === "unreachable" ? "groupJobs.unknown" : JOB_LABEL[job.state])}
@@ -98,15 +96,12 @@ export function MemberWorkerRows({
         const sessionId = listedSessionId(run, livePanes);
         const workerKey = run.sessionId ?? run.id;
         const short = run.model && run.effort ? chipEffortShortLabel(run.effort, t) : "";
+        const model = run.model && `${run.model}${short && ` · ${short}`}`;
         const content = (
           <>
             <WorkerMark provider={run.provider} small />
-            <WorkerName run={run} className="gap-1.5">
-              {run.model && (
-                <span className="min-w-0 shrink truncate text-[12px] text-ink-secondary">
-                  {run.model}{short && ` · ${short}`}
-                </span>
-              )}
+            <WorkerName nick={run.nick} pc={run.pc} model={model} className="gap-1.5">
+              {model && <span className="min-w-0 shrink truncate text-[12px] text-ink-secondary">{model}</span>}
             </WorkerName>
             <WorkerStatus state={state} />
           </>
@@ -125,7 +120,7 @@ export function MemberWorkerRows({
                 {content}
               </button>
             ) : (
-              <div className={cn("flex min-h-[32px] items-center gap-2 py-1 text-[12.5px] hover:bg-raised/50", indent)}>
+              <div tabIndex={run.pc ? 0 : undefined} className={cn("flex min-h-[32px] items-center gap-2 py-1 text-[12.5px] hover:bg-raised/50", indent)}>
                 {content}
               </div>
             )}

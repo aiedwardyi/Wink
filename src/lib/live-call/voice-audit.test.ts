@@ -96,7 +96,7 @@ async function live(early?: unknown[]) {
 }
 
 const sent = (posts: Array<{ path: string; body: any }>) => posts.filter((p) => p.path === "/api/bots/b1/messages").map((p) => p.body.text);
-const lines = (posts: Array<{ path: string; body: any }>) => posts.filter((p) => p.path.endsWith("/call/lines")).flatMap((p) => p.body.lines.map((line: { text: string }) => line.text));
+const lines = (posts: Array<{ path: string; body: any }>) => [...new Set(posts.filter((p) => p.path.endsWith("/call/lines")).flatMap((p) => p.body.lines as { text: string }[]))].map((line) => line.text);
 const turn = (engine: FakeEngine, heard: string, said: string) => {
   engine.events.heard(heard);
   engine.events.answering();
@@ -267,6 +267,8 @@ describe("O2 a dropped call keeps his words", () => {
     expect(lines(posts)).toEqual(["Fix the login bug.", "Not sent (call ended): Fix the login bug."]);
     expect(call.state().notice).toEqual({ kind: "notSent", text: "Fix the login bug.", why: "call ended" });
     expect(sent(posts)).toEqual([]);
+    const [heard, mark] = posts.findLast((p) => p.path.endsWith("/call/lines"))!.body.lines;
+    expect(mark.unsent).toEqual([heard.id]);
   });
 
   it("small talk leaves no line", async () => {

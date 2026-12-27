@@ -28,7 +28,7 @@ const helper: MapWorker = { id: "a", nick: "ALPHA", git: true, editedAt: 2, path
 /** What Audit sends: it waits like a typed message while the link is down. */
 const auditSend = (threadId: string, pr: { number: number; title: string; url: string; red?: string }) => {
   const text = auditPrompt("Audit this pull request", pr);
-  return { type: "send", botId: "bot", threadId, text, keep: { draftId: `bot:bot:${threadId}`, text } };
+  return { type: "send", botId: "bot", threadId, text, keep: { draftId: `bot:bot:${threadId}`, text, pasted: [[0, text.length]] } };
 };
 
 let root: Root;

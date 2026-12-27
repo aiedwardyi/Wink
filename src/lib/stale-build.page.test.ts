@@ -96,7 +96,11 @@ describe("useStaleBuildReload", () => {
       `${type} input`,
       () => Object.assign(document.createElement("input"), { type }),
     ]),
-    ["select", () => document.createElement("select")],
+    ...["combobox", "option"].map((role): [string, () => HTMLElement] => [role, () => {
+      const button = document.createElement("button");
+      button.setAttribute("role", role);
+      return button;
+    }]),
   ])("counts a focused %s as typing", async (_name, create) => {
     await mount(false);
     const field = create();

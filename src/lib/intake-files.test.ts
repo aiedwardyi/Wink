@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { boxFiles, intakeFiles, uploadAttachmentFile } from "./composer-attachments";
+import { boxFiles, composeMessage, intakeFiles, uploadAttachmentFile, type FileAttachment } from "./composer-attachments";
 import { applyLocale, t } from "./i18n";
 
 type Fake = Pick<File, "name" | "size" | "type" | "text" | "arrayBuffer">;
@@ -123,6 +123,39 @@ describe("intakeFiles", () => {
     });
     expect(out.attachments).toEqual([expect.objectContaining({ kind: "upload", name: "shot.png", picture: "file" })]);
     expect(out.notice).toBeNull();
+  });
+});
+
+describe("a picture picked from disk for a bot that opens it as a file", () => {
+  const MB = 1024 * 1024;
+  const saves = () => {
+    const fetcher = vi.fn(async () => Response.json({ path: "/data/attachments/whole.png", mime: "image/png", bytes: 10 }, { status: 201 }));
+    vi.stubGlobal("fetch", fetcher);
+    return fetcher;
+  };
+  const pick = (picked: Fake) => intakeFiles([picked], { t, allowImages: false, getPath: onDisk, shrunkPath: async () => "/data/attachments/small.webp" });
+
+  it("is a chip at once, goes by its own path and names the copy saved for the person's other PCs", async () => {
+    const fetcher = saves();
+    const { attachments, copies } = await pick(file("cat.png", "image/png"));
+    expect(attachments).toEqual([{ kind: "file", id: expect.any(String), path: "/Users/me/cat.png", name: "cat.png", size: 10, type: "image/png" }]);
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(copies.map(({ id }) => id)).toEqual([attachments[0]!.id]);
+    const sent = [{ ...attachments[0], copy: await copies[0]!.save() } as FileAttachment];
+    expect(composeMessage("look", sent)).toBe('look\n\n<attached-file path="/Users/me/cat.png" name="cat.png" size="10" type="image/png" preview="/data/attachments/whole.png" />');
+    expect(boxFiles(sent)).toEqual([{ path: "/Users/me/cat.png", name: "cat.png" }]);
+  });
+
+  it("saves a smaller copy over 10 MB, and none of a GIF that big", async () => {
+    const fetcher = saves();
+    expect(await (await pick(file("cat.png", "image/png", 11 * MB))).copies[0]!.save()).toBe("/data/attachments/small.webp");
+    expect((await pick(file("cat.gif", "image/gif", 11 * MB))).copies).toEqual([]);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("goes without a copy when none can be saved", async () => {
+    vi.stubGlobal("fetch", async () => Response.json({ error: "disk full" }, { status: 507 }));
+    expect(await (await pick(file("cat.png", "image/png"))).copies[0]!.save()).toBeUndefined();
   });
 });
 

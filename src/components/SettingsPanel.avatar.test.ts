@@ -10,7 +10,7 @@ import type { Bot } from "@/state/store";
 import { I18nProvider } from "@/lib/i18n";
 import { en, ko } from "@/lib/i18n-catalog";
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
-import { createBotPatchQueue } from "@/state/bot-patch-queue";
+import { createBotPatchQueue, type BotPatchQueue } from "@/state/bot-patch-queue";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const chatView = readFileSync(join(here, "ChatView.tsx"), "utf8");
@@ -180,7 +180,7 @@ describe("Bot Details field padding", () => {
 });
 
 describe("Description saved status", () => {
-  let queue: ReturnType<typeof createBotPatchQueue>;
+  let queue: BotPatchQueue;
   let host: HTMLDivElement;
   let root: ReturnType<typeof createRoot>;
   let requests: Array<{ resolve: () => void; reject: () => void }>;

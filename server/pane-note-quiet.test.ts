@@ -35,12 +35,14 @@ describe("pane-note quiet finish", () => {
     const paneNoteTurnThreads = new Set(["thread"]);
     const late: string[] = [];
     const foldQueuedSends = vi.fn((): string[] => []);
-    const scope = { store: { pathTail: () => [{ id: "human" }] }, bot: { id: "bot" }, threadId: "thread", claimMark: 0, webhook: false, reportTurn: false, rootId: null, late, foldedOwners: [], foldPeerQueuedSends: foldQueuedSends, live: { adapter: { capabilities: { queueing: true } } }, adoptHumanRoot: vi.fn(() => "root"), clearUnattended: vi.fn(), resumePaneWakes: vi.fn(), paneNoteTurnThreads, lane: false, turnMessageOrder: undefined, deliveredPauseSeq: 0, crossChatPause: { orderOf: () => undefined, pauseFor: () => null } };
+    const seed: { question?: string } = {};
+    const scope = { seed, store: { pathTail: () => [{ id: "human" }], activeLeaf: () => "human" }, bot: { id: "bot" }, threadId: "thread", claimMark: 0, webhook: false, reportTurn: false, rootId: null, late, foldedOwners: [], foldPeerQueuedSends: foldQueuedSends, live: { adapter: { capabilities: { queueing: true } } }, adoptHumanRoot: vi.fn(() => "root"), clearUnattended: vi.fn(), resumePaneWakes: vi.fn(), paneNoteTurnThreads, lane: false, turnMessageOrder: undefined, deliveredPauseSeq: 0, crossChatPause: { orderOf: () => undefined, pauseFor: () => null } };
     run(scope);
     expect(paneNoteTurnThreads.has("thread")).toBe(true);
     foldQueuedSends.mockReturnValue(["late send"]);
     run(scope);
     expect(late).toEqual(["late send"]);
+    expect(seed.question).toBe("human");
     expect(paneNoteTurnThreads.has("thread")).toBe(false);
   });
 

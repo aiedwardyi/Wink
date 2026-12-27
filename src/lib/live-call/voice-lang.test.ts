@@ -94,7 +94,7 @@ async function live(opts: Parameters<typeof setup>[0] = {}) {
 
 const fixes = (engine: FakeEngine) => engine.texts.filter((text) => text.startsWith("[Wink]"));
 const sentToBot = (posts: Array<{ path: string; body: any }>) => posts.filter((p) => p.path === "/api/bots/b1/messages").map((p) => p.body.text as string);
-const linesOf = (posts: Array<{ path: string; body: any }>) => posts.filter((p) => p.path.endsWith("/call/lines")).flatMap((p) => p.body.lines.map((line: CallLine) => `${line.who}: ${line.text}`));
+const linesOf = (posts: Array<{ path: string; body: any }>) => [...new Set(posts.filter((p) => p.path.endsWith("/call/lines")).flatMap((p) => p.body.lines as CallLine[]))].map((line) => `${line.who}: ${line.text}`);
 /** The voice speaks a turn: audio first, then its words, as Google sends them. */
 const speak = (engine: FakeEngine, said: string, done = true) => {
   engine.events.answering();

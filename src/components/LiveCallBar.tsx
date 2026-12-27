@@ -9,13 +9,14 @@ import { endCall, startCall, useOnCall } from "@/lib/call";
 import { lazyView } from "@/lib/stale-build";
 import { CARD_BUTTON, PRIMARY_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
-import { useI18n, type LocaleId } from "@/lib/i18n";
-import { claimCall, dismissCallNote, dropCall, endTaken, onQueueCancelled, revokeCall, switchAnswer, useActiveCall, type ActiveCall, type CallNote, type Owner } from "@/lib/live-call/active";
+import { translate, useI18n, type LocaleId } from "@/lib/i18n";
+import { claimCall, dismissCallNote, dropCall, endTaken, lastCall, onQueueCancelled, revokeCall, switchAnswer, useActiveCall, type ActiveCall, type CallNote, type Owner } from "@/lib/live-call/active";
 import { CallAudio } from "@/lib/live-call/audio";
 import { LiveCall, MIC_BLOCKED, MIC_BUSY, MIC_MISSING, MIC_STUCK, VOICE_OUT, type CallState, type CallStatus, type Posted } from "@/lib/live-call/controller";
 import { GeminiLive } from "@/lib/live-call/gemini";
 import { SileroGate } from "@/lib/live-call/speech-gate";
 import { useCallVolume } from "@/lib/live-call/volume";
+import { serverErrorKey } from "@/lib/server-error-text";
 import { usePresence } from "@/lib/use-presence";
 import { firstNeed } from "../../shared/call-status";
 import { ORDER_EXPIRY_MS, type VoiceRefusal } from "../../shared/live-call";
@@ -126,7 +127,25 @@ export function noticeText(notice: NonNullable<CallState["notice"]>, locale: Loc
   return `${words[notice.kind]}: ${notice.text}${why ? ` (${why})` : ""}`;
 }
 
-/** "Call failed: X. Not sent: Y"; a server error may bring its own period. */
+// The call's own reasons. OpenAI's two come in the language of the call.
+const CALL_REASONS: Record<LocaleId, string>[] = [
+  { en: "The call dropped", ko: "중간에 연결이 끊겼어요" },
+  { en: "The call is no longer available", ko: "이 통화는 더 이상 사용할 수 없어요" },
+  { en: "The call went on elsewhere", ko: "다른 곳에서 통화가 이어졌어요" },
+  { en: "Voice calls unavailable", ko: "음성 통화를 사용할 수 없어요" },
+  { en: "OpenAI ended the call", ko: "OpenAI가 통화를 끝냈어요" },
+  { en: "Check the OpenAI voice connection", ko: "OpenAI 음성 연결을 확인해 주세요" },
+];
+
+/** Why a call failed, in the app's language; a line nobody knows is the shared one. */
+function failedReason(raw: string, locale: LocaleId): string {
+  const own = CALL_REASONS.find((reason) => Object.values(reason).includes(raw.replace(/\.$/, "")));
+  if (own) return own[locale];
+  if (raw === translate(locale, "errors.connection")) return raw;
+  return translate(locale, serverErrorKey(raw) ?? "errors.request");
+}
+
+/** "Call failed: X. Not sent: Y"; a reason may bring its own period. */
 export function failedText(snap: Pick<CallState, "error" | "notice">, locale: LocaleId): string {
   const words = WORDS[locale] ?? WORDS.en;
   if (snap.error === MIC_MISSING) return words.micMissing;
@@ -134,7 +153,7 @@ export function failedText(snap: Pick<CallState, "error" | "notice">, locale: Lo
   if (snap.error === MIC_STUCK) return words.micStuck;
   if (snap.error === MIC_BLOCKED) return words.micBlocked;
   if (snap.error === VOICE_OUT) return words.voiceOut;
-  const error = snap.error?.endsWith(".") ? snap.error.slice(0, -1) : snap.error;
+  const error = snap.error !== undefined && failedReason(snap.error, locale).replace(/\.$/, "");
   return [error ? `${words.failed}: ${error}` : words.failed, ...(snap.notice ? [noticeText(snap.notice, locale)] : [])].join(". ");
 }
 
@@ -153,12 +172,22 @@ export function CallFailure({ note }: { note: CallNote }) {
   );
 }
 
+// The browser refuses keepalive requests that hold over 64 KB together, each until its answer is read.
+let underWay = 0;
+
 export async function post(path: string, body: object): Promise<Posted> {
-  const text = JSON.stringify(body);
-  // The lines of an OpenAI call are also saved as the page goes away. The browser refuses a keepalive body over 64 KB.
-  const keepalive = "recordOnly" in body && new TextEncoder().encode(text).length <= 64 * 1024;
-  const res = await fetchResponse(path, { method: "POST", headers: { "content-type": "application/json" }, body: text, keepalive });
-  return { status: res.status, data: ((await responseBody(res)) ?? {}) as Record<string, any> };
+  const text = JSON.stringify(/\/call\/(token|openai)$/.test(path) ? { ...body, ended: lastCall() } : body);
+  // A call's last words also go out as the page goes away. They bring the lines of every save before them, so only a save with the call's length is one.
+  const last = !("sdp" in body) && (!path.endsWith("/call/lines") || ("ms" in body && body.ms !== undefined));
+  const bytes = last ? new TextEncoder().encode(text).length : 0;
+  const keepalive = last && underWay + bytes <= 64 * 1024;
+  if (keepalive) underWay += bytes;
+  try {
+    const res = await fetchResponse(path, { method: "POST", headers: { "content-type": "application/json" }, body: text, keepalive });
+    return { status: res.status, data: ((await responseBody(res)) ?? {}) as Record<string, any> };
+  } finally {
+    if (keepalive) underWay -= bytes;
+  }
 }
 
 function seenPrivacy(key = PRIVACY_SEEN): boolean {

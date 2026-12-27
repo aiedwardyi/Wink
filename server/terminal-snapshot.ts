@@ -4,7 +4,7 @@ import { TERMINAL_KEYS } from "./terminal-keys.ts";
 
 export type TerminalBridgeAccess = { url: string; token: string };
 
-const SNAPSHOT_FIELDS = ["screenText", "screenRuns", "recentText", "state", "sessionId", "generation", "cwd", "exited", "exitCode", "label", "panes"] as const;
+const SNAPSHOT_FIELDS = ["screenText", "screenRuns", "recentText", "state", "sessionId", "generation", "engine", "modes", "cwd", "exited", "exitCode", "label", "panes"] as const;
 const TERMINAL_SEND_MAX_BYTES = 4 * 1024;
 // ESC covers kitty-mode keys like \x1b[99;5u (Ctrl+C); tab and newlines stay allowed.
 const CONTROL_BYTES = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
@@ -154,22 +154,20 @@ export async function terminalStartResponse(
   return { status: 200, body: snapshotBody(bridgeSnapshotSchema.parse(await res.json().catch(() => ({})))) };
 }
 
-// A line and its Enter are two writes, so a second send to the pane waits for both.
-const paneSends = new Map<string, Promise<unknown>>();
-
 /** Sends a line from a remote browser with a send-only grant; answers the post-send snapshot. */
 export async function terminalSendResponse(
   access: TerminalBridgeAccess | null,
   botId: string,
   input: unknown,
   fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   const parsed = terminalSendSchema.safeParse(input);
   if (!parsed.success) return { status: 400, body: { error: "sessionId, generation and text or key are required" } };
   const { sessionId, generation } = parsed.data;
-  let writes: string[];
+  let line;
   if ("key" in parsed.data) {
-    writes = [TERMINAL_KEYS[parsed.data.key]];
+    line = { text: TERMINAL_KEYS[parsed.data.key] };
   } else {
     const { text, paste } = parsed.data;
     if (Buffer.byteLength(text, "utf8") > TERMINAL_SEND_MAX_BYTES) {
@@ -178,50 +176,31 @@ export async function terminalSendResponse(
     if (text.includes("\x03")) return { status: 400, body: { error: "Ctrl+C is not allowed" } };
     if (CONTROL_BYTES.test(text)) return { status: 400, body: { error: "control characters are not allowed" } };
     // Framed only after validation, so a sender can never supply its own ESC.
-    const body = paste ? `\x1b[200~${text}\x1b[201~` : text.replace(/[\r\n]+$/, "");
-    const enter = paste ? "\n" : text.slice(body.length);
-    // Text plus Enter in one write can land in Claude Code as a paste that never submits.
-    writes = body && enter ? [body, enter] : [text];
+    const body = paste ? text : text.replace(/[\r\n]+$/, "");
+    line = body && (paste || body !== text) ? { text: body, paste, enter: true } : { text };
   }
   if (!access) return { status: 503, body: { error: "terminal bridge unavailable" } };
-  const key = `${botId}:${sessionId}`;
-  const sent = (paneSends.get(key) ?? Promise.resolve()).then(() => writeTerminal(access, botId, sessionId, generation, writes, fetchImpl));
-  const settled = sent.catch(() => {});
-  paneSends.set(key, settled);
-  void settled.then(() => { if (paneSends.get(key) === settled) paneSends.delete(key); });
-  return sent;
-}
-
-async function writeTerminal(
-  access: TerminalBridgeAccess,
-  botId: string,
-  sessionId: string,
-  generation: number,
-  writes: string[],
-  fetchImpl: typeof fetch,
-) {
-  let res: Response | undefined;
-  for (const text of writes) {
-    try {
-      res = await fetchImpl(`${access.url}/v1/bots/${encodeURIComponent(botId)}/terminal/send`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${terminalSendGrant(access.token, botId)}`, "content-type": "application/json" },
-        body: JSON.stringify({ sessionId, generation, text }),
-        signal: AbortSignal.timeout(5_000),
-      });
-    } catch {
-      return { status: 502, body: { error: "terminal bridge unreachable" } };
-    }
-    if (!res.ok) {
-      const errorBody = (await res.json().catch(() => ({}))) as { error?: string };
-      if (res.status === 404 || /unknown terminal/i.test(errorBody.error ?? "")) {
-        return { status: 404, body: { error: "Unknown terminal" } };
-      }
-      if (res.status === 409) return { status: 409, body: { error: errorBody.error ?? "Terminal session is stale" } };
-      return { status: 502, body: { error: `terminal bridge: HTTP ${res.status}` } };
-    }
+  let res: Response;
+  try {
+    res = await fetchImpl(`${access.url}/v1/bots/${encodeURIComponent(botId)}/terminal/send`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${terminalSendGrant(access.token, botId)}`, "content-type": "application/json" },
+      body: JSON.stringify({ sessionId, generation, ...line }),
+      // The pane types one line after the other.
+      signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]),
+    });
+  } catch {
+    return { status: 502, body: { error: "terminal bridge unreachable" } };
   }
-  return { status: 200, body: snapshotBody(((await res?.json().catch(() => ({}))) ?? {}) as Record<string, unknown>) };
+  const answer = bridgeSnapshotSchema.parse(await res.json().catch(() => ({})));
+  if (!res.ok) {
+    const { error } = bridgeErrorSchema.parse(answer);
+    if (res.status === 404 || /unknown terminal/i.test(error ?? "")) return { status: 404, body: { error: "Unknown terminal" } };
+    if (res.status === 409) return { status: 409, body: { error: error ?? "Terminal session is stale" } };
+    return { status: 502, body: { error: `terminal bridge: HTTP ${res.status}` } };
+  }
+  if (answer.undrawn) return { status: 504, body: { error: "Enter was pressed, the screen does not show yet that the program took the line" } };
+  return { status: 200, body: snapshotBody(answer) };
 }
 
 /** A pane's terminal label, if the desktop bridge knows one. */

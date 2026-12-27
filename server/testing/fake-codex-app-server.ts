@@ -37,6 +37,7 @@
 // Keep this file dependency-free — it runs as a bare `node` subprocess.
 import { appendFileSync, existsSync, readFileSync, watch, writeFileSync, writeSync } from "node:fs";
 import { taggedReply } from "./tagged-reply.ts";
+import { refusedAsTooLong } from "./too-long.ts";
 import { join } from "node:path";
 
 if (process.env.FAKE_CODEX_PROFILES && process.env.CODEX_HOME) {
@@ -308,6 +309,14 @@ process.stdin.on("data", (chunk) => {
       case "turn/start": {
         if (process.env.FAKE_CODEX_TURN_LOG) {
           appendFileSync(process.env.FAKE_CODEX_TURN_LOG, JSON.stringify({ model: selectedModel, text: msg.params?.input?.[0]?.text }) + "\n");
+        }
+        const tooLong = refusedAsTooLong(msg.params?.input?.[0]?.text);
+        if (tooLong) {
+          out({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "native-turn-1" } } });
+          const error = { message: tooLong, codexErrorInfo: "contextWindowExceeded" };
+          notify("error", { error, willRetry: false, threadId: "codex-thread-1", turnId: "native-turn-1" });
+          notify("turn/completed", { turn: { status: "failed", error } });
+          break;
         }
         if (selectedModel === "gpt-6.3-astra" && astraRejection) {
           const message = readFileSync(astraRejection, "utf8");

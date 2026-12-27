@@ -69,7 +69,8 @@ export type LiveSyncAuthError =
   | "revoked"
   | "no-challenge"
   | "expired"
-  | "bad-proof";
+  | "bad-proof"
+  | "busy";
 
 export type LiveSyncChallengeRequest = z.infer<typeof challengeRequestSchema>;
 export type LiveSyncChallengeResponse = z.infer<typeof challengeResponseSchema>;
@@ -263,7 +264,8 @@ export function createLiveSyncAuth(host: LiveSyncAuthHost): LiveSyncAuth {
     const now = clock.now();
     const challenges = challengesFor(req.scope);
     pruneExpired(challenges, now);
-    if (challenges.size >= (challenges === chatChallenges ? MAX_CHALLENGES : MAX_LINK_CHALLENGES)) challenges.delete(challenges.keys().next().value!);
+    if (linkChallenges.size >= MAX_LINK_CHALLENGES && challenges === linkChallenges) return { ok: false, status: 403, error: "busy" };
+    if (chatChallenges.size >= MAX_CHALLENGES && challenges === chatChallenges) challenges.delete(challenges.keys().next().value!);
 
     const challenge = randomBytes(32).toString("base64url");
     const expiresAt = now + challengeTtlMs;

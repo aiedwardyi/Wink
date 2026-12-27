@@ -11,9 +11,8 @@ import { createRoomThreads } from "./room-thread-sync.ts";
 import { turnAddedMessage } from "./turn-reply.ts";
 import { Store } from "./store.ts";
 import { syncHold } from "./sync-hold.ts";
-import { ThreadSyncV2 } from "./thread-sync-v2.ts";
+import { ThreadSyncV2, type SyncChange } from "./thread-sync-v2.ts";
 import { createThreadSyncV2Store } from "./thread-sync-v2-store.ts";
-import { testBootReads } from "./testing/boot-rows.ts";
 import { testHome } from "./testing/test-home.ts";
 
 const OWN = "own-writer";
@@ -148,6 +147,24 @@ describe("room chats from another PC", () => {
     expect(writes).toEqual([[group.threadId, [{ kind: "metadata", value: { title: "Launch", createdAt: task.createdAt } }]]]);
   });
 
+  it.each([["with", 2], ["without", 1]])("sends the end along when another PC's change only moves a line above it, in a page %s it", (_, count) => {
+    const store = new Store(() => ({ instanceId: "fake", model: "m" }));
+    const group = store.createGroup("Plans", []);
+    const rooms = createRoomThreads({ store, botMap: () => ({}), syncId: (id) => id });
+    const [, moved, , end] = ["one", "two", "three", "four"].map((text) => store.appendMessage(group.threadId, { role: "user", kind: "text", text }));
+    const events: string[][] = [];
+    store.onChange((change) => {
+      if ("message" in change) events.push([change.type, change.message.text!]);
+      if (change.type === "thread") events.push([change.type, change.activeLeafId]);
+    });
+    const page: SyncChange[] = [
+      { cursor: 1, kind: "row", rowId: moved!.id, value: { ...moved, parentId: null }, conflict: false },
+      { cursor: 2, kind: "head", rowId: "", value: end!.id, conflict: false },
+    ];
+    rooms.apply(group.id, group.threadId, page.slice(0, count));
+    expect(events).toEqual([["message.patch", "four"], ["message.patch", "two"], ["thread", end!.id]]);
+  });
+
   it("maps the bot on a routine request card", () => {
     const store = new Store(() => ({ instanceId: "fake", model: "m" }));
     const atlas = store.createBot({ name: "Atlas" }, { seedMessages: false });
@@ -173,7 +190,7 @@ describe("room chats from another PC", () => {
       const store = new Store(() => ({ instanceId: "fake", model: "m" }));
       const rooms = createRoomThreads({ store, botMap: () => ({}), syncId: (botId) => botId });
       const sync = createThreadSyncV2Store({
-        store, dataDir: DATA_DIR, bootReads: testBootReads(DATA_DIR), deviceId: "local", folder: () => null, enabled: () => true, target: (threadId) => rooms.target(threadId),
+        store, dataDir: DATA_DIR, deviceId: "local", folder: () => null, enabled: () => true, target: (threadId) => rooms.target(threadId),
         bots: () => [], running: () => false, project: (message) => message, imported: () => {}, maintenance: () => {}, rooms,
       })!;
       return { store, rooms, sync };
@@ -201,7 +218,7 @@ describe("room chats from another PC", () => {
     const temp = () => mkdtempSync(join(testHome(), "room-hand-on-"));
     const [folder, remote] = [temp(), temp()];
     const sync = createThreadSyncV2Store({
-      store, dataDir: DATA_DIR, bootReads: testBootReads(DATA_DIR), deviceId: "local", folder: () => folder, enabled: () => true, target: (id) => rooms.target(id),
+      store, dataDir: DATA_DIR, deviceId: "local", folder: () => folder, enabled: () => true, target: (id) => rooms.target(id),
       bots: () => [], running: () => false, project: (message) => message, imported: () => {}, maintenance: () => {}, rooms,
     })!;
     const peer = new ThreadSyncV2({ dataDir: temp(), folder: remote, deviceId: "peer" });

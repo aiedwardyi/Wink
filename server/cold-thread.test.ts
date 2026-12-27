@@ -6,12 +6,14 @@ import { runInNewContext } from "node:vm";
 import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { chatListPage, coldLoad, coldLoading, coldPageBefore, coldPaneReason, coldSendIds, coldWriteRows, openedOn, sentRow, WARM_ROW_CAP, warmChats } from "./cold-thread.ts";
+import { chatListPage, coldLoad, coldLoading, coldMediaPath, coldPageBefore, coldPaneReason, coldSendIds, coldWriteRows, openedOn, sentRow, WARM_ROW_CAP, warmChats } from "./cold-thread.ts";
 import { offscreenLimit } from "./chat-tail.ts";
 import { DATA_DIR } from "./config.ts";
-import { applySyncedRows, insertMessage, lastCursor, messageDatabase, messageDbFile, readThread, rowCursor, withMessageTransaction } from "./message-db.ts";
+import { applySyncedRows, insertMessage, lastCursor, messageDatabase, messageDbFile, readThread, rowCursor, threadTailOn, updateMessage, withMessageTransaction } from "./message-db.ts";
 import { paneLines, paneReason } from "../shared/pane-note.ts";
 import { Store, type Message } from "./store.ts";
+import { countRows } from "./testing/count-rows.ts";
+import { removeRows } from "./testing/remove-rows.ts";
 import type { SyncChange } from "./thread-sync-v2.ts";
 
 afterEach(() => vi.restoreAllMocks());
@@ -175,13 +177,27 @@ describe("older page from a thread's rows", () => {
   });
 });
 
+it("reads a chat's older question cards only for a page that holds one", () => {
+  const bot = fresh().createBot({}, { seedMessages: false });
+  const store = fresh();
+  for (let n = 0; n < 300; n++) store.appendMessage(bot.threadId, card(`old ${n}`));
+  for (let n = 0; n < 60; n++) store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: `row ${n}` });
+  store.flushSaves();
+  const count = countRows();
+  expect(threadTailOn(messageDatabase(), bot.threadId, 51)).toMatchObject({ options: [], messages: { length: 51 } });
+  expect(count.rows).toBeLessThan(60);
+  store.appendMessage(bot.threadId, card("new"));
+  store.flushSaves();
+  expect(threadTailOn(messageDatabase(), bot.threadId, 51).options).toHaveLength(300);
+});
+
 describe("warm chats", () => {
   it("loads every chat after the paint, the open one first", async () => {
     const setup = fresh();
     const bots = [setup.createBot({}, { seedMessages: false }), setup.createBot({}, { seedMessages: false }), setup.createBot({}, { seedMessages: false })];
     for (const bot of bots) setup.appendMessage(bot.threadId, { role: "user", kind: "text", text: "hi" });
     const store = fresh();
-    const read = vi.spyOn(store, "warm");
+    const read = vi.spyOn(store, "look");
     let start!: () => Promise<void>;
     const open = warmChats(store, () => bots, (begin) => (start = begin));
     open(bots[2]!.id);
@@ -189,6 +205,22 @@ describe("warm chats", () => {
     await start();
     await vi.waitFor(() => expect(bots.every((bot) => store.loaded(bot.threadId))).toBe(true));
     expect(read.mock.calls.map(([threadId]) => threadId)).toEqual([bots[2]!.threadId, bots[0]!.threadId, bots[1]!.threadId]);
+  });
+
+  it("reads and counts the chats off the server thread", async () => {
+    const setup = fresh();
+    const bot = setup.createBot({}, { seedMessages: false });
+    for (let n = 0; n < 3_000; n++) setup.appendMessage(bot.threadId, { role: "user", kind: "text", text: "hi" });
+    const store = fresh();
+    const count = countRows();
+    const asked = vi.spyOn(DatabaseSync.prototype, "prepare");
+    let start!: () => Promise<void>;
+    warmChats(store, () => [bot], (begin) => (start = begin));
+    await start();
+    await vi.waitFor(() => expect(store.loaded(bot.threadId)).toBe(true), { timeout: 20_000 });
+    expect(store.messagesFor(bot.threadId)).toHaveLength(3_000);
+    expect(count.rows).toBeLessThan(10);
+    expect(asked.mock.calls.map(([sql]) => sql).filter((sql) => sql.includes("COUNT(*)"))).toEqual([]);
   });
 
   it("never loads a chat over the row cap, and warms the rest", async () => {
@@ -201,7 +233,7 @@ describe("warm chats", () => {
     for (let index = 0; index <= WARM_ROW_CAP; index++) insert.run(big!.threadId, `row-${index}`, index, JSON.stringify({ id: `row-${index}`, at: index, role: "user", kind: "text", text: "row" }));
     db.exec("COMMIT");
     const store = fresh();
-    const read = vi.spyOn(store, "warm");
+    const read = vi.spyOn(store, "look");
     let start!: () => Promise<void>;
     warmChats(store, () => [big!, small!], (begin) => (start = begin));
     await start();
@@ -215,7 +247,7 @@ describe("warm chats", () => {
     const bots = Array.from({ length: 4 }, () => setup.createBot({}, { seedMessages: false }));
     for (const bot of bots) for (const text of ["a", "b", "c"]) setup.appendMessage(bot.threadId, { role: "user", kind: "text", text });
     const store = new Store(() => ({ instanceId: "claude", model: "opus" }), { threadCacheChars: readThread(bots[0]!.threadId, "").chars * 2.5 });
-    const read = vi.spyOn(store, "warm");
+    const read = vi.spyOn(store, "look");
     let listed = 0;
     let start!: () => Promise<void>;
     warmChats(store, () => {
@@ -231,11 +263,12 @@ describe("warm chats", () => {
   it("keeps warming past a thread that fails to load", async () => {
     const setup = fresh();
     const bots = [setup.createBot({}, { seedMessages: false }), setup.createBot({}, { seedMessages: false })];
+    for (const bot of bots) setup.appendMessage(bot.threadId, { role: "user", kind: "text", text: "hi" });
     const store = fresh();
-    const real = store.warm.bind(store);
-    const read = vi.spyOn(store, "warm").mockImplementation((threadId) => {
+    const real = store.look.bind(store);
+    const read = vi.spyOn(store, "look").mockImplementation((threadId, rows) => {
       if (threadId === bots[0]!.threadId) throw new Error("corrupt");
-      return real(threadId);
+      return real(threadId, rows);
     });
     vi.spyOn(console, "error").mockImplementation(() => {});
     let start!: () => Promise<void>;
@@ -250,12 +283,35 @@ describe("warm chats", () => {
     const bot = setup.createBot({}, { seedMessages: false });
     for (let n = 0; n < rows; n++) setup.appendMessage(bot.threadId, { role: "user", kind: "text", text: "hi" });
     const store = fresh();
-    const read = vi.spyOn(store, "warm");
+    const read = vi.spyOn(store, "look");
     const adopt = vi.spyOn(store, "adopt");
     let start!: () => Promise<void>;
     warmChats(store, () => [bot], (begin) => (start = begin));
     return { bot, store, read, adopt, start: () => start() };
   }
+
+  it("keeps nothing of a task deleted during its warm", async () => {
+    const setup = fresh();
+    const [bot, other] = [setup.createBot({}, { seedMessages: false }), setup.createBot({}, { seedMessages: false })];
+    const task = setup.createTask(bot!.id, "Doomed")!;
+    for (const { threadId } of [task, other!]) setup.appendMessage(threadId, { role: "user", kind: "text", text: "hi" });
+    const store = fresh();
+    const chats = [{ id: bot!.id, threadId: task.threadId }, other!];
+    const post = Worker.prototype.postMessage;
+    vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (this: Worker, request: { threadId?: string; after?: number }, transfer) {
+      if (request.threadId === task.threadId && request.after !== undefined && chats.length > 1) {
+        chats.shift();
+        store.deleteTask(bot!.id, task.threadId);
+      }
+      post.call(this, request, transfer);
+    });
+    let start!: () => Promise<void>;
+    warmChats(store, () => chats, (begin) => (start = begin));
+    await start();
+    await vi.waitFor(() => expect(store.loaded(other!.threadId)).toBe(true));
+    expect(chats).toHaveLength(1);
+    expect(store.loaded(task.threadId)).toBe(false);
+  });
 
   it("leaves a chat whose load starts during the warm's turn to that load", async () => {
     const { bot, store, read, adopt, start } = loading(1);
@@ -277,9 +333,10 @@ describe("warm chats", () => {
     await start();
     if (rows) sync("update");
     await load;
-    await new Promise(setImmediate);
+    await vi.waitFor(() => expect(store.loaded(bot.threadId)).toBe(true));
     expect(coldLoading(bot.threadId)).toBeUndefined();
-    expect({ warms: read.mock.calls.length, adopts: adopt.mock.calls.length, loaded: store.loaded(bot.threadId) }).toEqual({ warms: 1, adopts: 0, loaded: true });
+    // a chat with no rows gives look nothing to take
+    expect({ warms: read.mock.calls.length, adopts: adopt.mock.calls.length }).toEqual({ warms: rows, adopts: 0 });
   });
 
   it("warms the chats behind one whose load is still reading", async () => {
@@ -293,7 +350,7 @@ describe("warm chats", () => {
       else post.call(this, request, transfer);
     });
     const store = fresh();
-    const read = vi.spyOn(store, "warm");
+    const read = vi.spyOn(store, "look");
     let start!: () => Promise<void>;
     warmChats(store, () => [a!, b!], (begin) => (start = begin));
     const load = coldLoad(store, a!.threadId);
@@ -437,6 +494,17 @@ function onKeyRead(threadId: string, { before, after }: { before?: (request: { f
   });
 }
 
+it("finds a chat's media when the reader stops at its row count", async () => {
+  const bot = fresh().createBot({}, { seedMessages: false });
+  fresh().appendMessage(bot.threadId, { role: "user", kind: "text", text: "hi" });
+  const post = Worker.prototype.postMessage;
+  vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (this: Worker, request: { cap?: number }, transfer) {
+    if (request.cap) this.emit("error", new Error("no reader"));
+    else post.call(this, request, transfer);
+  });
+  expect(await coldMediaPath(fresh(), bot.threadId)).toEqual(fresh().activePath(bot.threadId));
+});
+
 describe("loading a chat off the server thread", () => {
   it("loads what the store would read, with the rows written meanwhile", async () => {
     const setup = fresh();
@@ -457,6 +525,35 @@ describe("loading a chat off the server thread", () => {
     expect(store.activeLeaf(bot.threadId)).toBe(read.activeLeaf(bot.threadId));
   });
 
+  it("lets the server answer inside a page of long rows, and takes what changes there", async () => {
+    const setup = fresh();
+    const { id, threadId } = setup.createBot({}, { seedMessages: false });
+    const rows = Array.from({ length: 300 }, (_, n): Message => ({ id: `long-${n}`, at: n, role: "bot", kind: "text", text: "long", parentId: n ? `long-${n - 1}` : null }));
+    applySyncedRows(threadId, rows);
+    let clock = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => (clock += 30));
+    let parsed = 0;
+    let most = 0;
+    const parse = JSON.parse;
+    vi.spyOn(JSON, "parse").mockImplementation((text: string, reviver) => {
+      if (text.includes('"long-')) most = Math.max(most, ++parsed);
+      return parse(text, reviver);
+    });
+    const store = fresh();
+    const load = coldLoad(store, threadId).then(() => "loaded");
+    let turns = 0;
+    while (await Promise.race([load, new Promise((resolve) => setImmediate(resolve))]) !== "loaded") {
+      if (parsed && ++turns === 100) {
+        setup.applySyncChanges(id, threadId, [synced({ ...rows[5]!, text: "edited behind" }), synced({ ...rows[250]!, text: "edited ahead" })]);
+        messageDatabase().prepare("DELETE FROM messages WHERE thread_id = ? AND id = 'long-299'").run(threadId);
+      }
+      parsed = 0;
+    }
+    expect(most).toBeLessThan(10);
+    expect(turns).toBeGreaterThan(100);
+    expect(store.messagesFor(threadId)).toEqual(fresh().messagesFor(threadId));
+  });
+
   it("loads the row that took a deleted row's rowid behind the pages read", async () => {
     const setup = fresh();
     const bot = setup.createBot({}, { seedMessages: false });
@@ -474,7 +571,7 @@ describe("loading a chat off the server thread", () => {
     vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (this: Worker, request: { threadId?: string; after?: number }, transfer) {
       if (!patched && request.threadId === bot.threadId && request.after === top) {
         patched = true;
-        store.removeSyncNotices(bot.threadId, [notice.id]);
+        removeRows(store, bot.threadId, [notice.id]);
         store.applySyncChanges(bot.id, bot.threadId, [synced({ ...first, text: "[pane a1b2c3d4] patched" }), synced(incoming), { cursor: 0, kind: "head", rowId: "", value: incoming.id, conflict: false }]);
       }
       post.call(this, request, transfer);
@@ -566,6 +663,28 @@ describe("loading a chat off the server thread", () => {
     expect(writes.size).toBe(0);
     expect(store.loaded(bot.threadId)).toBe(true);
     expect(store.messagesFor(bot.threadId)).toEqual(fresh().messagesFor(bot.threadId));
+  });
+
+  it("weighs a chat by the rows it ends with when some are edited, moved or removed during the load", async () => {
+    const bot = fresh().createBot({}, { seedMessages: false });
+    const row = (n: number, text: string): Message => ({ id: `row-${n}`, at: n, role: "user", kind: "text", text });
+    applySyncedRows(bot.threadId, Array.from({ length: 1024 }, (_, n) => row(n, "x".repeat(n < 3 ? 5_000 : 1))));
+    const post = Worker.prototype.postMessage;
+    let written = false;
+    vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (this: Worker, request: { threadId?: string; after?: number }, transfer) {
+      if (!written && request.threadId === bot.threadId && request.after) {
+        written = true;
+        updateMessage(bot.threadId, row(0, "edited"));
+        insertMessage(bot.threadId, row(1, "moved"));
+        messageDatabase().prepare("DELETE FROM messages WHERE thread_id = ? AND id = ?").run(bot.threadId, "row-2");
+      }
+      post.call(this, request, transfer);
+    });
+    const store = fresh();
+    const adopt = vi.spyOn(store, "adopt");
+    await coldLoad(store, bot.threadId);
+    expect(written).toBe(true);
+    expect(adopt.mock.calls.map(([, read]) => read.chars)).toEqual([readThread(bot.threadId, "").chars]);
   });
 
   it("takes a send made during the load by key, and loads it with the chat", async () => {
@@ -722,6 +841,21 @@ describe("loading a chat off the server thread", () => {
     expect(store.loaded(threadId)).toBe(true);
   });
 
+  it("posts a teammate's reply once by its mail key without loading the chat", () => {
+    const setup = fresh();
+    const bot = setup.createBot({}, { seedMessages: false });
+    setup.appendMessage(bot.threadId, { role: "user", kind: "text", text: "ask your teammate" });
+    const reply = (task: string) => ({ role: "bot" as const, kind: "activity" as const, text: "All green", comm: { groupId: "", withBotId: "peer", withName: "Peer", withColor: "", peer: "reply" as const, mailKey: `${task}:reply:${bot.threadId}` } });
+    const store = fresh();
+    const first = store.appendMessage(bot.threadId, reply("one"));
+    const again = fresh();
+    expect(again.appendMessage(bot.threadId, reply("one"))).toEqual(first);
+    const second = again.appendMessage(bot.threadId, reply("two"));
+    expect([store.loaded(bot.threadId), again.loaded(bot.threadId)]).toEqual([false, false]);
+    expect(again.taskByThread(bot.id, bot.threadId)?.mailUnread).toEqual([first.id, second.id]);
+    expect(fresh().messagesFor(bot.threadId).slice(1)).toEqual([first, second]);
+  });
+
   it("dismisses an unloaded chat's first-run quiz by key when the user sends", () => {
     const bot = fresh().createBot({});
     // older builds seeded this quiz; their chats still hold it
@@ -731,6 +865,20 @@ describe("loading a chat off the server thread", () => {
     store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "hi" });
     expect(store.loaded(bot.threadId)).toBe(false);
     expect(fresh().messagesFor(bot.threadId).filter((row) => row.kind === "options").map((row) => row.card?.dismissed)).toEqual([true]);
+  });
+
+  it("looks for a first-run quiz without reading the chat's questions", () => {
+    const bot = fresh().createBot({}, { seedMessages: false });
+    const setup = fresh();
+    for (let n = 0; n < 300; n++) setup.appendMessage(bot.threadId, card(`old ${n}`));
+    const quiz = setup.appendMessage(bot.threadId, { role: "bot", kind: "options", card: { title: "What do you mostly want help with?", subtitle: "", options: ["Work & projects"] } });
+    setup.flushSaves();
+    const store = fresh();
+    const count = countRows();
+    store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "hi" });
+    expect(count.rows).toBeLessThan(60);
+    expect(store.loaded(bot.threadId)).toBe(false);
+    expect(fresh().messagesFor(bot.threadId).filter((row) => row.card?.dismissed).map((row) => row.id)).toEqual([quiz.id]);
   });
 
   it("keeps the chat the store loaded first", async () => {

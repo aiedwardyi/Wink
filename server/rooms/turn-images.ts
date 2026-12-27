@@ -28,6 +28,34 @@ function storeCopy(source: string, target: string, bytes: number): Promise<void>
   return copy;
 }
 
+/** A room's file by its type's ending: engines attach a picture from the attachment store alone, and open a PDF by its ending. */
+async function storedCopy(roomId: string, folder: string, id: string, ending: (type: string) => string | null): Promise<string | null> {
+  const file = roomFile(roomId, id);
+  const ext = file && ending(file.type);
+  if (!file || !ext) return null;
+  const source = await realpath(join(folder, file.id));
+  if (dirname(source) !== folder || (await stat(source)).size !== file.bytes) return null;
+  const key = createHash("sha256").update(`${roomId}\n${file.id}\n${file.sha256}`).digest("hex");
+  const target = join(ATTACHMENTS_DIR, `room-${key}${ext}`);
+  ensureAttachmentsDir();
+  await storeCopy(source, target, file.bytes);
+  return (await stat(target)).size === file.bytes ? target : null;
+}
+
+/** Where a bot of this PC opens a PDF of the room; null when it is gone. */
+export async function roomPdf(roomId: string, id: string): Promise<string | null> {
+  try {
+    const release = holdRoomFiles();
+    try {
+      return await storedCopy(roomId, await realpath(join(roomFilesRoot(), roomId)), id, (type) => (type === "application/pdf" ? ".pdf" : null));
+    } finally {
+      release();
+    }
+  } catch {
+    return null;
+  }
+}
+
 export async function roomTurnMessages(roomId: string | undefined, messages: Message[]): Promise<Message[]> {
   if (!roomId || !messages.some((message) => message.kind === "text" && message.roomFiles?.some((file) => !file.deleted && file.type.startsWith("image/")))) return messages;
   let release: () => void;
@@ -49,17 +77,8 @@ export async function roomTurnMessages(roomId: string | undefined, messages: Mes
       for (const attached of message.roomFiles ?? []) {
         if (attached.deleted) continue;
         try {
-          const file = roomFile(roomId, attached.id);
-          const ext = file && extensionForMime(file.type);
-          if (!file || !ext) continue;
-          const source = await realpath(join(folder, file.id));
-          if (dirname(source) !== folder || (await stat(source)).size !== file.bytes) continue;
-          const key = createHash("sha256").update(`${roomId}\n${file.id}\n${file.sha256}`).digest("hex");
-          const target = join(ATTACHMENTS_DIR, `room-${key}${ext}`);
-          // Native image blocks accept only files inside the attachment store.
-          ensureAttachmentsDir();
-          await storeCopy(source, target, file.bytes);
-          if ((await stat(target)).size !== file.bytes) continue;
+          const target = await storedCopy(roomId, folder, attached.id, extensionForMime);
+          if (!target) continue;
           const path = target.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll("\r", "&#13;").replaceAll("\n", "&#10;");
           tags.push(`<attached-image path="${path}" />`);
         } catch {

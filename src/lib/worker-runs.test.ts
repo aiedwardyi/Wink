@@ -59,6 +59,15 @@ describe("rows of another PC", () => {
     }
   });
 
+  it("names the PC a helper runs on, also from a note alone", () => {
+    const pcs = (rows: Message[], older?: Message[]) => workerRuns(rows, older).map(({ pc }) => pc);
+    const start = away(launch("start", 1, label), { workerPc: "Home PC" });
+    const last = away(note("stall", 5, STALLED, label), { workerPc: "Home PC" });
+    expect([pcs([start, last]), pcs([last]), pcs([last], [start])]).toEqual([["Home PC"], ["Home PC"], ["Home PC"]]);
+    expect(pcs([start, last, away(resume("again", 6, label), { workerPc: "Work PC" })])).toEqual(["Work PC"]);
+    expect(pcs([launch("start", 1, label)])).toEqual([undefined]);
+  });
+
   it("shows a new request once a closed pane is open again", () => {
     const request = { ...away(note("ask", 7, "PERMISSION: Review the request in the worker.", label)), workerPermission: "open" as const, workerSessionId: PANE };
     const start = (id: string, at: number, open: boolean) => away(launch(id, at, label), { workerActivity: { state: open ? "working" : "ended", at, open } });

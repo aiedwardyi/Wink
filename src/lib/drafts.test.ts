@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { composeMessage, pasteAttachment } from "./composer-attachments";
@@ -87,6 +89,52 @@ it("restores inline paste marks across a failed send and reload, then clears the
   expect(pasteMarks(draft.draftId, "hello")).toBeUndefined();
 });
 
+it("keeps a changed paste marked across a reload, and through Undo of an emptied box", async () => {
+  const before = await page();
+  const { notePaste } = await import("./composer-attachments");
+  notePaste("b", "run it daily");
+  before.setDraft(localStorage, "b", "so run it daily", 15);
+  before.setDraft(localStorage, "b", "so run it hourly", 16);
+  const after = await page();
+  const { pasteMarks } = await import("./composer-attachments");
+  expect(after.storedDraft("b")).toBe("so run it hourly");
+  after.setDraft(localStorage, "b", "so run it weekly", 16);
+  expect(pasteMarks("b", "so run it weekly", 16)).toEqual([[3, 16]]);
+  after.setDraft(localStorage, "b", "", 0);
+  expect(after.storedDraft("b")).toBe("");
+  expect(pasteMarks("b", "so run it weekly", 16)).toEqual([[3, 16]]);
+});
+
+it("keeps a line pasted with no mark left, across a reload and back from Stop, but not for words typed in another window", async () => {
+  const before = await page();
+  const { notePaste } = await import("./composer-attachments");
+  notePaste("b", "꺼");
+  before.setDraft(localStorage, "b", "알림 꺼", 4);
+  before.setDraft(localStorage, "b", "알림 꺼.", 5);
+  const after = await page();
+  const { pasteMarks } = await import("./composer-attachments");
+  expect(after.storedDraft("b")).toBe("알림 꺼.");
+  expect(pasteMarks("b", "알림 꺼!", 5)).toEqual([[0, 0]]);
+  after.returnSendsToComposer("c", "t1", [{ text: "알림 꺼.", requestText: "알림 꺼.", pasted: [[0, 0]], attachments: [] }]);
+  expect(pasteMarks("c", "알림 꺼", 4)).toEqual([[0, 0]]);
+  before.setDraft(localStorage, "b", "");
+  before.setDraft(localStorage, "b", "typed there", 11);
+  expect(after.storedDraft("b")).toBe("typed there");
+  expect(pasteMarks("b", "typed there, too", 16)).toBeUndefined();
+});
+
+it("marks a long paste that Stop gives back as text once its line was corrected", async () => {
+  const drafts = await page();
+  const { pasteMarks } = await import("./composer-attachments");
+  const chip = pasteAttachment("run <attached-file it daily");
+  drafts.rememberQueuedDraft("s1", { text: "Sum up", requestText: composeMessage("Sum up", [chip]), attachments: [chip] });
+  const requestText = composeMessage("Add up", [chip]);
+  drafts.returnSendsToComposer("c", "t1", [{ ...drafts.takeQueuedDraft("s1", { text: requestText })!, requestText }]);
+  const text = drafts.storedDraft("c");
+  expect(text).toBe("Add up\n\nrun <attached-file it daily");
+  expect(pasteMarks("c", text)).toEqual([[8, text.length]]);
+});
+
 it("keeps a mid-text paste in place when Stop puts a send back ahead of the draft", async () => {
   const drafts = await page();
   const paste = { ...pasteAttachment("AAA"), at: 8 };
@@ -161,7 +209,9 @@ it("steps back when another window changed the box in between", async () => {
 
 const hold = (sendId: string) => ({ threadId: "t-group", text: sendId, requestText: sendId, sendId, revision: 1, attachments: [] });
 const waiting = (sendId: string) => ({ sendId, text: sendId, requestText: sendId, threadId: "t1", sending: { botId: "b1", waiting: true as const } });
-const everyList = ["omb-drafts", "omb-draft-attachments", "omb-reply-drafts", "omb-failed-sends"];
+const everyList = ["omb-drafts", "omb-draft-attachments", "omb-reply-drafts", "omb-failed-sends", "omb-edit-drafts"];
+const correct = (drafts: Awaited<ReturnType<typeof page>>, threadId: string, id: string) =>
+  drafts.typeEdit(drafts.startEdit(threadId, { id, role: "user", text: "as sent" }), `${id} corrected`, []);
 
 it("changes no stored list whose read was refused, and saves the change later", async () => {
   const drafts = await page();
@@ -172,12 +222,14 @@ it("changes no stored list whose read was refused, and saves the change later", 
   drafts.selectReplyDraft("bot:b2:t2", "t2", "m2");
   drafts.keepUnconfirmedSend("bot:b2:t2", waiting("kept"));
   drafts.keepUnconfirmedSend(box, waiting("answered"));
+  correct(drafts, "t2", "m2");
   const before = everyList.map((key) => localStorage.getItem(key));
   refuse.reads = Infinity;
   drafts.setDraft(localStorage, box, "");
   expect(drafts.setDraftAttachments(localStorage, box, [paste])).toBe(false);
   drafts.selectReplyDraft(box, "t1", "m1");
   drafts.confirmUnconfirmedSend(box, "answered");
+  correct(drafts, "t1", "m1");
   drafts.saveLate();
   refuse.reads = 0;
   expect(everyList.map((key) => localStorage.getItem(key))).toEqual(before);
@@ -186,6 +238,7 @@ it("changes no stored list whose read was refused, and saves the change later", 
   expect([after.storedDraft("bot:b2:t2"), after.storedDraft(box)]).toEqual(["another box", ""]);
   expect(["bot:b2:t2", box].map((id) => after.getDraftAttachments(localStorage, id).length)).toEqual([1, 1]);
   expect([after.replyDraft("t2"), after.replyDraft("t1")]).toEqual(["m2", "m1"]);
+  expect(["t2", "t1"].map((threadId, index) => after.startEdit(threadId, { id: `m${2 - index}`, role: "user", text: "as sent" }).text)).toEqual(["m2 corrected", "m1 corrected"]);
   expect(after.unconfirmedSends().map(({ send }) => send.sendId)).toEqual(["kept"]);
 });
 
@@ -211,4 +264,57 @@ it("calls no line gone on a read that was refused", async () => {
   refuse.reads = 2;
   expect([drafts.unconfirmedSend("pending"), drafts.roomHoldGone(localStorage, "group", "keep")]).toEqual([undefined, false]);
   expect([drafts.unconfirmedSend("other"), drafts.roomHoldGone(localStorage, "group", "other")]).toEqual([null, true]);
+});
+
+it.each(["Stop", "a refused room line", "a waiting line taken back"])("%s puts words back ahead of what this window's box holds, not another window's", async (way) => {
+  const drafts = await page();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const line = { id: "q1", queueId: "q1", text: "asked" };
+  const chip = (name: string) => ({ kind: "file" as const, id: name, path: `/pc/${name}`, name, size: 4 });
+  let words = "";
+  let chips: string[] = [];
+  let write!: (next: string) => void;
+  let attach!: (next: ReturnType<typeof chip>[]) => void;
+  const Box = () => {
+    const [text, setText, attachments, setAttachments] = drafts.useComposerDraft(box);
+    [words, write, chips, attach] = [text, setText, attachments.map(({ id }) => id), setAttachments];
+    return null;
+  };
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(createElement(Box)));
+  await act(async () => { write("typed here"); attach([chip("here")]); });
+  localStorage.setItem("omb-drafts", JSON.stringify({ [box]: "typed there" }));
+  localStorage.setItem("omb-draft-attachments", JSON.stringify({ [box]: [chip("there")] }));
+  await act(async () => {
+    if (way === "Stop") drafts.returnSendsToComposer(box, "t1", [{ text: "came back", requestText: "came back", attachments: [] }]);
+    else if (way === "a refused room line") drafts.settleRoomSend(box, "came back", new Set(), true);
+    else {
+      drafts.typeEdit(drafts.startEdit("t1", line as never), "came back", []);
+      drafts.returnLineEdit(box, "t1", line);
+    }
+  });
+  expect([words, chips, drafts.storedDraft(box)]).toEqual(["came back\n\ntyped here", ["here"], "came back\n\ntyped here"]);
+  // also after a look at another chat
+  await act(async () => root.render(null));
+  await act(async () => root.render(createElement(Box)));
+  expect([words, chips]).toEqual(["came back\n\ntyped here", ["here"]]);
+  await act(async () => root.unmount());
+});
+
+it("drops the chips of a sent room line and leaves the words this window shows", async () => {
+  const { useDraft, setDraft, settleRoomSend } = await page();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  let words = "";
+  let write!: (next: string) => void;
+  const Box = () => {
+    [words, write] = useDraft(box);
+    return null;
+  };
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(createElement(Box)));
+  await act(async () => write("typed here"));
+  setDraft(localStorage, box, "typed in the other window");
+  await act(async () => settleRoomSend(box, "sent", new Set(), false));
+  expect(words).toBe("typed here");
+  await act(async () => root.unmount());
 });

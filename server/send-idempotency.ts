@@ -12,10 +12,25 @@ export function parseSendId(value: string | null | undefined): string | undefine
   return parsed.data;
 }
 
-export function parsePasted(value: unknown, text: string): Array<[number, number]> | undefined {
+/** The parts of a line its sender did not type. A tapped button's words are the bot's. */
+export function parsePasted(value: unknown, text: string, tapped: boolean): Array<[number, number]> | undefined {
+  if (tapped) return [[0, 0]];
   if (!Array.isArray(value) || !value.length) return undefined;
-  const spans = value.filter((span): span is [number, number] => Array.isArray(span) && span.length === 2 && Number.isInteger(span[0]) && Number.isInteger(span[1]) && span[0] >= 0 && span[0] < span[1] && span[1] <= text.length);
-  return spans.length === value.length ? spans : undefined;
+  const spans = value.filter((span): span is [number, number] => Array.isArray(span) && span.length === 2 && Number.isInteger(span[0]) && Number.isInteger(span[1]) && span[0] >= 0 && span[0] <= span[1] && span[1] <= text.length);
+  return spans.length === value.length ? spans : [[0, 0]];
+}
+
+/** The paste marks of a line after an edit: those whose words are still there, or the whole line when a pasted part was changed or taken out. */
+export function keptPasted({ text: was = "", pasted }: Pick<Message, "text" | "pasted">, text: string, added: Message["pasted"] = []): Message["pasted"] {
+  const spans = [...added];
+  for (const [from, to] of pasted ?? []) {
+    const part = was.slice(from, to);
+    const at = [from, from + text.length - was.length].find((place) => place >= 0 && text.startsWith(part, place)) ?? text.indexOf(part);
+    if (at < 0) return [[0, text.length]];
+    const end = at + part.length;
+    if (!added.some((span) => span[0] === at && span[1] === end)) spans.push([at, end]);
+  }
+  return spans.length ? spans.sort((a, b) => a[0] - b[0]) : undefined;
 }
 
 export type AcceptedSendMatch =

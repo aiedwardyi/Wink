@@ -503,6 +503,12 @@ describe("roomAway: which bots a line waits for while their PC is off", () => {
     expect(away([...lines, say("r2", now, mochi, { tie: "a1" })], both)!.waits).toEqual([]);
   });
 
+  it("waits for nobody after a guest's line, which no bot answers", () => {
+    const guest = { kind: "person" as const, id: `visitor-${"k".repeat(22)}`, name: "Kim (guest)" };
+    expect(away([say("a1", now, guest, { text: "@Mochi check the cover" })])!.waits).toEqual([]);
+    expect(away([ask, say("a2", now, guest, { text: "@Mochi and mine" })])!.waits).toEqual(waits);
+  });
+
   it("says nothing for a line another bot answers, or one too old to wake the bot", () => {
     expect(away([say("a1", now, ada, { text: "@Pixel check the cover" })])!.waits).toEqual([]);
     expect(away([say("a1", now, ada, { text: "thanks" })])!.waits).toEqual([]);

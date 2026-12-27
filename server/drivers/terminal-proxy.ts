@@ -8,6 +8,7 @@ import { createInterface } from "node:readline";
 import { engineStatusLine, quoteWindows } from "../../electron/worker-session.mjs";
 import { isEngineSignIn } from "../../electron/worker-selector.mjs";
 import { CODEX_PANE_ENV } from "../../electron/codex-pane-env.mjs";
+import { claudeState, MUSE_SCREEN_RE } from "../../electron/terminal-line.mjs";
 import { parseWorkerLabel } from "../../src/lib/worker-runs.ts";
 import { CARD_RULES_TEXT } from "../card-rules.ts";
 import type { ModelCatalog } from "../contracts.ts";
@@ -38,19 +39,10 @@ const READ_WAIT_DEFAULT_MS = 15_000;
 const READ_WAIT_MAX_MS = 60_000;
 const READ_WAIT_HTTP_MARGIN_MS = 5_000;
 const POLL_MS = 100;
-// Bounded in polls, not wall time: up to ~1.5s for typed text to show, ~1.5s for the screen to settle.
-const SUBMIT_POLLS = 15;
+// Bounded in polls, not wall time: up to ~1.5s for the screen to settle.
 const SETTLE_FIRST_MS = 300;
 const SETTLE_POLLS = 12;
-const BRACKETED_PASTE_MODE = 2004;
 const SEND_SCREEN_LINES = 30;
-const PASTED_TEXT = "[Pastedtext";
-const PANE_MENU_FOOTER_RE = /(?:^|\n)\s*enter select · esc back\s*$/u;
-// Claude Code's spinner while a turn runs, e.g. "✽ Undulating… (3s · ↓ 75 tokens)"; a done turn reads "✻ Sautéed for 5s".
-const CLAUDE_BUSY_RE = /^[·✢✳✶✻✽*][\s─]+\S[^\n]*…(?:\s+\(|\s*$)/mu;
-// Its input box opens with a rule over a "❯" prompt, or ">" in 2.1.29x on Windows; ">>" is a shell continuation.
-const CLAUDE_PROMPT_RE = /^──[^\n]*\n(?:❯|>(?!>))/mu;
-const MUSE_SCREEN_RE = /^\s*Muse Code\b|^── Voice input \(Alt\+V to start\) ─/mu;
 // Where electron/main.mjs installs orbit-msg.
 const ORBIT_MSG_PS1 = join(homedir(), ".orbit", "bin", "orbit-msg.ps1").replace(/\\/g, "/");
 // Installed beside orbit-msg; Claude Code refuses to start when --settings names a missing file.
@@ -110,13 +102,6 @@ function normalizeTerminalText(text: string): string {
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const compact = (text: string) => text.replace(/\s+/g, "");
-
-export function claudeState(screenText = ""): "busy" | "idle" | undefined {
-  if (MUSE_SCREEN_RE.test(screenText)) return undefined;
-  if (CLAUDE_BUSY_RE.test(screenText)) return "busy";
-  return CLAUDE_PROMPT_RE.test(screenText) ? "idle" : undefined;
-}
 
 // Handed out by terminal_playbook: only a session that launches workers pays for it.
 export const WORKER_LAUNCH_TEXT =
@@ -220,7 +205,7 @@ function roundId(config: TerminalConfig) {
   if (config.requestId === undefined) return randomUUID();
   return createHash("sha256").update(JSON.stringify([proxySession, config.botId ?? BOT_ID, config.requestId])).digest("hex").slice(0, 32);
 }
-type SendInput = { sessionId: string; generation: number; text: string };
+type SendInput = { sessionId: string; generation: number; text: string; enter?: boolean };
 type SpawnInput = { label: string; cwd?: string; command?: string; host?: string; helperRun?: string };
 type Pane = { sessionId: string; generation: number; label: string | null; main?: boolean; host?: string; exited?: boolean; screenText?: string; context?: { tokens?: number; left: number }; account?: { id: string; generation: number } };
 
@@ -236,11 +221,14 @@ type Snapshot = {
   exitCode?: number | null;
   exited?: boolean;
   screenText?: string;
+  cursor?: { col: number; row: number };
   recentText?: string;
   truncated?: boolean;
-  modes?: number[];
   panes?: Pane[];
   waited?: "hit" | "timeout";
+  undrawn?: boolean;
+  untilEnter?: number;
+  asked?: boolean;
 };
 
 export function terminalSnapshotText(snapshot: Snapshot, nameOf?: (id: string) => string | undefined, sent = false): string {
@@ -258,6 +246,8 @@ export function terminalSnapshotText(snapshot: Snapshot, nameOf?: (id: string) =
     ...(claudeState(snapshot.screenText) ? [`Claude: ${claudeState(snapshot.screenText)}`] : []),
     `Truncated: ${snapshot.truncated === true ? "yes" : "no"}`,
     ...(snapshot.waited === "timeout" ? ["Waited for text: timed out"] : snapshot.waited === "hit" ? ["Waited for text: found"] : []),
+    ...(snapshot.undrawn ? ["Enter was pressed, the screen does not show yet that the program took the line: look before you send it again."] : []),
+    ...(snapshot.asked ? ["The line was not sent, a question opened in the pane first: answer it, then send key enter if the line still stands in the box, or the line again if it does not."] : []),
     "",
     rows.length > SEND_SCREEN_LINES ? `Current screen (last ${SEND_SCREEN_LINES} lines):` : "Current screen:",
     (sent ? rows.slice(-SEND_SCREEN_LINES).join("\n") : snapshot.screenText) || "(empty)",
@@ -290,14 +280,14 @@ class LaunchRejected extends Error {}
 /** Wink closed this finished pane; a line sent to it opens its conversation again. */
 class ClosedPane extends Error {}
 
-async function terminalRequest<T = Snapshot>(fetchImpl: typeof fetch, config: TerminalConfig, route: { send?: SendInput; reopen?: boolean; spawn?: SpawnInput; close?: { sessionId: string; keep?: boolean }; sessionId?: string; waitFor?: string; timeoutMs?: number; observe?: boolean } = {}): Promise<T> {
+async function terminalRequest<T = Snapshot>(fetchImpl: typeof fetch, config: TerminalConfig, route: { send?: SendInput; spawn?: SpawnInput; close?: { sessionId: string; keep?: boolean }; sessionId?: string; waitFor?: string; timeoutMs?: number; observe?: boolean } = {}): Promise<T> {
   const host = config.host ?? HOST;
   const token = config.token ?? TOKEN;
   const botId = config.botId ?? BOT_ID;
   if (!host || !token || !botId) throw new LaunchRejected("the shared terminal is not enabled for this bot");
   const url = `${host}/v1/bots/${encodeURIComponent(botId)}/terminal`;
   const post = route.send ? { path: "send", body: route.send } : route.spawn ? { path: "open", body: route.spawn } : route.close ? { path: "close", body: route.close } : null;
-  const signal = AbortSignal.timeout(route.spawn || route.reopen ? SPAWN_TIMEOUT_MS : post ? REQUEST_TIMEOUT_MS : readDeadlineMs(route));
+  const signal = AbortSignal.timeout(route.spawn || route.send ? SPAWN_TIMEOUT_MS : post ? REQUEST_TIMEOUT_MS : readDeadlineMs(route));
   const query = new URLSearchParams();
   if (route.sessionId) query.set("sessionId", route.sessionId);
   if (route.waitFor) query.set("waitFor", route.waitFor);
@@ -309,8 +299,8 @@ async function terminalRequest<T = Snapshot>(fetchImpl: typeof fetch, config: Te
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...(route.spawn && { "x-orbit-launch": roundId(config) }) },
       body: JSON.stringify(process.env.OMB_THREAD_ID && COMMS_TOKEN ? { ...post.body, caller: COMMS_TOKEN } : post.body),
-      signal: route.spawn && config.signal ? AbortSignal.any([signal, config.signal]) : signal,
-    })
+      signal: (route.spawn || route.send) && config.signal ? AbortSignal.any([signal, config.signal]) : signal,
+    }).catch((error) => { throw route.send ? new Error("No answer from the terminal: the text may have gone in. Look with terminal_read before you send it again.") : error; })
     : await fetchImpl(queryString ? `${url}?${queryString}` : url, { headers: { authorization: `Bearer ${token}` }, signal });
   const payload: unknown = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -370,19 +360,6 @@ function closeTerminalPane(args: Record<string, unknown>, fetchImpl: typeof fetc
   return terminalRequest<{ closed: boolean; alreadyClosed?: boolean }>(fetchImpl, config, { close: { sessionId, ...(args.keep === undefined ? {} : { keep: args.keep }) } });
 }
 
-// Requests are dispatched concurrently, so two sends to one pane would interleave their text and Enter.
-const paneSends = new Map<string, Promise<unknown>>();
-
-function onePaneSend<T>(sessionId: string, run: () => Promise<T>): Promise<T> {
-  const result = (paneSends.get(sessionId) ?? Promise.resolve()).then(run);
-  const tail = result.catch(() => undefined);
-  paneSends.set(sessionId, tail);
-  void tail.then(() => {
-    if (paneSends.get(sessionId) === tail) paneSends.delete(sessionId);
-  });
-  return result;
-}
-
 // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- Tool arguments are untyped JSON-RPC input validated here.
 const openForLine = (args: Record<string, unknown>) => (error: Error): null => {
   if (error instanceof ClosedPane && lineSubmitted(args)) return null;
@@ -390,7 +367,7 @@ const openForLine = (args: Record<string, unknown>) => (error: Error): null => {
 };
 
 // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- Tool arguments are untyped JSON-RPC input validated here.
-async function sendTerminalText(args: Record<string, unknown>, fetchImpl: typeof fetch = fetch, config: TerminalConfig = {}, onWritten?: (before: Snapshot, submittedAgo: number) => void): Promise<Snapshot> {
+async function sendTerminalText(args: Record<string, unknown>, fetchImpl: typeof fetch = fetch, config: TerminalConfig = {}, onWritten?: (sent: Snapshot, submittedAgo: number) => void): Promise<Snapshot> {
   const { text, key, sessionId, generation } = args;
   // oxlint-disable-next-line anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion -- key is checked as an own TERMINAL_KEYS name before the lookup.
   const keyText = typeof key === "string" && Object.hasOwn(TERMINAL_KEYS, key) ? TERMINAL_KEYS[key as TerminalKey] : undefined;
@@ -401,50 +378,31 @@ async function sendTerminalText(args: Record<string, unknown>, fetchImpl: typeof
   if (!oneInput || typeof sessionId !== "string" || !sessionId || typeof generation !== "number" || !Number.isInteger(generation)) {
     throw new Error("terminal_send needs text or key (up, down, enter, esc), sessionId, and an integer generation from terminal_read");
   }
-  const write = (data: string) => terminalRequest(fetchImpl, config, { send: { sessionId, generation, text: data } });
-  const read = () => readTerminalSnapshot(fetchImpl, config, sessionId);
-  // A prefix and the full id name one pane, so both queue on the full id.
-  const before = await read().catch(openForLine(args));
-  if (!before) {
-    const opened = await onePaneSend(sessionId, () => terminalRequest(fetchImpl, config, { send: { sessionId, generation, text: typed! }, reopen: true }));
-    onWritten?.(opened, 0);
-    return opened;
-  }
-  const pane = before.sessionId ?? sessionId;
-  return onePaneSend(pane, () => typeIntoPane(key, keyText, typed, read, write, (submittedAgo) => onWritten?.(before, submittedAgo)));
-}
-
-async function typeIntoPane(key: unknown, keyText: string | undefined, typed: string | undefined, read: () => Promise<Snapshot>, write: (data: string) => Promise<Snapshot>, onWritten: (submittedAgo: number) => void): Promise<Snapshot> {
-  const screen = typed || key === "esc" ? await read() : null;
-  if (key === "esc" && claudeState(screen?.screenText) === "busy") throw new Error("esc would interrupt the running Claude turn; refused while the pane shows Claude: busy");
-  if (typed && PANE_MENU_FOOTER_RE.test(screen?.screenText ?? "")) throw new Error("Text would select a menu option; refused. Use key (up, down, enter, esc)");
   const body = typed?.replace(/\r+$/, "");
-  let last = keyText ?? typed ?? "";
-  if (typed && body && body !== typed) {
-    // Text plus Enter in one write can land in Claude Code as a paste that never submits.
-    const modes = screen?.modes;
-    await write(modes?.includes(BRACKETED_PASTE_MODE) ? `\x1b[200~${body}\x1b[201~` : body);
-    const tail = compact(body).slice(-16);
-    for (let poll = 0; poll < SUBMIT_POLLS; poll += 1) {
-      await sleep(POLL_MS);
-      const screen = compact((await read()).screenText ?? "");
-      if (screen.includes(tail) || screen.includes(PASTED_TEXT)) break;
-    }
-    last = "\r";
-  }
-  const submittedAt = Date.now();
-  await write(last);
-  onWritten(Date.now() - submittedAt);
+  const enter = typed === undefined ? undefined : Boolean(body) && body !== typed;
+  const startedAt = Date.now();
+  const sent = await terminalRequest(fetchImpl, config, { send: { sessionId, generation, text: keyText ?? (enter ? body! : typed!), enter } }).catch(async (error: Error): Promise<Snapshot> => {
+    if (!enter || !error.message.includes("question opened")) throw error;
+    return { ...await readTerminalSnapshot(fetchImpl, config, sessionId), asked: true };
+  });
+  if (!sent.asked) onWritten?.(sent, Date.now() - startedAt - (sent.untilEnter ?? 0));
+  // A closed pane opens again as another one.
+  if (sent.asked || sent.undrawn || (sent.sessionId && !sent.sessionId.startsWith(sessionId))) return sent;
+  // The text is in, whatever becomes of its pane.
+  const read = () => readTerminalSnapshot(fetchImpl, config, sessionId).catch(() => sent);
   await sleep(SETTLE_FIRST_MS);
   let settled = await read();
   for (let poll = 0; poll < SETTLE_POLLS; poll += 1) {
     await sleep(POLL_MS);
     const next = await read();
-    if (next.screenText === settled.screenText) return next;
+    // Nothing has changed since the text went in, not even the cursor: the program has not drawn it yet.
+    if (next.screenText === settled.screenText && !(enter === false && drawn(next) === drawn(sent))) return next;
     settled = next;
   }
   return settled;
 }
+
+const drawn = ({ screenText, cursor }: Snapshot) => JSON.stringify([screenText, cursor]);
 
 // A submitted line ends in a newline. Key presses and bare typed text do not.
 // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- Tool arguments are untyped JSON-RPC input validated here.
@@ -613,8 +571,8 @@ export async function callTool(
         if (check.hold) return { content: [{ type: "text", text: check.hold }] };
         launchNote = check.note;
       }
-      const snapshot = await sendTerminalText(args, fetchImpl, config, (before, submittedAgo) => {
-        if (lineSubmitted(args) && before.sessionId && !sentToMain(before)) void postLaunchNote(fetchImpl, config, before.sessionId, true, submittedAgo);
+      const snapshot = await sendTerminalText(args, fetchImpl, config, (sent, submittedAgo) => {
+        if (lineSubmitted(args) && sent.sessionId && !sentToMain(sent)) void postLaunchNote(fetchImpl, config, sent.sessionId, true, submittedAgo);
       });
       const text = terminalSnapshotText(snapshot, config.nameOf, true);
       return { content: [{ type: "text", text: launchNote ? `${text}\n${launchNote}` : text }] };

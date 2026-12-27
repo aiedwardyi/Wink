@@ -34,6 +34,13 @@ export async function micOpens<T>(opening: Promise<T>): Promise<T> {
   }
 }
 
+/** The last word of a call. Lost with the network or to a server that failed, it is said again once the link is back, which can be before the loss shows. */
+export function lastWord(tell: () => Promise<{ status: number } | undefined>) {
+  const back = new Promise<void>((resolve) => { globalThis.addEventListener?.("online", () => resolve(), { once: true }); });
+  const again = () => back.then(() => lastWord(tell));
+  void tell().then((answer) => { if (answer && answer.status >= 500) void again(); }, again);
+}
+
 export async function tokenArrives<T>(asking: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new ConnectionError()), TOKEN_MS); });

@@ -10,7 +10,7 @@ import { acceptedSendMatch, parsePasted, parseSendId, SendSequencer, sendFingerp
 import { createCardAnswers } from "./live-sync/card-claims.ts";
 import { steersSend } from "./send-deliver.ts";
 import { askStates, isAskUserCard, shownAnswer } from "../shared/open-question.ts";
-import { askCard, askUserCardPatchSchema, cardIdSchema, cardPrompt, settledAsk } from "./ask-user.ts";
+import { askCard, askUserCardPatchSchema, cardIdSchema, cardPrompt, choiceLabel, settledAsk } from "./ask-user.ts";
 import { onceStored, sendPostReceipt, startedTurn } from "./send-receipt.ts";
 import { parseCallTag } from "./live-call.ts";
 import { applyPendingModel, modelPickPatch, switchHeld } from "./pending-model.ts";
@@ -28,6 +28,7 @@ import * as queue from "./steer-queue.ts";
 import { stoppedReplies } from "./stopped-reply.ts";
 import { syncHold } from "./sync-hold.ts";
 import { type BotRecord, type Message, Store } from "./store.ts";
+import { turnRegistry } from "./turn-registry.ts";
 import { sendClock } from "../shared/send-clock.ts";
 import { createQueuePressure, QUEUE_PRESSURE_NOTE } from "./queue-pressure.ts";
 import { serverClockCap, serverSendClock } from "./send-clock.ts";
@@ -57,7 +58,7 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
     messages.push(saved);
     return saved;
   };
-  const store = { bot: () => bot, taskByThread: () => ({ threadId: bot.threadId, title: "", createdAt: 0, resumeCursors: {} }), loaded: () => true, messagesFor: () => messages, newestStamp: () => sendClock(messages, 0) - 1, activePath: () => messages, appendMessage, patchMessage: vi.fn() };
+  const store = { bot: () => bot, taskByThread: () => ({ threadId: bot.threadId, title: "", createdAt: 0, resumeCursors: {} }), loaded: () => true, messagesFor: () => messages, row: (_thread: string, id: string) => messages.find((message) => message.id === id), rowsFrom: () => messages, newestStamp: () => sendClock(messages, 0) - 1, activePath: () => messages, activePathBack: () => [...messages].reverse(), appendMessage, patchMessage: vi.fn() };
   const startTurn = vi.fn(async (_bot: string, text: string, opts: { sendId?: string; replyTo?: Message }) => {
     bot.busy = true;
     return startedTurn(appendMessage(bot.threadId, { role: "user", kind: "text", text, sendId: opts.sendId, replyToId: opts.replyTo?.id }));
@@ -68,14 +69,14 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
   const interruptTurn = vi.fn(async () => {});
   const busyResumeThreads = new Set<string>();
   const scope = {
-    ...queue, askCard, isAskUserCard, shownAnswer, askUserCardPatchSchema, cardIdSchema, cardPrompt, settledAsk, acceptedSendMatch, parsePasted, parseSendId, sendFingerprint, steersSend, switchHeld, onceStored, sendPostReceipt, parseCallTag, serverClockCap, serverSendClock,
-    store, startTurn, deps: { dispatchedAt: () => 1 }, latestStop: new WeakMap(), sendSequencer: new SendSequencer(), cardAnswers: createCardAnswers(), preflights: new WeakSet(), m: ["", bot.id], req: {}, res: {},
+    ...queue, askCard, isAskUserCard, shownAnswer, askUserCardPatchSchema, cardIdSchema, cardPrompt, choiceLabel, settledAsk, acceptedSendMatch, parsePasted, parseSendId, sendFingerprint, steersSend, switchHeld, onceStored, sendPostReceipt, parseCallTag, serverClockCap, serverSendClock,
+    store, startTurn, deps: { dispatchedAt: () => 1 }, latestStop: new WeakMap(), sendSequencer: new SendSequencer(), cardAnswers: createCardAnswers(), preflights: new WeakSet(), landing: new Set<string>(), m: ["", bot.id], req: {}, res: {},
     readBody: async () => ({}), json: (_res: unknown, status: number, body: unknown) => ({ status, body }),
     noteTalked: noop, noteSendLocale: noop, threadSyncGate: { enabled: false }, pullSyncedThread: noop, quickAskRecovery, coldLoad, coldLoading, coldNewestStamp, sentRow,
     ensureChatLatency: noop, markChatLatency: noop, resolveReplyTarget: (_thread: string, id?: string) => messages.find((m) => m.id === id),
     botHasActiveTurn: () => false, registry: new Map([["fake", { adapter: { capabilities: { queueing }, steer, interruptTurn } }]]),
     instanceForBot: () => ({ adapter: { capabilities: { queueing }, steer, interruptTurn } }),
-    beginPeerUserReply, cfg: {},
+    beginPeerUserReply, turnRegistry, cfg: {},
     isSpokenRequest,
     composeUserTurnPrompt: (text: string) => text, promptWithReply: (text: string) => text, closedAskNotes: () => [], ANSWER_NOW: "[answer]", takeLine: vi.fn(), withoutTaker: (message: unknown) => message, queuePressure: undefined, callLinesSinceLastUserTurn: () => [], callLinesTaken: noop,
     userTurnReactionKeys: () => [], hasPeerWatch, beginOwnerSteer: undefined, clearUnattended: noop,
@@ -989,11 +990,12 @@ describe("a line typed while the bot works", () => {
 
   it("routes a line on a chat Map is still loading only once the load lands", async () => {
     let land!: () => void;
-    const coldLoading = vi.fn(() => new Promise<void>((resolve) => { land = resolve; }));
-    const h = working("thread", undefined, { coldLoading, botHasActiveTurn: () => true });
+    const coldLoad = vi.fn(() => new Promise<void>((resolve) => { land = resolve; }));
+    const h = working("thread", undefined, { coldLoad, botHasActiveTurn: () => true });
+    vi.spyOn(h.store, "loaded").mockReturnValue(false);
     const read = vi.spyOn(h.store, "activePath");
     const sent = h.post({ text: "tldr pls ?" });
-    await vi.waitFor(() => expect(coldLoading.mock.calls.length + read.mock.calls.length).toBeGreaterThan(0), { timeout: 500 });
+    await vi.waitFor(() => expect(coldLoad.mock.calls.length + read.mock.calls.length).toBeGreaterThan(0), { timeout: 500 });
     expect(read).not.toHaveBeenCalled();
     land();
     expect((await sent).body).toMatchObject({ steered: true });

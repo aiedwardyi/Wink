@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
-import { appendMessage, closeMessageDb, messageDatabase, replaceThread, storedHead, updateMessage } from "./message-db.ts";
+import { appendMessage, ASK_BATCH, closeMessageDb, messageDatabase, replaceThread, storedHead, updateMessage } from "./message-db.ts";
 import { Store, type Message } from "./store.ts";
 import { waitForExit } from "./testing/cleanup.ts";
 import { harnessFetch, spawnHarness } from "./testing/harness-auth.ts";
@@ -22,7 +22,7 @@ const base = `http://127.0.0.1:${port}`;
 const home = testHome();
 const spyLog = join(home, "main-sql.jsonl");
 const chats = { open: "", long: "", waiting: "" };
-const threads = { open: "", long: "", waiting: "" };
+const threads = { open: "", long: "", waiting: "", pair: "", room: "" };
 let child: ChildProcess;
 let stderr = "";
 
@@ -42,6 +42,8 @@ function seed(): void {
     chats[name] = bot.id;
     threads[name] = bot.threadId;
   }
+  threads.pair = store.createGroup("Pair", [chats.long, chats.waiting], true).threadId;
+  threads.room = store.createGroup("Room", [chats.long, chats.waiting]).threadId;
   store.flushSaves();
   const db = messageDatabase();
   const insert = db.prepare("INSERT INTO messages (thread_id, id, at, role, kind, text, json) VALUES (?, ?, ?, ?, ?, ?, ?)");
@@ -66,6 +68,8 @@ function seed(): void {
     : index === 350 ? { ...requested(349), workerPermission: "closed", text: requested(349).text!.replace("PERMISSION: Review the request in the worker.", "PERMISSION CLOSED: The worker has moved on."), at: 900 }
       : index === 590 ? requested(349) : index === 595 ? requested(592) : undefined));
   chat(threads.open, 12, () => undefined);
+  chat(threads.pair, 1_000, (index) => ({ role: "bot", kind: "text", text: `row ${index}` }));
+  chat(threads.room, 12, (index) => ({ role: index ? "bot" : "user", kind: "text", text: `row ${index}` }));
   db.exec("COMMIT");
   closeMessageDb();
 }
@@ -120,6 +124,19 @@ beforeAll(async () => {
 afterAll(async () => {
   if (child) await waitForExit(child, { signal: "SIGTERM" });
 });
+
+it("gives each room at rest the key Stop needs without reading all of a bots' own room for it", async () => {
+  const { groups } = await read<{ groups: Array<{ threadId: string; dispatchKey?: string | null }> }>("/api/bots?messages=200", { [OPEN_CHAT_HEADER]: chats.open, [WORKER_STATUS_HEADER]: "later" });
+  expect(Object.fromEntries(groups.map((group) => [group.threadId, group.dispatchKey]))).toStrictEqual({ [threads.pair]: null, [threads.room]: `${threads.room.slice(0, 6)}-0` });
+  // SAFETY: main-sql-spy.ts writes one JSON record per line, a statement or a mark.
+  const looks = readFileSync(spyLog, "utf8").trim().split("\n").map((line) => JSON.parse(line) as SpyRow)
+    .flatMap((row) => "sql" in row && row.sql.startsWith("SELECT id FROM messages WHERE thread_id = ? AND") && row.params[0] === threads.pair ? [row.sql] : []);
+  expect(looks).not.toEqual([]);
+  for (const sql of looks) {
+    const { rows } = messageDatabase().prepare(sql.replace("SELECT id", "SELECT COUNT(*) AS rows").replace(/ AND role = .*/, "")).get(threads.pair)!;
+    expect(rows).toBeLessThan(ASK_BATCH);
+  }
+}, 60_000);
 
 it("lets other requests in while the open chat's helpers are read for the list", async () => {
   const sent = Date.now();

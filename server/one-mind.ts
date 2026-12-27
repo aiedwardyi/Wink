@@ -16,11 +16,13 @@ import { lineAuthor, type GroupLine, type People } from "./group-lines.ts";
 import { lastMessageAt, type RecallHits, type SearchHit } from "./message-db.ts";
 import { isNotesThread } from "./notes-thread.ts";
 import { clean, withNouns } from "./recall-row.ts";
-import { askedOwnerLine, chainShutLine } from "./owner-search.ts";
+import { askedOwnerLine, chainShutLine, guestShutLine } from "./owner-search.ts";
 import { redactRoomMemory } from "./redact.ts";
 import { typedByHost } from "./replies.ts";
+import { roomEntry } from "./rooms/db.ts";
 import { strikeEcho } from "./rooms/joined.ts";
 import { holdsRoomLine } from "./rooms/mirror.ts";
+import { aboutGuest } from "./rooms/turn-root.ts";
 import type { BotRecord, GroupRecord, Message, Store } from "./store.ts";
 import { replayEngineTag, type ReplayMessage } from "./turn-context.ts";
 
@@ -314,12 +316,12 @@ export interface RoomReads {
 }
 
 /** A group line as this PC holds it: the group's name, who wrote it and who it replied to; null when either is not here. */
-function readGroupLine(store: Pick<Store, "group" | "messagesFor">, rooms: RoomReads, groupId: string, messageId: string, owner: string) {
+function readGroupLine(store: Pick<Store, "group" | "messagesFor" | "row">, rooms: RoomReads, groupId: string, messageId: string, owner: string) {
   const group = store.group(groupId);
   const source = !group ? rooms.joined(groupId) : group.dm ? null : {
     name: group.name,
     people: group.hosted ? rooms.people(group.hosted.roomId) : [],
-    line: (id: string): GroupLine | undefined => store.messagesFor(group.threadId).find((row) => row.id === id),
+    line: (id: string): GroupLine | undefined => store.row(group.threadId, id),
   };
   const line = source?.line(messageId);
   if (!source || !line?.text?.trim() || (line.kind && line.kind !== "text")) return null;
@@ -338,7 +340,7 @@ function readGroupLine(store: Pick<Store, "group" | "messagesFor">, rooms: RoomR
 export async function notesHomeRoute(
   req: IncomingMessage,
   res: ServerResponse,
-  deps: { store: Pick<Store, "bots" | "tasks" | "createTask" | "appendMessage" | "group" | "messagesFor">; rooms: RoomReads; owner: () => string; working: (bot: BotRecord) => string | null },
+  deps: { store: Pick<Store, "bots" | "tasks" | "createTask" | "appendMessage" | "group" | "messagesFor" | "row">; rooms: RoomReads; owner: () => string; working: (bot: BotRecord) => string | null },
 ): Promise<void> {
   const body = await readBody(req);
   const groupId = typeof body?.groupId === "string" ? body.groupId : "";
@@ -365,7 +367,7 @@ export function ownerHome(bot: Chats, skip: ReadonlySet<string>): string | undef
 export function writeRoomEcho(
   store: Pick<Store, "messagesFor" | "appendTogether">,
   bot: Chats & Pick<BotRecord, "id">,
-  group: Pick<GroupRecord, "id" | "name">,
+  group: Pick<GroupRecord, "id" | "name" | "hosted">,
   roomThreadId: string,
   since: number,
   owner: string,
@@ -384,15 +386,17 @@ export function writeRoomEcho(
   const before = rows.slice(0, since);
   const asked = (askId ? before.find((message) => message.id === askId && said(message)) : undefined) ?? before.findLast((message) => said(message) && !own(message));
   const asker = !asked ? owner : asked.role === "user" ? (asked.author?.name ?? owner) : (asked.from?.name ?? "A bot");
-  const row = { ...roomEchoRow(group, asked && { name: asker, text: asked.text! }, answers), id: newId() };
+  const line = (id?: string) => (group.hosted && id ? roomEntry(group.hosted.roomId, id) : null);
+  const guest = aboutGuest(line(asked?.roomEntryId), line);
+  const row = { ...roomEchoRow(group, asked && { name: asker, text: asked.text! }, answers, guest), id: newId() };
   store.appendTogether(home, [row], delivered);
   return row;
 }
 
-/** The echo row itself: also for a room on another PC, whose answers are rows of a task here. */
-export function roomEchoRow(group: Pick<GroupRecord, "id" | "name">, asked: { name: string; text: string } | undefined, answers: readonly Message[]): Omit<Message, "id" | "at"> {
+/** The echo row itself: also for a room on another PC, whose answers are rows of a task here. `guest`: the turn read what somebody outside the team wrote, and that stays in the room. */
+export function roomEchoRow(group: Pick<GroupRecord, "id" | "name">, asked: { name: string; text: string } | undefined, answers: readonly Message[], guest = false): Omit<Message, "id" | "at"> {
   const answer = answers.map((message) => message.text!.trim()).join("\n\n");
-  const text = [
+  const text = guest ? `In ${JSON.stringify(group.name)} you answered a guest's line.` : [
     `In ${JSON.stringify(group.name)}${asked?.text.trim() ? `, ${asked.name} said: ${JSON.stringify(clip(asked.text.trim(), ECHO_ASK))}` : ""}`,
     `You answered: ${JSON.stringify(clip(answer, ECHO_ANSWER))}`,
   ].join("\n");
@@ -483,6 +487,8 @@ export interface SearchGrant {
   askOwner?: { running(): boolean; asked(): boolean; ask(): void };
   /** While that right is missing: only because someone else's bot passed the owner's request on. */
   passedOn?(): boolean;
+  /** Guests read what the turn says: every search of it is told why nothing is looked up. */
+  forGuests?: true;
 }
 
 export interface MyChatsDeps {
@@ -512,6 +518,7 @@ export async function myChatsRoute(req: IncomingMessage, res: ServerResponse, de
   const query = asked.slice(on?.[0].length ?? 0).slice(0, QUERY_CHARS);
   if (!query) return json(res, 400, { error: `${SEARCH_TOOL} needs a query` });
   const owner = deps.owner();
+  if (grant.forGuests) return json(res, 200, { text: guestShutLine(owner) });
   if (grant.passedOn) return json(res, 200, { text: chainShutLine(owner) });
   const threads = ownerChats(bot, deps.sideThreads());
   // a joined room's turn runs in a task thread that is none of the owner's chats

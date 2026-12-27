@@ -28,10 +28,11 @@ async function mount() {
   vi.stubGlobal("ResizeObserver", class { constructor(callback: () => void) { resize = callback; } observe() {} disconnect() {} });
   const host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
-  await act(async () => root!.render(createElement(I18nProvider, null, createElement(TeamRoomTranscript, { onReply: () => {},
-    lines: [{ id: "picture", at: Date.now(), author: { kind: "host", id: "host", name: "Mina" }, text: "", files: [{ id: "file", name: "design.png", bytes: 100, type: "image/png" }] }],
-    mine: () => false, base: "/api/rooms/r1", label: "Design team",
+  const lines: RoomLine[] = [{ id: "picture", at: Date.now(), author: { kind: "host", id: "host", name: "Mina" }, text: "", files: [{ id: "file", name: "design.png", bytes: 100, type: "image/png" }] }];
+  const render = () => act(async () => root!.render(createElement(I18nProvider, null, createElement(TeamRoomTranscript, { onReply: () => {},
+    lines: lines.slice(), mine: () => false, base: "/api/rooms/r1", label: "Design team",
   }))));
+  await render();
   const pane = host.querySelector<HTMLElement>("[data-team-room-transcript]")!;
   let height = 1000;
   let viewport = 500;
@@ -40,7 +41,12 @@ async function mount() {
     clientHeight: { get: () => viewport }, scrollHeight: { get: () => height },
     scrollTop: { get: () => top, set: (value: number) => { top = Math.min(height - viewport, value); } },
   });
-  return { pane, grow: () => { height += 220; }, expand: () => { viewport += 100; top = Math.min(height - viewport, top); }, shorten: () => { height = 300; top = 0; } };
+  const arrive = () => {
+    lines.push({ id: "reply", at: Date.now(), author: { kind: "bot", id: "b1", name: "Wink" }, text: "on it", files: [] });
+    height += 60;
+    return render();
+  };
+  return { pane, arrive, grow: () => { height += 220; }, expand: () => { viewport += 100; top = Math.min(height - viewport, top); }, shorten: () => { height = 300; top = 0; } };
 }
 
 function drag(pane: HTMLElement, from: number, to: number) {
@@ -88,6 +94,61 @@ it("a finger that scrolls up while a picture grows stops following and shows Jum
   await act(async () => resize());
   expect(pane.scrollTop).toBe(300);
   expect(document.querySelector("[data-jump-latest]")).toBeTruthy();
+});
+
+describe("a menu in a shared group while a bot writes", () => {
+  const menu = () => Boolean(document.querySelector("[data-message-menu]"));
+  const scroll = (pane: HTMLElement, top = pane.scrollTop) => act(async () => {
+    pane.scrollTop = top;
+    pane.dispatchEvent(new Event("scroll", { bubbles: true }));
+  });
+  const open = (pane: HTMLElement) => act(async () => pane.querySelector('[data-mid="picture"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true })));
+
+  it.each(["a new line", "a picture that grows"])("stays through %s and dismisses on a user scroll", async (kind) => {
+    const { pane, arrive, grow } = await mount();
+    await open(pane);
+    expect(menu()).toBe(true);
+    if (kind === "a new line") await arrive();
+    else {
+      grow();
+      await act(async () => resize());
+    }
+    expect(pane.scrollHeight - pane.scrollTop - pane.clientHeight).toBe(0);
+    await scroll(pane);
+    expect(menu()).toBe(true);
+    await scroll(pane, 300);
+    expect(menu()).toBe(false);
+  });
+
+  it("dismisses on a user scroll that ends where an earlier follow did", async () => {
+    const { pane, arrive } = await mount();
+    await arrive();
+    await scroll(pane);
+    const end = pane.scrollTop;
+    await scroll(pane, 300);
+    await open(pane);
+    expect(menu()).toBe(true);
+    await scroll(pane, end);
+    expect(menu()).toBe(false);
+  });
+
+  it("opens under a held finger while a new line comes in", async () => {
+    const screen = vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: query === "(pointer: coarse)", addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { pane, arrive } = await mount();
+      const start = new Event("touchstart", { bubbles: true, cancelable: true });
+      Object.defineProperty(start, "touches", { value: [{ clientX: 100, clientY: 120 }] });
+      await act(async () => pane.querySelector('[data-mid="picture"]')!.dispatchEvent(start));
+      await arrive();
+      await scroll(pane);
+      await act(async () => { vi.advanceTimersByTime(500); });
+      expect(menu()).toBe(true);
+    } finally {
+      screen.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });
 
 it("stays at the exact bottom when picture growth sends a scroll before the resize callback", async () => {

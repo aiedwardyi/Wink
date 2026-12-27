@@ -53,6 +53,7 @@ import { FileDropOverlay } from "./FileDropOverlay";
 import {
   appendPastedText,
   composeMessage,
+  draftPastes,
   fileAttachment,
   fitsOneSend,
   imageSupportForTargets,
@@ -61,10 +62,12 @@ import {
   isImageFile,
   isLongPaste,
   movePasteAnchors,
+  noteInput,
   notePaste,
-  pasteMarks,
   pasteAttachment,
+  pastesOf,
   rereadEmptyImages,
+  sentPastes,
   shrinksImage,
   uploadAttachment,
   visibleComposerNotice,
@@ -108,7 +111,7 @@ import { composerIsBusy, waitingAccepted, withAcceptedMessages } from "@/lib/sen
 import { composerEnterIntent, isComposerEnterKey, isHangul } from "@/lib/composer-enter";
 import { holdToSendAfter } from "@/lib/send-hold";
 import { fitComposerHeight, followCaret } from "@/lib/composer-dock";
-import { composerNeedsTap, focusComposerIfAllowed, focusComposerOnActivation } from "@/lib/focus-composer";
+import { composerNeedsTap, focusComposerIfAllowed, focusComposerOnActivation, focusComposerOnSend } from "@/lib/focus-composer";
 import { dropRoomFile, holdRoomFiles, roomFile, startRoomSend, useRoomSending } from "@/lib/room-drafts";
 import { filesProblem, isRoomPicture, roomHostSeats, roomMentionPeople, roomPeople, roomTeamBots, roomTextProblem, type RoomProblem } from "@/lib/team-rooms";
 import { holdReload } from "@/lib/reload-hold";
@@ -155,7 +158,7 @@ export type RoomPerson = { id: string; name: string; owner?: string };
 export type RoomBotStatus = { id: string; text: string; failed?: boolean };
 
 /** A people room: same box, but its sends upload through the room route. `offline` keeps the box but holds Send and files. `onStop` backs the box's Stop. `chain` counts a live bot handoff. `readOnly.bots` only answer this sender; `rule` is who a plain line wakes; an older host has no `canShare`. */
-export type ComposerRoom = { name: string; base: string; draftId: string; people?: readonly RoomPerson[]; bots?: readonly RoomPerson[]; offline?: boolean; status?: readonly RoomBotStatus[]; onStop?: () => void; chain?: number; readOnly?: { host: string; rule: RoomRule; bots: readonly string[]; canShare: boolean } };
+export type ComposerRoom = { name: string; guests?: boolean; base: string; draftId: string; people?: readonly RoomPerson[]; bots?: readonly RoomPerson[]; offline?: boolean; status?: readonly RoomBotStatus[]; onStop?: () => void; chain?: number; readOnly?: { host: string; rule: RoomRule; bots: readonly string[]; canShare: boolean } };
 /** One empty list, so a bot chat's editText keeps its identity and a running dictation stays on. */
 const NO_PEOPLE: readonly RoomPerson[] = [];
 
@@ -233,6 +236,9 @@ function queuedFromRoomHold(hold: PersistedRoomHold, draftId: string): QueuedGro
 const NO_OWNER_ASKS: readonly OwnerAskPin[] = [];
 // cards that showed over an empty box: only those does the next message answer
 const seenBeforeTyping = new Set<string>();
+
+/** A finger gets 44px on a 32px button, on its free sides: 2px toward a neighbour and none toward the draft, since Chromium gives a tap between text and area to the nearer one. */
+const TOUCH_44 = "pointer-coarse:relative pointer-coarse:after:absolute pointer-coarse:after:-inset-x-0.5 pointer-coarse:after:top-0 pointer-coarse:after:-bottom-3";
 
 /** Renders the editable message composer and its pending attachments. */
 export function Composer({
@@ -393,7 +399,7 @@ export function Composer({
       if (pick) noteMentionPick(draftId, pick.id, pick.at, next);
       const before = textRef.current;
       textRef.current = next;
-      setText(next);
+      setText(next, caret);
       // only a moved anchor rewrites the stored chips, never every keystroke
       const moved = movePasteAnchors(attachmentsRef.current, before, next);
       if (moved === attachmentsRef.current) return;
@@ -451,6 +457,7 @@ export function Composer({
       } else if (removed?.kind === "upload") dropUpload(id, removed.uploadId);
       forgetTrayMedia(id);
       editAttachments((prev) => prev.filter((a) => a.id !== id));
+      focusComposerOnSend(inputRef.current);
     },
     [editAttachments, peopleRoom, roomSending],
   );
@@ -619,7 +626,7 @@ export function Composer({
   const focusAfterDrop = useCallback(() => {
     const input = inputRef.current;
     if (focusBlocked || !input || input.readOnly || input.closest('[inert], [hidden], [aria-hidden="true"]')) return;
-    if (document.hidden || !input.checkVisibility({ visibilityProperty: true }) || input.closest("main")?.querySelector("[data-chat-find]")) return;
+    if (document.hidden || input.checkVisibility?.({ visibilityProperty: true }) === false || input.closest("main")?.querySelector("[data-chat-find]")) return;
     focusComposerIfAllowed(document, { composer: input });
   }, [focusBlocked]);
   useEffect(() => {
@@ -650,6 +657,8 @@ export function Composer({
     if (document.activeElement === inputRef.current) requestBotPrewarm();
   }, [requestBotPrewarm]);
 
+  // An Enter or Escape still down from a correction must not send this box's draft too, or drop its reply.
+  const keyedHere = useRef(new Set<string>());
   const compositionEndedAtRef = useRef(0);
   const compositionHangulRef = useRef(false);
   // what was typed before the mic went on — partials append after it
@@ -934,7 +943,7 @@ export function Composer({
     if (room) return editAttachments((prev) => [...prev, ...holdRoomFiles(picked)]);
     setPreparing((count) => count + 1);
     try {
-      const { attachments: added, uploads, notice } = await intakeFiles(picked, {
+      const { attachments: added, uploads, copies, notice } = await intakeFiles(picked, {
         t,
         allowImages: engineSupportsImages,
         getPath: pathForFile,
@@ -945,6 +954,13 @@ export function Composer({
       // Keep file-specific failures beside the attachments. A successful
       // overlapping intake must not erase an earlier failure before it is read.
       if (notice) showNotice(notice);
+      // one after another: a big picture is opened whole for its smaller copy
+      let turn: Promise<string | undefined> = Promise.resolve(undefined);
+      for (const { id, file, save } of copies) {
+        const copy = (turn = turn.then(save));
+        const named = ({ preview }: UploadDone) => flushSync(() => setAttachments((prev) => prev.map((a) => (a.id === id && a.kind === "file" ? { ...a, copy: preview } : a))));
+        queueUpload(id, file, undefined, named, false, async () => ({ path: "", name: file.name, size: file.size, type: file.type, preview: await copy }));
+      }
     } finally {
       setPreparing((count) => count - 1);
     }
@@ -956,7 +972,7 @@ export function Composer({
     await pickFiles(images, startedAt);
   };
   const idlePlaceholder = room
-    ? t("composer.roomLead", { name: room.name })
+    ? t(room.guests ? "composer.roomGuests" : "composer.roomLead", { name: room.name })
     : group
     ? groupComposerHint(group, members ?? [], t)
     : t("composer.placeholder", { name: bot?.name ?? "" });
@@ -972,7 +988,7 @@ export function Composer({
   };
   const uploading = room
     ? roomSending || unsentFiles.some((attachment) => !roomFile(attachment.id))
-    : preparing > 0 || !unsentFiles.every(goesAlong);
+    : preparing > 0 || !unsentFiles.every(goesAlong) || attachments.some((a) => a.kind === "file" && jobs.get(a.id)?.phase === "uploading");
   // the question the words in the box were begun for: it stays theirs when another arrives, or when it closes
   const [answering, setAnswering] = useState<DraftQuestion | null>(null);
   const answerFor = (asked: DraftQuestion | null) => {
@@ -1169,7 +1185,7 @@ export function Composer({
       sendId: restored ?? crypto.randomUUID(),
       text: liveText,
       requestText: t,
-      pasted: pasteMarks(draftId, t),
+      pasted: sentPastes(draftPastes.get(draftId), t),
       attachments: [...attachments],
       reply: replyTo ?? null,
       replyToId: replyTo?.id,
@@ -1412,6 +1428,9 @@ export function Composer({
       aria-busy={stopping}
       data-orbit-composer-stop=""
       className={cn(
+        TOUCH_44,
+        // Past the gap lies the call line's blank edge; the sound pill has none to give, so beside it the browser parts the gap between two plain buttons.
+        callStop ? "pointer-coarse:after:-right-2.5 in-[[data-orbit-composer-frame]:has([data-live-call-sound])]:pointer-coarse:static in-[[data-orbit-composer-frame]:has([data-live-call-sound])]:pointer-coarse:after:hidden" : "pointer-coarse:after:-left-2.5",
         "flex size-8 shrink-0 items-center justify-center rounded-full bg-ink text-app hover:opacity-80",
         stopping && "animate-pulse",
       )}
@@ -1542,7 +1561,10 @@ export function Composer({
             </span>
             <button
               type="button"
-              onClick={() => retryFailedSend(failed)}
+              onClick={() => {
+                focusComposerOnSend(inputRef.current);
+                retryFailedSend(failed);
+              }}
               disabled={locked}
               className={cn(CARD_BUTTON, "shrink-0 px-2 py-1 font-medium hover:bg-danger/10")}
             >
@@ -1550,7 +1572,10 @@ export function Composer({
             </button>
             <button
               type="button"
-              onClick={() => forgetFailedComposerSend(draftId, failed.id)}
+              onClick={() => {
+                forgetFailedComposerSend(draftId, failed.id);
+                focusComposerOnSend(inputRef.current);
+              }}
               aria-label={t("composer.dismissFailed")}
               title={t("chat.dismiss")}
               className="flex size-5 shrink-0 items-center justify-center rounded hover:bg-danger/10"
@@ -1644,7 +1669,10 @@ export function Composer({
           <div className="mb-2 flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-[12px] text-warning">
             <span className="min-w-0 flex-1">{attachmentNotice}</span>
             <button
-              onClick={() => showNotice(null)}
+              onClick={() => {
+                showNotice(null);
+                focusComposerOnSend(inputRef.current);
+              }}
               aria-label={t("chat.dismiss")}
               className="shrink-0 rounded p-0.5"
             >
@@ -1710,7 +1738,10 @@ export function Composer({
             localFile={room ? roomPicture : undefined}
             onDropFiles={(files) => void holdReload(pickFiles(files, performance.now(), focusAfterDrop))}
             dropLabel={room ? t("teamRoom.dropToAttach") : undefined}
-            quote={replyTo && <ReplyQuote message={replyTo} fallbackName={room ? replyTo.author?.name : bot?.name} onClear={onClearReply} />}
+            quote={replyTo && <ReplyQuote message={replyTo} fallbackName={room ? replyTo.author?.name : bot?.name} onClear={onClearReply && (() => {
+              onClearReply();
+              focusComposerOnSend(inputRef.current);
+            })} />}
           />
           </div>
           </div>
@@ -1743,7 +1774,7 @@ export function Composer({
                 onClick={() => fileInput.current?.click()}
                 aria-label={t("composer.attach")}
                 title={t("composer.attach")}
-                className="flex size-8 shrink-0 items-center justify-center rounded-full text-ink-secondary hover:bg-control hover:text-ink"
+                className={cn(TOUCH_44, "pointer-coarse:after:-left-2.5 flex size-8 shrink-0 items-center justify-center rounded-full text-ink-secondary hover:bg-control hover:text-ink")}
               >
                 <Paperclip size={17} />
               </button>}
@@ -1760,7 +1791,9 @@ export function Composer({
           onChange={(e) => {
             pasteUndo.current = null;
             const at = e.target.selectionStart ?? e.target.value.length;
-            editText(e.target.value, undefined, at);
+            noteInput(pastesOf(draftId), e);
+            // dropped text is left selected
+            editText(e.target.value, undefined, e.target.selectionEnd ?? at);
             setCaret(at);
             setDismissedAt(null);
           }}
@@ -1777,7 +1810,7 @@ export function Composer({
             // A pasted-text chip reaches people as raw markup.
             if (room) return;
             if (!isLongPaste(pasted)) {
-              notePaste(draftId, pasted);
+              if (pasted) notePaste(draftId, pasted, "");
               return;
             }
             e.preventDefault();
@@ -1791,7 +1824,7 @@ export function Composer({
             // too big to send inline or to keep in the saved draft, so it goes as a file
             if (!fitsOneSend(composeMessage(nextText, [...attachmentsRef.current, added])) || !setDraftAttachments(composerDraftStore(), draftId, [...attachmentsRef.current, added])) {
               if (start !== end) {
-                editText(nextText);
+                editText(nextText, undefined, start);
                 setCaret(start);
               }
               void holdReload(pickFiles([new File([pasted], "pasted.txt", { type: "text/plain" })]));
@@ -1799,7 +1832,7 @@ export function Composer({
             }
             pasteUndo.current = { text, shown: nextText, restore: (prev) => prev.filter((a) => a.id !== added.id) };
             if (start !== end) {
-              editText(nextText);
+              editText(nextText, undefined, start);
               setCaret(start);
             }
             editAttachments((prev) => [...prev, added]);
@@ -1816,12 +1849,16 @@ export function Composer({
             compositionHangulRef.current = isHangul(e.data);
           }}
           onBlur={() => {
+            keyedHere.current.clear();
             prepared.current = null;
             composingRef.current = false;
             compositionEndedAtRef.current = 0;
           }}
           onFocus={requestBotPrewarm}
           onKeyDown={(e) => {
+            const key = isComposerEnterKey(e) ? "Enter" : e.key;
+            if (!e.repeat) keyedHere.current.add(key);
+            else if ((key === "Enter" || key === "Escape") && !keyedHere.current.has(key)) return e.preventDefault();
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !e.shiftKey && !e.altKey && undoPasteDisplay()) {
               e.preventDefault();
               return;
@@ -1916,11 +1953,15 @@ export function Composer({
             </button>
           )}
           <button
-            {...holdToSendAfter(send)}
+            {...holdToSendAfter((after) => {
+              // half a second after the finger went down the person may be typing elsewhere
+              if (!after || document.activeElement === document.body) focusComposerOnSend(inputRef.current);
+              send(after);
+            })}
             disabled={uploading || room?.offline}
             aria-label={t(busyChrome.sendAriaKey)}
             title={uploading ? t("composer.uploadWaiting") : t(busyChrome.sendTitleKey)}
-            className="flex size-8 shrink-0 select-none items-center justify-center rounded-full bg-accent text-accent-ink hover:brightness-110 [-webkit-touch-callout:none] disabled:opacity-40"
+            className={cn(TOUCH_44, "pointer-coarse:after:-right-2.5 flex size-8 shrink-0 select-none items-center justify-center rounded-full bg-accent text-accent-ink hover:brightness-110 [-webkit-touch-callout:none] disabled:opacity-40")}
           >
             <ArrowUp size={17} />
           </button>

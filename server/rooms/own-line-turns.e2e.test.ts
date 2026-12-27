@@ -112,6 +112,13 @@ beforeAll(async () => {
     environment: { FAKE_CLAUDE_HOLD_DIR: holds, FAKE_CLAUDE_PROMPT_LOG: prompts, ...environment },
     config: { cli: '"' + process.execPath + '" "' + FAKE_CLAUDE + '"', permissionMode: "bypassPermissions" },
   });
+  // its last words, then a Stop hook sends it back
+  const step = (event: object) => ({ type: "stream_event", event });
+  const words = (text: string, id: string) => [
+    step({ type: "message_start" }), step({ type: "content_block_delta", delta: { type: "text_delta", text } }), { type: "assistant", message: { id, content: [{ type: "text", text }] } },
+    step({ type: "content_block_stop" }), step({ type: "message_delta", delta: { stop_reason: "end_turn" } }), step({ type: "message_stop" }),
+  ];
+  writeFileSync(join(home, "rechecks.json"), JSON.stringify([...words("Try daisies.", "m1"), { wait: 4_000 }, ...words("Correction: tulips.", "m2"), { type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0 }]));
   writeFileSync(join(home, ".orbit", "config.json"), JSON.stringify({ instances: {
     claude: claude(),
     helpers: claude({ FAKE_CLAUDE_HELPERS: holds }),
@@ -120,6 +127,7 @@ beforeAll(async () => {
     final: claude({ FAKE_CLAUDE_TAGS: join(home, "tags"), FAKE_CLAUDE_REPLY_FIXTURE: fixture("final", "@Birch replace the draft amount with 43 on the invoice{{step}} hold:final-birch") }),
     slow: claude({ FAKE_CLAUDE_HOLD_DIR: join(holds, "slow") }),
     alarm: claude({ FAKE_CLAUDE_REPLY_FIXTURE: fixture("alarm", "Fixture alarm report") }),
+    rechecks: claude({ FAKE_CLAUDE_HOLD_DIR: "", FAKE_CLAUDE_REPLY_FIXTURE: join(home, "rechecks.json") }),
     ending: {
       driver: "codex", environment: { FAKE_CODEX_MODE: "bench-quiet", FAKE_CODEX_TOOL_GATE: ending, FAKE_CODEX_TURN_LOG: ending + ".turns", FAKE_CODEX_STEERS: '[["reject"]]' },
       config: { cli: '"' + process.execPath + '" "' + join(SERVER_DIR, "testing", "fake-codex-app-server.ts") + '"', fullAuto: true },
@@ -260,6 +268,24 @@ describe("two bots of one group at work at once", () => {
       await pending?.catch(() => {});
     }
   }, 40_000);
+
+  it("a bot whose last words were not its last is at work, and a teammate that asks it the group's question gets the corrected answer", async () => {
+    const [a, b] = [await newBot("rechecks", "Aster"), await newBot("claude", "Birch")];
+    const room = await newRoom("Garden", [a, b]);
+    const question = "What grows in the garden? hold:garden";
+    await post(room.id, "@Aster @Birch " + question);
+    await poll(() => existsSync(join(holds, "garden.argv"))).toBe(true);
+    await poll(() => said(room.id, a)).toEqual(["Try daisies."]);
+    expect.soft((await groupOf(room.id)).messages.find((row: any) => row.text === "Try daisies.").turnEnd).toBeUndefined();
+    const res = await fetch(BASE + "/api/internal/ask-bot", {
+      method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + servers("garden").agents.env.OMB_COMMS_TOKEN },
+      body: JSON.stringify({ toBotId: a, message: question }),
+    });
+    expect(await res.json()).toMatchObject({ replied: true, text: expect.stringContaining("Correction: tulips.") });
+    open("garden");
+    await idle(room.id);
+    expect(await said(room.id, a)).toEqual(["Try daisies.", "Correction: tulips."]);
+  });
 
   it("answers a bot channel line held behind a job in another group and then accepts another line", async () => {
     const [a,b] = [await newBot("claude", "Aster"), await newBot("claude", "Birch")];

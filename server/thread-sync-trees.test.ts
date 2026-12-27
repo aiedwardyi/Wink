@@ -2,8 +2,8 @@ import { DatabaseSync } from "node:sqlite";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { CONFLICT_NOTICE_V2 } from "./thread-sync.ts";
-import { noticesOnPath, onActivePath, PATH_ROWS, pathHolds, syncPathChanged } from "./thread-sync-path.ts";
+import { CONFLICT_NOTICE_V2 } from "../shared/sync-notice.ts";
+import { onActivePath, PATH_ROWS, pathHolds, syncPathChanged } from "./thread-sync-path.ts";
 import { depthLead } from "./thread-sync-v2-depth.ts";
 import { loopFinder } from "./thread-sync-v2-loops.ts";
 import { rowReader, staysAbove } from "./thread-sync-v2-split.ts";
@@ -57,11 +57,6 @@ const walked = {
     SELECT active_leaf_id FROM thread_state WHERE thread_id = ?
     UNION SELECT json_extract(m.json, '$.parentId') FROM active a JOIN messages m ON m.thread_id = ? AND m.id = a.id WHERE a.id IS NOT NULL
   ) SELECT id FROM active WHERE id IS NOT NULL`).all("t", "t").map((row) => String(row.id))),
-  noticed: (db: DatabaseSync): boolean => Boolean(db.prepare(`WITH RECURSIVE path(id) AS (
-    SELECT active_leaf_id FROM thread_state WHERE thread_id = ?
-    UNION SELECT json_extract(m.json, '$.parentId') FROM messages m JOIN path ON m.id = path.id WHERE m.thread_id = ?
-  ) SELECT 1 FROM path JOIN messages m ON m.id = path.id WHERE m.thread_id = ? AND json_extract(m.json, '$.tool.name') = ? LIMIT 1`)
-    .get("t", "t", "t", `error: ${CONFLICT_NOTICE_V2}`)),
 };
 
 /** The rows of a page that can move the path: an edit, the head's own row, or the parent of a stored row. */
@@ -73,7 +68,7 @@ function affected(db: DatabaseSync, rows: Row[], page: Row[], leaf: string | nul
 
 describe("random chats read as the whole-chat walks read them", () => {
   for (const [label, size, trees] of [["small", 14, 3_000], ["long", 900, 60]] as const) {
-    it(`tells the same pages change the active path and finds the same notices (${label})`, () => {
+    it(`tells the same pages change the active path (${label})`, () => {
       let asked = 0, changed = 0;
       for (let seed = 1; seed <= trees; seed++) {
         const pick = random(seed);
@@ -95,7 +90,6 @@ describe("random chats read as the whole-chat walks read them", () => {
         if (before) changed++;
         expect(Array.isArray(told) ? onActivePath(db, "t", told) : told, `tree ${seed}`).toBe(before);
         expect(onActivePath(db, "t", moving), `tree ${seed}`).toBe(moving.some((id) => path.has(id)));
-        expect(noticesOnPath(db, "t").length > 0, `tree ${seed}`).toBe(walked.noticed(db));
         const target = any();
         expect(pathHolds(db, "t", leaf, new Set([target])) ?? path.has(target), `tree ${seed}`).toBe(path.has(target));
       }

@@ -130,7 +130,7 @@ export function UsageWaitCard({ message, receivedAt, botId, usageLimit, usageWai
             {where}
             {!usageWait ? <><span className="font-semibold">{t("chat.usageLimit")}</span>{" "}{usageLimit.model ? <>{t("chat.usageLimitModelBody")}{reset && <> {t(reset.key, reset.vars)}</>}</> : <>{plan.text}{plan.back && <> {t("limitNotice.switchUntil")}</>}</>}</>
               : waiting ? <span>{t(!time ? "chat.usageWaitUnknown" : usageWait.weekly ? "chat.usageWaitWeekly" : "chat.usageWaitAt", { time })}</span>
-                : usageWait.state === "manual" ? <span>{t("chat.usageWaitManual")}</span> : null}
+                : <span>{t(usageWait.state === "manual" ? "chat.usageWaitManual" : "usage.limits.checkLimit")}</span>}
             {waiting && usageWait.cancelable && <> · <button className="underline" onClick={() => void api(`/api/bots/${botId}/usage-wait/${usageWait.id}/cancel`, { method: "POST" }).catch(() => {})}>{t("chat.cancelQueuedAction")}</button></>}
             <ErrorDetails raw={details} data-engine-details-body="" />
           </span>

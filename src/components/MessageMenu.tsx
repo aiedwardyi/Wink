@@ -283,7 +283,7 @@ export interface MessageMenuTarget {
   canPin: boolean;
   /** Pin reads as the team room's notice. */
   notice?: boolean;
-  queued?: { sendNow?: () => void; cancel: () => void };
+  queued?: { sendNow?: () => void; cancel: () => void; editable?: boolean };
 }
 
 export type MessageMenuRequest =

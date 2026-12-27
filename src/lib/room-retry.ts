@@ -1,4 +1,5 @@
 import type { Group, Message } from "@/state/store";
+import { isVisitor } from "../../shared/visitors";
 import { roomRespondersForComposer } from "./group-routing";
 
 export interface RoomRetryPayload {
@@ -29,7 +30,7 @@ export function roomRetry<T extends { id: string; name: string; hidden?: boolean
   const linked = last.turnLineId ? messages.findLast((row) => row.id === last.turnLineId) : undefined;
   // Older handoffs can point at a completed human turn instead of the newer post.
   const request = linked?.role === "bot" ? linked : messages.findLast((row) =>
-    row.kind === "text" && row.text?.trim() && (!row.turnLineId || (row.turnEnd && row.askEnd !== "failed") || row.role === "user"));
+    row.kind === "text" && row.text?.trim() && !isVisitor(row.author) && (!row.turnLineId || (row.turnEnd && row.askEnd !== "failed") || row.role === "user"));
   if (request?.kind !== "text" || !request.text?.trim()) return null;
   const post = request.role === "bot";
   if (post && (!request.from || request.from.botId === last.from.botId || request.turnEnd || request.turnLineId)) return null;

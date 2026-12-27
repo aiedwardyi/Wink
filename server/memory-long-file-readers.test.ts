@@ -143,7 +143,7 @@ it("when a rule rolls out and is then deleted, an existing session learns it no 
   const id = "rolled";
   const rule = "- Always send the report to the north desk (noted 2026-01-02)\n";
   // the oldest of the last lines, which the next note pushes out
-  w.writeMemoryFile(id,filler(210)+rule+filler(49,210));
+  w.writeMemoryFile(id,filler(210)+rule+filler(69,210));
   const begin = w.memorySystemPrompt(id);
   expect(begin).toContain(rule.trim());
   const ledger = systemLedger(true,undefined,{anchored:true});

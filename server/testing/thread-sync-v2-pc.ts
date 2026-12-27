@@ -7,7 +7,8 @@ import { z } from "zod";
 
 import { closeMessageDb, messageDatabase } from "../message-db.ts";
 import { Store, type BotRecord, type Message, type StoreChange, type TaskRecord } from "../store.ts";
-import { CONFLICT_NOTICE, loadThreadSyncLedger, markThreadDirty, pullThread, saveThreadSyncLedger, uploadThread, type ThreadSyncHost } from "../thread-sync.ts";
+import { CONFLICT_NOTICE } from "../../shared/sync-notice.ts";
+import { loadThreadSyncLedger, markThreadDirty, pullThread, saveThreadSyncLedger, uploadThread, type ThreadSyncHost } from "../thread-sync.ts";
 import { ThreadSyncV2 } from "../thread-sync-v2.ts";
 import { createThreadSyncV2Store, type LiveIngestResult, type LivePacketBatch } from "../thread-sync-v2-store.ts";
 import { createThreadSyncV2Gate } from "../thread-sync-v2-gate.ts";
@@ -16,7 +17,7 @@ import { planPaneDelivery } from "../pane-delivery.ts";
 import { paneNoteWaiting, paneWakeChats } from "../pane-wake.ts";
 import { usagePc } from "../usage-pc.ts";
 import type { ContextCompactionV1 } from "../../shared/context-compaction.ts";
-import { bootRowsNow, testBootReads } from "./boot-rows.ts";
+import { bootRowsNow } from "./boot-rows.ts";
 
 export interface TestArgs {
   threadId?: string;
@@ -45,10 +46,8 @@ export interface Snapshot {
   pending: number;
   files: string[];
   hasSync: boolean;
-  noticeChecks: number;
   historyScans: number;
   headChecks: number;
-  conflictScans: number;
   memo: number | null;
   pulls: string[];
   logs: string[];
@@ -83,7 +82,6 @@ const host = () => ({
   store,
   dataDir: input.dataDir,
   deviceId: input.deviceId,
-  bootReads: testBootReads(input.dataDir),
   folder: () => input.folder,
   enabled: () => true,
   openThread: () => openThread,
@@ -114,12 +112,9 @@ const v1: ThreadSyncHost = {
   running: () => live,
   adopt: (_botId, file) => { store.adoptSyncedTask(bot.id, file.task, file.messages, file.activeLeafId, true); },
   remove: (_botId, threadId) => { store.removeSyncedTask(bot.id, threadId); },
-  conflicted: () => {},
 };
-let noticeChecks = 0;
 let historyScans = 0;
 let headChecks = 0;
-let conflictScans = 0;
 let handOns = 0;
 let looks = 0;
 let endsAsked = 0;
@@ -128,7 +123,6 @@ function traceQueries(): void {
   const prepare = messageDatabase().prepare.bind(messageDatabase());
   messageDatabase().prepare = (sql: string) => {
     if (sql.includes("json_extract(?, '$') AS TEXT")) headChecks++;
-    if (sql.includes("GROUP BY kind, row_id")) conflictScans++;
     if (sql.includes("SELECT MAX(at)") || sql === "SELECT COUNT(*) AS n FROM sync_v2_snapshot") historyScans++;
     const statement = prepare(sql);
     if (sql.includes("AS previous FROM messages m")) {
@@ -167,11 +161,6 @@ const originalMerge = ThreadSyncV2.prototype.merge;
 ThreadSyncV2.prototype.merge = function (scope, main, others, own) {
   endsAsked = Math.max(endsAsked, others.length);
   return originalMerge.call(this, scope, main, others, own);
-};
-const originalNotices = ThreadSyncV2.prototype.notices;
-ThreadSyncV2.prototype.notices = function (scope, after, through) {
-  noticeChecks++;
-  return originalNotices.call(this, scope, after, through);
 };
 const originalPull = ThreadSyncV2.prototype.pull;
 ThreadSyncV2.prototype.pull = function (scope) {
@@ -212,13 +201,11 @@ parentPort!.on("message", async ({ id, method, args = {} }: { id: number; method
       case "delete": value = store.deleteTask(bot.id, threadId); break;
       case "notice": value = store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `error: ${CONFLICT_NOTICE}`, ok: false } }); break;
       case "migrationNotice": {
-        writeFileSync(join(input.dataDir, "thread-sync-v2-cutover.json"), JSON.stringify({ version: 2, cutoverAt: 1 }));
         const message: Message = { id: args.id ?? "migration-notice", parentId: store.activeLeaf(threadId), at: args.at ?? Date.now(), role: "bot", kind: "activity", tool: { name: `error: ${CONFLICT_NOTICE}`, ok: false } };
         store.applySyncChanges(bot.id, threadId, [
           { cursor: 0, kind: "row", rowId: message.id, value: message, conflict: false },
           { cursor: 0, kind: "head", rowId: "", value: message.id, conflict: false },
         ]);
-        messageDatabase().prepare("INSERT OR REPLACE INTO sync_v2_notices VALUES (?, 1)").run(threadId);
         value = message;
         break;
       }
@@ -370,7 +357,7 @@ parentPort!.on("message", async ({ id, method, args = {} }: { id: number; method
         const outbox = hasSync ? Number(db.prepare("SELECT COUNT(*) AS n FROM sync_v2_packets WHERE writer = (SELECT writer FROM sync_v2_identity)").get()!.n) : 0;
         const pending = hasSync ? Number(db.prepare("SELECT COUNT(*) AS n FROM sync_v2_packets WHERE applied = 0").get()!.n) : 0;
         const disk = db.prepare("SELECT json FROM messages WHERE thread_id = ? ORDER BY rowid").all(threadId).map((row) => JSON.parse(String(row.json)));
-        value = { rows: store.messagesFor(threadId), disk, leaf: store.activeLeaf(threadId), events: events.splice(0), tasks: store.tasks(bot.id), outbox, pending, files: readdirSync(input.dataDir), hasSync, noticeChecks, historyScans, headChecks, conflictScans,
+        value = { rows: store.messagesFor(threadId), disk, leaf: store.activeLeaf(threadId), events: events.splice(0), tasks: store.tasks(bot.id), outbox, pending, files: readdirSync(input.dataDir), hasSync, historyScans, headChecks,
           memo: hasSync ? Number(db.prepare("SELECT cursor FROM sync_v2_notices WHERE thread = ?").get(threadId)?.cursor ?? NaN) : null, pulls: pulls.splice(0), logs, handOns, looks, endsAsked, lineReads };
         break;
       }

@@ -251,7 +251,7 @@ function GroupCall({ group, members }: { group: Group; members: Bot[] }) {
               ) return;
               pending.submitted = false;
               const detail = error.trim().slice(0, 240);
-              const decision = openApproval.routine ? "routine decision" : "approval";
+              const decision = openApproval.routine ? "alarm decision" : "approval";
               enqueueSpeech(
                 `I couldn't save that ${decision}${detail ? `: ${detail}` : "."} Please try again.`,
                 openApproval.member,

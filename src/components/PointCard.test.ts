@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
+import { activeLocale, applyLocale } from "@/lib/i18n";
 import { PointCard } from "./PointCard";
 
 let unmount: () => void;
@@ -39,7 +40,8 @@ function mount() {
     return event;
   }
   function update(event: PointUpdate) { flushSync(() => receive(event)); }
-  return { host, type, key, update, input, submit, close, open, size, grow };
+  const arrow = host.querySelector<HTMLButtonElement>(".point-entry button")!;
+  return { host, type, key, update, input, arrow, submit, close, open, size, grow };
 }
 
 it("composition and Shift+Enter do not send, a held Enter sends once", () => {
@@ -55,6 +57,75 @@ it("composition and Shift+Enter do not send, a held Enter sends once", () => {
   key("Enter", { repeat: true });
   key();
   expect(submit).toHaveBeenCalledExactlyOnceWith("안녕");
+});
+
+it.each([["Enter", ""], ["Enter", " \n "], ["the arrow", ""]])("sends the screenshot alone once on %s with %j in the box, the arrow lit from the start", (via, text) => {
+  const { type, key, arrow, submit } = mount();
+  type(text);
+  expect(arrow.disabled).toBe(false);
+  key("Enter", { repeat: true });
+  expect(submit).not.toHaveBeenCalled();
+  if (via === "Enter") key();
+  else flushSync(() => arrow.click());
+  key();
+  key("Enter", { repeat: true });
+  flushSync(() => arrow.click());
+  expect(submit).toHaveBeenCalledExactlyOnceWith("");
+});
+
+it("keeps Enter from the empty box while a Korean letter is being put together", () => {
+  const { input, key, submit } = mount();
+  input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+  key("Enter", { isComposing: true, keyCode: 229 });
+  key();
+  expect(submit).not.toHaveBeenCalled();
+  input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "" }));
+  key();
+  expect(submit).toHaveBeenCalledExactlyOnceWith("");
+});
+
+it.each([["en", "Screenshot"], ["ko", "스크린샷"]] as const)("names a screenshot sent alone in %s: %s beside the app's icon", (language, word) => {
+  const before = activeLocale();
+  onTestFinished(() => applyLocale(before));
+  applyLocale(language);
+  const { host, key, update } = mount();
+  const questions = () => [...host.querySelectorAll('[data-orbit-message="user"]')]
+    .map(row => [row.querySelector("img")?.getAttribute("src"), row.querySelector("[data-orbit-message-content]")?.textContent]);
+  key();
+  expect(questions()).toEqual([[undefined, word]]);
+  update({ type: "icon", icon: "aWNvbg==" });
+  expect(questions()).toEqual([["data:image/png;base64,aWNvbg==", word]]);
+  update({ type: "accepted", sendId: "one" });
+  expect(questions()).toEqual([["data:image/png;base64,aWNvbg==", word]]);
+  update({ type: "chat", rows: [{ id: "one", question: true, text: "" }, { id: "answer", text: "A menu." }] });
+  expect(questions()).toEqual([["data:image/png;base64,aWNvbg==", word]]);
+});
+
+it("an empty Enter after the first question does nothing and the arrow is gray, a typed one goes", () => {
+  const { type, key, update, arrow, submit } = mount();
+  key();
+  update({ type: "accepted", sendId: "one" });
+  expect(arrow.disabled).toBe(true);
+  key();
+  type("  ");
+  key();
+  expect(submit).toHaveBeenCalledExactlyOnceWith("");
+  type("Next");
+  expect(arrow.disabled).toBe(false);
+  key();
+  expect(submit.mock.calls).toEqual([[""], ["Next"]]);
+});
+
+it.each([["captureError", true, 1], ["sendError", false, 2]] as const)("after %s the box is empty again, and Enter sends only what still can go", (type, gray, sends) => {
+  const { host, input, key, update, arrow, submit } = mount();
+  key();
+  update({ type, sendId: "one" });
+  expect(input.value).toBe("");
+  expect(host.querySelector('[role="alert"]')?.textContent).toBeTruthy();
+  expect(host.querySelector("header")).toBeNull();
+  expect(arrow.disabled).toBe(gray);
+  key();
+  expect(submit.mock.calls).toEqual(Array(sends).fill([""]));
 });
 
 it("shows the app's icon beside the first question only", () => {

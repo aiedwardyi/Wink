@@ -290,6 +290,16 @@ it("asks no other PC for a phone still on the shared key from before phones had 
   }
 });
 
+it("hands a phone with its own sign-in a folder's list, and no file", async () => {
+  const link = new URL(JSON.parse((await ask(desk, "GET", "/api/remote-link")).body.toString()).url);
+  const { headers } = await call(desk.port, "GET", link.pathname + link.search, { host: link.host });
+  const phone = { host: link.host, cookie: headers["set-cookie"]![0]!.split(";")[0]! };
+  const folder = await call(desk.port, "GET", `/api/threads/${THREAD}/linked-folder?path=${encodeURIComponent(join(files, "drawings"))}&elsewhere=studio`, phone);
+  expect(JSON.parse(folder.body.toString())).toMatchObject({ files: [{ name: "one.png" }], more: 0 });
+  const file = await call(desk.port, "GET", `${linked("notes.txt")}&elsewhere=studio`, phone);
+  expect([file.status, JSON.parse(file.body.toString())]).toEqual([404, { error: "not found", deviceId: "studio" }]);
+});
+
 it("asks no other PC for a file until a tap does", async () => {
   const asked = () => readFileSync(join(desk.dataDir, "../asked"), "utf8").split("\n").filter((path) => path === LIVE_SYNC_LINK_PATH).length;
   const before = asked();

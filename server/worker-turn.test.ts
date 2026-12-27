@@ -9,8 +9,9 @@ import { receiveMailboxPost } from "./mailbox-delivery.ts";
 import { createMailboxReceipts } from "./mailbox-receipts.ts";
 import { chatPanes, createPaneOwners, paneOrigin, paneRoom } from "./pane-owners.ts";
 import { closeMessageDb } from "./message-db.ts";
-import { roomWorkerDelivery, restoreRoomWorkers } from "./room-worker.ts";
+import { roomWorkerDelivery } from "./room-worker.ts";
 import { Store } from "./store.ts";
+import { bootRowsNow } from "./testing/boot-rows.ts";
 import { createWorkerTurns } from "./worker-turn.ts";
 
 it("keeps both launch permissions until their own turn ends", () => {
@@ -117,10 +118,8 @@ it("returns both helpers to their chats once across a restart", async () => {
   expect(notes(bot.threadId)).toEqual([expect.stringContaining("private report")]);
   expect(notes(room.threadId)).toEqual([expect.stringContaining("room report")]);
   expect.soft(workerRuns(next.activePath(room.threadId)).map(run => run.botId)).toEqual([bot.id]);
-  const wakes: string[] = [];
-  const restore = () => restoreRoomWorkers(next, (id, threadId) => wakes.push(id, threadId));
-  restore();
-  expect(wakes).toEqual([bot.id, room.threadId]);
+  const waiting = () => bootRowsNow([], undefined, undefined, [], undefined, [room.threadId]).roomWakes;
+  expect(waiting()).toEqual([{ botId: bot.id, threadId: room.threadId }]);
   const delivery = (id: string) => roomWorkerDelivery(next, room.threadId, next.activePath(room.threadId), id);
   expect(delivery(other.id).text).toEqual([]);
   const report = delivery(bot.id);
@@ -132,6 +131,5 @@ it("returns both helpers to their chats once across a restart", async () => {
   expect(later.text).toEqual([expect.stringContaining("other ask")]);
   expect(later.delivered()).toBe(false);
   expect(delivery(bot.id).text).toEqual([]);
-  restore();
-  expect(wakes).toEqual([bot.id, room.threadId]);
+  expect(waiting()).toEqual([]);
 });

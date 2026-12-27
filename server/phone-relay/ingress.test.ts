@@ -1,13 +1,13 @@
 import { once } from "node:events";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
-import { Duplex, duplexPair } from "node:stream";
+import { Duplex, duplexPair, finished } from "node:stream";
 import { connect, type TLSSocket } from "node:tls";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { RelayIngress, relayPeerForRequest, type IngressRejection } from "./ingress.ts";
+import { RelayIngress, relayPeerForRequest, SpliceStream, STRANGERS_KEPT, type IngressRejection } from "./ingress.ts";
 import { FakeClock } from "./testing/fake-clock.ts";
 import { TestCa, leafFingerprint, type KeyAndCert } from "./testing/pki.ts";
-import { isRelayRequest } from "./via.ts";
+import { isRelayRequest, keepRelayPlace } from "./via.ts";
 
 const HOST = "abcdefghijklmnop.wink.test";
 
@@ -66,7 +66,9 @@ async function takeHello(pcEnd: Duplex): Promise<Buffer> {
 }
 
 /** One keep-alive HTTP/1.1 exchange written by hand, so a connection can carry several. */
-function get(tls: TLSSocket, path: string, headers: Record<string, string> = {}): Promise<string> {
+const get = (tls: TLSSocket, path: string, headers: Record<string, string> = {}) => ask(tls, path, headers).then(({ body }) => body);
+
+function ask(tls: TLSSocket, path: string, headers: Record<string, string> = {}): Promise<{ head: string; body: string }> {
   return new Promise((resolve, reject) => {
     let buf = Buffer.alloc(0);
     const onData = (chunk: Buffer) => {
@@ -77,7 +79,7 @@ function get(tls: TLSSocket, path: string, headers: Record<string, string> = {})
       const length = Number(/content-length: (\d+)/i.exec(head)?.[1] ?? "0");
       if (buf.length < end + 4 + length) return;
       tls.off("data", onData);
-      resolve(buf.subarray(end + 4, end + 4 + length).toString("utf8"));
+      resolve({ head, body: buf.subarray(end + 4, end + 4 + length).toString("utf8") });
     };
     tls.on("data", onData);
     tls.once("close", () => reject(new Error("closed")));
@@ -260,6 +262,22 @@ describe("relay ingress", () => {
     tls.destroy();
   });
 
+  it("lets a whole office in behind one address, though each browser leaves some of its connections unused", async () => {
+    const { ingress, rejected } = setup();
+    const joins = async () => {
+      const { pcEnd, tls } = phonePipe();
+      ingress.accept(pcEnd, Buffer.alloc(0), "203.0.113.9");
+      await once(tls, "secureConnect");
+      return tls;
+    };
+    const browsers = await Promise.all(Array.from({ length: 10 }, () => Promise.all(Array.from({ length: 6 }, joins))));
+    const used = browsers.flatMap((each) => each.slice(3));
+    expect(new Set(await Promise.all(used.map((tls) => get(tls, "/guest"))))).toEqual(new Set(["ok /guest"]));
+    expect(rejected).toEqual([]);
+    for (let n = 0; n < 100; n++) ingress.accept(phonePipe().pcEnd, Buffer.alloc(0), "203.0.113.9");
+    expect(new Set(rejected)).toEqual(new Set(["too-many-pending"]));
+  });
+
   it("after an idle gap, headers that trickle past the headers timeout still close the socket", async () => {
     const { ingress, clock } = setup();
     const { pcEnd, tls } = phonePipe();
@@ -408,6 +426,49 @@ describe("relay ingress", () => {
     clock.advance(1);
     expect(await closesSoon(pcEnd)).toBe(true);
     tls.destroy();
+  });
+
+  it("tells the browsers of guests and strangers to hang up once there are many, never one with a key", async () => {
+    const ingress = new RelayIngress({
+      host: HOST,
+      clock: new FakeClock(),
+      handler: (req: IncomingMessage, res: ServerResponse) => {
+        if (req.url === "/key") keepRelayPlace(res);
+        res.writeHead(200, { "content-length": "2" }).end("ok");
+      },
+    });
+    ingress.setCertificate(certA.keyPem, certA.certPem);
+    open.push(ingress);
+    let address = 0;
+    const joins = async (path: string) => {
+      const { pcEnd, tls } = phonePipe();
+      ingress.accept(pcEnd, Buffer.alloc(0), `203.0.113.${address++}`);
+      await once(tls, "secureConnect");
+      return { pcEnd, tls, says: /^connection: (.*)$/im.exec((await ask(tls, path)).head)?.[1] };
+    };
+    const phone = await joins("/key");
+    const first = await Promise.all(Array.from({ length: STRANGERS_KEPT }, () => joins("/guest")));
+    expect(new Set(first.map(({ says }) => says))).toEqual(new Set(["keep-alive"]));
+    const more = await joins("/guest");
+    expect(more.says).toBe("close");
+    await closed(more.pcEnd);
+    const news = await joins("/key");
+    const late = joins("/guest");
+    expect([news.says, (await late).says]).toEqual(["keep-alive", "close"]);
+    expect([phone, news, ...first].map(({ pcEnd }) => pcEnd.destroyed)).not.toContain(true);
+    expect(await get(phone.tls, "/key")).toBe("ok");
+    first[0]!.pcEnd.destroy();
+    await vi.waitFor(async () => expect((await joins("/guest")).says).toBe("keep-alive"));
+  });
+
+  it("ends a connection only when the last bytes of its answer are out", async () => {
+    const out: string[] = [];
+    const source = new Duplex({ read() {}, write: (chunk, _encoding, done) => void setTimeout(() => (out.push(String(chunk)), done()), 20) });
+    const stream = new SpliceStream(source, Buffer.alloc(0));
+    finished(stream, { readable: false }, () => stream.destroy());
+    stream.end("the end of the answer");
+    await closed(source);
+    expect(out).toEqual(["the end of the answer"]);
   });
 
   it("gives the challenge certificate only to acme-tls/1", async () => {

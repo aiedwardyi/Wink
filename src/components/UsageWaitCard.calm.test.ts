@@ -32,6 +32,30 @@ afterEach(() => {
 });
 
 describe("the plan limit card", () => {
+  it("keeps the reason visible after resuming on the same account", () => {
+    const html = renderToStaticMarkup(createElement(UsageWaitCard, {
+      message: CODEX, receivedAt: now - 7_200_000, botId: "b", driverKind: "codex",
+      usageLimit: { resetsAt: now - 60_000 },
+      usageWait: { id: "wait", ownerDeviceId: "desk", state: "finished", resumesAt: now - 30_000, weekly: false },
+    }));
+    expect(html).toContain("data-usage-wait");
+    expect(outside(html).trim()).toMatch(/limit|resumed|used up|reset/i);
+  });
+
+  it.each([
+    ["en", "dispatching", "Limit reached."],
+    ["en", "finished", "Limit reached."],
+    ["ko", "dispatching", "한도에 닿았어요."],
+    ["ko", "finished", "한도에 닿았어요."],
+  ] as const)("%s: keeps a heading once the wait is %s", (locale, state, expected) => {
+    applyLocale(locale);
+    const html = renderToStaticMarkup(createElement(UsageWaitCard, {
+      message: CODEX, receivedAt: now - 7_200_000, botId: "b", driverKind: "codex", usageLimit: { resetsAt: now - 60_000 },
+      usageWait: { id: "wait", ownerDeviceId: "desk", state, resumesAt: null, weekly: false },
+    }));
+    expect(outside(html)).toContain(expected);
+  });
+
   it.each([
     ["en", WEEKLY, "claudeAgent", weeklyAt, (time: string) => `Claude's weekly plan is used up. It's back at ${time}. You can switch this bot to another AI until then.`],
     ["ko", WEEKLY, "claudeAgent", weeklyAt, (time: string) => `Claude 주간 플랜을 다 썼어요. ${time}에 다시 쓸 수 있어요. 그동안 다른 AI로 바꿔 쓸 수 있어요.`],

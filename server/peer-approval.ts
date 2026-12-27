@@ -47,9 +47,7 @@ interface Pending {
  * what the `request.resolved` fold does for provider cards; a harness-native
  * card never emits that event, so it has to settle itself. */
 function settleCard(pending: Pending, behavior: string, source: "user" | "system"): void {
-  const existing = pending.bus.store
-    .messagesFor(pending.threadId)
-    .find((m) => m.id === pending.messageId);
+  const existing = pending.bus.store.row(pending.threadId, pending.messageId);
   if (!existing?.card || existing.card.answered) return;
   pending.bus.store.patchMessage(pending.threadId, pending.messageId, {
     card: { ...existing.card, answered: behavior, dismissed: source !== "user" },

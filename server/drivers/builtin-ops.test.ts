@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { VERIFY_TOOL_ENV } from "../../shared/live-verify.ts";
-import { askPreallowedOps, builtinOps, claudeAskRules, isSideEffectOp, opEffect } from "./builtin-ops.ts";
+import { askPreallowedOps, builtinOps, claudeAskRules, isSideEffectOp, onlyReads, opEffect } from "./builtin-ops.ts";
 import { TOOLS as TERMINAL_TOOLS } from "./terminal-proxy.ts";
 import { CATALOG_TOOLS } from "./tool-catalog.ts";
 
@@ -50,6 +50,11 @@ describe("built-in operation table", () => {
     expect(isSideEffectOp("composio", "GMAIL_SEND_EMAIL")).toBe(true);
     expect(isSideEffectOp("browser", "browser_navigate")).toBe(true);
     expect(isSideEffectOp("agents", "toString")).toBe(true);
+  });
+
+  it("tells a step that only reads by the name each engine gives it", () => {
+    for (const name of ["mcp__agents__list_routines", "agents__list_routines", "list_routines", "mcp__openmausbot_phone__screenshot", "Read", "grep_search"]) expect(onlyReads(name), name).toBe(true);
+    for (const name of ["mcp__agents__post_to_group", "wake_me", "mcp__gmail__list_routines", "Bash", "Write", "toString"]) expect(onlyReads(name), name).toBe(false);
   });
 
   it("preallows in Ask only what reads or stays in the chat", () => {

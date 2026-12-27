@@ -117,6 +117,16 @@ describe("an open joined room", () => {
     expect(asked).toHaveLength(3);
   });
 
+  it("asks for its longer page in a browser whose URLSearchParams has no size", async () => {
+    vi.stubGlobal("URLSearchParams", class extends URLSearchParams { get size() { return undefined as never; } });
+    function Room() {
+      useJoinedRoom("r1", 400);
+      return null;
+    }
+    await act(async () => root.render(createElement(Room)));
+    expect(requests).toContain("/api/joined/rooms/r1?limit=400");
+  });
+
   it("an older page is settled only by a read that asked for it", async () => {
     const asked: { path: string; answer: (seqs: number[]) => void }[] = [];
     vi.stubGlobal("fetch", vi.fn((path: string) => new Promise<Response>((resolve) => {

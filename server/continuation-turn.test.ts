@@ -286,6 +286,7 @@ describe("foldContinuationStart", () => {
     const store: SteerStore = {
       bot: (id) => (id === bot.id ? bot : null),
       messagesFor: () => messages,
+      row: (_threadId, id) => messages.find((message) => message.id === id),
       appendMessage: (threadId, message) => {
         const full: Message = { id: `m${messages.length + 1}-${threadId}`, at: 0, ...message };
         messages.push(full);
@@ -325,7 +326,7 @@ describe("joinRunningTurn", () => {
   function joining(live: Pick<ProviderInstance, "instanceId" | "driverKind"> & { adapter: Pick<ProviderAdapter, "hasSession" | "steer" | "capabilities"> }, turnId: string, threadId = turn.threadId) {
     const workerTurns = createWorkerTurns();
     const scope = {
-      bot: { id: "bot", autoApprove: true }, live, threadId, workerTurns, myRoomBotTurns: { workerAsk: () => undefined }, joinRunningTurn, turnStartedByUser, lane: false, pauseTarget: null,
+      bot: { id: "bot", autoApprove: true }, live, threadId, workerTurns, myRoomBotTurns: { workerAsk: () => undefined }, joinRunningTurn, turnStartedByUser, lane: false, pauseTarget: null, registration: undefined,
       folded: [], late: [], foldedOwners: [], notOwnerChats: () => new Set(), order: "", retryAccountFor,
       input: { ...turn, threadId, approval: "auto", attended: true, readOnly: false },
       opts: { sendId: "send", commsDepth: 0 }, webhook: false, reportTurn: false, session: undefined, isUnattended: () => false, isSendCancelled: () => false,
@@ -393,7 +394,7 @@ describe("joinRunningTurn", () => {
     const modelSelection = { instanceId: "held", model: "m" };
     Object.assign(scope, { selection: { ...modelSelection, instanceId: "red" }, botAccounts: { messageModel: (selection: object) => ({ ...selection, instanceId: "held" }) } });
     Object.assign(scope, { userMessage: row, text: row.text, claimMark: 7, hostShutdownStarted: false, requeueDroppedCall, drainQueuedSends });
-    Object.assign(scope.store, { patchMessage: (_threadId: string, _id: string, patch: object) => Object.assign(row, patch) });
+    Object.assign(scope.store, { patchRow: (_threadId: string, _id: string, patch: object) => Object.assign(row, patch) });
     await runJoin(scope);
     Object.assign(scope.bot, { modelSelection: { instanceId: "codex", model: "picked since" } });
     tell(false);

@@ -65,7 +65,7 @@ describe("a picture is whole or not there", () => {
 
   it("replaces a short file whose chat an older version already went through", () => {
     const { folder, dataDir, attachments, shared } = pc();
-    const input = { folder, dataDir, threadIds: ["t1"], messagesFor: () => [], rowFor: () => undefined };
+    const input = { folder, dataDir, threadIds: ["t1"], messagesFor: () => [], rowFor: () => undefined, sentFiles: async () => [], syncs: () => true };
     writeFileSync(join(attachments, "cut.png"), PNG);
     writeFileSync(join(shared, "cut.png"), PNG.subarray(0, 30));
     writeFileSync(join(shared, "theirs.png"), PNG.subarray(0, 30));

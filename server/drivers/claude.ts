@@ -23,6 +23,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { z } from "zod";
 
 import { currentPinnedModel } from "../../shared/replaced-models.ts";
+import { saysTooLong } from "../../shared/too-long.ts";
 import { ATTACHMENTS_DIR, sniffImageMime } from "../attachments.ts";
 import { BACKGROUND_DENY_NOTE, guardInput, wholeAsk } from "../auto-approve.ts";
 import { applyCredentialAllowlist, DATA_DIR } from "../config.ts";
@@ -994,6 +995,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         contextWindow?: number;
         /** the CLI sent this turn's model request */
         requested?: boolean;
+        /** its last text went out as the end of the turn */
+        saidLast?: boolean;
         /** reply text or a mid-turn line reached the user */
         shown?: boolean;
         toolStarted?: boolean;
@@ -1223,10 +1226,22 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       });
     };
 
-    const emit = (event: RuntimeEvent) => traceRuntimeEvent(event, () => {
+    const send = (event: RuntimeEvent) => traceRuntimeEvent(event, () => {
       finishNative(event);
       for (const l of [...listeners]) l(event);
     });
+    // a streamed reply waits for its stream's next message, which says whether the turn ends on it
+    const heldReplies = new Map<string, Extract<RuntimeEvent, { itemType: "assistant_text" }>>();
+    const releaseReply = (threadId: string, last = false) => {
+      const reply = heldReplies.get(threadId);
+      heldReplies.delete(threadId);
+      if (reply) send(last ? { ...reply, last } : reply);
+    };
+    const emit = (event: RuntimeEvent) => {
+      // the frame of a reply carries its usage too, which says nothing about the end
+      if (event.type !== "thread.token-usage.updated" && event.type !== "account.rate-limits.updated") releaseReply(event.threadId);
+      send(event);
+    };
     const base = (threadId: string, turnId: string) => ({
       eventId: newEventId(),
       provider: DRIVER_KIND,
@@ -1318,7 +1333,33 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       if (disallowed.length) args.push("--disallowedTools", disallowed.join(","));
       const official = input.account || !turnEnvironment.ANTHROPIC_BASE_URL;
       const requested = turn.model && official ? currentPinnedModel(DRIVER_KIND, turn.model) : turn.model;
+      let stopped = false;
+      // a wait before the prompt is this turn's: Stop ends it unsent, and a second send sees it running
+      const holdThread = () => {
+        const held = sessions.get(threadId);
+        active.set(threadId, {
+          stop: () => {
+            stopped = true;
+            active.delete(threadId);
+            retryState.delete(threadId);
+            if (restart) ackSteers(restart, false);
+            if (held) killCliTree(held.child);
+            beginClose(threadId, "interrupted");
+            for (const done of held?.replies.values() ?? []) done(false);
+            if (!relaunchOf) emit({ ...base(threadId, turnId), type: "turn.started" });
+            turnTimer.mark("turnDone");
+            turnTimer.finish();
+            emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "interrupted", cost: null });
+          },
+          turnId,
+          broker: held?.broker,
+        });
+      };
+      const holds = !prepare && !active.has(threadId);
+      if (holds) holdThread();
       const turnModel = input.account ? requested : await resolveLocalModel(requested, turnEnvironment) ?? requested;
+      if (stopped) return { turnId };
+      if (holds) active.delete(threadId);
       if (input.account && turnModel && !models.options.some((model) => model.id === turnModel)) throw new Error("Unsupported subscription model");
       if (restart?.turn?.settled) return { turnId };
       const injected = input.account ? { model: turnModel, injected: false } : applyClaudeInject({ ...turnEnvironment }, turnModel);
@@ -1461,23 +1502,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       let switched = false;
       if (idle && live.argsKey !== argsKey && !injected.injected) {
         const held = live;
-        let stopped = false;
-        // the switch's wait is this turn's: Stop ends it unsent, and a second send sees it running
-        active.set(threadId, {
-          stop: () => {
-            stopped = true;
-            active.delete(threadId);
-            killCliTree(held.child);
-            beginClose(threadId, "interrupted");
-            for (const done of held.replies.values()) done(false);
-            if (!relaunchOf) emit({ ...base(threadId, turnId), type: "turn.started" });
-            turnTimer.mark("turnDone");
-            turnTimer.finish();
-            emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "interrupted", cost: null });
-          },
-          turnId,
-          broker: live.broker,
-        });
+        holdThread();
         switched = await switchIdle(live, argsKey, (request) => writeControl(held, threadId, request), EFFORT_REPLY_MS);
         if (stopped) return { turnId };
         active.delete(threadId);
@@ -1935,6 +1960,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         }
         appendNative(threadId, { dir: "in", source: "claude.sdk.message", msg: o });
         const merging = session.turn?.merging;
+        if (o.type === "stream_event" && !o.parent_tool_use_id && o.event?.type !== "content_block_stop") {
+          // a moved command or a line not read yet keeps the turn open
+          const last = o.event?.delta?.stop_reason === "end_turn" && !merging && !session.moved.size && !session.turn?.unsentSteers;
+          if (last && session.turn) session.turn.saidLast = heldReplies.has(threadId);
+          releaseReply(threadId, last);
+        }
         if (merging && !o.parent_tool_use_id && (o.type === "stream_event" || o.type === "assistant")) {
           merging.held.push(o);
           return;
@@ -1947,7 +1978,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         t.launch &&
         sessionId &&
         t.launch.request.resumeFallback &&
-        !t.sawStreamDelta &&
+        !t.sawStreamDelta && !t.shown && !t.toolStarted &&
         isResumeCursorRejected(diagnostic),
       );
 
@@ -2031,6 +2062,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
                 clearTimeout(session.turn.mergeGuard);
                 session.turn.mergeGuard = undefined;
                 session.turn.restartSteers = undefined;
+                // a Stop hook sent it back to work, and no token says so yet
+                if (session.turn.saidLast) emit({ ...base(threadId, currentTurnId()), type: "turn.stage", stage: "prompt-sent" });
+                session.turn.saidLast = false;
               }
               for (const [taskId, { ended }] of session.moved) if (ended) session.moved.delete(taskId);
               if (session.turn?.launch) ackSteers(session.turn.launch, true);
@@ -2143,7 +2177,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
                   turn?.timer.mark("firstVisible");
                   emit({ ...base(threadId, currentTurnId()), type: "content.delta", streamKind: "assistant_text", delta: segment.text });
                 }
-                emit({ ...base(threadId, currentTurnId()), type: "item.completed", itemType: "assistant_text", text: segment.text });
+                releaseReply(threadId);
+                heldReplies.set(threadId, { ...base(threadId, currentTurnId()), type: "item.completed", itemType: "assistant_text", text: segment.text });
+                if (!streaming) releaseReply(threadId);
               }
               if (turn && sawPlain) turn.sawStreamDelta = false;
               const blocks = Array.isArray(msg.content) ? msg.content : [];
@@ -2384,8 +2420,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
                   retryTurn(t, t.launch, verdict.reason, () => session.sessionId ?? undefined);
                   break;
                 }
-                // the CLI already retried; a limit gets its own row from settle
-                emit({ ...base(threadId, currentTurnId()), type: "runtime.error", message: text.trim(), ...(!injected.injected && isPaymentDue(text) ? { paymentDue: true } : {}) });
+                // the CLI already retried; a limit gets its own row from settle, and a size its code, however it is worded
+                const code = [o.stop_reason, o.terminal_reason].find((reason) => typeof reason === "string" && saysTooLong(reason));
+                emit({ ...base(threadId, currentTurnId()), type: "runtime.error", message: code ?? text.trim(), ...(!injected.injected && isPaymentDue(text) ? { paymentDue: true } : {}) });
               }
             }
             if (session.turn && session.moved.size && o.is_error !== true) {
@@ -2825,6 +2862,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           turn.approval !== "ask" && turn.integrations?.localComputer?.scope !== "local-computer" && config.permissionMode === "acceptEdits" && turn.leanStartup !== true && !config.bare &&
           hasOwnDefaultMode(input.account?.home ?? claudeConfigDir({ ...process.env, ...input.environment }), turn.cwd ?? homedir())),
         steer,
+        releaseReply,
         applyEffort: async (threadId, effort) => {
           const s = sessions.get(threadId);
           if (!s?.turn || s.turn.settled || s.closing || s.child.exitCode !== null) return false;

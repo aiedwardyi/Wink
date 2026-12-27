@@ -56,6 +56,16 @@ describe("the day's text", () => {
     ]);
   });
 
+  it.each([
+    ["a bot's question", { title: "Your bot has a question", subtitle: "Which ink for the card?", options: ["Red", "Green"], askUser: true, staysOpen: true }, "asks: Which ink for the card? [Red | Green]"],
+    ["an engine's question", { title: "Question", subtitle: "Which paper?", options: ["Cream"], requestId: "r1" }, "asks: Which paper? [Cream]"],
+    ["a question without words of its own", { title: "Your bot has a question", subtitle: " ", options: ["Yes"], askUser: true }, "asks: Your bot has a question [Yes]"],
+  ])("reads what %s asked, not its heading", (_, card, text) => {
+    const { db, add } = table();
+    add(10, "bot", "options", null, { card });
+    expect(chatRows(db, ["one"], 10, 20)).toEqual([{ at: 10, who: "bot", text }]);
+  });
+
   it("keeps both ends of a long typed request within the same budget", async () => {
     const text = await dayText([{ at: 0, who: "user", text: `Review the card. ${"sample ".repeat(300)}Use Orchid ink` }]);
     expect(text).toContain("Review the card.");
@@ -144,6 +154,9 @@ describe("the answer", () => {
     const all = (list: typeof items) => JSON.stringify({ used: list.map((_, at) => at + 1), broken: [], replaced: [] });
     expect(parseUse(all(lines(40)), lines(40), new Set())).toBeNull();
     expect(parseUse(all(lines(5)), lines(5), new Set())!.needed).toHaveLength(5);
+    expect(parseUse(all(lines(24)), lines(24), new Set(), 32)!.needed).toHaveLength(24);
+    expect(parseUse(all(lines(24)), lines(24), new Set(), 31)).toBeNull();
+    expect(parseUse(all(lines(25)), lines(24), new Set(), 32)).toBeNull();
   });
 
   it.each([

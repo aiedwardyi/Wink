@@ -1171,13 +1171,27 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       priorPrompt?: TurnPrompt,
     ) => {
       const { threadId } = turn;
-      const pendingSignOut = !relaunchOf && keyringSignOut.pending;
-      const signedOut = pendingSignOut && await pendingSignOut;
-      const refusal = !relaunchOf && turn.attended === false && hold.refused();
-      const held = refusal && await refusal;
-      if (disposed) throw new Error("Antigravity instance is disposed");
       if (active.has(threadId)) throw new Error("a turn is already running on this thread");
       const turnId = relaunchOf ?? newId();
+      let stopped = false;
+      // Reserve the thread across the sign-in waits so a Stop lands here.
+      active.set(threadId, {
+        stop: () => {},
+        interrupt: () => {
+          stopped = true;
+          active.delete(threadId);
+          emit({ ...base(threadId, turnId), type: "turn.started" });
+          emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "interrupted", cost: null });
+        },
+        turnId,
+      });
+      const pendingSignOut = !relaunchOf && keyringSignOut.pending;
+      const signedOut = pendingSignOut && await pendingSignOut.catch(() => false);
+      const refusal = !relaunchOf && turn.attended === false && hold.refused();
+      const held = refusal && await refusal;
+      if (stopped) return { turnId };
+      active.delete(threadId);
+      if (disposed) throw new Error("Antigravity instance is disposed");
       const epoch = warmPool.generation(warmKey(threadId));
       refusedStandby.delete(threadId);
       if (signedOut) {
@@ -1664,7 +1678,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
               // the lines said before a tool are in the same text: a voice call reads only the last step
               const last = stripAntigravitySystemNotices(parts.at(-1) ?? "");
               const final = !toolRan && parts.length < 2 ? undefined : textAfterTool && last.trim() && response.endsWith(last) ? last : null;
-              emit({ ...base(threadId, turnId), type: "item.completed", itemType: "assistant_text", text: response, ...(turn[voiceTurn] && { final }) });
+              emit({ ...base(threadId, turnId), type: "item.completed", itemType: "assistant_text", text: response, ...(turn[voiceTurn] && { final }), ...(payload.status === "SUCCESS" && !busyReason && { last: true }) });
             }
             const conversation = conversationId ?? resumeCursor;
             if (busyReason && !recoveredTransient && !quietEnd && conversation && busyResumes < BUSY_RESUME_DELAYS_MS.length) {

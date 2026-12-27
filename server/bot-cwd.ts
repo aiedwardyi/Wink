@@ -28,8 +28,8 @@ export function isNetworkPath(input: unknown): boolean {
 function cwdToCheck(input: unknown): CwdValidation | string {
   if (input === null) return { ok: true, cwd: null };
   if (typeof input !== "string") return { ok: false, error: "working folder must be a path" };
+  if (!input.trim()) return { ok: true, cwd: null };
   const trimmed = unquotePath(input.trim());
-  if (!trimmed) return { ok: true, cwd: null };
   const expanded =
     trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\")
       ? homedir() + trimmed.slice(1).replace(/\\/g, "/")

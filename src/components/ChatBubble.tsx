@@ -4,7 +4,7 @@ import { useLiveReply } from "@/lib/thread-stream";
 import { botFace } from "./Avatar";
 import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronLeft, ChevronRight, Clock, Copy, GitPullRequest, MessageSquareReply, Pencil, Phone, RefreshCw, Webhook } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Clock, Copy, GitPullRequest, MessageSquareReply, Pencil, Phone, RefreshCw, Zap } from "lucide-react";
 import { useOptionalStoreDispatch, useStoreDispatch, formatDateTime, formatTime, type Bot, type Message } from "@/state/store";
 import { DockedPresence, MessageBoundary, useDockFade, type ReplyDock } from "./TurnPresence";
 import { ChatMarkdown } from "./ChatMarkdown";
@@ -22,14 +22,40 @@ import { useThreadMessage } from "@/lib/message-pages";
 import { detectChatOptions } from "@/lib/chat-options";
 import { ChatOptionChips } from "./ChatOptionChips";
 import { PeerMessageBody } from "./PeerMessage";
+import { Fold } from "./Fold";
 import { FOLD_FADE, FoldClip, FoldToggle } from "./FoldClip";
-import { webhookMessageView } from "@/lib/webhook-message";
-import { editedMessageText, sentAttachments, splitAttachedImages } from "@/lib/composer-attachments";
+import { ROW } from "./MemorySaveChip";
+import { revealOnOpen } from "@/lib/reveal-on-open";
+import { webhookMessageView, type WebhookMessageView } from "@/lib/webhook-message";
+import { editedMessageText, noteInput, sentAttachments, sentPastes, splitAttachedImages, TAPPED, trackPastes, type PasteSpan } from "@/lib/composer-attachments";
+import { typeEdit, type EditDraft } from "@/lib/drafts";
 import { placeTooltip } from "@/lib/tooltip-position";
 import { PLAIN_TOOLTIP_CLASS } from "@/lib/tooltips";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { shownAnswer } from "@/lib/open-question";
+import { withoutNotices } from "@/lib/shown-message";
 import { composerEnterIntent } from "@/lib/composer-enter";
+
+/** Why a task started without the person; what came with the start opens under it. */
+function StartLine({ started, payload }: WebhookMessageView) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const details = useRef<HTMLPreElement>(null);
+  const why = <><Zap size={13} className="shrink-0" aria-hidden /><span className="min-w-0 truncate">{t(started ?? "chat.startedItself")}</span></>;
+  return (
+    <div className="flex w-full flex-col [align-items:inherit]">
+      {payload ? (
+        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={`${ROW} rounded-lg hover:bg-control focus-visible:bg-control`}>
+          {why}
+          <ChevronDown size={13} aria-hidden className={cn("shrink-0 transition-transform motion-reduce:transition-none", open && "rotate-180")} />
+        </button>
+      ) : <div className={ROW}>{why}</div>}
+      <Fold open={open} className="max-w-[min(42rem,78%)]" onOpened={() => revealOnOpen(details.current)}>
+        <pre ref={details} className="mb-1.5 max-h-48 overflow-auto rounded-xl border border-hairline/40 bg-inset px-3 py-2 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] text-ink-secondary">{payload}</pre>
+      </Fold>
+    </div>
+  );
+}
 
 /** Long user messages collapse behind a fade so pasted walls of text don't
  * bury the conversation; bots get full markdown. */
@@ -75,30 +101,45 @@ export function CopyButton({ text, className }: { text: string; className?: stri
 /** Inline editor a user bubble turns into: Enter sends (forking the
  * conversation), Esc cancels. Enter keys follow the message box's rules. */
 function BubbleEditor({
+  edit,
   initial,
   onCancel,
   onSubmit,
 }: {
+  edit: EditDraft;
   initial: string;
   onCancel: () => void;
-  onSubmit: (text: string) => void;
+  onSubmit: (text: string, pasted?: PasteSpan[]) => void;
 }) {
   const { t } = useI18n();
-  const [draft, setDraft] = useState(() => splitAttachedImages(initial).display);
-  const [files, setFiles] = useState(() => sentAttachments(initial));
-  const tags = files.flatMap((file) => file.tags);
+  const [draft, setDraft] = useState(edit.text);
+  const [files, setFiles] = useState(() => sentAttachments(edit.tags.join("\n\n")));
   const ref = useRef<HTMLTextAreaElement>(null);
   const composingRef = useRef(false);
   const compositionEndedAtRef = useRef(0);
-  useEffect(() => {
+  // built again under the person's hands (a newer version, another part of the chat), it goes on where they were
+  useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    el.focus();
-    el.setSelectionRange(el.value.length, el.value.length);
-  }, []);
+    if (edit.cursor) {
+      el.focus();
+      el.setSelectionRange(...edit.cursor);
+    }
+    return () => {
+      edit.cursor = document.activeElement === el ? [el.selectionStart, el.selectionEnd] : undefined;
+    };
+  }, [edit]);
+  // one built later leaves the cursor alone: the person has it somewhere else by then
+  useEffect(() => () => void (edit.cursor = undefined), [edit]);
+  const keep = (text: string, left = files) => {
+    setDraft(text);
+    setFiles(left);
+    typeEdit(edit, text, left.flatMap((file) => file.tags));
+  };
   const submit = () => {
-    const text = editedMessageText(initial, draft, tags);
-    if (text) onSubmit(text);
+    const text = editedMessageText(initial, draft, edit.tags);
+    const pasted = sentPastes(edit.pastes, text);
+    if (text) onSubmit(text, ...(pasted ? [pasted] : []));
   };
   return (
     <div className="w-full max-w-[min(42rem,78%)] rounded-2xl border border-hairline/40 bg-bubble-user px-4 py-3">
@@ -106,7 +147,7 @@ function BubbleEditor({
         <ComposerAttachments
           disabled
           items={files.map((file) => file.attachment)}
-          onRemove={(id) => setFiles((current) => current.filter((file) => file.attachment.id !== id))}
+          onRemove={(id) => keep(draft, files.filter((file) => file.attachment.id !== id))}
           onAdd={() => {}}
           onDisplayInChatBox={() => {}}
           onNotice={() => {}}
@@ -115,7 +156,15 @@ function BubbleEditor({
       <textarea
         ref={ref}
         value={draft}
-        onChange={(e) => setDraft(e.target.value)}
+        onChange={(e) => {
+          noteInput(edit.pastes, e);
+          trackPastes(edit.pastes, e.target.value, e.target.selectionEnd);
+          keep(e.target.value);
+        }}
+        onPaste={(e) => {
+          const pasted = e.clipboardData.getData("text/plain");
+          if (pasted) edit.pastes.coming = [pasted, ""];
+        }}
         onCompositionStart={() => {
           composingRef.current = true;
           compositionEndedAtRef.current = 0;
@@ -152,7 +201,7 @@ function BubbleEditor({
         </button>
         <button
           onClick={submit}
-          disabled={!draft.trim() && !tags.length}
+          disabled={!draft.trim() && !files.length}
           className={cn(CARD_BUTTON, "bg-accent px-3 py-1 text-[13px] font-medium text-accent-ink disabled:opacity-40")}
         >
           {t("composer.send")}
@@ -257,15 +306,20 @@ function bubbleBot(bot: Bot) {
   };
 }
 
-/** Whether the chat's bot works: read by the few controls that wait for it, so a send redraws no message. */
-export const ChatBusyContext = createContext(false);
+/** Whether the chat's bot works, and if in another chat: read by the few controls that wait for it, so a send redraws no message. */
+export const ChatBusyContext = createContext<boolean | "elsewhere">(false);
 
 function WhileIdle({ children }: { children: ReactNode }) {
   return useContext(ChatBusyContext) ? null : children;
 }
 
+/** An edit stops the reply of its own chat, never work in another one; a waiting line stops nothing. */
+function WhileEditable({ waiting, children }: { waiting?: boolean; children: ReactNode }) {
+  return useContext(ChatBusyContext) === "elsewhere" && !waiting ? null : children;
+}
+
 function OptionChips(props: Omit<ComponentProps<typeof ChatOptionChips>, "disabled">) {
-  const busy = useContext(ChatBusyContext);
+  const busy = Boolean(useContext(ChatBusyContext));
   return <ChatOptionChips {...props} disabled={!props.answeredText && busy} />;
 }
 
@@ -273,7 +327,7 @@ function OptionChips(props: Omit<ComponentProps<typeof ChatOptionChips>, "disabl
 function VersionSwitch({ botId, versionIndex, versionCount, prevVersionId, nextVersionId }: { botId: string } & ReturnType<typeof versionProps>) {
   const { t } = useI18n();
   const dispatch = useStoreDispatch();
-  const busy = useContext(ChatBusyContext);
+  const busy = Boolean(useContext(ChatBusyContext));
   const switchTo = (messageId: string | undefined) => {
     if (messageId && !busy) dispatch({ type: "switchBranch", botId, messageId });
   };
@@ -309,7 +363,7 @@ function versionProps(messages: Message[], message: Message) {
   let byParent = userVersions.get(messages);
   if (!byParent) {
     byParent = new Map();
-    for (const m of messages) {
+    for (const m of withoutNotices(messages)) {
       if (m.role !== "user" || m.kind !== "text") continue;
       const parent = m.parentId ?? null;
       byParent.set(parent, [...(byParent.get(parent) ?? []), m]);
@@ -365,7 +419,7 @@ const Bubble = memo(function Bubble({
   message: Message;
   /** the first user text after this message, for an options reply */
   laterAnswer?: string | null;
-  editing: boolean;
+  editing: EditDraft | false;
   isLastBotText: boolean;
   streaming?: boolean;
   pictured?: boolean;
@@ -378,9 +432,9 @@ const Bubble = memo(function Bubble({
   sendsAfterSync?: boolean;
   queuedModel?: string;
   queuedActions?: MessageMenuTarget["queued"];
-  onStartEdit: (id: string) => void;
-  onCancelEdit: () => void;
-  onSubmitEdit: (id: string, text: string) => void;
+  onStartEdit: (message: Message) => void;
+  onCancelEdit: (edit: EditDraft) => void;
+  onSubmitEdit: (id: string, text: string, pasted?: PasteSpan[]) => void;
   onRegenerate?: () => void;
   replyTarget?: Message;
   onReply: (message: Message) => void;
@@ -417,7 +471,7 @@ const Bubble = memo(function Bubble({
   if (user && editing && !webhookView) {
     return (
       <div className="flex w-full justify-end">
-        <BubbleEditor initial={text} onCancel={onCancelEdit} onSubmit={(text) => onSubmitEdit(message.id, text)} />
+        <BubbleEditor key={editing.key} edit={editing} initial={editing.said} onCancel={() => onCancelEdit(editing)} onSubmit={(...sent) => onSubmitEdit(message.id, ...sent)} />
       </div>
     );
   }
@@ -469,6 +523,7 @@ const Bubble = memo(function Bubble({
       tabIndex={-1}
       {...menuProps}
     >
+      {webhookView && !webhookView.pull && <StartLine {...webhookView} />}
       {/* Keep the action row below the reaction overhang. */}
       <div
         data-orbit-message-body
@@ -482,19 +537,17 @@ const Bubble = memo(function Bubble({
             data-message-hover-actions
             className="pointer-events-none absolute right-0 bottom-0 z-20 flex items-center gap-0.5 whitespace-nowrap opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100"
           >
-            {/* editing rewinds the thread, so it waits for the turn to end -
-                same rule as the version switcher below */}
-            {message.kind === "text" && !webhookView && !message.placeholder && (
-              <WhileIdle>
+            {message.kind === "text" && !webhookView && (!message.placeholder || queuedActions?.editable) && (
+              <WhileEditable waiting={message.placeholder}>
                 <button
-                  onClick={() => onStartEdit(message.id)}
+                  onClick={() => onStartEdit(message)}
                   aria-label={t("chat.editMessage")}
                   className="rounded-md p-1.5 text-ink-secondary hover:bg-raised hover:text-ink"
                   title={t("chat.editMessage")}
                 >
                   <Pencil size={14} />
                 </button>
-              </WhileIdle>
+              </WhileEditable>
             )}
             <CopyButton text={visibleText} className="opacity-100" />
             {!message.placeholder && (
@@ -512,7 +565,7 @@ const Bubble = memo(function Bubble({
           </div>
         )}
         {!choicesOnly && (
-        <MessageSurface user={user} webhook={Boolean(webhookView && !webhookView.pull)}>
+        <MessageSurface user={user}>
           {quoted && (
             <div className="mb-2">
               <ReplyQuote
@@ -525,29 +578,15 @@ const Bubble = memo(function Bubble({
               />
             </div>
           )}
-          {user && webhookView?.pull ? (
+          {user && webhookView ? (
             <>
               <div>{webhookView.task}</div>
-              <a href={webhookView.pull.url} target="_blank" rel="noopener noreferrer" className={cn("mt-[7px] flex min-w-0 cursor-default items-center gap-2 whitespace-nowrap border border-ink/14 px-2.5 py-1.5 text-[13px] leading-5 text-ink no-underline", CARD_BUTTON)}>
+              {webhookView.pull && <a href={webhookView.pull.url} target="_blank" rel="noopener noreferrer" className={cn("mt-[7px] flex min-w-0 cursor-default items-center gap-2 whitespace-nowrap border border-ink/14 px-2.5 py-1.5 text-[13px] leading-5 text-ink no-underline", CARD_BUTTON)}>
                 <GitPullRequest size={14} className="flex-none text-ink-secondary" aria-hidden />
                 <span className="min-w-0 truncate">{webhookView.pull.title}</span>
                 <small className="ml-auto flex-none text-[12.5px] text-ink-secondary">#{webhookView.pull.number}</small>
-              </a>
+              </a>}
             </>
-          ) : user && webhookView ? (
-            <div className="min-w-[300px] max-w-[520px]">
-              <div className="flex items-center gap-2 border-b border-accent/15 bg-accent/[0.055] px-4 py-2.5 text-[11.5px] font-medium text-accent">
-                <Webhook size={13} />
-                <span>Webhook task</span>
-              </div>
-              <div className="px-4 py-3 whitespace-pre-wrap">{webhookView.task}</div>
-              {webhookView.payload && (
-                <details className="border-t border-hairline/30 bg-inset/25 px-4 py-2.5 text-[11.5px] text-ink-secondary">
-                  <summary className="cursor-pointer select-none hover:text-ink">View event payload</summary>
-                  <pre className="mt-2 max-h-48 overflow-auto rounded-lg border border-hairline/25 bg-black/25 p-3 font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap text-ink-secondary">{webhookView.payload}</pre>
-                </details>
-              )}
-            </div>
           ) : user ? (
             <>
               {attachedImages && attachedImages.images.length > 0 && (
@@ -625,7 +664,7 @@ const Bubble = memo(function Bubble({
           options={optionChoices.options}
           question={optionChoices.question}
           answeredText={answeredChoice}
-          onPick={(option) => dispatch({ type: "send", botId, text: option })}
+          onPick={(option) => dispatch({ type: "send", botId, text: option, pasted: TAPPED })}
         />
       )}
       <TimestampLabel at={message.at} hidden={streaming} />

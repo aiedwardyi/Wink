@@ -101,6 +101,19 @@ describe("tasks", () => {
     expect(titleFromMessage(auditPrompt("Audit this pull request", { number: 7, title: "Keep the cart", url: "https://github.com/o/r/pull/7" }))).toBe("Audit this pull request");
   });
 
+  it("names a task after words, never after the tag of what was attached or pasted", async () => {
+    const { store, UNTITLED_TASK, titleFromMessage } = await freshStore();
+    const bot = store.createBot();
+    store.createTask(bot.id);
+    store.titleTaskFromFirstMessage(bot.id, '<attached-image path="C:\\a\\1.png" />');
+    expect(store.activeTask(bot.id)!.title).toBe(UNTITLED_TASK);
+    store.titleTaskFromFirstMessage(bot.id, 'What is wrong here?\n\n<attached-image path="C:\\a\\2.png" />');
+    expect(store.activeTask(bot.id)!.title).toBe("What is wrong here?");
+
+    expect(titleFromMessage('<attached-file path="C:\\a\\p.pdf" name="Plan &amp; cost.pdf" size="12" type="application/pdf" />')).toBe("Plan & cost.pdf");
+    expect(titleFromMessage("<pasted-text>\nCompare these\ntwo lists\n</pasted-text>")).toBe("Compare these");
+  });
+
   it("deletes a task with its transcript, but never the last one", async () => {
     const { store } = await freshStore();
     const bot = store.createBot();

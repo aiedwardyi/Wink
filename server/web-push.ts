@@ -23,6 +23,7 @@ export const pushSubscriptionSchema = z.object({
   keys: z.object({ p256dh: b64url, auth: b64url }),
   on: z.array(z.string().max(100)).max(500).optional(),
   muted: z.boolean().optional(),
+  sent: z.number().optional(),
 });
 /**
  * Who subscribed, set by the server and never read from the request: `phone` is a relay phone's id,
@@ -184,12 +185,16 @@ function savePushSubscriptions(dataDir: string, subscriptions: PushSubscriptionR
   writeFileAtomic(join(dataDir, WEB_PUSH_SUBS_FILE), JSON.stringify({ subscriptions }, null, 2), { mode: 0o600 });
 }
 
-/** One entry per device; re-enabling the same browser replaces its entry. `on` lists the groups this device switched on. */
+/** One entry per device; re-enabling the same browser replaces its entry. `on` lists the groups this device switched on. `sent` rises on the device, so an older save that arrives last is ignored. */
 export function addPushSubscription(dataDir: string, subscription: PushSubscriptionRecord, phone?: string): void {
-  const rest = loadPushSubscriptions(dataDir).filter((sub) => sub.endpoint !== subscription.endpoint);
+  const all = loadPushSubscriptions(dataDir);
+  const { sent } = subscription;
+  if (all.some((sub) => sub.endpoint === subscription.endpoint && (sub.sent ?? 0) > (sent ?? Infinity))) return;
+  const rest = all.filter((sub) => sub.endpoint !== subscription.endpoint);
   const on = subscription.on?.length ? { on: subscription.on } : {};
   const entry: PushSubscriptionRecord = { endpoint: subscription.endpoint, keys: subscription.keys, ...on };
   if (subscription.muted) entry.muted = true;
+  if (sent) entry.sent = sent;
   if (phone) entry.phone = phone;
   else entry.pc = true;
   savePushSubscriptions(dataDir, [...rest, entry]);

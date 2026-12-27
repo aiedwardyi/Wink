@@ -68,6 +68,7 @@
 // Keep this file dependency-free — it runs as a bare `node` subprocess.
 import { spawn } from "node:child_process";
 import { taggedReply } from "./tagged-reply.ts";
+import { refusedAsTooLong } from "./too-long.ts";
 import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -487,6 +488,11 @@ function handle(msg: any) {
     }
     case "session/prompt": {
       if (process.env.FAKE_TURN_LOG) appendFileSync(process.env.FAKE_TURN_LOG, JSON.stringify(msg.params?.prompt) + "\n");
+      const tooLong = refusedAsTooLong(msg.params?.prompt?.[0]?.text);
+      if (tooLong) {
+        out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "Internal error", data: { error: { type: "invalid_request_error", message: tooLong } } } });
+        return;
+      }
       if (mode.startsWith("steer")) {
         if (runningPromptId === undefined) {
           runningPromptId = msg.id;

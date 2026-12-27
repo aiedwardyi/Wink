@@ -13,7 +13,7 @@ import { closeMessageDb, messageDatabase, workerReportFilter, workerTurnEndFilte
 import { loadProfileSyncSettings, PROFILE_SYNC_CHANGES_DIR, PROFILE_SYNC_FORMAT, PROFILE_SYNC_VERSION, saveProfileSyncSettings, writeSyncOperation } from "./profile-sync.ts";
 import { Store, type Message } from "./store.ts";
 import { harnessFetch, spawnHarness } from "./testing/harness-auth.ts";
-import { CONFLICT_NOTICE } from "./thread-sync.ts";
+import { CONFLICT_NOTICE } from "../shared/sync-notice.ts";
 import { createThreadSyncV2Store } from "./thread-sync-v2-store.ts";
 
 const root = join(import.meta.dirname, "..");
@@ -59,7 +59,7 @@ function seed(): void {
   const deviceId = saveProfileSyncSettings(DATA_DIR, { ...loadProfileSyncSettings(DATA_DIR), folder: syncFolder }).deviceId;
   const sync = createThreadSyncV2Store({
     store, dataDir: DATA_DIR, deviceId, folder: () => null, enabled: () => false, target: () => null, bots: () => [],
-    running: () => false, project: (message) => message, imported: () => {}, maintenance: () => {}, bootReads: async () => ({ migration: [], conflicts: [] }),
+    running: () => false, project: (message) => message, imported: () => {}, maintenance: () => {},
   })!;
   void sync.close();
   const key = createHash("sha256").update(`${scope.pane}:${bot.id}:${scope.teacher}:${mailId}`).digest("hex");
@@ -234,16 +234,6 @@ function woken(): number {
   }
 }
 
-function notices(): number {
-  const db = new DatabaseSync(join(DATA_DIR, "messages.db"), { readOnly: true });
-  try {
-    // SAFETY: COUNT(*) returns one integer row.
-    return (db.prepare("SELECT COUNT(*) AS n FROM sync_v2_notices WHERE thread = ?").get(threadId) as { n: number }).n;
-  } finally {
-    db.close();
-  }
-}
-
 beforeAll(async () => {
   mkdirSync(home, { recursive: true });
   seed();
@@ -310,7 +300,6 @@ describe("boot reads of messages.db", () => {
       const marks = rows();
       return {
         notice: marks.has("mark-notice"),
-        noticeRow: notices(),
         reparented: marks.get("mark-after-notice")?.parentId,
         ask: marks.get("mark-ask")?.quick?.state !== "asked",
         queued: Boolean(marks.get("mark-ask")?.queueId),
@@ -319,7 +308,7 @@ describe("boot reads of messages.db", () => {
         woken: woken(),
       };
     };
-    const want = { notice: false, noticeRow: 1, reparented: "mark-mail", ask: true, queued: true, card: true, handed: "read", woken: 1 };
+    const want = { notice: true, reparented: "mark-notice", ask: true, queued: true, card: true, handed: "read", woken: 1 };
     while (Date.now() < servingAt + WINDOW_MS && JSON.stringify(handled()) !== JSON.stringify(want)) await new Promise((resolve) => setTimeout(resolve, 250));
     expect(handled()).toEqual(want);
     const notes = new DatabaseSync(join(DATA_DIR, "messages.db"), { readOnly: true });
@@ -345,6 +334,6 @@ describe("boot rows", () => {
   it("settle to empty rows when a shutdown before paint skips the read", async () => {
     const { bootReads, skipBootReads } = await import("./boot-reads.ts");
     skipBootReads();
-    expect(await bootReads()).toEqual({ receipts: [], migration: [], conflicts: [], asks: [], peerCards: [], handed: [], reports: [], paneWakes: [] });
+    expect(await bootReads()).toEqual({ receipts: [], asks: [], peerCards: [], handed: [], reports: [], paneWakes: [], roomWakes: [] });
   });
 });

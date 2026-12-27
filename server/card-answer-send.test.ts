@@ -157,6 +157,7 @@ it("links an answer and sets answered on a card whose row is off the current pat
   const busyRes = await busy.call("send", { text: "Yes", cardId: offPath.id, answered: "Yes" });
   expect(busyRes.status).toBe(202);
   expect(busy.last()).toMatchObject({ role: "user", kind: "text", text: "Yes", steered: true, answersCard: offPath.id });
+  expect((busy.steer.mock.calls[0] as unknown[])[1]).toContain("Re: “Later?”\nYes");
   expect(busy.store.row(busy.bot.threadId, offPath.id)?.card?.answered).toBe("Yes");
   const second = await busy.call("send", { text: "No", cardId: offPath.id, answered: "No" });
   expect(second.status).toBe(409);

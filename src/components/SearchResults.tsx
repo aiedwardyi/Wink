@@ -17,7 +17,7 @@ import { ErrorDetails } from "./ErrorDetails";
 
 export const MIN_QUERY = 2;
 
-export function SearchResults({ query, onLanded }: { query: string; onLanded: () => void }) {
+export function SearchResults({ query, onLanded, onReselect }: { query: string; onLanded: () => void; onReselect?: () => void }) {
   const { t, locale } = useI18n();
   const dispatch = useStoreDispatch();
   const readStore = useStoreRead();
@@ -47,8 +47,10 @@ export function SearchResults({ query, onLanded }: { query: string; onLanded: ()
   const shown = hits && state && listedSearchHits(hits, state.groups);
 
   const land = async (hit: SearchHit) => {
+    const store = readStore();
+    if (store.selectedId === (hit.botId ?? hit.groupId)) onReselect?.();
     try {
-      if (await landOnSearchHit(hit, readStore(), dispatch, q)) onLanded();
+      if (await landOnSearchHit(hit, store, dispatch, q)) onLanded();
     } catch (e) {
       dispatch({ type: "error", message: e instanceof Error ? e.message : String(e) });
     }

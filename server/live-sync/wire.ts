@@ -17,7 +17,7 @@ import { createCardClaims, type CardClaims } from "./card-claims.ts";
 import { createLiveSyncAuth, createLiveSyncPeerClient, LIVE_SYNC_CHALLENGE_PATH, LIVE_SYNC_FEED_PATH, LIVE_SYNC_LINK_PATH, refuseLiveSync, type LiveSyncAuth } from "./auth.ts";
 import { createLiveSyncFeed, type LiveSyncFeed, type LiveSyncFeedOptions, type LocalPacketRange } from "./feed.ts";
 import type { PeerAsk } from "../linked-files.ts";
-import { answerLink, askLink } from "./links.ts";
+import { answerLink, askLink, askText } from "./links.ts";
 import { livePeers } from "./peers.ts";
 import { createPeerPreviewSnapshot } from "./preview-snapshot.ts";
 import { LIVE_SYNC_MAX_PACKETS_PER_FRAME, LIVE_SYNC_PROTOCOL_VERSION, type LiveSyncDeltaFrame, type LiveSyncPreviewClearFrame, type LiveSyncProgressFrame } from "./protocol.ts";
@@ -69,7 +69,13 @@ export interface LiveSyncWireHost {
   /** More than one page of a chat is on its way from another PC. */
   catchingUp?(threadId: string): void;
   /** Serves a file or folder link of this PC to another PC of the owner. */
-  serveLink?(req: IncomingMessage, res: ServerResponse, ask: PeerAsk): void;
+  serveLink?(req: IncomingMessage, res: ServerResponse, ask: PeerAsk, still: () => boolean, from: string): void;
+  /** This PC reads from that one, again or for the first time. */
+  connected?(deviceId: string): void;
+  /** Its sign of life, every 15 s while this PC reads from it. */
+  heard?(deviceId: string): void;
+  /** After each recheck. */
+  rechecked?(): void;
   /** Where to reach a PC, best first; a later one is tried when the one before stops answering. */
   peerUrls?(device: DeviceListItem, self: DeviceListItem | undefined): string[];
   receiverOptions?: Partial<Pick<LiveSyncReceiverOptions, "allowInsecureHttp" | "retryMinMs" | "retryMaxMs" | "staleMs" | "clock">>;
@@ -81,6 +87,8 @@ export interface LiveSyncWire {
   handle(req: IncomingMessage, res: ServerResponse): Promise<void>;
   /** Answers a linked file or folder from the PC that has it; false, with nothing sent, when that PC gave none. */
   askLink(deviceId: string, req: IncomingMessage, res: ServerResponse, ask: PeerAsk, redirect: (to: string) => boolean): Promise<boolean | null>;
+  /** Asks a connected PC as this sign-in, also after it ended; see askText. */
+  asker(deviceId: string): ((target: string) => Promise<string | false | null>) | null;
   runtime(event: LiveSyncRuntimeEvent): void;
   localCommit(commit: LocalCommitNotice): void;
   /** Call before the row goes to the windows, so they swap its typed line for it in one step. */
@@ -350,12 +358,13 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
         onStateChange: state => {
           if (linked && state !== "connected") lostAt.set(writerId, performance.now());
           linked = state === "connected";
-          if (linked) return;
+          if (linked) return host.connected?.(device.deviceId);
           cardClaims?.disconnected(device.deviceId, false);
           if (!entry) return;
           entry.holes.clear();
           entry.asked = null;
         },
+        onHeartbeat: () => host.heard?.(device.deviceId),
         ...host.receiverOptions,
       });
     } catch {
@@ -416,6 +425,7 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
       if (!recheckFailed) console.warn("live chat sync: recheck failed", error);
       recheckFailed = true;
     }
+    host.rechecked?.();
   }
 
   return {
@@ -431,9 +441,10 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
       }
       if (!active) return refuseLiveSync(res);
       // A PC this one has not heard of yet may be newly added; its record can be here already, and this PC reads from it too.
+      const link = new URL(req.url ?? "/", "https://live-sync.invalid").pathname === LIVE_SYNC_LINK_PATH;
       if (Date.now() - keysReadAt > UNKNOWN_PEER_REREAD_MS) recheck();
       try {
-        if (auth && host.serveLink && new URL(req.url ?? "/", "https://live-sync.invalid").pathname === LIVE_SYNC_LINK_PATH) await answerLink(auth, req, res, host.serveLink);
+        if (auth && host.serveLink && link) await answerLink(auth, req, res, recheck, host.serveLink);
         else if (!(await active.handle(req, res))) refuseLiveSync(res);
       } catch {
         refuseLiveSync(res);
@@ -442,6 +453,13 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
     async askLink(deviceId, req, res, ask, redirect) {
       const peer = ensureFeed() && peers.get(deviceId);
       return peer && peer.receiver.state() === "connected" ? askLink(peerClient(deviceId), peer.receiver.url(), req, res, ask, redirect) : false;
+    },
+    asker(deviceId) {
+      const peer = ensureFeed() && peers.get(deviceId);
+      if (!peer || peer.receiver.state() !== "connected") return null;
+      const [ownerSub, workspaceId, url] = [host.ownerSub(), host.workspaceId(), peer.receiver.url()];
+      const client = createLiveSyncPeerClient({ dataDir: host.dataDir, deviceId: host.deviceId(), hostDeviceId: deviceId, ownerSub: () => ownerSub, workspaceId: () => workspaceId, hostPublicKey: () => peer.publicKey });
+      return (target) => askText(client, url, target);
     },
     runtime: createRuntimeText(() => feed),
     localCommit(commit) {

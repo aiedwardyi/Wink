@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { CHAT_SWITCH_PATH } from "@/lib/chat-switch-diag";
 import { I18nProvider, persistPreference } from "@/lib/i18n";
 import { noteJoinedRoom } from "@/lib/joined-rooms";
+import { phoneAlerts, roomAlertsOn, setPhoneAlerts, setRoomAlerts } from "@/lib/room-alerts";
 import { closeShow, groupTabKind, groupTabThread } from "@/lib/show-pane";
 import { saveJoinedRoomLayout, saveJoinedRoomPin } from "@/lib/sidebar-order";
 import { SIDEBAR_ORDER_KEY } from "@/lib/sidebar-preferences";
@@ -261,6 +262,20 @@ it.each([
   await act(async () => finish(new Response(JSON.stringify({ room }))));
   expect(noteJoinedRoom).toHaveBeenCalledWith(room);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it("takes back a group's open wish for alerts when it is left", async () => {
+  await mount();
+  const fetch = vi.mocked(globalThis.fetch);
+  const original = fetch.getMockImplementation()!;
+  fetch.mockImplementation(async (...args) => String(args[0]).endsWith("/leave") ? new Response(JSON.stringify({ room: { ...joined.rooms[0], status: "left", link: null } })) : original(...args));
+  await act(async () => {
+    setRoomAlerts("joined:r9", true);
+    setPhoneAlerts({ wishes: ["joined:r9"] });
+  });
+  await choose(await context("joined:r9"), "Leave");
+  await choose(document.querySelector('[role="dialog"]')!, "Leave");
+  expect([phoneAlerts().wishes, roomAlertsOn()]).toEqual([[], []]);
 });
 
 it.each(["left", "removed"])("shows the %s room recovery menu and confirms local removal", async (status) => {

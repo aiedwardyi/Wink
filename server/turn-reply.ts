@@ -20,6 +20,10 @@ export function ownTurnReply(stale: (threadId: string, turnId: string | undefine
       own ??= turnId;
       return turnId && turnId === own ? ended.get(turnId) : undefined;
     },
+    /** The same reply goes on in another turn. */
+    next() {
+      own = undefined;
+    },
     fold(e: RuntimeEvent): TurnReplyStep {
       // the fold settles its own turn before collectors run, so completion
       // is matched by id, never by the stale rule
@@ -126,7 +130,7 @@ export function turnSummaries(hide?: (threadId: string, ids: string[], restated?
 
 /** Rows that bring their own mark, or that somebody else wrote while the turn ran. */
 function notTheTurns(message: Message, botId?: string): boolean {
-  return Boolean(message.posted || message.routineRun || message.roomEcho || message.takenHome || message.comm?.mailKey || message.comm?.peer === "from"
+  return Boolean(message.posted || message.routineRun || message.roomEcho || message.takenHome || message.noteType === "visitor" || message.comm?.mailKey || message.comm?.peer === "from"
     || (botId && message.from && message.from.botId !== botId));
 }
 

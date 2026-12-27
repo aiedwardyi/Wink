@@ -1314,6 +1314,7 @@ return build;
     settlePeerUserReplies: () => {},
     roomReplies: { room: (id: string) => id },
     settledGroupSpeakers: new Map<string, string>(),
+    resumedLine: () => undefined,
     settleMail: () => false,
     paneWake: { noteArrived() {} },
     importGate: { settled() {} },

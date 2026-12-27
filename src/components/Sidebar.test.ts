@@ -2989,6 +2989,55 @@ describe("Sidebar phone drawer", () => {
     }
   });
 
+  it("closes the open drawer for a find in the chat that is already open, and only then", async () => {
+    let chat = "b";
+    const hit = () => ({ threadId: `${chat}-thread`, messageId: "m1", botId: chat, name: chat, role: "user", kind: "text", at: 1, snippet: "needle here", matchStart: 0, matchLength: 6, onActivePath: true });
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", vi.fn(async (path: string) =>
+      path === "/api/bots?messages=200" ? new Response(JSON.stringify({ bots: ["a", "b"].map(bot), groups: [] }))
+        : path.startsWith("/api/search") ? new Response(JSON.stringify({ hits: [hit()] }))
+          : new Response(JSON.stringify({ error: "not in this test" }), { status: 404 })));
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const onClose = vi.fn();
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const row = () => host.querySelector<HTMLElement>('[data-sidebar-row-id="b"] [role="button"]')!;
+    const found = () => host.querySelector<HTMLButtonElement>("[data-search-results] button")!;
+    const render = (open: boolean) => root.render(createElement(StoreProvider, null, createElement(Sidebar, { open, onClose })));
+    const find = async () => {
+      const search = host.querySelector<HTMLInputElement>("[data-sidebar-search] input")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "needle");
+        search.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await vi.waitFor(() => expect(found()).not.toBeNull());
+      await act(async () => found().click());
+      expect(search.value).toBe("");
+    };
+    try {
+      await act(async () => render(true));
+      await act(async () => FakeEventSource.current!.onmessage?.({
+        data: JSON.stringify({ kind: "hello", resumed: false, cursor: "c0" }),
+        lastEventId: "",
+      }));
+      await vi.waitFor(() => expect(row()).not.toBeNull());
+      await act(async () => row().click());
+      await find();
+      expect(onClose).toHaveBeenCalledTimes(1);
+      await act(async () => render(false));
+      await find();
+      expect(onClose).toHaveBeenCalledTimes(1);
+      // picking another chat closes the list by itself: a second close takes the cursor out of the find box
+      chat = "a";
+      await act(async () => render(true));
+      await find();
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
   it("closes the open drawer when Enter is pressed on the bot whose chat is already open", async () => {
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("fetch", vi.fn(async (path: string) =>

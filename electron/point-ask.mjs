@@ -249,7 +249,7 @@ export function installPointAsk(win, ipc, _shortcuts, trusted, createCard, start
       if (!question || sending || (!accepted && !picture)) return;
       sending = crypto.randomUUID();
       send({
-        type: "send", ...address, sendId: sending, question, detached: !current(),
+        type: "send", ...address, sendId: sending, question: question.text, detached: !current(),
         spot: picture?.spot,
         images: picture?.images,
       });
@@ -314,8 +314,9 @@ export function installPointAsk(win, ipc, _shortcuts, trusted, createCard, start
           owner.focus();
         },
         submit(text) {
-          if (!current() || !placed || question || sending || captureFailed || !text?.trim()) return;
-          question = text.trim();
+          const words = text?.trim() ?? "";
+          if (!current() || !placed || question || sending || captureFailed || (accepted && !words)) return;
+          question = { text: words };
           if (!child.stdin.destroyed) child.stdin.write('{"type":"fade"}\n');
           flush();
         },

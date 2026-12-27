@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { createHash } from "node:crypto";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -306,21 +307,30 @@ describe("big file recovery", () => {
   });
 
   it.each([
-    ["done", () => finished(), [`GET /api/uploads/${id}`], id],
-    ["partial", () => Response.json({ offset: 6, size: 10, done: false }), [`GET /api/uploads/${id}`, `POST /api/uploads/${id}/chunk?offset=6`], id],
+    ["done", () => finished(), "0123456789", [`GET /api/uploads/${id}`, `GET /api/uploads/${id}?from=0&to=10`], id],
+    ["partial", () => Response.json({ offset: 6, size: 10, done: false }), "012345", [`GET /api/uploads/${id}`, `GET /api/uploads/${id}?from=0&to=6`, `POST /api/uploads/${id}/chunk?offset=6`], id],
+    [
+      "different file's",
+      () => Response.json({ offset: 6, size: 10, done: false }),
+      "01_345",
+      [`GET /api/uploads/${id}`, `GET /api/uploads/${id}?from=0&to=6`, "POST /api/uploads", `POST /api/uploads/${newId}/chunk?offset=0`],
+      newId,
+    ],
     [
       "gone",
       () => Response.json({ code: "gone" }, { status: 404 }),
+      "",
       [`GET /api/uploads/${id}`, "POST /api/uploads", `POST /api/uploads/${newId}/chunk?offset=0`],
       newId,
     ],
-  ] as const)("re-picking a %s upload asks its saved session first", async (_name, saved, expected, uploadId) => {
+  ] as const)("re-picking a %s upload asks its saved session first", async (_name, saved, there, expected, uploadId) => {
     const old = uploadAttachment(clip());
     old.uploadId = id;
     setDraftAttachments(localStorage, "bot::", [old]);
     const { host, routes } = await mount(async (url) => {
       if (url === `/api/uploads/${id}`) return saved();
       if (url === "/api/uploads") return Response.json({ id: newId, offset: 0, chunkBytes: 8388608 }, { status: 201 });
+      if (url.includes("?from=")) return Response.json({ sha256: createHash("sha256").update(there).digest("hex") });
       return finished();
     });
     const repick = [...host.querySelectorAll("button")].find((button) => button.textContent === "Pick the file again to resume")!;

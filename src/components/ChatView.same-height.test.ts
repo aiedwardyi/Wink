@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
-import { act, createElement } from "react";
+import { act, createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { ChatPreviewContext } from "@/lib/chat-preview";
 import { StoreProvider, useStore, type Bot, type Group, type Message } from "@/state/store";
 
 import { ChatView } from "./ChatView";
@@ -27,6 +28,7 @@ const task = (id: Id): Group => ({
 });
 
 let store: ReturnType<typeof useStore>;
+let land: () => void;
 let unmount: () => Promise<void>;
 let drawn = new Set<string>();
 const observers = new Set<Observer>();
@@ -66,7 +68,7 @@ class Source {
   constructor() { Source.last = this; }
 }
 
-async function mount(view: "chat" | "group") {
+async function mount(view: "chat" | "group", peeked = false) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"] });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("EventSource", Source);
@@ -74,20 +76,23 @@ async function mount(view: "chat" | "group") {
   vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.stubGlobal("fetch", vi.fn(async (url: string) => (String(url) === "/api/bots?messages=200"
-    ? Response.json({ bots: [bot("a"), bot("b"), bot("c")], groups: [task("a")], computerControl: {} })
+    ? Response.json({ bots: [bot("a"), bot("b"), bot("c")], groups: [peeked ? { ...task("a"), messages: [] } : task("a")], computerControl: {} })
     : new Promise<Response>(() => {}))));
   const transcript = (box: Element) => box.hasAttribute("data-orbit-transcript");
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return transcript(this) ? VIEW : 0; });
   vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
-    return transcript(this) ? height(this.querySelector('[role="log"]')!) : 0;
+    const log = transcript(this) && this.querySelector('[role="log"]');
+    return log ? height(log) : 0;
   });
   vi.spyOn(HTMLElement.prototype, "scrollTo").mockImplementation(function (this: HTMLElement, to?: ScrollToOptions | number) {
     this.scrollTop = Math.max(0, Math.min(Number(Object(to).top ?? 0), this.scrollHeight - this.clientHeight));
   });
   function Live() {
     store = useStore();
+    const [preview, setPreview] = useState(peeked);
+    land = () => setPreview(false);
     const group = store.state.groups[0], shown = store.state.bots.find((item) => item.id === store.state.selectedId) ?? store.state.bots[0];
-    if (view === "group") return group ? createElement(GroupView, { group }) : null;
+    if (view === "group") return group ? createElement(ChatPreviewContext.Provider, { value: preview }, createElement(GroupView, { group })) : null;
     return shown ? createElement(ChatView, { bot: shown }) : null;
   }
   const host = document.body.appendChild(document.createElement("div")), root = createRoot(host);
@@ -122,4 +127,10 @@ describe.each(["chat", "group"] as const)("a %s opens at its newest message", (v
     expect(await open(other)).toBe(0);
     expect(await open("a")).toBe(0);
   });
+});
+
+it("a group swiped to before its first message stays at its newest one", async () => {
+  const open = await mount("group", true);
+  await act(async () => land());
+  expect(await open("a")).toBe(0);
 });

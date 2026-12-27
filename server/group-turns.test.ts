@@ -22,6 +22,7 @@ import { SendSequencer } from "./send-idempotency.ts";
 import { mentionedBots, roomResponders, Store, type BotRecord, type GroupRecord, type Message } from "./store.ts";
 import { openRoomLines, owedRoomResponders, packetAfterInterruption, roomRepliers, TaskResumeScheduler } from "./task-recovery-flush.ts";
 import { seedTaskResumePacket } from "./task-state-fold.ts";
+import { countRows } from "./testing/count-rows.ts";
 import { ownLineDeps } from "./testing/own-lines.ts";
 
 const index = ts.createSourceFile("index.ts", readFileSync(join(import.meta.dirname, "index.ts"), "utf8").replace(/\r\n/g, "\n"), ts.ScriptTarget.Latest, true);
@@ -52,6 +53,7 @@ beforeEach(() => {
   [kai, ray, zed] = [store.createBot(), store.createBot(), store.createBot()];
   group = store.createGroup("Launch", [kai.id, ray.id, zed.id]);
 });
+afterEach(() => { vi.restoreAllMocks(); });
 
 /** What Continue starts for the lines a restart left owing, next to the turns that go on. */
 const owedRounds = (resumed: Array<{ botId: string; lineId: string; over?: Promise<void>; ok?: boolean }>, deps: Parameters<typeof load>[1] = {}) => {
@@ -403,6 +405,17 @@ describe("a reply to a member's line", () => {
     start(group.id, group.threadId, line.id);
     expect(asked()).toEqual([[line.id, [zed.id]]]);
   });
+
+  it("reads a long group only from the owed line on", () => {
+    const answer = reply(zed, "Zed's take");
+    for (let n = 0; n < 300; n++) reply(ray, `Row ${n}`);
+    const line = store.appendMessage(group.threadId, { role: "user", kind: "text", text: "why that one?", replyToId: answer.id });
+    const { start, asked } = owedRounds([], { store: new Store(() => ({ instanceId: "fake", model: "m" })) });
+    const read = countRows();
+    start(group.id, group.threadId, line.id);
+    expect(asked()).toEqual([[line.id, [zed.id]]]);
+    expect(read.rows).toBeLessThan(40);
+  });
 });
 
 describe("a host's line to a person in a shared group", () => {
@@ -609,7 +622,7 @@ describe("a tapped question card in a group", () => {
     await routes.postMessage(Readable.from([JSON.stringify({ text: "Yes", cardId: card.id, answered: "Yes" })]) as unknown as IncomingMessage, res as unknown as ServerResponse, ["", group.id] as RegExpMatchArray);
     expect(res.writeHead.mock.calls[0][0]).toBe(202);
     expect(steer).not.toHaveBeenCalled();
-    expect(startGroupTurn).toHaveBeenCalledWith(group.id, "Yes", undefined, undefined, ray.id, card.id, undefined, undefined, undefined, undefined, undefined, undefined);
+    expect(startGroupTurn).toHaveBeenCalledWith(group.id, "Yes", undefined, undefined, ray.id, card.id, undefined, undefined, undefined, undefined, undefined, undefined, true, [[0, 0]]);
   });
 
   it("runs the asking bot under a lead rule", async () => {

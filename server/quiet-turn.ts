@@ -20,19 +20,16 @@ export const failedRow = (m: Message) => m.kind === "activity" && Boolean(m.tool
 
 const typed = (m: Message) => m.role === "user" && m.kind === "text" && !webhookWork(m) && !takenBack(m) && !m.from?.botId;
 
+/** A chat's rows, or a chat read from its end: a turn can run before its chat is loaded. */
+export type RowsBack = { findLast(match: (row: Message) => boolean): Message | undefined };
+
 /** Started by, or joined by, a message the user typed. Notes and spoken lines can land between a send and its start, so they are skipped. */
-export function userInTurn(messages: readonly Message[], startedAt: number): boolean {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i]!;
-    if (isVoiceLine(m) || takenBack(m)) continue;
-    if (m.at >= startedAt) {
-      if (typed(m)) return true;
-    } else if (m.role === "user" || m.kind === "text") return typed(m);
-  }
-  return false;
+export function userInTurn(messages: RowsBack, startedAt: number): boolean {
+  const last = messages.findLast((m) => !isVoiceLine(m) && !takenBack(m) && (m.at >= startedAt ? typed(m) : m.role === "user" || m.kind === "text"));
+  return last !== undefined && typed(last);
 }
 
-export function createQuietTurns(messages: (threadId: string) => readonly Message[]) {
+export function createQuietTurns(messages: (threadId: string) => RowsBack) {
   const started = new Map<string, { turnId?: string; at: number }>();
   const quiet = new Map<string, { turnId?: string; startedAt: number; pending: Set<string> }>();
   /** True when the event is text the user must not see. */
@@ -79,13 +76,10 @@ export function createQuietTurns(messages: (threadId: string) => readonly Messag
 // "∅", "." or a lone emoji closing a woken turn reads as a stray symbol, not a report; "네", "好" and "5" are words.
 const wordless = (text: string) => !/[\p{L}\p{N}]/u.test(text) || ([...text.trim()].length <= 1 && !/[\p{N}\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text));
 
-const steered = (messages: readonly Message[], startedAt: number) => {
-  for (let i = messages.length - 1; i >= 0 && messages[i]!.at >= startedAt; i--) if (typed(messages[i]!)) return true;
-  return false;
-};
+const steered = (messages: RowsBack, startedAt: number) => (messages.findLast((m) => m.at < startedAt || typed(m))?.at ?? -1) >= startedAt;
 
 /** A turn nobody typed into posts no reply without word content: its text is held while wordless and dropped if it ends so. */
-export function createWordlessReplies(messages: (threadId: string) => readonly Message[]) {
+export function createWordlessReplies(messages: (threadId: string) => RowsBack) {
   const dispatched = new Map<string, boolean>();
   const started = new Map<string, { turnId?: string; at: number; typed: boolean; released?: boolean }>();
   const held = new Map<string, { turnId?: string; text: string }>();

@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 
-import { I18nProvider, persistPreference } from "@/lib/i18n";
+import { applyLocale, I18nProvider, persistPreference, translate } from "@/lib/i18n";
 import type { InstanceInfo } from "@/state/store";
 import { ErrorRow } from "./ChatView";
 
@@ -82,19 +82,24 @@ it.each([false, undefined])("offers Sign In for a sign-in error while the engine
   expect(html).not.toContain("Connected");
 });
 
-it("shows an account its provider refuses in the provider's own words and link, with Retry and no sign-in", () => {
-  const link = "https://accounts.google.com/signin/continue?sarp=1";
-  const words = "This account is not eligible for Antigravity. Please verify your account in your browser to continue: ";
-  const html = renderToStaticMarkup(createElement(I18nProvider, null,
-    createElement(ErrorRow, { botId: "bot", botName: "Eddie", message: words + link, accountRefused: true, onRetry: () => {} })));
-  expect(html).toContain(`${words}<a href="${link}"`);
-  expect(html).toContain(`>${link}</a>`);
-  expect(html).toContain("Retry");
-  expect(html).not.toContain("data-sign-in-card");
-  expect(html).not.toContain("Sign in to");
-  expect(html).not.toContain("Connected");
-  expect(html).not.toContain("finish that");
-  expect(html).not.toContain("<details");
+it.each([
+  ["Google's AI service is off", "Agent Platform API has not been used in project atlas-notes-4127 before or it is disabled. Enable it by visiting https://console.developers.google.com/apis/api/aiplatform.googleapis.com/overview?project=atlas-notes-4127 then retry. If you enabled this API recently, wait a few minutes for the action to propagate to our systems and retry.",
+    "https://console.developers.google.com/apis/api/aiplatform.googleapis.com/overview?project=atlas-notes-4127", ["Turn on Google's AI service for this project.", "Open Link"], ["이 프로젝트에서 Google AI 서비스를 켜야 해요.", "링크 열기"]],
+  ["the account can't use Antigravity", "This account is not eligible for Antigravity. Please verify your account in your browser to continue: https://accounts.google.com/signin/continue?sarp=1",
+    "https://accounts.google.com/signin/continue?sarp=1", ["This account can't use Antigravity.", "Verify your account"], ["이 계정으로는 Antigravity를 사용할 수 없어요.", "계정 인증하기"]],
+] as const)("says that %s in plain words, with Google's link as a button, its own line in Details, and Retry", (_name, message, link, english, korean) => {
+  for (const [locale, [words, open]] of [["en", english], ["ko", korean]] as const) {
+    applyLocale(locale);
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(createElement(ErrorRow, { botId: "bot", botName: "Eddie", message, accountRefused: true, onRetry: () => {} }));
+    applyLocale("en");
+    const details = host.querySelector("details");
+    details?.remove();
+    expect(host.textContent).toBe(`${words}${open} ${translate(locale, "composer.retry")}`);
+    expect(host.querySelector("a")?.getAttribute("href")).toBe(link);
+    expect(details?.textContent).toContain(message);
+    expect(host.querySelector("[data-sign-in-card]")).toBeNull();
+  }
 });
 
 it("keeps the install card in the error box while the CLI is missing", () => {

@@ -338,7 +338,7 @@ describe("Codex summaries", () => {
       messages.push(message);
       return message;
     });
-    const repair = createSummaryRepair({ store: { activePath: () => [...messages], messagesFor: () => messages, appendCompaction }, instanceFor: async () => summaryInstance(instance, "gpt-6.2-astra"), busy: () => false, taskRecordText: () => "Continue research", userName: () => "User" });
+    const repair = createSummaryRepair({ store: { activePath: () => [...messages], messagesFor: () => messages, appendCompaction }, instanceFor: async () => ({ ...summaryInstance(instance, "gpt-6.2-astra"), contextWindow: 200_000 }), busy: () => false, taskRecordText: () => "Continue research", userName: () => "User" });
     try {
       repair.onSettled("bot", "thread");
       await repair.idle();

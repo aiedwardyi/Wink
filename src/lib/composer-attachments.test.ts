@@ -15,18 +15,21 @@ import {
   isAttachment,
   isImageFile,
   movePasteAnchors,
+  draftPastes,
   notePaste,
   pasteAttachment,
   pasteMarks,
   pasteSpans,
   pasteImageAttachment,
   sentAttachments,
+  sentPastes,
   shrunkImagePath,
   splitAttachedImages,
   visibleComposerNotice,
   type ImageAttachment,
   type UploadAttachment,
 } from "./composer-attachments";
+import { sendPicture, uploadedFile } from "./chip-upload";
 import { getDraftAttachments } from "./drafts";
 import { t } from "./i18n";
 
@@ -201,6 +204,92 @@ describe("paste marks", () => {
     const box = "what do you think?\n\nHey friend, quick heads up.\nI prefer async updates in Notion over calls.";
     expect(pasteSpans(box, ["Hey friend, quick heads up.\r\nI prefer async updates in Notion over calls.\r\n"])).toEqual([[20, 92]]);
     expect(pasteSpans("a.b\r\nc and a.b\nc", ["a.b\nc"])).toEqual([[0, 6], [11, 16]]);
+  });
+
+  /** Each step is the text after one change, the caret at the bar; answers the marked words. */
+  const box = (id: string) => {
+    const change = (step: string) => {
+      const text = step.replace("|", "");
+      return (pasteMarks(id, text, step.indexOf("|")) ?? []).map(([from, to]) => text.slice(from, to));
+    };
+    return { change, paste: (text: string, step: string) => { notePaste(id, text); return change(step); } };
+  };
+
+  it("follows a paste through typing around it and changes in it", () => {
+    const { paste, change } = box("follow");
+    expect(paste("The Public page: run it daily.", "Sum up: The Public page: run it daily.|")).toEqual(["The Public page: run it daily."]);
+    expect(change("Sum up: The Team| page: run it daily.")).toEqual(["The Team page: run it daily."]);
+    expect(change("Please |Sum up: The Team page: run it daily.")).toEqual(["The Team page: run it daily."]);
+    expect(change("Please Sum up: The Team page: run it daily. Thanks|")).toEqual(["The Team page: run it daily."]);
+    expect(change("Please Sum up: The Team page: run it| Thanks")).toEqual(["The Team page: run it"]);
+    expect(change("Please Sum up: My| page: run it Thanks")).toEqual([" page: run it"]);
+    expect(change("Please Sum up:| Thanks")).toEqual([""]);
+  });
+
+  it("tells typed letters from equal pasted ones by the caret", () => {
+    const { paste, change } = box("equal");
+    expect(paste("no no", "no no|")).toEqual(["no no"]);
+    expect(change("no |no no")).toEqual(["no no"]);
+    expect(pasteMarks("equal", "no no no", 3)).toEqual([[3, 8]]);
+    expect(change("no no no no|")).toEqual(["no no"]);
+    expect(paste(" no no", "no no no no no no|")).toEqual(["no no", "no no"]);
+    paste("No way", "No way|");
+    expect(change("N|")).toEqual([""]);
+    expect(change("Nice|")).toEqual([""]);
+  });
+
+  it.each([
+    ["one letter with a period behind it", "꺼", "아침 뉴스 알림 꺼", "아침 뉴스 알림 꺼."],
+    ["cut down to one letter", "꺼 줘", "아침 뉴스 알림 꺼 줘", "아침 뉴스 알림 꺼"],
+    ["taken out by hand", "at nine", "Every day at nine", "Every day "],
+    ["changed on its way in", "at\u00a0nine", "Every day at nine", "Every day at nine."],
+  ])("still counts as pasted with no mark left, until the box is empty: %s", (id, paste, after, changed) => {
+    pasteMarks(id, "");
+    notePaste(id, paste, "");
+    expect(pasteMarks(id, after, after.length)).toBeTruthy();
+    expect(pasteMarks(id, changed, changed.length)).toEqual([[0, 0]]);
+    expect(pasteMarks(id, `${changed} Now`, changed.length + 4)).toEqual([[0, 0]]);
+    expect(pasteMarks(id, "", 0)).toBeUndefined();
+    expect(pasteMarks(id, "Now", 3)).toBeUndefined();
+  });
+
+  it("goes out pasted when a chip splits the pasted words", () => {
+    notePaste("split", "Run it daily");
+    pasteMarks("split", "Run it daily", 12);
+    const chip = { ...pasteAttachment("their page"), at: 6 };
+    expect(sentPastes(draftPastes.get("split"), composeMessage("Run it daily", [chip]))).toEqual([[0, 0]]);
+  });
+
+  it("keeps two pastes side by side apart, with Korean composed between them", () => {
+    const { paste, change } = box("pair");
+    paste("매일 보내 줘", "매일 보내 줘|");
+    expect(paste("월요일 보고", "매일 보내 줘월요일 보고|")).toEqual(["매일 보내 줘", "월요일 보고"]);
+    for (const composed of ["ㅇ|", "우|", "|월"]) {
+      expect(change(`매일 보내 줘${composed}월요일 보고`)).toEqual(["매일 보내 줘", "월요일 보고"]);
+    }
+    expect(change("매일 보ㄴ| 줘월월요일 보고")).toEqual(["매일 보ㄴ 줘", "월요일 보고"]);
+    expect(change("매일| 보고")).toEqual(["매일", " 보고"]);
+  });
+
+  it("marks a changed paste again when Undo brings it back", () => {
+    const { paste, change } = box("undo");
+    paste("Run it daily.", "Run it daily.|");
+    change("Run it hourly|.");
+    expect(change("|")).toEqual([]);
+    expect(change("Hi|")).toEqual([]);
+    expect(change("|")).toEqual([]);
+    expect(change("Run it hourly.|")).toEqual(["Run it hourly."]);
+    expect(change("Run it daily|.")).toEqual(["Run it daily."]);
+    change("|");
+    expect(paste("Run it daily.", "Run it daily.|")).toEqual(["Run it daily."]);
+  });
+
+  it("tells a text from an earlier one with other smileys", () => {
+    const { paste, change } = box("smiley");
+    paste("😁 ab", "😀 😁 ab|");
+    change("|");
+    paste("😁 😀", "😁 😀|");
+    expect(change("😁 😀 ab|")).toEqual(["😁 😀"]);
   });
 
   it("keeps the marks for a retry when the draft clears", () => {
@@ -404,6 +493,11 @@ describe("image attachment notice", () => {
 });
 
 describe("composeMessage with files", () => {
+  it("writes a Mac's file name in the letters people type", () => {
+    const name = "회의록.pdf";
+    expect(composeMessage("", [{ kind: "file", id: "f1", path: "/a/x.pdf", name: name.normalize("NFD"), size: 5, type: "application/pdf" }])).toContain(`name="${name}"`);
+  });
+
   it("emits escaped name, size and type on attached-file", () => {
     const prompt = composeMessage("", [
       { kind: "file", id: "f1", path: "C:\\x\\a.mp4", name: 'a"<b>.mp4', size: 5, type: "video/mp4" },
@@ -471,7 +565,7 @@ describe("big file intake", () => {
     expect(splitAttachedImages(prompt)).toMatchObject({ display: "look", images: ["C:\\data\\attachments\\small.webp"], files: [] });
   });
 
-  it("uploads a pathless big picture whole and marks it to shrink, but not a GIF or for an engine without images", async () => {
+  it("uploads a pathless big picture whole and marks it to shrink, but not a GIF", async () => {
     const png = fake("image (3).png", 13 * 1024 * 1024, "image/png");
     const jpeg = fake("camera.jpg", 6 * 1024 * 1024, "image/jpeg");
     const gif = fake("big.gif", 11 * 1024 * 1024, "image/gif");
@@ -481,8 +575,18 @@ describe("big file intake", () => {
       expect.objectContaining({ kind: "upload", name: "camera.jpg", shrink: true }),
       expect.not.objectContaining({ shrink: true }),
     ]);
-    const plain = await intakeFiles([png], { t, allowImages: false, getPath: () => "" });
-    expect(plain.attachments).toEqual([expect.not.objectContaining({ shrink: true })]);
+  });
+
+  it("names the smaller copy of a pathless picture over 10 MB to a bot that opens files, and sends one below that whole", async () => {
+    const png = fake("image (3).png", 13 * 1024 * 1024, "image/png");
+    const { attachments } = await intakeFiles([png, fake("camera.jpg", 6 * 1024 * 1024, "image/jpeg")], { t, allowImages: false, getPath: () => "" });
+    const [big, whole] = attachments as UploadAttachment[];
+    expect(whole).toEqual(expect.not.objectContaining({ shrink: true }));
+    expect(sendPicture(png as File, whole!)).toBeTypeOf("function");
+    expect(sendPicture(png as File, big!)).toBeUndefined();
+    const sent = uploadedFile(big!.id, { path: "C:\\Downloads\\Wink\\image (3).png", name: png.name, size: png.size, type: png.type, preview: "C:\\data\\attachments\\small.webp" }, "up-1", big!.picture);
+    expect(composeMessage("", [sent])).toBe(`<attached-file path="C:\\Downloads\\Wink\\image (3).png" name="image (3).png" size="${png.size}" type="image/png" preview="C:\\data\\attachments\\small.webp" />`);
+    expect(big!.shrink).toBe(true);
   });
 });
 

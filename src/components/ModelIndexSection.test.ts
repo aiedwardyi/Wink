@@ -33,6 +33,8 @@ const group = (label: string) => host.querySelector(`[role="radiogroup"][aria-la
 const chosen = (label: string) => group(label)?.querySelector('[aria-checked="true"]')?.textContent;
 const pick = (label: string, option: string) =>
   act(() => [...group(label)!.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((el) => el.textContent === option)!.click());
+const models = () => host.querySelector<HTMLButtonElement>('[data-mi-model] [role="combobox"]')!;
+const modelLines = () => [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"]:not([data-closing]) [role="option"]')];
 const mount = async () => {
   await act(async () => root.unmount());
   host.innerHTML = "";
@@ -351,20 +353,16 @@ describe("promo price on the cost tab", () => {
 });
 
 describe("score vs cost", () => {
-  it("pairs the native model menu and its options with the theme's panel and ink colors", () => {
-    const select = host.querySelector<HTMLSelectElement>("select[data-mi-model]")!;
-    expect(select.options.length).toBeGreaterThan(0);
-    for (const item of [select, ...select.options]) {
-      expect([...item.classList]).toEqual(expect.arrayContaining(["bg-panel", "text-ink"]));
-    }
+  it("names the model list and marks the charted model in it", () => {
+    expect(models().getAttribute("aria-label")).toBe("Choose model");
+    act(() => models().click());
+    expect(modelLines().filter((line) => line.getAttribute("aria-selected") === "true").map((line) => line.textContent)).toEqual([models().textContent]);
+    expect(host.querySelector("[data-mi-details]")!.textContent).toContain(models().textContent);
   });
 
   it("shows the model rank only for its best effort and highlights the selected series", () => {
-    const model = host.querySelector<HTMLSelectElement>("[data-mi-model]")!;
-    act(() => {
-      model.value = "gpt-6.3-astra";
-      model.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    act(() => models().click());
+    act(() => modelLines().find((line) => line.textContent === "GPT-6.3 Astra")!.click());
     const details = () => host.querySelector("[data-mi-details]")!;
     const rank = details().textContent!.match(/#\d+/)?.[0];
     expect(rank).toBeTruthy();
@@ -562,13 +560,13 @@ describe("score hover card", () => {
     const own = dots.find((dot) => dot.getAttribute("aria-label") === "Jennova 0.1 xhigh")!;
     for (const dot of dots) if (dot !== own) expect(left(dot), dot.getAttribute("aria-label")!).toBeGreaterThan(left(own));
     const texts = [...host.querySelectorAll("svg[role=img] text")].map((el) => el.textContent);
-    expect(texts).toContain("Jennova 0.1 · free, on your PC");
+    expect(texts).toContain("Jennova 0.1");
     expect(texts).not.toContain("Free");
     const chart = hoverTip("Jennova 0.1 xhigh");
     pick("Chart", "Ranked");
     for (const tip of [chart, rowTip("Jennova 0.1xhigh")]) {
       expect(tip).toContain("31.0");
-      expect(tip).toContain("Cost per taskfree, on your PC");
+      expect(tip).toContain("Cost per taskFree");
       expect(tip).toContain("Price per 1M, in / outFree");
       expect(tip).toContain("full-size Muse Glimmer 1.5");
       expect(tip).not.toMatch(/2\.77|\$/);
@@ -612,7 +610,7 @@ describe("score hover card", () => {
     await mount();
     pick("Benchmark", "Cost");
     const own = rows().find((row) => row.textContent!.includes("Jennova"))!;
-    expect(own.textContent).toBe("Jennova 0.1free, on your PC");
+    expect(own.textContent).toBe("Jennova 0.1Free");
     expect(own.style.transform).toBe("translateY(0px)");
     expect([rows().length - 1, host.querySelector("details")!.textContent]).toEqual(others);
     expect(rowTip("Jennova 0.1")).not.toMatch(/\$|Source|Artificial/);
@@ -1386,8 +1384,17 @@ describe("phone model index", () => {
     expect(row.textContent).not.toContain("$");
     pick("Benchmark", "Cost");
     expect(rows()[0]!.textContent).toContain("Jennova 0.1");
-    expect(rows()[0]!.querySelector("[data-mi-value]")!.textContent).toBe("free, on your PC");
+    expect(rows()[0]!.querySelector("[data-mi-value]")!.textContent).toBe("Free");
     expect(rows()[0]!.textContent).not.toContain("$");
+  });
+
+  it("moves a price below a name whose longest word it leaves no room", async () => {
+    await rebuild();
+    pick("Benchmark", "Cost");
+    const value = rows()[0]!.querySelector("[data-mi-value]")!;
+    expect(value.parentElement!.className).toContain("flex-wrap");
+    expect(value.previousElementSibling!.querySelector("[data-mi-name]")).not.toBeNull();
+    expect(value.previousElementSibling!.className).toContain("min-w-min");
   });
 
   it("filters by lab and keeps every lab's chip, with no retired models in list or chart", async () => {
@@ -1445,12 +1452,9 @@ describe("phone model index", () => {
     try {
       await rebuild();
       pick("Chart", "Chart");
-      const select = host.querySelector<HTMLSelectElement>("select[data-mi-model]")!;
-      expect(select.options).toHaveLength(host.querySelectorAll("[data-mi-dot]").length);
-      act(() => {
-        select.value = model;
-        select.dispatchEvent(new Event("change", { bubbles: true }));
-      });
+      act(() => models().click());
+      expect(modelLines()).toHaveLength(host.querySelectorAll("[data-mi-dot]").length);
+      act(() => modelLines().find((line) => line.textContent === "GPT-6.3 Astra")!.click());
       const buttons = () => [...host.querySelectorAll<HTMLButtonElement>("button[data-mi-choice]")];
       expect(buttons().map((el) => el.dataset.miChoice)).toEqual(["low", "medium", "high", "xhigh", "max"]);
       for (const button of buttons().reverse()) {

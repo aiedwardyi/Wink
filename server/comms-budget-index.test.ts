@@ -24,14 +24,17 @@ it("hands the wake's own admission to startTurn and re-arms a busy wake", async 
   expect(compact(property("admit").initializer.getText(source))).toBe("(_botId, threadId) => store.groupByThread(threadId) || joinedRoomThreads.has(threadId) ? { rootId: null } : admitPaneWake(store, threadId)");
   const startTurn = vi.fn(async (..._args: unknown[]) => undefined);
   const defer = vi.fn();
-  const store = { taskByThread: () => undefined, groupByThread: () => undefined, activePathBack: () => [{ id: "note-1", role: "bot", kind: "note", text: "done" }] };
+  const activePathBack = vi.fn(() => [{ id: "note-1", role: "bot", kind: "note", text: "done" }]);
+  const store = { taskByThread: () => undefined, groupByThread: () => undefined, activePathBack };
   const wake = new Function("startTurn", "PANE_WAKE_PROMPT", "paneWake", "isBusyRejection", "console", "teamSnags", "paneWakeStart", "store", "joinedRoomThreads", "webhookWake", "reportWake",
     `return ${js(property("wake").initializer.getText(source))}`)(startTurn, "wake prompt", { defer }, (error: { busy?: boolean }) => error.busy === true, console, undefined, paneWakeStart, store, new Set(), webhookWake, () => false);
   const rootStart = { kind: "scheduled", fireKey: "pane:note-1" };
   wake("bot", "t", { rootId: "root-a", reply: true });
+  // no note need ever have come here: the look for one would read the whole chat
+  expect(activePathBack).not.toHaveBeenCalled();
   wake("bot", "t", { rootId: null });
   expect(startTurn.mock.calls.map((call) => call[2])).toEqual([
-    { threadId: "t", webhook: false, cardContinuation: true, paneNoteWake: true, asOwner: false, onDispatchError: expect.any(Function), rootStart, commsRoot: "root-a" },
+    { threadId: "t", webhook: false, cardContinuation: true, paneNoteWake: true, asOwner: false, onDispatchError: expect.any(Function), commsRoot: "root-a" },
     { threadId: "t", webhook: false, cardContinuation: true, paneNoteWake: true, asOwner: true, onDispatchError: expect.any(Function), rootStart },
   ]);
   startTurn.mockRejectedValueOnce(Object.assign(new Error("busy"), { busy: true }));

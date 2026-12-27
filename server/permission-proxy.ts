@@ -127,6 +127,7 @@ async function handle(msg: any) {
 }
 
 let inBuf = "";
+process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
   inBuf += chunk;
   let nl;

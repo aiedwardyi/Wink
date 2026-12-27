@@ -493,7 +493,7 @@ describe("a closing turn in index.ts", () => {
     expect(notes[0]).toContain("...askNotes,");
     expect(source).toContain("  const askNotes = closes.notes(");
     expect(notes[1]).toContain("...closes.notes(true)");
-    const room = source.slice(source.indexOf("  const roomContext = ["), source.indexOf("  stampShownAsks(threadId, roomContext, started.turnId);"));
+    const room = source.slice(source.indexOf("  const roomNotes = ["), source.indexOf("  stampShownAsks(threadId, roomContext, started.turnId);"));
     expect(room).toContain("...closes.notes(");
   });
 
@@ -515,12 +515,12 @@ describe("a closing turn in index.ts", () => {
       continuation: undefined, threadId: "thread", bot: { id: "bot", threadId: "thread" }, rewound: false, text: "go", opts: {}, unsettled: "", recovering: false, statusTurn: false,
       ownerHandoff: false, deferSummary: false, ownsSend: () => true,
       task: { usage: { turns: 1 }, resumeCursors: {}, reactionsDelivered: undefined }, instanceId: "claude", model: "m", instance: {}, cfg: {}, reactions: {},
-      skipTranscript: new Set(), inlineNotes: null, nativeAt: null, planBeforeSummary: undefined, modelContextWindow: 200_000, catalogWindow: 200_000, selectionChanged,
+      skipTranscript: new Set(), inlineNotes: null, nativeAt: null, ownTools: false, planBeforeSummary: undefined, modelContextWindow: 200_000, catalogWindow: 200_000, selectionChanged,
       storedTaskRecord: stored, closes: { ids: ["A1035"], shown, notes: () => [] }, taskRecord: shown(stored), durableTaskRecordText: "", recoveryLatestUserText: "go", sessionPrompt: undefined,
       taskPacketForWrite: () => structuredClone(stored),
       persistTaskPacket: (packet: typeof stored) => { persisted.push(packet); return packet; },
       stampTaskResumePacket, taskRecordBlock,
-      lastUserInstruction: () => undefined, sessionPromptFor: () => undefined, store: { messagesFor: () => [] }, taskRows: (rows: unknown[]) => rows,
+      lastUserInstruction: () => undefined, sessionPromptFor: () => undefined, chat: { all: () => [] }, taskRows: (rows: unknown[]) => rows,
       inlineSummarizer: () => undefined, summaryInstance: () => ({}), goalsOf: () => [], logSummaryCall: () => {}, inlineDeadlineMs: () => 0,
       prepareModelContext: async (input: { beforeSummarize?: () => void }) => { input.beforeSummarize?.(); return { status: "ready" }; },
     };

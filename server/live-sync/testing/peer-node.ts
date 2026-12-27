@@ -8,12 +8,11 @@ import { z } from "zod";
 import { createDriveClient } from "../../drive-client.ts";
 import { createDriveMirror } from "../../drive-mirror.ts";
 import { closeMessageDb, messageDatabase } from "../../message-db.ts";
+import { isConflictNotice } from "../../../shared/sync-notice.ts";
 import { seatKey } from "../../rooms/seat-key.ts";
 import { Store, type BotRecord, type Message } from "../../store.ts";
-import { testBootReads } from "../../testing/boot-rows.ts";
 import { createThreadSyncV2Store } from "../../thread-sync-v2-store.ts";
 import { createSyncEngine, type RawSyncPacket } from "../../thread-sync-v2-engine.ts";
-import { isConflictNotice } from "../../thread-sync.ts";
 import { createLiveSyncAuth, createLiveSyncPeerClient } from "../auth.ts";
 import { createLiveSyncFeed } from "../feed.ts";
 import type { LiveCardFrame, LiveSyncDeltaFrame, LiveSyncHelloFrame, LiveSyncPreviewClearFrame } from "../protocol.ts";
@@ -174,7 +173,6 @@ const sync = createThreadSyncV2Store({
   imported: () => {},
   maintenance: () => {},
   catchingUp: (threadId) => piles.push(threadId),
-  bootReads: testBootReads(init.dataDir),
   away: (writerId) => wire?.away(writerId) ?? true,
   landed: (threadId) => wire?.landed(threadId),
   onLocalCommit: (commit) => {

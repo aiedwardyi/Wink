@@ -255,14 +255,63 @@ test("Enter survives closing or replacing the box before capture finishes", t =>
 });
 
 test("a capture failure after Enter and close still reaches the chat", t => {
-  const { choose, click, cards, sent } = setup(t);
+  for (const words of ["Why?", ""]) {
+    const { choose, click, cards, sent } = setup(t);
+    choose();
+    const child = click();
+    child.line(spot);
+    cards[0].submit(words);
+    cards[0].close();
+    child.emit("close");
+    assert.deepEqual(sent, [{ type: "failed" }]);
+  }
+});
+
+test("Enter on an empty box sends the picture alone, once, whenever it comes", t => {
+  for (const order of ["before the picture", "after it", "twice", "blank", "before it, then closed"]) {
+    const { choose, click, cards, sent } = setup(t);
+    choose();
+    const child = click();
+    const card = cards[0];
+    const closed = order === "before it, then closed";
+    const picture = () => {
+      child.line({ type: "picture", bytes: [png.length] });
+      child.stdout.emit("data", png);
+    };
+    child.line(spot);
+    card.front(Buffer.from([1, 2, 3, 4]));
+    if (order === "after it") picture();
+    card.submit(order === "blank" ? " \n" : "");
+    if (order === "twice") card.submit("");
+    if (closed) {
+      card.close();
+      assert.deepEqual(child.input.at(-1), { type: "return" });
+    }
+    if (order !== "after it") picture();
+    assert.deepEqual(sent.map(row => [row.type, row.question, row.images, row.detached]), [["send", "", [png], closed]], order);
+  }
+});
+
+test("after a send failure an empty Enter sends the same picture again, once it is received none goes", t => {
+  const { choose, click, cards, sent, reply } = setup(t);
   choose();
   const child = click();
+  const card = cards[0];
   child.line(spot);
-  cards[0].submit("Why?");
-  cards[0].close();
-  child.emit("close");
-  assert.deepEqual(sent, [{ type: "failed" }]);
+  card.submit("");
+  child.line({ type: "picture", bytes: [png.length] });
+  child.stdout.emit("data", png);
+  const { session, sendId } = sent[0];
+  reply(session, { type: "sendError", sendId });
+  card.submit("");
+  assert.deepEqual(sent.map(row => [row.question, row.images]), [["", [png]], ["", [png]]]);
+  assert.notEqual(sent[1].sendId, sendId);
+  reply(session, { type: "accepted", sendId: sent[1].sendId });
+  card.submit("");
+  card.submit(" ");
+  assert.equal(sent.length, 2);
+  card.submit("How?");
+  assert.deepEqual([sent[2].question, sent[2].images], ["How?", undefined]);
 });
 
 test("another click closes the previous question and ignores its late reply", t => {
@@ -310,7 +359,7 @@ test("a card load failure after the click releases focus and leaves the next pic
 });
 
 test("Enter takes the square off the screen, the helper stays for its picture", t => {
-  for (const early of [true, false]) {
+  for (const words of ["explain", " "]) for (const early of [true, false]) {
     const { choose, click, cards, sent } = setup(t);
     choose();
     const child = click();
@@ -319,9 +368,7 @@ test("Enter takes the square off the screen, the helper stays for its picture", 
     const bytes = Buffer.concat(parts);
     child.line({ type: "picture", bytes: parts.map(part => part.length) });
     child.stdout.emit("data", bytes.subarray(0, early ? 12 : bytes.length));
-    cards[0].submit(" ");
-    assert.equal(child.input.length, 1);
-    cards[0].submit("explain");
+    cards[0].submit(words);
     assert.deepEqual(child.input.slice(1), [{ type: "fade" }]);
     if (early) child.stdout.emit("data", bytes.subarray(12));
     assert.ok(!child.ended && !cards[0].closed);
@@ -559,6 +606,26 @@ test("last used device takes only a submitted question and replies to its own bo
   card.open();
   assert.ok(pc.win.focused);
   assert.equal(local.win.isMinimized(), true);
+});
+
+test("Enter on an empty box over another PC's page sends the picture there, its line comes back without words", t => {
+  const local = setup(t);
+  local.choose();
+  const pc = device(t);
+  pc.publish();
+  const child = local.click();
+  const card = local.cards[0];
+  child.line(spot);
+  card.submit("");
+  child.line({ type: "picture", bytes: [png.length] });
+  child.stdout.emit("data", png);
+  const [ask] = pc.sent;
+  assert.deepEqual([pc.sent.length, ask.botId, ask.question, ask.images], [1, "sky", "", [png]]);
+  assert.deepEqual(local.sent, []);
+  const rows = [{ id: ask.sendId, text: "", question: true }];
+  pc.reply(ask.session, { type: "accepted", sendId: ask.sendId });
+  pc.reply(ask.session, { type: "chat", rows });
+  assert.deepEqual(card.posts.at(-1).rows, rows);
 });
 
 for (const why of ["closed", "offline", "older page", "own focus", "wrong address", "child frame", "invalid bot"]) {

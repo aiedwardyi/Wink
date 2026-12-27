@@ -16,7 +16,7 @@ import { parseClientHello, type ClientHelloInfo } from "../../shared/tls-client-
 import { isRoomUpload, roomUploadMs } from "../rooms/upload-timeouts.ts";
 import type { ChallengeTarget } from "./acme.ts";
 import { realClock, type Cancel, type Clock } from "./clock.ts";
-import { markRelaySocket } from "./via.ts";
+import { keepsRelayPlace, markRelaySocket } from "./via.ts";
 
 const { HTTPParser } = createRequire(import.meta.url)("node:_http_common") as {
   HTTPParser: { kOnMessageBegin: number };
@@ -28,8 +28,10 @@ const HANDSHAKE_TIMEOUT_MS = 10_000;
 /** Matches the relay's idle timeout; SSE heartbeats every 15 s keep streams alive. */
 const IDLE_TIMEOUT_MS = 10 * 60_000;
 const KEEP_ALIVE_TIMEOUT_MS = 310_000;
-/** Connections per relay-reported peer that have not yet sent a complete request head. */
-const MAX_PENDING_PER_PEER = 8;
+/** Above this many open connections of guests and strangers each answer tells their browser to hang up. The relay carries 256 for one PC, the team's among them, and counts one until the browser closes it too, which it does not do when only this side closes. */
+export const STRANGERS_KEPT = 64;
+/** Connections per relay-reported peer that have not yet sent a complete request head. A whole office shares one address, and a browser opens six connections and leaves some unused for a minute. */
+const MAX_PENDING_PER_PEER = 64;
 const MAX_PEER_LENGTH = 64;
 
 const relayPeers = new WeakMap<Duplex, string>();
@@ -78,8 +80,7 @@ export class SpliceStream extends Duplex {
   }
 
   override _final(done: (error?: Error | null) => void): void {
-    this.source.end();
-    done();
+    this.source.end(done);
   }
 
   override _destroy(error: Error | null, done: (error?: Error | null) => void): void {
@@ -133,6 +134,7 @@ export class RelayIngress {
   private readonly http: Server;
   private readonly owned = new Set<Duplex>();
   private readonly pending = new Map<string, number>();
+  private readonly phones = new Set<Duplex>();
   /** Per phone socket: called when the server parsed a request head on it. */
   private readonly onRequest = new WeakMap<Duplex, (req: IncomingMessage, res: ServerResponse) => void>();
   private closed = false;
@@ -141,7 +143,10 @@ export class RelayIngress {
     this.sites.set(options.host.toLowerCase(), this.site);
     this.clock = options.clock ?? realClock;
     this.onReject = options.onReject ?? (() => {});
-    this.http = createServer(options.handler);
+    this.http = createServer((req, res) => {
+      if (this.crowded(req.socket)) res.setHeader("connection", "close");
+      return options.handler(req, res);
+    });
     this.http.keepAliveTimeout = KEEP_ALIVE_TIMEOUT_MS;
     this.http.timeout = IDLE_TIMEOUT_MS;
     // Node arms headersTimeout and requestTimeout only for a listening server;
@@ -250,6 +255,11 @@ export class RelayIngress {
     };
   }
 
+  private crowded(socket: Duplex): boolean {
+    if (this.phones.size <= STRANGERS_KEPT || keepsRelayPlace(socket)) return false;
+    return [...this.phones].filter((each) => !keepsRelayPlace(each)).length > STRANGERS_KEPT;
+  }
+
   private own(stream: Duplex): void {
     this.owned.add(stream);
     stream.once("close", () => this.owned.delete(stream));
@@ -309,6 +319,8 @@ export class RelayIngress {
     const cleaned = cleanPeer(peer);
     if (cleaned) relayPeers.set(tlsSocket, cleaned);
     markRelaySocket(tlsSocket);
+    this.phones.add(tlsSocket);
+    tlsSocket.once("close", () => this.phones.delete(tlsSocket));
     this.http.emit("connection", tlsSocket);
     this.armRequestDeadlines(tlsSocket, release);
   }

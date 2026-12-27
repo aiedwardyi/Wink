@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createEarlierWindow, jumpWindowMessages, mergeForwardPage, useJumpWindow, useOlderMessages, useThreadMessage } from "./message-pages";
 import { tailWindowStart } from "./transcript-window";
+import { NOTICE_NAMES } from "../../shared/sync-notice";
 import { missingRow } from "@/state/row-places";
 import { initialState, reducer, visibleMessages, type Action, type Bot, type Message } from "@/state/store";
 
@@ -117,6 +118,28 @@ describe("useJumpWindow forward paging", () => {
       expect(commit).toHaveBeenCalledExactlyOnceWith([...held, ...saved.slice(hit + 101, 11 * size), ...saved.slice(18 * size)]);
       expect(jump.messages).toBeNull();
       expect(dispatch).not.toHaveBeenCalled();
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it("goes on in the live chat below a search hit when an old notice stands between", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const saved = rows(0, 300);
+    saved[20] = { ...saved[20]!, role: "bot", kind: "activity", text: undefined, tool: { name: NOTICE_NAMES[1]!, ok: false } };
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ messages: saved.slice(0, 100), hasMore: false })));
+    let jump!: ReturnType<typeof useJumpWindow>;
+    function Probe({ start }: { start: number }) {
+      jump = useJumpWindow(vi.fn(), "a", "thread-a", saved.slice(start), "m299", undefined, 0, { ...focus, messageId: "m30" });
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () => root.render(createElement(Probe, { start: 200 })));
+      await act(async () => jump.open("m30", focus.nonce));
+      await act(async () => root.render(createElement(Probe, { start: 0 })));
+      const commit = vi.fn();
+      await act(async () => jump.newer(commit));
+      expect(jump.messages).toBeNull();
+      expect(commit.mock.calls[0]![0].map((message: Message) => message.id)).toEqual(saved.filter((_, i) => i !== 20).map((message) => message.id));
     } finally { await act(async () => root.unmount()); }
   });
 

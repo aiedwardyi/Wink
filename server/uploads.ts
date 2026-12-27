@@ -1,7 +1,8 @@
 // Big files from any device land on this PC's disk in resumable 8 MiB chunks, never in a sync folder.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
+  createReadStream,
   createWriteStream,
   existsSync,
   mkdirSync,
@@ -242,8 +243,9 @@ export function createUploads(options: UploadsOptions) {
     }
     const type = typeof body?.type === "string" && body.type ? body.type.slice(0, 200) : "application/octet-stream";
     const lastModified = typeof body?.lastModified === "number" && Number.isFinite(body.lastModified) ? body.lastModified : 0;
+    const except: unknown[] = Array.isArray(body?.except) ? body.except : [];
     const open = sessions().filter(([, record]) => !record.path);
-    const match = lastModified > 0 ? open.find(([, r]) => r.name === name && r.size === size && r.lastModified === lastModified) : undefined;
+    const match = lastModified > 0 ? open.find(([id, r]) => r.name === name && r.size === size && r.lastModified === lastModified && !except.includes(id)) : undefined;
     mkdirSync(sessionsDir(), { recursive: true });
     const written = match ? sizeOf(partPath(match[0])) : 0;
     const owed = open.reduce((sum, [id, r]) => (id === match?.[0] ? sum : sum + Math.max(0, r.size - sizeOf(partPath(id)))), 0);
@@ -345,7 +347,14 @@ export function createUploads(options: UploadsOptions) {
       return true;
     }
     if (method === "GET") {
-      if (record.path) json(res, 200, { offset: record.size, done: true, ...doneBody(record) });
+      const to = Number(url.searchParams.get("to"));
+      if (to) {
+        const hash = createHash("sha256");
+        const kept = record.path ?? partPath(id);
+        // a finished file may have been moved since
+        if (existsSync(kept)) for await (const piece of createReadStream(kept, { start: Number(url.searchParams.get("from")), end: to - 1, highWaterMark: 1024 ** 2 })) hash.update(piece as Buffer);
+        json(res, 200, { sha256: hash.digest("hex") });
+      } else if (record.path) json(res, 200, { offset: record.size, done: true, ...doneBody(record) });
       else json(res, 200, { offset: sizeOf(partPath(id)), size: record.size, done: false });
       return true;
     }

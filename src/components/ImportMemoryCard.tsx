@@ -188,15 +188,16 @@ export function ImportMemoryCard({ botId, onClose, settings }: ImportMemoryProps
   const [note, setNote] = useState("");
   const [saved, setSaved] = useState<Saved | null>(null);
   const saves = useRef(0);
-  const { text, pending } = settings?.draft ?? chatDraft;
+  const draft = settings?.draft ?? chatDraft;
+  const { text, pending } = draft;
   const busy = pending !== null;
   const setDraft = (change: Partial<ImportDraft>) => (settings ? settings.setDraft(change) : setChatDraft((before) => ({ ...before, ...change })));
   const setText = (value: string) => setDraft({ text: value });
-  // a slow clipboard read never lands on a Settings draft that was edited, sent or left in the meantime
+  // a slow clipboard read never lands on a draft that was edited, sent or left in the meantime
   const reads = useRef(0);
   useLayoutEffect(() => () => {
     reads.current++;
-  }, [settings?.draft]);
+  }, [draft]);
 
   const dismiss = () => {
     offered = false;
@@ -209,7 +210,7 @@ export function ImportMemoryCard({ botId, onClose, settings }: ImportMemoryProps
     const read = ++reads.current;
     try {
       const clip = await navigator.clipboard.readText();
-      if (clip && (!settings || read === reads.current)) setText(clip);
+      if (clip && read === reads.current) setText(clip);
     } catch {
       /* clipboard read can be denied; the box still takes a paste */
     }

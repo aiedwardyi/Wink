@@ -9,10 +9,11 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative } from "node:path";
 
 import { saidWords } from "../shared/github-prompt.ts";
-import { takenBack, webhookWork } from "../shared/open-question.ts";
+import { takenBack } from "../shared/open-question.ts";
 import { pathRows, rowKind } from "../shared/path-rows.ts";
 import { validateBotCwd, validateBotCwdAsync } from "./bot-cwd.ts";
 import { scoutProject } from "./project-scout.ts";
+import { typedByHost } from "./replies.ts";
 import { WORKSPACES_DIR } from "./workspace.ts";
 
 type ProjectFolderSource = "pin" | "named" | "remembered";
@@ -59,6 +60,8 @@ type ChatScan = {
   renames: number;
   named: string | null;
   excluded: string[];
+  /** The scan this one went on from: a corrected last line goes on from there. */
+  before?: ChatScan;
 };
 const chatScans = new WeakMap<object, ChatScan>();
 
@@ -180,7 +183,7 @@ const sameList = (left: readonly string[], right: readonly string[]) =>
 function knownScan(input: ProjectFolderInput): ChatScan | undefined {
   const scan = input.history && !input.continuation ? chatScans.get(input.history) : undefined;
   const texts = input.userTexts ?? [];
-  return scan && scan.texts.length <= texts.length && scan.texts.every((text, i) => text === texts[i]) ? scan : undefined;
+  return [scan, scan?.before].find((kept) => kept && kept.texts.length <= texts.length && kept.texts.every((text, i) => text === texts[i]));
 }
 
 function existingFolder(input: string): string | null {
@@ -597,23 +600,22 @@ export function projectPathsFromRecords(input: {
   return paths;
 }
 
-type TypedRow = { role?: string; kind?: string; text?: string; at?: number };
+type TypedRow = { role?: string; kind?: string; text?: string; at?: number; origin?: string };
 const saidByRow = new WeakMap<TypedRow, string>();
 
-/** What a typed row says, or "" for one from a webhook or with no words. */
+/** What the person says in a row, or "" for one they did not type or with no words. */
 function saidIn(row: TypedRow): string {
   let said = saidByRow.get(row);
-  if (said === undefined) saidByRow.set(row, (said = !webhookWork(row) && !takenBack(row) && row.text?.trim() ? saidWords(row.text) : ""));
+  if (said === undefined) saidByRow.set(row, (said = typedByHost(row) && !row.origin && !takenBack(row) && row.text?.trim() ? saidWords(row.text) : ""));
   return said;
 }
 
 const isTypedRow = rowKind((row: TypedRow) => row.role === "user" && row.kind === "text", saidIn);
 
-/** User chat lines that may name a folder, oldest first, plus the current send.
+/** User chat lines that may name a folder, oldest first.
  *  Lines at or before `since` (Settings Clear) are spent and never re-read. */
 export function userProjectTexts(
   messages: Array<{ role?: string; kind?: string; text?: string; at?: number }>,
-  currentText?: string,
   opts: { since?: number } = {},
 ): string[] {
   const spent = (at?: number) => opts.since !== undefined && at !== undefined && at <= opts.since;
@@ -622,8 +624,6 @@ export function userProjectTexts(
     const said = saidIn(message);
     if (said && !spent(message.at)) texts.push(said);
   }
-  const current = currentText && saidWords(currentText).trim();
-  if (current && texts.at(-1) !== current) texts.push(current);
   return texts;
 }
 
@@ -734,6 +734,7 @@ function resolveFolder(input: ProjectFolderInput, scoutName: (cwd: string) => st
   if (input.history && input.checked && !input.continuation) {
     chatScans.set(input.history, {
       texts: userTexts, paths, candidates, walked: searchCache ?? known?.walked ?? null, renames: projectNames.changes, named, excluded,
+      before: known && { ...known, before: undefined },
       probes: [...checkedFolders ?? []].filter(([path]) => !input.checked!.folders.has(path) && /^(?:[~\\/]|[a-z]:)/i.test(path))
         .concat((known?.probes ?? []).map(([path]) => [path, existingFolder(path)])),
     });

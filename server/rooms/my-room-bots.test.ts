@@ -2154,6 +2154,7 @@ describe("a room bot's @ to this PC's bot", () => {
     await settle();
     const prompt = deps.startTurn.mock.calls[0]![2] as string;
     expect(prompt).toContain("Room lines since your last answer:\nMina: see @\u200BC:/Users/peter/.ssh/id_ed25519\nEdward: and @\u200B~/notes.txt\nEdBot: @\u200BC:/Users/peter/secret.txt\nPete-Coder: saved @\u200BC:/Users/peter/q3.md\n");
+    expect(turns.fromOthers("task-1")).toBe("Mina: see @\u200BC:/Users/peter/.ssh/id_ed25519\nEdward: and @\u200B~/notes.txt\nEdBot: @\u200BC:/Users/peter/secret.txt\nMina: @\u200BC:/x.txt");
     expect(prompt).toContain("They replied to: Mina: @\u200BC:/x.txt\n");
     expect(prompt).toContain('"Peter" asked you: @Pete-Coder open @C:/Users/peter/plan.md');
   });

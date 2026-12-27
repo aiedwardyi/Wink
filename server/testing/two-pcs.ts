@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 
-import { CONFLICT_NOTICE, CONFLICT_NOTICE_V2 } from "../thread-sync.ts";
+import { CONFLICT_NOTICE, CONFLICT_NOTICE_V2 } from "../../shared/sync-notice.ts";
 import type { Message } from "../store.ts";
 import type { LivePacketBatch } from "../thread-sync-v2-store.ts";
 import { removeTempDir } from "./cleanup.ts";
@@ -100,9 +100,18 @@ export async function deliver(from: TwoPc, to: TwoPc): Promise<void> {
   await to.call("pull");
 }
 
-export const types = (pc: TwoPc, text: string, at: number) => pc.call<Message>("append", { text, at });
-export const says = (pc: TwoPc, text: string, at: number) => pc.call<Message>("append", { role: "bot", text, at, patch: { replySource: "final_answer" } });
-export const edits = (pc: TwoPc, row: Message, text: string) => pc.call<Message>("branch", { id: row.id, text });
+let newest = 0;
+/** Rows are dated as they are written, one after the other: the join of what was typed soon after a start passes older ones by. */
+const now = () => newest = Math.max(Date.now(), newest + 1);
+export const types = (pc: TwoPc, text: string, patch: Partial<Message> = {}) => pc.call<Message>("append", { text, at: now(), patch });
+/** A bot's row as the app writes it: its words say what began the turn. */
+export const says = (pc: TwoPc, text: string, patch: Partial<Message> = {}) => pc.call<Message>("append", { role: "bot", text, at: now(), patch: { replySource: "final_answer", ...(!patch.kind && { turnStart: "typed" }), ...patch } });
+/** The app writes an edit twice: its turn adds the model it starts with. */
+export async function edits(pc: TwoPc, row: Message, text = row.text!): Promise<Message> {
+  const { id, at } = await pc.call<Message>("branch", { id: row.id, text });
+  newest = Math.max(newest, at);
+  return pc.call<Message>("patch", { id, patch: { turnModel: { instanceId: "test", model: "test" } } });
+}
 
 /** Every PC in turn sends what it has and the others read it, four times round. */
 export async function meet(...pcs: TwoPc[]): Promise<void> {
@@ -150,3 +159,6 @@ export async function closeTwoPcs(): Promise<void> {
   await Promise.all(pcs.splice(0).map((pc) => pc.close()));
   await Promise.all(roots.splice(0).map(removeTempDir));
 }
+
+/** How often this PC's log named typed lines that left the screen. */
+export const named = (snapshot: Snapshot): number => snapshot.logs.filter((line) => line.includes("no longer shows")).length;

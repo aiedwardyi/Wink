@@ -4,14 +4,16 @@
 import { uploadPicture } from "./chip-upload";
 import { shrunkImagePath } from "./composer-attachments.ts";
 
-function shrinkImage(file: Blob, maxBytes: number): Promise<Blob | null> {
+function shrinkImage(file: Blob, maxBytes: number, signal?: AbortSignal): Promise<Blob | null> {
   if (!("Worker" in globalThis) || !("OffscreenCanvas" in globalThis)) return Promise.resolve(null);
   const worker = new Worker(new URL("./shrink-image.worker.ts", import.meta.url), { type: "module" });
   return new Promise<Blob | null>((resolve) => {
     worker.onmessage = ({ data }: MessageEvent<Blob | null>) => resolve(data);
     worker.onerror = () => resolve(null);
+    signal?.addEventListener("abort", () => resolve(null));
     worker.postMessage({ file, maxBytes });
   }).finally(() => worker.terminate());
 }
 
-export const shrunkPicture = (file: Blob & { name: string }) => shrunkImagePath(file, shrinkImage, uploadPicture);
+export const shrunkPicture = (file: Blob & { name: string }, signal?: AbortSignal) =>
+  shrunkImagePath(file, (picture, maxBytes) => shrinkImage(picture, maxBytes, signal), (small) => uploadPicture(small, signal));

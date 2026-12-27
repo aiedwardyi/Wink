@@ -1429,24 +1429,20 @@ describe("context compaction e2e", () => {
     expect(roomReplies).toHaveLength(1);
   }, 30_000);
 
-  it("rejects an edit claim before branching the thread", async () => {
+  it("takes an edit while the turn is still being prepared", async () => {
     rmSync(claudeDumpPath, { force: true });
     const first = api("POST", `/api/bots/${EDIT_CLAIM.botId}/messages`, { text: "Start guarded edit QA" });
     await expect.poll(() => existsSync(claudeDumpPath), { timeout: 10_000 }).toBe(true);
 
-    const before = (await api("GET", "/api/bots")).body.bots.find(
-      (candidate: { id: string }) => candidate.id === EDIT_CLAIM.botId,
-    );
     const edited = await api("POST", `/api/bots/${EDIT_CLAIM.botId}/messages/m0/edit`, {
       text: "mutated while preparing",
     });
 
-    expect(edited.status).toBe(409);
+    expect(edited.status).toBe(202);
     const after = (await api("GET", "/api/bots")).body.bots.find(
       (candidate: { id: string }) => candidate.id === EDIT_CLAIM.botId,
     );
-    expect(after.activeLeafId).toBe(before.activeLeafId);
-    expect(after.messages.some((message: { text?: string }) => message.text === "mutated while preparing")).toBe(false);
+    expect(after.messages.filter((message: { text?: string }) => message.text === "mutated while preparing")).toHaveLength(1);
     await expect(first).resolves.toMatchObject({ status: 202 });
     await waitFor(async () => {
       const bot = (await api("GET", "/api/bots?messages=0")).body.bots.find(

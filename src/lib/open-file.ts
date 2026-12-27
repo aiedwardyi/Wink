@@ -58,6 +58,8 @@ export interface FileHands {
 export function openFile(file: FileTap, hands: FileHands = {}): void {
   const { path, threadId } = file;
   const src = file.src ?? (threadId ? linkedFileSrc(threadId, path) : "");
+  // A bot's file at another PC's own address: a phone opens it there, with its sign-in on that PC.
+  if (/^https:\/\/[^/]+\/api\/threads\//.test(src)) return openOutside(src);
   const open = file.text ? "text" : tapOpen(file);
   if ((open === "picture" || open === "video") && hands.view) return hands.view({ src, name: showName(path), video: open === "video" || undefined, ...(file.picture && { retryPicture: true }) });
   if (open === "audio" && hands.play) return hands.play(src);
@@ -132,6 +134,13 @@ export function openOutside(src: string, path?: string, page?: string, onError?:
     void freshPage(src, page).then((href) => (tab ? void (tab.location.href = href) : window.open(href, "_blank", "noopener,noreferrer")));
   }
   else window.open(src, "_blank", "noopener,noreferrer");
+}
+
+/** Opens a tab after an answer and says whether the browser let it: an iPhone blocks one that is no longer the tap's own. */
+export function openLate(src: string): boolean {
+  const tab = window.open(src, "_blank");
+  if (tab) tab.opener = null;
+  return Boolean(tab);
 }
 
 /** The phone's PC answered nothing, or a proxy answered for it. */

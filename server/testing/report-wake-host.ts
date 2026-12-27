@@ -64,7 +64,8 @@ await import(${url("../index.ts")});`);
   output = "";
   mkdirSync(join(home, "door", "in"), { recursive: true });
   // the door to groups this PC joined stays on this PC
-  child = spawnHarness(process.execPath, ["--import", new URL("./joined-room-hook.ts", import.meta.url).href, entry], {
+  const hooks = ["./joined-room-hook.ts", ...(process.env.COLD_TURN_LOG ? ["./cold-turn-hook.ts"] : [])].flatMap((name) => ["--import", new URL(name, import.meta.url).href]);
+  child = spawnHarness(process.execPath, [...hooks, entry], {
     stdio: ["ignore", "pipe", "pipe", "ipc"],
     env: { ...process.env, JOINED_ROOM_CTL: join(home, "door"), HOME: home, USERPROFILE: home, OMB_DATA_DIR: dir, OMB_USER_DATA: join(home, "user-data"), OMB_PORT: String(port),
       OMB_TERMINAL_URL: `http://127.0.0.1:${(bridge.address() as AddressInfo).port}`, OMB_TERMINAL_TOKEN: HOST_TOKEN },

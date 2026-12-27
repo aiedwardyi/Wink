@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
-import { closeShow, closeTab, paneTabs, showItem, showMap, showMedia, showTerminal, showTimeline, showWorkers, tabKey } from "@/lib/show-pane";
+import { closeShow, closeTab, paneTabs, showItem, showMap, showMedia, showTerminal, showTimeline, showWorkers, tabKey, takeTurn } from "@/lib/show-pane";
 import { closeVerifyWatch } from "@/lib/verify-watch";
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 import { SIDEBAR_COLLAPSED_KEY, SIDEBAR_WIDTH_KEY } from "@/lib/sidebar-preferences";
@@ -186,6 +186,19 @@ describe("right slot", () => {
     expect(toggle().getAttribute("aria-pressed")).toBe("false");
     await press();
     expect(watchPanel()).toBeTruthy();
+  });
+
+  it("ends a waiting tap's turn in the desktop app when Bot Details, the Inspector or another chat opens", async () => {
+    vi.stubGlobal("ogb", {});
+    await act(async () => root.render(createElement(App)));
+    await until(() => button("button[data-show-pane-button]"));
+    for (const goOn of [openDetails, openInspector, () => pick("b2")]) {
+      const here = takeTurn();
+      await wait(0);
+      expect(here()).toBe(true);
+      await goOn();
+      expect(here()).toBe(false);
+    }
   });
 
   it("the checker docks as the pane's Check tab, and Show keeps its file", async () => {

@@ -4,7 +4,7 @@ import { askEndLine, restartLine, type AskEnd, type AskWhy } from "../../shared/
 import { ownerSaidYesLine } from "../owner-search.ts";
 import { choseSilence, failedRow } from "../quiet-turn.ts";
 import { lineWords } from "../replies.ts";
-import { diesAtRestart } from "../../shared/room-routing.ts";
+import { diesAtRestart, fromMember } from "../../shared/room-routing.ts";
 import type { BotRecord, Message, Store } from "../store.ts";
 import { askById, askRequests, roomAskDeps, settleAsk, type HostedGroup, type RoomAsk } from "./asks.ts";
 import { botShares, hostBotAccess } from "./bot-sharing.ts";
@@ -14,11 +14,28 @@ import { commitBotLines, holdsRoomLine, writeRoomEntry } from "./mirror.ts";
 import { peopleOnlyRoom } from "./people-only.ts";
 import { alertHostMention, chainStopped } from "./send.ts";
 import { teamBot, teamBots } from "./team-bots.ts";
-import { roomTurnRoot } from "./turn-root.ts";
+import { aboutGuest, roomTurnRoot } from "./turn-root.ts";
+import { visitorsSince } from "./visitors.ts";
 
 export function hostedTurnRoot(roomId: string, entryId: string): string | undefined {
   const entry = roomEntry(roomId, entryId);
   return entry ? roomTurnRoot(entry, (id) => roomEntry(roomId, id)) : undefined;
+}
+
+/**
+ * Whether guests read what a turn says: one of its lines answers a guest's, or their link is open and no member typed
+ * the lines it answers. So a wake, a worker's report, a pressed card or another bot's line needs no mark of its own.
+ * A pressed answer is a member's line whose `typed` is "".
+ */
+export function guestsRead(roomId: string, guestLine: string | undefined, typedLines: readonly (string | undefined)[]): boolean {
+  const typed = (id?: string) => { const line = id && roomEntry(roomId, id); return Boolean(line && line.typed !== "" && fromMember(line.author)); };
+  return Boolean(guestLine) || (!(typedLines.length && typedLines.every(typed)) && visitorsSince(roomId) !== undefined);
+}
+
+/** The first of these lines that a member's reply to a guest began: guests read what answers it. */
+export function hostedGuestLine(roomId: string, lines: readonly (string | undefined)[]): string | undefined {
+  const find = (id: string) => roomEntry(roomId, id);
+  return lines.find((id) => id && aboutGuest(find(id), find));
 }
 
 /** Whether the bot answered this root, or for a bot's tag, answered it after the tag's line. */

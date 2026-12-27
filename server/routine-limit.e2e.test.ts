@@ -52,6 +52,7 @@ const messageSchema = z.object({
   role: z.string(),
   kind: z.string(),
   text: z.string().optional(),
+  turnStart: z.string().optional(),
   routineRun: z.object({ runId: z.string(), status: z.string(), error: z.string().optional() }).optional(),
   tool: z.object({
     name: z.string(),
@@ -345,6 +346,7 @@ it("continues a scheduled routine on the next Claude sign-in with one run record
     expect(rows.filter((row) => row.role === "user")).toHaveLength(0);
     expect(rows.filter((row) => row.text === "hello from fake claude")).toHaveLength(1);
     expect(rows.some((row) => row.tool?.usageWait?.account === "slot0@example.test")).toBe(true);
+    expect(rows.filter((row) => row.tool?.usageWait || row.text === "hello from fake claude").map((row) => row.turnStart)).toEqual(["alarm", "alarm"]);
 
     const firstPrompts = promptEntries(h.claude);
     const secondPrompts = promptEntries(h.profiles[0]!.home);

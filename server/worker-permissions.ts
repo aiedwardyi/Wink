@@ -3,7 +3,7 @@ import { setImmediate } from "node:timers/promises";
 import { parseWorkerLaunch, projectionSteps, workerRuns, WORKER_STATUS_LIMIT, type WorkerRun } from "../src/lib/worker-runs.ts";
 import { finishedWorker } from "../src/lib/worker-state.ts";
 import { parsePaneNote } from "../shared/pane-note.ts";
-import { activePathBack, launchPane, messageDatabase, missingIndexes, onMessageChange, openLaunchChats, readMessage, rowCursor, rowsVersion, rowToMessage, stepParent, storedHead, stretchesUp, workerReportFilter, workerTurnEndFilter } from "./message-db.ts";
+import { activePathBack, keyedRows, launchPane, messageDatabase, missingIndexes, onMessageChange, openLaunchChats, paneKey, readMessage, rowCursor, rowsVersion, rowToMessage, stepParent, storedHead, stretchesUp, workerReportFilter, workerTurnEndFilter } from "./message-db.ts";
 import type { Message } from "./store.ts";
 
 type PermissionHistory = { snapshot: Message[]; settled: ReadonlySet<string> };
@@ -32,6 +32,8 @@ const ANSWER_CHARS = 8_000_000;
 const ANSWER_EDITS = 64;
 const HISTORY_PAGE = 64;
 const JUMP_PAGE = 8;
+/** A paused walk's page: on a cold drive each row is a read of its own, and a page of 64 held the server 150 ms. */
+const PAUSED_PAGE = 8;
 const PROTECTED_CHARS = 32_000_000;
 const EXPENSIVE_STEPS = 2_048;
 let admissions = 0;
@@ -122,7 +124,7 @@ function keptOf(threadId: string, walking = false): Kept | undefined {
 }
 
 /** Reuse a descending page until a parent jumps above it or past its last row. A page after a jump starts small: the next jump may leave it at once. */
-function newestAt<T extends { position: number }>(read: (cursor: number, count: number) => T[]) {
+function newestAt<T extends { position: number }>(read: (cursor: number, count: number) => T[], most: number) {
   let page: T[] = [];
   let count = 0;
   let upper = -1;
@@ -132,7 +134,7 @@ function newestAt<T extends { position: number }>(read: (cursor: number, count: 
       while (index < page.length && page[index]!.position > cursor) index++;
     }
     if (cursor > upper || (index === page.length && page.length === count)) {
-      count = cursor > upper ? JUMP_PAGE : Math.min(count * 2, HISTORY_PAGE);
+      count = cursor > upper ? JUMP_PAGE : Math.min(count * 2, most);
       page = read(cursor, count);
       index = 0;
     }
@@ -142,7 +144,7 @@ function newestAt<T extends { position: number }>(read: (cursor: number, count: 
 }
 
 /** Follow branch jumps backwards, merging sparse worker steps and report candidates. Each stretch without an event yields nothing, so a walk can pause there. */
-function* workerHistory(threadId: string, leaf: string, mode: "permissions" | "reports" | "queued", sessionId?: string, missing?: (parentId: string) => void): Generator<Message | undefined, void> {
+function* workerHistory(threadId: string, leaf: string, mode: "permissions" | "reports" | "queued", sessionId?: string, missing?: (parentId: string) => void, most = HISTORY_PAGE): Generator<Message | undefined, void> {
   const db = messageDatabase();
   const unfilled = db.prepare("SELECT 1 FROM worker_steps_unfilled WHERE thread_id = ?").get(threadId);
   const step = db.prepare(
@@ -157,9 +159,9 @@ function* workerHistory(threadId: string, leaf: string, mode: "permissions" | "r
     `WHERE thread_id = ? AND rowid <= ? AND rowid > ? AND ${workerReportFilter} ORDER BY rowid DESC LIMIT ?`,
   );
   // SAFETY: Step positions are rowids. A missing parent's is NULL, and stepParent names it.
-  const stepAt = newestAt((cursor, count) => step.all(threadId, cursor, count) as Array<{ position: number; json: string | null; parentId: string | null; parent: number | null }>);
+  const stepAt = newestAt((cursor, count) => step.all(threadId, cursor, count) as Array<{ position: number; json: string | null; parentId: string | null; parent: number | null }>, most);
   // SAFETY: The report index selects stored notes with a session ID.
-  const reportAt = newestAt((cursor, count) => report.all(threadId, cursor, 0, count) as Array<{ position: number; id: string; json: string; session: string; owner: string | null; at: number }>);
+  const reportAt = newestAt((cursor, count) => report.all(threadId, cursor, 0, count) as Array<{ position: number; id: string; json: string; session: string; owner: string | null; at: number }>, most);
   const held = keptOf(threadId, true);
   const top = rowCursor(threadId, leaf);
   const stretchAt = (cursor: number): Stretch => {
@@ -258,19 +260,13 @@ function placesOnPath(threadId: string, leaf: string, places: readonly number[],
   return from && found.size < places.length ? placesOnPath(threadId, leaf, places, 0) : [...found].reverse();
 }
 
-/** The rows of the path up from `leaf` that belong to one pane, all its last run can depend on. `since`: when the pane opened, if known. */
-export function paneRows(threadId: string, leaf: string | null, sessionId: string, since?: number): Message[] {
+/** The rows of the path up from `leaf` that belong to one pane, all its last run can depend on. */
+export function paneRows(threadId: string, leaf: string | null, sessionId: string): Message[] {
   if (!leaf) return [];
   const db = messageDatabase();
   if (db.prepare("SELECT 1 FROM worker_steps_unfilled WHERE thread_id = ?").get(threadId)) return [...activePathBack(threadId, leaf) ?? []].reverse();
-  const pane = sessionId.slice(0, 8);
-  const rows = db.prepare(`SELECT position, json FROM worker_step_rows INDEXED BY worker_step_rows_pane WHERE thread_id = ? AND ${launchPane} = ? AND json IS NOT NULL ORDER BY position`).all(threadId, pane);
-  const opened = since === undefined ? 0 : db.prepare("SELECT MIN(rowid) AS position FROM messages INDEXED BY messages_thread_at WHERE thread_id = ? AND at >= ?").get(threadId, since)!.position;
-  const first = Math.min(Number(opened ?? Infinity), Number(rows[0]?.position ?? Infinity));
-  if (first === Infinity) return [];
-  const prefix = `[pane ${pane}]`;
-  const indexed = missingIndexes(db).some(({ name }) => name === "messages_note") ? "" : "INDEXED BY messages_note";
-  rows.push(...db.prepare(`SELECT rowid AS position, json FROM messages ${indexed} WHERE thread_id = ? AND kind = 'note' AND rowid >= ? AND substr(text, 1, ?) = ?`).all(threadId, first, prefix.length, prefix));
+  const rows = db.prepare(`SELECT position, json FROM worker_step_rows INDEXED BY worker_step_rows_pane WHERE thread_id = ? AND ${launchPane} = ? AND json IS NOT NULL`).all(threadId, sessionId.slice(0, 8));
+  rows.push(...keyedRows(threadId, paneKey(sessionId)));
   if (!rows.length) return [];
   const stored = new Map(rows.map((row) => [Number(row.position), String(row.json)]));
   return placesOnPath(threadId, leaf, [...stored.keys()]).map((place) => rowToMessage({ json: stored.get(place)! }));
@@ -372,7 +368,7 @@ function hasStatus(threadId: string) {
 }
 
 /** Read the history of one leaf, pausing after each stretch. */
-function* permissionSteps(threadId: string, leaf: string | null): Generator<undefined, PermissionHistory> {
+function* permissionSteps(threadId: string, leaf: string | null, most?: number): Generator<undefined, PermissionHistory> {
   const settled = new Set<string>();
   if (!leaf) return { snapshot: [], settled };
   const held = keptOf(threadId);
@@ -385,7 +381,7 @@ function* permissionSteps(threadId: string, leaf: string | null): Generator<unde
   if (!permissions && !hasStatus(threadId)) return { snapshot: open, settled };
   const events: Message[] = [];
   let missing: string | undefined;
-  for (const message of workerHistory(threadId, leaf, permissions ? "permissions" : "reports", undefined, (id) => { missing = id; })) {
+  for (const message of workerHistory(threadId, leaf, permissions ? "permissions" : "reports", undefined, (id) => { missing = id; }, most)) {
     yield;
     if (!message) continue;
     // Branch jumps can be ordinary messages. Only a scoped report can be
@@ -410,7 +406,7 @@ function permissionHistory(threadId: string, leaf: string | null): PermissionHis
 
 /** workerPermissions a few ms at a time: call it until it answers. A changed row needs a new job. */
 export function workerPermissionsJob(threadId: string, leaf: string | null): (deadline: number) => PermissionHistory | undefined {
-  const steps = permissionSteps(threadId, leaf);
+  const steps = permissionSteps(threadId, leaf, PAUSED_PAGE);
   return (deadline) => {
     do {
       const step = steps.next();
@@ -439,10 +435,13 @@ export function unreadWorkerPage(messages: Message[]): Message[] {
   return messages.map(row => row.workerPermission === "open" ? { ...row, workerPermissionSettled: true } : row);
 }
 
-/** The newest requests, as many as a page can hold. */
-export function newestRequests(threadId: string, limit: number): string[] {
-  // SAFETY: Row ids are TEXT.
-  const rows = messageDatabase().prepare("SELECT id FROM messages INDEXED BY messages_wait WHERE thread_id = ? AND kind = 'note' AND json_extract(json, '$.workerPermission') = 'open' ORDER BY rowid DESC LIMIT ?")
-    .all(threadId, limit) as Array<{ id: string }>;
-  return rows.map(row => row.id);
+/** The newest requests, as many as a page can hold, a few at a time. */
+export function* newestRequests(threadId: string, limit: number): Generator<string[]> {
+  const page = messageDatabase().prepare("SELECT rowid AS position, id FROM messages INDEXED BY messages_wait WHERE thread_id = ? AND kind = 'note' AND json_extract(json, '$.workerPermission') = 'open' AND rowid < ? ORDER BY rowid DESC LIMIT ?");
+  for (let before = Number.MAX_SAFE_INTEGER, left = limit; left > 0; left -= PAUSED_PAGE) {
+    const rows = page.all(threadId, before, Math.min(left, PAUSED_PAGE));
+    yield rows.map((row) => String(row.id));
+    if (rows.length < PAUSED_PAGE) return;
+    before = Number(rows.at(-1)!.position);
+  }
 }

@@ -36,6 +36,10 @@ export const askedOwnerLine = (owner: string) =>
 export const chainShutLine = (owner: string) =>
   `Nothing was searched: another member's bot passed this on to you, so your 1:1 with ${owner} stays closed here. Do the rest of the task. If you needed it, say in one line that you can't look there for another member's bot.`;
 
+/** The same on a turn guests read: a guest's words may ask for what is in there. */
+export const guestShutLine = (owner: string) =>
+  `Nothing was searched: people outside the team read this answer, so your 1:1 with ${owner} stays closed here. Do the rest of the task. If you needed it, say in one line that you can't look there for an answer guests read.`;
+
 /** Ends the prompt of the turn the owner's yes started: the group still shows that the bot had to ask. */
 export const ownerSaidYesLine = (owner: string) => `(${owner} said yes: look in your 1:1 with search_my_chats now, and answer.)`;
 

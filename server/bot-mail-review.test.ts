@@ -6,7 +6,7 @@ import { CommsCallers } from "./comms-caller.ts";
 import { _resetCommsRoots, rootForStart } from "./comms-root.ts";
 import { DATA_DIR } from "./config.ts";
 import { paneNotesForTurn, prepareModelContext, repairModelContext, repairTarget } from "./context-compaction.ts";
-import { _resetPending, discardDelegations, discardOrphanedDelegations, drainWaitingOn, findDelegationReceipt, finishDelegatedTurn, queueDelegation, recordDelegationReceipt, updateReceipt } from "./delegations.ts";
+import { _resetPending, discardDelegations, discardOrphanedDelegations, drainWaitingOn, findDelegationReceipt, finishDelegatedTurn, queueDelegation, recordDelegationReceipt, settleOrphans, updateReceipt } from "./delegations.ts";
 import { createInternalRoutes } from "./internal-routes.ts";
 import { recoverHandedMail } from "./mail-index.ts";
 import { closeMessageDb, messageDatabase, onMessageChange, readMessage, withMessageTransaction } from "./message-db.ts";
@@ -181,11 +181,12 @@ it("replaces a synced task's stale unread index", () => {
   expect(store.taskByThread(from.id, from.threadId)?.mailUnread ?? []).toEqual([]);
 });
 
-it("repairs handovers without loading transcripts that have no handed mail", () => {
+it("repairs handovers without loading transcripts that have no handed mail", async () => {
   store.createTask(from.id, "archived", false);
   store.createGroup("Room", [from.id, target.id]);
   const messagesFor = vi.spyOn(store, "messagesFor");
   discardOrphanedDelegations(bus());
+  await settleOrphans(bus(), async () => {});
   recoverHandedMail(store, bootRowsNow().handed);
   expect(messagesFor).not.toHaveBeenCalled();
 });

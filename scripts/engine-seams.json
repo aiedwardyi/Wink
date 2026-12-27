@@ -104,8 +104,8 @@
   {
     "path": "server/permission-proxy.ts",
     "reads": "Claude permission-prompt-tool MCP requests on stdin",
-    "status": "pending",
-    "tests": []
+    "status": "covered",
+    "tests": ["server/permission-proxy.test.ts"]
   },
   {
     "path": "server/drivers/agents-proxy.ts",

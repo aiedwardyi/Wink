@@ -540,6 +540,7 @@ for (const landed of [true, false]) {
     pc.post = lost;
     await view.send("first");
     const [earlier] = pc.posts;
+    if (landed) pc.messages.push(saved(earlier!));
     pc.lookup = undefined;
     await view.drop();
     await view.send("second");
@@ -547,7 +548,7 @@ for (const landed of [true, false]) {
     pc.post = async (post) => receipt(post);
     await view.back();
     expect(pc.order).toEqual([]);
-    await view.act(async () => lookup.resolve(Response.json({ messages: landed ? [saved(earlier!)] : [] })));
+    await view.act(async () => lookup.resolve(Response.json({ messages: pc.messages })));
     await view.settle();
     expect(pc.order).toEqual(landed ? ["send second"] : ["send first", "send second"]);
     expect(view.box.value).toBe("");

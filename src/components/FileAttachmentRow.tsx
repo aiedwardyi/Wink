@@ -3,36 +3,31 @@ import { File as FileIcon } from "lucide-react";
 
 import { showKind, linkedFileSrc } from "@/lib/chat-media";
 import { cn } from "@/lib/cn";
-import { attachmentBasename, attachmentImageUrl, formatSize, type AttachedFile } from "@/lib/composer-attachments";
+import { formatSize, savedPictureUrl, type AttachedFile } from "@/lib/composer-attachments";
 import { useI18n } from "@/lib/i18n";
 import { useThumb } from "@/lib/media-thumbs";
 import { openFile, fileOpen } from "@/lib/open-file";
+import { usePictureRetry } from "@/lib/use-picture-retry";
 import { usePresence } from "@/lib/use-presence";
 import { AttachmentPreviewDialog, type PreviewImage } from "./AttachmentPreview";
 import { useMediaViewer } from "./MediaViewerProvider";
 
-// the attachment store names every saved picture this way, and its dot folder is never a linked file
-const STORED = /^[0-9a-f-]{36}\.(png|jpg|gif|webp)$/;
-
 function pictureSrc(file: AttachedFile, threadId?: string): string | null {
-  const preview = file.preview && attachmentImageUrl(file.preview);
-  if (preview) return preview;
-  if (STORED.test(attachmentBasename(file.path))) return attachmentImageUrl(file.path);
-  return threadId && showKind(file.path) === "image" ? linkedFileSrc(threadId, file.path) : null;
+  return savedPictureUrl(file) ?? (threadId && showKind(file.path) === "image" ? linkedFileSrc(threadId, file.path) : null);
 }
 
 /** A picture shows a thumbnail that opens the viewer; a PC without the file shows the plain row. `drawing` is a room's copy of one. */
 export function FileAttachmentRow({ file, threadId, drawing }: { file: AttachedFile; threadId?: string; drawing?: string }) {
   const { t } = useI18n();
   const src = drawing ?? pictureSrc(file, threadId);
-  const [broken, setBroken] = useState<string | null>(null);
-  const picture = src && broken !== src ? src : null;
+  const retry = usePictureRetry(src ?? "");
+  const picture = src && !retry.failed ? retry.src : null;
   const size = file.size === undefined ? "" : formatSize(file.size);
   const label = size ? t("chat.fileRow", { name: file.name, size }) : file.name;
   const row = (
     <>
       {picture ? (
-        <Thumb src={picture} name={file.name} onError={() => setBroken(picture)} />
+        <Thumb src={picture} name={file.name} onError={retry.onError} />
       ) : (
         <FileIcon size={14} aria-hidden="true" className="shrink-0 text-ink-secondary" />
       )}

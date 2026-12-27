@@ -102,7 +102,7 @@ describe("terminal snapshot relay", () => {
     }) as typeof fetch;
     await expect(terminalSnapshotResponse(ACCESS, "bot-1", undefined, fetchImpl)).resolves.toEqual({
       status: 200,
-      body: { screenText: "$ ls", screenRuns: [[{ t: "$", fg: 2 }, { t: " ls" }]], recentText: "done", sessionId: "s1", generation: 2, cwd: "C:\work", exited: false },
+      body: { screenText: "$ ls", screenRuns: [[{ t: "$", fg: 2 }, { t: " ls" }]], recentText: "done", sessionId: "s1", generation: 2, modes: [1], cwd: "C:\work", exited: false },
     });
     expect(calls).toEqual([
       { url: "http://127.0.0.1:52150/v1/bots/bot-1/terminal", auth: `Bearer ${terminalReadGrant(ACCESS.token, "bot-1")}` },
@@ -311,46 +311,29 @@ describe("terminal send relay", () => {
     });
   });
 
-  it("writes a line and its Enter as two bridge writes, and stops at a failed one", async () => {
+  it("asks for a line and its Enter in one request, and still refuses a raw ESC in a paste", async () => {
     const bodies: unknown[] = [];
-    const fetchImpl = (async (_url: string | URL | Request, init?: RequestInit) => {
-      bodies.push(JSON.parse(String(init?.body)));
-      return Response.json({ screenText: `$ ${bodies.length}` });
-    }) as typeof fetch;
-    await expect(terminalSendResponse(ACCESS, "bot-1", { ...input, text: "yes\n" }, fetchImpl)).resolves.toEqual({ status: 200, body: { screenText: "$ 2" } });
-    expect(bodies).toEqual([{ sessionId: "s1", generation: 2, text: "yes" }, { sessionId: "s1", generation: 2, text: "\n" }]);
-    let calls = 0;
-    const stale = (async () => { calls += 1; return Response.json({ error: "Terminal session is stale" }, { status: 409 }); }) as typeof fetch;
-    await expect(terminalSendResponse(ACCESS, "bot-1", { ...input, text: "yes\n" }, stale)).resolves.toMatchObject({ status: 409 });
-    expect(calls).toBe(1);
-  });
-
-  it("finishes one send's line and Enter before the next send to that pane writes", async () => {
-    const bodies: string[] = [];
-    const fetchImpl = (async (_url: string | URL | Request, init?: RequestInit) => {
-      bodies.push(JSON.parse(String(init?.body)).text);
-      await new Promise((resolve) => setTimeout(resolve, 5));
-      return Response.json({ screenText: "$" });
-    }) as typeof fetch;
-    await Promise.all([
-      terminalSendResponse(ACCESS, "bot-1", { ...input, text: "echo A\n" }, fetchImpl),
-      terminalSendResponse(ACCESS, "bot-1", { ...input, text: "echo B\n" }, fetchImpl),
-    ]);
-    expect(bodies).toEqual(["echo A", "\n", "echo B", "\n"]);
-  });
-
-  it("frames a validated multi-line paste and still refuses a raw ESC in it", async () => {
-    const bodies: unknown[] = [];
-    const fetchImpl = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const fetchImpl: typeof fetch = async (_url, init) => {
       bodies.push(JSON.parse(String(init?.body)));
       return Response.json({ screenText: "$" });
-    }) as typeof fetch;
+    };
+    await expect(terminalSendResponse(ACCESS, "bot-1", { ...input, text: "yes\n" }, fetchImpl)).resolves.toEqual({ status: 200, body: { screenText: "$" } });
     await expect(terminalSendResponse(ACCESS, "bot-1", { ...input, text: "first\nsecond", paste: true }, fetchImpl)).resolves.toMatchObject({ status: 200 });
-    expect(bodies).toEqual([{ sessionId: "s1", generation: 2, text: "\x1b[200~first\nsecond\x1b[201~" }, { sessionId: "s1", generation: 2, text: "\n" }]);
+    expect(bodies).toEqual([{ sessionId: "s1", generation: 2, text: "yes", enter: true }, { sessionId: "s1", generation: 2, text: "first\nsecond", paste: true, enter: true }]);
     await expect(terminalSendResponse(ACCESS, "bot-1", { ...input, text: "first\x1b[201~\nsecond", paste: true }, mustNotFetch)).resolves.toEqual({
       status: 400,
       body: { error: "control characters are not allowed" },
     });
+  });
+
+  it.each([
+    ["a question opened", { status: 409 }, { error: "A question opened in the terminal first" }, { status: 409, body: { error: "A question opened in the terminal first" } }],
+    ["the screen does not show it", { status: 200 }, { screenText: "> yes", undrawn: true }, { status: 504, body: { error: "Enter was pressed, the screen does not show yet that the program took the line" } }],
+  ])("does not answer sent when %s", async (_name, init, answer, expected) => {
+    let asked = 0;
+    const fetchImpl: typeof fetch = async () => { asked += 1; return Response.json(answer, init); };
+    await expect(terminalSendResponse(ACCESS, "bot-1", { ...input, text: "yes\n" }, fetchImpl)).resolves.toEqual(expected);
+    expect(asked).toBe(1);
   });
 
   it.each([
@@ -381,7 +364,7 @@ describe("terminal send relay", () => {
     }) as typeof fetch;
     await expect(terminalSendResponse(ACCESS, "bot-1", { ...input, text: "ls", extra: true }, fetchImpl)).resolves.toEqual({
       status: 200,
-      body: { sessionId: "s1", generation: 2, screenText: "$ ls", screenRuns: [[{ t: "$ ls" }]], panes: [] },
+      body: { sessionId: "s1", generation: 2, screenText: "$ ls", screenRuns: [[{ t: "$ ls" }]], modes: [1], panes: [] },
     });
     expect(calls).toEqual([{
       url: "http://127.0.0.1:52150/v1/bots/bot-1/terminal/send",
@@ -409,7 +392,8 @@ describe("terminal send relay", () => {
     const route = server.slice(server.indexOf("/terminal\\/send$/);"), server.indexOf("/terminal\\/send$/);") + 400);
     expect(route).toContain('method === "POST"');
     expect(route).toContain('json(res, 404, { error: "no such bot" })');
-    expect(route).toContain("terminalSendResponse(terminalBridgeAccess, bot.id, await readBody(req))");
+    expect(route).toContain('res.once("close", () => stop.abort())');
+    expect(route).toContain("terminalSendResponse(terminalBridgeAccess, bot.id, await readBody(req), undefined, stop.signal)");
     expect(cookieOpens("/api/bots/bot-1/terminal/send")).toBe(true);
   });
 });
@@ -480,7 +464,7 @@ describe("finished panes reminder", () => {
   it("rides a bot's own and group turns once, asked for before the turn's other setup", () => {
     for (const [from, to, sent] of [
       ["async function startClaimedTurn(", "async function runClaimedGroupMemberTurn(", "...(finishedNotice ? [finishedNotice] : [])"],
-      ["async function runClaimedGroupMemberTurn(", "\n}\n", "topics, atWork, restNote?.text, text, finishedNotice, roomPauseNotice()"],
+      ["async function runClaimedGroupMemberTurn(", "\n}\n", "topics, atWork, restNote?.text, text, guests.quote, guests.here, finishedNotice, roomPauseNotice()"],
     ] as const) {
       const start = server.indexOf(from);
       const turn = server.slice(start, server.replaceAll("\r", "").length === server.length ? server.indexOf(to, start) : server.indexOf(to.replaceAll("\n", "\r\n"), start));

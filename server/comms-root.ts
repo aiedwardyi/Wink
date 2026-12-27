@@ -54,6 +54,14 @@ export function rootForStart(threadId: string, start: RootStart, botId?: string)
   return rootId;
 }
 
+/** The line or fire behind a turn, else behind the chat's newest one; its steers, follow-ups and account moves included. */
+export function startOf(threadId: string, turnId?: string): Extract<RootStart, { kind: "human" | "scheduled" }> | undefined {
+  const rootId = turnId ? turnRegistry.get(turnId)?.rootId : threads.get(threadId);
+  const key = [...messages].find(([, id]) => id === rootId)?.[0];
+  if (!key) return undefined;
+  return key.startsWith("fire:") ? { kind: "scheduled", fireKey: key.slice(5) } : { kind: "human", messageKey: key };
+}
+
 /** `taker`: the group bot whose running turn took the line, and where that turn runs. */
 export function adoptHumanRoot(threadId: string, messageKey: string, taker?: { botId: string; slot: string }): string {
   const rootId = rootForStart(threadId, { kind: "human", messageKey }, taker?.botId)!;

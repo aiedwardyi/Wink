@@ -106,7 +106,7 @@ async function lastRepair(events?: Store) {
   const busy = () => state.busy;
   const repair = createSummaryRepair({
     store, busy, userName: () => "User",
-    instanceFor: async () => ({ driverKind: "codex", generateText }),
+    instanceFor: async () => ({ driverKind: "codex", generateText, contextWindow: WINDOW }),
     taskRecordText: () => state.record,
     onResolved: (botId, threadId) => build.repairResolved(botId, threadId),
   });
@@ -927,7 +927,7 @@ describe("summary build after settle", () => {
     const instance = { driverKind: "codex", generateText, textModel: "gpt-6.3-astra", textTimeoutMs: 90_000 };
     const repair = createSummaryRepair({
       store,
-      instanceFor: async () => instance,
+      instanceFor: async () => ({ ...instance, contextWindow: WINDOW }),
       busy: () => false,
       taskRecordText: () => "Goal: build",
       onResolved: (botId, threadId) => build.repairResolved(botId, threadId),
@@ -998,7 +998,7 @@ describe("summary build after settle", () => {
     const { threads, appended, build, store, sendPrepares } = setup(generateText);
     const repair = createSummaryRepair({
       store,
-      instanceFor: async () => ({ driverKind: "claude", generateText, textModel: "claude-haiku-5-5", textTimeoutMs: 90_000 }),
+      instanceFor: async () => ({ driverKind: "claude", generateText, textModel: "claude-haiku-5-5", textTimeoutMs: 90_000, contextWindow: WINDOW }),
       busy: () => false,
       taskRecordText: () => "Goal: build",
       onResolved: (botId, threadId) => build.repairResolved(botId, threadId),

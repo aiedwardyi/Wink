@@ -1,24 +1,28 @@
+import { readTooLongLine, saysTooLong } from "./too-long.ts";
+
 export type ChatError =
   | { kind: "quiet"; site: "chatRace" | "chatQueue" }
   | { kind: "keep"; raw: string }
-  | { kind: "known"; key: "errors.stopped" | "errors.model" | "errors.apps" | "errors.engine" | "errors.sendTaskChanged" | "errors.stopTaskChanged" | "chat.busyGaveUp" | "errors.signedOut" | "errors.cliMissing" | "errors.signInUnconfirmed" | "errors.engineStopped" | "errors.signInChanged" | "errors.hookDenied" | "errors.codexPromo" | "errors.groupBusy" | "errors.groupWorking" | "errors.groupNoBots" | "errors.geminiKeyRejected" | "chat.keepGoingPaused" | "chat.keepGoingWaiting" | ChatNoticeKey; vars?: Record<string, string | number>; raw?: string; card?: ChatCard; driverKind?: string; link?: string }
+  | { kind: "known"; key: "errors.stopped" | "errors.model" | "errors.apps" | "errors.engine" | "errors.sendTaskChanged" | "errors.stopTaskChanged" | "chat.busyGaveUp" | "errors.signedOut" | "errors.cliMissing" | "errors.signInUnconfirmed" | "errors.engineStopped" | "errors.signInChanged" | "errors.hookDenied" | "errors.codexPromo" | "errors.groupBusy" | "errors.groupWorking" | "errors.groupNoBots" | "errors.geminiKeyRejected" | "chat.keepGoingPaused" | "chat.keepGoingWaiting" | ChatNoticeKey; vars?: Record<string, string | number>; raw?: string; card?: ChatCard; driverKind?: string; link?: string; linkKey?: "engines.openLink" | "usage.desk.verify" }
   | { kind: "unknown"; raw: string };
 
-type ChatNoticeKey = "chatNotice.planBilling" | "chatNotice.syncConflict" | "chatNotice.claudeBusy" | "chatNotice.historyGap" | "chatNotice.geminiUnreadable" | "chatNotice.cutOff"
+type ChatNoticeKey = "chatNotice.planBilling" | "chatNotice.claudeBusy" | "chatNotice.historyGap" | "chatNotice.geminiUnreadable" | "chatNotice.cutOff"
   | "chatNotice.closedBeforeMessage" | "chatNotice.signedOut" | "chatNotice.commandTooLong" | "chatNotice.overloaded" | "chatNotice.connectionDropped" | "chatNotice.signedOutSettings"
-  | "chatNotice.wsl" | "chatNotice.accountSignIn" | "chatNotice.geminiTooLarge" | "chatNotice.closedEarly" | "chatNotice.codexPlus";
+  | "chatNotice.wsl" | "chatNotice.accountSignIn" | "chatNotice.geminiTooLarge" | "chatNotice.tooLarge" | "chatNotice.chatTooLong" | "chatNotice.closedEarly" | "chatNotice.codexPlus"
+  | "chatNotice.accountRefused" | "chatNotice.serviceOff" | "chatNotice.timedOut" | "chatNotice.refused";
 
 /** How the chat draws a known row: notice (info mark, no Retry), line (plain activity line), final (no Retry), setup (also the words on the setup card), engine (the AI app's guide card). Unset: the error card with Retry. */
 type ChatCard = "notice" | "line" | "final" | "setup" | "engine";
 
+const firstLink = (reason: string) => /https:\/\/[^\s)]+?(?=[.,;]?(?:\s|\)|$))/.exec(reason)?.[0];
+
 function chatNotice(reason: string): ChatError | null {
-  if (reason.startsWith("This chat also changed on another PC.")) return { kind: "known", key: "chatNotice.syncConflict", card: "notice" };
   if (reason.startsWith("Canonical event history is incomplete:")) return { kind: "known", key: "chatNotice.historyGap", raw: reason, card: "notice" };
   if (/^(?:Agentic Mode paused: two tries made no progress|Keep going paused: two tries in a row made no progress on the approved steps)$/.test(reason)) return { kind: "known", key: "chat.keepGoingPaused", card: "line" };
   const need = /^Agentic Mode needs your help before it can keep going: ([\s\S]+)$/.exec(reason)?.[1];
   if (need) return { kind: "known", key: "chat.keepGoingWaiting", vars: { need }, card: "line" };
   if (reason.startsWith("Claude Code can't use your Claude subscription")) {
-    return { kind: "known", key: "chatNotice.planBilling", raw: reason, card: "final", link: /https:\/\/[^\s)]+?(?=[.,;]?(?:\s|\)|$))/.exec(reason)?.[0] };
+    return { kind: "known", key: "chatNotice.planBilling", raw: reason, card: "final", link: firstLink(reason) };
   }
   if (reason.startsWith("To use Codex with your ChatGPT plan, upgrade to Plus")) return { kind: "known", key: "chatNotice.codexPlus", card: "engine", driverKind: "codex" };
   const signedOut = /^(Claude|Codex|Gemini|Grok|Muse) is not signed in\.?$/.exec(reason)?.[1] ?? (/^Not logged in\b.*\/login\b/.test(reason) ? "Claude" : undefined);
@@ -28,6 +32,12 @@ function chatNotice(reason: string): ChatError | null {
   if (reason.startsWith("Grok runs in WSL.")) return { kind: "known", key: "chatNotice.wsl", card: "setup" };
   if (/^Sign in to this Claude account before (?:starting a turn|using helpers)$/.test(reason)) return { kind: "known", key: "chatNotice.accountSignIn", card: "setup" };
   if (reason === "This Gemini prompt is too large for a read-only turn that cannot read files.") return { kind: "known", key: "chatNotice.geminiTooLarge", card: "final" };
+  const tooMuch = readTooLongLine(reason);
+  if (tooMuch?.what === "message") return { kind: "known", key: "chatNotice.tooLarge", vars: { model: tooMuch.model }, card: "final" };
+  if (tooMuch?.what === "chat") return { kind: "known", key: "chatNotice.chatTooLong", vars: { model: tooMuch.model } };
+  if (tooMuch) return { kind: "known", key: "errors.engine" };
+  // an engine's own words about size, in rows from before Wink cut its text down by itself
+  if (saysTooLong(reason)) return { kind: "known", key: "errors.engine" };
   if (/^spawn failed: command line too long for Windows\b/.test(reason)) return { kind: "known", key: "chatNotice.commandTooLong", raw: reason, card: "final" };
   if (/^failed to write Antigravity prompt to stdin\b/.test(reason)) return { kind: "known", key: "chatNotice.closedBeforeMessage", raw: reason };
   if (/^claude exited (?:-?\d+|null) before result\b/.test(reason)) return { kind: "known", key: "chatNotice.closedEarly", raw: reason };
@@ -35,6 +45,12 @@ function chatNotice(reason: string): ChatError | null {
   if (/\bCorrupted thought signature\b/.test(reason)) return { kind: "known", key: "chatNotice.geminiUnreadable", raw: reason };
   if (reason.startsWith("[ede_diagnostic]")) return { kind: "known", key: "chatNotice.cutOff", raw: reason };
   return null;
+}
+
+/** Google turned down the account a reply ran on. Its line names a project and an address, so only Details and the button carry them. */
+function accountNotice(reason: string): ChatError {
+  const off = /\bhas not been used in project\b|\bAPI\b.*\bdisabled\b/i.test(reason);
+  return { kind: "known", key: off ? "chatNotice.serviceOff" : "chatNotice.accountRefused", raw: reason, link: firstLink(reason), linkKey: /\bverif/i.test(reason) ? "usage.desk.verify" : "engines.openLink" };
 }
 
 /** Busy or dropped after the drivers' own retries; checked last so a known line keeps its own words. */
@@ -46,10 +62,18 @@ function lateNotice(reason: string): ChatError | null {
   return null;
 }
 
-export function classifyChatError(line: string): ChatError {
+/** What a connection code in Details means, when the card above it says only that the reply didn't finish. */
+export function connectionNotice(raw: string): ChatNoticeKey | null {
+  if (/\b(?:ETIMEDOUT|request timed out)\b/i.test(raw)) return "chatNotice.timedOut";
+  if (/\b(?:ECONNREFUSED|connection refused)\b/i.test(raw)) return "chatNotice.refused";
+  return null;
+}
+
+export function classifyChatError(line: string, accountRefused = false): ChatError {
   const raw = line.replace(/^error:\s*/, "");
   const queued = /^queued (?:message|room turn) could not start\s*[-\u2014]\s*/.test(raw);
   const reason = raw.replace(/^queued (?:message|room turn) could not start\s*[-\u2014]\s*/, "");
+  if (accountRefused) return accountNotice(reason);
   if (reason.includes("codex_byok_restricted_by_api_credit_promo") || reason === "This OpenAI key's org is on API credit, which Codex can't use. Pick another Codex account.") return { kind: "known", key: "errors.codexPromo" };
   if (/^the (?:bot|channel) switched tasks before it could receive the message$/i.test(reason)) return { kind: "known", key: "errors.sendTaskChanged" };
   if (/^the (?:bot|channel) switched tasks before it could be interrupted$/i.test(reason)) return { kind: "known", key: "errors.stopTaskChanged" };

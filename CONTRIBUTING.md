@@ -31,7 +31,7 @@ pnpm package:win      # installer in release/
 
 [CI](.github/workflows/ci.yml) runs these checks after `pnpm install --frozen-lockfile` on Windows.
 
-- **Types and source checks** run `pnpm typecheck`, `pnpm check:glyphs`, `pnpm check:ko-keys`, `pnpm check:fixture-dates`, `pnpm check:test-sleeps`, `pnpm check:gemini-links`, `node scripts/check-test-profile-paths.mjs`, `pnpm check:ui-kit` and `pnpm check:dead-code`.
+- **Types and source checks** run `pnpm typecheck`, `pnpm check:glyphs`, `pnpm check:ko-keys`, `pnpm check:fixture-dates`, `pnpm check:test-sleeps`, `pnpm check:whole-chat`, `pnpm check:gemini-links`, `node scripts/check-test-profile-paths.mjs`, `pnpm check:ui-kit` and `pnpm check:dead-code`.
 - **Build and desktop checks** run `pnpm build`, `pnpm check:electron`, `node scripts/check-skin-contrast.mjs`, `node scripts/check-skin-clipping.mjs` and `pnpm broker:test`.
 - **Pull requests** also run `node scripts/check-real-fixtures.mjs "$env:PR_BASE_SHA"`.
 - **Node tests** run `pnpm test:updater`, `pnpm test:desktop-viewer`, `pnpm test:package-link`, `pnpm test:open-file`, `pnpm test:server-boot-probe`, `pnpm test:packaged-server`, `pnpm test:terminal` and `pnpm test:model-watch`.

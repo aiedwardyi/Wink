@@ -537,7 +537,9 @@ for (const engine of ["claude", "codex"]) for (const restarted of [false, true])
     assert.deepEqual([...f.runs.restarted().values()].flat(), []);
     assert.throws(() => f.host.readBot("bot", { sessionId: one.id }), (error) => error.reopens === true && /terminal_send a line/.test(error.message));
     assert.deepEqual(await f.host.closeForBot("bot", one.id), { alreadyClosed: true });
-    const opened = await f.host.sendBot("bot", { sessionId: one.id, generation: one.generation, text: "And the\ndocs?\r" });
+    await assert.rejects(async () => f.host.sendBot("bot", { sessionId: one.id, generation: one.generation, text: "docs?", enter: false }), /terminal_send a line/);
+    const line = restarted ? { text: "And the\ndocs?", enter: true } : { text: "And the\ndocs?\r" };
+    const opened = await f.host.sendBot("bot", { sessionId: one.id, generation: one.generation, ...line });
     const { resume } = f.launches.at(-1);
     assert.deepEqual([resume.engine, resume.nativeId, resume.asked], [engine, one.hook.session_id, "And the docs?"]);
     assert.notEqual(opened.sessionId, one.id);

@@ -8,13 +8,14 @@ import { EVENTS_DIR, NATIVE_DIR } from "./config.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
 import type { ProviderInstance } from "./contracts.ts";
 import { json, readBody } from "./http-helpers.ts";
-import { canChangeRoomCwd, repinRoomCwd } from "./room-cwd.ts";
+import { repinRoomCwd } from "./room-cwd.ts";
+import { withoutTaker } from "./line-taker.ts";
 import { laneKey } from "./room-lane.ts";
 import { steerRoomSend } from "./room-steer.ts";
 import { removeRotatingLog } from "./rotating-log.ts";
 import { askById, askedBy, finishEnd, roomAsks, stopRoomAsks, type HostedGroup } from "./rooms/asks.ts";
 import { unshareLeft } from "./rooms/bot-sharing.ts";
-import { createRoom, noticeText, roomEntry, roomPeople } from "./rooms/db.ts";
+import { createRoom, pinnedText, roomEntry, roomPeople } from "./rooms/db.ts";
 import { roomBotsRefusal } from "./rooms/guards.ts";
 import { groupPictureRoom } from "../shared/group-picture.ts";
 import type { QuestionReply } from "./rooms/door.ts";
@@ -215,9 +216,8 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
   const channelTaskBlocked = (group: GroupRecord) =>
     groupIsWorking(group) ||
     store.groupTasks(group.id).some((task) =>
-      store.messagesFor(task.threadId).some(
+      store.optionRows(task.threadId).some(
         (message) =>
-          message.kind === "options" &&
           message.card?.requestId &&
           !message.card.answered &&
           !message.card.dismissed,
@@ -448,9 +448,6 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       }
       if (body.cwd !== undefined) {
         if (existing.dm) return json(res, 400, { error: "direct-message channels cannot have a working folder" });
-        if (!canChangeRoomCwd(existing.pinnedCwd)) {
-          return json(res, 409, { error: "the room's working folder is fixed after its first turn" });
-        }
         const checked = validateBotCwd(body.cwd);
         if (!checked.ok) return json(res, 400, { error: checked.error, code: checked.code });
         patch.cwd = checked.cwd ?? undefined;
@@ -465,7 +462,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
         if (!existing.hosted) return json(res, 400, { error: "not a team room" });
         const entry = typeof body.notice === "string" && /^[\w-]{1,64}$/.test(body.notice) ? roomEntry(existing.hosted.roomId, body.notice) : null;
         if (body.notice !== null && !entry) return json(res, 400, { error: "notice must be a room line id" });
-        patch.notice = entry ? { entryId: entry.id, by: "host", at: Date.now(), text: noticeText(entry.text) } : undefined;
+        patch.notice = entry ? { entryId: entry.id, by: "host", at: Date.now(), text: pinnedText(entry) } : undefined;
       }
       // one pinned message per room; null/"" clears. The id is not
       // validated against the transcript here - a pin whose message was
@@ -542,7 +539,6 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
         return { status: 409, body: { error: "the channel switched tasks before it could receive the message" } };
       }
       const sendId = parseSendId(body.sendId);
-      const pasted = parsePasted(body.pasted, text);
       const attached = Array.isArray(body.attached) ? body.attached.filter((file: Partial<BoxFile> | null): file is BoxFile => typeof file?.path === "string" && typeof file.name === "string") : undefined;
       // an answer in the person's own words, to the question their screen showed
       const worded = body.cardId === undefined && !body.replyToId && typeof body.questionId === "string" && body.questionId !== "";
@@ -568,6 +564,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       const unsure = typed && !quoted && body.sentAfterId !== undefined && pickedList(before.slice(0, before.indexOf(typed)), text, false);
       const offered = tap ? (quoted?.role === "bot" && offersChoice(quoted.text, text) ? quoted : undefined) : unsure ? undefined : typed;
       const tapped = tap && offered;
+      const pasted = parsePasted(body.pasted, text, Boolean(tapped || (cardId && !worded)));
       if (!tapped && !worded && (body.cardId !== undefined || body.answered !== undefined) &&
           (!cardId || answered === undefined || body.replyToId || (text !== answered && choice !== answered))) {
         return { status: 400, body: { error: "send a question card and one of its choices together" } };
@@ -599,7 +596,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
               throw Object.assign(new Error("sendId already belongs to another message"), { status: 409 });
             }
             if (accepted.kind === "match") {
-              return { ok: true as const, threadId, message: accepted.message, idle: idle() };
+              return { ok: true as const, threadId, message: withoutTaker(accepted.message), idle: idle() };
             }
           }
           await deps.syncSettled?.(threadId);
@@ -660,7 +657,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
           if (steered && ownerOrder !== undefined && taker) {
             deps.onOwnerSteer?.(taker.botId, current, threadId, text, ownerOrder, steered.id, taker.slot);
           }
-          let message = steered;
+          let message = steered && withoutTaker(steered);
           if (!message) {
             const ready = canSteer ? activeGroup() : current;
             // A typed answer uses the open asker as its fallback. A choice always goes to its own asker.

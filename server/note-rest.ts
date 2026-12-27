@@ -41,7 +41,7 @@ const RULE_WORDS = /\b(?:never|always|must|rules?|don['’]?t|do not|shouldn['�
 const DECLINED = /^(?:[-*+]\s+)?(?:no|leave|skip|drop it)\b/i;
 const EXCLUDES = /\b(?:not|no|nor|none|nothing|nobody|without)\b|없이|말고|빼고|제외/i;
 const POINTER = /\w\.md\b/i;
-const HABIT = /\b(?:(?:every|each) (?:\d+ |other )?(?:minutes?|hours?|days?|nights?|mornings?|evenings?|weeks?|weekdays?|months?|(?:mon|tues|wednes|thurs|fri|satur|sun)days?)|(?:mon|tues|wednes|thurs|fri|satur|sun)days|hourly|daily|nightly|weekly|monthly|whenever|by default|from now on|without asking)\b|매일|매주|매달|매시간|마다|자동으로|알아서|묻지\s*말고/i;
+const HABIT = /\b(?:every|each|(?:mon|tues|wednes|thurs|fri|satur|sun)days|hourly|daily|nightly|weekly|monthly|whenever|by default|from now on|without asking)\b|매일|매주|매달|매시간|마다|모든|앞으로|언제나|기본으로|(?<![가-힣])늘(?![가-힣])|자동으로|알아서|묻지\s*말고/i;
 const TALK = /\b(?:repl(?:y|ies)|answers?|tone|phrases?|sentences?|bullets?|em[- ]dash(?:es)?|(?:plain|simple|small) words|concise|terse|short|brief|preamble|takeaway|emojis?|formal|polite|speaks?|talks?|voice|in (?:english|korean))\b|말투|존댓말|반말|답변|대답|짧게|문장|영어로|한국어로/i;
 const CONDITION = /\b(?:if|when|unless|until|except|only (?:after|for|with)|but not)\b|^(?:[-*+]\s+)?(?:before|after|once)\b|[하되으이라다우오가나]면[\s,]|때[는만에]?[\s,]|[가-힣]\s?시(?:에|에는)?[\s,]/i;
 // "When does it run?" asks for a time, it sets no condition
@@ -64,9 +64,9 @@ export function heldParts(entry: PickEntry, lines: ReadonlySet<string>, marks: R
     const told = marks.has(toldMark(version));
     if (!shown && !told) continue;
     // field by field, for a line can cut one or leave it out, and a line that says 47B does not say 47
-    for (const field of [...(shown ?? []), ...(told ? [entry.key, entry.picked, ...version.tweaks.map(({ said }) => said)] : [])]) parts.add(clean(field));
+    for (const field of [...(shown?.fields ?? []), ...(told ? [entry.key, entry.picked, ...version.tweaks.map(({ said }) => said)] : [])]) parts.add(clean(field));
     // a change back to the first answer has its words elsewhere in the line: only the last change shown tells
-    newest = now && (told || tweaksShown(entry).at(-1)?.said === entry.tweaks.at(-1)?.said);
+    newest = now && (told || shown?.last === entry.tweaks.at(-1)?.said);
   }
   return { parts, newest };
 }
@@ -86,6 +86,7 @@ const NUMBER = new RegExp(`(?:(?<![\\p{L}\\p{N}])[-+−~<>≤≥]\\s?)?\\p{Sc}?\
 const QUOTED = /`[^`\n]+`|"[^"\n]+"|“[^”\n]+”|‘[^’\n]+’|「[^」\n]+」/g;
 const PATH = /[\\/@#_]|\.[a-z0-9]{1,5}$|^--?[a-z]/i;
 const NAME = /(?<![\p{L}\p{N}])\p{L}*\p{Lu}[\p{L}\p{N}]*/gu;
+const KOREAN_NAME = /(?<=(?:이름|성함|담당자?|대표|연락처)(?:은|는|:)? +)[가-힣]+(?=$|[.?!,;\n]| \+ )|(?<![가-힣])(?!아저씨)[가-힣]{2,}?(?= *(?:님|씨|선생님|담당은))/g;
 const STARTS = /(?:^|[.?!:;+\n]\s+)["“‘*([\s]*$/;
 const EDGES = /^["'`“‘([{«「『（]+|["'`”’)\]}»」』）,;:.!?。、，]+$/gu;
 const evened = (text: string) => text.replace(UNIT_GAP, "").replace(/\s+/g, " ").toLowerCase();
@@ -95,6 +96,7 @@ const wholeText = (entry: PickEntry) => [entry.asked, pickText(entry)].filter(Bo
 function facts(text: string, common: ReadonlySet<string>): string[] {
   const even = text.replace(UNIT_GAP, "");
   const names = [...even.matchAll(NAME)].filter(({ 0: word, index }) => word !== "I" && !(common.has(word.toLowerCase()) && STARTS.test(even.slice(0, index)))).map(([word]) => word);
+  names.push(...(even.match(KOREAN_NAME) ?? []));
   const found = [...(even.match(NUMBER) ?? []), ...(even.match(QUOTED) ?? []).map((quote) => quote.slice(1, -1)), ...even.split(/\s+/).map((token) => token.replace(EDGES, "")).filter((token) => PATH.test(token)), ...names];
   return [...new Set(found.map((fact) => evened(fact).trim()).filter(Boolean))];
 }
@@ -315,14 +317,16 @@ export const standingOf = (map: ReturnType<typeof standing>, item: Pick<RestLine
 
 const worked = new WeakMap<readonly RestNight[], { timeline: string | null; away: Set<string> }>();
 
-/** The ids of the current picks that do not load: those on the list in the words they have now, the first to rest first, as far as mayRest lets them. With `delivered`, the text a running session started with, a pick only a night moved stays as that text has it. */
-export function restingPicks(timeline: string | null, nights: readonly RestNight[], delivered?: string): Set<string> {
+/** The ids of the current picks that do not load: those on the list in the words they have now, the first to rest first, as far as mayRest lets them. With `delivered`, the text a running session started with, a pick only a night moved stays as that text has it; `changes`: a short line there has not told them. */
+export function restingPicks(timeline: string | null, nights: readonly RestNight[], delivered?: string, changes = false): Set<string> {
   if (delivered !== undefined) {
     const told = new Set(delivered.split("\n"));
     const picks = readPicks(timeline);
     return new Set(picks.filter((entry) => {
       const mark = sheetOf(picks).mark(entry.id);
-      return nights.some(({ lines }) => lines.some((line) => !line.back && line.kind === "pick" && line.id === entry.id && line.mark === mark)) && !pickShown(entry, told);
+      if (!nights.some(({ lines }) => lines.some((line) => !line.back && line.kind === "pick" && line.id === entry.id && line.mark === mark))) return false;
+      const shown = pickShown(entry, told);
+      return !shown || (changes && entry.tweaks.length > 0 && !shown.last);
     }).map(({ id }) => id));
   }
   const known = worked.get(nights);
@@ -360,6 +364,6 @@ export function idleRows(timeline: string | null, nights: readonly RestNight[], 
 /** What a new chat loads and a running session, holding `delivered`, keeps out; `notesEnabled` off, everything loads. */
 export function returnedItems(timeline: string | null, nights: readonly RestNight[], delivered: string, notesEnabled = true): RestItem[] {
   const away = notesEnabled ? restingPicks(timeline, nights) : new Set<string>();
-  const held = restingPicks(timeline, nights, delivered);
+  const held = restingPicks(timeline, nights, delivered, true);
   return [...standing(nights).values()].filter(({ kind, id }) => kind === "pick" && held.has(id) && !away.has(id)).map(asItem);
 }

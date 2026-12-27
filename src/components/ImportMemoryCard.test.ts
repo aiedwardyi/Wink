@@ -134,6 +134,29 @@ it("a successful paste send tracks memory.import", async () => {
   expect(track).toHaveBeenCalledExactlyOnceWith("memory.import");
 });
 
+it("text typed while the clipboard is still being read stays", async () => {
+  const reads: Array<(clip: string) => void> = [];
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { readText: () => new Promise<string>((resolve) => reads.push(resolve)) } });
+  try {
+    const host = await mount({ ...bot([]), id: "typist" }, { sources: [], declined: false });
+    await act(async () => host.querySelector<HTMLElement>("[data-import-card] button[aria-expanded]")!.click());
+    const box = host.querySelector("textarea")!;
+    const paste = () => act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Paste")!.click());
+    await paste();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "- Plays cello on Sundays.");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => reads[0]!("- An old line."));
+    expect(box.value).toBe("- Plays cello on Sundays.");
+    await paste();
+    await act(async () => reads[1]!("- Speaks Korean."));
+    expect(box.value).toBe("- Speaks Korean.");
+  } finally {
+    Reflect.deleteProperty(navigator, "clipboard");
+  }
+});
+
 it("no row once Import Memory has content or the row was dismissed", async () => {
   const filled = await mount(bot([]), { sources: [{ source: "ChatGPT", facts: ["x"] }], declined: false });
   expect(filled.querySelector("[data-import-card]")).toBeNull();

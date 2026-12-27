@@ -66,6 +66,11 @@ it("shows a teammate's bot's link as its words, not the folder on their PC", () 
   expect(openView().row().bulletin).toBe("chrome.speakerPrefix Atlas Here is the plan");
 });
 
+it("names a guest without the mark the log keeps", () => {
+  rooms = [{ ...room("one"), lastEntry: { author: { kind: "person", id: `visitor-${"k".repeat(22)}`, name: "Kim (guest)" }, text: "The second one" } } as (typeof rooms)[number]];
+  expect(openView().row().bulletin).toBe("chrome.speakerPrefix Kim The second one");
+});
+
 it("uses a delayed host pin on a fresh phone only for its owner, without caching it as a choice", () => {
   const view = openView();
   expect(view.row().pinned).toBeFalsy();

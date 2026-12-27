@@ -77,7 +77,7 @@ describe("saved bot reply pictures", () => {
     const local: LocalThread = { title: "Chat", createdAt: now, messages: [row], activeLeafId: row.id };
     const host: ThreadSyncHost = {
       folder, dataDir: root, deviceId: "home", ledger: {}, saveLedger: () => {},
-      local: () => local, running: () => false, adopt: () => {}, remove: () => {}, conflicted: () => {},
+      local: () => local, running: () => false, adopt: () => {}, remove: () => {},
     };
     writeFileSync(path, Buffer.from("GIF89a replacement"));
     expect(uploadThread(host, "bot", "thread")).toBe("written");
@@ -110,7 +110,7 @@ describe("saved bot reply pictures", () => {
     ];
     publishUnsyncedPictures({
       folder, dataDir: root, threadIds: ["thread"],
-      messagesFor: () => rows, rowFor: (_, id) => rows.find((row) => row.id === id),
+      messagesFor: () => rows, rowFor: (_, id) => rows.find((row) => row.id === id), sentFiles: async () => [], syncs: () => true,
     });
     expect(readFileSync(join(folder, "pictures", name))).toEqual(png);
     expect(existsSync(join(folder, "pictures", "old.png"))).toBe(false);

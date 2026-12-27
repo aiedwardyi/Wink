@@ -258,6 +258,8 @@ export function createControlServer(options: ControlOptions): Server {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-length": Buffer.byteLength(html) });
       return res.end(html);
     }
+    // As Wink's own servers answer, so no chat link opens this page elsewhere.
+    if (method === "GET" && path === "/api/health") return json(res, 200, { app: "openmausbot" });
     if (method === "GET" && path === "/state") return json(res, 200, companionState(options));
     if (method === "POST" && path === "/pairing") {
       const window = options.devices.openPairing();

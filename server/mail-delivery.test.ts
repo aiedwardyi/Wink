@@ -4,6 +4,7 @@ import { paneNoteText } from "./context-compaction.ts";
 import * as mail from "./mail.ts";
 import { NoteSteerer, steerUntilTaken } from "./note-steer.ts";
 import { PaneDeliveries } from "./pane-delivery.ts";
+import { fitRoom } from "./fit-room.ts";
 import { PANE_WAKE_DEBOUNCE_MS, PaneWakeScheduler } from "./pane-wake.ts";
 import { Store, type Message } from "./store.ts";
 import { evalSlice, sliceBetween } from "./testing/source-slice.ts";
@@ -51,7 +52,7 @@ it.each(["reply", "question", "room"].flatMap(kind => ["next message", "account 
     const scope = {
       ...mail, store, bot, threadId, roomThreadId: threadId, mailParts, roomMail: mailParts, paneNoteIds, deliveryIds: paneNoteIds,
       paneDeliveries, lane: false, voiceRequests: new VoiceRequests(() => {}), voiceTurn, captureWorkerTurn: vi.fn(), pauseTarget: undefined, session: undefined, live: { adapter: { capabilities: {}, sendTurn: async () => ({ turnId }) } },
-      wordlessReply: { dispatched: vi.fn() }, typed: false, ownWords: false, restNote: undefined, guestTurnInput: () => ({}), roomLimit: undefined, topics: "", text: "", finishedNotice: "", roomPauseNotice: () => "",
+      wordlessReply: { dispatched: vi.fn() }, typed: false, ownWords: false, restNote: undefined, guests: { here: "", quote: "" }, guestTurnInput: () => ({}), fitRoom, catalogWindow: 200_000, roomLines: [], roomRecord: null, roomContext: "", sentContext: "", roomLimit: undefined, topics: "", text: "", finishedNotice: "", roomPauseNotice: () => "",
       detailedRepliesEnabled: () => true, cfg: {}, member: undefined, vote: undefined, sharing: [], atWork: "", roomSystem: "", access: {}, webhook: false, reportTurn: false, attended: true,
       cwd: undefined, integrations: {}, memberTurnSelection: () => ({}), selection: {},
       accountNote: { commit: vi.fn() }, recycleDeferred: false, seed: {}, systemSeed: undefined, slot: threadId, askPrs: { closing: vi.fn() }, closes: { ids: [] },
@@ -62,7 +63,7 @@ it.each(["reply", "question", "room"].flatMap(kind => ["next message", "account 
     const started = await evalSlice<Promise<{ turnId: string }>>(scope, send, "send");
     const bind = room
       ? section("          askPrs.closing(roomThreadId,", "          if (!deliverWake")
-      : section("      // a deferred recycle's live session", "      if (memoryNotes.length)");
+      : section("      // a deferred recycle's live session", "      const told = memoryNotes.length");
     evalSlice({ ...scope, started }, bind, "fold");
     expect(mail.unreadMail(store, threadId)).toEqual([]);
     expect.soft(store.row(threadId, row.id)?.comm?.read).toMatchObject({ state: "handed", turnId });

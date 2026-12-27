@@ -29,6 +29,8 @@ export type FileAttachment = {
   uploadId?: string;
   /** A picture too big to go inline: the saved smaller copy the bot sees. */
   preview?: string;
+  /** A picture the bot opens as a file: the saved copy the person's other PCs show. */
+  copy?: string;
 };
 
 /** A file still on its way to the PC. Send waits until it becomes a file chip. */
@@ -44,7 +46,7 @@ export type UploadAttachment = {
   state: "uploading" | "resuming" | "failed" | "repick";
   /** A big picture whose upload also saves a smaller copy. */
   shrink?: boolean;
-  /** A picture sent whole to the image route; the chip it becomes. */
+  /** The chip a picture becomes; one that need not shrink goes whole to the image route. */
   picture?: "image" | "file";
   /** A document sent whole to the route that keeps its name. */
   document?: true;
@@ -168,15 +170,103 @@ export function isLongPaste(text: string): boolean {
   return text.length >= PASTE_CHARS || countLines(text) >= PASTE_LINES;
 }
 
-export type PasteSpan = [number, number];
-const draftPastes = new Map<string, Set<string>>();
-
-export function notePaste(id: string, text: string): void {
-  const paste = text.replace(/\r\n?/g, "\n").trim();
-  if (paste) draftPastes.set(id, (draftPastes.get(id) ?? new Set<string>()).add(paste));
+/** How much one change left as it was at the start and at the end; the caret tells which of two equal letters is new. */
+export function unchangedEnds(before: string, after: string, caret = after.length): [start: number, end: number] {
+  let end = before.endsWith(after.slice(caret)) ? after.length - caret : 0;
+  let start = 0;
+  while (start < Math.min(before.length, after.length) - end && before[start] === after[start]) start++;
+  while (end < Math.min(before.length, after.length) - start && before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
+  return [start, end];
 }
 
-// A paste edited in the box reads as typed. Windows clipboard line breaks can differ from the box's.
+export type PasteSpan = [number, number];
+/** Words a button put in, not the person's typing. */
+export const TAPPED: PasteSpan[] = [[0, 0]];
+/** The pasted parts of a text being written, [0, 0] once none can be pointed at: `coming` waits for the change that brings it in ("" wherever it lands), `seen` knows the parts of a text Undo brings back. */
+export type Pastes = { text: string; spans: PasteSpan[]; coming: string[]; seen: Map<string, PasteSpan[]>; undo?: boolean };
+export const draftPastes = new Map<string, Pastes>();
+const unix = (text: string) => text.replace(/\r\n?/g, "\n");
+export const newPastes = (text = "", spans: PasteSpan[] = []): Pastes => ({ text: unix(text), spans, coming: [], seen: new Map() });
+// a copy of every earlier text would pile up under a long paste
+const textKey = (text: string) => {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
+  return `${text.length} ${hash}`;
+};
+
+export function pastesOf(id: string): Pastes {
+  const pastes = draftPastes.get(id) ?? newPastes();
+  draftPastes.set(id, pastes);
+  return pastes;
+}
+
+export function notePaste(id: string, ...texts: string[]): void {
+  pastesOf(id).coming = texts;
+}
+
+/** The box a drag has just taken typed words out of; it may put them back in there. */
+let dragged: Pastes | undefined;
+
+/** What the browser says of a change before it is tracked: words dropped in are pasted, but for typed ones moved in the box. */
+export function noteInput(pastes: Pastes, { target, nativeEvent }: { target: { value: string; selectionStart: number; selectionEnd: number }; nativeEvent: object }): void {
+  const { inputType = "" } = nativeEvent as { inputType?: string };
+  if (inputType === "insertFromDrop" && dragged !== pastes) pastes.coming = [target.value.slice(target.selectionStart, target.selectionEnd), ""];
+  dragged = inputType === "deleteByDrag" && !pastes.spans.length ? pastes : undefined;
+  pastes.undo = inputType.startsWith("history");
+}
+
+/** The marks after one change: what is typed beside a pasted part stays typed, a change inside it stays pasted. */
+function movePastes(spans: readonly PasteSpan[], before: string, after: string, caret?: number): PasteSpan[] {
+  const [start, end] = unchangedEnds(before, after, caret);
+  const cut = before.length - end;
+  const grown = after.length - before.length;
+  return spans
+    .map(([from, to]): PasteSpan => [from < start ? from : Math.max(from, cut) + grown, to > cut ? to + grown : Math.min(to, start)])
+    // one letter left can be the letter typed over the whole part
+    .filter(([from, to]) => after.slice(from, to).trim().length > 1);
+}
+
+/** Once something was pasted, only an empty text or Undo makes it typed again. */
+export function trackPastes(pastes: Pastes, next: string, caret?: number): PasteSpan[] | undefined {
+  const { text: before, spans, coming, seen } = pastes;
+  const text = unix(next);
+  pastes.text = text;
+  if (!spans.length && !coming.length && !seen.size) return undefined;
+  const came = [...new Set(coming)].flatMap((paste) => pasteSpans(text, [paste]).filter(([, to]) => to <= (caret ?? to)).slice(caret === undefined ? 0 : -1));
+  const pasted = came.length > 0 || coming.includes("");
+  if (spans.length || pasted) seen.set(textKey(before), spans);
+  const known = pasted ? undefined : seen.get(textKey(text));
+  const undone = known?.length || pastes.undo || caret === undefined ? known : undefined;
+  const marks = undone ?? [...movePastes(spans, before, text, caret), ...came];
+  pastes.coming = [];
+  pastes.undo = false;
+  pastes.spans = !marks.length && !undone && text && (spans.length || pasted) ? [[0, 0]] : marks;
+  return pastes.spans.length ? pastes.spans : undefined;
+}
+
+/** Where the marks stand in the message the text became. */
+export function sentPastes(pastes: Pastes | undefined, sent: string): PasteSpan[] | undefined {
+  if (!pastes?.spans.length) return undefined;
+  const open = sent.replace(PASTED_TEXT, (block) => " ".repeat(block.length));
+  const marks = pastes.spans.flatMap(([from, to]) =>
+    pasteSpans(open, [pastes.text.slice(from, to)]).filter(([at]) => at >= from - pastes.text.search(/\S/)).slice(0, 1));
+  return marks.length ? marks : [[0, 0]];
+}
+
+/** What a line brings along into a box or an editor: its marked words, and its pasted blocks without their tags. */
+export const broughtPastes = (message: string, marks: readonly PasteSpan[] = []) => [
+  ...marks.flatMap(([from, to]) => [message.slice(from, to), ""]),
+  ...[...message.matchAll(PASTED_TEXT)].map(([, encoded, raw]) => (encoded ? unescapeAttribute(raw) : raw)),
+];
+
+export function openedPastes(message: string, marks?: readonly PasteSpan[]): Pastes {
+  const pastes = newPastes();
+  pastes.coming = broughtPastes(message, marks);
+  trackPastes(pastes, splitAttachedImages(message).display);
+  return pastes;
+}
+
+// Windows clipboard line breaks can differ from the box's.
 export function pasteSpans(sent: string, pastes: Iterable<string>): PasteSpan[] {
   const spans: PasteSpan[] = [];
   const flat = sent.replace(/\r\n?/g, "\n");
@@ -199,12 +289,11 @@ export function pasteSpans(sent: string, pastes: Iterable<string>): PasteSpan[] 
   return spans.sort((a, b) => a[0] - b[0]);
 }
 
-export function pasteMarks(id: string, sent: string): PasteSpan[] | undefined {
+/** The marks of a draft after one change. A send empties the box without a caret; after a hand Undo can bring the text back. */
+export function pasteMarks(id: string, text: string, caret?: number): PasteSpan[] | undefined {
   const pastes = draftPastes.get(id);
-  if (!pastes) return undefined;
-  if (!sent) draftPastes.delete(id);
-  const spans = pasteSpans(sent, pastes);
-  return spans.length ? spans : undefined;
+  if (!text && caret === undefined) draftPastes.set(id, newPastes());
+  return pastes && trackPastes(pastes, text, caret);
 }
 
 function countLines(text: string): number {
@@ -294,6 +383,8 @@ export async function uploadAttachmentFile(
   return z.object({ path: z.string(), name: z.string().optional(), mime: z.string(), bytes: z.number() }).parse(await response.json());
 }
 
+const savedCopy = (file: Pick<File, "name" | "type" | "arrayBuffer">) => uploadAttachmentFile(file).then(({ path }) => path, () => undefined);
+
 /** Persist a pasted image server-side and return the attachment chip data.
  * When the engine accepts images in the prompt, returns an ImageAttachment.
  * When the engine does not support inline images, returns a FileAttachment
@@ -347,11 +438,7 @@ export function appendPastedText(text: string, pasted: string): string {
 /** Keeps each anchored paste beside the typed text around it when the box text changes. */
 export function movePasteAnchors(attachments: Attachment[], before: string, after: string): Attachment[] {
   if (before === after) return attachments;
-  const limit = Math.min(before.length, after.length);
-  let start = 0;
-  while (start < limit && before[start] === after[start]) start++;
-  let end = 0;
-  while (end < limit - start && before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
+  const [start, end] = unchangedEnds(before, after);
   let moved = false;
   const next = attachments.map((a) => {
     if (a.kind !== "paste" || a.at === undefined || a.at <= start) return a;
@@ -448,9 +535,10 @@ export function composeMessage(text: string, attachments: Attachment[]): string 
       parts.push(`<attached-image path="${escapeAttribute(a.path)}" />`);
     } else if (a.kind === "file") {
       const type = a.type ? ` type="${escapeAttribute(a.type)}"` : "";
-      const preview = a.preview ? ` preview="${escapeAttribute(a.preview)}"` : "";
+      const saved = a.preview ?? a.copy;
+      const preview = saved ? ` preview="${escapeAttribute(saved)}"` : "";
       if (a.preview) parts.push(`<attached-image path="${escapeAttribute(a.preview)}" />`);
-      parts.push(`<attached-file path="${escapeAttribute(a.path)}" name="${escapeAttribute(a.name)}" size="${a.size}"${type}${preview} />`);
+      parts.push(`<attached-file path="${escapeAttribute(a.path)}" name="${escapeAttribute(a.name.normalize())}" size="${a.size}"${type}${preview} />`);
     }
   });
   // cut the typed text at every offset first: trimming around one block must not move another's offset
@@ -616,9 +704,18 @@ export function attachmentImageUrl(path: string): string | null {
   return `/api/attachments/${encodeURIComponent(name)}`;
 }
 
+// the attachment store names every saved picture this way, and its dot folder is never a linked file
+const STORED = /[\\/]attachments[\\/][0-9a-f-]{36}\.(png|jpg|gif|webp)$/;
+
+/** An attached file's picture among the chat's saved ones: its copy, or the file itself. */
+export function savedPictureUrl(file: AttachedFile): string | null {
+  return (file.preview && attachmentImageUrl(file.preview)) || (STORED.test(file.path) ? attachmentImageUrl(file.path) : null);
+}
+
 /** Shared intake for the attach button and file drops on every device.
  * A file with no disk path that the attachment route won't take becomes an
- * upload chip; the caller starts its upload from `uploads`. */
+ * upload chip; the caller starts its upload from `uploads`, and saves the
+ * copy of a picture that stays a file on this PC from `copies`. */
 export async function intakeFiles<T extends DroppedFile & Pick<File, "arrayBuffer"> & Partial<Pick<File, "lastModified">>>(
   _files: readonly T[],
   _opts: {
@@ -630,14 +727,16 @@ export async function intakeFiles<T extends DroppedFile & Pick<File, "arrayBuffe
     keepFiles?: boolean;
     t:(key: "composer.uploadFailed", vars?: Record<string, string | number>) => string;
   },
-): Promise<{ attachments: Attachment[]; uploads: { id: string; file: T }[]; notice: string | null }> {
+): Promise<{ attachments: Attachment[]; uploads: { id: string; file: T }[]; copies: { id: string; file: T; save: () => Promise<string | undefined> }[]; notice: string | null }> {
   const files = [..._files];
   const { allowImages, getPath } = _opts;
   const shrunkPath = _opts.shrunkPath ?? (async () => undefined);
   const attachments: Attachment[] = [];
   const uploads: { id: string; file: T }[] = [];
+  const copies: { id: string; file: T; save: () => Promise<string | undefined> }[] = [];
   const bigUpload = (file: T, shrink = false) => {
     const chip = uploadAttachment({ name: file.name, size: file.size, type: file.type, lastModified: file.lastModified ?? 0 }, shrink);
+    if (shrink && !allowImages) chip.picture = "file";
     attachments.push(chip);
     uploads.push({ id: chip.id, file });
   };
@@ -646,14 +745,16 @@ export async function intakeFiles<T extends DroppedFile & Pick<File, "arrayBuffe
   const take = async (file: T) => {
     const path = safeGetPath(file, getPath);
     if (isImageFile(file)) {
-      // the original stays a file the bot can open; its smaller copy goes inline
-      const shrink = allowImages && shrinksImage(file);
-      if (path && (!allowImages || shrink || file.size > IMAGE_MAX_BYTES)) {
+      const big = file.size > IMAGE_MAX_BYTES;
+      const shrink = (allowImages || big) && shrinksImage(file);
+      if (path && (!allowImages || shrink || big)) {
+        // the original stays a file the bot can open; its smaller copy goes inline
         const attachment = fileAttachment(file.name, path, file.size, file.type);
-        const preview = shrink ? await shrunkPath(file) : undefined;
+        const preview = allowImages && shrink ? await shrunkPath(file) : undefined;
         if (preview) attachment.preview = preview;
         attachments.push(attachment);
-      } else if (shrink || file.size > IMAGE_MAX_BYTES) {
+        if (!allowImages && (shrink || !big)) copies.push({ id: attachment.id, file, save: () => (big ? shrunkPath(file) : savedCopy(file)) });
+      } else if (shrink || big) {
         bigUpload(file, shrink);
       } else {
         // A pathless image (phone, web) has no other way to reach the bot, so
@@ -687,5 +788,5 @@ export async function intakeFiles<T extends DroppedFile & Pick<File, "arrayBuffe
     await take(file);
     if (file instanceof Blob) for (const attachment of attachments.slice(start)) keepTrayMedia(attachment.id, file);
   }
-  return { attachments, uploads, notice: null };
+  return { attachments, uploads, copies, notice: null };
 }

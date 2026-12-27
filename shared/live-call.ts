@@ -82,12 +82,10 @@ export const CALL_ANSWERS = ["gemini", "bot"] as const;
 export type CallAnswer = (typeof CALL_ANSWERS)[number];
 
 /** `voice` marks the voice's speech, `notice` the app's own line in the voice's place (never sent to the bot), `quiet` its reason for ending a quiet call, `order` a confirmed work order, `ask` a quick ask. A call's first row gets `ms` on hang-up, and `summary` when one came back. */
-export type CallTag = { id: string; voice?: true; notice?: true; quiet?: true; unheard?: true; order?: true; ask?: true; ms?: number; summary?: string; line?: string };
+export type CallTag = { id: string; voice?: true; notice?: true; quiet?: true; unheard?: true; order?: true; ask?: true; ms?: number; summary?: string; line?: string; spokenAt?: number };
 export type CallRoom = { id: string; kind: "host" | "joined" };
-/** Lines one request may carry. */
-export const LINES_MAX = 50;
-/** `unheard`: a voice line the phone would not sound. `id`: stays the same when a line is sent again. */
-export type CallLine = { id?: string; who: "user" | "voice" | "notice"; text: string; at?: number; unheard?: true; quiet?: true };
+/** `unheard`: a voice line the phone would not sound. `id`: stays the same when a line is sent again. `unsent`: ids of the lines a notice calls not sent, which the bot never gets. `spokenAt`: the server's time at its first words, for two devices' clocks differ. */
+export type CallLine = { id?: string; who: "user" | "voice" | "notice"; text: string; at?: number; unheard?: true; quiet?: true; unsent?: string[]; spokenAt?: number };
 const OPEN_MARKERS = ["no speech", "pause", "silence", "noise", "instruction"];
 
 /** Model markers are never speech, including a marker left open at the end of a chunk. */
@@ -109,6 +107,9 @@ export const LIVE_VAD = {
 
 // Lower is cheaper per turn and a shorter call memory; the chat keeps every line.
 export const LIVE_COMPRESSION = { triggerTokens: 16_000, targetTokens: 10_000 } as const;
+
+// Speech this recent may still be on its way back as words.
+export const IN_FLIGHT_MS = 3_000;
 
 export const ORDER_EXPIRY_MS = 45_000;
 

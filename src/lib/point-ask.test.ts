@@ -107,6 +107,13 @@ it.each(["en", "ko"] as const)("sends only what was typed and the picture, never
   expect(dispatch).toHaveBeenCalledTimes(2);
 });
 
+it("sends a screenshot without words as the picture alone", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ path: "window.png", mime: "image/png", bytes: 2 })));
+  render(bot);
+  await ask({ ...request, question: "", spot: { title: "Report", text: "Total" } });
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: "send", text: '<attached-image path="window.png" />' }));
+});
+
 it("sends through the chat with one upload, confirms receipt and keeps a follow-up text-only", async () => {
   const upload = vi.fn(async () => Response.json({ path: "window.png", mime: "image/png", bytes: 2 }));
   vi.stubGlobal("fetch", upload);

@@ -70,7 +70,6 @@ const aloneAndInAGroup = async () => {
     };
   });
 };
-const shortened = async (id: string) => (await api("GET", "/api/bots?messages=200")).bots.find((row: { id: string }) => row.id === id).messages.some((row: { kind?: string }) => row.kind === "compaction");
 
 beforeAll(async () => {
   await new Promise<void>((resolve) => glimmer.listen(0, "127.0.0.1", resolve));
@@ -279,11 +278,15 @@ it("hears so much of a long group talk that its room has space for an answer", a
 
 it("keeps a longer chat whole from the first message after its server got more room", async () => {
   const [small, grown] = [await newBot(), await newBot()];
-  for (const id of [small, grown]) for (let line = 0; line < 3; line += 1) await send(id, `${line} ${LONG}`);
-  await send(small, `3 ${LONG}`);
-  expect(await shortened(small)).toBe(true);
+  for (const id of [small, grown]) {
+    for (let line = 0; line < 3; line += 1) await send(id, `${line} ${LONG}`);
+    await toOther(id);
+    await send(id, "hello");
+    await toJennova(id);
+  }
+  const first = `0 ${LONG.trim()}`;
+  expect((await send(small, "hello")).text).not.toContain(first);
   room = 32_768;
-  await send(grown, `3 ${LONG}`);
-  expect(await shortened(grown)).toBe(false);
+  expect((await send(grown, "hello")).text).toContain(first);
   expect((await api("GET", "/api/instances")).instances.find((row: { instanceId: string }) => row.instanceId === "glimmer").models.options[0].contextWindow).toBe(32_768);
 }, 120_000);

@@ -1059,7 +1059,7 @@ describe("Team rooms for a teammate", () => {
     const name = () => $<HTMLInputElement>('[role="dialog"] input[aria-label="Your name"]');
     expect(name()?.value).toBe("");
     expect(document.activeElement).toBe(name());
-    await type(name(), "  @Mina\n");
+    await type(name(), "  Mina\n");
     await paste($<HTMLInputElement>('input[aria-label="Group code 1"]'), CODE);
     await vi.waitFor(() => expect(asked("POST", "/api/joined/join")).toHaveLength(1));
     expect(calls.filter((call) => call.method === "PUT" || call.path === "/api/joined/join").map((call) => [call.path, call.body]))
@@ -1084,7 +1084,11 @@ describe("Team rooms for a teammate", () => {
     expect(calls.some((call) => call.method === "PUT" || call.path === "/api/joined/join")).toBe(false);
   });
 
-  it("will not join with a blank name, and Enter on the name retries", async () => {
+  it.each([
+    ["   ", "Add your name first."],
+    [" @ ", "This name contains a character that is not allowed"],
+    ["  @Mina\n", "This name contains a character that is not allowed"],
+  ])("will not join as %j, and Enter on the name retries", async (typed, why) => {
     await boot({
       route: (call) => {
         if (call.path === "/api/joined/rooms") return reply({ rooms: [] });
@@ -1096,9 +1100,9 @@ describe("Team rooms for a teammate", () => {
     await openPlus();
     await click(button("Join group"));
     const name = $<HTMLInputElement>('[role="dialog"] input[aria-label="Your name"]');
-    await type(name, " @ ");
+    await type(name, typed);
     await paste($<HTMLInputElement>('input[aria-label="Group code 1"]'), CODE);
-    await vi.waitFor(() => expect($('[role="dialog"] [role="alert"]')?.textContent).toBe("Add your name first."));
+    await vi.waitFor(() => expect($('[role="dialog"] [role="alert"]')?.textContent).toBe(why));
     expect(asked("POST", "/api/joined/join")).toHaveLength(0);
     await type(name, "Mina");
     await enter(name);

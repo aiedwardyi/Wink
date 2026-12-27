@@ -14,8 +14,8 @@ const askLimit = () => {
 };
 
 /** The model reads the id from the text too, so an older proxy still shows it. */
-const askTimeoutText = (botName: string, taskId: string) =>
-  `@${botName} is still working (over ${askLimit()}). Task id: ${taskId}. Collect the reply with wait_delegation; do not ask again.`;
+const stillWorkingText = (botName: string, taskId: string, over = "") =>
+  `@${botName} is still working${over}. Task id: ${taskId}. Collect the reply with wait_delegation; do not ask again.`;
 
 export interface AskReply {
   text: string;
@@ -33,25 +33,31 @@ export function waitForPeerReply(peer: {
   fold: (event: RuntimeEvent) => TurnReplyStep;
   /** Resolves before dispatch ends; a later dispatch failure reaches `onDispatchError` with no turn.completed. */
   start: (onDispatchError: (message: string) => void) => Promise<void>;
+  /** The turn that just ended goes on under another account. */
+  moving?: () => boolean;
   /** Adopt the still-running turn; its task id, or undefined when it already ended. */
   adopt: () => string | undefined;
   fail: (taskId: string, failureName: string) => void;
 }): Promise<AskReply> {
   return new Promise((resolve) => {
     let taskId: string | undefined;
+    let over = "";
     const answer = peerAnswer(peer.threadId, peer.botName, peer.userName, (text, replied) => {
       clearTimeout(timer);
       unsub();
-      resolve(taskId ? { text: askTimeoutText(peer.botName, taskId), replied: false, taskId } : { text, replied });
+      resolve(taskId ? { text: stillWorkingText(peer.botName, taskId, over), replied: false, taskId } : { text, replied });
     });
     const unsub = peer.subscribe((event) => {
       if (event.threadId !== peer.threadId) return;
       const step = peer.fold(event);
-      if (step === "completed") answer.end("(the bot finished without a text reply)");
-      else if (step) answer.add(step.text, step.replace);
+      if (step === "completed") {
+        if (peer.moving?.()) taskId = peer.adopt();
+        answer.end("(the bot finished without a text reply)");
+      } else if (step) answer.add(step.text, step.replace);
     });
     const timer = setTimeout(() => {
       taskId = peer.adopt();
+      over = ` (over ${askLimit()})`;
       answer.end("(timed out waiting for the bot to reply)", false);
     }, ASK_BOT_TIMEOUT_MS);
     peer.start((message) => {

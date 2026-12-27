@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { api, useStore, visibleMessages, type Bot, type Message } from "@/state/store";
 import { endCall, startCall, watchTurns } from "@/lib/call";
+import { botDraftId } from "@/lib/drafts";
 import type { ActiveCall } from "@/lib/live-call/active";
 import { CallAudio } from "@/lib/live-call/audio";
 import { GeminiLive } from "@/lib/live-call/gemini";
@@ -30,9 +31,10 @@ export function SameBotSession({ active, bot }: { active: ActiveCall; bot: Bot }
       post: callPost(active),
       prefs: bot.call,
       send: (text, sendId, unsent) => {
-        sentOn.current.set(sendId, target.current.threadId);
+        const { id: botId, threadId } = target.current;
+        sentOn.current.set(sendId, threadId);
         sendInput("call");
-        dispatch({ type: "send", botId: target.current.id, text, threadId: target.current.threadId, sendId, onError: unsent, onRejected: unsent });
+        dispatch({ type: "send", botId, text, threadId, sendId, keep: { draftId: botDraftId(botId, threadId), text, onEnded: () => unsent(true) }, onError: unsent, onRejected: unsent });
       },
     });
     if (active.handoff?.muted) call.mute(true);

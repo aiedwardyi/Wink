@@ -334,7 +334,7 @@ beforeAll(async () => {
         lastWakeBody = JSON.parse(data);
         const refused = lastWakeBody.at === "refuse";
         res.writeHead(refused ? 400 : 200, { "content-type": "application/json" });
-        res.end(JSON.stringify(refused ? { error: "You already have 10 pending wakes. Cancel one first." } : lastWakeBody.cancel ? { ok: true } : { id: "wake-1", local: "Sat, Nov 14, 03:45 (Asia/Seoul)" }));
+        res.end(JSON.stringify(refused ? { error: "at must be at least 1 minute from now." } : lastWakeBody.cancel ? { ok: true } : { id: "wake-1", local: "Sat, Nov 14, 03:45 (Asia/Seoul)" }));
       });
       return;
     }
@@ -344,7 +344,7 @@ beforeAll(async () => {
       req.on("end", () => {
         lastRoutineRequestBody = JSON.parse(data);
         res.writeHead(201, { "content-type": "application/json" });
-        res.end(JSON.stringify({ requestId: "routine-request-1", summary: "Weekdays at 09:00 (Asia/Kolkata)" }));
+        res.end(JSON.stringify({ requestId: "routine-request-1", summary: "Weekdays at 09:00 (Asia/Kolkata)", ...(lastRoutineRequestBody.routine?.name === "At once" && { applied: true }) }));
       });
       return;
     }
@@ -896,7 +896,7 @@ describe("agents-proxy MCP surface", () => {
     expect(JSON.stringify(create.inputSchema)).not.toMatch(/"oneOf"|"anyOf"|"allOf"|"const"/);
     expect(schedule.type).toBe("object");
     expect(schedule.required).toEqual(["type"]);
-    expect(schedule.properties.type.enum).toEqual(["once", "weekly", "daily", "github"]);
+    expect(schedule.properties.type.enum).toEqual(["once", "interval", "weekly", "daily", "github"]);
     expect(schedule.properties.event.enum).toEqual(["opened", "checks", "comment"]);
     expect(schedule.properties.weekdays.items.enum).toEqual([
       "monday",
@@ -907,7 +907,7 @@ describe("agents-proxy MCP surface", () => {
       "saturday",
       "sunday",
     ]);
-    expect(create.description).toContain("does NOT enable");
+    expect(create.description).toContain("do not claim the routine exists");
   });
 
   it("checks a group job without terminal access or a new tool grant", async () => {
@@ -1293,7 +1293,7 @@ describe("agents-proxy MCP surface", () => {
     expect(lastRoutineRequestBody).toBeNull();
     const refused = await callTool("wake_me", { at: "refuse", note: "x" });
     expect(refused.result.isError).toBe(true);
-    expect(refused.result.content[0].text).toContain("10 pending wakes");
+    expect(refused.result.content[0].text).toContain("at least 1 minute");
     const cancelled = await callTool("wake_me", { cancel: "wake-1" });
     expect(cancelled.result.isError).toBeFalsy();
     expect(lastWakeBody).toEqual({ fromBotId: "bot-asker", fromThreadId: "thread-asker-routine", cancel: "wake-1" });
@@ -1326,6 +1326,13 @@ describe("agents-proxy MCP surface", () => {
     expect(res.result.content[0].text).toContain("has not been applied");
     expect(res.result.content[0].text).toContain("do not claim");
     expect(res.result.isError).toBeFalsy();
+  });
+
+  it("tells the bot when its routine is already made", async () => {
+    const res = await callTool("propose_routine", { name: "At once", instructions: "Look.", schedule: { type: "daily", time: "09:00" } });
+    expect(res.result.content[0].text).toContain("Done");
+    expect(res.result.content[0].text).toContain("Weekdays at 09:00");
+    expect(res.result.content[0].text).not.toMatch(/confirmation card|has not been applied/);
   });
 
   it("proposes a one-time routine with the explicit-offset timestamp intact", async () => {
@@ -1401,16 +1408,24 @@ describe("agents-proxy MCP surface", () => {
     expect(lastRoutineRequestBody.routine.schedule).toEqual({ type: "weekly", time: "09:00", weekdays: ["monday"] });
   });
 
+  it("passes an interval on, in minutes, with the days it runs", async () => {
+    const everyDay = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+    for (const [schedule, minutes, weekdays] of [
+      [{ type: "interval", minutes: 30 }, 30, everyDay],
+      [{ type: "interval", minutes: "45", weekdays: ["Mon", "friday"] }, 45, ["monday", "friday"]],
+      [{ type: "interval", hours: 2 }, 120, everyDay],
+      [{ type: "hourly" }, 60, everyDay],
+    ] as const) {
+      await callTool("propose_routine", { name: "Interval", instructions: "x.", schedule });
+      expect(lastRoutineRequestBody.routine.schedule).toEqual({ type: "interval", minutes, weekdays });
+    }
+  });
+
   it("answers unsupported schedules with instructions, before calling the harness", async () => {
     lastRoutineRequestBody = null;
-    const interval = await callTool("propose_routine", {
-      name: "Interval",
-      instructions: "x.",
-      schedule: { type: "interval", minutes: 30 },
-    });
+    const interval = await callTool("propose_routine", { name: "Interval", instructions: "x.", schedule: { type: "interval" } });
     expect(interval.result.isError).toBe(true);
-    expect(interval.result.content[0].text).toContain("sub-day intervals");
-    expect(interval.result.content[0].text).toContain('"type":"daily"');
+    expect(interval.result.content[0].text).toContain('"minutes"');
 
     const noDays = await callTool("propose_routine", {
       name: "NoDays",

@@ -4,7 +4,7 @@ import { redactSecretsInText, StreamSecretMasker } from "./redact";
 
 const body = "Ab_9-".repeat(8) + "XYZ";
 const roomBody = "q7Zr2-Kx9_vLm4TnB8wYc1HdJ5sFgP3aQe6UoV0iRtN";
-const tokens = [`wkp_${body}`, `wkd_${body}`, `wki_${roomBody}`, `wkg_${roomBody}`];
+const tokens = [`wkp_${body}`, `wkd_${body}`, `wki_${roomBody}`, `wkg_${roomBody}`, `wgk_${roomBody}`];
 
 describe.each(tokens)("phone token %s", (token) => {
   it("masks a bare token", () => {

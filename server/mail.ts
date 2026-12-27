@@ -3,12 +3,12 @@ import type { Message, Store } from "./store.ts";
 import type { MailRead } from "./mail-types.ts";
 import { webhookWork } from "./webhook-work.ts";
 import type { WakeAdmission } from "./pane-wake.ts";
-import { findDelegationReceipt, receiptSnapshot } from "./delegation-ledger.ts";
+import { findDelegationReceipt, toldReceipts } from "./delegation-ledger.ts";
 import { delegationGist } from "./delegation-context.ts";
 
 export function recentDelegations(store: Pick<Store, "botByThread" | "messagesFor">, botId: string, threadId: string) {
   const rows = new Map<string, Message[]>();
-  const tasks = receiptSnapshot().filter((row) => row.sourceThreadId === threadId && (row.source?.botId ?? store.botByThread(row.sourceThreadId)?.id) === botId);
+  const tasks = toldReceipts().filter((row) => row.sourceThreadId === threadId && (row.source?.botId ?? store.botByThread(row.sourceThreadId)?.id) === botId);
   const created = (task: typeof tasks[number]) => {
     if (!rows.has(task.sourceThreadId)) rows.set(task.sourceThreadId, store.messagesFor(task.sourceThreadId));
     const messages = rows.get(task.sourceThreadId)!;
@@ -22,7 +22,7 @@ export function recentDelegations(store: Pick<Store, "botByThread" | "messagesFo
   }));
 }
 
-type MailStore = Pick<Store, "bot" | "botByThread" | "taskByThread" | "groupByThread" | "activePath" | "onActivePath" | "messagesFor" | "patchMessage" | "row" | "patchRow">;
+type MailStore = Pick<Store, "bot" | "botByThread" | "taskByThread" | "groupByThread" | "activePath" | "onActivePath" | "messagesFor" | "patchMessage" | "row" | "mailRow" | "patchRow">;
 export interface MailPart { id: string; text: string; upto: number; part?: number }
 const replyWakeKeys = new Set<string>();
 
@@ -46,6 +46,13 @@ export function unreadMail(store: MailStore, threadId: string, snapshot?: Messag
     const row = byId.get(id);
     return row && unread(row) ? [row] : [];
   });
+}
+
+/** A chat's replies not read to the end: a bot's chat lists them, a group's are among its rows. */
+function openMail(store: MailStore, threadId: string): readonly Message[] {
+  const bot = store.botByThread(threadId);
+  const task = bot && store.taskByThread(bot.id, threadId);
+  return task ? (task.mailUnread ?? []).flatMap((id) => store.row(threadId, id) ?? []) : store.messagesFor(threadId);
 }
 
 function unread({ comm, text }: Message): boolean {
@@ -148,8 +155,9 @@ export function handMail(store: MailStore, threadId: string, taskId: string, tur
 }
 
 export function toolMailResult(store: MailStore, threadId: string, taskId: string, result: string | undefined, turn?: { turnId: string; requestId: string }): string | undefined {
-  const row = store.messagesFor(threadId).find((row) => row.comm?.taskId === taskId && row.comm.peer === "reply");
-  if (!row) return result;
+  const isReply = (row: Message) => row.comm?.taskId === taskId && row.comm.peer === "reply";
+  const row = openMail(store, threadId).find(isReply) ?? store.mailRow(threadId, `${taskId}:reply:${threadId}`);
+  if (!row || !isReply(row)) return result;
   const full = row.text ?? result ?? "";
   const read = row.comm?.read;
   if (read?.state === "handed" && (!turn || read.turnId !== turn.turnId)
@@ -165,11 +173,8 @@ export function toolMailResult(store: MailStore, threadId: string, taskId: strin
 }
 
 export function settleMail(store: MailStore, threadId: string, turnId: string, ok: boolean, stopReason?: string): boolean {
-  const bot = store.botByThread(threadId);
-  const task = bot && store.taskByThread(bot.id, threadId);
-  if (task && !task.mailUnread?.length) return false;
   let reverted = false;
-  for (const row of store.messagesFor(threadId)) {
+  for (const row of openMail(store, threadId)) {
     const read = row.comm?.read;
     if (read?.state !== "handed" || read.turnId !== turnId) continue;
     const clean = ok && stopReason !== "cancelled" && stopReason !== "interrupted";
@@ -191,7 +196,7 @@ export function mailReplayText(row: Message, offset = 0, upto?: number): string 
 }
 
 export function stopReplyWakes(store: MailStore, threadId: string): void {
-  for (const row of store.messagesFor(threadId)) {
+  for (const row of openMail(store, threadId)) {
     const comm = row.comm;
     if (comm?.peer !== "reply" || !comm.mailKey) continue;
     replyWakeKeys.delete(comm.mailKey);

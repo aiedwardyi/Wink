@@ -5,23 +5,16 @@
 // and the actual command/path in monospace, and the choices carry their
 // own behavior instead of being matched by their label text.
 import { Check, ShieldCheck, X } from "lucide-react";
-import { type Bot, type Message } from "@/state/store";
+import { api, useStoreDispatch, useStoreSelect, type Bot, type Message } from "@/state/store";
 import { ApprovalDetail } from "./ApprovalDetail";
+import { MemoryCleanUndo } from "./MemoryCleanRow";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
+import { cardOutcome } from "@/lib/routine-card";
 
 interface ToolLabels {
   [tool: string]: string;
 }
-
-const ROUTINE_SETTLED_KEY = {
-  create: "approval.routineScheduled",
-  update: "approval.routineUpdated",
-  pause: "approval.routinePaused",
-  resume: "approval.routineResumed",
-  run_now: "approval.routineRunQueued",
-  delete: "approval.routineDeleted",
-} as const;
 
 /** The tool's own name is noise to a human: mcp__ogb__computer_batch is
  * "computer batch", Bash is "run a command". */
@@ -46,6 +39,21 @@ function wantsLine(botName: string | undefined, tool?: string): string {
   return botName ? t("approval.wantsNamed", { name: botName, action }) : t("approval.wants", { action });
 }
 
+function RoutineUndo({ routineId }: { routineId: string }) {
+  const dispatch = useStoreDispatch();
+  const here = useStoreSelect((state) => state.routines.some((routine) => routine.id === routineId));
+  if (!here) return null;
+  return (
+    <MemoryCleanUndo
+      onUndo={() =>
+        void api(`/api/routines/${routineId}`, { method: "DELETE" })
+          .then(() => dispatch({ type: "routineDeleted", routineId }))
+          .catch((cause) => dispatch({ type: "error", message: cause instanceof Error ? cause.message : String(cause) }))
+      }
+    />
+  );
+}
+
 export function ApprovalCard({
   bot,
   message,
@@ -56,10 +64,11 @@ export function ApprovalCard({
 }) {
   const card = message.card;
   if (!card) return null;
-  const settled = card.answered;
+  const outcome = cardOutcome(card);
   const isRoutineRequest = Boolean(card.routineRequest);
   const routineAction = card.routineRequest?.operation.action;
-  const routineSettledLabel = routineAction ? t(ROUTINE_SETTLED_KEY[routineAction]) : undefined;
+  const madeAtOnce = routineAction === "create" && card.routineRequest?.atOnce;
+  const routineId = card.routineRequest?.resultId;
   const displayTool = isRoutineRequest
     ? routineAction === "create" ? "schedule_routine" : "manage_routine"
     : card.tool;
@@ -68,14 +77,14 @@ export function ApprovalCard({
     <div
       className={cn(
         "w-full max-w-[840px] rounded-2xl border bg-card p-4",
-        settled ? "border-hairline/30 opacity-70" : "border-accent/40",
+        outcome ? "border-hairline/30 opacity-70" : "border-accent/40",
       )}
     >
       <div className="flex items-baseline justify-between gap-3">
         <div className="text-[15px] font-semibold text-ink">
-          {wantsLine(bot?.name, displayTool)}
+          {outcome && isRoutineRequest ? t(outcome.said) : wantsLine(bot?.name, displayTool)}
         </div>
-        {displayTool && <span className="shrink-0 font-mono text-[11px] text-ink-secondary">{displayTool}</span>}
+        {displayTool && !(outcome && isRoutineRequest) && <span className="shrink-0 font-mono text-[11px] text-ink-secondary">{displayTool}</span>}
       </div>
 
       {/* what, exactly */}
@@ -94,14 +103,15 @@ export function ApprovalCard({
       {/* The decision lives in the composer (one place to answer, and it
           can't be scrolled past); here we only record what happened. */}
       <div className="mt-3 flex items-center gap-1.5 text-[13px] text-ink-secondary">
-        {settled === "allow" ? (
+        {outcome?.allowed ? (
           <>
             <Check size={14} className="text-success" />
-            {routineSettledLabel ?? (isRoutineRequest ? t("approval.routineConfirmed") : t("approval.allowed"))}
+            {t(outcome.said)}
+            {madeAtOnce && routineId && <RoutineUndo routineId={routineId} />}
           </>
-        ) : settled ? (
+        ) : outcome ? (
           <>
-            <X size={14} /> {isRoutineRequest ? t("approval.cancelled") : t("approval.denied")}
+            <X size={14} /> {t(outcome.said)}
           </>
         ) : (
           <>

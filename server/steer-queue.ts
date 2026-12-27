@@ -15,12 +15,14 @@ import { EFFORT_LEVELS, newId, type ModelSelection, type ProviderInstance } from
 import { parseJson } from "./schema.ts";
 import type { BotRecord, Message, Store } from "./store.ts";
 import { switchHeld } from "./pending-model.ts";
+import { keptPasted } from "./send-idempotency.ts";
 import { syncHold } from "./sync-hold.ts";
 
 /** The slice of Store this module needs — narrow so tests can fake it. */
 export interface SteerStore {
   bot(id: string): BotRecord | null;
   messagesFor(threadId: string): Message[];
+  row: Store["row"];
   activePath?: Store["activePath"];
   appendMessage(threadId: string, message: Omit<Message, "id" | "at">): Message;
   patchMessage(threadId: string, messageId: string, patch: Partial<Message>): Message | null;
@@ -87,7 +89,7 @@ interface QueueEntry {
 
 const queues = new Map<string, QueueEntry>(); // botId + threadId → waiting work
 const cancelledSendIds = new Set<string>();
-const runningSendIds = new Map<string, { sendId?: string; queueId?: string }>();
+const runningSendIds = new Map<string, { sendId?: string; queueId?: string; lineId?: string }>();
 const pendingDrainedSends = new Map<string, { botId: string; threadId: string; sendId?: string }>();
 const promoting = new Map<string, string>();
 /** Saved entries whose bot a start could not read: never drained, only written back. */
@@ -151,7 +153,16 @@ function saveQueueAfterAppend(): void {
 /** Decided when the send was held (an older save loads as waited), never re-derived here. */
 const waits = (item: Pick<SteerItem, "waited">) => item.waited || undefined;
 
-export function initializeSteerQueue(store: Pick<Store, "bot" | "taskByThread" | "messagesFor" | "patchMessage" | "onChange" | "activePath"> & Partial<Pick<Store, "botsFile">>, drain?: () => void, enabled?: () => boolean): void {
+/** A record that will not read never stops the start, and a line it may name is not sent again. */
+function recorded(store: Partial<Pick<Store, "taskPacket">>, threadId: string, lineId: string): boolean {
+  try {
+    return store.taskPacket?.(threadId)?.instructionId === lineId;
+  } catch {
+    return true;
+  }
+}
+
+export function initializeSteerQueue(store: Pick<Store, "bot" | "taskByThread" | "messagesFor" | "row" | "rowsFrom" | "activePathBack" | "patchMessage" | "onChange" | "activePath"> & Partial<Pick<Store, "botsFile" | "taskPacket" | "findLastOnPath">>, drain?: () => void, enabled?: () => boolean): void {
   if (drain) syncHold.initialize(drain, enabled);
   let pending: z.infer<typeof savedQueueSchema>;
   try {
@@ -180,13 +191,29 @@ export function initializeSteerQueue(store: Pick<Store, "bot" | "taskByThread" |
     }
     // the app closed between saving the item and marking its row
     for (const item of entry.items) {
-      const row = item.rowId && store.messagesFor(entry.threadId).find((message) => message.id === item.rowId);
+      const row = item.rowId && store.row(entry.threadId, item.rowId);
       if (row && row.queueId !== item.messageId) store.patchMessage(entry.threadId, row.id, { queueId: item.messageId, ...(row.quick ? { quick: { state: "handoff" } } : { steered: undefined, queued: true }) });
     }
-    const messages = store.messagesFor(entry.threadId);
+    // or between adding a line to the chat and putting it on the task record
+    const last = store.findLastOnPath?.(entry.threadId, () => true);
+    if (last?.role === "user" && !last.steered && !last.queued && !last.quick && entry.items.some((item) => item.messageId === last.queueId) && !recorded(store, entry.threadId, last.id)) {
+      store.patchMessage(entry.threadId, last.id, { queued: true });
+    }
+    // a line's rows all sit after the one its sender saw last
+    const after = entry.items.flatMap((item) => item.rowId ?? item.sentAfterId ?? []).filter((id) => store.row(entry.threadId, id));
+    const messages = after.length === entry.items.length ? store.rowsFrom(entry.threadId, new Set(after)) : store.messagesFor(entry.threadId);
+    // a line saved by an earlier version does not name its row
+    for (const item of entry.items) item.rowId ??= messages.find((message) => showsQueued(message, item.messageId))?.id;
+    // an edit puts a line back in line while the older version keeps its row, so only the open version's rows count
+    const ids = new Set(messages.map(({ id }) => id));
+    const path: Message[] = [];
+    for (const row of store.activePathBack(entry.threadId)) {
+      if (!ids.has(row.id)) break;
+      path.push(row);
+    }
     // a requeued row still waits for its item until the fold clears the flag
-    const items = entry.items.filter((item) => !messages.some((message) => !(message.queued && message.queueId === item.messageId) &&
-      ((item.sendId && message.sendId === item.sendId) || (message.queueId === item.messageId && message.quick?.state !== "handoff"))));
+    const items = entry.items.filter((item) => !path.some((message) => item.sendId && message.sendId === item.sendId && !(message.queued && message.queueId === item.messageId)) &&
+      !messages.some((message) => !message.queued && message.queueId === item.messageId && message.quick?.state !== "handoff"));
     for (const item of items) trackQueuedCard(store, entry.threadId, item);
     if (items.length) queues.set(entryKey(entry.botId, entry.threadId), { ...entry, items });
   }
@@ -238,9 +265,18 @@ export function isSendCancelled(sendId: string | undefined): boolean {
   return Boolean(sendId && cancelledSendIds.has(sendId));
 }
 
-export function markSendRunning(botId: string, sendId: string | undefined, queueId?: string): void {
-  if (sendId || queueId) runningSendIds.set(botId, { sendId, queueId });
+export function markSendRunning(botId: string, sendId: string | undefined, queueId?: string, lineId?: string): void {
+  if (sendId || queueId || lineId) runningSendIds.set(botId, { sendId, queueId, lineId });
   else runningSendIds.delete(botId);
+}
+
+/** The person's line the bot's own turn answers. */
+export const runningLine = (botId: string) => runningSendIds.get(botId)?.lineId;
+
+/** A turn nobody typed answers the first line that joins it. */
+export function joinRunning(botId: string, lineId: string): void {
+  const running = runningSendIds.get(botId);
+  if (!running?.lineId) runningSendIds.set(botId, { ...running, lineId });
 }
 
 export function clearSendRunning(botId: string): void {
@@ -407,6 +443,11 @@ export function queuedRoomBotIds(groupId: string, threadId: string, postsOnly = 
 // a queued quick handoff's ask row, or a requeued call or promised order row, already shows this line
 const showsQueued = (message: Message, queueId: string) => message.queueId === queueId && (message.quick?.state === "handoff" || message.queued === true || Boolean(message.call?.order || message.call?.ask));
 
+function waitingRow(store: Pick<SteerStore, "row">, threadId: string, queueId: string, rowId: string | undefined): Message | undefined {
+  const row = rowId ? store.row(threadId, rowId) : undefined;
+  return row && showsQueued(row, queueId) ? row : undefined;
+}
+
 export function queuedCardAnswer(botId: string, threadId: string, cardId: string) {
   const entry = queues.get(entryKey(botId, threadId));
   const item = entry?.items.find((item): item is SteerItem => !isRoomItem(item) && item.answersCard === cardId && !isSendCancelled(item.sendId));
@@ -449,9 +490,9 @@ function trackQueuedCard(store: Pick<SteerStore, "messagesFor" | "activePath" | 
   };
 }
 
-function settleQueuedCard(store: Pick<SteerStore, "messagesFor" | "patchMessage">, threadId: string, answer: Message) {
+function settleQueuedCard(store: Pick<SteerStore, "row" | "patchMessage">, threadId: string, answer: Message) {
   if (!answer.answersCard) return;
-  const asked = store.messagesFor(threadId).find((row) => row.id === answer.answersCard);
+  const asked = store.row(threadId, answer.answersCard);
   if (asked?.card && !asked.card.answered && !asked.card.dismissed) {
     store.patchMessage(threadId, asked.id, { card: { ...asked.card, answered: shownAnswer(answer) } });
   }
@@ -516,7 +557,7 @@ export function drainSteeredMessages(
       }
       // queueId is the pending-chip identity from the 202; append still
       // assigns a fresh transcript id so replay/exclude keep using message.id.
-      const ask = store.messagesFor(entry.threadId).find((message) => showsQueued(message, item.messageId));
+      const ask = waitingRow(store, entry.threadId, item.messageId, item.rowId);
       let appended: Message;
       try {
         appended = (ask && store.patchMessage(entry.threadId, ask.id, { quick: undefined, queued: undefined, turnModel: item.selection })) || store.appendMessage(entry.threadId, {
@@ -540,8 +581,6 @@ export function drainSteeredMessages(
         failures.push(error);
         continue;
       }
-      // Remove the receipt only after the transcript append is durable.
-      saveQueueAfterAppend();
       settleQueuedCard(store, entry.threadId, appended);
       pendingDrainedSends.set(item.messageId, { botId: entry.botId, threadId: entry.threadId, sendId: item.sendId });
       void (async () => {
@@ -554,6 +593,8 @@ export function drainSteeredMessages(
           pendingDrainedSends.delete(item.messageId);
         }
       })();
+      // the run has put the line on the task record by now, so a crash finds it there or here
+      saveQueueAfterAppend();
       continue;
     }
 
@@ -611,7 +652,7 @@ export function takeQueuedSteers(
   steering = false,
   running?: ModelSelection,
   account?: RetryAccount,
-): Array<{ id: string; text: string; prompt: string; replyToId?: string; sendId?: string; pasted?: Message["pasted"]; call?: CallTag; answersCard?: string; actedAt?: number; waited?: boolean; sendSeq?: number; sentAfterId?: string | null }> {
+): Array<{ id: string; text: string; prompt: string; replyToId?: string; sendId?: string; pasted?: Message["pasted"]; call?: CallTag; answersCard?: string; actedAt?: number; waited?: boolean; sendSeq?: number; sentAfterId?: string | null; rowId?: string }> {
   const key = entryKey(botId, threadId);
   const entry = queues.get(key);
   if (!entry || entry.botId !== botId) return [];
@@ -634,7 +675,7 @@ export function takeQueuedSteers(
   if (held.length) queues.set(key, { botId, threadId, items: held });
   else queues.delete(key);
   return taken
-    .map((item) => ({ id: item.messageId, text: item.text, prompt: item.prompt, replyToId: item.replyToId, sendId: item.sendId, pasted: item.pasted, call: item.call, answersCard: item.answersCard, actedAt: item.actedAt, waited: waits(item), sendSeq: item.sendSeq, sentAfterId: item.sentAfterId }));
+    .map((item) => ({ id: item.messageId, text: item.text, prompt: item.prompt, replyToId: item.replyToId, sendId: item.sendId, pasted: item.pasted, call: item.call, answersCard: item.answersCard, actedAt: item.actedAt, waited: waits(item), sendSeq: item.sendSeq, sentAfterId: item.sentAfterId, rowId: item.rowId }));
 }
 
 /** Persist this thread's waiting sends as steered user lines and return
@@ -654,7 +695,7 @@ export function foldQueuedSends(
   if (entry) dropSettledCards(store, key, entry);
   try {
     const prompts = takeQueuedSteers(botId, threadId, since, steering, store.bot?.(botId)?.modelSelection, account).map((item) => {
-      const ask = store.messagesFor(threadId).find((message) => showsQueued(message, item.id));
+      const ask = waitingRow(store, threadId, item.id, item.rowId);
       const row = (ask && store.patchMessage(threadId, ask.id, { quick: undefined, queued: undefined, steered: true })) || store.appendMessage(threadId, {
         role: "user",
         kind: "text",
@@ -704,7 +745,7 @@ export function queuedSteeredMessage(
 }
 
 /** Every thread's waiting sends, as the window that sent them shows them. */
-export function waitingSends(): Record<string, Array<{ queueId: string; text: string; turnModel?: ModelSelection; answersCard?: string; at?: number; sendId?: string; replyToId?: string; reason?: "sync"; waited?: boolean; sendSeq?: number; sentAfterId?: string | null }>> {
+export function waitingSends(): Record<string, Array<{ queueId: string; text: string; pasted?: Message["pasted"]; turnModel?: ModelSelection; answersCard?: string; at?: number; sendId?: string; replyToId?: string; reason?: "sync"; waited?: boolean; sendSeq?: number; sentAfterId?: string | null }>> {
   const waiting: Record<string, Array<SteerItem & { threadId: string }>> = {};
   for (const entry of queues.values()) {
     for (const item of entry.items) {
@@ -717,6 +758,7 @@ export function waitingSends(): Record<string, Array<{ queueId: string; text: st
     items.sort((a, b) => a.seq - b.seq).map((item) => ({
       queueId: item.messageId,
       text: item.text,
+      pasted: item.pasted,
       turnModel: item.selection,
       answersCard: item.answersCard,
       sendId: item.sendId,
@@ -778,6 +820,22 @@ export async function withQueuedSend<T extends { ok: true; queued?: boolean }>(
   } finally {
     promoting.delete(item.messageId);
   }
+}
+
+/** Keeps a bot's waiting sends in line until the returned call. */
+export function holdQueuedSends(botId: string): () => void {
+  const hold = newId();
+  promoting.set(hold, botId);
+  return () => { promoting.delete(hold); };
+}
+
+/** New words for a waiting send, which keeps its place in line; false once it has left the line. */
+export function rewordQueuedSend(botId: string, threadId: string, queueId: string, text: string, added: Message["pasted"], prompt: (item: Pick<SteerItem, "replyToId" | "answersCard">) => string): boolean {
+  const item = queues.get(entryKey(botId, threadId))?.items.find((held): held is SteerItem => !isRoomItem(held) && held.messageId === queueId);
+  if (!item || promoting.has(queueId) || isSendCancelled(item.sendId)) return false;
+  Object.assign(item, { text, prompt: prompt(item), pasted: keptPasted(item, text, added) });
+  saveQueuedSends();
+  return true;
 }
 
 /** Whether any of this bot's sends or room turns still wait to drain. */
@@ -842,15 +900,16 @@ export interface ReturnedSend {
   queueId: string;
   sendId?: string;
   text: string;
+  replyToId?: string;
   pasted?: Message["pasted"];
   answersCard?: string;
 }
 
 function returnedSend(threadId: string, item: SteerItem, store: SteerStore | undefined, stopped: boolean): ReturnedSend | undefined {
   item.releaseCard?.();
-  const row = store?.messagesFor(threadId).find(message => showsQueued(message, item.messageId));
-  if (row && store?.patchMessage(threadId, row.id, { quick: undefined, queued: undefined, stopped: true, ...(stopped ? {} : { takenBack: true }) })) return;
-  return { threadId, queueId: item.messageId, sendId: item.sendId, text: item.text, pasted: item.pasted, answersCard: item.answersCard };
+  const row = store && waitingRow(store, threadId, item.messageId, item.rowId);
+  if (row && store.patchMessage(threadId, row.id, { quick: undefined, queued: undefined, stopped: true, ...(stopped ? {} : { takenBack: true }) })) return;
+  return { threadId, queueId: item.messageId, sendId: item.sendId, text: item.text, replyToId: item.replyToId, pasted: item.pasted, answersCard: item.answersCard };
 }
 
 /** Drop every waiting 1:1 send of a bot the user stopped, oldest first. A dropped line stays in its chat instead of coming back. */
@@ -867,7 +926,7 @@ export function cancelQueuedSends(botId: string, threadId?: string, store?: Stee
     if (entry.botId !== botId || (threadId && entry.threadId !== threadId)) continue;
     const items = entry.items.filter((item) => {
       if (isRoomItem(item)) return true;
-      const row = item.rowId && !item.answersCard ? store?.messagesFor(entry.threadId).find((message) => message.id === item.rowId) : undefined;
+      const row = item.rowId && !item.answersCard ? store?.row(entry.threadId, item.rowId) : undefined;
       if (row?.queued) {
         store!.patchMessage(entry.threadId, row.id, { queued: undefined, stopped: true });
         cancelled = true;

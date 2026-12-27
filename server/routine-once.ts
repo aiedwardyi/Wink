@@ -19,7 +19,7 @@ function firstAnswer(answers: Answer[]): Answer {
 }
 
 /** Two PCs can confirm one card before they reach each other. Once they do, one of the two routines stays. */
-export function keepRoutinesOnce(store: Pick<Store, "row" | "patchMessage" | "onChange" | "importingSync">, routines: RoutineManager) {
+export function keepRoutinesOnce(store: Pick<Store, "row" | "optionRows" | "patchMessage" | "onChange" | "importingSync">, routines: RoutineManager) {
   function settle(routine: Routine, cards: boolean): void {
     const { id, sourceThreadId, requestMessageId } = routine;
     const row = sourceThreadId && requestMessageId ? store.row(sourceThreadId, requestMessageId) : undefined;
@@ -59,12 +59,16 @@ export function keepRoutinesOnce(store: Pick<Store, "row" | "patchMessage" | "on
 
   return {
     check,
-    /** The person deleted it, so its card must not take the other PC's routine away. */
+    /** The person deleted it: no card of its chat names it as there, and its own must not take the other PC's routine away. */
     removed({ id, sourceThreadId, requestMessageId }: Routine): void {
-      const card = sourceThreadId && requestMessageId ? store.row(sourceThreadId, requestMessageId)?.card : undefined;
-      if (card?.routineRequest?.resultId !== id) return;
-      const { resultId: _resultId, ...routineRequest } = card.routineRequest;
-      store.patchMessage(sourceThreadId!, requestMessageId!, { card: { ...card, routineRequest } });
+      if (!sourceThreadId) return;
+      const own = requestMessageId ? store.row(sourceThreadId, requestMessageId) : undefined;
+      for (const { id: rowId, card } of new Set([...(own ? [own] : []), ...store.optionRows(sourceThreadId)])) {
+        const request = card?.routineRequest;
+        if (!request?.resultId || (request.resultId !== id && !("routineId" in request.operation && request.operation.routineId === id))) continue;
+        const { resultId: _resultId, ...routineRequest } = request;
+        store.patchMessage(sourceThreadId, rowId, { card: { ...card!, routineRequest } });
+      }
     },
   };
 }

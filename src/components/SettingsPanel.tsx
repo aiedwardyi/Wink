@@ -4,18 +4,21 @@ import { api, useStore, useStoreDispatch, type Bot } from "@/state/store";
 import { stateForBot } from "@/lib/mascot";
 import { WorkingFolderField } from "./WorkingFolderField";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
+import { once } from "@/lib/api-request";
 import { cn } from "@/lib/cn";
 import { DRAWER_PANEL_HEADER } from "@/lib/drawer-button";
 import { useI18n } from "@/lib/i18n";
 import { memoryNotesEnabled } from "@/lib/feature-flags";
 import { showBotVoiceAndStartupSettings, showDisabledShareTerminal } from "@/lib/friends-chrome";
 import {
+  askMemory,
   dropMemory,
   editMemory,
   flushMemory,
   keepMemory,
   memoryDraft,
   memoryEdits,
+  memoryOvertaken,
   memorySaves,
   openMemory,
   watchMemory,
@@ -357,6 +360,7 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
   const load = async () => {
     setLoading(true);
     setError(null);
+    const asked = askMemory(botId);
     try {
       // a phone's map waits on this read, and a socket that died while the phone slept never answers
       const result = await read(AbortSignal.timeout(MEMORY_READ_MS));
@@ -365,7 +369,7 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
       rememberMemory(botId, result);
       setTruncated(result.truncated);
       setTopics(result.topics);
-      const draft = openMemory(botId, result);
+      const draft = openMemory(botId, result, asked);
       setText(draft?.text ?? result.text);
       setLoadFailed(false);
       landed.current = true;
@@ -396,10 +400,11 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
   const refresh = async () => {
     if (memoryDraft(botId) !== null) return;
     const saves = memorySaves(botId);
+    const asked = askMemory(botId);
     const result = await read().catch(() => null);
-    // a save that started after this read went out is newer than it
-    if (!result || memoryDraft(botId) !== null || memorySaves(botId) !== saves) return;
-    openMemory(botId, result);
+    // a save that started after this read went out is newer than it, and so is a later read that landed first
+    if (!result || memoryDraft(botId) !== null || memorySaves(botId) !== saves || memoryOvertaken(botId, asked)) return;
+    openMemory(botId, result, asked);
     rememberMemory(botId, result);
     landed.current = true;
     setText(result.text);
@@ -411,8 +416,8 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
 
   const undoLesson = (line: string) => {
     setError(null);
-    void api(`/api/bots/${botId}/memory/lesson/undo`, { method: "POST", body: JSON.stringify({ line }) })
-      .then(() => refresh(), (cause) => setError(cause instanceof Error ? cause.message : String(cause)));
+    void once(`undo ${botId} ${line}`, () => api(`/api/bots/${botId}/memory/lesson/undo`, { method: "POST", body: JSON.stringify({ line }) }).then(() => refresh()))
+      .catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
   };
 
   const edit = (next: string) => {
@@ -623,8 +628,9 @@ export function SettingsPanel({
   const [localAutoWarning, setLocalAutoWarning] = useState<"auto" | null>(null);
   const [nameBefore, setNameBefore] = useState<{ id: string; name: string } | null>(null);
   const nameInput = useRef<HTMLInputElement>(null);
-  // over-limit Instructions stay in the field unsaved; a native maxLength would trim a paste silently
+  // over-limit or refused Instructions stay in the field unsaved; a native maxLength would trim a paste silently
   const [longDescription, setLongDescription] = useState<{ id: string; text: string } | null>(null);
+  const typedDescription = useRef("");
   const description = longDescription?.id === bot.id ? longDescription.text : (bot.description ?? "");
   const descriptionTooLong = description.length > BOT_PROFILE_LIMITS.description;
   const patch = (
@@ -830,9 +836,16 @@ export function SettingsPanel({
                     value={description}
                     onChange={(e) => {
                       const text = e.target.value;
-                      if (text.length > BOT_PROFILE_LIMITS.description) return setLongDescription({ id: bot.id, text });
+                      const unsaved = { id: bot.id, text };
+                      typedDescription.current = text;
+                      if (text.length > BOT_PROFILE_LIMITS.description) return setLongDescription(unsaved);
                       setLongDescription(null);
-                      patch({ description: text });
+                      dispatch({
+                        type: "updateBot",
+                        botId: bot.id,
+                        patch: { description: text },
+                        onError: () => typedDescription.current === text && setLongDescription(unsaved),
+                      });
                     }}
                   />
                 </Field>

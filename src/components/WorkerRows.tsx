@@ -27,6 +27,7 @@ import { DEMO_CHIP, SOFT_CHIP } from "@/lib/chip-style";
 import { ErrorDetails } from "./ErrorDetails";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { Fold } from "./Fold";
+import { HostGuestLink } from "./GuestLink";
 import { RoomPicture } from "./RoomPicture";
 import { groupMemberWorkers, MemberWorkerRows, type MemberWorkersData } from "./MemberWorkers";
 import { ContextActionMenu, holdToOpen, isTouchPrimary, MENU_CLASS, type ContextActionItem } from "./MessageMenu";
@@ -102,18 +103,21 @@ export function WorkerStatus({ state, label, tag = false }: { state: WorkerShown
   );
 }
 
-export function WorkerName({ run, pane, children, className }: { run: WorkerRun; pane?: boolean; children: ReactNode; className: string }) {
-  const line = (
-    <span className={cn("flex min-w-0 flex-1 items-baseline", className)}>
-      <span className={cn("truncate font-medium text-ink", pane && "min-w-6 grow")}>{run.nick}</span>
-      {children}
-    </span>
-  );
-  if (!run.pc) return line;
+/** The PC shows with the mouse or focus on the row (PaneTray.css), in a layer over the name: beside it where there is room, else above it. There its margins take away its height, for a row has no room for a line under the model. */
+export function WorkerName({ nick, pc, model, pane, children, className }: { nick: string; pc?: string | null; model?: string | null; pane?: boolean; children?: ReactNode; className: string }) {
   return (
-    <span className="flex min-w-0 flex-1 flex-col">
-      {line}
-      <span data-job-pc className="truncate text-[12px] text-ink-secondary">{run.pc}</span>
+    <span className={cn("flex min-w-0 flex-1 items-baseline", pc && "@container", pc && !pane && "relative", className)}>
+      {pc ? (
+        <span data-name-fit={nick} className={cn("font-medium", pane ? "relative min-w-6 grow" : "min-w-0")}>
+          <span className={cn("absolute inset-0 flex flex-wrap-reverse content-center items-baseline", pane ? "gap-x-2" : "gap-x-3")}>
+            <span data-model-fit={model} className={cn("flex max-w-full items-baseline", className)}>
+              <span className="truncate text-ink">{nick}</span>
+            </span>
+            <span data-job-pc className={cn("max-w-[100cqw] shrink-0 truncate text-[12px] leading-[16px] font-normal text-ink-secondary", pane ? "-mt-[10px] -mb-[6px]" : "-mt-[11px] -mb-[5px]")}>{pc}</span>
+          </span>
+        </span>
+      ) : <span className={cn("truncate font-medium text-ink", pane && "min-w-6 grow")}>{nick}</span>}
+      {children}
     </span>
   );
 }
@@ -125,7 +129,7 @@ function WorkerLine({ run, state, nickFirst = false, pane = false }: ShownRun & 
   return (
     <>
       <WorkerMark provider={run.provider} small={pane} />
-      <WorkerName run={run} pane={pane} className="gap-2">
+      <WorkerName nick={run.nick} pc={pane ? run.pc : undefined} pane={pane} className="gap-2">
         {run.model && (nickFirst ? (
           // Reserve three characters in the pane so a long name cannot hide a short model.
           <>
@@ -223,7 +227,7 @@ function WorkerEntries({ runs, livePanes, onOpenTerminalPane, onClose, inset, ni
         if (!onOpenTerminalPane || !sessionId) {
           return (
             <li key={shown.run.id}>
-              <div className={entry}>
+              <div className={entry} tabIndex={pane && shown.run.pc ? 0 : undefined}>
                 <WorkerLine {...shown} nickFirst={nickFirst} pane={pane} />
               </div>
             </li>
@@ -387,7 +391,7 @@ export function workerList(source: WorkerSource) {
     matched.add(job);
     const result = job.state === "done" || job.state === "failed" ? job.state : undefined;
     const state = result && activeWorker(shown.state) && !run.permission && job.since >= (run.activitySince ?? 0) ? result : shown.state;
-    return { state, run: { ...run, botId: job.botId, pc: job.pc ?? undefined, nick: job.nick ?? run.nick } };
+    return { state, run: { ...run, botId: job.botId, pc: job.pc ?? run.pc, nick: job.nick ?? run.nick } };
   });
   return { runs: merged, helpers: helpers.filter(job => !matched.has(job)) };
 }
@@ -1044,6 +1048,7 @@ function HostPeopleManageBody({ group, selfName, roster, workers, focusWorker, o
           <>
             <HostAddBot group={group} draft={draft} />
             <HostInviteCode group={group} autoFetch={false} compact />
+            <HostGuestLink group={group} compact />
           </>
         ),
         problem: manage.problem,

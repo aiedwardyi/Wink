@@ -2,6 +2,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
+import { RoutineRequestService, type RoutineRequestServiceOptions } from "../../server/routine-requests";
+import { applyLocale } from "@/lib/i18n";
 import { ApprovalCard } from "./ApprovalCard";
 import { PendingApprovalPanel, pendingApprovals, spokenApprovalPrompt, type Pending } from "./PendingApproval";
 import type { Message } from "@/state/store";
@@ -112,8 +114,48 @@ describe("ApprovalCard routine proposals", () => {
     };
 
     const markup = renderToStaticMarkup(createElement(ApprovalCard, { message }));
-    expect(markup).toContain("Wants to schedule a routine");
+    expect(markup).toContain("Wants to schedule an alarm");
     expect(markup).toContain("Weekdays at 09:00");
+  });
+
+  it("calls the stored action an alarm and leaves the instructions as written", () => {
+    const card = {
+      title: "Schedule “Backlog”?", subtitle: "Action: Create routine\nName: Backlog\n\nInstructions:\nAction: check my routine", options: ["Confirm", "Cancel"], requestId: "routine-request", tool: "schedule_routine",
+      routineRequest: { ...routineRequest, operation: createRoutineOperation },
+    };
+    const markup = renderToStaticMarkup(createElement(ApprovalCard, { message: { id: "card", role: "bot", kind: "options", at: 1, card } }));
+    expect(markup).toContain("Action: Create alarm\nName: Backlog\n\nInstructions:\nAction: check my routine");
+  });
+
+  it.each([
+    ["en", ["Every minute", "Every 45 minutes", "Every hour", "Every 2 hours · Mon, Fri"]],
+    ["ko", ["1분마다", "45분마다", "1시간마다", "2시간마다 · 월, 금"]],
+  ] as const)("says how often an interval runs as Alarms does in %s, also in a card that only renames it", async (locale, words) => {
+    const every = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+    const instructions = "Action: x\nName: x\nSchedule: Every 5 minutes";
+    applyLocale(locale);
+    try {
+      for (const [i, [minutes, weekdays]] of ([[1, every], [45, every], [60, every], [120, ["monday", "friday"]]] as const).entries()) {
+        const saved = { id: "11111111-1111-4111-8111-111111111111", name: "Check", prompt: instructions, runOn: "maus", enabled: true, updatedAt: 1, schedule: { type: "interval", minutes, weekdays: weekdays.map((day) => every.indexOf(day)) } };
+        const cards: Message["card"][] = [];
+        // SAFETY: a proposal only reads the alarms and writes its card.
+        const service = new RoutineRequestService({
+          routines: { listRoutines: () => [saved] },
+          store: { appendMessage: (_: string, { card }: Message) => { cards.push(card); return { id: "card" }; } },
+        } as unknown as RoutineRequestServiceOptions);
+        const owner = { botId: "bot-1", threadId: "thread-1" };
+        await service.propose({ ...owner, proposal: { action: "create", routine: { name: "Check", instructions, schedule: { type: "interval", minutes, weekdays: [...weekdays] } } } });
+        await service.propose({ ...owner, proposal: { action: "update", routineId: "11111111-1111-4111-8111-111111111111", changes: { name: "Look" } } });
+        for (const card of cards) {
+          const markup = renderToStaticMarkup(createElement(ApprovalCard, { message: { id: "card", role: "bot", kind: "options", at: 1, card } }));
+          expect(markup).toContain(locale === "en" ? `\nSchedule: ${words[i]}\nNext run: ` : `\n일정: ${words[i]}\n다음 실행: `);
+          expect(markup).toContain(instructions);
+        }
+        expect(cards).toHaveLength(2);
+      }
+    } finally {
+      applyLocale("en");
+    }
   });
 
   it.each([["opened", 0], ["checks", 1], ["comment", 1]] as const)("says what this PC's own GitHub account starts in a card for %s", (event, lines) => {
@@ -147,7 +189,7 @@ describe("ApprovalCard routine proposals", () => {
 
     const markup = renderToStaticMarkup(createElement(ApprovalCard, { message }));
     expect(markup).toContain("Delete “Daily inbox”?");
-    expect(markup).toContain("Routine deleted");
+    expect(markup).toContain("Alarm deleted");
   });
 
   it("does not imply a run-now request has already started", () => {
@@ -171,8 +213,8 @@ describe("ApprovalCard routine proposals", () => {
     };
 
     const markup = renderToStaticMarkup(createElement(ApprovalCard, { message }));
-    expect(markup).toContain("Routine run queued");
-    expect(markup).not.toContain("Routine started");
+    expect(markup).toContain("Alarm run queued");
+    expect(markup).not.toContain("Alarm started");
   });
 
   it("speaks a routine's concise title instead of narrating all instructions", () => {

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSearchFindSeed } from "@/lib/chat-find";
 import { PHONE_QUERY } from "@/lib/phone-swipe";
 import type { JoinedView } from "@/lib/team-rooms";
+import { phoneAlerts, roomAlertsOn, setPhoneAlerts, setRoomAlerts } from "@/lib/room-alerts";
 import { bulletinSaved } from "@/lib/room-bulletin";
 import * as usageStats from "@/lib/usage-stats";
 import { setSaveStatus } from "@/state/description-save-status";
@@ -622,13 +623,16 @@ describe("People tab: People management", () => {
     expect(peopleRoot().querySelector('[role="status"]')?.textContent).toBe("The group code changed. Send the new one to your team.");
   });
 
-  it.each([[[]], [["b1"]]] as const)("lists a removed teammate under the people and lets them back in (bots %j)", async (memberIds) => {
+  it.each([[[]], [["b1"]]] as const)("lists a removed teammate under the people and lets them back in, once on a double click (bots %j)", async (memberIds) => {
     const room = { ...shared([{ id: "p1", name: "Mina" }], [...memberIds]), room: { name: "Channel", people: [{ id: "p1", name: "Mina" }], joins: [], removed: [{ id: "p2", name: "Joon" }] } } as Group;
     await openPeople({ group: room }, (path) => json(path.endsWith("/back") ? { ok: true } : { code: "old-code", roomId: "r1", carried: 0, group: room }));
     expect(peopleRoot().querySelector("[data-room-removed]")!.textContent).toContain("Joon");
-    await act(async () => button("Let Joon back in").click());
+    await act(async () => {
+      button("Let Joon back in").click();
+      button("Let Joon back in").click();
+    });
     await settle();
-    expect(calls.map((call) => `${call.method} ${call.path}`)).toContain("POST /api/rooms/r1/people/p2/back");
+    expect(calls.map((call) => `${call.method} ${call.path}`).filter((call) => call.endsWith("/back"))).toEqual(["POST /api/rooms/r1/people/p2/back"]);
     expect(mock.dispatched).toContainEqual({ type: "groupPatched", group: { id: "group-1", room: { ...room.room, removed: [] } } });
   });
 
@@ -774,24 +778,49 @@ describe("room settings", () => {
     expect(bodies()).toEqual([["/api/groups/group-1", { cwd: "/Users/mina/work/wink-release-crew" }], ["/api/groups/group-1", { cwd: null }]]);
   });
 
-  it.each([
-    ["in a browser", false, {}],
-    ["once its folder is fixed", true, { pinnedCwd: null }],
-  ] as const)("has no folder row without a shared folder %s", async (_, picker, patch) => {
+  it("has no folder row without a shared folder in a browser", async () => {
     mock.state.bots = [bot("b1", "Kai"), bot("b2", "Ray")];
-    if (picker) vi.stubGlobal("ogb", { pickFolder: async () => null });
-    await open({ group: { ...kaiRay, ...patch } });
+    await open({ group: kaiRay });
     expect(section("room").querySelector('[role="switch"]')).not.toBeNull();
     expect(host.querySelector("[data-room-folder]")).toBeNull();
   });
 
-  it("shows the folder a room already works in, fixed", async () => {
+  it.each(([
+    ["a bot is still at work in the old one", { working: true }, true],
+    ["nobody works", { working: false }, false],
+    ["the bot began after the change", { working: true, messages: [{ id: "u2", role: "user", kind: "text", text: "Go on", at: 300 }] }, false],
+    ["the folder never changed", { working: true, tasks: [{ threadId: "thread-1", title: "", createdAt: 0 }] }, false],
+  ] as const).flatMap((row) => (["en", "ko"] as const).map((locale) => [...row, locale] as const)))("says that a bot switches with its next message only when %s", async (_name, now, says, locale) => {
+    const line = { en: "Every bot in this group uses this folder.", ko: "이 그룹의 모든 봇이 이 폴더를 씁니다." };
+    const soon = { en: " A bot at work now switches with its next message.", ko: " 지금 일하는 봇은 다음 메시지부터 바뀝니다." };
+    mock.state.bots = [bot("b1", "Kai")];
+    // SAFETY: the row reads only the folder, who works and the times of the lines.
+    const moved = { ...group, memberIds: ["b1"], pinnedCwd: "/blue", messages: [{ id: "u1", role: "user", kind: "text", text: "Go", at: 100 }], tasks: [{ threadId: "thread-1", title: "", createdAt: 0, pinnedCwd: "/blue", leftFolders: [{ cwd: "/red", until: 200 }] }], ...now } as unknown as Group;
+    await open({ group: moved }, () => json({ group: moved }), locale);
+    const text = section("room").querySelector("[data-room-folder]")!.textContent!;
+    expect(text).toContain(line[locale]);
+    expect(text.includes(soon[locale])).toBe(says);
+  });
+
+  it("changes the folder a room already works in", async () => {
+    mock.state.bots = [bot("b1", "Kai")];
+    const pickFolder = vi.fn(async () => "/Users/mina/work/orbit");
+    vi.stubGlobal("ogb", { pickFolder });
+    await open({ group: { ...group, memberIds: ["b1"], cwd: "/Users/mina/work/later", pinnedCwd: "/Users/mina/work/wink" } }, () => json({ group }));
+    const row = section("room").querySelector<HTMLElement>("[data-room-folder]")!;
+    expect(row.textContent).toContain("work/wink");
+    expect(row.textContent).toContain("Every bot in this group uses this folder.");
+    expect([...row.querySelectorAll("button")].map((each) => each.textContent!.trim())).toEqual(["Choose…", "Clear"]);
+    await act(async () => row.querySelector("button")!.click());
+    await settle();
+    expect(pickFolder).toHaveBeenCalledWith("/Users/mina/work/wink");
+    expect(bodies()).toEqual([["/api/groups/group-1", { cwd: "/Users/mina/work/orbit" }]]);
+  });
+
+  it("changes the folder a room already works in from a phone", async () => {
     mock.state.bots = [bot("b1", "Kai")];
     await open({ group: { ...group, memberIds: ["b1"], cwd: "/Users/mina/work/wink", pinnedCwd: "/Users/mina/work/wink" } });
-    const row = section("room").querySelector<HTMLElement>("[data-room-folder]")!;
-    expect(row.textContent).toContain("wink");
-    expect(row.textContent).toContain("Every bot in this group uses this folder.");
-    expect(row.querySelector("button, input")).toBeNull();
+    expect(section("room").querySelector<HTMLInputElement>("[data-room-folder] input")!.value).toBe("/Users/mina/work/wink");
   });
 
   it("offers reply rules before a bot is in and keeps the folder hidden", async () => {
@@ -851,6 +880,17 @@ describe("a joined room", () => {
     expect(calls).toEqual([]);
     await confirm("Leave");
     expect(calls).toEqual([{ method: "POST", path: "/api/joined/rooms/j1/leave" }]);
+  });
+
+  it.each([["takes back the group's open wish for alerts", true], ["keeps alerts chosen before for a rejoin", false]] as const)("Leave %s", async (_name, wished) => {
+    mock.joined = [joined];
+    setRoomAlerts("joined:j1", true);
+    setPhoneAlerts({ wishes: wished ? ["joined:j1"] : [] });
+    await open({ joinedId: "j1" }, () => json({ room: { ...joined, status: "left" } }));
+    await act(async () => button("Leave").click());
+    await confirm("Leave");
+    await settle();
+    expect([phoneAlerts().wishes, roomAlertsOn()]).toEqual([[], wished ? [] : ["joined:j1"]]);
   });
 
   it("lists the host and people in People tab, grouped with each person's bots, and Add bot and Remove act on this PC's own", async () => {

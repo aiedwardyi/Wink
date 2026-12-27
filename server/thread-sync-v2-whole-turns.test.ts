@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { Message } from "./store.ts";
 import type { LivePacketBatch } from "./thread-sync-v2-store.ts";
-import { arrives, closeTwoPcs, HIGH, LOW, texts, twoPc, type TwoPc } from "./testing/two-pcs.ts";
+import { arrives, closeTwoPcs, edits, HIGH, LOW, texts, twoPc, type TwoPc } from "./testing/two-pcs.ts";
 
 const MIDDLE = "5b000000-0000-4000-8000-000000000000";
 const T = Date.parse("2026-12-24T10:00:00Z");
@@ -12,7 +12,6 @@ afterEach(closeTwoPcs);
 
 const types = (pc: TwoPc, text: string, at: number, patch: Partial<Message> = {}) => pc.call<Message>("append", { text, at, patch });
 const says = (pc: TwoPc, text: string, at: number, patch: Partial<Message> = {}) => pc.call<Message>("append", { role: "bot", text, at, patch: { replySource: "final_answer", ...patch } });
-const edits = (pc: TwoPc, row: Message, text = row.text!) => pc.call<Message>("branch", { id: row.id, text });
 
 async function meet(pcs: TwoPc[], rounds = 4): Promise<void> {
   for (let round = 0; round < rounds; round++) for (const pc of pcs) {

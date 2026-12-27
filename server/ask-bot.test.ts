@@ -23,6 +23,7 @@ describe("ask_bot past its wait", () => {
   let commsBus: CommsBus;
   let bus: EventBus;
   let busy: boolean;
+  let moving: boolean;
   let watched: DelegatedTurn | undefined;
 
   beforeEach(() => {
@@ -35,6 +36,7 @@ describe("ask_bot past its wait", () => {
     commsBus = { store, broadcast: () => {} };
     bus = new EventBus(() => {});
     busy = true;
+    moving = false;
     watched = undefined;
     mirrorExchange(commsBus, caller, peer, "Read the filings and summarize.", channel, caller.threadId);
   });
@@ -50,8 +52,9 @@ describe("ask_bot past its wait", () => {
     subscribe: (listener) => bus.subscribe(listener),
     fold: ownTurnReply(() => false).fold,
     start,
+    moving: () => moving,
     adopt: () => {
-      if (!busy) return undefined;
+      if (!busy && !moving) return undefined;
       watched = { channelId: channel.id, toBotId: peer.id, taskId: "ask-task-1", sourceThreadId: caller.threadId, sourceBotId: caller.id };
       return watched.taskId;
     },
@@ -111,6 +114,19 @@ describe("ask_bot past its wait", () => {
     expect(findDelegationReceipt("ask-task-1")?.result).toBe(reply);
     expect(replyRows()).toEqual([reply]);
     expect(channelTexts()).toEqual(["Read the filings and summarize.", reply]);
+  });
+
+  it("hands back a task id at once when the turn goes on under another account", async () => {
+    busy = false;
+    moving = true;
+    const asked = ask();
+    bus.publish(text("Half a summary."));
+    bus.publish({ ...base(), type: "turn.completed", ok: false });
+    expect(await asked).toEqual({
+      text: "@Pokkey is still working. Task id: ask-task-1. Collect the reply with wait_delegation; do not ask again.",
+      replied: false,
+      taskId: "ask-task-1",
+    });
   });
 
   it("drops partial text from the wait and never mirrors it", async () => {

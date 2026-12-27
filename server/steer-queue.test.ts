@@ -44,6 +44,7 @@ import {
 import { foldPeerQueuedSends } from "./peer-user-reply.ts";
 import { Store, type BotRecord, type Message } from "./store.ts";
 import { startQueuedTurn } from "./chat-error.ts";
+import { seedTaskResumePacket } from "./task-state-fold.ts";
 import { fragile } from "./testing/fragile.ts";
 import { spawnHarness as spawn, harnessFetch as fetch } from "./testing/harness-auth.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
@@ -79,6 +80,7 @@ function fakeStore(bots: BotRecord[]): SteerStore & { messages: Message[] } {
     messages,
     bot: (id) => bots.find((b) => b.id === id) ?? null,
     messagesFor: () => messages,
+    row: (_threadId, id) => messages.find((message) => message.id === id),
     appendMessage: (threadId, message) => {
       const full: Message = { id: `m${(nextId += 1)}-${threadId}`, at: Date.now(), ...message };
       messages.push(full);
@@ -132,6 +134,33 @@ describe("steer-queue module", () => {
     drainSteeredMessages(store, run);
     expect(run.mock.calls[0]?.at(-1)).toEqual(retryAccount);
     expect(JSON.stringify(store.messagesFor(bot.threadId))).not.toContain('"red"');
+  });
+
+  it.each([["not yet on the task record", 1], ["on the task record", 0]] as const)("a start runs a waiting line already in the chat only while it is %s", (_, left) => {
+    const store = new Store(() => ({ instanceId: "fake", model: "fake-model" }));
+    const { id: botId, threadId } = store.createBot({}, { seedMessages: false });
+    const item = { messageId: "waiting-1", seq: 1, text: "Book the room", prompt: "Book the room", waited: true };
+    writeFileSync(join(DATA_DIR, "queued-sends.json"), JSON.stringify([{ botId, threadId, items: [item] }]));
+    const row = store.appendMessage(threadId, { role: "user", kind: "text", text: item.text, queueId: item.messageId });
+    if (!left) store.writeTaskPacket(seedTaskResumePacket({ botId, threadId, text: item.text, messageId: row.id, now: 1, turnsAtWrite: 0 }));
+    initializeSteerQueue(store);
+    const run = vi.fn();
+    drainSteeredMessages(store, run);
+    drainSteeredMessages(store, run);
+    expect(run).toHaveBeenCalledTimes(left);
+    expect(store.messagesFor(threadId)).toEqual([expect.objectContaining({ id: row.id, text: item.text })]);
+    expect(store.row(threadId, row.id)?.queued).toBeUndefined();
+  });
+
+  it("a start whose task record does not read goes on, and sends no line twice", () => {
+    const store = new Store(() => ({ instanceId: "fake", model: "fake-model" }));
+    const { id: botId, threadId } = store.createBot({}, { seedMessages: false });
+    const item = { messageId: "waiting-1", seq: 1, text: "Book the room", prompt: "Book the room", waited: true };
+    writeFileSync(join(DATA_DIR, "queued-sends.json"), JSON.stringify([{ botId, threadId, items: [item] }]));
+    store.appendMessage(threadId, { role: "user", kind: "text", text: item.text, queueId: item.messageId });
+    vi.spyOn(store, "taskPacket").mockImplementation(() => { throw new Error("read failed"); });
+    initializeSteerQueue(store);
+    expect(waitingSends()[threadId]).toBeUndefined();
   });
 
   it("keeps waiting messages through a start whose bot list does not load", () => {
@@ -245,14 +274,14 @@ describe("steer-queue module", () => {
   });
 
   it("lists each thread's waiting sends for a window that did not send them", () => {
-    const first = queueSteeredMessage("bot-w", "thread-w", "first", { sendId: "send_1234567890123456" });
+    const first = queueSteeredMessage("bot-w", "thread-w", "first", { sendId: "send_1234567890123456", pasted: [[0, 5]] });
     const second = queueSteeredMessage("bot-w", "thread-w", "second", { replyToId: "reply-1", syncUntil: 1 });
     queueSteeredMessage("bot-w", "thread-w", "stopped", { sendId: "send_abcdefghijklmnop" });
     markSendCancelled("send_abcdefghijklmnop");
     queueRoomParticipation("bot-w", "thread-room", { groupId: "group-w" });
     expect(waitingSends()).toEqual({
       "thread-w": [
-        { queueId: first.id, text: "first", sendId: "send_1234567890123456" },
+        { queueId: first.id, text: "first", sendId: "send_1234567890123456", pasted: [[0, 5]] },
         { queueId: second.id, text: "second", replyToId: "reply-1", reason: "sync" },
       ],
     });
@@ -1267,9 +1296,9 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
       expect((await api("PUT", "/api/config", { xai: { key: "fixture-reload" } })).status).toBe(200);
 
       const first = api("POST", `/api/bots/${bot.id}/messages`, { text: "prep first" });
-      // the edit route refuses while a turn-start claim is held, before it looks up the message
+      // the edit of a switch refuses while a turn-start claim is held, before it looks up the message
       await until(
-        async () => (await api("POST", `/api/bots/${bot.id}/messages/none/edit`, { text: "probe" })).status === 409,
+        async () => /is working/.test((await api("POST", `/api/bots/${bot.id}/messages/none/edit`, { text: "probe", expectedSelection: true })).body.error),
         "the preparing turn's claim",
       );
       expect((await botById(bot.id)).busy).toBe(false);

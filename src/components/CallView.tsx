@@ -353,7 +353,7 @@ function Call({ bot }: { bot: Bot }) {
               ) return;
               pending.submitted = false;
               const detail = error.trim().slice(0, 240);
-              const decision = open.routine ? "routine decision" : "approval";
+              const decision = open.routine ? "alarm decision" : "approval";
               void sayThenListen(
                 `I couldn't save that ${decision}${detail ? `: ${detail}` : "."} Please try again.`,
               );

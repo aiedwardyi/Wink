@@ -198,6 +198,32 @@ it("sends a choice that came back once when the message asks for it", async () =
   expect(count(await say("so the sidebar width is right"))).toBe(0);
 }, 60_000);
 
+it.each(Object.keys(ENGINES) as Engine[])("tells an open chat on %s once what the search told it and a night brought back", async (engine) => {
+  const bot = await newBot(engine);
+  finds([]);
+  const say = talk(bot, engine);
+  const count = (prompt: string) => prompt.split("Sidebar width: ").length - 1;
+  await say("draw the first card");
+  expect(count(await say("what is the sidebar width?"))).toBe(1);
+  writeFileSync(memory(bot.id, "resting.md"), renderResting(backNow([NIGHT], LINES.slice(0, 1), AT + 300_000)));
+  expect(count(await say("draw the next one"))).toBe(0);
+}, 90_000);
+
+it("tells a running turn nothing its start has told, until that changes", async () => {
+  const bot = await newBot();
+  finds([]);
+  await send(bot, "draw the first card", "drawn");
+  finds(LINES.map(({ text }) => text));
+  const before = given().length;
+  const tool = { tool_hook: { tool_name: "Read", until: true } };
+  const turn = send(bot, "what is the sidebar width?", "narrow", tool, tool);
+  await vi.waitFor(() => expect(given()).toHaveLength(before + 1), { timeout: 15_000 });
+  expect(given().at(-1)).toMatch(/getting them\.\]\n- Card corners: Round$/);
+  writeFileSync(memory(bot.id, "decisions.md"), applyPicks(TIMELINE, [{ kind: "tweak", key: "Sidebar width", said: "260 px on wide screens", at: AT + 240_000 }])!.text);
+  expect(await turn).toContain("Sidebar width: 240 px");
+  expect(given().slice(before + 1)).toEqual([expect.stringMatching(/getting them\.\]\n- Sidebar width: 240 px \+ 260 px on wide screens$/)]);
+}, 60_000);
+
 it("starts from current notes when a held chat cannot resume", async () => {
   const bot = await newBot("gemini");
   finds([]);

@@ -9,6 +9,7 @@ import { sha8 } from "./memory-clean.ts";
 import type { NoteGenerator } from "./memory-pass.ts";
 import { mayRest, parseResting, readPicks, RESTING_FILE } from "./note-rest.ts";
 import { dayOf, dayParts, dayText, itemKey, labelVersion, loadedItems, parseUse, usePrompt, type ChatRow, type DayUse, type Label, type UseItem } from "./note-use.ts";
+import { restSaves } from "./picks.ts";
 import { withoutParticle, words } from "./recall-row.ts";
 
 /** One line of the rest list. Only versions up to 1.0.355 rested notes. */
@@ -228,6 +229,7 @@ export async function restPlan(botId: string, deps: RestDeps): Promise<RestPlan 
   if (since === undefined) return null;
   const version = labelVersion();
   const refresh = items.map(known).filter((item) => item.harm !== undefined && item.label !== version);
+  const rated = items.every((item) => known(item).harm !== undefined && known(item).label === version);
   const oldest = addDays(today, -REREAD_DAYS);
   const recent = Array.from({ length: LOOK_DAYS }, (_, back) => addDays(yesterday, -back)).filter((date) => date >= dayOf(since));
   for (const date of [...new Set([...recent, ...Object.keys(state.days)])].sort().reverse()) {
@@ -248,7 +250,8 @@ export async function restPlan(botId: string, deps: RestDeps): Promise<RestPlan 
       delete state.days[date];
       continue;
     }
-    const use = await look(rows, items.filter((item) => known(item).born <= date), date, known, deps);
+    const present = items.filter((item) => known(item).born <= date);
+    const use = await look(rows, rated ? present.filter((item) => !item.stays) : present, date, known, deps, present.length);
     if (!use) {
       if (previous || date === yesterday) return null;
       break;
@@ -316,6 +319,7 @@ export async function restPlan(botId: string, deps: RestDeps): Promise<RestPlan 
     else {
       const needed = new Set(use.needed.map(itemKey));
       plan.rest = plan.rest.filter((item) => !needed.has(itemKey(item)));
+      if (!resting.size && plan.rest.length && !restSaves(decisions, deps.now?.() ?? Date.now(), new Set(plan.rest.map((item) => item.id)))) plan.rest = [];
       const read = Object.entries({ ...state.days, [today]: { stamp: stampOf(rows) } });
       plan.stands = () => read.every(([date, { stamp }]) => {
         const again = readRows(botId, date, deps, date === today ? Infinity : undefined);
@@ -351,7 +355,7 @@ function readRows(botId: string, date: string, deps: RestDeps, to = midnight(add
 }
 
 /** One day's look: nothing used on a day without chat, null when the model could not look or its answer is torn. */
-async function look(rows: ChatRow[], items: UseItem[], date: string, known: (item: UseItem) => Known, deps: RestDeps): Promise<(DayUse & { empty?: true }) | null> {
+async function look(rows: ChatRow[], items: UseItem[], date: string, known: (item: UseItem) => Known, deps: RestDeps, total = items.length): Promise<(DayUse & { empty?: true }) | null> {
   try {
     const text = await dayText(rows);
     const found: DayUse & { empty?: true } = { needed: [], replaced: [], labels: new Map(), ...(text ? {} : { empty: true }) };
@@ -366,7 +370,7 @@ async function look(rows: ChatRow[], items: UseItem[], date: string, known: (ite
       try {
         use = parseUse(await deps.generate(prompt, deps.signal ?? new AbortController().signal, (usage) => {
           if (usage) tokens = usage.input + usage.output;
-        }, NO_CLOCK_MS), items, fresh);
+        }, NO_CLOCK_MS), items, fresh, total);
       } finally {
         deps.spent?.(tokens);
       }

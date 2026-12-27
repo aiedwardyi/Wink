@@ -351,6 +351,23 @@ describe("engine sign-in row", () => {
     expect(host.textContent).toContain("Sign In");
   });
 
+  it.each([
+    ["code_refused", "That code didn't work. Sign in again for a new one.", "이 코드로는 로그인할 수 없어요. 다시 로그인해서 새 코드를 받으세요."],
+    ["unreachable", "Can't reach the sign-in page. Check your connection and try again.", "로그인 페이지에 연결할 수 없어요. 인터넷 연결을 확인하고 다시 시도하세요."],
+  ])("says why a started sign-in ended (%s)", async (loginError, en, ko) => {
+    vi.stubGlobal("localStorage", window.localStorage);
+    const row = instance();
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => json(url === "/api/instances" ? { instances: [{ ...row, loginState: "failed", loginError }] } : {})));
+    for (const [locale, press, words] of [["ko", "로그인", ko], ["en", "Sign In", en]] as const) {
+      persistPreference(locale);
+      await render(createElement(EngineSignIn, { instance: row }));
+      await click(press);
+      await act(async () => vi.advanceTimersByTimeAsync(2000));
+      expect(host.textContent).toContain(words);
+      await act(async () => root!.unmount());
+    }
+  });
+
   it("shows why sign-in could not start and leaves the other sign-in running", async () => {
     const reasons = [
       ["login-busy", "Finish or cancel the other sign-in first.", "다른 로그인을 먼저 끝내거나 취소하세요."],

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
@@ -8,8 +8,8 @@ import { settledAsk } from "./ask-user.ts";
 import type { BotRecord, Message, TaskRecord } from "./store.ts";
 import { DATA_DIR } from "./config.ts";
 import { ThreadSyncV2, type SyncMutation } from "./thread-sync-v2.ts";
-import { testBootReads } from "./testing/boot-rows.ts";
 import { isConflictNotice, temp, pc, migrationRow, sourceRows, LOW, MID, HIGH, isolated, share, heads, joinCount, tip, path, behind, shown, DAY, homeMoved, exchange } from "./testing/thread-sync-v2-store-pcs.ts";
+import { named } from "./testing/two-pcs.ts";
 
 describe("store delta sync", { timeout: 60_000 }, () => {
   for (const [length, home, laptop] of [["shorter", ["Home one", "Home two"], ["Laptop one"]], ["longer", ["Home one"], ["Laptop one", "Laptop two", "Laptop three"]]] as const) {
@@ -51,11 +51,11 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     }
   }
 
-  for (const [edit, notices, end] of [["home edits its new line", [0, 0], "Laptop one, answered"], ["the laptop edits its new line", [0, 1], "Home one, answered"],
+  for (const [edit, gone, end] of [["home edits its new line", [0, 0], "Laptop one, answered"], ["the laptop edits its new line", [0, 1], "Home one, answered"],
     ["the laptop edits a line both had", [0, 1], "Home one, answered"], ["the laptop goes on for longer than a join takes", [0, 0], "Laptop four, answered"],
     ["home only looks at an old version", [0, 0], "Laptop one, answered"], ["home only looks at an old version and the laptop goes on for longer than a join takes", [0, 0], "Laptop four, answered"]] as const) {
     for (const first of ["home", "laptop"]) {
-      it(`shows a late laptop's line or the notice when ${edit} (${first} first)`, async () => {
+      it(`shows a late laptop's line or names it in the log when ${edit} (${first} first)`, async () => {
         const looks = edit.startsWith("home only looks");
         const pcs = await homeMoved([LOW, HIGH], looks ? async (a) => { await a.call("branch", { id: (await a.snapshot()).rows[0].id, text: "base, edited" }); } : undefined);
         const row = async (peer: typeof pcs.a, text: string) => (await peer.snapshot()).rows.find((message) => message.text === text)!.id;
@@ -83,22 +83,22 @@ describe("store delta sync", { timeout: 60_000 }, () => {
         }
         let settled = await pcs.settle();
         // both ends stay until the look after a restart
-        const kept = edit === "the laptop goes on for longer than a join takes" && first === "laptop" ? [1, 0] : notices;
+        const kept = edit === "the laptop goes on for longer than a join takes" && first === "laptop" ? [1, 0] : gone;
         const all = new Set(settled.flatMap((snapshot) => snapshot.rows.flatMap((message) => message.text ?? [])));
         for (const [i, snapshot] of settled.entries()) {
           expect(shown(snapshot).at(-1)).toBe(end);
-          expect(snapshot.rows.filter(isConflictNotice)).toHaveLength(kept[i]);
+          expect(named(snapshot)).toBe(kept[i]);
           expect(snapshot.rows.flatMap((message) => message.text ?? []).sort()).toEqual([...all].sort());
         }
         for (const peer of [pcs.a, pcs.c]) await peer.call("restart");
-        if (kept !== notices) {
+        if (kept !== gone) {
           settled = await pcs.settle();
           for (const snapshot of settled) expect(shown(snapshot)).toEqual(expect.arrayContaining(["Home one", "Home one, answered"]));
           for (const peer of [pcs.a, pcs.c]) await peer.call("restart");
         }
         for (const [i, snapshot] of (await pcs.settle()).entries()) {
           expect(shown(snapshot).at(-1)).toBe(end);
-          expect(snapshot.rows.filter(isConflictNotice)).toHaveLength(kept[i]);
+          expect(named(snapshot)).toBe(kept[i]);
           expect(snapshot.outbox).toBe(settled[i].outbox);
         }
       });
@@ -146,7 +146,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
   }
 
   for (const [home, laptop, pick] of [[LOW, HIGH], [HIGH, LOW], [LOW, HIGH, "pick main"]]) {
-    it(`keeps the split notice on the active path after a late same-tip head and 60 seconds of polls (edit of a line both had, ${laptop}${pick ? `, ${pick}` : ""})`, async () => {
+    it(`keeps the end that shows and names the other once after a late same-tip head and 60 seconds of polls (edit of a line both had, ${laptop}${pick ? `, ${pick}` : ""})`, async () => {
       const all = isolated([home, laptop]);
       const [a, c] = all;
       for (const item of all) await item.peer.call("clock");
@@ -163,10 +163,9 @@ describe("store delta sync", { timeout: 60_000 }, () => {
       share([c], [a]);
       await c.peer.call("pull");
       const noticed = await c.peer.snapshot();
-      const notice = noticed.rows.find(isConflictNotice)!;
-      expect(notice).toMatchObject({ parentId: main });
-      expect(path(noticed)).toContain(notice.id);
-      if (pick) expect(await c.peer.call("head", { id: main! })).toBe(notice.id);
+      expect(noticed.leaf).toBe(main);
+      expect(named(noticed)).toBe(1);
+      if (pick) expect(await c.peer.call("head", { id: main! })).toBe(main);
       const headPath = join(a.folder, "threads-v2", "bot", "thread", a.writer, "head.json");
       const before = JSON.parse(readFileSync(headPath, "utf8"));
       share([a], [c]);
@@ -178,9 +177,8 @@ describe("store delta sync", { timeout: 60_000 }, () => {
       share([c], [a]);
       await c.peer.call("pull");
       const raced = await c.peer.snapshot();
-      expect(raced.leaf).toBe(notice.id);
-      expect(path(raced)).toContain(notice.id);
-      expect(raced.rows.filter(isConflictNotice)).toHaveLength(1);
+      expect(raced.leaf).toBe(main);
+      expect(named(raced)).toBe(1);
       expect(raced.rows.some((row) => row.id === sent.id)).toBe(true);
       for (const item of all) await item.peer.call("start");
       for (let round = 0; round < 2; round++) {
@@ -189,14 +187,14 @@ describe("store delta sync", { timeout: 60_000 }, () => {
       }
       await c.peer.call("poll");
       const settled = await c.peer.snapshot();
-      expect(settled.leaf).toBe(notice.id);
-      expect(path(settled)).toContain(notice.id);
-      expect(settled.rows.filter(isConflictNotice)).toHaveLength(1);
-      expect((await a.peer.snapshot()).rows.filter(isConflictNotice)).toHaveLength(0);
+      expect(settled.leaf).toBe(main);
+      expect(named(settled)).toBe(1);
+      expect(named(await a.peer.snapshot())).toBe(0);
       expect([...new Set(heads(c.peer.dataDir).map((head) => head.value))]).toEqual([main]);
       await c.peer.call("restart");
       await c.peer.call("poll");
-      expect(path(await c.peer.snapshot())).toContain(notice.id);
+      expect((await c.peer.snapshot()).leaf).toBe(main);
+      expect(named(await c.peer.snapshot())).toBe(1);
     });
   }
 
@@ -396,7 +394,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     for (const peer of [a, c]) {
       const after = await peer.snapshot();
       expect(tip(after)).toBe(main);
-      expect(after.rows.filter(isConflictNotice)).toHaveLength(peer === c ? 1 : 0);
+      expect(named(after)).toBe(peer === c ? 1 : 0);
       expect(after.disk).toEqual(after.rows);
       await peer.call("restart");
       await peer.call("poll");
@@ -485,7 +483,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
       expect(settled.reduce((sum, snapshot, i) => sum + snapshot.outbox - start[i].outbox, 0)).toBe(count + 1);
       for (const [i, item] of all.entries()) {
         expect(tip(after[i])).toBe(main);
-        expect(after[i].rows.filter(isConflictNotice)).toHaveLength(item === c ? 1 : 0);
+        expect(named(after[i])).toBe(item === c ? 1 : 0);
         expect(heads(item.peer.dataDir).map((head) => head.value)).toEqual([main]);
       }
     });
@@ -643,7 +641,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
 
     let running = false;
     const start = (store: typeof b) => createThreadSyncV2Store({
-      store, dataDir: DATA_DIR, bootReads: testBootReads(DATA_DIR), deviceId: "b", folder: () => folder, enabled: () => true,
+      store, dataDir: DATA_DIR, deviceId: "b", folder: () => folder, enabled: () => true,
       target: id => id === threadId ? target : null, bots: () => [target], openThread: () => threadId,
       running: () => running, project: message => message, imported: () => {}, maintenance: () => {},
     })!;
@@ -856,7 +854,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     let present = true;
     const imported = vi.fn();
     const sync = createThreadSyncV2Store({
-      store, dataDir: DATA_DIR, bootReads: testBootReads(DATA_DIR), deviceId: "local", folder: () => folder, enabled: () => true,
+      store, dataDir: DATA_DIR, deviceId: "local", folder: () => folder, enabled: () => true,
       target: (id) => present && id === threadId ? target : null, bots: () => [target],
       running: () => false, project: (message) => message, imported, maintenance: () => {},
     })!;
@@ -1003,7 +1001,9 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     expect(during.disk[0].text).toBe("streaming");
     await b.call("live", { value: false });
     await b.call("pull");
-    expect((await b.snapshot()).rows.some(isConflictNotice)).toBe(true);
+    const after = await b.snapshot();
+    expect(after.rows.map((message) => message.text)).toEqual([expect.stringMatching(/^(streaming|remote edit)$/)]);
+    expect(after.disk).toEqual(after.rows);
   });
 
   it("keeps notice filtering, lifted parents and picture publication", async () => {
@@ -1037,6 +1037,24 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     await a.call("live", { value: false });
     expect(await a.call("flush")).toBe("written");
     expect((await a.snapshot()).logs.filter((line) => line === "pictures left")).toHaveLength(1);
+  });
+
+  it("sends a picture a bot opens as a file, also from a chat an older version went through", async () => {
+    const folder = temp();
+    const a = pc(folder, "a");
+    const [saved, sent] = [join(a.dataDir, "attachments", "cat.png"), join(folder, "pictures", "cat.png")];
+    mkdirSync(join(a.dataDir, "attachments"), { recursive: true });
+    writeFileSync(saved, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"));
+    await a.call("append", { text: `look\n\n<attached-file path="${saved}" name="cat.png" size="70" type="image/png" />` });
+    await a.call("flush");
+    await vi.waitFor(() => expect(existsSync(sent)).toBe(true));
+    await a.call("poll");
+    rmSync(sent);
+    const ledger = join(a.dataDir, "picture-sync.json");
+    await vi.waitFor(() => expect(JSON.parse(readFileSync(ledger, "utf8")).scanned).toHaveLength(1));
+    writeFileSync(ledger, readFileSync(ledger, "utf8").replace(":files:", ":"));
+    await a.call("poll");
+    await vi.waitFor(() => expect(existsSync(sent)).toBe(true));
   });
 
   it("rolls back the local row when the outbox transaction fails", async () => {

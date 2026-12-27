@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { openWindowLocks, removeWindowLocks } from "@/lib/testing/window-locks";
 import { auditPrompt } from "../../shared/github-prompt";
+import { SAME_BOT_SEND_PREFIX } from "../../shared/live-call";
 import type { MapPrs } from "../../shared/map-flow";
 import type { Action } from "./store-types";
 import type { Bot, Group, Message } from "./store";
@@ -56,11 +57,12 @@ async function page(first: Answer, { online = true, prs }: { online?: boolean; p
   let answer = first;
   const posts: Post[] = [];
   const uploads: string[] = [];
-  const net = { uploads: true, link: true };
+  const net = { uploads: true, link: true, signedIn: true };
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const path = String(url);
+    if (!net.signedIn) return Response.json({ error: "unauthorized", code: "SIGNED_OUT" }, { status: 401 });
     if (path === "/api/bots?messages=200") return Response.json({ bots: [bot, other], groups: [group], computerControl: {} });
     if (init?.method === "POST" && path.endsWith("/messages")) {
       const post = { path, body: JSON.parse(String(init.body)), signal: init.signal };
@@ -91,16 +93,17 @@ async function page(first: Answer, { online = true, prs }: { online?: boolean; p
   closers.push(close);
   const settle = () => act(async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); });
   const hello = (resumed: boolean) => source!.onmessage!({ data: JSON.stringify({ kind: "hello", resumed, cursor: "c1" }), lastEventId: "" });
+  // the live stream retries on its own clock
+  const retried = () => vi.waitFor(() => expect(source).toBeTruthy(), { timeout: 3000 });
   const back = async (next?: Answer) => {
     if (next) answer = next;
     net.link = true;
-    // the live stream retries on its own clock
-    await vi.waitFor(() => expect(source).toBeTruthy(), { timeout: 3000 });
+    await retried();
     await act(async () => { source!.onopen!(); hello(Boolean(store.state.hydrated)); });
     await vi.waitFor(() => expect(store.state.hydrated).toBe(true));
     await settle();
   };
-  const drop = async (next: Answer = lost) => { answer = next; net.link = false; await act(async () => source!.onerror!()); await settle(); };
+  const drop = async (next: Answer = lost) => { answer = next; net.link = false; await retried(); await act(async () => source!.onerror!()); await settle(); };
   if (online) await back();
   const send = async (id: string, extra: Extra = {}) => {
     const onError = vi.fn();
@@ -285,6 +288,57 @@ it("a line typed behind waiting ones waits its turn, and another chat does not",
   await live.act(async () => answer());
   await live.settle();
   expect(live.ids()).toEqual(["one", "elsewhere", "two"]);
+});
+
+const [blue, red] = [SAME_BOT_SEND_PREFIX + "blue", SAME_BOT_SEND_PREFIX + "red"];
+
+it("a request of a call waits for the one before it, also over a reload, and a typed line does not", async () => {
+  const live = await page(() => new Promise(() => {}));
+  await live.send(blue);
+  await live.send("typed");
+  await live.send(red);
+  expect(live.ids()).toEqual([blue, "typed"]);
+  expect(live.rows()).toEqual([red]);
+  await live.close();
+  const server = pc();
+  const next = await page(server.answer);
+  expect(next.ids()).toEqual([blue, "typed", red]);
+  expect(stored()).toEqual([]);
+});
+
+it("a request of a call the PC refuses is Not sent for good, and the one after it still goes", async () => {
+  let refuse!: () => void;
+  const server = pc();
+  const live = await page((post) => (post.body.sendId === blue ? new Promise((resolve) => (refuse = () => resolve(Response.json({ error: "no" }, { status: 400 })))) : server.answer(post)));
+  const [refused, fine] = [await live.send(blue), await live.send(red)];
+  expect(live.ids()).toEqual([blue]);
+  await live.act(async () => refuse());
+  await live.settle();
+  expect(live.ids()).toEqual([blue, red]);
+  expect(refused).toHaveBeenCalledTimes(1);
+  expect(fine).not.toHaveBeenCalled();
+  await live.close();
+  expect((await page(server.answer)).posts).toEqual([]);
+});
+
+it.each([["typed", ""], ["said on a call", SAME_BOT_SEND_PREFIX]])("lines %s that wait when this browser is signed out from elsewhere go out once and in order after the next sign-in", async (_how, prefix) => {
+  const replace = vi.fn();
+  vi.stubGlobal("location", Object.assign(new URL("https://aaaaaaaaaaaaaaaa.app.getwink.dev/"), { replace }));
+  vi.spyOn(Storage.prototype, "setItem");
+  const live = await page(pc().answer);
+  (await import("@/lib/sign-in-stamp")).guardStorage();
+  await live.drop();
+  const failed = [await live.send(prefix + "one"), await live.send(prefix + "two")];
+  live.net.signedIn = false;
+  await live.drop();
+  await vi.waitFor(() => expect(replace).toHaveBeenCalledWith("/pair"));
+  await live.close();
+  expect(live.posts).toEqual([]);
+  for (const onError of failed) expect(onError).not.toHaveBeenCalled();
+  const server = pc();
+  const next = await page(server.answer);
+  expect(next.ids()).toEqual([prefix + "one", prefix + "two"]);
+  expect(stored()).toEqual([]);
 });
 
 it("a second window shows and sends nothing of the first one's waiting lines, and one taken back stays back", async () => {

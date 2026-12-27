@@ -159,6 +159,28 @@ describe("ProfileFields Save", () => {
       root.unmount();
     });
   });
+
+  it("keeps a typed name when another PC changes the profile before Save", async () => {
+    const loaded = mock.config;
+    mock.config = { profile: { name: "Ada", email: "" } };
+    const { root, name } = await renderProfile();
+    const arrives = (profileName: string) => act(async () => {
+      mock.config = { profile: { name: profileName, email: "" } };
+      root.render(createElement(ProfileFields));
+    });
+    await arrives("Home");
+    expect(name.value).toBe("Home");
+    await act(async () => fillInput(name, "서연 "));
+    await arrives("Work");
+    expect(name.value).toBe("서연 ");
+    // its own Save comes back without the space, and the field follows the profile again
+    await arrives("서연");
+    expect(name.value).toBe("서연");
+    await arrives("Home");
+    expect(name.value).toBe("Home");
+    await act(async () => root.unmount());
+    mock.config = loaded;
+  });
 });
 
 describe("ProfileFields photo", () => {

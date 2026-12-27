@@ -181,6 +181,7 @@ describe("sniffImageMime", () => {
 });
 
 describe("importLocalImage", () => {
+  const ELSEWHERE = join(dirname(fileURLToPath(import.meta.url)), "..", "build", "icon.iconset", "icon_16x16.png");
   const src = join(DATA_ROOT, "src");
   const outside = join(DATA_ROOT, "outside");
   const roots = [src];
@@ -263,6 +264,18 @@ describe("importLocalImage", () => {
     expect(() => importLocalImage("mockup.png", roots)).toThrow(roots.join(", "));
   });
 
+  it("takes a picture from any folder for the owner, but nothing private and nothing from the network", () => {
+    expect(importLocalImage(ELSEWHERE, roots, true).mime).toBe("image/png");
+    const saved = saveImage(PNG, "image/png").path;
+    mkdirSync(join(outside, ".ssh"), { recursive: true });
+    mkdirSync(join(outside, "AppData"), { recursive: true });
+    for (const path of [join(outside, ".ssh", "a.png"), join(outside, "AppData", "a.png")]) writeFileSync(path, PNG);
+    for (const path of [saved, join(outside, ".ssh", "a.png"), join(outside, "AppData", "a.png"), "\\\\server\\share\\a.png", "//server/share/a.png"]) {
+      expect(() => importLocalImage(path, roots, true), path).toThrow(expect.objectContaining({ status: 403 }));
+    }
+    expect(() => importLocalImage(ELSEWHERE, roots)).toThrow(expect.objectContaining({ status: 403 }));
+  });
+
   it("rejects a link inside a root that resolves outside it", () => {
     writeFileSync(join(outside, "private.png"), PNG);
     symlinkSync(outside, join(src, "escape"), "junction");
@@ -301,7 +314,7 @@ describe("show-image route", () => {
 
   it("publishes into the sender's own thread as a screen message", () => {
     expect(route).toContain("connectorThread(from.id, fromThreadId)");
-    expect(route).toContain("importLocalImage(String(body.path ?? \"\"), roots)");
+    expect(route).toContain("importLocalImage(String(body.path ?? \"\"), roots, !picture && callersTurn(source, fromThreadId, from.id)?.asOwner === true)");
     expect(route).toContain("workspaceDir(from.id)");
     expect(route).toContain('kind: "screen"');
     expect(route).toMatch(/shared \? \{[^}]*roomFiles: shared\.roomFiles[^}]*\} : \{ image: saved\.name \}/);

@@ -122,6 +122,8 @@ export type RuntimeEvent = RuntimeEventBase &
         promptAccepted?: boolean;
         /** Session that accepted the prompt before the driver could announce it. */
         acceptedSession?: { sessionId: string; model: string };
+        /** Refused as too long: the session is given up, and what the turn carried waits for the next one. */
+        tooLong?: true;
       }
     | {
         type: "item.started";
@@ -143,7 +145,7 @@ export type RuntimeEvent = RuntimeEventBase &
         /** the link of the pull request this call opened */
         pr?: string;
       }
-    | { type: "item.completed"; itemType: "assistant_text"; text: string; summarized?: boolean; phase?: "commentary" | "partial_answer" | "final_answer"; /** Voice turns only, where one text joins several steps: the last step's own words, or null when they cannot be told apart. */ final?: string | null }
+    | { type: "item.completed"; itemType: "assistant_text"; text: string; summarized?: boolean; phase?: "commentary" | "partial_answer" | "final_answer"; /** the engine said the turn ends on these words */ last?: boolean; /** Voice turns only, where one text joins several steps: the last step's own words, or null when they cannot be told apart. */ final?: string | null }
     | { type: "content.delta"; streamKind: "assistant_text" | "reasoning_text"; delta: string }
     | {
         type: "request.opened";
@@ -247,6 +249,9 @@ export interface SendTurnInput {
   resumeModel?: string;
   /** Portable prompt used only when a remembered provider session cannot load. */
   resumeFallback?: { text: string; freshSystem?: () => string };
+  /** The chat's line when the model refuses the text as too long, none when nobody looks for an answer.
+   * `ran`: the turn already did something. `resumed`: an earlier session took the text. */
+  tooLong?: (turn: { ran: boolean; resumed: boolean }) => string | undefined;
   /** Prefix also carried in text for Codex app-servers without native injection. */
   nativeReplayPrefix?: string;
   /** A room turn: its native session ends with the turn. */
@@ -434,6 +439,8 @@ export interface ProviderAdapter {
    * command's result was told, a line for another `approval` gets false. A
    * line for "ask" never joins a turn that runs on "auto". */
   steer?(threadId: ThreadId, text: string, consumed?: (taken: boolean, afterReply?: boolean, unproven?: boolean) => void, opts?: { fromUser?: boolean; peerTurn?: boolean; typed?: boolean; approval?: "ask" | "auto" }): Promise<boolean>;
+  /** Lets a reply go out that still waits to hear whether the turn ends on it. */
+  releaseReply?(threadId: ThreadId): void;
   /** Move the RUNNING turn on this thread to this effort. True only when the
    * turn's next model call carries it; false leaves the turn as it was. */
   applyEffort?(threadId: ThreadId, effort: EffortLevel): Promise<boolean>;

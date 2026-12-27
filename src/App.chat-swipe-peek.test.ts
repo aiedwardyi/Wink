@@ -77,6 +77,7 @@ async function drag(id: string, from: number, to: number) {
 
 beforeEach(() => {
   vi.stubGlobal("localStorage", window.localStorage);
+  vi.stubGlobal("history", window.history);
   (window as unknown as { happyDOM: { setViewport(value: { width: number; height: number }): void } }).happyDOM.setViewport({ width: 392, height: 844 });
   localStorage.setItem("omb-onboarding-done", "true");
   vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));

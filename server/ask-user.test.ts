@@ -255,7 +255,7 @@ describe("closed ask_user card note", () => {
     recallNotes: [], threadSyncV2: null, webhook: false,
     ownChat: true, commsDepth: 0, memoryPass: { mainOrder: () => "" }, orderPrompt,
     mailForTurn: () => [], store: {}, threadId: "t1", paneNoteIds: [], modelContextWindow: 200_000, paneTokens: 0,
-    accountNotices: { forTurn: () => ({ text: "" }) }, paneNotes: [], routineCards: [], quickAnswers: [], roomEchoes: [], callLines: [], stoppedNotes: [], bot: { id: "bot-a" }, askNotes: [] });
+    accountNotices: { forTurn: () => ({ text: "" }) }, paneNotes: [], refused: [], routineCards: [], quickAnswers: [], roomEchoes: [], callLines: [], stoppedNotes: [], bot: { id: "bot-a" }, askNotes: [] });
 
   it("tells the bot its open card closed when the user typed past it", () => {
     const typed = said("u1", "what's for lunch?");
@@ -355,6 +355,9 @@ describe("skipped ask_user questions", () => {
       importingSync: false,
       onChange: (listener: (change: StoreChange) => void) => (listeners.push(listener), () => {}),
       activePath: () => [...path],
+      activeLeaf: () => null,
+      findLastOnPath: () => undefined,
+      openCards: () => undefined,
     };
     watchSkippedQuestions(store, (threadId, change) => {
       const saved = change({ asks: lists.get(threadId) });

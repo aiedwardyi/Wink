@@ -1,24 +1,26 @@
 import { useRef, useState, type ReactNode } from "react";
 
 import { useI18n } from "@/lib/i18n";
-import { linkedFolder, showFolder } from "@/lib/show-pane";
+import { linkedFolder, showFolder, takeTurn } from "@/lib/show-pane";
 
 /** A folder link on a PC without the folder: shows the PC's copy in the pane, or says it could not. */
 export function LinkedFolderLink({ folderPath, threadId, children }: { folderPath: string; threadId: string; children?: ReactNode }) {
   const { t } = useI18n();
   const [refused, setRefused] = useState(false);
   const [loading, setLoading] = useState(false);
-  const busy = useRef(false);
+  const turn = useRef<(() => boolean) | undefined>(undefined);
   const open = async () => {
-    if (busy.current) return;
-    busy.current = true;
+    const asking = turn.current;
+    turn.current = takeTurn();
+    if (asking) return;
     setLoading(true);
     setRefused(false);
     const listing = await linkedFolder(threadId, folderPath);
-    busy.current = false;
+    const here = turn.current();
+    turn.current = undefined;
     setLoading(false);
     setRefused(!listing);
-    if (listing) showFolder(threadId, folderPath, listing);
+    if (listing && here) showFolder(threadId, folderPath, listing);
   };
   return (
     <>

@@ -6,7 +6,7 @@ import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 /** Rows per block, by rowid; the triggers in message-db.ts forget a whole block, as `rowid >> 12`. */
 export const BLOCK_ROWS = 4096;
 /** Raise it when searchBlockRows (message-db.ts) reads other words from the same row, or a file built before misses hits. */
-const FORMAT = 2;
+const FORMAT = 3;
 
 export const searchIndexFile = (messagesFile: string) => join(dirname(messagesFile), "search-index.db");
 

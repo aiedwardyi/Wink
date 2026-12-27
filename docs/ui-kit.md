@@ -127,6 +127,6 @@ Label left, control right, one row height.
 |---|---|---|
 | `SwitchRow` (`DetailsSwitch` alone) | src/components/BotDetailsRows.tsx | On or off. |
 | `SegmentedRow` (`Segmented` alone) | src/components/Segmented.tsx | 2 or 3 choices. |
-| `AccountPicker` with `field` | src/components/UsageAccounts.tsx | A longer list. |
+| `AccountPicker` with `field` | src/components/UsageAccounts.tsx | A longer list. It stays open while the page scrolls, as long as its field shows. In a form or a panel's own row `field="combobox"`: the list hangs from the field and works and reads as the browser's own does. With `read` it takes typed text too, as the time in BotAlarms.tsx (on touch the phone's own wheel); a text it can't read stays and stops the form. |
 
-Lint `switch`: `role="switch"` outside BotDetailsRows.tsx. Lint `segmented`: a radiogroup or tablist drawn as a pill track (`bg-inset` or `bg-raised`, `p-1` or `p-[3px]`, rounded) outside Segmented.tsx.
+Lint `switch`: `role="switch"` outside BotDetailsRows.tsx. Lint `segmented`: a radiogroup or tablist drawn as a pill track (`bg-inset` or `bg-raised`, `p-1` or `p-[3px]`, rounded) outside Segmented.tsx. Lint `select`: a `<select>`; its list is the browser's own and takes none of our look.

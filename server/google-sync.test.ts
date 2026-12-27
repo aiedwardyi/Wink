@@ -358,6 +358,24 @@ describe("Google sync journeys", { timeout: 60_000 }, () => {
     expect(drivePaths(driveA())).toContain("pictures/late.png");
   });
 
+  it("names no sync time before the first full transfer", async () => {
+    const home = makePC("home", { bots: [bot("Counsel")] });
+    driveA().full = true;
+    await startOn(home);
+    await settle(home);
+    expect(home.sync.status()).toMatchObject({ state: "drive-full", lastSyncAt: null });
+
+    driveA().full = false;
+    home.skew = 5 * 60_000;
+    home.republishing = true;
+    await settle(home);
+    expect(home.sync.status()).toMatchObject({ state: "syncing", lastSyncAt: null });
+
+    home.republishing = false;
+    await settle(home);
+    expect(home.sync.status()).toMatchObject({ state: "up-to-date", lastSyncAt: expect.any(Number) });
+  });
+
   it("stays syncing until the engines finish republishing into the mirror", async () => {
     const home = makePC("home", { bots: [bot("Counsel")] });
     home.republishing = true;

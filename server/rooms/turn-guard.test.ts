@@ -185,7 +185,7 @@ describe("every room runner caller on a hosted thread", () => {
 });
 
 describe("askId through the room queue", () => {
-  const fakeStore = () => ({ bot: (id: string) => store.bot(id), messagesFor: () => [], appendMessage: vi.fn(), patchMessage: vi.fn() });
+  const fakeStore = () => ({ bot: (id: string) => store.bot(id), messagesFor: () => [], row: () => undefined, appendMessage: vi.fn(), patchMessage: vi.fn() });
 
   it("never folds two asks for one bot, and drains them one at a time", () => {
     queueRoomParticipation(botId, group.threadId, { groupId: group.id, askId: "ask-1" });

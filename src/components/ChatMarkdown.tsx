@@ -5,12 +5,13 @@
 // generator-escaped. While a message is still streaming, a code block renders
 // as plain <pre> until its content has held still for STREAM_SETTLE_MS (the
 // fence is very likely complete), then highlights and caches.
-import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
 import Markdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Extension } from "mdast-util-from-markdown";
 import { Check, Copy, PanelRight } from "lucide-react";
 import { LinkedFolderLink } from "./LinkedFolderLink";
+import { LocalPageLink } from "./LocalPageLink";
 import { FileMenu, type FileMenuAt } from "./MediaMenu";
 import { ImportProviderButtons } from "./ImportProviderButtons";
 import { InlineAudio } from "./InlineAudio";
@@ -23,8 +24,8 @@ import { sharedFileUrl } from "@/lib/chat-media";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { importOfferFence, isImportPrompt } from "@/lib/import-links";
 import { EASE_STANDARD, MOTION_LARGE_MS } from "@/lib/motion";
-import { fileOpen, openFile, openInApp, openOnPc, pcOffline, tapOpen, type FileHands } from "@/lib/open-file";
-import { elsewhereSrc, linkedFileSrc, linkedFolder, showFolder, showKind, showName } from "@/lib/show-pane";
+import { fileOpen, openFile, openInApp, openLate, openOnPc, pcOffline, tapOpen, type FileHands } from "@/lib/open-file";
+import { elsewhereSrc, linkedFileSrc, linkedFolder, showFolder, showKind, showName, takeTurn } from "@/lib/show-pane";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
 import { usePictureRetry } from "@/lib/use-picture-retry";
 import { useReplyStyle } from "@/lib/reply-style";
@@ -32,6 +33,7 @@ import type { RoomFile } from "@/lib/team-rooms";
 import { splitReplyBlocks } from "@/lib/turn-stage";
 import type { Message } from "@/state/store-types";
 import { cardFile } from "../../shared/file-cards";
+import { localPage } from "../../shared/local-page";
 import { unwrapUserTags } from "../../shared/user-tags";
 import { decodeHref, fileTarget, isRelativeHref, localFilePath, WINDOWS_PATH } from "../../shared/markdown-file-target";
 import { attachmentPictureName, savedPictureName, spacedLinks } from "../../shared/markdown-pictures";
@@ -127,6 +129,11 @@ function remarkInlineFiles() {
 const StreamingContext = createContext(false);
 const MarkdownTextContext = createContext("");
 const RowContext = createContext<string | undefined>(undefined);
+
+/** Reads its row by context: in the component map, a reply's new id at its end draws every block anew. */
+function PageLink(props: Omit<ComponentProps<typeof LocalPageLink>, "row">) {
+  return <LocalPageLink {...props} row={useContext(RowContext)} />;
+}
 type LinkedPictureTarget = { path: string; src?: string; room?: boolean };
 const PictureContext = createContext<((target: LinkedPictureTarget) => () => void) | null>(null);
 
@@ -449,7 +456,7 @@ function CodeBlock({ code, lang, importOffer = false }: { code: string; lang: st
   );
 }
 
-const missingFileSchema = z.object({ deviceId: z.string().min(1).optional(), reason: z.literal("outside").optional(), silent: z.boolean().optional() });
+const missingFileSchema = z.object({ deviceId: z.string().min(1).optional(), row: z.string().optional(), reason: z.literal("outside").optional(), silent: z.boolean().optional() });
 const deviceListSchema = z.object({
   devices: z.array(z.object({
     deviceId: z.string(),
@@ -512,15 +519,17 @@ function DesktopFileLink({ filePath, base, threadId, card, note, inline, picture
   }, [terminal, text, children]);
 
   // False when no other PC is named for the file, so the first reason stands.
-  const fromOtherPc = async (thread: string, hands?: FileHands) => {
+  const fromOtherPc = async (thread: string, here: () => boolean, hands?: FileHands) => {
     const res = await fetch(linkedFileSrc(thread, filePath, row), { headers: { Range: "bytes=0-0" } }).catch(() => null);
     const body = res && !res.ok ? missingFileSchema.safeParse(await res.json().catch(() => null)) : null;
     const deviceId = body?.success ? body.data.deviceId : undefined;
+    const line = body?.success ? body.data.row : undefined;
     let silent = false;
     if (deviceId) {
-      const src = elsewhereSrc(thread, filePath, deviceId);
+      const src = elsewhereSrc(thread, filePath, deviceId, line);
       const got = await fetch(src, { headers: { Range: "bytes=0-0" } }).catch(() => null);
       if (got?.ok || got?.status === 416) {
+        if (!here()) return true;
         const opener = hands?.opener;
         const view: FileHands["view"] = hands?.view ?? (viewer && opener ? (media) => viewer.open(media, opener) : undefined);
         openFile({ threadId: thread, path: filePath, src }, { ...hands, view, rest: () => void openOnPc("", thread, filePath, deviceId)?.catch((error: unknown) => setReason(error instanceof Error ? error.message : "That file could not be opened")) });
@@ -528,22 +537,22 @@ function DesktopFileLink({ filePath, base, threadId, card, note, inline, picture
       }
       // Asleep: the same wait again for a folder or the other way in finds nothing.
       silent = missingFileSchema.safeParse(await got?.json().catch(() => null)).data?.silent === true;
-      const listing = silent ? null : await linkedFolder(thread, filePath, deviceId);
+      const listing = silent ? null : await linkedFolder(thread, filePath, deviceId, line);
       if (listing) {
-        showFolder(thread, filePath, listing, src);
+        if (here()) showFolder(thread, filePath, listing, src);
         return true;
       }
     }
     const pc = await otherPc(deviceId);
     if (!pc) return false;
-    const peer = pc.offline || silent ? null : openOnPc(pc.host, thread, filePath);
+    const peer = pc.offline || silent || !here() ? null : openOnPc(pc.host, thread, filePath);
     const refused = peer ? await peer.then(() => null, (error: unknown) => (error instanceof Error ? error.message : "")) : "";
     if (refused === "That file is outside the bot's folder") setReason(refused);
     else if (refused !== null) setOnPc(pc.name);
     return true;
   };
 
-  const open = async (hands?: FileHands) => {
+  const open = async (hands?: FileHands, here = takeTurn()) => {
     try {
       setReason("");
       setOnPc("");
@@ -553,7 +562,7 @@ function DesktopFileLink({ filePath, base, threadId, card, note, inline, picture
       const message = error instanceof Error ? error.message : "That file could not be opened";
       // A plain drive path is invalid only on a Mac or Linux desktop, where another PC wrote it.
       const foreign = message === "That file path is invalid" && WINDOWS_PATH.test(filePath) && !filePath.slice(2).includes(":");
-      if ((foreign || message === "That file no longer exists") && threadId && (await fromOtherPc(threadId, hands))) return;
+      if ((foreign || message === "That file no longer exists") && threadId && (await fromOtherPc(threadId, here, hands))) return;
       setReason(message);
     }
   };
@@ -567,13 +576,14 @@ function DesktopFileLink({ filePath, base, threadId, card, note, inline, picture
 
   // A file this PC doesn't have would only fail in the pane or viewer; the desktop opens it the link's way instead.
   const tap = async (thread: string, hands: FileHands) => {
+    const here = takeTurn();
     if (pictureSrc) return openFile({ threadId: thread, path: filePath, src: pictureSrc, picture: true }, hands);
-    if (desktop && fileOpen(filePath) === "download") return open();
+    if (desktop && fileOpen(filePath) === "download") return open(undefined, here);
     setReason("");
     const res = await fetch(linkedFileSrc(thread, filePath), { headers: { Range: "bytes=0-0" } }).catch(() => null);
     if (!desktop && pcOffline(res)) return setReason("Your PC is offline");
-    if (!res || (!res.ok && res.status !== 416)) return desktop ? open(hands) : setReason("That file no longer exists");
-    openFile({ threadId: thread, path: filePath }, { ...hands, rest: desktop ? () => void open() : undefined });
+    if (!res || (!res.ok && res.status !== 416)) return desktop ? open(hands, here) : setReason("That file no longer exists");
+    openFile({ threadId: thread, path: filePath }, { ...hands, rest: desktop ? () => void open(undefined, here) : undefined });
   };
 
   return (
@@ -617,12 +627,15 @@ function PhoneFile({
 }) {
   const { t } = useI18n();
   const viewer = useMediaViewer();
+  const row = useContext(RowContext);
   const src = linkedFileSrc(threadId, filePath);
-  const probe = linkedFileSrc(threadId, filePath, useContext(RowContext));
+  const probe = linkedFileSrc(threadId, filePath, row);
   const open = fileOpen(filePath);
   const [phase, setPhase] = useState<"pending" | "local" | "remote" | "outside" | "offline" | "missing">("pending");
-  const [remote, setRemote] = useState<{ name: string; host: string } | null>(null);
+  const [remote, setRemote] = useState<{ name: string; host: string; deviceId: string; row?: string } | null>(null);
   const [asked, setAsked] = useState(false);
+  const turn = useRef<(() => boolean) | undefined>(undefined);
+  const follow = useRef(false);
 
   useEffect(() => {
     let alive = true;
@@ -642,13 +655,14 @@ function PhoneFile({
           setPhase("outside");
           return;
         }
-        const device = await otherPc(body.success ? body.data.deviceId : undefined);
+        const deviceId = body.success ? body.data.deviceId : undefined;
+        const device = await otherPc(deviceId);
         if (!alive) return;
-        if (!device) {
+        if (!deviceId || !device) {
           setPhase("missing");
           return;
         }
-        setRemote({ name: device.name, host: device.host });
+        setRemote({ name: device.name, host: device.host, deviceId, row: body.data?.row });
         setPhase("remote");
       })
       .catch(() => {
@@ -668,15 +682,31 @@ function PhoneFile({
     );
   }
   // No extension reads as a folder, which the folder sheet lists instead.
-  if (phase === "missing" && !/\.\w+$/.test(showName(filePath))) {
+  const folder = !/\.\w+$/.test(showName(filePath));
+  if (phase === "missing" && folder) {
     return <LinkedFolderLink folderPath={filePath} threadId={threadId}>{children}</LinkedFolderLink>;
   }
   if (phase === "remote" && remote) {
+    const { deviceId, row: line } = remote;
+    const there = `https://${remote.host}`;
+    const list = async () => {
+      const asking = turn.current;
+      turn.current = takeTurn();
+      if (asking) return;
+      const listing = await linkedFolder(threadId, filePath, deviceId, line);
+      const here = turn.current();
+      turn.current = undefined;
+      if (!here) return;
+      if (listing) return showFolder(threadId, filePath, listing, there + elsewhereSrc(threadId, filePath, deviceId, line));
+      // Where the browser blocks a tab this late, a file's next tap follows the link itself; a PC that gave no answer is asked again.
+      follow.current = !openLate(there + src) && listing === null;
+    };
     return (
       <a
-        href={`https://${remote.host}${src}`}
+        href={there + src}
         target="_blank"
         rel="noreferrer"
+        onClick={folder ? (event) => { if (follow.current) return void (follow.current = false); event.preventDefault(); void list(); } : undefined}
         data-open-on-pc={remote.name}
         className="break-words text-left text-accent underline decoration-accent/40 hover:decoration-accent"
       >
@@ -1007,13 +1037,15 @@ function ChatMarkdownComponent({
       if (!name && local !== "web") {
         return local.path ? <LocalFileLink filePath={local.path} base={local.base} threadId={threadId} note={note} inline={inline !== undefined} pictured={pictured}>{children}</LocalFileLink> : <>{children}</>;
       }
+      const look = "break-words text-accent underline decoration-accent/40 hover:decoration-accent";
+      if (localLinks && threadId && localPage(href)) return <PageLink href={href} threadId={threadId} className={look}>{children}</PageLink>;
       return (
         <a
           href={href}
           title={href}
           target="_blank"
           rel="noreferrer"
-          className="break-words text-accent underline decoration-accent/40 hover:decoration-accent"
+          className={look}
         >
           {children}
         </a>

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { Message } from "./store.ts";
-import { arrives, closeTwoPcs, HIGH, isNotice, LOW, texts, twoPc, visible, type TwoPc } from "./testing/two-pcs.ts";
+import { arrives, closeTwoPcs, HIGH, isNotice, LOW, named, texts, twoPc, visible, type TwoPc } from "./testing/two-pcs.ts";
 
 /** 1.0.354 took such a line for a second try: it joined nothing, and its one look found nothing. */
 const EARLIER = `import { ThreadSyncV2 } from "${new URL("./thread-sync-v2.ts", import.meta.url).href}";
@@ -95,7 +95,8 @@ describe("a line an earlier version wrote below an end that had fallen back", { 
     await says(home, "From home", T + 40);
     await meet(home, laptop, third);
     for (const pc of [home, laptop, third]) expect(await lines(pc)).toEqual([...BEFORE, "From home"]);
-    expect(await notices(laptop)).toBe(1);
+    // a bot wrote them all
+    expect(named(await laptop.snapshot())).toBe(0);
     laptop = await updated(laptop, "laptop", listed ? later.id : undefined);
     await laptop.call("poll");
     const all = [...BEFORE, "Slipped", "From home", "Later"];

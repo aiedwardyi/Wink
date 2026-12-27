@@ -1,0 +1,95 @@
+{
+  "stamp": {
+    "engine": "claude",
+    "cliVersion": "2.1.358",
+    "recordedAt": "2026-12-26T20:34:06.000Z",
+    "sourcePc": "5090",
+    "source": "claude -p --model haiku --permission-prompt-tool mcp__ogb__approve in a scratch folder: what its MCP client writes to the approve server",
+    "prompt": "Write note.txt with one Korean line"
+  },
+  "reply": {
+    "discover": {
+      "jsonrpc": "2.0",
+      "id": "server-discover-probe-1",
+      "method": "server/discover",
+      "params": {
+        "_meta": {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientInfo": {
+            "name": "claude-code",
+            "title": "Claude Code",
+            "version": "2.1.358",
+            "description": "Anthropic's agentic coding tool",
+            "websiteUrl": "https://claude.com/claude-code"
+          },
+          "io.modelcontextprotocol/clientCapabilities": {
+            "roots": {
+              "listChanged": true
+            },
+            "elicitation": {
+              "form": {},
+              "url": {}
+            },
+            "extensions": {
+              "io.modelcontextprotocol/tasks": {}
+            }
+          }
+        }
+      }
+    },
+    "initialize": {
+      "method": "initialize",
+      "params": {
+        "protocolVersion": "2025-11-25",
+        "capabilities": {
+          "roots": {
+            "listChanged": true
+          },
+          "elicitation": {
+            "form": {},
+            "url": {}
+          }
+        },
+        "clientInfo": {
+          "name": "claude-code",
+          "title": "Claude Code",
+          "version": "2.1.358",
+          "description": "Anthropic's agentic coding tool",
+          "websiteUrl": "https://claude.com/claude-code"
+        }
+      },
+      "jsonrpc": "2.0",
+      "id": 0
+    },
+    "list": {
+      "method": "tools/list",
+      "params": {
+        "_meta": {
+          "com.anthropic/tool-search": {}
+        }
+      },
+      "jsonrpc": "2.0",
+      "id": 1
+    },
+    "call": {
+      "method": "tools/call",
+      "params": {
+        "name": "approve",
+        "arguments": {
+          "tool_name": "PowerShell",
+          "input": {
+            "command": "[System.IO.File]::WriteAllText(\"C:\\work\\run\\note.txt\", \"한강 다리의 문을 열어 주세요.\")",
+            "description": "Write note.txt with the requested Korean line"
+          },
+          "tool_use_id": "toolu_01VWKeJuBVcdVPinDwVW7CNc"
+        },
+        "_meta": {
+          "claudecode/toolUseId": "toolu_01VWKeJuBVcdVPinDwVW7CNc",
+          "progressToken": 2
+        }
+      },
+      "jsonrpc": "2.0",
+      "id": 2
+    }
+  }
+}

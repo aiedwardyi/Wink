@@ -116,6 +116,8 @@ it.each([true, false])("closing the tab ends the call here and at OpenAI, said a
   const offer = requests.find(({ path }) => path.endsWith("/call/openai"))!;
   const ends = () => requests.filter(({ path }) => path.endsWith("/call/openai/end"));
   expect(ends()).toHaveLength(1);
+  const record = requests.find(({ path }) => path.endsWith("/call/end"))!;
+  expect(JSON.parse(String(record.init!.body)).hungUp).toBe(false);
   for (let i = 0; i < 2; i++) await act(async () => window.dispatchEvent(new Event("online")));
   expect(ends()).toHaveLength(network ? 1 : 2);
   const end = ends().at(-1)!;

@@ -75,7 +75,7 @@ function focusInput(input: HTMLTextAreaElement | null) {
 function sendMayHaveRun(cause: unknown): boolean {
   if (cause instanceof TypeError) return true;
   if (!(cause instanceof Error) || cause.name !== "Error") return true;
-  return /unreachable|terminal bridge: HTTP|^50[24] /i.test(serverWords(cause));
+  return /unreachable|terminal bridge: HTTP|^50[24] |^Enter was pressed/i.test(serverWords(cause));
 }
 
 // TUIs submit on a bare newline, so a multi-line draft goes in as one bracketed paste the server frames.
@@ -391,7 +391,7 @@ export function RemoteTerminalView({
       const message = cause instanceof Error ? cause.message : String(cause);
       const mayHaveRun = sendMayHaveRun(cause);
       setSendError(mayHaveRun ? SEND_MAY_HAVE_RUN : message);
-      if (mayHaveRun || /stale/i.test(serverWords(cause))) void refresh();
+      if (mayHaveRun || /stale|question opened/i.test(serverWords(cause))) void refresh();
     } finally {
       setSending(false);
     }
@@ -442,6 +442,7 @@ export function RemoteTerminalView({
   }, [bot.id, visible, onPaneOrder, paneOrder, onMainTab, activePaneId]);
   const watched = onMainTab ? undefined : panes.find((pane) => pane.sessionId === activePaneId && !pane.main);
   const watchedName = watched ? parseWorkerLabel(watched.label).nick ?? watched.sessionId.slice(0, 8) : bot.name;
+  const pc = phone && watched ? latestPaneRun(workers, watched.sessionId)?.pc : undefined;
   const pick = (sessionId: string | null) => {
     setSelectedPane(sessionId);
     draftTo(sessionId === MAIN_TAB ? null : sessionId ?? (mainPane ? MAIN_TAB : null));
@@ -454,7 +455,8 @@ export function RemoteTerminalView({
         <TerminalSquare size={16} className="shrink-0 text-accent-text" />
         <div className="min-w-0 flex-1 max-md:px-1">
           <h1 className="truncate text-[13px] font-medium"><span className="max-md:hidden">{t("terminal.title")} </span><span className="text-ink-secondary max-md:text-ink"><span className="max-md:hidden">/ </span>{watched && <WorkerMark compact provider={paneProvider(workers, watched.sessionId, watched.label)} />}{watchedName}</span></h1>
-          {(!phone || detail) && <p className="truncate font-mono text-[11px] text-ink-secondary">{detail}</p>}
+          {pc ? <p className="truncate text-[12px] leading-4 text-ink-secondary">{[pc, status].filter(Boolean).join(" · ")}</p>
+            : (!phone || detail) && <p className="truncate font-mono text-[11px] text-ink-secondary">{detail}</p>}
           <ErrorDetails raw={exitDetail} />
         </div>
         {/* A docked terminal hides without the close broadcast, which would also shut the Workers pane taking its spot. */}

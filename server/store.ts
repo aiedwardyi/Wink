@@ -19,12 +19,14 @@ import { defaultComputerForNewBot } from "./local-routing.ts";
 import * as mdb from "./message-db.ts";
 import { maybeAsking, openAskCards } from "./open-cards.ts";
 import type { SyncChange, SyncMutation } from "./thread-sync-v2.ts";
-import { pathHolds, syncPathChanged } from "./thread-sync-path.ts";
-import { THREAD_CACHE_CHARS, ThreadCache, mutableWorkerPath, orderRoomRows, pathNow, rowPlaces, workerEventsByPath, type ThreadState } from "./thread-cache.ts";
+import { pathHolds, storedLeaf, syncPathChanged } from "./thread-sync-path.ts";
+import { THREAD_CACHE_CHARS, ThreadCache, mutableWorkerPath, pathNow, rowPlaces, workerEventsByPath, type ThreadState } from "./thread-cache.ts";
 import type { ToolDetail } from "../shared/tool-detail.ts";
 import { parentPlaces } from "../shared/parent-places.ts";
 import { carryPlaces, isNoteRow, pathRows, pathRuns, rowKind, trackPlaces } from "../shared/path-rows.ts";
+import { linkOldLines, roomOrder } from "../shared/room-order.ts";
 import { sendClock } from "../shared/send-clock.ts";
+import type { LeftFolder } from "../shared/group-folder.ts";
 import { latestTaskAsks, sameTaskAsk } from "../shared/task-ask-list.ts";
 import { mentionedBots, roomResponders, typedText } from "../shared/room-routing.ts";
 
@@ -58,8 +60,9 @@ import {
 } from "./task-state.ts";
 import { cutOffBots, saveCutOffBots } from "./task-cut-off.ts";
 import { appendDoneLog, doneLines, logDroppedAsks } from "./task-dropped.ts";
-import { isRecoveringPacket, lastUserInstruction, packetAfterInterruption } from "./task-recovery-flush.ts";
+import { isRecoveringPacket, lastUserInstruction, packetAfterInterruption, stoppedSince } from "./task-recovery-flush.ts";
 import { FailedTaskReads } from "./task-read-memory.ts";
+import { recordTaskCompletion } from "./task-state-fold.ts";
 import { forgetTaskView, viewTaskState } from "./task-view.ts";
 import {
   botAvatarChoiceSchema,
@@ -73,7 +76,7 @@ import type { RoutineRunCardData } from "../shared/routine-run.ts";
 import type { CallPrefs } from "../shared/live-call.ts";
 import type { VerifyCardData } from "../shared/live-verify.ts";
 import { readContextCompaction, type ContextCompactionV1 } from "../shared/context-compaction.ts";
-import { saidWords } from "../shared/github-prompt.ts";
+import { withoutTags } from "../shared/turn-index.ts";
 
 export type MausColor =
   | "green"
@@ -186,7 +189,7 @@ export interface Message {
   workerScript?: boolean;
   helperId?: string;
   workerActivity?: import("../shared/helper-job.ts").HelperActivity;
-  roomWorker?: { botId: string; ask?: string; delivered?: true };
+  roomWorker?: { botId: string; ask?: string; delivered?: true; skipped?: true };
   /** A question a bot asked while it answered this line of a group another PC keeps. */
   joinedAsk?: string;
   workerPermission?: "open" | "closed";
@@ -258,10 +261,14 @@ export interface Message {
   takenHome?: true;
   /** The person took this line back before a turn read it. */
   takenBack?: true;
+  /** A reply to a guest that woke none of this PC's bots. */
+  toVisitor?: true;
   /** Display fold. Older hidden rows do not distinguish raw text from a summary. */
   summarized?: boolean;
   replySource?: "summary" | "commentary" | "partial_answer" | "final_answer" | "answer";
   replyTurnId?: string;
+  /** What began a 1:1 row's turn. None when nobody knows: older rows, a restart. */
+  turnStart?: "typed" | "alarm" | "note";
   roomReplyId?: string;
   verdict?: import("./rooms/verdict.ts").Verdict;
   /** A question several bots answer in one card. */
@@ -272,6 +279,8 @@ export interface Message {
   restated?: true;
   /** The turn ended before this reply finished; the text is what was on screen. */
   stopped?: true;
+  /** A corrected line: what the replies it took away had done already. The bot is told, nobody is shown it. */
+  doneBefore?: string[];
   /** The reply of a new bot's offer turn that carries the Import Memory prompt; the provider buttons show only here. */
   importOffer?: true;
   /** Bot replies: the engine driver kind that wrote it; older rows have none. */
@@ -304,7 +313,7 @@ export interface Message {
   askedBy?: string;
   /** group threads: the bots a question went to; a bot that joins later is not one of them. */
   askedIds?: string[];
-  /** group threads: the line the bot's turn that posted this row answers. */
+  /** The line the bot's turn that posted this row answers: in group threads, and where a stopped or limited 1:1 answer went on. */
   turnLineId?: string;
   /** Team room rows: an ask's line that ended it without an answer. */
   askEnd?: import("../shared/ask-end.ts").AskEnd;
@@ -312,9 +321,11 @@ export interface Message {
   askWhy?: import("../shared/ask-end.ts").AskWhy;
   /** group threads: the row its turn ended on, saved as the turn completed; a row before it is never the answer. */
   turnEnd?: true;
+  /** The line these last words of an engine answer, until it goes on after them; only a start after a crash reads it. */
+  lastWords?: string;
   /** group threads: members picked from the @ menu, so a tag shared by two names wakes the picked one. */
   mentionIds?: string[];
-  /** A tapped choice's line: the ask_user card it answers. */
+  /** The ask_user card this line answers, in a group also the written list. "" from chat sync: no card waited, whether it picks from a list is not said. */
   answersCard?: string;
   /** When the person acted, before card persistence or a queue delayed delivery. */
   actedAt?: number;
@@ -344,7 +355,8 @@ export interface Message {
   reportIds?: string[];
   /** Set at filing, from the sender's proven relay label: one of the owner's own PCs sent this report, or a member who may make bots work in a group the owner hosts. */
   knownReport?: true;
-  noteType?: "team-report" | "held-spawn";
+  /** "visitor": a guest's line in a hosted group, which holds none of its words (rooms/mirror.ts screenRow). */
+  noteType?: "team-report" | "held-spawn" | "visitor";
   /** emoji reactions; by = "user" or a member botId. */
   reactions?: Array<{ emoji: string; by: string }>;
   /** comm chips: "Message to @X" in the caller's chat, linking to the
@@ -355,6 +367,8 @@ export interface Message {
   comm?: {
     groupId: string; withBotId: string; withName: string; withColor: string;
     peer?: "message" | "reply" | "from"; wake?: true;
+    /** The row of a question that waited for a busy bot. A job handed over looks the same and has none. */
+    asked?: true;
     taskId?: string;
     mailKey?: string;
     deliver?: "queued" | "now";
@@ -385,6 +399,7 @@ export interface GroupTaskRecord {
   title: string;
   createdAt: number;
   pinnedCwd?: string | null;
+  leftFolders?: LeftFolder[];
   pinnedMessageId?: string;
 }
 
@@ -657,7 +672,7 @@ interface SyncTaskUpdate {
 
 export type StoreChange =
   | { type: "message"; threadId: string; message: Message; imported?: true; branched?: true }
-  | { type: "message.patch"; threadId: string; message: Message; imported?: true }
+  | { type: "message.patch"; threadId: string; message: Message; imported?: true; moved?: true }
   | { type: "thread"; threadId: string; activeLeafId: string }
   | { type: "thread.deleted"; threadId: string }
   | { type: "task.packet"; threadId: string }
@@ -673,7 +688,7 @@ export const UNTITLED_TASK = "New task";
 
 /** A task's name, taken from the first thing you asked it to do. */
 export function titleFromMessage(text: string): string {
-  const line = saidWords(text).trim().split("\n")[0]!.trim();
+  const line = withoutTags(text).trim().split("\n")[0]!.trim();
   return line.length > 48 ? `${line.slice(0, 47)}…` : line || UNTITLED_TASK;
 }
 
@@ -1125,14 +1140,28 @@ export class Store {
     }
   }
 
+  /** The finished reply to a private chat's open instruction, saved right before a crash kept the record from saying so. */
+  private privateAnswer({ threadId, instructionId, settledInstructionId }: Pick<TaskResumePacket, "threadId" | "instructionId" | "settledInstructionId">): Message | undefined {
+    if (!instructionId || instructionId === settledInstructionId || this.groupByThread(threadId)) return undefined;
+    // a line steered in after them is still open
+    const row = this.findLastOnPath(threadId, (m) => m.id === instructionId || m.lastWords === instructionId || (m.role === "user" && m.steered === true));
+    return row?.lastWords ? row : undefined;
+  }
+
   private markCrash(botId: string, threadId: string, turnsAtWrite: number): void {
     const existing = this.taskPacket(threadId);
     if (existing) {
+      const answer = this.privateAnswer(existing);
+      if (answer && !stoppedSince(existing, answer.at)) {
+        this.writeTaskPacket(recordTaskCompletion(existing, { ok: true, reply: answer.text ?? "", messageId: answer.id, now: answer.at, turnsAtWrite }));
+        return;
+      }
       // a room packet names the line's first responder; Continue has to run the member that was cut off
       this.writeTaskPacket({ ...existing, botId, flushReason: "crash" });
       return;
     }
-    const instruction = lastUserInstruction(this.messagesFor(threadId));
+    const instruction = this.lastInstruction(threadId);
+    if (instruction && this.privateAnswer({ threadId, instructionId: instruction.messageId })) return;
     const seeded = packetAfterInterruption(null, "crash", {
       now: Date.now(),
       turnsAtWrite,
@@ -1240,6 +1269,9 @@ export class Store {
     this.writeListeners.add(listener);
     return () => this.writeListeners.delete(listener);
   }
+
+  /** Runs before a person's line is saved, so a reply still on its way stands above it. */
+  beforeLine?: (threadId: string) => void;
 
   private beforeWrite(threadId: string) {
     for (const listener of [...this.writeListeners]) {
@@ -1517,7 +1549,7 @@ export class Store {
 
   /** Toggle an emoji reaction on a message ("user" or a member botId). */
   toggleReaction(threadId: string, messageId: string, emoji: string, by: string): Message | null {
-    const existing = this.messagesFor(threadId).find((m) => m.id === messageId);
+    const existing = this.row(threadId, messageId);
     if (!existing) return null;
     const reactions = existing.reactions ?? [];
     const at = reactions.findIndex((r) => r.emoji === emoji && r.by === by);
@@ -1567,8 +1599,8 @@ export class Store {
 
   /** The state of a chat read off the server thread, its active path walked too. */
   private readCold(threadId: string, read: mdb.ThreadRows & { chars: number; newest?: number }): { state: ThreadState; chars: number; path: Message[] } {
-    // the reader picked the stored head; a find or jump from disk kept the one an earlier load held
-    const { state, chars } = this.readState(threadId, this.foundOnDisk.has(threadId) ? { ...read, activeLeafId: this.diskHead(threadId) ?? read.activeLeafId } : read);
+    // with no stored head the reader picked the last row of the file, but a group ends at its newest line; a find or jump from disk kept the one an earlier load held
+    const { state, chars } = this.readState(threadId, this.groupByThread(threadId) ? { ...read, activeLeafId: storedLeaf(mdb.messageDatabase(), threadId) } : this.foundOnDisk.has(threadId) ? { ...read, activeLeafId: this.diskHead(threadId) ?? read.activeLeafId } : read);
     const path = walkPath(state.messages, state.activeLeafId, true);
     state.path = { leafId: state.activeLeafId, rows: path };
     state.newest = read.newest;
@@ -1578,11 +1610,14 @@ export class Store {
   private readState(threadId: string, read = mdb.readThread(threadId, messagesFile(threadId))): { state: ThreadState; chars: number } {
     // SQLite is the source of truth; a thread with no rows imports its
     // legacy messages-<threadId>.json once, inside readThread
-    const { messages, activeLeafId: storedLeaf, chars } = read;
+    const { activeLeafId: storedLeaf, chars } = read;
+    const group = this.groupByThread(threadId);
+    const room = Boolean(group && !group.hosted);
+    const messages = room ? roomOrder(linkOldLines(read.messages), storedLeaf) : read.messages;
     let activeLeafId = storedLeaf;
     // legacy rows carry no parentId — chain them in array order
     let prev: string | null = null;
-    let chained = false;
+    let chained = room;
     for (const m of messages) {
       if (m.parentId === undefined) {
         m.parentId = prev;
@@ -1594,11 +1629,6 @@ export class Store {
     // a find or jump from disk kept the head an earlier load fell back to, while it is still there
     const kept = this.foundOnDisk.get(threadId);
     if (!activeLeafId) activeLeafId = (kept && messages.some((m) => m.id === kept) ? kept : messages.at(-1)?.id) ?? null;
-    const group = this.groupByThread(threadId);
-    if (group && !group.hosted) {
-      orderRoomRows(messages, activeLeafId);
-      trackPlaces(messages);
-    }
     return { state: { messages, activeLeafId }, chars };
   }
 
@@ -1635,6 +1665,33 @@ export class Store {
   routineRunRow(threadId: string, runId: string): Message | undefined {
     const t = this.threads.peek(threadId);
     return t ? t.messages.find((m) => m.kind === "routine.run" && m.routineRun?.runId === runId) : mdb.routineRunRow(threadId, runId);
+  }
+
+  /** A handoff's line by its mail key: the cached copy when the thread is loaded, else a key read. */
+  mailRow(threadId: string, mailKey: string): Message | undefined {
+    const t = this.threads.peek(threadId);
+    return t ? t.messages.find((m) => m.comm?.mailKey === mailKey) : mdb.mailRow(threadId, mailKey);
+  }
+
+  /** The chat's question and approval cards, oldest first: from memory when the thread is loaded, else from their index. */
+  optionRows(threadId: string): readonly Message[] {
+    return this.threads.has(threadId) ? pathRows(this.thread(threadId).messages, isOptionsRow) : mdb.optionRows(threadId);
+  }
+
+  /** lastUserInstruction over a chat, read newest first. */
+  lastInstruction(threadId: string): ReturnType<typeof lastUserInstruction> {
+    const isInstruction = (message: Message) => lastUserInstruction([message]) !== null;
+    const group = this.groupByThread(threadId);
+    let next = group && !group.hosted ? this.activeLeaf(threadId) : undefined;
+    let moved = false;
+    const row = this.findLast(threadId, (message) => {
+      moved ||= next !== undefined && message.id !== next;
+      if (next !== undefined) next = message.parentId;
+      return moved || isInstruction(message);
+    });
+    // a join stored this room's lines out of order; only the whole room puts them right
+    const last = moved ? this.thread(threadId).messages.findLast(isInstruction) : row;
+    return last ? lastUserInstruction([last]) : null;
   }
 
   activeLeaf(threadId: string): string | null {
@@ -1685,7 +1742,7 @@ export class Store {
   onActivePath(threadId: string, ids: readonly string[], head?: string | null): Set<string> {
     if (!this.threads.has(threadId)) {
       this.readOnDisk(threadId, head);
-      return this.nearOnPath(threadId, ids) ?? mdb.onStoredPath(threadId, ids, this.foundOnDisk.get(threadId));
+      return mdb.onKeptPath(threadId, ids, this.diskHead(threadId)) ?? this.nearOnPath(threadId, ids) ?? mdb.onStoredPath(threadId, ids, this.foundOnDisk.get(threadId));
     }
     const asked = new Set(ids);
     const held = new Set<string>();
@@ -1752,7 +1809,7 @@ export class Store {
 
   /** The newest line a person typed. */
   lastTypedId(threadId: string): string | undefined {
-    if (!this.threads.has(threadId)) return mdb.lastTypedId(threadId);
+    if (!this.threads.has(threadId)) return mdb.lastTypedId(threadId, this.groupByThread(threadId)?.dm);
     return this.findLast(threadId, (row) => row.role === "user" && row.kind === "text" && !row.from?.botId)?.id;
   }
 
@@ -1825,18 +1882,17 @@ export class Store {
   }
 
   appendMessage(threadId: string, message: Omit<Message, "id" | "at"> & { at?: number }): Message {
-    // mail is matched by key against every row and a screen frame prunes older ones; both need the transcript
-    const head = this.threads.has(threadId) || message.comm?.mailKey || message.kind === "screen" ? undefined : this.diskHead(threadId);
-    if (head !== undefined) return this.appendRow(threadId, message, head);
-    this.importOldFile(threadId);
-    const t = this.thread(threadId);
-    if (message.comm?.mailKey) {
-      const existing = t.messages.find((row) => row.comm?.mailKey === message.comm!.mailKey);
-      if (existing) {
-        if (existing.comm?.peer === "reply") this.indexMail(threadId, existing);
-        return existing;
-      }
+    if (message.role === "user") this.beforeLine?.(threadId);
+    // a screen frame prunes older ones, so it needs the transcript
+    const head = this.threads.has(threadId) || message.png ? undefined : this.diskHead(threadId);
+    if (head === undefined) this.importOldFile(threadId);
+    const existing = message.comm?.mailKey && this.mailRow(threadId, message.comm.mailKey);
+    if (existing) {
+      if (existing.comm?.peer === "reply") this.indexMail(threadId, existing);
+      return existing;
     }
+    if (head !== undefined) return this.appendRow(threadId, message, head);
+    const t = this.thread(threadId);
     const full: Message = { id: newId(), at: Date.now(), parentId: t.activeLeafId, ...ownToolText(redactBotAuthored(message)) };
     const previousLeaf = t.activeLeafId;
     this.threads.push(threadId, full);
@@ -1874,6 +1930,7 @@ export class Store {
     const full: Message = { id: newId(), at: Date.now(), parentId: head, ...redactBotAuthored(message) };
     this.beforeWrite(threadId);
     this.persistThread(threadId, [{ kind: "row", value: full }, { kind: "head", value: full.id }], () => mdb.appendMessage(threadId, full));
+    if (full.comm?.mailKey && full.comm.peer === "reply") this.indexMail(threadId, full);
     this.emit({ type: "message", threadId, message: full });
     if (full.role === "user" && full.kind === "text") this.dismissOnboardingCard(threadId);
     return full;
@@ -1921,7 +1978,7 @@ export class Store {
   dismissOnboardingCard(threadId: string): Message | null {
     // A hosted room can receive many user lines while loaded. Look for a quiz
     // through the same options index as a cold chat instead of walking the log.
-    const rows = this.threads.has(threadId) && !this.groupByThread(threadId)?.hosted ? pathRows(this.thread(threadId).messages, isOptionsRow) : mdb.optionRows(threadId);
+    const rows = this.threads.has(threadId) && !this.groupByThread(threadId)?.hosted ? pathRows(this.thread(threadId).messages, isOptionsRow) : mdb.otherOptionRows(threadId);
     const card = rows.find(
       (message) =>
         message.kind === "options" && message.card && !message.card.requestId && !message.card.askUser && !message.card.dismissed,
@@ -1931,7 +1988,7 @@ export class Store {
   }
 
   recordCardAnswer(threadId: string, messageId: string, text: string): Message | null {
-    const card = this.thread(threadId).messages.find((message) => message.id === messageId)?.card;
+    const card = this.row(threadId, messageId)?.card;
     if (!card) return null;
     return this.patchMessage(threadId, messageId, { card: { ...card, answerText: text, answeredAt: Date.now() } });
   }
@@ -1960,7 +2017,7 @@ export class Store {
 
   /** Fork the conversation: a new user message that replaces `sourceId`
    * (same parent, new text) and becomes the active leaf. */
-  branchMessage(threadId: string, sourceId: string, text: string): Message | null {
+  branchMessage(threadId: string, sourceId: string, text: string, pasted?: Message["pasted"], doneBefore: string[] = []): Message | null {
     const t = this.thread(threadId);
     const source = t.messages.find((m) => m.id === sourceId);
     if (!source) return null;
@@ -1972,7 +2029,9 @@ export class Store {
       text,
       parentId: source.parentId ?? null,
       replyToId: source.replyToId,
+      pasted,
       answersCard: source.answersCard,
+      ...(doneBefore.length ? { doneBefore } : {}),
     };
     this.threads.push(threadId, full);
     t.activeLeafId = full.id;
@@ -2014,6 +2073,7 @@ export class Store {
   }
 
   patchMessage(threadId: string, messageId: string, patch: Partial<Message>): Message | null {
+    if (!this.threads.has(threadId)) return this.patchRow(threadId, messageId, patch);
     const t = this.thread(threadId);
     const idx = t.messages.findLastIndex((m) => m.id === messageId);
     if (idx === -1) return null;
@@ -2476,12 +2536,13 @@ export class Store {
       const remaining = task.paneNotesPendingIds.filter((id) => !sent.has(id));
       if (remaining.length) task.paneNotesPendingIds = remaining;
       else delete task.paneNotesPendingIds;
-    } else if (task.paneNotesDeliveredId === next) return;
+    } else if (task.paneNotesDeliveredId === next && !task.paneNotesSkippedId) return;
     // A newer steer may already have advanced the watermark, even for peer-only mail.
     if (accepted.length && noteId && task.paneNotesDeliveredId && task.paneNotesDeliveredId !== noteId) {
-      next = this.activePath(threadId).findLast((row) => row.id === noteId || row.id === task.paneNotesDeliveredId)?.id ?? task.paneNotesDeliveredId;
+      next = this.findLastOnPath(threadId, (row) => row.id === noteId || row.id === task.paneNotesDeliveredId)?.id ?? task.paneNotesDeliveredId;
     }
     task.paneNotesDeliveredId = next;
+    delete task.paneNotesSkippedId;
     this.saveBotsSoon();
   }
 
@@ -2755,6 +2816,13 @@ export class Store {
     return latestTaskAsks(records, (ask) => ask.ask).filter((ask) => isOpenAsk(ask) && !own.some((mine) => mine.at === ask.at && mine.ask === ask.ask && sameTaskAsk(mine, ask)));
   }
 
+  /** The question cards open on the path up to `leaf` of a chat not loaded, oldest first; undefined for a loaded one, and while older rows are still being noted after an update. */
+  openCards(threadId: string, leaf: string | null | undefined): Message[] | undefined {
+    if (this.threads.has(threadId) || leaf === undefined) return undefined;
+    const asking = maybeAsking([threadId]);
+    return asking && (leaf && asking.length ? openAskCards(threadId, leaf) : []);
+  }
+
   /** The bot's question cards still open in its other chats and its groups, each with the chat it stands in; undefined while older rows are still being noted after an update. */
   otherChatCards(botId: string, threadId: string): OpenCard[] | undefined {
     const bot = this.bot(botId);
@@ -2971,35 +3039,6 @@ export class Store {
     return record;
   }
 
-  removeSyncNotices(threadId: string, ids: string[]): void {
-    const moved = new Map<string, Message>();
-    let leaf: string | null | undefined;
-    this.commitSyncImport((db) => {
-      for (const id of ids) {
-        const row = db.prepare("SELECT json FROM messages WHERE thread_id = ? AND id = ?").get(threadId, id);
-        if (!row) continue;
-        const message: Message = JSON.parse(String(row.json));
-        const parent = message.parentId ?? null;
-        // SAFETY: json is the stored Message.
-        for (const child of db.prepare("SELECT json FROM messages WHERE thread_id = ? AND json_extract(json, '$.parentId') = ?").all(threadId, id) as Array<{ json: string }>) {
-          const next: Message = { ...JSON.parse(child.json), parentId: parent };
-          moved.set(next.id, next);
-        }
-        db.prepare("UPDATE messages SET json = json_set(json, '$.parentId', ?) WHERE thread_id = ? AND json_extract(json, '$.parentId') = ?")
-          .run(parent, threadId, id);
-        if (db.prepare("UPDATE thread_state SET active_leaf_id = ? WHERE thread_id = ? AND active_leaf_id = ?").run(parent, threadId, id).changes) leaf = parent;
-        db.prepare("DELETE FROM messages WHERE thread_id = ? AND id = ?").run(threadId, id);
-        moved.delete(id);
-      }
-      return () => {
-        this.threads.delete(threadId);
-        this.foundOnDisk.delete(threadId);
-        for (const message of moved.values()) this.emit({ type: "message.patch", threadId, message });
-        if (leaf) this.emit({ type: "thread", threadId, activeLeafId: leaf });
-      };
-    });
-  }
-
   /** Whether a page of synced changes moves the active path under a resumable session; row ids when the sync worker must tell. */
   syncPathChange(botId: string, threadId: string, changes: SyncChange[]): boolean | string[] {
     const task = this.taskByThread(botId, threadId);
@@ -3022,7 +3061,7 @@ export class Store {
     const questions = new Map<string, { message: Message }>();
     let metadata: Pick<TaskRecord, "title" | "createdAt"> | undefined;
     let leaf: string | null | undefined;
-    let moved = false;
+    const moved = new Set<string>();
     for (const change of changes) {
       if (change.kind === "metadata") {
         // SAFETY: The sync engine validates metadata before adding a change page.
@@ -3033,7 +3072,7 @@ export class Store {
         const stored = mdb.readMessage(threadId, copy.id);
         const message = syncedRow(copy, stored);
         if (!mdb.applySyncedRows(threadId, [message], undefined, db)) continue;
-        if (stored && (stored.parentId ?? null) !== (message.parentId ?? null)) moved = true;
+        if (stored && (stored.parentId ?? null) !== (message.parentId ?? null)) moved.add(message.id);
         const question = questions.get(message.id);
         if (question) {
           question.message = message;
@@ -3049,11 +3088,17 @@ export class Store {
         if (leaf) events.push({ type: "thread", threadId, activeLeafId: leaf });
       }
     }
+    // an open group's window is put right at the end, and may not hold that row
+    const end = this.groupByThread(threadId) && (leaf === undefined && moved.size ? mdb.storedHead(threadId) : leaf);
+    const row = end && !events.some((event) => "message" in event && event.message.id === end) && mdb.readMessage(threadId, end);
+    if (row) events.unshift({ type: "message.patch", threadId, message: row, imported: true });
+    if (end) events.push({ type: "thread", threadId, activeLeafId: end });
     const last = events.findLast((event) => event.type === "thread");
     const page = events.filter((event) => event.type !== "thread" || event === last);
-    if (!moved) return { events: page, metadata, leaf };
+    if (!moved.size) return { events: page, metadata, leaf };
     // New rows first and the end last: in between, a window would drop lines that are on their way.
     const patched = new Map(page.flatMap((event) => event.type === "message.patch" ? [[event.message.id, event] as const] : []));
+    for (const [id, event] of patched) if (moved.has(id)) event.moved = true;
     // a row's parent goes before it
     const parents = new Map(page.flatMap((event) => "message" in event ? [[event.message.id, event.message.parentId] as const] : []));
     const down = new Set<StoreChange>();

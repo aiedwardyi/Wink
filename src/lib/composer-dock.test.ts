@@ -1,9 +1,10 @@
+// @vitest-environment happy-dom
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { TRANSCRIPT_GAP, fitComposerHeight, transcriptEndPad } from "./composer-dock";
+import { TRANSCRIPT_GAP, fitComposerHeight, followCaret, transcriptEndPad } from "./composer-dock";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const chatView = readFileSync(join(here, "../components/ChatView.tsx"), "utf8");
@@ -122,5 +123,35 @@ describe("fitComposerHeight", () => {
     const cap = composerModel(400, 144);
     fitComposerHeight(cap.textarea, 24);
     expect(cap.textarea.style.height).toBe("144px");
+  });
+});
+
+describe("followCaret", () => {
+  it.each([
+    { does: "shows the caret's line when a phone's turn makes the box narrower and no shorter", views: [844, 390], boxes: [700, 330], top: 480 - 144 },
+    { does: "shows the caret's line when a phone's turn makes the box wider and no shorter", views: [390, 844], boxes: [330, 700], top: 480 - 144 },
+    { does: "leaves a scrolled draft where it is when a pane opens beside it", views: [1440, 1440], boxes: [700, 330], top: 48 },
+    { does: "leaves it there too once the window had grown around the box", views: [1440, 1600, 1600], boxes: [700, 700, 330], top: 48 },
+  ])("$does", ({ views, boxes, top }) => {
+    let resized!: () => void;
+    const watched: Element[] = [];
+    vi.stubGlobal("ResizeObserver", class { constructor(run: () => void) { resized = run; } observe(el: Element) { watched.push(el); } disconnect() {} });
+    const box = document.body.appendChild(document.createElement("textarea"));
+    const page = document.documentElement;
+    onTestFinished(() => { box.remove(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+    let at = 0;
+    vi.spyOn(box, "clientWidth", "get").mockImplementation(() => boxes[at]!);
+    vi.spyOn(page, "clientWidth", "get").mockImplementation(() => views[at]!);
+    vi.spyOn(box, "clientHeight", "get").mockReturnValue(144);
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(480);
+    box.scrollTop = 48;
+    box.focus();
+    onTestFinished(followCaret(box));
+    resized();
+    for (at = 1; at < boxes.length; at++) {
+      if (boxes[at] !== boxes[at - 1] && watched.includes(box) || views[at] !== views[at - 1] && watched.includes(page)) resized();
+    }
+    at--;
+    expect(box.scrollTop).toBe(top);
   });
 });

@@ -3,11 +3,13 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { answerPrefix, askStates, isAskUserCard } from "../shared/open-question.ts";
 import { startBootReads } from "./boot-reads.ts";
+import { coldListRows } from "./cold-thread.ts";
 import { DATA_DIR } from "./config.ts";
 import * as mdb from "./message-db.ts";
 import { applySyncedRows, fillRowLists, messageDatabase, optionRows } from "./message-db.ts";
 import { Store, type Message } from "./store.ts";
 import { countRows } from "./testing/count-rows.ts";
+import { removeRows } from "./testing/remove-rows.ts";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -73,7 +75,7 @@ function save(threadId: string, seed: number, mine?: string, long?: boolean) {
   const { rows, patched, head, removed } = madeUp(seed, mine, long);
   applySyncedRows(threadId, rows, head);
   applySyncedRows(threadId, patched);
-  if (removed) fresh().removeSyncNotices(threadId, [removed]);
+  if (removed) removeRows(fresh(), threadId, [removed]);
 }
 
 /** What was open to the bot on the shown path, read from the whole of it. */
@@ -241,23 +243,28 @@ it("says it does not know while older rows are being noted, goes on where a stop
   messageDatabase().exec("DELETE FROM ask_rows; INSERT INTO ask_rows_unfilled SELECT MAX(rowid) FROM messages; DELETE FROM worker_steps; INSERT INTO jumps_unread SELECT DISTINCT thread_id FROM messages");
   expect(steps()).toEqual([]);
 
-  const filling = fillRowLists();
-  await new Promise((resolve) => setImmediate(resolve));
-  expect(left()).toBeLessThan(newest);
-  expect(fresh().otherChatCards(bot.id, bot.threadId)).toBeUndefined();
-  ask("Opened meanwhile?");
-  fresh().patchMessage(old, answered.id, { card: { ...answered.card!, answered: "Yes" } });
-  applySyncedRows(old, [{ ...store.row(old, replaced.id)!, parentId: answered.id, kind: "text", text: "taken back", card: undefined }]);
-  fresh().removeSyncNotices(old, [deleted.id]);
   vi.spyOn(console, "warn").mockImplementation(() => {});
-  mdb.closeMessageDb();
-  await filling;
+  let read = 0;
+  await fillRowLists(async (step) => {
+    const found = await coldListRows(step);
+    if (++read > 1) mdb.closeMessageDb();
+    else {
+      // all of these land between the read of the keys and their save
+      expect(fresh().otherChatCards(bot.id, bot.threadId)).toBeUndefined();
+      ask("Opened meanwhile?");
+      fresh().patchMessage(old, answered.id, { card: { ...answered.card!, answered: "Yes" } });
+      applySyncedRows(old, [{ ...store.row(old, replaced.id)!, parentId: answered.id, kind: "text", text: "taken back", card: undefined }]);
+      removeRows(fresh(), old, [deleted.id]);
+    }
+    return found;
+  });
   const stopped = left();
   expect(stopped).toBeGreaterThan(0);
   expect(stopped).toBeLessThan(newest);
   expect(fresh().otherChatCards(bot.id, bot.threadId)).toBeUndefined();
 
-  await startBootReads({ dataDir: DATA_DIR, now: 0, askThreads: [], cutoverAt: null, notices: { migration: "", conflict: [] }, reportThreads: [], paneWakes: { chats: [], deviceId: "" } });
+  await startBootReads({ dataDir: DATA_DIR, now: 0, askThreads: [], reportThreads: [], roomThreads: [], paneWakes: { chats: [], deviceId: "" } });
+  await fillRowLists(coldListRows);
   expect(left()).toBe(0);
   expect(branches.length).toBeGreaterThan(50);
   expect(steps()).toEqual(branches);

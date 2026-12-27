@@ -26,6 +26,16 @@ const packet: TaskResumePacket = {
   plan: [], completed: [], evidence: [], artifacts: [], blockers: [],
   flushReason: "stop", updatedAt: 1, updatedBy: "harness", turnsAtWrite: 0,
 };
+const listed = (saved: Partial<TaskResumePacket> = {}) => Response.json({
+  bots: [{ ...bot, tasks: [{ threadId: bot.threadId, title: "", createdAt: 1, taskState: { ...packet, ...saved } }] }], groups: [], computerControl: {},
+});
+const later = () => {
+  let send!: (response: Response) => void;
+  const answer = new Promise<Response>((resolve) => { send = resolve; });
+  return { get: () => answer, send: (response: Response) => act(async () => send(response)) };
+};
+const refusal = () => Response.json({ error: "this task has no interrupted work to continue" }, { status: 409 });
+const accepted = (pending: boolean) => Response.json({ ok: true, pending }, { status: 202 });
 let unmount: (() => Promise<void>) | null = null;
 
 // a finger pulled straight down, lifting where it stopped
@@ -56,11 +66,14 @@ async function frame(value: Record<string, unknown>) {
   });
 }
 
-async function mount(post: () => Promise<Response> = async () => Response.json({ ok: true, pending: true }, { status: 202 })) {
+async function mount(
+  post: () => Promise<Response> = async () => Response.json({ ok: true, pending: true }, { status: 202 }),
+  list: () => Promise<Response> = async () => listed(),
+) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const fetch = vi.fn(async (url: string) => {
     if (String(url).endsWith("/resume")) return post();
-    if (String(url) === "/api/bots?messages=200") return Response.json({ bots: [bot], groups: [], computerControl: {} });
+    if (String(url) === "/api/bots?messages=200") return list();
     if (String(url) === "/api/instances") return Response.json({ instances: [] });
     return Response.json({});
   });
@@ -69,7 +82,7 @@ async function mount(post: () => Promise<Response> = async () => Response.json({
   vi.spyOn(console, "warn").mockImplementation(() => {});
   function Probe() {
     const { state } = useStore();
-    return createElement(TaskRecoveryCard, { bot: state.bots[0] ?? bot, packet, turns: 0 });
+    return createElement(TaskRecoveryCard, { bot: state.bots[0] ?? bot, packet: state.bots[0]?.tasks?.[0]?.taskState ?? packet, turns: 0 });
   }
   const host = document.createElement("div");
   document.body.append(host);
@@ -83,6 +96,7 @@ async function mount(post: () => Promise<Response> = async () => Response.json({
   return {
     host,
     click: () => act(async () => host.querySelector("button")!.click()),
+    strip: () => host.querySelector('[role="status"]') && { resuming: host.querySelector("button")!.disabled, error: host.querySelector(".text-danger")?.textContent },
     resumeCalls: () => fetch.mock.calls.filter(([url]) => String(url).endsWith("/resume")).length,
   };
 }
@@ -142,6 +156,73 @@ describe("held task resume card", () => {
     await frame({ kind: "hello", resumed: false, cursor: "c2" });
     expect(f.host.querySelector("button")!.disabled).toBe(false);
     expect(f.host.querySelector(".text-danger")).toBeNull();
+  });
+
+  it("keeps Resuming through a rebuilt event stream until the server answers, then says why not", async () => {
+    let answer!: (response: Response) => void;
+    const f = await mount(() => new Promise((resolve) => { answer = resolve; }));
+    await f.click();
+    await frame({ kind: "hello", resumed: false, cursor: "c2" });
+    expect(f.host.textContent).toContain("Resuming");
+    expect(f.host.querySelector("button")!.disabled).toBe(true);
+    await act(async () => answer(Response.json({ error: "this task has no interrupted work to continue" }, { status: 409 })));
+    expect(f.host.querySelector(".text-danger")!.textContent).toBe("Wink couldn't finish that. Try again.");
+    expect(f.host.querySelector("button")!.disabled).toBe(false);
+  });
+
+  it.each([["waits", () => accepted(true)], ["yes", () => accepted(false)], ["no", refusal]])("ends at a newer Stop in the reloaded list, where a late answer counts for nothing: %s", async (_answer, answer) => {
+    const post = later();
+    const list = vi.fn(async () => listed());
+    const f = await mount(post.get, list);
+    await f.click();
+    list.mockImplementation(async () => listed({ updatedAt: 2 }));
+    await frame({ kind: "hello", resumed: false, cursor: "c2" });
+    expect(f.strip()).toEqual({ resuming: false });
+    await post.send(answer());
+    expect(f.strip()).toEqual({ resuming: false });
+  });
+
+  it("waits only for an event of the stream it was clicked on", async () => {
+    const post = later();
+    const f = await mount(post.get);
+    await f.click();
+    await frame({ kind: "hello", resumed: false, cursor: "c2" });
+    expect(f.strip()).toEqual({ resuming: true });
+    await post.send(accepted(true));
+    expect(f.strip()).toEqual({ resuming: false });
+  });
+
+  it("waits for no list: a yes closes the strip until the list says how it is, a no says why", async () => {
+    let post = later();
+    let reload = later();
+    const list = vi.fn(async () => listed());
+    const f = await mount(() => post.get(), list);
+    await f.click();
+    list.mockImplementation(() => reload.get());
+    await frame({ kind: "hello", resumed: false, cursor: "c2" });
+    await post.send(accepted(false));
+    expect(f.strip()).toBeNull();
+    await reload.send(listed());
+    expect(f.strip()).toEqual({ resuming: false });
+
+    [post, reload] = [later(), later()];
+    await f.click();
+    await frame({ kind: "hello", resumed: false, cursor: "c3" });
+    await post.send(refusal());
+    expect(f.strip()).toEqual({ resuming: false, error: "Wink couldn't finish that. Try again." });
+  });
+
+  it("lets go of a waiting click when its stream is gone, and hears the end of the next one, both while the list hangs", async () => {
+    const list = vi.fn(async () => listed());
+    const f = await mount(undefined, list);
+    await f.click();
+    list.mockImplementation(later().get);
+    await frame({ kind: "hello", resumed: false, cursor: "c2" });
+    expect(f.strip()).toEqual({ resuming: false });
+    await f.click();
+    expect(f.strip()).toEqual({ resuming: true });
+    await frame({ kind: "task.resume", botId: bot.id, threadId: bot.threadId, error: "model unavailable" });
+    expect(f.strip()).toEqual({ resuming: false, error: "model unavailable" });
   });
 
   it("clears a held state on Stop and ignores a late pending receipt after failure", async () => {

@@ -241,6 +241,7 @@ describe("queue pressure on a drained turn (Gemini, Muse)", () => {
     const store = {
       bot: () => bot,
       messagesFor: () => messages,
+      row: (_threadId: string, id: string) => messages.find((message) => message.id === id),
       patchMessage: () => null,
       appendMessage: (_thread: string, row: Omit<Message, "id" | "at">) => {
         const saved: Message = { ...row, id: `d${messages.length}`, at: START + 70 * SEC };

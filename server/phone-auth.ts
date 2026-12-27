@@ -5,10 +5,12 @@ import type { IncomingHttpHeaders } from "node:http";
 import { isIP } from "node:net";
 
 import type { PhoneRelayState } from "../shared/relay-protocol.ts";
+import { VISITOR_PAGE } from "../shared/visitors.ts";
 import { linkedFileGrant, PC_HOLDER } from "./linked-files.ts";
 import { LIVE_SYNC_CHALLENGE_PATH, LIVE_SYNC_FEED_PATH, LIVE_SYNC_LINK_PATH } from "./live-sync/auth.ts";
+import { WINK_COOKIES } from "./wink-cookies.ts";
 
-export const PHONE_COOKIE = "__Host-wink_phone";
+export const PHONE_COOKIE = WINK_COOKIES.phone;
 /** 400 days, the browser cap; the server re-sets it weekly and expires idle phones itself. */
 const PHONE_COOKIE_MAX_AGE_S = 34_560_000;
 
@@ -38,6 +40,7 @@ export type RelayVerdict =
   | { kind: "deny"; status: 400 | 403 | 404; error: string }
   | { kind: "health" }
   | { kind: "pair-page" }
+  | { kind: "guest-page" }
   | { kind: "pair" }
   | { kind: "google-start" }
   | { kind: "google" }
@@ -92,6 +95,7 @@ export function relayVerdict(req: RelayRequestLine, relayHost: string): RelayVer
   if (roomDoorPath(path)) return { kind: "room" };
   if (path === "/api/health" && read) return { kind: "health" };
   if (path === "/pair" && read) return { kind: "pair-page" };
+  if ((path === VISITOR_PAGE || path === `${VISITOR_PAGE}.html`) && read) return { kind: "guest-page" };
   if (path === "/api/phone/pair") return method === "POST" ? { kind: "pair" } : { kind: "deny", status: 404, error: "not found" };
   if (path === "/api/phone/google/start") return read ? { kind: "google-start" } : { kind: "deny", status: 404, error: "not found" };
   if (path === "/api/phone/google") return method === "POST" ? { kind: "google" } : { kind: "deny", status: 404, error: "not found" };

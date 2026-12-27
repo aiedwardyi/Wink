@@ -21,6 +21,7 @@
 
 .model-cross-dialog {
   --picker-spring: linear(0.0000, 0.0572, 0.1867, 0.3424, 0.4963, 0.6332, 0.7465, 0.8350, 0.9008, 0.9472, 0.9782, 0.9974, 1.0083, 1.0134, 1.0148, 1.0140, 1.0121, 1.0098, 1.0075, 1.0055, 1.0038, 1.0025, 1.0015, 1.0008, 1.0003, 1.0000, 0.9999, 0.9998, 0.9998, 0.9998, 0.9998);
+  --picker-slide: transform 600ms var(--picker-spring);
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -60,7 +61,7 @@ html[data-orbit-caption="win32"] .model-cross-header { top: calc(var(--orbit-cap
   width: 100%;
   height: 100%;
   transform: translateX(var(--picker-offset));
-  transition: transform 600ms var(--picker-spring);
+  transition: var(--picker-slide);
 }
 
 .model-cross-column {
@@ -70,7 +71,7 @@ html[data-orbit-caption="win32"] .model-cross-header { top: calc(var(--orbit-cap
   display: flex;
   flex-direction: column;
   gap: calc(var(--picker-y-step) - var(--picker-card-height));
-  transition: transform 600ms var(--picker-spring);
+  transition: var(--picker-slide);
   will-change: transform;
 }
 
@@ -147,9 +148,13 @@ html[data-orbit-caption="win32"] .model-cross-header { top: calc(var(--orbit-cap
 .model-cross-effort-chrome {
   top: calc(50% - var(--picker-card-height) / 2 + 4px);
   height: calc(var(--picker-card-height) - 8px);
-  transition: transform 600ms var(--picker-spring);
+  transition: var(--picker-slide);
   will-change: transform;
 }
+
+/* On a narrow stage an effort changes sides: it slides as the row does, and passes under the model. */
+:where([data-narrow]) .model-cross-effort { transition: var(--picker-slide), opacity 180ms, background 180ms; }
+:where([data-narrow]) .model-cross-column { z-index: 1; }
 
 .model-cross-chevron,
 .model-cross-edge {
