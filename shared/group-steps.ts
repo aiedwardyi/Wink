@@ -18,6 +18,6 @@ export const groupPlanSchema = z.object({
   askId: id.optional(),
 });
 
-// Only this PC knows which local turn saved the step.
-export const localPlanSchema = groupPlanSchema.extend({ plan: z.array(step.extend({ lineId: id.optional() })).max(20) });
+// Only this PC knows which local turn saved the step, and when a teammate's plan came in by its own clock.
+export const localPlanSchema = groupPlanSchema.extend({ plan: z.array(step.extend({ lineId: id.optional() })).max(20), savedAt: time.optional() });
 export type GroupPlan = z.infer<typeof localPlanSchema>;

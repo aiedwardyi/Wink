@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { PLAYBOOK_HOLD } from "./harness-playbook.ts";
+import { heldSpawnNote } from "./held-spawns.ts";
 import { composeUserTurnPrompt, inertMentions, lineWords, promptWithReply, replyExcerpt, rowsFor, transcriptText, turnReplaysTranscript } from "./replies.ts";
 import type { Message } from "./store.ts";
 
@@ -149,6 +151,20 @@ describe("flat replies", () => {
       "[replying to Assistant: “Original answer”]\nWhy?",
     );
     expect(transcriptText(target, new Map([[target.id, target]]), "Milind").text).toContain("reject/negative");
+  });
+
+  it("keeps a reaction and a quote of a held launch without its old tool instructions", () => {
+    const target = message({ kind: "note", noteType: "held-spawn", text: heldSpawnNote(PLAYBOOK_HOLD), reactions: [{ emoji: "👍", by: "user" }] });
+    const reply = message({ id: "next", role: "user", text: "Why?", replyToId: target.id });
+    const messages = [target, reply];
+    const prompt = composeUserTurnPrompt("Why?", { messages, replyTo: target, ownTools: true });
+    const replay = transcriptText(reply, new Map([[target.id, target]]), "User", false, true);
+    expect(prompt).toContain("👍");
+    for (const text of [prompt, replay.text]) {
+      expect(text).toContain("was not sent");
+      expect.soft(text).not.toMatch(/terminal_spawn|terminal_playbook/);
+    }
+    expect(target.text).toBe(heldSpawnNote(PLAYBOOK_HOLD));
   });
 
   it("composes a user turn with both the reply quote and current reactions", () => {

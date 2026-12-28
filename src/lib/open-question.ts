@@ -24,6 +24,7 @@ export interface OpenedChat {
   messages: readonly Message[];
   activeLeafId?: string | null;
   pageHead?: string;
+  pageLines?: readonly string[];
   hasMore?: boolean;
 }
 
@@ -59,7 +60,8 @@ export function needsYou(chat: OpenedChat): NeedsYou {
   if (cached && cached.leaf === activeLeafId && cached.head === pageHead && cached.more === hasMore) return cached.result;
   const head = pageHead ? messages.findIndex((message) => message.id === pageHead) : -1;
   const { states } = questionStates(messages, activeLeafId, hasMore);
-  const questions = messages.filter((row, i) => i >= head && states.get(row.id)?.state === "waiting");
+  const lines = chat.pageLines && new Set(chat.pageLines);
+  const questions = messages.filter((row, i) => (i >= head || lines?.has(row.id)) && states.get(row.id)?.state === "waiting");
   const question = questions.at(-1) ?? null;
   const indexed = requests.get(messages);
   const request = indexed ? indexed.length > 0 : messages.some(isOpenRequest);

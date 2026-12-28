@@ -1,5 +1,3 @@
-import { parentPlaces } from "./parent-places.ts";
-
 /** Takes a row by itself and the row before it. */
 type Pick<T> = (row: T, before?: T) => boolean;
 const picked = new WeakMap<readonly unknown[], Map<Pick<never>, readonly number[]>>();
@@ -65,7 +63,7 @@ export function placed<T>(rows: readonly T[], at: number): void {
   for (const pick of known?.keys() ?? []) for (const read of andNext(rows, at)) {
     const places = known!.get(pick)!;
     const takes = pick(rows[read]!, rows[read - 1]);
-    if (places.lastIndexOf(read) >= 0 === takes) continue;
+    if ((places[placesBefore(places, read)] === read) === takes) continue;
     known!.set(pick, takes ? merged(places, [read]) : places.filter((place) => place !== read));
   }
 }
@@ -84,6 +82,16 @@ export function pathPlaces<T>(path: readonly T[], pick: Pick<T>): readonly numbe
   if (Object.isFrozen(path) && !picked.has(path)) trackPlaces(path);
   picked.get(path)?.set(pick, places);
   return places;
+}
+
+/** On a short or uncached path a backwards search can stop at its first hit. */
+export function* placesBack<T>(path: readonly T[], pick: Pick<T>): Generator<number> {
+  const places = picked.get(path)?.get(pick);
+  if (places) {
+    for (let i = places.length - 1; i >= 0; i--) yield places[i]!;
+  } else {
+    for (let i = path.length - 1; i >= 0; i--) if (pick(path[i]!, path[i - 1])) yield i;
+  }
 }
 
 export const pathRows = <T>(path: readonly T[], pick: Pick<T>): T[] => pathPlaces(path, pick).map((at) => path[at]!);
@@ -109,8 +117,8 @@ export const strays = rowKind((row: Linked, before?: Linked): boolean => before 
 export const isLinked = (path: readonly Linked[]): boolean => !pathPlaces(path, strays).length;
 
 /** Keeps where the parents of the first row and the strays stand, by an index of every id, until a row changes. */
-export function keepParents(rows: readonly Linked[], placeOf: ReadonlyMap<string, number>): void {
-  parents.set(rows, new Map([0, ...pathPlaces(rows, strays)].map((at) => [at, placeOf.get(rows[at]?.parentId ?? "") ?? -1])));
+export function keepParents(rows: readonly Linked[], placeOf: (id: string) => number | undefined): void {
+  parents.set(rows, new Map([0, ...pathPlaces(rows, strays)].map((at) => [at, placeOf(rows[at]?.parentId ?? "") ?? -1])));
 }
 
 type Run = readonly [from: number, to: number];
@@ -119,13 +127,31 @@ type Run = readonly [from: number, to: number];
 export function pathRuns(rows: readonly Linked[], leaf: number): Run[] {
   const breaks = pathPlaces(rows, strays);
   const above = parents.get(rows);
-  let every: Int32Array | undefined;
+  let missing: Map<string, number> | undefined;
+  const parent = (id: string) => {
+    if (!missing) {
+      missing = new Map<string, number>();
+      for (const at of [0, ...breaks]) {
+        const key = rows[at]!.parentId;
+        if (key) missing.set(key, -1);
+      }
+      let left = missing.size;
+      for (let at = rows.length - 1; left && at >= 0; at--) {
+        const key = rows[at]!.id;
+        if (key && missing.has(key)) {
+          missing.set(key, at);
+          left--;
+        }
+      }
+    }
+    return missing.get(id)!;
+  };
   const runs: Run[] = [];
   for (let at = leaf, left = rows.length; at >= 0 && left > 0; ) {
     const start = breaks[placesBefore(breaks, at + 1) - 1] ?? 0;
     runs.push([Math.max(start, at + 1 - left), at + 1]);
     left -= at + 1 - start;
-    at = !rows[start]!.parentId ? -1 : above?.get(start) ?? (every ??= parentPlaces(rows))[start]!;
+    at = !rows[start]!.parentId ? -1 : above?.get(start) ?? parent(rows[start]!.parentId!);
   }
   return runs.reverse();
 }
@@ -133,10 +159,16 @@ export function pathRuns(rows: readonly Linked[], leaf: number): Run[] {
 /** `path`, frozen, is `runs` of `rows`: what was found there holds here, and nothing in it strays. */
 export function carryPlaces(rows: readonly unknown[], path: readonly unknown[], runs: readonly Run[]): void {
   const found = new Map<Pick<never>, readonly number[]>();
+  const prefix = runs[0]?.[0] === 0 ? runs[0][1] : 0;
+  const rest = prefix ? runs.slice(1) : runs;
   for (const [pick, places] of picked.get(rows) ?? []) {
-    const here: number[] = [];
-    let before = 0;
-    for (const [from, to] of runs) {
+    if (places.at(-1)! < prefix) {
+      found.set(pick, places);
+      continue;
+    }
+    const here = places.slice(0, placesBefore(places, prefix));
+    let before = prefix;
+    for (const [from, to] of rest) {
       for (let at = placesBefore(places, from); places[at]! < to; at++) here.push(places[at]! - from + before);
       before += to - from;
     }
@@ -146,3 +178,4 @@ export function carryPlaces(rows: readonly unknown[], path: readonly unknown[], 
 }
 
 export const isNoteRow = rowKind((row: { kind?: string }) => row.kind === "note");
+export const isRoutineRow = rowKind((row: { routineRun?: unknown }) => Boolean(row.routineRun));

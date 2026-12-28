@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { shareUserSetup } from "./account-shared-setup.ts";
 import { DATA_DIR } from "./config.ts";
+import { fullDisk } from "./testing/full-disk.ts";
 import { removeTestData } from "./testing/test-home.ts";
 
 vi.mock("node:fs", async (original) => {
@@ -117,6 +118,20 @@ describe("Claude user setup", () => {
     f.absent("CLAUDE.md");
     expect(warn).toHaveBeenCalledExactlyOnceWith("Cannot include user setup:", "CLAUDE.md");
     expect(fs.lstatSync(join(f.home, "rules")).isSymbolicLink()).toBe(true);
+  });
+
+  it("leaves no partial pointer for the next launch when the disk fills", () => {
+    const f = fixture();
+    f.write(join(f.base, "CLAUDE.md"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const reset = fullDisk("CLAUDE.md");
+    try {
+      f.share();
+    } finally {
+      reset();
+    }
+    expect(warn).toHaveBeenCalledWith("Could not share user setup:", "CLAUDE.md");
+    expect(actual.readdirSync(f.home)).toEqual([]);
   });
 
   it("preserves an existing pointer without reading or writing it", () => {

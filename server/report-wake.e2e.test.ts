@@ -1,7 +1,7 @@
 // Who may start the host's other bots from a group turn that a helper's report wakes, on the
 // real server with fake engines. Helpers are opened over the terminal host's own launch route.
 import { expect, it } from "vitest";
-import { until, SENT, REFUSED, lead, side, api, newGroup, teammate, hostSays, held, idle, letGo, end, prompts, promptOf, notices, tool, messages, rebootWith, claim, recover, report, woken, reaches, reachesNobody, ownHelper, sharedHelper, routine } from "./testing/report-wake-host.ts";
+import { until, SENT, REFUSED, lead, side, api, newGroup, teammate, hostSays, held, idle, letGo, end, prompts, promptOf, notices, tool, messages, rebootWith, claim, earlierWebhookPane, recover, report, woken, reaches, reachesNobody, ownHelper, sharedHelper, routine } from "./testing/report-wake-host.ts";
 
 it.each([["a group with teammates", true], ["a group of only the host's bots", false]])("in %s, a bot woken by its helper's report can message the other bots", async (_where, hosted) => {
   const tag = hosted ? "shared" : "own";
@@ -123,8 +123,8 @@ it("gives a webhook's helper no request, nor the host's helper a webhook used", 
   await rebootWith((routines) => routines.push({ id: "hook-wake", name: "Wake", prompt: "hold:hook-turn", botId: lead.id, runOn: "maus", enabled: true, schedule: { type: "once", at: now },
     durationMinutes: 30, sourceThreadId: group.threadId, wake: true, webhook: true, nextRunAt: now, createdAt: now, updatedAt: now }));
   const hook = await held("hook-turn");
-  const theirs = await claim(hook);
-  await claim(hook, own);
+  const theirs = earlierWebhookPane(hook, group);
+  earlierWebhookPane(hook, group, own);
   await end(hook);
   for (const [pane, name] of [[theirs, "hook-report"], [own, "hook-used"]] as const) {
     const turn = await woken(pane, name);
@@ -205,7 +205,7 @@ it("gives a helper opened on the report of an owner's helper that a webhook used
   const pane = await ownHelper(group, "hooked-host");
   await rebootWith((routines) => routines.push(routine(group, "hooked-turn", Date.now(), { wake: true, webhook: true })));
   const hook = await held("hooked-turn");
-  await claim(hook, pane);
+  earlierWebhookPane(hook, group, pane);
   await end(hook);
   const first = await woken(pane, "hooked-first");
   const next = await claim(first);

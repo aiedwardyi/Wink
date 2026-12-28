@@ -1,7 +1,7 @@
 // Behind-the-scenes Forum use: error detection, outcome logging/ranking for SIM,
 // mid-turn error recall delivery, and automatic fix posting after error -> recovery.
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -10,6 +10,8 @@ import { z } from "zod";
 import type { ToolDetail } from "../shared/tool-detail.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import {
+  BOARD_USER,
+  boardExcerpt,
   boardPostContentRevision,
   errorSig,
   fromRoom,
@@ -20,10 +22,12 @@ import {
 } from "./board.ts";
 import { writeBoardPost } from "./board-routes.ts";
 import { solvedFix } from "./forum-hold.ts";
+import { reportsSuccess } from "./forum-search.ts";
+import type { createForumVotes, ForumReading, VoteStep } from "./forum-vote.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { appendRotatingLog } from "./rotating-log.ts";
 
-/** Append-only outcome log written next to the board folder (signatures and ids only, never message text). */
+/** The log keeps signatures and public proof, never private command arguments or output. */
 export const FORUM_OUTCOMES_FILE = "forum-outcomes.ndjson";
 /** Small local store of unfinished recall windows so restarts continue or expire them cleanly (ids/hashes only). */
 const FORUM_OUTCOMES_ACTIVE_FILE = "forum-outcomes-active.json";
@@ -140,20 +144,26 @@ function sanitizeLine(text: string): string {
     .trim();
 }
 
+const proofSchema = z.object({ failed: z.string(), step: z.string(), passed: z.string(), first: z.literal(true).optional() });
+type Proof = z.infer<typeof proofSchema>;
+export type ForumProof = Proof & { botId: string; at: number };
+
 export interface ForumOutcomeRow {
   at: number;
-  /** "helped" is only in rows written up to 1.0.354: three quiet turns, no proof. */
+  /** Old "helped" rows have no proof and never count as votes. */
   kind: "recall" | "helped" | "missed" | "expired";
   id: string;
   botId: string;
   postIds: string[];
   errorSig: string;
   postRevs?: Record<string, string>;
+  proof?: Proof;
 }
 
 export interface ForumOutcomesDeps {
   dir: string;
   board: Pick<Board, "get">;
+  changed?: () => void;
   now?: () => number;
   on?: () => boolean;
 }
@@ -184,6 +194,7 @@ const outcomeRowSchema = z.object({
   postIds: z.array(z.string()),
   errorSig: z.string(),
   postRevs: z.record(z.string(), z.string()).optional(),
+  proof: proofSchema.optional(),
 });
 
 const savedActiveRecallSchema = z.object({
@@ -456,6 +467,19 @@ export function summarizeForumOutcomes(
   return { recalls, helped, missed, expired, pending, unmatched, topPosts };
 }
 
+function unfinishedLine(file: string) {
+  if (!existsSync(file)) return false;
+  const size = statSync(file).size;
+  if (!size) return false;
+  const fd = openSync(file, "r");
+  try {
+    const last = Buffer.alloc(1);
+    return readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export function createForumOutcomes(deps: ForumOutcomesDeps) {
   const now = deps.now ?? Date.now;
   const enabled = deps.on ?? (() => true);
@@ -463,15 +487,24 @@ export function createForumOutcomes(deps: ForumOutcomesDeps) {
   const activeFile = join(deps.dir, FORUM_OUTCOMES_ACTIVE_FILE);
   const active = new Map<string, ActiveRecall[]>();
   const misses = new Map<string, number>();
+  const proven = new Map<string, ForumOutcomeRow>();
+  const recorded = (id: string) => {
+    for (const row of proven.values()) if (row.id === id) return true;
+    return false;
+  };
+  const remember = (row: ForumOutcomeRow) => {
+    if (row.kind === "helped" && row.proof && row.postIds.length === 1) proven.set(statKey(row.botId, row.postIds[0]!), row);
+  };
   /** Recall IDs already counted in-memory before background hydration finishes, so hydration never double-counts them. */
   const liveResolvedIds = new Set<string>();
   let hydrated = false;
 
   // Coalesced async write queue so hot send/completion paths never wait on synchronous disk I/O or file locks.
   let pendingLogLines: string[] = [];
+  let firstAppend = true;
   let activeSnapshot: string | null = null;
   let flushHandle: NodeJS.Immediate | null = null;
-  let flushWaiters: Array<() => void> = [];
+  let flushWaiters: Array<(written: boolean) => void> = [];
 
   const drainWrites = () => {
     flushHandle = null;
@@ -481,11 +514,15 @@ export function createForumOutcomes(deps: ForumOutcomesDeps) {
     activeSnapshot = null;
     const waiters = flushWaiters;
     flushWaiters = [];
+    let written = true;
     if (lines.length) {
       try {
         mkdirSync(deps.dir, { recursive: true });
+        if (firstAppend && unfinishedLine(file)) lines.unshift("\n");
         appendRotatingLog(file, lines.join(""), OUTCOME_LOG_MAX_BYTES);
+        firstAppend = false;
       } catch (cause) {
+        written = false;
         console.warn(`forum outcomes: ${cause}`);
       }
     }
@@ -497,7 +534,7 @@ export function createForumOutcomes(deps: ForumOutcomesDeps) {
         console.warn(`forum outcomes active save: ${cause}`);
       }
     }
-    for (const resolveWaiter of waiters) resolveWaiter();
+    for (const resolveWaiter of waiters) resolveWaiter(written);
   };
 
   const scheduleWrite = () => {
@@ -520,6 +557,7 @@ export function createForumOutcomes(deps: ForumOutcomesDeps) {
       for (let i = 0; i < lines.length; i++) {
         const row = parseOutcomeLine(lines[i]!);
         if (row) {
+          remember(row);
           if (row.kind === "recall") {
             if (row.postRevs) recallRevs.set(row.id, row.postRevs);
           } else if (row.kind === "missed" && !liveResolvedIds.has(row.id)) {
@@ -640,13 +678,44 @@ export function createForumOutcomes(deps: ForumOutcomesDeps) {
     ready(): Promise<void> {
       return hydratePromise;
     },
+    proofs(post: BoardPost): ForumProof[] {
+      const revision = boardPostContentRevision(post);
+      return [...proven.values()].flatMap(({ botId, at, proof, postIds, postRevs }) =>
+        proof && botId !== post.author_bot_id && postIds[0] === post.id && postRevs?.[post.id] === revision ? [{ botId, at, ...proof }] : []);
+    },
+    recorded,
+    async recordUse(botId: string, source: BoardPost, problem: string, proof: Proof, passed: boolean, caseId?: string) {
+      if (!hydrated) await hydratePromise;
+      if (caseId && recorded(caseId)) return;
+      const post = deps.board.get(source.id);
+      if (!enabled() || !post || post.author_bot_id === botId || post.author_bot_id !== source.author_bot_id || fromRoom(post)) return;
+      const revision = boardPostContentRevision(post);
+      if (revision !== boardPostContentRevision(source) || proven.has(statKey(botId, post.id))) return;
+      const row = { id: caseId ?? "r" + randomBytes(6).toString("hex"), at: now(), botId, postIds: [post.id], postRevs: { [post.id]: revision }, errorSig: problem };
+      append({ ...row, kind: "recall" });
+      if (!passed) {
+        countMiss(row.postIds, row.postRevs);
+        append({ ...row, kind: "missed" });
+        return;
+      }
+      const result: ForumOutcomeRow = { ...row, kind: "helped", proof };
+      remember(result);
+      append(result);
+      const written = !caseId || await new Promise<boolean>((resolve) => flushWaiters.push(resolve));
+      if (!written) {
+        proven.delete(statKey(botId, post.id));
+        return false;
+      }
+      deps.changed?.();
+    },
     /** Resolves once all queued outcome log and active-state writes have landed. */
-    flush(): Promise<void> {
+    async flush(): Promise<void> {
+      if (!hydrated) await hydratePromise;
       if (!flushHandle && !pendingLogLines.length && activeSnapshot === null) {
         return Promise.resolve();
       }
       return new Promise<void>((resolveWaiter) => {
-        flushWaiters.push(resolveWaiter);
+        flushWaiters.push(() => resolveWaiter());
         scheduleWrite();
       });
     },
@@ -876,8 +945,8 @@ export function createForumOutcomes(deps: ForumOutcomesDeps) {
       else active.delete(threadId);
       saveActive();
     },
-    score(post: BoardPost): number {
-      if (!enabled() || !solvedFix(post) || fromRoom(post)) return 0;
+    score(post: BoardPost, search = false): number {
+      if (!enabled() || !search && !solvedFix(post) || fromRoom(post)) return 0;
       return 0 - (misses.get(statKey(post.id, boardPostContentRevision(post))) ?? 0);
     },
   };
@@ -915,6 +984,9 @@ export interface ShareableAutoFix {
 
 export interface ForumTurnWatcherDeps {
   board: VotelessBoard;
+  trustedOrigin?(pcId: string): boolean;
+  forumHistory?(threadId: string): string;
+  night?: typeof createForumVotes;
   recall: ForumRecallBridge;
   outcomes: ForumOutcomes;
   projectOf(threadId: string): string;
@@ -938,6 +1010,14 @@ interface TurnErrorEntry {
 
 interface TurnErrorState {
   botId: string;
+  checks?: VoteStep[];
+  review?: ForumReading | null;
+  attempts?: ForumAttempt[];
+  lastFailure?: Check;
+  query?: string;
+  failed?: Check;
+  reading?: TipRead;
+  work?: string[];
   turnId?: string;
   pendingTools: Map<string, { name: string; summary?: string; operationKey: string }>;
   errors: TurnErrorEntry[];
@@ -1063,10 +1143,270 @@ function hasNearIdenticalFix(board: VotelessBoard, sig: string, title: string, f
   return titleMatches.some((post) => sameRemedy(post.fix, fix));
 }
 
+interface Check {
+  tool: string;
+  run: string;
+  ok: boolean;
+  out: string;
+  hidden?: boolean;
+}
+
+interface ForumAttempt {
+  posts: BoardPost[];
+  excerpt?: boolean;
+  query: string;
+  opened?: string;
+  known: string;
+  before?: Check;
+  actions: Check[];
+}
+
+const refusal = /\b(?:access denied|permission (?:required|denied)|refused|not allowed|forbidden|blocked|rejected|read.only|approval required|waiting for approval|denied|not permitted|disabled)\b|거부|금지|권한 없음|차단|승인 (?:필요|대기|요청)/i;
+const cleanup = /\b(?:clean.?up|delete|remove|junction|unlink)\b|정리|삭제/i;
+const invalidResult = (out: string) => failedOutput.test(out.replace(/\b(?:no|0) (?:errors?|failed|failures?)\b|오류 없음/gi, "")) || refusal.test(out) || /\b(?:unsuccessful|not found|exit(?:ed)?(?: with)?(?: code)?[ :=]+-?[1-9]\d*|0 of [1-9]\d*|could not|did not (?:work|pass|succeed)|preview only|only a preview|would have|would delete|what if)\b|되지 않/i.test(out);
+const filesIn = (text: string): string[] => text.toLowerCase().match(/[\w-]+(?:\.[\w-]+)*\.[a-z][a-z0-9]{0,5}\b/g) ?? [];
+
+function remedyAction(post: BoardPost, run: string, known: string, retried: boolean) {
+  const fix = extractRemedyText(post.fix && !post.body.includes(post.fix) ? post.body + "\n" + post.fix : post.body);
+  const literal = fix.indexOf(run);
+  if (/^(?:echo|printf|cat|write-output|write-host|read|get-content)\b|\s(?:#|-whatif\b)/i.test(run)) return;
+  const forbidden = (step: string) => fix.split(/(?<=[.!?。,])\s+/u).some((line) =>
+    line.includes(step) && /\b(?:never|not|avoid|instead of|don't|failed)\b|금지|하지 마/i.test(line));
+  const match = (step: string, seen: RegExp, exact = literal >= 0) => {
+    if (seen.test(known)) return;
+    if (forbidden(step.split("…")[0]!.trim())) return;
+    return { post, step, exact };
+  };
+  const deletion = /\*{3} Delete File:/i;
+  if (/^(?:apply_patch\s+)?\*{3} Delete File:/i.test(run) && deletion.test(fix)) return match("Delete File", /\*{3} Delete File:|apply_patch[^\n.]*\bdelet(?:e|ed|ing)\b/i);
+  const direct = /\bRemove-Item\s+-LiteralPath\s+(?:'[^'\n]+'|"[^"\n]+"|[^\s;]+)\s+-ErrorAction\s+Stop\b/i;
+  if (/^Remove-Item\b/i.test(run) && !compound.test(run) && direct.test(run) && direct.test(fix)) {
+    if (/\b(?:empty director|empty folder)/i.test(fix) && filesIn(run).length) return;
+    return match("Remove-Item -LiteralPath … -ErrorAction Stop", direct);
+  }
+  const directory = /\[(?:System\.)?IO\.Directory\]::Delete\([^,\n]+,\s*["']*\$false\)/i;
+  if (run.startsWith("[") && directory.test(run) && directory.test(fix) && !forbidden("::Delete")) return match("Directory.Delete(…, $false)", directory);
+  const edit = /^(?:patch|edit|write)\s+([^:]+):\s*(.+)$/i.exec(run);
+  if (retried && edit) {
+    const detail = edit[2]!;
+    const words = detail.match(/[\w./-]+|[가-힣]+/g) ?? [];
+    const hits = words.filter((w) => w.length > 2 && fix.includes(w) && !/^(?:use|the|set|and|for|from|file|change)$/.test(w));
+    if (hits.length < 2 || !hits.some((w) => /[._/가-힣]/.test(w) || w.length > 4)) return;
+    if (filesIn(fix).length && !filesIn(fix).some((file) => edit[1]!.toLowerCase().endsWith(file))) return;
+    if (hits.every((word) => known.includes(word))) return;
+    return { post, step: "patch " + hits.join(" "), exact: false };
+  }
+  if (compound.test(run) || !run.includes(" ") && !run.includes("(")) return;
+  const call = /^([\w.]+)\(.*?(\w+\s*=\s*[\w.]+)\s*\)$/.exec(run);
+  if (call && fix.includes(call[1] + "(") && fix.includes(call[2]!)) {
+    if (!forbidden(call[1]!) && !known.replace(/\s*=\s*/g, "=").includes(call[2]!.replace(/\s/g, ""))) return { post, step: call[1] + "(…, " + call[2] + ")", exact: literal >= 0 };
+    return;
+  }
+  const flags = run.match(/(?:^|\s)--?[a-zA-Z][\w-]*(?:=[\w.-]+)?/g)?.map((f) => f.trim()) ?? [];
+  if (flags.some((flag) => target.test(flag))) return;
+  const flag = flags.length === 1 && flags[0]!;
+  if (literal >= 0 && !/[\w./-]/.test(fix[literal - 1] ?? "") && !/^[\w-]|\.\w/.test(fix.slice(literal + run.length))) {
+    if (/^ (?:--?|\w+=)/.test(fix.slice(literal + run.length))) return;
+    if (!retried && flags.length && flags.every((f) => {
+      const argument = run.split(f + " ")[1]?.split(" ")[0];
+      return mentions(known, argument && (valueOption.test(f) || f === "--out") ? f + " " + argument : f);
+    })) return;
+    const escaped = run.replace(/[.*+?^$()|[\]{}\\]/g, "\\$&");
+    return match(run, new RegExp(escaped, "i"), true);
+  }
+  if (flag && !retried && run.endsWith(" " + flag) && proofStep(post, flag, known)) {
+    const prefix = fix.slice(0, fix.indexOf(flag)).trim().split(/\s+/).slice(-2);
+    if (prefix.length === 2 && CLI_RUNNERS.has(prefix[0]!) && !run.startsWith(prefix.join(" ") + " ")) return;
+    return { post, step: flag, exact: false };
+  }
+}
+
+const cleanPath = (s: string) => s.trim().replace(/^["']|["']$/g, "").replace(/\\+/g, "/").replace(/^\.\//, "").replace(/\/$/, "").toLowerCase();
+const literalPath = (run: string) => cleanPath(/^(?:Remove-Item|Test-Path)\s+(?:-(?:Literal)?Path\s+)?("[^"]+"|'[^']+'|[^\s;]+)/i.exec(run)?.[1] ?? "");
+
+function sameGoal(query: string, before: Check | undefined, run: string) {
+  const normalizedRun = cleanPath(run);
+  const paths = (s: string): string[] => cleanPath(s).match(/(?:[a-z]:\/|\/)?(?:[\w.-]+\/)+[\w.-]+/g) ?? [];
+  const expected = [...paths(query), ...paths(before?.run.replace(/\s--out\s+\S+/g, "") ?? "")];
+  if (expected.some((path) => !paths(run).some((p) => p === path || p.endsWith("/" + path)))) return false;
+  const names = filesIn(query);
+  if (!names.length && before) names.push(...filesIn(before.run));
+  if (names.some((name) => !filesIn(run).includes(name))) return false;
+  const target = /\b(?:directory|folder|profile|project|account)\s+['"]?([\w.-]+)['"]?(?:\s+(?:in|with|for)\b|$)/i.exec(query)?.[1]
+    ?? /\bempty\s+['"]?([\w.-]+)['"]?\s+(?:directory|folder)\b/i.exec(query)?.[1]
+    ?? before?.run.match(/\b(?:export|import|remove|delete)\s+(\w[\w-]*)$/i)?.[1];
+  if (target && !mentions(normalizedRun, target.toLowerCase())) return false;
+  const verb = query.match(/\b(?:export|import)\b/i)?.[0];
+  if (verb && /\b(?:export|import|delete|remove|rm)\b/i.test(run) && !mentions(normalizedRun, verb.toLowerCase())) return false;
+  return Boolean(before || names.length || cleanup.test(query) || query.toLowerCase().split(/\W+/).some((term) => term.length > 3 && normalizedRun.includes(term)));
+}
+
+function confirmedRemoval(change: Check, later: Check[]) {
+  const edit = change.tool === "edit";
+  const patch = /^(?:apply_patch\s+)?\*{3} Delete File:\s*([^,\n]+)/i.exec(change.run);
+  const dir = /^\[(?:System\.)?IO\.Directory\]::Delete\(([^,\n]+),/i.exec(change.run);
+  const file = cleanPath(patch?.[1] ?? dir?.[1] ?? literalPath(change.run));
+  const parent = file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "";
+  const checks = later.filter((a) => a.ok && !a.hidden && /^Test-Path\b/i.test(a.run));
+  const parentGone = parent && later.find((a) => {
+    if (!a.ok || a.hidden || invalidResult(a.out) || /\s-(?:Recurse|WhatIf)\b/i.test(a.run)) return false;
+    if (/^Remove-Item\s+-LiteralPath\b/i.test(a.run)) return literalPath(a.run) === parent;
+    const conditional = /^if\b.*\{\s*(Remove-Item\s+-LiteralPath\b[^}]+)\}/i.exec(a.run);
+    return conditional && literalPath(conditional[1]!) === parent && checks.some((c) => later.indexOf(c) > later.indexOf(a)
+      && literalPath(c.run) === parent && /^false\b/i.test(c.out.trim()));
+  });
+  if (checks.some((a) => /^true\b/i.test(a.out.trim()) && (literalPath(a.run) === file
+    || parentGone && later.indexOf(a) > later.indexOf(parentGone) && literalPath(a.run) === parent))) return false;
+  if (later.some((a) => /^(?:write|edit)$/.test(a.tool) && cleanPath(a.run) === file
+    || /^(?:New-Item|Copy-Item|Move-Item)\b/i.test(a.run) && cleanPath(a.run).includes(file))) return false;
+  // A clipped diff of removed lines is only conclusive if the empty parent was removed too.
+  if (edit) return !!parentGone;
+  return !!change.out.trim() || checks.some((a) => /^false\b/i.test(a.out.trim())
+    && (literalPath(a.run) === file || parentGone && later.indexOf(a) > later.indexOf(parentGone) && literalPath(a.run) === parent));
+}
+
+function usedRemedy(attempt: ForumAttempt) {
+  const { query, before, actions, known, opened } = attempt;
+  const posts = attempt.excerpt ? attempt.posts.map((p) => boardExcerpt(p)) : attempt.posts;
+  if (!query || !actions.length) return;
+  const retry = before && actions.find((check) => before.tool === check.tool && commandText(check.run) === commandText(before.run));
+  const retried = Boolean(retry);
+  if (before && !retry && !refusal.test(before.out + " " + query)) return;
+  const housekeeping = !retried && cleanup.test(query);
+  const work = actions.filter((a) => a !== retry && (housekeeping
+    ? /\*{3} Delete File:|\bRemove-Item\b|IO\.Directory\]::Delete\(|^(?:rm|unlink|rmdir|git worktree remove)\s/i.test(a.run)
+    : /[;&|\r\n]/.test(a.run) || !/^(?:ls|dir|pwd|test-path|get-(?:item|childitem|filehash|content)|git (?:status|diff|log|show)|npm cache ls|node --check)\b/i.test(a.run)));
+  if (!work.length || retry && (work.length !== 1 || actions.indexOf(work[0]!) > actions.indexOf(retry))) return;
+  const change = work[0]!;
+  if (!change.ok || change.hidden || invalidResult(change.out) || retry && (retry.hidden || !retry.ok || invalidResult(retry.out))) return;
+  if (actions.some((a) => (!a.ok || refusal.test(a.out)) && (a.run === change.run || a.run === before?.run || work.includes(a)
+    || before && cleanPath(a.run).replaceAll(" ./", " ") === cleanPath(before.run).replaceAll(" ./", " ")))) return;
+  if (work.length > 1 && !housekeeping) return;
+  if (!retry && !sameGoal(query, before, change.run)) return;
+  if (!retried && !change.out.trim() && !housekeeping) return;
+  if (housekeeping) {
+    if (actions.some((a) => /^(?:git (?:restore|checkout)|(?:npm|pnpm|pip|yarn) (?:add|install)|(?:set|add|clear)-content|mv|cp)\b/i.test(a.run))) return;
+    if (work.length > 1 && work.some((a) => /^(?:rm|unlink|rmdir)\s/i.test(a.run))) return;
+    if (!change.run.startsWith("*** Delete File:") && work.some((a) => a.run.startsWith("*** Delete File:"))) return;
+    if (!confirmedRemoval(change, actions.slice(actions.indexOf(change) + 1))) return;
+  }
+  const followed = (post: BoardPost) => query.match(/-[a-zA-Z][\w-]+/g)?.some((option) =>
+    post.body.includes(option) && work.some((a) => a.ok && a.run.includes(option))) ?? false;
+  const matches = posts.flatMap((post) => {
+    const found = remedyAction(post, change.run, known, retried);
+    return found ? [found] : [];
+  });
+  matches.sort((a, b) => Number(b.post.id === opened) - Number(a.post.id === opened) || Number(b.exact) - Number(a.exact)
+    || Number(followed(b.post)) - Number(followed(a.post))
+    || a.post.created_at - b.post.created_at || a.post.id.localeCompare(b.post.id));
+  const best = matches[0];
+  if (!best || retry && matches.length > 1 && !opened) return;
+  if (!opened && matches.some(({ post }) => post.id !== best.post.id && post.body === best.post.body && post.fix === best.post.fix)) return;
+  const { post, step } = best;
+  const original = before?.run.split(" ")[0] ?? "";
+  const label = CLI_RUNNERS.has(original) ? original : "check";
+  const proof = retry ? { failed: label, step, passed: label } : { first: true as const, failed: "", step, passed: "ok" };
+  return { post: attempt.posts[posts.indexOf(post)]!, proof, problem: errorSig(retry && before ? before.run + "\n" + before.out : query) };
+}
+
+interface TipRead {
+  failed: Check;
+  posts: BoardPost[];
+  known: string;
+  change?: Check;
+}
+
+const commandText = (text: string) => text.trim().replace(/\s+/g, " ");
+const normalized = (text: string) => commandText(text.normalize("NFKC").toLowerCase().replace(/["'\x60\\]/g, "").replaceAll("=", " "));
+const compound = /[;&|\r\n]|\s(?:--(?:help|version|dry-run|list|collect-only|skip-tests|no-test)|-[h?])\b|^(?:restart|reboot|retry|sleep|echo|cat|grep|rg|print|read|show|list|ls|Get-Content|Write-Host|git status)\b/i;
+const target = /^--?(?:file|path|input|target|project|test|filter|exclude|include(?=$|=|-(?:tests?|files?|paths?|only|pattern)\b)|ignore|skip|deselect|cwd|directory|dir|only|grep|k|C)(?:[-=]|$)/i;
+const valueOption = /^--(?:mode|encoding|palette|color|format|workers|max-workers|timeout|locale)$/;
+const failedOutput = /\b(?:failed|failures?|fatal|errors?|no tests|skipped|dry run|usage)\b|실패|오류|통과하지 못/i;
+const transient = /\b(?:ebusy|flaky|try again|try later|retry|still starting|in progress|timed out)\b|잠시 후|재시도/i;
+
+function singleChange(before: string, after: string) {
+  const left = before.split(" ");
+  const right = after.split(" ");
+  let i = 0;
+  while (i < left.length && left[i] === right[i]) i++;
+  if (!i || i === right.length) return "";
+  while (left.length > i && right.length > i && left.at(-1) === right.at(-1)) {
+    left.pop();
+    right.pop();
+  }
+  const removed = left.slice(i);
+  const added = right.slice(i);
+  if (!added.length || removed.length > 1) return "";
+  if (removed.length) {
+    if (!added[0]!.startsWith("-") && valueOption.test(left[i - 1]!)) added.unshift(left[i - 1]!);
+    else if (!added[0]!.includes("=") || added[0]!.split("=")[0] !== removed[0]!.split("=")[0]) return "";
+    if (/^--config(?:=|$)/.test(added[0]!)) return "";
+  }
+  if (added.length > 2 || target.test(added[0]!) || !/^(?:-|[\w.-]+=)/.test(added[0]!)) return "";
+  if (added.length > 1 && (added[1]!.startsWith("-") || added[0]!.includes("="))) return "";
+  return added.join(" ");
+}
+
+function separateChange(run: string) {
+  const assignment = /^(?:set|export|\$env:)\s*([\w.-]+=\S+)$/i.exec(run);
+  if (assignment) return assignment[1]!;
+  const file = /^(?:edit|write|update|patch|touch)\s+([\w./-]+\.\w+)$/i.exec(run);
+  if (file) return file[1]!;
+  const [runner = "", action = ""] = run.toLowerCase().split(" ");
+  if (!CLI_RUNNERS.has(runner) || /\S+=\S+ .*?\S+=/.test(run)) return "";
+  if (PKG_MANAGERS.has(runner)) return /^(?:add|i|install|ci|rebuild|run|generate[-:\w]*)$/.test(action) || /^\w+ cache clean\b/.test(run) ? run : "";
+  if (runner === "git") return /^git (?:config (?:--(?:local|global) )?[\w.-]+\.[\w.-]+ \S+|(?:restore|apply|checkout|add|update-index|submodule update) .+)$/.test(run) ? run : "";
+  if (/^(?:node|python3?|deno)$/.test(runner)) return /^[\w./-]+\.(?:[cm]?js|ts|py)$/.test(action) ? run : "";
+  if (/^(?:pip3?|uv|poetry|cargo|dotnet|go)$/.test(runner)) return /^(?:install|add|restore|generate|sync|build)$/.test(action) ? run : "";
+  return /^(?:set-content|mkdir|cp|mv|rm|ln|chmod|chown|unzip)$/.test(runner) ? run : "";
+}
+
+function mentions(text: string, step: string) {
+  const literal = normalized(step).replace(/[.*+?^$()|[\]{}\\]/g, "\\$&");
+  return new RegExp("(?:^|[^\\w-])" + literal + "(?![\\w-]|\\.\\w)").test(normalized(text));
+}
+
+function proofStep(post: BoardPost, step: string, known: string) {
+  const fix = extractRemedyText(post.fix || post.body);
+  const index = fix.indexOf(step);
+  if (index < 0 || mentions(known, step)) return;
+  const rest = fix.slice(index + step.length);
+  if (/[\w-]/.test(fix[index - 1] ?? "") || /^(?:[\w=-]|\.\w)/.test(rest)) return;
+  if (valueOption.test(step)) return;
+  if (/^--?[\w-]+$/.test(step) && /^ (?!(?:to|for|before|when|if|on|and|with|in|while|only|instead|during|showed|worked|fixed|resolved|passed|succeeded)(?![\w-]))[\w./]/i.test(rest)) return;
+  const negative = /\b(?:not|never|avoid|without|instead of|don['’]t|remove|disable|fails?|failed|mustn['’]t)\b|금지|말고|하지 마|쓰지 마|안 됩|안 돼|실패/i;
+  const clauses = [post.title, post.body, post.fix].flatMap((part) => part.split(/(?<=[.!?。,])\s+|\s+(?:only )?(?:if|when)\s+|(?:실패하면|실패할 때)\s*/iu));
+  if (clauses.some((clause) => clause.includes(step) && negative.test(clause))) return;
+  const evidence = extractRemedyEvidence({ title: "", fix }, extractCommands(known), extractRawWords(known));
+  if (![...extractWorkEvidence(step)].some((token) => evidence.has(token))) return;
+  return step;
+}
+
+function verifiedStep(read: TipRead, next: Check) {
+  const before = commandText(read.failed.run);
+  const after = commandText(next.run);
+  if (next.tool !== read.failed.tool || !before || !after || compound.test(read.failed.run) || compound.test(next.run)) return;
+  const step = read.change ? separateChange(commandText(read.change.run)) : singleChange(before, after);
+  if (!step || read.change && (!read.change.ok || compound.test(read.change.run) || before !== after)) return;
+  const known = [read.known, before, read.failed.out].join("\n");
+  const matches = read.posts.filter((post) => mentions([post.title, post.body, post.fix].join("\n"), step));
+  if (matches.length !== 1) return;
+  const post = matches[0]!;
+  const evidence = proofStep(post, step, known);
+  if (!evidence) return;
+  const [name = "", sub = ""] = before.split(" ");
+  const runner = CLI_RUNNERS.has(name.toLowerCase()) || /^(?:Get-Item|Test-Path|Get-ChildItem|Select-String)$/i.test(name) ? name : "check";
+  const operation = /^(?:build|run|test|lint|export|import|install|typecheck|check|verify|validate|ls-files|ls-tree|hash-object)$/.test(sub) ? runner + " " + sub : runner;
+  const problem = errorSig(before + "\n" + read.failed.out);
+  return { post, problem, proof: { failed: operation, step: evidence, passed: operation } };
+}
+
 export function createForumTurnWatcher(deps: ForumTurnWatcherDeps) {
   const now = deps.now ?? Date.now;
   const cooldownMs = deps.autoPostCooldownMs ?? AUTO_POST_COOLDOWN_MS;
   const enabled = () => (deps.on?.() ?? true) && (deps.recall.isEnabled?.() ?? true);
+  const votes = deps.night?.(deps, enabled);
+  let cleared = 0;
   const turns = new Map<string, TurnErrorState>();
   const staleItems = new Map<string, Set<string>>();
   const lastAutoPosted = new Map<string, number>();
@@ -1152,7 +1492,12 @@ export function createForumTurnWatcher(deps: ForumTurnWatcherDeps) {
   };
 
   return {
+    night: (botId: string, date: string) => votes?.night(botId, date),
+    reviewed: (botId: string, through: string) => votes?.reviewed(botId, through),
+    forgetThread: (threadId: string) => votes?.clear(threadId),
     clearPending(): void {
+      cleared++;
+      votes?.clear();
       turns.clear();
       staleItems.clear();
     },
@@ -1180,6 +1525,46 @@ export function createForumTurnWatcher(deps: ForumTurnWatcherDeps) {
         manualFixPosted: false,
       });
     },
+    forumShown(botId: string, threadId: string, posts: BoardPost[], query = "", numbers?: number[]) {
+      const state = turns.get(threadId);
+      if (!state || !deps.forumHistory || !enabled() || deps.room(threadId) || state.botId !== botId || isStaleEvent(threadId, state.turnId)) return;
+      if ([...state.pendingTools.values()].some(({ name }) => !META_TOOL.test(name))) return;
+      const opening = /^#\d+$/.test(query);
+      if (!opening) state.query = query;
+      (state.work ??= []).push(query);
+      if (!posts.length) return;
+      const known = [deps.forumHistory(threadId), ...state.work].join("\n");
+      const excerpt = !!deps.night && !numbers;
+      if (deps.night && state.review !== null) {
+        const review = state.review ??= { tips: [], query: state.query ?? "", before: state.checks ?? [], after: [] };
+        if (review.tips.length && !opening) review.query += "\n" + query;
+        for (const [i, post] of posts.entries()) {
+          if (review.tips.some((p) => p.post.id === post.id)) continue;
+          review.tips.push({ post: { ...post }, no: numbers ? numbers[i]! : review.tips.length + 1, at: review.after.length, known, excerpt });
+        }
+      }
+      const previous = state.attempts?.at(-1);
+      if (opening && previous && !previous.actions.length) {
+        previous.posts.push(...posts.filter((p) => !previous.posts.some((old) => old.id === p.id)));
+        previous.opened = posts[0]?.id;
+      } else {
+        const attempts = state.attempts ??= [];
+        if (previous && !previous.actions.length) attempts.pop();
+        attempts.push({ query: state.query ?? "", posts: posts.slice(), excerpt, known, before: state.lastFailure, actions: [] });
+      }
+      if (!state.failed) return;
+      const prior = state.reading;
+      if (prior?.change) {
+        state.reading = undefined;
+        state.failed = undefined;
+        return;
+      }
+      const shown = prior?.posts.slice() ?? [];
+      for (const post of posts) {
+        if (!shown.some((same) => same.id === post.id && boardPostContentRevision(same) === boardPostContentRevision(post))) shown.push(post);
+      }
+      state.reading = { posts: shown, failed: state.failed, known };
+    },
     toolStarted(threadId: string, itemId: string, title?: string, summary?: string, turnId?: string): void {
       if (!enabled() || deps.room(threadId) || isStaleEvent(threadId, turnId)) return;
       const state = turns.get(threadId);
@@ -1190,6 +1575,12 @@ export function createForumTurnWatcher(deps: ForumTurnWatcherDeps) {
         if (oldest !== undefined) state.pendingTools.delete(oldest);
       }
       const name = title ?? "tool";
+      if (deps.forumHistory && !META_TOOL.test(name) && [...state.pendingTools.values()].some((tool) => !META_TOOL.test(tool.name))) {
+        if (deps.night) state.review = null;
+        state.reading = undefined;
+        state.attempts = undefined;
+        state.failed = undefined;
+      }
       state.pendingTools.set(itemId, { name, summary, operationKey: normalizeOperationKey(name, summary) });
     },
     async toolCompleted(
@@ -1215,6 +1606,57 @@ export function createForumTurnWatcher(deps: ForumTurnWatcherDeps) {
       state.pendingTools.delete(itemId);
       const toolName = pending?.name ?? "tool";
       const opKey = normalizeOperationKey(toolName, pending?.summary ?? summary, detail?.input);
+      if (deps.forumHistory && !META_TOOL.test(toolName)) {
+        const reading = state.reading;
+        state.reading = undefined;
+        state.failed = undefined;
+        const input = detail?.input || pending?.summary || summary || "";
+        const run = input && toolName.startsWith(input) ? toolName : input;
+        const out = detail?.output?.join("\n") ?? meta?.errorCode ?? "";
+        (state.work ??= []).push(run, out);
+        const tool = toolName === run ? "shell" : toolName.toLowerCase();
+        const check = { run, out, ok, tool };
+        if (deps.night && state.review !== null) {
+          const hidden = !pending || state.botId !== botId || !!detail?.outputHidden;
+          const step = { run: input, ok, out, hidden };
+          if (state.review) state.review.after.push({ ...step, hidden: hidden || (_writes?.length ?? 0) > 1 });
+          else (state.checks ??= []).push(step);
+        }
+        state.lastFailure = ok ? undefined : check;
+        const execution = SHELL_TOOL.test(tool) || /^(?:exec_command|execute_command|terminal_exec|apply_patch|edit|write)$/.test(tool);
+        if (state.attempts && pending && state.botId === botId && execution) {
+          const diff = detail?.diff;
+          const deletion = tool === "edit" && diff?.length && diff.every((line) => line.startsWith("-"));
+          const command = run.replace(/^"[^"]*\\(?:powershell|pwsh)\.exe"\s+.*?-Command\s+(['"])([\s\S]*)\1$/i, "$2");
+          const action = { ...check, hidden: !!detail?.outputHidden, run: deletion ? "*** Delete File: " + run : command };
+          const current = state.attempts.at(-1);
+          const files = filesIn(action.run);
+          for (const attempt of state.attempts) {
+            if (current && current !== attempt && filesIn(current.query).some((name) => files.includes(name))) {
+              const previous = filesIn(attempt.query);
+              if (previous.length && previous.every((name) => !files.includes(name))) continue;
+            }
+            attempt.actions.push(action);
+          }
+        }
+        const contradicted = ok && failedOutput.test(out.replace(/\b(?:no|0) (?:errors?|failed|failures?)\b/gi, ""));
+        if (pending && state.botId === botId && execution && run && !contradicted && !detail?.outputHidden && (_writes?.length ?? 0) <= 1) {
+          if (reading) {
+            const result = verifiedStep(reading, check);
+            if (result) {
+              state.attempts = undefined;
+              const { post, problem, proof } = result;
+              if ((!ok || !deps.night) && post.author_bot_id !== BOARD_USER && post.author_bot_id !== botId && deps.board.isTrustedForRecall(post, deps.trustedOrigin)) {
+                await deps.outcomes.recordUse(botId, post, problem, proof, ok);
+              }
+            } else if (ok && !reading.change && !compound.test(run) && run !== reading.failed.run) {
+              reading.change = check;
+              state.reading = reading;
+            }
+          }
+          if (!ok && out && !transient.test(out) && !isTransientErrorText(out) && !isUserOnlyError(out)) state.failed = check;
+        }
+      }
       if (ok) {
         if (toolName.includes("board_post")) state.manualFixPosted = true;
         if (!META_TOOL.test(toolName) && !INSPECT_TOOL.test(toolName.trim())) {
@@ -1284,6 +1726,8 @@ export function createForumTurnWatcher(deps: ForumTurnWatcherDeps) {
     ): () => BoardPost | null {
       const state = turns.get(threadId);
       if (turnId && state?.turnId && state.turnId !== turnId) return () => null;
+      if (deps.night && state && state.pendingTools.size) state.review = null;
+      const generation = cleared;
       retirePendingTools(threadId, state);
       turns.delete(threadId);
       deps.recall.turnEnded?.(botId, threadId);
@@ -1297,6 +1741,17 @@ export function createForumTurnWatcher(deps: ForumTurnWatcherDeps) {
       }
       return () => {
         deps.outcomes.turnEnded(threadId, ok);
+        if (ok && generation === cleared && state?.review && state.botId === botId) votes?.collect(botId, threadId, state.review, reply);
+        if (ok && generation === cleared && state?.attempts && state.review !== null && state.botId === botId && !deps.room(threadId)) {
+          for (const attempt of state.attempts) {
+            if (deps.night && (attempt.before || attempt.actions.some(action => !action.ok)
+              || reply && !reportsSuccess(reply) && invalidResult(reply))) continue;
+            const used = usedRemedy(attempt);
+            if (used && used.post.author_bot_id !== BOARD_USER && used.post.author_bot_id !== botId && deps.board.isTrustedForRecall(used.post, deps.trustedOrigin)) {
+              void deps.outcomes.recordUse(botId, used.post, used.problem, used.proof, true);
+            }
+          }
+        }
         if (!ok || !state || deps.room(threadId) || state.manualFixPosted) return null;
         // Never copy private replies or raw tool text: require a deliberately supplied shareable fix and approved label.
         if (!shareableFix || !isApprovedErrorLabel(shareableFix.errorLabel)) return null;

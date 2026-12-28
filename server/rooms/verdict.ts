@@ -23,8 +23,12 @@ const ARTICLE = /(?<![\p{L}\p{N}])(?:[Tt]he|[Aa]n|(?:a|(?<=^\P{L}*)A)(?! (?:or|a
 // 1 mW is not 1 MW
 const UNIT = /((?<=\d ?)[kKMGTPmunc]?(?:Wh?|Hz|i?[Bb](?:ps)?|V|A|g|m|s|[Ll]|Pa|J|N|Ω)(?![\p{Script=Latin}\p{N}])|(?<=\d ?)M(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])[a-z][A-Z][a-zA-Z]?(?![\p{L}\p{N}]))/u;
 
+/** "1,000.00" is "1000". "1.000" stays: to many it is a thousand. */
+const evenAmounts = (text: string) => text.replace(/(?<![\d.,:])([1-9]\d{0,2}(?:,\d{3})+|\d+)(\.\d+)?(?![\d:]|[.,]\d)/g, (written: string, whole: string, decimals = "") =>
+  /^[1-9]\d{0,2}\.000$/.test(written) ? written : whole.replaceAll(",", "") + decimals.replace(/^\.0+$/, ""));
+
 /** Without the articles, which one bot writes and the next leaves out. */
-const plainCase = (text: string) => text.normalize("NFC").replace(/\s+/g, " ").replace(ARTICLE, "").split(UNIT).map((part, i) => i % 2 ? part : part.toLowerCase()).join("");
+const plainCase = (text: string) => evenAmounts(text.normalize("NFC").replace(/\s+/g, " ").replace(ARTICLE, "").split(UNIT).map((part, i) => i % 2 ? part : part.toLowerCase()).join(""));
 
 /** One key per answer, whatever its capitals, articles, outer quotes or closing punctuation. */
 function answerKey(decision: string) {
@@ -161,9 +165,9 @@ export const apart = (question: string, a: string, b: string) => {
 };
 
 /** Whether a reply without a clear pick still says this one: in the same words, and not that it has none. */
-export const backs = (text: string, key: string) => {
+export const backs = (text: string, shown: string) => {
   if (TAKES_BACK.test(text) || FINAL.test(text)) return false;
-  const said = plainCase(text);
+  const [said, key] = [plainCase(text), evenAmounts(shown)];
   if (amounts(said) !== amounts(key)) return false;
   if (/\d/.test(key) && [WHEN, CURRENCY, BOUND].some((form) => parts(said, form) !== parts(key, form))) return false;
   return !NO_PICK.test(answerKey(text.trim().split(/\r?\n/)[0]!.replaceAll("*", ""))) && holds(said, key) && NOT.test(said) === NOT.test(key);

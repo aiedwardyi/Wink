@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 
 const DESKTOP_FILES = [
   "credentials.bin", "locale-preference.json", "skin-preference.json", "window-state.json", "companion-settings.json",
@@ -31,12 +32,30 @@ function contains(parent, child) {
   return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
+function writeMarker(marker, plan) {
+  const temporary = path.join(path.dirname(marker), `.${randomUUID()}.tmp`);
+  const write = (file) => fs.writeFileSync(file, JSON.stringify(plan), { mode: 0o600, flag: "wx", flush: true });
+  try {
+    write(temporary);
+    // Only recovery may replace a plan. A second request must still fail with EEXIST.
+    if (plan.restoring) return fs.renameSync(temporary, marker);
+    try {
+      fs.linkSync(temporary, marker);
+    } catch (error) {
+      if (!["EISDIR", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EPERM"].includes(error?.code)) throw error;
+      write(marker);
+    }
+  } finally {
+    try { fs.unlinkSync(temporary); } catch {}
+  }
+}
+
 export function requestStartFresh({ dataDir, now = new Date() }) {
   const stamp = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("")
     + "-" + [now.getHours(), now.getMinutes(), now.getSeconds()].map((n) => String(n).padStart(2, "0")).join("");
   const backup = unusedPath(`${path.resolve(dataDir)}-backup-${stamp}`);
   const desktopState = path.basename(unusedPath(path.join(dataDir, "desktop-state")));
-  fs.writeFileSync(resetMarkerPath(dataDir), JSON.stringify({ backup, desktopState }), { flag: "wx", mode: 0o600 });
+  writeMarker(resetMarkerPath(dataDir), { backup, desktopState });
 }
 
 export async function applyStartFresh({
@@ -45,11 +64,25 @@ export async function applyStartFresh({
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 }) {
   const marker = resetMarkerPath(dataDir);
-  if (!fs.existsSync(marker)) return { status: "none" };
-  const plan = JSON.parse(fs.readFileSync(marker, "utf8"));
+  let text;
+  try {
+    text = fs.readFileSync(marker, "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") return { status: "none" };
+    throw error;
+  }
+  let plan;
+  try {
+    plan = JSON.parse(text);
+    const prefix = `${path.resolve(dataDir)}-backup-`;
+    if (typeof plan.backup !== "string" || !plan.backup.startsWith(prefix) || !/^\d{8}-\d{6}(?:-\d+)?$/.test(plan.backup.slice(prefix.length))
+      || typeof plan.desktopState !== "string" || !/^desktop-state(?:-\d+)?$/.test(plan.desktopState)
+      || (plan.restoring !== undefined && plan.restoring !== true)) throw new Error("Invalid reset marker");
+  } catch (error) {
+    fs.renameSync(marker, unusedPath(`${marker}-broken`));
+    return { status: "failed", error: String(error) };
+  }
   const { backup, desktopState } = plan;
-  if (!backup.startsWith(`${path.resolve(dataDir)}-backup-`) || path.dirname(backup) !== path.dirname(path.resolve(dataDir))
-    || path.basename(desktopState) !== desktopState) throw new Error("Invalid reset marker");
   const staged = path.join(dataDir, desktopState);
   const userDataInside = contains(dataDir, userData);
   const retryRename = async (from, to) => {
@@ -101,7 +134,7 @@ export async function applyStartFresh({
       }
       await retryRename(dataDir, backup);
     } catch (error) {
-      fs.writeFileSync(marker, JSON.stringify({ ...plan, restoring: true }), { mode: 0o600 });
+      writeMarker(marker, { ...plan, restoring: true });
       await restore();
       return { status: "failed", error: String(error) };
     }

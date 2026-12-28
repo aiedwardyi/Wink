@@ -10,7 +10,8 @@ import { createMemoryLookup } from "./memory-lookup.ts";
 import { createMemorySleep, SLEEP_GAP_MS, SLEEP_IDLE_MS, type MemorySleep, type MemorySleepDeps } from "./memory-sleep.ts";
 import type { RestItem, RestPlan } from "./note-rest-plan.ts";
 import { lineMark, mergeResting, parseResting, renderResting, RESTING_FILE, restingPicks, standing, type RestNight } from "./note-rest.ts";
-import { applyPicks, currentPicks, PICKS_FILE } from "./picks.ts";
+import { pickOutcome, savePickResult, type ResultReader } from "./pick-results.ts";
+import { applyPicks, currentPicks, PICKS_FILE, pickStamp, renderTimeline } from "./picks.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
 import { memoryFileRaw, memorySystemPrompt, readMemoryTopic, restingNow, returnedSince, workspaceDir, writeMemoryFile } from "./workspace.ts";
 
@@ -98,6 +99,52 @@ describe("a night with a rest plan", () => {
     for (const each of open.splice(0)) each.dispose();
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it("accepts only quoted results from the pick's chat when a night reader is supplied", async () => {
+    sleep.dispose();
+    const notes = applyPicks("", [{ ...pick("Layout", "Tiles", NOW - DAY), thread: "chat", messageId: "a" }])!.text;
+    writeFileSync(picksPath(), notes);
+    const row = { role: "bot" as const, kind: "text" as const, id: "after", text: "The menu fits", at: NOW };
+    const messages = vi.fn(() => [row]);
+    const result = { who: "bot" as const, text: row.text, at: row.at, messageId: row.id };
+    const read = vi.fn(() => result).mockReturnValueOnce({ ...result, text: "It was perfect" });
+    plan = { rest: [], back: [] };
+    const prompt = memorySystemPrompt(bot);
+    sleep = start({ pickResults: { read, messages } });
+    await quiet();
+    expect(messages).toHaveBeenCalledWith("chat");
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(topic(PICKS_FILE)).toBe(notes);
+    await nextNight(plan);
+    expect(pickOutcome(currentPicks(topic(PICKS_FILE))[0]!).actual?.text).toBe(row.text);
+    expect(memorySystemPrompt(bot)).toBe(prompt);
+  });
+
+  it("opens a 100,000-row chat once for 600 picks and skips picks with results", async () => {
+    sleep.dispose();
+    const entries = Array.from({ length: 602 }, (_, i) => {
+      const at = NOW - DAY + i * 60_000;
+      const thread = i === 1 ? "other" : i === 2 ? "settled" : "chat";
+      return { id: pickStamp(at), at, thread, messageId: "a" + i, key: "Layout " + i, picked: "Tiles", over: [], overPictures: [], files: [], tweaks: [], extra: [] };
+    });
+    const row = { role: "bot" as const, kind: "text" as const, id: "after", text: "The menu fits", at: NOW };
+    const result = { who: "bot" as const, messageId: row.id, text: row.text, at: NOW };
+    for (const i of [2, 3]) expect(savePickResult(entries[i]!, result, row)).toBe(true);
+    writeFileSync(picksPath(), renderTimeline({ head: "", entries }));
+    let scans = 0;
+    const rows = Array.from({ length: 100_000 }, (_, i) => ({ ...row, id: String(i) }));
+    rows[50_000] = { ...row, get id() { scans++; return "middle"; } };
+    const messages = vi.fn((thread: string) => thread === "chat" ? rows : [row]);
+    const read = vi.fn<ResultReader>((pick, history) => ({ ...result, messageId: pick.messageId === "a0" ? "0" : history.at(-1)!.id }));
+    plan = { rest: [], back: [] };
+    sleep = start({ pickResults: { read, messages } });
+    await quiet();
+    expect({ opens: messages.mock.calls.length, picks: read.mock.calls.length, scans }).toEqual({ opens: 2, picks: 600, scans: 1 });
+    expect(messages.mock.calls).toEqual([["chat"], ["other"]]);
+    expect(currentPicks(topic(PICKS_FILE)).filter((entry) => pickOutcome(entry).actual).length).toBe(602);
+    await nextNight(plan);
+    expect(messages).toHaveBeenCalledTimes(2);
   });
 
   it("rests the choices and leaves MEMORY.md and decisions.md byte for byte as they are", async () => {

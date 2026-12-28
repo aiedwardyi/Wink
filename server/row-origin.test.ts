@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
+import type { Message } from "./store.ts";
 import { countRows } from "./testing/count-rows.ts";
 import { testHome } from "./testing/test-home.ts";
 import { createSyncEngine } from "./thread-sync-v2-engine.ts";
@@ -29,4 +30,14 @@ it("names the PC that wrote a line from one small read, and the leading version'
   const count = countRows();
   expect(engine.rowOrigin(scope, "only-desk")).toBe("desk");
   expect(count).toEqual({ rows: 1, statements: 1 });
+});
+
+it("a mark on an open approval keeps the PC that can answer it", () => {
+  const folder = join(testHome(), "approvals");
+  const scope = { botSyncId: "bot", threadId: "approval" };
+  const engine = createSyncEngine({ dataDir: DATA_DIR, folder, deviceId: "here" });
+  const value: Message = { id: "ask", at: 1, role: "bot", kind: "options", card: { requestId: "r", tool: "Bash", title: "Allow?", subtitle: "", options: ["Allow", "Deny"] } };
+  engine.commit(scope, [{ kind: "row", value, origin: "laptop" }]);
+  engine.commit(scope, [{ kind: "row", value: { ...value, summarized: true } }]);
+  expect(engine.rowOrigin(scope, value.id)).toBe("laptop");
 });

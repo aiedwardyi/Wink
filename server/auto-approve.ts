@@ -17,6 +17,7 @@ import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "no
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
+import { mayUseTool } from "./tool-access.ts";
 import { countBlanks, LONG_BLANK } from "../shared/blank-runs.ts";
 import type { OptionCardData } from "./store.ts";
 
@@ -709,6 +710,10 @@ export function autoVerdict(
   }
   if (context?.unattended && context.webhook && bot.autoApprove) {
     if (context.refused) return { approve: null, source: "unattended-deny", rule: context.refused };
+    const name = tool.startsWith("mcp__composio__") ? "composio" : bareTool(tool);
+    if (mayUseTool("owner", name) && !mayUseTool("webhookTask", name)) {
+      return { approve: null, source: "unattended-deny", rule: name };
+    }
     const { blocked } = checkDeletes(tool, summary, context.workspace);
     if (blocked) return { approve: null, source: "unattended-deny", rule: blocked.target };
     // `sensitive` is null next to a delete, which may be allowed here.

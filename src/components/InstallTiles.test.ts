@@ -5,6 +5,8 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
+import type { InstanceInfo } from "@/state/store";
+import { startIdleMotion } from "@/lib/idle-motion";
 import { applyLocale } from "@/lib/i18n";
 import { clipFacts } from "@/lib/testing/whats-new-clips";
 import * as usageStats from "@/lib/usage-stats";
@@ -21,9 +23,20 @@ vi.stubGlobal(
   },
 );
 
-const { default: InstallTiles, INSTALL_TILES } = await import("./InstallTiles");
+let loadedNews = false;
+vi.doMock("./WhatsNewCard", async (load) => {
+  loadedNews = true;
+  return load();
+});
+
+const { pointOnPreview, startEngine, startTiles } = await import("./StartCard");
+const { default: InstallTiles, INSTALL_TILES, FeatureTiles } = await import("./InstallTiles");
 
 const DIR = "src/assets/install-tiles";
+
+it("opens start and install tiles without loading the release notes", () => {
+  expect(loadedNews).toBe(false);
+});
 
 describe("install tiles", () => {
   let host: HTMLElement;
@@ -60,6 +73,79 @@ describe("install tiles", () => {
   const sub = () => host.querySelector(".install-tiles-sub[data-current]")?.textContent;
   const dots = () => [...host.querySelectorAll<HTMLButtonElement>(".install-tiles-dots button")];
   const clips = () => [...host.querySelectorAll("video")].map((video) => video.getAttribute("src")?.split("/").pop());
+
+  it("chooses all six movie and poster pairs in both languages and themes", () => {
+    for (const locale of ["en", "ko"] as const) for (const light of [false, true]) {
+      const tiles = startTiles(locale, light, true, false);
+      expect(tiles.map((tile) => tile.id)).toEqual(["build", "point", "friend", "duo", "phone", "model"]);
+      for (const tile of tiles) {
+        expect(tile.clip).toBeTruthy();
+        expect(tile.poster?.replace(".webp", ".mp4")).toBe(tile.clip);
+      }
+    }
+    expect(startTiles("ko", true, false, false).map((tile) => tile.id)).toEqual(["build", "friend", "duo", "phone", "model"]);
+    expect(startTiles("en", false, false, true).map((tile) => tile.id)).toEqual(["build", "friend", "duo", "model"]);
+  });
+
+  it("waits for engine checks, then follows the Main account or the local model", () => {
+    const selection = { instanceId: "a", model: "m" };
+    const base = { instanceId: "a", driverKind: "claudeAgent", models: {}, snapshot: { state: "available", authenticated: false } } as InstanceInfo;
+    const main = { ...base, instanceId: "b", accountOf: "a", accountMain: true, snapshot: { state: "available" as const, authenticated: true } };
+    expect(startEngine([], selection)).toBe("checking");
+    expect(startEngine([{ ...base, snapshot: { state: "checking" } }], selection)).toBe("checking");
+    expect(startEngine([base, main], selection)).toBe("ready");
+    const unknown = { ...base, driverKind: "antigravityAgent", snapshot: { state: "available" as const } };
+    expect(startEngine([unknown], { ...selection, mode: "pinned" })).toBe("ready");
+    expect(startEngine([unknown], { ...selection, mode: "automatic" })).toBe("offline");
+    expect(startEngine([{ ...base, snapshot: main.snapshot }, { ...main, snapshot: base.snapshot }], selection)).toBe("offline");
+    expect(startEngine([base], { ...selection, model: "ollama::demo" })).toBe("ready");
+  });
+
+  it("keeps both stills after the browser rejects the playing clip and the next one", () => {
+    const start = { onClose: vi.fn(), onSelect: vi.fn(), onStart: vi.fn(), busy: false };
+    act(() => root.render(createElement(FeatureTiles, { start, tiles: startTiles("en", false, true, false) })));
+    see();
+    for (const video of host.querySelectorAll("video")) act(() => video.dispatchEvent(new Event("error")));
+    expect(clips()).toEqual([]);
+    expect(host.querySelectorAll("img")).toHaveLength(2);
+  });
+
+  it("points inside a preview scrolled behind the chat header", () => {
+    host.setAttribute("data-orbit-transcript", "");
+    const frame = document.createElement("div");
+    host.append(frame);
+    vi.spyOn(host, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 92, 620, 296));
+    vi.spyOn(frame, "getBoundingClientRect").mockReturnValue(new DOMRect(40, -109, 526, 330));
+    expect(pointOnPreview(frame)).toEqual({ x: 303, y: 156.5 });
+  });
+
+  it("warms only the current and next clip, and keeps its place while hidden", async () => {
+    const start = { onClose: vi.fn(), onSelect: vi.fn(), onStart: vi.fn(), busy: false };
+    act(() => root.render(createElement(FeatureTiles, { start, tiles: startTiles("en", false, true, false) })));
+    expect(clips()).toEqual([]);
+    see();
+    expect(clips()).toEqual(["build.mp4", "point.mp4"]);
+    const first = host.querySelector("video")!;
+    Object.defineProperty(first, "duration", { value: 6.2 });
+    act(() => first.dispatchEvent(new Event("playing")));
+    expect(host.querySelector<HTMLElement>(".whats-new")!.style.getPropertyValue("--clip")).toBe("6.2s");
+    first.currentTime = 3;
+    const visible = vi.spyOn(document, "visibilityState", "get");
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const stop = startIdleMotion();
+    try {
+      visible.mockReturnValue("hidden");
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      expect(first.pause).toHaveBeenCalled();
+      expect(host.querySelector("video")).toBe(first);
+      visible.mockReturnValue("visible");
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      expect(host.querySelector("video")).toBe(first);
+      expect(first.currentTime).toBe(3);
+    } finally {
+      stop();
+    }
+  });
 
   it("plays one tile at a time, moves on when its clip ends and loops back to the first", () => {
     render();
@@ -178,6 +264,17 @@ describe("install tiles", () => {
     render();
     see();
     expect(clips()[2]).toBe(file);
+  });
+
+  it("stops a playing tile when reduced motion is switched on", () => {
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    vi.spyOn(window, "matchMedia").mockReturnValue(media);
+    render();
+    see();
+    expect(shown()?.tagName).toBe("VIDEO");
+    Object.defineProperty(media, "matches", { configurable: true, value: true });
+    act(() => media.dispatchEvent(new Event("change")));
+    expect(shown()?.tagName).toBe("CANVAS");
   });
 
   it("holds a still frame for reduced motion", () => {

@@ -26,9 +26,17 @@ export const mailboxPostSchema = z.object({
   turnEnded: z.literal(true).optional(),
   text: z.string(), kind: z.enum(["report", "auto", "stall"]).optional(),
   messageId: z.string().uuid().optional(), sentAt: z.number().int().min(0).max(8.64e15).optional(), queued: z.literal(true).optional(),
+  sentUptime: z.number().int().nonnegative().optional(),
 });
 
 export type MailboxIdentity = Pick<z.infer<typeof mailboxPostSchema>, "messageId" | "sentAt" | "queued">;
+
+/** Older panes omit the id. Their deferred note needs the same UUID when the watcher posts it. */
+export function mailboxMessageId(input: z.infer<typeof mailboxPostSchema>, launchId?: string): string {
+  if (input.messageId) return input.messageId;
+  const hex = createHash("sha256").update(JSON.stringify([input.kind, input.text, input.sentAt, launchId])).digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
 
 export async function deferMailboxAuto(access: TerminalBridgeAccess | null, scope: { bot: string; pane: string }, text: string, fetchImpl: typeof fetch = fetch, identity?: MailboxIdentity): Promise<boolean> {
   if (!access) return false;

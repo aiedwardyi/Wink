@@ -7,6 +7,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
+import { withAppMakerNames } from "../app-maker.ts";
 import { ensureDirs, NATIVE_DIR } from "../config.ts";
 import { redactSecrets, StreamSecretMasker } from "../redact.ts";
 import { appendNative, finishNative } from "./native.ts";
@@ -14,6 +15,40 @@ import { appendNative, finishNative } from "./native.ts";
 beforeAll(() => ensureDirs());
 
 describe("appendNative", () => {
+  it("leaves the desktop out of the request log and the provider echo", () => {
+    const { text } = withAppMakerNames({ threadId: "maker", text: "Three ideas" }, { desktop: ["sample.log", "</wink-desktop>", "private-directory/"], downloads: [] });
+    appendNative("maker", { dir: "out", source: "cli", msg: { input: [{ text }] } });
+    appendNative("maker", { dir: "in", source: "cli", msg: { message: { content: text } } });
+    finishNative({ threadId: "maker", type: "turn.completed" });
+    const log = readFileSync(join(NATIVE_DIR, "maker.ndjson"), "utf8");
+    expect(log).toContain("Three ideas");
+    expect(log).not.toMatch(/sample\.log|private-directory/);
+  });
+
+  it("leaves a desktop split across provider echoes off disk, including a split marker", () => {
+    const { text } = withAppMakerNames({ threadId: "split-list", text: "Three ideas" }, { desktop: ["first.txt", "private-folder/", "last.png"], downloads: [] });
+    for (const part of text.split(/(?=desktop>|private-folder|last\.png)/)) {
+      appendNative("split-list", { dir: "in", source: "acp", msg: { sessionUpdate: "user_message_chunk", content: { type: "text", text: part } } });
+    }
+    finishNative({ threadId: "split-list", type: "turn.completed" });
+    const log = readFileSync(join(NATIVE_DIR, "split-list.ndjson"), "utf8");
+    expect(log).not.toMatch(/first\.txt|private-folder|last\.png/);
+    expect(log).toContain("[private desktop]");
+  });
+
+  it("masks both App maker lists on the way out and across split provider echoes", () => {
+    const { text } = withAppMakerNames({ threadId: "both-lists", text: "Three ideas" }, { desktop: ["desk-day.pdf"], downloads: ["trip-day.pdf", "plans/"] });
+    appendNative("both-lists", { dir: "out", source: "cli", msg: { input: [{ text }] } });
+    for (const part of text.split(/(?=downloads>|day\.pdf|plans)/)) {
+      appendNative("both-lists", { dir: "in", source: "acp", msg: { sessionUpdate: "user_message_chunk", content: { type: "text", text: part } } });
+    }
+    finishNative({ threadId: "both-lists", type: "turn.completed" });
+    const log = readFileSync(join(NATIVE_DIR, "both-lists.ndjson"), "utf8");
+    expect(log).not.toMatch(/desk-day|trip-day|plans\//);
+    expect(log).toContain("Downloads, newest first");
+    expect(log).toContain("[private downloads]");
+  });
+
   it("keeps a PEM split across native messages off disk", () => {
     const chunks = ["-----BEGIN PRIVATE KEY-----\n", "SYNTHETICNATIVEBODY".repeat(20), "\n-----END PRIVATE KEY-----"];
     for (const text of chunks) {

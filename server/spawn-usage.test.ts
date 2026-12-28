@@ -74,6 +74,18 @@ describe("createSpawnUsage", () => {
     expect(await setup(reading(95, 96)).check(CODEX)).toEqual({ line: "Codex usage left: 5h 5% (resets 13:40), weekly 4%." });
   });
 
+  it("counts a spent model bucket only for a worker using that model", async () => {
+    const report = reading(15, 25);
+    report.windows.push({ id: "spark:five_hour", usedPercent: 100, resetsAt: RESET });
+    const { check } = setup(report);
+    expect((await check(CODEX, undefined, "gpt-6-astra")).spent).toBeUndefined();
+    expect(await check(CODEX, undefined, "gpt-6-spark")).toMatchObject({ spent: "five_hour", line: expect.stringContaining("5h 0%") });
+  });
+
+  it("shows the same last percent and half points as the Usage bars", async () => {
+    expect(await setup(reading(99.9, 42.5)).check(CODEX)).toEqual({ line: "Codex usage left: 5h 1% (resets 13:40), weekly 58%." });
+  });
+
   it("adds the usage line when both windows have room", async () => {
     const { check, refresh } = setup(reading(38, 13));
     expect(await check(CODEX)).toEqual({ line: "Codex usage left: 5h 62% (resets 13:40), weekly 87%." });

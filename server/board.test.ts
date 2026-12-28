@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
-import { BOARD_DIR, BOARD_USER, boardPostId, createBoard, errorSig, mergeBoardPosts, projectIdOf, type Board, type BoardPost } from "./board.ts";
+import { BOARD_DIR, BOARD_USER, boardFiles, boardPostId, createBoard, errorSig, mergeBoardPosts, projectIdOf, type Board, type BoardPost } from "./board.ts";
 import { createBoardCalls, type BoardCalls } from "./board-calls.ts";
 import { createBoardRoutes } from "./board-routes.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
@@ -25,6 +25,78 @@ const home = (pc: string, clock = { at: 1_000 }) => {
 const STUCK = { author_bot_id: "scout", kind: "stuck" as const, title: "Codex is out of credit", body: "Codex is out of credit on Home.", source_ref: "call:t1:engine:Codex is out of credit" };
 
 describe("board posts", () => {
+  it.each(["post", "deletion"])("checks the next poll after a peer %s could not be read", (kind) => {
+    const folder = temps.make(join(tmpdir(), "board-busy-"));
+    const a = home("pc-a").board;
+    const b = home("pc-b").board;
+    const ids = { out: (id: string) => id, in: (id: string) => id };
+    const post = a.post(STUCK);
+    a.sync(folder, ids);
+    if (kind === "deletion") {
+      b.sync(folder, ids);
+      a.remove(post.id);
+      a.sync(folder, ids);
+    }
+    const file = join(folder, BOARD_DIR, "pc-a", kind === "deletion" ? "deleted.json" : `${post.id}.json`);
+    const read = fs.readFileSync;
+    let missed = false;
+    const blocked = vi.spyOn(fs, "readFileSync").mockImplementation((path, options) => {
+      if (path === file && !missed) {
+        missed = true;
+        throw Object.assign(new Error("busy"), { code: kind === "deletion" ? "ENOENT" : "EBUSY" });
+      }
+      return read(path, options);
+    });
+    syncBuiltinESMExports();
+    try {
+      expect(b.sync(folder, ids, boardFiles(folder)).pulled).toBe(0);
+    } finally {
+      blocked.mockRestore();
+      syncBuiltinESMExports();
+    }
+    expect(missed).toBe(true);
+    b.sync(folder, ids, boardFiles(folder));
+    expect(b.get(post.id)?.title).toBe(kind === "deletion" ? undefined : post.title);
+  });
+
+  it("skips unchanged files and reads a same-size peer edit with an older date", () => {
+    const folder = temps.make(join(tmpdir(), "board-poll-"));
+    const a = home("pc-a").board;
+    const b = home("pc-b").board;
+    const ids = { out: (id: string) => id, in: (id: string) => id };
+    const post = a.post(STUCK);
+    a.sync(folder, ids);
+    b.sync(folder, ids);
+    b.sync(folder, ids);
+    const file = join(folder, BOARD_DIR, "pc-a", `${post.id}.json`);
+    const changed = readFileSync(file, "utf8").replace("credit", "tokens");
+    const reads = vi.spyOn(fs, "readFileSync");
+    syncBuiltinESMExports();
+    try {
+      b.sync(folder, ids);
+      expect(reads.mock.calls.filter(([path]) => String(path).endsWith(`${post.id}.json`))).toHaveLength(0);
+      writeFileSync(file, changed);
+      fs.utimesSync(file, 1, 1);
+      b.sync(folder, ids);
+      expect(b.list()[0]!.title).toContain("tokens");
+    } finally {
+      reads.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
+  it("pushes a post written after the folder last matched, even when the folder stamp is the same", () => {
+    const folder = temps.make(join(tmpdir(), "board-same-stamp-"));
+    const a = home("pc-a").board;
+    const ids = { out: (id: string) => id, in: (id: string) => id };
+    a.post(STUCK);
+    a.sync(folder, ids, "stamp-1");
+    expect(a.sync(folder, ids, "stamp-1")).toEqual({ pulled: 0, pushed: 0 });
+    const second = a.post({ ...STUCK, source_ref: "call:t2:engine:Token quota gone" });
+    expect(a.sync(folder, ids, "stamp-1").pushed).toBe(1);
+    expect(readFileSync(join(folder, BOARD_DIR, "pc-a", `${second.id}.json`), "utf8")).toContain("Token quota gone");
+  });
+
   it("writes one file per post, named by the event, so a repeat is the same post", () => {
     const { board, dir, clock } = home("pc-a");
     const first = board.post(STUCK);
@@ -488,6 +560,36 @@ describe("a delete a restart cuts short", () => {
       expect(listed(restart(t.dir)), at).toEqual(fs.existsSync(join(t.dir, "deleted.json")) ? deleted : kept);
     });
     expect(cuts).toBeGreaterThan(2);
+  });
+
+  it.each(["its own", "another PC's"])("deletes %s thread with one write of each list, every name on it before the first post goes", (whose) => {
+    const folder = temps.make(join(tmpdir(), "orbit-board-drive-"));
+    const a = home("pc-a");
+    const b = home("pc-b");
+    const stuck = a.board.post(STUCK);
+    const answer = a.board.post({ author_bot_id: "carbon", parent_id: stuck.id, kind: "tip", title: STUCK.title, body: "Top it up.", source_ref: "tool:tc:1" });
+    const reply = a.board.post({ author_bot_id: BOARD_USER, parent_id: answer.id, kind: "tip", title: STUCK.title, body: "Thanks.", source_ref: "reply:r1" });
+    const other = a.board.post({ ...STUCK, title: "Pin node 22", body: "Pin node 22.", source_ref: "tool:tc:pin" });
+    for (const pc of [a, b]) pc.board.sync(folder, ids);
+    const pc = whose === "its own" ? a : b;
+    const names = [stuck.id, answer.id, reply.id].sort();
+    const rename = fs.renameSync;
+    const remove = fs.rmSync;
+    const steps: string[] = [];
+    const spies = [
+      vi.spyOn(fs, "renameSync").mockImplementation((from, to) => { steps.push(basename(String(to))); rename(from, to); }),
+      vi.spyOn(fs, "rmSync").mockImplementation((path, options) => { steps.push("post"); remove(path, options); }),
+    ];
+    syncBuiltinESMExports();
+    try {
+      expect(pc.board.remove(stuck.id)).toBe(true);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+      syncBuiltinESMExports();
+    }
+    expect(steps).toEqual(["deleted.json", "post", "post", "post", ...(pc === b ? ["imports.json"] : [])]);
+    expect(readFileSync(join(pc.dir, "deleted.json"), "utf8")).toBe(`${JSON.stringify([...names, ...names.map((id) => ({ id, parent_id: null }))])}\n`);
+    expect(listed(restart(pc.dir))).toEqual([[other.id, null]]);
   });
 
   it("a sync cut while it takes another PC's thread delete boots without Drive to that delete whole or not at all", () => {

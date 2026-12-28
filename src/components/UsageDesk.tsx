@@ -11,11 +11,11 @@ import { reducedMotion } from "@/lib/phone-swipe";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
 import { museReading, resetCompact } from "@/lib/usage";
-import { windowExpired } from "../../shared/usage-limits.ts";
-import { refreshUsage, useAutoRefresh, useRefreshKey, useRefreshPending } from "@/lib/usage-auto-refresh";
+import { percentLeft, windowExpired } from "../../shared/usage-limits.ts";
+import { useAutoRefresh, useManualRefresh, useRefreshKey } from "@/lib/usage-auto-refresh";
 import type { UsageBoard, UsageBoardAccount, UsageBoardEngine, UsageBoardEvent, UsageBoardWindow } from "@/lib/usage-board";
 import { checkedMain, requestMain, type UsageBoardState } from "@/lib/usage-board-client";
-import { bindingWindow, chartSeries, historyColumn, leftOf, pace, splitWindows, todayVsNormal, type Verdict } from "@/lib/usage-pace";
+import { bindingWindow, chartSeries, historyColumn, pace, splitWindows, todayVsNormal, type Verdict } from "@/lib/usage-pace";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useSpinUntilTurnEnds } from "@/lib/use-spin-until-turn-ends";
 import { useUsageBoard } from "@/lib/use-usage-board";
@@ -89,7 +89,7 @@ export function windowFacts(account: UsageBoardAccount, t: Translate) {
   const { session, week } = splitWindows(account.windows);
   const binding = bindingWindow([session, week].filter((window): window is UsageBoardWindow => Boolean(window)))
     ?? bindingWindow(account.windows);
-  const fact = (window: UsageBoardWindow) => `${shortLabel(window, t)} ${Math.round(leftOf(window))}%`;
+  const fact = (window: UsageBoardWindow) => `${shortLabel(window, t)} ${percentLeft(window)}%`;
   const other = binding === session ? week : binding === week ? session : undefined;
   // The fact says which window has no data, so "7d 0%" never seems to own it; the bars' one empty state says the same.
   const missing = !session && week ? account.coverage === "complete" ? t("usage.desk.weeklyOnly")
@@ -218,7 +218,7 @@ function Ticker({ board, engineId, select, phone, terminal, clock, instances }: 
   );
 }
 
-const STATE_KEY = { "signing-in": "usage.desk.signingIn", "signed-out": "engines.notSignedIn", "payment-due": "usage.chat.paymentDue", verify: "usage.desk.verifyStatus", "cli-missing": "engines.notInstalled", draining: "usage.desk.draining", unknown: "usage.desk.statusUnknown" } as const;
+const STATE_KEY = { "signing-in": "usage.desk.signingIn", "signed-out": "engines.notSignedIn", "payment-due": "usage.chat.paymentDue", free: "usage.chat.freePlan", verify: "usage.desk.verifyStatus", "cli-missing": "engines.notInstalled", draining: "usage.desk.draining", unknown: "usage.desk.statusUnknown" } as const;
 /** Main, Switch and Sign In share one box: same height, width floor, radius and right edge; a larger touch target sits outside it on phones. */
 const SPOT = "usage-control relative inline-flex h-[22px] min-w-12 shrink-0 items-center justify-center whitespace-nowrap border px-2 text-[11px] leading-none [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:inset-x-0 [@media(pointer:coarse)]:after:-inset-y-2";
 const BUTTON = "border-hairline bg-raised text-ink hover:bg-raised-hover";
@@ -250,7 +250,7 @@ export function AccountRow({ engine, account, board, state, checked, terminal, c
   if (account.signIn === "signed-out" && instance && (settings || !accountReady(instance))) control = <div className="min-w-0 [grid-area:1/2] has-[span]:[grid-area:2/1/auto/-1] has-[span]:justify-self-end"><EngineSignIn instance={instance} forceSignIn buttonLabel={t("engines.signIn")} buttonClassName={cn(spot, BUTTON)} /></div>;
   else if (account.signIn === "signed-out") control = <button type="button" data-sign-in="" onClick={signIn} className={cn(spot, BUTTON)}>{t("engines.signIn")}</button>;
   else if (account.signIn === "verify" && account.verifyUrl) control = <button type="button" data-verify="" onClick={() => openOutside(account.verifyUrl!)} className={cn(spot, BUTTON)}>{t("usage.desk.verifyButton")}</button>;
-  else if (account.signIn === "ready" && !checked && !account.credit && !account.codexPromo) control = (
+  else if ((account.signIn === "ready" || account.signIn === "free") && !checked && !account.credit && !account.codexPromo) control = (
     <button type="button" data-use="" aria-label={switching ? undefined : t("usage.desk.useAria", { name: account.name })}
       aria-busy={switching || undefined} aria-disabled={Boolean(pending) || undefined}
       onClick={() => requestMain(engine.base, account.id, reloadInstances)} className={cn(spot, BUTTON)}>
@@ -273,7 +273,11 @@ export function AccountRow({ engine, account, board, state, checked, terminal, c
       </div>
       {account.codexPromo ? <div data-row-status="" className="mt-1.5 text-[12px] text-ink-secondary">{t("usage.desk.codexPromo")}</div> : account.signIn === "ready" && !account.credit ? <>
         <AccountBars engine={engine.engine} account={account} now={clock.now} t={t} />
-      </> : <div data-row-status="" className="mt-1.5 text-[12px] text-ink-secondary">{t(account.signIn === "ready" ? "usage.desk.apiCredit" : STATE_KEY[account.signIn])}</div>}
+      </> : <div data-row-status="" className="mt-1.5 text-[12px] text-ink-secondary">
+        {account.signIn === "payment-due" && account.paymentUrl
+          ? <a href={account.paymentUrl} target="_blank" rel="noreferrer" className="underline underline-offset-2">{t(STATE_KEY[account.signIn])}</a>
+          : t(account.signIn === "ready" ? "usage.desk.apiCredit" : STATE_KEY[account.signIn])}
+      </div>}
     </div>
   );
 }
@@ -330,7 +334,7 @@ export function Hero({ engine, account, accounts, select, terminal, phone, clock
         <div className="mt-1.5 flex min-w-0 flex-wrap items-end justify-between gap-x-4 gap-y-1">
           <span className={cn("flex items-baseline gap-1.5", muse?.stale && "opacity-60")}>
             <span data-hero-left="" className={cn("usage-num text-[38px] font-normal leading-none tracking-tight", TONE_TEXT[tone])}>
-              {window ? `${Math.round(leftOf(window))}%` : "–"}
+              {window ? `${percentLeft(window)}%` : "–"}
             </span>
             {window && <span className="text-[13px] text-ink-secondary">{t("usage.desk.left")}</span>}
           </span>
@@ -370,7 +374,7 @@ export function Hero({ engine, account, accounts, select, terminal, phone, clock
             {account.windows.map((each) => (
               <span key={each.id} className="flex flex-wrap gap-x-3">
                 <span className="text-ink">{each.id.includes("opus") ? `${t("usage.limits.opusShort")} ${shortLabel(each, t)}` : shortLabel(each, t)}</span>
-                <span>{t("usage.desk.windowLeft", { percent: Math.round(leftOf(each)) })}</span>
+                <span>{t("usage.desk.windowLeft", { percent: percentLeft(each) })}</span>
                 <span>{each.resetsAt === null ? t("usage.limits.resetUnknown") : windowExpired(each.resetsAt, clock.now)
                   ? t("usage.desk.resetPassed") : t("usage.desk.resetsAt", { time: clockText(each.resetsAt, clock) })}</span>
               </span>
@@ -470,7 +474,7 @@ export function UsageDesk({ closing = false }: { closing?: boolean }) {
   const phone = useIsPhone();
   const terminal = isTerminalSkin(useSkin());
   const mode = useUsageMode();
-  const pending = useRefreshPending();
+  const { pending, refresh: refreshUsage } = useManualRefresh();
   const spin = useSpinUntilTurnEnds(pending.size > 0);
   const drag = useUsageDrag(state.board?.engines ?? []);
   const desk = useRef<HTMLDivElement>(null);
@@ -568,7 +572,7 @@ export function UsageDesk({ closing = false }: { closing?: boolean }) {
     trackFeature("usage.refresh");
     setRefreshFailed(false);
     setMuseAuthFailed(false);
-    const outcome = await refreshUsage(store.instances, board, dispatch);
+    const outcome = await refreshUsage(board);
     setMuseAuthFailed(outcome.museAuthFailed);
     setRefreshFailed(outcome.failed);
   };

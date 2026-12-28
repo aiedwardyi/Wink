@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 
+import { isImeKey } from "@/lib/composer-enter";
 import { findHitIndex, findStops, setFindCurrent, stepFind, watchChatFindHighlight, type FindStop } from "@/lib/chat-find";
 import { landOnSearchHit, restoreChatChrome } from "@/lib/focus-message";
 import type { SearchHit } from "@/lib/search-hit";
@@ -34,6 +35,7 @@ export function ChatFindBar({
   const anchorQueryRef = useRef(initialQuery);
   const hitsQueryRef = useRef("");
   const pagingRef = useRef(false);
+  const stepIntoPage = useRef(false);
   const freshRef = useRef(false);
   const [query, setQuery] = useState(initialQuery);
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -138,7 +140,7 @@ export function ChatFindBar({
         const all = [...hits, ...page];
         setHits(all);
         setMore(body?.more === true && page.length > 0);
-        land(stops.length, findStops(all));
+        if (stepIntoPage.current) land(stops.length, findStops(all));
       })
       .catch((error) => {
         if (request !== requestRef.current) return;
@@ -150,6 +152,7 @@ export function ChatFindBar({
   };
   const move = (delta: 1 | -1) => {
     const next = stepFind(index, delta, stops.length, more);
+    stepIntoPage.current = next === "more";
     if (next === "more") loadOlder();
     else if (next !== null) land(next);
   };
@@ -188,7 +191,7 @@ export function ChatFindBar({
             if (event.key === "Escape") {
               event.preventDefault();
               onClose();
-            } else if (event.key === "Enter") {
+            } else if (event.key === "Enter" && !isImeKey(event.nativeEvent)) {
               event.preventDefault();
               move(event.shiftKey ? -1 : 1);
             }

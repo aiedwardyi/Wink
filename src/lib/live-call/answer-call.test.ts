@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import type { Bot } from "@/state/store-types";
+import type { AppState, Bot } from "@/state/store-types";
 
 
 const contexts: Array<{ state: string; resume: ReturnType<typeof vi.fn> }> = [];
@@ -26,6 +26,15 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.unstubAllGlobals());
+
+it.each([true, false])("uses the current voice at pickup after the thread switch (trial %s)", async openaiTrial => {
+  const { answerFromStore } = await import("./active");
+  // SAFETY: pickup reads only the two voice switches from the saved configuration.
+  const data = { bots: [bot], hydrated: true, config: { features: { voiceCalls: true }, liveCall: { openaiTrial } } } as Pick<AppState, "bots" | "hydrated" | "config">;
+  expect(answerFromStore(data, { botId: bot.id, threadId: "other", opener: "Sign in" })).toBeNull();
+  const call = answerFromStore({ ...data, bots: [{ ...bot, threadId: "other" }] });
+  expect(call?.openaiTrial).toBe(openaiTrial || undefined);
+});
 
 it("starts the voice call a tapped bot call opened, with its blocker as the opener", async () => {
   const { answerCall } = await import("./active");

@@ -16,6 +16,8 @@ vi.mock("shiki", () => ({ codeToHtml: async (code: string) => `<pre><code>${code
 
 class FakeEventSource {
   static last: FakeEventSource | null = null;
+  onopen: (() => void) | null = null;
+  onerror: (() => void) | null = null;
   onmessage: ((event: { data: string; lastEventId: string }) => void) | null = null;
   close = vi.fn();
   constructor() {
@@ -40,7 +42,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-async function mount(current: Bot, aboutYou: { sources: unknown[]; declined: boolean; imported?: boolean }, post?: (url: string) => Response, hold?: Promise<void>) {
+async function mount(current: Bot, aboutYou: { sources: unknown[]; declined: boolean; imported?: boolean; startCard?: "show" | "closed" | "here" }, post?: (url: string) => Response, hold?: Promise<void>) {
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     if (url.startsWith("/api/about-you") && !init?.method) await hold;
@@ -69,7 +71,108 @@ async function mount(current: Bot, aboutYou: { sources: unknown[]; declined: boo
   return host;
 }
 
-it("a new chat shows only the import row before message 1, and no starter quiz", async () => {
+const press = async (host: HTMLElement, selector: string) => {
+  const button = host.querySelector<HTMLButtonElement>(selector);
+  expect(button, selector).not.toBeNull();
+  await act(async () => button!.click());
+};
+
+it.each(["offline", "imported"])("keeps the active paste field and arrow on a refresh while %s", async (reason) => {
+  const about = { sources: [] as unknown[], declined: false, startCard: "show" as const };
+  const host = await mount(bot([quiz]), about);
+  await press(host, "[data-start-import]");
+  const paste = host.querySelector("[data-import-card] textarea");
+  expect(paste).not.toBeNull();
+  if (reason === "offline") vi.mocked(fetch).mockRejectedValueOnce(new Error("offline"));
+  else about.sources.push({});
+  await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+  expect(host.querySelector("[data-import-card] textarea")).toBe(paste);
+  await press(host, "[data-import-card] button[aria-expanded=true]");
+  expect(host.querySelector("[data-start-card]")?.hasAttribute("data-importing")).toBe(false);
+  expect(!!host.querySelector("[data-start-import]")).toBe(reason === "offline");
+});
+
+it("opens the full import card and folds it back without dismissing either offer", async () => {
+  const host = await mount(bot([quiz]), { sources: [], declined: false, startCard: "show" });
+  expect(host.querySelector("[data-start-card]")?.textContent).toContain("App maker");
+  expect(host.querySelector("[data-start-card]")?.textContent).toMatch(/desktop.*Downloads/i);
+  expect(host.querySelector("[data-import-card]")).toBeNull();
+  const frame = host.querySelector(".whats-new");
+  await press(host, "[data-start-import]");
+  expect(host.querySelector("[data-import-card]")?.closest(".whats-new")).toBe(frame);
+  expect(host.querySelector("[data-import-card] textarea")).not.toBeNull();
+  await press(host, "[data-import-card] button[aria-expanded=true]");
+  expect(host.querySelector("[data-start-card]")).not.toBeNull();
+  expect(host.querySelector(".whats-new")).toBe(frame);
+  expect(host.querySelector("[data-import-card]")?.closest("[inert]")).toBeTruthy();
+});
+
+it.each([{ sources: [{}], declined: false }, { sources: [], declined: true }, { sources: [], declined: false, imported: true }])("still offers a first line without the import link %#", async (about) => {
+  const host = await mount({ ...bot([]), id: "already" }, { ...about, startCard: "show" });
+  expect(host.querySelector("[data-start-card]")).not.toBeNull();
+  expect(host.querySelector("[data-start-import]")).toBeNull();
+});
+
+it("lets the lead reopen a duo after both bots replied in the group", async () => {
+  const echo: Message = { id: "echo", role: "bot", kind: "note", parentId: null, at: 1, text: "group reply", roomEcho: { groupId: "duo" } };
+  const host = await mount({ ...bot([echo]), id: "lead" }, { sources: [], declined: false, startCard: "show" });
+  expect(host.querySelector("[data-start-card]")).not.toBeNull();
+});
+
+it("never offers a start over an existing line", async () => {
+  const host = await mount(bot([typed]), { sources: [], declined: false, startCard: "show" });
+  expect(host.querySelector("[data-start-card]")).toBeNull();
+});
+
+it("takes down the open phone card as soon as the PC closes it", async () => {
+  const current = { ...bot([]), id: "phone", threadId: "phone-thread" };
+  const host = await mount(current, { sources: [], declined: false, startCard: "show" });
+  expect(host.querySelector("[data-start-card]")).not.toBeNull();
+  await act(async () => {
+    FakeEventSource.last?.onmessage?.({ data: JSON.stringify({ kind: "start-card.closed", threadId: current.threadId }), lastEventId: "qa:2" });
+  });
+  expect(host.querySelector("[data-import-row]")).toBeNull();
+});
+
+it("releases a pending App maker click when the PC disconnects during the engine check", async () => {
+  const current = { ...bot([]), id: "waiting", threadId: "waiting-thread" };
+  const host = await mount(current, { sources: [], declined: false, startCard: "show" });
+  await act(async () => { FakeEventSource.last?.onopen?.(); });
+  const selector = "[data-start-card] .whats-new-done";
+  await press(host, selector);
+  expect(host.querySelector<HTMLButtonElement>(selector)?.disabled).toBe(true);
+  await act(async () => { FakeEventSource.last?.onerror?.(); });
+  expect(host.querySelector<HTMLButtonElement>(selector)?.disabled).toBe(false);
+});
+
+it("keeps a confirmed close when the HTTP reply gets lost", async () => {
+  const current = { ...bot([]), id: "lost", threadId: "lost-thread" };
+  const host = await mount(current, { sources: [], declined: false, startCard: "show" }, () => {
+    FakeEventSource.last?.onmessage?.({ data: JSON.stringify({ kind: "start-card.closed", threadId: current.threadId }), lastEventId: "qa:2" });
+    throw new Error("connection lost");
+  });
+  await press(host, "[data-start-card] .whats-new-x");
+  expect(host.querySelector("[data-import-row]")).toBeNull();
+});
+
+it("leaves a dismissed chat empty, with the old import row in the next bot", async () => {
+  const about = { sources: [], declined: false };
+  const post = vi.fn(() => Response.json({}));
+  const current = { ...bot([]), id: "start", threadId: "start-thread" };
+  const host = await mount(current, { ...about, startCard: "show" }, post);
+  await press(host, "[data-start-card] .whats-new-x");
+  expect(post).toHaveBeenCalledWith("/api/about-you/start-card?bot=start&thread=start-thread");
+  expect(host.querySelector("[data-import-row]")).toBeNull();
+  await unmount?.();
+  const again = await mount(current, { ...about, startCard: "here" });
+  expect(again.querySelector("[data-import-row]")).toBeNull();
+  await unmount?.();
+  const next = await mount({ ...bot([]), id: "after" }, { ...about, startCard: "closed" });
+  expect(next.querySelector("[data-import-card]")).not.toBeNull();
+  expect(next.querySelector("[data-start-card]")).toBeNull();
+});
+
+it("an older PC shows only the import row before message 1, and no starter quiz", async () => {
   const host = await mount(bot([quiz]), { sources: [], declined: false });
   expect(host.querySelector("[data-import-card]")?.textContent).toContain("Bring your memory from another AI");
   expect(host.textContent).not.toContain("What do you mostly want help with?");

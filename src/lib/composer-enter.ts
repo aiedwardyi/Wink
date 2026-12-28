@@ -35,6 +35,10 @@ export function isComposerEnterKey(event: Pick<ComposerEnterEvent, "key" | "code
   return event.key === "Enter" || event.code === "NumpadEnter";
 }
 
+export function isImeKey(event: KeyboardEvent): boolean {
+  return event.isComposing || event.keyCode === 229;
+}
+
 export function composerEnterIntent(event: ComposerEnterEvent, ime: ComposerImeState): ComposerEnterIntent {
   if (!isComposerEnterKey(event)) return "none";
   if (event.shiftKey || (ime.touch && !event.ctrlKey && !event.metaKey)) return "newline";

@@ -6,7 +6,8 @@ import { publicKeyFromRaw, LABEL_RE } from "../../shared/relay-protocol.ts";
 import { REPORT_ID, REPORT_MAX_BYTES, reportOwnerHash, reportPayload, teamReportSchema, type ReportReceipt } from "../../shared/team-report.ts";
 import { accountRequestSchema, type Accounts } from "./accounts.ts";
 import { writeAtomic } from "./team.ts";
-import { redactSecretsInText } from "../../shared/redact.ts";
+import { redactLogText, redactSecretsInText } from "../../shared/redact.ts";
+import { ticketFormats } from "../../shared/wink-codes.mjs";
 import { safeImageMetadata } from "../../shared/image-metadata.ts";
 import { TodayCount } from "./today.ts";
 
@@ -25,7 +26,7 @@ const entryId = (entry: StoredReport) => "report" in entry ? entry.report.id : e
 const tombstone = (entry: StoredReport) => ({ id: entryId(entry), label: entry.label, subHash: entry.subHash, received: entry.received, filed: true as const });
 
 function containsSecret(value: unknown): boolean {
-  if (typeof value === "string") return redactSecretsInText(value) !== value || /\b(?:wkt1|wka1|wki1)\.[A-Za-z0-9_.-]+/.test(value);
+  if (typeof value === "string") return redactSecretsInText(value) !== value || ticketFormats.some(format => value.match(format));
   return value !== null && typeof value === "object" && Object.values(value).some(containsSecret);
 }
 
@@ -108,7 +109,9 @@ export class ReportStore {
         if (used + Buffer.byteLength(JSON.stringify(report)) > STORE_BYTES || active.length >= 512) return { status: 507, body: { error: "report-store-full" } };
         const today = entries.filter((entry) => entry.label === identity.label && now - entry.received < 86_400_000);
         if (today.length >= 20) return { status: 429, body: { error: "report-limit" } };
-        await this.put({ report, label: identity.label, subHash: identity.subHash, received: now, filed: false, lease: 0 });
+        // Older senders sign the original text. Mask the stored copy after verification.
+        const clean = JSON.stringify(report, (key, value) => key !== "base64" && typeof value === "string" ? redactLogText(value) : value);
+        await this.put({ report: teamReportSchema.parse(JSON.parse(clean)), label: identity.label, subHash: identity.subHash, received: now, filed: false, lease: 0 });
       }
       const receipt: ReportReceipt = { id: report.id, state: existing?.filed ? "filed" : "accepted", read: false };
       return { status: 200, body: receipt };

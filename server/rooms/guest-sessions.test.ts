@@ -24,6 +24,6 @@ it("recycles the session in startClaimedTurn for a joined room guest's read-only
   expect(block).toContain("const guestRecycle = !webhook && (opts?.readOnly === true ? guestSessions.guestTurn(threadId, instanceId, task.resumeCursors[instanceId]) : (guestSessions.ownerTurn(threadId), false))");
   expect(block).toContain("&& !rewound && !fresh && task.resumeCursors[instanceId] !== undefined;");
   expect(block).toContain("let recycleDeferred = recycleWanted && !fresh && !guestRecycle && ");
-  expect(block).toContain("const recycled = !webhook && ((recycleWanted && !recycleDeferred) || guestRecycle);");
+  expect(block).toContain("const recycled = !taskOnly && ((recycleWanted && !recycleDeferred) || guestRecycle);");
   expect(block, "a guest's turn keeps the owner's cursor until its own session replaces it").toContain("if (!guestRecycle) store.clearResumeCursors(bot.id, threadId);");
 });

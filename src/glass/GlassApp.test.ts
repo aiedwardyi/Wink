@@ -120,6 +120,23 @@ describe("glasses chat after a failed turn", () => {
 });
 
 describe("glasses keys", () => {
+  it.each([{ isComposing: true }, { keyCode: 229 }])("keeps a Korean syllable in Speak and Redo during composition %o", async (init) => {
+    await mount(atlas(), [ready]);
+    for (const role of ["speak", "again"]) {
+      const field = document.querySelector<HTMLInputElement>(`[data-glass="${role}"]`)!;
+      focus(role);
+      field.value = "한";
+      const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init });
+      await act(() => { field.dispatchEvent(enter); });
+      expect(enter.defaultPrevented).toBe(false);
+      expect(field.value).toBe("한");
+      expect(document.activeElement).toBe(field);
+      await press("Enter");
+      expect(field.value).toBe("");
+      expect(document.querySelector('[data-glass="send"]')).not.toBeNull();
+    }
+  });
+
   it("two fast Enters on Send send once and stay on the chat", async () => {
     await mount(atlas(), [ready]);
     vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {

@@ -4,7 +4,6 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "@/lib/i18n";
-import { parseTry, triesByProblem } from "../../server/tries-read";
 
 import { TimelinePane } from "./TimelinePane";
 
@@ -73,44 +72,13 @@ function generatedPicks(count = 1032): GeneratedPick[] {
   return entries;
 }
 
-function generatedTries(problemCount = 100) {
-  const rows = [];
-  for (let i = 0; i < problemCount; i++) {
-    const dayIndex = Math.floor((i * 31) / problemCount);
-    const base = BASE_MS + dayIndex * 86_400_000 + (i % 10) * 600_000;
-    for (let step = 1; step <= 2; step++) {
-      rows.push({
-        ts: new Date(base + step * 60_000).toISOString(),
-        bot: "bot-perf",
-        chat: "t1",
-        status: "completed",
-        model: "m",
-        project: "c:\\work\\app",
-        runId: `r-${i}-${step}`,
-        episode: `ep-${i}`,
-        try: step,
-        expected: 0,
-        got: step === 2 ? 0 : 1,
-        fixed: step === 2,
-        files: [`src/mod-${i}.ts`],
-        kind: "live-verify",
-        check: `check problem ${i}`,
-        result: step === 2 ? "HIT" : "MISS",
-        evidence: `verify ${i}-${step}`,
-      });
-    }
-  }
-  return triesByProblem(rows.map((each) => parseTry(JSON.stringify(each))!));
-}
-
 const PICKS = generatedPicks(1032);
-const PROBLEMS = generatedTries(100);
 const PICK_HEIGHT = 260;
 
 describe("TimelinePane large-file scaling", () => {
   let host: HTMLDivElement;
   let root: ReturnType<typeof createRoot>;
-  let withTries = false;
+  let withResults = false;
   let frames: Map<number, FrameRequestCallback>;
   let nextFrame = 0;
 
@@ -145,18 +113,10 @@ describe("TimelinePane large-file scaling", () => {
           if (child instanceof HTMLElement && child.classList.contains("timeline-spacer")) spacers += parseFloat(child.style.height) || 0;
         }
         const picks = this.querySelectorAll("[data-timeline-pick]").length;
-        const tries = this.querySelectorAll("[data-try-card]").length;
-        return Math.round(spacers + Math.max(picks, tries) * PICK_HEIGHT + 60);
+        return Math.round(spacers + picks * PICK_HEIGHT + 60);
       }
       if (this.classList.contains("timeline-spacer")) return parseFloat(this.style.height) || 0;
       if (this.hasAttribute("data-timeline-pick")) return PICK_HEIGHT - 56;
-      if (this.classList.contains("timeline-b-day")) {
-        let spacers = 0;
-        for (const el of this.querySelectorAll<HTMLElement>(".timeline-spacer")) spacers += parseFloat(el.style.height) || 0;
-        const picks = this.querySelectorAll("[data-timeline-pick]").length;
-        const tries = this.querySelectorAll("[data-try-card]").length;
-        return Math.round(spacers + Math.max(picks, tries) * PICK_HEIGHT + 36);
-      }
       if (this.hasAttribute("data-label")) return 42;
       if (this.classList.contains("timeline-pic")) return 56;
       return 32;
@@ -205,7 +165,7 @@ describe("TimelinePane large-file scaling", () => {
 
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-    withTries = false;
+    withResults = false;
     frames = new Map();
     nextFrame = 0;
     vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
@@ -217,8 +177,7 @@ describe("TimelinePane large-file scaling", () => {
       frames.delete(id);
     });
     vi.stubGlobal("fetch", async (url: string) => {
-      if (String(url).includes("/memory/topics/decisions.md")) return new Response(JSON.stringify({ entries: PICKS }));
-      if (String(url).includes("/tries")) return new Response(JSON.stringify({ project: "c:\\work\\app", problems: withTries ? PROBLEMS : [] }));
+      if (String(url).includes("/memory/topics/decisions.md")) return new Response(JSON.stringify({ entries: withResults ? PICKS.map((pick) => ({ ...pick, expect: "It fits" })) : PICKS }));
       return new Response("{}", { status: 404 });
     });
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
@@ -349,13 +308,13 @@ describe("TimelinePane large-file scaling", () => {
     expect(mountedPicks().at(-1)?.querySelector(".timeline-key")?.textContent).toContain("Decision 1031");
   });
 
-  it("keeps mounted days, picks and try cards bounded when the Tries lane is active with 1,032 picks and 200 tries", async () => {
-    withTries = true;
-    await open("bot-perf-tries");
+  it("keeps the mounted picks and results bounded even on an 80-pick day", async () => {
+    withResults = true;
+    await open("bot-perf-results");
     const titles = [...host.querySelectorAll(".timeline-lane-head .timeline-lane-title")].map((el) => el.textContent?.replace(/\s+/g, " ").trim());
-    expect(titles).toEqual(["Picks 1032", "Tries 200"]);
-    expect(host.querySelectorAll("[data-day-slot]").length).toBeLessThanOrEqual(5);
-    expect(mountedPicks().length).toBeLessThanOrEqual(200);
-    expect(host.querySelectorAll("[data-try-card]").length).toBeLessThanOrEqual(60);
+    expect(titles).toEqual(["Picks 1032", "Expected vs actual 1032"]);
+    expect(mountedPicks().length).toBeGreaterThan(0);
+    expect(mountedPicks().length).toBeLessThanOrEqual(60);
+    expect(host.querySelectorAll("[data-result]")).toHaveLength(mountedPicks().length);
   });
 });

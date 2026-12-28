@@ -1,8 +1,9 @@
 // The timeline rail's index of one chat: every turn on the active path,
 // columnar so a long thread stays near 100 bytes a turn on the wire.
-import { pathRows, rowKind } from "../shared/path-rows.ts";
+import { pathPlaces, rowKind } from "../shared/path-rows.ts";
 import { isTurn, turnMedia, turnWords } from "../shared/turn-index.ts";
 
+import { finish, inPieces } from "./context-steps.ts";
 import type { Message } from "./store.ts";
 
 export interface TurnIndex {
@@ -25,13 +26,19 @@ function turnCard(row: Message): TurnCard {
   return card;
 }
 
-const isTurnRow = rowKind((row: Message) => isTurn(row), turnCard);
+const isTurnRow = rowKind((row: Message) => isTurn(row));
 
-export function turnIndex(path: readonly Message[]): TurnIndex {
+export const turnIndex = (path: readonly Message[]) => finish(turnSteps(path));
+export const turnIndexInPieces = (path: readonly Message[]) => inPieces(turnSteps(path));
+
+function* turnSteps(path: readonly Message[]): Generator<void, TurnIndex> {
   const first = path.find((row) => row.kind === "text" && !(row.role === "bot" && row.summarized));
   const index: TurnIndex = { ids: [], at: [], words: [], media: [], first: first?.id ?? null };
   let previous = 0;
-  for (const message of pathRows(path, isTurnRow)) {
+  const places = pathPlaces(path, isTurnRow);
+  for (let i = 0, n = places.length; i < n; i++) {
+    if (i && i % 256 === 0) yield;
+    const message = path[places[i]!]!;
     const at = Math.floor(message.at / 1000);
     const { words, media } = turnCard(message);
     index.ids.push(message.id);

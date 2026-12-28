@@ -354,10 +354,9 @@ it("answers a slim switch back to a chat Map is loading without reading it, and 
   const { store, bot, release } = await loadingChat((setup, made) => {
     sibling = setup.createTask(made.id, "Sibling", false)!.threadId;
   });
-  const frames: Array<[string, boolean]> = [];
-  const projection = (shown: BotRecord) => {
-    frames.push([shown.threadId, store.loaded(shown.threadId)]);
-    return { threadId: shown.threadId, rows: store.messagesFor(shown.threadId).length };
+  const projection = async (shown: BotRecord) => {
+    await coldLoading(shown.threadId);
+    return { threadId: shown.threadId };
   };
   const broadcast = vi.fn();
   const routes = createBotChatRoutes({
@@ -370,17 +369,17 @@ it("answers a slim switch back to a chat Map is loading without reading it, and 
     await routes.switchTask(res, ["", bot.id, threadId] as RegExpMatchArray, new URL("http://localhost/?messages=0"), projection);
     return data.bot.threadId;
   };
-  const chat = () => frames.filter(([threadId]) => threadId === bot.threadId);
+  const chat = () => broadcast.mock.calls.filter(([frame]) => frame.bot.threadId === bot.threadId);
   expect(await switchTo(sibling)).toBe(sibling);
   expect(await switchTo(bot.threadId)).toBe(bot.threadId);
   expect(chat()).toEqual([]);
   expect(await switchTo(sibling)).toBe(sibling);
   await release();
   expect(store.loaded(bot.threadId)).toBe(true);
-  // the bot left the chat before it loaded, so that frame was never built
+  // The bot left the chat before its page arrived.
   expect(chat()).toEqual([]);
   expect(await switchTo(bot.threadId)).toBe(bot.threadId);
-  expect(chat()).toEqual([[bot.threadId, true]]);
+  expect(chat()).toHaveLength(1);
   expect(broadcast.mock.calls.map(([payload]) => payload.bot.threadId)).toEqual([sibling, sibling, bot.threadId]);
 });
 

@@ -70,6 +70,18 @@ describe("room sends and chat sync", () => {
 });
 
 describe("room chats from another PC", () => {
+  it("checks for a waiting pin only when a task first arrives", () => {
+    const store = new Store(() => ({ instanceId: "fake", model: "m" }));
+    const group = store.createGroup("Plans", []);
+    const added = vi.fn();
+    const rooms = createRoomThreads({ store, botMap: () => ({}), syncId: (id) => id, added });
+    const value = { id: "m1", at: 10, role: "bot", kind: "text", text: "Apple" };
+    const row = { cursor: 1, kind: "row" as const, rowId: value.id, value, conflict: false };
+    rooms.apply(group.id, "red", [row]);
+    rooms.apply(group.id, "red", [row]);
+    expect(added).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps room tasks and delete callbacks behind the commit and ignores a different DM thread", () => {
     const store = new Store(() => ({ instanceId: "fake", model: "m" }));
     const group = store.createGroup("Plans", []);

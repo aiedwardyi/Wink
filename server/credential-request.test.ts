@@ -17,6 +17,7 @@ import {
   type CredentialConfig,
   type CredentialTargetId,
 } from "../shared/credential-request.ts";
+import { mayUseTool } from "./tool-access.ts";
 
 const MAPPINGS: Array<[CredentialTargetId, CredentialConfig]> = [
   ["xaiApiKey", { xai: { key: "secret" } }],
@@ -141,7 +142,7 @@ describe("saved keys prompt", () => {
       const cfg: CredentialConfig = {};
       const prompt = (agents: boolean, peerLimited = false) => runInNewContext(`const fullTools = ${gates[i]?.[1]}; ${site}`, {
         integrations: agents ? { agents: {} } : {}, peerLimited, works: true, readOnly: false,
-        cfg, CREDENTIAL_PROMPT: "Ask first.", savedKeysPrompt,
+        cfg, CREDENTIAL_PROMPT: "Ask first.", savedKeysPrompt, role: "owner", mayUseTool,
       });
       for (const key of ["", "tts-7f3a", ""]) {
         cfg.tts = { key };
@@ -158,6 +159,7 @@ describe("a custom key card that reads as a built-in service", () => {
     ["Render", "api.render.com"], ["Supabase", "abcdefgh.supabase.co"], ["Acme Billing", "billing.acme-corp.com"], ["OpenRouter", "openrouter.ai"], ["Dropbox", "api.dropboxapi.com"],
     ["Open Air", "api.openair.example"], ["MaxAI", "api.maxai.example"], ["Monday.com", "api.monday.com"], ["네이버 클라우드", "naveropenapi.apigw.ntruss.com"], ["Яндекс API", "api.yandex.example"],
     ["Stripe", "api.stripe.com"], ["Box", "api.box.com"], ["ElevenLabs EU", "api.eu.residency.elevenlabs.io"], ["Vertex AI", "us-central1-aiplatform.googleapis.com"],
+    ["Serper Google Search", "google.serper.dev"], ["Google Search", "api.search.example"], ["Google", "www.google.com"], ["Google API Key", "customsearch.googleapis.com"],
   ])("lets %s on %s through", (name, host) => {
     expect(parseCustomService({ name, host })).toHaveProperty("service");
     expect(builtInLookalike({ name, host })).toBeNull();
@@ -167,8 +169,14 @@ describe("a custom key card that reads as a built-in service", () => {
     ["OpenAI", "OpenAI"], ["openai api key", "OpenAI"], ["Open AI", "OpenAI"], ["OpenAIKey", "OpenAI"], ["OpenAl", "OpenAI"], ["Ореn\u0410I", "OpenAI"], ["Open\u200bAI", "OpenAI"],
     ["OpenAI API key (api.openai.com)", "OpenAI"], ["xAI", "xAI"], ["api.x.ai", "xAI"], ["Google Gemini", "Gemini"], ["Vertex AI", "Vertex AI"],
     ["generativelanguage.googleapis.com", "Google"], ["Eleven Labs", "ElevenLabs"], ["Claude", "Claude"], ["Anthropic", "Anthropic"], ["Box API Key", "Box"],
+    ["Google", "Google"], ["Google API", "Google"], ["google key", "Google"], ["GoogleAPIKey", "Google"], ["Google API keys", "Google"], ["Google's API", "Google"], ["google.com", "Google"],
+    ["G\u043eogle", "Google"], ["G00gIe", "Google"], ["\uff27oogle", "Google"], ["\ud83d\udd11 Google", "Google"],
   ])("refuses the name %s on another host and says why", (name, label) => {
     expect(builtInLookalike({ name, host: "api.made-up.example" })).toContain(`reads as ${label}, but api.made-up.example is not ${label}'s`);
+  });
+
+  it.each([["Google", "google.com.made-up.example"], ["Google", "notgoogle.com"], ["Google APIs", "script.google.com"]])("refuses %s on %s", (name, host) => {
+    expect(builtInLookalike({ name, host })).toContain(`reads as Google, but ${host} is not Google's`);
   });
 
   it.each(Object.values(CREDENTIAL_BROKER).flatMap(({ hosts }) => [...hosts]))("refuses a host that only starts like %s", (real) => {

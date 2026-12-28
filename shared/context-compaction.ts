@@ -15,6 +15,7 @@ const contextCompactionV1Schema = z.object({
   estimatedTokensBefore: z.number().int().positive(),
   sourceMessageCount: z.number().int().nonnegative(),
   uncoveredIds: z.array(idSchema).optional(),
+  forGuests: z.literal(true).optional(),
   deferredMail: z.array(z.object({ id: idSchema, upto: z.number().int().nonnegative() })).optional(),
 }).strict();
 
@@ -50,4 +51,11 @@ export function rowCompaction(row: { compaction?: unknown }): ContextCompactionR
   return read;
 }
 
-export const isCompactionRow = rowKind((row: { kind?: string; compaction?: unknown }) => row.kind === "compaction", rowCompaction);
+type SummaryRow = { kind?: string; compaction?: unknown };
+export const isSummaryRow = rowKind((row: SummaryRow) => row.kind === "compaction", rowCompaction);
+/** A summary for guests lacks rows, so nothing of the team's reads it. */
+export const isCompactionRow = rowKind((row: SummaryRow) => {
+  if (row.kind !== "compaction") return false;
+  const read = rowCompaction(row);
+  return read.status !== "valid" || !read.value.forGuests;
+}, rowCompaction);

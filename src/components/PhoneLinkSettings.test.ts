@@ -9,7 +9,6 @@ const store = vi.hoisted(() => ({ api: vi.fn() }));
 vi.mock("@/state/store", () => store);
 const relay = vi.hoisted((): { on: boolean; signIn: (() => void) | null; code: string | null } => ({ on: true, signIn: null, code: null }));
 vi.mock("./PhoneAccessSettings", () => ({
-  FRONT_DOOR: "app.getwink.dev",
   PhoneAccessSettings: ({ onPairable, onNoRelay, onSignIn, onOpenCode, codeRow }: { onPairable?: (ready: boolean) => void; onNoRelay?: () => void; onSignIn?: (open: (() => void) | null) => void; onOpenCode?: (code: string | null) => void; codeRow?: ReactNode }) => {
     useEffect(() => onPairable?.(relay.on), [onPairable]);
     useEffect(() => onSignIn?.(relay.signIn), [onSignIn]);
@@ -87,6 +86,7 @@ describe("Phone setup steps", () => {
     expect(host.querySelector("[data-devices-settings]")).toBeNull();
     expect(host.querySelector("[data-other-ways]")!.textContent).toContain("Do this on Desk PC.");
     expect(button("Set Up")).toBeUndefined();
+    expect(store.api.mock.calls.some(([path]) => path.startsWith("/api/remote-link"))).toBe(false);
   });
 
   it("probes twice a minute while ready and slowly while offline", async () => {

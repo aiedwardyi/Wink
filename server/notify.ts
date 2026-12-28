@@ -11,6 +11,7 @@
 // notifications today, and closed-app APNs delivery once a relay exists.
 
 import { botNotifyIconPath, type BotAvatarProfileInput } from "../shared/bot-avatar.ts";
+import { SAFETY_LINE, type SafetyEngine } from "../shared/chat-error.ts";
 import { summarize } from "../shared/summarize.ts";
 import { redactSecretsInText } from "./redact.ts";
 
@@ -20,12 +21,16 @@ export type NotifyKind = "approval" | "question" | "done" | "routine-failed" | "
 
 export interface Notification {
   kind: NotifyKind;
+  safetyRefusal?: SafetyEngine;
   cardId?: string;
+  replyAt?: number;
+  roomSeq?: number;
   botId: string;
   botName: string;
   threadId: string;
   title: string;
   body: string;
+  bodyKo?: string;
   /** Same-origin path to the bot's face; never image bytes, they would not fit a push. */
   icon: string;
 }
@@ -46,7 +51,7 @@ export function buildNotification(
   bot: NotifyBot,
   threadId: string,
   detail: string,
-  opts?: { paneNoteTurn?: boolean },
+  opts?: { paneNoteTurn?: boolean; safetyRefusal?: SafetyEngine; cardId?: string; replyAt?: number },
 ): Notification | null {
   // The toggle means what it says: off is off, including for approvals.
   // A bot whose notifications you turned off can still block waiting for
@@ -57,7 +62,8 @@ export function buildNotification(
   if (kind === "done" && opts?.paneNoteTurn === true) return null;
 
   // Redact before the cut: truncation can strip the quote a matcher needs.
-  const body = kind === "routine-failed" ? `${bot.name} couldn't finish that.` : summarize(redactSecretsInText(detail));
+  const body = opts?.safetyRefusal ? SAFETY_LINE.replace("{engine}", opts.safetyRefusal)
+    : kind === "routine-failed" ? `${bot.name} couldn't finish that.` : summarize(redactSecretsInText(detail));
   const title =
     kind === "approval"
       ? `${bot.name} needs approval`
@@ -73,5 +79,10 @@ export function buildNotification(
   // badge in the sidebar already carries that much.
   if (kind === "done" && !body) return null;
 
-  return { kind, botId: bot.id, botName: bot.name, threadId, title, body, icon: botNotifyIconPath(bot) };
+  return {
+    kind, botId: bot.id, botName: bot.name, threadId, title, body, icon: botNotifyIconPath(bot),
+    ...(opts?.safetyRefusal && { safetyRefusal: opts.safetyRefusal }),
+    ...(opts?.cardId && { cardId: opts.cardId }),
+    ...(opts?.replyAt !== undefined && { replyAt: opts.replyAt }),
+  };
 }

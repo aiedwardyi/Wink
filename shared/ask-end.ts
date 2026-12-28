@@ -4,7 +4,7 @@ export type AskEnd = "failed" | "cancelled";
 export const askEndLine = (end: AskEnd, bot: string) => (end === "cancelled" ? "Cancelled." : `${bot} couldn't finish this.`);
 
 /** Failures the host can name. */
-const ASK_FAIL_REASONS = ["stalled", "timeout", "start"] as const;
+const ASK_FAIL_REASONS = ["stalled", "timeout", "start", "plan-model"] as const;
 export type AskFailReason = (typeof ASK_FAIL_REASONS)[number];
 
 export const isAskFailReason = (why: string): why is AskFailReason => ASK_FAIL_REASONS.some((reason) => reason === why);
@@ -15,7 +15,11 @@ export type AskLimitWhy = "limit" | `limit:${number}`;
 /** Beside `askEnd`, from a newer host: who pressed Stop ("host" or "person:<id>"), or why it failed. Each PC words the line from it; with none, the line's own text stands. */
 export type AskWhy = AskFailReason | AskLimitWhy | "host" | `person:${string}`;
 
-export function askLimitWhy(resetsAt?: number | null): AskLimitWhy {
+export type AskLimit = { resetsAt: number | null; planModel?: boolean };
+
+export function askLimitWhy(input?: number | null | AskLimit): AskLimitWhy | "plan-model" {
+  if (input && typeof input === "object" && input.planModel) return "plan-model";
+  const resetsAt = input && typeof input === "object" ? input.resetsAt : input;
   return resetsAt != null && Number.isFinite(resetsAt) && resetsAt > 0
     ? `limit:${Math.round(resetsAt)}`
     : "limit";
@@ -37,7 +41,9 @@ export function formatAskReset(resetsAt: number, locale = "en"): string {
   return new Intl.DateTimeFormat(locale, options).format(date);
 }
 
-export function askLimitLine(bot: string, resetsAt?: number | null): string {
+export function askLimitLine(bot: string, input?: number | null | AskLimit): string {
+  if (input && typeof input === "object" && input.planModel) return `${bot} can't reply because this plan doesn't include the selected model.`;
+  const resetsAt = input && typeof input === "object" ? input.resetsAt : input;
   return resetsAt != null && Number.isFinite(resetsAt) && resetsAt > 0
     ? `${bot} can't reply right now: its AI plan is used up until ${formatAskReset(resetsAt, "en")}.`
     : `${bot} can't reply right now: its AI plan is used up. Try again later.`;

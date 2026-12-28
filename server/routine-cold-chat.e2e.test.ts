@@ -55,13 +55,13 @@ async function boot(dir: string, clockFile?: string) {
   return Object.assign(api, { events: () => openSse(`${base}/api/events`) });
 }
 
-function seed(file: string, threadId: string) {
+function seed(file: string, threadId: string, count = ROWS) {
   const db = new DatabaseSync(file);
   const insert = db.prepare("INSERT INTO messages (thread_id, id, at, role, kind, text, json) VALUES (?, ?, ?, ?, ?, ?, ?)");
   const at = Date.now() - ROWS;
   let parentId: string | null = null;
   db.exec("BEGIN");
-  for (let i = 0; i < ROWS; i++) {
+  for (let i = 0; i < count; i++) {
     const id = `seed-${i}`;
     const role = i % 2 ? "bot" : "user";
     const text = `line ${i} ${"of an old conversation ".repeat(18)}`;
@@ -72,6 +72,31 @@ function seed(file: string, threadId: string) {
   db.exec("COMMIT");
   db.close();
 }
+
+it("sends the opening page to both windows when an alert switches a long chat", async () => {
+  const dir = wakeProfile(Date.now() + 900_000);
+  await boot(dir);
+  await stopHarness(child);
+  seed(join(dir, ".orbit", "messages.db"), "source", 3_000);
+  const api = await boot(dir);
+  const events = await api.events();
+  try {
+    const switched = await api("POST", "/api/bots/bot/tasks/source");
+    expect(switched.status).toBe(200);
+    const frame = await events.until(frame => frame.kind === "bot" && frame.bot.threadId === "source" && frame.bot.messages);
+    const opened = (await api("GET", "/api/bots?messages=200")).body.bots.find((bot: any) => bot.id === "bot");
+    const listed = (await api("GET", "/api/bots")).body.bots.find((bot: any) => bot.id === "bot");
+    const native = await api("POST", "/api/bots/bot/tasks");
+    for (const bot of [switched.body.bot, frame.bot, listed, native.body.bot]) {
+      expect(Buffer.byteLength(JSON.stringify(bot))).toBeLessThan(150_000);
+      expect(bot.messages).toHaveLength(200);
+      expect(bot.messages).toEqual(opened.messages);
+      expect(bot.hasMore).toBe(true);
+    }
+  } finally {
+    events.close();
+  }
+});
 
 it("rings a routine run in a long chat that is not loaded while a call token answers within 1 s", async () => {
   home = createFixtureHome("omb-routine-cold-");

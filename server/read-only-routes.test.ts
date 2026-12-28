@@ -13,7 +13,7 @@ const bots: Record<string, { id: string; name: string; threadId: string }> = {
 
 function harness(readOnly: boolean) {
   const askBotAndWait = vi.fn(async () => ({ reply: "hi" }));
-  const routines = { create: vi.fn(() => ({ id: "wake-1" })) };
+  const routines = { listRoutines: vi.fn(() => []), create: vi.fn(() => ({ id: "wake-1" })) };
   const routes = createInternalRoutes({
     cfg: { imageGen: { key: "sk-test" } },
     store: { bot: (id: string) => bots[id], bots: Object.values(bots), dmGroup: () => undefined },
@@ -54,10 +54,14 @@ describe("Wink tools on a read-only turn", () => {
     expect(result.status).toBe(403);
     expect(result.error).toContain("your owner has to share you with everyone here first, or, if you are shared, switch you from Ask to Auto.");
     expect(h.askBotAndWait).not.toHaveBeenCalled();
+    expect(h.routines.listRoutines).not.toHaveBeenCalled();
+    expect(h.routines.create).not.toHaveBeenCalled();
   });
 
   it.each(CALLS)("%s passes the read-only check on a working turn", async (route, body) => {
-    const result = await harness(false).post(route, body);
+    const h = harness(false);
+    const result = await h.post(route, body);
     expect(result.error).not.toContain("has to share you");
+    if (route === "wake") expect(h.routines.create).toHaveBeenCalledOnce();
   });
 });

@@ -397,7 +397,7 @@ export function ChartDetails({
   return (
     <div data-mi-details className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-hairline bg-raised p-2.5" style={seriesStyle(model.provider)}>
       <div className="flex min-w-0 flex-[1_1_232px] items-center gap-2">
-        <div data-mi-model className="relative min-w-0 flex-1 rounded-md focus-within:outline-2 focus-within:outline-focus">
+        <div data-mi-model className="relative min-w-0 flex-1 rounded-md has-focus-visible:outline-2 has-focus-visible:outline-focus">
           <div className="flex min-h-11 items-center gap-2">
             <Avatar provider={model.provider} size={26} />
             <div className="min-w-0">

@@ -1,12 +1,11 @@
 // The usage_status tool: the Usage page's board as text a bot can read.
+import { percentLeft } from "../shared/usage-limits.ts";
 import { en } from "../src/lib/i18n-catalog.ts";
 import type { UsageBoard, UsageBoardAccount, UsageBoardEngineId, UsageBoardWindow } from "../src/lib/usage-board.ts";
 
 const ENGINES = { claude: "Claude", codex: "Codex", grok: "Grok", gemini: "Gemini", muse: "Muse" } as const;
 const GEMINI_POOLS = [["gemini:", en["usage.desk.geminiModels"]], ["3p:", en["usage.desk.claudeGptModels"]]] as const;
 const MIN = 60_000;
-
-const left = (window: UsageBoardWindow) => Math.round(Math.max(0, Math.min(100, 100 - window.usedPercent)));
 
 function windowSpan(window: UsageBoardWindow) {
   if (window.kind === "session") return "5h";
@@ -27,8 +26,8 @@ function span(ms: number) {
 }
 
 function windowText(window: UsageBoardWindow, now: number, clock: Intl.DateTimeFormat) {
-  if (window.resetsAt !== null && window.resetsAt <= now) return `${label(window)} ${left(window)}% left, reset passed (awaiting a fresh report)`;
-  const head = `${label(window)} ${left(window)}% left${window.usedPercent >= 100 ? ", Limit reached" : ""}`;
+  if (window.resetsAt !== null && window.resetsAt <= now) return `${label(window)} ${percentLeft(window)}% left, reset passed (awaiting a fresh report)`;
+  const head = `${label(window)} ${percentLeft(window)}% left${window.usedPercent >= 100 ? ", Limit reached" : ""}`;
   if (window.resetsAt === null) return `${head}, reset time unknown`;
   return `${head}, resets ${clock.format(window.resetsAt)} (in ${span(window.resetsAt - now)})`;
 }
@@ -36,6 +35,7 @@ function windowText(window: UsageBoardWindow, now: number, clock: Intl.DateTimeF
 function unavailable(account: UsageBoardAccount) {
   if (account.codexPromo) return "unavailable: API credit promo";
   if (account.signIn === "signed-out") return "unavailable: signed out";
+  if (account.signIn === "free") return "free plan";
   if (account.signIn === "payment-due") return "unavailable: subscription payment past due";
   if (account.signIn === "verify" && account.verifyUrl) return `verify your account at ${account.verifyUrl}`;
   if (account.signIn === "cli-missing") return "unavailable: engine CLI not installed or not answering";

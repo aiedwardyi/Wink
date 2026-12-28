@@ -3,7 +3,7 @@
 
 /** public/sw.js keeps the named pictures here; signing out deletes it. */
 export const FACE_CACHE = "wink-faces-v1";
-const FACE_PATH = /^\/(?:avatars|api\/attachments)\//;
+const FACE_PATH = /^\/(?:avatars|notify-icons|api\/attachments)\//;
 
 let round = 0;
 const listeners = new Set<() => void>();

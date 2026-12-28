@@ -5,10 +5,10 @@ export function killCliTree(child: ChildProcess, stopped?: () => void): void {
   if (!pid || child.exitCode !== null || child.signalCode !== null) { stopped?.(); return; }
 
   if (process.platform === "win32") {
-    execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, (err, _stdout, stderr) => {
+    execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, (err) => {
       if (!err) { stopped?.(); return; }
       // The CLI can finish before taskkill starts.
-      if (child.exitCode !== null && err.code === 128 && /not found|not exist/i.test(String(stderr))) { stopped?.(); return; }
+      if (child.exitCode !== null && err.code === 128) { stopped?.(); return; }
       try {
         child.kill();
       } catch {

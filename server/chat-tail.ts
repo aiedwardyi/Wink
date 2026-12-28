@@ -1,12 +1,13 @@
 // A phone's cold open downloads every chat's newest page; only the one on
 // screen needs it. The rest page in when opened (ChatView's fill paging).
-import { asksOrAnswers, waitingAsks, type ReplayedAsks } from "../shared/open-question.ts";
+import { asksOrAnswers, waitingAsks, type AskState, type ReplayedAsks } from "../shared/open-question.ts";
 import { pathRows } from "../shared/path-rows.ts";
 import { isWakeCard } from "../shared/routine-run.ts";
+import { readBoundary } from "../src/lib/shown-message.ts";
 import type { ThreadRows } from "./message-db.ts";
 import type { Message } from "./store.ts";
 
-export type OffscreenChat = { unread?: boolean; readAt?: number };
+export type OffscreenChat = { unread?: boolean; readAt?: number; unreadFromId?: string };
 export type Tail = ThreadRows & { options: Message[]; lines?: Message[]; hasMore?: boolean };
 
 export const OPEN_CHAT_HEADER = "x-open-chat";
@@ -16,6 +17,7 @@ const OFFSCREEN_TAIL = 30;
 
 const isPrompt = (message: Message) => message.role === "user" && message.kind === "text" && !message.from;
 const isAsk = (message: Message) => message.kind === "options" && Boolean(message.card?.askUser) && !message.card?.requestId;
+export const canWait = (message: Message) => isAsk(message) && !message.card?.answered && !message.card?.dismissed;
 const isOpenRequest = (message: Message) =>
   message.kind === "options" && Boolean(message.card?.requestId) && !message.card?.answered && !message.card?.dismissed;
 const isPreview = (message: Message) =>
@@ -41,19 +43,23 @@ export function offscreenLimit(
     if (parentId !== undefined && parentId !== messages[i - 1]!.id) return limit;
   }
   let rows = Math.min(limit, OFFSCREEN_TAIL);
-  let prompt = false, ask = false, user = false, preview = false, read = !chat.unread;
-  const states = waitingAsks(pathRows(earlier.length ? [...earlier, ...messages] : messages, asksOrAnswers), replayedAsks);
+  let prompt = false, ask = false, own = false, preview = false, read = !chat.unread;
+  let states: Map<Message, AskState<Message>> | undefined;
   for (let i = messages.length - 1; i >= floor; i--) {
     const message = messages[i]!;
-    const keep = (!prompt && isPrompt(message)) || (!prompt && !ask && isAsk(message)) || states.get(message)?.state === "waiting" || (!preview && isPreview(message))
-      || (!read && (chat.readAt === undefined ? !user : message.at > chat.readAt))
+    const covered = readBoundary(message, chat.readAt);
+    const keep = (!prompt && isPrompt(message)) || (!prompt && !ask && isAsk(message)) || (!preview && isPreview(message))
+      || (chat.unread && (message.id === chat.unreadFromId || (chat.readAt === undefined ? !own : !covered)))
       || isOpenRequest(message) || message.kind === "launch" || message.kind === "note";
-    if (keep) rows = Math.max(rows, messages.length - i);
+    if (!keep && !states && messages.length - i > rows && canWait(message)) {
+      states = waitingAsks(pathRows(earlier.length ? [...earlier, ...messages] : messages, asksOrAnswers), replayedAsks);
+    }
+    if (keep || states?.get(message)?.state === "waiting") rows = Math.max(rows, messages.length - i);
     prompt ||= isPrompt(message);
     ask ||= isAsk(message);
-    user ||= message.role === "user";
+    own ||= covered && readBoundary(message);
     preview ||= isPreview(message);
-    read ||= chat.readAt === undefined ? user : message.at <= chat.readAt;
+    read ||= covered;
   }
   return read ? rows : limit;
 }

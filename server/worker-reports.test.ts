@@ -8,7 +8,7 @@ import { chatListPage, coldPageBefore } from "./cold-thread.ts";
 import { commitLaunchNote } from "./launch-note.ts";
 import { receiveMailboxPost } from "./mailbox-delivery.ts";
 import { createMailboxReceipts } from "./mailbox-receipts.ts";
-import { mailboxGrant, type MailboxIdentity } from "./mailbox.ts";
+import { mailboxGrant, permissionGrant, type MailboxIdentity } from "./mailbox.ts";
 import { applySyncedRows, closeMessageDb, messageDatabase, replaceThread } from "./message-db.ts";
 import { planPaneDelivery } from "./pane-delivery.ts";
 import { requestCredentials } from "./phone-auth.ts";
@@ -42,11 +42,14 @@ function settled(room = false) {
   const reported = vi.fn();
   const secret = "fixture";
   const f = { receipts: createMailboxReceipts(Promise.resolve([])) };
-  const post = async (body: MailboxIdentity & { kind?: "report"; text: string }, authorized = true) => {
+  const post = async (body: MailboxIdentity & { kind?: "report"; permission?: "open"; text: string }, authorized = true) => {
     // SAFETY: the mailbox reads only the headers and byte stream.
     const req = Readable.from([Buffer.from(JSON.stringify({ messageId: crypto.randomUUID(), ...body }))]) as IncomingMessage;
     req.headers = { "x-orbit-pane": sessionId, "x-orbit-bot": id, "x-orbit-teacher": id,
       authorization: authorized ? "Bearer " + mailboxGrant(secret, sessionId, id, id) : "" };
+    if (body.permission && body.messageId) {
+      req.headers["x-orbit-permission"] = "Bearer " + permissionGrant(body.messageId, body.permission, body.text)(secret, sessionId, id, id);
+    }
     return receiveMailboxPost(req, { store, secret, receipts: f.receipts, origin: "local", label: async () => label,
       thread: () => room ? threadId : undefined, usageAccount: () => "person@example.com",
       auto: async () => false, attention, reported, refresh() {}, notify() {}, arrived() {} });
@@ -66,6 +69,32 @@ it.each([
     if (room) expect(JSON.stringify(row)).not.toContain("person@example.com");
     expect(clientUsageNote(row).text).toContain(room ? text : text.replace(/(Grok|Claude) 2/, "person@example.com"));
   }
+});
+
+it("delivers distinct reports from an older helper and remembers each across a restart", async () => {
+  const f = settled();
+  const send = (text: string, sentAt?: number) => f.post({ kind: "report", text, messageId: undefined, sentAt });
+  const [first, repeat] = await Promise.all([send(report), send(report)]);
+  expect(repeat).toEqual(first);
+  expect(first.status).toBe(200);
+  f.receipts = createMailboxReceipts(Promise.resolve(bootRowsNow().receipts));
+  expect(await send(report)).toEqual(first);
+  expect(await send(report + " Updated.")).not.toEqual(first);
+  expect(await send(report, f.sentAt)).not.toEqual(first);
+  expect(f.reported).toHaveBeenCalledTimes(3);
+  expect(f.attention).toHaveBeenCalledTimes(3);
+});
+
+it("keeps an older helper's identical report after a resume", async () => {
+  const f = settled();
+  const send = () => f.post({ kind: "report", text: report, messageId: undefined });
+  const first = await send();
+  f.store.appendMessage(f.threadId, { role: "bot", kind: "launch", text: launch.replace("Launched", "Resumed") });
+  f.receipts = createMailboxReceipts(Promise.resolve(bootRowsNow().receipts));
+  const second = await send();
+  expect(second).not.toEqual(first);
+  expect(await send()).toEqual(second);
+  expect(f.reported).toHaveBeenCalledTimes(2);
 });
 
 const snapshot = () => Response.json({ sessionId, label, panes: [{ sessionId, main: false }] });
@@ -108,6 +137,34 @@ it.each(["before", "during"] as const)("orders queued reports by send time when 
       expect.soft(state(f.rows())).toBe(expected);
       expect.soft(state([], workerPermissions(f.threadId, f.rows().at(-1)!.id))).toBe(fresh ? "done" : "working");
     }
+  }
+});
+
+it("recognizes a lost receipt even after the clock jumped past the receipt cache", async () => {
+  const f = settled();
+  const payload = { kind: "report", queued: true, sentAt: f.sentAt, text: report, messageId: crypto.randomUUID() } as const;
+  const receipt = await f.post(payload);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 8 * 86_400_000);
+  try {
+    f.receipts = createMailboxReceipts(Promise.resolve(bootRowsNow().receipts));
+    expect(await f.post(payload)).toEqual(receipt);
+    expect(f.reported).toHaveBeenCalledTimes(1);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it.each([-8, 8])("keeps a follow-up active when the delivery clock moves by %i days", async days => {
+  const f = await resumed();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + days * 86_400_000);
+  try {
+    const receipt = await f.post({ kind: "report", queued: true, sentAt: f.sentAt, text: report });
+    expect(receipt).toMatchObject({ status: 200, body: { historical: true } });
+    expect(f.rows().at(-1)?.queuedReport).toMatchObject({ historical: true, sentAt: f.sentAt });
+    expect(f.reported).not.toHaveBeenCalled();
+    expect(state(f.rows())).toBe("working");
+  } finally {
+    clock.mockRestore();
   }
 });
 
@@ -168,6 +225,70 @@ it("still calls a repeated report old in a chat branch without the later task", 
   closeMessageDb();
   f.receipts = createMailboxReceipts(Promise.resolve(bootRowsNow().receipts));
   expect.soft(await f.post(told)).toEqual(receipt);
+});
+
+it.each([8, -8])("orders a live report across a %i day clock jump", async days => {
+  const f = settled();
+  const resume = (afterMessageId: string) => terminalResumeResponse(f.context, f.id, { sessionId, afterMessageId }, async () => snapshot());
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + days * 86_400_000);
+  try {
+    await f.post({ kind: "report", text: report });
+    expect((await resume(f.rows().at(-1)!.id)).status).toBe(201);
+    expect(state(f.rows())).toBe("working");
+    await f.post({ kind: "report", text: report.replace("DONE", "FAIL") });
+    expect(state(f.rows())).toBe("failed");
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it.each([[0, -8], [0, 8], [8, 0]])("orders a queued report with a %i day jump on resume and %i on send", async (resumeDays, days) => {
+  const f = settled();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + resumeDays * 86_400_000);
+  try {
+    expect(await terminalResumeResponse(f.context, f.id, { sessionId, submittedAgo: 1000, afterMessageId: f.afterMessageId }, async () => snapshot()))
+      .toMatchObject({ status: 201, body: { resumed: true } });
+  } finally {
+    clock.mockRestore();
+  }
+  const sentAt = Date.now() + days * 86_400_000;
+  const payload = { kind: "report", queued: true, sentAt, sentUptime: Math.floor(Number(process.hrtime.bigint()) / 1e6), text: report } as const;
+  const receipt = await f.post(payload);
+  expect(receipt.body).not.toMatchObject({ historical: true });
+  expect(f.reported).toHaveBeenCalledTimes(1);
+  expect(state(f.rows())).toBe("done");
+});
+
+it("keeps a follow-up running when the older report has a date in the future", async () => {
+  const f = await resumed();
+  const sentAt = Date.now() + 8 * 86_400_000;
+  const payload = { kind: "report", queued: true, sentAt, sentUptime: Math.floor(Number(process.hrtime.bigint()) / 1e6) - 18_000, text: report } as const;
+  expect((await f.post(payload)).body).toMatchObject({ historical: true });
+  expect(f.reported).not.toHaveBeenCalled();
+  expect(state(f.rows())).toBe("working");
+});
+
+it.each([8, -8])("resumes from a permission request after the clock moves by %i days", async days => {
+  const f = await resumed();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + days * 86_400_000);
+  try {
+    const messageId = crypto.randomUUID();
+    expect((await f.post({ messageId, permission: "open", text: "PERMISSION: Review" })).status).toBe(200);
+    expect(state(f.rows())).toBe("waiting");
+    const afterMessageId = f.rows().at(-1)!.id;
+    expect((await terminalResumeResponse(f.context, f.id, { sessionId, afterMessageId }, async () => snapshot())).status).toBe(201);
+    expect(state(f.rows())).toBe("working");
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("keeps a live report after a queued one from an older sender with a fast clock", async () => {
+  const f = await resumed();
+  await f.post({ kind: "report", queued: true, sentAt: Date.now() + 86_400_000, text: report });
+  expect(state(f.rows())).toBe("done");
+  await f.post({ kind: "report", text: report.replace("DONE", "FAIL") });
+  expect(state(f.rows())).toBe("failed");
 });
 
 it("accepts a new queued completion but never reorders a live report using its body or sentAt", async () => {

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { Message } from "../state/store-types";
-import { collapsedUnreadCount, formatCollapsedUnreadBadge, groupUnreadCount, markUnreadReadAt, unreadConversationCount, unreadReplyCount } from "./unread";
+import { collapsedUnreadCount, formatCollapsedUnreadBadge, groupUnreadCount, markUnreadPatch, unreadConversationCount, unreadReplyCount } from "./unread";
 
 describe("restored room unread", () => {
   const wake = { id: "w", role: "bot", kind: "routine.run", at: 5,
@@ -40,22 +40,105 @@ describe("restored room unread", () => {
 describe("an older line of another PC between unread replies", () => {
   const row = (at: number, own = false): Message => ({ id: `m${at}`, at, role: own ? "user" : "bot", kind: "text", text: "line" });
 
+  it("counts replies above the page once through an append, a page back and a new read mark", () => {
+    const room = { unread: true, readAt: 10, hasMore: true, earlierReplies: { before: "m20", readAt: 10, count: 2 } };
+    expect(groupUnreadCount({ ...room, messages: [row(20)] })).toBe(3);
+    expect(groupUnreadCount({ ...room, messages: [row(20), row(21)] })).toBe(4);
+    const messages = [row(15), row(16), row(20), row(21)];
+    expect(groupUnreadCount({ ...room, messages })).toBe(4);
+    expect(groupUnreadCount({ ...room, messages: messages.slice(1), hasMore: false })).toBe(3);
+    expect(groupUnreadCount({ ...room, messages, earlierReplies: { ...room.earlierReplies, count: 0 } })).toBe(4);
+    expect(groupUnreadCount({ ...room, messages, readAt: 20 })).toBe(1);
+    expect(groupUnreadCount({ ...room, messages, unread: false })).toBe(0);
+    expect(groupUnreadCount({ ...room, messages: [row(20), row(9, true), row(21)] })).toBe(1);
+    expect(groupUnreadCount({ ...room, messages: [row(30)] })).toBe(1);
+  });
+
   it("counts the replies on both sides of it", () => {
     const messages = [row(5), row(20), row(21), row(6), row(25)];
     expect(groupUnreadCount({ unread: true, readAt: 10, messages })).toBe(3);
+    expect(unreadReplyCount(true, 10, messages)).toBe(3);
+  });
+
+  it("ignores an empty final bubble after a real reply and keeps a file without a caption", () => {
+    const messages = [row(2), { ...row(3), text: "" }, { ...row(4), text: " " }];
+    expect.soft(groupUnreadCount({ unread: true, readAt: 1, messages })).toBe(1);
+    expect.soft(unreadReplyCount(true, 1, messages)).toBe(1);
+    expect.soft(markUnreadPatch(messages)).toEqual({ unread: true, readAt: 1, unreadFromId: "m2" });
+    const file = { ...row(5), text: "", roomFiles: [{ name: "draft.pdf" }] };
+    expect(unreadReplyCount(true, 1, [...messages, file])).toBe(2);
+  });
+
+  it("stops at your read line even when an older reply comes first", () => {
+    const messages = [row(5), row(20), row(21), row(6, true), row(25)];
+    expect(unreadReplyCount(true, 10, messages)).toBe(1);
+    expect(groupUnreadCount({ unread: true, readAt: 10, messages })).toBe(1);
+  });
+
+  it("keeps unread replies when a slow PC adds a direct reply", () => {
+    const messages = [row(5), row(20), row(21)];
+    expect(unreadReplyCount(true, 10, messages)).toBe(2);
+    messages.push(row(6));
+    expect(unreadReplyCount(true, 10, messages)).toBe(2);
+    expect(unreadReplyCount(true, 10, [...messages, row(25)])).toBe(3);
+  });
+
+  it("keeps both replies when an older question and answer land together", () => {
+    const messages = [row(5, true), row(20), row(21), row(6, true), row(7)];
+    expect(unreadReplyCount(true, 10, messages)).toBe(2);
+    expect(unreadReplyCount(true, 10, [...messages, row(25)])).toBe(3);
+  });
+
+  it("counts from the line read here even when the clocks cross twice", () => {
+    const messages = [row(40), row(41), row(20), row(21), row(6, true), row(7)];
+    expect(unreadReplyCount(true, 10, messages, undefined, { readThrough: "m41" })).toBe(2);
+    expect(unreadReplyCount(true, 10, messages, undefined, { readThrough: null })).toBe(4);
+  });
+
+  it("marks just one reply unread when the last reply has the oldest clock", () => {
+    const messages = [row(5, true), row(20), row(21), row(6)];
+    const { readAt, unreadFromId } = markUnreadPatch(messages);
+    expect(unreadReplyCount(true, readAt, messages, unreadFromId)).toBe(1);
+  });
+
+  it("counts the marked reply above the page and later replies from a slower PC", () => {
+    const earlierReplies = { before: "m25", readAt: 19, count: 1, unreadFromId: "m20" };
+    const page = [row(25), row(9)];
+    expect(unreadReplyCount(true, 19, page, "m20", { earlierReplies })).toBe(3);
+    expect(unreadReplyCount(true, 19, [row(40), row(20), ...page], "m20", { earlierReplies })).toBe(3);
+  });
+
+  it("counts direct replies above the page only once as the page grows", () => {
+    const earlier = { before: "m6", readAt: 10, count: 2 };
+    const page = [row(6), row(25)];
+    expect(unreadReplyCount(true, 10, page, undefined, { readThrough: "m5", earlierReplies: earlier })).toBe(3);
+    expect(unreadReplyCount(true, 10, [row(20), row(21), ...page], undefined, { readThrough: "m5", earlierReplies: earlier })).toBe(3);
+    expect(unreadReplyCount(true, 23, page, undefined, { readThrough: "m6", earlierReplies: earlier })).toBe(1);
+  });
+
+  it("keeps the read position of an older PC when a slow send pushes it off the page", () => {
+    const earlier = { before: "m20", readAt: 10, count: 0 };
+    expect(unreadReplyCount(true, 10, [row(20), row(21), row(6, true)], undefined, { readThrough: undefined, earlierReplies: earlier })).toBe(2);
   });
 
   it("counts one new reply after read ones of a PC whose clock runs ahead", () => {
     const messages = [row(40), row(41), row(12, true), row(15)];
     expect(groupUnreadCount({ unread: true, readAt: 13, messages })).toBe(1);
     expect(unreadReplyCount(true, 13, messages)).toBe(1);
-    expect(unreadReplyCount(true, markUnreadReadAt(messages), messages)).toBe(1);
+    expect(unreadReplyCount(true, markUnreadPatch(messages).readAt, messages)).toBe(1);
   });
 
   it("still counts from the last own line without a read marker", () => {
     const messages = [row(20), row(21), row(6, true), row(25)];
     expect(groupUnreadCount({ unread: true, messages })).toBe(1);
     expect(unreadReplyCount(true, undefined, messages)).toBe(1);
+  });
+
+  it.each([15, 20, 40])("marks just the last reply after a reply at %i and counts the next one", (earlier) => {
+    const messages = [row(earlier), { ...row(20), id: "second" }];
+    const { readAt, unreadFromId } = markUnreadPatch(messages);
+    expect(unreadReplyCount(true, readAt, messages, unreadFromId)).toBe(1);
+    expect(unreadReplyCount(true, readAt, [...messages, row(25)], unreadFromId)).toBe(2);
   });
 
   it("goes through a long group once", () => {
@@ -124,14 +207,14 @@ describe("formatCollapsedUnreadBadge", () => {
 });
 
 describe("unreadReplyCount", () => {
-  const reply = (at: number) => ({ role: "bot", kind: "text", at });
+  const reply = (at: number) => ({ role: "bot", kind: "text", text: "Reply", at });
   const mine = (at: number) => ({ role: "user", kind: "text", at });
 
   it("counts teammate lines past own lines without a read marker", () => {
     const teammate = (at: number) => ({ ...mine(at), author: { kind: "person", id: "mina", name: "Mina" } });
     expect(unreadReplyCount(true, undefined, [mine(1), teammate(2), teammate(3), teammate(4)])).toBe(3);
     expect(unreadReplyCount(true, 1, [teammate(2), mine(3), teammate(4), teammate(5)])).toBe(3);
-    expect(markUnreadReadAt([mine(1), teammate(2), teammate(3)])).toBe(2);
+    expect(markUnreadPatch([mine(1), teammate(2), teammate(3)]).readAt).toBe(2);
   });
 
   it("counts shown text replies since the chat was last read", () => {
@@ -147,14 +230,14 @@ describe("unreadReplyCount", () => {
 
   it("counts 1 after Mark as Unread", () => {
     const messages = [mine(5), reply(10), reply(11), reply(12), { role: "bot", kind: "activity", at: 13 }];
-    expect(markUnreadReadAt(messages)).toBe(11);
-    expect(unreadReplyCount(true, markUnreadReadAt(messages), messages)).toBe(1);
-    expect(markUnreadReadAt([mine(5)])).toBeUndefined();
+    expect(markUnreadPatch(messages).readAt).toBe(11);
+    expect(unreadReplyCount(true, markUnreadPatch(messages).readAt, messages)).toBe(1);
+    expect(markUnreadPatch([mine(5)])).toEqual({ unread: true });
   });
 
   it("keeps counting past a message without a timestamp", () => {
     expect(unreadReplyCount(true, 5, [reply(10), { role: "bot", kind: "activity" }, reply(12)])).toBe(2);
-    expect(unreadReplyCount(true, 5, [reply(10), { role: "bot", kind: "text" }, reply(12)])).toBe(3);
+    expect(unreadReplyCount(true, 5, [reply(10), { role: "bot", kind: "text", text: "No time" }, reply(12)])).toBe(3);
   });
 
   it("counts after your last message for a record without readAt", () => {

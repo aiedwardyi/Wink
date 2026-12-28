@@ -34,6 +34,74 @@ function holder(read) {
   return ts.isVariableDeclaration(node.parent) && ts.isIdentifier(node.parent.name) ? node.parent : undefined;
 }
 
+const unbounded = /^(?:undefined|null|NaN|-?(?:Infinity|Number\.(?:POSITIVE_INFINITY|NEGATIVE_INFINITY|MAX_SAFE_INTEGER)))$/;
+
+function reachesPage(node, seen = new Set(), messages = false) {
+  if (seen.has(node)) return false;
+  seen.add(node);
+  const { parent } = node;
+  if (ts.isCallExpression(parent)) {
+    const name = parent.expression.getText();
+    if (name === "Array.from" || name === "Promise.all" || parent.expression === node) return reachesPage(parent, seen, messages);
+    return /(?:^|\.)(?:json|broadcast)$/.test(name);
+  }
+  if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+    ts.isPropertyAccessExpression(parent.left) && parent.left.name.text === "messages") return true;
+  if (ts.isPropertyAccessExpression(parent) && ts.isCallExpression(parent.parent)) {
+    const call = parent.parent;
+    if (/^(?:filter|map|flatMap|reverse|toReversed|sort|toSorted|concat)$/.test(parent.name.text) ||
+      (parent.name.text === "slice" &&
+        (!call.arguments[0]?.getText().startsWith("-") || unbounded.test(call.arguments[0].getText())) &&
+        (call.arguments.length < 2 || unbounded.test(call.arguments[1].getText()) || call.arguments[1].getText() === `${node.getText()}.length`))) return reachesPage(call, seen, messages);
+  }
+  if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) {
+    let sent = false;
+    walk(parent.parent.parent.parent, (use) => {
+      if (ts.isIdentifier(use) && use !== parent.name && use.text === parent.name.text) sent ||= reachesPage(use, seen, messages);
+    });
+    return sent;
+  }
+  if (ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent)) {
+    return reachesPage(parent.parent, seen, messages || parent.name.getText() === "messages");
+  }
+  if (ts.isAwaitExpression(parent) || ts.isParenthesizedExpression(parent) || ts.isConditionalExpression(parent) || ts.isBinaryExpression(parent) ||
+    ts.isArrayLiteralExpression(parent) || ts.isSpreadElement(parent) || ts.isSpreadAssignment(parent) ||
+    ts.isObjectLiteralExpression(parent) || ts.isAsExpression(parent) || ts.isNonNullExpression(parent)) return reachesPage(parent, seen, messages);
+  if (!messages) {
+    const owner = ts.isReturnStatement(parent) ? parent.parent.parent : parent;
+    if (ts.isArrowFunction(owner) || ts.isFunctionExpression(owner)) return reachesPage(owner, seen);
+    if (ts.isFunctionDeclaration(owner) && owner.name) {
+      let sent = false;
+      walk(owner.parent, (use) => {
+        if (ts.isCallExpression(use) && use.expression.getText() === owner.name.text) sent ||= reachesPage(use, seen);
+      });
+      return sent;
+    }
+    return false;
+  }
+  if (ts.isReturnStatement(parent)) {
+    const owner = parent.parent.parent;
+    // Folder sync needs a complete local copy.
+    return !(ts.isArrowFunction(owner) && ts.isPropertyAssignment(owner.parent) && owner.parent.name.getText() === "local");
+  }
+  return ts.isArrowFunction(parent);
+}
+
+function unboundedPages(file, text) {
+  if (!/(?:messagesFor|activePath|wholeChat|messagePage)\s*\(/.test(text)) return [];
+  const source = parseSource(file, text);
+  const hits = [];
+  walk(source, (node) => {
+    if (!ts.isCallExpression(node)) return;
+    const name = ts.isIdentifier(node.expression) && node.expression.text;
+    if (name === "wholeChat" || (name === "messagePage" && (!node.arguments[1] || unbounded.test(node.arguments[1].getText()))) ||
+      (isRead(node) && reachesPage(node))) {
+      hits.push(`${file}:${location(source, node)}: sending a whole chat to a page. Use newestChatPage(threadId) or messagePage with a limit`);
+    }
+  });
+  return hits;
+}
+
 export function wholeChatFinds(file, text) {
   if (!text.includes("messagesFor(") && !text.includes("activePath(")) return [];
   const source = parseSource(file, text);
@@ -55,7 +123,9 @@ const productFiles = () => trackedFiles(/^server\/.*\.ts$/).filter((file) => !te
 export function checkWholeChat(files = productFiles(), read = readSource, allowed = readAllowed()) {
   const out = [];
   for (const file of files) {
-    const hits = wholeChatFinds(file, read(file));
+    const text = read(file);
+    out.push(...unboundedPages(file, text));
+    const hits = wholeChatFinds(file, text);
     const limit = allowed[file] ?? 0;
     if (hits.length > limit) for (const hit of hits) {
       out.push(`${hit.file}:${hit.line}: loads a whole chat to find one line (this file may hold ${limit}). By id: store.row(threadId, id). A card: store.optionRows(threadId).find(...). A routine run: store.routineRunRow. A handoff: store.mailRow. The newest that fits: store.findLast or store.findLastOnPath. Another key: give it to row_keys in server/message-db.ts`);

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { Check, Lock } from "lucide-react";
 import type { ModelSelection } from "@/state/store";
 import { MODEL_INDEX_SOURCES } from "../../shared/model-index-data.ts";
+import { isImeKey } from "@/lib/composer-enter";
 import { pickerColumn, pickerEfforts, pickerModels, selectPickerEffort, selectPickerModel, type PickerCell, type PickerEffort, type PickerRow } from "@/lib/cross-model-picker";
 import { chipEffortLabel, chipEffortShortLabel, engineBadgeText, modelFamilyAccent } from "@/lib/model-chip";
 import { dialPrice, dialRated, dialScore, dialScoreNote, dialTier } from "@/lib/model-dial";
@@ -429,7 +430,7 @@ export function QuickModelPicker({
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (closing) return;
-    if (event.nativeEvent.isComposing) return;
+    if (isImeKey(event.nativeEvent)) return;
     if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === shortcutCode("pickerStyle")) {
       event.preventDefault();
       event.stopPropagation();
@@ -490,7 +491,8 @@ export function QuickModelPicker({
   const badge = viewedRow && engineBadge(viewedRow.instance);
   const rated = viewedRow && dialRated(viewedRow);
   const viewedBlocked = badge !== "ready";
-
+  const labRoom = spot.width - 34;
+  const iconLabs = labRoom / rows.length < 72;
 
   return (
     <div
@@ -542,9 +544,9 @@ export function QuickModelPicker({
 
       <div className={cn("contents", styleOpen && "picker-under-strip")} inert={styleOpen}>
       <div className="quick-labs-wrap">
-        <div className="quick-labs" data-tight={rows.length > 5 || undefined} role="tablist" aria-label={t("model.engineAxis")} style={cssVars({ "--lab-count": Math.max(rows.length, 1), "--lab-idx": viewedRowIndex })}>
+        <div className="quick-labs" data-tight={rows.length > 5 || undefined} data-icons={iconLabs || undefined} role="tablist" aria-label={t("model.engineAxis")} style={cssVars({ "--lab-count": Math.max(rows.length, 1), "--lab-idx": viewedRowIndex, "--lab-room": `${labRoom}px` })}>
           <div aria-hidden="true" className="quick-lab-thumb" />
-          {rows.map((row) => {
+          {rows.map((row, at) => {
             const viewed = row.instance.instanceId === viewedRow?.instance.instanceId;
             const currentLab = row.instance.instanceId === selection.instanceId;
             const isLocked = locked(row);
@@ -557,12 +559,15 @@ export function QuickModelPicker({
                 aria-selected={viewed}
                 data-locked={isLocked || undefined}
                 className="quick-lab-btn"
+                style={cssVars({ "--lab-at": at, "--lab-past": at > viewedRowIndex ? 1 : 0 })}
                 title={isLocked ? `${row.label} - ${engineBadgeText(row.instance.snapshot, engineBadge(row.instance), t)}` : row.label}
                 onClick={() => { setViewedLabId(row.instance.instanceId); setHoverIdx(null); }}
               >
-                <ProviderBrandMark driverKind={row.instance.driverKind} size={13} />
-                <span className="quick-lab-name">{labShortName(row)}</span>
-                {isLocked && <Lock size={9} aria-hidden="true" className="quick-lab-lock" />}
+                <span className="quick-lab-face">
+                  <ProviderBrandMark driverKind={row.instance.driverKind} size={iconLabs ? 18 : 13} />
+                  <span className="quick-lab-name">{labShortName(row)}</span>
+                  {isLocked && <Lock size={9} aria-hidden="true" className="quick-lab-lock" />}
+                </span>
                 {currentLab && !viewed && <span aria-hidden="true" className="quick-lab-live" style={cssVars({ "--quick-dot": modelFamilyAccent(row.instance.driverKind) })} />}
               </button>
             );

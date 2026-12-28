@@ -1,12 +1,14 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIP } from "node:net";
+import { JSON_BODY_BYTES } from "../shared/http-body.ts";
 import { sendJson } from "./compression.ts";
+import { senderMatches, type ToolCaller } from "./tool-access.ts";
 
 export function json(res: ServerResponse, status: number, body: unknown) {
   sendJson(res, status, JSON.stringify(body));
 }
 
-export function readBody(req: IncomingMessage, maxBytes = 1_000_000): Promise<any> {
+export function readBody(req: IncomingMessage & { toolCaller?: ToolCaller }, maxBytes = JSON_BODY_BYTES): Promise<any> {
   return new Promise((resolve, reject) => {
     // Decoded whole: a chunk can end inside a multi-byte character.
     const chunks: Buffer[] = [];
@@ -39,6 +41,7 @@ export function readBody(req: IncomingMessage, maxBytes = 1_000_000): Promise<an
       } catch {
         return fail(400, "invalid JSON body");
       }
+      if (req.toolCaller && body && !senderMatches(req.toolCaller, body)) return fail(403, "source conversation does not belong to sender");
       done = true;
       resolve(body);
     });

@@ -16,7 +16,7 @@ import { CodexDriver } from "./drivers/codex.ts";
 import { awaitDyingAppServers } from "./drivers/codex-catalog.ts";
 import { MspMuseAgentDriver } from "./drivers/msp/muse.ts";
 import { guestTurnInput } from "./drivers/turn-access.ts";
-import { fitRoom } from "./fit-room.ts";
+import { fitRoom, replayItemTokens } from "./fit-room.ts";
 import * as mail from "./mail.ts";
 import { finalPaneDelivery, PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
 import { callLinesSinceLastUserTurn } from "./live-call.ts";
@@ -39,6 +39,7 @@ import { removeTestData } from "./testing/test-home.ts";
 import { wholeChat } from "./testing/whole-chat.ts";
 import { isRecoveringPacket, lastUserInstruction, unsettledLines, unsettledRequest, untaken } from "./task-recovery-flush.ts";
 import { recordTaskCompletion, recordTaskInstruction, seedTaskResumePacket } from "./task-state-fold.ts";
+import { mayUseTool } from "./tool-access.ts";
 import * as turns from "./turn-context.ts";
 import { currentTurnTrace, tracePart } from "./turn-timing.ts";
 import { evalSlice, sliceBetween } from "./testing/source-slice.ts";
@@ -72,7 +73,7 @@ const rowJavascript = ts.transpileModule(`async function row(scope) { with (scop
 } }`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText;
 const joinedRow = new Function(`${rowJavascript}\nreturn row;`)();
 // The task record, the unfinished request and the rows the model context reads
-const recorded = section("  let sentOver: TaskResumePacket | null | undefined;", "\n  // the accounts and models can take") + section("\n  const priorTaskPacket =", "\n  // Model context follows the active branch only.");
+const recorded = section("  let sentOver = opts?.sentOver;", "\n  // the accounts and models can take") + section("\n  const priorTaskPacket =", "\n  // Model context follows the active branch only.");
 const rows = section("  const taskRows =", "\n  // a teammate's turn leaves");
 const before = section("  let messagesBeforeSummary =", "\n  holdNotes?.(messagesBeforeSummary);");
 const record = section("  let storedTaskRecord = taskPacketForWrite(threadId);", "\n  const catalogWindow =");
@@ -170,11 +171,11 @@ it.each(["streams and fails", "stops before showing work"])("replays the convers
   const completion = section("          const seed = turnSeeds.take(", "          let flushNotes = false;");
   new Function("scope", `with (scope) { ${completion} }`)({
     origin: undefined, event: { ...done, providerInstanceId: instance.instanceId }, store, bot, turnSeeds, systemSeeds: new turns.TurnSeeds(),
-    interrupted: stop, turnSeedsSession: turns.turnSeedsSession, restBack: { settled: () => [] },
+    interrupted: stop, delivered: false, turnSeedsSession: turns.turnSeedsSession, restBack: { settled: () => [] },
   });
   const task = store.taskByThread(bot.id, threadId)!;
   expect(task).toMatchObject({ lastInstanceId: "codex", lastModel: "gpt-6.3-astra" });
-  if (stop) expect(task.resumeSeed).toMatchObject({ instanceId: "codex", cursor: "codex-thread-1", compactionId: null });
+  expect(task.resumeSeed?.instanceId).not.toBe("codex");
   expect(instance.confirmedModel?.("gpt-6.3-astra")).toBe(false);
   expect(turns.engineIsFresh({
     ...previous, lastInstanceId: task.lastInstanceId, lastModel: task.lastModel, resumeCursors: task.resumeCursors,
@@ -239,7 +240,7 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
     const task = store.taskByThread(bot.id, threadId)!;
     const skipTranscript = new Set([userMessage.id]);
     const rec = taskRecordOf({
-      webhook: false, reportTurn: false,
+      webhook: false, reportTurn: false, guestRoster: undefined, ownTools: false,
       continuation: undefined, registry: { get: () => undefined }, store, chat: wholeChat(store, threadId), opts, text: prompt, userMessage, task, bot, threadId, skipTranscript, commsDepth: 0, modelContextWindow: 200_000,
       taskPacketForWrite: (id: string) => packets.get(id) ?? null, persistTaskPacket: (packet: Parameters<typeof recordTaskCompletion>[0]) => (packets.set(threadId, packet), packet),
       isRecoveringPacket, recordTaskInstruction, seedTaskResumePacket, lastUserInstruction, unsettledRequest, unsettledLines, alongside: () => [], routines: undefined, instance, instanceId, isStatusTurn, taskRecordBlock: turns.taskRecordBlock,
@@ -258,15 +259,15 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
       text: prompt, userMessage, activeMessages, skipTranscript, refused: [], transcript: prepared.transcript, prepared,
       finishedNotice: "", compactedThisTurn: false, latestCompactionId: null, sessionPrompt: undefined, nativeAt: null, ownChat: false, chatLost: false, shortened: undefined, memoryShareOf: () => undefined,
       currentTurnEpoch: () => 1, epoch: 1, lane: false, beside: false, turnKey: bot.id, claimMark: queueMark(), isSendCancelled: () => false,
-      clearUnattended: () => {}, resumePaneWakes: () => {}, ownerChats: () => [], myRoomBotTurns: { workerAsk: () => undefined },
+      clearUnattended: () => {}, resumePaneWakes: () => {}, ownerChats: () => [], mayUseTool, role: "readOnly", taskOnly: false, privateHelper: false, guestRoster: undefined, myRoomBotTurns: { workerAsk: () => undefined },
       crossChatPause: { orderOf: () => undefined, pauseFor: () => null, noteFor: () => null, noteTurnDispatched: () => {} },
       registration: undefined, rewound: false, recovering: rec.recovering, unsettled: rec.unsettled, recoveryLatestUserText: rec.recoveryLatestUserText,
       continuation: undefined, registry: { get: () => undefined, accountSnapshot: () => undefined }, opts, GROUP_REPLY_LINE, cfg: {}, reactions: {}, guestSessions: ref.sessions, joinedRoomThreads: new Set([threadId]), searchedSessions: ref.searched, joinedMaySearch: () => false, threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, modelContextWindow: 200_000, closes: { notes: () => [] },
       taskRecord: rec.taskRecord ?? undefined, durableTaskRecordText: rec.durableTaskRecordText,
       watch: undefined, watchdog: { watch() {} }, providerReload: { started: () => instance }, aboutYouPrompt: () => "", roomTaskThreads: () => new Set([threadId]), notOwnerChats: () => new Set([threadId]), importPins: { forTurn: () => false }, privateWorkspace: false, opensHostFiles: () => false,
-      accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} }, limitWaits: { track() {} }, voiceRequests: new VoiceRequests(() => {}), voiceTurn, accountKey: () => undefined, runsOnGeminiKey: () => false, LIMIT_TRACK_DRIVERS: [], keyModelMoves: new Map(), selection: {}, userMessageId: userMessage.id, rootId: undefined,
+      accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} }, limitWaits: { track() {} }, waitClaim: undefined, voiceRequests: new VoiceRequests(() => {}), voiceTurn, accountKey: () => undefined, runsOnGeminiKey: () => false, LIMIT_TRACK_DRIVERS: [], keyModelMoves: new Map(), selection: {}, userMessageId: userMessage.id, rootId: undefined,
       paneNoteTurnThreads: new Set(), routineTurnThreads: new Set(),
-      holdNotes: undefined, finalPaneDelivery, fitRoom, ownTools: false, paneDeliveries: new PaneDeliveries(store),
+      holdNotes: undefined, finalPaneDelivery, fitRoom, replayItemTokens, askPrs: { closing: () => {} }, markDelivered: () => {}, ownTools: false, paneDeliveries: new PaneDeliveries(store),
       inlineNotes: planPaneDelivery(activeMessages, skipTranscript, store.taskByThread(bot.id, threadId)!, 200_000),
       persona: "You are Pete.", cwd: project, projectFolderPrompt: () => "", projectNotesPrompt: () => "",
       computerKind: undefined, integrations: {}, browserPrompt: () => "", coordinationPrompt: "", credentialPrompt: "", routinePrompt: "",
@@ -276,7 +277,7 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
       skillInstructions: "", packagePlaybooks: "", harnessPlaybookPrompt: () => "", pcGit: { hint: () => false }, joinedLessons: () => "", tagged: [],
       graceInputs: {}, summaryGrace: {}, summarySkipped: false, codexHistory: false, logSummaryWait: () => {},
       seed: {}, systemSeed: undefined, systemSeeds: { set: () => ({}) },
-      pendingInterruptThreads: { started: () => {} }, effort: undefined, leanStartup: false, webhook: false, reportTurn: false, session: undefined, isUnattended: () => false, turnCwdByThread: new Map(),
+      pendingInterruptThreads: { started: () => {} }, effort: undefined, leanStartup: false, appMaker: false, webhook: false, reportTurn: false, session: undefined, isUnattended: () => false, turnCwdByThread: new Map(),
       joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, readOnly: opts.readOnly === true,
     });
     expect(await recorder.until((e) => e.type === "turn.completed" && e.threadId === threadId)).toMatchObject({ ok: ended !== "refused" });

@@ -15,6 +15,7 @@ export type VoiceTurn = Omit<VoiceAnswer, "turnId" | "answerIds" | "answerHash" 
   /** Set for an engine without its own final mark: the turn this request started, once the engine named it. */
   turnId?: string;
   confirmed?: true;
+  moving?: true;
   /** The last step's own words in a joined text; null when they cannot be told apart. */
   final?: string | null;
   answered?: VoiceAnswer & { kind: string };
@@ -23,9 +24,9 @@ export type VoiceTurn = Omit<VoiceAnswer, "turnId" | "answerIds" | "answerHash" 
 // How Claude and Gemini name a turn that ended by itself.
 const GOOD_END = new Set(["end_turn", "completed", "SUCCESS"]);
 
-function direct(row: Message) {
+function direct(row: Message, questionId?: string) {
   return !row.from && !row.comm && !webhookWork(row) && !row.quick && !row.steered && !row.queued &&
-    !row.guest && !row.origin && !row.roomEcho && !row.takenHome && !row.roomReplyId && !row.turnLineId;
+    !row.guest && !row.origin && !row.roomEcho && !row.takenHome && !row.roomReplyId && (!row.turnLineId || row.turnLineId === questionId);
 }
 
 export function bindVoiceTurn(input: SendTurnInput, botId: string, row: Message, question: string, current: () => boolean) {
@@ -58,7 +59,7 @@ export function voiceAnswer(store: VoiceStore, event: Extract<RuntimeEvent, { ty
     if (isVoiceLine(row)) continue;
     if (row.role === "user" || row.kind === "note" || row.kind === "routine.run" || row.comm || row.from) return;
     if (!finals.has(row.id)) continue;
-    if (!direct(row) || row.kind !== "text" || row.role !== "bot" || row.stopped || row.call || row.replyToId ||
+    if (!direct(row, order.moving ? questionId : undefined) || row.kind !== "text" || row.role !== "bot" || row.stopped || row.call || row.replyToId ||
         row.replyTurnId !== event.turnId || row.replySource !== (codex ? "final_answer" : "answer") || row.text !== finals.get(row.id)) return;
     if (!row.summarized && !row.restated && row.text?.trim()) answerIds.push(row.id);
   }

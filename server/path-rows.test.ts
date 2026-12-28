@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { pathPlaces, placed, trackPlaces } from "../shared/path-rows.ts";
 import { deliveredReactionKeys, promptWithReactions } from "../shared/reactions.ts";
 import { closedAskNotes, settledAsk } from "./ask-user.ts";
 import { coldLoad, sentRow } from "./cold-thread.ts";
@@ -14,6 +15,16 @@ import { chatMemory, countSessionToolRounds } from "./turn-context.ts";
 
 const selection = () => ({ instanceId: "claude", model: "opus" });
 const NONE = new Set<string>();
+
+it("appends a different kind of row without walking all the earlier places", () => {
+  const rows = Array.from({ length: 1_000 }, () => true);
+  trackPlaces(rows);
+  const picked = pathPlaces(rows, (row) => row);
+  let reads = 0;
+  Object.defineProperty(picked, 0, { get: () => (reads++, 0) });
+  placed(rows, rows.push(false) - 1);
+  expect(reads).toBe(0);
+});
 
 type Row = Omit<Message, "id" | "at">;
 const summary = (coveredThroughId: string): Row => ({

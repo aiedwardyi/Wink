@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BotTrash } from "./bot-trash.ts";
-import { importTrashMarks, publishTrashMarks, restoreBot, trashBot, trashSyncAction, type TrashSyncHost } from "./bot-trash-sync.ts";
+import { finishRevive, importTrashMarks, publishTrashMarks, restoreBot, trashBot, trashSyncAction, type TrashSyncHost } from "./bot-trash-sync.ts";
 import { DATA_DIR } from "./config.ts";
 import {
   applySyncOperations, createSyncOperation, emptyProfileSyncState, loadProfileSyncSettings, ownOpSyncChanges, parseSyncOperationText,
@@ -130,6 +130,39 @@ describe("trash marks", () => {
     restoreBot(host, bot.id);
     expect(publishTrashMarks(host, folder)).toBe(0);
     expect(readSyncOperations(folder).operations).toEqual([]);
+  });
+
+  it("keeps the note until the chat has been rebuilt", async () => {
+    const { store, host, bot } = open();
+    const note = { botId: bot.id, syncId: "sync-atlas", threadIds: [bot.threadId], emptiedAt: clock };
+    store.trash.emptied.push(note);
+    let finish!: () => void;
+    const writing = new Promise<void>((resolve) => { finish = resolve; });
+    const done = finishRevive(host, ["sync-atlas"], () => writing);
+    expect(store.trash.emptied).toContain(note);
+    finish();
+    await done;
+    expect(store.trash.emptied).toEqual([]);
+  });
+
+  it("finishes a restore on the next import when the bot returned but its chat write failed", async () => {
+    const { host, store, bot } = open();
+    const restored = state(op({ recordedAt: clock, changes: { trashed: false } }));
+    const note = { botId: bot.id, syncId: "sync-atlas", threadIds: [bot.threadId], emptiedAt: clock - 1 };
+    store.trash.emptied.push(note);
+    await expect(finishRevive(host, ["sync-atlas"], async () => { throw new Error("failed write"); })).rejects.toThrow("failed write");
+    const rebuild = vi.fn(async () => {});
+    await finishRevive(host, importTrashMarks(host, restored).revive, rebuild);
+    expect(rebuild).toHaveBeenCalledWith(bot.id);
+    expect(store.trash.emptied).toEqual([]);
+  });
+
+  it("keeps a restore pending while chat sync is unavailable", async () => {
+    const { host, store, bot } = open();
+    const note = { botId: bot.id, syncId: "sync-atlas", threadIds: [bot.threadId], emptiedAt: clock };
+    store.trash.emptied.push(note);
+    await finishRevive(host, ["sync-atlas"], () => undefined);
+    expect(store.trash.emptied).toEqual([note]);
   });
 
   it("still sends a Delete the 30-day timer emptied before it went out", () => {

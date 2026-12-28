@@ -14,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { markPage, type WebReadResult } from "../../shared/web-read.ts";
+import { listedTool } from "../tool-access.ts";
 import { generateImageRequestSchema } from "../generate-image.ts";
 import { CATALOG_ONLY } from "../testing/agents-tools.ts";
 import { spawnTestNode as spawn } from "../testing/harness-auth.ts";
@@ -538,8 +539,7 @@ describe("agents-proxy MCP surface", () => {
   it("asks the user through the harness and returns at once without waiting", async () => {
     const list = await rpc("tools/list");
     const tool = list.result.tools.find((t: { name: string }) => t.name === "ask_user");
-    expect(tool.description).toContain("It does not pause you");
-    expect(tool.description).toContain("including yes/no and permission questions");
+    expect(tool.description).toBe("Ask for a needed decision, preference, fact or sign-off. Skip optional offers. It does not pause you. Continue independent work and end if blocked. Answers arrive in chat and may quote the question with Re:. Give choices for quick picks including yes/no and permission questions. Omit choices for open questions. Open cards persist. Repeat the exact question only to replace its card.");
     expect(tool.inputSchema.required).toEqual(["question"]);
     const res = await callTool("ask_user", { question: " Ship to prod or staging? ", choices: ["Prod", 3, "Staging"] });
     expect(res.result.isError).toBe(false);
@@ -550,6 +550,23 @@ describe("agents-proxy MCP surface", () => {
       question: "Ship to prod or staging?",
       choices: ["Prod", 3, "Staging"],
     });
+  });
+
+  it("sends a forecast only when asking, and a report only when closing", async () => {
+    const list = await rpc("tools/list");
+    const tool = list.result.tools.find((t: { name: string }) => t.name === "ask_user");
+    expect(tool.inputSchema.properties.expect.description.split(/\s+/).length).toBeLessThan(25);
+    expect(tool.inputSchema.properties.asExpected).toMatchObject({ type: "boolean" });
+    const body = { question: "Which look?", expect: "It fits", came: "It was clipped", asExpected: false };
+    await callTool("ask_user", body);
+    expect(lastAskUserBody).toMatchObject({ expect: "It fits" });
+    expect(lastAskUserBody).not.toHaveProperty("came");
+    expect(lastAskUserBody).not.toHaveProperty("asExpected");
+    await callTool("ask_user", { ...body, close: true });
+    expect(lastAskUserBody).toMatchObject({ came: "It was clipped", asExpected: false });
+    expect(lastAskUserBody).not.toHaveProperty("expect");
+    await callTool("ask_user", { question: body.question, close: true, asExpected: true });
+    expect(lastAskUserBody).not.toHaveProperty("asExpected");
   });
 
   it("forwards a question close through the same tool without asking again", async () => {
@@ -735,16 +752,16 @@ describe("agents-proxy MCP surface", () => {
       blockers: [],
       artifacts: [{ ref: "brief.md", label: "Weekly brief" }],
     });
-    expect(res.result.content[0].text).toContain("Next action: Verify citations");
+    expect(res.result.content[0].text).toBe("Task record saved.");
   });
 
   it("appends the server's clip notice to the saved result", async () => {
     taskStateNotice = "Clipped to fit: completed_note (354 > 300).";
     const res = await callTool("update_task_state", { next_action: "Verify citations" });
     taskStateNotice = undefined;
-    expect(res.result.content[0].text).toBe("Task record saved. Next action: Verify citations\nClipped to fit: completed_note (354 > 300).");
+    expect(res.result.content[0].text).toBe("Task record saved.\nClipped to fit: completed_note (354 > 300).");
     const clean = await callTool("update_task_state", { next_action: "Verify citations" });
-    expect(clean.result.content[0].text).toBe("Task record saved. Next action: Verify citations");
+    expect(clean.result.content[0].text).toBe("Task record saved.");
   });
 
   it("forwards an explicit wake pause without claiming the current turn ended", async () => {
@@ -761,7 +778,7 @@ describe("agents-proxy MCP surface", () => {
     const res = await callTool("update_task_state", { next_action: "Verify citations" });
     botWakesPaused = false;
     expect(res.result.isError).toBe(false);
-    expect(res.result.content[0].text).toContain("Next action: Verify citations");
+    expect(res.result.content[0].text).toBe("Task record saved.");
     expect(res.result.content[0].text).not.toContain("End this turn");
   });
 
@@ -1205,10 +1222,16 @@ describe("agents-proxy MCP surface", () => {
     expect(lastDelegationUrl).toContain("wait_ms=0");
     expect(lastDelegationUrl).toContain("fromBotId=bot-asker");
 
+    delegationStatusResponse = { status: "running", toBotName: "Helper" };
+    const running = await callTool("check_delegation", { task_id: "task-abc123" });
+    expect(running.result.content[0].text).toContain("running with @Helper");
+    expect(running.result.content[0].text).toContain("Wink saves the reply");
+    expect(running.result.content[0].text).not.toMatch(/check again/i);
     delegationStatusResponse = { status: "queued", toBotName: "Helper" };
     const waiting = await callTool("wait_delegation", { task_id: "task-abc123", timeout_seconds: 45 });
     expect(waiting.result.content[0].text).toContain("still queued");
     expect(waiting.result.content[0].text).toContain("after 45s");
+    expect(waiting.result.content[0].text).not.toMatch(/check again/i);
     expect(lastDelegationUrl).toContain("wait_ms=45000");
 
     delegationStatusResponse = { status: "queued", toBotName: "Helper", sameTurn: true };
@@ -1234,6 +1257,7 @@ describe("agents-proxy MCP surface", () => {
     const tool = (await rpc("tools/list")).result.tools.find((t: { name: string }) => t.name === "pc_load");
     expect(tool.inputSchema).toEqual({ type: "object", properties: {} });
     expect(tool.description).toContain("before a fan-out or heavy run");
+    expect(tool.description).toContain("the hosts where you may start helpers");
     const res = await callTool("pc_load", {});
     expect(res.result.isError).toBe(false);
     expect(res.result.content[0].text).toBe("- Home (this PC): CPU 12%, memory 31% (9.8 of 31.9 GB), sampled 4s ago");
@@ -1273,7 +1297,7 @@ describe("agents-proxy MCP surface", () => {
       "- r2 | Brief r2 | once 2026-09-01T04:00:00.000Z | paused | none",
     ].join("\n"));
     const one = await callTool("list_routines", { routine_id: "r2" });
-    expect(one.result.content[0].text).toBe(`Routine r2 (current time: 2026-08-28T10:30:00.000Z; timezone: Asia/Kolkata):\n${JSON.stringify(routine("r2", { enabled: false, nextRunAt: null, schedule: { type: "once", at: "2026-09-01T04:00:00.000Z" } }), null, 2)}`);
+    expect(one.result.content[0].text).toBe(`Routine r2 (current time: 2026-08-28T10:30:00.000Z; timezone: Asia/Kolkata):\n${JSON.stringify(routine("r2", { enabled: false, nextRunAt: null, schedule: { type: "once", at: "2026-09-01T04:00:00.000Z" } }))}`);
     const missing = await callTool("list_routines", { routine_id: "nope" });
     expect(missing.result.isError).toBe(true);
     const tools = await rpc("tools/list");
@@ -1289,7 +1313,10 @@ describe("agents-proxy MCP surface", () => {
     expect(set.result.isError).toBeFalsy();
     expect(set.result.content[0].text).toContain("wake-1");
     expect(set.result.content[0].text).toContain("03:45");
-    expect(lastWakeBody).toEqual({ fromBotId: "bot-asker", fromThreadId: "thread-asker-routine", at: "2026-11-14T03:45:00+09:00", note: "resume the deploy check" });
+    expect(lastWakeBody).toEqual({ fromBotId: "bot-asker", fromThreadId: "thread-asker-routine", at: "2026-11-14T03:45:00+09:00", note: "resume the deploy check", requestId: expect.any(String) });
+    const first = lastWakeBody.requestId;
+    await callTool("wake_me", { at: lastWakeBody.at, note: lastWakeBody.note });
+    expect(lastWakeBody.requestId).not.toBe(first);
     expect(lastRoutineRequestBody).toBeNull();
     const refused = await callTool("wake_me", { at: "refuse", note: "x" });
     expect(refused.result.isError).toBe(true);
@@ -1607,7 +1634,7 @@ describe("agents-proxy read-only room turn", () => {
     const { list } = await probeWithIdentity(identity);
     expect(list.result.tools.map((t: { name: string }) => t.name).sort()).toEqual([
       "board_search", "check_delegation", "list_bots", "list_routines", "no_reply_needed", "react", "usage_status", "wait_delegation", "web_read",
-    ]);
+    ].filter(name => listedTool("readOnly", name, true)));
   });
 
   it("refuses to read PC load in a guest's read-only turn", async () => {

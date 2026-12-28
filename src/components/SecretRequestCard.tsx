@@ -208,9 +208,10 @@ export function SecretRequestCard({
           {open && (
             <button
               onClick={dismiss}
+              disabled={saving}
               aria-label={t("secret.notNow")}
               title={t("secret.notNow")}
-              className="rounded-md p-1 text-ink-secondary hover:bg-control hover:text-ink"
+              className="rounded-md p-1 text-ink-secondary hover:bg-control hover:text-ink disabled:opacity-50"
             >
               <X size={15} />
             </button>

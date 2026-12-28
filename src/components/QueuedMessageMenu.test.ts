@@ -20,6 +20,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 class FakeEventSource {
   static last: FakeEventSource;
+  onopen: (() => void) | null = null;
   onmessage: ((event: { data: string; lastEventId: string }) => void) | null = null;
   close = vi.fn();
   constructor() { FakeEventSource.last = this; }
@@ -89,6 +90,7 @@ async function mount(room = false, steering = true, coarse = false, locale = "en
   const root = createRoot(host);
   await act(async () => root.render(createElement(I18nProvider, null, createElement(StoreProvider, null, createElement(View)))));
   unmount = async () => { await act(async () => root.unmount()); host.remove(); };
+  await act(async () => FakeEventSource.last.onopen!());
   await act(async () => FakeEventSource.last.onmessage!({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "q:1" }), lastEventId: "q:1" }));
   await vi.waitFor(async () => {
     await act(async () => {});

@@ -921,10 +921,12 @@ test("background: an offline background download stays quiet and retries", async
   backgroundFeed(h, "2.0.0");
   h.updater.downloadUpdate = () => Promise.reject(new Error("net::ERR_INTERNET_DISCONNECTED"));
 
-  await h.coordinator.check();
+  await h.coordinator.check(true);
   await h.coordinator.download(true);
 
   assert.deepEqual(errorStates(h.states), []);
-  assert.equal(h.getState().status, "idle");
+  assert.equal(h.getState().status, "available");
+  assert.equal(h.getState().version, "2.0.0");
+  assert.equal(h.getState().background, true);
   assert.deepEqual(retries, [60_000]);
 });

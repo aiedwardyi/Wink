@@ -5,6 +5,45 @@ import { describe, expect, it, vi } from "vitest";
 const source = readFileSync(new URL("../public/sw.js", import.meta.url), "utf8");
 const ORIGIN = "https://home.tail1234.ts.net";
 
+it("a second ring that was answered during the photo load is silent", async () => {
+  const self = { location: new URL(ORIGIN), addEventListener() {} };
+  let answered = false;
+  const cache = { match: async (path: string) => path === "/call/two" && answered ? new Response() : undefined };
+  const caches = { open: async () => cache, match: cache.match };
+  let finish!: (response: Response) => void;
+  const photo = new Promise<Response>(resolve => { finish = resolve; });
+  const fetch = vi.fn(() => photo);
+  const alert = new Function("self", "caches", "fetch", source + "\nreturn alertOptions")(self, caches, fetch);
+  const pending = alert({ call: "two", icon: "/api/attachments/bot.webp" });
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  answered = true;
+  finish(new Response("", { status: 404 }));
+  const result = await pending;
+  expect(result.silent).toBe(true);
+  expect(result.actions).toBeUndefined();
+  expect(result.vibrate).toBeUndefined();
+});
+
+it("hands Android a local PNG for a closed relay call even when the PC cannot serve the WebP again", async () => {
+  const origin = "https://abcdefghijklmnop.wink.example";
+  const url = "/api/attachments/b1.webp";
+  const saved = new Response(new Uint8Array([12]), { headers: { "Content-Type": "image/webp" } });
+  const cache = { match: async (key: string) => key === origin + url ? saved : undefined };
+  const caches = { open: async () => cache, match: cache.match };
+  const bitmap = { width: 90, height: 90, close: vi.fn() };
+  const drawImage = vi.fn();
+  const context = { beginPath() {}, arc() {}, clip() {}, drawImage };
+  class Canvas {
+    getContext() { return context; }
+    async convertToBlob() { return new Blob([new Uint8Array([42])], { type: "image/png" }); }
+  }
+  const self = { location: new URL(origin), addEventListener() {} };
+  const alert = new Function("self", "caches", "fetch", "createImageBitmap", "OffscreenCanvas", source + "\nreturn alertOptions")(self, caches, vi.fn(), async () => bitmap, Canvas);
+  const options = await alert({ call: "one", icon: url });
+  expect(options.icon).toBe("data:image/png;base64,Kg==");
+  expect(drawImage).toHaveBeenCalledOnce();
+});
+
 const page = (build: string) =>
   `<html><head><script type="module" crossorigin src="/assets/index-${build}.js"></script><link rel="stylesheet" crossorigin href="/assets/index-${build}.css"></head></html>`;
 
@@ -170,9 +209,11 @@ describe("service worker and a guest's page", () => {
     await sw.navigate("/").settled();
     const kept = await sw.shell();
     expect(kept).toContain("/");
-    const open = sw.navigate("/guest");
-    expect(open.response).toBeUndefined();
-    await open.settled();
+    for (const path of ["/guest", "/guest.html"]) {
+      const open = sw.navigate(path);
+      expect(open.response).toBeUndefined();
+      await open.settled();
+    }
     expect(await sw.shell()).toEqual(kept);
   });
 });

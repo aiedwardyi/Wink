@@ -303,6 +303,33 @@ it.each([["codex", "codex", "Codex"], ["grok", "grokAgent", "Grok"], ["gemini", 
   expect(host.querySelector(`[data-connection-account="${id}"]`)?.textContent).toContain("Studio");
 });
 
+it.each([["Cancel", true], ["Escape", true], ["Cancel", false]] as const)("says nothing about a refusal that comes after %s (new words: %s)", async (way, retyped) => {
+  board.engines[0]!.accounts[0]!.nickname = "Fern";
+  await mount();
+  const edit = () => click(row()!.querySelector<HTMLElement>("[data-edit-name]"));
+  const field = () => host.querySelector<HTMLInputElement>("[data-account-name-editor] input")!;
+  await edit();
+  await input("a".repeat(25));
+  let refuse!: () => void;
+  reply = () => new Promise((resolve) => { refuse = () => resolve(Response.json({ code: "too-long" }, { status: 400 })); });
+  await click(button("Save"));
+  if (way === "Escape") await act(async () => field().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  else await click(button(way, host.querySelector("[data-account-name-editor]")));
+  if (retyped) {
+    await edit();
+    await input("Moss");
+  }
+  await act(async () => refuse());
+  await settle();
+  if (!retyped) await edit();
+  expect(field().value).toBe(retyped ? "Moss" : "Fern");
+  expect(field().getAttribute("aria-invalid")).toBe("false");
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  reply = async () => Response.json({ code: "taken" }, { status: 400 });
+  await click(button("Save"));
+  expect(host.querySelector('[role="alert"]')?.textContent, "the next refusal is said again").toBeTruthy();
+});
+
 it("holds update reload while a name save is pending", async () => {
   const { reloadHeld } = await import("@/lib/reload-hold");
   await mount();

@@ -1,4 +1,4 @@
-import { VISITOR_DOOR, type VisitorError, type VisitorFile, type VisitorFrame, type VisitorJoined, type VisitorLine, type VisitorLook } from "../../shared/visitors";
+import { VISITOR_DOOR, type VisitorError, type VisitorFile, type VisitorFrame, type VisitorJoined, type VisitorLine, type VisitorLineMarks, type VisitorLook, type VisitorMedia, type VisitorMediaKind } from "../../shared/visitors";
 import type { GuestLink } from "./seat";
 
 /** Why there is no answer yet: too many ask, this phone has no net, or the PC behind the link is silent. Each passes by itself. */
@@ -66,25 +66,17 @@ function refusal(status: number, body: unknown): DoorError {
   return new DoorError(status === 429 ? "busy" : status === 413 ? "too-big" : "away");
 }
 
-async function ask(path: string, init: RequestInit = {}, ms = ANSWER_MS): Promise<Response> {
+async function ask<T>(path: string, init: RequestInit, read: (answer: Response) => Promise<T> = (answer) => answer.json(), ms = ANSWER_MS): Promise<T> {
   const late = new AbortController();
   const timer = setTimeout(() => late.abort(), ms);
   try {
     const answer = await fetch(VISITOR_DOOR + path, { ...init, cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer", signal: late.signal });
     if (!answer.ok) throw refusal(answer.status, await answer.json().catch(() => null));
-    return answer;
+    return await read(answer);
   } catch (error) {
     throw error instanceof DoorError ? error : silence();
   } finally {
     clearTimeout(timer);
-  }
-}
-
-async function body<T>(answer: Response): Promise<T> {
-  try {
-    return await answer.json() as T;
-  } catch {
-    throw silence();
   }
 }
 
@@ -94,8 +86,8 @@ const post = (fields: object, key?: string): RequestInit => ({
   body: JSON.stringify(fields),
 });
 
-export const look = async (link: GuestLink) => body<VisitorLook>(await ask("look", post(link)));
-export const join = async (link: GuestLink, name: string, joinId: string) => body<VisitorJoined>(await ask("join", post({ ...link, name, joinId })));
+export const look = (link: GuestLink) => ask<VisitorLook>("look", post(link));
+export const join = (link: GuestLink, name: string, joinId: string) => ask<VisitorJoined>("join", post({ ...link, name, joinId }));
 
 /** One guest's way through the door. */
 export class Door {
@@ -109,8 +101,8 @@ export class Door {
   }
 
   /** Reads frames until the stream ends. `beat` hears every byte, also the comment lines that only say "still here". */
-  async stream(after: number | undefined, signal: AbortSignal, beat: () => void, take: (frame: VisitorFrame) => void): Promise<void> {
-    const answer = await fetch(`${VISITOR_DOOR}stream${after === undefined ? "" : `?after=${after}`}`, { headers: this.headers, cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer", signal });
+  async stream(after: number | undefined, signal: AbortSignal, beat: () => void, take: (frame: VisitorFrame) => void, first = 0): Promise<void> {
+    const answer = await fetch(`${VISITOR_DOOR}stream?marks=${first}${after === undefined ? "" : `&after=${after}`}`, { headers: this.headers, cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer", signal });
     if (!answer.ok) throw refusal(answer.status, await answer.json().catch(() => null));
     if (!answer.body || !answer.headers.get("content-type")?.startsWith("text/event-stream")) throw new DoorError("away");
     const reader = answer.body.getReader();
@@ -128,11 +120,25 @@ export class Door {
   }
 
   async older(before: number) {
-    return body<{ lines: VisitorLine[]; more: boolean }>(await ask(`lines?before=${before}`, { headers: this.headers }));
+    return ask<{ lines: VisitorLine[]; more: boolean; marks?: VisitorLineMarks[] }>(`lines?before=${before}`, { headers: this.headers });
+  }
+
+  media(kind: VisitorMediaKind, before?: number) {
+    return ask<VisitorMedia>(`media?kind=${kind}${before ? "&before=" + before : ""}`, { headers: this.headers });
+  }
+
+  async page(id: string) {
+    const { url } = await ask<{ url: string }>(`files/${encodeURIComponent(id)}/page`, { method: "POST", headers: this.headers });
+    if (!url.startsWith(VISITOR_DOOR) || !/^page\/[A-Za-z0-9_-]{43}\/$/.test(url.slice(VISITOR_DOOR.length))) throw new DoorError("bad request");
+    return url;
   }
 
   async send(line: { sendId: string; text: string; fileIds?: string[] }) {
-    return (await body<{ line: VisitorLine }>(await ask("send", post(line, this.key)))).line;
+    return (await ask<{ line: VisitorLine }>("send", post(line, this.key))).line;
+  }
+
+  async react(mark: { lineId: string; emoji: string; on: boolean }): Promise<void> {
+    await ask("react", post(mark, this.key));
   }
 
   /** XMLHttpRequest, because fetch does not tell how much of an upload is out. */
@@ -169,11 +175,11 @@ export class Door {
   }
 
   async picture(path: string): Promise<Blob> {
-    return (await ask(path, { headers: this.headers }, 60_000)).blob();
+    return ask(path, { headers: this.headers }, (answer) => answer.blob(), 60_000);
   }
 
-  async open(fileId: string): Promise<string> {
-    const { url } = await body<{ url: string }>(await ask(`files/${encodeURIComponent(fileId)}/open`, { method: "POST", headers: this.headers }));
+  async open(fileId: string, how: "open" | "play" = "open"): Promise<string> {
+    const { url } = await ask<{ url: string }>(`files/${encodeURIComponent(fileId)}/${how}`, { method: "POST", headers: this.headers });
     const target = new URL(url, location.href);
     if (target.origin !== location.origin) throw new DoorError("bad request");
     return target.href;

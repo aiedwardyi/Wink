@@ -73,6 +73,42 @@ describe("the plan", () => {
   });
   afterEach(() => removeTestData(home));
 
+  it("asks about a Forum use only inside an existing look and leaves the note answer alone", async () => {
+    const replies: string[] = [];
+    const prompts: string[] = [];
+    const date = "2026-11-25";
+    const plan = await night("2026-11-26", {
+      since: () => at(date),
+      forum: (day) => day === date ? { prompt: "Check the Forum use.", read: (output) => { replies.push(output); } } : undefined,
+      generate: async (prompt) => {
+        prompts.push(prompt);
+        return JSON.stringify({ ...JSON.parse(answer(prompt)), votes: [[1, 1, 1, 2]] });
+      },
+    });
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain("Check the Forum use.");
+    expect(replies).toHaveLength(1);
+    expect(plan).toEqual({ rest: [], back: [] });
+    expect(readFileSync(file(), "utf8")).not.toContain("votes");
+  });
+
+  it("retires yesterday's unused Forum cases when only the note prompt fits", async () => {
+    const reviewed: string[] = [];
+    const prompts: string[] = [];
+    await night("2026-11-26", {
+      since: () => at("2026-11-25"),
+      fits: (n) => n < 100_000,
+      forum: () => ({ prompt: "extra".repeat(100_000), read: () => { throw new Error("no room"); } }),
+      forumReviewed: (date) => { reviewed.push(date); },
+      generate: async (prompt) => {
+        prompts.push(prompt);
+        return answer(prompt);
+      },
+    });
+    expect(prompts).toHaveLength(1);
+    expect(reviewed).toEqual(["2026-11-25"]);
+  });
+
   it("rests only small things no day used, and never a personal, heavy, never or read-this line", async () => {
     uses = { "2026-11-17": ["PDF"] };
     const plan = await night("2026-11-26");

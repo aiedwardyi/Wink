@@ -74,6 +74,8 @@ it.each([
   ["the link goes through Wink's service", "aaaaaaaaaaaaaaaa.app.getwink.dev", refused],
 ])("keeps the connecting screen while %s", async (_case, hostname, answer) => {
   await openAt(hostname, answer);
-  expect(host.textContent).toContain("Connecting to the bot server");
+  expect(host.textContent).toContain("Connecting to Wink server");
+  expect(host.querySelector('main svg[aria-label="Wink"]')).not.toBeNull();
+  expect(host.textContent).not.toContain("pnpm");
   expect(host.textContent).not.toContain(SCREEN);
 });

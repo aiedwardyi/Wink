@@ -1,10 +1,9 @@
-import { isShownMessage } from "./shown-message";
+import { isReply, isShownMessage, readBoundary, type CountedMessage } from "./shown-message";
 import { isWakeCard } from "../../shared/routine-run";
-import { isVoiceLine, type CallTag } from "../../shared/live-call";
 import { listedGroups } from "./sidebar-order";
-import type { Message } from "../state/store-types";
+import type { Bot, Group, Message } from "../state/store-types";
 
-type CountedRoom = { dm?: boolean; unread?: boolean; hosted?: { roomId: string }; readAt?: number; messages?: ReadonlyArray<Message> };
+type CountedRoom = Partial<Pick<Group, "dm" | "unread" | "readAt" | "hasMore" | "earlierReplies">> & { hosted?: { roomId: string }; messages?: ReadonlyArray<Message> };
 type CountedJoinedRoom = { roomId: string; unread?: number };
 
 export function unreadConversationCount(
@@ -34,13 +33,6 @@ export function collapsedUnreadCount(
   );
 }
 
-type CountedMessage = { role?: string; kind?: string; summarized?: boolean; at?: number; call?: CallTag; author?: { kind: string } };
-
-const isReply = (message: CountedMessage) => (message.role === "bot" || message.author?.kind === "person") && message.kind === "text" && !isVoiceLine(message) && isShownMessage(message);
-const readBoundary = (message: CountedMessage, readAt?: number) => readAt === undefined
-  ? message.role === "user" && message.author?.kind !== "person"
-  : (message.at ?? Infinity) <= readAt;
-
 /** Older snapshots can claim an unread solely for a hidden wake. Keep other unread reasons intact. */
 export function groupUnreadCount(group: CountedRoom): number {
   if (!group.unread) return 0;
@@ -49,12 +41,14 @@ export function groupUnreadCount(group: CountedRoom): number {
   let shown = false;
   let own = false;
   let replies = 0;
-  for (let i = messages.length - 1; i >= 0; i--) {
+  const earlier = group.earlierReplies;
+  const start = group.hasMore && earlier?.count && earlier.readAt === group.readAt ? messages.findIndex(row => row.id === earlier.before) : -1;
+  for (let i = messages.length - 1; i >= Math.max(0, start); i--) {
     const message = messages[i];
     if (readBoundary(message, group.readAt)) {
-      if (group.readAt === undefined) break;
       // what stands above it was read, even when another PC's clock ran ahead
       own ||= readBoundary(message);
+      if (group.readAt === undefined) break;
       // A run can finish after the read marker while its card stays anywhere before it.
       if (message.kind !== "routine.run" || (message.routineRun?.finishedAt ?? 0) <= group.readAt) continue;
     } else if (!own && isReply(message)) replies += 1;
@@ -67,6 +61,10 @@ export function groupUnreadCount(group: CountedRoom): number {
     if (message.kind === "activity" && !message.comm && message.tool?.ok !== false && !message.tool?.name.startsWith("error:")) continue;
     shown = true;
   }
+  if (!own && earlier && start >= 0) {
+    replies += earlier.count;
+    shown = true;
+  }
   return wake && !shown ? 0 : Math.max(1, replies);
 }
 
@@ -75,24 +73,33 @@ export function unreadReplyCount(
   unread: boolean | undefined,
   readAt: number | undefined,
   messages: ReadonlyArray<CountedMessage>,
+  unreadFromId?: string,
+  { readThrough, earlierReplies: earlier }: Pick<Bot, "readThrough" | "earlierReplies"> = {},
 ): number {
   if (!unread) return 0;
-  let count = 0;
-  for (let i = messages.length - 1; i >= 0; i--) {
+  const marked = unreadFromId ? messages.findLastIndex(row => row.id === unreadFromId) : -1;
+  const page = marked < 0 && earlier?.readAt === readAt ? earlier : undefined;
+  const start = page?.count ? messages.findIndex(row => row.id === page.before) : marked;
+  const manual = marked >= 0 || (start >= 0 && unreadFromId && page?.unreadFromId === unreadFromId);
+  // Older records have only a time. A later send from a slow PC cannot move your first read line.
+  const first = !manual && !page && readThrough === undefined && readAt !== undefined ? messages.find(row => readBoundary(row) && readBoundary(row, readAt)) : undefined;
+  let count = page && start >= 0 ? page.count : 0;
+  for (let i = messages.length - 1; i >= Math.max(0, start); i--) {
     const message = messages[i];
-    if (readBoundary(message, readAt)) break;
+    if (!manual) {
+      if (readThrough && message.id === readThrough) break;
+      if ((readAt === undefined || message === first) && readBoundary(message)) break;
+      if (readAt !== undefined && readBoundary(message, readAt)) continue;
+    }
     if (isReply(message)) count += 1;
   }
   return Math.max(1, count);
 }
 
-/** Just before the last reply, so Mark as Unread counts 1. */
-export function markUnreadReadAt(messages: ReadonlyArray<CountedMessage>): number | undefined {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const at = messages[i].at;
-    if (isReply(messages[i]) && at !== undefined) return at - 1;
-  }
-  return undefined;
+/** Replies can share a millisecond or arrive out of order. Older windows still use readAt. */
+export function markUnreadPatch(messages: ReadonlyArray<CountedMessage>) {
+  const last = messages.findLast(row => row.at !== undefined && isReply(row));
+  return { unread: true as const, ...(last?.at !== undefined && { readAt: last.at - 1, unreadFromId: last.id }) };
 }
 
 export function formatCollapsedUnreadBadge(count: number): string | null {

@@ -2,7 +2,7 @@ import { request, type IncomingMessage, type ServerResponse } from "node:http";
 
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { createLivePages, type LivePagesHost } from "./live-pages.ts";
+import { createLivePages, LOCAL_PAGE_ROUTE, type LivePagesHost } from "./live-pages.ts";
 import type { PageRoute } from "./page-serve.ts";
 import type { Message } from "./store.ts";
 
@@ -61,6 +61,24 @@ const tap = async (on: ReturnType<typeof pages>, href: string, id?: string): Pro
   const said = await reply((res) => on.tap(res, "/api/threads/t1/local-page", "t1", { row: "m1", href }, id ? { from: "phone", id } : { from: "app" }, ""));
   return JSON.parse(said.trim().split("\n").pop()!).url;
 };
+it("opens a joined group's site only for the owner's seat and the exact posted link", async () => {
+  const path = "/api/threads/joined%3Ar1/local-page";
+  expect(LOCAL_PAGE_ROUTE.test(path)).toBe(true);
+  const line: Message = { id: "line", role: "bot", kind: "text", at: 1, text: BOARD };
+  const studio = pages({
+    room: (room, row, peer) => room === "r1" && row === line.id && peer === "desk" ? { line, writer: null } : undefined,
+  });
+  const desk = pages({
+    room: (room, row) => room === "r1" && row === line.id ? { line, writer: "studio" } : undefined,
+    asker: () => async url => reply(res => studio.answer({ url } as IncomingMessage, res, () => true, "desk")),
+  });
+  const open = (href: string) => reply(res => desk.tap(res, path, "joined%3Ar1", { row: "line", href }, { from: "app" }, ""));
+  expect(await open(CHART)).toContain("not found");
+  expect(await open(BOARD)).toContain("studio.tail1234.ts.net");
+  const url = path + "?" + new URLSearchParams({ row: "line", href: BOARD });
+  expect(await reply(res => studio.answer({ url } as IncomingMessage, res, () => true, "other"))).toContain("not found");
+});
+
 /** Whether the address still lets its owner in. */
 const enters = (url: string) => new Promise<boolean>((resolve) => {
   const { host, port, hash } = new URL(url);

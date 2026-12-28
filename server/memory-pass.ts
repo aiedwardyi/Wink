@@ -8,13 +8,14 @@ import { askCard } from "./ask-user.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import type { ProviderInstance } from "./contracts.ts";
 import { exhaustedWindow, isAgyTextModel, usageLimitFromError } from "./drivers/rate-limits.ts";
-import { isSignOut } from "./drivers/signout.ts";
+import { SignInRequired } from "./drivers/engine-errors.ts";
 import { deskNotes, newestOf, noteKey } from "./memory-desk.ts";
 import { rememberNoted, type NotedFile } from "./memory-noted.ts";
 import { createMainOrders, orderDue } from "./main-order.ts";
 import { MEMORY_SAVE_TOOL } from "./memory-save.ts";
+import { saveReport } from "./pick-results.ts";
 import { asking, cardAnswer, labeledOptions, offersOption, QUOTE_LABEL, replyTurns, validatePickBinding, withoutBlocks, type PickBinding, type ReplyPictures } from "./pick-sources.ts";
-import { applyPicks, cardOver, currentPicks, KEY_MAX, LABELED, onceAnswer, onHold, parseTimeline, PICKS_FILE, PICK_RECOMMENDATION, pickKey, pickKeysList, sameOption, TALK_CHOICE, type PickChange, type PickEntry, type Picture } from "./picks.ts";
+import { applyPicks, cardOver, currentPicks, KEY_MAX, LABELED, onceAnswer, onHold, parseTimeline, renderTimeline, PICKS_FILE, PICK_RECOMMENDATION, pickKey, pickKeysList, sameOption, TALK_CHOICE, type PickChange, type PickEntry, type Picture } from "./picks.ts";
 import { lessonNote } from "../shared/lesson-note.ts";
 import { loadProfileSyncSettings } from "./profile-sync.ts";
 import type { RateLimitsMap } from "./rate-limits-store.ts";
@@ -99,7 +100,7 @@ export type UserLine = Partial<ReplyPictures> & { text: string; id?: string; fil
 type HeldNote = Note & { quote?: string; beside?: string; again?: boolean };
 
 export interface MemoryPassDeps {
-  store: Pick<Store, "onChange" | "messagesFor" | "onActivePath" | "groupByThread" | "botByThread" | "appendMessage"> & Partial<Pick<Store, "bot" | "importingSync" | "activePathBack">>;
+  store: Pick<Store, "onChange" | "messagesFor" | "onActivePath" | "groupByThread" | "botByThread" | "appendMessage"> & Partial<Pick<Store, "bot" | "importingSync" | "activePathBack" | "rowsFrom" | "row">>;
   /** The selected account's one-shot call, if it can run. */
   generate(botId: string): NoteGenerator | null;
   /** The bot's Auto notes switch, read live. */
@@ -161,7 +162,7 @@ export function noteGenerator(
         const previous = usage.limits.get(id);
         usage.limits.set(id, { windows: [], observedAt: new Date().toISOString(), ...previous, noteLimit: { resetsAt: limit.resetsAt ?? Date.now() + BARE_LIMIT_MS } });
         usage.save();
-      } else if (id && !signal.aborted && error instanceof Error && (isSignOut(error.message) || UNAVAILABLE.test(error.message))) usage?.signedOut?.add(id);
+      } else if (id && !signal.aborted && helperUnavailable(error)) usage?.signedOut?.add(id);
       throw error;
     }
   };
@@ -990,7 +991,9 @@ export function pendingRows(messages: readonly Message[], ids: string[]): Map<st
   return found;
 }
 
-const UNAVAILABLE = /ENOENT|not logged in|log ?in|login|sign ?in|authenticat|api key/i;
+function helperUnavailable(error: unknown): boolean {
+  return error instanceof SignInRequired || (error instanceof Error && "code" in error && error.code === "ENOENT");
+}
 
 interface PassLog {
   botId: string;
@@ -1054,6 +1057,18 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
       return undefined;
     }
   };
+  function pickRows(thread: string, ids: string[]): Map<string, Message> {
+    if (!ids.length) return new Map();
+    if (ids.length === 1 && deps.store.row) {
+      const row = deps.store.row(thread, ids[0]!);
+      return row ? new Map([[row.id, row]]) : new Map();
+    }
+    const rows = deps.store.rowsFrom?.(thread, new Set(ids)) ?? deps.store.messagesFor(thread);
+    const messages = pendingRows(rows, ids);
+    const reports = [...messages.values()].flatMap(({ card }) => card?.came ? [card.came.messageId] : []);
+    for (const [id, row] of pendingRows(rows, reports)) messages.set(id, row);
+    return messages;
+  }
   const sourceThread = (key: string) => roomSource(key)?.[1] ?? key;
   const sourceBot = (key: string) => {
     const room = roomSource(key);
@@ -1266,7 +1281,13 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
     });
     // before MEMORY.md drops a replaced decision line, so a failed write never loses it; a retry lands each pick once
     const unsaved = new Set<PickChange>();
-    const landed = changes.length ? applyPicks(timeline, changes, unsaved) : null;
+    const ids = changes.flatMap((change) => {
+      if (change.kind !== "pick" || !change.binding || change.binding === "unbound") return [];
+      return [change.binding.questionId, change.binding.messageId];
+    });
+    const thread = sourceThread(threadId);
+    const messages = pickRows(thread, ids);
+    const landed = changes.length ? applyPicks(timeline, changes, unsaved, messages) : null;
     // a one-time yes is not saved, so no receipt names it
     const told = accepted.filter((note) => ![...unsaved].some((change) => landing.get(change) === note));
     if (landed) {
@@ -1504,7 +1525,7 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
       outcome = "helper-settled";
     } catch (error) {
       if (disposed || signal.aborted || !deps.enabled(botId)) return;
-      if (UNAVAILABLE.test(error instanceof Error ? error.message : String(error))) {
+      if (helperUnavailable(error)) {
         return warnOnce("engine CLI missing or signed out");
       }
       log({ botId, threadId, lines: lines.length, ms: now() - started, result: "error" });
@@ -1578,6 +1599,25 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
       const targets = group ? (group.memberIds ?? []).map((id) => deps.store.bot?.(id)).filter((bot) => bot !== undefined && bot !== null) : bot ? [bot] : [];
       return targets.filter((target) => deps.enabled(target.id)).map((target) => ({ botId: target.id, key: group ? roomKey(target.id, threadId) : threadId }));
     };
+    // A report can arrive on either side of the pass that files the answer, and on a card another PC sends back.
+    if (change.type === "message.patch" && change.message.card?.askUser && change.message.card.came) {
+      const { message, threadId } = change;
+      const { messageId, answerId } = change.message.card.came;
+      const source = pickRows(threadId, [messageId]).get(messageId);
+      for (const { botId } of targetsOf(threadId)) {
+        try {
+          const text = readMemoryTopic(botId, PICKS_FILE);
+          if (!text?.includes(message.id)) continue;
+          const notes = parseTimeline(text);
+          const pick = notes.entries.find((entry) => entry.thread === threadId && entry.questionId === message.id && entry.messageId === answerId);
+          if (!pick || !saveReport(pick, message, source)) continue;
+          writeFileAtomic(join(ensureWorkspace(botId), "memory", PICKS_FILE), renderTimeline(notes), { mode: 0o600 });
+          deps.onSaved?.(botId);
+        } catch (error) {
+          console.warn(`[memory-pass] ${PICKS_FILE} report failed (${error instanceof Error ? error.name : "error"})`);
+        }
+      }
+    }
     // a card the bot closed as answered in chat: its reply's pass may be over, so the next one files it under the card
     if (change.type === "message.patch" && change.message.card?.askUser && change.message.card.answeredBy && !deps.store.importingSync) {
       for (const { botId, key } of targetsOf(change.threadId)) {

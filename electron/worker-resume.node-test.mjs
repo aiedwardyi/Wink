@@ -105,6 +105,26 @@ for (const [engine, screen, input, mail] of [
   });
 }
 
+for (const waits of [true, false]) {
+  test(`a kept helper that ${waits ? "waits for" : "got"} its card is told as such after a restart`, async (t) => {
+    const f = fixture(t, [record("claude", { engine: "claude", waits })]);
+    const notes = [];
+    let now = Date.now();
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const host = createTerminalHost({ owner: () => ({ id: 7, send() {} }), paneRuns: f.runs, now: () => now, stallCheckMs: 1000, notePane: async (_mail, _scope, text) => notes.push(text) });
+    t.after(() => host.dispose());
+    const pty = { onData(fn) { this.data = fn; }, onExit() {}, onDetach() {}, detach() {}, write() {}, kill() {} };
+    const adopted = host.adoptPane(f.runs.left()[0], { start: now, cols: 120, rows: 30 }, { pty, replayed: Promise.resolve() }, {});
+    pty.data("I have read the header.\r\n");
+    await adopted;
+    now += 121_000;
+    t.mock.timers.tick(1000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(notes.length, 1);
+    assert.equal(notes[0].includes("It waits for its card"), waits);
+  });
+}
+
 test("claims survive a crash before spawn and cannot be consumed twice", (t) => {
   const row = record();
   const f = fixture(t, [row]);

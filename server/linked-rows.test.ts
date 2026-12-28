@@ -24,6 +24,40 @@ describe("linked file rows", () => {
   beforeEach(() => removeTestData(DATA_DIR));
   afterEach(() => vi.restoreAllMocks());
 
+  it("skips the text of unrelated messages on the first click", async () => {
+    const { linkedRows } = await rowsModule();
+    const { threadId, link } = chat();
+    const db = messageDatabase();
+    let checked = 0;
+    db.function("instr", { deterministic: true }, (text, part) => {
+      checked++;
+      return String(text).indexOf(String(part)) + 1;
+    });
+    expect([...linkedRows(new Store(selection))(threadId, picture)].map((row) => row.id)).toEqual([link.id]);
+    expect(checked).toBeLessThan(10);
+  });
+
+  it.each(["first", "append", "large"])("keeps a click off the server thread while an old file is being filled (%s)", async (change) => {
+    const { linkedRows } = await rowsModule();
+    const { threadId, link } = chat();
+    const db = messageDatabase();
+    db.exec("DELETE FROM lookup_rows; INSERT INTO lookup_rows_unfilled SELECT MAX(rowid) FROM messages");
+    const store = new Store(selection);
+    if (change === "large") store.patchMessage(threadId, link.id, { text: link.text + "x".repeat(4_000_000) });
+    const rows = linkedRows(store);
+    let checked = 0;
+    db.function("instr", { deterministic: true }, (text, part) => {
+      checked++;
+      return String(text).indexOf(String(part)) + 1;
+    });
+    const prepared = rows.prepare(threadId);
+    if (change === "append") store.appendMessage(threadId, { role: "bot", kind: "text", text: "after" });
+    checked = 0;
+    await prepared;
+    expect([...rows(threadId, picture)].map((row) => row.id)).toEqual([link.id]);
+    expect(checked).toBeLessThan(10);
+  });
+
   it("reads only the rows naming the file and leaves the chat unloaded", async () => {
     const { linkedRows } = await rowsModule();
     const { threadId, link } = chat();
@@ -144,12 +178,14 @@ describe("linked file rows", () => {
     expect([...linkedRows(store)(threadId, picture)].map((row) => Boolean(row.webhook))).toEqual([false, true, true]);
   });
 
-  it("uses the loaded thread when there is one", async () => {
+  it("skips unrelated rows in a loaded thread too", async () => {
     const { linkedRows } = await rowsModule();
     const { threadId, link } = chat();
     const store = new Store(selection);
     store.messagesFor(threadId);
+    const read = vi.spyOn(store, "messagesFor");
     expect([...linkedRows(store)(threadId, picture)].map((row) => row.id)).toContain(link.id);
+    expect(read).not.toHaveBeenCalled();
   });
 
   function linkedFileRoute(source: string): string {

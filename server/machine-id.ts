@@ -4,11 +4,11 @@ import { platform } from "node:os";
 import { Worker } from "node:worker_threads";
 
 const ASK = `const { parentPort, workerData } = require("node:worker_threads");
-parentPort.postMessage(require("node:child_process").execFileSync(...workerData, { encoding: "utf8", stdio: "pipe", timeout: 1_000, windowsHide: true }));`;
+require("node:child_process").execFile(...workerData, (error, stdout) => { if (error) throw error; parentPort.postMessage(stdout); }).stdin.end();`;
 
 /** Off this thread: starting a program alone can hold its thread for most of a second, also with execFile. */
-const answerOf = (file: string, args: string[]) => new Promise<string>((resolve, reject) => {
-  new Worker(ASK, { eval: true, workerData: [file, args] }).once("message", resolve).once("error", reject);
+export const answerOf = (file: string, args: string[], timeout = 1_000) => new Promise<string>((resolve, reject) => {
+  new Worker(ASK, { eval: true, workerData: [file, args, { encoding: "utf8", timeout, windowsHide: true }] }).once("message", resolve).once("error", reject);
 });
 
 export async function readOsMachineId(): Promise<string | undefined> {

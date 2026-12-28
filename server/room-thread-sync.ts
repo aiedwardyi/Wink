@@ -15,6 +15,7 @@ export interface RoomThreadsHost {
   botMap(): Record<string, string>;
   /** Mints one for a live bot that has none yet. */
   syncId(botId: string): string;
+  added?(): void;
   /** A peer's delete landed: the room may show another task, and its tombstone can go now. */
   deleted?(groupId: string): void;
 }
@@ -91,6 +92,7 @@ export function createRoomThreads(host: RoomThreadsHost) {
           if (!record) {
             record = { threadId, title: UNTITLED_TASK, createdAt: 0 };
             group.tasks = [...(group.tasks ?? []), record];
+            host.added?.();
           }
           if (metadata) {
             record.title = metadata.title;

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { z } from "zod";
 
 import { writeFileAtomic } from "./atomic.ts";
+import { steadyNow } from "../shared/steady-time.ts";
 import { parseJson } from "./schema.ts";
 
 // Its own file: profile-sync.json and the Google binding are read strictly by older builds.
@@ -40,7 +41,7 @@ export class PhoneVisits {
   private visits: PhoneVisit[] = [];
   private readonly written = new Map<string, number>();
 
-  constructor(dataDir: string, now: () => number = Date.now) {
+  constructor(dataDir: string, now: () => number = steadyNow) {
     this.dataDir = dataDir;
     this.now = now;
     try {

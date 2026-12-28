@@ -39,15 +39,14 @@ export interface UnlandedPr {
 
 type ReportRow = { kind?: string; text?: string; at?: number };
 
-const isReport = (message: ReportRow) => message.kind === "note" && message.at !== undefined && Boolean(message.text) && Boolean(parsePaneNote(message.text!).status);
+const isReport = (message: ReportRow) => message.kind === "note" && message.at !== undefined && typeof message.text === "string" && /(?:DONE|FAIL|BLOCKED) /.test(message.text) && Boolean(parsePaneNote(message.text).status);
 
 /** The rows reportedPrs reads, newest first: through the newest REPORTS_READ reports, so boot's worker can read them off the main thread. */
 export function* reportNotes<T extends ReportRow>(newestFirst: Iterable<T>): Generator<T> {
   let reports = 0;
   for (const message of newestFirst) {
-    if (reports >= REPORTS_READ) return;
     yield message;
-    if (isReport(message)) reports++;
+    if (isReport(message) && ++reports === REPORTS_READ) return;
   }
 }
 

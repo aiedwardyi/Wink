@@ -8,6 +8,9 @@ interface RoutineLimitStartOptions {
   userMessageId?: string;
   unattended?: boolean;
   webhook?: boolean;
+  forGuests?: boolean;
+  answersGuest?: boolean;
+  memberBegan?: boolean;
   keepGoingWake?: boolean;
   paneNoteWake?: boolean;
   automationSource?: RoutineRunTrigger;
@@ -94,7 +97,10 @@ export function createRoutineLimits(deps: RoutineLimitDeps) {
       }
       // Chat runs are sent as control-plane lines, so replay has only a truncated run card; resend the full line with the chat continuation text.
       let text = prompt;
-      if (!run.threadId) {
+      if (run.threadId && run.triggerSource === "webhook" && run.prompt) {
+        // A webhook has no chat replay. Carry only this run's original event to the next account.
+        text = `${run.prompt}\n\n${prompt}`;
+      } else if (!run.threadId) {
         const body = run.prompt ?? routines.routinePrompt(run.routineId);
         if (!body) {
           fail();
@@ -107,6 +113,8 @@ export function createRoutineLimits(deps: RoutineLimitDeps) {
       try {
         const started = await deps.startTurn(row.botId, text, {
           ...origin,
+          forGuests: run.forGuests || origin.forGuests,
+          answersGuest: run.answersGuest || origin.answersGuest,
           automationSource,
           webhook: run.webhook || origin.webhook || automationSource === "webhook" || undefined,
           threadId: row.threadId,

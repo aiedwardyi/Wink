@@ -1,14 +1,19 @@
 import { AlertTriangle, Check } from "lucide-react";
-import { useCallback, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 
 import { useStore } from "@/state/store";
 
 import { ErrorDetails } from "./ErrorDetails";
 
 export function AppErrorBanner() {
-  const { state, dispatch } = useStore(["error", "errorRaw", "notice"]);
+  const { state, dispatch } = useStore(["error", "errorNonce", "errorRaw", "notice"]);
   const holding = useRef({ over: false, open: false });
   const hold = useCallback(() => dispatch({ type: "holdError", held: holding.current.over || holding.current.open }), [dispatch]);
+  useLayoutEffect(() => {
+    if (!holding.current.open) return;
+    holding.current.open = false;
+    hold();
+  }, [state.errorNonce, hold]);
   // <details> toggle does not bubble, so the banner listens in the capture phase.
   const watch = useCallback((node: HTMLDivElement | null) => {
     if (!node) return;
@@ -41,7 +46,7 @@ export function AppErrorBanner() {
         {state.error ? <AlertTriangle size={15} className="mt-0.5 shrink-0 text-warning" /> : <Check size={15} className="mt-0.5 shrink-0 text-success" />}
         <div className="min-w-0 break-words">
           {text}
-          {state.error && <ErrorDetails raw={state.errorRaw} />}
+          {state.error && <ErrorDetails key={state.errorNonce} raw={state.errorRaw} />}
         </div>
       </div>
     </div>

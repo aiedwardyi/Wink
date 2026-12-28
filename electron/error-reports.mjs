@@ -9,6 +9,7 @@ const DAY = 86400000;
 const TTL = 7 * DAY;
 const MAX_BYTES = 200 * 1024;
 const REFRESH_MS = 5 * 60000;
+const steadyNow = () => Math.floor(performance.timeOrigin + performance.now());
 // A marker this fresh at boot means the OS ended Wink without session messages.
 const RESTART_WINDOW_MS = 3 * REFRESH_MS;
 // Matches close-guard.mjs: Windows has no event for a cancelled session end.
@@ -16,9 +17,14 @@ const SESSION_END_WAIT_MS = 30_000;
 
 function atomic(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temp = `${file}.${process.pid}.tmp`;
+  writeReportFile(file, JSON.stringify(value));
+}
+
+export function writeReportFile(file, text) {
+  const suffix = `.${randomBytes(16).toString("hex")}.tmp`;
+  const temp = Buffer.byteLength(path.basename(file) + suffix) > 255 ? path.join(path.dirname(file), suffix) : file + suffix;
   try {
-    fs.writeFileSync(temp, JSON.stringify(value), { mode: 0o600 });
+    fs.writeFileSync(temp, text, { mode: 0o600, flag: "wx", flush: true });
     fs.renameSync(temp, file);
   } finally {
     fs.rmSync(temp, { force: true });
@@ -46,7 +52,7 @@ export function crashReportsEnv(dsn) {
   return endpoint ? { WINK_CRASH_REPORTS: endpoint.origin, WINK_CRASH_PROJECT: endpoint.pathname.split("/")[2] } : {};
 }
 
-export function createErrorReports({ userData, dsn, build, platform, arch, chunks = new Set(), now = Date.now, uptime = process.uptime, bootTime = () => Date.now() - os.uptime() * 1000 }) {
+export function createErrorReports({ userData, dsn, build, platform, arch, chunks = new Set(), now = steadyNow, uptime = process.uptime, bootTime = () => Date.now() - os.uptime() * 1000 }) {
   const pref = path.join(userData, "error-report-consent.json");
   const queue = path.join(userData, "error-report-queue.json");
   // Opt-out purges reports, but must not reset the daily upload limit.

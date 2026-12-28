@@ -42,3 +42,8 @@ export function sliceBetween(source: string, from: string, to: string, label: st
   if (end < start) throw new Error(`Missing slice end in ${label}: ${to}`);
   return source.slice(start, end);
 }
+
+export function beforeBroadcast(source: string): string {
+  const listener = "store.onChange((change) => {";
+  return sliceBetween(source.replace(/\r\n/g, "\n"), listener, "\n});\n" + listener + "\n  switch (change.type) {", "server/index.ts").slice(listener.length);
+}

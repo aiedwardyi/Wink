@@ -13,9 +13,19 @@ it("keeps a joined room's task out of chat sync", () => {
 });
 
 it("never follows a joined room's task as the user chat", () => {
-  const follows = source.match(/followNewestTask\([^\n;]*?\);/g) ?? [];
-  expect(follows.length).toBeGreaterThanOrEqual(4);
-  for (const call of follows) expect(call).toMatch(/, side(ThreadIds\(\)|Threads)\);$/);
+  const file = ts.createSourceFile("index.ts", source, ts.ScriptTarget.Latest);
+  const follows: ts.CallExpression[] = [];
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "followNewestTask") follows.push(node);
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  expect(follows.map(call => call.arguments.map(arg => arg.getText(file)))).toEqual([
+    ["botId", "sideThreadIds()"],
+    ["botId", "sideThreadIds()"],
+    ["botId", "sideThreadIds()"],
+    ["bot.id", "sideThreads"],
+  ]);
 });
 
 it("lets the memory pass save from a joined room's task like any other task", () => {

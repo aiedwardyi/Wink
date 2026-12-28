@@ -35,6 +35,7 @@ import {
   type BrowserTarget,
   type CropRegion,
 } from "./computer-observation.ts";
+import { toolList } from "./tool-access.ts";
 import { CONTROL_REFUSAL, createControlClient } from "./control-client.ts";
 import {
   ensureRemoteCuaCommand,
@@ -109,11 +110,11 @@ interface RunOut {
  * agent a cryptic failure it can only guess at. */
 async function resumeBox(): Promise<boolean> {
   const auth = { authorization: `Bearer ${token}`, "content-type": "application/json" };
-  await fetch(`${BOX_API}/boxes/${boxId}/resume`, { method: "POST", headers: auth }).catch(() => null);
   const deadline = Date.now() + 90_000;
+  await fetch(`${BOX_API}/boxes/${boxId}/resume`, { method: "POST", headers: auth, signal: AbortSignal.timeout(20_000) }).catch(() => null);
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 2000));
-    const res = await fetch(`${BOX_API}/boxes/${boxId}`, { headers: auth }).catch(() => null);
+    const res = await fetch(`${BOX_API}/boxes/${boxId}`, { headers: auth, signal: AbortSignal.timeout(20_000) }).catch(() => null);
     const body: any = await res?.json().catch(() => null);
     const state = body?.box?.state;
     if (state && ["idle", "ready", "running"].includes(state)) return true;
@@ -707,6 +708,18 @@ function actionShell(a: any): string | { error: string } {
   return { error: `unknown action ${kind || "(missing)"}` };
 }
 
+/** One batched action in the words of its result. */
+const stepLabel = (a: any): string =>
+  a.action === "click"
+    ? `click ${Math.round(Number(a.x))},${Math.round(Number(a.y))}`
+    : a.action === "type_text"
+      ? `type ${String(a.text ?? "").length} chars`
+      : a.action === "press_key"
+        ? `key ${a.keys}`
+        : a.action === "scroll"
+          ? `scroll ${a.direction ?? "down"}`
+          : `wait ${Math.min(Number(a.ms) || 500, 5000)}ms`;
+
 /** The whole point: one round trip carries geometry, the actions, the
  * settle, the capture and the frame bytes. */
 async function actAndObserve(
@@ -716,44 +729,45 @@ async function actAndObserve(
   args: any,
   timeoutMs = 60_000,
 ): Promise<void> {
-  const parts: string[] = [];
-  for (const a of actions) {
+  const steps = ["FAILED="];
+  for (const [i, a] of actions.entries()) {
     const shell = actionShell(a);
     if (typeof shell !== "string") return text(id, shell.error, true);
     // X11 needs a beat between steps — a click that focuses a field and
     // an immediate type will drop leading characters
-    if (parts.length) parts.push(`sleep ${(ACTION_GAP_MS / 1000).toFixed(2)}`);
-    parts.push(shell);
+    if (i) steps.push(`sleep ${(ACTION_GAP_MS / 1000).toFixed(2)}`);
+    steps.push(`{ ${shell}; } || FAILED="$FAILED ${i + 1}"`);
   }
   observations.noteAction(actions.filter((action) => action?.action !== "wait").length);
   const observe = wantsFrame(args);
-  // The actions run in a guarded group so a failing xdotool is REPORTED
-  // rather than silently swallowed by the capture that follows it — but
-  // the capture still runs, so the model always gets to see the state it
-  // ended up in. Joining with ";" alone made a failed action look
-  // identical to one that did nothing.
-  const guarded = `if { ${parts.join("; ")}; }; then ACT=ok; else ACT=failed; fi`;
+  // Each step is guarded on its own (a group only has its last step's
+  // status) so a failing xdotool is REPORTED rather than silently swallowed
+  // by the step or the capture that follows it. Those still run, so the
+  // model always gets to see the state it ended up in.
   const command = [
     ENV,
     GEOMETRY,
     ensureRemoteCuaCommand(),
-    guarded,
+    ...steps,
+    'echo "ACT${FAILED:- ok}"',
     observe ? captureBlock(settleOf(args)) : "true",
-    'echo "ACT $ACT"',
   ].join("; ");
   const out = await runOnBox(command, timeoutMs);
-  const acted = /^ACT ok$/m.test(out.stdout);
-  if (!acted && !out.stdout.includes("GEOM")) {
+  const captured = out.stdout.includes("GEOM");
+  const acted = /^ACT ok$/m.test(out.stdout) && (captured || !observe);
+  const failed = out.stdout.match(/^ACT((?: \d+)+)$/m)?.[1]!.trim().split(" ") ?? [];
+  const which = actions.length > 1 ? failed.map((n) => `step ${n} (${stepLabel(actions[Number(n) - 1])})`).join(", ") : "";
+  if (!acted && !captured) {
     return text(
       id,
-      `${note.replace(/^./, (c) => c.toLowerCase())} failed: ${out.stderr.slice(0, 200) || `exit ${out.exitCode}`}`,
+      `${note.replace(/^./, (c) => c.toLowerCase())} failed: ${which && `${which}: `}${out.stderr.slice(0, 200) || `exit ${out.exitCode}`}`,
       true,
     );
   }
   const backend = automationSummary(out.stdout);
   const full = acted
     ? `${note}\n(${backend})`
-    : `${note}\n(the action reported an error: ${out.stderr.slice(0, 160) || "no detail"}; ${backend})`;
+    : `${note}\n(${which || "the action"} reported an error: ${out.stderr.slice(0, 160) || "no detail"}; ${backend})`;
   if (!observe) return text(id, full, !acted);
   return observed(id, full, await frameFrom(out));
 }
@@ -966,20 +980,7 @@ async function call(id: unknown, name: string, args: any) {
   if (name === "computer_batch") {
     const actions = Array.isArray(args.actions) ? args.actions.slice(0, 24) : [];
     if (!actions.length) return text(id, "computer_batch needs a non-empty actions array", true);
-    const summary = actions
-      .map((a: any) =>
-        a.action === "click"
-          ? `click ${Math.round(Number(a.x))},${Math.round(Number(a.y))}`
-          : a.action === "type_text"
-            ? `type ${String(a.text ?? "").length} chars`
-            : a.action === "press_key"
-              ? `key ${a.keys}`
-              : a.action === "scroll"
-                ? `scroll ${a.direction ?? "down"}`
-                : `wait ${Math.min(Number(a.ms) || 500, 5000)}ms`,
-      )
-      .join(" → ");
-    return actAndObserve(id, actions, `ran ${actions.length} actions: ${summary}`, args, 180_000);
+    return actAndObserve(id, actions, `ran ${actions.length} actions: ${actions.map(stepLabel).join(" → ")}`, args, 180_000);
   }
   if (name === "computer_exec") {
     const command = String(args.command ?? "").slice(0, 4000);
@@ -1021,6 +1022,8 @@ async function call(id: unknown, name: string, args: any) {
   return text(id, `unknown tool ${name}`, true);
 }
 
+const listed = toolList(TOOLS);
+
 async function handle(msg: any) {
   if (msg.method === "initialize") {
     return send({
@@ -1033,13 +1036,14 @@ async function handle(msg: any) {
       },
     });
   }
-  if (msg.method === "tools/list") return send({ jsonrpc: "2.0", id: msg.id, result: { tools: TOOLS } });
+  if (msg.method === "tools/list") return send({ jsonrpc: "2.0", id: msg.id, result: { tools: listed } });
   if (msg.method === "tools/call") {
     try {
+      if (!listed.some(tool => tool.name === msg.params?.name)) return text(msg.id, `Unknown tool: ${msg.params?.name}`, true);
       return await call(msg.id, msg.params?.name, msg.params?.arguments ?? {});
     } catch (e) {
       const error = e instanceof Error ? e : new Error(String(e));
-      const timedOut = error.name === "TimeoutError" || /timed?\s*out|timeout/i.test(error.message);
+      const timedOut = error.name === "TimeoutError" || ("code" in error && error.code === "ETIMEDOUT");
       return text(
         msg.id,
         timedOut
@@ -1056,7 +1060,7 @@ async function handle(msg: any) {
 }
 
 let buf = "";
-process.stdin.on("data", (chunk) => {
+process.stdin.setEncoding("utf8").on("data", (chunk: string) => {
   buf += chunk;
   let nl;
   while ((nl = buf.indexOf("\n")) !== -1) {

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { RootStart } from "./comms-root.ts";
 import type { Message, Store } from "./store.ts";
+import { orphans, receiptSnapshot } from "./delegation-ledger.ts";
 import { ownNoteIds } from "./message-db.ts";
 import { isVoiceLine } from "../shared/live-call.ts";
 import { takenBack } from "../shared/open-question.ts";
@@ -8,6 +9,9 @@ import { takenBack } from "../shared/open-question.ts";
 export const PANE_WAKE_PROMPT = "A pane note arrived. Act on it.";
 export const REPORT_WAKE_PROMPT = "A team report arrived. Tell the user in a few lines what it says. This turn can only read; act on it once they write.";
 export const PANE_WAKE_DEBOUNCE_MS = 3_000;
+
+const readyPeer = (botId: string) => receiptSnapshot().some(row =>
+  row.toBotId === botId && row.state === "ready" && !orphans.has(row.id));
 
 export interface WakeAdmission { webhook?: boolean; /** For a teammate's reply, not a pane note. */ reply?: true; rootId: string | null }
 
@@ -70,7 +74,7 @@ type NoteStore = Pick<Store, "taskByThread" | "activePathBack" | "onActivePath">
 function waitingRows(store: NoteStore, botId: string | undefined, threadId: string, skipped = false) {
   const task = botId ? store.taskByThread(botId, threadId) : undefined;
   const held = task?.paneNotesPendingIds?.length ? [...store.onActivePath(threadId, task.paneNotesPendingIds)] : undefined;
-  return paneNoteWindow(store.activePathBack(threadId), task?.paneNotesDeliveredId ?? undefined, held, undefined, skipped ? task?.paneNotesSkippedId : undefined);
+  return paneNoteWindow(store.activePathBack(threadId, task ?? {}), task?.paneNotesDeliveredId ?? undefined, held, undefined, skipped ? task?.paneNotesSkippedId : undefined);
 }
 
 /** Whether a note waits that the next wake turn takes. */
@@ -155,13 +159,15 @@ export function owedNotes(store: Pick<Store, "taskByThread" | "activePathBack">,
   const task = store.taskByThread(botId, threadId);
   if (!task) return [];
   const owed: string[] = [];
+  const pending = new Set(task.paneNotesPendingIds);
   let read = 0;
   let left: Set<string> | undefined;
-  for (const row of paneNoteWindow(store.activePathBack(threadId), task.paneNotesDeliveredId ?? undefined, undefined, undefined, task.paneNotesSkippedId)) {
-    if (row.origin === deviceId && isWakeNote(row) && row.text?.trim()) owed.push(row.id);
+  const path = store.activePathBack(threadId, { ...task, textOnly: true });
+  for (const row of paneNoteWindow(path, task.paneNotesDeliveredId ?? undefined, undefined, undefined, task.paneNotesSkippedId)) {
+    if (row.origin === deviceId && isWakeNote(row) && row.text?.trim() && !pending.has(row.id)) owed.push(row.id);
     left?.delete(row.id);
     if (++read === OWED_WALK_ROWS) {
-      const known = new Set([...owed, ...task.paneNotesPendingIds ?? []]);
+      const known = new Set([...owed, ...pending]);
       left = new Set(ownNoteIds(threadId, deviceId).filter((id) => !known.has(id)));
     }
     if (left?.size === 0) break;
@@ -169,7 +175,7 @@ export function owedNotes(store: Pick<Store, "taskByThread" | "activePathBack">,
   return owed;
 }
 
-interface WakeResult { ok: boolean; promptAccepted?: boolean; providerInstanceId?: string; /** Its notes wait for the chat's next turn. */ tooLong?: true }
+interface WakeResult { ok: boolean; promptAccepted?: boolean; providerInstanceId?: string; stopReason?: string | null; /** Its notes wait for the chat's next turn. */ tooLong?: true }
 
 interface Pending {
   botId: string;
@@ -207,13 +213,13 @@ export class PaneWakeScheduler {
     this.arm(key, entry);
   }
 
-  /** A ready peer yields through the pane check and asynchronous start.
-   * Re-enter the queue even if the wake was dropped or finished during dispatch. */
+  /** Let an already starting wake finish its check. A queued handoff goes before pending notes. */
   beforePeer(botId: string, threadId: string, resume: () => void): boolean {
     const key = `${botId}\0${threadId}`;
     const entry = this.pending.get(key);
     if (entry?.parked) return false;
     if (!entry && !this.firing.has(key)) return false;
+    if (!this.firing.has(key) && readyPeer(botId)) return false;
     // The caller already ruled out active turns. A usage hold only blocks wakes.
     if (this.deps.busy(botId, threadId)) return false;
     if (entry) this.fire(key, entry);
@@ -263,6 +269,7 @@ export class PaneWakeScheduler {
     const key = `${botId}\0${threadId}`;
     const entry = this.attempts.get(key);
     this.attempts.delete(key);
+    if (entry && event.stopReason === "refusal") return this.deps.skipped?.(botId, threadId, true);
     if (event.promptAccepted || event.ok && !stopped) {
       if (moreNotes?.()) this.noteArrived(botId, threadId);
       return;
@@ -317,7 +324,7 @@ export class PaneWakeScheduler {
     entry.timer = null;
     if (this.firing.has(key)) return;
     const { botId, threadId } = entry;
-    if (this.deps.busy(botId, threadId)) return;
+    if (this.deps.busy(botId, threadId) || readyPeer(botId)) return;
     if (!this.needed(entry)) {
       this.pending.delete(key);
       return;
@@ -349,7 +356,7 @@ export class PaneWakeScheduler {
     if (entry.notes !== notes) return this.arm(key, entry);
     if (entry.timer) clearTimeout(entry.timer);
     entry.timer = null;
-    if (this.deps.busy(botId, threadId)) return;
+    if (this.deps.busy(botId, threadId) || readyPeer(botId)) return;
     this.pending.delete(key);
     if (!this.needed(entry)) return;
     if (closed) return this.deps.skipped?.(botId, threadId);

@@ -7,6 +7,7 @@ import { expect, it, vi } from "vitest";
 import { createGroupRoutes } from "../group-routes.ts";
 import { RoomTurnDeadline, RoomTurnStallRegistry, roomTurnTimeoutMessage } from "../room-turn-timeout.ts";
 import { ownTurnReply } from "../turn-reply.ts";
+import { mayUseTool } from "../tool-access.ts";
 import { onlyTyped, TurnRegistry, unreadLines } from "../turn-registry.ts";
 import { replayUnits } from "../context-compaction.ts";
 import { messageDatabase } from "../message-db.ts";
@@ -196,7 +197,7 @@ it.each(["stop", "timeout", "timeout during insert failure"])("saves both stream
         selection: { instanceId: "fake" }, paneOwners: { settled: noop }, workerTurns: { capture: noop, settled: noop }, works: true, access: {},
         pendingInterruptThreads: { started: noop, bind: noop }, cwd: undefined, turnCwdByThread: new Map(),
         wordlessReply: { dispatched: noop }, guestTurnInput: (input: object) => input, fitRoom: ({ text }: { text: string }) => ({ text }), catalogWindow: 200_000, roomLines: [], roomRecord: null,
-        topics: "", voteInstruction: "Vote", detailedRepliesEnabled: () => true, roomSystem: "", isUnattended: () => false,
+        topics: "", role: "owner", mayUseTool, forGuests: false, latestUser: undefined, duoNote: noop, voteInstruction: "Vote", detailedRepliesEnabled: () => true, roomSystem: "", isUnattended: () => false,
         integrations: {}, memberTurnSelection: noop, bindInterruptedTurn: noop, askPrs: { closing: noop },
         closes: { ids: [] }, roomMail: [], markMailRead: noop, roomContext: "", stampShownAsks: noop,
         releaseStarting: noop, liveTurnIdByThread: new Map(), settledTurnIdByThread: new Map(), finishedNotice: "", roomPauseNotice: () => "", roomLimit: undefined,

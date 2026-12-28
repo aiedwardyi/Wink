@@ -6,7 +6,8 @@
 // client-side, flushed FIFO on settle.
 // Lecturing the empty box about "the turn" made forever-chat feel like
 // supervising an agent. Keep the queue; drop the gate-y chrome.
-import type { Message, TeamBot } from "@/state/store-types";
+import type { Message, ModelSelection, TeamBot } from "@/state/store-types";
+import { switchHeld } from "../../server/pending-model.ts";
 import type { RoomPersonTag } from "../../shared/room-routing";
 import { roomRespondersForComposer } from "./group-routing";
 import type { MessageKey } from "./i18n";
@@ -38,9 +39,10 @@ export function roomLineTaker<T extends { id: string; name: string; hidden?: boo
   teamBots?: readonly TeamBot[],
   askerId?: string,
   beside: readonly { id: string }[] = [],
+  mentionAt?: readonly number[],
 ): T | undefined {
   if (!busyBotId) return undefined;
-  const responders = roomRespondersForComposer(text, members, { defaultResponder: { kind: "member", botId: askerId ?? busyBotId } }, replyTo, picked, people, teamBots);
+  const responders = roomRespondersForComposer(text, members, { defaultResponder: { kind: "member", botId: askerId ?? busyBotId } }, replyTo, picked, people, teamBots, mentionAt);
   const [only, ...others] = responders;
   return only && !others.length && [busyBotId, ...beside.map((work) => work.id)].includes(only.id) ? members.find((member) => member.id === only.id) : undefined;
 }
@@ -48,11 +50,13 @@ export function roomLineTaker<T extends { id: string; name: string; hidden?: boo
 export const roomLineSteers = <T extends { id: string; name: string; hidden?: boolean }>(...line: Parameters<typeof roomLineTaker<T>>): boolean => Boolean(roomLineTaker(...line));
 
 /** The model a 1:1 send runs on: a send that queues for the next turn runs on the held pick. */
-export function modelForNextSend<T>(
+export function modelForNextSend<T extends ModelSelection>(
   bot: { modelSelection: T; pendingModelSelection?: T | null },
   input: { busy: boolean; canSteer: boolean },
 ): T {
-  return input.busy && !input.canSteer ? (bot.pendingModelSelection ?? bot.modelSelection) : bot.modelSelection;
+  const { modelSelection, pendingModelSelection } = bot;
+  if (!input.busy || !pendingModelSelection) return modelSelection;
+  return input.canSteer && !switchHeld({ modelSelection, pendingModelSelection }) ? modelSelection : pendingModelSelection;
 }
 
 /** Prefer the live textarea. A fill+Enter burst updates the DOM before

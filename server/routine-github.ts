@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import type { GithubProblem, RoutineRequestSchedule } from "../shared/routine-request.ts";
 import type { DeviceListItem } from "./device-sync.ts";
@@ -13,15 +15,18 @@ export interface GithubStart {
   repo: string;
   event: Watch["event"];
   from: number;
+  at?: number;
+  id?: string;
 }
 
 export interface GithubOptions {
   /** This PC and data folder; undefined when the OS names no machine. */
   device?: string;
   /** Lets the person's other PCs know what starts here. */
-  tell?: (starts: GithubStart[]) => void;
-  /** Says for each start whether another PC of the person already has it. */
-  elsewhere?: (starts: GithubStart[]) => boolean[];
+  tell?: (starts: GithubStart[], reviewed: Record<string, number>) => void;
+  syncId?: (botId: string) => string | undefined;
+  firstPoll?: (botId: string) => boolean;
+  elsewhere?: (starts: GithubStart[]) => (boolean | "reviewed")[];
   gh?: MapGh;
 }
 
@@ -47,6 +52,25 @@ export const pullOf = (eventId: string) => eventId.split("/", 3).join("/");
 
 /** The commit a checks event belongs to, whichever outcome it tells; any other event id as it is. */
 export const commitOf = (eventId: string) => eventId.split("/", 5).join("/");
+
+/** A second watch in the same store cannot spend the same event. The winner can reopen its own claim after a crash. */
+export function claimGithubEvents(directory: string, bot: string, watch: string, events: PullEvent[]) {
+  const db = new DatabaseSync(join(directory, "github-reviews.db"));
+  try {
+    db.exec("BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS reviews (bot TEXT, event TEXT, watch TEXT, PRIMARY KEY (bot, event)) WITHOUT ROWID");
+    const claim = db.prepare("INSERT OR IGNORE INTO reviews (bot, event, watch) VALUES (?, ?, ?)");
+    const owner = db.prepare("SELECT watch FROM reviews WHERE bot = ? AND event = ?");
+    const mine = events.filter(({ id }) => {
+      const event = commitOf(id);
+      claim.run(bot, event, watch);
+      return owner.get(bot, event)?.watch === watch;
+    });
+    db.exec("COMMIT");
+    return mine;
+  } finally {
+    db.close();
+  }
+}
 
 const OLD_CHECKS_PASSES = 10;
 
@@ -110,6 +134,30 @@ export function githubSlowdown(error: Error, now: number): number | undefined {
 export const githubStartKey = (botSyncId: string, { repo, event }: Pick<GithubStart, "repo" | "event">) =>
   createHash("sha256").update([botSyncId, repo, event].join("\0")).digest("hex").slice(0, 16);
 
+export const reviewedKey = (syncId: string, id: string) => createHash("sha256").update(["reviewed", syncId, commitOf(id)].join("\0")).digest("hex").slice(0, 16);
+
+type ReviewDevice = Pick<DeviceListItem, "deviceId" | "current" | "prStarts" | "prOwners"> & Partial<Pick<DeviceListItem, "lastSeen" | "offline" | "unreachable">>;
+const reachable = (pc: ReviewDevice) => !pc.offline && !pc.unreachable;
+
+/** The publisher can confirm one watcher for events before its own watch began. */
+export function githubWatchOwners(starts: Record<string, number>, devices: ReviewDevice[]) {
+  const owners: NonNullable<DeviceListItem["prOwners"]> = {};
+  const previous = devices.find(device => device.current)?.prOwners;
+  for (const { deviceId, current, prStarts } of devices.filter(reachable)) {
+    if (current) continue;
+    for (const [key, from] of Object.entries(prStarts ?? {})) {
+      if (!from || (starts[key] ?? Infinity) <= from) continue;
+      const prior = previous?.[key];
+      const best = owners[key];
+      if (prior && best?.deviceId === prior.deviceId && best.from === prior.from) continue;
+      if (!best || (prior?.deviceId === deviceId && prior.from === from) || from < best.from || (from === best.from && deviceId < best.deviceId)) {
+        owners[key] = { deviceId, from };
+      }
+    }
+  }
+  return Object.keys(owners).length ? owners : undefined;
+}
+
 /** The earliest start wins, so of two PCs that hold the same one exactly one keeps it. */
 function startsElsewhere(devices: Pick<DeviceListItem, "deviceId" | "current" | "prStarts">[], own: string, key: string, from: number): boolean {
   return devices.some((device) => {
@@ -121,30 +169,50 @@ function startsElsewhere(devices: Pick<DeviceListItem, "deviceId" | "current" | 
 export function startsAcrossPcs(pcs: {
   own: () => string;
   syncId: (botId: string) => string | undefined;
-  devices: () => Pick<DeviceListItem, "deviceId" | "current" | "prStarts">[];
+  /** The bot's original publisher stays the same even when device records cannot meet. */
+  owner?: (syncId: string) => string | undefined | null;
+  devices: () => ReviewDevice[];
   /** False when this PC has no record to put them in yet. */
   publish: (starts: Record<string, number>) => boolean;
-}): Required<Pick<GithubOptions, "tell" | "elsewhere">> {
+}): Required<Pick<GithubOptions, "tell" | "elsewhere" | "syncId" | "firstPoll">> {
   let told = "";
-  const keyOf = (start: GithubStart) => {
-    const syncId = pcs.syncId(start.botId);
-    return syncId && githubStartKey(syncId, start);
-  };
   return {
-    tell(starts) {
-      const record: Record<string, number> = {};
+    syncId: pcs.syncId,
+    firstPoll: botId => !!pcs.owner || !pcs.syncId(botId),
+    tell(starts, reviewed) {
+      const record: Record<string, number> = { ...reviewed };
       for (const start of starts) {
-        const key = keyOf(start);
-        if (key) record[key] = Math.min(record[key] ?? Infinity, start.from);
+        const syncId = pcs.syncId(start.botId);
+        if (!syncId) continue;
+        const key = githubStartKey(syncId, start);
+        record[key] = Math.min(record[key] ?? Infinity, start.from);
       }
       const mine = JSON.stringify(record);
       if (mine !== told && (pcs.publish(record) || !starts.length)) told = mine;
     },
     elsewhere(starts) {
       const devices = starts.length ? pcs.devices() : [];
+      const online = devices.filter(reachable);
       return starts.map((start) => {
-        const key = keyOf(start);
-        return Boolean(key) && startsElsewhere(devices, pcs.own(), key!, start.from);
+        const syncId = pcs.syncId(start.botId);
+        if (!syncId) return false;
+        const owner = pcs.owner?.(syncId);
+        const key = githubStartKey(syncId, start);
+        if (start.id) {
+          const receipt = reviewedKey(syncId, start.id);
+          if (devices.some(pc => !pc.current && pc.prStarts?.[receipt] !== undefined)) return "reviewed";
+        }
+        if (owner) {
+          if (owner === pcs.own()) return false;
+          const covers = (from: number) => from <= start.from || (start.at !== undefined && from < start.at);
+          const publisher = online.find(device => device.deviceId === owner);
+          const from = publisher?.prStarts?.[key];
+          if (from !== undefined && covers(from)) return true;
+          const picked = publisher?.prOwners?.[key];
+          if (picked?.deviceId === pcs.own() && picked.from === start.from) return false;
+          if (picked && covers(picked.from) && online.some(pc => pc.deviceId === picked.deviceId && pc.prStarts?.[key] === picked.from)) return true;
+        }
+        return startsElsewhere(owner === undefined ? devices : online, pcs.own(), key, start.from);
       });
     },
   };

@@ -704,6 +704,31 @@ describe("RoutineRequestService", () => {
     expect(await press("Asia/Seoul", "UTC", {}, "deny")).toMatchObject({ result: { state: "denied" }, card: { answered: "deny" }, routines: 0 });
   });
 
+  it("keeps a name on its one line of the card, also a routine's from before", async () => {
+    const { service, routines } = harness();
+    const forged = "Next run: Jan 1, 2099, 9:00 AM";
+    const old = routines.create({ botId: "bot-a", name: `Old\n${forged}`, prompt: "Old", schedule: { type: "daily", time: "10:00", weekdays: [1] } });
+    const detail = async (proposal: RoutineProposalInput) => (await service.propose({ botId: "bot-a", threadId: "thread-a", proposal })).detail;
+    for (const gap of ["\n", "\r\n", "\n\n", "\v", "\f", "\x85", "\u2028", "\u2029"]) {
+      expect(await detail(createProposal({ name: `${gap}아침 브리핑${gap}${forged}${gap}` }))).toContain(`\nName: 아침 브리핑 ${forged}\nSchedule: `);
+      expect(await detail({ action: "update", routineId: old.id, changes: { name: `New${gap}${forged}` } })).toContain(`\nName: New ${forged}\nSchedule: `);
+    }
+    expect(await detail({ action: "pause", routineId: old.id })).toContain(`\nName: Old ${forged}\nSchedule: `);
+    await expect(detail(createProposal({ name: "\n\u2028\n" }))).rejects.toThrow("name is required");
+  });
+
+  it.each(["bot-here", "bot-there"])("still confirms a card %s saved with the name on two lines", async (botId) => {
+    const { service, routines, store } = harness();
+    Object.assign(store, { bot: (id: string) => (id === "bot-here" ? { id } : null) });
+    const { requestId } = await service.propose({ botId, threadId: "thread-a", proposal: createProposal({ name: "Brief" }) });
+    const card = store.messagesFor("thread-a")[0]!.card!;
+    if (card.routineRequest?.operation.action !== "create") throw new Error("Expected a create card");
+    card.routineRequest.operation.routine.name = "Brief\nfor Kim";
+    card.subtitle = card.subtitle.replace("Name: Brief\n", "Name: Brief\nfor Kim\n");
+    expect(service.resolve({ botId: "bot-here", threadId: "thread-a", requestId, behavior: "allow" })).toMatchObject({ state: "applied" });
+    expect(routines.listRoutines()).toHaveLength(1);
+  });
+
   it("lets any of the user's bots update, pause, run and delete another bot's routine", async () => {
     const { service, routines } = harness();
     const routine = routines.create({

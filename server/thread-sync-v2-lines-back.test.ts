@@ -87,6 +87,28 @@ async function writesNothingAgain(pc: TwoPc, name: string): Promise<void> {
 const long = (text: string) => `${text} ${"word ".repeat(40)}`.trim();
 
 describe("old lines that come back", { timeout: 120_000 }, () => {
+  it.each(["alarm", "note", "open", "none"] as const)("replays the answered correction from the shorter summary after %s", async (afterReply) => {
+    const old = earlier("home", LOW);
+    const laptop = earlier("laptop", HIGH);
+    const t = await started(old, laptop);
+    const correction = "Correction, use the east entrance.";
+    await types(old, correction, t + 10);
+    const answer = await says(old, "Understood.", t + 20);
+    await sums(old, "Use the east entrance.", answer, t + 30);
+    if (afterReply !== "none") await types(old, "Could we print maps?", t + 35);
+    if (afterReply === "alarm" || afterReply === "note") await says(old, "Another report is ready.", t + 36, { turnStart: afterReply });
+    let last = await says(laptop, long("Start the report."), t + 40);
+    for (let i = 1; i <= 10; i++) last = await says(laptop, long(`Covered ${i}`), t + 40 + i);
+    await sums(laptop, "Use the west entrance.", last, t + 60);
+    await sends(laptop, old);
+    const home = await updated(old, "home");
+    await looks(home);
+    const after = await path(home);
+    expect(after.map((row) => row.text)).toContain(correction);
+    expect(nextTurn(after).text).toContain(correction);
+    expect(nextTurn(after).text).not.toContain("Could we print maps?");
+  });
+
   it("leave the next turn at the summary that covers the most, not at a shorter one", async () => {
     const old = earlier("home", LOW);
     const laptop = earlier("laptop", HIGH);

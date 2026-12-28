@@ -120,7 +120,10 @@ describe("a host room line reads like a 1:1 line", () => {
     expect(groupView).not.toMatch(/fallbackName="Bot"/);
     expect(groupView).not.toContain("Gauge");
     expect(groupView).toContain("<ActivityChip");
-    expect(groupView).toMatch(/<ErrorRow[\s\S]{0,600}usageLimit=\{tool\.usageLimit\}[\s\S]{0,200}identities=/);
+    const errorRow = groupView.match(/<ErrorRow\b[\s\S]*?\/>/)?.[0];
+    expect(errorRow).toContain("usageLimit={tool.usageLimit}");
+    expect(errorRow).toContain("safetyRefusal={tool.safetyRefusal}");
+    expect(errorRow).toContain("identities=");
   });
 
   it("fades the menu out and remounts it per spot", () => {

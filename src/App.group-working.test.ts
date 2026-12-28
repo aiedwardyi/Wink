@@ -194,6 +194,11 @@ const minute=Date.UTC(2026,10,11,9,0)
     await boot({ locale, route: call => {
       if (call.path === "/api/joined/rooms") return reply({ rooms: client.rooms() });
       const [path, query] = call.path.split("?");
+      if (path === `/api/joined/rooms/${id}/send` && call.method === "POST") {
+        const { text, sendId } = call.body as { text: string; sendId: string };
+        return client.send(id, text, undefined, sendId).then(result =>
+          result.ok ? reply({ sendId: result.sendId }, 202) : reply(result, result.status));
+      }
       if (path === `/api/joined/rooms/${id}`) return reply({ room: client.room(id, undefined, Number(new URLSearchParams(query).get("from")) || undefined) });
     } });
     await act(async () => store.dispatch!({ type: "select", id: `joined:${id}` }));
@@ -220,7 +225,7 @@ const activityTab = async ()=>{
   const tab=$('[data-pane-activity] > [role=tab]')
   if(tab&&!$('[data-activity-list]'))await click(tab)
 }
-const labels = ()=>[...document.querySelectorAll('[data-people-list] [data-member=bot]')].map(row=>row.querySelector('[data-worker-state]')?.textContent??row.querySelector<HTMLElement>('[role=img][title]')?.title??'')
+const labels = ()=>[...document.querySelectorAll('[data-people-list] [data-member=bot]')].map(row=>row.querySelector('[data-worker-state]')?.textContent??row.closest('[data-member-card]')?.querySelector('[data-member=person] [data-worker-state]')?.textContent??row.querySelector<HTMLElement>('[role=img][title]')?.title??'')
 const peopleTab = ()=>click($('[data-pane-people] > [role=tab]'))
 const trace=(tag:string, data:unknown)=>console.log("PROOF "+tag+" "+JSON.stringify(data))
 const motion=(phone=false)=>{
@@ -351,14 +356,24 @@ it('dismiss from composer while People covers Workers',async()=>{
  await activityTab()
  expect(rows()).toEqual([])
 })
-const swipeClose=async()=>{
- const panel=$('[data-side-panel] .show-workers:not([data-kept])')??$('[data-worker-list]')!
- expect(panel).toBeTruthy()
- for(const [kind,x] of [['touchstart',75],['touchmove',295],['touchend',0]] as const){
- const event=new Event(kind,{bubbles:true,cancelable:true})
- Object.defineProperty(event,'touches',{value:x?[{clientX:x,clientY:300}]:[]})
- await act(async()=>{panel.dispatchEvent(event)})
+const swipeTabsAndClose=async()=>{
+ const activePage=()=>{
+  const pages=document.querySelectorAll<HTMLElement>('[data-side-panel] > .verify-watch-frame:not([data-kept])')
+  expect(pages).toHaveLength(1)
+  return pages[0]!
  }
+ for(const [from,to,tab] of [[295,75,'people'],[75,295,'activity']] as const){
+  const page=activePage()
+  for(const [kind,x] of [['touchstart',from],['touchmove',to],['touchend',0]] as const){
+   const event=new Event(kind,{bubbles:true,cancelable:true})
+   Object.defineProperty(event,'touches',{value:x?[{clientX:x,clientY:300}]:[]})
+   await act(async()=>{page.dispatchEvent(event)})
+  }
+  expect($('[data-side-panel]')?.getAttribute('data-tab')).toBe(tab)
+  if(tab==='people')expect(activePage().hasAttribute('data-people-list')).toBe(true)
+  else expect(activePage().querySelector('[data-activity-list]')).toBeTruthy()
+ }
+ await click($('[data-side-panel] .show-pane-holder button[aria-label="Close"]'))
  expect($('[data-side-panel]')).toBeNull()
 }
 it('joined reconnect plus current and stale receipts',async()=>{
@@ -403,13 +418,13 @@ it('joined reconnect plus current and stale receipts',async()=>{
  expect.soft(rows(),tag).toEqual([])
  }
 })
-it('joined phone swipe, offline navigation, no remote mutation',async()=>{
+it('joined phone swipes and offline navigation leave the waiting send alone',async()=>{
  motion(true)
  const {id,link,status,client,bot}=await joinedWorkers()
  onTestFinished(()=>client.stop())
  expect($('[data-pane-people]')).toBeTruthy()
  expect($('[data-pane-tab="workers"]')).toBeNull()
- await swipeClose()
+ await swipeTabsAndClose()
  const history=vi.spyOn(groupJobs,'joinedJobLines')
  await link('offline')
  expect(history).not.toHaveBeenCalled()
@@ -424,9 +439,12 @@ it('joined phone swipe, offline navigation, no remote mutation',async()=>{
  expect(row.parentElement!.hasAttribute('data-landing')).toBe(true)
  expect(document.activeElement).toBe(row)
  expect($('[data-side-panel]')).toBeNull()
+ expect(postCount()).toBe(before)
  await type($('main textarea'),'held')
  await enter($('main textarea'))
- expect(postCount()).toBe(before)
+ expect(asked('POST',`/api/joined/rooms/${id}/send`)).toHaveLength(1)
+ expect(client.room(id)?.outbox?.map(line=>line.text)).toEqual(['held'])
+ expect(postCount()).toBe(before+1)
  await link('live')
  await status({working:[{id:bot.id,since:minute}]});await joinedFrame(id)
  await link('offline')
@@ -434,9 +452,10 @@ it('joined phone swipe, offline navigation, no remote mutation',async()=>{
  const item=$('[data-job-state=unreachable]')!
  expect(item.getAttribute('aria-disabled')).toBe('true')
  await click(item)
- expect(postCount()).toBe(before)
- await swipeClose()
- trace('phone-joined',{jump:true,mutations:postCount()-before,swipes:2})
+ expect(postCount()).toBe(before+1)
+ await swipeTabsAndClose()
+ expect(postCount()).toBe(before+1)
+ trace('phone-joined',{jump:true,queued:postCount()-before,swipes:4})
 })
 const owner={id:'owner',name:'Peer'}
 const roomWith=(here:boolean,busy:boolean)=>({name:'Group',people:[owner],joins:[],teamBots:[{id:'peer',owner:'owner',name:'Remote',color:'blue'}],online:here?['owner']:[],working:busy?[{id:'peer',since:minute}]:[]})
@@ -463,7 +482,8 @@ it.each([true,false])('host phone disconnect behind closed pane local %s',async 
  expect(item.getAttribute('aria-disabled')).toBe('true')
  await click(item)
  expect(calls.filter(c=>c.method!=='GET').length).toBe(before)
- await swipeClose()
+ await swipeTabsAndClose()
+ expect(calls.filter(c=>c.method!=='GET').length).toBe(before)
  history.mockClear()
  await delta({room:roomWith(true,false)})
  expect(history).not.toHaveBeenCalled()

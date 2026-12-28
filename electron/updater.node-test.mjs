@@ -239,6 +239,22 @@ test("a Windows PC that never chose a channel starts, checks and downloads the r
   assert.equal(h.api.updaterBridge.state().background, true);
 });
 
+test("a newer offer clears the last empty check even if its download goes offline", async (t) => {
+  const versions = { "orbit-releases": "1.0.192" };
+  const h = launch(t, { versions });
+  const { updaterBridge } = h.api;
+  await updaterBridge.check();
+  assert.equal(updaterBridge.state().checked, true);
+
+  versions["orbit-releases"] = "1.0.193";
+  h.updater.downloadUpdate = () => Promise.reject(new Error("ECONNRESET"));
+  await updaterBridge.check();
+  await flush();
+  assert.ok(!updaterBridge.state().checked);
+  assert.equal(updaterBridge.state().status, "available");
+  assert.equal(updaterBridge.state().version, "1.0.193");
+});
+
 test("updater failures report fixed code and site without the error", async (t) => {
   const h = launch(t);
   const reports = [];

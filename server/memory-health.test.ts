@@ -49,6 +49,12 @@ describe("createMemoryHealthCheck", () => {
     const check = createMemoryHealthCheck({ health: () => health, now: () => NOW });
     expect(check.take("bot", "t1", undefined)).toBe("");
     check.refresh("bot");
+    const marks: Array<() => void> = [];
+    expect(check.take("bot", "fallback", "old", [])).toContain("2 lines are over 300 bytes");
+    expect(check.take("bot", "fallback", "old", marks)).toContain("2 lines are over 300 bytes");
+    for (const mark of marks) mark();
+    check.settled("bot", "fallback", "new");
+    expect(check.take("bot", "fallback", "new", [])).toBe("");
     expect(check.take("bot", "t1", undefined)).toContain("2 lines are over 300 bytes");
     check.settled("bot", "t1", { sessionId: "s1" });
     expect(check.take("bot", "t1", { sessionId: "s1" })).toBe("");

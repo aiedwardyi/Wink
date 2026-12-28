@@ -155,12 +155,14 @@ describe("internal routes", () => {
       body: JSON.stringify({ group: "Launch Planning", text: message }),
     });
     expect(bootPost.status).toBe(403);
+    const mismatched = await post(JSON.stringify({ group: "Launch Planning", text: message, fromBotId: other.id }));
+    expect(mismatched.status).toBe(403);
+    expect(await mismatched.json()).toEqual({ error: "source conversation does not belong to sender" });
     for (const body of [
       { group: "Private Planning", text: message }, { group: "Missing", text: message }, { group: "Weekly Notes", text: message },
       { group: "Launch Planning", text: 42 }, { group: "Launch Planning", text: " \t\n " },
       { group: "Launch Planning", text: "\u0000" }, { group: "Launch Planning", text: "a".repeat(20_001) },
       { group: "", text: message }, { text: message },
-      { group: "Launch Planning", text: message, fromBotId: other.id },
     ]) {
       expect((await post(JSON.stringify(body))).status, JSON.stringify({ ...body, text: String(body.text).slice(0, 80) })).toBe(400);
     }

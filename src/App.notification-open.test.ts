@@ -21,6 +21,7 @@ vi.mock("@/state/store", async (importOriginal) => {
 });
 
 import App from "./App";
+import * as calls from "@/lib/live-call/active";
 import { closeShow, showItem } from "@/lib/show-pane";
 import { SNAPSHOT_CACHE_KEY } from "@/state/snapshot-cache";
 import { CHAT_SWITCH_PATH } from "@/lib/chat-switch-diag";
@@ -74,6 +75,77 @@ describe("desktop notification routing", () => {
 });
 
 describe("a tapped phone notification", () => {
+  it.each(["", "&call=Hello", "browser", "frozen"])("keeps the open conversation in place for a tap %s", async (call) => {
+    localStorage.setItem("omb-onboarding-done", "true");
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const bots = [{ id: "b1", name: "Scout", title: "", description: "", notifications: true, color: "blue", unread: false, threadId: "t1", modelSelection: { instanceId: "inst", model: "m" }, messages: [{ id: "last", at: 1, role: "bot", kind: "text", text: "Here" }], hasMore: true }];
+    vi.stubGlobal("fetch", vi.fn((url: string) => url.startsWith("/api/bots?")
+      ? Promise.resolve(Response.json({ bots, groups: [], cursor: "s:1" }))
+      : new Promise<Response>(() => {})));
+    let stream: { onmessage: ((event: MessageEvent) => void) | null };
+    vi.stubGlobal("EventSource", class {
+      onmessage = null;
+      close = vi.fn();
+      constructor() { stream = this; }
+    });
+    const worker = new EventTarget();
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: worker });
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(App)));
+      await act(async () => stream.onmessage!(new MessageEvent("message", { data: JSON.stringify({ kind: "hello", resumed: false, cursor: "s:1" }) })));
+      expect(store.state!.selectedId).toBe("b1");
+      const before = store.state!.bots[0];
+      const revealed = store.state!.revealed;
+      store.actions.length = 0;
+      vi.mocked(fetch).mockClear();
+      const answer = vi.spyOn(calls, "answerFromStore").mockReturnValue(null);
+      if (call === "frozen") {
+        await act(async () => window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true })));
+        await act(async () => worker.dispatchEvent(new MessageEvent("message", { data: { type: "orbit-open", url: "/?bot=b1&thread=t1&call=Hello" } })));
+        const rings = () => answer.mock.calls.filter(([, next]) => next?.opener);
+        expect.soft(rings()).toHaveLength(0);
+        const moved = { ...bots[0], threadId: "t2", tasks: [{ threadId: "t1", title: "Scout", createdAt: 1 }] };
+        await act(async () => stream.onmessage!(new MessageEvent("message", { data: JSON.stringify({ kind: "hello", resumed: true, cursor: "s:2" }) })));
+        await act(async () => stream.onmessage!(new MessageEvent("message", { data: JSON.stringify({ kind: "bot", seq: 2, bot: moved }), lastEventId: "s:2" })));
+        expect(vi.mocked(fetch).mock.calls.filter(([path]) => String(path).includes("/tasks/")).map(([path]) => path)).toEqual(["/api/bots/b1/tasks/t1"]);
+        expect(rings()).toHaveLength(1);
+        expect(rings()[0]![0].bots[0]!.threadId).toBe("t2");
+        return;
+      }
+      if (call === "browser") {
+        let click: (() => void) | undefined;
+        vi.spyOn(document, "hasFocus").mockReturnValue(false);
+        vi.stubGlobal("Notification", class {
+          static permission = "granted";
+          set onclick(open: () => void) { click = open; }
+        });
+        const notification = { title: "Ready", kind: "reply", botId: "b1", threadId: "t1" };
+        await act(async () => stream.onmessage!(new MessageEvent("message", { data: JSON.stringify({ kind: "notify", notification }) })));
+        expect(click).toBeDefined();
+        await act(async () => click!());
+      } else {
+        await act(async () => worker.dispatchEvent(new MessageEvent("message", { data: { type: "orbit-open", url: `/?bot=b1&thread=t1${call}` } })));
+      }
+      expect(vi.mocked(fetch).mock.calls.filter(([path]) => String(path).includes("/tasks/"))).toEqual([]);
+      expect(store.actions.filter(({ type }) => type === "select" || type === "switchTask")).toEqual([]);
+      if (call === "&call=Hello") expect(answer.mock.calls.some(([, next]) => next?.opener === "Hello")).toBe(true);
+      expect(store.state!.revealed).toBe(revealed);
+      expect(store.state!.bots[0]).toBe(before);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      delete (navigator as { serviceWorker?: unknown }).serviceWorker;
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+      localStorage.clear();
+      store.dispatch = null;
+      store.state = null;
+      store.actions.length = 0;
+    }
+  });
+
   it.each(["menu", "bot details", "pane", "settings", "new bot", "new group", "palette"])("lands on its chat with the %s open over it", async (cover) => {
     localStorage.setItem("omb-onboarding-done", "true");
     localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({
@@ -104,6 +176,7 @@ describe("a tapped phone notification", () => {
     const root = createRoot(host);
     try {
       await act(async () => root.render(createElement(App)));
+      if (cover === "pane") await import("@/components/ShowPane");
       await act(async () => {
         if (cover === "menu") document.querySelector<HTMLElement>("[data-phone-menu]")!.click();
         else if (cover === "bot details") store.dispatch!({ type: "toggleSettings", open: true });

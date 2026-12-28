@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { rmSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { act, createElement } from "react";
@@ -9,6 +10,11 @@ import { renderToString } from "react-dom/server";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BOARD_USER, createBoard } from "../../server/board.ts";
+import { createBoardRoutes } from "../../server/board-routes.ts";
+import { FORUM_VOTES } from "../../server/forum-search.ts";
+import { createForumOutcomes, createForumTurnWatcher } from "../../server/forum-use.ts";
+import { createForumVotes } from "../../server/forum-vote.ts";
+import { restPlan } from "../../server/note-rest-plan.ts";
 import { createTempDirs } from "../../server/testing/cleanup.ts";
 
 import { BOARD_CHANGED_EVENT, boardThreads, FORUM_SELECTION, forumKept, type BoardPost } from "@/lib/board";
@@ -27,7 +33,7 @@ vi.mock("@/state/store", async (original) => ({
   useStoreDispatch: () => (action: Action) => mock.dispatched.push(action),
 }));
 
-import { I18nProvider } from "@/lib/i18n";
+import { I18nProvider, persistPreference } from "@/lib/i18n";
 import { BoardButton } from "./BoardButton";
 import { BoardView } from "./BoardView";
 import { HOLD_MS } from "./MessageMenu";
@@ -61,7 +67,7 @@ const realMatchMedia = window.matchMedia.bind(window);
 const reduceMotion = (reduce: boolean) => vi.spyOn(window, "matchMedia").mockImplementation((query) => Object.defineProperty(realMatchMedia(query), "matches", { value: reduce && query.includes("reduce") }));
 
 beforeEach(() => {
-  Object.assign(forumKept, { posts: null, sort: "hot", flair: null, openId: null, opener: null, drawn: 0 });
+  Object.assign(forumKept, { posts: null, partial: false, sort: "hot", flair: null, openId: null, opener: null, drawn: 0 });
   localStorage.clear();
   host = document.createElement("div");
   document.body.append(host);
@@ -145,6 +151,42 @@ describe("Forum", () => {
     await act(async () => answers[0]!([post("pold", { created_at: 1 })]));
     await settle();
     expect(rows()).toEqual(["pnew", "pold"]);
+  });
+
+  it("reads the full list once when all changes arrive before the first screen", async () => {
+    const answers: Array<(response: Response) => void> = [];
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => answers.push(resolve))));
+    await render(BoardView);
+    await act(async () => {
+      for (let i = 0; i < 20; i++) window.dispatchEvent(new Event(BOARD_CHANGED_EVENT));
+    });
+    await act(async () => answers[1](Response.json({ posts: [post("early", {})], more: true })));
+    await act(async () => answers[2](json({ posts: [post("latest", {})] })));
+    expect(rows()).toEqual(["latest"]);
+    expect(answers).toHaveLength(3);
+  });
+
+  it("lets one update finish during a burst and reads the changes that arrived during it", async () => {
+    const answers: Array<(response: Response) => void> = [];
+    const fetch = vi.fn((_url: string, _init: RequestInit) => new Promise<Response>((resolve) => answers.push(resolve)));
+    vi.stubGlobal("fetch", fetch);
+    await render(BoardView);
+    await act(async () => answers[0](Response.json({ posts: [post("first", {})], more: true })));
+    await act(async () => {
+      for (let i = 0; i < 20; i++) window.dispatchEvent(new Event(BOARD_CHANGED_EVENT));
+    });
+    expect(answers).toHaveLength(3);
+    expect(fetch.mock.calls[1][1].signal?.aborted).toBe(true);
+    await act(async () => answers[2](json({ posts: [post("during", {})] })));
+    expect(rows()).toEqual(["during"]);
+    expect(answers).toHaveLength(4);
+    await act(async () => answers[3](json({ posts: [post("latest", {})] })));
+    expect(rows()).toEqual(["latest"]);
+    act(() => root.unmount());
+    root = createRoot(host);
+    await render(BoardView);
+    act(() => root.unmount());
+    expect(fetch.mock.calls[4][1].signal?.aborted).toBe(true);
   });
 
   it("shows a saved reply without waiting for a Board change, and a failed load inside the open post", async () => {
@@ -677,6 +719,72 @@ describe("Forum", () => {
     expect(rows()).toEqual(["pb", "pa"]);
   });
 
+  it("opens a complete thread while the rest is on the wire and ignores a late list after refresh", async () => {
+    vi.stubGlobal("innerHeight", 832);
+    const first = post("pfirst", { body: "The whole post" });
+    const answer = post("preply", { parent_id: first.id, body: "The whole answer" });
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { finish = resolve; });
+    const fetch = vi.fn().mockImplementationOnce(async () => Response.json({ posts: [first, answer], more: true }))
+      .mockReturnValueOnce(pending).mockResolvedValueOnce(json({ posts: [post("pnew", {})] }));
+    vi.stubGlobal("fetch", fetch);
+    await render(BoardView);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([expect.stringMatching(/^\/api\/board\?first=8&now=\d+$/), "/api/board"]);
+    expect(host.querySelector('[data-board-post="pfirst"]')!.textContent).toContain("1 reply");
+    await openRow(first.id);
+    expect(host.querySelector("article")!.textContent).toContain(first.body);
+    expect(host.querySelector('[data-board-post="preply"]')!.textContent).toContain(answer.body);
+    await act(async () => window.dispatchEvent(new Event(BOARD_CHANGED_EVENT)));
+    await act(async () => finish(json({ posts: [first, answer, post("plate", {})] })));
+    expect(rows()).toEqual(["pnew"]);
+  });
+
+  it("counts replies still on the wire for Hot, the list and the open post", async () => {
+    const popular = post("popular", { created_at: 1 });
+    const recent = post("recent", { created_at: 2 });
+    const answers = Array.from({ length: 40 }, (_, i) => post(`reply${i}`, { parent_id: popular.id }));
+    let finish!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json({ posts: [recent, { ...popular, pending_replies: answers.length }], more: true }))
+      .mockReturnValueOnce(new Promise<Response>((resolve) => { finish = resolve; })));
+    await render(BoardView);
+    expect(rows()).toEqual(["popular", "recent"]);
+    expect(host.querySelector('[data-board-post="popular"]')!.textContent).toContain("40 replies");
+    await openRow(popular.id);
+    expect(host.querySelector("article")!.textContent).toContain("40 replies");
+    expect(host.querySelector("[data-side-panel] [data-board-loading]")).not.toBeNull();
+    await act(async () => finish(json({ posts: [recent, popular, ...answers] })));
+    expect(host.querySelector("[data-side-panel] [data-board-loading]")).toBeNull();
+    expect(host.querySelector("article")!.textContent).toContain("40 replies");
+    expect(rows()).toEqual([popular.id, ...answers.map((answer) => answer.id)]);
+  });
+
+  it.each(["new", "top", "Fix"])("never presents the opening Hot threads as the full %s list, even on return", async (choice) => {
+    const hot = post("hot", { kind: "tip" });
+    const fix = post("fix", { kind: "fix", created_at: 3, helped_bot_ids: ["astra"] });
+    let finish!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json({ posts: [hot], more: true }))
+      .mockImplementation(() => new Promise<Response>((resolve) => { finish = resolve; })));
+    await render(BoardView);
+    if (choice === "Fix") await act(async () => [...host.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")].find((chip) => chip.textContent === choice)!.click());
+    else await click(`[data-board-sort="${choice}"]`);
+    expect(host.querySelector("[data-board-loading]")).not.toBeNull();
+    act(() => root.unmount());
+    root = createRoot(host);
+    await render(BoardView);
+    expect(host.querySelector("[data-board-loading]")).not.toBeNull();
+    await act(async () => finish(json({ posts: [fix, hot] })));
+    expect(rows()[0]).toBe(fix.id);
+  });
+
+  it("keeps the first screen and offers Retry when the full answer cuts off", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json({ posts: [post("hot", {})], more: true }))
+      .mockResolvedValueOnce(new Response('{"posts":[')).mockResolvedValueOnce(json({ posts: [post("new", {})] })));
+    await render(BoardView);
+    expect(rows()).toEqual(["hot"]);
+    await click("[role=alert] button");
+    expect(rows()).toEqual(["new"]);
+  });
+
   it("draws the posts on screen, and the rest in order as the list comes to them", async () => {
     vi.stubGlobal("innerHeight", 832);
     posts = Array.from({ length: 180 }, (_, i) => post(`p${i}`, { created_at: i + 1 }));
@@ -694,9 +802,24 @@ describe("Forum", () => {
 
   it("has every post's titled button in the page before its row is drawn, and keeps it then", async () => {
     vi.stubGlobal("innerHeight", 832);
-    posts = Array.from({ length: 180 }, (_, i) => post(`p${i}`, { title: `Lantern ${i}`, created_at: i + 1 }));
+    const frames = new Map<number, FrameRequestCallback>();
+    let next = 0;
+    vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => { frames.set(++next, run); return next; });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+    const engines = vi.spyOn(mock.state.instances, "find");
+    posts = Array.from({ length: 180 }, (_, i) => post(`p${i}`, { title: `Lantern ${i}`, created_at: i + 1, author: { name: "Astra", model: "model", color: "green", mascot_style: "" } }));
     await render(BoardView);
     const buttons = () => [...host.querySelectorAll<HTMLElement>("[data-board-list] [data-board-post] > button")];
+    expect(buttons().length).toBeLessThan(posts.length);
+    while (buttons().length < posts.length) {
+      const count = buttons().length;
+      const due = [...frames.values()];
+      frames.clear();
+      await act(async () => { for (const frame of due) frame(performance.now()); });
+      expect(buttons().length).toBeGreaterThan(count);
+      if (count < 10) expect(buttons().length).toBeLessThan(posts.length);
+    }
+    expect(engines.mock.calls.length).toBeLessThan(posts.length);
     const before = buttons();
     expect(before).toHaveLength(180);
     expect(before.filter((button, i) => !button.textContent!.includes(`Lantern ${179 - i}`))).toEqual([]);
@@ -798,6 +921,132 @@ describe("Forum", () => {
     expect(host.querySelector('[data-board-post="pfix"]')!.textContent).toContain("Use Claude");
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Back to Forum"]')!.click());
     expect(rows()).toEqual(["pnew", "pold"]);
+  });
+
+  it.each([
+    ["en", false, "Carbon used it · check ✗ → ✓ · Just now"],
+    ["en", true, "Carbon used it · worked · Just now"],
+    ["ko", false, "Carbon 사용 · 검사 ✗ → ✓ · 방금"],
+    ["ko", true, "Carbon 사용 · 성공 · 방금"],
+  ] as const)("shows the vote without repeating the tip (%s, first %s)", async (locale, first, line) => {
+    persistPreference(locale);
+    const proofs = [{ botId: "carbon", at: Date.now(), first, failed: first ? "" : "check", step: "", passed: "check" }];
+    posts = [post("pa", { body: "Rinse the rice twice.", helped_bot_ids: ["carbon"], proofs })];
+    await render(BoardView);
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-board-post="pa"] button')!.click());
+    expect(host.querySelector("[data-board-proof]")!.textContent).toBe(line);
+  });
+
+  it.each(["usual", "interrupted"])("shows one checked use after the %s night review and a restart", async (review) => {
+    const temps = createTempDirs();
+    afterAll(() => temps.remove());
+    const dir = temps.make(join(tmpdir(), "orbit-forum-night-"));
+    const now = () => new Date(2026, 10, 25, 12).getTime();
+    const board = createBoard({ dir: join(dir, "board"), pcId: () => "home", now });
+    const tip = board.post({ author_bot_id: "astra", kind: "tip", title: "Import names", body: "Remove the byte order mark.", source_ref: "tool:a:1" });
+    const own = board.post({ author_bot_id: "carbon", kind: "tip", title: "Other imports", body: "Keep the column names.", source_ref: "tool:c:1" });
+    const before = board.list();
+    const outcomes = createForumOutcomes({ dir, board, now });
+    await outcomes.ready();
+    const watcher = createForumTurnWatcher({
+      board, outcomes, now, projectOf: () => "wink", room: () => false, forumHistory: () => "",
+      recall: { takeForError: () => null, acceptMidTurn() {}, rememberUnresolvedError() {}, clearUnresolvedError() {} },
+      night: FORUM_VOTES ? (deps, enabled) => createForumVotes(deps, enabled, { dir, hasChat: () => true }) : undefined,
+    });
+    const run = async (input: string, ok = true) => {
+      watcher.toolStarted("tc", "one", "Bash", input);
+      await watcher.toolCompleted("carbon", "tc", "one", ok, input, { input, output: [ok ? "done" : "bad prefix"] });
+    };
+    for (const post of [tip, tip, own]) {
+      watcher.turnStarted("carbon", "tc");
+      await run("read list", false);
+      watcher.forumShown("carbon", "tc", [post], "missing first name");
+      await run("save as plain utf8");
+      await run("read list");
+      watcher.turnCompleted("carbon", "tc", true, "The first name is back.");
+    }
+    await outcomes.flush();
+    expect(outcomes.proofs(tip)).toEqual([]);
+
+    const memory = join(dir, "memory");
+    const note = "## 2026-10-20 09:00 | Reports | current\n- Picked: Send as PDF\n";
+    mkdirSync(memory);
+    writeFileSync(join(memory, "decisions.md"), note);
+    const prompts: string[] = [];
+    const night = () => restPlan("carbon", {
+      folder: () => dir, dataDir: dir, since: now, now: () => new Date(2026, 10, 26, 4).getTime(),
+      routines: () => [], resting: () => [], rows: () => [{ at: now(), who: "user", text: "Read the names." }],
+      forum: (date) => watcher.night("carbon", date), forumReviewed: (date) => watcher.reviewed("carbon", date),
+      generate: async (prompt) => {
+        prompts.push(prompt);
+        if (review === "interrupted" && prompts.length === 1) throw new Error("Review interrupted");
+        return JSON.stringify({ used: [], broken: [], replaced: [], once: [], keep: [], harm: { 1: 3 }, votes: [[1, 1, 1, 2], [2, 1, 1, 2]] });
+      },
+    });
+    if (review === "interrupted") {
+      expect(await night()).toBeNull();
+      expect(outcomes.proofs(tip)).toEqual([]);
+    }
+    const plan = await night();
+    await outcomes.flush();
+    expect(prompts).toHaveLength(review === "interrupted" ? 2 : 1);
+    for (const prompt of prompts) {
+      expect(prompt).toContain(tip.body);
+      expect(prompt).not.toContain(own.body);
+    }
+    expect(plan).toEqual({ rest: [], back: [] });
+    expect(readdirSync(memory)).toEqual(["decisions.md"]);
+    expect(readFileSync(join(memory, "decisions.md"), "utf8")).toBe(note);
+    expect(outcomes.proofs(tip)).toHaveLength(1);
+
+    const reopened = createBoard({ dir: join(dir, "board"), pcId: () => "home" });
+    const saved = createForumOutcomes({ dir, board: reopened });
+    await saved.ready();
+    expect(reopened.list()).toEqual(before);
+    expect(saved.proofs(own)).toEqual([]);
+    const routes = createBoardRoutes({
+      board: reopened, caller: () => undefined, known: () => true, projectOf: () => "wink", roomTurn: () => null, proofs: saved.proofs,
+    });
+    // SAFETY: the list route only sets the status and sends JSON.
+    routes.list({ writeHead() {}, end(text: string) { posts = JSON.parse(text).posts; } } as unknown as ServerResponse);
+    expect(posts.find((post) => post.id === tip.id)?.helped_bot_ids).toEqual(["carbon"]);
+    persistPreference("en");
+    await render(BoardView);
+    await openRow(tip.id);
+    expect(host.querySelectorAll("[data-board-proof]")).toHaveLength(1);
+    expect(host.querySelector("[data-board-proof]")!.textContent).toContain("Carbon used it");
+  });
+
+  it("does not repeat an older proof as long as the tip", async () => {
+    const step = "Rinse the rice twice.";
+    const proofs = [{ botId: "carbon", at: Date.now(), failed: "check", step, passed: "check" }];
+    posts = [post("pa", { body: step, helped_bot_ids: ["carbon"], proofs })];
+    await render(BoardView);
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-board-post="pa"] button')!.click());
+    expect(host.querySelector("[data-board-proof]")!.textContent).toBe("Carbon used it · check ✗ → ✓ · Just now");
+  });
+
+  it("shows the failed check, step and passing check under the post that helped", async () => {
+    const proofs = [{ botId: "carbon", at: Date.now(), failed: "node export", step: "--keep-columns", passed: "node export" }];
+    posts = [post("pa", { title: "Export fix", body: "Use --keep-columns to preserve all the fields.", helped_bot_ids: ["carbon"], proofs })];
+    await render(BoardView);
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-board-post="pa"] button')!.click());
+    const line = host.querySelector("[data-board-proof]")!.textContent;
+    expect(line).toContain("Carbon");
+    expect(line).toContain("node export");
+    expect(line).toContain("--keep-columns");
+  });
+
+  it("shows a first successful use without claiming a failed check", async () => {
+    const proofs = [{ botId: "carbon", at: Date.now(), first: true, failed: "", step: "node export --keep-columns", passed: "node export" }];
+    posts = [post("pa", { title: "Export fix", body: "Use node export --keep-columns to preserve all the fields.", helped_bot_ids: ["carbon"], proofs })];
+    await render(BoardView);
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-board-post="pa"] button')!.click());
+    const line = host.querySelector("[data-board-proof]")!.textContent;
+    expect(line).toContain("Carbon");
+    expect(line).toContain("First use");
+    expect(line).toContain("--keep-columns");
+    expect(line).not.toContain("✗");
   });
 
   it("says it is loading while the server has not answered yet", async () => {

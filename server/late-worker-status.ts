@@ -1,7 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { setImmediate } from "node:timers/promises";
 
-import { lastCursor, onMessageChange, rowsVersion } from "./message-db.ts";
+import { lastCursor, messageDatabase, onMessageChange, rowsVersion, workerReportFilter, workerTurnEndFilter } from "./message-db.ts";
 import type { Message } from "./store.ts";
 import { newestRequests, workerPermissions, workerPermissionsJob } from "./worker-permissions.ts";
 
@@ -10,6 +10,19 @@ const SLICE_MS = 4;
 
 /** `open` names the page's requests that nothing has settled. */
 export type LateWorkerStatus = { workerPermissions: Message[]; open: string[] };
+
+/** A chat with none of these rows has no worker status on any branch. */
+function workerChats(ids: readonly string[]) {
+  const db = messageDatabase();
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'messages_turn_end'").get()) return new Set(ids);
+  const rows = db.prepare(`SELECT value FROM json_each(?) chat WHERE
+    NOT EXISTS (SELECT 1 FROM messages WHERE thread_id = chat.value) OR
+    EXISTS (SELECT 1 FROM open_launches WHERE thread_id = chat.value) OR
+    EXISTS (SELECT 1 FROM messages INDEXED BY messages_wait WHERE thread_id = chat.value AND kind = 'note' AND json_extract(json, '$.workerPermission') = 'open') OR
+    EXISTS (SELECT 1 FROM messages INDEXED BY messages_worker_reports WHERE thread_id = chat.value AND ${workerReportFilter}) OR
+    EXISTS (SELECT 1 FROM messages INDEXED BY messages_turn_end WHERE thread_id = chat.value AND ${workerTurnEndFilter})`).all(JSON.stringify(ids));
+  return new Set(rows.map(row => String(row.value)));
+}
 
 /** Worker status for the chats the chat list answered without it, read a few ms per turn
  * and true for the moment it returns. */
@@ -34,7 +47,8 @@ export async function lateWorkerStatus(
       await setImmediate();
       deadline = performance.now() + sliceMs;
     };
-    for (const threadId of threadIds) {
+    const candidates = threadIds.length > 1 ? workerChats(threadIds) : new Set(threadIds);
+    for (const threadId of candidates) {
       let job: { key: string; step: ReturnType<typeof workerPermissionsJob> } | undefined;
       while (!walked.has(threadId)) {
         if (edited.delete(threadId) || !job) {
@@ -58,11 +72,13 @@ export async function lateWorkerStatus(
         await pause();
       }
     }
-    // Rows may have moved under the chats walked first. Their history is still at hand, so this reads only what is new.
+    // A first request can arrive while another chat's history yields.
+    const current = candidates.size && candidates.size < threadIds.length ? workerChats(threadIds) : candidates;
     return new Map(threadIds.map((threadId) => {
-      const { key, status } = walked.get(threadId)!;
+      if (!current.has(threadId)) return [threadId, { workerPermissions: [], open: [] }];
+      const prior = walked.get(threadId);
       const leaf = leafOf(threadId);
-      if (!edited.has(threadId) && key === keyOf(threadId, leaf)) return [threadId, status];
+      if (prior && !edited.has(threadId) && prior.key === keyOf(threadId, leaf)) return [threadId, prior.status];
       const settled = new Set<string>();
       return [threadId, answer(threadId, workerPermissions(threadId, leaf, settled), settled)];
     }));

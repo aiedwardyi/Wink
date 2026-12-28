@@ -1,3 +1,5 @@
+import type { SafetyEngine } from "./chat-error.ts";
+
 /** Durable, non-actionable projection of one routine run.
  *
  * Upserted into the conversation the routine reports to. A local run's turn
@@ -16,8 +18,9 @@ export interface RoutineRunCardData {
   executionThreadId?: string;
   summary?: string;
   error?: string;
+  safetyRefusal?: SafetyEngine;
   /** The plan limit a failed run hit: when it comes back and which AI. */
-  usageLimit?: { resetsAt: number | null; driverKind: string };
+  usageLimit?: { resetsAt: number | null; driverKind: string; planModel?: boolean };
   /** Outside words started it, so its result never becomes part of the bot's later turns. */
   outside?: true;
   /** A bot's own wake_me or ask-due reminder: the bot hears it, the chat does not show it. */

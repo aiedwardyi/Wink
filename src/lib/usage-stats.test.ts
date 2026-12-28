@@ -60,7 +60,8 @@ async function page({ capture = true, desktop = false, phone = false, status = 2
 
 describe("anonymous journey on a fake screen", () => {
   it.each([
-    "send", "retry", "stop", "question-answer", "install-tile", "engine-install", "engine-signin",
+    "send", "retry", "stop", "question-answer", "install-tile", "engine-install",
+    "start-build", "start-point", "start-friend", "start-duo", "start-phone", "start-model", "start-import", "start-close", "engine-signin",
     "setup-continue", "setup-back", "setup-skip", "model-picker-open", "usage-open", "clean-up",
     "update-install", "update-later", "import-memory-add",
   ] as const)("emits %s without the target", async (name) => {

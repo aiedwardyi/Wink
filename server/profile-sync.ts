@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { basename, extname, join, relative, resolve } from "node:path";
@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import { writeFileAtomic } from "./atomic.ts";
 import { isEffortLevel, type ModelSelection } from "./contracts.ts";
-import { sharedModelSelection, type PendingModelBot } from "./pending-model.ts";
+import { modelPickTime, sharedModelSelection, type PendingModelBot } from "./pending-model.ts";
 import { currentModelEffort } from "../shared/model-effort.ts";
 import { decodeCodexSelection, encodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
 import { botAvatarChoiceSchema, botAvatarCropSchema, EXTENDED_BOT_AVATAR_IDS, type BotAvatarCrop } from "../shared/bot-avatar.ts";
@@ -72,6 +72,7 @@ const roomChanges = z.object({
   createdAt: z.number().int().positive().optional(),
   threadId: ID.optional(),
   dm: z.boolean().optional(),
+  duoLead: ID.optional(),
   bulletin: z.string().max(12_000).optional(),
   section: z.string().trim().max(60).nullable().optional(),
   pinned: z.boolean().optional(),
@@ -85,6 +86,7 @@ const roomChanges = z.object({
 }).catchall(z.json());
 
 const SYNC_AVATAR_NAME = /^assets\/[A-Za-z0-9_-]{1,128}\.(png|jpg|jpeg|gif|webp)$/;
+export const syncAvatarHash = (path: string) => /^assets\/([a-f0-9]{64})\.(?:png|jpg|jpeg|gif|webp)$/.exec(path)?.[1];
 const photoChanges = z.union([
   z.object({ avatarAsset: z.string().regex(SYNC_AVATAR_NAME), avatarCleared: z.literal(false) }).strict(),
   z.object({ avatarAsset: z.null(), avatarCleared: z.literal(true) }).strict(),
@@ -151,6 +153,7 @@ interface SyncOrder {
 
 interface FieldVersion {
   value: unknown;
+  clearedPin?: string;
   operationId: string;
   deviceId: string;
   recordedAt: number;
@@ -159,6 +162,7 @@ interface FieldVersion {
 
 export interface ProfileSyncState {
   bots: Record<string, SyncedBot>;
+  modelRepairs?: Record<string, Record<string, unknown>>;
   botOrigins: Record<string, string>;
   botFallbacks: Record<string, string>;
   sections: Record<string, SyncedSection>;
@@ -229,7 +233,9 @@ const settingsSchema = z.object({
 }).strict();
 
 function versionStamp(version: Pick<FieldVersion, "recordedAt" | "deviceId" | "sequence" | "operationId">): string {
-  return `${String(version.recordedAt).padStart(14, "0")}:${version.deviceId}:${String(version.sequence).padStart(12, "0")}:${version.operationId}`;
+  const picked = modelPickTime(version.operationId.split(".pick-")[1]);
+  const tie = picked === undefined ? "" : `${String(picked).padStart(14, "0")}:`;
+  return `${String(version.recordedAt).padStart(14, "0")}:${tie}${version.deviceId}:${String(version.sequence).padStart(12, "0")}:${version.operationId}`;
 }
 
 export function stamp(operation: ProfileSyncOperation): string {
@@ -358,7 +364,11 @@ function setField(
     recordedAt: operation.recordedAt,
     sequence: operation.sequence,
   };
-  if (!current || stamp(operation) >= `${String(current.recordedAt).padStart(14, "0")}:${current.deviceId}:${String(current.sequence).padStart(12, "0")}:${current.operationId}`) {
+  if (!current || stamp(operation) >= versionStamp(current)) {
+    if (operation.entity === "room" && field === "pinnedMessageId" && value === null) {
+      const prior = typeof current?.value === "string" ? current.value : current?.clearedPin;
+      if (prior) nextVersion.clearedPin = prior;
+    }
     state.fieldVersions[key] = nextVersion;
     if (operation.entity === "order") {
       if (field === "sectionOrder") state.order.sectionOrder = [...(value as string[])];
@@ -386,8 +396,11 @@ export function applySyncOperations(
     if (!appliedOrder.has(operationId)) appliedOrder.set(operationId, appliedOrder.size);
   };
   const fullWrites = new Map<string, ProfileSyncOperation[]>();
+  const parents = new Map<string, string>();
+  const picks = new Map<string, { operationId: string; deviceId: string; values: Record<string, unknown> }[]>();
   for (const operation of sorted) {
     if (appliedOperationIds.has(operation.operationId)) continue;
+    if (operation.baseCheckpoint && appliedOrder.has(operation.baseCheckpoint)) parents.set(operation.operationId, operation.baseCheckpoint);
     if (operation.entity === "photo") {
       if (!state.photo || stamp(operation) > stamp(state.photo)) {
         state.photo = { ...operation, changes: photoChanges.parse(operation.changes) };
@@ -411,6 +424,30 @@ export function applySyncOperations(
       continue;
     }
     const changes = validateChanges(operation) ?? {};
+    if (operation.entity === "bot" && MODEL_CHOICE.some((field) => field in changes)) {
+      const { entityId, deviceId, operationId } = operation;
+      const history = picks.get(entityId) ?? [];
+      const current = state.bots[entityId];
+      let repaired = false;
+      if (state.modelRepairs) delete state.modelRepairs[entityId];
+      // 1.0.357 sends only the changed parts. Fill the rest from the choice that PC saw.
+      if (typeof changes.modelPickId === "string" && MODEL_CHOICE.some((field) => !(field in changes))) {
+        const seen = new Set<string>();
+        for (let at = operation.baseCheckpoint; at; at = parents.get(at)) seen.add(at);
+        const base = history.findLast((pick) => pick.deviceId === deviceId || seen.has(pick.operationId))?.values;
+        if (base?.instanceId && base.model) {
+          for (const field of MODEL_CHOICE) {
+            if (field in changes) continue;
+            changes[field] = base[field] ?? null;
+            if (!valueEqual(changes[field], current?.[field] ?? null)) repaired = true;
+          }
+        }
+      }
+      const values = Object.fromEntries(MODEL_CHOICE.map((field) => [field, field in changes ? changes[field] : current?.[field]]));
+      if (repaired) (state.modelRepairs ??= {})[entityId] = values;
+      history.push({ operationId, deviceId, values });
+      picks.set(entityId, history);
+    }
     if (operation.entity === "bot" && !Object.hasOwn(state.botOrigins, operation.entityId) &&
         ["name", "title", "description", "color"].every((key) => Object.hasOwn(changes, key))) {
       fullWrites.set(operation.entityId, [...(fullWrites.get(operation.entityId) ?? []), operation]);
@@ -447,7 +484,7 @@ export function parseSyncOperationText(text: string): ProfileSyncOperation {
   try {
     value = JSON.parse(text);
   } catch {
-    throw new Error("Profile sync file is not valid JSON");
+    throw new SyntaxError("Profile sync file is not valid JSON");
   }
   return parseSyncOperation(value);
 }
@@ -480,28 +517,45 @@ export function writeSyncOperation(folder: string, operation: ProfileSyncOperati
   return path;
 }
 
-export function readSyncOperations(folder: string): { operations: ProfileSyncOperation[]; invalidFiles: string[]; truncated: boolean } {
+interface SyncLog {
+  operations: ProfileSyncOperation[];
+  invalidFiles: string[];
+  truncated: boolean;
+  incomplete?: true;
+}
+
+function unavailableLog(error: unknown): SyncLog {
+  if ((error as NodeJS.ErrnoException).code === "ENOENT") return { operations: [], invalidFiles: [], truncated: false };
+  return { operations: [], invalidFiles: [PROFILE_SYNC_CHANGES_DIR], truncated: false, incomplete: true };
+}
+
+// A complete record from another version may use an unknown schema. A failed read can hide a previously applied edit.
+const incompleteRead = (error: unknown) => error instanceof SyntaxError || (error instanceof Error && "code" in error);
+
+export function readSyncOperations(folder: string): SyncLog {
   const directory = join(folder, PROFILE_SYNC_CHANGES_DIR);
   let names: string[];
   try {
     names = readdirSync(directory);
-  } catch {
-    return { operations: [], invalidFiles: [], truncated: false };
+  } catch (error) {
+    return unavailableLog(error);
   }
   const operations: ProfileSyncOperation[] = [];
   const invalidFiles: string[] = [];
   const jsonNames = names.filter(isSyncOperationFile).sort();
   const truncated = jsonNames.length > PROFILE_SYNC_MAX_FILES;
+  let incomplete = truncated;
   for (const name of jsonNames.slice(0, PROFILE_SYNC_MAX_FILES)) {
     const path = join(directory, basename(name));
     try {
       operations.push(parseSyncOperationText(readFileSync(path, "utf8")));
-    } catch {
+    } catch (error) {
+      incomplete ||= incompleteRead(error);
       invalidFiles.push(name);
     }
   }
   if (truncated) invalidFiles.push("[profile sync change log exceeds the supported file limit]");
-  return { operations, invalidFiles, truncated };
+  return { operations, invalidFiles, truncated, ...(incomplete && { incomplete: true }) };
 }
 
 /** readSyncOperations off the event loop, for the poll that runs while the first page loads. */
@@ -510,11 +564,12 @@ export async function readSyncOperationsAsync(folder: string): Promise<ReturnTyp
   let names: string[];
   try {
     names = await readdir(directory);
-  } catch {
-    return { operations: [], invalidFiles: [], truncated: false };
+  } catch (error) {
+    return unavailableLog(error);
   }
   const jsonNames = names.filter(isSyncOperationFile).sort();
   const truncated = jsonNames.length > PROFILE_SYNC_MAX_FILES;
+  let incomplete = truncated;
   const files = jsonNames.slice(0, PROFILE_SYNC_MAX_FILES);
   const read: Array<{ name: string; operation: ProfileSyncOperation | null }> = [];
   let next = 0;
@@ -524,7 +579,8 @@ export async function readSyncOperationsAsync(folder: string): Promise<ReturnTyp
       const name = files[index]!;
       try {
         read[index] = { name, operation: parseSyncOperationText(await readFile(join(directory, basename(name)), "utf8")) };
-      } catch {
+      } catch (error) {
+        incomplete ||= incompleteRead(error);
         read[index] = { name, operation: null };
       }
     }
@@ -532,22 +588,26 @@ export async function readSyncOperationsAsync(folder: string): Promise<ReturnTyp
   const operations = read.flatMap((item) => item.operation ? [item.operation] : []);
   const invalidFiles = read.flatMap((item) => item.operation ? [] : [item.name]);
   if (truncated) invalidFiles.push("[profile sync change log exceeds the supported file limit]");
-  return { operations, invalidFiles, truncated };
+  return { operations, invalidFiles, truncated, ...(incomplete && { incomplete: true }) };
 }
 
-/** Null when target() moved during the read: a folder or workspace swap resets the maps these operations would be applied with. */
-export async function readSyncOperationsFor(folder: string, target: () => string): Promise<ReturnType<typeof readSyncOperations> | null> {
+/** Only a complete log for the same folder and workspace can advance the local baseline. */
+export async function readSyncOperationsFor(folder: string, target: () => string, blocked?: (files: string[]) => void): Promise<SyncLog | null> {
   const before = target();
   const read = await readSyncOperationsAsync(folder);
-  return target() === before ? read : null;
+  if (target() !== before) return null;
+  if (!read.incomplete) return read;
+  blocked?.(read.invalidFiles);
+  return null;
 }
 
 export function loadOrCreateSyncWorkspace(folder: string, fallbackWorkspaceId: string): string {
   const path = join(folder, PROFILE_SYNC_WORKSPACE_FILE);
   try {
-    const parsed = workspaceSchema.safeParse(JSON.parse(readFileSync(path, "utf8")));
-    if (parsed.success) return parsed.data.workspaceId;
-  } catch {}
+    return workspaceSchema.parse(JSON.parse(readFileSync(path, "utf8"))).workspaceId;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
   const workspaceId = ID.parse(fallbackWorkspaceId);
   writeFileAtomic(path, `${JSON.stringify({ format: PROFILE_SYNC_FORMAT, version: PROFILE_SYNC_VERSION, workspaceId }, null, 2)}\n`);
   return workspaceId;
@@ -633,6 +693,8 @@ function normalizeSyncAvatarExt(ext: string): string | null {
 
 // Custom avatars are attachment files; copy the bytes into the sync folder
 // under a content hash so both devices converge on one filename per image.
+const avatarName = (bytes: Buffer, ext: string) => `${PROFILE_SYNC_ASSETS_DIR}/${createHash("sha256").update(bytes).digest("hex")}.${ext}`;
+
 export function writeSyncAvatarAsset(
   folder: string,
   bytes: Buffer,
@@ -643,13 +705,10 @@ export function writeSyncAvatarAsset(
   if (!normalized) throw new Error("Unsupported sync avatar type");
   if (bytes.byteLength === 0) throw new Error("Empty sync avatar");
   if (bytes.byteLength > maxBytes) throw new Error("Sync avatar exceeds the size limit");
-  const name = `${PROFILE_SYNC_ASSETS_DIR}/${createHash("sha256").update(bytes).digest("hex")}.${normalized}`;
+  const name = avatarName(bytes, normalized);
   mkdirSync(join(folder, PROFILE_SYNC_ASSETS_DIR), { recursive: true });
   const path = join(folder, PROFILE_SYNC_ASSETS_DIR, basename(name));
-  try {
-    if (statSync(path).isFile()) return name;
-  } catch {}
-  writeFileSync(path, bytes, { mode: 0o600 });
+  if (!readSyncAvatarAsset(folder, name, maxBytes)) writeFileAtomic(path, bytes, { mode: 0o600 });
   return name;
 }
 
@@ -682,6 +741,8 @@ export function readSyncAvatarAsset(
   try {
     const bytes = readFileSync(path);
     if (bytes.byteLength === 0 || bytes.byteLength > maxBytes) return null;
+    const hash = syncAvatarHash(String(avatarAsset));
+    if (hash && createHash("sha256").update(bytes).digest("hex") !== hash) return null;
     const ext = normalizeSyncAvatarExt(path.split(".").pop() ?? "");
     if (!ext) return null;
     return { bytes, ext };
@@ -698,16 +759,11 @@ export function importedSyncAvatarCrop(synced: unknown, current: BotAvatarCrop |
 }
 
 export function syncAvatarMatches(folder: string, avatarAsset: unknown, bytes: Buffer): boolean {
-  const asset = readSyncAvatarAsset(folder, avatarAsset);
-  if (!asset) return false;
-  const digest = (value: Buffer) => createHash("sha256").update(value).digest("hex");
-  return digest(asset.bytes) === digest(bytes);
+  return readSyncAvatarAsset(folder, avatarAsset)?.bytes.equals(bytes) ?? false;
 }
 
 /** The asset this PC last synced for a bot's picture, found by the hash it kept; null when the folder no longer holds it. */
-function lastSyncedAvatarAsset(folder: string, synced: Record<string, string>, entityId: string): string | null {
-  const base = synced[syncedKey("bot", entityId, "avatarAsset")];
-  if (!base) return null;
+function lastSyncedAvatarAsset(folder: string, base: string): string | null {
   let names: string[];
   try {
     names = readdirSync(join(folder, PROFILE_SYNC_ASSETS_DIR));
@@ -718,17 +774,33 @@ function lastSyncedAvatarAsset(folder: string, synced: Record<string, string>, e
   return asset && resolveSyncAvatarPath(folder, asset) ? asset : null;
 }
 
-/** A bot picture lost here (a wiped attachments folder) comes back under its own name from that asset; an existing file is never replaced. */
-export function restoreSyncedAvatar(folder: string, synced: Record<string, string>, entityId: string, attachmentsDir: string, name: string): boolean {
+/** Restore a missing attachment or the exact prefix left by an interrupted restore on an older PC. */
+export function restoreSyncedAvatar(folder: string, synced: Record<string, string>, entityId: string,
+  attachmentsDir: string, name: string, whole?: (bytes: Buffer) => boolean): boolean | "unavailable" | "fragment" {
   if (!/^[A-Za-z0-9-]+\.(png|jpg|gif|webp)$/.test(name)) return false;
-  const asset = readSyncAvatarAsset(folder, lastSyncedAvatarAsset(folder, synced, entityId));
-  if (!asset || extname(name) !== `.${asset.ext}`) return false;
+  const base = synced[syncedKey("bot", entityId, "avatarAsset")];
+  if (!base || base === syncValueHash(null)) return false;
+  const path = join(attachmentsDir, name);
+  let missing = false;
   try {
+    const current = statSync(path, { throwIfNoEntry: false });
+    missing = !current;
+    if (current && current.size > PROFILE_SYNC_MAX_AVATAR_BYTES) return false;
+    const bytes = current && readFileSync(path);
+    if (bytes && syncValueHash(avatarName(bytes, extname(name).slice(1))) === base) return false;
+    const asset = readSyncAvatarAsset(folder, lastSyncedAvatarAsset(folder, base));
+    if (!asset) {
+      if (!bytes) return false;
+      if (!whole) return "unavailable";
+      return whole(bytes) ? false : "fragment";
+    }
+    if (extname(name) !== `.${asset.ext}`) return false;
+    if (bytes && (bytes.length >= asset.bytes.length || !asset.bytes.subarray(0, bytes.length).equals(bytes))) return false;
     mkdirSync(attachmentsDir, { recursive: true, mode: 0o700 });
-    writeFileSync(join(attachmentsDir, name), asset.bytes, { mode: 0o600, flag: "wx" });
+    writeFileAtomic(path, asset.bytes, { mode: 0o600, exclusive: missing });
     return true;
   } catch {
-    return false;
+    return missing ? false : "unavailable";
   }
 }
 
@@ -780,22 +852,24 @@ export function fieldStamps(state: ProfileSyncState): Record<string, number> {
 const neededStamp = (stamps: Record<string, number>, keys: readonly string[], now: number) => Math.max(now, ...keys.map((key) => (stamps[key] ?? 0) + 1));
 
 /** The later of now and 1 ms after the newest stamp this PC knows for these fields, kept as their newest. */
-export function editStamp(stamps: Record<string, number>, entity: SyncEntity, entityId: string, fields: readonly string[], now: number): number {
+export function editStamp(stamps: Record<string, number>, entity: SyncEntity, entityId: string, fields: readonly string[], now: number, pickId?: unknown): number {
   const keys = fields.map((field) => syncedKey(entity, entityId, field));
-  const at = neededStamp(stamps, keys, now);
+  const at = neededStamp(stamps, keys, modelPickTime(pickId) ?? now);
   for (const key of keys) stamps[key] = at;
   return at;
 }
 
 // one choice each: half of it from one PC never joins the other half from another
-const ONE_CHOICE = [["instanceId", "model", "effort", "modelMode", "modelPickId"], ["avatarAsset", "avatarCrop"]];
+const MODEL_CHOICE = ["instanceId", "model", "effort", "modelMode", "modelPickId"];
+const ONE_CHOICE = [MODEL_CHOICE, ["avatarAsset", "avatarCrop"]];
 
 /** An edit as one change for each stamp its fields need, so a field a fast clock touched takes no other along. `syncFields` names a field as the folder does. */
 export function changesByStamp(stamps: Record<string, number>, item: SyncEntityValues, now: number, syncFields = (field: string) => [field]): SyncEntityValues[] {
   const byStamp = new Map<number, SyncEntityValues["changes"]>();
   for (const [field, value] of Object.entries(item.changes)) {
     const fields = ONE_CHOICE.find((choice) => choice.includes(field))?.filter((each) => each in item.changes) ?? syncFields(field);
-    const at = neededStamp(stamps, fields.map((each) => syncedKey(item.entity, item.entityId, each)), now);
+    const picked = MODEL_CHOICE.includes(field) ? modelPickTime(item.changes.modelPickId) : undefined;
+    const at = neededStamp(stamps, fields.map((each) => syncedKey(item.entity, item.entityId, each)), picked ?? now);
     byStamp.set(at, { ...byStamp.get(at), [field]: value });
   }
   return [...byStamp.values()].map((changes) => ({ ...item, changes }));
@@ -805,11 +879,25 @@ export function syncValueHash(value: unknown): string {
   return createHash("sha256").update(canonicalJson(value ?? null)).digest("hex").slice(0, 32);
 }
 
+// A restored picture synced before crops already has the default photo crop.
+function originalPhotoCrop(synced: Record<string, string>, id: string, local: Record<string, unknown>): boolean {
+  return local.avatarCrop === "circle" && typeof local.avatarAsset === "string" &&
+    synced[syncedKey("bot", id, "avatarCrop")] === undefined && synced[syncedKey("bot", id, "avatarAsset")] === syncValueHash(local.avatarAsset);
+}
+
 /** Only fields that moved since the last sync; unchanged entities drop out. */
 export function unsyncedChanges(synced: Record<string, string>, local: readonly SyncEntityValues[]): SyncEntityValues[] {
   return local.flatMap((item) => {
     const changes = Object.fromEntries(Object.entries(item.changes).filter(([field, value]) =>
       synced[syncedKey(item.entity, item.entityId, field)] !== syncValueHash(value)));
+    if (item.entity === "bot") {
+      if ("avatarCrop" in changes && originalPhotoCrop(synced, item.entityId, item.changes)) delete changes.avatarCrop;
+      for (const fields of ONE_CHOICE) {
+        if (!fields.some((field) => field in changes)) continue;
+        if (fields === MODEL_CHOICE && !("instanceId" in item.changes || "modelPickId" in item.changes)) continue;
+        for (const field of fields) if (field in item.changes) changes[field] = item.changes[field];
+      }
+    }
     return Object.keys(changes).length ? [{ ...item, changes }] : [];
   });
 }
@@ -822,6 +910,7 @@ export function compatibleSyncChanges(synced: Record<string, string>, item: Sync
   if (item.entity !== "bot") return item;
   const changes = { ...item.changes };
   for (const [field, fallback] of Object.entries(LATER_BOT_DEFAULTS)) {
+    if ("modelPickId" in changes && MODEL_CHOICE.includes(field)) continue;
     const key = syncedKey("bot", item.entityId, field);
     if (!(field in changes) || synced[key] !== undefined || !valueEqual(changes[field], fallback)) continue;
     synced[key] = syncValueHash(fallback);
@@ -859,6 +948,9 @@ export function publishableSyncChanges(synced: Record<string, string>, item: Syn
     console.warn(`bot sync: kept ${item.entity} ${item.entityId} ${field} on this PC, sync refuses its value`);
   }
   if (item.entity === "bot" && !botPublished(synced, item.entityId) && FULL_WRITE_FIELDS.some((field) => refused.has(field))) return { ...item, changes: {} };
+  if (item.entity === "bot") {
+    for (const fields of ONE_CHOICE) if (fields.some((field) => refused.has(field))) for (const field of fields) refused.add(field);
+  }
   return { ...item, changes: Object.fromEntries(Object.entries(item.changes).filter(([field]) => !refused.has(field))) };
 }
 
@@ -884,10 +976,11 @@ export function syncedModelFields(bot: PendingModelBot, driverKind: (id: string)
 
 export function syncedModelPatch(bot: PendingModelBot, apply: SyncEntityValues["changes"],
   offers: (id: string, model: string) => boolean, driverKind: (id: string) => string | undefined): Partial<PendingModelBot> {
-  if (!["instanceId", "model", "effort", "modelMode", "modelPickId"].some(field => field in apply)) return {};
+  if (!MODEL_CHOICE.some(field => field in apply)) return {};
   const shared = sharedModelSelection(bot);
   const modelSelection = mergeSyncedModelSelection(shared, apply, offers, driverKind);
-  const patch: Partial<PendingModelBot> = modelSelection === shared ? {} : { modelSelection, usageMove: undefined };
+  if (modelSelection === shared) return {};
+  const patch: Partial<PendingModelBot> = { modelSelection, usageMove: undefined };
   if ("modelPickId" in apply) patch.modelPickId = modelPickIdSchema.parse(apply.modelPickId);
   return patch;
 }
@@ -931,13 +1024,14 @@ export function mergeSyncedModelSelection(
 export interface ProfileImportSeen {
   signature: string;
   invalid: boolean;
+  incomplete?: true;
   /** Avatar assets an op named before Drive delivered them. */
   missingAssets: string[];
 }
 
 export function profileImportDue(seen: ProfileImportSeen, signature: string, folder: string): boolean {
   if (signature !== seen.signature || seen.invalid) return true;
-  return seen.missingAssets.some((asset) => resolveSyncAvatarPath(folder, asset) !== null);
+  return seen.missingAssets.some((asset) => readSyncAvatarAsset(folder, asset) !== null);
 }
 
 export function markSynced(synced: Record<string, string>, item: SyncEntityValues): void {
@@ -951,7 +1045,9 @@ export function forgetSynced(synced: Record<string, string>, entity: SyncEntity,
 
 /** Marks only for fields the folder's change log holds, so a folder that never got this device's ops gets them. */
 export function syncedInFolder(synced: Record<string, string>, folder: string): Record<string, string> {
-  const state = applySyncOperations(emptyProfileSyncState(), readSyncOperations(folder).operations);
+  const read = readSyncOperations(folder);
+  if (read.incomplete) return synced;
+  const state = applySyncOperations(emptyProfileSyncState(), read.operations);
   return Object.fromEntries(Object.entries(synced).filter(([key]) =>
     key in state.fieldVersions || key.split(":").slice(0, 2).join(":") in state.tombstones));
 }
@@ -967,20 +1063,44 @@ export function remoteFieldsToApply(
   local: Record<string, unknown> | null,
 ): Record<string, unknown> {
   const apply: Record<string, unknown> = {};
+  const editedHere = (field: string) => {
+    if (!local) return false;
+    if ((field === "avatarAsset" || field === "avatarCrop") && !("avatarAsset" in local)) return false;
+    if (field === "avatarCrop" && originalPhotoCrop(synced, entityId, local)) return false;
+    const base = synced[syncedKey(entity, entityId, field)];
+    if (base !== undefined) return syncValueHash(local[field]) !== base;
+    // A pre-auto-sync mapping keeps local values except defaults that never publish.
+    return entity === "bot" && local[field] != null && !(field in LATER_BOT_DEFAULTS && valueEqual(local[field], LATER_BOT_DEFAULTS[field]));
+  };
   for (const [field, value] of Object.entries(remote)) {
     const key = syncedKey(entity, entityId, field);
     if (field === "id" || state.fieldVersions[key]?.deviceId === deviceId) continue;
     const base = synced[key];
     if (syncValueHash(value) === base) continue;
-    if (local && base !== undefined && syncValueHash(local[field]) !== base) continue;
-    // no base on a mapped bot (a pre-auto-sync mapping): its own value wins and publishes, unless it is a later default that never publishes
-    if (local && base === undefined && entity === "bot" && local[field] != null && !(field in LATER_BOT_DEFAULTS && valueEqual(local[field], LATER_BOT_DEFAULTS[field]))) continue;
+    if (editedHere(field)) continue;
     apply[field] = value;
+  }
+  if (entity === "bot" && local) {
+    const pickKey = syncedKey(entity, entityId, "modelPickId");
+    const here = modelPickTime(local.modelPickId);
+    const there = state.fieldVersions[pickKey];
+    const pickedLater = here !== undefined && there && there.deviceId !== deviceId && synced[pickKey] !== syncValueHash(remote.modelPickId) &&
+      (modelPickTime(remote.modelPickId) ?? there.recordedAt) > here;
+    for (const fields of ONE_CHOICE) {
+      if (fields === MODEL_CHOICE && !("modelPickId" in remote || "modelPickId" in local)) continue;
+      const later = fields === MODEL_CHOICE && pickedLater;
+      if (!later && !fields.some((field) => field in apply)) continue;
+      const edited = !later && fields.some(editedHere);
+      for (const field of fields) {
+        if (edited) delete apply[field];
+        else if (field in remote) apply[field] = remote[field];
+      }
+    }
   }
   return apply;
 }
 
-/** Applied fields, and fields both sides already agree on, take the local value as the new base so nothing echoes back. */
+/** Agreement initializes a field. Only an import can replace its base, since an older log can agree with a pending edit. */
 export function markImported(
   synced: Record<string, string>,
   entity: SyncEntity,
@@ -992,7 +1112,8 @@ export function markImported(
   for (const [field, value] of Object.entries(remote)) {
     if (field === "id") continue;
     const localHash = syncValueHash(local[field]);
-    if (field in applied || localHash === syncValueHash(value)) synced[syncedKey(entity, entityId, field)] = localHash;
+    const key = syncedKey(entity, entityId, field);
+    if (field in applied || (synced[key] === undefined && localHash === syncValueHash(value))) synced[key] = localHash;
   }
 }
 

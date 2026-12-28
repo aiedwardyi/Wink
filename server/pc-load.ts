@@ -3,11 +3,14 @@ import { createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto
 import { readFileSync } from "node:fs";
 import { cpus, freemem, homedir, totalmem } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import { z } from "zod";
 
+import { fullEntry, hostRefusal, remoteHost, remoteSshArgs } from "../electron/terminal-remote.mjs";
 import { PC_LOAD_MS, PC_LOAD_STALE_MS } from "../shared/pc-load.ts";
 import { writeFileAtomic } from "./atomic.ts";
+import { answerOf } from "./machine-id.ts";
 import { awakeInterval } from "./pc-wake.ts";
 import { deviceSharedKey, seatKey } from "./rooms/seat-key.ts";
 
@@ -170,7 +173,7 @@ function ago(ms: number) {
 }
 
 // Only what names a host; the desktop app checks the rest when it opens a pane.
-const remoteHostsSchema = z.record(z.string(), z.object({ enabled: z.boolean().optional(), ssh: z.string().optional() }).catch({})).catch({});
+const remoteHostsSchema = z.record(z.string(), z.object({ enabled: z.boolean().optional(), ssh: z.string().optional() }).passthrough().catch({})).catch({});
 type RemoteHosts = z.infer<typeof remoteHostsSchema>;
 
 /** The same file the desktop app reads for terminal_spawn hosts. */
@@ -182,17 +185,63 @@ export function loadRemoteHosts(file = join(homedir(), ".orbit", "remote-hosts.j
   }
 }
 
-/** The terminal_spawn host that names this PC: an enabled remote-hosts.json entry whose name or ssh host matches its tailnet name or its own name. */
-export function spawnHostFor(device: { name: string; host: string }, hosts: RemoteHosts): string | undefined {
-  const names = new Set([device.host.split(".")[0]!, device.name.trim().toLowerCase().replace(/\s+/g, "-")]);
-  return Object.entries(hosts).find(([key, entry]) => entry.enabled === true
-    && [key, (entry.ssh ?? key).split("@").pop()!.split(".")[0]!].some((name) => names.has(name.toLowerCase())))?.[0];
+const hostName = (name: string) => name.trim().toLowerCase().replace(/\s+/g, "-");
+
+/** The remote-hosts.json entries that name this PC: their name or ssh host matches its tailnet name or its own name. */
+function hostEntries(device: { name: string; host: string }, hosts: RemoteHosts) {
+  const names = new Set([device.host.split(".")[0]!, hostName(device.name)]);
+  return Object.entries(hosts).filter(([key, entry]) => [key, (entry.ssh ?? key).split("@").pop()!.split(".")[0]!].some((name) => names.has(name.toLowerCase())));
 }
 
-type LoadRow = { name: string; host: string; current: boolean; offline: boolean; checking?: boolean; load?: ReceivedPcLoad };
+export function spawnHostFor(device: { name: string; host: string }, hosts: RemoteHosts): string | undefined {
+  return hostEntries(device, hosts).find(([, entry]) => entry.enabled === true && fullEntry(entry))?.[0];
+}
 
-/** The pc_load tool's answer: every listed PC, this one first. */
-export function pcLoadText(devices: LoadRow[], now: number, options: { panes?: number; hosts?: RemoteHosts } = {}) {
+type LoadRow = { deviceId: string; name: string; host: string; current: boolean; offline: boolean; checking?: boolean; load?: ReceivedPcLoad };
+
+/** An own PC that no full entry names. It takes panes once ssh leads to that very PC with `owner` signed in to Wink there, else `no` is what its guard said. */
+type OwnHost = { name: string; deviceId: string; owner: string; entry: RemoteHosts[string]; opens?: boolean; no?: string; ask(): Promise<void> };
+const hostsOf = (own: readonly Omit<OwnHost, "ask">[]) => Object.fromEntries(own.map((pc) => [pc.name, { ...pc.entry, device: pc.deviceId }]));
+const askOverSsh = async (pc: Omit<OwnHost, "ask">) => answerOf("ssh", remoteSshArgs({ ...remoteHost(pc.name, hostsOf([pc])), owner: pc.owner }, []), 12_000);
+
+function ownHost(host: Omit<OwnHost, "ask">, ask: typeof askOverSsh): OwnHost {
+  let running: Promise<void> | undefined;
+  const pc: OwnHost = { ...host, ask: () => running ??= ask(host).then(() => ({ opens: true, no: undefined }), (error) => ({ opens: false, no: hostRefusal(host.name, String(error)) })).then((answer) => {
+    Object.assign(pc, answer);
+    running = undefined;
+  }) };
+  return pc;
+}
+
+/** Lists them for the person signed in here, keeps what each has answered and forgets it when that PC goes away or anything about it changes. */
+export function createOwnHosts(staleMs: number, signedIn: () => string | null, ask = askOverSsh) {
+  let own: OwnHost[] = [];
+  return (devices: readonly (LoadRow & { lastSeen: number })[], hosts: RemoteHosts, now: number) => {
+    const owner = signedIn();
+    // A signed-out PC still answers on the tailnet, but its record goes stale.
+    own = !owner ? [] : devices.filter((device) => !device.current && !device.offline && !device.checking && now - device.lastSeen <= staleMs).flatMap((device) => {
+      const entries = hostEntries(device, hosts);
+      if (!entries.length && /^\w[\w-]{0,63}$/.test(hostName(device.name))) entries.push([hostName(device.name), { enabled: true }]);
+      return entries.filter(([, entry]) => entry.enabled && !fullEntry(entry) && (entry.device ?? device.deviceId) === device.deviceId)
+        .map(([name, entry]) => ({ name, entry, deviceId: device.deviceId, owner }));
+    }).map((host) => own.find((pc) => pc.name === host.name && pc.deviceId === host.deviceId && pc.owner === owner && isDeepStrictEqual(pc.entry, host.entry)) ?? ownHost(host, ask));
+    return own;
+  };
+}
+
+/** Those that take panes, as remote-hosts.json entries, and why the named one does not. A start by name has its PC asked again, and waits for that when there is no yes yet. */
+export async function checkedHosts(own: readonly OwnHost[], name: string | null) {
+  const named = own.filter((pc) => pc.name === name);
+  const asked = Promise.all(named.map((pc) => pc.ask()));
+  if (!named.some((pc) => pc.opens)) await asked;
+  const refused = named.flatMap((pc) => pc.no ? [[pc.name, { no: pc.no }] as const] : []);
+  return { ...Object.fromEntries(refused), ...hostsOf(own.filter((pc) => pc.opens)) };
+}
+
+/** The pc_load tool's answer: every listed PC, this one first. Without hosts this PC opens panes nowhere else. */
+export function pcLoadText(devices: LoadRow[], now: number, { panes, hosts = {}, own = [] }: { panes?: number; hosts?: RemoteHosts; own?: readonly OwnHost[] } = {}) {
+  const paneHost = (device: LoadRow) => device.current || device.offline || device.checking ? undefined
+    : spawnHostFor(device, hosts) ?? own.find((pc) => pc.opens && pc.deviceId === device.deviceId)?.name;
   const line = (device: LoadRow) => {
     const name = `${device.name}${device.current ? " (this PC)" : ""}`;
     if (!device.current && device.offline) return `- ${name}: offline`;
@@ -201,20 +250,19 @@ export function pcLoadText(devices: LoadRow[], now: number, options: { panes?: n
     const sample = load
       ? `CPU ${load.cpu}%, memory ${memoryPercent(load)}% (${gb(load.memUsed)} of ${gb(load.memTotal)} GB), ${device.current ? "sampled" : "received"} ${ago(now - load.receivedAt)} ago`
       : "online, no recent load sample";
+    const host = paneHost(device);
     const where = device.current
-      ? (options.panes !== undefined ? `; ${options.panes} worker panes open from here` : "")
-      : (() => {
-        const host = spawnHostFor(device, options.hosts ?? {});
-        return host ? `; terminal_spawn host "${host}"` : "; not in remote-hosts.json, so terminal_spawn cannot reach it";
-      })();
+      ? (panes !== undefined ? `; ${panes} worker panes open from here` : "")
+      : host ? `; terminal_spawn host "${host}"`
+      : own.some((pc) => pc.opens === undefined && pc.deviceId === device.deviceId) ? "; checking whether it takes panes" : "";
     return `- ${name}: ${sample}${where}`;
   };
   const rows = [...devices].sort((a, b) => Number(b.current) - Number(a.current));
   return [
     `PC load now. Each PC samples every ${PC_LOAD_MS / 1000} s: CPU is its average since the last sample, memory is in use of total.`,
     ...rows.map(line),
-    rows.some((device) => !device.current)
-      ? "Put heavy work on the online PC with the lowest CPU and the most free memory. Panes without host run on this PC."
-      : "No other PC is listed, so all work runs on this PC.",
+    !rows.some((device) => !device.current) ? "No other PC is listed, so all work runs on this PC."
+      : rows.some(paneHost) ? "You may put Claude and Codex helpers on a PC with a terminal_spawn host, most of all when this one is busy. They run on the account that is Main in Wink there. Pick the lowest CPU and the most free memory. Panes without host run on this PC."
+      : "Panes run on this PC.",
   ].join("\n");
 }

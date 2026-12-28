@@ -84,7 +84,7 @@ async function startsNormalTurn(): Promise<boolean> {
   const chief = store.createBot({ name: "Chief" }, { seedMessages: false });
   store.setChiefOfStaff(chief.id);
   const ownDevices = evalSlice<() => { host: string }[]>({
-    phoneAccess: { presenceHost: () => null }, hostedMemberLabels: () => [], listDevices, googleSync: {},
+    phoneAccess: { presenceHost: () => null }, thisPcName: () => "Laptop", hostedMemberLabels: () => [], listDevices, googleSync: {},
     profileSyncSettings: { folder, deviceId: "owner-laptop" },
   }, sliceBetween(source, "const ownDevices =", "startTeamSnagOwner({", "server/index.ts") + "return ownDevices;", "ownDevices");
   const email = "ada@example.test", hash = reportOwnerHash(email);

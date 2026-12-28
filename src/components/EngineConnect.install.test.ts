@@ -383,6 +383,29 @@ it("checks an installed AI again until it answers, and never leaves it Unavailab
   expect(row()!.textContent).toBe("ClaudeInstalled. Sign in to finish.Sign In");
 });
 
+it("offers Try Again when the checks never see the AI that was installed", async () => {
+  await render();
+  await press();
+  installs.claudeAgent = { status: "installed", lines: ["Setting up"] };
+  instances = instances.map((each) => each.instanceId === "claude" ? { ...each, snapshot: { state: "unavailable", cliMissing: false } } : each);
+  await pass(140_000);
+  expect(row()!.textContent).toBe("Installing ClaudeThis can take a few minutes.Cancel");
+  await pass(30_000);
+  expect(row()!.textContent).toBe("ClaudeInstalling didn't finish.Try Again");
+  await act(async () => button("Show Commands")!.click());
+  expect([...host.querySelectorAll("[data-install-lines] p")].map((line) => line.textContent)).toContain("Setting up");
+});
+
+it("goes on for as long as no check answers", async () => {
+  await render();
+  await press();
+  installs.claudeAgent = { status: "installed", lines: [] };
+  instances = instances.map((each) => each.instanceId === "claude" ? { ...each, snapshot: { state: "unavailable", cliMissing: false } } : each);
+  network((url, _init, server) => url === "/api/instances" ? never() : server());
+  await pass(900_000);
+  expect(row()!.textContent).toContain("Installing Claude");
+});
+
 it.each([
   ["is there", true, "Sign In"],
   ["is not", false, "Try Again"],

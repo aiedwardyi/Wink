@@ -20,7 +20,7 @@ it("rebuilds receipts from an index, never a scan of every message", () => {
   });
   bootRowsNow();
   vi.restoreAllMocks();
-  const plans = prepared.filter((sql) => sql.includes("$.mailbox.key")).flatMap((sql) => messageDatabase().prepare(`EXPLAIN QUERY PLAN ${sql}`).all(0, 1).map((row) => String(row.detail)));
+  const plans = prepared.filter((sql) => sql.includes("$.mailbox.key")).flatMap((sql) => messageDatabase().prepare(`EXPLAIN QUERY PLAN ${sql}`).all(0).map((row) => String(row.detail)));
   expect(plans.length).toBeGreaterThan(0);
   expect(plans.filter((detail) => detail.startsWith("SCAN messages") && !detail.includes("COVERING INDEX"))).toEqual([]);
   closeMessageDb();
@@ -52,7 +52,7 @@ it("promotes a deferred identity once when the watcher delivers it", async () =>
   expect(await receipts.accept(scope, "deferred", async () => { throw new Error("duplicate"); })).toEqual({ ok: true, id: "note" });
 });
 
-it("bounds the rebuilt set and expires receipts after seven days", async () => {
+it("keeps every receipt for seven days, including across a restart", async () => {
   closeMessageDb();
   mkdirSync(DATA_DIR, { recursive: true });
   const database = messageDatabase();
@@ -71,14 +71,17 @@ it("bounds the rebuilt set and expires receipts after seven days", async () => {
     await rebuilt.accept(scope, `next-${index}`, async () => ({ ok: true, id: `note-${index}` }));
   }
   await rebuilt.accept(scope, "first", async () => { writes++; return { ok: true, id: "fresh-again" }; });
-  expect(writes).toBe(2);
+  expect.soft(writes).toBe(1);
   insert.run("oldest", now - 1, JSON.stringify({ mailbox: { key: firstKey } }));
   database.exec("BEGIN");
   for (let index = 0; index < MAILBOX_RECEIPT_LIMIT; index++) insert.run(`newer-${index}`, now, JSON.stringify({ mailbox: { key: `newer-${index}` } }));
   database.exec("COMMIT");
-  const capped = createMailboxReceipts(receiptsFrom(now), () => now);
-  await capped.accept(scope, "first", async () => { writes++; return { ok: true, id: "outside-boot-cap" }; });
-  expect(writes).toBe(3);
+  const restarted = createMailboxReceipts(receiptsFrom(now), () => now);
+  const prior = await restarted.accept(scope, "first", async () => { writes++; return { ok: true, id: "outside-boot-cap" }; });
+  expect(prior.id).toBe("oldest");
+  const skipped = createMailboxReceipts(Promise.resolve(null), () => now);
+  expect(await skipped.accept(scope, "first", async () => { writes++; return { ok: true }; })).toEqual(prior);
+  expect(writes).toBe(1);
   closeMessageDb();
 });
 

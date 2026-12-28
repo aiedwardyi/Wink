@@ -4,17 +4,17 @@ import { askEndLine, restartLine, type AskEnd, type AskWhy } from "../../shared/
 import { ownerSaidYesLine } from "../owner-search.ts";
 import { choseSilence, failedRow } from "../quiet-turn.ts";
 import { lineWords } from "../replies.ts";
-import { diesAtRestart, fromMember } from "../../shared/room-routing.ts";
+import { diesAtRestart, fromMember, oneLineName } from "../../shared/room-routing.ts";
 import type { BotRecord, Message, Store } from "../store.ts";
 import { askById, askRequests, roomAskDeps, settleAsk, type HostedGroup, type RoomAsk } from "./asks.ts";
 import { botShares, hostBotAccess } from "./bot-sharing.ts";
 import { hasTable, makeTable } from "../lazy-table.ts";
-import { botRoomText, roomBotReplies, roomEntry, roomPeople, roomsDatabase, type RoomEntry } from "./db.ts";
-import { commitBotLines, holdsRoomLine, writeRoomEntry } from "./mirror.ts";
+import { botRoomText, hasRoomsDb, roomBotReplies, roomEntry, roomPeople, roomsDatabase, type RoomEntry } from "./db.ts";
+import { commitBotLines, holdsRoomLine, roomEntryRows, writeRoomEntry } from "./mirror.ts";
 import { peopleOnlyRoom } from "./people-only.ts";
 import { alertHostMention, chainStopped } from "./send.ts";
 import { teamBot, teamBots } from "./team-bots.ts";
-import { aboutGuest, roomTurnRoot } from "./turn-root.ts";
+import { aboutGuest, membersBegan, roomTurnRoot } from "./turn-root.ts";
 import { visitorsSince } from "./visitors.ts";
 
 export function hostedTurnRoot(roomId: string, entryId: string): string | undefined {
@@ -22,14 +22,24 @@ export function hostedTurnRoot(roomId: string, entryId: string): string | undefi
   return entry ? roomTurnRoot(entry, (id) => roomEntry(roomId, id)) : undefined;
 }
 
+/** Whether members typed all of these lines. A pressed answer is a member's line whose `typed` is "". */
+export function membersTyped(roomId: string, lines: readonly (string | undefined)[]): boolean {
+  const typed = (id?: string) => { const line = id && roomEntry(roomId, id); return Boolean(line && line.typed !== "" && fromMember(line.author)); };
+  return lines.length > 0 && lines.every(typed);
+}
+
 /**
  * Whether guests read what a turn says: one of its lines answers a guest's, or their link is open and no member typed
  * the lines it answers. So a wake, a worker's report, a pressed card or another bot's line needs no mark of its own.
- * A pressed answer is a member's line whose `typed` is "".
  */
 export function guestsRead(roomId: string, guestLine: string | undefined, typedLines: readonly (string | undefined)[]): boolean {
-  const typed = (id?: string) => { const line = id && roomEntry(roomId, id); return Boolean(line && line.typed !== "" && fromMember(line.author)); };
-  return Boolean(guestLine) || (!(typedLines.length && typedLines.every(typed)) && visitorsSince(roomId) !== undefined);
+  return Boolean(guestLine) || (!membersTyped(roomId, typedLines) && visitorsSince(roomId) !== undefined);
+}
+
+/** Whether members typed all that these lines go back to. */
+export function hostedMembersBegan(roomId: string, lines: readonly (string | undefined)[]): boolean {
+  const find = (id: string) => roomEntry(roomId, id);
+  return lines.length > 0 && lines.every((id) => membersBegan(id ? find(id) : null, find));
 }
 
 /** The first of these lines that a member's reply to a guest began: guests read what answers it. */
@@ -46,18 +56,18 @@ export function hostedBotAnswered(roomId: string, rootId: string, botId: string,
 }
 
 /** The turn's last line to the bot: the teammates and words it answers, in order, so a delayed turn never answers the host's task instead. */
-export function askNote(askId: string | undefined, botName: string, riders: readonly RoomAsk[] = []): string {
+export function askNote(askId: string | undefined, botName: string, riders: readonly RoomAsk[] = [], ownTools = false): string {
   const ask = askId ? askById(askId) : null;
   const asked = (ask ? [ask, ...riders] : []).flatMap((row) => roomEntry(row.roomId, row.entryId) ?? []);
-  if (!asked.length) return `(Reply to the conversation above as ${JSON.stringify(botName)}.)`;
-  const lines = asked.map((entry) => `${JSON.stringify(entry.author.name)} asked you: ${JSON.stringify(lineWords(entry, entry.text, true))}`).join(". Then ");
-  return `(${lines}. Reply to them as ${JSON.stringify(botName)}.)${ask!.allowed ? `\n\n${ownerSaidYesLine(roomAskDeps().hostName())}` : ""}`;
+  if (!asked.length) return `(Reply to the conversation above as ${JSON.stringify(oneLineName(botName))}.)`;
+  const lines = asked.map((entry) => `${JSON.stringify(oneLineName(entry.author.name))} asked you: ${JSON.stringify(lineWords(entry, entry.text, true))}`).join(". Then ");
+  return `(${lines}. Reply to them as ${JSON.stringify(oneLineName(botName))}.)${ask!.allowed ? `\n\n${ownerSaidYesLine(oneLineName(roomAskDeps().hostName()), ownTools)}` : ""}`;
 }
 
 /** `refusal` is what the bot says when someone read-only asks it to do more than read. */
 /** `shared`: the other bots everyone here may make work, also through a bot that only answers. */
 export const collabLine = (refusal: string, shared: readonly string[] = []) =>
-  `Any member's request here is collab work for this team: help them as you would your owner. Someone read-only may ask you to read, explain and answer, but not to change files, run commands, use connected apps or ask other bots${shared.length ? ` (except ${shared.map((name) => JSON.stringify(name)).join(", ")}, shared with everyone: they work for any line here)` : ""}; instead of trying, tell them plainly: "${refusal}"`;
+  `Any member's request here is collab work for this team: help them as you would your owner. Someone read-only may ask you to read, explain and answer, but not to change files, run commands, use connected apps or ask other bots${shared.length ? ` (except ${shared.map((name) => JSON.stringify(oneLineName(name))).join(", ")}, shared with everyone: they work for any line here)` : ""}; instead of trying, tell them plainly: "${refusal}"`;
 
 const HOST_REFUSAL = "The host has to share me first.";
 /** For a shared bot on Ask: a teammate's turn is read-only, and only Auto changes that. */
@@ -85,10 +95,10 @@ export function teammatesLine(group: { hosted?: { roomId: string } }, botId = ""
       const name = on && id !== botId ? (roomAskDeps().store.bot(id) ?? teamBot(group.hosted!.roomId, id))?.name : undefined;
       return name ? [name] : [];
     });
-    const line = names.length ? `Teammates in this room: ${names.join(", ")}. ${collabLine(onAsk ? ON_ASK_REFUSAL : HOST_REFUSAL, shared)}${sharesLinks ? ` ${LINKED_FILES_LINE}` : ""}` : "";
+    const line = names.length ? `Teammates in this room: ${names.map(oneLineName).join(", ")}. ${collabLine(onAsk ? ON_ASK_REFUSAL : HOST_REFUSAL, shared)}${sharesLinks ? ` ${LINKED_FILES_LINE}` : ""}` : "";
     const bots = teamBots(group.hosted.roomId).flatMap((bot) => {
       const owner = people.find((person) => person.id === bot.owner);
-      return owner ? [`${JSON.stringify(bot.name)} (${JSON.stringify(owner.name)})`] : [];
+      return owner ? [`${JSON.stringify(oneLineName(bot.name))} (${JSON.stringify(oneLineName(owner.name))})`] : [];
     });
     return [line, bots.length && `Team bots (owner): ${bots.join(", ")}. ${REACH_LINE} @ one only to hand it real work, never just to thank or confirm; it answers here. When the job is done, say so and tag no bot. Unlisted @names reach no one.`].filter(Boolean).join("\n");
   } catch {
@@ -193,21 +203,43 @@ export const dropHostJob = (roomId: string, entryId: string, botId: string) => {
   if (hasTable(roomsDatabase(), "host_line_jobs")) roomsDatabase().prepare("DELETE FROM host_line_jobs WHERE room_id = ? AND bot_id = ? AND entry_id = ?").run(roomId, botId, entryId);
 };
 
+function hostLines(store: Store, jobs: Array<{ room_id: string; entry_id: string }>, council = false) {
+  const found = new Map<string, Map<string, Message>>();
+  return (group: HostedGroup, entryId: string) => {
+    const { threadId } = group;
+    let lines = found.get(threadId);
+    if (!lines) {
+      lines = new Map();
+      const ids = new Set(jobs.filter(job => job.room_id === group.hosted.roomId).map(job => job.entry_id));
+      const rows = roomEntryRows(store, threadId, [...ids]);
+      for (const row of rows) {
+        if (row.roomEntryId && (!council || row.council) && ids.delete(row.roomEntryId)) lines.set(row.roomEntryId, row);
+        if (!ids.size) break;
+      }
+      found.set(threadId, lines);
+    }
+    return lines.get(entryId);
+  };
+}
+
 /** Boot, before the owed notes and the open jobs are read: a short answer the stop left without its room line gets it, and its bot is not asked again. */
 export function linkShortAnswers(store: Store): void {
-  if (!hasTable(roomsDatabase(), "host_line_jobs")) return;
+  if (!hasRoomsDb() || !hasTable(roomsDatabase(), "host_line_jobs")) return;
   const jobs = roomsDatabase().prepare("SELECT room_id, bot_id, entry_id FROM host_line_jobs WHERE running = 0 ORDER BY seq, rowid").all() as Array<{ room_id: string; bot_id: string; entry_id: string }>;
+  const lineFor = hostLines(store, jobs, true);
   for (const { room_id: roomId, bot_id: botId, entry_id: entryId } of jobs) {
     const group = store.groups.find((candidate) => candidate.hosted?.roomId === roomId) as HostedGroup | undefined;
-    const rows = group ? store.messagesFor(group.threadId) : [];
-    const line = rows.find((row) => row.roomEntryId === entryId && row.council);
-    const answer = line && rows.find((row) => row.vote && !row.vote.full && row.turnLineId === line.id && row.from?.botId === botId);
+    if (!group) continue;
+    const line = lineFor(group, entryId);
+    if (!line) continue;
+    const rows = store.messagesFor(group.threadId);
+    const answer = rows.find((row) => row.vote && !row.vote.full && row.turnLineId === line.id && row.from?.botId === botId);
     const rootId = answer && hostedTurnRoot(roomId, entryId);
     if (!rootId) continue;
     // the room log is written first: its lines can be there already
     const logged = roomBotReplies(roomId, botId, roomEntry(roomId, entryId)!.seq).sort((a, b) => a.seq - b.seq)
       .filter((entry) => entry.turnRootId === rootId && !entry.askEnd && !rows.some((row) => holdsRoomLine(row, entry.id)));
-    publishShortAnswer(store, group!, answer, rootId, logged);
+    publishShortAnswer(store, group, answer, rootId, logged);
     dropHostJob(roomId, entryId, botId);
   }
 }
@@ -215,13 +247,14 @@ export function linkShortAnswers(store: Store): void {
 /** Boot: the group is told once of each of the host's own lines whose turn the restart cut. Returns the ones that only waited, oldest first. */
 export function endInterruptedHostJobs(store: Store): Array<{ group: HostedGroup; line: Message; bots: BotRecord[] }> {
   const waiting: Array<{ group: HostedGroup; line: Message; bots: BotRecord[] }> = [];
-  if (!hasTable(roomsDatabase(), "host_line_jobs")) return waiting;
+  if (!hasRoomsDb() || !hasTable(roomsDatabase(), "host_line_jobs")) return waiting;
   const jobs = roomsDatabase().prepare("SELECT room_id, bot_id, entry_id, running FROM host_line_jobs ORDER BY seq, rowid").all() as Array<{ room_id: string; bot_id: string; entry_id: string; running: number }>;
+  const lineFor = hostLines(store, jobs);
   for (const { room_id: roomId, bot_id: botId, entry_id: entryId, running } of jobs) {
     const group = store.groups.find((candidate) => candidate.hosted?.roomId === roomId) as HostedGroup | undefined;
     const bot = store.bot(botId);
     const entry = roomEntry(roomId, entryId);
-    const line = group && store.messagesFor(group.threadId).find((row) => row.roomEntryId === entryId);
+    const line = group && lineFor(group, entryId);
     if (group && bot && entry && line && !chainStopped(roomId, entry) && group.memberIds.includes(botId) && (running === 2 || !hostedBotAnswered(roomId, entryId, botId))) {
       if (!diesAtRestart(running > 0, entry.at)) {
         const round = waiting.find((each) => each.line === line);

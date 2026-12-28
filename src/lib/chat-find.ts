@@ -26,16 +26,25 @@ function highlightHost(): HighlightHost {
 
 /** Exact-phrase matches only, like /api/search, so highlights agree with N/M. */
 export function highlightParts(text: string, query: string): Array<{ text: string; match: boolean }> {
-  const phrase = query.trim();
+  const phrase = query.trim().toLowerCase();
   if (!text) return [];
   if (!phrase) return [{ text, match: false }];
-  const pattern = new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+  const lower = text.toLowerCase();
+  // A dotted capital I adds a code unit when folded. DOM offsets still count the original text.
+  const original: number[] = [];
+  if (lower.length !== text.length) {
+    for (let i = 0; i < text.length; i++) {
+      for (let n = text[i].toLowerCase().length; n > 0; n--) original.push(i);
+    }
+  }
   const parts: Array<{ text: string; match: boolean }> = [];
   let cursor = 0;
-  for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
-    if (match.index > cursor) parts.push({ text: text.slice(cursor, match.index), match: false });
-    parts.push({ text: match[0], match: true });
-    cursor = match.index + match[0].length;
+  for (let at = lower.indexOf(phrase); at >= 0; at = lower.indexOf(phrase, at + phrase.length)) {
+    const start = original[at] ?? at;
+    const last = at + phrase.length - 1;
+    if (start > cursor) parts.push({ text: text.slice(cursor, start), match: false });
+    cursor = (original[last] ?? last) + 1;
+    parts.push({ text: text.slice(start, cursor), match: true });
   }
   if (cursor < text.length) parts.push({ text: text.slice(cursor), match: false });
   return parts;
@@ -156,7 +165,7 @@ export function paintChatFindHighlight(root: ParentNode, query: string): Range |
     const value = node.textContent ?? "";
     let offset = 0;
     for (const part of highlightParts(value, query)) {
-      if (part.match) {
+      if (part.match && !node.parentElement?.closest("[data-room-join]")) {
         const range = document.createRange();
         range.setStart(node, offset);
         range.setEnd(node, offset + part.text.length);

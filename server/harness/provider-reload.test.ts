@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
+import type { InstanceConfigMap } from "../contracts.ts";
 import { createWarmPool, type Lease } from "../drivers/warm-pool.ts";
 import { makeFakeDriver } from "../testing/fake-driver.ts";
 import { EventBus } from "./bus.ts";
@@ -184,6 +185,100 @@ describe("provider settings reload", () => {
     expect(next.signal.aborted).toBe(false);
     registry.remove("muse");
     expect(next.signal.aborted).toBe(true);
+  });
+});
+
+describe("a provider load that fails", () => {
+  const preset = (cli = "muse-preset") => ({ driver: "museAgent", config: { cli } });
+
+  async function loaded(...ids: string[]) {
+    const muse = makeFakeDriver({ kind: "museAgent" });
+    const registry = new ProviderRegistry([muse.driver]);
+    const initial: InstanceConfigMap = Object.fromEntries(ids.map((id) => [id, { driver: "museAgent" }]));
+    await registry.load(initial);
+    const bus = new EventBus(() => {});
+    bus.attach(registry.instances());
+    const reload = new ProviderReload(registry, bus, initial);
+    const sent: string[] = [];
+    const send = (id: string) => void reload.wait(id).then(() => { sent.push(id); });
+    const clis = async () => (await registry.describe()).map((entry) => entry.cli);
+    return { muse, registry, bus, reload, sent, send, clis };
+  }
+
+  it("lets a waiting send go on with what is loaded, and is tried again by the next reload", async () => {
+    const { muse, registry, reload, sent, send, clis } = await loaded("muse");
+    const before = registry.get("muse");
+    vi.spyOn(registry, "load").mockRejectedValueOnce(new Error("disk is full"));
+
+    const failing = reload.reload({ muse: preset() });
+    send("muse");
+    await expect(failing).rejects.toThrow("disk is full");
+
+    expect(sent).toEqual(["muse"]);
+    expect(reload.started("thread", "muse")).toBe(before);
+    expect(muse.disposed).toEqual([]);
+    reload.settled("thread");
+    await reload.reload({ muse: preset() });
+    expect(await clis()).toEqual(["muse-preset"]);
+  });
+
+  it("keeps a send to an AI in use waiting for the end of its turn", async () => {
+    const { muse, registry, reload, sent, send, clis } = await loaded("busy", "idle");
+    vi.spyOn(registry, "load").mockRejectedValueOnce(new Error("disk is full"));
+    reload.started("thread", "busy");
+
+    const failing = reload.reload({ busy: preset(), idle: preset() });
+    send("busy");
+    send("idle");
+    await expect(failing).rejects.toThrow("disk is full");
+    expect(sent).toEqual(["idle"]);
+    expect(muse.disposed).toEqual([]);
+
+    reload.settled("thread");
+    await vi.waitFor(() => expect(sent).toEqual(["idle", "busy"]));
+    expect(await clis()).toEqual(["muse-preset", "muse-preset"]);
+  });
+
+  it("leaves a waiting send to the change behind the failed one, which is still loaded", async () => {
+    const { registry, reload, sent, send, clis } = await loaded("muse");
+    const load = registry.load.bind(registry);
+    let fail!: (error: Error) => void;
+    let open!: () => void;
+    const first = new Promise<void>((_, reject) => { fail = reject; });
+    const second = new Promise<void>((resolve) => { open = resolve; });
+    const loads = vi.spyOn(registry, "load")
+      .mockImplementationOnce(() => first)
+      .mockImplementationOnce(async (configs) => { await second; await load(configs); });
+
+    const failing = reload.reload({ muse: preset("first") });
+    await vi.waitFor(() => expect(loads).toHaveBeenCalledTimes(1));
+    const behind = reload.reload({ muse: preset("second") });
+    send("muse");
+    fail(new Error("disk is full"));
+    await expect(failing).rejects.toThrow("disk is full");
+    expect(sent).toEqual([]);
+
+    open();
+    await behind;
+    expect(sent).toEqual(["muse"]);
+    expect(await clis()).toEqual(["second"]);
+  });
+
+  it("hears an AI that was put in place before the load failed", async () => {
+    const { muse, bus, registry, reload } = await loaded("muse");
+    const create = muse.driver.create.bind(muse.driver);
+    vi.spyOn(muse.driver, "create").mockImplementationOnce(async (input) =>
+      Object.assign(await create(input), { setAccountBlocked: () => { throw new Error("halfway"); } }));
+    const heard: string[] = [];
+    bus.subscribe((event) => heard.push(event.type));
+
+    await expect(reload.reload({ muse: preset() })).rejects.toThrow("halfway");
+
+    const { instance, emit } = muse.created.get("muse")!;
+    expect(registry.get("muse")).toBe(instance);
+    emit({ eventId: "e", provider: "museAgent", threadId: "thread", createdAt: "2026-12-28T00:00:00.000Z", type: "runtime.error", message: "x" });
+    expect(heard).toEqual(["runtime.error"]);
+    expect(muse.disposed).toEqual(["muse"]);
   });
 });
 

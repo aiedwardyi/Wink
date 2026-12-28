@@ -44,6 +44,19 @@ it.each(["claude", "codex", "gemini", "grok", "muse", "script"])("shows a runnin
   expect(listed({ ...session, exitCode: 0 }, false)).toBe(engine === "script" ? undefined : "ended");
 });
 
+it.each(["codex", "claude", "claude with text blocks"])("keeps the card working at the end of the earlier %s turn", async (format) => {
+  const engine = format.split(" ")[0];
+  const content = format === engine ? "Read first" : [{ type: "text", text: "Read first" }];
+  const { session, write } = stream(engine);
+  const event = (start) => engine === "codex" ? { type: "event_msg", payload: { type: start ? "task_started" : "task_complete" } }
+    : start ? { type: "user", message: { content } } : { type: "assistant", message: { content: [], stop_reason: "end_turn" } };
+  await write(event(true));
+  session.cardAt = 3000;
+  expect(await write(event(false), 4000)).toBe("working");
+  await write(event(true), 5000);
+  expect(await write(event(false), 6000)).toBe("ended");
+});
+
 it("does not count an empty shell or a command back at its prompt as working", () => {
   const session = { botPane: true, spawnedAt: 1000, exitCode: null, shellExecuting: false, engine: "script" };
   expect(listed({ ...session, typed: false }, false)).toBeUndefined();
@@ -99,6 +112,17 @@ it("ignores old turns and quoted events in the session stream", async () => {
   const { write } = stream("codex");
   expect(await write({ type: "event_msg", payload: { type: "task_started" } }, 999)).toBeUndefined();
   expect(await write({ type: "response_item", payload: { type: "message", text: "wait_agent" } })).toBeUndefined();
+});
+
+it.each([[true, "one"], [false, "one"], [true, undefined], [false, undefined]])("keeps a helper refusal across Stop, hook first %s, id %s", async (first, id) => {
+  const { session, write } = stream("codex");
+  const stop = () => workerModelEvent(session, { source: "Stop", turn: "one", started: 2001 });
+  if (first) stop();
+  await write({ type: "event_msg", payload: { type: "task_complete", turn_id: id, last_agent_message: null, error: { codex_error_info: "cyber_policy" } } });
+  if (!first) stop();
+  expect(session.workerSession.activity.value).toMatchObject({ state: "ended", safetyRefusal: "ChatGPT" });
+  workerModelEvent(session, { source: "PreModelRequest", turn: "two", started: 3000 });
+  expect(session.workerSession.activity.value).toEqual({ state: "working", at: 3000 });
 });
 
 it("uses model hook order without treating a permission hook as a user prompt", () => {

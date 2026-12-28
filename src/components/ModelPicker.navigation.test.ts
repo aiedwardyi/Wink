@@ -132,6 +132,28 @@ describe("ModelPicker cross navigation", () => {
     }
   });
 
+  it.each(["board", "instance"])("checks the selected Claude model's own pool on the %s", async source => {
+    const model = "claude-sonnet-4";
+    const gemini = engine("gemini", "antigravityAgent", [model]);
+    const board = structuredClone(usageBoardFixture);
+    const account = board.engines.find((row) => row.base === "gemini")!.accounts[0]!;
+    const week = { id: "seven_day", kind: "week" as const, usedPercent: 100, resetsAt: Date.now() + 86_400_000, windowMinutes: 10080 };
+    account.windows = [week];
+    const poolWindows = [{ ...week, id: "gemini:seven_day" }, { ...week, id: "3p:seven_day", usedPercent: 20 }];
+    if (source === "instance") {
+      gemini.rateLimits = { observedAt: new Date().toISOString(), windows: [week], poolWindows };
+      board.engines = [];
+    } else account.poolWindows = poolWindows;
+    const snapshot = vi.spyOn(usage, "usageBoardState").mockReturnValue({ ...usage.usageBoardState(), board, status: "ready" });
+    try {
+      mock.instances = [gemini];
+      await mount({ instanceId: "gemini", model });
+      expect(document.querySelector(".model-cross-options .rounded-full")?.textContent).toBe("Ready");
+    } finally {
+      snapshot.mockRestore();
+    }
+  });
+
   it("keeps Astra Ready when only the Spark bucket is spent before the board arrives", async () => {
     const codex = engine("codex", "codex", ["gpt-6.3-astra"]);
     const resetsAt = Date.now() + 86_400_000;

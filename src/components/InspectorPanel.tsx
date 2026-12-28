@@ -9,23 +9,28 @@
 //
 // Nothing here is captured for the panel's sake — both logs already exist
 // under ~/.orbit (server/harness/bus.ts, server/drivers/native.ts).
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { Bug, ChevronDown, RefreshCw, X } from "lucide-react";
 import { useStoreDispatch, type Bot } from "@/state/store";
 import { cn } from "@/lib/cn";
-import { formatTime, toRows, type InspectorEntry, type InspectorPage, type InspectorRow } from "@/lib/inspector";
+import { useI18n } from "@/lib/i18n";
+import { addEntry, EMPTY_LANE, formatTime, laneOf, type InspectorPage, type InspectorRow, type RowLane } from "@/lib/inspector";
 import { openLiveEvents } from "@/lib/live-events";
 import type { RuntimeEvent } from "../../server/contracts.ts";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { Fold } from "./Fold";
 
 type Lens = "events" | "raw";
+type Log = { runtime: RowLane; native: RowLane; total: InspectorPage["total"] };
 
 export function InspectorPanel({ bot, closing = false }: { bot: Bot; closing?: boolean }) {
   const dispatch = useStoreDispatch();
+  const { t } = useI18n();
   const threadId = bot.threadId;
   const [lens, setLens] = useState<Lens>("events");
-  const [page, setPage] = useState<InspectorPage | null>(null);
+  const [page, setPage] = useState<Log | null>(null);
+  const log = useRef<Log | null>(null);
+  const seen = useRef(new Set<string>());
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const panelRef = useRef<HTMLElement>(null);
@@ -34,6 +39,11 @@ export function InspectorPanel({ bot, closing = false }: { bot: Bot; closing?: b
   const restoreFocusOnUnmount = useRef(false);
   const loadAbort = useRef<AbortController | null>(null);
   const managedRefresh = useRef<() => void>(() => {});
+
+  const show = useCallback((next: Log | null) => {
+    log.current = next;
+    setPage(next);
+  }, []);
 
   const load = useCallback(async (): Promise<boolean> => {
     loadAbort.current?.abort();
@@ -46,7 +56,13 @@ export function InspectorPanel({ bot, closing = false }: { bot: Bot; closing?: b
       // inspector endpoint; malformed transport data is handled by catch.
       const next = (await res.json()) as InspectorPage;
       if (controller.signal.aborted) return false;
-      setPage(next);
+      const runtime = next.entries.filter((entry) => entry.kind === "runtime");
+      seen.current = new Set(runtime.map((entry) => entry.data.eventId));
+      show({
+        runtime: laneOf(runtime, log.current?.runtime),
+        native: laneOf(next.entries.filter((entry) => entry.kind === "native"), log.current?.native),
+        total: next.total,
+      });
       setError(null);
       return true;
     } catch (e) {
@@ -56,20 +72,20 @@ export function InspectorPanel({ bot, closing = false }: { bot: Bot; closing?: b
     } finally {
       if (loadAbort.current === controller) loadAbort.current = null;
     }
-  }, [threadId]);
+  }, [threadId, show]);
 
-  // history from disk on open / thread change
+  // a fresh page on open / thread change
   useEffect(() => {
-    setPage(null);
+    show(null);
+    seen.current = new Set();
     setExpanded(new Set());
     stickToBottom.current = true;
-    void load();
     return () => loadAbort.current?.abort();
-  }, [load]);
+  }, [load, show]);
 
-  // live: append this thread's runtime events as they stream, and re-read
-  // the disk when a turn settles so the native tee (not on the SSE) catches
-  // up. Own EventSource on purpose: the store folds runtime events into
+  // history from disk, then live: append this thread's runtime events as they
+  // stream, and re-read the disk when a turn settles so the native tee (not on
+  // the SSE) catches up. Own EventSource on purpose: the store folds runtime events into
   // chat state and does not re-emit them.
   useEffect(() => {
     let alive = true;
@@ -79,19 +95,15 @@ export function InspectorPanel({ bot, closing = false }: { bot: Bot; closing?: b
     const pendingRuntime: RuntimeEvent[] = [];
 
     const appendRuntime = (runtime: RuntimeEvent) => {
-      setPage((prev) => {
-        // A disk refresh and replay can overlap. eventId is canonical, so a
-        // replayed entry already present in the snapshot is an exact no-op.
-        if (
-          prev?.entries.some(
-            (entry) => entry.kind === "runtime" && entry.data.eventId === runtime.eventId,
-          )
-        ) {
-          return prev;
-        }
-        const entry: InspectorEntry = { kind: "runtime", at: runtime.createdAt, data: runtime };
-        if (!prev) return { entries: [entry], total: { runtime: 1, native: 0 } };
-        return { entries: [...prev.entries, entry], total: { ...prev.total, runtime: prev.total.runtime + 1 } };
+      // A disk refresh and replay can overlap. eventId is canonical, so a
+      // replayed entry already present in the snapshot is an exact no-op.
+      if (seen.current.has(runtime.eventId)) return;
+      seen.current.add(runtime.eventId);
+      const { runtime: lane, native, total } = log.current ?? { runtime: EMPTY_LANE, native: EMPTY_LANE, total: { runtime: 0, native: 0 } };
+      show({
+        runtime: addEntry(lane, { kind: "runtime", at: runtime.createdAt, data: runtime }),
+        native,
+        total: { ...total, runtime: total.runtime + 1 },
       });
     };
 
@@ -148,40 +160,37 @@ export function InspectorPanel({ bot, closing = false }: { bot: Bot; closing?: b
         }
       },
     });
+    requestRefresh();
     return () => {
       alive = false;
       if (managedRefresh.current === requestRefresh) managedRefresh.current = () => {};
       stopLive();
       if (settle) clearTimeout(settle);
     };
-  }, [threadId, load]);
+  }, [threadId, load, show]);
 
-  const entries = useMemo(
-    () => (page ? page.entries.filter((e) => (lens === "raw" ? e.kind === "native" : e.kind === "runtime")) : []),
-    [page, lens],
-  );
-  const rows = useMemo(() => toRows(entries), [entries]);
+  const lane = (lens === "raw" ? page?.native : page?.runtime) ?? EMPTY_LANE;
 
   // follow the tail unless the user has scrolled up to read
   useEffect(() => {
     const el = listRef.current;
     if (el && stickToBottom.current) el.scrollTop = el.scrollHeight;
-  }, [page?.entries.length, rows.length, lens]);
+  }, [page?.runtime.count, page?.native.count, lane.blocks, lens]);
   const onScroll = () => {
     const el = listRef.current;
     if (!el) return;
     stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
   };
 
-  const toggle = (key: string) =>
+  const toggle = useCallback((key: string) =>
     setExpanded((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
       return next;
-    });
+    }), []);
 
-  const shown = entries.length;
+  const shown = lane.count;
   const total = lens === "raw" ? (page?.total.native ?? 0) : (page?.total.runtime ?? 0);
   const closeInspector = () => {
     restoreFocusOnUnmount.current = true;
@@ -218,15 +227,15 @@ export function InspectorPanel({ bot, closing = false }: { bot: Bot; closing?: b
   }, [closing, dispatch]);
 
   return (
-    <aside ref={panelRef} data-side-panel="" data-closing={closing || undefined} inert={closing} className="max-md:animate-panel-in md:animate-panel-slide md:*:animate-fade-in flex h-full w-[460px] shrink-0 flex-col border-l border-hairline/40 bg-panel data-closing:relative data-closing:z-20 data-closing:-ml-[460px]">
+    <aside ref={panelRef} data-side-panel="" data-closing={closing || undefined} inert={closing} className="max-md:animate-panel-in md:animate-panel-slide md:*:animate-fade-in flex h-full w-[460px] shrink-0 flex-col border-l border-hairline/40 bg-panel md:data-closing:relative md:data-closing:z-20 md:data-closing:-ml-[460px] max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-30 max-md:w-full">
       <div className="flex items-center justify-between px-4 py-3">
         <span className="flex items-center gap-2 text-[15px] font-semibold text-ink">
-          <Bug size={16} className="text-ink-secondary" /> Inspector
+          <Bug size={16} className="text-ink-secondary" /> {t("inspector.title")}
         </span>
         <button
           onClick={closeInspector}
-          aria-label="Close the Inspector"
-          title="Close the Inspector"
+          aria-label={t("inspector.close")}
+          title={t("inspector.close")}
           className="rounded-md p-1 text-ink-secondary hover:bg-raised hover:text-ink"
         >
           <X size={18} />
@@ -244,34 +253,40 @@ export function InspectorPanel({ bot, closing = false }: { bot: Bot; closing?: b
                 lens === l ? "bg-raised text-ink" : "text-ink-secondary hover:text-ink",
               )}
             >
-              {l}
+              {t(`inspector.${l}`)}
             </button>
           ))}
         </div>
         <span className="ml-auto text-[11px] text-ink-secondary">
-          {page ? (shown < total ? `last ${shown} of ${total}` : `${shown} entries`) : "loading…"}
+          {page ? (shown < total ? t("inspector.last", { count: shown, total }) : t("inspector.entries", { count: shown })) : t("inspector.loading")}
         </span>
-        <button onClick={() => managedRefresh.current()} className="rounded-md p-1 text-ink-secondary hover:bg-raised hover:text-ink" title="Reload from disk">
+        <button onClick={() => managedRefresh.current()} className="rounded-md p-1 text-ink-secondary hover:bg-raised hover:text-ink" title={t("inspector.reload")}>
           <RefreshCw size={14} />
         </button>
       </div>
 
       <div ref={listRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto font-mono text-[11.5px]">
-        {error && <div className="px-4 py-3 text-danger">couldn't load: {error}</div>}
-        {page && rows.length === 0 && !error && (
+        {error && <div className="px-4 py-3 text-danger">{t("inspector.loadFailed", { error })}</div>}
+        {page && !lane.count && !error && (
           <div className="px-4 py-6 text-ink-secondary">
-            {lens === "raw" ? "No native protocol messages recorded for this thread yet." : "No runtime events for this thread yet."}
+            {t(lens === "raw" ? "inspector.noRaw" : "inspector.noEvents")}
           </div>
         )}
-        {rows.map((row) => (
-          <Row key={row.key} row={row} open={expanded.has(row.key)} onToggle={() => toggle(row.key)} />
-        ))}
+        {lane.blocks.map((block) => <Rows key={block.key} rows={block.rows} expanded={expanded} onToggle={toggle} />)}
       </div>
     </aside>
   );
 }
 
-function Row({ row, open, onToggle }: { row: InspectorRow; open: boolean; onToggle: () => void }) {
+const Rows = memo(function Rows({ rows, expanded, onToggle }: { rows: InspectorRow[]; expanded: ReadonlySet<string>; onToggle: (key: string) => void }) {
+  // The wrapper lets the browser lay out this block alone, not every row.
+  return <div>{rows.map((row) => <Row key={row.key} row={row} open={expanded.has(row.key)} onToggle={onToggle} />)}</div>;
+});
+
+/** Written out only while its fold is mounted. */
+const RowText = ({ data }: { data: unknown }) => JSON.stringify(data, null, 2);
+
+const Row = memo(function Row({ row, open, onToggle }: { row: InspectorRow; open: boolean; onToggle: (key: string) => void }) {
   const data = useRef<HTMLPreElement>(null);
   return (
     <div
@@ -281,7 +296,7 @@ function Row({ row, open, onToggle }: { row: InspectorRow; open: boolean; onTogg
         row.tone === "error" && "bg-danger/10",
       )}
     >
-      <button onClick={onToggle} className="flex w-full items-start gap-2 px-3 py-1.5 text-left hover:bg-raised/50">
+      <button onClick={() => onToggle(row.key)} className="flex w-full items-start gap-2 px-3 py-1.5 text-left hover:bg-raised/50">
         <span className="mt-[1px] shrink-0 text-ink-secondary"><ChevronDown size={12} className={cn("transition-transform", open && "rotate-180")} /></span>
         <span className="shrink-0 tabular-nums text-ink-secondary">{formatTime(row.at)}</span>
         <span
@@ -297,9 +312,9 @@ function Row({ row, open, onToggle }: { row: InspectorRow; open: boolean; onTogg
       </button>
       <Fold open={open} onOpened={() => revealOnOpen(data.current)}>
         <pre ref={data} className="max-h-[50vh] overflow-auto whitespace-pre-wrap break-all border-t border-hairline/20 bg-app px-3 py-2 text-[11px] leading-relaxed text-ink">
-          {JSON.stringify(row.data, null, 2)}
+          <RowText data={row.data} />
         </pre>
       </Fold>
     </div>
   );
-}
+});

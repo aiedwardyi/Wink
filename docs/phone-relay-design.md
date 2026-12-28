@@ -58,7 +58,7 @@ Data: PC sends `join {session, poolToken}` once (token compared with `timingSafe
 
 **Byte path rules.** `setNoDelay(true)` on every socket on both hops so small SSE frames are not held by Nagle. No application buffering: the relay uses `pipe()` per direction, and an end propagates as a half close; SSE already disables proxy buffering (`server/index.ts:7254`) and heartbeats every 15 s (`server/index.ts:2141`), so relay idle timeout is 10 min. Newest valid control connection for a label wins; the old one gets `superseded`.
 
-**HTTP/2.** Phone to PC is end to end, so h2 is a PC-side choice. v1 offers only `http/1.1`: `handleRequest` uses `IncomingMessage`/`ServerResponse` semantics and the http2 compat layer is not identical (forbidden connection headers, `req.socket`). HTTP/1.1 also keeps per-connection TCP isolation. Card B measures; turning on `h2` via `http2.createSecureServer({allowHTTP1:true})` is a follow-up if page load suffers. The ingress `http.Server` sets `keepAliveTimeout` to 65 s so a phone does not redo TLS between taps.
+**HTTP/2.** Phone to PC is end to end, so h2 is a PC-side choice. v1 offers only `http/1.1`: `handleRequest` uses `IncomingMessage`/`ServerResponse` semantics and the http2 compat layer is not identical (forbidden connection headers, `req.socket`). HTTP/1.1 also keeps per-connection TCP isolation. Card B measures; turning on `h2` via `http2.createSecureServer({allowHTTP1:true})` is a follow-up if page load suffers. The ingress `http.Server` sets `keepAliveTimeout` to 310 s so a phone does not redo TLS between taps.
 
 ## 4. Registration and auth
 

@@ -1,8 +1,8 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 
 import { waitForExit } from "./testing/cleanup.ts";
-import { boot, child, end, listed, offered, on, prompts, seed, settled } from "./testing/start-recovery.ts";
+import { boot, child, end, listed, offered, on, prompts, seed, settled, turnLog } from "./testing/start-recovery.ts";
 
 it.each((["closed", "killed"] as const).flatMap((how) => [
   { how, ends: 1, back: false }, { how, ends: 1, back: true }, { how, ends: 2, back: false }, { how, ends: 2, back: true },
@@ -33,6 +33,9 @@ it.each((["closed", "killed"] as const).flatMap((how) => [
   expect(prompts()).toEqual([expect.stringContaining("Paint it red")]);
   // a line taken back stands in the chat, never as work to do
   if (back) expect(prompts()[0]).not.toContain("request: Make a list");
+  else if (ends === 2) expect(JSON.parse(readFileSync(turnLog, "utf8")).history).toContainEqual(expect.objectContaining({
+    role: "user", content: [expect.objectContaining({ text: expect.stringContaining("Make a list") })],
+  }));
   else expect(prompts()[0]).toContain("Make a list");
 }, 240_000);
 

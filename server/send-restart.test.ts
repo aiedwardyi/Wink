@@ -49,6 +49,61 @@ describe("waiting sends across restart", () => {
     expect(savedQueue()[0].items).toHaveLength(1);
   });
 
+  it.each(["Stop", "take back", "late POST", "first write"])("reports an unsaved %s and never dispatches the line", async (action) => {
+    const { queue, store } = await boot();
+    const { id, threadId } = store.createBot();
+    const sendId = "cancelled-send-00001";
+    if (action !== "late POST") queue.queueSteeredMessage(id, threadId, "stay here", { sendId });
+    const atomic = await import("./atomic.ts");
+    const write = atomic.writeFileAtomic;
+    vi.spyOn(atomic, "writeFileAtomic").mockImplementation((file, ...args) => {
+      if (file === join(dir, action === "first write" ? "stopped-sends.json" : "queued-sends.json")) throw new Error("disk unavailable");
+      write(file, ...args);
+    });
+    const cancel = () => action === "Stop" ? queue.cancelQueuedSends(id, threadId, store) : queue.cancelSteeredMessage(id, sendId, store);
+    expect.soft(cancel).toThrow("disk unavailable");
+    vi.restoreAllMocks();
+    const run = vi.fn();
+    queue.drainSteeredMessages(store, run);
+    const restart = await boot();
+    expect.soft(restart.queue.isSendCancelled(sendId)).toBe(true);
+    restart.queue.queueSteeredMessage(id, threadId, "stay here", { sendId });
+    restart.queue.drainSteeredMessages(restart.store, run);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("keeps the first and last send withdrawn across a long queue and a restart", async () => {
+    const { queue, store } = await boot();
+    const { id, threadId } = store.createBot();
+    const items = Array.from({ length: 129 }, (_, seq) => ({
+      messageId: "queued-message-" + seq, sendId: "withdrawn-send-" + seq, text: String(seq), prompt: String(seq), seq,
+    }));
+    writeFileSync(join(dir, "queued-sends.json"), JSON.stringify([{ botId: id, threadId, items }]));
+    queue.initializeSteerQueue(store);
+    expect(queue.cancelQueuedSends(id, threadId, store)).toHaveLength(items.length);
+    const restart = await boot();
+    expect(items.filter(item => !restart.queue.isSendCancelled(item.sendId))).toEqual([]);
+  });
+
+  it("does not report a second Stop as saved while both files refuse writes", async () => {
+    const { queue, store } = await boot();
+    const { id, threadId } = store.createBot();
+    const sendId = "cancelled-send-00001";
+    queue.queueSteeredMessage(id, threadId, "withdrawn", { sendId });
+    const atomic = await import("./atomic.ts");
+    const write = vi.spyOn(atomic, "writeFileAtomic").mockImplementation(() => { throw new Error("disk full"); });
+    const stop = () => queue.cancelQueuedSends(id, threadId, store);
+    expect(stop).toThrow("disk full");
+    expect.soft(stop).toThrow("disk full");
+    write.mockRestore();
+    expect(stop()).toEqual([]);
+    const restart = await boot();
+    const run = vi.fn();
+    restart.queue.drainSteeredMessages(restart.store, run);
+    expect(run).not.toHaveBeenCalled();
+    expect(restart.queue.isSendCancelled(sendId)).toBe(true);
+  });
+
   it("dispatches once when post-append queue cleanup fails", async () => {
     const { queue, store } = await boot();
     const bot = store.createBot();

@@ -1,23 +1,33 @@
 // Desktop notifications, driven by the harness's {kind:"notify"} frames.
 // The server decides *whether* something is worth an interruption (it owns
 // the per-bot toggle); this only decides how to show it here.
-import { t } from "./i18n";
+import { activeLocale, t } from "./i18n";
 import type { Notification } from "../../server/notify.ts";
 import { botNotifyIconPath, type BotAvatarProfileInput } from "../../shared/bot-avatar.ts";
-import { pointShows } from "./point-stream";
 import { allNotificationsOn, roomAlertsOn } from "./room-alerts";
 
 export type NotifyFrame = Notification & { openTerminal?: boolean; terminalSessionId?: string };
+
+function notificationBody(frame: NotifyFrame) {
+  if (frame.safetyRefusal) return t("chatNotice.safetyLine", { engine: frame.safetyRefusal });
+  if (frame.kind === "room" && activeLocale() === "ko" && frame.bodyKo) return frame.bodyKo;
+  return frame.kind === "routine-failed" ? t("errors.unfinished", { bot: frame.botName }) : frame.body;
+}
 
 export type NotificationTarget = Pick<NotifyFrame, "botId" | "threadId"> & {
   openTerminal?: boolean;
   terminalSessionId?: string;
 };
 
+// Samsung Internet leaves the installed app's permission question unanswered.
+export function samsungApp(): boolean {
+  return typeof window !== "undefined" && !window.ogb && navigator.userAgent?.includes("SamsungBrowser/") && window.matchMedia?.("(display-mode: standalone)").matches;
+}
+
 /** Ask while handling the settings click. Browsers may reject permission
  * requests that are triggered later by an incoming SSE frame. */
 export function requestNotificationPermission(): Promise<NotificationPermission> | null {
-  if (typeof Notification === "undefined" || Notification.permission !== "default") return null;
+  if (typeof Notification === "undefined" || Notification.permission !== "default" || samsungApp()) return null;
   return Notification.requestPermission();
 }
 
@@ -120,17 +130,16 @@ export function showNotification(
   onOpen: (target: NotificationTarget) => void,
   visibleThreadId?: string | null,
   group?: string,
+  stillCurrent?: () => boolean,
 ) {
-  if (!allNotificationsOn()) return;
-  const chat = frame.kind === "room" ? frame.botId : group;
-  if (chat && !roomAlertsOn().includes(chat)) return;
-  // The question box already shows this chat's answer and what it waits for.
-  if (!frame.openTerminal && ["done", "question", "approval"].includes(frame.kind) && pointShows(frame.threadId)) return;
+  const chat = frame.kind === "room" ? frame.botId : frame.threadId.startsWith("joined:") ? frame.threadId : group;
+  const enabled = () => allNotificationsOn() && (!chat || roomAlertsOn().includes(chat)) && stillCurrent?.() !== false;
+  if (!enabled()) return;
   const native = typeof window !== "undefined" ? window.ogb?.showNotification : undefined;
   if (typeof native === "function") {
     const payload: Parameters<typeof native>[0] = {
       title: frame.title,
-      body: frame.kind === "routine-failed" ? t("errors.unfinished", { bot: frame.botName }) : frame.body,
+      body: notificationBody(frame),
       botId: frame.botId,
       threadId: frame.threadId,
       visibleThreadId: visibleThreadId ?? null,
@@ -140,7 +149,7 @@ export function showNotification(
       if (frame.terminalSessionId) payload.terminalSessionId = frame.terminalSessionId;
     }
     void notifyIconDataUrl(frame.icon).then((icon) => {
-      if (allNotificationsOn()) native(icon ? { ...payload, icon } : payload);
+      if (enabled()) native(icon ? { ...payload, icon } : payload);
     });
     return;
   }
@@ -163,7 +172,7 @@ export function showNotification(
 
   if (Notification.permission === "granted") {
     const options: NotificationOptions = {
-      body: frame.kind === "routine-failed" ? t("errors.unfinished", { bot: frame.botName }) : frame.body,
+      body: notificationBody(frame),
       ...buildNotificationOptions({ id: frame.botId, icon: frame.icon }),
     };
     try {

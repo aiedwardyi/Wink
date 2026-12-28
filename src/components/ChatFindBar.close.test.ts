@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api } from "@/state/store";
 
 interface Page {
   hits: ReturnType<typeof hit>[];
@@ -18,9 +19,9 @@ vi.mock("@/state/store", () => ({
   // the store's dispatch is stable, as useReducer's is
   useStore: () => ({ state: {}, dispatch: mock.dispatch }),
   // the newest hit, then the first page again from just past it; any later page waits for the test
-  api: (path: string) => (path.includes("&before=m0&") ? Promise.resolve({ hits: page, more: true })
+  api: vi.fn((path: string) => (path.includes("&before=m0&") ? Promise.resolve({ hits: page, more: true })
     : path.includes("&before=") ? new Promise<Page>((resolve) => { mock.pages.push(resolve); })
-      : Promise.resolve({ hits: page.slice(0, 1), more: true })),
+      : Promise.resolve({ hits: page.slice(0, 1), more: true }))),
 }));
 // oxlint-disable-next-line anti-slop/no-module-mocking -- landing scrolls the real transcript; only the call is recorded.
 vi.mock("@/lib/focus-message", () => ({
@@ -46,6 +47,7 @@ afterEach(async () => {
   root = null;
   mock.landed.length = 0;
   mock.pages.length = 0;
+  vi.mocked(api).mockClear();
   document.body.innerHTML = "";
 });
 
@@ -54,12 +56,36 @@ async function mount(threadId: string) {
   root = createRoot(host);
   const show = (id: string) => root!.render(createElement(ChatFindBar, { threadId: id, initialQuery: "q", initialMessageId: "m99", onClose: () => {} }));
   await act(async () => show(threadId));
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 220)); });
+  await act(async () => vi.waitFor(() => expect(api).toHaveBeenCalledTimes(2)));
   await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="find.older"]')!.click());
   return show;
 }
 
 describe("ChatFindBar late older page", () => {
+  const step = (way: "newer" | "older") => act(async () => document.querySelector<HTMLButtonElement>(`button[aria-label="find.${way}"]`)!.click());
+
+  it("keeps the newer hit and uses the late page on the next trip back", async () => {
+    await mount("t");
+    await step("newer");
+    expect(mock.landed.at(-1)).toBe("m98");
+    await act(async () => mock.pages[0]!({ hits: [hit("older")], more: false }));
+    expect(mock.landed).toEqual(["m99", "m98"]);
+    await step("older");
+    await step("older");
+    expect(mock.landed.slice(-2)).toEqual(["m99", "older"]);
+    expect(mock.pages).toHaveLength(1);
+  });
+
+  it.each([false, true])("after returning to the edge, steps onto the older page only on request (%s)", async (again) => {
+    await mount("t");
+    await step("newer");
+    await step("older");
+    if (again) await step("older");
+    await act(async () => mock.pages[0]!({ hits: [hit("older")], more: false }));
+    expect(mock.landed).toEqual(again ? ["m99", "m98", "m99", "older"] : ["m99", "m98", "m99"]);
+    expect(mock.pages).toHaveLength(1);
+  });
+
   it("does not land after the bar unmounts", async () => {
     await mount("t");
     expect(mock.landed).toEqual(["m99"]);

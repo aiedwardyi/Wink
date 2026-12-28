@@ -10,13 +10,14 @@ const SOURCE = readFileSync(join(ROOT, "public/sw.js"), "utf8");
 const RELAY = "abcdefghijklmnop.wink.test";
 
 /** Runs public/sw.js for one origin with a fake cache and network. */
-function worker(hostname, network = () => Promise.reject(new TypeError("Failed to fetch")), windows = []) {
+function worker(hostname, network = () => Promise.reject(new TypeError("Failed to fetch")), windows = [], language = "en") {
   const listeners = {};
   const cache = new Map();
   const calls = new Map();
   const shown = [];
   const opened = [];
   const self = {
+    navigator: { language },
     location: { hostname, origin: `https://${hostname}` },
     skipWaiting: () => {},
     addEventListener: (type, listener) => {
@@ -161,6 +162,13 @@ describe("service worker", () => {
     await push(listeners, { title: "Wink", body: "older server" });
     expect(shown.map(({ options }) => options.icon)).toEqual(["/notify-icons/pill-orange.png", "/app-icon-192.png?v=2"]);
     expect(shown.map(({ options }) => options.badge)).toEqual(["/app-icon-192.png?v=2", "/app-icon-192.png?v=2"]);
+  });
+
+  it("shows the short safety line in the phone's language when the app is closed", async () => {
+    const { listeners, shown } = worker("home.tail1234.ts.net", undefined, [], "ko-KR");
+    await push(listeners, { title: "Scout", body: "English", bodyKo: "ChatGPT 안전 검사" });
+    await push(listeners, { title: "Scout", body: "other" });
+    expect(shown.map(({ options }) => options.body)).toEqual(["ChatGPT 안전 검사", "other"]);
   });
 
   it("tags each alert with its chat and send time", async () => {

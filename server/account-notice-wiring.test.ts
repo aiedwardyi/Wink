@@ -10,6 +10,7 @@ import { orderPrompt } from "./main-order.ts";
 import { GROUP_REPLY_LINE } from "./rooms/multiplayer.ts";
 import { ownLineDeps } from "./testing/own-lines.ts";
 import { evalSlice, sliceBetween } from "./testing/source-slice.ts";
+import { mayUseTool } from "./tool-access.ts";
 import { onlyTyped, unreadLines } from "./turn-registry.ts";
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -24,12 +25,13 @@ function compile(body: string, listName: string) {
 // The 1:1 and peer turn: notes, the summary rebuild, the dispatch and its accepted-start marks, without booting the server.
 const notes = `${section("  const reportTurn =", "\n")}\n${section("  const syncNotes = threadSyncV2", "\n  let turnTranscript")}`;
 const rebuild = section("              turnNotes = [", "\n            }\n            turnTranscript");
-const delivery = section("      // a deferred recycle's live session", "\n      store.markReactionsDelivered");
+const delivery = section("      // a deferred recycle's live session", "\n      if (shortened");
 const runTurn = compile(`
   ${notes}
   const first = turnPrompt;
   if (summaryRebuild) { ${rebuild} }
   const started = await dispatch(turnPrompt);
+  const botId = bot.id;
   ${delivery}
   return { first, rebuilt: turnPrompt };`, "turnScope in server/account-notice-wiring.test.ts");
 const room = section(`    const attended = post?.attended`, "\n      .catch((err) => {");
@@ -50,9 +52,10 @@ async function changedMain() {
 }
 
 function turnScope(accountNotices: ReturnType<typeof createAccountNotices>, dispatch: (text: string) => Promise<{ turnId: string }>, summaryRebuild = false) {
-  const store = { markPaneNotesDelivered: vi.fn(), activePath: () => [] };
+  const store = { markPaneNotesDelivered: vi.fn(), markReactionsDelivered: vi.fn(), activePath: () => [] };
   return {
-    opts: undefined, webhook: false, accountNotices, dispatch, summaryRebuild, store, bot: { id: "atlas" }, instance: { driverKind: "claudeAgent" }, model: "opus", threadId: "t1", threadSyncV2: null,
+    turnText: "hello", stampShownAsks: vi.fn(), reactionsSeen: [],
+    opts: undefined, webhook: false, taskOnly: false, privateHelper: false, ownTools: false, accountNotices, dispatch, summaryRebuild, store, bot: { id: "atlas" }, instance: { driverKind: "claudeAgent" }, model: "opus", threadId: "t1", threadSyncV2: null, guestRoster: undefined,
     paneNotes: ["Pane note: ATLAS-1 finished."], paneNoteIds: [], paneTokens: 0, modelContextWindow: 200_000, newestPaneNoteId: "n1",
     mailForTurn: () => [], refused: [], routineCards: [], recallNotes: [], currentPrompt: "hello", messages: [], skipTranscript: new Set(), task: {},
     routineCardsSinceLastUserTurn: () => [], quickAnswers: [], callLines: [], stoppedNotes: [], closedAsk: [], quickAnswersSinceLastUserTurn: () => [], roomEchoes: [], roomEchoesSinceLastUserTurn: () => [], turnOpts: {}, replaysTranscript: false, transcript: [], recycleDeferred: false, seed: {}, systemSeed: null,
@@ -66,6 +69,11 @@ it("puts the Account note first in the next turn's notes after a committed Main 
   const notices = await changedMain();
   const failed = turnScope(notices, () => Promise.reject(new Error("provider unavailable")));
   await expect(runTurn(failed)).rejects.toThrow("provider unavailable");
+
+  const guest = turnScope(notices, async () => ({ turnId: "guest" }));
+  const roster = new Set(["atlas"]);
+  const { first: answer } = await runTurn({ ...guest, guestRoster: roster });
+  expect(answer).not.toContain("Account note:");
 
   const sent: string[] = [];
   const { first, rebuilt } = await runTurn(turnScope(notices, async (text) => { sent.push(text); return { turnId: "turn-1" }; }, true));
@@ -84,8 +92,8 @@ it.each([undefined, false, true])("delivers a pending note once on a room turn w
   const attendance: boolean[] = [];
   let epoch = 2;
   const scope = {
-    ...ownLineDeps({}), turn: undefined, vote: undefined, voteInstruction: "",
-    guest: false, workspace: undefined, restBack: { opens: () => undefined, look: vi.fn() },
+    ...ownLineDeps({}), instance: { driverKind: "claudeAgent" }, turn: undefined, vote: undefined, voteInstruction: "",
+    guest: false, forGuests: false, latestUser: undefined, duoNote: () => "", role: "shared", mayUseTool, workspace: undefined, restBack: { opens: () => undefined, look: vi.fn() },
     group: {}, groupLines: { sharing: () => [], hears: () => "" }, ownTurn: {}, post: attended === undefined ? undefined : { attended }, spoken: new Set(), asked: undefined,
     webhook: false, unshared: false, session: undefined, accountNotices: notices, bot: { id: "atlas", autoApprove: false, leanStartup: false }, threadId: "room-1", hop: 0, text: "Room message", topics: "", roomSystem: "", cwd: undefined, integrations: {},
     roomThreadId: "room-1", slot: "room-1", member: undefined, chainAsk: undefined, workers: { delivered: () => false }, deliverWake: undefined, releaseStarting: vi.fn(), boardTurnStarted: vi.fn(), keepRoomTurnInstruction: false, finishedNotice: "", roomPauseNotice: () => "",
@@ -126,7 +134,7 @@ it.each([undefined, false, true])("delivers a pending note once on a room turn w
 it("adds no await to the send path", () => {
   const lines = source.split("\n").filter((line) => /accountNote|accountNotices\.|onMainChanged/.test(line));
   expect(lines.filter((line) => line.includes("accountNotices.forTurn("))).toHaveLength(2);
-  expect(lines.filter((line) => line.includes("accountNote.commit()"))).toHaveLength(2);
+  expect(lines.filter((line) => line.includes("accountNote?.commit()"))).toHaveLength(2);
   expect(lines.some((line) => line.includes("accountNotices.mainChanged("))).toBe(true);
   for (const line of lines) expect(line).not.toMatch(/\bawait\b|\.then\(/);
 });

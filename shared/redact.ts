@@ -11,6 +11,8 @@
 // tells you a token was passed, under which name, and how long it was —
 // enough to debug "the proxy got no token" without the token being there.
 
+import { codeTail, messageCodes, messageFormats, roomLengths, winkFormats, winkHint, winkStarters } from "./wink-codes.mjs";
+
 /** Key names whose value is a credential. Matched case-insensitively as a
  * substring, so KEY catches ANTHROPIC_API_KEY and x-api-key. */
 const SECRET_KEY_PARTS = ["token", "secret", "password", "passwd", "apikey", "api_key", "authorization", "auth_token"];
@@ -44,6 +46,7 @@ const TOO_DEEP = "«redacted: nested past the redaction depth limit»";
 // transcript, so only shapes that are unmistakably credentials match.
 
 const KEY_PREFIXES: RegExp[] = [
+  ...messageFormats,
   /\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}/g, // anthropic / openai
   /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/g, // github classic
   /\bgithub_pat_[A-Za-z0-9_]{20,}/g, // github fine-grained
@@ -58,7 +61,6 @@ const KEY_PREFIXES: RegExp[] = [
   /\b(?:hf|api_org)_[A-Za-z0-9]{34,}/g, // hugging face user / org
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, // jwt
   /\b[a-f0-9]{8}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g, // mailbox pane grant
-  /\bw(?:k[pdig]|gk)_[A-Za-z0-9_-]{43,}/g, // wink phone pairing / device token, team room invite / member / guest key
 ];
 /** Each key shape once, without /g, so a test never carries lastIndex over. */
 const KEY_SHAPES = KEY_PREFIXES.map((pattern) => new RegExp(pattern.source));
@@ -100,7 +102,7 @@ export function holdsRealKey(text: string): boolean {
   for (const { 0: key, index } of text.matchAll(FILE_KEYS)) {
     if (EXAMPLE_KEY.test(key) || publicKey(key, text, index)) continue;
     // An aws id may hold a single digit, too few to look random.
-    if (/^AKIA(?=.*\d)[A-Z2-7]+$/.test(key) || key.split(/[-_.]/).some((part) => part.length > 12 && /[a-z]/i.test(part) && (looksRandom(part) || mixedCase(part)))) return true;
+    if (/^AKIA.*\d/.test(key) || key.split(/[-_.]/).some((part) => part.length > 12 && /[a-z]/i.test(part) && (looksRandom(part) || mixedCase(part)))) return true;
   }
   return false;
 }
@@ -124,6 +126,19 @@ const KEY_VALUE =
 const PROSE_SECRET = /((?:\b(?:wifi[ \t]+password|password|passcode|passphrase)\b[ \t]*(?:is[ \t]+|[:=][ \t]*)|비밀번호(?:는|가)?[ \t]*(?:[:=][ \t]*)?))(["']?)((?!\$\{)[A-Za-z0-9._~+/=!@#$%^*?-]+)\2/gi;
 /** 4+ chars with a digit or symbol; plain words ("stored", "opensesame") stay prose. */
 const PROSE_VALUE = /^(?=.{4}).*[\d!@#$%^*?~+=]/;
+/** "2026년", "8~16자", "12/28까지" and "1588-1234로 문의" are no passwords; "4471입니다" and "1234번이에요" are. */
+const COUNTED = /^\d+(?:(?<=^\d{1,3})%(?![\w!@#$^*?~+=-])|(?:[~/.-]\d+)*(?:[만천억여] ?)?(?:[년월시분초원층호개건명자회차]|비트|바이트|글자|일 ?(?:동안|마다|뒤|후|넘)|번(?:이나| ?(?:바[꾸꿔꿨뀌]|틀|시도|만에|넘|이상)))|(?:[~/.-]\d+)+(?:일?(?:에(?!요)|까지|부터)| ?(?:오[전후]|이[전후]|기준|\([월화수목금토일])| ?번?(?:으?로)? ?(?:문의|전화|연락|문자|물어)))/;
+const KOREAN_LEAD = /(?:비밀번호(?:[는가](?:[ \t]*[:=])?|[ \t]*[:=])|(?:password|token)["']?[ \t]*[:=])[ \t"'`*]*/;
+/** "최대4096", "별관301" and "오피스365" are counts and names. */
+const NUMBERED = /(?:약|총|최대|최소|평균|[본별신]관|회의실|강의실|내선|(?:고객|콜)센터)\d|[가-힣]{0,9}(?:오피스|소프트|한[글컴셀쇼]|엑셀|워드|포인트|윈도우)(?:365|20\d\d)/;
+/** Hangul with three digits or signs hard on it: not "뭐예요???" or "안전100%". */
+const KOREAN_VALUE = /[가-힣]{1,40}(?=[!^*?~+=]*[\d@#$%])(?!\d+%)[\d!@#$%^*?~+=]{3}(?:[\w.~+/=!@#$%^*?-]*[\w~+/=!@#$%^?-])?/;
+/** Where the phrase that tells it ends: "매달1000원씩" and "특수문자!@#를 넣어요" go on. */
+const KOREAN_END = /["'`*]*(?:[야고다요](?![가-힣])|[ \t]*(?:$|[.;!?…)\]}|<ㄱ-ㅣ]|&\w+=|(?:,|(?<=[ \t])\/)(?![ \t]*(?:[가-힣]+ ?)?\d)|\([^()\n]{1,60}\)[ \t]*(?:$|[.,])|입니|인데|맞(?!은)|이?(?:[에예]요|라고|[었였])|(?:이[야고다며]|임)(?![가-힣])|으?로 ?(?:바[꾸꿔꿨뀌]|변경|설정|하세|해[ 요줘]|했)|[을를]? ?(?:입력|쓰세)))/;
+const KOREAN_SECRET = new RegExp(`(${KOREAN_LEAD.source})(?!${NUMBERED.source})(${KOREAN_VALUE.source})(?=${KOREAN_END.source})`, "gim");
+const KOREAN_HINT = /[가-힣][\d!@#$%^*?~+=]{3}/;
+/** For whole texts only: a live piece may stop before the word that shows it is no password. */
+const hideKorean = (text: string) => KOREAN_HINT.test(text) ? text.replace(KOREAN_SECRET, (_m, lead: string, value: string) => lead + mask(value)) : text;
 const ROOM_CODE = /(?<![\p{L}\p{N}_#])[2-9A-HJ-NP-Z]{6}(?:[2-9A-HJ-NP-Z]{2})?(?![\p{L}\p{N}_])/gu;
 
 const CODE_NAME = /^[A-Za-z_][A-Za-z0-9_]*(?:\??\.[A-Za-z_][A-Za-z0-9_]*)*$/;
@@ -166,10 +181,12 @@ const STREAM_HOLD = 96;
 /** Enough of an open block's tail to still match an END split across chunks. */
 const PEM_TAIL_HOLD = 96;
 
-const STREAM_MATCHERS: RegExp[] = [PEM_BLOCK, ...KEY_PREFIXES, BEARER, KEY_VALUE, CONFIG_KEY_FIELD];
+const APP_MAKER_LIST = /<wink-(desktop|downloads)>[\s\S]*?(?:<\/wink-\1>|$)/g;
+const STREAM_MATCHERS: RegExp[] = [APP_MAKER_LIST, PEM_BLOCK, ...KEY_PREFIXES, BEARER, KEY_VALUE, CONFIG_KEY_FIELD];
 
 /** A literal every content pattern above needs; text with none has nothing to mask. */
-const SECRET_HINT = /-----BEGIN |sk-|gh[pousr]_|github_pat_|xox[abposr]-|AKIA|AIza|ya29\.|npm_|xai-|[sr]k_|ak_|hf_|api_org_|w(?:k[pdig]|gk)_|eyJ|\.[A-Za-z0-9_-]{43}|bearer|api[_-]?key|secret|token|passw|authorization|access[_-]?key|private[_-]?key|["']key["']/i;
+const SECRET_HINT = /<wink-(?:desktop|downloads)>|-----BEGIN |sk-|gh[pousr]_|github_pat_|xox[abposr]-|AKIA|AIza|ya29\.|npm_|xai-|[sr]k_|ak_|hf_|api_org_|eyJ|\.[A-Za-z0-9_-]{43}|bearer|api[_-]?key|secret|token|passw|authorization|access[_-]?key|private[_-]?key|["']key["']/i;
+const hasHint = (text: string) => SECRET_HINT.test(text) || winkHint.test(text);
 
 const WORD_CHAR = /[A-Za-z0-9_]/;
 const JWT_SEG_CHAR = /[A-Za-z0-9_-]/;
@@ -221,12 +238,10 @@ const KEY_STARTERS: Array<readonly [string, RegExp]> = [
   ["ak_", /[A-Za-z0-9_-]/],
   ["hf_", /[A-Za-z0-9]/],
   ["api_org_", /[A-Za-z0-9]/],
-  ["wkp_", /[A-Za-z0-9_-]/],
-  ["wkd_", /[A-Za-z0-9_-]/],
-  ["wki_", /[A-Za-z0-9_-]/],
-  ["wkg_", /[A-Za-z0-9_-]/],
-  ["wgk_", /[A-Za-z0-9_-]/],
+  ...messageCodes,
 ];
+const LOG_STARTERS = [...KEY_STARTERS, ...winkStarters];
+const LOG_MATCHERS = [...STREAM_MATCHERS, ...winkFormats];
 
 function atWordBoundary(text: string, i: number): boolean {
   const prev = i === 0 ? "" : text[i - 1]!;
@@ -260,10 +275,11 @@ function couldBeJwt(s: string): boolean {
   return true;
 }
 
-function couldBeKeyPrefix(s: string): boolean {
+function couldBeKeyPrefix(s: string, log: boolean): boolean {
+  if (log && s.length <= roomLengths[1] && /^[A-Z0-9]+$/.test(s)) return true;
   if (couldBeJwt(s)) return true;
   if (/^(?:[a-f0-9]{1,8}|[a-f0-9]{8}\.[A-Za-z0-9_-]{0,42})$/.test(s)) return true;
-  for (const [starter, charset] of KEY_STARTERS) {
+  for (const [starter, charset] of log ? LOG_STARTERS : KEY_STARTERS) {
     if (starter.startsWith(s)) return true;
     if (s.startsWith(starter) && charsetRun(s.slice(starter.length), charset)) return true;
   }
@@ -346,12 +362,12 @@ function couldBeKeyValue(s: string): boolean {
 }
 
 /** Leftmost index of a suffix that could still complete into a secret match. */
-function secretPrefixStart(text: string, from = 0): number {
+function secretPrefixStart(text: string, log: boolean, from = 0): number {
   for (let i = from; i < text.length; i++) {
     const suffix = text.slice(i);
-    if (couldBePemBegin(suffix) || couldBeConfigKey(suffix)) return i;
+    if ("<wink-desktop>".startsWith(suffix) || "<wink-downloads>".startsWith(suffix) || couldBePemBegin(suffix) || couldBeConfigKey(suffix)) return i;
     if (!atWordBoundary(text, i)) continue;
-    if (couldBeKeyPrefix(suffix) || couldBeBearer(suffix) || couldBeKeyValue(suffix)) return i;
+    if (couldBeKeyPrefix(suffix, log) || couldBeBearer(suffix) || couldBeKeyValue(suffix)) return i;
   }
   return text.length;
 }
@@ -360,11 +376,12 @@ function secretPrefixStart(text: string, from = 0): number {
  * unsettled tail can still grow, and masking it strands the rest of the secret
  * in a later chunk with no prefix left to match — so it stays whole in the hold
  * until a non-matching character or flush() ends it. */
-function safeCut(text: string): number {
+function safeCut(text: string, log: boolean): number {
   // No match without a hint, and every prefix that has none yet is free of spaces: only the last word can still grow.
-  if (!SECRET_HINT.test(text)) return secretPrefixStart(text, Math.max(text.lastIndexOf(" "), text.lastIndexOf("\n")) + 1);
-  let cut = secretPrefixStart(text);
-  const spans = STREAM_MATCHERS.flatMap((re) =>
+  const label = log && codeTail.exec(text);
+  if (!label && !hasHint(text)) return secretPrefixStart(text, log, Math.max(text.lastIndexOf(" "), text.lastIndexOf("\n")) + 1);
+  let cut = Math.min(label ? label.index : text.length, secretPrefixStart(text, log));
+  const spans = (log ? LOG_MATCHERS : STREAM_MATCHERS).flatMap((re) =>
     [...text.matchAll(re)].map((m) => [m.index ?? 0, (m.index ?? 0) + m[0].length] as const),
   );
   const open = CONFIG_KEY_OPEN.exec(text);
@@ -439,6 +456,11 @@ class TrimmedLength {
  * whatever arrives, and holding it would buffer the rest of the response and
  * rescan all of it on every chunk. */
 export class StreamSecretMasker {
+  private readonly redact: (text: string) => string;
+  constructor(target: "log" | "message" = "message") {
+    this.redact = target === "log" ? maskLogKeys : maskKeys;
+  }
+
   private hold = "";
   private pem: { open: string; body: TrimmedLength; tail: string } | null = null;
   /** Last emitted character — virtual lead so the next chunk sees the same \b context as a contiguous buffer. */
@@ -449,12 +471,12 @@ export class StreamSecretMasker {
     const lead = this.prevChar ?? "";
     const offset = lead.length;
     const buffered = this.hold + chunk;
-    const cutWin = safeCut(lead + buffered);
+    const cutWin = safeCut(lead + buffered, this.redact === maskLogKeys);
     const cut = Math.max(0, cutWin - offset);
     this.hold = buffered.slice(cut);
     let out = "";
     if (cut > 0) {
-      const redacted = redactSecretsInText(lead + buffered.slice(0, cut));
+      const redacted = this.redact(lead + buffered.slice(0, cut));
       out = offset === 0 ? redacted : redacted.slice(offset);
       this.prevChar = buffered[cut - 1]!;
     }
@@ -469,7 +491,7 @@ export class StreamSecretMasker {
       return out;
     }
     const lead = this.prevChar ?? "";
-    const redacted = redactSecretsInText(lead + this.hold);
+    const redacted = this.redact(lead + this.hold);
     const out = lead ? redacted.slice(lead.length) : redacted;
     this.hold = "";
     this.prevChar = null;
@@ -487,7 +509,7 @@ export class StreamSecretMasker {
     this.countBody(open[2]);
     if (!head) return "";
     const lead = this.prevChar ?? "";
-    const redacted = redactSecretsInText(lead + head);
+    const redacted = this.redact(lead + head);
     const out = lead ? redacted.slice(lead.length) : redacted;
     this.prevChar = head[head.length - 1]!;
     return out;
@@ -521,11 +543,10 @@ export class StreamSecretMasker {
   }
 }
 
-
-export function redactSecretsInText(text: string): string {
+function maskKeys(text: string): string {
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Only strings take the hint exit; anything else still fails in replace below.
-  if (!text || text.length < 8 || (typeof text === "string" && !SECRET_HINT.test(text))) return text;
-  let out = text;
+  if (!text || text.length < 8 || (typeof text === "string" && !hasHint(text))) return text;
+  let out = text.replace(APP_MAKER_LIST, "[private $1]");
   out = out.replace(PEM_BLOCK, (_m, open: string, body: string, close: string) => `${open}\n${pemMask(body)}\n${close}`);
   out = out.replace(PEM_OPEN, (_m, open: string, body: string) => {
     const trimmed = body.trim();
@@ -539,19 +560,41 @@ export function redactSecretsInText(text: string): string {
   return out;
 }
 
+function maskLogKeys(text: string): string {
+  if (winkHint.test(text)) for (const format of winkFormats) text = text.replace(format, mask);
+  return maskKeys(text);
+}
+
+export function redactSecretsInText(text: string): string {
+  return hideKorean(maskKeys(text));
+}
+
+export function redactLogText(text: string): string {
+  return hideKorean(maskLogKeys(text));
+}
+
 /** Private room memory: the shared masks plus prose credentials and invite codes. */
 export function redactRoomMemory(text: string): string {
   // wkr1: is a public URI prefix; its wki_ credential is masked separately.
-  const prose = text.replace(PROSE_SECRET, (m: string, lead: string, quote: string, value: string, at: number, all: string) =>
-    !PROSE_VALUE.test(value) || (value === "wkr1" && all[at + m.length] === ":") || isCodeValue(quote, value, all, at + m.length) ? m : `${lead}${quote}${mask(value)}${quote}`);
-  return redactSecretsInText(prose).replace(ROOM_CODE, (value: string) => /[2-9]/.test(value) && /[A-Z]/.test(value) ? mask(value) : value);
+  const prose = hideKorean(text).replace(PROSE_SECRET, (m: string, lead: string, quote: string, value: string, at: number, all: string) =>
+    !PROSE_VALUE.test(value) || (!quote && COUNTED.test(all.slice(at + lead.length))) || (value === "wkr1" && all[at + m.length] === ":") || isCodeValue(quote, value, all, at + m.length) ? m : `${lead}${quote}${mask(value)}${quote}`);
+  return maskLogKeys(prose).replace(ROOM_CODE, (value: string) => /[2-9]/.test(value) && /[A-Z]/.test(value) ? mask(value) : value);
 }
 
 /** Deep copy with credential VALUES replaced. Handles the two shapes that
  * actually carry them: a plain object of env vars ({KEY: "v"}) and the ACP
  * wire shape (env: [{name, value}]). Anything unrecognised is copied as-is. */
 export function redactSecrets(input: unknown, depth = 0): unknown {
-  if (typeof input === "string") return redactSecretsInText(input);
+  return redactTree(input, depth, maskKeys);
+}
+
+export function redactLog(input: unknown): unknown {
+  const piece = input !== null && typeof input === "object" && "type" in input && input.type === "content.delta";
+  return redactTree(input, 0, piece ? maskLogKeys : redactLogText);
+}
+
+function redactTree(input: unknown, depth: number, redact: (text: string) => string): unknown {
+  if (typeof input === "string") return redact(input);
   if (input === null || typeof input !== "object") return input;
   // Past the cap the subtree is not walked, so it must not be COPIED either —
   // returning it whole hands back every credential nested below the limit.
@@ -570,7 +613,7 @@ export function redactSecrets(input: unknown, depth = 0): unknown {
         const entry = item as { name: string; value: string };
         // Every other field rides the ordinary object pass — spreading
         // `item` here copied a sibling credential out untouched.
-        const scrubbed = redactSecrets(item, depth + 1);
+        const scrubbed = redactTree(item, depth + 1, redact);
         if (scrubbed === null || typeof scrubbed !== "object") return scrubbed;
         // SAFETY: `item` is a non-array object, so the object branch above
         // returned the record it built — the depth marker is a string, and
@@ -582,10 +625,10 @@ export function redactSecrets(input: unknown, depth = 0): unknown {
         // not clear the value of suspicion — the same content pass every
         // other string in this tree gets is what catches a credential
         // someone stashed under an ordinary-looking name.
-        out.value = isSecretName(entry.name) ? mask(entry.value) : redactSecretsInText(entry.value);
+        out.value = isSecretName(entry.name) ? mask(entry.value) : redact(entry.value);
         return out;
       }
-      return redactSecrets(item, depth + 1);
+      return redactTree(item, depth + 1, redact);
     });
   }
 
@@ -597,7 +640,7 @@ export function redactSecrets(input: unknown, depth = 0): unknown {
     }
     // any other string may still CONTAIN a credential (a command line, a
     // header value, a bot's reply) — the content pass catches those
-    out[key] = redactSecrets(value, depth + 1);
+    out[key] = redactTree(value, depth + 1, redact);
   }
   return out;
 }

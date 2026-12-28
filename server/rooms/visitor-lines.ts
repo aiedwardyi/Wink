@@ -12,6 +12,7 @@ export const readable = <L extends Line>(line: L) => (isVisitor(line.author) ? h
 
 /** A pinned guest's line: its words would ride in every state, also to PCs that hand them to their bots. */
 export const PINNED_GUEST = "A guest wrote this line.";
+export const VISITOR_STAND_IN = "A guest wrote here. Update Wink to read it.";
 
 /** `isVisitor` and `fromMember` (shared/room-routing.ts), asked in a query. */
 export const sqlVisitor = (kind: string, id: string): string => `(${kind} = 'person' AND substr(${id}, 1, 8) = 'visitor-')`;

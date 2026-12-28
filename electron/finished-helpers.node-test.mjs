@@ -102,7 +102,35 @@ function desk(t, overrides = {}) {
   return f;
 }
 
+test("a recorded refusal rules out a nudge even when the helper screen still shows a temporary error", async (t) => {
+  const f = desk(t);
+  const one = await f.helper({ engine: "claude", report: "" });
+  f.at += 1_000;
+  say(f, one, { type: "assistant", message: { content: [], stop_reason: "refusal" } });
+  await t.waitFor(() => assert.equal(f.pane(one.id).workerActivity.safetyRefusal, "Claude"));
+  one.child.data("\x1b[2J\x1b[H● API Error: 503 unavailable\r\n────\r\n❯ ");
+  await f.pass(0);
+  const before = one.child.writes.slice();
+  await f.pass(30_000);
+  await f.pass(1_000);
+  assert.deepEqual(one.child.writes, before);
+});
+
 for (const engine of ["claude", "codex"]) {
+  test(`a ${engine} helper identifies a refused reply until its next turn`, async (t) => {
+    const f = desk(t);
+    const one = await f.helper({ engine, report: "" });
+    f.at += 1_000;
+    say(f, one, engine === "codex"
+      ? { type: "event_msg", payload: { type: "task_complete", last_agent_message: null, error: { codex_error_info: "cyber_policy", message: "private" } } }
+      : { type: "assistant", message: { content: [], stop_reason: "refusal" } });
+    await t.waitFor(() => assert.equal(f.pane(one.id).workerActivity.at, f.at));
+    assert.deepEqual(f.pane(one.id).workerActivity, { state: "ended", at: f.at, safetyRefusal: engine === "codex" ? "ChatGPT" : "Claude" });
+    f.at += 1_000;
+    await seenWorking(t, f, one);
+    assert.equal(f.pane(one.id).workerActivity.safetyRefusal, undefined);
+  });
+
   test(`a finished ${engine} helper keeps its terminal in this version, and the bot is told it is still open`, async (t) => {
     const f = desk(t, { closesFinished: undefined });
     const bridge = createTerminalBridge({ host: f.host });

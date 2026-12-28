@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 
 import { GLIMMER_CHAT_SHARE } from "./drivers/local-inject.ts";
 import { KEEP_GOING_INTERVAL_MS } from "./keep-going.ts";
@@ -15,6 +15,7 @@ import { loadProfileSyncSettings, saveProfileSyncSettings } from "./profile-sync
 import { harnessFetch, spawnHarness, stopHarness } from "./testing/harness-auth.ts";
 import { startSmallRoom, type RoomAsk } from "./testing/small-room.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
+import { winkToolsIn } from "./testing/wink-tools.ts";
 
 const CLI = join(import.meta.dirname, "testing", "fake-claude-cli.ts");
 const BASE = `http://127.0.0.1:${18_800 + Math.floor(Math.random() * 10_000)}`;
@@ -95,6 +96,7 @@ function fullChat(thread: string, bot: string, record: object = {}, summary = DO
     blockers: [], updatedAt: now - 60_000, updatedBy: "bot", flushReason: "turn-end", turnsAtWrite: 24, lastAskId: 59,
     asks: Array.from({ length: 59 }, (_, item) => ({
       id: `A${item + 1}`, ask: `Crate ${item + 1}: count it twice and write the number on the lid of the box`, ref: `day-1220/CRATE-COUNT-${item + 1}.md, waits for the tide of the ${item % 28 + 1}th`,
+      ...(item === 2 && { shown: 0 }),
       status: item % 12 === 5 ? "waiting-for-user" : item % 9 === 4 ? "building" : "open", at: now - 9 * day + item * 60_000, changedAt: now - day + item * 60_000,
     })),
     ...record,
@@ -167,6 +169,14 @@ async function boot() {
     expect((await api("GET", "/api/instances")).instances.find((row: { instanceId: string }) => row.instanceId === "glimmer")?.snapshot.state).toBe("available");
   }, { timeout: 40_000, interval: 150 });
 }
+let checked = 0;
+afterEach(() => {
+  for (const { system, messages, tools } of room.asks.slice(checked)) {
+    const text = system + "\n" + JSON.stringify([messages, tools]).replaceAll("\\n", "\n");
+    expect.soft(winkToolsIn(text), system.match(/Harbor [\w-]+/)?.[0]).toEqual([]);
+  }
+  checked = room.asks.length;
+});
 afterAll(async () => {
   await stopHarness(child);
   await room?.close();

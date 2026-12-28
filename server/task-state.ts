@@ -104,8 +104,11 @@ export interface TaskStateOptions {
   dir?: string;
 }
 
-function clean(value: string, max: number): string {
-  return redactSecretsInText(value.trim()).slice(0, max);
+function clean(value: string, max: number, instruction = false): string {
+  const text = redactSecretsInText(value.trim());
+  if (!instruction || text.length <= max) return text.slice(0, max);
+  const head = text.slice(0, Math.floor(max / 2)).replace(/[\uD800-\uDBFF]$/, "");
+  return head + "…" + text.slice(head.length + 1 - max).replace(/^[\uDC00-\uDFFF]/, "");
 }
 
 function taskStatePath(threadId: ThreadId, dir: string): string {
@@ -119,9 +122,9 @@ export function normalize(packet: TaskResumePacket): TaskResumePacket {
     v: 1,
     threadId: clean(packet.threadId, LIMITS.id),
     botId: clean(packet.botId, LIMITS.id),
-    goal: clean(packet.goal, LIMITS.goal),
+    goal: clean(packet.goal, LIMITS.goal, packet.goal === packet.instructionGoal),
     plan: packet.plan.slice(-LIMITS.plan).flatMap((item) => {
-      const step = clean(item.step, LIMITS.step);
+      const step = clean(item.step, LIMITS.step, item.step === packet.instructionStep);
       return step ? [{ step, status: item.status }] : [];
     }),
     completed: packet.completed.slice(-LIMITS.completedItems).flatMap((item) => {
@@ -149,7 +152,7 @@ export function normalize(packet: TaskResumePacket): TaskResumePacket {
       if (item.cardId) entry.cardId = item.cardId;
       return [entry];
     }),
-    nextAction: clean(packet.nextAction, LIMITS.nextAction),
+    nextAction: clean(packet.nextAction, LIMITS.nextAction, packet.nextAction === packet.instructionAction),
     updatedAt: Math.max(0, Math.trunc(packet.updatedAt)),
     updatedBy: packet.updatedBy,
     flushReason: packet.flushReason,
@@ -161,13 +164,13 @@ export function normalize(packet: TaskResumePacket): TaskResumePacket {
   if (instructionId) normalized.instructionId = instructionId;
   const settledId = packet.settledInstructionId ? clean(packet.settledInstructionId, LIMITS.id) : undefined;
   if (settledId) normalized.settledInstructionId = settledId;
-  const instructionAction = packet.instructionAction ? clean(packet.instructionAction, LIMITS.nextAction) : undefined;
+  const instructionAction = packet.instructionAction ? clean(packet.instructionAction, LIMITS.nextAction, true) : undefined;
   if (instructionAction) normalized.instructionAction = instructionAction;
   const nextActionInstructionId = packet.nextActionInstructionId ? clean(packet.nextActionInstructionId, LIMITS.id) : undefined;
   if (nextActionInstructionId) normalized.nextActionInstructionId = nextActionInstructionId;
-  const instructionGoal = packet.instructionGoal ? clean(packet.instructionGoal, LIMITS.goal) : undefined;
+  const instructionGoal = packet.instructionGoal ? clean(packet.instructionGoal, LIMITS.goal, true) : undefined;
   if (instructionGoal) normalized.instructionGoal = instructionGoal;
-  const instructionStep = packet.instructionStep ? clean(packet.instructionStep, LIMITS.step) : undefined;
+  const instructionStep = packet.instructionStep ? clean(packet.instructionStep, LIMITS.step, true) : undefined;
   if (instructionStep) normalized.instructionStep = instructionStep;
   const asks = packet.asks?.flatMap((item) => {
     const ask = clean(item.ask, ASK_LIMITS.ask);

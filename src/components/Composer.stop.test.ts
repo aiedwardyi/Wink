@@ -141,6 +141,67 @@ describe("composer stop", () => {
   });
 });
 
+describe("a quick second press on Send", () => {
+  const sendButton = () => host!.querySelector<HTMLElement>('button.bg-accent:not([aria-label^="Call"])')!;
+  const callButton = () => host!.querySelector<HTMLElement>('button[aria-label="Call Stopper"]')!;
+  const fire = async (el: Element, event: Event, at: number, more = {}) => {
+    for (const [key, value] of Object.entries({ timeStamp: at, ...more })) Object.defineProperty(event, key, { value });
+    await act(async () => { el.dispatchEvent(event); });
+  };
+  const click = (el: Element, at: number, detail = 1, x = 350) => fire(el, new MouseEvent("click", { bubbles: true, cancelable: true, detail, clientX: x, clientY: 780 }), at);
+  /** An iPhone's tap: whatever came before, its click counts as a first one. */
+  const tap = async (el: Element, at: number, x = 350) => {
+    await fire(el, new Event("touchstart", { bubbles: true }), at, { touches: [{ clientX: x, clientY: 780 }] });
+    await fire(el, new Event("touchend", { bubbles: true }), at + 60, { touches: [] });
+    await click(el, at + 60, 1, x);
+  };
+
+  it("leaves the turn running on the phone, and a Stop that is meant still stops it", async () => {
+    await mount(bot);
+    await type("hi");
+    await tap(sendButton(), 1000);
+    await tap(stopButton(), 1250);
+    await tap(stopButton(), 1700, 360);
+    expect(interrupts()).toHaveLength(0);
+    await tap(stopButton(), 2300);
+    expect(interrupts()).toHaveLength(1);
+  });
+
+  it("starts no call on the phone, and a Call that is meant still calls", async () => {
+    const onCall = vi.fn();
+    await mount({ ...bot, busy: false, activity: "idle" }, { onCall });
+    await type("hi");
+    await tap(sendButton(), 1000);
+    await tap(callButton(), 1250);
+    expect(onCall).not.toHaveBeenCalled();
+    await tap(callButton(), 1900);
+    expect(onCall).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts no call from a double click with the mouse", async () => {
+    const onCall = vi.fn();
+    await mount({ ...bot, busy: false, activity: "idle" }, { onCall });
+    await type("hi");
+    await click(sendButton(), 1000);
+    await click(callButton(), 1150, 2);
+    expect(onCall).not.toHaveBeenCalled();
+    await click(callButton(), 1200);
+    expect(onCall).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes a quick tap beside the spot, and one on a Send that is back", async () => {
+    await mount(bot);
+    await type("hi");
+    await tap(sendButton(), 1000);
+    await type("more");
+    const before = dispatch.mock.calls.length;
+    await tap(sendButton(), 1250);
+    expect(dispatch.mock.calls.length).toBeGreaterThan(before);
+    await tap(stopButton(), 1500, 60);
+    expect(interrupts()).toHaveLength(1);
+  });
+});
+
 describe("composer stop on a call", () => {
   it("keeps Stop reachable on the far side from End while a call is on", async () => {
     host = document.createElement("div");

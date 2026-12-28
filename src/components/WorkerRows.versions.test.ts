@@ -72,18 +72,26 @@ it.each([["1.0.355", undefined], ["this version", true]])("a helper of a PC on %
 });
 
 it("a note reads one row to find its helper's launch, however often the helper was sent work", () => {
-  const { threadId, launch, note, show } = pcs();
+  const { threadId, launch, note, show, append } = pcs();
   const { paneId } = launch("Job");
   for (let i = 0; i < 300; i++) launch("Job", undefined, threadId, paneId);
   const row = note(paneId, "Job", STALLED);
   expect(show("laptop").list).toEqual(["Job waiting"]);
   const project = workerRows(threadId, (it) => it, "laptop", DATA_DIR);
+  const prepare = vi.spyOn(messageDatabase(), "prepare");
   const get = vi.spyOn(StatementSync.prototype, "get");
   const all = vi.spyOn(StatementSync.prototype, "all");
   expect(project(row)).toMatchObject({ workerLaunch: { kind: "launch", remoteWorker: true } });
-  expect([get.mock.calls.length, all.mock.calls.length]).toEqual([1, 0]);
-  const plan = messageDatabase().prepare("EXPLAIN QUERY PLAN SELECT json FROM worker_step_rows INDEXED BY worker_step_rows_pane WHERE thread_id = 'a' AND substr(json, instr(json, '\\nSession: ') + 11, 8) = 'b' AND json IS NOT NULL ORDER BY position DESC LIMIT 1").all();
+  const query = prepare.mock.calls[0]![0];
+  const reads = [get.mock.calls.length, all.mock.calls.length];
+  const plan = messageDatabase().prepare(`EXPLAIN QUERY PLAN ${query}`).all();
+  expect(JSON.stringify(plan)).toContain("worker_step_rows_pane");
   expect(JSON.stringify(plan)).not.toContain("TEMP B-TREE");
+  expect(reads).toEqual([1, 0]);
+
+  const resumed = append(threadId, { kind: "launch", text: `Resumed Job\nSession:  ${paneId}  \nSubmitted: 42` });
+  launch("Other", true, threadId, paneId + "-other");
+  expect(project(row)).toMatchObject({ workerLaunch: { id: resumed.id } });
 });
 
 /** What this version finds on its first start: rows, and no word yet on which of them are open. */

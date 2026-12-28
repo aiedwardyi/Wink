@@ -1,7 +1,8 @@
+import type { SafetyEngine } from "../../shared/chat-error.ts";
 import type { PaneNoteStatus } from "../../shared/pane-note.ts";
 
 /** `recorded`: the state comes from the AI's own session record, so it says whether a turn goes on. */
-export type WorkerActivity = { state: "working" | "waiting" | "helpers" | "ended"; at: number; unavailable?: boolean; recorded?: boolean };
+export type WorkerActivity = { state: "working" | "waiting" | "helpers" | "ended"; at: number; unavailable?: boolean; recorded?: boolean; safetyRefusal?: SafetyEngine };
 export type WorkerState = WorkerActivity["state"] | PaneNoteStatus;
 export type WorkerShownState = WorkerState;
 export const WORKER_READ_MS = 3_000;

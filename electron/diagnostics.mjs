@@ -6,6 +6,7 @@
 // and everything that does get in is scrubbed again here before it lands on
 // disk — so a future collector mistake still cannot leak a credential.
 import { scrubText } from "../shared/scrub-text.mjs";
+import { winkFormats } from "../shared/wink-codes.mjs";
 
 // CREDENTIAL_ENV_NAMES mirrors WORKSPACE_CREDENTIAL_ENV (server/config.ts).
 // Duplicated because the desktop shell cannot import TypeScript; a test
@@ -28,6 +29,7 @@ export const CREDENTIAL_ENV_NAMES = [
 // Credential-shaped tokens (server/redact.ts parity): unmistakable formats
 // are masked wherever they appear, keyed or not.
 const CREDENTIAL_TOKEN_FORMATS = [
+  ...winkFormats,
   /\bsk-[A-Za-z0-9_-]{16,}/g,
   /\bxai-[A-Za-z0-9]{16,}/g,
   /\bak_[A-Za-z0-9_-]{16,}/g,

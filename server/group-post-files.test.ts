@@ -14,6 +14,7 @@ import { CommsCallers } from "./comms-caller.ts";
 import { backupSettings, DATA_DIR } from "./config.ts";
 import { json, readBody } from "./http-helpers.ts";
 import { createInternalRoutes } from "./internal-routes.ts";
+import { isOwedReply } from "./owed-reply.ts";
 import { createPaneOwners, paneAsk, paneOrigin } from "./pane-owners.ts";
 import { isWakeNote } from "./pane-wake.ts";
 import { createRoomFixes, groupPostSchema, type RoomFixDeps } from "./room-fixes.ts";
@@ -95,9 +96,10 @@ function setup(fixes: Partial<RoomFixDeps> = {}) {
   const permission = (chainAsk?: string, authority?: string, guest = false, workers = { guest: false }, cardContinuation?: string, hop = 0) => load([
     section("const typed = hop === 0", "if (typed) paneWake"),
     section("const requestId = authority ??", "if (turnRootId) roomTurnRoots"),
-    section("const riders = authority ? askRiders(", "if ((!works || guestReadOnly)"),
+    section("const riders = authority ? askRiders(", "const askedLines = authority ?"),
+    section("const replyOnly = cardContinuation && isOwedReply(", "if ((!works || guestReadOnly)"),
     "return { works, guestAsked, guestReadOnly };",
-  ].join("\n"), { authority, chainAsk, guest, workers, limitClaim: undefined, cardContinuation, hop, bot, botId: bot.id, threadId, roomChain, spoken: new Set(), guestStartedTurns, wokenTurns, askById, askAnswer, askFromHost, askRiders, asksWork, hopStarts, hopWorks });
+  ].join("\n"), { authority, chainAsk, guest, workers, isOwedReply, limitClaim: undefined, cardContinuation, hop, bot, botId: bot.id, threadId, roomChain, spoken: new Set(), guestStartedTurns, wokenTurns, askById, askAnswer, askFromHost, askRiders, asksWork, hopStarts, hopWorks, group: {}, audienceNow: () => ({ scope: {} }) });
   const start = (thread: string, opts?: object) => load(section("const webhook = opts?.automationSource", "\n") + section("\n  if (turnStartedByUser(opts) && !webhook)", "if (!lane && !webhook) {"),
     { opts, botId: bot.id, threadId: thread, wokenTurns, turnStartedByUser });
   const wakeNote = (thread: string, deps: object) => load("return ({" + section("wake: (botId, threadId, admission) => {", "admit: (_botId, threadId) => store.groupByThread(threadId)") + "}).wake;", {
@@ -141,6 +143,21 @@ it("sends no file for an owner request, a direct chat, an active hosted guest or
   const id = f.request();
   expect(await f.attach()).toMatchObject({ status: 403 });
   f.finish(id);
+});
+
+it("passes the audience of a wake to the host's chain and a joined bot's turn", async () => {
+  const { bot, threadId, group } = setup();
+  const host = vi.fn(async (..._args: unknown[]) => true);
+  const joined = vi.fn(async (..._args: unknown[]) => undefined);
+  const startChatTurn = load("return ({" + section("startChatTurn: async (run, line,", "interruptTurn: interruptRoutineTurn,") + "}).startChatTurn;", {
+    routineSourceOwner: (run: { sourceThreadId: string }) => ({ bot, threadId: run.sourceThreadId, group: run.sourceThreadId === threadId ? group : undefined }),
+    groupBotWorking: () => false, routineTriggerIsUnattended, markUnattended: vi.fn(), clearUnattended: vi.fn(),
+    beginGroupTurnOperation: () => ({ cancelled: false }), finishGroupTurnOperation: vi.fn(),
+    runGroupMemberTurn: host, startTurn: joined, rootForStart: () => "scheduled", ownerRun: () => false, groupLines: { free: () => true }, roomChain,
+  });
+  for (const sourceThreadId of [threadId, "joined"]) await startChatTurn({ sourceThreadId, forGuests: true }, "Check the menu", vi.fn());
+  expect(roomChain(host.mock.calls[0]![4] as Set<string>)).toMatchObject({ forGuests: true });
+  expect(joined.mock.calls[0]![2]).toMatchObject({ forGuests: true });
 });
 
 it.each([

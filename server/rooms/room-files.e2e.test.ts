@@ -28,7 +28,7 @@ import { hostFileRoute } from "./file-routes.ts";
 import { saveRoomStream } from "./files.ts";
 import { GuestClient } from "./guest-client.ts";
 import { closeInvitesDb, createInvite } from "./invites.ts";
-import { joinedFileRoute } from "./joined-files.ts";
+import { joinedFileRoute, waitingDir } from "./joined-files.ts";
 import { joinedRoute } from "./joined-routes.ts";
 import { closeJoinedDb, joinedEntries, joinedKey, joinedRoom, resetJoined } from "./joined.ts";
 import { screenRow, writeRoomEntry } from "./mirror.ts";
@@ -365,6 +365,26 @@ describe("large room file streams", () => {
 });
 
 describe("pictures and files in a team room, through the real door", () => {
+  it("lists posted files only and gets a small picture without bringing over the original", async () => {
+    const { group, roomId } = await joinedTeam();
+    const base = `/api/joined/rooms/${roomId}/files`;
+    const photo = await hostUpload(roomId, readFileSync(join(import.meta.dirname, "../../public/app-icon-512.png")), "icon.png");
+    await hostUpload(roomId, pdf(100), "draft.pdf");
+    hostedSend(group, { kind: "host" }, "photo", undefined, undefined, [photo.id]);
+    await until(() => filesOf(roomId, "photo").length === 1);
+    expect(await call("GET", base)).toMatchObject({ status: 200, json: { files: [{ id: photo.id }] } });
+    const small = await call("GET", `${base}/${photo.id}/thumb`);
+    expect(small.status).toBe(200);
+    expect(small.headers["content-type"]).toBe("image/png");
+    expect(small.body.readUInt32BE(16)).toBe(320);
+    expect(existsSync(join(DATA_DIR, "joined-files", roomId, photo.id))).toBe(false);
+    expect((await call("GET", `${base}/${photo.id}/preview`)).body.readUInt32BE(16)).toBe(512);
+    removeRoomPerson(roomId, roomPeople(roomId)[0]!.id);
+    await until(() => joinedRoom(roomId)?.status === "removed");
+    expect((await call("GET", base)).status).toBe(403);
+    expect((await call("GET", `${base}/${photo.id}/thumb`)).status).not.toBe(200);
+  });
+
   it("refuses teammate deletion with 403", async () => {
     const { roomId } = await joinedTeam();
     const file = await hostUpload(roomId, pdf(100), "plan.pdf");
@@ -387,6 +407,7 @@ describe("pictures and files in a team room, through the real door", () => {
     expect(recentRoomEntries(roomId, 10).at(-1)?.files?.[0]).toMatchObject({ deleted: true });
     expect(await c.file(roomId, file.id)).toMatchObject({ ok: false, status: 404 });
     expect((await call("GET", `/api/rooms/${roomId}/files-state`)).json.deleted).toContain(file.id);
+    expect((await call("GET", `/api/rooms/${roomId}/files-state?seen=1`)).json).toEqual({ deleted: [], count: 1, error: null });
   });
 
   it("keeps a teammate's 250 held lines when the host deletes a file", async () => {
@@ -597,6 +618,52 @@ describe("pictures and files in a team room, through the real door", () => {
     );
     expect(direct.status).toBe(401);
     expect((await guestUpload(roomId, png(100), "late.png")).status).toBe(409);
+  });
+
+  it("keeps a missing local file with its failed line and sends the next one", async () => {
+    const { c, roomId } = await joinedTeam();
+    hop.up = false;
+    hop.drop();
+    await until(() => c.room(roomId)?.link === "offline");
+    const sendId = newUploadId();
+    const file = (await call("POST", `/api/joined/rooms/${roomId}/files?name=notes.pdf&uploadId=${newUploadId()}&sendId=${sendId}`, pdf(1024))).json.file;
+    await c.send(roomId, "with notes", undefined, sendId, [file.id]);
+    await c.send(roomId, "next");
+    rmSync(join(waitingDir(roomId), file.id));
+    hop.up = true;
+    await until(() => recentRoomEntries(roomId, 1)[0]?.text === "next" && c.room(roomId)?.outbox?.length === 1);
+    expect(c.room(roomId)?.outbox).toMatchObject([{ text: "with notes", failed: true }]);
+    expect(recentRoomEntries(roomId, 10).some((entry) => entry.text === "with notes")).toBe(false);
+  });
+
+  it("holds a picture and a document with their line until the group returns", async () => {
+    const { c, roomId } = await joinedTeam();
+    hop.up = false;
+    hop.drop();
+    await until(() => c.room(roomId)?.link === "offline");
+    const base = `/api/joined/rooms/${roomId}`;
+    const sendId = newUploadId();
+    const bytes = [png(512), pdf(1024), Buffer.from("\0\0\0\x18ftypheic\0\0\0\0")];
+    const names = ["lake.png", "notes.pdf", "photo.HEIC"];
+    const picked = await Promise.all(bytes.map((data, i) => call("POST", `${base}/files?name=${names[i]}&uploadId=${newUploadId()}&sendId=${sendId}`, data)));
+    expect(picked.map((reply) => reply.status)).toEqual([200, 200, 200]);
+    const ids = picked.map((reply) => reply.json.file.id);
+    await c.send(roomId, "review", undefined, sendId, ids);
+    c.stop();
+    closeJoinedDb();
+    const again = teammate();
+    expect(again.room(roomId)?.outbox).toMatchObject([{ text: "review", files: names.map((name) => ({ name })) }]);
+    const upload = again.upload.bind(again);
+    const sent = vi.spyOn(again, "upload").mockImplementationOnce(upload).mockResolvedValueOnce({ ok: false, status: 503, error: "unavailable" });
+    hop.up = true;
+    again.start();
+    await until(() => filesOf(roomId, "review").length > 0);
+    expect(sent.mock.calls.map((call) => call[2])).toEqual(["lake.png", "notes.pdf", "notes.pdf", "photo.HEIC"]);
+    const files = filesOf(roomId, "review");
+    expect(files.map((file) => file.sha256)).toEqual(bytes.map(sha));
+    expect((await call("GET", `${base}/files/${files[0]!.id}`)).body).toEqual(bytes[0]);
+    await again.send(roomId, "review", undefined, sendId, ids);
+    expect(joinedEntries(roomId, 10).map((entry) => entry.text)).toEqual(["welcome", "review"]);
   });
 
   it.each(["host", "member"])("opens a web page a person attached for the %s, in the closed frame of a linked one", async (side) => {

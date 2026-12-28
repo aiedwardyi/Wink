@@ -9,6 +9,7 @@ import { VISITOR_PAGE } from "../shared/visitors.ts";
 import { linkedFileGrant, PC_HOLDER } from "./linked-files.ts";
 import { LIVE_SYNC_CHALLENGE_PATH, LIVE_SYNC_FEED_PATH, LIVE_SYNC_LINK_PATH } from "./live-sync/auth.ts";
 import { WINK_COOKIES } from "./wink-cookies.ts";
+import { steadyNow } from "../shared/steady-time.ts";
 
 export const PHONE_COOKIE = WINK_COOKIES.phone;
 /** 400 days, the browser cap; the server re-sets it weekly and expires idle phones itself. */
@@ -94,7 +95,7 @@ export function relayVerdict(req: RelayRequestLine, relayHost: string): RelayVer
   if (localOnly(path)) return { kind: "deny", status: 404, error: "not found" };
   if (roomDoorPath(path)) return { kind: "room" };
   if (path === "/api/health" && read) return { kind: "health" };
-  if (path === "/pair" && read) return { kind: "pair-page" };
+  if (read && /^\/pair(?:\.html)?$/i.test(path)) return { kind: "pair-page" };
   if ((path === VISITOR_PAGE || path === `${VISITOR_PAGE}.html`) && read) return { kind: "guest-page" };
   if (path === "/api/phone/pair") return method === "POST" ? { kind: "pair" } : { kind: "deny", status: 404, error: "not found" };
   if (path === "/api/phone/google/start") return read ? { kind: "google-start" } : { kind: "deny", status: 404, error: "not found" };
@@ -152,7 +153,7 @@ export class RateLimiter {
   private readonly now: () => number;
   private readonly maxKeys: number;
 
-  constructor(burst: number, windowMs: number, now: () => number, maxKeys = 4096) {
+  constructor(burst: number, windowMs: number, now: () => number = steadyNow, maxKeys = 4096) {
     this.burst = burst;
     this.perMs = burst / windowMs;
     this.now = now;
@@ -167,8 +168,10 @@ export class RateLimiter {
       bucket = { tokens: this.burst, at: now };
       this.buckets.set(key, bucket);
     }
-    bucket.tokens = Math.min(this.burst, bucket.tokens + (now - bucket.at) * this.perMs);
-    bucket.at = now;
+    if (now > bucket.at) {
+      bucket.tokens = Math.min(this.burst, bucket.tokens + (now - bucket.at) * this.perMs);
+      bucket.at = now;
+    }
     if (bucket.tokens < 1) return false;
     bucket.tokens -= 1;
     return true;

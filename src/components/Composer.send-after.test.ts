@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { setDraftAttachments } from "@/lib/drafts";
+import { t } from "@/lib/i18n";
 import { StoreProvider, useStore, type Bot } from "@/state/store";
 
 import { Composer } from "./Composer";
@@ -141,17 +142,42 @@ describe("send after this turn", () => {
     expect(ui.bodies[1]).toMatchObject({ text: "hello", deliver: "after", sendId: ui.bodies[0]!.sendId });
   });
 
-  it.each([true, false])("validates after-turn images against the pending model, supported=%s", async (supported) => {
+  it.each([
+    { supported: true, after: false },
+    { supported: false, after: false },
+    { supported: true, after: true },
+    { supported: false, after: true },
+  ])("checks pictures against the pending model, supported=$supported after=$after", async ({ supported, after }) => {
     const subject = bot(supported ? "steers" : "vision");
     subject.pendingModelSelection = { instanceId: supported ? "vision" : "steers", model: "next" };
     setDraftAttachments(localStorage, `bot:${subject.id}:${subject.threadId}`, [{
       kind: "image", id: "image", path: "/tmp/image.png", name: "image.png", size: 3, mime: "image/png",
     }]);
     const ui = await mount(subject);
-    await ui.press({ ctrlKey: true });
+    if (after) await ui.press({ ctrlKey: true });
+    else await act(async () => ui.sendButton().click());
     expect(ui.bodies).toHaveLength(supported ? 1 : 0);
-    if (supported) expect(ui.bodies[0]).toMatchObject({ deliver: "after" });
-    else expect(ui.box.value).toBe("hello");
+    if (supported) {
+      expect(ui.bodies[0]?.text).toContain("attached-image");
+      if (after) expect(ui.bodies[0]).toMatchObject({ deliver: "after" });
+    } else {
+      expect(ui.box.value).toBe("hello");
+      expect(ui.host.textContent).toContain(t("composer.imageUnsupported"));
+    }
+  });
+
+  it.each([false, true])("keeps a large picture with an inline preview for a model that can see it, after=%s", async (after) => {
+    const subject = bot("vision");
+    subject.pendingModelSelection = { instanceId: "steers", model: "next" };
+    setDraftAttachments(localStorage, `bot:${subject.id}:${subject.threadId}`, [{
+      kind: "file", id: "photo", path: "/tmp/photo.png", name: "photo.png", size: 14_000_000, type: "image/png", preview: "/tmp/small.png",
+    }]);
+    const ui = await mount(subject);
+    if (after) await ui.press({ ctrlKey: true });
+    else await act(async () => ui.sendButton().click());
+    expect(ui.bodies).toHaveLength(0);
+    expect(ui.box.value).toBe("hello");
+    expect(ui.host.textContent).toContain(t("composer.imageUnsupported"));
   });
 
   it.each([false, true])("sends after-turn intent before capabilities load, coarse=%s", async (coarse) => {

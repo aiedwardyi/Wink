@@ -1,4 +1,4 @@
-import { classifyChatError } from "../../shared/chat-error";
+import { classifyChatError, type SafetyEngine } from "../../shared/chat-error";
 import { t, type Translate } from "./i18n";
 import { serverWords } from "./server-error-text";
 
@@ -7,8 +7,8 @@ export function isDriveFull(cause: unknown) {
   return code === "ENOSPC" || code === "disk_full" || /\b(ENOSPC|disk_full|no space left on device)\b/i.test(serverWords(cause));
 }
 
-export function chatErrorText(line: string, bot: string, translate: Translate, accountRefused = false) {
-  const error = classifyChatError(line, accountRefused);
+export function chatErrorText(line: string, bot: string, translate: Translate, accountRefused = false, safetyRefusal?: SafetyEngine) {
+  const error = classifyChatError(line, accountRefused, safetyRefusal);
   if (error.kind === "quiet") return null;
   if (error.kind === "keep") return { text: error.raw };
   if (error.kind === "known") return { text: translate(error.key, { engine: bot, ...error.vars }), raw: error.raw, card: error.card, driverKind: error.driverKind, link: error.link, linkKey: error.linkKey };

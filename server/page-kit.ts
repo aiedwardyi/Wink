@@ -36,7 +36,6 @@ const KIT = `
 :root { --mono: ui-monospace, "Cascadia Code", "SF Mono", Consolas, monospace; --tone: var(--accent); --on-tone: var(--accent-ink); --card: color-mix(in srgb, var(--surface) 72%, var(--bg)); --soft: color-mix(in srgb, var(--ink) 5%, transparent); --hair: color-mix(in srgb, var(--line) 72%, transparent); }
 *, ::before, ::after { box-sizing: border-box; }
 html { background: radial-gradient(1000px 360px at 50% -220px, color-mix(in srgb, var(--accent) 11%, transparent), transparent) no-repeat, var(--bg); color: var(--ink); font: 15px/1.6 var(--font); -webkit-font-smoothing: antialiased; text-size-adjust: 100%; -webkit-text-size-adjust: 100%; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--ink) 22%, transparent) transparent; }
-body { max-width: 1120px; margin: 0 auto; padding: clamp(20px, 5vw, 44px) clamp(18px, 5vw, 44px) 56px; }
 h1, h2, h3, h4 { margin: 0; font-weight: 650; text-wrap: balance; }
 h1 { font-size: clamp(1.6rem, 1.15rem + 1.5vw, 2.1rem); line-height: 1.15; letter-spacing: -.025em; margin-bottom: .4em; }
 h2 { font-size: 1.2rem; line-height: 1.3; letter-spacing: -.012em; margin: 2em 0 .7em; }
@@ -128,8 +127,13 @@ ${LABEL} > * { overflow: hidden; text-overflow: ellipsis; }
 ${LABEL}:hover { position: relative; z-index: 2; min-width: max-content; box-shadow: 0 4px 14px rgb(0 0 0 / .22); }
 ${BOXED}:hover { overflow: visible; }
 ${PANEL} { padding: 14px 16px; border-radius: calc(var(--radius) + 4px); font-size: inherit; font-weight: inherit; line-height: inherit; }
-@media (max-width: 600px) { body { padding-inline: 14px; } .card { padding: 12px 14px; } }
+@media (max-width: 600px) { .card { padding: 12px 14px; } }
 @media (max-width: 560px) { table { display: block; overflow-x: auto; } }
+`;
+
+const KIT_FRAME = `
+body { max-width: 1120px; margin: 0 auto; padding: clamp(20px, 5vw, 44px) clamp(18px, 5vw, 44px) 56px; }
+@media (max-width: 600px) { body { padding-inline: 14px; } }
 `;
 
 const COLOR = /^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i;
@@ -178,13 +182,439 @@ function theme(search: URLSearchParams): string {
 }
 
 /** The page with the kit right after its doctype, or null when the page did not ask for it. */
-export function withPageKit(page: Buffer, search: URLSearchParams): Buffer | null {
+export function withPageKit(page: Buffer, search: URLSearchParams, readStyle?: (href: string) => string | null): Buffer | null {
   const text = page.toString("latin1");
-  return asksForKit(text) ? afterDoctype(page, `<style data-wink-kit>@layer wink {${KIT}${theme(search)}}</style>`) : null;
+  if (!asksForKit(text)) return null;
+  const frame = hasOwnFrame(text, readStyle) ? "" : KIT_FRAME;
+  return insertAfterDoctype(page, text, `<style data-wink-kit>@layer wink {${KIT}${frame}${theme(search)}}</style>`);
+}
+
+function insertAfterDoctype(page: Buffer, text: string, html: string): Buffer {
+  const at = doctypeEnd(text) || (text.startsWith("\xEF\xBB\xBF") ? 3 : 0);
+  return Buffer.concat([page.subarray(0, at), Buffer.from(html), page.subarray(at)]);
 }
 
 export function afterDoctype(page: Buffer, html: string): Buffer {
-  const text = page.toString("latin1");
-  const at = doctypeEnd(text) || (text.startsWith("\xEF\xBB\xBF") ? 3 : 0);
-  return Buffer.concat([page.subarray(0, at), Buffer.from(html), page.subarray(at)]);
+  return insertAfterDoctype(page, page.toString("latin1"), html);
+}
+
+// 0 = unset, 1 = zero/full, 2 = non-zero/constrained
+type Side = 0 | 1 | 2;
+type Size = 0 | 1 | 2;
+interface FrameBox {
+  m: [Side, Side, Side, Side];
+  p: [Side, Side, Side, Side];
+  w: Size;
+  mw: Size;
+}
+interface RootAttrs {
+  htmlClasses: Set<string>;
+  htmlId: string;
+  bodyClasses: Set<string>;
+  bodyId: string;
+}
+
+const ZERO = /^[+-]?(?:0+(?:\.0*)?|0*\.0+)(?:[a-z%]+)?$/i;
+const FULL_WIDTH = /^(?:none|auto|initial|unset|revert(?:-layer)?|100(?:%|[dsl]?vw|vi))$/i;
+const SCREEN_MEDIA = /^(?:all|screen)$/i;
+const BODY_SEL = /^(?:(?::root|html)((?:[.#][\w-]+)*)\s*(?:>\s*)?)?body((?:[.#][\w-]+)*)$/i;
+const SIMPLE_ATTR = /\s([a-zA-Z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
+const HTML_SCAN = /<!--|<script(?=[\s/>])|<textarea(?=[\s/>])|<template(?=[\s/>])|<style(?=[\s/>])|<link(?=[\s/>])|<html(?=[\s/>])|<body(?=[\s/>])/gi;
+const DATA_CSS_MAX = 512 * 1024;
+const CSS_NEST_LIMIT = 16;
+
+const emptyBox = (): FrameBox => ({ m: [0, 0, 0, 0], p: [0, 0, 0, 0], w: 0, mw: 0 });
+
+function tagEnd(text: string, from: number): number {
+  let quote = "";
+  for (let i = from; i < text.length; i++) {
+    const ch = text[i]!;
+    if (quote) {
+      if (ch === quote) quote = "";
+    } else if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === ">") return i;
+  }
+  return -1;
+}
+
+function readAttrs(tag: string): Map<string, string> {
+  const out = new Map<string, string>();
+  SIMPLE_ATTR.lastIndex = 0;
+  for (let m = SIMPLE_ATTR.exec(tag); m; m = SIMPLE_ATTR.exec(tag)) {
+    const key = m[1]!.toLowerCase();
+    if (!out.has(key)) out.set(key, m[2] ?? m[3] ?? m[4] ?? "");
+  }
+  return out;
+}
+
+function decodeAttr(value: string): string {
+  return value.includes("&")
+    ? value.replaceAll("&quot;", '"').replaceAll("&#39;", "'").replaceAll("&apos;", "'").replaceAll("&amp;", "&")
+    : value;
+}
+
+function closeTag(text: string, from: number, name: string) {
+  const re = new RegExp(`</${name}(?=[\\s>])`, "gi");
+  re.lastIndex = from;
+  const match = re.exec(text);
+  if (!match) return { contentEnd: text.length, next: text.length };
+  const end = text.indexOf(">", match.index + match[0].length);
+  return { contentEnd: match.index, next: end < 0 ? text.length : end + 1 };
+}
+
+function decodeDataCss(href: string, maxBytes: number): string | null {
+  const comma = href.indexOf(",");
+  if (comma < 0) return null;
+  const meta = href.slice(5, comma).toLowerCase();
+  if (!meta.startsWith("text/css")) return null;
+  const payload = href.slice(comma + 1);
+  if (meta.includes(";base64")) {
+    if (payload.length * 0.75 > maxBytes) return null;
+    return Buffer.from(payload, "base64").toString("latin1");
+  }
+  if (payload.length > maxBytes) return null;
+  try {
+    return decodeURIComponent(payload);
+  } catch {
+    return null;
+  }
+}
+
+function skipString(css: string, start: number, end: number): number {
+  const quote = css[start]!;
+  for (let i = start + 1; i < end;) {
+    const q = css.indexOf(quote, i);
+    if (q < 0 || q >= end) return end;
+    let bs = 0;
+    for (let k = q - 1; k >= start + 1 && css[k] === "\\"; k--) bs++;
+    if (bs % 2 === 0) return q + 1;
+    i = q + 1;
+  }
+  return end;
+}
+
+function skipComment(css: string, start: number, end: number): number {
+  const close = css.indexOf("*/", start + 2);
+  return close < 0 || close + 2 > end ? end : close + 2;
+}
+
+function skipBalancedBlock(css: string, openBrace: number, end: number): number {
+  const re = /[{}'"\\]|\/\*/g;
+  re.lastIndex = openBrace + 1;
+  let depth = 1;
+  for (let m = re.exec(css); m && m.index < end; m = re.exec(css)) {
+    const tok = m[0];
+    if (tok === "{") depth++;
+    else if (tok === "}") {
+      if (--depth === 0) return m.index + 1;
+    } else if (tok === "/*") re.lastIndex = skipComment(css, m.index, end);
+    else if (tok === "\\") re.lastIndex = m.index + 2;
+    else re.lastIndex = skipString(css, m.index, end);
+  }
+  return end;
+}
+
+function stripCssComments(text: string): string {
+  return text.includes("/*") ? text.replace(/\/\*[^]*?(?:\*\/|$)/g, " ") : text;
+}
+
+function splitTopLevel(text: string, delim: "," | " "): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let bracket = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '"' || ch === "'") {
+      i = skipString(text, i, text.length) - 1;
+      continue;
+    }
+    if (ch === "(") depth++;
+    else if (ch === ")" && depth > 0) depth--;
+    else if (ch === "[") bracket++;
+    else if (ch === "]" && bracket > 0) bracket--;
+    else if (depth === 0 && bracket === 0) {
+      const hit = delim === " " ? /\s/.test(ch) : ch === ",";
+      if (hit) {
+        const part = text.slice(start, i).trim();
+        if (part) out.push(part);
+        start = i + 1;
+      }
+    }
+  }
+  const tail = text.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+function matchesQualifiers(qualifiers: string, classes: Set<string>, id: string): boolean {
+  if (!qualifiers) return true;
+  for (const part of qualifiers.match(/[.#][\w-]+/g) ?? []) {
+    if (part[0] === "." ? !classes.has(part.slice(1)) : id !== part.slice(1)) return false;
+  }
+  return true;
+}
+
+function classifySelector(prelude: string, root: RootAttrs) {
+  let univ = false;
+  let body = false;
+  const check = (raw: string, depth: number) => {
+    const sel = raw.trim();
+    if (!sel) return;
+    if (sel === "*") {
+      univ = true;
+      return;
+    }
+    const wrap = /^:(?:is|where)\(([^]*)\)$/i.exec(sel);
+    if (wrap && depth < 4) {
+      for (const inner of splitTopLevel(wrap[1]!, ",")) check(inner, depth + 1);
+      return;
+    }
+    const match = BODY_SEL.exec(sel);
+    if (!match) return;
+    if (matchesQualifiers(match[1] ?? "", root.htmlClasses, root.htmlId) && matchesQualifiers(match[2] ?? "", root.bodyClasses, root.bodyId)) {
+      body = true;
+    }
+  };
+  for (const part of splitTopLevel(stripCssComments(prelude), ",")) check(part, 0);
+  return { univ, body };
+}
+
+function setFourSides(sides: [Side, Side, Side, Side], raw: string): void {
+  const tokens = splitTopLevel(raw, " ");
+  if (tokens.length < 1 || tokens.length > 4) return;
+  const vals = tokens.map((tok): Side => (ZERO.test(tok) ? 1 : 2));
+  const [a, b = a, c = a, d = b] = vals;
+  sides[0] = a!;
+  sides[1] = b!;
+  sides[2] = c!;
+  sides[3] = d!;
+}
+
+function setAxisSides(sides: [Side, Side, Side, Side], first: 0 | 3, second: 1 | 2, raw: string): void {
+  const tokens = splitTopLevel(raw, " ");
+  if (tokens.length < 1 || tokens.length > 2) return;
+  const a: Side = ZERO.test(tokens[0]!) ? 1 : 2;
+  const b: Side = tokens[1] ? (ZERO.test(tokens[1]) ? 1 : 2) : a;
+  sides[first] = a;
+  sides[second] = b;
+}
+
+function applyDecl(box: FrameBox, prop: string, rawVal: string, trackWidth: boolean): void {
+  const val = stripCssComments(rawVal).replace(/\s*!\s*important\s*$/i, "").trim();
+  if (!val) return;
+  const one = (): Side => (ZERO.test(val) ? 1 : 2);
+  switch (prop) {
+    case "margin": return setFourSides(box.m, val);
+    case "margin-top": case "margin-block-start": box.m[0] = one(); return;
+    case "margin-right": case "margin-inline-end": box.m[1] = one(); return;
+    case "margin-bottom": case "margin-block-end": box.m[2] = one(); return;
+    case "margin-left": case "margin-inline-start": box.m[3] = one(); return;
+    case "margin-block": return setAxisSides(box.m, 0, 2, val);
+    case "margin-inline": return setAxisSides(box.m, 3, 1, val);
+    case "padding": return setFourSides(box.p, val);
+    case "padding-top": case "padding-block-start": box.p[0] = one(); return;
+    case "padding-right": case "padding-inline-end": box.p[1] = one(); return;
+    case "padding-bottom": case "padding-block-end": box.p[2] = one(); return;
+    case "padding-left": case "padding-inline-start": box.p[3] = one(); return;
+    case "padding-block": return setAxisSides(box.p, 0, 2, val);
+    case "padding-inline": return setAxisSides(box.p, 3, 1, val);
+    case "width": case "inline-size":
+      if (trackWidth) box.w = FULL_WIDTH.test(val) ? 1 : 2;
+      return;
+    case "max-width": case "max-inline-size":
+      if (trackWidth) box.mw = FULL_WIDTH.test(val) ? 1 : 2;
+      return;
+  }
+}
+
+const FRAME_PROPS = new Set([
+  "margin", "margin-top", "margin-right", "margin-bottom", "margin-left", "margin-block", "margin-inline", "margin-block-start", "margin-block-end", "margin-inline-start", "margin-inline-end",
+  "padding", "padding-top", "padding-right", "padding-bottom", "padding-left", "padding-block", "padding-inline", "padding-block-start", "padding-block-end", "padding-inline-start", "padding-inline-end",
+  "width", "max-width", "inline-size", "max-inline-size",
+]);
+
+function scanDeclarations(css: string, start: number, end: number, univ: FrameBox | null, body: FrameBox | null): number {
+  const re = /[{};'"()[\]\\]|\/\*/g;
+  let stmtStart = start;
+  let paren = 0;
+  let bracket = 0;
+  re.lastIndex = start;
+
+  const commit = (stmtEnd: number) => {
+    let at = stmtStart;
+    while (at < stmtEnd) {
+      if (/\s/.test(css[at]!)) at++;
+      else if (css[at] === "/" && css[at + 1] === "*") at = skipComment(css, at, stmtEnd);
+      else break;
+    }
+    let colon = at;
+    while (colon < stmtEnd) {
+      if (css[colon] === ":") break;
+      if (css[colon] === "/" && css[colon + 1] === "*") colon = skipComment(css, colon, stmtEnd);
+      else colon++;
+    }
+    if (colon >= stmtEnd) return;
+    const prop = stripCssComments(css.slice(at, colon)).trim().toLowerCase();
+    if (!FRAME_PROPS.has(prop)) return;
+    const rawVal = css.slice(colon + 1, stmtEnd);
+    if (univ) applyDecl(univ, prop, rawVal, false);
+    if (body) applyDecl(body, prop, rawVal, true);
+  };
+
+  for (let m = re.exec(css); m && m.index < end; m = re.exec(css)) {
+    const tok = m[0];
+    if (tok === "/*") re.lastIndex = skipComment(css, m.index, end);
+    else if (tok === "\\") re.lastIndex = m.index + 2;
+    else if (tok === '"' || tok === "'") re.lastIndex = skipString(css, m.index, end);
+    else if (tok === "(") paren++;
+    else if (tok === ")" && paren > 0) paren--;
+    else if (tok === "[") bracket++;
+    else if (tok === "]" && bracket > 0) bracket--;
+    else if (paren === 0 && bracket === 0) {
+      if (tok === "{") {
+        // Skip nested CSS rules or nested @media inside body { ... }.
+        const next = skipBalancedBlock(css, m.index, end);
+        stmtStart = next;
+        re.lastIndex = next;
+      } else if (tok === ";") {
+        commit(m.index);
+        stmtStart = m.index + 1;
+      } else if (tok === "}") {
+        commit(m.index);
+        return m.index + 1;
+      }
+    }
+  }
+  commit(end);
+  return end;
+}
+
+function scanCss(css: string, start: number, end: number, root: RootAttrs, univ: FrameBox, body: FrameBox, depth = 0): number {
+  const re = /[{};'"()[\]\\]|\/\*/g;
+  let preludeStart = start;
+  let paren = 0;
+  let bracket = 0;
+  re.lastIndex = start;
+
+  for (let m = re.exec(css); m && m.index < end; m = re.exec(css)) {
+    const tok = m[0];
+    if (tok === "/*") re.lastIndex = skipComment(css, m.index, end);
+    else if (tok === "\\") re.lastIndex = m.index + 2;
+    else if (tok === '"' || tok === "'") re.lastIndex = skipString(css, m.index, end);
+    else if (tok === "(") paren++;
+    else if (tok === ")" && paren > 0) paren--;
+    else if (tok === "[") bracket++;
+    else if (tok === "]" && bracket > 0) bracket--;
+    else if (paren === 0 && bracket === 0) {
+      if (tok === ";") {
+        preludeStart = m.index + 1;
+      } else if (tok === "}") {
+        if (depth > 0) return m.index + 1;
+        preludeStart = m.index + 1;
+      } else if (tok === "{") {
+        const prelude = stripCssComments(css.slice(preludeStart, m.index)).trim();
+        let next: number;
+        if (prelude.startsWith("@")) {
+          const at = /^@([a-z-]+)\b(.*)$/is.exec(prelude);
+          const name = at?.[1]?.toLowerCase() ?? "";
+          const rest = (at?.[2] ?? "").trim();
+          const descend = depth < CSS_NEST_LIMIT && (
+            (name === "layer" && rest.toLowerCase() !== "wink") ||
+            (name === "media" && (!rest || SCREEN_MEDIA.test(rest)))
+          );
+          next = descend ? scanCss(css, m.index + 1, end, root, univ, body, depth + 1) : skipBalancedBlock(css, m.index, end);
+        } else {
+          const hit = classifySelector(prelude, root);
+          next = hit.univ || hit.body
+            ? scanDeclarations(css, m.index + 1, end, hit.univ ? univ : null, hit.body ? body : null)
+            : skipBalancedBlock(css, m.index, end);
+        }
+        preludeStart = next;
+        re.lastIndex = next;
+      }
+    }
+  }
+  return end;
+}
+
+/** True when the page zeroes body margin (or resets every element) without naming its own body width or padding. */
+function hasOwnFrame(text: string, readStyle?: (href: string) => string | null): boolean {
+  const root: RootAttrs = { htmlClasses: new Set(), htmlId: "", bodyClasses: new Set(), bodyId: "" };
+  const sheets: Array<{ start: number; end: number } | { href: string }> = [];
+  let bodyStyle = "";
+  let dataLeft = DATA_CSS_MAX;
+
+  HTML_SCAN.lastIndex = 0;
+  for (let m = HTML_SCAN.exec(text); m; m = HTML_SCAN.exec(text)) {
+    const token = m[0].toLowerCase();
+    if (token === "<!--") {
+      COMMENT.lastIndex = m.index;
+      HTML_SCAN.lastIndex = COMMENT.test(text) ? COMMENT.lastIndex : text.length;
+      continue;
+    }
+    const end = tagEnd(text, m.index + token.length);
+    if (end < 0) break;
+    if (token === "<script" || token === "<textarea" || token === "<template") {
+      HTML_SCAN.lastIndex = closeTag(text, end + 1, token.slice(1)).next;
+      continue;
+    }
+    const attrs = readAttrs(text.slice(m.index + token.length, end));
+    if (token === "<html") {
+      for (const cls of (attrs.get("class") ?? "").split(/\s+/)) if (cls) root.htmlClasses.add(cls);
+      if (!root.htmlId) root.htmlId = attrs.get("id") ?? "";
+      HTML_SCAN.lastIndex = end + 1;
+    } else if (token === "<body") {
+      for (const cls of (attrs.get("class") ?? "").split(/\s+/)) if (cls) root.bodyClasses.add(cls);
+      if (!root.bodyId) root.bodyId = attrs.get("id") ?? "";
+      const inline = attrs.get("style");
+      if (inline) bodyStyle = bodyStyle ? `${bodyStyle};${decodeAttr(inline)}` : decodeAttr(inline);
+      HTML_SCAN.lastIndex = end + 1;
+    } else if (token === "<style") {
+      const { contentEnd, next } = closeTag(text, end + 1, "style");
+      const media = (attrs.get("media") ?? "").trim();
+      if (!media || SCREEN_MEDIA.test(media)) sheets.push({ start: end + 1, end: contentEnd });
+      HTML_SCAN.lastIndex = next;
+    } else if (token === "<link") {
+      const rel = (attrs.get("rel") ?? "").toLowerCase().split(/\s+/);
+      const media = (attrs.get("media") ?? "").trim();
+      const href = attrs.get("href");
+      if (href && !attrs.has("disabled") && rel.includes("stylesheet") && !rel.includes("alternate") && (!media || SCREEN_MEDIA.test(media))) {
+        sheets.push({ href: decodeAttr(href) });
+      }
+      HTML_SCAN.lastIndex = end + 1;
+    }
+  }
+
+  if (!sheets.length && !bodyStyle) return false;
+  const univ = emptyBox();
+  const body = emptyBox();
+  const inline = emptyBox();
+
+  for (const sheet of sheets) {
+    if ("start" in sheet) {
+      scanCss(text, sheet.start, sheet.end, root, univ, body);
+    } else if (sheet.href.slice(0, 5).toLowerCase() === "data:") {
+      const css = decodeDataCss(sheet.href, dataLeft);
+      if (css !== null) {
+        dataLeft -= css.length;
+        scanCss(css, 0, css.length, root, univ, body);
+      }
+    } else if (readStyle) {
+      const css = readStyle(sheet.href);
+      if (css) scanCss(css, 0, css.length, root, univ, body);
+    }
+  }
+  if (bodyStyle) scanDeclarations(bodyStyle, 0, bodyStyle.length, null, inline);
+
+  let marginZero = true;
+  let hasSpace = false;
+  for (let i = 0; i < 4; i++) {
+    const mSide = inline.m[i] || body.m[i] || univ.m[i];
+    const pSide = inline.p[i] || body.p[i] || univ.p[i];
+    if (mSide !== 1) marginZero = false;
+    if (pSide === 2) hasSpace = true;
+  }
+  const hasWidth = (inline.w || body.w) === 2 || (inline.mw || body.mw) === 2;
+  return marginZero && !hasSpace && !hasWidth;
 }

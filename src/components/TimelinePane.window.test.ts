@@ -7,7 +7,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/lib/i18n";
 import { noteMemorySnapshot } from "@/lib/memory-clean-events";
 import { PHONE_QUERY } from "@/lib/phone-swipe";
-import { parseTry, triesByProblem } from "../../server/tries-read";
 
 import { TimelinePane } from "./TimelinePane";
 
@@ -17,6 +16,8 @@ interface MockPick {
   id: string;
   at: number;
   binding: "verified";
+  expect?: string;
+  project?: string;
   key: string;
   replacedBy?: string;
   picked: string;
@@ -45,29 +46,6 @@ function makePick(index: number, dayOffset: number, minuteOffset: number, extra:
     tweaks: [],
     ...extra,
   };
-}
-
-function makeTry(index: number, dayOffset: number, minuteOffset: number, project = "c:\\work\\app") {
-  const at = BASE_MS + dayOffset * 86_400_000 + minuteOffset * 60_000;
-  return parseTry(JSON.stringify({
-    ts: new Date(at).toISOString(),
-    bot: "bot-win",
-    chat: "t1",
-    status: "completed",
-    model: "m",
-    project,
-    runId: `run-${index}`,
-    episode: `ep-${index}`,
-    try: 1,
-    expected: "pass",
-    got: "pass",
-    fixed: true,
-    files: [`src/f-${index}.ts`],
-    kind: "test",
-    check: `Check ${index}`,
-    result: "HIT",
-    evidence: `ok ${index}`,
-  }))!;
 }
 
 function makePicks(count: number, perDay = 10, withOldAt?: number[]): MockPick[] {
@@ -99,7 +77,6 @@ describe("TimelinePane viewport windowing", () => {
   let host: HTMLDivElement;
   let root: ReturnType<typeof createRoot>;
   let entriesData: MockPick[];
-  let problemsData: ReturnType<typeof triesByProblem>;
   let frames: Map<number, FrameRequestCallback>;
   let nextFrame: number;
   let nowMs: number;
@@ -109,7 +86,6 @@ describe("TimelinePane viewport windowing", () => {
   let boxW = 468;
   let boxH = 847;
   let pickHeight = 260;
-  let tryHeight = 86;
 
   const drainFrames = async (limit = 80, stepMs = 16) => {
     for (let i = 0; i < limit && frames.size > 0; i++) {
@@ -152,28 +128,7 @@ describe("TimelinePane viewport windowing", () => {
       return 100;
     });
 
-    const laneHeight = (laneEl: Element | null, cardSelector: string, cardH: number) => {
-      if (!laneEl) return 0;
-      let h = 0;
-      for (const child of laneEl.children) {
-        if (child instanceof HTMLElement && child.classList.contains("timeline-spacer")) {
-          h += parseFloat(child.style.height) || 0;
-        } else if (child.matches(cardSelector)) {
-          h += cardH;
-        } else if (child.classList.contains("timeline-old")) {
-          h += 220;
-        }
-      }
-      return h;
-    };
-
     const daySectionHeight = (section: Element) => {
-      if (section.classList.contains("timeline-b-day")) {
-        const picksH = laneHeight(section.querySelector(".timeline-lane-picks"), "[data-timeline-pick]", pickHeight);
-        const triesH = laneHeight(section.querySelector(".timeline-lane-tries"), "[data-try-card]", tryHeight);
-        const body = isPhone ? picksH + triesH + (picksH && triesH ? 32 : 0) : Math.max(picksH, triesH);
-        return 44 + body;
-      }
       let h = 0;
       if (section.querySelector(":scope > h3.timeline-day")) h += 38;
       for (const child of section.children) {
@@ -194,7 +149,6 @@ describe("TimelinePane viewport windowing", () => {
         return Math.round(total);
       }
       if (this.classList.contains("timeline-spacer")) return parseFloat(this.style.height) || 0;
-      if (this.classList.contains("timeline-b-day")) return Math.round(daySectionHeight(this));
       if (this.hasAttribute("data-timeline-pick")) return pickHeight - 56;
       if (this.classList.contains("timeline-old")) return 220;
       if (this.hasAttribute("data-label")) return 42;
@@ -206,7 +160,7 @@ describe("TimelinePane viewport windowing", () => {
     vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
       const sheet = this.closest(".timeline-sheet");
       if (!sheet) return 0;
-      const padTop = sheet.closest("[data-tries]") ? (isPhone ? 10 : 14) : 20;
+      const padTop = sheet.closest("[data-results]") ? (isPhone ? 10 : 14) : 20;
 
       const sheetChildTop = (target: Element) => {
         let top = padTop;
@@ -227,24 +181,6 @@ describe("TimelinePane viewport windowing", () => {
       if (this.classList.contains("timeline-day")) return top;
       if (section.querySelector(":scope > h3.timeline-day")) top += 38;
 
-      if (section.classList.contains("timeline-b-day")) {
-        const lane = this.closest(".timeline-lane-picks, .timeline-lane-tries");
-        if (lane) {
-          if (isPhone && lane.classList.contains("timeline-lane-tries")) {
-            const picksH = laneHeight(section.querySelector(".timeline-lane-picks"), "[data-timeline-pick]", pickHeight);
-            if (picksH > 0) top += picksH + 32;
-          }
-          for (const child of lane.children) {
-            if (child === this || child.contains(this)) break;
-            if (child instanceof HTMLElement && child.classList.contains("timeline-spacer")) top += parseFloat(child.style.height) || 0;
-            else if (child.hasAttribute("data-timeline-pick")) top += pickHeight;
-            else if (child.classList.contains("timeline-old")) top += 220;
-            else if (child.hasAttribute("data-try-card")) top += tryHeight;
-          }
-        }
-        return top;
-      }
-
       for (const child of section.children) {
         if (child === this || child.contains(this)) break;
         if (child.hasAttribute("data-timeline-pick")) top += pickHeight;
@@ -257,7 +193,6 @@ describe("TimelinePane viewport windowing", () => {
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     entriesData = [];
-    problemsData = [];
     frames = new Map();
     nextFrame = 0;
     nowMs = 1000;
@@ -267,7 +202,6 @@ describe("TimelinePane viewport windowing", () => {
     boxW = 468;
     boxH = 847;
     pickHeight = 260;
-    tryHeight = 86;
 
     vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
       const id = ++nextFrame;
@@ -285,7 +219,6 @@ describe("TimelinePane viewport windowing", () => {
     }));
     vi.stubGlobal("fetch", async (url: string) => {
       if (String(url).includes("/memory/topics/decisions.md")) return new Response(JSON.stringify({ entries: entriesData }));
-      if (String(url).includes("/tries")) return new Response(JSON.stringify({ project: "c:\\work\\app", problems: problemsData }));
       return new Response("{}", { status: 404 });
     });
     vi.stubGlobal("ResizeObserver", class {
@@ -342,30 +275,30 @@ describe("TimelinePane viewport windowing", () => {
     });
   };
 
-  it("keeps the newest tries inside the canvas when an earlier pick has a wide note", async () => {
+  it("keeps the newest result inside the canvas when an earlier pick has a wide note", async () => {
     boxW = 870;
     boxH = 1330;
     entriesData = makePicks(320, 16);
     entriesData.at(-1)!.said = "Include the date and title for each photo. ".repeat(8);
-    problemsData = triesByProblem(Array.from({ length: 35 }, (_, i) => makeTry(i, 20, i)));
+    entriesData.forEach((row, i) => { row.expect = `Result ${i}`; });
     const style = document.createElement("style");
-    style.textContent = readFileSync("src/components/TimelineTries.css", "utf8");
+    style.textContent = readFileSync("src/components/TimelineResults.css", "utf8");
     host.before(style);
     try {
       await renderPane({ botId: "bot-wide-note" });
       await drainFrames();
       expect(sheet().querySelector("[data-timeline-pick]")).not.toBeNull();
-      expect(sheet().querySelectorAll("[data-try-card]")).toHaveLength(35);
+      expect(sheet().querySelector("[data-timeline-pick]:last-child [data-result]")?.textContent).toContain("Result 319");
       expect(getComputedStyle(sheet()).maxWidth).toBe("calc((100% - 4px) / 0.86)");
     } finally {
       style.remove();
     }
   });
 
-  it("keeps Picks at the fitted left edge through zoom until the user pans to Tries", async () => {
+  it("keeps Picks at the fitted left edge through zoom until the user pans to results", async () => {
     boxW = 680;
     entriesData = makePicks(8);
-    problemsData = triesByProblem([makeTry(0, 0, 90)]);
+    entriesData.forEach((row, i) => { row.expect = `Result ${i}`; });
     await renderPane();
     const left = parseTransform(sheet().style.transform).x;
     await wheel(-500, { ctrlKey: true, clientX: boxW / 2 });
@@ -380,11 +313,11 @@ describe("TimelinePane viewport windowing", () => {
     boxW = 870;
     boxH = 1330;
     entriesData = makePicks(320, 16);
-    problemsData = triesByProblem([makeTry(0, 19, 90)]);
+    entriesData.forEach((row, i) => { row.expect = `Result ${i}`; });
     await renderPane({ botId: "bot-wide" });
     await drainFrames();
 
-    Object.defineProperty(sheet(), "offsetWidth", { get: () => sheet().querySelector('[data-day-slot="19"]') ? 2400 : 690 });
+    Object.defineProperty(sheet(), "offsetWidth", { get: () => sheet().querySelector('[data-slot="319"]') ? 2400 : 690 });
     await fireResize();
     await wheel(Math.log(0.86 / 0.62) / 0.0025, { ctrlKey: true });
     await pointer("pointerdown", 800, 400);
@@ -401,22 +334,21 @@ describe("TimelinePane viewport windowing", () => {
     })).toBe(true);
   });
 
-  it("mounts earlier tries on phone Both tab when picks sit above more than 12 tries", async () => {
+  it("mounts earlier results on the phone under their own picks", async () => {
     isPhone = true;
     boxW = 390;
     boxH = 844;
     entriesData = Array.from({ length: 30 }, (_, i) => makePick(i, 0, i * 5));
-    problemsData = triesByProblem(Array.from({ length: 25 }, (_, i) => makeTry(i, 0, i * 5)));
+    entriesData.forEach((row, i) => { row.expect = `Result ${i}`; });
 
-    await renderPane({ botId: "bot-phone-both" });
+    await renderPane({ botId: "bot-phone-results" });
     await drainFrames();
 
     await wheel(-1800);
     await fireResize();
     await drainFrames();
 
-    const mountedTries = [...host.querySelectorAll<HTMLElement>("[data-try-card]")].map((el) => el.querySelector(".try-card-title")?.textContent);
-    expect(mountedTries).toContain("Check 0");
+    expect(host.querySelector("[data-timeline-pick] [data-result]")?.textContent).toContain("Result 0");
   });
 
   it("mounts the newest picks when closing and reopening while scrolled away from newest", async () => {
@@ -438,12 +370,12 @@ describe("TimelinePane viewport windowing", () => {
     expect(keys).toContain("Pick 199");
   });
 
-  it("keeps the viewport covered when zooming out near the top of a large day in the Tries lane", async () => {
+  it("keeps the viewport covered when zooming out near the top of a large day in the results lane", async () => {
     entriesData = Array.from({ length: 60 }, (_, i) => makePick(i, 0, i * 5));
-    problemsData = triesByProblem(Array.from({ length: 5 }, (_, i) => makeTry(i, 0, i * 5)));
+    entriesData.forEach((row, i) => { row.expect = `Result ${i}`; });
     reduceMotion = true;
 
-    await renderPane({ botId: "bot-tries-zoom" });
+    await renderPane({ botId: "bot-results-zoom" });
     await drainFrames();
 
     await act(async () => { host.querySelector<HTMLButtonElement>('[data-end="oldest"]')!.click(); });
@@ -489,17 +421,9 @@ describe("TimelinePane viewport windowing", () => {
     expect(finalView.y).toBeCloseTo(44, 0);
   });
 
-  it("draws outgoing cross-day ink links across tries-only days in the desktop Tries lane", async () => {
+  it("draws cross-day ink links when results are days apart", async () => {
     entriesData = [makePick(0, 0, 10), makePick(1, 5, 10)];
-    const rawTries = [
-      ...Array.from({ length: 10 }, (_, i) => makeTry(i, 0, i * 5)),
-      ...Array.from({ length: 15 }, (_, i) => makeTry(10 + i, 1, i * 5)),
-      ...Array.from({ length: 15 }, (_, i) => makeTry(25 + i, 2, i * 5)),
-      ...Array.from({ length: 15 }, (_, i) => makeTry(40 + i, 3, i * 5)),
-      ...Array.from({ length: 15 }, (_, i) => makeTry(55 + i, 4, i * 5)),
-      ...Array.from({ length: 10 }, (_, i) => makeTry(70 + i, 5, i * 5)),
-    ];
-    problemsData = triesByProblem(rawTries);
+    entriesData[1]!.expect = "It fits";
     reduceMotion = true;
 
     await renderPane({ botId: "bot-cross-day" });
@@ -603,10 +527,10 @@ describe("TimelinePane viewport windowing", () => {
     expect(Math.abs(screenYSettled - screenYBefore)).toBeLessThan(50);
   });
 
-  it("keeps visible cards anchored when scrolling inside a large day in the desktop Tries lane", async () => {
+  it("keeps visible cards anchored when scrolling inside a large day in the results lane", async () => {
     pickHeight = 260;
     entriesData = Array.from({ length: 80 }, (_, i) => makePick(i, 0, i * 5, { said: undefined }));
-    problemsData = triesByProblem(Array.from({ length: 5 }, (_, i) => makeTry(i, 0, i * 5)));
+    entriesData.forEach((row, i) => { row.expect = `Result ${i}`; });
 
     await renderPane({ botId: "bot-huge-day-jump" });
     await drainFrames();
@@ -659,36 +583,23 @@ describe("TimelinePane viewport windowing", () => {
     expect(keys).toContain("Pick 199");
   });
 
-  it("resets the window cleanly on scope toggles and phone lane tabs for large Tries timelines", async () => {
+  it("keeps phone results together with their pick across project changes", async () => {
     isPhone = true;
     boxW = 390;
     boxH = 844;
-    entriesData = makePicks(40, 5);
-    problemsData = triesByProblem([
-      ...Array.from({ length: 15 }, (_, i) => makeTry(i, i % 8, i * 5, "c:\\work\\app")),
-      ...Array.from({ length: 10 }, (_, i) => makeTry(15 + i, i % 8, i * 5, "d:\\other")),
-    ]);
-    await renderPane({ botId: "bot-phone-tabs" });
+    entriesData = makePicks(80, 5).map((row, i) => ({ ...row, expect: "It fits", project: i % 2 ? "other" : "" }));
+    await renderPane({ botId: "bot-phone-scope" });
     await drainFrames();
-
-    const tabs = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-    expect(tabs).toHaveLength(3);
-    await act(async () => { tabs[1]!.click(); });
+    const scope = [...host.querySelectorAll<HTMLButtonElement>(".timeline-scope button")];
+    const last = () => [...host.querySelectorAll("[data-timeline-pick]")].at(-1)!;
+    expect(last().querySelector("[data-result]")).toBeTruthy();
+    await act(async () => { scope[1]!.click(); });
     await drainFrames();
-    expect(host.querySelectorAll("[data-try-card]").length).toBe(0);
-    expect(host.querySelectorAll("[data-timeline-pick]").length).toBeGreaterThan(0);
-    await act(async () => { tabs[2]!.click(); });
+    expect(last().textContent).toContain("Pick 79");
+    expect(last().querySelector("[data-result]")).toBeNull();
+    await act(async () => { scope[0]!.click(); });
     await drainFrames();
-    expect(host.querySelectorAll("[data-timeline-pick]").length).toBe(0);
-    expect(host.querySelectorAll("[data-try-card]").length).toBeGreaterThan(0);
-    const scopeBtns = [...host.querySelectorAll<HTMLButtonElement>(".timeline-scope button")];
-    await act(async () => { scopeBtns[1]!.click(); });
-    await drainFrames();
-    expect(tabs[2]!.textContent).toContain("15");
-    await act(async () => { scopeBtns[0]!.click(); });
-    await act(async () => { tabs[0]!.click(); });
-    await drainFrames();
-    expect(host.querySelectorAll("[data-timeline-pick]").length).toBeGreaterThan(0);
+    expect(last().querySelector("[data-result]")).toBeTruthy();
   });
 
   it("mounts a newly arriving pick at newest once ResizeObserver fires on sheet growth", async () => {

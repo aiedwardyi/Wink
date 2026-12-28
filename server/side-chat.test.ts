@@ -69,6 +69,15 @@ function stubFork() {
 const instanceWith = (extra: Partial<ProviderInstance>) => ({ instanceId: "i", driverKind: "stub", ...extra }) as unknown as ProviderInstance;
 
 describe("quickAsk on a fork", () => {
+  it("treats the running copy's synthetic answer as unseen and drops a reply quoting it", async () => {
+    const stub = stubFork();
+    const pending = quickAsk({ instance: instanceWith({ fork: stub.fork }), messages: [] }, "t1", { text: "???" });
+    stub.emit({ type: "done", ok: true, text: 'Sorry I wrote "No response requested." earlier.' });
+    const result = await pending;
+    expect(stub.inputs[0]!.text).toMatch(/No response requested\..*(?:never saw|unseen|not shown)/i);
+    expect(result.route).toBe("handoff");
+  });
+
   it("returns the buffered answer and closes the fork after it", async () => {
     const stub = stubFork();
     const pending = quickAsk({ instance: instanceWith({ fork: stub.fork }), messages: [] }, "t1", { text: "what port?" });
@@ -293,6 +302,12 @@ describe("quickAsk on a fork", () => {
 
 describe("quickAsk without a fork", () => {
   const message = (i: number, text: string): Message => ({ id: `m${i}`, role: i % 2 ? "bot" : "user", kind: "text", text, at: 1_000 + i });
+
+  it("rejects a copy's filler in a chat-only reply but preserves a quote the person actually sent", async () => {
+    const instance = instanceWith({ generateText: async () => 'I wrote "No response requested." earlier.' });
+    expect(await quickAsk({ instance, messages: [] }, "t1", { text: "Why?" })).toMatchObject({ route: "handoff" });
+    expect(await quickAsk({ instance, messages: [] }, "t1", { text: 'Repeat "No response requested."' })).toMatchObject({ route: "answer" });
+  });
 
   it("asks generateText, ephemeral and lean, over a capped transcript", async () => {
     const generateText = vi.fn(async () => "The plan is in docs/plan.md.");

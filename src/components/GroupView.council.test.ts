@@ -86,6 +86,16 @@ const card = () => host.querySelector<HTMLElement>("[data-council]");
 const seat = (name: string) => [...host.querySelectorAll<HTMLButtonElement>("[data-seat]")].find((el) => el.textContent?.includes(name))!;
 const press = (el: HTMLElement) => act(async () => el.click());
 
+it("keeps a join after an answer that sits inside the question", async () => {
+  await mount({
+    hosted: { roomId: "r" },
+    room: { name: "Room", people: [], joins: [{ personId: "p", name: "Mina", at: 3, afterId: "answer" }] },
+    messages: [{ ...question, roomEntryId: "ask" }, answer("r1", bots[0]!, "Train", { roomEntryId: "answer" })],
+  });
+  expect(host.querySelector("[data-join-text]")?.textContent).toBe("Mina joined");
+  expect(card()?.querySelector("[data-room-join]")).toBeNull();
+});
+
 it("shows one card and no separate answers, and opens and closes one in place", async () => {
   await mount({ messages: [question, ...all] });
   expect(host.querySelectorAll("[data-council]")).toHaveLength(1);

@@ -44,11 +44,12 @@ const bot = (messages: Message[]): Bot => ({
 interface SeenStore {
   bots: Bot[];
   groups: Group[];
+  error?: string | null;
 }
 let latest: SeenStore = { bots: [], groups: [] };
 function Probe() {
   const { state } = useStore();
-  latest = { bots: state.bots, groups: state.groups };
+  latest = { bots: state.bots, groups: state.groups, error: state.error };
   return null;
 }
 
@@ -78,11 +79,16 @@ const stubResizeObserver = () => vi.stubGlobal("ResizeObserver", class {
   disconnect() {}
 });
 
+function reactionResponse(url: string, init?: RequestInit) {
+  if (init?.method === "POST" && /^\/api\/threads\/(thread-helper|thread-g)\/messages\/b1\/reactions$/.test(url)) return Response.json({ ok: true });
+  return new Response("{}", { status: 404 });
+}
+
 async function mountChat(current: Bot) {
   vi.stubGlobal("EventSource", FakeEventSource);
-  vi.stubGlobal("fetch", vi.fn(async (url: string) => url === "/api/bots?messages=200"
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => url === "/api/bots?messages=200"
     ? Response.json({ bots: [current], groups: [], computerControl: {} })
-    : new Response("{}", { status: 404 })));
+    : reactionResponse(url, init)));
   stubResizeObserver();
   vi.spyOn(console, "warn").mockImplementation(() => {});
   const host = document.createElement("div");
@@ -133,9 +139,9 @@ function transcriptScroll(host: HTMLElement) {
 const member = (id: string, name: string): Bot => ({ ...bot([]), id, threadId: `thread-${id}`, name });
 async function mountRoom(members: Bot[], group: Group) {
   vi.stubGlobal("EventSource", FakeEventSource);
-  vi.stubGlobal("fetch", vi.fn(async (url: string) => url === "/api/bots?messages=200"
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => url === "/api/bots?messages=200"
     ? Response.json({ bots: members, groups: [group], computerControl: {} })
-    : new Response("{}", { status: 404 })));
+    : reactionResponse(url, init)));
   stubResizeObserver();
   vi.spyOn(console, "warn").mockImplementation(() => {});
   const host = document.createElement("div");
@@ -368,6 +374,19 @@ describe("message menu in 1:1 chats", () => {
     expect(menuReactions()).toHaveLength(6);
   });
 
+  it("stays inside a phone held sideways with every reaction open", async () => {
+    vi.stubGlobal("innerHeight", 280);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return Math.min(347, Number.parseFloat(this.style.maxHeight) || 347);
+    });
+    const host = await mountChat(bot([botMsg("b1", "hello")]));
+    await rightClick(host.querySelector('[data-mid="b1"] [data-orbit-message-content]')!, 100, 250);
+    await act(async () => { document.querySelector("[data-menu-expand]")!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    const menu = document.querySelector<HTMLElement>("[data-message-menu]")!;
+    expect(Number.parseFloat(menu.style.top) + menu.offsetHeight).toBeLessThanOrEqual(280);
+    expect(menu.className).toContain("overflow-y-auto");
+  });
+
   it("toggles a quick reaction with the same dispatch as ReactionBar", async () => {
     const host = await mountChat(bot([botMsg("b1", "hello")]));
     await rightClick(host.querySelector('[data-mid="b1"] [data-orbit-message-content]')!);
@@ -375,6 +394,15 @@ describe("message menu in 1:1 chats", () => {
 
     expect(storeMessage("thread-helper", "b1")?.reactions).toEqual([{ emoji: "👍", by: "user" }]);
     expect(messageMenu()).toBeNull();
+  });
+
+  it("reverts a quick reaction when the server refuses it", async () => {
+    const host = await mountChat(bot([botMsg("b1", "hello")]));
+    await rightClick(host.querySelector('[data-mid="b1"] [data-orbit-message-content]')!);
+    vi.mocked(fetch).mockResolvedValueOnce(new Response("{}", { status: 403 }));
+    await act(async () => { menuReactions()[0]!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    expect(storeMessage("thread-helper", "b1")?.reactions).toBeUndefined();
+    expect(latest.error).toBeTruthy();
   });
 
   it("shows applied emoji pressed and toggles it off", async () => {
@@ -491,6 +519,19 @@ describe("message menu in 1:1 chats", () => {
     await act(async () => { menu?.querySelector("button")!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
     expect(writeText).toHaveBeenCalledWith("words");
     expect(selectionMenu()).toBeNull();
+  });
+
+  it.each(["message", "selection"])("closes the %s menu at once and says so when the clipboard then refuses the copy", async (kind) => {
+    let refuse!: (error: Error) => void;
+    stubClipboard().mockReturnValue(new Promise((_, reject) => { refuse = reject; }));
+    const host = await mountChat(bot([botMsg("b1", "selectable words here")]));
+    if (kind === "selection") stubSelection("words", true);
+    await rightClick(host.querySelector('[data-mid="b1"] [data-orbit-message-content]')!);
+    await act(async () => { document.querySelector("[data-menu-copy]")!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    expect(messageMenu() ?? selectionMenu()).toBeNull();
+    expect(latest.error).toBeFalsy();
+    await act(async () => refuse(new Error("denied")));
+    expect(latest.error).toBe("Couldn't copy. Try again.");
   });
 
   it("opens the message menu when the click is outside the selection", async () => {
@@ -625,6 +666,28 @@ describe("message menu in 1:1 chats", () => {
     expect(cancel).not.toBeNull();
     expect(cancel?.parentElement?.textContent).toContain("arrow target");
     expect(messageMenu()).toBeNull();
+  });
+
+  it("does not open a chat with the press that closes the message menu", async () => {
+    const host = await mountChat(bot([botMsg("b1", "hello")]));
+    const row = host.appendChild(document.createElement("button"));
+    row.dataset.listPress = "another";
+    const open = vi.fn();
+    row.onclick = open;
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(row);
+    const press = () => act(async () => {
+      row.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      row.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      row.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+      row.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    });
+    await rightClick(host.querySelector('[data-mid="b1"] [data-orbit-message-content]')!);
+    expect(messageMenu()).not.toBeNull();
+    await press();
+    expect(open).not.toHaveBeenCalled();
+    await press();
+    expect(open).toHaveBeenCalledOnce();
   });
 
   it("closes on outside click, blur and transcript scroll", async () => {
@@ -792,7 +855,10 @@ describe("message menu on touch", () => {
     await wait(500);
     return touch("touchend", el);
   }
-  const tapOutside = () => touch("touchstart", document.body, [[5, 5]]);
+  const tapOutside = async () => {
+    await touch("touchstart", document.body, [[5, 5]]);
+    await touch("touchend", document.body);
+  };
   const selectText = () =>
     act(async () => { document.querySelector("[data-menu-select]")!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
   const place = (el: Element, rect: { x?: number; y?: number; width?: number; height?: number }) =>
@@ -846,6 +912,43 @@ describe("message menu on touch", () => {
     expect(menu.style.top).toBe("120px");
     expect(menu.style.left).toBe("100px");
     for (const button of menu.querySelectorAll("button")) expect(button.className).toMatch(/\b(size-10|min-h-10)\b/);
+  });
+
+  /** As a browser sends it: a lift nobody took also presses and clicks. */
+  async function tap(el: Element) {
+    await touch("touchstart", el, [[5, 5]]);
+    if ((await touch("touchend", el)).defaultPrevented) return;
+    await act(async () => { for (const type of ["mousedown", "mouseup", "click"]) el.dispatchEvent(new MouseEvent(type, { bubbles: true })); });
+  }
+
+  it("only closes on a tap beside it, and the next tap presses again", async () => {
+    const host = await mountChat(bot([botMsg("b1", "hello there")]));
+    const pressed = vi.fn();
+    const below = host.querySelector("[data-orbit-composer]")!.appendChild(document.createElement("button"));
+    below.addEventListener("click", pressed);
+    stubTouchScreen();
+    await hold(content(host, "b1"));
+    await tap(below);
+    expect(messageMenu()).toBeNull();
+    expect(pressed).not.toHaveBeenCalled();
+    await tap(below);
+    expect(pressed).toHaveBeenCalledTimes(1);
+  });
+
+  it("still scrolls with a swipe beside it, and a hold there opens that message's menu", async () => {
+    const host = await mountChat(bot([userMsg("u1", "hi"), botMsg("b1", "hello there")]));
+    stubTouchScreen();
+    await hold(content(host, "b1"));
+    const next = content(host, "u1");
+    expect((await touch("touchstart", next, [[100, 120]])).defaultPrevented).toBe(false);
+    expect(messageMenu()).toBeNull();
+    await wait(500);
+    expect(labels("button")).toEqual(["Pin message", "Reply", "Copy", "Select text"]);
+    await touch("touchend", next);
+    await touch("touchstart", content(host, "b1"), [[100, 120]]);
+    expect((await touch("touchmove", content(host, "b1"), [[100, 60]])).defaultPrevented).toBe(false);
+    await touch("touchcancel", content(host, "b1"));
+    expect(messageMenu()).toBeNull();
   });
 
   it.each(["chat", "room"] as const)("keeps a phone hold in a %s still through a growing reply", async (view) => {

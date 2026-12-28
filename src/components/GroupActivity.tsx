@@ -12,6 +12,7 @@ import { formatTime } from "@/state/store";
 import { firstSentence, groupTasks, stepOf, type TaskRow } from "@/lib/group-tasks";
 import { PLAN_DRAW_EASE, PLAN_EASE } from "@/lib/motion-character";
 import { reducedMotion } from "@/lib/phone-swipe";
+import type { KeptTab } from "@/lib/show-pane";
 import { InitialsAvatar, RoomBotAvatar } from "./Avatar";
 import { dayLabel } from "./DaySeparator";
 import "./GroupActivity.css";
@@ -145,7 +146,7 @@ function extend(page: JobPage, older: JobPage): JobPage {
   return { ...page, lines: [...older.lines.filter(line => !seen.has(line.id)), ...page.lines], older: older.older };
 }
 
-type Props = { source: GroupJobsSource; maximized: boolean; onClose: () => void };
+type Props = { source: GroupJobsSource; maximized: boolean; kept?: KeptTab; onClose: () => void };
 
 export function GroupActivity(props: Props) {
   const { t } = useI18n();
@@ -156,7 +157,7 @@ export function GroupActivity(props: Props) {
   const [choice, setChoice] = useState<"plan" | "replies">();
   const view = choice ?? (tasks?.saved ? "plan" : "replies");
   return (
-    <div className="verify-watch-frame show-workers" data-maximized={maximized || undefined} role="tabpanel" aria-label={t("show.activity")}>
+    <div className="verify-watch-frame show-workers" data-maximized={maximized || undefined} data-kept={props.kept} inert={props.kept ? true : undefined} role="tabpanel" aria-label={t("show.activity")}>
       <div className="shrink-0 px-4 pt-3">
         <Segmented label={t("show.activity")} value={view} onChange={setChoice}
           options={[{ id: "plan", label: t("groupJobs.plan") }, { id: "replies", label: t("groupJobs.replies") }]} />

@@ -185,7 +185,8 @@ export function createPaneOwners(deps: PaneDeps) {
   return {
     activity,
     started,
-    claim({ botId, paneId, caller, recoveredFrom, opening, activity: update }: PaneRequest) {
+    claim({ botId, paneId, caller, recoveredFrom, opening, activity: update, probe }: PaneRequest) {
+      if (probe) return writers.get(paneId);
       if (opening || recoveredFrom) database().prepare("INSERT OR IGNORE INTO pane_starts VALUES (?, ?)").run(paneId, Date.now());
       if (update) {
         activity(botId, paneId, update);

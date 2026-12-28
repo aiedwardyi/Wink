@@ -1383,6 +1383,25 @@ describe("RemoteTerminalView", () => {
     }
   });
 
+  it("keeps Enter in the terminal field while a Korean syllable is being composed", async () => {
+    pointer(false);
+    store.api.mockImplementation(typingSnapshot);
+    const { host, root } = await renderView();
+    try {
+      const input = composer(host)!;
+      await act(async () => typeLine(input, "한"));
+      const event = new KeyboardEvent("keydown", { key: "Enter", keyCode: 13, isComposing: true, bubbles: true, cancelable: true });
+      await act(async () => input.dispatchEvent(event));
+      expect(sends()).toHaveLength(0);
+      expect(event.defaultPrevented).toBe(false);
+      expect(input.value).toBe("한");
+      await act(async () => { pressEnter(input); });
+      expect(sends()).toHaveLength(1);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("sends on Enter and keeps Shift+Enter as a newline on desktop", async () => {
     pointer(false);
     store.api.mockImplementation(typingSnapshot);

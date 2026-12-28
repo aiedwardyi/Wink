@@ -93,6 +93,25 @@ afterEach(async () => {
   localStorage.clear();
 });
 
+it("an inline edit passes PageUp to the chat only at the start of its text", async () => {
+  const chat = await mount("chat");
+  const edit = chat.querySelector("[data-mid]")!.appendChild(document.createElement("textarea"));
+  edit.value = "line one";
+  const page = () => edit.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }));
+  edit.setSelectionRange(8, 8);
+  await act(async () => page());
+  await grow(80);
+  expect(below(chat)).toBe(0);
+  edit.setSelectionRange(0, 0);
+  await act(async () => {
+    page();
+    chat.scrollTop -= 420;
+    chat.dispatchEvent(new Event("scroll"));
+  });
+  await grow(80);
+  expect(below(chat)).toBe(500);
+});
+
 it("a chat at its newest message stays there after PageUp in the message box, and holds the place after PageUp in the chat", async () => {
   const chat = await mount("chat");
   const page = (target: Element) => act(async () => { target.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true })); });
@@ -105,10 +124,74 @@ it("a chat at its newest message stays there after PageUp in the message box, an
 });
 
 describe.each(["chat", "group"] as const)("a %s at its newest message", (view) => {
+  it.each(["PageUp", "Home", "ArrowUp"])("holds the line after %s in the chat", async (key) => {
+    const chat = await mount(view);
+    await act(async () => {
+      chat.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+      chat.scrollTop -= 80;
+      chat.dispatchEvent(new Event("scroll"));
+    });
+    await grow(120);
+    expect(below(chat)).toBe(200);
+  });
+
+  it.each(["button", "a", "input"])("holds the line after PageUp on a message %s", async (tag) => {
+    const chat = await mount(view);
+    const target = chat.querySelector("[data-mid]")!.appendChild(document.createElement(tag));
+    await act(async () => {
+      target.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }));
+      chat.scrollTop -= 420;
+      chat.dispatchEvent(new Event("scroll"));
+    });
+    await grow(80);
+    expect(below(chat)).toBe(500);
+  });
+
+  it("keeps following while ArrowUp changes the volume", async () => {
+    const chat = await mount(view);
+    const audio = chat.querySelector("[data-mid]")!.appendChild(document.createElement("audio"));
+    audio.controls = true;
+    await act(async () => audio.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })));
+    await grow(80);
+    expect(below(chat)).toBe(0);
+  });
+
+  it("keeps following while a control in a message takes the key", async () => {
+    const chat = await mount(view);
+    const row = chat.querySelector("[data-mid]")!;
+    const field = row.appendChild(document.createElement("input"));
+    const button = row.appendChild(document.createElement("button"));
+    await act(async () => {
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+      button.dispatchEvent(new KeyboardEvent("keydown", { key: " ", shiftKey: true, bubbles: true }));
+      button.addEventListener("keydown", (event) => event.preventDefault());
+      button.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
+    });
+    await grow(80);
+    expect(below(chat)).toBe(0);
+  });
+
+  it("keeps following while Home moves along the side pane tabs", async () => {
+    const chat = await mount(view);
+    const tab = chat.parentElement!.appendChild(document.createElement("button"));
+    await act(async () => { tab.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })); });
+    await grow(120);
+    expect(below(chat)).toBe(0);
+  });
+
   it("stays there after a brush of the wheel", async () => {
     const chat = await mount(view);
     await wheel(chat, chat, -2);
     await grow(120);
+    expect(below(chat)).toBe(0);
+  });
+
+  it("a brush after Home in a message field still follows the answer", async () => {
+    const chat = await mount(view);
+    const field = chat.querySelector("[data-mid]")!.appendChild(document.createElement("input"));
+    await act(async () => field.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })));
+    await wheel(chat, chat, -2);
+    await grow(80);
     expect(below(chat)).toBe(0);
   });
 

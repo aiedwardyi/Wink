@@ -1,7 +1,14 @@
+import { readFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import { applyLocale } from "./i18n";
 
 afterEach(() => { vi.useRealTimers(); applyLocale("en"); });
+
+it("leaves raw error dispatch to createErrorBanner", () => {
+  const store = readFileSync(new URL("../state/store.tsx", import.meta.url), "utf8");
+  const writes = store.match(/rawDispatch\(\s*\{\s*type:\s*["']error["']/g);
+  expect(writes, "Use errorBanner.show so the previous error cannot dismiss this one").toHaveLength(1);
+});
 
 it.each(["bot", "channel"])("publishes translated send and Stop failures for a %s task switch", async (target) => {
   const { createErrorBanner } = await import("./error-banner");

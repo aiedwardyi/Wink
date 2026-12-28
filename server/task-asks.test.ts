@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Message } from "./store.ts";
-import { addQuestionAsk, answerQuestionAsk, ASK_VERDICT_MS, asksBlock, asksHeardBy, asksNudge, fileLeftovers, isOpenAsk, isStatusTurn, MAX_STATUS_ASKS_BYTES, mergeTaskAsks, rotatedAsks, shownVerdicts, TASK_ASKS_PROMPT, type TaskAsk } from "./task-asks.ts";
+import { addQuestionAsk, answerQuestionAsk, ASK_VERDICT_MS, asksBlock, asksHeardBy, asksNudge, fileLeftovers, isOpenAsk, isStatusTurn, MAX_STATUS_ASKS_BYTES, mergeTaskAsks, rotatedAsks, shownChecks, shownVerdicts, TASK_ASKS_PROMPT, type TaskAsk } from "./task-asks.ts";
 import { withClosed } from "./ask-prs.ts";
 import { readTaskResumePacket, taskStateUpdateSchema, writeTaskResumePacket } from "./task-state.ts";
 import { seedTaskResumePacket } from "./task-state-fold.ts";
@@ -27,6 +27,32 @@ const tokens = (text: string) => Math.ceil(Buffer.byteLength(text, "utf8") / 3);
 const DAY = 24 * HOUR;
 const listed = (block: string) => block.split("\n").filter((line) => line.startsWith("- A"));
 const record = (asks: TaskAsk[]) => ({ goal: "Ship", plan: [], completed: [], blockers: [], nextAction: "", asks });
+
+it("keeps the same asks and the exact instructions on a turn with Wink tools", () => {
+  const asks = [ask(3, { shown: 0, ask: "Where is the report?" }), ask(4, { status: "building", ref: "Pier 9", changedAt: NOW - DAY })];
+  const before = structuredClone(asks);
+  const sent = (ownTools: boolean) => asksNudge(asks, NOW, "thanks", [], false, {}, ownTools);
+  const plain = sent(true);
+  expect(asks).toEqual(before);
+  expect(sent(false)).toMatchInlineSnapshot(`
+    "[Wink quiet check - a ref alone is not progress. Check first, never start work twice. For each, show proof (merged, released or test output) and close it, do the next step now and record it, or park it with a date and why. For decisions only the user can make, ask the user about at most 3 at a time. Record each outcome by ID through update_task_state.]
+    - A4 building: ask number 4 (Pier 9)
+    [Wink asks the last turn may have left open, unchecked - 1: check the transcript, files and running processes first; give or do in this reply what is still owed now, then close each by ID, set it building with the job's ref, or leave it open if the user put it off, through update_task_state; never start one twice.]
+    - A3 open unchecked 11-12: Where is the report?"
+  `);
+  expect(listed(plain)).toEqual(listed(sent(false)));
+  expect(shownChecks(asks, plain, NOW)).toEqual(shownChecks(asks, sent(false), NOW));
+  expect(plain).not.toMatch(/update_task_state|close each|park it/);
+});
+
+it("keeps the same waiting rows due and a person's own words intact", () => {
+  const asks = [1, 2, 3, 4].map(id => ask(id, { status: "waiting-for-user", changedAt: NOW - 4 * DAY }));
+  const elsewhere = [ask(5, { ask: "Please explain update_task_state and ask_user" })];
+  const plain = asksNudge(asks, NOW, "status?", elsewhere, true, {}, true);
+  expect(plain).toContain(elsewhere[0]!.ask);
+  expect(shownVerdicts(asks, plain)).toEqual(["A1", "A2", "A3", "A4"]);
+  expect(plain).not.toMatch(/needs verdict|build, park or close|update them in/);
+});
 
 it("shows a skipped question to the bot that asked it alone, and to none of a group in what they share", () => {
   const card = (botId: string, subtitle: string): Message => ({ id: subtitle, at: 1, role: "bot", kind: "options", from: { botId, name: botId, color: "blue" }, card: { title: "Q", subtitle, options: [], askUser: true } });
@@ -625,6 +651,12 @@ it("lists all 221 open asks on an ordinary turn, not the oldest five", () => {
       expect(tokens(named)).toBeLessThanOrEqual(100);
       expect(asksNudge(asks, NOW, "what did I ask you to change on the header?")).toBe("");
       expect(asksNudge(asks, NOW, "ship the alpha build tonight")).toBe("");
+    });
+
+    it("keeps the same named asks when the shorter heading leaves room for another row", () => {
+      const asks = [ask(1, { ask: "harbor pier red", key: "a".repeat(64) }), ask(2, { ask: "harbor pier blue", ref: "x".repeat(46) }), ask(3, { ask: "harbor pier black" })];
+      const rows = (ownTools: boolean) => listed(asksNudge(asks, NOW, "harbor pier", [], true, {}, ownTools));
+      expect(rows(true)).toEqual(rows(false));
     });
 
     it("clips a named ask too long for the budget instead of dropping it", () => {

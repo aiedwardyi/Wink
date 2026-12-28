@@ -76,7 +76,9 @@ export function memberLineWorks(roomId: string, me: string, state: JoinedState, 
   return memberLineMay(roomId, me, state, entry, (id) => botAccess(id, bot, works.has(id)) !== "answer", bot.shared);
 }
 
-export const joinedBotShared = (state: JoinedState, botId: string) => state.teamBots?.find((bot) => bot.id === botId)?.shared;
+export const joinedBotShared = (state: JoinedState, botId: string) =>
+  state.teamBots?.find((bot) => bot.id === botId)?.shared
+  ?? state.bots.find((bot) => bot.id === botId)?.shared;
 
 /** Whether `may` holds for every person whose line started this one, by seat. Anyone's line will do for a `shared` bot. `ownBots`: only this PC's person's bots may have passed it on. */
 export function memberLineMay(roomId: string, me: string, state: JoinedState, entry: JoinedEntry, may: (id: string) => boolean, shared?: boolean, ownBots = false): boolean {

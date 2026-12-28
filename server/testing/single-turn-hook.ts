@@ -65,6 +65,7 @@ EventBus.prototype.attach = function (instances) {
         this.publish({ ...asked("helper"), action: out, background: true, unattended: !input.attended, webhook: input.webhook });
         const late = current.match(/\blater:(\w+)/)?.[1];
         const env = (input.integrations?.agents && "env" in input.integrations.agents ? input.integrations.agents.env : undefined) ?? {};
+        appendFileSync(join(dir, "guard-tools.ndjson"), JSON.stringify({ guard, search: env.OMB_OWNER_CHATS === "1", terminal: Boolean(input.integrations?.terminal) }) + "\n");
         const call = (route: string, body: Record<string, string | number>) => void fetch(`${env.OMB_HARNESS_URL}/api/internal/${route}`, {
           method: "POST",
           headers: { "content-type": "application/json", authorization: `Bearer ${env.OMB_COMMS_TOKEN}` },

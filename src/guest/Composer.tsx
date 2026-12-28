@@ -1,10 +1,10 @@
 import { ArrowUp, FileText, Paperclip, X } from "lucide-react";
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
-import { VISITOR_SENDS, VISITOR_TEXT_MAX } from "../../shared/visitors";
+import { VISITOR_TEXT_MAX } from "../../shared/visitors";
 import { composerEnterIntent, isHangul } from "@/lib/composer-enter";
-import { useBlobUrl } from "./parts";
-import { takeFiles, type OutFile, type Room } from "./room";
-import { type GuestLink, keepDraft, readDraft } from "./seat";
+import { BoxGlow, useBlobUrl } from "./parts";
+import { PICKS, takeFiles, type OutFile, type Room } from "./room";
+import { followDraft, type GuestLink, keepDraft, readDraft } from "./seat";
 import { say } from "./words";
 
 export interface ComposerHandle { add: (files: File[]) => void; back: (words: string, lost: string[]) => void }
@@ -33,7 +33,7 @@ export function Composer({ ref, room, link }: { ref: Ref<ComposerHandle>; room: 
   const add = (fresh: File[]) => {
     const taken = takeFiles(files, fresh);
     setFiles(taken.files);
-    setProblem(taken.problem ? say(taken.problem.key, { name: taken.problem.name }) : null);
+    setProblem(taken.problem ? say(taken.problem.key, taken.problem) : null);
     box.current?.focus({ preventScroll: true });
   };
   const names = useRef<string[]>([]);
@@ -44,7 +44,16 @@ export function Composer({ ref, room, link }: { ref: Ref<ComposerHandle>; room: 
     setProblem(say("lost", { names: names.current.join(", ") }));
   };
   useImperativeHandle(ref, () => ({ add, back }));
-  useEffect(() => keepDraft(link, text), [link, text]);
+  useEffect(() => followDraft(link, (before, after) => {
+    const field = box.current!;
+    if (ime.current.composing || field.value !== before) return;
+    field.value = after;
+    setText(after);
+    if (!after && names.current.length) {
+      names.current = [];
+      setProblem(null);
+    }
+  }), [link]);
   useEffect(() => {
     if (!touch()) box.current?.focus();
   }, []);
@@ -59,6 +68,7 @@ export function Composer({ ref, room, link }: { ref: Ref<ComposerHandle>; room: 
     if (!ready) return;
     if (text.trim().length > VISITOR_TEXT_MAX) return setProblem(say("tooLong"));
     room.send(text.trim(), files);
+    if (readDraft(link) === text) keepDraft(link, "");
     names.current = [];
     box.current!.value = "";
     setText("");
@@ -73,16 +83,20 @@ export function Composer({ ref, room, link }: { ref: Ref<ComposerHandle>; room: 
     }}>
       <p className="problem" role="alert">{problem}</p>
       <div className="frame" onClick={(event) => event.target === event.currentTarget && box.current?.focus()}>
+        <BoxGlow />
         {files.length > 0 && <ul className="held">{files.map((file, i) => <Held key={i} file={file} onRemove={() => setFiles(files.filter((_, at) => at !== i))} />)}</ul>}
         <button type="button" className="icon" aria-label={say("attach")} title={say("attach")} onClick={() => picker.current?.click()}><Paperclip size={19} aria-hidden /></button>
-        <input ref={picker} type="file" multiple hidden accept={VISITOR_SENDS.join()} onChange={(event) => {
+        <input ref={picker} type="file" multiple hidden accept={PICKS} onChange={(event) => {
           add([...event.target.files ?? []]);
           event.target.value = "";
         }} />
         {/* The box keeps its own letters: Safari can redraw between a letter and its event, a box with a value would lose it. */}
         <textarea
           ref={box} rows={1} defaultValue={draft} placeholder={say("box")} aria-label={say("box")} aria-describedby="under"
-          onChange={(event) => setText(event.target.value)}
+          onChange={(event) => {
+            setText(event.target.value);
+            keepDraft(link, event.target.value);
+          }}
           onCompositionStart={() => { ime.current = { composing: true, justEnded: false, hangul: false }; }}
           onCompositionEnd={(event) => {
             ime.current = { composing: false, justEnded: true, hangul: isHangul(event.data) };

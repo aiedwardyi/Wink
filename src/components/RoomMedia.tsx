@@ -10,7 +10,7 @@ export type RoomFiles = { files: RoomFile[]; used?: number; capacity?: number; e
 
 const size = (bytes: number) => bytes >= 1024 ** 3 ? `${Number((bytes / 1024 ** 3).toFixed(2))} GB` : formatSize(bytes);
 
-let removed = 0;
+const removed = new Map<string, number>();
 const watchers = new Set<() => void>();
 const watch = (watcher: () => void) => {
   watchers.add(watcher);
@@ -18,16 +18,16 @@ const watch = (watcher: () => void) => {
 };
 
 /** Counts deletes, so Media lists the room again after one. */
-export const useRoomFilesRemoved = () => useSyncExternalStore(watch, () => removed);
+export const useRoomFilesRemoved = (roomId?: string) => useSyncExternalStore(watch, () => roomId && removed.get(roomId));
 
-export function roomFileRemoved() {
-  removed++;
+export function roomFileRemoved(roomId: string) {
+  removed.set(roomId, (removed.get(roomId) ?? 0) + 1);
   for (const watcher of watchers) watcher();
 }
 
 export function RoomFilesNotice({ list }: { list: RoomFiles }) {
   const { t } = useI18n();
-  return list.error ? <p role="alert" className="mb-2 px-2 pt-1 text-[12px] text-danger">{t("teamRoom.folderError")}</p> : null;
+  return list.error ? <p role="alert" className="mb-2 px-2 pt-1 text-[12px] text-danger">{t(list.error === "offline" ? "teamRoom.unreachable" : "teamRoom.folderError")}</p> : null;
 }
 
 export function RoomMedia({ list }: { list: RoomFiles }) {

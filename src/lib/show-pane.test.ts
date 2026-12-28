@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { Message } from "@/state/store";
+import { appMakerLine } from "../../shared/start-cards";
 import { paneKind } from "./open-file";
 import * as usageStats from "./usage-stats";
 import { autoShowStep, closeShow, PANE_TAB_KEY, picturedReplies, showableLinks, showCheck, showItem, showKind, showMap, showMedia, showTerminal, showTimeline, takeTurn, togglePane, useAutoShow, useMapThread, useMediaThread, usePanePulse, useShowItem, useToolsThread, type AutoShow, type ShowItem } from "./show-pane";
@@ -60,6 +61,57 @@ it("opens on its own only for a file handed over while the chat is open", () => 
 
 it("never opens for files that were there when the chat was opened", () => {
   expect(walk([{ messages: [] }, { messages: [user("u1"), deck] }, { thread: "t2", messages: [user("u9"), page] }])).toEqual([null, null, null]);
+});
+
+it.each(["en", "ko"] as const)("opens the first App maker page once after a choice in %s", (locale) => {
+  const maker = { ...user("make"), text: appMakerLine[locale], sendId: "app-maker-1" };
+  const ideas: Message = { ...bot("ideas", ""), kind: "options" };
+  const chosen = [maker, ideas, { ...user("pick"), answersCard: ideas.id }];
+  const edit = bot("b3", "[edited](C:\\work\\edit.html)");
+  expect(walk([
+    { messages: [maker] },
+    { messages: chosen },
+    { messages: [...chosen, page] },
+    { messages: [...chosen, page, edit] },
+    { messages: [...chosen, page, edit, user("edit"), bot("b4", edit.text!)] },
+  ])).toEqual([null, null, "C:\\work\\sync-flow.html", null, null]);
+  expect(walk([{ messages: chosen }, { messages: [...chosen, page, edit] }])).toEqual([null, "C:\\work\\sync-flow.html"]);
+  expect(walk([{ messages: [...chosen, page] }, { messages: [...chosen, page, edit] }])).toEqual([null, null]);
+  expect(walk([{ messages: chosen }, { messages: [...chosen, page], closed: true }])).toEqual([null, null]);
+});
+
+it("opens the relative page from the App maker reply in the bot's folder only", () => {
+  const maker = { ...user("make"), text: appMakerLine.en, sendId: "app-maker-1" };
+  const turn = [maker, { ...user("pick"), answersCard: "ideas" }];
+  const handoff = (link: string, messages: Message[] = turn) => {
+    const { state } = autoShowStep({ seen: null }, "t1", messages, false);
+    const reply = bot("ready", "[Open Daily Checklist](" + link + ")");
+    return autoShowStep(state, "t1", [...messages, reply], false, "C:\\work").item?.path;
+  };
+  expect(handoff("page.html")).toBe("C:\\work\\page.html");
+  expect(handoff("./apps/My%20day.html#first")).toBe("C:\\work\\apps\\My day.html");
+  expect(handoff("../outside.html")).toBeUndefined();
+  expect(handoff("https://example.com/page.html")).toBeUndefined();
+  expect(handoff("page.html", [user("plain")])).toBeUndefined();
+  expect(handoff("manual.pdf")).toBeUndefined();
+});
+
+it.each([
+  ["[Open](daily(1).html)", "C:\\work\\daily(1).html"],
+  ["[Open](/C:/work/day.html)", "C:/work/day.html"],
+  ["[Open][day]\n\n[day]: ./day.html", "C:\\work\\day.html"],
+  ["![Preview](preview.html)", undefined],
+])("follows the same App maker links as the transcript for %s", (text, path) => {
+  const turn = [{ ...user("make"), text: appMakerLine.en, sendId: "app-maker-1" }];
+  const { state } = autoShowStep({ seen: null }, "t1", turn, false);
+  expect(autoShowStep(state, "t1", [...turn, bot("app", text!)], false, "C:\\work").item?.path).toBe(path);
+});
+
+it("leaves pages alone after a pasted prompt or an unrelated request", () => {
+  const copied = { ...user("typed"), text: appMakerLine.en };
+  const other = [{ ...copied, sendId: "app-maker-1" }, user("something else")];
+  expect(walk([{ messages: [copied] }, { messages: [copied, page] }])).toEqual([null, null]);
+  expect(walk([{ messages: other }, { messages: [...other, page] }])).toEqual([null, null]);
 });
 
 it("skips older pages that load above the seen messages", () => {
@@ -119,8 +171,8 @@ let media: string | null = null;
 let map: string | null = null;
 let tools: string | null = null;
 
-function Probe({ thread, messages, free }: { thread: string; messages: Message[]; free: boolean }) {
-  useAutoShow(thread, messages, free);
+function Probe({ thread, messages, free, narrow }: { thread: string; messages: Message[]; free: boolean; narrow?: boolean }) {
+  useAutoShow(thread, messages, free, { narrow, folder: "C:\\work" });
   shown = useShowItem();
   media = useMediaThread();
   map = useMapThread();
@@ -144,11 +196,32 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); act(() => closeShow()); localStorage.clear(); vi.unstubAllGlobals(); });
 
+it("opens the chosen app in a narrow chat but leaves automatic PDF previews off", async () => {
+  const maker = { ...user("make"), text: appMakerLine.ko, sendId: "app-maker-1" };
+  const narrow = (messages: Message[]) => act(async () => root.render(createElement(Probe, { thread: "t1", messages, narrow: true, free: true })));
+  await narrow([maker]);
+  await narrow([maker, deck]);
+  expect(shown).toBeNull();
+  await narrow([maker, deck, page]);
+  expect(shown?.kind).toBe("page");
+});
+
 it("leaves the pane shut for a new page", async () => {
   await render("t1", [user("u1")]);
   await render("t1", [user("u1"), page]);
   expect(shown).toBeNull();
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it("skips work in progress and keeps the file already open when App maker finishes", async () => {
+  const start = [{ ...user("make"), text: appMakerLine.en, sendId: "app-maker-1" }];
+  const work = [...start, { ...page, id: "draft", replySource: "commentary" as const }];
+  expect(walk([{ messages: start }, { messages: work }, { messages: [...work, page] }])).toEqual([null, null, "C:\\work\\sync-flow.html"]);
+  await render("t1", start);
+  await render("t1", [...start, deck]);
+  await render("t1", [...start, deck, page]);
+  expect(shown?.kind).toBe("pdf");
+  expect(fetch).toHaveBeenCalledTimes(1);
 });
 
 it("opens a new file in the open chat, and stays shut after the user closes it this turn", async () => {
@@ -181,6 +254,36 @@ it("drops a pending probe once the user opens another tab", async () => {
   await act(async () => showMedia("t1"));
   await act(async () => { for (const reply of replies) reply(); });
   expect([shown, media]).toEqual([null, "t1"]);
+});
+
+it("a late PDF leaves the tool list the reader opened in front", async () => {
+  const replies = heldProbes();
+  await render("list", [user("u1")]);
+  await render("list", [user("u1"), memo]);
+  await act(async () => togglePane("list"));
+  expect(tools).toBe("list");
+  await act(async () => replies[0]!());
+  expect([shown, tools]).toEqual([null, "list"]);
+});
+
+it("a new PDF leaves a file the reader picked in front", async () => {
+  const file = { ...pdf, threadId: "picked" };
+  await render("picked", [user("u1")]);
+  await act(async () => showItem(file));
+  await render("picked", [user("u1"), memo]);
+  expect(shown).toEqual(file);
+});
+
+it("a later PDF can replace an automatic one until the reader picks its tab", async () => {
+  await render("click", [user("u1")]);
+  await render("click", [user("u1"), deck]);
+  expect(shown?.path).toContain("launch-deck");
+  await render("click", [user("u1"), deck, memo]);
+  const chosen = shown!;
+  expect(chosen.path).not.toContain("launch-deck");
+  await act(async () => showItem(chosen, false));
+  await render("click", [user("u1"), deck, memo, { ...deck, id: "later" }]);
+  expect(shown).toEqual(chosen);
 });
 
 it("ends a tap's turn with the next tap, a tab opened or shut and another chat, but not with a PDF that opens by itself", async () => {

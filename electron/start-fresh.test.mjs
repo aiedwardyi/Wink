@@ -122,6 +122,104 @@ describe("start fresh", () => {
     expect(input.clearUiState).not.toHaveBeenCalled();
   });
 
+  it.each(["{torn", "", "null", "{}", "bad folder", "bad flag", "bad backup"])("puts a damaged plan aside once without moving data (%s)", async (bad) => {
+    const input = fixture();
+    const marker = resetMarkerPath(input.dataDir);
+    const plan = { backup: `${input.dataDir}-backup-20261006-182500`, desktopState: "desktop-state" };
+    const body = bad === "bad folder" ? JSON.stringify({ ...plan, desktopState: "." })
+      : bad === "bad flag" ? JSON.stringify({ ...plan, restoring: "yes" })
+      : bad === "bad backup" ? JSON.stringify({ ...plan, backup: `${input.dataDir}-backup-` }) : bad;
+    fs.writeFileSync(`${marker}-broken`, "previous");
+    fs.writeFileSync(marker, body);
+    expect((await applyStartFresh(input)).status).toBe("failed");
+    expect(fs.readFileSync(`${marker}-broken`, "utf8")).toBe("previous");
+    expect(fs.readFileSync(`${marker}-broken-1`, "utf8")).toBe(body);
+    expect(fs.readFileSync(path.join(input.dataDir, "messages.db"), "utf8")).toBe("all conversations");
+    expect(fs.readFileSync(path.join(input.userData, "credentials.bin"), "utf8")).toBe("encrypted keys");
+    expect(input.clearUiState).not.toHaveBeenCalled();
+    expect((await applyStartFresh(input)).status).toBe("none");
+    requestStartFresh(input);
+    expect((await applyStartFresh(input)).status).toBe("reset");
+  });
+
+  it("keeps the original request when two resets compete", () => {
+    const input = fixture();
+    requestStartFresh(input);
+    const marker = resetMarkerPath(input.dataDir);
+    const first = fs.readFileSync(marker, "utf8");
+    expect(() => requestStartFresh({ ...input, now: new Date(2026, 9, 6, 18, 26) })).toThrow(/EEXIST/);
+    expect(fs.readFileSync(marker, "utf8")).toBe(first);
+  });
+
+  it.each(["EISDIR", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EPERM"])("keeps the first request on a disk without hard links (%s)", async (code) => {
+    const input = fixture();
+    const link = vi.spyOn(fs, "linkSync").mockImplementation(() => { throw Object.assign(new Error(code), { code }); });
+    try {
+      requestStartFresh(input);
+      expect(() => requestStartFresh({ ...input, now: new Date(2026, 9, 6, 18, 26) })).toThrow(/EEXIST/);
+    } finally {
+      link.mockRestore();
+    }
+    const result = await applyStartFresh(input);
+    expect(result.backup).toBe(`${input.dataDir}-backup-20261006-182500`);
+    expect(fs.readFileSync(path.join(result.backup, "messages.db"), "utf8")).toBe("all conversations");
+  });
+
+  it("does not publish a reset when the disk fills", () => {
+    const input = fixture();
+    const link = vi.spyOn(fs, "linkSync").mockImplementationOnce(() => { throw Object.assign(new Error("disk full"), { code: "ENOSPC" }); });
+    try {
+      expect(() => requestStartFresh(input)).toThrow("disk full");
+      expect(fs.existsSync(resetMarkerPath(input.dataDir))).toBe(false);
+    } finally {
+      link.mockRestore();
+    }
+  });
+
+  it.each([false, true])("never publishes a partial marker during a write failure (restoring %s)", async (restoring) => {
+    const input = fixture();
+    const marker = resetMarkerPath(input.dataDir);
+    if (restoring) requestStartFresh(input);
+    const before = restoring && fs.readFileSync(marker, "utf8");
+    const write = fs.writeFileSync;
+    const cut = vi.spyOn(fs, "writeFileSync").mockImplementationOnce((file, body, options) => {
+      write(file, body.slice(0, 8), options);
+      throw new Error("disk full");
+    });
+    try {
+      if (restoring) await expect(applyStartFresh({ ...input, rename() { throw new Error("locked"); } })).rejects.toThrow("disk full");
+      else expect(() => requestStartFresh(input)).toThrow("disk full");
+    } finally {
+      cut.mockRestore();
+    }
+    if (restoring) expect(fs.readFileSync(marker, "utf8")).toBe(before);
+    else expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it("keeps the plan and finishes moving saved keys after a read lock", async () => {
+    const input = fixture();
+    requestStartFresh(input);
+    const marker = resetMarkerPath(input.dataDir);
+    const plan = fs.readFileSync(marker, "utf8");
+    const staged = path.join(input.dataDir, JSON.parse(plan).desktopState);
+    fs.mkdirSync(staged);
+    fs.renameSync(path.join(input.userData, "credentials.bin"), path.join(staged, "credentials.bin"));
+    const lock = vi.spyOn(fs, "readFileSync").mockImplementationOnce(() => { throw Object.assign(new Error("locked"), { code: "EBUSY" }); });
+    try {
+      const result = await applyStartFresh(input).catch((error) => error);
+      expect(fs.existsSync(marker)).toBe(true);
+      expect(result.code).toBe("EBUSY");
+    } finally {
+      lock.mockRestore();
+    }
+    expect(fs.readFileSync(marker, "utf8")).toBe(plan);
+    expect(input.clearUiState).not.toHaveBeenCalled();
+    const result = await applyStartFresh(input);
+    expect(result.status).toBe("reset");
+    expect(fs.readFileSync(path.join(result.backup, "desktop-state", "credentials.bin"), "utf8")).toBe("encrypted keys");
+    expect((await applyStartFresh(input)).status).toBe("none");
+  });
+
   it("does nothing without a marker", async () => {
     const input = fixture();
     expect((await applyStartFresh(input)).status).toBe("none");

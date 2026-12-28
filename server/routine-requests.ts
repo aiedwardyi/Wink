@@ -278,6 +278,9 @@ function text(value: string, field: string, max: number): string {
   return redacted;
 }
 
+/** The card has one line for the name: a second one could pass for "Next run: ...". */
+const oneLine = (name: string) => name.replace(/[\n\v\f\r\x85\u2028\u2029]+/g, " ");
+
 function runOn(value: RoutineRequestRunOn | undefined): RoutineRequestRunOn {
   return value ?? "maus";
 }
@@ -344,7 +347,7 @@ function normalizeSchedule(schedule: RoutineToolScheduleInput, now: number): Rou
 function normalizeDefinition(input: RoutineToolDefinitionInput, now: number): RoutineRequestDefinition {
   const limit = duration(input.durationMinutes);
   return {
-    name: text(input.name, "name", 80),
+    name: text(oneLine(input.name), "name", 80),
     instructions: text(input.instructions, "instructions", 20_000),
     schedule: normalizeSchedule(input.schedule, now),
     runOn: runOn(input.runOn),
@@ -354,7 +357,7 @@ function normalizeDefinition(input: RoutineToolDefinitionInput, now: number): Ro
 
 function normalizeChanges(input: RoutineToolChangesInput, now: number): RoutineRequestChanges {
   const changes: RoutineRequestChanges = {};
-  if (input.name !== undefined) changes.name = text(input.name, "name", 80);
+  if (input.name !== undefined) changes.name = text(oneLine(input.name), "name", 80);
   if (input.instructions !== undefined) changes.instructions = text(input.instructions, "instructions", 20_000);
   if (input.schedule !== undefined) changes.schedule = normalizeSchedule(input.schedule, now);
   if (input.runOn !== undefined) changes.runOn = runOn(input.runOn);
@@ -463,7 +466,7 @@ function cardCopy(
   const definition = effectiveDefinition(operation, manager);
   const actionCopy = ACTION_COPY[operation.action];
   const actionLabel = actionCopy.title;
-  const name = redactSecretsInText(definition?.name ?? "alarm");
+  const name = oneLine(redactSecretsInText(definition?.name ?? "alarm"));
   const title = `${actionLabel} “${name}”?`;
   if (!definition) {
     return {

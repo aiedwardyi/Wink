@@ -49,6 +49,13 @@ describe("automatic usage ranking", () => {
     expect(pick([candidate("claude", { driverKind: "claudeAgent", rateLimits: [window(50), window(100, now + 1, "seven_day_opus")] }), used("codex", 0, { driverKind: "codex" })])).toBe("codex");
   });
 
+  it("keeps Astra in the same place as the picker when Spark is spent", () => {
+    const codex = candidate("codex", { driverKind: "codex", defaultModel: "gpt-6.3-astra",
+      rateLimits: [window(10), window(100, now + 1, "spark:five_hour")] });
+    expect(pick([codex, used("other", 0)])).toBe("codex");
+    expect(pick([{ ...codex, defaultModel: "gpt-6-spark" }, used("other", 0)])).toBe("other");
+  });
+
   it("keeps the first eligible engine when every engine is exhausted", () => {
     expect(pick([used("first", 125), used("second", 100)])).toBe("first");
   });

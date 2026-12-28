@@ -38,7 +38,7 @@ async function fixture(status = 200, answer = {}, whole = () => true) {
   return { profile, dir, posts, url, entry, write };
 }
 
-it("prunes older than seven days and caps delivery at the newest 500 files", async () => {
+it("leaves the rest of a busy week for the next delivery, including older timestamps", async () => {
   const f = await fixture();
   const now = Date.now();
   await f.write(now - 8 * 86_400_000);
@@ -47,6 +47,9 @@ it("prunes older than seven days and caps delivery at the newest 500 files", asy
   expect(result.delivered).toBe(500);
   expect(f.posts).toHaveLength(500);
   expect(f.posts.every(post => post.sentAt > now - 503)).toBe(true);
+  expect((await fs.readdir(f.dir)).filter(file => file.endsWith(".json"))).toHaveLength(4);
+  expect((await deliverMailboxOutbox(f.profile, f.url)).delivered).toBe(4);
+  expect(f.posts.some(post => post.sentAt === now - 8 * 86_400_000)).toBe(true);
   expect((await fs.readdir(f.dir)).filter(file => file.endsWith(".json"))).toEqual([]);
 }, 30_000);
 

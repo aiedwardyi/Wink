@@ -4,7 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { _resetCommsRoots, rootForStart } from "./comms-root.ts";
 import { prepareModelContext } from "./context-compaction.ts";
 import { delegationContext, delegationRollup } from "./delegation-context.ts";
-import { loadDelegationReceipts } from "./delegation-ledger.ts";
+import { findDelegationReceipt, loadDelegationReceipts } from "./delegation-ledger.ts";
 import { _resetPending, finishDelegatedTurn, queueDelegation, recordDelegationReceipt } from "./delegations.ts";
 import { createInternalRoutes } from "./internal-routes.ts";
 import { markMailRead } from "./mail.ts";
@@ -25,6 +25,17 @@ beforeEach(() => {
   peer = store.createBot({ name: "Pokkey" }, { seedMessages: false });
 });
 
+it("keeps a fresh helper reply when the PC jumps ahead during a reload", () => {
+  recordDelegationReceipt({ id: "fresh", sourceThreadId: bot.threadId, toBotId: peer.id, toBotName: peer.name, status: "done", result: "Here" });
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 8 * 86_400_000);
+  try {
+    loadDelegationReceipts();
+    expect(findDelegationReceipt("fresh")?.result).toBe("Here");
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 function delegate(text?: string, name = "delegate_bot") {
   const call = store.appendMessage(bot.threadId, { role: "bot", kind: "activity", tool: { name, ok: true } });
   const task = queueDelegation(bus(), bot, { toBotId: peer.id, message: "Verify it", depth: 0 }, 1, bot.threadId, { kind: name === "ask_bot" ? "ask" : "delegation" });
@@ -43,8 +54,10 @@ async function replay(messages = store.activePath(bot.threadId)) {
   return result.transcript;
 }
 
-function routes(askBotAndWait?: Parameters<typeof createInternalRoutes>[0]["askBotAndWait"]) {
+function routes(askBotAndWait?: Parameters<typeof createInternalRoutes>[0]["askBotAndWait"], members?: typeof bot[]) {
   const deps: Partial<Parameters<typeof createInternalRoutes>[0]> = {
+    visibleBots: () => members ?? store.bots,
+    resolveCommsCaller: members && (() => ({ botId: bot.id, threadId: bot.threadId, scope: { role: "guest", room: bot.threadId } })),
     store, commsBus: bus(), approvalBus: bus(), MAX_COMMS_DEPTH: 1, delegationWatch: new Map(), askBotAndWait, readOnlyTurn: () => false,
     connectorThread: (botId, threadId) => store.conversationForBot(botId, threadId),
   };
@@ -58,12 +71,23 @@ function response() {
   return { res, body: () => JSON.parse(String(end.mock.calls[0]?.[0])) };
 }
 
-async function check(taskId?: string, fromBotId = bot.id, fromThreadId = bot.threadId) {
+async function check(taskId?: string, fromBotId = bot.id, fromThreadId = bot.threadId, members?: typeof bot[]) {
   const output = response();
   const match = `/api/internal/delegations/${taskId ?? "recent"}`.match(/^\/api\/internal\/delegations\/([\w-]{4,64})$/)!;
-  await routes().delegationStatus(output.res, match, new URL(`http://localhost/api/internal/delegations/${taskId ?? "recent"}?fromBotId=${fromBotId}&fromThreadId=${fromThreadId}${taskId === undefined ? "&list=1" : ""}`));
+  await routes(undefined, members).delegationStatus(output.res, match, new URL(`http://localhost/api/internal/delegations/${taskId ?? "recent"}?fromBotId=${fromBotId}&fromThreadId=${fromThreadId}${taskId === undefined ? "&list=1" : ""}`));
   return { status: output.res.statusCode, body: output.body() };
 }
+
+it("keeps a guest's progress report to bots in the room", async () => {
+  const { id } = delegate("Finished");
+  const recent = (bots: typeof bot[]) => check(undefined, bot.id, bot.threadId, bots);
+  const status = (bots: typeof bot[]) => check(id, bot.id, bot.threadId, bots);
+  expect.soft((await recent([bot])).body.tasks).toEqual([]);
+  expect.soft((await status([bot])).status).toBe(404);
+  expect((await recent([bot, peer])).body.tasks[0].peer).toBe("Pokkey");
+  expect((await status([bot, peer])).body.toBotName).toBe("Pokkey");
+  expect((await check(id)).body.toBotName).toBe("Pokkey");
+});
 
 it("carries two delegation ids and bounded reply gists without changing other rollup bytes", async () => {
   const first = delegate("Restarted both Sol jobs.\nDetails stay in the reply.");

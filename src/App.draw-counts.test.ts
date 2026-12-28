@@ -162,7 +162,7 @@ it("draws only what an action changes, with 40 bots and a chat of 300 lines", as
   await draws("Switching to another bot", 230, async () => {
     await click('[data-sidebar-row-id="b1"] [role=button]');
     await shown(() => $('[data-mid="m1-299"]'));
-  }, ["Bubble"]);
+  }, ["Bubble", "Sidebar"]);
 }, 60_000);
 
 it("answers a switch with the newest rows, then mounts the rest above them", async () => {
@@ -203,6 +203,7 @@ it("asks for the pictures in view before the side calls of a switch", async () =
   await click('[data-sidebar-row-id="b2"] [role=button]');
   await shown(() => document.querySelectorAll('[data-mid^="m2-"]').length === 40);
   expect(asked[0]).toBe("/api/threads/t2/messages/m2-297/image");
+  expect(asked.filter((url) => url.endsWith("/messages?limit=0"))).toEqual(["/api/threads/t2/messages?limit=0"]);
   expect(asked.length, "the side calls still go out").toBeGreaterThan(1);
   expect(asked.filter((url) => url.endsWith("/image"))).toHaveLength(1);
 }, 60_000);

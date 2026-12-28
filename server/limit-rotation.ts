@@ -3,6 +3,8 @@ import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 
+import { CODEX_ASTRA, PREVIOUS_CODEX_ASTRA } from "../shared/replaced-models.ts";
+import { modelWindows } from "../shared/usage-limits.ts";
 import { ordered } from "../shared/usage-order.ts";
 import type { ModelSelection } from "./contracts.ts";
 import type { RateLimitsReport } from "./rate-limits-store.ts";
@@ -66,10 +68,12 @@ export function nextEngines(chain: Chain, source: Login) {
   });
 }
 
-export function modelWindows(report: RateLimitsReport | undefined, model: string) {
-  const pool = /^gemini-/i.test(model) ? "gemini:" : /^(claude|gpt)-/i.test(model) ? "3p:" : undefined;
-  const windows = pool && report?.poolWindows?.filter(window => window.id.startsWith(pool));
-  return windows?.length ? windows : report?.windows;
+export { modelWindows };
+
+export function planIncludesModel(plan: string | undefined, model: string, listed?: ReadonlySet<string>) {
+  if (plan !== "free" || !/^(?:openai::)?gpt-/i.test(model)) return true;
+  const id = model.replace(/^openai::/, "");
+  return listed ? listed.has(id) : id === "gpt-6-luna" || id === "gpt-5.6-luna";
 }
 
 export function modelReport(report: RateLimitsReport | undefined, model: string) {
@@ -86,6 +90,12 @@ export interface Rotation {
   allowed(slot: Login): boolean;
   stopped?(slot: Login): boolean;
   eligible(slot: Login, row: LimitWait): boolean;
+  canPromote?(slot: Login, botId: string, selection: LimitWait["selection"]): boolean;
+  pastDue?(id: string): boolean;
+  offers?(id: string, model: string): boolean;
+  hasModelList?(id: string): boolean;
+  runsPrevious?(id: string): boolean;
+  planCatalog?(id: string): ReadonlySet<string> | undefined;
   stored?(id: string): RateLimitsReport | undefined;
   verify(slot: Login): Promise<boolean>;
   main(base: string): string;
@@ -95,12 +105,43 @@ export interface Rotation {
   label(slot: Login, row?: LimitWait): string;
 }
 
+export function isAstra(model?: string | null) {
+  return model === CODEX_ASTRA.id || model === PREVIOUS_CODEX_ASTRA.id;
+}
+
+type Catalog = Pick<Rotation, "offers" | "hasModelList" | "runsPrevious">;
+
+function listedAstra(catalog: Catalog, id: string) {
+  if (catalog.runsPrevious?.(id)) return PREVIOUS_CODEX_ASTRA.id;
+  if (catalog.hasModelList?.(id) === false) return;
+  if (catalog.offers?.(id, CODEX_ASTRA.id)) return CODEX_ASTRA.id;
+  if (catalog.offers?.(id, PREVIOUS_CODEX_ASTRA.id)) return PREVIOUS_CODEX_ASTRA.id;
+}
+
+export function astraBackups(slots: Login[], model: string | null | undefined, catalog: Catalog) {
+  if (slots[0]?.engine !== "codex" || !isAstra(model) || !catalog.offers) return slots;
+  const rank = (slot: Login) => {
+    const listed = listedAstra(catalog, slot.id);
+    return listed === CODEX_ASTRA.id ? 0 : listed ? 1 : 2;
+  };
+  return slots.toSorted((a, b) => rank(a) - rank(b));
+}
+
+export function waitChoice(catalog: Catalog, id: string, selection: ModelSelection) {
+  if (!catalog.offers || !isAstra(selection.model)) return { selection, unlisted: false };
+  const model = listedAstra(catalog, id);
+  // Keep a 6.2 fallback local to the account that refused 6.3.
+  return { selection: { ...selection, model: model ?? CODEX_ASTRA.id }, unlisted: !model };
+}
+
 export type Chain = {
   slots: Login[];
   attempted: Set<string>;
   visited: Set<string>;
   rejected?: { slot: Login; requestKey: string };
+  previousAstra?: Login[];
+  beforeGuess?: LimitWait;
   afterRelease?: () => void;
-  destination?: { slot: Login; selection: ModelSelection; sameEngine: boolean; available(): boolean; started?: string };
+  destination?: { slot: Login; selection: ModelSelection; sameEngine: boolean; available(): boolean; started?: string; promoteFrom?: string };
   earliestReset?: number | null;
 };

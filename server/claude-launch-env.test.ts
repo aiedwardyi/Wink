@@ -68,9 +68,10 @@ const SITES = {
   "server/reply-history.ts": { launches: 1 },
   "server/tailscale-setup.ts": { launches: 1 },
   "server/tts/local/reader.ts": { launches: 1 },
+  "server/uploads.ts": { launches: 2 },
   "server/usage-refresh.ts": { launches: 5 },
   "server/vps-computer.ts": { launches: 2 },
-  "server/wsl-gate.ts": { launches: 2 },
+  "server/wsl-gate.ts": { launches: 1 },
 } satisfies Record<string, { launches: number; claude?: string }>;
 const sites = new Map<string, { launches: number; claude?: string }>(Object.entries(SITES));
 

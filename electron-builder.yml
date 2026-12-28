@@ -33,7 +33,9 @@ files:
   - shared/error-report.mjs
   - shared/map-empty-tree.mjs
   - shared/relay-host.mjs
+  - shared/safety-refusal.mjs
   - shared/scrub-text.mjs
+  - shared/wink-codes.mjs
   - shared/tailscale-commands.mjs
   - shared/update-error.mjs
   - "!electron/**/*.test.*"

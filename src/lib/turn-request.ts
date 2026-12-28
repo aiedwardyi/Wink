@@ -6,6 +6,7 @@ export function turnRequest(messages: readonly Message[], rowId: string | undefi
   const at = messages.findIndex((row) => row.id === rowId);
   if (at < 0) return undefined;
   const row = messages[at]!;
+  if (row.tool?.safetyRefusal && row.turnStart !== "typed") return null;
   const above = messages.slice(0, at);
   if (row.turnStart === "alarm" || (row.turnStart !== "typed" && above.some((card) => rangFor(card, row, above)))) return null;
   return above.findLast(wasTyped);

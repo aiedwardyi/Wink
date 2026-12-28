@@ -12,7 +12,7 @@ import { messageDatabase } from "./message-db.ts";
 import { Store, type BotRecord } from "./store.ts";
 import { answerPrefix, askStates, scanQuestion } from "../shared/open-question.ts";
 
-function harness() {
+function harness(otherWriter?: AskUserDeps<BotRecord>["otherWriter"]) {
   const store = new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));
   const bot = store.createBot({ name: "Ada" });
   const hold = new AskHold(() => Boolean(store.bot(bot.id)?.busy));
@@ -21,12 +21,13 @@ function harness() {
   const deps: AskUserDeps<BotRecord> = {
     bot: (id) => store.bot(id),
     conversation: (botId, threadId) => store.conversationForBot(botId, threadId),
-    // nobody answers a question in the millisecond it appears
-    appendMessage: (threadId, message) => store.appendMessage(threadId, { ...message, at: Date.now() - 1 }),
+    appendMessage: (threadId, message) => store.appendMessage(threadId, message),
     activePath: (threadId) => store.activePath(threadId),
     patchMessage,
     cancelHeld: (botId, threadId, question) => hold.cancel(botId, threadId, question),
     otherChatCards: (botId, threadId) => store.otherChatCards(botId, threadId),
+    directThrough: bot => store.activeLeaf(bot.threadId),
+    otherWriter,
     alertThread: (_bot, threadId) => threadId,
     notifyQuestion,
     whenSettled: (botId, threadId, post, question) => hold.whenSettled(botId, threadId, post, question),
@@ -220,6 +221,62 @@ it("keeps where a card was asked over a restart", () => {
 
 describe("a question of another chat", () => {
   const openIn = (store: Store, threadId: string) => scanQuestion(store.activePath(threadId))?.card?.subtitle;
+
+  it("uses only the words that arrived after the other chat's question", () => {
+    const h = harness();
+    const room = h.store.createGroup("Travel", [h.bot.id]);
+    const ask = "Which colour?";
+    const now = Date.now();
+    const say = (text: string, at: number) => h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text, at });
+    const close = (text: string) => h.ask(ask, true, h.bot.threadId, text);
+    say("Use red", now + 600_000);
+    h.store.appendMessage(room.threadId, { role: "bot", kind: "options", at: now + 300_000,
+      card: { title: "Question", subtitle: ask, options: [], askUser: true, staysOpen: true } });
+    expect.soft(close("Use red").status).toBe(400);
+    expect.soft(openIn(h.store, room.threadId)).toBe(ask);
+    say("Use blue", now);
+    expect(close("Use blue")).toEqual({ status: 200, body: { closed: true } });
+  });
+
+  it("rejects earlier words the asking PC already saw on a fast clock", () => {
+    const h = harness(() => "other");
+    const room = h.store.createGroup("Travel", [h.bot.id]);
+    h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "Paint it green", at: Date.now() + 600_000 });
+    h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: "Done" });
+    h.ask("Which paint?", false, room.threadId);
+    expect(h.ask("Which paint?", true, h.bot.threadId, "Paint it green").status).toBe(400);
+    expect(openIn(h.store, room.threadId)).toBe("Which paint?");
+  });
+
+  it("takes a later answer on the shared path when the asking PC runs fast", () => {
+    const h = harness(() => "other");
+    const room = h.store.createGroup("Travel", [h.bot.id]);
+    const ask = "Which size?";
+    const prior = h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "Size six", at: 1 });
+    h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "Size five", at: 2, actedAt: 0 });
+    h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "Size seven", at: 2 });
+    h.store.appendMessage(room.threadId, { role: "bot", kind: "options", at: 300_000,
+      card: { title: "Question", subtitle: ask, options: [], askUser: true, staysOpen: true, directThrough: prior.id } });
+    expect(h.ask(ask, true, h.bot.threadId, "Size six").status).toBe(400);
+    expect(h.ask(ask, true, h.bot.threadId, "Size five").status).toBe(400);
+    expect(h.ask(ask, true, h.bot.threadId, "Size seven")).toEqual({ status: 200, body: { closed: true } });
+  });
+
+  it("accepts words typed after a remote question but before it arrived", () => {
+    const h = harness(() => "other");
+    const room = h.store.createGroup("Travel", [h.bot.id]);
+    const ask = "Which size?";
+    const close = (text: string) => h.ask(ask, true, h.bot.threadId, text);
+    const say = (text: string, at: number, actedAt?: number) => h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text, at, actedAt });
+    say("Small", 19);
+    say("Medium", 20);
+    say("Large", 21, 18);
+    say("Size seven", 22);
+    h.store.appendMessage(room.threadId, { role: "bot", kind: "options", at: 20,
+      card: { title: "Question", subtitle: ask, options: [], askUser: true, staysOpen: true } });
+    for (const text of ["Small", "Medium", "Large"]) expect(close(text).status).toBe(400);
+    expect(close("Size seven")).toEqual({ status: 200, body: { closed: true } });
+  });
 
   it("names a group's open question in the 1:1 and closes it from there", () => {
     const h = harness();

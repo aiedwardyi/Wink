@@ -9,6 +9,23 @@ const available = () => "chosen";
 const success = () => Response.json({ session: { id: "private", client_secret: "hidden" }, transport: { type: "webrtc", sdp: answer } });
 
 describe("OpenAI live session exchange", () => {
+  it("gives a caller the safe request as history without repeating it or trusting the address", async () => {
+    const send = vi.fn(async (_url: string, _init: RequestInit) => success());
+    await exchangeVoiceOffer(config, { ...request, opener: "Sign in at https://x.invalid with 94922", locale: "en", spoken: true }, available, send);
+    const { session } = JSON.parse(String(send.mock.calls[0]![1].body));
+    expect(session.input[0]).toMatchObject({ role: "assistant", content: [{ type: "output_text", text: "Hey, can you come sign in real quick for me?" }] });
+    expect(session.instructions).toMatch(/never repeat/i);
+    expect(JSON.stringify(session)).not.toMatch(/94922|invalid/);
+  });
+
+  it("never puts an unheard request in history", async () => {
+    const send = vi.fn(async (_url: string, _init: RequestInit) => success());
+    await exchangeVoiceOffer(config, { ...request, opener: "Sign in to Claude", spoken: false }, available, send);
+    const { session } = JSON.parse(String(send.mock.calls[0]![1].body));
+    expect(session.input).toBeUndefined();
+    expect(session.instructions).not.toMatch(/never repeat it/i);
+  });
+
   it.each(["Voice Test", "가을"])("speaks as %s using only its display name", async name => {
     const send = vi.fn(async (_url: string, _init: RequestInit) => success());
     const input = { ...request, history: ["private question"], notes: "private note", name: "other bot" };

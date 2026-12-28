@@ -148,6 +148,24 @@ describe("user stop on queued sends", () => {
     });
   });
 
+  it.each([undefined, "question", "other-branch"])("keeps a promoted line in chat once it was stored (%s)", async answersCard => {
+    const store = fakeStore([]);
+    if (answersCard === "other-branch") store.activePath = () => [];
+    const sendId = "send_now_000000000000";
+    const releaseCard = vi.fn();
+    const queued = queueSteeredMessage("one", "main", "now", { sendId, answersCard, releaseCard });
+    const promotion = withQueuedSend("one", "main", queued.id, sendId, async () => {
+      store.appendMessage("main", { role: "user", kind: "text", text: "now", sendId, answersCard });
+      return { ok: true as const };
+    });
+    const back = cancelQueuedSends("one", "main", store);
+    await promotion;
+    expect(back).toEqual([]);
+    expect(releaseCard).not.toHaveBeenCalled();
+    expect(isSendCancelled(sendId)).toBe(false);
+    expect(_queuedCount("main")).toBe(0);
+  });
+
   it("hands back a Send now still in flight so it cannot start after Stop", async () => {
     const bot = fakeBot("now-bot", "now-thread");
     const queued = queueSteeredMessage(bot.id, bot.threadId, "now", { sendId: "send_now_000000000000" });
@@ -187,7 +205,7 @@ describe("user stop on queued sends", () => {
       return source.slice(start, end);
     };
     const stop = section("  const stopReply = async (", "  const taskFrame = async ");
-    const cancel = stop.indexOf("const returned = editing ? [] : cancelQueuedSends(bot.id, threadId, store);");
+    const cancel = stop.indexOf("if (!editing) stopPart(() => { returned = cancelQueuedSends(bot.id, threadId, store,");
     expect(cancel).toBeGreaterThan(-1);
     for (const release of ["await routines!.cancelRun(routineRun.id)", "releaseInterruptedBot("]) {
       expect(stop.indexOf(release)).toBeGreaterThan(cancel);

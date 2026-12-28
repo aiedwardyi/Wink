@@ -9,6 +9,7 @@ import type { AccountContext } from "./account-policy.ts";
 import { createAccountNames } from "./account-names.ts";
 import { AccountService } from "./accounts.ts";
 import { BotAccounts } from "./bot-accounts.ts";
+import { codexCredit } from "./codex-credit.ts";
 import { DATA_DIR } from "./config.ts";
 import { preferCli, resetPathCacheForTests } from "./env-path.ts";
 import { createSpawnUsage } from "./spawn-usage.ts";
@@ -22,6 +23,7 @@ import { callTool, workerReportText } from "./drivers/terminal-proxy.ts";
 import { foldContinuationStart } from "./continuation-turn.ts";
 import { createWordlessReplies } from "./quiet-turn.ts";
 import { RESUME_NUDGE } from "./worker-resume.ts";
+import { createWorkerMove } from "./worker-move.ts";
 
 const workers = await import("./worker-launch.ts").catch(() => null);
 const captures = await import("./worker-turn.ts").catch(() => null);
@@ -92,6 +94,50 @@ it.each([undefined, "send"] as const)("runs sign-in commands without picking a w
     expect(await prepare({ botId: "bot", command, mode, environment: {} }), command).toEqual({ kind: "shell" });
   }
   expect(unused).not.toHaveBeenCalled();
+});
+
+function unlistedPane(prepare: ReturnType<NonNullable<typeof workers>["createWorkerLaunch"]>) {
+  const pastDue = vi.fn(() => false);
+  const run = createWorkerMove(prepare, {
+    models: () => undefined, account: () => undefined, usage: vi.fn(),
+    rotation: { snapshot: () => [], login: () => undefined, main: id => id, label: slot => slot.id,
+      allowed: () => true, verify: async () => true, offers: () => false, pastDue },
+  });
+  return { run, pastDue };
+}
+
+it.each([
+  ["claude --model", "opus"], ["claude --model", "sonnet"], ["claude --model", "haiku"],
+  ["claude --model", "opus[1m]"], ["claude --model", "claude-opus-4-8"],
+  ["codex --model", "gpt-5.2-codex"], ["grok -m", "grok-code-fast-1"],
+])("lets the program decide whether %s %s works on this sign-in", async (prefix, model) => {
+  const f = await fixture();
+  const { run, pastDue } = unlistedPane(f.prepare);
+  const input = { ...f.input, command: `${prefix} '${model}' 'go'` };
+  await expect(run(input)).resolves.toMatchObject({ kind: "managed", session: { model } });
+  pastDue.mockReturnValue(true);
+  await expect(run(input)).resolves.toMatchObject({ kind: "managed", session: { model } });
+});
+
+it("reopens a pane that used a short model name", async () => {
+  const f = await fixture();
+  const account = { id: "claude", of: "claude", generation: 0, home: f.bases.claude!.environment!.CLAUDE_CONFIG_DIR! };
+  const { run } = unlistedPane(workers!.createWorkerLaunch({ enabled: () => true, resolveWorkerTurn: f.turns.resolveWorkerTurn,
+    bases: () => f.bases, available: f.available, usage: async () => ({}), resumeAccount: () => account }));
+  const template = { executable: "claude", args: ["--model", "opus", "go"] };
+  await expect(run({ ...f.input, command: "claude", resume: { engine: "claude", accountId: account.id, accountGeneration: 0,
+    nativeId: "00000000-0000-4000-8000-000000000001", template } })).resolves.toMatchObject({ kind: "managed", session: { model: "opus" } });
+});
+
+it("keeps an explicit credit helper outside subscription checks", async () => {
+  const f = await fixture();
+  const credit = codexCredit(DATA_DIR, f.bases, "fixture")!;
+  const { run, pastDue } = unlistedPane(workers!.createWorkerLaunch({ enabled: () => true, resolveWorkerTurn: f.turns.resolveWorkerTurn,
+    bases: () => f.bases, available: f.available, usage: async () => ({}), credit: () => credit }));
+  pastDue.mockReturnValue(true);
+  const command = "$env:CODEX_HOME='OpenAI credit'; codex --model gpt-6.2-sol 'go'";
+  await expect(run({ ...f.input, command })).resolves.toMatchObject({ kind: "managed", account: { id: credit.account.id } });
+  expect(pastDue).not.toHaveBeenCalled();
 });
 
 it("keeps worker checks on prompts and extra commands that mention sign-in", async () => {

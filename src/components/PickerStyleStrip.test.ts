@@ -99,6 +99,25 @@ afterEach(async () => {
 });
 
 describe("Picker style strip", () => {
+  it.each(["dial", "list", "chart", "quick"])("Back closes only Style over %s", async (view) => {
+    await mount(view);
+    const layers = new Map<string, () => void>();
+    const layer = ({ detail: { key, close } }: WindowEventMap["orbit:back-layer"]) => {
+      if (close) layers.set(key, close);
+      else layers.delete(key);
+    };
+    window.addEventListener("orbit:back-layer", layer);
+    try {
+      await tap("[data-picker-style-button]");
+      expect(layers.size).toBe(1);
+      await act(async () => [...layers.values()][0]!());
+      expect(strip()?.hasAttribute("data-closing")).toBe(true);
+      expect(picker()?.hasAttribute("data-closing")).toBe(false);
+    } finally {
+      window.removeEventListener("orbit:back-layer", layer);
+    }
+  });
+
   it("opens with Alt+T and closes with Alt+T, Esc, an outside click or its button, fading like a popover", async () => {
     await mount();
     for (const close of [() => altT(), () => press("Escape"), () => act(async () => { backdrop().dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); }), () => tap("[data-picker-style-button]")]) {

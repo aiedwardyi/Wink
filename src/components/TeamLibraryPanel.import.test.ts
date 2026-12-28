@@ -143,6 +143,33 @@ describe("team import with bots already on the team", () => {
 });
 
 describe("a group from a project folder", () => {
+  it("keeps the typed path after Browse and the edited name after another scan", async () => {
+    let finish!: (path: string) => void;
+    Object.defineProperty(window, "ogb", { configurable: true, value: { pickFolder: () => new Promise<string>((resolve) => { finish = resolve; }) } });
+    const { root } = await renderPanel();
+    const press = (label: string) => act(async () => button(label).click());
+    const field = (label: string) => document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+    const write = (label: string, value: string) => act(async () => {
+      const input = field(label);
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    try {
+      await press("From a folder");
+      await press("Browse");
+      await write("Project folder to scout", "/second");
+      await act(async () => finish("/first"));
+      expect.soft(field("Project folder to scout").value).toBe("/second");
+      await press("Scout");
+      await write("Project group name", "Team");
+      await press("Scout");
+      expect(field("Project group name").value).toBe("Team");
+    } finally {
+      await act(async () => root.unmount());
+      Reflect.deleteProperty(window, "ogb");
+    }
+  });
+
   it("is made in the folder the field shows, once that one was scouted", async () => {
     const { root } = await renderPanel();
     const imports = () => apiCalls.filter((path) => path.startsWith("/api/teams/import"));

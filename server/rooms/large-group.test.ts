@@ -1,12 +1,17 @@
+import { EventEmitter } from "node:events";
 import { mkdirSync } from "node:fs";
+import type { ServerResponse } from "node:http";
 import { join as pathJoin } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { Worker } from "node:worker_threads";
+import { afterEach, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
-import { searchMessages, storedWindow } from "../message-db.ts";
+import { applySyncedRows, closeMessageDb, insertMessage, messageDatabase, replaceThread, roomSlotTail, searchMessages, storedWindow } from "../message-db.ts";
 import { Store } from "../store.ts";
+import { countRows } from "../testing/count-rows.ts";
 import { closeRoomsDb, createRoom } from "./db.ts";
-import { configureRoomDoor, pushRoomStatus } from "./door.ts";
+import { configureRoomDoor, openAsks, pushRoomStatus } from "./door.ts";
+import { goLive, openDoorStream } from "./door-streams.ts";
 import { GuestClient } from "./guest-client.ts";
 import {
   addJoinedEntries, closeJoinedDb, joinedEntries, joinedEntry, joinedFile, joinedRoom, joinedSummary,
@@ -133,6 +138,234 @@ it("syncs working status without scanning unrelated text", () => {
   const { roomId, reads } = host();
   pushRoomStatus(roomId);
   expect(reads()).toBeLessThan(10);
+});
+
+it("keeps answers that arrived before their question in an ordinary synced group", () => {
+  const selection = () => ({ instanceId: "fake", model: "m" });
+  const store = new Store(selection);
+  const { threadId } = store.createGroup("Team", [store.createBot().id]);
+  replaceThread(threadId, [
+    { id: "reply", parentId: "question", role: "user", kind: "text", answersCard: "question", text: "Yes", at: 2 },
+    { id: "question", parentId: null, role: "bot", kind: "options", card: { askUser: true, staysOpen: true, subtitle: "Proceed?", title: "Pick", options: ["Yes"] }, at: 1 },
+  ], "reply");
+  const cold = new Store(selection);
+  configureRoomDoor({ store: cold, hostName: () => "Host" });
+  expect(openAsks(threadId, () => cold.messagesFor(threadId))).toEqual([]);
+});
+
+it("finds the main step without opening each later side reply", () => {
+  const { store, threadId } = host();
+  const first = store.appendMessage(threadId, { role: "bot", kind: "activity" });
+  for (let i = 0; i < 50; i++) store.appendMessage(threadId, { role: "bot", kind: "activity", roomReplyId: "side" });
+  let checked = 0;
+  messageDatabase().function("json_extract", { deterministic: true }, (json, path) => {
+    if (path === "$.roomReplyId") checked++;
+    return JSON.parse(String(json))[String(path).slice(2)] ?? null;
+  });
+  try {
+    expect(roomSlotTail(threadId, threadId)?.[0]?.id).toBe(first.id);
+    expect(checked).toBeLessThan(10);
+  } finally {
+    closeMessageDb();
+  }
+});
+
+it("looks up old steps off the server thread during the first fill", async () => {
+  const { store, roomId, threadId } = host();
+  const bot = store.bots[0]!;
+  const from = { botId: bot.id, name: bot.name, color: bot.color };
+  store.appendMessage(threadId, { role: "bot", kind: "activity", from, tool: { name: "read" } });
+  for (let i = 0; i < 50; i++) store.appendMessage(threadId, { role: "bot", kind: "activity", roomReplyId: "side" });
+  store.patchGroup(store.groupByThread(threadId)!.id, { busyBotId: bot.id });
+  const db = messageDatabase();
+  db.prepare("DELETE FROM lookup_rows WHERE thread_id = ?").run(threadId);
+  db.exec("INSERT INTO lookup_rows_unfilled SELECT MAX(rowid) FROM messages");
+  let checked = 0;
+  db.function("json_extract", { deterministic: true }, (json, path) => {
+    if (path === "$.roomReplyId") checked++;
+    return JSON.parse(String(json))[String(path).slice(2)] ?? null;
+  });
+  try {
+    await pushRoomStatus(roomId);
+    expect(checked).toBeLessThan(10);
+  } finally {
+    db.exec("DELETE FROM lookup_rows_unfilled");
+    closeMessageDb();
+  }
+});
+
+/** A guest watches two bots take turns while old steps are still read on the worker. */
+function watchedRoom() {
+  const { store, roomId, threadId } = host();
+  const bots = [store.bots[0]!, store.createBot({ name: "Other" }, { seedMessages: false })];
+  const group = store.groupByThread(threadId)!;
+  store.patchGroup(group.id, { memberIds: bots.map((bot) => bot.id) });
+  const works = (at: number, tool: string) => {
+    const { id, name, color } = bots[at]!;
+    store.appendMessage(threadId, { role: "bot", kind: "activity", from: { botId: id, name, color }, tool: { name: tool } });
+    store.patchGroup(group.id, { busyBotId: id });
+  };
+  works(0, "read");
+  const db = messageDatabase();
+  db.prepare("DELETE FROM lookup_rows WHERE thread_id = ?").run(threadId);
+  db.exec("INSERT INTO lookup_rows_unfilled SELECT MAX(rowid) FROM messages");
+  const res = Object.assign(new EventEmitter(), { written: [] as string[], writableLength: 0, write(chunk: string) { this.written.push(chunk); return true; } });
+  goLive(openDoorStream(roomId, "guest", res as unknown as ServerResponse), 0);
+  onTestFinished(() => {
+    res.emit("close");
+    messageDatabase().exec("DELETE FROM lookup_rows_unfilled");
+    closeMessageDb();
+  });
+  const working = () => res.written.map((chunk) => JSON.parse(chunk.slice(6))).filter((frame) => frame.kind === "status").at(-1)?.working;
+  return { store, roomId, threadId, group, other: bots[1]!.id, works, working };
+}
+
+it("keeps the newest busy bot when an older one's step is read last", async () => {
+  const { store, roomId, threadId, other, works, working } = watchedRoom();
+  openAsks(threadId, () => store.messagesFor(threadId));
+  const older = pushRoomStatus(roomId);
+  works(1, "write");
+  await pushRoomStatus(roomId);
+  await older;
+  expect(working()).toEqual([expect.objectContaining({ id: other, step: "writingFile" })]);
+});
+
+it("shows no bot at work in a group deleted while its step was read", async () => {
+  const { store, roomId, threadId, group, working } = watchedRoom();
+  openAsks(threadId, () => store.messagesFor(threadId));
+  const status = pushRoomStatus(roomId);
+  store.deleteGroup(group.id);
+  await status;
+  expect(working()).toBeUndefined();
+});
+
+it("keeps the newest status when an older question read fails", async () => {
+  const { roomId, other, works, working } = watchedRoom();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const send = Worker.prototype.postMessage;
+  let fail: (() => void) | undefined;
+  vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (this: Worker, request, transfer) {
+    if (request.roomAsks && !fail) fail = () => this.emit("message", { id: request.id, error: "database is locked" });
+    else send.call(this, request, transfer);
+  });
+  const older = pushRoomStatus(roomId);
+  works(1, "write");
+  const newest = pushRoomStatus(roomId);
+  fail!();
+  await Promise.all([older, newest]);
+  expect(warn).toHaveBeenCalledExactlyOnceWith("room questions read failed", expect.any(Error));
+  expect(working()).toEqual([expect.objectContaining({ id: other, step: "writingFile" })]);
+});
+
+it("finds the original entries for questions off the server thread during the first fill", async () => {
+  const { store, roomId, threadId } = host();
+  const bot = store.bots[0]!;
+  const from = { botId: bot.id, name: bot.name, color: bot.color };
+  const line = store.appendMessage(threadId, { role: "user", kind: "text", text: "go", roomEntryId: "entry" });
+  for (let i = 0; i < 50; i++) store.appendMessage(threadId, { role: "bot", kind: "text", text: "later" });
+  for (let i = 0; i < 5; i++) store.appendMessage(threadId, { role: "bot", kind: "options", from, turnLineId: line.id, card: { askUser: true, staysOpen: true, title: "Pick", subtitle: String(i), options: ["Yes"] } });
+  const db = messageDatabase();
+  db.prepare("DELETE FROM lookup_rows WHERE thread_id = ?").run(threadId);
+  db.exec("INSERT INTO lookup_rows_unfilled SELECT MAX(rowid) FROM messages");
+  const native = new DatabaseSync(":memory:");
+  const extract = native.prepare("SELECT json_extract(?, ?) AS value");
+  let checked = 0;
+  db.function("json_extract", { deterministic: true }, (json, path) => {
+    if (path === "$.roomEntryId") checked++;
+    return extract.get(json, path)!.value ?? null;
+  });
+  try {
+    await pushRoomStatus(roomId);
+    expect(checked).toBeLessThan(20);
+  } finally {
+    native.close();
+    db.exec("DELETE FROM lookup_rows_unfilled");
+    closeMessageDb();
+  }
+});
+
+it("keeps a cold room unloaded while the older question list is being filled", async () => {
+  const { store, roomId, threadId } = host();
+  store.appendMessage(threadId, { role: "bot", kind: "options", card: { askUser: true, title: "Pick", subtitle: "Go?", options: ["Yes"] } });
+  const db = messageDatabase();
+  db.prepare("DELETE FROM ask_rows WHERE thread_id = ?").run(threadId);
+  db.exec("INSERT INTO ask_rows_unfilled SELECT MAX(rowid) FROM messages");
+  try {
+    const cold = new Store(() => ({ instanceId: "fake", model: "m" }));
+    configureRoomDoor({ store: cold, hostName: () => "Host" });
+    await pushRoomStatus(roomId);
+    expect.soft(cold.loaded(threadId)).toBe(false);
+    expect(openAsks(threadId, () => cold.messagesFor(threadId))).toHaveLength(1);
+  } finally {
+    db.exec("DELETE FROM ask_rows_unfilled");
+  }
+});
+
+it("a typed line ends the main step both before and after the rest of its page lands", () => {
+  const { store, threadId } = host();
+  store.appendMessage(threadId, { role: "bot", kind: "activity" });
+  const line = store.appendMessage(threadId, { role: "user", kind: "text", text: "stop" });
+  expect(roomSlotTail(threadId, threadId)?.[0]?.id).toEqual(line.id);
+  for (let i = 0; i < 64; i++) store.appendMessage(threadId, { role: "bot", kind: "activity", roomReplyId: "side" });
+  expect(roomSlotTail(threadId, threadId)?.[0]?.id).toEqual(line.id);
+});
+
+it("keeps an approval that reused the position of a moved question", () => {
+  const { store, threadId } = host();
+  const card = { title: "Pick", subtitle: "Proceed?", options: ["Yes"] };
+  const question = { id: "q", at: 1, role: "bot" as const, kind: "options" as const, card: { ...card, askUser: true as const } };
+  replaceThread(threadId, [question], question.id);
+  insertMessage(threadId, question);
+  const approval = { ...question, id: "a", card: { ...card, requestId: "approve" } };
+  replaceThread(threadId, [approval], approval.id);
+  expect(openAsks(threadId, () => store.messagesFor(threadId)).map((message) => message.id)).toEqual(["a"]);
+});
+
+it("looks up a busy bot's step and question without loading the room", () => {
+  const { store, roomId, threadId } = host();
+  const bot = store.bots[0]!;
+  const from = { botId: bot.id, name: bot.name, color: bot.color };
+  const line = store.appendMessage(threadId, { role: "user", kind: "text", text: "go", roomEntryId: "entry" });
+  store.appendMessage(threadId, { role: "bot", kind: "options", from, turnLineId: line.id, card: { askUser: true, title: "Pick", subtitle: "Proceed?", options: ["Yes"] } });
+  store.appendMessage(threadId, { role: "bot", kind: "activity", from, tool: { name: "read" } });
+  const cold = new Store(() => ({ instanceId: "fake", model: "m" }));
+  cold.patchGroup(cold.groupByThread(threadId)!.id, { busyBotId: bot.id });
+  configureRoomDoor({ store: cold, hostName: () => "Host", turnLine: () => ({ from, turnLineId: line.id }) });
+  const count = countRows();
+  pushRoomStatus(roomId);
+  expect(count.rows).toBeLessThan(50);
+  expect(cold.loaded(threadId)).toBe(false);
+});
+
+it("keeps waiting questions through tool steps and rechecks a late answer", () => {
+  const { store, threadId } = host();
+  const messages = () => store.messagesFor(threadId);
+  const card = { askUser: true, staysOpen: true, title: "Pick", options: ["Yes"] } as const;
+  for (let i = 0; i < 40; i++) store.appendMessage(threadId, { role: "bot", kind: "options", card: { ...card, options: ["Yes"], subtitle: String(i) } });
+  const open = openAsks(threadId, messages);
+  expect(open).toHaveLength(40);
+  const tool = store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: "read" } });
+  const count = countRows();
+  expect(openAsks(threadId, messages)).toEqual(open);
+  store.patchMessage(threadId, tool.id, { tool: { name: "read", ok: true } });
+  expect(openAsks(threadId, messages)).toEqual(open);
+  expect(count.rows).toBeLessThan(20);
+  applySyncedRows(threadId, [{ role: "user", kind: "text", at: 1, id: "late", answersCard: open[0]!.id, text: "Yes" }]);
+  expect(openAsks(threadId, messages)).toEqual(open.slice(1));
+});
+
+it("does not revisit every question when one quoted line has not arrived", () => {
+  const { store, roomId, threadId, first } = host();
+  const [botId] = store.groupByThread(threadId)!.memberIds;
+  const from = { botId: botId!, name: "Bot", color: "blue" };
+  for (let i = 0; i < 40; i++) store.appendMessage(threadId, {
+    role: "bot", kind: "options", from, turnLineId: i ? first.id : "late",
+    card: { askUser: true, staysOpen: true, title: "Pick", options: ["Yes"], subtitle: String(i) },
+  });
+  pushRoomStatus(roomId);
+  const count = countRows();
+  pushRoomStatus(roomId);
+  expect(count.rows).toBeLessThan(10);
 });
 
 it("finds and pages the first hosted picture outside the opening page", () => {

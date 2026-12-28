@@ -14,7 +14,9 @@ import { GEMINI_SIGNED_OUT } from "./drivers/antigravity-auth.ts";
 import { antigravityQuotaPids, antigravityRpcPids, assertSafeAntigravityHome, firstAntigravityDriver } from "./drivers/antigravity-home.ts";
 import { grokSupport } from "./drivers/acp/grok.ts";
 import { STATIC_MUSE_MODELS, classifyMuseError, museDefaultCli, resolveWslMuseCli, withWslKeySharing } from "./drivers/acp/muse.ts";
-import { antigravityRateLimitWindows, codexRateLimitWindows, codexSingleWindow, grokRateLimitWindows, museUsageReport, usageLimitFromError } from "./drivers/rate-limits.ts";
+import { antigravityRateLimitWindows, codexPlanType, codexRateLimitWindows, codexSingleWindow, grokRateLimitWindows, museUsageReport } from "./drivers/rate-limits.ts";
+import { checkCliVersion } from "./drivers/cli-version.ts";
+import { agyNoPlan, engineFailure, museLimit, type CliBuild } from "./drivers/engine-errors.ts";
 import { createMspChannel, MspRpcError, uuidv7 } from "./drivers/msp/protocol.ts";
 import { augmentedPath, toWslPath } from "./env-path.ts";
 import { execCli, killCliTree, spawnCli } from "./procs.ts";
@@ -42,13 +44,17 @@ type Options = { binding?: UsageBinding; instanceId: string; cli?: string; envir
 const usableReport = (report: Report | undefined): report is Report =>
   Boolean(report && report.windows.length > 0 && Number.isFinite(Date.parse(report.observedAt)));
 const percent = z.number().finite().nonnegative();
-const codexUsageWindow = z.object({ usedPercent: percent }).passthrough();
+const codexUsageWindow = z.union([
+  z.object({ usedPercent: percent }).passthrough(),
+  z.object({ usedPercent: z.undefined().optional(), used_percent: percent }).passthrough(),
+]);
 const codexUsage = z.object({ limitId: z.string().nullish(), primary: codexUsageWindow.nullable().optional(), secondary: codexUsageWindow.nullable().optional() }).passthrough();
 const rpcMessage = z.object({ id: z.number().optional(), method: z.string().optional(), result: z.json().optional(), error: z.object({ code: z.number() }).optional() });
 
 export function usageReportWithAge(report: Report, now = Date.now()) {
   if (!observedRateLimits(report)) return;
-  return { windows: report.windows, observedAt: report.observedAt, ageMs: Math.max(0, now - Date.parse(report.observedAt)) };
+  return { windows: report.windows, ...(report.poolWindows && { poolWindows: report.poolWindows }),
+    observedAt: report.observedAt, ageMs: Math.max(0, now - Date.parse(report.observedAt)) };
 }
 
 export function usageRefreshResponse(instanceId: string, result: Result, now = Date.now()) {
@@ -208,9 +214,8 @@ class AgyNoPlan extends Error {
 /** agy's own answers for a login with no plan quota: a Gemini API key (changelog: `-p /usage` exits with code 2) and a
  * login agy cannot authenticate (Cloud ADC, expired or signed out: exit 1 with "authentication required" on stderr,
  * captured from agy 1.5.12). Spawn failures, timeouts and every other exit are transient and are not this. */
-export function agyNotAPlan(error: Error | null, stderr = ""): boolean {
-  const code = error ? (error as { code?: unknown }).code : undefined;
-  return code === 2 || (code === 1 && /authentication required/i.test(stderr));
+export function agyNotAPlan(error: Error | null, stderr = "", version?: CliBuild): boolean {
+  return agyNoPlan(error && "code" in error ? error.code : undefined, stderr, version);
 }
 
 // A SUCCESS result without usage data is an older agy that ran "/usage" as a prompt, so only failures count as an answer.
@@ -233,7 +238,8 @@ export function readAntigravityUsageCommand(
         { timeout: 20_000, windowsHide: true, encoding: "utf8", maxBuffer: 4 * 1024 * 1024, env, cwd: homedir() },
         (error, stdout, stderr) => {
           const link = agyVerifyLink(String(stderr ?? ""));
-          resolve(link ? new AgyVerifyRequired(link) : !error ? stdout : agyNotAPlan(error, String(stderr ?? "")) ? AGY_NOT_A_PLAN : null);
+          const version = async () => (await checkCliVersion(command, { env })).version;
+          resolve(link ? new AgyVerifyRequired(link) : !error ? stdout : agyNotAPlan(error, String(stderr ?? ""), version) ? AGY_NOT_A_PLAN : null);
         },
       );
     }),
@@ -351,7 +357,7 @@ export function readAntigravityQuotaRpc(cli: string, env: NodeJS.ProcessEnv): Pr
       const done = (response: IncomingMessage) => {
         const socket = response.socket;
         let text = "";
-        response.on("data", (chunk) => {
+        response.setEncoding("utf8").on("data", (chunk: string) => {
           text += chunk;
           if (text.length > 4 * 1024 * 1024) {
             request.destroy();
@@ -529,7 +535,6 @@ const MUSE_CHECK_TURN_MS = 90_000;
 const MUSE_CHECK_THROTTLE_MS = 60_000;
 const museCheckStarted = z.object({ session: z.object({ sessionId: z.string() }) });
 const museCheckCompleted = z.object({ sessionId: z.string(), terminal: z.string().optional(), error: z.unknown().optional(), reason: z.string().optional() });
-const museErrorMessage = z.object({ message: z.string() });
 
 export function museCheckModel(botModels: readonly string[]): string {
   return STATIC_MUSE_MODELS.options.find(({ id }) => botModels.length && botModels.every((model) => model === id))?.id ?? MUSE_CHECK_MODEL;
@@ -550,7 +555,7 @@ async function readMuseUsageOnce(cli: string, childEnv: NodeJS.ProcessEnv, check
   });
   const request = (method: string, params: JsonValue | undefined, timeoutMs = 15_000) =>
     failed ? Promise.reject(new Error("refresh")) : channel.request(method, params, timeoutMs);
-  const runCheckTurn = async () => {
+  const runCheckTurn = async (version?: string) => {
     const workspaceRoot = /^\s*wsl(\.exe)?(\s|$)/i.test(cli) ? toWslPath(cwd) : cwd;
     const started = await request(
       "session/start",
@@ -580,23 +585,16 @@ async function readMuseUsageOnce(cli: string, childEnv: NodeJS.ProcessEnv, check
       if (ack?.status !== "accepted") throw new Error("refresh");
       spent = true;
       const result = await completed;
-      if (result.terminal === "failed" && classifyMuseError(result.error) === "invalid_credentials") {
-        throw new MuseUsageFailure("auth", true);
-      }
-      if (result.terminal === "failed") {
-        const message = museErrorMessage.safeParse(result.error).data?.message ?? result.reason ?? "";
-        if (usageLimitFromError(new Error(message), true)) {
-          const resetsAt = /resets at (\d{4}-\d{2}-\d{2}T[\d:.]+Z)/.exec(message)?.[1];
-          throw new MuseUsageFailure("limit", true, resetsAt ? Date.parse(resetsAt) : null);
-        }
-      }
+      const reason = engineFailure("muse", { source: "turn", status: result.terminal, error: result.error }, version);
+      if (reason === "signed-out") throw new MuseUsageFailure("auth", true);
+      if (reason === "limit") throw new MuseUsageFailure("limit", true, museLimit(result.error, reason)?.resetsAt ?? null);
     } finally {
       for (const stop of cleanup) stop();
     }
   };
   return (async () => {
     try {
-      await request(
+      const initialized = await request(
         "initialize",
         {
           protocolVersion: 1,
@@ -606,7 +604,7 @@ async function readMuseUsageOnce(cli: string, childEnv: NodeJS.ProcessEnv, check
         },
       );
       channel.notify("initialized", {});
-      if (check) await runCheckTurn();
+      if (check) await runCheckTurn(z.object({ serverInfo: z.object({ version: z.string() }) }).safeParse(initialized).data?.serverInfo.version);
       return await request("usage/read", undefined) as JsonValue;
     } catch (error) {
       if (error instanceof MuseUsageFailure) throw error;
@@ -772,6 +770,7 @@ export function createUsageRefresh(deps: {
         let windows: RateLimitWindow[];
         let poolWindows: RateLimitWindow[] | undefined;
         let singleWindow = false;
+        let planType: string | undefined;
         let observedAt: string | undefined;
         if (driver === "codex") {
           const rpc = deps.rpc ?? readUsageRpc;
@@ -786,8 +785,9 @@ export function createUsageRefresh(deps: {
           }
           const result = z.object({ rateLimits: z.json(), rateLimitsByLimitId: z.record(z.string(), z.json()).optional() }).parse(payload);
           const rateLimits = codexUsage.parse(result.rateLimits);
+          planType = codexPlanType(rateLimits) ?? parseCodexAccount(payload).planType;
           windows = codexRateLimitWindows(rateLimits);
-          singleWindow = codexSingleWindow(rateLimits, windows);
+          singleWindow = codexSingleWindow(rateLimits, windows, planType);
           for (const [id, snapshot] of Object.entries(result.rateLimitsByLimitId ?? {})) {
             // the map lists the default bucket again under its own limitId
             if (id === (rateLimits.limitId ?? "codex")) continue;
@@ -832,7 +832,7 @@ export function createUsageRefresh(deps: {
           singleWindow = report.singleWindow === true;
         }
         if (!windows.length) throw new Error("refresh");
-        const report = { windows, ...(poolWindows?.length && { poolWindows }), observedAt: observedAt ?? new Date(clock()).toISOString(), ...(singleWindow && { singleWindow }) };
+        const report = { windows, ...(planType && { planType }), ...(poolWindows?.length && { poolWindows }), observedAt: observedAt ?? new Date(clock()).toISOString(), ...(singleWindow && { singleWindow }) };
         if (observedAt !== undefined && usableReport(previous) && Date.parse(report.observedAt) <= Date.parse(previous.observedAt)) {
           return { report: previous, status: "retained", retryAt };
         }

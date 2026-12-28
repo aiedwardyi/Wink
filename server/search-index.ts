@@ -59,30 +59,6 @@ function drop(db: DatabaseSync, blocks: readonly number[]): void {
   db.exec("COMMIT");
 }
 
-/** False when a writer owns the file or a reader still pins its old pages. */
-export function dropSearchBlock(file: string, block: number): boolean {
-  if (!existsSync(file)) return true;
-  let db: DatabaseSync | undefined;
-  let damaged = false;
-  try {
-    db = new DatabaseSync(file);
-    // waiting for the disk took 40 to 110 ms on the thread that serves the app; checkSearchIndex finds what a power cut tears
-    db.exec("PRAGMA secure_delete = ON; PRAGMA synchronous = OFF");
-    drop(db, [block]);
-  } catch (error) {
-    if (indexBusy(error)) return false;
-    damaged = true;
-  } finally {
-    db?.close();
-  }
-  try {
-    if (damaged) removeSearchIndex(file);
-  } catch (error) {
-    console.warn("search index: could not delete the damaged file", error);
-  }
-  return !existsSync(`${file}-wal`);
-}
-
 function stampsOf(db: DatabaseSync, table: string): Map<number, string> {
   return new Map(db.prepare(`SELECT block, stamp FROM ${table}`).all().map((row) => [Number(row.block), String(row.stamp)]));
 }

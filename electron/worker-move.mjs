@@ -16,8 +16,8 @@ export function takeOver(session, { label, spawnedAt, seq, viewers, desktopSize,
 export function createWorkerMoves({ launch, record, environment, platform, checkMs, readyMs, retire, timeout, start, typeCommand, drain, rejectPending, fail, note }) {
   const carried = new WeakSet();
   const restarting = new WeakSet();
-  const ask = (session, fresh) => Promise.resolve()
-    .then(() => launch({ botId: session.botId, label: session.label, command: session.engine, environment: environment(), move: { ...record(session.id), fresh } }))
+  const ask = (session, move) => Promise.resolve()
+    .then(() => launch({ botId: session.botId, label: session.label, command: session.engine, environment: environment(), move: { ...record(session.id), ...move } }))
     .catch(() => null);
   // The check sees a new screen up to one round late.
   const touched = (session) => (session.personTyped && RESTARTS[session.engine]) || session.userInputAt >= session.stallChangedAt - checkMs || session.stallArmedAt >= session.stallChangedAt;
@@ -66,7 +66,7 @@ export function createWorkerMoves({ launch, record, environment, platform, check
   };
   const again = async (session) => {
     carried.delete(session);
-    const worker = await ask(session, true);
+    const worker = await ask(session, { fresh: true });
     if (session.retired || session.exitCode !== null) return true;
     if (worker?.kind !== "managed" || session.userInputAt !== -Infinity) return false;
     await replace(session, worker);
@@ -88,7 +88,9 @@ export function createWorkerMoves({ launch, record, environment, platform, check
       }
       if (worker?.kind !== "managed" || touched(session)) return worker?.next;
       const restarted = RESTARTS[worker.session.engine];
-      if (await replace(session, worker) && restarted) note(session, `LIMIT: ${restarted} hit its usage limit and started again on ${worker.moved} in the same pane. Its conversation did not carry over, so it reads its task again and goes on from the work in ${session.cwd}.`);
+      if (!await replace(session, worker)) return null;
+      if (limit.planModel) note(session, `LIMIT: ${limit.engine}’s plan does not include this model. Switched to ${worker.moved} in the same pane.`);
+      else if (restarted) note(session, `LIMIT: ${restarted} hit its usage limit and started again on ${worker.moved} in the same pane. Its conversation did not carry over, so it reads its task again and goes on from the work in ${session.cwd}.`);
       return null;
     },
     /** Whether a worker that could not open its conversation is starting again on its card, so its end is no news. */

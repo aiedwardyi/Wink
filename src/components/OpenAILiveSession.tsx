@@ -19,6 +19,7 @@ export function OpenAILiveSession({ active, bot }: { active: ActiveCall; bot: Bo
   shown.current = bot;
   const [call] = useState(() => new OpenAICall({
     botId: active.botId, threadId: active.bot.threadId, sound: active.sound, post, korean: locale === "ko",
+    ring: active.ring,
     fallBack: (muted, why) => (moved.current = gemini.current && fallBack(active, muted, why)),
     hangUp: (callId, closed) => lastWord(() => post(`/api/bots/${active.botId}/call/openai/end`, { callId, closed })),
     record: (callId, stats, hungUp) => lastWord(() => post(`/api/bots/${active.botId}/call/end`, {

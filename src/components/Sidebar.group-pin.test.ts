@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider, persistPreference } from "@/lib/i18n";
+import { forgetJoinedRoom, noteJoinedRoom } from "@/lib/joined-rooms";
 import { SIDEBAR_COLLAPSED_KEY, SIDEBAR_COLLAPSED_SECTIONS_KEY, SIDEBAR_ORDER_KEY } from "@/lib/sidebar-preferences";
 import { LONG_PRESS_MS } from "@/lib/use-touch-drag";
 import { StoreProvider, useStore } from "@/state/store";
@@ -39,6 +40,10 @@ async function mount(groups = [group()], bots: Array<ReturnType<typeof bot> & { 
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
     if (path === "/api/bots?messages=200" || path === "/api/bots") return Response.json({ bots, groups: serverGroups });
+    if (path === "/api/joined/rooms/r1/owner") {
+      calls.push({ path, method: init!.method!, body: JSON.parse(String(init!.body)) });
+      return Response.json({ ok: true });
+    }
     if (init?.method === "PATCH") {
       const id = path.split("/").at(-1);
       const patch = JSON.parse(String(init.body));
@@ -68,8 +73,8 @@ async function mount(groups = [group()], bots: Array<ReturnType<typeof bot> & { 
   await vi.waitFor(() => expect(host.querySelector("[data-sidebar-row]")).not.toBeNull());
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const row = (id: string) => host.querySelector<HTMLElement>(`[data-sidebar-row-id="${id}"]`)!;
-  const menu = async (id = "team") => {
-    await act(async () => row(id).querySelector("button, [role=button]")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 40, clientY: 40 })));
+  const menu = async (id = "team", clientY = 40) => {
+    await act(async () => row(id).querySelector("button, [role=button]")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 40, clientY })));
     return document.querySelector<HTMLElement>(":is([data-room-menu], [data-bot-menu]):not([data-closing])")!;
   };
   return { host, calls, row, menu, dispatch, serverBots: () => bots };
@@ -122,6 +127,43 @@ afterEach(async () => {
 const pinnedIds = (host: HTMLElement) => [...host.querySelectorAll(`${pinned} [data-sidebar-row]`)].map((r) => r.getAttribute("data-sidebar-row-id"));
 const altArrow = (target: Element, key: "ArrowUp" | "ArrowDown") => act(async () => void target.querySelector("button, [role=button]")!
   .dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key, altKey: true })));
+
+it("keeps every owner action in the group's menu on both PCs, including the same Delete confirmation", async () => {
+  const studio = { ...group("Studio"), hosted: { roomId: "home" } };
+  const people = { ...group("Team"), name: studio.name, memberIds: [], hosted: { roomId: "team" } };
+  const { menu, calls } = await mount([studio, people]);
+  const me = { id: "seat", name: "Edward", host: true as const };
+  const state = { roomName: "Studio", host: "Edward", me, people: [], removed: [] };
+  const room = { roomId: "r1", me, status: "joined" as const, link: "live" as const, state };
+  const labels = (el: HTMLElement) => [...el.querySelectorAll("button")].map((button) => button.textContent);
+  const pick = (el: HTMLElement, label: string) => act(async () => [...el.querySelectorAll("button")].find((button) => button.textContent === label)!.click());
+  try {
+    const here = labels(await menu("Studio"));
+    const shortcuts = ["Members", "Copy"];
+    expect(labels(await menu("Team")).filter((label) => !shortcuts.includes(label ?? ""))).toEqual(here);
+    await act(async () => noteJoinedRoom({ ...room, state: { ...state, removed: undefined } }));
+    const old = labels(await menu("joined:r1"));
+    expect(old).not.toContain("Delete group");
+    expect(old).not.toContain("Rename Studio");
+    await act(async () => noteJoinedRoom(room));
+    const other = await menu("joined:r1");
+    expect(labels(other)).toEqual(expect.arrayContaining(here));
+    await pick(other, "Rename Studio");
+    const input = other.querySelector("input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Garden");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    await flushTimers();
+    await pick(await menu("joined:r1"), "Delete group");
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.textContent).toContain("The group closes for everyone in it. This can't be undone.");
+    expect(calls.map(({ body }) => body)).toEqual([{ name: "Garden" }]);
+    await pick(dialog, "Delete");
+    expect(calls.map(({ body }) => body)).toEqual([{ name: "Garden" }, { deleteGroup: true }]);
+  } finally { await act(async () => forgetJoinedRoom("r1")); }
+});
 
 describe("the person's own pinned order", () => {
   const groups = () => [group("team", true), group("crew", true, "Other")];
@@ -233,6 +275,34 @@ describe("the person's own pinned order", () => {
     await act(async () => void (handle.querySelector("[data-sidebar-section-handle]") ?? handle).dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowUp", altKey: true })));
     expect(JSON.parse(localStorage.getItem(SIDEBAR_ORDER_KEY)!).sectionOrder.indexOf("section:Other")).toBeLessThan(JSON.parse(localStorage.getItem(SIDEBAR_ORDER_KEY)!).sectionOrder.indexOf("section:Work"));
     expect(pinnedIds(host)).toEqual(["two", "team", "one", "crew"]);
+  });
+});
+
+describe("menus on a low screen", () => {
+  // The browser's part: a menu is as high as its rows until its own limit stops it.
+  const rowsHigh = (height: number) => vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return Math.min(height, Number.parseFloat(this.style.maxHeight) || height);
+  });
+  const topOf = (el: HTMLElement) => Number.parseFloat(el.style.top);
+
+  it.each([
+    ["regular", 780, 280, 291], ["regular", 390, 844, 480], ["team", 780, 200, 162], ["team", 780, 280, 330],
+  ] as const)("keeps the menu of %s inside a %i x %i screen when its rows take %i px", async (id, width, height, rows) => {
+    setTestViewport(width, height);
+    rowsHigh(rows);
+    const { menu } = await mount();
+    const opened = await menu(id, height - 20);
+    expect(topOf(opened)).toBeGreaterThanOrEqual(8);
+    expect(topOf(opened) + opened.offsetHeight).toBeLessThanOrEqual(height);
+    expect(opened.classList).toContain("overflow-y-auto");
+  });
+
+  it.each([["regular", 291, 520], ["team", 162, 660]] as const)("opens the menu of %s where it always did on a normal screen", async (id, rows, lowest) => {
+    setTestViewport(1440, 900);
+    rowsHigh(rows);
+    const { menu } = await mount();
+    expect(topOf(await menu(id, 205))).toBe(205);
+    expect(topOf(await menu(id, 880))).toBe(lowest);
   });
 });
 

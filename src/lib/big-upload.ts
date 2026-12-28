@@ -6,12 +6,13 @@ import { z } from "zod";
 import { holdReload } from "./reload-hold.js";
 import { shrunkPicture } from "./shrink-image.js";
 import { screenLock } from "./screen-lock.js";
+import { noAnswer, uploadLink, uploadsWaiting, whenBack } from "./upload-link.js";
 
 const UPLOAD_CHUNK_BYTES = 8 * 1024 ** 2;
 // a digest needs its bytes whole in memory, and four run at once
 const COMPARE_BYTES = 16 * 1024 ** 2;
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 30000];
-const MAX_FAILURES = 10;
+export const MAX_FAILURES = 10;
 
 type UploadPhase = "uploading" | "resuming";
 export type UploadDone = { path: string; name: string; size: number; type: string; preview?: string };
@@ -19,6 +20,8 @@ export type UploadErrorKey =
   | "composer.uploadDiskFull"
   | "composer.uploadBusy"
   | "composer.uploadFailed"
+  | "composer.uploadTooBig"
+  | "composer.uploadKind"
   | "composer.uploadNoAnswer"
   | "composer.uploadFileChanged";
 
@@ -29,8 +32,10 @@ export class UploadError extends Error {
   }
 }
 
-export function uploadErrorKey(code: string | undefined): UploadErrorKey {
-  if (code === "disk_full") return "composer.uploadDiskFull";
+export function uploadErrorKey(code: string | undefined, status?: number): UploadErrorKey {
+  if (status === 413) return "composer.uploadTooBig";
+  if (status === 415 || code === "unsupported_type") return "composer.uploadKind";
+  if (code === "disk_full" || status === 507) return "composer.uploadDiskFull";
   if (code === "busy") return "composer.uploadBusy";
   return "composer.uploadFailed";
 }
@@ -48,7 +53,7 @@ export type UploadOptions = {
 
 class Retry extends Error {}
 
-const FATAL_STATUS = new Set([400, 404, 413, 429, 507]);
+const FATAL_STATUS = new Set([400, 401, 403, 404, 413, 415, 429, 507]);
 
 const Failure = z.object({ code: z.string().optional() }).catch({});
 const Created = z.object({ id: z.string(), offset: z.number(), chunkBytes: z.number().optional() });
@@ -75,7 +80,7 @@ async function unreadable(file: UploadFile, offset: number): Promise<boolean> {
 
 async function fail(response: Response): Promise<never> {
   const body = Failure.parse(await response.json().catch(() => ({})));
-  if (FATAL_STATUS.has(response.status)) throw new UploadError(uploadErrorKey(body.code));
+  if (FATAL_STATUS.has(response.status)) throw new UploadError(uploadErrorKey(body.code, response.status));
   throw new Retry(String(response.status));
 }
 
@@ -139,22 +144,28 @@ async function run(file: UploadFile, options: UploadOptions): Promise<UploadDone
   document.addEventListener("visibilitychange", nudge);
   window.addEventListener("online", nudge);
   signal?.addEventListener("abort", onAbort);
-  const pause = (ms: number) =>
+  const pause = (ms: number, link: AbortSignal) =>
     new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, ms);
       wake = () => {
         clearTimeout(timer);
         resolve();
       };
-    }).finally(() => (wake = null));
+      link.addEventListener("abort", wake);
+    }).finally(() => {
+      link.removeEventListener("abort", wake!);
+      wake = null;
+    });
   const aborted = () => {
     if (id) void cancelUpload(id);
     return new DOMException("upload cancelled", "AbortError");
   };
   try {
     for (;;) {
+      if (uploadsWaiting()) await whenBack(signal);
       if (signal?.aborted) throw aborted();
       if (inner.signal.aborted) inner = new AbortController();
+      const { current: link, signal: attempt, release } = uploadLink(inner.signal);
       nudged = false;
       let ended: Progress | undefined;
       try {
@@ -163,7 +174,7 @@ async function run(file: UploadFile, options: UploadOptions): Promise<UploadDone
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({ name: file.name, size: file.size, type: file.type, lastModified: file.lastModified, ...(others.length > 0 && { except: others }) }),
-            signal: inner.signal,
+            signal: attempt,
           });
           if (!response.ok) await fail(response);
           const created = Created.parse(await response.json());
@@ -174,7 +185,7 @@ async function run(file: UploadFile, options: UploadOptions): Promise<UploadDone
           onProgress?.(offset);
           if (signal?.aborted) throw aborted();
         } else if (resync) {
-          const response = await fetch(`/api/uploads/${encodeURIComponent(id)}`, { signal: inner.signal });
+          const response = await fetch(`/api/uploads/${encodeURIComponent(id)}`, { signal: attempt, cache: "no-store" });
           if (saved && (response.status === 404 || response.status === 410)) {
             id = "";
             saved = resync = false;
@@ -188,7 +199,7 @@ async function run(file: UploadFile, options: UploadOptions): Promise<UploadDone
           onProgress?.(offset);
           resync = false;
         }
-        own ||= await sameStart(file, id, offset, inner.signal);
+        own ||= await sameStart(file, id, offset, attempt);
         if (!own) {
           others.push(id);
           id = "";
@@ -199,7 +210,7 @@ async function run(file: UploadFile, options: UploadOptions): Promise<UploadDone
           method: "POST",
           headers: { "content-type": "application/octet-stream" },
           body: file.slice(offset, Math.min(file.size, offset + chunkBytes)),
-          signal: inner.signal,
+          signal: attempt,
         });
         if (!response.ok) await fail(response);
         const body = Progress.parse(await response.json());
@@ -213,11 +224,13 @@ async function run(file: UploadFile, options: UploadOptions): Promise<UploadDone
         if (err instanceof UploadError) throw err;
         if (!(err instanceof Retry) && (await unreadable(file, offset))) throw new UploadError("composer.uploadFileChanged");
         resync = Boolean(id);
-        if (nudged) continue;
+        if (nudged || link.aborted || uploadsWaiting()) continue;
         failures += 1;
         if (failures >= MAX_FAILURES) throw new UploadError("composer.uploadNoAnswer");
         onPhase?.("resuming");
-        await pause(BACKOFF_MS[Math.min(failures, BACKOFF_MS.length) - 1]!);
+        await pause(BACKOFF_MS[Math.min(failures, BACKOFF_MS.length) - 1]!, link);
+      } finally {
+        release();
       }
     }
   } finally {
@@ -284,8 +297,8 @@ function start(id: string, job: UploadJob) {
   else running = id;
   setJob(id, { phase: "uploading" });
   let uploadId = job.uploadId;
-  const base = job.send?.(job.controller.signal) ?? Promise.all([
-    startUpload(job.file, {
+  const base = Promise.all([
+    job.send?.(job.controller.signal) ?? startUpload(job.file, {
       uploadId,
       signal: job.controller.signal,
       onId: (next) => {
@@ -295,20 +308,23 @@ function start(id: string, job: UploadJob) {
       onProgress: (sent) => setJob(id, { sent }),
       onPhase: (phase) => setJob(id, { phase }),
     }),
-    job.shrink && job.file instanceof Blob ? shrunkPicture(job.file, job.controller.signal) : undefined,
+    job.shrink && job.file instanceof Blob ? shrunkPicture(job.file, job.controller.signal, id) : undefined,
   ]).then(([done, preview]) => (preview ? { ...done, preview } : done));
   const upload = base.then((result) => {
-    if (jobs.has(id)) job.save?.(result, uploadId);
+    if (jobs.get(id)?.controller === job.controller) job.save?.(result, uploadId);
     return result;
   });
   holdReload(upload)
     .then(
-      (result) => setJob(id, { phase: "done", result, sent: result.size }),
+      (result) => {
+        if (jobs.get(id)?.controller === job.controller) setJob(id, { phase: "done", result, sent: result.size });
+      },
       (err) => {
-        if (job.controller.signal.aborted) return;
+        if (jobs.get(id)?.controller !== job.controller) return;
         const changed = err instanceof DOMException && err.name === "NotReadableError";
-        const unreachable = err instanceof TypeError || (err instanceof UploadError ? err.key === "composer.uploadNoAnswer" : err instanceof Error && "status" in err && [502, 503, 504].includes(Number(err.status)));
-        setJob(id, { phase: "failed", unreachable, error: err instanceof UploadError ? err.key : changed ? "composer.uploadFileChanged" : "composer.uploadFailed" });
+        const unreachable = noAnswer(err) || (err instanceof UploadError && err.key === "composer.uploadNoAnswer");
+        const error = err instanceof UploadError ? err.key : changed ? "composer.uploadFileChanged" : uploadErrorKey(err?.code, err?.status);
+        setJob(id, { phase: "failed", unreachable, error });
       },
     )
     .finally(() => {
@@ -329,8 +345,7 @@ export function queueUpload(id: string, file: UploadFile, uploadId?: string, sav
 export function retryUpload(id: string): void {
   const job = jobs.get(id);
   if (job?.phase !== "failed") return;
-  setJob(id, { phase: "queued", error: undefined, controller: new AbortController() });
-  pump();
+  queueUpload(id, job.file, job.uploadId, job.save, job.shrink, job.send);
 }
 
 /** Stops and forgets an upload; whatever reached the PC is deleted there. */

@@ -20,7 +20,6 @@ import {
   retireAppServer,
   STATIC_CODEX_MODELS,
   withCurrentCodexModels,
-  withSuggestedCodexAstra,
 } from "./codex-catalog.ts";
 
 const scratchDirs: string[] = [];
@@ -101,15 +100,6 @@ describe("STATIC_CODEX_MODELS", () => {
     }
   });
 
-  it("prepends Astra when a live catalog omitted it", () => {
-    expect(
-      withSuggestedCodexAstra({
-        default: "gpt-fake-default",
-        options: [{ id: "gpt-fake-default", label: "GPT Fake Default" }],
-      }).options.map((option) => option.id),
-    ).toEqual(["gpt-6.3-astra", "gpt-fake-default"]);
-  });
-
   it("keeps a live Astra row and its label when the catalog already has one", () => {
     const live = {
       default: "gpt-fake-default",
@@ -118,7 +108,7 @@ describe("STATIC_CODEX_MODELS", () => {
         { id: "gpt-6.3-astra", label: "GPT-6.3-Astra Fast" },
       ],
     };
-    const merged = withSuggestedCodexAstra(live);
+    const merged = withCurrentCodexModels(live);
     expect(merged.default).toBe("gpt-fake-default");
     expect(merged.options.filter((option) => option.id === "gpt-6.3-astra")).toEqual([
       { id: "gpt-6.3-astra", label: "GPT-6.3-Astra Fast" },
@@ -127,6 +117,14 @@ describe("STATIC_CODEX_MODELS", () => {
 });
 
 describe("withCurrentCodexModels", () => {
+  it("keeps the previous Astra only while the newer one is missing", () => {
+    const previous = { id: "gpt-6.2-astra", label: "GPT-6.2 Astra" };
+    const current = { id: "gpt-6.3-astra", label: "GPT-6.3 Astra" };
+    const catalog = { default: previous.id, options: [previous] };
+    expect(withCurrentCodexModels(catalog)).toEqual(catalog);
+    expect(withCurrentCodexModels({ ...catalog, options: [previous, current] })).toEqual({ default: current.id, options: [current] });
+  });
+
   it("swaps a live 6.1 Sol or 6 Astra row and the default for their current models", () => {
     expect(
       withCurrentCodexModels({
@@ -199,11 +197,20 @@ describe("readCodexModelCatalog", () => {
     expect(catalog).toEqual({
       default: "gpt-fake-default",
       options: [
-        { id: "gpt-6.3-astra", label: "GPT-6.3 Astra" },
         { id: "gpt-fake-default", label: "GPT Fake Default" },
         { id: "gpt-page-two", label: "GPT Page Two" },
       ],
     });
+  });
+
+  it.each([{ data: null }, { data: [], nextCursor: "again" }])("discards an incomplete model list ending with %j", async page => {
+    chmodSync(FAKE_CLI, 0o755);
+    const catalog = await readCodexAppServerModelCatalog(FAKE_CLI, {
+      HOME: join(tmpdir(), "omb-codex-recorded-models"),
+      PATH: process.env.PATH,
+      FAKE_CODEX_MODEL_PAGES: JSON.stringify([{ data: [{ id: "gpt-6-luna" }], nextCursor: "again" }, page]),
+    });
+    expect(catalog).toBeNull();
   });
 
   it("reads the recorded app-server model/list reply", async () => {
@@ -400,7 +407,8 @@ describe("CodexDriver catalog", () => {
     if (source === "process") vi.stubEnv("CODEX_HOME", main);
     const instance = await CodexDriver.create({
       instanceId: account.id, account, displayName: "Codex", enabled: true,
-      environment: { HOME: home(128_000), ...(source === "instance" && { CODEX_HOME: main }) },
+      environment: { HOME: home(128_000), ...(source === "instance" && { CODEX_HOME: main }),
+        FAKE_CODEX_MODEL_PAGES: JSON.stringify([{ data: [{ id: "gpt-6.3-astra", isDefault: true }] }]) },
       config: { ...CodexDriver.defaultConfig(), cli: FAKE_CLI },
     });
     try {

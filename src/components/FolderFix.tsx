@@ -3,6 +3,7 @@ import { AlertTriangle, Check, FolderOpen } from "lucide-react";
 
 import { CARD_BUTTON } from "@/lib/button-style";
 import { useI18n } from "@/lib/i18n";
+import { useSavedField } from "@/lib/saved-field";
 import { MOTION_FAST_MS } from "@/lib/motion";
 import { api, useStoreDispatch, type Bot, type Group } from "@/state/store";
 import { WorkingFolderField } from "./WorkingFolderField";
@@ -17,9 +18,10 @@ export function FolderFix({ folder, botId, group, onRetry }: {
   const { t } = useI18n();
   const dispatch = useStoreDispatch();
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(folder);
+  const field = useSavedField(`repair:${group?.id ?? botId}:${folder}`);
+  const draft = field.draft ?? folder;
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { error, setError } = field;
   const [saved, setSaved] = useState<string | null>(null);
   const [settled, setSettled] = useState(false);
   const inFlight = useRef(false);
@@ -37,16 +39,17 @@ export function FolderFix({ folder, botId, group, onRetry }: {
     return () => { clearTimeout(finishFade); clearTimeout(rerun); };
   }, [saved]);
 
-  const save = async (cwd: string) => {
+  const save = (cwd: string) => field.save(async () => {
     if (!target) return;
     const result: { bot?: Bot; group?: Group } = await api(target, {
       method: "PATCH", body: JSON.stringify({ cwd }),
     });
     if (result.bot) dispatch({ type: "botPatched", bot: result.bot });
     if (result.group) dispatch({ type: "groupPatched", group: result.group });
+  }, () => {
     setSettled(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false);
     setSaved(cwd);
-  };
+  });
 
   const choose = async () => {
     if (inFlight.current || saved) return;
@@ -88,7 +91,7 @@ export function FolderFix({ folder, botId, group, onRetry }: {
               <span className="min-w-0 break-words">{t("chat.folderMissing", { folder })}</span>
             </div>
             {onRetry && target && (
-              editing ? <WorkingFolderField value={draft} onChange={setDraft} onSave={() => void submit()} disabled={busy || !draft.trim()} className="font-mono text-[12.5px]" /> : (
+              editing ? <WorkingFolderField value={draft} onChange={field.change} onSave={() => void submit()} disabled={busy || !draft.trim()} className="font-mono text-[12.5px]" /> : (
                 <button onClick={() => void choose()} disabled={busy || Boolean(saved)} className={`${CARD_BUTTON} mt-1.5 flex items-center gap-1.5 border border-danger/30 px-2.5 py-1 text-[12.5px] hover:bg-danger/10 disabled:opacity-50`}>
                   <FolderOpen size={12} /> {t("chat.chooseFolder")}
                 </button>

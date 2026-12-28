@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -6,11 +6,13 @@ import { fileURLToPath } from "node:url";
 import { afterEach, expect, onTestFailed, vi } from "vitest";
 import { z } from "zod";
 
+import { signTicket } from "../../shared/relay-protocol.ts";
+import { loadOrCreateIdentity, writeTicket } from "../phone-relay/store.ts";
 import { AccountService } from "../accounts.ts";
 import { parseCodexAccount } from "../drivers/codex-account.ts";
 import type { JsonObject } from "../schema.ts";
-import { waitForExit } from "./cleanup.ts";
-import { harnessFetch, spawnHarness } from "./harness-auth.ts";
+import { harnessFetch, spawnHarness, stopHarness } from "./harness-auth.ts";
+import { astraRefusal } from "./plan-failures.ts";
 import { freePortBlock } from "./ports.ts";
 import { createFixtureHome, removeTestData } from "./test-home.ts";
 
@@ -33,15 +35,26 @@ export const asked = (folder: string) => read(join(folder, "prompts")).split(mar
 let home: string;
 let child: ChildProcess | undefined;
 export async function stop() {
-  if (child?.connected) child.send("shutdown");
-  await waitForExit(child);
-  child = undefined;
+  if (!child) return;
+  await stopHarness(child);
+  const { exitCode, signalCode } = child;
+  if (exitCode !== null || signalCode !== null) child = undefined;
+  expect(exitCode).toBe(0);
 }
-afterEach(async () => { await stop(); removeTestData(home); });
+afterEach(async () => {
+  try {
+    await stop();
+  } finally {
+    if (!child) removeTestData(home);
+  }
+});
 
 interface ChatOptions {
-  resetReply?: boolean; nickname?: string;
-  refusal?: "limit" | "sign-in"; weekOnly?: boolean; five?: boolean; gate?: boolean; astra?: boolean;
+  picked?: string; codexVersion?: string; codexModels?: string[]; codexNoReport?: boolean; codexSlotError?: string;
+  codexSlotModels?: string[]; codexSlotSpent?: boolean; codexSignedOut?: boolean; codexSlotList?: "late" | "unreadable"; codexSlotRefusal?: string;
+  codexListUnreadable?: boolean;
+  resetReply?: boolean; nickname?: string; availableCodex?: boolean; voice?: boolean;
+  refusal?: "limit" | "sign-in"; weekOnly?: boolean; five?: boolean; gate?: boolean; astra?: boolean; rejectAstra?: boolean | string; modelError?: string;
   room?: boolean; group?: boolean; full?: boolean; weekly?: boolean; tools?: boolean; pinned?: boolean; spent?: boolean; addedMain?: boolean;
   alternatives?: number; failAll?: boolean; noReply?: boolean; codexLimit?: boolean; reserved?: string;
   /** The main Codex sign-in's ChatGPT plan is over. */
@@ -51,6 +64,8 @@ interface ChatOptions {
   planSpent?: boolean;
   /** What each Claude answers with, in Usage order. */
   errors?: (string | undefined)[]; hold?: boolean; signedOutAt?: number;
+  /** A turn that checks a folder named folder-check-hold waits there while gates/release is gone. */
+  holdFolderCheck?: boolean;
   /** Starts as an older Wink that still ran this model; the next boot is today's. */
   oldModel?: string;
 }
@@ -66,6 +81,7 @@ export async function chat(engine: "claude" | "codex" | "terminal", options: Cha
   const codex = join(home, ".codex");
   const plan = join(home, "plan.json");
   const clock = join(home, "clock");
+  const gates = join(home, "gates");
   const reset = Math.ceil((Date.now() + hour) / 1000);
   mkdirSync(dir, { recursive: true });
   mkdirSync(codex, { recursive: true });
@@ -134,9 +150,13 @@ export async function chat(engine: "claude" | "codex" | "terminal", options: Cha
     writeFileSync(file, JSON.stringify({ ...JSON.parse(read(file)), FAKE_CLAUDE_MODE: "happy", FAKE_CLAUDE_REPLY_FIXTURE: reply }));
   }
   if (options.reserved) writeFileSync(join(dir, "reserved-logins.json"), JSON.stringify([options.reserved]));
-  const rejectAstra = engine === "codex" && options.astra;
-  if (rejectAstra) writeFileSync(join(codex, "reject"), "The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.");
-  usage((engine === "codex" && !rejectAstra) || spent || options.codexLimit ? 100 : 1);
+  const rejectAstra = engine === "codex" && options.astra && (options.rejectAstra ?? options.modelError === undefined);
+  if (rejectAstra) writeFileSync(join(codex, "reject"), rejectAstra === true ? astraRefusal : rejectAstra);
+  usage(!options.availableCodex && ((engine === "codex" && !rejectAstra) || spent || options.codexLimit) ? 100 : 1);
+  const codexCatalog = (home: string, models: string[]) => ({
+    FAKE_CODEX_VERSION: options.codexVersion ?? "0.180.0", FAKE_CODEX_TURN_LOG: join(home, "requests"),
+    FAKE_CODEX_MODEL_PAGES: JSON.stringify([{ nextCursor: null, data: models.map((id, i) => ({ id, displayName: id, isDefault: !i })) }]),
+  });
   let codexSlot;
   if (options.codexLimit || options.gate) {
     codexSlot = await accounts.add("deskCodex");
@@ -146,10 +166,23 @@ export async function chat(engine: "claude" | "codex" | "terminal", options: Cha
     await accounts.identify(codexSlot.id, createHash("sha256").update(email).digest("hex"));
     const otherPlan = join(codexSlot.home, "plan.json");
     const limits = JSON.parse(read(plan));
-    limits.secondary.usedPercent = 20;
+    limits.secondary.usedPercent = options.codexSlotSpent ? 100 : 20;
     writeFileSync(otherPlan, JSON.stringify(limits));
-    writeFileSync(join(codexSlot.home, "fixture.json"), JSON.stringify({ FAKE_CODEX_PLAN: otherPlan, FAKE_CODEX_EMAIL: email }));
+    if (options.codexSlotError) writeFileSync(otherPlan + ".error", options.codexSlotError);
+    const refusal = join(codexSlot.home, "reject");
+    if (options.codexSlotRefusal) writeFileSync(refusal, options.codexSlotRefusal);
+    writeFileSync(join(codexSlot.home, "fixture.json"), JSON.stringify({
+      FAKE_CODEX_PLAN: otherPlan, FAKE_CODEX_EMAIL: email, FAKE_CODEX_ASTRA_REJECTION: options.codexSlotRefusal ? refusal : "",
+      ...(options.codexSlotModels && codexCatalog(codexSlot.home, options.codexSlotModels)),
+      ...(options.codexSlotList === "late" && { FAKE_CODEX_MODELS_AFTER: join(codexSlot.home, "list-now") }),
+      ...(options.codexSlotList === "unreadable" && { FAKE_CODEX_MODEL_PAGES: '[{"data":null}]' }),
+    }));
   }
+  if (options.codexModels) writeFileSync(join(codex, "fixture.json"), JSON.stringify({
+    ...codexCatalog(codex, options.codexModels), ...(options.codexSignedOut && { FAKE_CODEX_MODE: "unauthorized" }),
+    ...(options.codexListUnreadable && { FAKE_CODEX_MODEL_PAGES: '[{"data":null}]' }),
+  }));
+  if (options.modelError) writeFileSync(plan + ".error", options.modelError);
   if (options.codexEnded) {
     usage(1);
     writeFileSync(plan, JSON.stringify({ ...JSON.parse(read(plan)), planType: "free" }));
@@ -172,16 +205,40 @@ export async function chat(engine: "claude" | "codex" | "terminal", options: Cha
     const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "_");
     writeFileSync(join(folder, "log", "cli-" + stamp + ".log"), "applyAuthResult: email=fixture@example.test, authMethod=consumer, quotaProject=");
   }
+  const owner = createHash("sha256").update("placeholder").digest("hex");
+  const spoken = join(home, "voice.json");
+  if (options.voice) {
+    mkdirSync(join(dir, "team-report-drafts"), { recursive: true });
+    const id = loadOrCreateIdentity(dir);
+    const now = Math.floor(Date.now() / 1000);
+    writeTicket(dir, signTicket({ label: id.label, pk: id.pk, iat: now, exp: now + 7200 }, generateKeyPairSync("ed25519").privateKey));
+    writeFileSync(join(dir, "team-report-drafts", "membership.json"), JSON.stringify({ owner }));
+    const threadId = "codex-thread-1";
+    const turnId = "native-turn-1";
+    writeFileSync(spoken, JSON.stringify([
+      { method: "item/completed", params: { threadId, turnId, item: { id: "final", type: "agentMessage", text: "done from fake codex", phase: "final_answer" } } },
+      { method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } },
+    ]));
+  }
   writeFileSync(clock, "+0");
-  writeFileSync(join(dir, "config.json"), JSON.stringify({ usageOrder: { orders: { engines: options.engines, deskClaude: ["deskClaude", ...profiles.map(p => p.id)] } }, features: { memoryNotes: false }, instances: {
+  mkdirSync(gates);
+  writeFileSync(join(gates, "release"), "");
+  writeFileSync(join(dir, "config.json"), JSON.stringify({
+    ...(options.voice && { imageGen: { key: "fixture" }, phoneRelay: { base: "wink-check.invalid", enabled: true } }),
+    usageOrder: { orders: { engines: options.engines, deskClaude: ["deskClaude", ...profiles.map(p => p.id)] } }, features: { memoryNotes: false }, instances: {
     deskClaude: { driver: "claudeAgent", enabled: engine === "claude" || Boolean(options.engines), displayName: "Claude", config: { cli: cli("fake-claude-cli.ts"), permissionMode: "acceptEdits" },
       environment: { FAKE_CLAUDE_PROFILES: "1", CLAUDE_CONFIG_DIR: join(home, ".claude"), CLAUDE_CODE_OAUTH_TOKEN: "fixture-oauth",
         FAKE_CLAUDE_MODE: "usage-limit-after-text", FAKE_CLAUDE_RESET_AT: String(reset) } },
     deskCodex: { driver: "codex", displayName: "Codex", config: { cli: cli("fake-codex-app-server.ts") },
-      environment: { FAKE_CODEX_PROFILES: "1", CODEX_HOME: codex, FAKE_CODEX_MODE: "bench-quiet", FAKE_CODEX_PLAN: plan,
+      environment: { FAKE_CODEX_PROFILES: "1", CODEX_HOME: codex, FAKE_CODEX_MODE: "bench-quiet", FAKE_CODEX_PLAN: options.codexNoReport ? "" : plan,
+        ...(options.voice && { FAKE_CODEX_TOOL_FIXTURE: spoken, FAKE_CODEX_MESSAGES: "[]" }),
         ...(rejectAstra && { FAKE_CODEX_ASTRA_REJECTION: join(codex, "reject") }),
-        ...(options.astra && { FAKE_CODEX_MODEL_PAGES: JSON.stringify([{ nextCursor: null, data: [
+        ...(options.astra ? { FAKE_CODEX_VERSION: "0.180.0", FAKE_CODEX_MODEL_PAGES: JSON.stringify([{ nextCursor: null, data: [
           { id: "gpt-6.3-astra", displayName: "GPT-6.3 Astra", isDefault: true, hidden: false },
+          { id: "gpt-6-luna", displayName: "GPT-6 Luna", isDefault: false, hidden: false },
+        ] }]) } : { FAKE_CODEX_MODEL_PAGES: JSON.stringify([{ nextCursor: null, data: [
+          { id: "gpt-fake-default", displayName: "GPT Fake Default", isDefault: true, hidden: false },
+          { id: "gpt-5.5", displayName: "GPT-5.5", isDefault: false, hidden: false },
         ] }]) }) } },
     ...(terminal === "deskGrok" && { deskGrok: { driver: "grokAgent", config: { cli: cli("fake-acp-cli.ts") },
       environment: { FAKE_ACP_MODE: "usage-limit", FAKE_ACP_DUMP: dump, ...(planSpent && { FAKE_ACP_BILLING_PERCENT: "100" }) } } }),
@@ -191,9 +248,13 @@ export async function chat(engine: "claude" | "codex" | "terminal", options: Cha
       config: { cli: cli("fake-agy-cli.ts") }, environment: { FAKE_AGY_DUMP: dump, ...(terminal && { FAKE_AGY_RESULT_ERROR: planSpent ? "You have exhausted your quota on this model." : "Subscription quota exhausted" }) } } }),
   } }));
   const entry = join(home, "start.mjs");
-  const start = 'process.on("message", m => { if (m === "shutdown") process.emit("SIGTERM") });\nawait import('
-    + JSON.stringify(new URL("../index.ts", import.meta.url).href) + ");";
-  writeFileSync(entry, (options.oldModel ? "(await import(" + JSON.stringify(new URL("../../shared/replaced-models.ts", import.meta.url).href) + ")).REPLACED_MODELS.length = 0;\n" : "") + start);
+  const start = "await import(" + JSON.stringify(new URL("../index.ts", import.meta.url).href) + ");";
+  const olderCatalog = options.oldModel ? [
+    `const { REPLACED_MODELS } = await import("${new URL("../../shared/replaced-models.ts", import.meta.url).href}");`,
+    `const { STATIC_CLAUDE_MODELS } = await import("${new URL("../drivers/claude.ts", import.meta.url).href}");`,
+    'for (const row of REPLACED_MODELS.splice(0)) if (row.engine === "claudeAgent") STATIC_CLAUDE_MODELS.options.push({ id: row.from, label: row.fromLabel });',
+  ] : [];
+  writeFileSync(entry, [...olderCatalog, start].join("\n"));
   let port: number;
   const api = async (path: string, method = "GET", body?: JsonObject) => {
     const res = await harnessFetch("http://127.0.0.1:" + port + "/api/" + path, {
@@ -207,8 +268,10 @@ export async function chat(engine: "claude" | "codex" | "terminal", options: Cha
   const boot = async (refreshInstances = true) => {
     port = await freePortBlock([0, 1]);
     child = spawnHarness(process.execPath, ["--import", new URL("./clock-hook.ts", import.meta.url).href,
-      "--import", new URL("./limit-wait-trace.ts", import.meta.url).href, entry], {
-      env: { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: codex, OMB_DATA_DIR: dir, CLOCK_FILE: clock,
+      "--import", new URL("./limit-wait-trace.ts", import.meta.url).href,
+      ...(options.holdFolderCheck ? ["--import", new URL("./folder-check-hook.ts", import.meta.url).href] : []), entry], {
+      env: { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: codex, OMB_DATA_DIR: dir, CLOCK_FILE: clock, FOLDER_CHECK_GATES: gates,
+        ...(options.voice && { WINK_TEAM_OWNER: owner, WINK_STATS_URL: "http://127.0.0.1:1", WINK_OPENAI_LIVE: undefined }),
         OMB_PORT: String(port), OMB_WEBHOOK_PORT: String(port + 1) },
     });
     child.on("message", message => {
@@ -232,7 +295,7 @@ export async function chat(engine: "claude" | "codex" | "terminal", options: Cha
   const { bot } = z.object({ bot: botSchema }).parse(await api("bots", "POST", { name: "Fixture" }));
   const path = "bots/" + bot.id;
   const modelSelection = { ...(options.effort && { effort: options.effort }), mode: pinned ? "pinned" : "automatic", ...(engine === "terminal"
-    ? { instanceId: terminal!, model: terminalModels[terminal!] } : engine === "codex" ? { instanceId: "deskCodex", model: options.astra ? "gpt-6.3-astra" : main || options.codexEnded ? "gpt-fake-default" : "gpt-5.5" } : { instanceId: "deskClaude", model: options.astra ? "claude-sonnet-5-6" : "claude-opus-5-6" }), ...(options.oldModel && { model: options.oldModel }) };
+    ? { instanceId: terminal!, model: terminalModels[terminal!] } : engine === "codex" ? { instanceId: "deskCodex", model: options.astra ? "gpt-6.3-astra" : main || options.codexEnded ? "gpt-fake-default" : "gpt-5.5" } : { instanceId: "deskClaude", model: options.astra ? "claude-sonnet-5-6" : "claude-opus-5-6" }), ...(options.oldModel && { model: options.oldModel }), ...(options.picked && { model: options.picked }) };
   await api(path, "PATCH", { modelSelection, approvePeerComms: tools });
   const current = async () => z.object({ bots: z.array(botSchema) }).parse(await api("bots?messages=0")).bots.find(b => b.id === bot.id)!;
   const rows = async () => z.object({ messages: z.array(messageSchema) }).parse(await api("threads/" + bot.threadId + "/messages")).messages;
@@ -273,6 +336,6 @@ export async function chat(engine: "claude" | "codex" | "terminal", options: Cha
   };
   const signIns = async () => z.object({ engines: z.array(z.object({ accounts: z.array(z.object({ id: z.string(), signIn: z.string() })) })) })
     .parse(await api("usage/board")).engines.flatMap(engine => engine.accounts);
-  return { api, say, another, signIns, stopChat: () => api(path + "/interrupt", "POST", { threadId: bot.threadId }), profiles, claude, codex, transcripts, board: () => api("usage/board"), useMain: (id: string) => api("accounts/" + id + "/default", "POST"), dump, pick: () => api(path, "PATCH", { modelSelection: { ...modelSelection, effort: "high" } }), codexSlot, current, rows, wait, login, boot, refresh, plan, usage, dir, main, advance: (by = hour + 60_000) => writeFileSync(clock, "+" + by),
+  return { api, events: () => "http://127.0.0.1:" + port + "/api/events", say, another, signIns, stopChat: () => api(path + "/interrupt", "POST", { threadId: bot.threadId }), profiles, claude, codex, transcripts, board: () => api("usage/board"), useMain: (id: string) => api("accounts/" + id + "/default", "POST"), dump, pick: () => api(path, "PATCH", { modelSelection: { ...modelSelection, effort: "high" } }), codexSlot, current, rows, wait, login, boot, refresh, plan, usage, dir, gates, main, advance: (by = hour + 60_000) => writeFileSync(clock, "+" + by),
     turns: () => read(plan + ".turns").split("\n").filter(Boolean) };
 }

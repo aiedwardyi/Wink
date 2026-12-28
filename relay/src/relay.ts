@@ -3,6 +3,7 @@
 // (design section 5).
 
 import { createPublicKey, type KeyObject } from "node:crypto";
+import { writeFile } from "node:fs/promises";
 import { createServer as createNetServer, type AddressInfo, type Socket } from "node:net";
 import { join } from "node:path";
 import { createSecureContext, createServer as createTlsServer, type SecureContext, type TLSSocket } from "node:tls";
@@ -30,8 +31,9 @@ import {
   rateKey,
   sendAlert,
 } from "./net-util.ts";
-import { RevocationList } from "./revocation.ts";
-import { RoomCodeStore } from "./room-codes.ts";
+import { readLinkOff, RevocationList } from "./revocation.ts";
+import { RoomBoxStore } from "./room-box.ts";
+import { GuestLinkStore, RoomCodeStore } from "./room-codes.ts";
 import { SnagStore } from "./snags.ts";
 import { StatsStore, type StatsConfig } from "./stats.ts";
 import { ReportStore } from "./reports.ts";
@@ -67,6 +69,8 @@ export interface RelayOptions {
     signinOrigin: string;
     keys?: GoogleKeySource;
   };
+  /** The site with the page for short guest links. Without it no PC is offered them and /v1/links answers 404. */
+  guestSite?: string;
   /** With `google`, turns on session recording and GET /v1/team for this Google account. */
   teamOwnerEmail?: string;
   /** Without this, /v1/stats answers 404. */
@@ -78,6 +82,7 @@ export interface RelayOptions {
   now?: () => number;
   ticketTtlSec?: number;
   revocationPollMs?: number;
+  linksOffPollMs?: number;
 }
 
 export interface Relay {
@@ -87,7 +92,7 @@ export interface Relay {
   /** Count of sockets still reading their ClientHello. */
   readonly pendingHandshakes: number;
   listen(port: number, host?: string): Promise<AddressInfo>;
-  /** Re-reads the revoked-labels file and cuts newly revoked labels. */
+  /** Re-reads the revoked-labels file, cuts newly revoked labels, and re-reads the links switched off by hand. */
   reloadRevocations(): Promise<void>;
   /** Drains: PCs get `draining`, splices get the grace period, then everything closes. */
   close(): Promise<void>;
@@ -114,6 +119,11 @@ export async function createRelay(opts: RelayOptions): Promise<Relay> {
   const hub = new Hub({ limits, log, now, team, joinedWithGoogle: (label) => googleEnrolls?.has(label) ?? false });
   const revoked = new RevocationList(opts.revokedLabelsFile, log);
   await revoked.load();
+  const guestLinks = opts.guestSite ? await GuestLinkStore.open(opts.dataDir, log) : undefined;
+  const linksOffFile = join(opts.dataDir, "links-off");
+  if (guestLinks) await writeFile(linksOffFile, "", { flag: "a" });
+  const linksOff = new RevocationList(guestLinks ? linksOffFile : undefined, log, readLinkOff);
+  await linksOff.load();
   const store = await InviteStore.open(opts.dataDir, now);
   const ticketTtlSec = opts.ticketTtlSec ?? TICKET_TTL_SEC;
   const enroller = new Enroller({
@@ -137,6 +147,7 @@ export async function createRelay(opts: RelayOptions): Promise<Relay> {
     snags,
     reportOwner: reports && teamOwnerEmail ? reportOwnerHash(teamOwnerEmail) : undefined,
     roomCodes,
+    guestLinks,
   };
 
   const serving = new Map<string, SecureContext>();
@@ -168,6 +179,7 @@ export async function createRelay(opts: RelayOptions): Promise<Relay> {
         ticketTtlSec,
       })
     : undefined;
+  const roomBoxes = new RoomBoxStore(opts.dataDir, now, (label) => hub.status(label).online);
   const api = createApiServer({
     bases,
     relayHosts,
@@ -181,6 +193,11 @@ export async function createRelay(opts: RelayOptions): Promise<Relay> {
     snags,
     reports,
     roomCodes,
+    guestLinks,
+    guestSite: opts.guestSite,
+    linkOff: (name, tag) => linksOff.has(`${name} ${tag}`),
+    isRevoked: (label) => revoked.has(label),
+    roomBoxes: { store: roomBoxes, operatorPublicKey, revoked },
     stats,
     eab,
     limits,
@@ -370,12 +387,20 @@ export async function createRelay(opts: RelayOptions): Promise<Relay> {
   });
 
   let revocationTimer: NodeJS.Timeout | undefined;
+  let linksOffTimer: NodeJS.Timeout | undefined;
   // SIGHUP forces a re-read; the poll only re-reads on a new mtime.
   const reloadRevocations = async (force = true) => {
+    try {
+      roomBoxes.prune();
+    } catch {
+      log.log("room-box-prune-failed", {});
+    }
     for (const label of await revoked.reload(force)) {
       log.log("label-revoked", { label });
       hub.revoke(label);
+      roomBoxes.revoke(label);
     }
+    if (force) await linksOff.reload(true);
   };
 
   return {
@@ -395,6 +420,8 @@ export async function createRelay(opts: RelayOptions): Promise<Relay> {
       });
       revocationTimer = setInterval(() => void reloadRevocations(false), opts.revocationPollMs ?? 60_000);
       revocationTimer.unref();
+      linksOffTimer = setInterval(() => void linksOff.reload(), opts.linksOffPollMs ?? 30_000);
+      linksOffTimer.unref();
       await Promise.all(certManagers.map((manager) => manager.start()));
       log.log("relay-listening", {});
       // SAFETY: the server listens on TCP, so address() is an AddressInfo, not a pipe name or null.
@@ -406,6 +433,7 @@ export async function createRelay(opts: RelayOptions): Promise<Relay> {
       closing = true;
       log.log("relay-draining", { count: hub.sessionCount });
       clearInterval(revocationTimer);
+      clearInterval(linksOffTimer);
       for (const manager of certManagers) manager.stop();
       const listening = new Promise<void>((resolve) => server.close(() => resolve()));
       for (const socket of pending) socket.destroy();
@@ -417,6 +445,8 @@ export async function createRelay(opts: RelayOptions): Promise<Relay> {
       await team?.close();
       await snags?.close();
       await roomCodes.close();
+      await guestLinks?.close();
+      roomBoxes.close();
       await reports?.close();
       await stats?.close();
       api.closeAllConnections();

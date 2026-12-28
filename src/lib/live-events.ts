@@ -8,6 +8,7 @@
  */
 import { retryAvatars } from "./avatar-keep";
 import { COLD_OPEN_QUERY, firstStreamId, markColdOpen, noteResumeCurrent, noteSse } from "./cold-open-timing";
+import { onThisPc } from "./devices-setup";
 
 export const LIVE_EVENTS_PATH = "/api/events";
 export const LIVE_EVENTS_STALE_MS = 40_000;
@@ -63,6 +64,10 @@ export interface LiveEventsHandlers {
   onSnapshotRequired: (cursor?: string) => Promise<boolean | string>;
   /** `lost`: the link was really down since it last opened, also when `onError` kept quiet about it. */
   onOpen?: (lost: boolean) => void;
+  /** Let another window send even while the reconnect notice is quiet. */
+  onLost?: () => void;
+  /** The snapshot or the last missed frame has reached the store. */
+  onCurrent?: (current: boolean) => void;
   onError?: () => void;
   /** The link went silent or offline: requests from before may never answer. Runs before the new stream needs a connection. */
   onSilent?: () => void;
@@ -207,6 +212,8 @@ export function openLiveEvents(
     return Object.assign(stop, { reconnect: stop, lost: stop });
   }
 
+  const local = globalThis.location !== undefined && onThisPc();
+  const online = () => local || platform.isOnline();
   const staleMs = handlers.staleMs ?? LIVE_EVENTS_STALE_MS;
   const retryMinMs = Math.max(1, handlers.retryMinMs ?? LIVE_EVENTS_RETRY_MIN_MS);
   const retryMaxMs = Math.max(retryMinMs, handlers.retryMaxMs ?? LIVE_EVENTS_RETRY_MAX_MS);
@@ -246,6 +253,7 @@ export function openLiveEvents(
 
   const reportLost = () => {
     lost = true;
+    handlers.onLost?.();
     if (wakeQuietMs > 0 && (wakeQuietTimer !== null || !platform.isVisible())) return;
     handlers.onError?.();
   };
@@ -259,6 +267,7 @@ export function openLiveEvents(
   };
 
   const closeSource = () => {
+    handlers.onCurrent?.(false);
     const current = source;
     source = null;
     linkOpen = false;
@@ -275,7 +284,7 @@ export function openLiveEvents(
 
   let connect: () => void;
   const scheduleReconnect = () => {
-    if (stopped || retryTimer !== null || !platform.isOnline() || !platform.isVisible()) return;
+    if (stopped || retryTimer !== null || !online() || !platform.isVisible()) return;
     const exponent = Math.min(retryAttempt, 20);
     const delay = Math.min(retryMaxMs, retryMinMs * 2 ** exponent);
     retryAttempt += 1;
@@ -295,7 +304,7 @@ export function openLiveEvents(
   };
 
   connect = () => {
-    if (stopped || source || !platform.isOnline()) return;
+    if (stopped || source || !online()) return;
     if (lost) handlers.onSilent?.();
     let current: LiveEventSourceLike;
     try {
@@ -342,6 +351,11 @@ export function openLiveEvents(
         // An open event only proves that a TCP handshake happened. A ping
         // proves the stream stayed usable, so only now forgive prior flaps.
         retryAttempt = 0;
+        // Older servers count withheld screens in hello. A ping follows all replay writes without moving the cursor.
+        if (Number.isFinite(replayedThrough)) {
+          replayedThrough = NaN;
+          handlers.onCurrent?.(true);
+        }
         return;
       }
 
@@ -395,9 +409,14 @@ export function openLiveEvents(
             cursor = pending.newestFrameCursor ?? pending.boundaryCursor;
             pendingSnapshot = null;
             noteResumeCurrent();
+            handlers.onCurrent?.(true);
           })();
         } else {
           noteResumeCurrent();
+          if (!frame.cursor || snapshotCoversHello(cursor, frame.cursor)) {
+            replayedThrough = NaN;
+            handlers.onCurrent?.(true);
+          }
         }
       } else if (event.lastEventId) {
         if (pendingSnapshot?.source === current) {
@@ -411,11 +430,15 @@ export function openLiveEvents(
       // through onSnapshotRequired and receive only numbered application data.
       if (frame.kind === "hello") return;
       handlers.onFrame(cursorSeq(event.lastEventId) <= replayedThrough ? { ...frame, replayed: true } : frame);
+      if (cursorSeq(event.lastEventId) >= replayedThrough) {
+        replayedThrough = NaN;
+        handlers.onCurrent?.(true);
+      }
     };
   };
 
   const reconnectNow = (reportDisconnect: boolean) => {
-    if (stopped || !platform.isOnline()) return;
+    if (stopped || !online()) return;
     clearRetry();
     if (source) {
       closeSource();
@@ -427,7 +450,7 @@ export function openLiveEvents(
   const recover = (wake = false) => {
     // Background tabs suspend timers and network delivery. Let visibility or
     // focus perform one recovery on wake instead of churning hidden sockets.
-    if (stopped || !platform.isOnline() || !platform.isVisible()) return;
+    if (stopped || !online() || !platform.isVisible()) return;
     const stale = shouldReconnectLiveEvents(lastHeardAt, platform.now(), staleMs);
     if (!source || (wake && !wakePending) || stale) {
       // Replay on wake even after a recent ping; coalesce signals until hello.
@@ -439,9 +462,16 @@ export function openLiveEvents(
       reconnectNow(source !== null && stale);
     }
   };
-  const onOnline = () => recover(true);
+  const onOnline = () => recover(!local || wasHidden);
   // a request from before may hang although the stream has not noticed
-  const onOffline = () => void (lost = true);
+  const onOffline = () => {
+    if (local) return;
+    // An open already in flight cannot restore this link. Its error still reports the outage.
+    if (source) source.onopen = null;
+    wakePending = false;
+    lost = true;
+    handlers.onLost?.();
+  };
   const onReturn = () => {
     // a closed link counts as a wake too
     if (wasHidden || !linkOpen) holdReportsForWake();
@@ -453,6 +483,7 @@ export function openLiveEvents(
   const onVisibilityChange = () => {
     if (platform.isVisible()) onReturn();
     else {
+      handlers.onCurrent?.(false);
       wasHidden = true;
       wakePending = false;
       clearWakeQuiet();

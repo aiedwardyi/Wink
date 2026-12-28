@@ -5,6 +5,7 @@ import { DATA_DIR } from "../config.ts";
 import { addPerson, closeRoomsDb, createRoom } from "./db.ts";
 import { barRoomPerson, closeInvitesDb, joinRoom, roomCode, shortCodeTarget, shortRoomCode } from "./invites.ts";
 import { removeTestData } from "../testing/test-home.ts";
+import { setTestTime } from "../testing/test-time.ts";
 
 const DAY = 24 * 60 * 60_000;
 const DEVICE = "device-0123456789abcdef";
@@ -19,13 +20,22 @@ beforeEach(() => {
   mkdirSync(DATA_DIR, { recursive: true });
   vi.useFakeTimers({ toFake: ["Date"] });
   clock += 30 * DAY;
-  vi.setSystemTime(clock);
+  setTestTime(clock);
   roomId = createRoom("Team").id;
 });
 afterEach(() => {
   vi.useRealTimers();
   closeInvitesDb();
   closeRoomsDb();
+});
+
+it("keeps a code's original expiry across PC clock changes", async () => {
+  await shortRoomCode(roomId, async () => ({ code: "ABCDEF", exp: clock + 7 * DAY }));
+  vi.setSystemTime(clock + 365 * DAY);
+  expect(shortCodeTarget("ABCDEF")).toBeTruthy();
+  setTestTime(clock + 7 * DAY);
+  vi.setSystemTime(clock - 365 * DAY);
+  expect(shortCodeTarget("ABCDEF")).toBeNull();
 });
 
 const minter = (...codes: string[]) => vi.fn(async () => {
@@ -37,10 +47,10 @@ describe("short room codes", () => {
   it("mints once and shows the same code while it has a day left", async () => {
     const mint = minter("ABCDEF", "GHJKLM");
     expect(await shortRoomCode(roomId, mint)).toBe("ABCDEF");
-    vi.setSystemTime(clock + 5 * DAY);
+    setTestTime(clock + 5 * DAY);
     expect(await shortRoomCode(roomId, mint)).toBe("ABCDEF");
     expect(mint).toHaveBeenCalledTimes(1);
-    vi.setSystemTime(clock + 6.5 * DAY);
+    setTestTime(clock + 6.5 * DAY);
     expect(await shortRoomCode(roomId, mint)).toBe("GHJKLM");
     expect(shortCodeTarget("ABCDEF")).toEqual(roomCode(roomId));
   });
@@ -60,7 +70,7 @@ describe("short room codes", () => {
 
   it("caps a relay expiry at seven days", async () => {
     await shortRoomCode(roomId, async () => ({ code: "ABCDEF", exp: Date.now() + 365 * DAY }));
-    vi.setSystemTime(clock + 7 * DAY + 1);
+    setTestTime(clock + 7 * DAY + 1);
     expect(shortCodeTarget("ABCDEF")).toBeNull();
   });
 
@@ -74,7 +84,7 @@ describe("short room codes", () => {
   it("refuses an expired, unknown or malformed code", async () => {
     await shortRoomCode(roomId, minter("ABCDEF"));
     for (const bad of ["ABCDEG", "ABCDE", "ABCDE0", ""]) expect(shortCodeTarget(bad)).toBeNull();
-    vi.setSystemTime(clock + 7 * DAY);
+    setTestTime(clock + 7 * DAY);
     expect(shortCodeTarget("ABCDEF")).toBeNull();
   });
 

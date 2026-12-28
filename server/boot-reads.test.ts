@@ -174,6 +174,24 @@ function scans(rows: Statement[]): string[] {
   });
 }
 
+// Only the incomplete block after the last multiple of 64 can still need a JSON check.
+const wakeTail = "rowid BETWEEN max(?2, (SELECT MAX(rowid) FROM messages) / 64 * 64 + 1) AND ?3";
+const wakeFilter = "(kind = 'note' OR (role = 'user' AND kind = 'text') OR (kind = 'activity' AND json_extract(json, '$.comm.peer') = 'reply' AND json_extract(json, '$.comm.wake') = 1))";
+const wakePoint = "SELECT json FROM messages WHERE thread_id = ? AND rowid = ? AND (rowid IN (?, ?) OR " + wakeFilter + ")";
+const wakeQuery = "SELECT position FROM wake_rows WHERE thread_id = ?1 AND position BETWEEN ?2 AND ?3"
+  + ` UNION SELECT rowid FROM messages WHERE thread_id = ?1 AND ${wakeTail}`
+  + " AND " + wakeFilter
+  + " UNION SELECT ?4 WHERE ?4 BETWEEN ?2 AND ?3 UNION SELECT ?5 WHERE ?5 BETWEEN ?2 AND ?3 ORDER BY 1 DESC";
+
+function boundedWakeRead(sql: string, plan: string[]): boolean {
+  if (sql === wakePoint) return plan.length === 1 && plan[0] === "SEARCH messages USING INTEGER PRIMARY KEY (rowid=?)";
+  if (sql !== wakeQuery) return false;
+  const seeks = plan.filter(detail => /^(SEARCH|SCAN) (messages|wake_rows)\b/.test(detail));
+  return seeks.length === 3 && seeks[0] === "SEARCH wake_rows USING PRIMARY KEY (thread_id=? AND position>? AND position<?)"
+    && seeks[1] === "SEARCH messages USING INDEX messages_thread (thread_id=? AND rowid>? AND rowid<?)"
+    && seeks[2] === "SEARCH messages";
+}
+
 // After paint: a JSON filter that is not a key lookup, or every row of one chat with no LIMIT.
 function unbounded(rows: Statement[]): string[] {
   const planOf = plans(rows);
@@ -182,7 +200,7 @@ function unbounded(rows: Statement[]): string[] {
     const plan = planOf.get(row.sql) ?? [];
     const sql = row.sql.replace(/\s+/g, " ").trim();
     // SQLite answers a lone MIN/MAX on an indexed column from one index entry
-    if (keyed(row, plan) || /^SELECT (?:MAX|MIN)\(\w+\)(?: AS \w+)? FROM messages WHERE thread_id = \?$/i.test(sql)) return [];
+    if (keyed(row, plan) || boundedWakeRead(sql, plan) || /^SELECT (?:MAX|MIN)\(\w+\)(?: AS \w+)? FROM messages WHERE thread_id = \?$/i.test(sql)) return [];
     const where = sql.split(/\bWHERE\b/i).slice(1).join(" WHERE ");
     const json = /json_(extract|type)\(/i.test(where);
     const whole = row.params.includes(threadId) && !/\bLIMIT\b/i.test(sql)
@@ -325,15 +343,27 @@ describe("boot reads of messages.db", () => {
     expect(woken()).toBe(1);
   }, WINDOW_MS + 10_000);
 
+  it("rejects wake filters that lost their page boundary or their indexed seek", () => {
+    const plan = ["SEARCH wake_rows USING PRIMARY KEY (thread_id=? AND position>? AND position<?)",
+      "SEARCH messages USING INDEX messages_thread (thread_id=? AND rowid>? AND rowid<?)", "SEARCH messages"];
+    const row = { sql: wakeQuery, plan, t: 0, params: [threadId], at: null };
+    expect(unbounded([{ ...row, sql: wakeQuery.replace(wakeTail, "rowid BETWEEN ?2 AND ?3") }])).toHaveLength(1);
+    expect(unbounded([{ ...row, plan: [plan[0]!, "SCAN messages", plan[2]!] }])).toHaveLength(1);
+    expect(unbounded([{ ...row, plan: undefined }])).toHaveLength(1);
+    expect(unbounded([{ ...row, sql: wakePoint, plan: ["SCAN messages"] }])).toHaveLength(1);
+    expect(unbounded([{ ...row, sql: "SELECT json FROM messages WHERE thread_id = ? AND json_extract(json, '$.comm.wake') = 1",
+      plan: ["SEARCH messages USING INDEX messages_thread (thread_id=?)"] }])).toHaveLength(1);
+  });
+
   it("reads the first page's cold chat tails and sync change log off the main thread", () => {
     expect(firstPageReads(logged().filter((row): row is Statement | FsRead => ("sql" in row || "fs" in row) && row.t < servingAt + WINDOW_MS))).toEqual([]);
   });
 });
 
 describe("boot rows", () => {
-  it("settle to empty rows when a shutdown before paint skips the read", async () => {
+  it("marks receipts unread when a shutdown before paint skips the read", async () => {
     const { bootReads, skipBootReads } = await import("./boot-reads.ts");
     skipBootReads();
-    expect(await bootReads()).toEqual({ receipts: [], asks: [], peerCards: [], handed: [], reports: [], paneWakes: [], roomWakes: [] });
+    expect(await bootReads()).toEqual({ receipts: null, asks: [], peerCards: [], handed: [], reports: [], paneWakes: [], roomWakes: [] });
   });
 });

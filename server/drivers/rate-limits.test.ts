@@ -387,36 +387,34 @@ describe("usageLimitFromError", () => {
     ).toEqual({ resetsAt: 1_790_172_800_000 });
   });
 
-  it("matches the vocabulary providers actually send", () => {
+  it("ignores wording without a provider code", () => {
     for (const message of [
       "xAI HTTP 429: Too Many Requests",
       "rate limit exceeded, slow down",
       "You have exceeded your usage limit for this week",
       "monthly quota exhausted",
     ]) {
-      expect(usageLimitFromError(new Error(message), true)).toEqual({ resetsAt: null });
+      expect(usageLimitFromError(new Error(message), true)).toBeNull();
     }
   });
 
-  /** A bare throttle is the same sentence on a subscription CLI and on a
-   *  per-minute API key, and only one of them means "your plan is used up". */
   it("counts a bare throttle only for a driver that bills a subscription window", () => {
-    for (const message of ["xAI HTTP 429: Too Many Requests", "rate limit exceeded, slow down"]) {
-      expect(usageLimitFromError(new Error(message), false)).toBeNull();
-    }
-    expect(usageLimitFromError(new Error("monthly quota exhausted"), false)).toEqual({ resetsAt: null });
+    const throttle = Object.assign(new Error("please wait"), { code: 429 });
+    expect(usageLimitFromError(throttle, false)).toBeNull();
+    expect(usageLimitFromError(throttle, true)).toEqual({ resetsAt: null });
+    expect(usageLimitFromError({ data: { error: { code: "insufficient_quota" } } }, false)).toEqual({ resetsAt: null });
   });
 
   it("never classifies a JSON-RPC protocol error, whatever its payload says", () => {
+    const data = { error: { type: "rate_limit_exceeded" } };
     for (const code of [-32700, -32600, -32601, -32602, "-32602", " -32601 "]) {
-      expect(usageLimitFromError(Object.assign(new Error("rate limit exceeded"), { code }), true)).toBeNull();
+      expect(usageLimitFromError({ code, data }, true)).toBeNull();
     }
-    expect(usageLimitFromError(Object.assign(new Error("rate limit exceeded"), { code: -32603 }), true))
+    expect(usageLimitFromError({ code: -32603, data }, true))
       .toEqual({ resetsAt: null });
   });
 
-  /** "quota" on its own is as much an outage word as a limit word. */
-  it("wants a spent-ness word, not the bare noun", () => {
+  it("ignores hints about quota", () => {
     expect(usageLimitFromError(new Error("quota configuration is unavailable"), true)).toBeNull();
     expect(usageLimitFromError(Object.assign(new Error("Internal error"), {
       code: -32603,
@@ -424,8 +422,6 @@ describe("usageLimitFromError", () => {
     }), true)).toBeNull();
   });
 
-  /** A named type is the provider saying it outright, so it decides alone —
-   *  and it splits the same way the prose does. */
   it("prefers data.error.type over the prose, throttle types still gated", () => {
     const typed = (type: string) => Object.assign(new Error("Internal error"), { code: -32603, data: { error: { type } } });
     expect(usageLimitFromError(typed("quota_exceeded"), false)).toEqual({ resetsAt: null });
@@ -440,7 +436,7 @@ describe("usageLimitFromError", () => {
   it("reads retry-after seconds as a reset time", () => {
     const now = 1_790_000_000_000;
     expect(
-      usageLimitFromError(Object.assign(new Error("429 Too Many Requests"), { data: { retryAfter: 600 } }), true, now),
+      usageLimitFromError(Object.assign(new Error("429 Too Many Requests"), { code: 429, data: { retryAfter: 600 } }), true, now),
     ).toEqual({ resetsAt: now + 600_000 });
   });
 

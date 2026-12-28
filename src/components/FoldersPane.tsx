@@ -10,6 +10,7 @@ import { keepUnchanged } from "@/lib/keep-unchanged";
 import { fresh, Kept, keptPane, stale, type Answer } from "@/lib/kept";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { ServerError } from "@/lib/server-error-text";
+import type { KeptTab } from "@/lib/show-pane";
 import { useListMenuDismiss } from "@/lib/use-hold-menu";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useWhenHere } from "@/lib/use-when-back";
@@ -119,7 +120,7 @@ const NO_META: Meta = { pin: null, bin: 0 };
 // What each project's folders last listed: a reopened pane shows it while the folder is read again.
 const lastShown = new Kept<{ lists: Record<string, FolderListing>; meta: Meta }>();
 
-export const FoldersPane = keptPane(function FoldersPane({ botId, botName, project, maximized, active, kept, binSlot }: { botId: string; botName: string; project?: string | null; maximized?: boolean; active: boolean; kept?: boolean; binSlot: HTMLElement | null }) {
+export const FoldersPane = keptPane(function FoldersPane({ botId, botName, project, maximized, active, kept, binSlot }: { botId: string; botName: string; project?: string | null; maximized?: boolean; active: boolean; kept?: KeptTab; binSlot: HTMLElement | null }) {
   const { t } = useI18n();
   const phone = useIsPhone();
   const place = `${botId}\0${project ?? ""}`;
@@ -416,7 +417,7 @@ export const FoldersPane = keptPane(function FoldersPane({ botId, botName, proje
     <section
       className="verify-watch-frame folders-pane"
       data-phone={phone || undefined}
-      data-kept={kept}
+      data-kept={kept} inert={kept ? true : undefined}
       data-maximized={maximized || undefined}
       aria-busy={[folder, ...opened].some((path) => lists[path] && !lists[path].confirmed) || undefined}
       onKeyDown={onKeys}

@@ -10,6 +10,7 @@ import { z } from "zod";
 
 import { readCodexModelCatalog } from "./drivers/codex-catalog.ts";
 import { ensureMemorySyncDevice, loadMemorySyncLedger, pinMemoryJobOwner, saveMemorySyncLedger, tidiesHere, type MemorySyncLedger } from "./memory-sync.ts";
+import { wholePicture } from "./picture-sync.ts";
 import {
   applySyncOperations,
   bindSyncId,
@@ -50,11 +51,14 @@ import {
   syncOperationsSignature,
   syncOperationsStatus,
   syncValueHash,
+  syncedInFolder,
   writeSyncAvatarAsset,
   writeSyncOperation,
   type ProfileSyncOperation,
 } from "./profile-sync.ts";
 
+// The test setup imports the atomic writer before these simulated disk failures.
+vi.hoisted(() => vi.resetModules());
 vi.mock("node:fs", async (original) => ({ ...await original<typeof import("node:fs")>() }));
 vi.mock("node:fs/promises", async (original) => ({ ...await original<typeof import("node:fs/promises")>() }));
 
@@ -442,6 +446,68 @@ describe("profile sync operations", () => {
     expect(await moved).toBeNull();
   });
 
+  it("never treats a busy change directory as an empty workspace", async () => {
+    const root = mkdtempSync(join(tmpdir(), "orbit-profile-sync-busy-"));
+    roots.push(root);
+    writeFileSync(join(root, "changes"), "");
+    expect.soft(await readSyncOperationsFor(root, () => "work")).toBeNull();
+    expect.soft(readSyncOperations(root).invalidFiles).not.toEqual([]);
+    const synced = { "bot:bot-1:pinned": syncValueHash(true) };
+    expect(syncedInFolder(synced, root)).toEqual(synced);
+  });
+
+  it("does not replace a workspace when its record cannot be read", () => {
+    const root = mkdtempSync(join(tmpdir(), "orbit-profile-sync-busy-"));
+    roots.push(root);
+    loadOrCreateSyncWorkspace(root, "first");
+    const busy = vi.spyOn(fs, "readFileSync").mockImplementationOnce(() => { throw Object.assign(new Error("busy"), { code: "EBUSY" }); });
+    try {
+      expect(() => loadOrCreateSyncWorkspace(root, "second")).toThrow("busy");
+    } finally {
+      busy.mockRestore();
+    }
+    expect(loadOrCreateSyncWorkspace(root, "second")).toBe("first");
+  });
+
+  it("never acknowledges a pending unpin against a log missing the pin", async () => {
+    const root = mkdtempSync(join(tmpdir(), "orbit-profile-sync-busy-"));
+    roots.push(root);
+    writeSyncOperation(root, operation({ changes: { name: "Tutor", pinned: false } }));
+    const pin = writeSyncOperation(root, operation({ operationId: "pin", sequence: 2, changes: { pinned: true } }));
+    writeSyncOperation(root, operation({ operationId: "color", sequence: 3, changes: { color: "red" } }));
+    const local = { entity: "bot" as const, entityId: "bot-1", changes: { pinned: false } };
+    const synced = {};
+    markSynced(synced, { ...local, changes: { pinned: true } });
+    const read = fsp.readFile;
+    const busy = vi.spyOn(fsp, "readFile").mockImplementation((path, options) => {
+      if (path === pin) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      return read(path, options);
+    });
+    try {
+      const remote = await readSyncOperationsFor(root, () => "work");
+      if (remote) {
+        const state = applySyncOperations(emptyProfileSyncState(), remote.operations);
+        markImported(synced, "bot", local.entityId, state.bots[local.entityId]!, {}, local.changes);
+      }
+    } finally {
+      busy.mockRestore();
+    }
+    const full = await readSyncOperationsFor(root, () => "work");
+    const state = applySyncOperations(emptyProfileSyncState(), full!.operations);
+    const plan = planProfileImport({ state, deviceId: "b", workspaceId: "w", synced, botMap: { b: local.entityId },
+      local: [{ id: "b", name: "Tutor", changes: { name: "Tutor", ...local.changes } }], localOrder: {} });
+    expect(plan.bots[0]!.apply).not.toHaveProperty("pinned");
+    expect(unsyncedChanges(synced, [local])).toEqual([local]);
+  });
+
+  it("keeps a pending edit when an older value agrees during an incomplete listing", () => {
+    const synced = {};
+    const local = { entity: "bot" as const, entityId: "tutor", changes: { pinned: false } };
+    markSynced(synced, { ...local, changes: { pinned: true } });
+    markImported(synced, "bot", "tutor", { pinned: false, color: "red" }, { color: "red" }, { pinned: false, color: "red" });
+    expect(unsyncedChanges(synced, [local])).toEqual([local]);
+  });
+
   it("detects an arriving auto notes record without another bot edit", () => {
     const root = mkdtempSync(join(tmpdir(), "orbit-profile-sync-notes-arrival-"));
     roots.push(root);
@@ -537,6 +603,38 @@ describe("profile sync operations", () => {
 });
 
 describe("sync avatar assets", () => {
+  it("leaves no partial picture after a full disk interrupts the write", () => {
+    const root = mkdtempSync(join(tmpdir(), "orbit-profile-sync-avatar-full-"));
+    roots.push(root);
+    const bytes = Buffer.from("a complete picture");
+    const write = fs.writeFileSync;
+    const full = vi.spyOn(fs, "writeFileSync").mockImplementation((file, data, options) => {
+      write(file, Buffer.from(data as Uint8Array).subarray(0, 8), options);
+      throw Object.assign(new Error("full"), { code: "ENOSPC" });
+    });
+    try {
+      expect(() => writeSyncAvatarAsset(root, bytes, "png")).toThrow("full");
+    } finally {
+      full.mockRestore();
+    }
+    expect(readdirSync(join(root, "assets"))).toEqual([]);
+    expect(readSyncAvatarAsset(root, writeSyncAvatarAsset(root, bytes, "png"))?.bytes).toEqual(bytes);
+  });
+
+  it("rejects a fragment and takes the repaired picture without another edit", () => {
+    const root = mkdtempSync(join(tmpdir(), "orbit-profile-sync-avatar-piece-"));
+    roots.push(root);
+    const bytes = Buffer.from("a complete picture");
+    const name = writeSyncAvatarAsset(root, bytes, "png");
+    writeFileSync(join(root, name), bytes.subarray(0, 8));
+    const seen = { signature: "log", invalid: false, missingAssets: [name] };
+    expect.soft(readSyncAvatarAsset(root, name)).toBeNull();
+    expect.soft(profileImportDue(seen, "log", root)).toBe(false);
+    expect(writeSyncAvatarAsset(root, bytes, "png")).toBe(name);
+    expect(profileImportDue(seen, "log", root)).toBe(true);
+    expect(readSyncAvatarAsset(root, name)?.bytes).toEqual(bytes);
+  });
+
   it("round trips avatar bytes through save and import", () => {
     const root = mkdtempSync(join(tmpdir(), "orbit-profile-sync-avatar-"));
     roots.push(root);
@@ -603,7 +701,37 @@ describe("sync avatar assets", () => {
     expect(syncAvatarMatches(root, "assets/missing.png", bytes)).toBe(false);
   });
 
-  it("restores a lost picture from the asset this PC last synced, never over a file", () => {
+  it("distinguishes a broken attachment from a local edit after the old shared copy disappears", () => {
+    const root = mkdtempSync(join(tmpdir(), "orbit-profile-sync-avatar-"));
+    roots.push(root);
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+    const synced = { "bot:bot-1:avatarAsset": syncValueHash("assets/gone.png") };
+    writeFileSync(join(root, "photo.png"), png.subarray(0, 8));
+    expect(restoreSyncedAvatar(root, synced, "bot-1", root, "photo.png", wholePicture)).toBe("fragment");
+    writeFileSync(join(root, "photo.png"), png);
+    expect(restoreSyncedAvatar(root, synced, "bot-1", root, "photo.png", wholePicture)).toBe(false);
+  });
+
+  it.each(["missing", "full"])("holds an old partial attachment while its repair is blocked (%s)", (issue) => {
+    const root = mkdtempSync(join(tmpdir(), "orbit-profile-sync-avatar-"));
+    roots.push(root);
+    const bytes = Buffer.from("a complete picture");
+    const asset = writeSyncAvatarAsset(root, bytes, "png");
+    const synced = { "bot:bot-1:avatarAsset": syncValueHash(asset) };
+    writeFileSync(join(root, "photo.png"), bytes.subarray(0, 4));
+    if (issue === "missing") unlinkSync(join(root, asset));
+    const full = vi.spyOn(fs, "writeFileSync").mockImplementationOnce(() => { throw Object.assign(new Error("full"), { code: "ENOSPC" }); });
+    try {
+      expect(restoreSyncedAvatar(root, synced, "bot-1", root, "photo.png")).toBe("unavailable");
+    } finally {
+      full.mockRestore();
+    }
+    writeSyncAvatarAsset(root, bytes, "png");
+    expect(restoreSyncedAvatar(root, synced, "bot-1", root, "photo.png")).toBe(true);
+    expect(readFileSync(join(root, "photo.png"))).toEqual(bytes);
+  });
+
+  it("restores missing or partial copies of the last synced picture, leaving other files alone", () => {
     const root = mkdtempSync(join(tmpdir(), "orbit-profile-sync-avatar-restore-"));
     roots.push(root);
     const attachments = join(root, "attachments");
@@ -611,11 +739,25 @@ describe("sync avatar assets", () => {
     const asset = writeSyncAvatarAsset(root, bytes, "png");
     writeSyncAvatarAsset(root, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x08]), "png");
     const synced = { "bot:bot-1:avatarAsset": syncValueHash(asset) };
+    const write = fs.writeFileSync;
+    const full = vi.spyOn(fs, "writeFileSync").mockImplementationOnce((file, data, options) => {
+      write(file, Buffer.from(data as Uint8Array).subarray(0, 2), options);
+      throw Object.assign(new Error("full"), { code: "ENOSPC" });
+    });
+    try {
+      expect(restoreSyncedAvatar(root, synced, "bot-1", attachments, "lost.png")).toBe(false);
+    } finally {
+      full.mockRestore();
+    }
+    expect(readdirSync(attachments)).toEqual([]);
     expect(restoreSyncedAvatar(root, {}, "bot-1", attachments, "lost.png")).toBe(false);
     expect(restoreSyncedAvatar(root, synced, "bot-1", attachments, "lost.jpg")).toBe(false);
     expect(restoreSyncedAvatar(root, synced, "bot-1", attachments, "../lost.png")).toBe(false);
     expect(restoreSyncedAvatar(root, synced, "bot-1", attachments, "lost.png")).toBe(true);
     expect(readFileSync(join(attachments, "lost.png")).equals(bytes)).toBe(true);
+    writeFileSync(join(attachments, "lost.png"), bytes.subarray(0, 2));
+    expect(restoreSyncedAvatar(root, synced, "bot-1", attachments, "lost.png")).toBe(true);
+    expect(readFileSync(join(attachments, "lost.png"))).toEqual(bytes);
     writeFileSync(join(attachments, "kept.png"), "kept");
     expect(restoreSyncedAvatar(root, synced, "bot-1", attachments, "kept.png")).toBe(false);
     expect(readFileSync(join(attachments, "kept.png"), "utf8")).toBe("kept");
@@ -862,6 +1004,112 @@ describe("automatic bot sync", () => {
     expect(b.bots.get("tutor")!.changes.description).toBe("new unsaved");
     expect(publish(b)).toMatchObject([{ entityId: "g-a-tutor", changes: { description: "new unsaved" } }]);
     expect(importInto(a).bots[0]!.apply).toEqual({ description: "new unsaved" });
+  });
+
+  it("keeps the later model, AI and effort together when only the model changed there", () => {
+    const a = device("a");
+    const b = device("b");
+    const pick = { instanceId: "one", model: "x", modelMode: "pinned", effort: "high", modelPickId: "0".repeat(32) };
+    a.bots.set("tutor", { name: "Tutor", changes: { name: "Tutor", ...pick } });
+    publish(a);
+    importInto(b);
+    Object.assign(a.bots.get("tutor")!.changes, { instanceId: "two", model: "y", effort: null, modelPickId: "a".repeat(32) });
+    const later = { ...pick, model: "z", modelPickId: "b".repeat(32) };
+    Object.assign(b.bots.get("b-bot-1")!.changes, later);
+    publish(a);
+    publish(b);
+    importInto(a);
+    importInto(b);
+    expect(planFor(a).state.bots["g-a-tutor"]).toMatchObject(later);
+    expect(a.bots.get("tutor")!.changes).toMatchObject(later);
+    expect(b.bots.get("b-bot-1")!.changes).toMatchObject(later);
+    expect([...publish(a), ...publish(b)]).toEqual([]);
+  });
+
+  it.each([{ model: "z" }, { effort: "medium" }])("completes a later 1.0.357 pick from its own checkpoint (%j)", (change) => {
+    const initial = { instanceId: "one", model: "x", effort: "high", modelMode: "pinned" };
+    const seed = operation({ changes: initial });
+    const first = operation({ operationId: "first", deviceId: "a", recordedAt: seed.recordedAt + 1, baseCheckpoint: seed.operationId,
+      changes: { instanceId: "two", model: "y", effort: "low", modelMode: "automatic", modelPickId: "a".repeat(32) } });
+    const last = operation({ operationId: "last", deviceId: "b", recordedAt: seed.recordedAt + 2, baseCheckpoint: seed.operationId,
+      changes: { ...change, modelPickId: "b".repeat(32) } });
+    const state = applySyncOperations(emptyProfileSyncState(), [last, first, seed]);
+    expect(state.bots["bot-1"]).toMatchObject({ ...initial, ...change, modelPickId: "b".repeat(32) });
+  });
+
+  it("follows a color edit's checkpoint when an earlier model was still in transit", () => {
+    const seed = operation({ changes: { instanceId: "one", model: "x", effort: "high" } });
+    const first = operation({ operationId: "first", deviceId: "a", recordedAt: seed.recordedAt + 1, baseCheckpoint: seed.operationId,
+      changes: { instanceId: "two", model: "y", effort: "low", modelMode: null, modelPickId: "a".repeat(32) } });
+    const color = operation({ operationId: "color", deviceId: "c", recordedAt: seed.recordedAt + 2, baseCheckpoint: seed.operationId, changes: { color: "red" } });
+    const last = operation({ operationId: "last", deviceId: "b", recordedAt: seed.recordedAt + 3, baseCheckpoint: color.operationId,
+      changes: { effort: "medium", modelPickId: "b".repeat(32) } });
+    const state = applySyncOperations(emptyProfileSyncState(), [last, first, color, seed]);
+    expect(state.bots["bot-1"]).toMatchObject({ instanceId: "one", model: "x", effort: "medium", color: "red" });
+  });
+
+  it("orders simultaneous publication stamps by the time of the two picks", () => {
+    const first = operation({ operationId: "first", deviceId: "b", changes: { instanceId: "two", model: "y", modelPickId: "01999000000170008000000000000000" } });
+    const last = operation({ operationId: "last", deviceId: "a", changes: { instanceId: "one", model: "z", modelPickId: "01999000000270008000000000000000" } });
+    const state = applySyncOperations(emptyProfileSyncState(), [last, first]);
+    expect(state.bots["bot-1"]).toMatchObject({ instanceId: "one", model: "z" });
+  });
+
+  it("keeps an unpublished pick whole when a different AI arrives first", () => {
+    const a = device("a");
+    const b = device("b");
+    const pick = { instanceId: "one", model: "x", modelMode: "pinned", effort: null, modelPickId: "0".repeat(32) };
+    a.bots.set("tutor", { name: "Tutor", changes: { name: "Tutor", ...pick } });
+    publish(a);
+    importInto(b);
+    Object.assign(a.bots.get("tutor")!.changes, { instanceId: "two", model: "y", effort: "low", modelPickId: "a".repeat(32) });
+    publish(a);
+    Object.assign(b.bots.get("b-bot-1")!.changes, { model: "z", modelPickId: "b".repeat(32) });
+    expect(importInto(b).bots[0]!.apply).toEqual({});
+    expect(publish(b)[0]!.changes).toMatchObject({ instanceId: "one", model: "z", effort: null });
+  });
+
+  it("keeps the picture with its crop when one PC changes only the crop", () => {
+    const a = device("a");
+    const b = device("b");
+    a.bots.set("tutor", { name: "Tutor", changes: { name: "Tutor", avatarAsset: "assets/first.png", avatarCrop: "square" } });
+    publish(a);
+    importInto(b);
+    a.bots.get("tutor")!.changes.avatarAsset = "assets/second.png";
+    b.bots.get("b-bot-1")!.changes.avatarCrop = "circle";
+    publish(a);
+    expect(importInto(b).bots[0]!.apply).toEqual({});
+    expect(publish(b)[0]!.changes).toEqual({ avatarAsset: "assets/first.png", avatarCrop: "circle" });
+  });
+
+  it("takes a newer picture when the old attachment and its shared copy are gone", () => {
+    const a = device("a");
+    const b = device("b");
+    const picture = { avatarAsset: "assets/new.png", avatarCrop: "circle" };
+    a.bots.set("tutor", { name: "Tutor", changes: { name: "Tutor", avatarAsset: "assets/old.png", avatarCrop: "square" } });
+    publish(a);
+    importInto(b);
+    Object.assign(a.bots.get("tutor")!.changes, picture);
+    publish(a);
+    b.bots.get("b-bot-1")!.changes = { name: "Tutor" };
+    expect(importInto(b).bots[0]!.apply).toEqual(picture);
+    expect(publish(b)).toEqual([]);
+  });
+
+  it("leaves the local pick alone without echoing it when this PC lacks the AI", () => {
+    const current = { instanceId: "one", model: "x" };
+    const local = { ...current, modelPickId: "a".repeat(32) };
+    const remote = { instanceId: "two", model: "y", modelPickId: "b".repeat(32) };
+    const synced = {};
+    expect(syncedModelPatch({ modelSelection: current, modelPickId: local.modelPickId }, remote, () => false, () => undefined)).toEqual({});
+    markImported(synced, "bot", "tutor", remote, remote, local);
+    expect(unsyncedChanges(synced, [{ entity: "bot", entityId: "tutor", changes: local }])).toEqual([]);
+  });
+
+  it("keeps the rest of an invalid pick local with its refused field", () => {
+    const synced = { "bot:tutor:name": syncValueHash("Tutor") };
+    const changes = { name: "Coach", instanceId: "two", model: "x".repeat(161), modelPickId: "b".repeat(32) };
+    expect(publishableSyncChanges(synced, { entity: "bot", entityId: "tutor", changes }).changes).toEqual({ name: "Coach" });
   });
 
   it("merges a partial pick against the shared model and accepts older PCs' model changes", () => {

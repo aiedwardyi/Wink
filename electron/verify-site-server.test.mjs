@@ -144,6 +144,21 @@ it("proxies only pinned loopback GET/HEAD without credentials, foreign redirects
   } finally { upstream.closeAllConnections(); await new Promise(resolve => upstream.close(resolve)); }
 });
 
+it("hands on the page's own words when the local app refuses, and only empties what the check blocked", async () => {
+  const words = '{"ok":false,"why":"주인 폰에서만 할 수 있어요"}';
+  const upstream = createServer((req, res) => req.url === "/foreign" ? res.writeHead(302, { location: "http://192.168.1.2:3000/" }).end("moved") : res.writeHead(Number(req.url.slice(1)), { "content-type": "text/html; charset=utf-8" }).end(words));
+  await new Promise(resolve => upstream.listen(0, "127.0.0.1", resolve));
+  try {
+    const root = `http://127.0.0.1:${upstream.address().port}/403`, entry = "index.html";
+    server = await startSiteServer({ root, entry, revision: await siteRevision({ root, entry }) });
+    for (const status of [401, 403, 404, 500]) {
+      const reply = await get(`/${status}`);
+      expect([reply.status, reply.body, reply.headers["x-orbit-verify-blocked"]]).toEqual([status, words, undefined]);
+    }
+    expect(await get("/foreign")).toMatchObject({ status: 403, body: "", headers: { "x-orbit-verify-blocked": "1" } });
+  } finally { upstream.closeAllConnections(); await new Promise(resolve => upstream.close(resolve)); }
+});
+
 it("bounds stalled loopback responses and closes active sockets", async () => {
   const upstream = createServer((_req, res) => { res.writeHead(200, { "content-type": "text/event-stream" }); res.write("data: pending\n\n"); });
   await new Promise(resolve => upstream.listen(0, "127.0.0.1", resolve));

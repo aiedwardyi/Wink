@@ -12,8 +12,10 @@ import { removeTestData, testHome } from "../testing/test-home.ts";
 import type { LiveIngestResult } from "../thread-sync-v2-store.ts";
 import { createLiveSyncAuth, createLiveSyncPeerClient } from "./auth.ts";
 import { createLiveSyncFeed, type LiveSyncFeed, type LiveSyncPacketSource } from "./feed.ts";
+import { createPeerPreviewSnapshot } from "./preview-snapshot.ts";
 import { liveSyncIdSchema, type LiveSyncPacket } from "./protocol.ts";
 import { createLiveSyncReceiver, type LiveSyncReceiver, type LiveSyncReceiverOptions } from "./receiver.ts";
+import { createRuntimeText } from "./runtime-text.ts";
 import { createLiveSyncWire, type LiveSyncStore, type LiveSyncWire, type PeerPreviewBroadcast } from "./wire.ts";
 
 const WRITER_A = "1a000000-0000-4000-8000-000000000000";
@@ -260,6 +262,53 @@ describe("live chat sync text after a short disconnect", () => {
 });
 
 describe("live chat sync on a PC no other PC listens to", () => {
+  it.each(["new feed", "newly shared chat"])("never starts a preview in the middle on a %s", async (change) => {
+    let shared = change === "new feed";
+    const first = await feedToReceiver({ isThreadEligible: () => shared });
+    const next = shared ? await feedToReceiver() : first;
+    let feed = first.feed;
+    const runtime = createRuntimeText(() => feed);
+    const readers = [...new Set([first, next])].map((pc) => pc.receiver());
+    for (const reader of readers) reader.start();
+    await vi.waitFor(() => expect(readers.every((reader) => reader.state() === "connected")).toBe(true));
+    runtime(delta("Do not "));
+    shared = true;
+    feed = next.feed;
+    runtime(delta("publish the draft.\n"));
+    runtime(textDone);
+    runtime(delta("A new block.\n"));
+    runtime(turnDone);
+    await vi.waitFor(() => expect(shown(next.frames)).toContain("A new block.\n"));
+    expect(shown(next.frames).some((text) => text.startsWith("publish"))).toBe(false);
+  });
+
+  it.each(["offline", "alone"])("withholds a block begun %s from its first listener, then sends the next block", async (start) => {
+    const { feed, receiver } = await feedToReceiver();
+    const publish = vi.spyOn(feed, "publishDelta");
+    let online = start === "alone";
+    const runtime = createRuntimeText(() => online ? feed : null);
+    runtime(delta("Do not "));
+    online = true;
+    const b = receiver();
+    b.start();
+    await vi.waitFor(() => expect(b.state()).toBe("connected"));
+    runtime(delta("publish the draft.\n"));
+    runtime(textDone);
+    runtime(delta("Next block.\n"));
+    expect(publish.mock.calls.map(([line]) => line.text)).toEqual(["Next block.\n"]);
+  });
+
+  it("never replays an older PC's tail as the beginning of the answer", () => {
+    const snapshot = createPeerPreviewSnapshot();
+    const line = { source: "pc-a", threadId: THREAD, turnId: "turn-1", itemId: "text", offset: 7, text: "publish", replace: true };
+    const frame = snapshot.note({ kind: "peer.preview", threadId: THREAD, delta: line });
+    expect(snapshot.frames()).toEqual([]);
+    expect("delta" in frame && frame.delta.replace).toBeFalsy();
+    snapshot.note({ kind: "peer.preview", threadId: THREAD, delta: { ...line, text: "Do not ", offset: 0 } });
+    snapshot.note({ kind: "peer.preview", threadId: THREAD, delta: line });
+    expect(snapshot.frames()).toMatchObject([{ delta: { offset: 0, text: "Do not publish" } }]);
+  });
+
   it("checks no turn or item id per token, alone or while the other PC is away", async () => {
     const parse = vi.spyOn(liveSyncIdSchema, "safeParse");
     const alone = createLiveSyncWire({

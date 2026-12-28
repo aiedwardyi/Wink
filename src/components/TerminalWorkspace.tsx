@@ -19,7 +19,7 @@ import { useIsPhone } from "@/lib/use-phone-swipe";
 import { Presence } from "@/lib/use-presence";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ErrorDetails } from "./ErrorDetails";
-import { WorkerChip, WorkerMark } from "./WorkerRows";
+import { WorkerChip, WorkerMark, WorkerRefusal } from "./WorkerRows";
 import "@xterm/xterm/css/xterm.css";
 import { trackFeatureOnce } from "@/lib/usage-stats";
 import { noteTerminalFetching, noteTerminalShown, type TerminalStart } from "@/lib/cold-open-timing";
@@ -851,7 +851,8 @@ export function TerminalWorkspace({
       void watch(null).catch(() => {});
     };
   }, [webBridge, visible, pane]);
-  const watched = pane === null ? null : parseWorkerLabel(panes.find((item) => item.id === pane)?.label).nick ?? pane.slice(0, 8);
+  const selectedPane = panes.find((item) => item.id === pane);
+  const watched = pane === null ? null : parseWorkerLabel(selectedPane?.label).nick ?? pane.slice(0, 8);
   const hotkeyOf = (sessionId: string | null) => {
     if (sessionId === null) return undefined;
     const index = paneOrder.indexOf(sessionId);
@@ -903,6 +904,7 @@ export function TerminalWorkspace({
         {/* A docked terminal hides without the close broadcast, which would also shut the Workers pane taking its spot. */}
         <WorkerChip key={String(visible)} name={bot.name} {...chip} onOpenTerminalPane={selectPane} onOpenTerminal={() => selectPane(null)} hotkeyOf={hotkeyOf} className={`h-7.5 rounded-md [&_.text-ink-secondary]:text-inherit ${HEADER_CONTROL}`} />
       </header>
+      <WorkerRefusal activity={selectedPane?.workerActivity} />
       {showProjectBanner && (
         <div role="status" className="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1 border-b border-hairline bg-inset px-5 py-1.5 text-[12px] text-ink">
           <span className="min-w-0 flex-1" title={launchProject ?? undefined}>

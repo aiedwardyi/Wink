@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { chunk, decodeChunks, REPLAY_LIMIT } from "../electron/verify-replay.mjs";
 import { createReplay, listReplays, pruneReplays } from "./verify-replay.ts";
@@ -113,6 +113,19 @@ it("writes with no disk work before save and prunes per card, age and total byte
   await mkdir(join(root, "thread-2"));
   await writeFile(join(root, "thread-2", "run-999999.lvr"), Buffer.alloc(100));
   expect([...(await pruneReplays(root, now, 50)).values()].flat()).toEqual([]);
+});
+
+it("keeps the replay just saved when the PC jumps forward a week", async () => {
+  const root = await mkdtemp(join(tmpdir(), "replay-clock-"));
+  const replay = createReplay(head);
+  replay.finish(end);
+  await replay.save(root, "thread-1", "card-1");
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 8 * 86400_000);
+  try {
+    expect((await pruneReplays(root)).get("thread-1/card-1")).toEqual([head.runId]);
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 it("lists only the replays this PC can still play", async () => {

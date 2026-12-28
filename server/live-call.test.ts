@@ -918,6 +918,12 @@ describe("brief caps", () => {
     expect(chatTail([{ role: "user", day, text: `${day}Can you help me plan the bookstore event?` }], "Ed")).toBe(`${day}Ed: Can you help me plan the bookstore event?`);
   });
 
+  it("keeps the person's correction at the end of the last line", () => {
+    const tail = chatTail([{ role: "user", text: `Use teal. ${"word ".repeat(4_000)}Use amber instead.` }], "Ed");
+    expect(tail.startsWith("Ed: ")).toBe(true);
+    expect(tail.endsWith("Use amber instead.")).toBe(true);
+  });
+
   it("T3 one reply longer than the budget is clipped, not dropped", () => {
     const tail = chatTail([{ role: "user", text: "what did you do" }, { role: "assistant", text: `Fixed the login bug. ${"word ".repeat(4_000)}` }], "Ed");
     expect(tail.startsWith("You: Fixed the login bug. word")).toBe(true);
@@ -1280,6 +1286,17 @@ describe("a call that ends while the bot works", () => {
     const rows = h.store.activePath(h.bot.threadId).filter((row) => row.text === text);
     expect(rows.filter((row) => !row.call!.notice).map((row) => row.call!.id)).toEqual(other === "sent" ? [second] : []);
     expect(rows).toHaveLength(when === "first" ? 2 : 1);
+  });
+
+  it("saves the correction at the end of an oversized spoken request", async () => {
+    const h = harness({ key: KEY });
+    const callId = (await h.post("token")).data.callId as string;
+    const text = "Use teal. " + "한글🌙".repeat(1_100) + "Use amber instead.";
+    await h.post("lines", { callId, lines: [{ id: "a1", who: "user", text }] });
+    const saved = h.store.activePath(h.bot.threadId).find((row) => row.call?.line === "a1")!.text!;
+    expect(saved.length).toBeLessThanOrEqual(4_000);
+    expect(saved.endsWith("Use amber instead.")).toBe(true);
+    expect(Buffer.from(saved).toString()).toBe(saved);
   });
 
   it("keeps the last words of a call the person hung up, though they say the same in the next", async () => {

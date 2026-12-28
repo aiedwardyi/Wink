@@ -4,11 +4,14 @@ import { join } from "node:path";
 import type { AccountContext } from "./account-policy.ts";
 import type { AccountService } from "./accounts.ts";
 import { CODEX_PANE_ENV, codexConfigArg, legacyCodexPaneVar } from "../electron/codex-pane-env.mjs";
+import { CARD_NEXT } from "../electron/worker-selector.mjs";
 import type { InstanceConfigMap } from "./contracts.ts";
 
 const STATE_CHECK = "Your last step may not have finished. Check the real state first (git status, git log, remote branch, test output) and skip anything already done. Never redo a push, merge or release unless you confirm it did not happen; if unsure, report BLOCKED with what you found.";
 const RESUME_CHECK = `Wink restarted and resumed this conversation. ${STATE_CHECK}`;
-export const RESUME_NUDGE = `${RESUME_CHECK} Then continue the card.`;
+const CONTINUE = "Then continue the card.";
+export const RESUME_NUDGE = `${RESUME_CHECK} ${CONTINUE}`;
+const NO_CARD = `You have no card yet: only read, change nothing. ${CARD_NEXT}`;
 
 function blockedNudge(question: string) {
   const asked = question.replace(/\s+/g, " ").trim();
@@ -19,8 +22,9 @@ function askedNudge(text: string) {
   return `Wink closed this terminal after your report and opened this conversation again. New message: ${text}`;
 }
 
-function movedNudge(label: string, card?: string) {
-  return `${card ? `${card} ` : ""}Continuing with the ${label} account. ${card ? "The earlier conversation did not carry over, so read the card's progress file first. " : ""}${STATE_CHECK} Then continue the card.`;
+function movedNudge(label: string, waits: boolean, card?: string) {
+  const lost = `The earlier conversation did not carry over${waits ? "" : ", so read the card's progress file first"}. `;
+  return `${card ? `${card} ` : ""}Continuing with the ${label} account. ${card ? lost : ""}${STATE_CHECK} ${waits ? NO_CARD : CONTINUE}`;
 }
 
 export interface WorkerResume {
@@ -139,11 +143,12 @@ export function resumeArgs(resume: WorkerResume) {
     if (!panePolicy) args.push(...CODEX_PANE_ENV.flatMap((setting) => ["-c", setting]));
     if (!args.includes("--no-daemon")) args.push("--no-daemon");
   }
+  const waits = prompt?.includes(CARD_NEXT) === true;
   if (resume.fresh) {
     if (!prompt) throw new Error("A worker without a card cannot start again");
-    return [...args, ...(promptFlag ? [promptFlag] : []), movedNudge(resume.moved ?? resume.engine, prompt)];
+    return [...args, ...(promptFlag ? [promptFlag] : []), movedNudge(resume.moved ?? resume.engine, waits, prompt)];
   }
   const copy = resume.forkOf ? ["-r", resume.forkOf, "--fork-session", "--session-id", resume.nativeId] : ["-r", resume.nativeId];
   return [...(resume.engine === "codex" ? ["resume", resume.nativeId, ...args] : [...args, ...copy]),
-    resume.moved ? movedNudge(resume.moved) : resume.asked ? askedNudge(resume.asked) : resume.blocked ? blockedNudge(resume.blocked) : RESUME_NUDGE];
+    resume.moved ? movedNudge(resume.moved, waits) : resume.asked ? askedNudge(resume.asked) : resume.blocked ? blockedNudge(resume.blocked) : waits ? `${RESUME_CHECK} ${NO_CARD}` : RESUME_NUDGE];
 }

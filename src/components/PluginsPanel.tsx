@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Loader2, RefreshCw, Search, TriangleAlert, X } from "lucide-react";
 import { api, useStoreDispatch } from "@/state/store";
 import { cn } from "@/lib/cn";
+import { useSavedField } from "@/lib/saved-field";
 import { t as translate, useI18n, type Translate } from "@/lib/i18n";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { TabScroll } from "./TabScroll";
@@ -215,7 +216,8 @@ export function PluginsPanel({ closing = false }: { closing?: boolean }) {
   );
   const [pendingUrls, setPendingUrls] = useState<Record<string, string>>({});
   const [aliasSlug, setAliasSlug] = useState<string | null>(null);
-  const [aliasDraft, setAliasDraft] = useState("");
+  const label = useSavedField(aliasSlug ? `connector:${aliasSlug}` : undefined);
+  const aliasDraft = label.draft ?? "";
   const [busySlug, setBusySlug] = useState<string | null>(null);
   const [disconnecting, setDisconnecting] = useState<{ slug: string; label: string; account: { id: string; alias?: string } } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -422,6 +424,7 @@ export function PluginsPanel({ closing = false }: { closing?: boolean }) {
   };
 
   const connect = async (slug: string, alias?: string) => {
+    const submitted = alias && label.receipt();
     statusGenerations.current.set(slug, (statusGenerations.current.get(slug) ?? 0) + 1);
     setBusySlug(slug);
     setError(null);
@@ -439,8 +442,7 @@ export function PluginsPanel({ closing = false }: { closing?: boolean }) {
           status: "INITIATED",
         },
       }));
-      setAliasSlug(null);
-      setAliasDraft("");
+      if (submitted) submitted(() => setAliasSlug((current) => current === slug ? null : current));
       startPolling(slug);
       await openConnectUrl(url);
     } catch (e) {
@@ -449,7 +451,6 @@ export function PluginsPanel({ closing = false }: { closing?: boolean }) {
         // Recover gracefully if an existing account was discovered after the
         // button rendered. Show the label field and refresh only this app.
         setAliasSlug(slug);
-        setAliasDraft("");
         setError("This app already has an account. Add a label such as work or personal to connect another.");
         void refreshStatus([slug]);
       } else {
@@ -642,7 +643,7 @@ export function PluginsPanel({ closing = false }: { closing?: boolean }) {
                           void openConnectUrl(pendingUrls[card.slug]).catch((e) => setError(e.message));
                         } else if (accounts.length) {
                           setAliasSlug((current) => current === card.slug ? null : card.slug);
-                          setAliasDraft("");
+                          if (aliasSlug === card.slug) label.change(null);
                         } else void connect(card.slug);
                       }}
                       className="flex min-w-[88px] items-center justify-center gap-1.5 rounded-full bg-raised px-3 py-2 text-[12.5px] text-ink hover:bg-raised-hover disabled:opacity-40"
@@ -706,10 +707,10 @@ export function PluginsPanel({ closing = false }: { closing?: boolean }) {
                         autoFocus
                         value={aliasDraft}
                         maxLength={64}
-                        onChange={(event) => setAliasDraft(event.target.value)}
+                        onChange={(event) => label.change(event.target.value)}
                         placeholder="Account label (work, personal…)"
                         aria-label={`Label for another ${card.label} account`}
-                        className="min-w-0 flex-1 rounded-lg bg-raised px-3 py-2 text-[12px] text-ink placeholder:text-ink-secondary focus:outline-none focus:ring-1 focus:ring-accent"
+                        className="min-w-0 flex-1 rounded-lg bg-raised px-3 py-2 text-[12px] text-ink placeholder:text-ink-secondary focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
                       />
                       <button
                         type="submit"

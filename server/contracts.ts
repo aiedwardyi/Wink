@@ -5,6 +5,7 @@
 // Stream. The shapes and names are kept so the two codebases stay mutually
 // readable.
 
+import type { SafetyEngine } from "../shared/chat-error.ts";
 import type { ModelDestinations } from "../shared/local-models.ts";
 import type { ToolDetail } from "../shared/tool-detail.ts";
 import type { TurnTrace, UsageObserver } from "./turn-timing.ts";
@@ -183,7 +184,7 @@ export type RuntimeEvent = RuntimeEventBase &
      * them. Per account, not per thread: the harness keeps the newest
      * report per instance. Only sent when the provider actually says how
      * full a window is, never derived from token counts. */
-    | { type: "account.rate-limits.updated"; windows: RateLimitWindow[]; observedAt?: string; singleWindow?: boolean }
+    | { type: "account.rate-limits.updated"; windows: RateLimitWindow[]; observedAt?: string; singleWindow?: boolean; planType?: string }
     // `setup: true` marks a failure the user fixes by installing or
     // configuring something, not by retrying — the UI offers setup instead.
     // `signIn` offers that card for an account or permission error when
@@ -195,7 +196,7 @@ export type RuntimeEvent = RuntimeEventBase &
     // `planSpent` marks a plan the provider itself reports as used up (Grok, Gemini and Muse only).
     // `accountRefused` marks a signed-in account its provider refuses; `message` is the provider's own line, shown as written (Gemini only).
     // `keyModelUnavailable` marks a model Google answered free-tier limit: 0 for on a Gemini API key.
-    | { type: "runtime.error"; message: string; setup?: boolean; signIn?: boolean; signedOut?: boolean; accountRefused?: boolean; paymentDue?: boolean; planSpent?: boolean; keyModelUnavailable?: string; folder?: string; usageLimit?: { resetsAt: number | null; model?: boolean }; loginKey?: string; effectiveModel?: string }
+    | { type: "runtime.error"; message: string; setup?: boolean; signIn?: boolean; signedOut?: boolean; accountRefused?: boolean; permissionDenied?: true; safetyRefusal?: SafetyEngine; paymentDue?: boolean; planSpent?: boolean; keyModelUnavailable?: string; folder?: string; usageLimit?: { resetsAt: number | null; model?: boolean; planModel?: boolean }; loginKey?: string; effectiveModel?: string }
   );
 
 /** One subscription usage window (a 5-hour session, a week) as the provider
@@ -226,14 +227,15 @@ export type RequestOutcome = "allowed-once" | "rejected" | "answered" | "unavail
 // the first turn (the agentcal per-turn-process model) with resumeCursor
 // carrying the provider-native continuation (e.g. a claude session id).
 export interface SendTurnInput {
+  ephemeral?: boolean;
   [voiceTurn]?: VoiceTurn;
   /** Check a claimed continuation again after the Codex handshake, before sending history. */
   canContinue?: () => boolean;
   expectedIdentity?: string;
   exactModel?: string;
-  onPromptSent?: () => void;
+  onPromptSent?: (prompt?: string) => void;
   /** The chat for a session that shortens itself, in parts; `prompt` is what the running turn measured. */
-  chatBack?: (prompt?: { first: number; last: number }) => string[];
+  chatBack?: (prompt?: { first: number; last: number }, reportedAt?: number) => string[];
   wakeChatBack?: SendTurnInput["chatBack"];
   /** Resting notes found while the turn runs; given() counts them as handed over and returns the way to take that back. */
   noteBack?: () => { text: string; given(): () => void } | undefined;
@@ -252,6 +254,8 @@ export interface SendTurnInput {
   /** The chat's line when the model refuses the text as too long, none when nobody looks for an answer.
    * `ran`: the turn already did something. `resumed`: an earlier session took the text. */
   tooLong?: (turn: { ran: boolean; resumed: boolean }) => string | undefined;
+  /** Kept in the portable text too, in case the terminal cannot take earlier items. */
+  nativeHistory?: { before: string; lines: readonly { role: "user" | "assistant"; text: string }[] };
   /** Prefix also carried in text for Codex app-servers without native injection. */
   nativeReplayPrefix?: string;
   /** A room turn: its native session ends with the turn. */
@@ -483,6 +487,7 @@ export interface ProviderSnapshot {
   /** How this instance is paid for, when the driver can tell: a reported
    * cost on a subscription is notional and the UI labels it as such. */
   billing?: "metered" | "subscription";
+  planType?: string;
 }
 
 // ── engine install descriptor ───────────────────────────────────────────
@@ -591,7 +596,8 @@ export interface ProviderInstance {
   /** Completes when a background catalog discovery started during create(). */
   readonly modelsReady?: Promise<void>;
   /** Refresh a live catalog without recreating the provider instance. */
-  readonly refreshModels?: () => Promise<void>;
+  refreshModels?: () => Promise<void>;
+  readonly subscriptionModels?: ReadonlySet<string>;
   /** Its server can change the model's window while Wink runs: asked before each turn is planned. */
   readonly refreshWindow?: () => Promise<void>;
   /** A turn found its server gone or back: hidden() and snapshot() already say so. */

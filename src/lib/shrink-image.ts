@@ -15,5 +15,5 @@ function shrinkImage(file: Blob, maxBytes: number, signal?: AbortSignal): Promis
   }).finally(() => worker.terminate());
 }
 
-export const shrunkPicture = (file: Blob & { name: string }, signal?: AbortSignal) =>
-  shrunkImagePath(file, (picture, maxBytes) => shrinkImage(picture, maxBytes, signal), (small) => uploadPicture(small, signal));
+export const shrunkPicture = (file: Blob & { name: string }, signal?: AbortSignal, id?: string) =>
+  shrunkImagePath(file, (picture, maxBytes) => shrinkImage(picture, maxBytes, signal), (small) => uploadPicture(small, signal, id));

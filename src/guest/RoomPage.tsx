@@ -1,16 +1,21 @@
 import { ArrowDown, Ellipsis, Moon, Sun } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type DragEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode } from "react";
 import { isVisitorId, type VisitorEnd, type VisitorState } from "../../shared/visitors";
 import { holdFollowForTouch, isBottomFollowScroll, scrollToFollowBottom } from "@/lib/bottom-follow";
 import { Composer, type ComposerHandle } from "./Composer";
+import { useDismiss } from "./dismiss";
 import { Door } from "./door";
 import { type Row, rowsOf } from "./feed";
 import { DayLine, Line, OutLine, Writing } from "./Line";
-import { Mark, WINK_SITE, WebLink } from "./parts";
+import { useGuestPane } from "./pane";
+import { Pages } from "./pages";
+import { Face, Mark, WebLink } from "./parts";
+import { RoomJoinLine } from "./RoomJoinLine";
 import { Room, type LinkState, type RoomView } from "./room";
 import { backToBox, type GuestLink, onTheme, pickTheme, readTheme, readWaiting, type Seat, unsentKeeper } from "./seat";
 import { PictureViewer, type Shown } from "./Viewer";
-import { say, waitWords } from "./words";
+import { useChatWave } from "./Wave";
+import { locale, say, waitWords, WINK_SITE } from "./words";
 
 type Seated = Seat & { key: string; me: { id: string; name: string } };
 
@@ -39,9 +44,11 @@ function useScreen() {
 }
 
 export function RoomPage({ link, seat, onEnd }: { link: GuestLink; seat: Seated; onEnd: (why: VisitorEnd, host: string) => void }) {
-  const [room] = useState(() => new Room(new Door(seat.key), seat.me.id, readWaiting(link), unsentKeeper(link)));
+  const [door] = useState(() => new Door(seat.key));
+  const [room] = useState(() => new Room(door, seat.me.id, readWaiting(link), unsentKeeper(link)));
   const view = useSyncExternalStore(room.hear, room.now);
   const [shown, setShown] = useState<Shown | null>(null);
+  const { button, pane, openPage } = useGuestPane(room, door, view.feed, setShown);
   const [dropping, setDropping] = useState(false);
   const composer = useRef<ComposerHandle>(null);
   const { state } = view.feed;
@@ -50,6 +57,7 @@ export function RoomPage({ link, seat, onEnd }: { link: GuestLink; seat: Seated;
   const me = state?.me ?? seat.me;
 
   useScreen();
+  useChatWave(Boolean(state?.working.length), view.out[view.out.length - 1]?.sendId);
   useEffect(() => room.start(), [room]);
   useEffect(() => backToBox(link, (words, names) => composer.current?.back(words, names)), [link]);
   useEffect(() => {
@@ -68,16 +76,19 @@ export function RoomPage({ link, seat, onEnd }: { link: GuestLink; seat: Seated;
   };
 
   return (
-    <div className="room" onDragOver={drag} onDragLeave={drag} onDrop={drag}>
-      <Header group={group} state={state} me={me} onLeave={() => room.leave()} />
-      <main>
-        <LinkLine link={view.link} host={host} />
-        <Log room={room} view={view} me={me} onShow={setShown} />
-        <Composer ref={composer} room={room} link={link} />
-      </main>
-      {dropping && <div className="drop">{say("drop")}</div>}
-      {shown && <PictureViewer shown={shown} room={room} onClose={() => setShown(null)} />}
-    </div>
+    <Pages.Provider value={openPage}>
+      <div className="room" onDragOver={drag} onDragLeave={drag} onDrop={drag}>
+        <Header group={group} state={state} me={me} pane={button} onLeave={() => room.leave()} />
+        <main>
+          <LinkLine link={view.link} host={host} />
+          <Log room={room} view={view} me={me} onShow={setShown} />
+          <Composer ref={composer} room={room} link={link} />
+        </main>
+        {dropping && <div className="drop">{say("drop")}</div>}
+      </div>
+      {pane}
+      {shown && !view.feed.deleted?.has(shown.file.id) && <PictureViewer shown={shown} room={room} onClose={() => setShown(null)} />}
+    </Pages.Provider>
   );
 }
 
@@ -87,7 +98,7 @@ function hereLine(state: VisitorState, me: { id: string; name: string }): string
   return [...people, `${me.name} (${say("you")})`, ...(bots ? [bots === 1 ? say("ai") : say("ais", { n: bots })] : [])].join(", ");
 }
 
-function Header({ group, state, me, onLeave }: { group: string; state: VisitorState | null; me: { id: string; name: string }; onLeave: () => Promise<boolean> }) {
+function Header({ group, state, me, onLeave, pane }: { group: string; state: VisitorState | null; me: { id: string; name: string }; onLeave: () => Promise<boolean>; pane: ReactNode }) {
   const theme = useSyncExternalStore(onTheme, readTheme);
   const next = theme === "dark" ? "light" : "dark";
   return (
@@ -101,6 +112,7 @@ function Header({ group, state, me, onLeave }: { group: string; state: VisitorSt
         {theme === "dark" ? <Sun size={19} aria-hidden /> : <Moon size={19} aria-hidden />}
       </button>
       <Menu onLeave={onLeave} />
+      {pane}
     </header>
   );
 }
@@ -109,17 +121,7 @@ function Menu({ onLeave }: { onLeave: () => Promise<boolean> }) {
   const [open, setOpen] = useState(false);
   const [asking, setAsking] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const away = (event: PointerEvent) => box.current?.contains(event.target as Node) || setOpen(false);
-    const key = (event: KeyboardEvent) => event.key === "Escape" && setOpen(false);
-    document.addEventListener("pointerdown", away);
-    document.addEventListener("keydown", key);
-    return () => {
-      document.removeEventListener("pointerdown", away);
-      document.removeEventListener("keydown", key);
-    };
-  }, [open]);
+  useDismiss(open, (at) => box.current?.contains(at), () => setOpen(false));
   return (
     <div className="menu-host" ref={box}>
       <button type="button" className="icon" aria-label={say("menu")} title={say("menu")} aria-expanded={open} onClick={() => setOpen(!open)}><Ellipsis size={20} aria-hidden /></button>
@@ -228,6 +230,7 @@ function Log({ room, view, me, onShow }: { room: Room; view: RoomView; me: { id:
   };
 
   const draw = (row: Row) => row.kind === "day" ? <DayLine key={row.key} row={row.key} at={row.at} />
+    : row.kind === "join" ? <RoomJoinLine key={row.key} joins={row.joins} locale={locale} face={<Face who={{ kind: "person", id: row.joins[0]!.personId, name: row.joins[0]!.name }} state={state} pictures={room.pictures} size={16} />} />
     : row.kind === "out" ? <OutLine key={row.key} item={row.item} link={view.link} room={room} />
     : <Line key={row.key} row={row} state={state} room={room} onShow={onShow} />;
   return (

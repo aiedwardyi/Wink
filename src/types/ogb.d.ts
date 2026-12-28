@@ -1,8 +1,8 @@
 // The narrow bridge the Electron preload exposes. Absent in the browser.
 
 declare global {
-  type PointTarget = {
-    botId: string;
+  type PointRecipient = { botId: string; groupId?: never } | { groupId: string; botId?: never };
+  type PointTarget = PointRecipient & {
     threadId: string;
     name: string;
     title: string;
@@ -18,14 +18,10 @@ declare global {
     photo?: string;
   };
   type PointRequest =
-    | { type: "close"; session: string }
     | { type: "failed" }
-    | { type: "open"; session: string; botId: string; threadId: string }
-    | { type: "send"; detached?: boolean; session: string; botId: string; threadId: string; sendId: string; question: string; spot?: { title: string; text: string }; images?: readonly Uint8Array[] };
-  type PointRow = { id: string; text: string; question?: boolean; streaming?: boolean; whole?: number };
-  type PointChat = { type: "chat"; rows: PointRow[]; working?: string; needs?: "approval" | "choice" };
-  type PointReceipt = { type: "accepted" | "sendError"; sendId: string };
-  type PointUpdate = PointChat | PointReceipt | { type: "captureError" } | { type: "icon"; icon: string };
+    | PointRecipient & { type: "send"; session: string; threadId: string; sendId: string; question: string; posted?: { sendId: string; text: string }; spot?: { title: string; text: string }; images: readonly Uint8Array[] };
+  type PointReceipt = { type: "accepted" | "sendError" | "stopped"; sendId: string } | { type: "posting"; sendId: string; text: string };
+  type PointUpdate = { type: "captureError" | "sendError"; draft?: string };
 
   type DesktopCapabilities = {
     host: {
@@ -102,24 +98,23 @@ declare global {
 
   interface Window {
     pointDevice?: Pick<NonNullable<Window["ogb"]>, "onPointAsk" | "pointReply"> & {
-      pointTarget(target: Pick<PointTarget, "botId" | "threadId" | "name" | "title" | "placeholder" | "accent" | "photo"> &
+      pointTarget(target: PointRecipient & Pick<PointTarget, "threadId" | "name" | "title" | "placeholder" | "accent" | "photo"> &
         Pick<PointTarget["profile"], "color" | "mascotStyle"> | null): void;
     };
     point: {
       ready: (init: (target: PointTarget) => void) => void;
       watch: (listen: (update: PointUpdate) => void) => () => void;
       submit: (text: string) => void;
-      open: () => void;
       close: () => void;
       size: (box: { width: number; height: number }) => void;
-      grow: (height: number) => Promise<number>;
     };
     ogb?: {
       platform: NodeJS.Platform;
       statsSource?: "autostart" | "update-restart" | "background";
       onPointAsk?(listen: (request: PointRequest) => void): () => void;
+      pointAt?(point: { threadId: string; x: number; y: number }): void;
       pointTarget?(target: PointTarget | null): void;
-      pointReply?(session: string, update: PointChat | PointReceipt): void;
+      pointReply?(session: string, update: PointReceipt): void;
       systemVersion?: string;
       terminal?: {
         readBot?(botId: string, options: { panesOnly: true }): Promise<Pick<TerminalBotSnapshot, "botId" | "state" | "capturedAt" | "panes">>;

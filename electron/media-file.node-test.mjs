@@ -5,7 +5,24 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { localMediaFile, registerMediaImageIpc } from "./media-file.mjs";
+import { localMediaFile, registerMediaImageIpc, registerRoomThumbs } from "./media-file.mjs";
+
+test("the room grid gets a centered square from the desktop, never the original", async () => {
+  const sent = [];
+  let receive;
+  const proc = { pid: 1, on: (_, listen) => { receive = listen; }, postMessage: (message) => sent.push(message) };
+  const png = Buffer.from("small");
+  const image = {
+    getSize: () => ({ width: 800, height: 500 }),
+    crop(rect) { assert.deepEqual(rect, { x: 150, y: 0, width: 500, height: 500 }); return this; },
+    resize(size) { assert.deepEqual(size, { width: 320, height: 320 }); return { toPNG: () => png }; },
+  };
+  registerRoomThumbs(proc, { createFromBuffer: () => image });
+  const path = new URL("../public/app-icon-512.png", import.meta.url);
+  await receive({ type: "room-thumb", id: 1, size: 320, path });
+  await receive({ type: "room-thumb", id: 2, size: 320, path: new URL("missing", path) });
+  assert.deepEqual(sent, [{ type: "room-thumb", id: 1, png }, { type: "room-thumb", id: 2, png: undefined }]);
+});
 
 test("resolves existing pictures, attachments and hosted room files", async () => {
   const dataDir = await realpath(await mkdtemp(path.join(tmpdir(), "wink-media-file-")));

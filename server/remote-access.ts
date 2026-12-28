@@ -20,7 +20,9 @@ import { join, resolve } from "node:path";
 
 import { z } from "zod";
 
+import { remoteLink } from "../shared/wink-codes.mjs";
 import { retryingBusy, writeFileAtomic } from "./atomic.ts";
+import { steadyNow } from "../shared/steady-time.ts";
 import type { PhoneAccess } from "./phone-access.ts";
 import { TAILNET_PREFIX, mintToken, sameText, sha256, type PublicPhone } from "./phone-devices.ts";
 import { parseJson } from "./schema.ts";
@@ -100,7 +102,7 @@ function saveRemoteKeys(dataDir: string, keys: RemoteKeys): RemoteKeys {
 }
 
 /** The link key, reused across boots until a phone uses it. */
-export function loadOrCreateRemoteKeys(dataDir: string, now = Date.now()): RemoteKeys {
+export function loadOrCreateRemoteKeys(dataDir: string, now = steadyNow()): RemoteKeys {
   const saved = readRemoteKeys(dataDir, REMOTE_LINK_FILE);
   const old = readRemoteKeys(dataDir, REMOTE_KEY_FILE);
   const hash = old && sha256(old.key);
@@ -141,7 +143,7 @@ export function buildRemoteSetCookie(key: string): string {
 /** Full one-time phone link for this host, or undefined when remote mode is off. */
 export function remoteLinkUrl(host: string | undefined, key: string | undefined): string | undefined {
   if (!host || !key) return undefined;
-  return `https://${host}/remote?key=${key}`;
+  return `https://${host}/${remoteLink}${key}`;
 }
 
 /** True when the request carries the remote cookie with the current key. */
@@ -186,7 +188,7 @@ export class RemoteSignIns {
   /** What a phone that came with the shared key was given, by its address and browser: asking again before the first reply arrived gets the same. */
   private readonly moved = new Map<string, string>();
 
-  constructor(dataDir: string, phones: RemoteSignIns["phones"], onLink: () => void, now: () => number = Date.now) {
+  constructor(dataDir: string, phones: RemoteSignIns["phones"], onLink: () => void, now: () => number = steadyNow) {
     this.dataDir = dataDir;
     this.phones = phones;
     this.onLink = onLink;
@@ -235,7 +237,7 @@ export class RemoteSignIns {
     const browser = from && `${from} ${headers["user-agent"]}`;
     const given = browser && this.moved.get(browser);
     if (given && this.phones.tailnetPhone(given)) return buildRemoteSetCookie(given);
-    const token = mintToken(TAILNET_PREFIX);
+    const token = mintToken("tailnet");
     if (!this.phones.admitTailnet(browserName(headers), token)) return undefined;
     if (browser) this.moved.set(browser, token);
     return buildRemoteSetCookie(token);
@@ -244,7 +246,7 @@ export class RemoteSignIns {
   /** Set-Cookie for a new phone holding the current link; undefined for any other key. */
   redeem(key: string | null, headers: IncomingHttpHeaders): string | undefined {
     if (!this.keys || !remoteKeyMatches(key, this.keys.key)) return undefined;
-    const token = mintToken(TAILNET_PREFIX);
+    const token = mintToken("tailnet");
     this.waiting.set(sha256(token), browserName(headers));
     return buildRemoteSetCookie(token);
   }
@@ -274,7 +276,7 @@ export function apiRequestAuthorized(
   remoteKey: string | undefined,
   path = "",
 ): boolean {
-  return bearerOk || (!path.startsWith("/api/internal/") && remoteCookieAuthorized(cookieHeader, remoteKey));
+  return bearerOk || (path !== "/api/remote-link" && !path.startsWith("/api/internal/") && remoteCookieAuthorized(cookieHeader, remoteKey));
 }
 
 const FALSY_FLAG = new Set(["", "0", "false", "no", "off"]);
@@ -375,7 +377,7 @@ export async function autoRemoteHost(
       command = candidate;
       break;
     } catch (error) {
-      if (!(error instanceof Error && ("code" in error ? error.code === "ENOENT" : /ENOENT/.test(error.message)))) installed = true;
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) installed = true;
       // Not on PATH, daemon down, or unreadable: try the next location.
     }
   }

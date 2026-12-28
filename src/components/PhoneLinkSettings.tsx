@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 
-import { onThisPc } from "@/lib/devices-setup";
+import { FRONT_DOOR, onThisPc } from "@/lib/devices-setup";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import { revealOnOpen } from "@/lib/reveal-on-open";
@@ -9,7 +9,7 @@ import { useIsPhone } from "@/lib/use-phone-swipe";
 import { ConnectDevices } from "./ConnectDevices";
 import { DeviceRow, DevicesGroup, PcList } from "./DeviceRows";
 import { useDevices } from "./DeviceSwitcher";
-import { FRONT_DOOR, PhoneAccessSettings } from "./PhoneAccessSettings";
+import { PhoneAccessSettings } from "./PhoneAccessSettings";
 import { PhonePairing, pairingOwner, type PairingOwner } from "./PhonePairing";
 import { Fold } from "./Fold";
 import { RoomCode } from "./RoomCode";

@@ -1,7 +1,8 @@
 // Phone notifications over Web Push, for Orbit opened in a phone browser (never the desktop app).
 import { api } from "@/state/store";
 import { ConnectionError } from "./error-text";
-import type { NotificationTarget } from "./notify";
+import { activeLocale } from "./i18n";
+import { samsungApp, type NotificationTarget } from "./notify";
 import { allNotificationsOn, countSave, phoneAlerts, roomAlertsOn, setPhoneAlerts, setRoomAlerts, type WebPushState } from "./room-alerts";
 import { joinedSelection } from "./team-rooms";
 import { trackFeature, trackSetting } from "./usage-stats";
@@ -11,6 +12,9 @@ let newest: Promise<void>;
 /** The groups the connect under way tells the PC about. */
 let telling: string[] | undefined;
 let pcKey = "";
+let reading = 0;
+// The browser can restore a grant while the PC still has the old subscription muted.
+let samsungSync: "needed" | "saving" | undefined;
 /** Whether the subscription held here rings: "no" while it waits for the PC, so it goes once nobody wishes it; "unsure" when the PC's answer was lost, so it stays. */
 let rings: "yes" | "no" | "unsure" = "yes";
 
@@ -37,11 +41,14 @@ function needsHomeScreen(): boolean {
   return ios && !window.matchMedia?.("(display-mode: standalone)").matches;
 }
 
+const needsChrome = () => globalThis.Notification?.permission === "default" && samsungApp();
+
 export async function readWebPushState(): Promise<WebPushState> {
+  if (needsChrome()) return "samsung";
   if (!webPushSupported()) return needsHomeScreen() ? "install" : "unsupported";
   if (Notification.permission === "denied") return "blocked";
   const held = Notification.permission === "granted" && (await currentSubscription());
-  return held && rings === "yes" && fits(held) ? "on" : "off";
+  return held && !samsungSync && rings === "yes" && fits(held) ? "on" : "off";
 }
 
 /** Not `ready`, which never settles once an install fails, and no second `register`, which waits behind a stuck update. */
@@ -75,6 +82,10 @@ export function watchWebPush(): (() => void) | undefined {
   const off = new AbortController();
   document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && checkWebPush(), { signal: off.signal });
   void navigator.permissions?.query({ name: "notifications" }).then((status) => status.addEventListener("change", checkWebPush, { signal: off.signal }), () => {});
+  if (samsungApp()) {
+    setPhoneAlerts({ permission: Notification.permission });
+    samsungSync = "needed";
+  }
   // The PC drops a subscription it can't tie to a signed-in phone, so every open sends this one again.
   void syncWebPushRooms().catch(() => {});
   return () => off.abort();
@@ -82,14 +93,29 @@ export function watchWebPush(): (() => void) | undefined {
 
 /** The permission decides, not which question was answered: a wish connects once it is granted, or joins the connect under way that says the same. */
 export async function checkWebPush(): Promise<void> {
+  const read = ++reading;
   const permission = globalThis.Notification?.permission;
+  const previous = phoneAlerts();
+  if (previous.permission !== undefined && previous.permission !== permission && samsungApp()) samsungSync = "needed";
+  if (needsChrome()) {
+    for (const chat of previous.wishes) if (chat) setRoomAlerts(chat, false);
+    setPhoneAlerts({ permission, state: "samsung", wishes: [], failed: undefined });
+    if (samsungSync === "needed" && webPushSupported()) void save().catch(() => {});
+    return;
+  }
   setPhoneAlerts({ permission });
-  if (permission === "granted" && phoneAlerts().wishes.length && telling !== roomAlertsOn()) void save().catch(() => {});
-  setPhoneAlerts({ state: await readWebPushState().catch(() => "off" as const) });
+  if (permission === "granted" && (samsungSync === "needed" || phoneAlerts().wishes.length) && telling !== roomAlertsOn()) void save().catch(() => {});
+  const state = await readWebPushState().catch(() => "off" as const);
+  if (read === reading && permission === globalThis.Notification?.permission) setPhoneAlerts({ state });
 }
 
 /** Call straight from the tap: the permission prompt needs the user gesture. */
 export function enableWebPush(who = ""): void {
+  if (needsChrome()) {
+    if (who) setRoomAlerts(who, false);
+    void checkWebPush();
+    return;
+  }
   setPhoneAlerts({ failed: undefined, wishes: [...phoneAlerts().wishes.filter((each) => each !== who), who] });
   if (Notification.permission !== "granted") void Notification.requestPermission().then(checkWebPush, checkWebPush);
   void checkWebPush();
@@ -103,6 +129,7 @@ async function tellPc(off: boolean): Promise<void> {
   const { signal } = (saving = new AbortController());
   const wished = (telling = phoneAlerts().wishes.length && Notification.permission === "granted" ? roomAlertsOn() : undefined);
   if (off) rings = "no";
+  if (samsungSync) samsungSync = "saving";
   try {
     const registration = await (wished ? pushWorker() : navigator.serviceWorker.getRegistration("/"));
     if (wished) ({ publicKey: pcKey } = await api("/api/web-push", { cache: "no-store", signal }));
@@ -119,13 +146,15 @@ async function tellPc(off: boolean): Promise<void> {
     }
     if (held) {
       const tell = (sent?: number) =>
-        api("/api/web-push/subscribe", { method: "POST", body: JSON.stringify({ ...held.toJSON(), on: roomAlertsOn(), muted: !allNotificationsOn(), sent }), signal });
+        api("/api/web-push/subscribe", { method: "POST", body: JSON.stringify({ ...held.toJSON(), on: roomAlertsOn(), muted: !allNotificationsOn() || needsChrome(), locale: activeLocale(), sent }), signal });
       const sent = countSave();
       let kept = await tell(sent);
       // The PC kept an older choice: its number is from a clock that was ahead, and the storage was emptied since.
       if (sent && kept.sent > sent) kept = await tell(countSave(kept.sent));
       pcKey = kept.publicKey;
     }
+    signal.throwIfAborted();
+    samsungSync = undefined;
     rings = "yes";
     if (!wished || Notification.permission !== "granted") return checkWebPush();
     setPhoneAlerts({ state: "on", wishes: [] });
@@ -136,6 +165,7 @@ async function tellPc(off: boolean): Promise<void> {
     // Taken back or signed out meanwhile: the browser may have made one, or make it late.
     if (wished && !wishes.length && state === "off" && rings !== "unsure") return save(true);
     if (signal.aborted) return newest;
+    if (samsungSync) samsungSync = "needed";
     if (!wished) throw cause;
     if (rings === "no") rings = "unsure";
     for (const who of wishes) if (who) setRoomAlerts(who, false);
@@ -162,7 +192,7 @@ export async function disableWebPush(): Promise<void> {
 export async function testWebPush(botId?: string): Promise<void> {
   const subscription = await currentSubscription();
   if (!subscription) throw new Error("This device is not subscribed");
-  await api("/api/web-push/test", { method: "POST", body: JSON.stringify({ endpoint: subscription.endpoint, botId }) });
+  await api("/api/web-push/test", { method: "POST", body: JSON.stringify({ endpoint: subscription.endpoint, botId, locale: activeLocale() }) });
 }
 
 /** The bot/thread a push notification opens, from its `/?bot=&thread=` url, or a joined room from `/?room=`. */

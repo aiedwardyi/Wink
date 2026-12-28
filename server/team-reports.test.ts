@@ -252,13 +252,15 @@ describe("private team reporting", () => {
     const outside = join(f.root, "outside.png"); writeFileSync(outside, png);
     const large = join(f.senderDir, "attachments", "large.png"); writeFileSync(large, Buffer.alloc(1024 * 1024 + 1));
     const secretImage = join(f.senderDir, "attachments", "secret.png"); writeFileSync(secretImage, Buffer.concat([png, Buffer.from("password=TopSecret12345")]));
-    const text = `password=TopSecret12345\n${"가".repeat(20_000)}\n<attached-image path="${outside}" />\n<attached-image path="${large}" />\n<attached-image path="${secretImage}" />`;
+    const phone = `wkt_${"r".repeat(43)}`;
+    const text = `${phone}\npassword=TopSecret12345\n${"가".repeat(20_000)}\n<attached-image path="${outside}" />\n<attached-image path="${large}" />\n<attached-image path="${secretImage}" />`;
     const selected = f.sender.appendMessage(f.bot.threadId, { role: "user", kind: "text", text });
     f.sender.appendMessage(f.bot.threadId, { role: "user", kind: "text", text: "에디에게 보내" });
     const result = await f.service.handle({ ...f.args, selected_message_id: selected.id, action: "send" });
     expect(result.state).toBe("accepted");
     const [held] = await f.relay.claim();
     expect(JSON.stringify(held)).not.toContain("TopSecret12345");
+    expect(JSON.stringify(held)).not.toContain(phone);
     expect(held.report.images.every((image) => image.messageId !== selected.id)).toBe(true);
     expect(held.report.originals.some((message) => message.truncated && message.redacted)).toBe(true);
     expect(held.report.missing.filter((line) => line.includes("refused"))).toHaveLength(3);

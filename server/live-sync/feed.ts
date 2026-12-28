@@ -31,6 +31,7 @@ import {
   LIVE_SYNC_REPLAY_LIMIT,
   liveSyncFrameSchema,
   parseLiveSyncCursor,
+  type LiveCardDecision,
   type LiveCardFrame,
   type LiveMissingAsk,
   type LiveMissingFrame,
@@ -102,15 +103,15 @@ export interface LiveSyncFeedOptions {
 
 export interface LiveSyncFeed {
   handle(req: IncomingMessage, res: ServerResponse): Promise<boolean>;
-  /** Whether another PC has ever connected; until one does, live sync does no work per event. */
-  heard(): boolean;
   /** Whether a delta for this chat reaches a peer now, or keeps current a preview a peer is missing part of. */
   hears(threadId: string): boolean;
+  /** True when the preview took this text, including text still held by the masker. */
   publishDelta(input: LiveSyncDeltaInput): boolean;
   publishCommit(commit: LocalCommitNotice): void;
   clearPreview(input: { threadId: string; turnId?: string; itemId?: string; reason: LiveSyncPreviewClearReason }): void;
   publishProgress(): void;
   sendCard(deviceId: string, frame: LiveCardFrame): boolean;
+  sendDecision(deviceId: string, frame: LiveCardDecision): "forwarded" | "offline" | "forbidden";
   sendMissing(deviceId: string, frame: LiveMissingFrame): boolean;
   /** Sends the PC the first page of this PC's own packets it asked for, or says there is none. */
   answerMissing(deviceId: string, ask: LiveMissingAsk): void;
@@ -136,6 +137,7 @@ interface ReplaySlot {
 
 interface FeedClient {
   res: ServerResponse;
+  decisions: boolean;
   session: VerifiedPeerSession;
   draining: boolean;
   queue: QueuedFrame[];
@@ -506,8 +508,8 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
     return { kind: "delta", sse: encoded.sse, bytes: encoded.bytes, threadId: entry.threadId, previewKey, delta };
   }
 
-  function emitMaskedText(entry: MaskerEntry, masked: string): boolean {
-    if (!masked) return false;
+  function emitMaskedText(entry: MaskerEntry, masked: string): void {
+    if (!masked) return;
     const previewKey = previewKeyFor(entry.threadId, entry.turnId, entry.itemId);
     for (let index = 0; index < masked.length; index += LIVE_SYNC_MAX_DELTA_CHARS) {
       const slice = masked.slice(index, index + LIVE_SYNC_MAX_DELTA_CHARS);
@@ -517,15 +519,13 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
       const next = deltaFrame(entry, previewKey, offset, slice, false);
       let refresh: QueuedFrame | null = null;
       for (const client of clients) {
-        // A peer that missed an update, or joined mid-reply, cannot stitch this slice on, so it gets the text so far.
-        const frame = offset === 0 || client.previews.has(previewKey)
-          ? next
-          : (refresh ??= deltaFrame(entry, previewKey, entry.offset - entry.tail.length, entry.tail, true));
+        const missed = offset > 0 && !client.previews.has(previewKey);
+        if (missed && entry.offset > entry.tail.length) continue;
+        const frame = missed ? (refresh ??= deltaFrame(entry, previewKey, 0, entry.tail, true)) : next;
         if (enqueue(client, { ...frame })) client.previews.add(previewKey);
         else client.previews.delete(previewKey);
       }
     }
-    return true;
   }
 
   function hears(threadId: string): boolean {
@@ -564,8 +564,8 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
       };
       maskers.set(key, entry);
     }
-    const masked = entry.masker.push(input.text);
-    return emitMaskedText(entry, masked);
+    emitMaskedText(entry, entry.masker.push(input.text));
+    return true;
   }
 
   function clearPreview(input: { threadId: string; turnId?: string; itemId?: string; reason: LiveSyncPreviewClearReason }): void {
@@ -757,6 +757,7 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
 
     const client: FeedClient = {
       res,
+      decisions: req.headers["x-wink-card-decisions"] === "1",
       session,
       draining: false,
       queue: [],
@@ -806,7 +807,7 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
     auth.clear();
   }
 
-  function sendTo(client: FeedClient | undefined, frame: LiveCardFrame | LiveMissingFrame): boolean {
+  function sendTo(client: FeedClient | undefined, frame: LiveCardFrame | LiveCardDecision | LiveMissingFrame): boolean {
     if (!liveSyncFrameSchema.safeParse(frame).success || !client) return false;
     const { sse, bytes } = encodeSse(frame);
     return enqueue(client, { kind: frame.kind, sse, bytes });
@@ -814,13 +815,17 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
 
   return {
     handle,
-    heard: () => !closed && everConnected,
     hears,
     publishDelta,
     publishCommit,
     clearPreview,
     publishProgress,
     sendCard: (deviceId, frame) => sendTo(cardClients.get(deviceId), frame),
+    sendDecision(deviceId, frame) {
+      const client = cardClients.get(deviceId);
+      if (client && !client.decisions) return "forbidden";
+      return sendTo(client, frame) ? "forwarded" : "offline";
+    },
     sendMissing: (deviceId, frame) => sendTo(missingClients.get(deviceId), frame),
     answerMissing(deviceId, { threadId, first, last }) {
       const client = missingClients.get(deviceId);

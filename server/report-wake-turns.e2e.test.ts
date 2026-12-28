@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import type { JoinedEntry, JoinedState } from "./rooms/joined.ts";
-import { until, SENT, REFUSED, type Bot, type Group, type Turn, home, dir, lead, mate, side, api, newBot, newGroup, inApp, teammate, nova, hostSays, held, letGo, end, prompts, promptOf, notices, tool, messages, rebootWith, claim, report, woken, started, reachesNobody, ownHelper, sharedHelper, routine } from "./testing/report-wake-host.ts";
+import { until, SENT, REFUSED, type Bot, type Group, type Turn, home, dir, lead, mate, side, api, newBot, newGroup, inApp, teammate, nova, hostSays, held, letGo, end, prompts, promptOf, notices, tool, messages, rebootWith, claim, earlierWebhookPane, report, woken, started, reachesNobody, ownHelper, sharedHelper, routine } from "./testing/report-wake-host.ts";
 
 it.each([["the owner's other PC", true], ["a teammate's PC", false]])("gives no request to a bot of %s that hands Lead a teammate's work, nor to the helpers Lead uses for it", async (_whose, ownersPc) => {
   const tag = ownersPc ? "handed-own" : "handed-petra";
@@ -219,7 +219,8 @@ it.each(["their bot", "a webhook", "an alarm a teammate set", "a helper two peop
   await start();
   const theirs = await held(name);
   await works(group, [lead, side]);
-  const own = await claim(mine), other = await claim(theirs, undefined, side);
+  const own = await claim(mine);
+  const other = itself ? earlierWebhookPane(theirs, group, undefined, side) : await claim(theirs, undefined, side);
   await asks(theirs, itself ? SENT : REFUSED);
   await asks(mine, SENT);
   letGo(theirs);

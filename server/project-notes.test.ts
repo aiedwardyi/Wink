@@ -78,6 +78,12 @@ describe("createProjectNotesCheck", () => {
     const check = createProjectNotesCheck({ notesPath: () => path, reportTimes: () => [NOW - 2 * DAY, NOW - DAY], now: () => now });
     expect(check.take("bot", "t1", undefined)).toBe("");
     await check.refresh("bot");
+    const marks: Array<() => void> = [];
+    expect(check.take("bot", "fallback", "old", [])).toContain("2 worker reports landed since");
+    expect(check.take("bot", "fallback", "old", marks)).toContain("2 worker reports landed since");
+    for (const mark of marks) mark();
+    await check.settled("bot", "fallback", "new");
+    expect(check.take("bot", "fallback", "new", [])).toBe("");
     expect(check.take("bot", "t1", undefined)).toContain("2 worker reports landed since");
     await check.settled("bot", "t1", { sessionId: "s1" });
     now += 60_000;

@@ -159,11 +159,12 @@ export function useChatNotice({ bot, state, last, question, engine, showSignIn, 
   }, [history, refusal, engine, state.hydrated, state.connected]);
   const live = state.hydrated && state.connected && !paused && !bot.pendingModelSelection &&
     !state.pendingQueued[bot.threadId]?.length && !state.acceptedSends[bot.threadId]?.length && !question?.queued;
-  const switching = useSignOutSwitch(bot, instances, live && instances.length > 1 && !keyMode && !tool?.otherPc && !tool?.folder &&
+  const switching = useSignOutSwitch(bot, instances, live && instances.length > 1 && !keyMode && !tool?.otherPc && !tool?.folder && !tool?.safetyRefusal &&
     engine && (engine.accountMain || engine.driverKind === "museAgent") && !engine.drain && engine.loginState !== "pending" &&
     (engine.accountState === "stopped" || (showSignIn && engine.snapshot.authenticated === false && (!engine.accountOf || engine.accountOf === engine.instanceId)))
     ? engine : undefined);
   if (switching) return { row: login ? "docked" : undefined };
+  if (tool?.safetyRefusal) return live && !tool.otherPc ? {} : { row: "read-only" };
   if (!login && !showSignIn && !tool?.usageLimit) return {};
   if (tool?.folder || (keyMode && (login || showSignIn))) return {};
   if (!live) return { row: tool?.signIn || tool?.usageLimit || tool?.accountId ? "read-only" : undefined, rejected };
@@ -191,7 +192,7 @@ export function useChatNotice({ bot, state, last, question, engine, showSignIn, 
   if (turn && turn.model !== bot.modelSelection.model) return {};
   const key = identify(account, "limit", last?.id, sourceId, tool.usageLimit.ownerDeviceId, tool.usageLimit.resetsAt, tool.usageLimit.model, wait?.id, wait?.ownerDeviceId);
   if (history.closed.has(key)) return { row: "dismissed" };
-  const choose = !wait && state.selectedId === bot.id && canChoose(instances, bot, tool.usageLimit.model);
+  const choose = !wait && state.selectedId === bot.id && canChoose(instances, bot, tool.usageLimit.model || tool.usageLimit.planModel);
   return {
     row: "docked",
     bar: <UsageWaitCard key={key} botId={bot.id} driverKind={account.driverKind} message={tool.name.slice(6).trim()} receivedAt={last?.at}

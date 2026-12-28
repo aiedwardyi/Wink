@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { z } from "zod";
 
 import { UNASSIGNED_SECTION_ID, type SidebarOrder } from "./sidebar-order";
+import { CHAT_MIN_WIDTH } from "./pane-width";
 import { trackSetting } from "./usage-stats";
 import { CREATED_SECTION_LIMIT, isUnassignedSection } from "../../shared/section-names";
 
@@ -30,7 +31,7 @@ export const SIDEBAR_SNAP_DISTANCE = 24;
 const SIDEBAR_WIDTH_STEP = 10;
 /** Below this the sidebar is a drawer over the chat, so its width never squeezes the column. */
 export const SIDEBAR_INLINE_BREAKPOINT = 768;
-export const CHAT_MIN_WIDTH = 420;
+export { CHAT_MIN_WIDTH };
 /** Mirrors the `w-[400px]` on SettingsPanel's aside; a test keeps the two in step. */
 export const DETAILS_PANEL_WIDTH = 400;
 

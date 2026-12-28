@@ -74,6 +74,62 @@ async function joinAs(host: HTMLElement, name: string) {
 }
 
 describe("a guest at the door", () => {
+  it("shows a single quiet pill as other guests arrive", async () => {
+    const host = await open();
+    await joinAs(host, "Kim");
+    speak({ kind: "open", state, lines: [], more: false, reset: false });
+    await pass();
+    const joins = ["Mina", "Lee", "June"].map((name) => ({ personId: `visitor-${name}`, name, at: 1, afterId: null }));
+    speak({ kind: "state", state: { ...state, joins: joins.slice(0, 1) } });
+    await pass();
+    expect(host.querySelector("[data-join-text]")?.textContent).toBe("Mina joined as a guest");
+    speak({ kind: "state", state: { ...state, joins } });
+    await pass();
+    expect(host.querySelectorAll("[data-room-join]")).toHaveLength(1);
+    expect(host.querySelector("[data-join-text]")?.textContent).toBe("Mina, Lee and 1 other joined as guests");
+    expect(host.querySelector(".latest")).toBeNull();
+  });
+
+  it("closes only the menu on Escape while Media stands beside the chat", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    answers["media?kind=photos"] = answers["media?kind=files"] = [json(200, { rows: [], more: false })];
+    vi.spyOn(history, "pushState").mockImplementation(() => {});
+    const host = await open();
+    await joinAs(host, "Kim");
+    speak({ kind: "open", state: { ...state, media: true }, lines: [], more: false, reset: false });
+    await pass();
+    const press = (what: string) => act(async () => host.querySelector<HTMLElement>(what)!.click());
+    const escape = () => act(async () => void document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    const shown = () => [".menu", ".show-pane"].filter((what) => host.querySelector(what));
+    await press("[data-show-pane-button]");
+    await vi.waitFor(() => expect(shown()).toEqual([".show-pane"]));
+    await press(".menu-host > button");
+    expect(shown()).toEqual([".menu", ".show-pane"]);
+    await escape();
+    expect(shown()).toEqual([".show-pane"]);
+    await escape();
+    expect(shown()).toEqual([]);
+  });
+
+  it("closes only the newest on Escape when the keyboard opened several", async () => {
+    const host = await open();
+    await joinAs(host, "Kim");
+    const line = (seq: number) => ({ id: `l${seq}`, seq, at: Date.now(), author: { kind: "person" as const, id: "p1", name: "Eddie" }, text: "hi" });
+    speak({ kind: "open", state, lines: [line(1), line(2)], more: false, reset: false });
+    await vi.waitFor(() => expect(host.querySelectorAll(".mark-add")).toHaveLength(2));
+    const [first, second] = host.querySelectorAll<HTMLElement>(".mark-add");
+    const press = (button: HTMLElement) => act(async () => button.click());
+    const shown = () => [host.querySelectorAll(".menu").length, ...[first, second].map((button) => button!.ariaExpanded ?? button!.getAttribute("aria-expanded"))];
+    await press(first!);
+    await press(host.querySelector<HTMLElement>(".menu-host > button")!);
+    await press(second!);
+    expect(shown()).toEqual([1, "true", "true"]);
+    for (const left of [[1, "true", "false"], [0, "true", "false"], [0, "false", "false"]]) {
+      await act(async () => void document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+      expect(shown()).toEqual(left);
+    }
+  });
+
   it("sees who invites and to what, and joins with a name", async () => {
     const host = await open();
     expect(host.querySelector("h1")!.textContent).toBe("Eddie invited you toHaru winter menu");
@@ -84,6 +140,16 @@ describe("a guest at the door", () => {
     await vi.waitFor(() => expect(host.textContent).toContain("You've joined the group, Kim. New messages will appear here."));
     expect(location.hash).toBe(hash);
     expect(readSeat(readLink(hash)!)?.key).toBe(KEY);
+  });
+
+  it("comes in by a short link and keeps the seat under it", async () => {
+    location.hash = "#harbor-cafe.k7mq2x9p";
+    const host = await open();
+    await joinAs(host, "Kim");
+    expect(requests.map(({ path, body }) => [path, body.link])).toEqual([["look", "harbor-cafe.k7mq2x9p"], ["join", "harbor-cafe.k7mq2x9p"], ["stream?marks=0", undefined]]);
+    expect(readSeat(readLink("#harbor-cafe.k7mq2x9p")!)?.key).toBe(KEY);
+    expect(readLink("#harbor-cafe.k7mq2x")).toBeNull();
+    expect(readSeat(readLink("#harbor-cafe.k7mq2x9q")!)).toBeNull();
   });
 
   it("does not say the other PC is off when only too many ask at once, and gets in without a new tap", async () => {
@@ -202,6 +268,71 @@ describe("a guest at the door", () => {
     expect(box(await open())).toEqual(["Our menu\nand the prices", "", ["Hello"]]);
   });
 
+  describe("a draft shared by two tabs", () => {
+    beforeEach(() => localStorage.setItem(`wink-guest:${id}`, JSON.stringify(seated)));
+    const change = async (key: string, newValue: string | null) => {
+      const oldValue = localStorage.getItem(key);
+      if (newValue === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, newValue);
+      await act(async () => window.dispatchEvent(new StorageEvent("storage", { key, oldValue, newValue })));
+    };
+
+    it("follows the other box until its words are sent, without writing them back", async () => {
+      const host = await open();
+      const box = host.querySelector("textarea")!;
+      await change("wink-guest-draft:another", "Other group");
+      expect(box.value).toBe("");
+      await change(`wink-guest-draft:${id}`, "Menu");
+      await change(`wink-guest-draft:${id}`, "Menu prices");
+      expect(box.value).toBe("Menu prices");
+      await change(`wink-guest-draft:${id}`, null);
+      expect([box.value, host.querySelector<HTMLButtonElement>(".send")!.disabled]).toEqual(["", true]);
+    });
+
+    it("clears an unchanged copy, even when the tab was open first", async () => {
+      const key = `wink-guest-draft:${id}`;
+      localStorage.setItem(key, "Menu");
+      const host = await open();
+      await change(key, null);
+      expect(host.querySelector("textarea")!.value).toBe("");
+    });
+
+    it("leaves a letter in progress and another draft alone", async () => {
+      const key = `wink-guest-draft:${id}`;
+      localStorage.setItem(key, "Menu");
+      const box = (await open()).querySelector("textarea")!;
+      box.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      await change(key, null);
+      expect(box.value).toBe("Menu");
+      box.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "가" }));
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "Menu 가");
+      await change(key, "Tea");
+      expect(box.value).toBe("Menu 가");
+    });
+
+    it("recovers a file started after this tab opened", async () => {
+      vi.stubGlobal("navigator", { ...navigator, locks: { request: async (_name: string, take: () => void) => take() } });
+      const host = await open();
+      await change(`wink-guest-unsent:${id}`, JSON.stringify([{ sendId: "one", text: "Menu", lost: ["menu.pdf"], at: 1 }]));
+      expect(host.querySelector("textarea")!.value).toBe("Menu");
+      expect(host.querySelector(".problem")!.textContent).toContain("menu.pdf");
+    });
+
+    it("holds a file before telling other tabs they can recover it", async () => {
+      const lock = vi.fn(async (_name: string, take: () => void) => take());
+      vi.stubGlobal("navigator", { locks: { request: lock } });
+      const link = readLink(hash)!;
+      const keep = unsentKeeper(link);
+      const menu = { sendId: "one", text: "Menu", lost: ["menu.pdf"], at: 1 };
+      lock.mockImplementationOnce(() => new Promise(() => {}));
+      keep([menu]);
+      expect(readUnsent(link)).toEqual([]);
+      lock.mock.calls[0]![1]();
+      expect(readUnsent(link)).toEqual([menu]);
+      keep([]);
+    });
+  });
+
   describe("with a second tab of the link", () => {
     const menu: Unsent = { sendId: "one", text: "Our menu", at: 1, lost: ["menu.pdf"] };
     let close: () => void;
@@ -254,6 +385,20 @@ describe("a guest at the door", () => {
       await pass();
       expect(found).not.toHaveBeenCalled();
     });
+  });
+
+  it("shows the file name after removing the photo before it", async () => {
+    localStorage.setItem(`wink-guest:${id}`, JSON.stringify(seated));
+    const host = await open();
+    const picker = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const files = [new File(["x"], "soup.png", { type: "image/png" }), new File(["y"], "menu.pdf", { type: "application/pdf" })];
+    Object.defineProperty(picker, "files", { value: files });
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:soup");
+    await act(async () => picker.dispatchEvent(new Event("change", { bubbles: true })));
+    expect(host.querySelector(".held img")).not.toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>(".held button")!.click());
+    expect(host.querySelector(".held")!.textContent).toBe("menu.pdf");
+    expect(host.querySelector(".held img")).toBeNull();
   });
 
   it("says that a file goes out only while the page is open", async () => {

@@ -7,6 +7,7 @@ import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "../config.ts";
+import { groupResponders } from "../group-responders.ts";
 import { createGroupRoutes } from "../group-routes.ts";
 import { Store, type BotRecord, type GroupRecord } from "../store.ts";
 import { admitAsk, askAllowsRequest, askById, closeAsksDb, configureRoomAsks, createAsk, hostedTurnRefused, roomAskHooks, roomAsks, runAsk, startAsk, type HostedGroup, type RoomAskDeps } from "./asks.ts";
@@ -278,8 +279,9 @@ describe("a send in a people-only room", () => {
 
   it("goes from the host's send route to the log with no runner", () => {
     const spies = { runGroupMemberTurn: vi.fn(), enqueueDrainedRoomTurn: vi.fn(), queueRoomParticipation: vi.fn(), startTurn: vi.fn(), roomSetupPending: vi.fn(() => false) };
-    const start = load("startGroupTurn", { store, hostSend, peopleOnlyRoom, ...spies });
+    const start = load("startGroupTurn", { store, hostSend, peopleOnlyRoom, groupResponders, ...spies });
     expect(start(group.id, "@Wink hi")).toMatchObject({ role: "user", text: "@Wink hi" });
+    expect(recentRoomEntries(group.hosted.roomId, 1).map((entry) => entry.text)).toEqual(["@Wink hi"]);
     for (const spy of Object.values(spies)) expect(spy).not.toHaveBeenCalled();
     noWork();
   });

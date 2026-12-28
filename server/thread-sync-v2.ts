@@ -111,6 +111,7 @@ export interface SyncChange {
   rowId: string;
   value: unknown;
   conflict: boolean;
+  choicesMerged?: true;
 }
 
 export type SettledQuestions = Map<string, { card: OptionCardData; reply?: string }>;
@@ -158,7 +159,8 @@ export type SyncRequest =
   | { method: "commit"; args: [SyncScope, SyncMutation[], ("before-commit" | "after-commit")?] }
   | { method: "recover"; args: [SyncScope, SyncRecovery[], ("before-commit" | "after-commit")?] }
   | { method: "flush"; args: [SyncScope, SealCrash?, number?] }
-  | { method: "pull" | "state"; args: [SyncScope] }
+  | { method: "pull" | "state" | "lookHeads"; args: [SyncScope] }
+  | { method: "more"; args: [] }
   | { method: "relay"; args: [SyncScope, SyncGap[]] }
   | { method: "scan"; args: [string, number, number] }
   | { method: "variants"; args: [SyncScope, SyncKind, string] }
@@ -193,7 +195,9 @@ export class ThreadSyncV2 {
       execArgv: worker.pathname.endsWith(".ts") ? ["--experimental-strip-types"] : [],
       resourceLimits: { maxYoungGenerationSizeMb: 4 },
     });
-    this.worker.on("message", ({ id, value, error }: { id: number; value: SyncResponse; error?: string }) => {
+    this.worker.on("message", ({ id, value, error, more }: { id: number; value: SyncResponse; error?: string; more?: boolean }) => {
+      // A staged chat rejoins the worker queue between files so a send in another chat gets through.
+      if (more) return this.worker.postMessage({ id, method: "more", args: [] });
       const pending = this.pending.get(id);
       this.pending.delete(id);
       if (error) pending?.reject(new Error(error));
@@ -255,6 +259,10 @@ export class ThreadSyncV2 {
 
   variants(scope: SyncScope, kind: SyncKind, rowId = ""): Promise<SyncVariant[]> {
     return this.request({ method: "variants", args: [scope, kind, rowId] });
+  }
+
+  lookHeads(scope: SyncScope): Promise<undefined> {
+    return this.request({ method: "lookHeads", args: [scope] });
   }
 
   state(scope: SyncScope): Promise<SyncState> {

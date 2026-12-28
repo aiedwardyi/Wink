@@ -2,7 +2,35 @@
 // and only what is near the screen mounts.
 import { useLayoutEffect, useMemo, useState, type RefObject } from "react";
 
-import type { MediaMonth } from "./media-index";
+import { isRealTime } from "../../shared/real-time";
+
+export interface GridGroup<T> {
+  key: string;
+  label: string;
+  images: T[];
+  files: T[];
+}
+
+export function groupMedia<T extends { at: number; image?: boolean; video?: boolean }>(files: readonly T[], locale: string): GridGroup<T>[] {
+  const format = new Intl.DateTimeFormat(locale, { year: "numeric", month: "long" });
+  const months: GridGroup<T>[] = [];
+  const keys = new Set<string>();
+  let month: GridGroup<T> | undefined;
+  let stamp = NaN;
+  for (const file of files) {
+    const date = new Date(file.at);
+    const next = date.getFullYear() * 12 + date.getMonth();
+    if (!month || next !== stamp) {
+      stamp = next;
+      let key = String(next);
+      while (keys.has(key)) key += "+";
+      keys.add(key);
+      months.push(month = { key, label: isRealTime(file.at) ? format.format(date) : "", images: [], files: [] });
+    }
+    (file.image || file.video ? month.images : month.files).push(file);
+  }
+  return months;
+}
 
 /** The scroller's padding, the gap between cells, a month head, a file row. */
 export const PAD = 6;
@@ -10,20 +38,20 @@ export const GAP = 6;
 export const HEAD = 34;
 export const FILE_ROW = 52;
 
-export interface GridMonth extends MediaMonth {
+export interface GridMonth<T = unknown> extends GridGroup<T> {
   top: number;
   height: number;
 }
 
-export interface GridLayout {
+export interface GridLayout<T = unknown> {
   columns: number;
   cell: number;
   height: number;
-  months: GridMonth[];
+  months: GridMonth<T>[];
 }
 
 /** Three columns on a narrow pane, then as many ~140px cells as fit. */
-function gridLayout(months: readonly MediaMonth[], width: number): GridLayout {
+function gridLayout<T>(months: readonly GridGroup<T>[], width: number): GridLayout<T> {
   const columns = width < 420 ? 3 : Math.max(4, Math.floor(width / 140));
   const cell = (width - GAP * (columns - 1)) / columns;
   let top = 0;
@@ -50,7 +78,7 @@ export function monthAt(layout: GridLayout, y: number): GridMonth | undefined {
 }
 
 /** The layout plus the band to mount: the screen and one screen either side, moved in half-screen steps. */
-export function useMediaGrid(scroller: RefObject<HTMLElement | null>, months: readonly MediaMonth[]) {
+export function useMediaGrid<T>(scroller: RefObject<HTMLElement | null>, months: readonly GridGroup<T>[]) {
   const [view, setView] = useState({ width: 0, height: 0, step: 0 });
 
   useLayoutEffect(() => {

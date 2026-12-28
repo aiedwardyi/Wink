@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { workerModelsText } from "./drivers/terminal-proxy.ts";
 import { resetPathCacheForTests } from "./env-path.ts";
-import { createPlaybookGate, GIT_MISSING_NOTE, harnessPlaybookBody, harnessPlaybookPrompt, loadHarnessPlaybook, modelPicksPrompt } from "./harness-playbook.ts";
+import { createPlaybookGate, GIT_MISSING_NOTE, harnessPlaybookBody, harnessPlaybookPrompt, loadHarnessPlaybook, modelPicksPrompt, PLAYBOOK_HOLD } from "./harness-playbook.ts";
 import { createRevertIndex } from "./revert-index.ts";
 
 // Engine to picker labels, read back from the "Worker models to launch" line.
@@ -56,6 +56,8 @@ describe("harness playbook", () => {
     const guidance = "Use pc_load in owner chats to place heavy work on the PC with most room. Find it with find_wink_tool.";
     expect(body).toContain(guidance);
     expect(body.indexOf(guidance)).toBeGreaterThan(body.indexOf("## Panes"));
+    expect(body).toContain("You may start Claude and Codex workers on any PC it gives a host: set terminal_spawn `host` to that value");
+    expect(body).not.toContain("remote-hosts.json");
   });
 
   it("does not cap bots to a few live panes", () => {
@@ -222,6 +224,28 @@ describe("harness playbook", () => {
       note: expect.stringContaining(`Note: ${join(cwd, "CARD.md")} has no prior-work search.`),
     });
     expect(await gate.check("s1", launch)).toEqual({});
+  });
+
+  it("gives the first line of a waiting helper the same checks as a launch", async () => {
+    const cards = new Map([
+      [String.raw`C:\cards\FIX.md`, "# FIX\n## Purpose\nFix the header.\n"],
+      [String.raw`C:\cards\FIX-lead2.md`, "# Lead\nOne more thing: the footer.\n"],
+    ]);
+    const revert = { sha: "6cf938e74", at: 0, subject: "revert: header (#1595)", pr: 1595, files: ["a.ts"], undid: { prs: [1587], shas: [] } };
+    const gate = createPlaybookGate("BODY", (path) => cards.get(path), { reverts: { hit: async () => ({ file: "a.ts", revert }) }, enforce: true });
+    const line = (name: string) => `Read C:\\cards\\${name}.md and do it.`;
+    const launch = (name: string) => `claude --model x '${line(name)}'`;
+    for (const name of ["FIX", "FIX-lead2", "GONE"]) {
+      expect(await gate.check("s1", line(name), "D:/wt"), name).toEqual({});
+      expect(await gate.check("s1", line(name), "D:/wt", true), name).toEqual({ hold: PLAYBOOK_HOLD });
+    }
+    gate.read("s1");
+    const look = await gate.check("s1", line("FIX"), "D:/wt", true);
+    expect(look).toEqual({ hold: expect.stringContaining("1595"), note: expect.stringMatching(/Already built[^]*Undo first/) });
+    for (const name of ["FIX", "FIX-lead2", "GONE"]) {
+      expect(await gate.check("s1", line(name), "D:/wt", true)).toEqual(await gate.check("s1", launch(name), "D:/wt"));
+    }
+    for (const text of [line("FIX-lead2"), "go on"]) expect(await gate.check("s1", text, "D:/wt"), text).toEqual({});
   });
 
   it("notes a non-code card in a plain folder the same way without holding", async () => {
@@ -446,6 +470,14 @@ describe("harness playbook", () => {
     expect(modelPicksPrompt("x\r\n- Match the model to the job a.\r\n  - B: c.\r\n- Next.")).toBe(" Match the model to the job a. B: c.");
   });
 
+  it("leaves model picks in Workers unless the user asks", () => {
+    const turns = readFileSync(new URL("./testing/golden/single-turns.json", import.meta.url), "utf8");
+    for (const prompt of [modelPicksPrompt(), harnessPlaybookBody(), harnessPlaybookPrompt(true), turns]) {
+      expect(prompt.match(/\b(?:explain|announce) (?:each|your|the|which) (?:model|effort|helper|worker|pick|choice)\b/i)?.[0]).toBeUndefined();
+    }
+    expect(modelPicksPrompt()).toContain("Choose in order. Never name the model, effort or helper in chat unless the user asks: the Workers list shows it.");
+  });
+
   it("picks only launchable models and covers every engine", () => {
     expect([...LAUNCHABLE.keys()]).toEqual(["Claude", "Codex", "Muse", "Grok", "Gemini"]);
     expect(stalePicks(modelPicksPrompt())).toEqual([]);
@@ -553,7 +585,7 @@ describe("harness playbook", () => {
 
   it("stays within its size budget", () => {
     const prompt = loadHarnessPlaybook(undefined, join("D:", "wt"), "win32").replace(/\r\n/g, "\n");
-    expect(Buffer.byteLength(prompt, "utf8")).toBeLessThanOrEqual(17957);
+    expect(Buffer.byteLength(prompt, "utf8")).toBeLessThanOrEqual(18019);
   });
 
   it("fills the worktree path from the configured root", () => {

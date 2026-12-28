@@ -1,14 +1,15 @@
 // The sidebar's way in: Join group (one code box), plus each room's own menu items.
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { Copy, KeyRound, LogIn, LogOut, Trash2, UsersRound } from "lucide-react";
 
+import { isImeKey } from "@/lib/composer-enter";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { request } from "@/lib/api-request";
 import { forgetJoinedRoom, noteJoinedRoom, useJoinedRooms } from "@/lib/joined-rooms";
 import { phoneAlerts } from "@/lib/room-alerts";
 import { openGroupPeople } from "@/lib/show-pane";
-import { inviteErrorKey, inviteToRoom, isTeamRoom, joinedRoomIdOf, joinedRoomBase, joinErrorKey, joinedSelection, joinRoom, looksLikeRoomCode, OWN_NAME_MAX, ownNameProblem, rejoinRoom, typedRoomName } from "@/lib/team-rooms";
+import { inviteErrorKey, inviteToRoom, isTeamRoom, joinedRoomIdOf, joinedRoomBase, joinErrorKey, joinedSelection, joinRoom, looksLikeRoomCode, OWN_NAME_MAX, ownNameProblem, ownerAction, ownerProblem, rejoinRoom, typedRoomName } from "@/lib/team-rooms";
 import { CodeBoxes, sendableShortCode } from "./CodeBoxes";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
@@ -31,7 +32,7 @@ function openSheet(next: Sheet) {
 }
 
 export function confirmRoomDelete(group: Group) {
-  roomTarget = { id: group.id, name: group.name, hosted: Boolean(group.hosted) };
+  roomTarget = { id: group.id, name: group.name, hosted: Boolean(group.hosted || joinedRoomIdOf(group.id)) };
   openSheet("delete");
 }
 
@@ -42,9 +43,19 @@ const watch = (watcher: () => void) => {
 
 const ITEM = `flex w-full items-center gap-3 px-3.5 py-2 text-left text-[14px] text-ink ${MENU_ITEM_HOVER}`;
 
+function useJoinOpen(closing = false) {
+  const open = useRef(false);
+  useLayoutEffect(() => {
+    open.current = !closing;
+    return () => { open.current = false; };
+  }, [closing]);
+  return open;
+}
+
 export function TeamRoomSidebarActions({ group, onClose }: { group: Group; onClose: () => void }) {
   const { t } = useI18n();
   const dispatch = useStoreDispatch();
+  const open = useJoinOpen();
   const rooms = useJoinedRooms();
   const [problem, setProblem] = useState<MessageKey | null>(null);
   const [busy, setBusy] = useState(false);
@@ -62,11 +73,13 @@ export function TeamRoomSidebarActions({ group, onClose }: { group: Group; onClo
     try {
       const result = await rejoinRoom(joinedId);
       if (!("room" in result)) {
+        if (!open.current) return;
         if ((result.status === 409 && result.error === "no-saved-code") || ["bad-code", "no-invite", "wrong-secret", "too-many-tries"].includes(result.error)) pick("rejoin");
         else setProblem(joinErrorKey(result.status, result.error));
         return;
       }
       noteJoinedRoom(result.room);
+      if (!open.current) return;
       dispatch({ type: "select", id: group.id });
       onClose();
     } catch {
@@ -166,6 +179,7 @@ const INPUT = "w-full rounded-lg border border-hairline/60 bg-inset px-3 py-2 te
 /** A valid code joins the moment it lands: no Enter, no button. */
 function JoinSheet({ closing, onClose, rejoin }: { closing: boolean; onClose: () => void; rejoin?: { roomId: string; name: string } }) {
   const { t } = useI18n();
+  const open = useJoinOpen(closing);
   const { state, dispatch } = useStore();
   const [askName] = useState(() => !rejoin && !state.config?.profile?.name?.trim());
   const [name, setName] = useState("");
@@ -200,13 +214,14 @@ function JoinSheet({ closing, onClose, rejoin }: { closing: boolean; onClose: ()
     if ("room" in result) {
       noteJoinedRoom(result.room);
       trackFeature("room.join");
+      if (!open.current) return;
       dispatch({ type: "select", id: joinedSelection(result.room.roomId) });
       onClose();
       return;
     }
     busy.current = false;
     setJoining(false);
-    if (result.groupId) {
+    if (result.groupId && open.current) {
       dispatch({ type: "select", id: result.groupId });
       onClose();
       return;
@@ -241,7 +256,7 @@ function JoinSheet({ closing, onClose, rejoin }: { closing: boolean; onClose: ()
           readOnly={joining}
           onChange={(e) => setName(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && waiting.current) void join(waiting.current);
+            if (e.key === "Enter" && !isImeKey(e.nativeEvent) && waiting.current) void join(waiting.current);
           }}
           aria-label={t("teamRoom.joinName")}
           placeholder={t("teamRoom.joinName")}
@@ -263,7 +278,7 @@ function JoinSheet({ closing, onClose, rejoin }: { closing: boolean; onClose: ()
         }}
         onChange={(e) => land(e.target.value, false)}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && code.trim() && !looksLikeRoomCode(code)) land(code, true);
+          if (e.key === "Enter" && !isImeKey(e.nativeEvent) && code.trim() && !looksLikeRoomCode(code)) land(code, true);
         }}
         placeholder={t("teamRoom.codePlaceholder")}
         aria-label={t("teamRoom.codePlaceholder")}
@@ -298,6 +313,8 @@ export function TeamRoomDialogs() {
   const [removeFailed, setRemoveFailed] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [leaveFailed, setLeaveFailed] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteProblem, setDeleteProblem] = useState<MessageKey | null>(null);
   const open = useSyncExternalStore(watch, () => sheet);
   const close = () => openSheet(null);
   const [scope, setScope] = useState<{ target: object; everyPc: boolean } | null>(null);
@@ -348,7 +365,25 @@ export function TeamRoomDialogs() {
       setRemoving(false);
     }
   };
+  const deleteGroup = async () => {
+    if (!roomTarget || deleting) return;
+    if (!joinedId) {
+      dispatch({ type: "deleteGroup", groupId: roomTarget.id });
+      return close();
+    }
+    setDeleting(true);
+    setDeleteProblem(null);
+    try {
+      await ownerAction(joinedId, { deleteGroup: true });
+      close();
+    } catch (cause) {
+      setDeleteProblem(ownerProblem(cause));
+    } finally {
+      setDeleting(false);
+    }
+  };
   useEffect(() => close, []);
+  useEffect(() => { if (open === "delete") setDeleteProblem(null); }, [open]);
   useEffect(() => { if (open === "leave") setLeaveFailed(false); }, [open]);
   return (
     <>
@@ -388,12 +423,12 @@ export function TeamRoomDialogs() {
           title={t("teamRoom.deleteTitle", { name: roomTarget?.name ?? "" })}
           body={roomTarget?.hosted ? t("teamRoom.deleteBody") : t(scope?.everyPc ? "chrome.deleteGroupBodyAllPcs" : "chrome.deleteGroupBody", { name: roomTarget?.name ?? "" })}
           confirmLabel={t("chrome.delete")}
+          confirmDisabled={deleting}
           onCancel={close}
-          onConfirm={() => {
-            if (roomTarget) dispatch({ type: "deleteGroup", groupId: roomTarget.id });
-            close();
-          }}
-        />}
+          onConfirm={() => void deleteGroup()}
+        >
+          {deleteProblem && <div role="alert" className="mt-2 text-[12.5px] text-danger">{t(deleteProblem)}</div>}
+        </ConfirmDialog>}
       </Presence>
     </>
   );

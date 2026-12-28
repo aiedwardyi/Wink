@@ -1,9 +1,7 @@
-import { useCallback, useLayoutEffect, useReducer, useRef, type RefObject } from "react";
-import { answersQuestion, isAskUserCard } from "../../shared/open-question";
+import { useCallback, useLayoutEffect, useReducer, useRef } from "react";
+import { answersQuestion, isAskUserCard, isOpenRequest } from "../../shared/open-question";
 import { askUserStatus } from "@/lib/open-question";
 import type { AppState, Message } from "./store-types";
-
-type Alert = { threadId: string; cardId: string; show: () => void };
 
 const indexes = new WeakMap<readonly Message[], { cards: Map<string, Message>; linked: Set<string> }>();
 
@@ -13,7 +11,7 @@ function questionIndex(messages: readonly Message[]) {
   const cards = new Map<string, Message>();
   const linked = new Set<string>();
   for (const row of messages) {
-    if (isAskUserCard(row)) cards.set(row.id, row);
+    if (isAskUserCard(row) || row.card?.requestId) cards.set(row.id, row);
     if (row.answersCard && answersQuestion(row)) linked.add(row.answersCard);
   }
   const index = { cards, linked };
@@ -21,24 +19,25 @@ function questionIndex(messages: readonly Message[]) {
   return index;
 }
 
+export function questionWaiting(state: AppState, threadId: string, cardId: string) {
+  const group = state.groups.find(g => g.threadId === threadId);
+  const bot = group ? undefined : state.bots.find(b => b.threadId === threadId);
+  const chat = group ?? bot;
+  if (!chat) return true;
+  const { cards, linked } = questionIndex(chat.messages);
+  const card = cards.get(cardId);
+  if (card?.card?.requestId) return isOpenRequest(card);
+  return card ? askUserStatus(chat.messages, card, bot?.activeLeafId ?? null, chat.hasMore).state === "waiting" : !linked.has(cardId);
+}
+
 // A snapshot and its buffered patches can still be in the same React batch as the alert.
-export function useGroupQuestionAlerts(state: RefObject<AppState>) {
-  const pending = useRef<Alert[]>([]);
+export function usePendingAlerts() {
+  const pending = useRef<Array<() => void>>([]);
   const [batch, commit] = useReducer(n => n + 1, 0);
   useLayoutEffect(() => {
-    for (const { threadId, cardId, show } of pending.current.splice(0)) {
-      const group = state.current.groups.find(g => g.threadId === threadId);
-      if (group) {
-        const { cards, linked } = questionIndex(group.messages);
-        const card = cards.get(cardId);
-        if (card) {
-          if (askUserStatus(group.messages, card, null, group.hasMore).state !== "waiting") continue;
-        } else if (linked.has(cardId)) continue;
-      }
-      show();
-    }
-  }, [batch, state]);
-  return useCallback((alert: Alert) => {
+    for (const show of pending.current.splice(0)) show();
+  }, [batch]);
+  return useCallback((alert: () => void) => {
     pending.current.push(alert);
     commit();
   }, []);

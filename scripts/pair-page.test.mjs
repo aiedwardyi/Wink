@@ -40,6 +40,12 @@ afterEach(() => {
 });
 
 describe("pair page", () => {
+  it.each(["abcdefghijklmnop", " abcdefghijklmnop ", "abcdefghijklmnop.old.test"])("ignores an old sign-in link using %s as the PC name", (name) => {
+    vi.spyOn(location, "hostname", "get").mockReturnValue("abcdefghijklmnop.app.getwink.dev");
+    open(`/pair?g=1&n=${encodeURIComponent(name)}`, googlePc());
+    expect(document.getElementById("title").textContent).toBe("Opening Wink…");
+  });
+
   it("reuses the enabled-button press pattern", () => {
     expect(SOURCE).toMatch(/button:active:not\(:disabled\)\s*\{[^}]*transform: scale\(0\.99\)/);
     expect(SOURCE).toContain("transition: filter 150ms, transform 150ms");
@@ -231,6 +237,15 @@ describe("pair page", () => {
       vi.spyOn(navigator, "userAgent", "get").mockReturnValue(ua);
     };
     const glass = () => document.getElementById("glass");
+
+    it.each(["en", "ko"])("keeps the PC code out of the glasses instructions (%s)", async (language) => {
+      lens(true);
+      localStorage.setItem("omb-locale", language);
+      vi.spyOn(location, "hostname", "get").mockReturnValue("abcdefghijklmnop.app.getwink.dev");
+      open("/pair?g=1&n=abcdefghijklmnop", googlePc({ start: 409 }));
+      await vi.waitFor(() => expect(glass().hidden).toBe(false));
+      expect(document.getElementById("g-text").textContent).not.toContain("abcdefghijklmnop");
+    });
     afterEach(() => document.body.removeAttribute("class"));
 
     it.each([

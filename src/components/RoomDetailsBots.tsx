@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Plus } from "lucide-react";
 
 import { cn } from "@/lib/cn";
+import { CARD_BUTTON } from "@/lib/button-style";
 import { newBotPayload, resolveWizardModel, type EnginePick } from "@/lib/group-wizard";
 import { useI18n } from "@/lib/i18n";
 import { revealOnOpen } from "@/lib/reveal-on-open";
@@ -28,6 +29,8 @@ export function useBotsDraft() {
   return { rows, setRows, addedNew, setAddedNew, adding, setAdding, picked, setPicked, nextRowKey, nameFocus };
 }
 export type BotsDraft = ReturnType<typeof useBotsDraft>;
+
+export const ADD_BOT_BUTTON = cn(CARD_BUTTON, "member-action border border-hairline bg-raised/50 text-ink hover:bg-control");
 
 /** Host "+ Add bot" action and inline picker (with "+ New bot"), used in the side pane People tab. */
 export function HostAddBot({ group, draft, className }: { group: Group; draft?: BotsDraft; className?: string }) {
@@ -102,7 +105,7 @@ export function HostAddBot({ group, draft, className }: { group: Group; draft?: 
           if (!adding && last) nameFocus.current = { key: last.key, start: last.name.length, end: last.name.length };
           setAdding(!adding);
         }}
-        className="flex min-h-[36px] w-full items-center gap-2 px-3 py-1 text-left text-[13.5px] font-medium text-accent-text hover:bg-raised/50"
+        className={ADD_BOT_BUTTON}
       >
         <Plus size={15} aria-hidden className="shrink-0" />
         <span>{t("groupWizard.addBot")}</span>

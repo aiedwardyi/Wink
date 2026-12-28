@@ -2,9 +2,12 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 
+import { wasTyped } from "../shared/live-call.ts";
+import { steadyNow } from "../shared/steady-time.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import type { RateLimitsReport } from "./rate-limits-store.ts";
+import type { Message } from "./store.ts";
 import type { TaskResumePacket } from "./task-state.ts";
 
 export const KEEP_GOING_INTERVAL_MS = 30 * 60_000;
@@ -82,6 +85,7 @@ export interface KeepGoingDeps {
   busy(botId: string, threadId: string): boolean;
   queuedSends(botId: string): boolean;
   wakesPaused(botId: string): boolean;
+  recent?(threadId: string): Iterable<Message>;
   packet(threadId: string): TaskResumePacket | null;
   usage(botId: string): Promise<RateLimitsReport | null>;
   /** Live worker panes; null when the terminal bridge could not say. */
@@ -106,8 +110,10 @@ export function keepGoingTurnOptions(threadId: string): KeepGoingTurnOptions {
   return { threadId, cardContinuation: true, unattended: true, keepGoingWake: true };
 }
 
+export const KEEP_GOING_TOOLS = "; mark it active and launch a worker if needed. If none can be done without the user, call set_keep_going(on: false) and say why in one line.";
+
 export function keepGoingPrompt(step: string): string {
-  return `[Agentic Mode] Start the first pending step in this approved task you can do without the user (first pending: "${step}"); mark it active and launch a worker if needed. If none can be done without the user, call set_keep_going(on: false) and say why in one line.`;
+  return `[Agentic Mode] Start the first pending step in this approved task you can do without the user (first pending: "${step}")${KEEP_GOING_TOOLS}`;
 }
 
 function usageSkip(report: RateLimitsReport | null, now: number): KeepGoingSkip | null {
@@ -150,7 +156,7 @@ export class KeepGoing {
   constructor(deps: KeepGoingDeps) {
     this.deps = deps;
     this.file = deps.file ?? join(DATA_DIR, "keep-going.json");
-    this.now = deps.now ?? Date.now;
+    this.now = deps.now ?? steadyNow;
     try {
       const parsed = fileSchema.safeParse(JSON.parse(readFileSync(this.file, "utf8")));
       if (parsed.success) this.bots = parsed.data.bots;
@@ -339,6 +345,10 @@ export class KeepGoing {
     if (threadId !== entry.threadId) return { skipped: "task-changed" };
     if (this.deps.busy(botId, threadId)) return { skipped: "busy" };
     if (this.deps.queuedSends(botId)) return { skipped: "queued" };
+    for (const row of this.deps.recent?.(threadId) ?? []) {
+      if (row.tool?.safetyRefusal && row.turnStart !== "note" && row.turnStart !== "alarm") return { skipped: "blockers" };
+      if (wasTyped(row) || row.turnStart === "typed") break;
+    }
     const now = this.now();
     if (entry.startAfter && now >= Date.parse(entry.startAfter)) {
       delete entry.startAfter;

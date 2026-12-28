@@ -28,7 +28,7 @@ type Child = ReturnType<typeof procs.spawnCli>;
 type Spawn = { cli: string; args: string[]; cwd: string; prompt: string; child: Child };
 
 let home: string;
-let mode: "summary" | "recorded" | "hang" | "fail" | "refuse" | "tool";
+let mode: "summary" | "recorded" | "hang" | "fail" | "refuse" | "quoted" | "tool";
 const spawns: Spawn[] = [];
 
 const engines = {
@@ -73,6 +73,7 @@ describe.each(["grok", "muse"] as const)("%s summaries", (name) => {
       if (name === "grok") mkdirSync(grokSession(cwd), { recursive: true });
       queueMicrotask(() => {
         if (mode === "hang") return;
+        if (mode === "quoted") child.stderr!.push("Read unexpected argument.txt\n");
         if (mode === "refuse") child.stderr!.push("error: unexpected argument '--tools' found\n");
         if (mode === "fail" || mode === "refuse") {
           Object.assign(child, { exitCode: 1 });
@@ -153,6 +154,8 @@ describe.each(["grok", "muse"] as const)("%s summaries", (name) => {
     await expect(ask()).resolves.toBe(SUMMARY);
     const { args } = spawns[0]!;
     expect(args.slice(args.indexOf("--tools"), args.indexOf("--tools") + 4)).toEqual(["--tools", "todo_write", "--disallowed-tools", "todo_write,search_tool,use_tool"]);
+    mode = "quoted";
+    await expect(ask()).resolves.toBe(SUMMARY);
     for (mode of ["refuse", "tool"] as const) await expect(ask()).rejects.toBeInstanceOf(NeedsTurn);
   });
 

@@ -39,7 +39,7 @@ describe.each(["0.177.0", "0.177.3"])("Astra text generation with Codex %s", (ve
   let scratch: string;
   let instance: ProviderInstance;
 
-  async function create(slug: string) {
+  async function create(slug: string, environment: Record<string, string> = {}) {
     scratch = mkdtempSync(join(tmpdir(), "codex-astra-text-"));
     const rejection = join(scratch, "rejection");
     writeFileSync(rejection, "The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.");
@@ -47,7 +47,7 @@ describe.each(["0.177.0", "0.177.3"])("Astra text generation with Codex %s", (ve
     writeFileSync(join(scratch, "models_cache.json"), JSON.stringify({ models: [{ slug }] }));
     instance = await CodexDriver.create({
       instanceId: "codex", displayName: "Codex", enabled: true,
-      environment: { CODEX_HOME: scratch, FAKE_CODEX_VERSION: version, FAKE_CODEX_ASTRA_REJECTION: rejection, FAKE_CODEX_TURN_LOG: join(scratch, "turns") },
+      environment: { CODEX_HOME: scratch, FAKE_CODEX_VERSION: version, FAKE_CODEX_ASTRA_REJECTION: rejection, FAKE_CODEX_TURN_LOG: join(scratch, "turns"), ...environment },
       config: { cli: fileURLToPath(new URL("../testing/fake-codex-app-server.ts", import.meta.url)), fullAuto: true },
     });
   }
@@ -59,6 +59,20 @@ describe.each(["0.177.0", "0.177.3"])("Astra text generation with Codex %s", (ve
   });
 
   const requests = () => readFileSync(join(scratch, "turns"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+
+  it("leaves app commands out of a summary passed to another bot", async () => {
+    await create(previous, { FAKE_CODEX_MESSAGES: JSON.stringify([
+      { phase: "final_answer", text: '::browser-complete{title="Checked"}' },
+      { phase: "final_answer", text: "SUMMARY\n::artifact-template{}\nKeep the receipt." },
+    ]) });
+    await expect(instance.generateText!("summarize", { model: previous })).resolves.toBe("SUMMARY\nKeep the receipt.");
+  });
+
+  it("keeps a code example indented in a summary", async () => {
+    const text = "    ::artifact-template{}";
+    await create(previous, { FAKE_CODEX_MESSAGES: JSON.stringify([{ phase: "final_answer", text }]) });
+    await expect(instance.generateText!("summarize", { model: previous })).resolves.toBe(text);
+  });
 
   it.each([previous, "gpt-6-astra"])("sends each note once after a chat rejection with %s metadata", async (slug) => {
     await create(slug);

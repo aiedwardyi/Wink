@@ -16,8 +16,9 @@ import { createGroupRoutes } from "./group-routes.ts";
 import { closeAsksDb, configureRoomAsks, type HostedGroup } from "./rooms/asks.ts";
 import { addPerson, closeRoomsDb, createRoom } from "./rooms/db.ts";
 import { closeInvitesDb, joinRoom, ownerRoomCode } from "./rooms/invites.ts";
-import { peopleOnlyRoom } from "./rooms/people-only.ts";
+import { createPeopleOnlyRoom, peopleOnlyRoom } from "./rooms/people-only.ts";
 import { hostSend } from "./rooms/send.ts";
+import { addTeamBot } from "./rooms/team-bots.ts";
 import { SendSequencer } from "./send-idempotency.ts";
 import { mentionedBots, roomResponders, Store, type BotRecord } from "./store.ts";
 import { removeTestData } from "./testing/test-home.ts";
@@ -96,9 +97,9 @@ function room(busy: boolean) {
     broadcast: vi.fn(),
     userName: () => "Edward",
   } as unknown as Parameters<typeof createGroupRoutes>[0]);
-  const send = async (text: string, mentionIds?: string[], status = 202, replyToId?: string) => {
+  const send = async (text: string, mentionIds?: string[], status = 202, replyToId?: string, mentionAt?: number[], retryOf?: string) => {
     const res = { writeHead: vi.fn(), end: vi.fn() };
-    await routes.postMessage(Readable.from([JSON.stringify({ text, mentionIds, replyToId, sendId: `send-${String(++sends).padStart(16, "0")}` })]) as unknown as IncomingMessage, res as unknown as ServerResponse, ["", group.id] as RegExpMatchArray);
+    await routes.postMessage(Readable.from([JSON.stringify({ text, mentionIds, mentionAt, retryOf, replyToId, sendId: `send-${String(++sends).padStart(16, "0")}` })]) as unknown as IncomingMessage, res as unknown as ServerResponse, ["", group.id] as RegExpMatchArray);
     await groupQueues.get(group.id);
     expect(res.writeHead.mock.calls[0]?.[0]).toBe(status);
     return {
@@ -110,6 +111,32 @@ function room(busy: boolean) {
 }
 
 describe("a host's line in a shared group with a person", () => {
+  it.each([false, true])("keeps a departed person's tag away from the namesake and quoted bot (busy: %s)", async (busy) => {
+    const { send, steer } = room(busy);
+    const quote = store.appendMessage(group.threadId, { role: "bot", kind: "text", text: "when?", from: { botId: lead.id, name: "Lead", color: "blue" } });
+    expect((await send("@Lead check", ["departed"], 202, quote.id, [0])).woke).toEqual([]);
+    expect(steer).not.toHaveBeenCalled();
+    expect(store.messagesFor(group.threadId).at(-1)?.responderIds).toEqual([]);
+  });
+
+  it("saves a teammate selection from the host even when no local bots are members", async () => {
+    const roomId = createPeopleOnlyRoom("Crew").id;
+    group = store.createGroup("Crew", [], false, undefined, undefined, { roomId }) as HostedGroup;
+    const sam = addPerson(roomId, "Sam", []);
+    const lee = addTeamBot(roomId, sam.id, "Sam Lee", "teal", []);
+    const { send } = room(false);
+    for (const id of [sam.id, lee.id]) {
+      expect((await send("[@Sam Lee] check", [id], 202, undefined, [0])).woke).toEqual([]);
+      expect(store.messagesFor(group.threadId).at(-1)?.responderIds).toEqual(id === sam.id ? [] : [lee.id]);
+    }
+  });
+
+  it("retries the original responder after a rename", async () => {
+    const helper = group.memberIds[1]!;
+    const line = store.appendMessage(group.threadId, { role: "user", kind: "text", text: "@Lead check", responderIds: [helper] });
+    expect((await room(false).send(line.text!, undefined, 202, undefined, undefined, line.id)).woke).toEqual([helper]);
+  });
+
   it("wakes the lead for a file whose name tags the person, and the file goes with the line", async () => {
     mkdirSync(ATTACHMENTS_DIR, { recursive: true });
     const path = join(ATTACHMENTS_DIR, "minutes.pdf");

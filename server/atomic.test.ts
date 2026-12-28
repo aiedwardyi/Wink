@@ -6,10 +6,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const renamePlan = vi.hoisted(() => ({ calls: 0, codes: [] as string[], locked: undefined as (() => void) | undefined }));
 
+const links = vi.hoisted(() => new Map<string, string>());
+
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   return {
     ...actual,
+    lstatSync: (path: string, options: { throwIfNoEntry: false }) =>
+      links.has(path) ? { isSymbolicLink: () => true } : actual.lstatSync(path, options),
+    realpathSync: (path: string) => links.get(path) ?? actual.realpathSync(path),
     renameSync: (...args: Parameters<typeof actual.renameSync>) => {
       renamePlan.calls += 1;
       const code = renamePlan.codes.shift();
@@ -25,18 +30,48 @@ vi.mock("node:fs", async (importOriginal) => {
 // The test setup already loads atomic.ts (via config.ts), so reset the
 // module graph to re-import it with the mocked renameSync.
 vi.resetModules();
-const { writeFileAtomic } = await import("./atomic.ts");
+const { writeCache, writeFileAtomic } = await import("./atomic.ts");
 
 describe("writeFileAtomic", () => {
   let dir: string;
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "omb-atomic-"));
+    links.clear();
     renamePlan.calls = 0;
     renamePlan.codes = [];
     renamePlan.locked = undefined;
   });
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("keeps the latest cache when several checks land together", async () => {
+    const path = join(dir, "checks.json");
+    await Promise.all([writeCache(path, "a".repeat(100_000)), writeCache(path, "b"), writeCache(path, "last")]);
+    expect(readFileSync(path, "utf8")).toBe("last");
+    expect(readdirSync(dir)).toEqual(["checks.json"]);
+  });
+
+  it("replaces a linked setting beside its target and leaves the link in place", () => {
+    const link = join(dir, "settings");
+    const target = join(dir, "original");
+    links.set(link, target);
+    writeFileAtomic(target, "old");
+    writeFileAtomic(link, "new", { followSymlinks: true });
+    expect(readFileSync(target, "utf8")).toBe("new");
+    expect(existsSync(link)).toBe(false);
+  });
+
+  it("keeps the newest cache when a later check lands while an earlier one is still writing", async () => {
+    const path = join(dir, "checks.json");
+    const first = writeCache(path, "first");
+    const second = writeCache(path, "s".repeat(8_000_000));
+    await first;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const third = writeCache(path, "last");
+    await Promise.all([second, third]);
+    expect(readFileSync(path, "utf8")).toBe("last");
+    expect(readdirSync(dir)).toEqual(["checks.json"]);
   });
 
   it("writes the file", () => {
@@ -50,6 +85,14 @@ describe("writeFileAtomic", () => {
     writeFileAtomic(p, "old-and-longer");
     writeFileAtomic(p, "new");
     expect(readFileSync(p, "utf8")).toBe("new");
+  });
+
+  it("can install a complete new file without replacing a concurrent edit", () => {
+    const file = join(dir, "CLAUDE.md");
+    writeFileAtomic(file, "personal");
+    expect(() => writeFileAtomic(file, "import", { exclusive: true })).toThrow(expect.objectContaining({ code: "EEXIST" }));
+    expect(readFileSync(file, "utf8")).toBe("personal");
+    expect(readdirSync(dir)).toEqual(["CLAUDE.md"]);
   });
 
   it("leaves no temp files behind", () => {
@@ -117,6 +160,15 @@ describe("writeFileAtomic", () => {
     expect(readFileSync(p, "utf8")).toBe("old");
     expect(readdirSync(dir)).toEqual(["x.json"]);
     expect(renamePlan.calls).toBe(6);
+  });
+
+  it("removes the temporary link when a full disk prevents the swap", () => {
+    const p = join(dir, "gemini-mcp-owned.json");
+    writeFileAtomic(p, "old");
+    renamePlan.codes = ["ENOSPC"];
+    expect(() => writeFileAtomic(p, "new", { keep: join(dir, "previous") })).toThrow(expect.objectContaining({ code: "ENOSPC" }));
+    expect(readFileSync(p, "utf8")).toBe("old");
+    expect(readdirSync(dir)).toEqual(["gemini-mcp-owned.json"]);
   });
 
   it("throws at once on EXDEV", () => {

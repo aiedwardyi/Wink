@@ -12,8 +12,12 @@ const page = readFileSync(join(root, "guest.html"), "utf8");
 const here = join(root, "src/guest");
 
 const MAY_IMPORT = new Set([
-  "shared/visitors.ts", "shared/visitor-words.ts", "shared/bot-avatar-files.ts", "src/lib/bottom-follow.ts", "src/lib/composer-enter.ts", "src/lib/idle-motion.ts", "src/lib/web-links.ts",
-  "react", "react-dom/client", "lucide-react", "mdast-util-from-markdown", "mdast-util-gfm", "micromark-extension-gfm",
+  "shared/visitors.ts", "shared/visitor-words.ts", "shared/bot-avatar-files.ts", "shared/reactions.ts", "shared/path-rows.ts", "shared/parent-places.ts",
+  "src/lib/bottom-follow.ts", "src/lib/composer-enter.ts", "src/lib/focus-ring.ts", "src/lib/idle-motion.ts", "src/lib/reaction-icons.ts", "src/lib/web-links.ts",
+  "shared/real-time.ts", "src/lib/media-grid.ts", "src/lib/pane-width.ts", "src/components/ResizeEdge.tsx", "src/components/MediaScrollThumb.tsx",
+  "src/lib/swipe-motion.ts", "src/lib/use-tab-slide.ts",
+  "src/components/use-wave-ready.ts", "src/lib/reduced-motion.ts", "src/scenes/astra-wave.ts", "src/scenes/flow.ts", "src/scenes/scene-host.ts",
+  "react", "react-dom", "react-dom/client", "lucide-react", "mdast-util-from-markdown", "mdast-util-gfm", "micromark-extension-gfm",
 ]);
 
 function reached(): Map<string, string> {

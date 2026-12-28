@@ -77,13 +77,26 @@ function readHelper(child, receive, failed) {
   child.stdout.on("data", read);
 }
 
-export function installPointAsk(win, ipc, _shortcuts, trusted, createCard, start = startHelper, platform = process.platform) {
+export function installPointAsk(win, ipc, screen, trusted, createCard, start = startHelper, platform = process.platform) {
   if (platform !== "win32") return;
   const page = win.webContents;
   let target;
   let parked;
   let prepared;
   let active;
+  let restored;
+  let returning = 0;
+  const outbox = new Map();
+  const failures = [];
+
+  function advance() {
+    if (returning || !target) return;
+    if (!active && !prepared && !restored && failures.length) {
+      restored = failures.shift();
+      restored.reopen();
+    }
+    for (const pick of outbox.values()) if (!pick.posting) return pick.flush();
+  }
 
   function configure({ accent, untitled } = target.labels) {
     parked.stdin.write(JSON.stringify({ accent, untitled }) + "\n");
@@ -93,6 +106,8 @@ export function installPointAsk(win, ipc, _shortcuts, trusted, createCard, start
   function drop() {
     prepared?.close();
     active?.cover(false);
+    restored?.cover(false);
+    advance();
   }
 
   function park(replace = true) {
@@ -120,13 +135,14 @@ export function installPointAsk(win, ipc, _shortcuts, trusted, createCard, start
     child.on("close", failed);
     child.stderr.on("data", bytes => {
       if (!bytes.includes(27)) return;
-      if (pick) active?.close();
+      if (pick) pick.close();
       else escaped = true;
     });
     readHelper(child, (row, images) => {
       if (row.type === "down" && parked === child) {
         // The new helper takes its picture as soon as the last box and its mark are out of it.
         active?.cover(true);
+        restored?.cover(true);
         if (!prepared && target && trusted(target.event)) prepare(child);
       } else if (row.type === "cancel" && parked === child) {
         drop();
@@ -150,7 +166,6 @@ export function installPointAsk(win, ipc, _shortcuts, trusted, createCard, start
         active?.close();
         pick = active = prepared;
         prepared = null;
-        pick.activate();
         // A busy app can read Esc before it reads the release.
         if (escaped) pick.close();
       } else pick?.receive(row, images);
@@ -159,61 +174,74 @@ export function installPointAsk(win, ipc, _shortcuts, trusted, createCard, start
   }
 
   function prepare(child) {
-    const { event } = target;
     const device = currentPointDevice();
-    const owner = device?.win ?? win;
-    const chat = owner.webContents;
-    const labels = device ? { ...target.labels, ...device.labels } : target.labels;
+    const labels = device ? { ...target.labels, botId: undefined, groupId: undefined, ...device.labels } : target.labels;
     if (device) configure(labels);
-    const { botId, threadId, untitled } = labels;
+    const { botId, groupId, threadId, untitled } = labels;
     const session = crypto.randomUUID();
-    const address = { session, botId, threadId };
+    const pick = { session, device, close, cover, receive, failed, reply, flush, release, discard, reopen, placed: () => Boolean(location) };
     let card;
-    let placed = false;
+    let location;
     let shown = false;
     let picture;
-    let question;
+    let draft;
     let sending;
-    let accepted = false;
+    let posted;
     let captureFailed = false;
-    let throttled;
-    const current = () => active?.session === session;
-    const send = request => {
-      if (!trusted(event)) return;
-      if (!device || request.type === "failed") return page.send("point:ask", request);
-      if (request.type === "send" && !device.valid()) return page.send("point:ask", { type: "failed" });
-      if (request.type === "send" || request.type === "close") device.send(request);
-    };
 
-    function close(restore = true) {
-      if (prepared?.session === session) {
-        prepared = null;
-        card?.destroy();
-        return;
-      }
-      if (!current()) return;
-      active = null;
-      if (device?.session === session) {
-        device.session = device.reply = device.lost = undefined;
-      }
+    function release() {
+      sending = undefined;
+      pick.posting = false;
+      device?.requests.delete(session);
+    }
+
+    function discard() {
+      release();
+      if (!child.stdin.destroyed) child.stdin.end();
       picture = null;
-      if (restore && shown && !child.stdin.destroyed && !child.stderr.destroyed) {
+    }
+
+    const visible = () => active === pick || restored === pick;
+
+    function dismiss(submitted) {
+      if (restored === pick) restored = null;
+      else {
+        active = null;
+        if (!location) restored?.cover(false);
+      }
+      returning++;
+      const box = card;
+      card = null;
+      function finish() {
+        child.off("close", finish);
+        child.stderr.off("data", returned);
+        box?.destroy(submitted);
+        returning--;
+        advance();
+      }
+      function returned(bytes) {
+        if (bytes.includes(1)) finish();
+      }
+      if (shown && !child.stdin.destroyed && !child.stderr.destroyed) {
         // The picture can still be streaming, so the focus acknowledgement has its own pipe.
-        const finish = () => {
-          child.off("close", finish);
-          child.stderr.off("data", finish);
-          card.destroy();
-        };
         child.once("close", finish);
-        child.stderr.once("data", finish);
-        if (question) child.stdin.write('{"type":"return"}\n');
+        child.stderr.on("data", returned);
+        if (submitted) child.stdin.write('{"type":"return"}\n');
         else child.stdin.end('{"type":"restore"}\n');
       } else {
-        if (!question && !child.stdin.destroyed) child.stdin.end('{"type":"clear"}\n');
-        card?.destroy();
+        if (!submitted && !child.stdin.destroyed) child.stdin.end('{"type":"clear"}\n');
+        finish();
       }
-      if (throttled && !chat.isDestroyed?.()) chat.setBackgroundThrottling(true);
-      if (sending || accepted) send({ type: "close", session });
+      shown = false;
+    }
+
+    function close() {
+      if (prepared === pick) {
+        prepared = null;
+        card?.destroy();
+      } else if (visible()) {
+        dismiss(false);
+      }
     }
 
     function cover(on) {
@@ -222,147 +250,175 @@ export function installPointAsk(win, ipc, _shortcuts, trusted, createCard, start
     }
 
     function unavailable() {
-      if (prepared?.session === session) return close();
-      if (!current()) return;
+      if (prepared === pick) return close();
+      if (!visible()) return;
       close();
-      send({ type: "failed" });
+      if (target && trusted(target.event)) page.send("point:ask", { type: "failed" });
     }
 
     function failed() {
-      if (!current()) {
-        if (question) {
-          question = null;
-          child.stdin.end();
-          send({ type: "failed" });
-        }
-        return;
-      }
-      if (!placed) return unavailable();
-      if (!captureFailed && !picture && !accepted) {
-        captureFailed = true;
-        question = null;
-        card.post({ type: "captureError" });
-      }
+      if (picture || captureFailed) return;
+      if (!location) return unavailable();
+      captureFailed = true;
+      if (visible()) card.post({ type: "captureError" });
+      else advance();
     }
 
-    function flush() {
-      if (!question || sending || (!accepted && !picture)) return;
-      sending = crypto.randomUUID();
-      send({
-        type: "send", ...address, sendId: sending, question: question.text, detached: !current(),
-        spot: picture?.spot,
-        images: picture?.images,
-      });
-      question = null;
+    function settle(error) {
+      if (!outbox.delete(session)) return;
+      if (error) {
+        release();
+        failures.push(pick);
+      } else discard();
+      advance();
     }
 
     function reply(update) {
-      if (update.type !== "chat") {
-        if (!sending || update.sendId !== sending) return;
-        if (update.type === "accepted") {
-          accepted = true;
-          picture = null;
-        }
-        sending = null;
+      if (!sending || update?.sendId !== sending) return;
+      if (update.type === "posting") {
+        posted ??= { sendId: sending, text: update.text };
+        pick.posting = true;
+        advance();
+      } else if (update.type === "accepted") settle(false);
+      else if (update.type === "sendError" || update.type === "stopped") {
+        if (update.type === "stopped") posted = undefined;
+        settle(true);
       }
-      card.post(update);
+    }
+
+    // Start posts in Enter order. Their receipts can arrive in any order.
+    function flush() {
+      if (sending) return;
+      if (captureFailed) return settle(true);
+      if (!picture) return;
+      if (!trusted(target.event) || (device && !device.valid())) return settle(true);
+      sending = crypto.randomUUID();
+      const request = {
+        type: "send", session, threadId, ...(groupId ? { groupId } : { botId }),
+        sendId: sending, question: draft.trim(), posted, ...picture,
+      };
+      if (!device) return page.send("point:ask", request);
+      device.requests.set(session, { reply, lost: () => settle(true) });
+      device.send(request);
     }
 
     function receive(row, images) {
-      if (!current() && !question) return;
-      if (row.type === "spot" && !placed) {
-        placed = true;
-        throttled = chat.getBackgroundThrottling();
-        if (throttled) chat.setBackgroundThrottling(false);
+      if (active !== pick && draft === undefined) return;
+      if (row.type === "spot" && !location) {
+        location = row;
+        restored?.cover(false);
         card.spot(row);
-      } else if (images && placed) {
-        if (current() && row.icon) card.post({ type: "icon", icon: row.icon });
+      } else if (images && location) {
         picture = { images, spot: { title: row.title || untitled, text: row.text || row.name || "" } };
-        flush();
-        if (!current()) child.stdin.end();
+        advance();
       } else failed();
     }
 
-    prepared = {
-      session, child, close, cover, reply, receive, failed, device,
-      activate() {
-        if (!device) return;
-        if (!device.valid()) return unavailable();
-        device.session = session;
-        device.reply = update => { if (current() && (sending || accepted)) reply(update); };
-        device.lost = () => {
-          if (sending) send({ type: "failed" });
-          close(false);
-        };
-      },
-    };
-    try {
-      card = createCard({
-        page, labels, close, failed: unavailable,
+    function open() {
+      const box = createCard({
+        page, labels, returned: restored === pick,
+        close() { if (card === box) close(); },
+        failed() { if (card === box) unavailable(); },
         front(handle) {
-          if (!current() || !placed || child.stdin.destroyed) return;
+          if (!visible() || card !== box || !location || child.stdin.destroyed) return;
           const id = handle.length === 8 ? handle.readBigUInt64LE() : handle.readUInt32LE();
           shown = true;
           child.stdin.write(JSON.stringify({ type: "front", window: String(id) }) + "\n");
         },
-        open() {
-          if (!current()) return;
-          send({ type: "open", ...address });
-          close(false);
-          if (owner.isMinimized()) owner.restore();
-          owner.show();
-          owner.focus();
-        },
-        submit(text) {
-          const words = text?.trim() ?? "";
-          if (!current() || !placed || question || sending || captureFailed || (accepted && !words)) return;
-          question = { text: words };
-          if (!child.stdin.destroyed) child.stdin.write('{"type":"fade"}\n');
-          flush();
+        submit(text = "") {
+          if (!visible() || card !== box || !location) return;
+          if (captureFailed || !target) return card.post({ type: captureFailed ? "captureError" : "sendError", draft: text });
+          if (draft?.trim() !== text.trim()) posted = undefined;
+          draft = text;
+          outbox.set(session, pick);
+          dismiss(true);
         },
       });
-    } catch {
-      unavailable();
+      card = box;
     }
+
+    function reopen() {
+      try {
+        open();
+        card.post({ type: captureFailed ? "captureError" : "sendError", draft });
+        card.spot(location);
+      } catch {
+        unavailable();
+      }
+    }
+
+    prepared = pick;
+    try { open(); }
+    catch { unavailable(); }
   }
 
   function choose(event, labels) {
     if (!trusted(event)) return;
-    if (!labels) return reset();
-    const fields = ["botId", "threadId", "name", "title", "untitled", "accent", "face"];
+    if (!labels) return detach();
+    if (Boolean(labels.botId) === Boolean(labels.groupId)) return;
+    const fields = [labels.groupId ? "groupId" : "botId", "threadId", "name", "title", "untitled", "accent", "face"];
     // oxlint-disable-next-line anti-slop/no-runtime-typeof -- The target crosses the preload boundary.
     if (!fields.every(field => typeof labels[field] === "string")) return;
     const first = !target;
     target = { event, labels };
-    if (first) park();
-    else if (parked) configure();
+    if (first) {
+      park();
+      advance();
+    } else if (parked) configure();
+  }
+
+  function pointAt(event, point) {
+    if (!trusted(event) || !target || target.labels.groupId || point?.threadId !== target.labels.threadId) return;
+    const bounds = win.getContentBounds();
+    const zoom = page.getZoomFactor();
+    const x = Math.round(point.x * zoom), y = Math.round(point.y * zoom);
+    if (!(x >= 0 && x < bounds.width && y >= 0 && y < bounds.height)) return;
+    if (!parked || parked.stdin.destroyed) return page.send("point:ask", { type: "failed" });
+    const pixel = screen.dipToScreenPoint({ x: bounds.x + x, y: bounds.y + y });
+    parked.stdin.write("at " + pixel.x + " " + pixel.y + "\n");
   }
 
   function reply(event, session, update) {
-    if (active && !active.device && session === active.session && trusted(event)) active.reply(update);
+    const pick = outbox.get(session);
+    if (pick && !pick.device && trusted(event)) pick.reply(update);
   }
 
-  function reset() {
+  function detach() {
     target = null;
-    prepared?.close();
-    active?.close();
     parked?.stdin.end();
     parked = null;
+    prepared?.close();
+    restored?.cover(false);
+    if (active?.placed()) active.cover(false);
+    else active?.close();
+    // The chat page can reload while the independent question window is still in use.
+    for (const [session, pick] of outbox) {
+      if (pick.device) continue;
+      outbox.delete(session);
+      pick.release();
+      failures.push(pick);
+    }
   }
 
+  ipc.on("point:at", pointAt);
   ipc.on("point:target", choose);
   ipc.on("point:reply", reply);
   win.on("focus", focusLocalPoint);
   win.on("focus", park);
   page.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
-    if (isMainFrame && !isSameDocument) reset();
+    if (isMainFrame && !isSameDocument) detach();
   });
-  page.on("render-process-gone", reset);
+  page.on("render-process-gone", detach);
   win.once("closed", () => {
     win.off("focus", focusLocalPoint);
     win.off("focus", park);
+    ipc.off("point:at", pointAt);
     ipc.off("point:target", choose);
     ipc.off("point:reply", reply);
-    reset();
+    detach();
+    active?.close();
+    restored?.close();
+    for (const pick of [...outbox.values(), ...failures.splice(0)]) pick.discard();
+    outbox.clear();
   });
 }

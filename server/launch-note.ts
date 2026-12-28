@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { paneActivity, type HelperActivity } from "../shared/helper-job.ts";
+import { steadyNow } from "../shared/steady-time.ts";
 import { latestPaneRun, noteState, samePaneRun, unchangedSince, workerRuns, type WorkerRun } from "../src/lib/worker-runs.ts";
 import { noteOlderRows } from "./cold-thread.ts";
 import { paneKey } from "./message-db.ts";
@@ -73,8 +74,9 @@ function submittedResumeText(text: string, submittedAt: number): string {
   return `${text}\nSubmitted: ${submittedAt}`;
 }
 
-// Senders count ms since their Enter write began, so a phone's clock never matters.
+// Senders count ms since their Enter write began, so a phone's clock never matters. The pane's own process knows the moment itself.
 export const submittedAgo = z.number().int().min(0).max(60_000).catch(0);
+export const submitted = z.object({ submittedAt: z.number().int().positive().optional().catch(undefined), submittedAgo });
 
 /** A report after the Enter write already answers the follow-up. */
 function reportedSince(run: WorkerRun | undefined, submittedAt: number): boolean {
@@ -82,7 +84,7 @@ function reportedSince(run: WorkerRun | undefined, submittedAt: number): boolean
 }
 
 const helperId = z.string().regex(/^[\w-]{1,128}$/).optional().catch(undefined);
-type LaunchFields = Pick<Message, "from" | "workerScript" | "helperId">;
+type LaunchFields = Pick<Message, "at" | "from" | "workerScript" | "helperId">;
 
 type LaunchCommit = {
   access: TerminalBridgeAccess | null;
@@ -92,6 +94,7 @@ type LaunchCommit = {
   helperId?: unknown;
   member?: { id: string; name: string; color: string };
   appendMessage: (threadId: string, text: string, activity?: HelperActivity, fields?: LaunchFields) => { id: string };
+  submittedAt?: number;
   submittedAgo?: number;
   afterMessageId?: string;
   canResume?: (run: WorkerRun | undefined) => boolean;
@@ -104,7 +107,7 @@ export async function commitLaunchNote(
   resumed: boolean,
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ error: "Unknown terminal" | "main terminal" } | { skipped: true } | { messageId: string }> {
-  const submittedAt = Date.now() - (input.submittedAgo ?? 0);
+  const submittedAt = input.submittedAt ?? steadyNow() - (input.submittedAgo ?? 0);
   const read = () => workerRuns(paneRows(input.threadId, input.activeLeaf(input.threadId), sessionId), undefined, { submittedAt, afterMessageId: input.afterMessageId });
   if (resumed) await noteOlderRows(input.threadId, paneKey(sessionId), paneStart(sessionId) ?? 0);
   const before = resumed ? read() : [];
@@ -117,7 +120,7 @@ export async function commitLaunchNote(
     if (reportedSince(settled, submittedAt) || !samePaneRun(settled, latestPaneRun(read(), note.sessionId))) return { skipped: true };
   }
   const member = input.member;
-  const fields: LaunchFields = {};
+  const fields: LaunchFields = { at: steadyNow() };
   if (member) {
     fields.from = { botId: member.id, name: member.name, color: member.color };
     fields.helperId = helperId.parse(input.helperId);

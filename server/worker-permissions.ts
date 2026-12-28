@@ -3,7 +3,7 @@ import { setImmediate } from "node:timers/promises";
 import { parseWorkerLaunch, projectionSteps, workerRuns, WORKER_STATUS_LIMIT, type WorkerRun } from "../src/lib/worker-runs.ts";
 import { finishedWorker } from "../src/lib/worker-state.ts";
 import { parsePaneNote } from "../shared/pane-note.ts";
-import { activePathBack, keyedRows, launchPane, messageDatabase, missingIndexes, onMessageChange, openLaunchChats, paneKey, readMessage, rowCursor, rowsVersion, rowToMessage, stepParent, storedHead, stretchesUp, workerReportFilter, workerTurnEndFilter } from "./message-db.ts";
+import { activePathBack, committedRead, keyedRows, keyUnread, launchPane, messageDatabase, missingIndexes, onMessageChange, openLaunchChats, paneKey, readMessage, rowCursor, rowToMessage, stepParent, storedHeadOn, stretchesUp, workerPosition, workerReportFilter, workerTurnEndFilter } from "./message-db.ts";
 import type { Message } from "./store.ts";
 
 type PermissionHistory = { snapshot: Message[]; settled: ReadonlySet<string> };
@@ -86,8 +86,7 @@ onMessageChange((threadId, id, deleted) => {
 });
 
 /** What was read of the chat and still holds, or undefined inside a transaction whose end is not seen here. */
-function keptOf(threadId: string, walking = false): Kept | undefined {
-  const version = rowsVersion();
+function keptOf(threadId: string, version: string | undefined, walking = false): Kept | undefined {
   if (!version) return;
   const answer = answers.get(threadId);
   let held = kept.get(threadId) ?? answer?.held;
@@ -144,8 +143,8 @@ function newestAt<T extends { position: number }>(read: (cursor: number, count: 
 }
 
 /** Follow branch jumps backwards, merging sparse worker steps and report candidates. Each stretch without an event yields nothing, so a walk can pause there. */
-function* workerHistory(threadId: string, leaf: string, mode: "permissions" | "reports" | "queued", sessionId?: string, missing?: (parentId: string) => void, most = HISTORY_PAGE): Generator<Message | undefined, void> {
-  const db = messageDatabase();
+function* workerHistory(threadId: string, leaf: string, mode: "permissions" | "reports" | "queued", sessionId?: string, missing?: (parentId: string) => void, most = HISTORY_PAGE, position = workerPosition(threadId, leaf)): Generator<Message | undefined, void> {
+  const { database: db, cursor: top, version } = position;
   const unfilled = db.prepare("SELECT 1 FROM worker_steps_unfilled WHERE thread_id = ?").get(threadId);
   const step = db.prepare(
     (unfilled ? `SELECT s.position, m.json, ${stepParent("m.json")} AS parentId, p.rowid AS parent FROM worker_steps s CROSS JOIN messages m ON m.rowid = s.position AND m.thread_id = s.thread_id ` +
@@ -162,8 +161,7 @@ function* workerHistory(threadId: string, leaf: string, mode: "permissions" | "r
   const stepAt = newestAt((cursor, count) => step.all(threadId, cursor, count) as Array<{ position: number; json: string | null; parentId: string | null; parent: number | null }>, most);
   // SAFETY: The report index selects stored notes with a session ID.
   const reportAt = newestAt((cursor, count) => report.all(threadId, cursor, 0, count) as Array<{ position: number; id: string; json: string; session: string; owner: string | null; at: number }>, most);
-  const held = keptOf(threadId, true);
-  const top = rowCursor(threadId, leaf);
+  const held = keptOf(threadId, version, true);
   const stretchAt = (cursor: number): Stretch => {
     const known = held?.stretches.get(cursor);
     if (known) return known;
@@ -235,16 +233,34 @@ export function paneLaunch(threadId: string, leaf: string | null, sessionId: str
   }
 }
 
+// The old index stores eight raw JSON characters. A padded field starts with space, an escape or non-ASCII whitespace.
+const padded = "(' ', '!'), ('\\', ']'), (char(128), char(1114111))";
+const paneSteps = `SELECT position, json FROM prefixes CROSS JOIN worker_step_rows INDEXED BY worker_step_rows_pane
+  WHERE thread_id = ?1 AND json IS NOT NULL AND ${launchPane} BETWEEN lo AND hi AND instr(json, ?2)`;
+
 /** The newest launch of a pane, on whatever branch. */
 export function newestLaunch(threadId: string, sessionId: string): Message | undefined {
-  const row = messageDatabase().prepare(`SELECT json FROM worker_step_rows INDEXED BY worker_step_rows_pane WHERE thread_id = ? AND ${launchPane} = ? AND json IS NOT NULL AND instr(json, ?) ORDER BY position DESC LIMIT 1`)
-    .get(threadId, sessionId.slice(0, 8), `\\nSession: ${sessionId}`);
-  return row && rowToMessage({ json: String(row.json) });
+  // Only an exact prefix lets the index go straight to the last launch without sorting every resume.
+  const latest = messageDatabase().prepare(`WITH prefixes(lo, hi) AS (VALUES ${padded}), direct AS (
+    SELECT position, json FROM worker_step_rows INDEXED BY worker_step_rows_pane
+    WHERE thread_id = ?1 AND json IS NOT NULL AND ${launchPane} = ?2 AND position < ?3
+    ORDER BY position DESC LIMIT 1
+  ) SELECT MAX(position) AS position, json FROM (
+    SELECT position, json FROM direct UNION ALL ${paneSteps} AND position < ?3
+  )`);
+  let before = Number.MAX_SAFE_INTEGER;
+  for (;;) {
+    const row = latest.get(threadId, sessionId.slice(0, 8), before);
+    if (!row?.json) return;
+    const message = rowToMessage({ json: String(row.json) });
+    if (message.kind === "launch" && parseWorkerLaunch(message).sessionId === sessionId) return message;
+    before = Number(row.position);
+  }
 }
 
 /** Launch rows of panes still open in one chat, or in every chat. */
-export function openLaunches(threadId?: string) {
-  if (threadId !== undefined && !openLaunchChats().has(threadId)) return [];
+export function openLaunches(threadId?: string, version?: string) {
+  if (threadId !== undefined && !openLaunchChats(version).has(threadId)) return [];
   const rows = messageDatabase().prepare("SELECT s.thread_id, s.json FROM open_launches o CROSS JOIN worker_step_rows s ON s.thread_id = o.thread_id AND s.position = o.position" +
     (threadId === undefined ? "" : " WHERE o.thread_id = ? ORDER BY o.position"))
     .all(...(threadId === undefined ? [] : [threadId]));
@@ -252,24 +268,30 @@ export function openLaunches(threadId?: string) {
 }
 
 /** Which of these places in a chat sit on the path up from `leaf`, in its order. Only steps that do not follow the row before them are read, from the first place on. */
-function placesOnPath(threadId: string, leaf: string, places: readonly number[], from = Math.min(...places)): number[] {
+function placesOnPath(threadId: string, leaf: string, places: readonly number[], unfilled: boolean, from = Math.min(...places)): number[] {
   const newest = places.toSorted((a, b) => b - a);
   const found = new Set<number>();
-  for (const { top, bottom } of stretchesUp(threadId, leaf, from)) for (const place of newest) if (place <= top && place >= bottom) found.add(place);
+  for (const { top, bottom } of stretchesUp(threadId, leaf, from, unfilled)) for (const place of newest) if (place <= top && place >= bottom) found.add(place);
   // A synced row can be stored before its parent, so the path may come back up from below the first place.
-  return from && found.size < places.length ? placesOnPath(threadId, leaf, places, 0) : [...found].reverse();
+  return from && found.size < places.length ? placesOnPath(threadId, leaf, places, unfilled, 0) : [...found].reverse();
 }
 
 /** The rows of the path up from `leaf` that belong to one pane, all its last run can depend on. */
 export function paneRows(threadId: string, leaf: string | null, sessionId: string): Message[] {
   if (!leaf) return [];
   const db = messageDatabase();
-  if (db.prepare("SELECT 1 FROM worker_steps_unfilled WHERE thread_id = ?").get(threadId)) return [...activePathBack(threadId, leaf) ?? []].reverse();
-  const rows = db.prepare(`SELECT position, json FROM worker_step_rows INDEXED BY worker_step_rows_pane WHERE thread_id = ? AND ${launchPane} = ? AND json IS NOT NULL`).all(threadId, sessionId.slice(0, 8));
-  rows.push(...keyedRows(threadId, paneKey(sessionId)));
+  const unfilled = Boolean(db.prepare("SELECT 1 FROM worker_steps_unfilled WHERE thread_id = ?").get(threadId));
+  const key = paneKey(sessionId);
+  if (unfilled && (keyUnread(threadId, key, 0) || db.prepare("SELECT 1 FROM jumps_unread WHERE thread_id = ?").get(threadId))) return [...activePathBack(threadId, leaf) ?? []].reverse();
+  const pane = sessionId.slice(0, 8);
+  const rows = db.prepare(unfilled
+    ? `SELECT s.position, m.json FROM worker_steps s CROSS JOIN messages m ON m.rowid = s.position AND m.thread_id = s.thread_id
+       WHERE s.thread_id = ? AND m.kind = 'launch' AND instr(m.json, ?)`
+    : `WITH prefixes(lo, hi) AS (VALUES (?2, ?2), ${padded}) ${paneSteps}`).all(threadId, pane).filter(row => parseWorkerLaunch(rowToMessage({ json: String(row.json) })).pane8 === pane);
+  rows.push(...keyedRows(threadId, key));
   if (!rows.length) return [];
   const stored = new Map(rows.map((row) => [Number(row.position), String(row.json)]));
-  return placesOnPath(threadId, leaf, [...stored.keys()]).map((place) => rowToMessage({ json: stored.get(place)! }));
+  return placesOnPath(threadId, leaf, [...stored.keys()], unfilled).map((place) => rowToMessage({ json: stored.get(place)! }));
 }
 
 const SWEEP_ROWS = 256;
@@ -368,20 +390,22 @@ function hasStatus(threadId: string) {
 }
 
 /** Read the history of one leaf, pausing after each stretch. */
-function* permissionSteps(threadId: string, leaf: string | null, most?: number): Generator<undefined, PermissionHistory> {
+function* permissionSteps(threadId: string, leaf: string | null, most?: number, db = messageDatabase()): Generator<undefined, PermissionHistory> {
   const settled = new Set<string>();
   if (!leaf) return { snapshot: [], settled };
-  const held = keptOf(threadId);
-  const cursor = rowCursor(threadId, leaf);
+  const local = db === messageDatabase();
+  const position = workerPosition(threadId, leaf, db);
+  const { cursor, version } = position;
+  const held = keptOf(threadId, version);
   const last = held && cursor !== undefined ? retained(threadId, held, leaf, cursor) : undefined;
   if (last) return last;
   // An open pane is on every PC's list, however far back or on whatever branch it was launched.
-  const open = openLaunches(threadId).map(({ message }) => message);
-  const permissions = !!messageDatabase().prepare("SELECT 1 FROM messages INDEXED BY messages_wait WHERE thread_id = ? AND kind = 'note' AND json_extract(json, '$.workerPermission') = 'open' LIMIT 1").get(threadId);
-  if (!permissions && !hasStatus(threadId)) return { snapshot: open, settled };
+  const open = local ? openLaunches(threadId, version).map(({ message }) => message) : [];
+  const permissions = !!db.prepare("SELECT 1 FROM messages INDEXED BY messages_wait WHERE thread_id = ? AND kind = 'note' AND json_extract(json, '$.workerPermission') = 'open' LIMIT 1").get(threadId);
+  if (!permissions && (!local || !hasStatus(threadId))) return { snapshot: open, settled };
   const events: Message[] = [];
   let missing: string | undefined;
-  for (const message of workerHistory(threadId, leaf, permissions ? "permissions" : "reports", undefined, (id) => { missing = id; }, most)) {
+  for (const message of workerHistory(threadId, leaf, permissions ? "permissions" : "reports", undefined, (id) => { missing = id; }, most, position)) {
     yield;
     if (!message) continue;
     // Branch jumps can be ordinary messages. Only a scoped report can be
@@ -396,8 +420,8 @@ function* permissionSteps(threadId: string, leaf: string | null, most?: number):
   return { snapshot, settled };
 }
 
-function permissionHistory(threadId: string, leaf: string | null): PermissionHistory {
-  const steps = permissionSteps(threadId, leaf);
+function permissionHistory(threadId: string, leaf: string | null, db = messageDatabase()): PermissionHistory {
+  const steps = permissionSteps(threadId, leaf, undefined, db);
   for (;;) {
     const step = steps.next();
     if (step.done) return step.value;
@@ -426,8 +450,17 @@ export function workerPermissions(threadId: string, leaf: string | null, settled
  * Mark only the specific settled rows in the response. Live appends have no marker. */
 export function workerPage(messages: Message[], threadId: string, leaf: string | null): Message[] {
   if (!messages.some(row => row.workerPermission === "open")) return messages;
-  const { settled } = permissionHistory(threadId, leaf ?? storedHead(threadId) ?? null);
+  return settlePage(messages, threadId, leaf, messageDatabase());
+}
+
+function settlePage(messages: Message[], threadId: string, leaf: string | null, db: ReturnType<typeof messageDatabase>): Message[] {
+  const { settled } = permissionHistory(threadId, leaf ?? storedHeadOn(db, threadId) ?? null, db);
   return messages.map(row => settled.has(row.id) ? { ...row, workerPermissionSettled: true } : row);
+}
+
+export function committedWorkerPage(messages: Message[], threadId: string, leaf: string | null): Message[] {
+  if (!messages.some(row => row.workerPermission === "open")) return messages;
+  return committedRead(db => settlePage(messages, threadId, leaf, db));
 }
 
 /** workerPage without the history: no open request counts until the late status says which ones still wait. */

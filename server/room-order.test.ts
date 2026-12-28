@@ -1,10 +1,10 @@
-import type { DatabaseSync } from "node:sqlite";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { chatListPage, coldLoad, coldMessagePage, coldRoomPage } from "./cold-thread.ts";
 import { applySyncedRows, messageDatabase, setActiveLeaf } from "./message-db.ts";
 import { roomPageOn } from "./room-page.ts";
 import { Store, type Message } from "./store.ts";
+import { countRows } from "./testing/count-rows.ts";
 import { brings, closeRoomPcs, roomLife, roomPcs, says, settle, type RoomPc, type RoomView } from "./testing/room-pcs.ts";
 
 const T = Date.UTC(2026, 11, 1);
@@ -272,22 +272,22 @@ describe("the rows of a group", () => {
   });
 
   it.each([
+    { name: "the top of a long group", count: 500, beside: false, shown: ["m0"], more: false, most: 8, before: "m1" },
     { name: "a long group with a line beside its newest ones", count: 500, beside: true, shown: ["m496", "m497", "x", "m498", "m499"], more: true, most: 40 },
     { name: "a group no longer than a page", count: 4, beside: false, shown: ["m0", "m1", "m2", "m3"], more: false, most: 12 },
-  ])("open $name without a read of all of them", ({ count, beside, shown: ids, more, most }) => {
-    const threadId = group([...Array.from({ length: count }, (_, i) => row(`m${i}`, i, i ? `m${i - 1}` : null)), ...(beside ? [row("x", count, "m497")] : [])], `m${count - 1}`);
-    let read = 0;
-    const handle: DatabaseSync = Object.assign(Object.create(messageDatabase()), { prepare: (sql: string) => {
-      const run = messageDatabase().prepare(sql);
-      return {
-        all: (...given: string[]) => { const rows = run.all(...given); read += rows.length; return rows; },
-        *iterate(...given: string[]) { for (const one of run.iterate(...given)) { read++; yield one; } },
-        get: (...given: string[]) => { read++; return run.get(...given); },
-      };
-    } });
-    const page = roomPageOn(handle, threadId, 5, {});
-    expect({ ids: page.messages.slice(more ? 1 : 0).map((message) => message.id), more: page.hasMore }).toEqual({ ids, more });
-    expect(read).toBeLessThan(most);
+  ])("open $name without a read of all of them", ({ count, beside, shown: ids, more, most, before }) => {
+    const threadId = group([...Array.from({ length: count }, (_, i) => ({
+      ...row(`m${i}`, i, i ? `m${i - 1}` : null),
+      ...(i < count - 10 && { role: "bot" as const, kind: "options" as const, card: { title: "Past", subtitle: "Ready?", options: ["Yes"], answered: "Yes" } }),
+    })), ...(beside ? [row("x", count, "m497")] : [])], `m${count - 1}`);
+    const read = countRows();
+    try {
+      const page = roomPageOn(messageDatabase(), threadId, 5, { before });
+      expect({ ids: page.messages.slice(more ? 1 : 0).map((message) => message.id), more: page.hasMore }).toEqual({ ids, more });
+      expect(read.rows).toBeLessThan(most);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it("keep their saved order in a team room, which only its host writes", async () => {

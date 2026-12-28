@@ -7,7 +7,7 @@ import { leftUntranslated, needsTranslation } from "../../shared/message-languag
 import type { BotAccounts } from "../bot-accounts.ts";
 import type { ProviderInstance } from "../contracts.ts";
 import { usageLimitFromError } from "../drivers/rate-limits.ts";
-import { isPaymentDue, isSignOut } from "../drivers/signout.ts";
+import { PaymentRequired, SignInRequired } from "../drivers/engine-errors.ts";
 import type { ProviderRegistry } from "../harness/registry.ts";
 import { json, readBody } from "../http-helpers.ts";
 import type { Store } from "../store.ts";
@@ -66,7 +66,7 @@ function askFailure(error: Error): AskFailure {
   if (error instanceof AskError) return error.code;
   if (/\b(?:502|503|529)\b|overloaded|service unavailable/i.test(error.message)) return "busy";
   if (usageLimitFromError(error, true)) return "limit";
-  if (isSignOut(error.message) || isPaymentDue(error.message)) return "refused";
+  if (error instanceof SignInRequired || error instanceof PaymentRequired) return "refused";
   return /timed out/i.test(error.message) ? "timeout" : "error";
 }
 

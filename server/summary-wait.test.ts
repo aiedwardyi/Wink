@@ -16,6 +16,13 @@ import type { Message, TaskRecord } from "./store.ts";
 import { createSummaryBuild, inlineDeadlineMs, inlineSummarizer } from "./summary-build.ts";
 import type { ContextCompactionV1 } from "../shared/context-compaction.ts";
 
+// Setup imports context-steps through message-db before the fake model clock takes over.
+vi.hoisted(() => { vi.resetModules(); });
+vi.mock("node:timers/promises", async (original) => ({
+  ...await original<typeof import("node:timers/promises")>(),
+  setImmediate: () => Promise.resolve(),
+}));
+
 const WINDOW = 200_000;
 const GOOD_SUMMARY = `Prior model summary covering earlier verified milestones.\n${"Earlier verified release work and decisions retained across turns. ".repeat(55).trim()}`;
 const modelSummary = (tag: string) =>

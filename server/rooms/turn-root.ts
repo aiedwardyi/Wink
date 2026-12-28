@@ -1,6 +1,7 @@
+import { fromMember } from "../../shared/room-routing.ts";
 import { isVisitor } from "../../shared/visitors.ts";
 
-type RoomLine = { id: string; seq: number; author: { kind: string; id: string }; replyToId?: string; turnRootId?: string; requestIds?: readonly string[] };
+type RoomLine = { id: string; seq: number; author: { kind: string; id: string }; typed?: string; replyToId?: string; turnRootId?: string; requestIds?: readonly string[] };
 
 export function roomTurnRoot(entry: RoomLine, find: (id: string) => RoomLine | null): string | undefined {
   while (entry.author.kind === "bot") {
@@ -12,6 +13,32 @@ export function roomTurnRoot(entry: RoomLine, find: (id: string) => RoomLine | n
     entry = parent;
   }
   return entry.id;
+}
+
+/**
+ * Whether members typed all this line goes back to, so what a bot hands on is still the team's. A pressed answer has "" as its `typed`.
+ * The requests come first: after a wake, the root a hand-on carries is an older line. A post with neither root nor quote only borrows one.
+ */
+export function membersBegan(line: RoomLine | null, find: (id: string) => RoomLine | null): boolean {
+  const seen = new Set<string>();
+  const pending = [line];
+  while (pending.length) {
+    const current = pending.pop();
+    if (!current) return false;
+    if (current.author.kind !== "bot") {
+      if (current.typed === "" || !fromMember(current.author)) return false;
+      continue;
+    }
+    if (seen.has(current.id)) continue;
+    seen.add(current.id);
+    const root = current.turnRootId ?? current.replyToId;
+    if (!root) return false;
+    for (const id of current.requestIds?.length ? current.requestIds : [root]) {
+      const parent = find(id);
+      pending.push(parent && parent.seq < current.seq ? parent : null);
+    }
+  }
+  return true;
 }
 
 /** Whether a member's reply to a guest began what this line belongs to: the guest's words may stand in every answer after it. */

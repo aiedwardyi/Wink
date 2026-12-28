@@ -1,4 +1,6 @@
 import { cn } from "@/lib/cn";
+import { useSavedField } from "@/lib/saved-field";
+import { isImeKey } from "@/lib/composer-enter";
 import { useI18n } from "@/lib/i18n";
 import { teamImportPreview, type PendingTeamImport } from "@/lib/team-import";
 import { trackFeature } from "@/lib/usage-stats";
@@ -145,7 +147,8 @@ export function TeamLibraryPanel({
   const [dragging, setDragging] = useState(false);
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
-  const [scoutFolder, setScoutFolder] = useState("");
+  const folderField = useSavedField();
+  const scoutFolder = folderField.draft ?? "";
   const [scouting, setScouting] = useState(false);
   const [scouted, setScouted] = useState<ScoutResult | null>(null);
   // the folder the current `scouted` result was actually read from — the
@@ -154,7 +157,8 @@ export function TeamLibraryPanel({
   // null = not asked yet or still loading; [] = asked, nothing (or offline)
   const [directory, setDirectory] = useState<DirectoryCandidate[] | null>(null);
   const [pickedDirectory, setPickedDirectory] = useState<Set<string>>(new Set());
-  const [roomName, setRoomName] = useState("");
+  const roomField = useSavedField(scoutedFolder ? `project:${scoutedFolder}` : undefined);
+  const roomName = roomField.draft ?? scouted?.suggestion.roomName ?? "";
   const [creating, setCreating] = useState(false);
   // monotonically increasing scout token: a late response from an older
   // scout (including its lazy directory call) must never overwrite state
@@ -336,7 +340,6 @@ export function TeamLibraryPanel({
       if (request !== scoutRequest.current) return;
       setScouted(result);
       setScoutedFolder(folder);
-      setRoomName(result.suggestion.roomName);
       // community candidates arrive lazily; an unreachable directory just
       // leaves this section empty
       void api(`/api/teams/scout/directory?cwd=${encodeURIComponent(folder)}`)
@@ -356,9 +359,9 @@ export function TeamLibraryPanel({
   };
 
   const pickScoutFolder = async () => {
+    const picking = folderField.capture();
     const chosen = await window.ogb?.pickFolder?.(scoutTarget || undefined);
-    if (!chosen) return;
-    setScoutFolder(chosen);
+    if (!chosen || !picking.settle(() => folderField.change(chosen))) return;
     await runScout(chosen);
   };
 
@@ -386,12 +389,14 @@ export function TeamLibraryPanel({
           members: [...scouted.suggestion.manifest.team.members, ...extras],
         },
       };
+      const created = roomField.receipt();
       const room = roomName.trim() || scouted.suggestion.roomName;
       // SAFETY: this endpoint is owned by the app and returns imported bots.
       const response = (await api(
         `/api/teams/import?mode=project&cwd=${encodeURIComponent(scoutedFolder)}&room=${encodeURIComponent(room)}`,
         { method: "POST", body: JSON.stringify(manifest) },
       )) as { bots: Bot[]; group?: Group };
+      created();
       trackFeature("teams.import");
       for (const bot of response.bots) dispatch({ type: "botAdded", bot });
       if (response.group) {
@@ -725,7 +730,7 @@ export function TeamLibraryPanel({
                         <input
                           value={githubUrl}
                           onChange={(event) => setGithubUrl(event.target.value)}
-                          onKeyDown={(event) => event.key === "Enter" && void loadGithubTeam()}
+                          onKeyDown={(event) => event.key === "Enter" && !isImeKey(event.nativeEvent) && void loadGithubTeam()}
                           placeholder="github.com/owner/repo"
                           aria-label={t("teamLibrary.githubAria")}
                           className="min-w-0 flex-1 rounded-xl bg-raised/80 px-3 py-2.5 text-[13px] text-ink placeholder:text-ink-secondary focus:outline-none"
@@ -754,8 +759,8 @@ export function TeamLibraryPanel({
                   <div className="mt-4 flex flex-col gap-2 sm:flex-row">
                     <input
                       value={scoutFolder}
-                      onChange={(event) => setScoutFolder(event.target.value)}
-                      onKeyDown={(event) => event.key === "Enter" && scoutTarget && void runScout(scoutTarget)}
+                      onChange={(event) => folderField.change(event.target.value)}
+                      onKeyDown={(event) => event.key === "Enter" && !isImeKey(event.nativeEvent) && scoutTarget && void runScout(scoutTarget)}
                       placeholder={t("teamLibrary.pathPlaceholder")}
                       aria-label={t("teamLibrary.scoutAria")}
                       className="min-w-0 flex-1 rounded-xl bg-raised/80 px-3 py-2.5 text-[13px] text-ink placeholder:text-ink-secondary focus:outline-none"
@@ -864,7 +869,7 @@ export function TeamLibraryPanel({
                       <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center">
                         <input
                           value={roomName}
-                          onChange={(event) => setRoomName(event.target.value)}
+                          onChange={(event) => roomField.change(event.target.value)}
                           aria-label={t("teamLibrary.channelNameAria")}
                           className="min-w-0 flex-1 rounded-xl bg-raised/80 px-3 py-2.5 text-[13px] text-ink placeholder:text-ink-secondary focus:outline-none"
                         />

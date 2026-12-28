@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Message } from "./store.ts";
-import { TYPED_VALUES_HEADER, typedValueLines, typedValuesBlock, withoutTypedValues } from "./typed-values.ts";
+import { TYPED_VALUES_HEADER, typedValueLines, typedLineSteps, typedValuesBlock, withoutTypedValues } from "./typed-values.ts";
 
 const AT = new Date(2026, 10, 8, 12).getTime();
 const DAY = 86_400_000;
@@ -14,6 +14,28 @@ const typedLines = (...texts: string[]) => linesOf(...texts.map((text) => user(t
 const bytes = (text: string) => Buffer.byteLength(text, "utf8");
 
 describe("typed value lines", () => {
+  it("shares the work inside a single long message and keeps credential labels across batches", () => {
+    const paragraphs = Array.from({ length: 2_048 }, (_, i) => "Project " + i + " is at stage 52.");
+    paragraphs.splice(255, 0, "My PIN:", "897531");
+    const steps = typedLineSteps([user(paragraphs.join("\n\n"))]);
+    let turns = 0;
+    let next = steps.next();
+    while (!next.done) {
+      turns++;
+      next = steps.next();
+    }
+    expect(next.value).toHaveLength(2_048);
+    expect(next.value.some((entry) => entry.line.includes("897531"))).toBe(false);
+    expect(turns).toBeGreaterThanOrEqual(8);
+  });
+
+  it("leaves a waiting or cancelled send out of the saved values", () => {
+    const waiting = user("Email waiting@example.test.", { queueId: "q", queued: true });
+    const cancelled = user("Email cancelled@example.test.", { queueId: "c", stopped: true });
+    const sent = user("Email sent@example.test.", { stopped: true });
+    expect(linesOf(waiting, cancelled, sent)).toEqual(linesOf(sent));
+  });
+
   it.each([
     ["a number of two or more digits", "we have 12 people coming"],
     ["a number with a unit", "aim for 40% margin"],

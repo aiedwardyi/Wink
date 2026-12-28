@@ -1,6 +1,6 @@
 // What a bot in a group hears about the others at work there, so it does not do the same work again.
 import type { GroupPlan } from "../../shared/group-steps.ts";
-import { roomWords } from "../../shared/room-routing.ts";
+import { oneLineName, roomWords } from "../../shared/room-routing.ts";
 import { cutText, groupPlans, visibleText } from "../group-steps.ts";
 import { attachmentLabels, inertMentions, replyExcerpt } from "../replies.ts";
 import type { GroupTurn } from "../stopped-reply.ts";
@@ -65,7 +65,7 @@ const short = (job: string, limit: number) => {
   return text.length > limit ? `${cutText(text, limit - 1).trimEnd()}…` : text;
 };
 const jobs = (bots: readonly AtWork[], verb: string) => bots.map(({ name, job }, at) =>
-  `${quoted(name)}${at ? "" : verb}: ${quoted(short(job!, at ? 25 : 40))}.`).join(" ");
+  `${quoted(oneLineName(name))}${at ? "" : verb}: ${quoted(short(job!, at ? 25 : 40))}.`).join(" ");
 const atWorkLine = (bots: readonly AtWork[]) =>
   `${jobs(bots, " is at work here on")} If your job includes that, leave it to them and say so in one short sentence, unless asked for your own version.`;
 const startedLine = (bots: readonly AtWork[]) =>

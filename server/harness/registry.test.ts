@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import { removeTestData, testHome } from "../testing/test-home.ts";
 
 import { findCliCandidates, refreshPathCache, resetPathCacheForTests } from "../env-path.ts";
+import * as atomic from "../atomic.ts";
 import * as procs from "../procs.ts";
 import type { ProviderInstance, ProviderSnapshot } from "../contracts.ts";
 import { makeFakeDriver } from "../testing/fake-driver.ts";
@@ -194,6 +195,40 @@ describe("ProviderRegistry", () => {
       registry.get("a")!.snapshot = async () => ({ state: "unavailable" });
       expect((await registry.describe())[0].snapshot.authChecked).toBeUndefined();
     } finally { await registry.disposeAll(); }
+  });
+
+  it("shares one save when several windows ask for the same first check", async () => {
+    const cacheDir = mkdtempSync(join(testHome(), "probe-cache-"));
+    const registry = new ProviderRegistry([makeFakeDriver().driver], { cacheDir });
+    const write = vi.spyOn(atomic, "writeCache");
+    try {
+      await registry.load({ a: { driver: "fake" } });
+      await Promise.all(Array.from({ length: 8 }, () => registry.describeCached()));
+      const path = join(cacheDir, "provider-probes.json");
+      expect(write.mock.calls.filter(([file]) => file === path)).toHaveLength(1);
+      expect(JSON.parse(readFileSync(path, "utf8"))).toHaveProperty("a");
+    } finally {
+      write.mockRestore();
+      await registry.disposeAll();
+      removeTestData(cacheDir);
+    }
+  });
+
+  it("saves both startup caches without a synchronous file flush", async () => {
+    const cacheDir = mkdtempSync(join(testHome(), "probe-cache-"));
+    const registry = new ProviderRegistry([makeFakeDriver().driver], { cacheDir });
+    const write = vi.spyOn(atomic, "writeFileAtomic");
+    try {
+      await refreshPathCache(["probe-at-boot"]);
+      await registry.load({ a: { driver: "fake" } });
+      await registry.describe();
+      expect(existsSync(join(cacheDir, "provider-probes.json"))).toBe(true);
+      expect(write.mock.calls.map(([path]) => path).filter((path) => /(?:provider-probes|path-cache)\.json$/.test(path))).toEqual([]);
+    } finally {
+      write.mockRestore();
+      await registry.disposeAll();
+      removeTestData(cacheDir);
+    }
   });
 
   it.each([true, false])("preserves cliMissing=%s in saved probes across restart", async (cliMissing) => {

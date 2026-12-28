@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { readFileSync } from "node:fs";
 import ts from "typescript";
@@ -472,7 +472,8 @@ describe("a closing turn in index.ts", () => {
     expect(own).toBeGreaterThan(0);
     expect(room, "a room turn has no bot here").toBeGreaterThan(own);
     const oneToOne = done.slice(own, room);
-    const saved = oneToOne.indexOf("saveLandedCloses(event.threadId, event.turnId, !superseded && !disowned && ");
+    expect(oneToOne).toContain("const delivered = !superseded && !disowned && promptDelivered(event, interrupted, reply, settledReply?.progress, silent);");
+    const saved = oneToOne.indexOf("() => saveLandedCloses(event.threadId, event.turnId, delivered)");
     expect(saved).toBeGreaterThan(0);
     expect(saved).toBeLessThan(oneToOne.indexOf("if (!superseded && !disowned) {"));
     expect(done.slice(room, speaker)).toContain("saveLandedCloses(event.threadId, event.turnId, ");
@@ -483,7 +484,11 @@ describe("a closing turn in index.ts", () => {
     // a 1:1 turn and a room turn each bind under their own turn key
     const bounds = [...source.matchAll(/bindInterruptedTurn\(threadId, started\.turnId, turnKey, epoch\);/g)].map((match) => match.index);
     expect(bounds).toHaveLength(2);
-    for (const [index, at] of bounds.entries()) expect(source.slice(at, at + 450)).toContain(index ? "askPrs.closing(roomThreadId, started.turnId" : "askPrs.closing(threadId, started.turnId");
+    for (const [index, at] of bounds.entries()) {
+      const key = index ? "roomThreadId" : "threadId";
+      expect(source.slice(at, source.indexOf("boardTurnStarted(", at))).toContain(`askPrs.closing(${key}, started.turnId`);
+      expect(source.slice(source.lastIndexOf("paneDeliveries.dispatch(", at), at)).toContain(`askPrs.closing(${key}, turnId`);
+    }
   });
 
   it("puts the close line in every turn note list, rebuilt ones too, and in a room's context", () => {
@@ -512,16 +517,16 @@ describe("a closing turn in index.ts", () => {
     const persisted: Array<{ asks?: TaskAsk[] }> = [];
     const shown = (record: typeof stored | null) => record && { ...record, asks: withClosed?.(record.asks, ["A1035"], 2) ?? record.asks };
     const scope: Record<string, unknown> = {
-      continuation: undefined, threadId: "thread", bot: { id: "bot", threadId: "thread" }, rewound: false, text: "go", opts: {}, unsettled: "", recovering: false, statusTurn: false,
+      continuation: undefined, threadId: "thread", bot: { id: "bot", threadId: "thread" }, rewound: false, text: "go", opts: {}, unsettled: "", recovering: false, afterRefusal: false, statusTurn: false,
       ownerHandoff: false, deferSummary: false, ownsSend: () => true,
       task: { usage: { turns: 1 }, resumeCursors: {}, reactionsDelivered: undefined }, instanceId: "claude", model: "m", instance: {}, cfg: {}, reactions: {},
-      skipTranscript: new Set(), inlineNotes: null, nativeAt: null, ownTools: false, planBeforeSummary: undefined, modelContextWindow: 200_000, catalogWindow: 200_000, selectionChanged,
+      skipTranscript: new Set(), hiddenIds: undefined, inlineNotes: null, nativeAt: null, ownTools: false, messagesBeforeSummary: [], planBeforeSummary: undefined, modelContextWindow: 200_000, catalogWindow: 200_000, selectionChanged,
       storedTaskRecord: stored, closes: { ids: ["A1035"], shown, notes: () => [] }, taskRecord: shown(stored), durableTaskRecordText: "", recoveryLatestUserText: "go", sessionPrompt: undefined,
       taskPacketForWrite: () => structuredClone(stored),
       persistTaskPacket: (packet: typeof stored) => { persisted.push(packet); return packet; },
       stampTaskResumePacket, taskRecordBlock,
       lastUserInstruction: () => undefined, sessionPromptFor: () => undefined, chat: { all: () => [] }, taskRows: (rows: unknown[]) => rows,
-      inlineSummarizer: () => undefined, summaryInstance: () => ({}), goalsOf: () => [], logSummaryCall: () => {}, inlineDeadlineMs: () => 0,
+      onSendPath: () => true, inlineSummarizer: () => undefined, summaryInstance: () => ({}), goalsOf: () => [], logSummaryCall: () => {}, inlineDeadlineMs: () => 0,
       prepareModelContext: async (input: { beforeSummarize?: () => void }) => { input.beforeSummarize?.(); return { status: "ready" }; },
     };
     return { scope, persisted, run: () => prepareContextIn(scope)([], 0) };
@@ -541,6 +546,48 @@ describe("a closing turn in index.ts", () => {
     for (const packet of persisted) expect(packet.asks?.find((item) => item.id === "A1035")?.status).toBe("building");
   });
 
+  it("keeps an interruption saved while the send was planning its summary", async () => {
+    const { scope, persisted, run } = closingTurn(false);
+    scope.prepareModelContext = async (input: { beforeSummarize?: () => void }) => {
+      scope.onSendPath = () => false;
+      input.beforeSummarize?.();
+      return { status: "ready" };
+    };
+    await run();
+    expect(persisted).toEqual([]);
+  });
+
+  it("stops a send with no receipt callback when shutdown starts during planning", () => {
+    const source = index();
+    const start = source.indexOf("  const ownsSend = () => ");
+    const end = source.indexOf("  await engineReady(", start);
+    const owns = source.slice(start, end);
+    const task = {};
+    const scope = {
+      opts: { owed: true }, hostShutdownStarted: false, currentTurnEpoch: () => 1, epoch: 1, turnKey: "t",
+      latencySendId: "", queueId: "", isSendCancelled: () => false, store: { taskByThread: () => task }, botId: "b", threadId: "t", task, leaf: null,
+    };
+    const body = ts.transpileModule(owns, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+    const check = new Function("scope", "with (scope) { " + body + " return ownsSend(); }");
+    expect(check(scope)).toBe(true);
+    scope.hostShutdownStarted = true;
+    expect(check(scope)).toBe(false);
+  });
+
+  it("does not start a room summary after the room stopped during planning", async () => {
+    const source = index();
+    const start = source.indexOf("  const roomStopped = ");
+    const call = source.slice(start).match(/^    summarize: (.+?),\n    onSummaryCall:/ms)![1];
+    const body = ts.transpileModule("const summarize = " + call, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+    let stopped = false;
+    const generateText = vi.fn(async () => "summary");
+    const summarize = new Function("instance", "roomStopped", body + "return summarize;")({ generateText }, () => stopped);
+    await summarize("run");
+    stopped = true;
+    await expect(summarize("stop")).rejects.toThrow("aborted");
+    expect(generateText).toHaveBeenCalledTimes(1);
+  });
+
   it("flushes a room's record from the store copy, never the shown one", () => {
     const source = index();
     expect(source).not.toContain("const taskRecordToFlush = taskRecord;");
@@ -552,7 +599,7 @@ describe("a closing turn in index.ts", () => {
     const stamp = source.indexOf("  stampShownAsks(threadId, turnText, started.turnId);");
     expect(source.split("stampShownAsks(threadId, turnText, started.turnId);")).toHaveLength(2);
     expect(stamp).toBeGreaterThan(source.indexOf("return live.adapter.sendTurn({"));
-    expect(source.lastIndexOf("store.markReactionsDelivered(bot.id, threadId, reactionsSeen);", stamp)).toBeGreaterThan(source.indexOf("return live.adapter.sendTurn({"));
+    expect(source.lastIndexOf("store.markReactionsDelivered(botId, threadId, reactionsSeen);", stamp)).toBeGreaterThan(source.indexOf("return live.adapter.sendTurn({"));
   });
 
   it("keeps the last turn's held question until an engine accepted the next prompt, so a failed start, even a late one, still carries it to a switch", () => {
@@ -561,7 +608,7 @@ describe("a closing turn in index.ts", () => {
     expect(start).toContain("heldQuestions.get(threadId)");
     expect(start).not.toContain("heldQuestions.delete");
     const settle = source.slice(source.indexOf('case "turn.completed": {'));
-    expect(settle).toContain("if (!superseded && !disowned && (event.promptAccepted || event.ok && !interrupted)) heldQuestions.delete(event.threadId);");
+    expect(settle).toContain("if (delivered) heldQuestions.delete(event.threadId);");
   });
 });
 
@@ -573,6 +620,17 @@ describe("an ask with a step left", () => {
     await prs.settled();
     prs.closing("thread", "t1", prs.take("bot", "thread", asks));
     expect(prs.landed("thread", "t1", true, asks)).toEqual([]);
+  });
+
+  it("keeps the remaining step without a closing order for a bot with only its own tools", async () => {
+    const { prs } = rig({ "2152": "MERGED" });
+    const asks = [ask(1035, { ref: "PR 2152 MERGED 46e6705b6; real phone test after 1.0.296" })];
+    prs.take("bot", "thread", asks);
+    await prs.settled();
+    const note = prs.stepNote("bot", "thread", asks, true, true);
+    expect(note).toContain("PR 2152 merged; step left: real phone test after 1.0.296");
+    expect(note).not.toContain("Close it");
+    expect(prs.stepNote("bot", "thread", asks, true)).toContain("Close it once that step is done.");
   });
 
   it("tells the bot once that its PRs merged and which step is left, again after a turn that never landed", async () => {

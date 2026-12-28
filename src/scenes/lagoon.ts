@@ -6,6 +6,8 @@ import type { ChatSceneModule, SceneApi } from "./scene-host";
 
 const SPEED = 260;
 const RIPPLE_LIFE = 4.6;
+// The five shader frequencies complete 35, 30, 55, 42 and 300 turns together.
+const PERIOD = 200 * Math.PI;
 const BUBBLES = '[data-orbit-message="bot"] [data-orbit-message-content]';
 const PALETTE = {
   "lagoon-night": { shal: "#114550", deep: "#06232b", light: [0.13, 0.52, 0.5], spark: [0.45, 1.0, 0.86], night: 1, calm: 0.3, veil: "#0d343c" },
@@ -207,7 +209,7 @@ function create(api: SceneApi) {
       flow += (flowTarget - flow) * (1 - Math.exp(-k / (flowTarget > flow ? 0.35 : 0.9)));
       // Below 2% the drift is invisible, so stop there instead of rendering seconds of near-still water.
       if (flowTarget === 0 && flow < 0.02) flow = 0;
-      flowT += k * flow;
+      flowT = (flowT + k * flow) % PERIOD;
       for (const x of ripples) x.age += k;
       ripples = ripples.filter((x) => x.age < RIPPLE_LIFE);
       render();

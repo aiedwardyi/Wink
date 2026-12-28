@@ -12,9 +12,10 @@ export function turnStartsByItself(opts?: { commsDepth?: number; paneNoteWake?: 
 }
 
 import { redactSecretsInText } from "./redact.ts";
-import { asksBlock, type TaskAsk } from "./task-asks.ts";
+import { approvalText, toolEvidence } from "./own-tools.ts";
+import { ASKS_LIST, asksBlock, isOpenAsk, isStatusTurn, type TaskAsk } from "./task-asks.ts";
 import { isCompactionRow, rowCompaction } from "../shared/context-compaction.ts";
-import { pathPlaces, pathRows, rowKind } from "../shared/path-rows.ts";
+import { pathPlaces, pathRows, placesBefore, rowKind } from "../shared/path-rows.ts";
 
 export interface ReplayMessage {
   id?: string;
@@ -286,6 +287,7 @@ function coveredThroughId(message: SessionFatMessage): string | undefined {
 function isSettledTool(message: SessionFatMessage): boolean {
   return message.kind === "activity" && message.tool?.ok !== undefined;
 }
+rowKind(isSettledTool);
 
 /** Settled tool chips after the previous user line (the last completed soak)
  *  or the recycle watermark, whichever is later. Pane wakes add no user line. */
@@ -313,6 +315,8 @@ export function countSessionToolRounds(
   excludeIds?: ReadonlySet<string>,
   boundMessageId?: string,
 ): number {
+  const tools = pathPlaces(messages, isSettledTool);
+  if (!tools.length) return 0;
   let start = 0;
   const compactions = pathPlaces(messages, isCompactionRow);
   for (let at = compactions.length - 1; at >= 0; at--) {
@@ -329,10 +333,9 @@ export function countSessionToolRounds(
     if (boundIndex >= 0) start = Math.max(start, boundIndex + 1);
   }
   let count = 0;
-  for (let index = start; index < messages.length; index++) {
-    const message = messages[index]!;
-    if (message.id && excludeIds?.has(message.id)) continue;
-    if (isSettledTool(message)) count++;
+  for (let at = placesBefore(tools, start); at < tools.length; at++) {
+    const { id } = messages[tools[at]!]!;
+    if (!id || !excludeIds?.has(id)) count++;
   }
   return count;
 }
@@ -772,13 +775,15 @@ export interface TaskRecordBlockOptions {
   now?: number;
   /** A status turn: the asks list says to build any summary from it. */
   allAsks?: boolean;
+  ownTools?: boolean;
 }
 
-function compactValue(value: string, maxCharacters: number): string {
+function compactValue(value: string, maxCharacters: number, newest: boolean): string {
   const characters = Array.from(value);
   if (characters.length <= maxCharacters) return value;
   const marker = " [more saved]";
-  return characters.slice(0, Math.max(1, maxCharacters - marker.length)).join("").trimEnd() + marker;
+  const room = Math.max(1, maxCharacters - marker.length);
+  return newest ? `${marker.trim()} ${characters.slice(-room).join("").trimStart()}` : characters.slice(0, room).join("").trimEnd() + marker;
 }
 
 function latestUserTextFromTranscript(
@@ -800,11 +805,11 @@ function formatTaskRecordFields(
   const valueBudget = Math.max(24, Math.floor((limit - header.length - fields.length) / Math.max(1, fields.length)) - 16);
   return redactSecretsInText([
     header,
-    ...fields.map(([label, value]) => `${label}: ${compactValue(value, valueBudget)}`),
+    ...fields.map(([label, value]) => `${label}: ${compactValue(value, valueBudget, label === "Current request" || label === "Unfinished request")}`),
   ].join("\n"));
 }
 
-function taskRecordProgressFields(record: TaskRecordContext): Array<readonly [string, string]> {
+function taskRecordProgressFields(record: TaskRecordContext, ownTools = false): Array<readonly [string, string]> {
   const recent = record.completed.slice(-3).map((item) => item.note).join(" | ") || "none recorded";
   const evidenceItems = record.evidence ?? [];
   const evidence = evidenceItems.slice(-3)
@@ -814,9 +819,9 @@ function taskRecordProgressFields(record: TaskRecordContext): Array<readonly [st
   const blockers = record.blockers.slice(-3).map((item) => item.note).join(" | ") || "none";
   return [
     ["Done recently", `${record.completed.length} total; ${recent}`],
-    ["Evidence", `${evidenceItems.length} total; ${evidence}`],
+    ["Evidence", `${evidenceItems.length} total; ${ownTools ? toolEvidence(evidence) : evidence}`],
     ["Artifacts", `${artifactItems.length} total; ${artifacts}`],
-    ["Blockers", `${record.blockers.length} total; ${blockers}`],
+    ["Blockers", `${record.blockers.length} total; ${ownTools ? approvalText(blockers) : blockers}`],
   ];
 }
 
@@ -826,7 +831,7 @@ export function taskRecordBlock(
   options?: TaskRecordBlockOptions,
 ): string {
   const fields = taskRecordFields(record, maxCharacters, options);
-  const asks = asksBlock(record.asks, options?.now ?? Date.now(), options?.allAsks);
+  const asks = asksBlock(record.asks, options?.now ?? Date.now(), options?.allAsks, options?.ownTools);
   return asks ? `${fields}\n${asks}` : fields;
 }
 
@@ -843,7 +848,7 @@ function taskRecordFields(
       [
         ...(unsettled ? [["Unfinished request", unsettled] as const] : []),
         ...(current ? [["Current request", current] as const] : []),
-        ...taskRecordProgressFields(record),
+        ...taskRecordProgressFields(record, options?.ownTools),
       ],
       maxCharacters,
     );
@@ -858,7 +863,7 @@ function taskRecordFields(
       ["Goal", record.goal],
       ["Plan", `${done}/${record.plan.length} done${active ? `; active: ${active}` : ""}${pending ? `; next pending: ${pending}` : ""}; steps: ${plan}`],
       ["Next action", record.nextAction],
-      ...taskRecordProgressFields(record),
+      ...taskRecordProgressFields(record, options?.ownTools),
     ],
     maxCharacters,
   );
@@ -916,9 +921,16 @@ export function buildTurnContext(input: TurnContextInput): {
         : undefined)
       : ""
   );
-  const record = [durableRecord && (rewound || fresh || recycled || contextCapped || recovering)
-    ? durableRecord
-    : asksText, resume ? "" : memoryText,
+  const full = durableRecord && (rewound || fresh || recycled || contextCapped || recovering);
+  const asks = taskRecord?.asks;
+  const list = full ? durableRecord : asksText;
+  const repeated = resume && input.driverKind === "codex" && asks?.length && (full || isStatusTurn(currentRequestText ?? text));
+  const listed = repeated && list.includes(ASKS_LIST) ? new Set(Array.from(list.matchAll(/^- (A\d+) /gm), (match) => match[1])) : undefined;
+  const record = [
+    repeated && asks && asks.every((ask) => !isOpenAsk(ask) || listed?.has(ask.id))
+      ? `[Wink asks - this list replaces every older list for this chat. ${asks.some(isOpenAsk) ? "Only listed asks remain open or parked." : "No open or parked asks remain."}]`
+      : "",
+    list, resume ? "" : memoryText,
     !resume && replaysNatively && input.handoff && transcript.length ? replayPreamble(input) : "",
   ].filter(Boolean).join("\n");
   if (!replay && !record) return { turnText: text, resume };

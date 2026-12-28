@@ -1,13 +1,14 @@
 // The Board: posts bots leave when they get stuck, and the fixes that unstick them.
 // One file per post; an id comes from the event that wrote it, so a repeat is the same post.
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { constants } from "node:os";
 import { basename, dirname, join } from "node:path";
 
 import { z } from "zod";
 
 import { writeFileAtomic } from "./atomic.ts";
+import { searchWord } from "./recall-row.ts";
 import { redactSecretsInText } from "./redact.ts";
 
 export const BOARD_DIR = "board";
@@ -53,6 +54,7 @@ const postSchema = z.object({
   error_sig: z.string().max(64),
   status: z.enum(["open", "solved"]),
   fix: z.string().max(LIMITS.fix),
+  questions: z.array(z.string().max(LIMITS.title)).min(2).max(3).optional(),
   source_ref: z.string().max(LIMITS.ref),
   helped_bot_ids: z.array(z.string().max(LIMITS.id)),
   created_at: z.number().int().nonnegative(),
@@ -63,7 +65,7 @@ const postSchema = z.object({
 
 type BoardAuthor = z.infer<typeof authorSchema>;
 export type BoardPost = z.infer<typeof postSchema>;
-export type NewBoardPost = Pick<BoardPost, "author_bot_id" | "kind" | "title" | "body" | "source_ref"> & Partial<Pick<BoardPost, "parent_id" | "project_id" | "error_sig" | "status" | "fix">>;
+export type NewBoardPost = Pick<BoardPost, "author_bot_id" | "kind" | "title" | "body" | "source_ref"> & Partial<Pick<BoardPost, "parent_id" | "project_id" | "error_sig" | "status" | "fix" | "questions">>;
 
 const clean = (text: string, max: number) => redactSecretsInText(text.trim()).slice(0, max);
 
@@ -101,7 +103,7 @@ const STOP = new Set("the and for are but not you your with this that from have 
 const NUMBER = /^\d{2,}$/;
 
 function boardWords(text: string): string[] {
-  const words = text.toLowerCase().normalize("NFKC").split(/[^\p{L}\p{N}_]+/u).filter((word) => (word.length >= 3 || NUMBER.test(word)) && !STOP.has(word));
+  const words = text.toLowerCase().normalize("NFKC").split(/[^\p{L}\p{N}_]+/u).filter((word) => (searchWord(word) || NUMBER.test(word)) && !STOP.has(word));
   return [...new Set(words)];
 }
 
@@ -150,24 +152,45 @@ export function mergeBoardPosts(left: BoardPost, right: BoardPost): BoardPost {
   };
 }
 
-function readPost(path: string): BoardPost | null {
+function readPost(path: string, missed?: () => void): BoardPost | null {
   try {
     const parsed = postSchema.safeParse(JSON.parse(readFileSync(path, "utf8")));
     return parsed.success ? parsed.data : null;
   } catch {
+    missed?.();
     return null;
   }
 }
 
-function readPosts(dir: string): BoardPost[] {
+function fileStamp(path: string): string {
+  const file = statSync(path, { bigint: true });
+  return `${file.dev}:${file.ino}:${file.size}:${file.mtimeNs}:${file.ctimeNs}`;
+}
+
+/** A sync program can preserve the old write time on an edit of exactly the same size. */
+export function boardFiles(folder: string): string {
+  const root = join(folder, BOARD_DIR);
+  const files = createHash("sha256");
+  for (const pc of readdirSync(root, { withFileTypes: true })) {
+    if (!pc.isDirectory()) continue;
+    const dir = join(root, pc.name);
+    for (const name of readdirSync(dir)) {
+      if (name.endsWith(".json")) files.update(JSON.stringify([pc.name, name, fileStamp(join(dir, name))]));
+    }
+  }
+  return files.digest("hex");
+}
+
+function readPosts(dir: string, read = readPost, missed?: () => void): BoardPost[] {
   let names: string[];
   try {
     names = readdirSync(dir);
   } catch {
+    missed?.();
     return [];
   }
   return names.filter((name) => name.endsWith(".json")).flatMap((name) => {
-    const post = readPost(join(dir, name));
+    const post = read(join(dir, name));
     return post && `${post.id}.json` === name ? [post] : [];
   });
 }
@@ -179,7 +202,7 @@ function readPosts(dir: string): BoardPost[] {
 type Tombstone = string | null | undefined;
 const stronger = (held: Tombstone, next: Tombstone) => held !== null && next !== undefined && held !== next && (next === null || held === undefined);
 
-function readDeleted(dir: string): Map<string, Tombstone> {
+function readDeleted(dir: string, missed?: () => void): Map<string, Tombstone> {
   const deleted = new Map<string, Tombstone>();
   try {
     const ids: unknown = JSON.parse(readFileSync(join(dir, DELETED), "utf8"));
@@ -190,8 +213,8 @@ function readDeleted(dir: string): Map<string, Tombstone> {
         if (known.success && deleted.has(known.data.id) && stronger(deleted.get(known.data.id), known.data.parent_id)) deleted.set(known.data.id, known.data.parent_id);
       }
     }
-  } catch {
-    // no tombstones yet
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT") || existsSync(join(dir, DELETED))) missed?.();
   }
   return deleted;
 }
@@ -245,6 +268,8 @@ export interface BoardOptions {
 }
 
 export function createBoard(options: BoardOptions) {
+  let synced: string | undefined;
+  let publishedPosts = new Map<string, { stamp: string; post: BoardPost }>();
   const now = options.now ?? Date.now;
   const localDir = options.localDir ?? join(dirname(options.dir), LOCAL_BOARD_DIR);
   const importsPath = join(localDir, IMPORTS_FILE);
@@ -260,7 +285,7 @@ export function createBoard(options: BoardOptions) {
     if (cache) return cache;
     cache = new Map([...readPosts(options.dir), ...readPosts(localDir)].map((post) => [post.id, post]));
     // a tombstone beside its post is a delete a restart cut short, so it finishes before anything reads the board
-    for (const id of gone().keys()) forget(id);
+    forget(gone().keys());
     prune(cache);
     return cache;
   };
@@ -291,29 +316,30 @@ export function createBoard(options: BoardOptions) {
     mkdirSync(options.dir, { recursive: true });
     writeFileAtomic(join(options.dir, DELETED), deletedJson(next));
     deleted = next;
+    synced = undefined;
     view = null;
     readableValues = null;
   };
-  const forget = (id: string): boolean => {
-    const held = posts().get(id);
-    if (!held) return false;
-    if (isAutoPost(held)) rmSync(join(localDir, `${id}.json`), { force: true });
-    else rmSync(join(options.dir, `${id}.json`), { force: true });
-    if (imported().has(id)) {
-      const next = new Map(imported());
-      next.delete(id);
-      saveImports(next);
+  const forget = (ids: Iterable<string>): number => {
+    const held = [...ids].flatMap((id) => posts().get(id) ?? []);
+    if (!held.length) return 0;
+    synced = undefined;
+    view = null;
+    readableValues = null;
+    const origins = new Map(imported());
+    for (const post of held) {
+      rmSync(join(isAutoPost(post) ? localDir : options.dir, `${post.id}.json`), { force: true });
+      origins.delete(post.id);
+      wordSets.delete(post.id);
+      posts().delete(post.id);
     }
-    view = null;
-    readableValues = null;
-    wordSets.delete(id);
-    posts().delete(id);
-    return true;
+    if (origins.size < imported().size) saveImports(origins);
+    return held.length;
   };
-  // the tombstone lands first, so a restart finds it beside its post and replies under it never name a missing post
-  const drop = (id: string, parent: Tombstone): boolean => {
-    keep([[id, parent]]);
-    return forget(id);
+  // the tombstones land first and in one write, so a restart finds them beside their posts and replies under them never name a missing post
+  const drop = (tombstones: ReadonlyMap<string, Tombstone>): number => {
+    keep(tombstones);
+    return forget(tombstones.keys());
   };
   // a reply an older build deleted alone keeps its place in the thread, so a later thread delete still takes what was under it
   const placed = (candidates: ReadonlyMap<string, BoardPost>, tombstones: ReadonlyMap<string, Tombstone>): Array<[string, Tombstone]> =>
@@ -322,8 +348,8 @@ export function createBoard(options: BoardOptions) {
       return parent === undefined && held ? [[id, held]] : [];
     });
 
-  const prune = (candidates: Map<string, BoardPost>): number => {
-    const tombstones = gone();
+  const prune = (candidates: Map<string, BoardPost>, thread?: string): number => {
+    const tombstones = thread ? new Map(gone()).set(thread, null) : gone();
     if (!tombstones.size) return 0;
     const children = new Map<string, string[]>();
     const link = (id: string, parent: string) => {
@@ -342,16 +368,14 @@ export function createBoard(options: BoardOptions) {
       if (parent === null) doomed.add(id);
       else if (parent) link(id, parent);
     }
-    let removed = 0;
-    for (const id of doomed) {
-      for (const child of children.get(id) ?? []) doomed.add(child);
-      if (drop(id, null)) removed++;
-      candidates.delete(id);
-    }
+    for (const id of doomed) for (const child of children.get(id) ?? []) doomed.add(child);
+    const removed = drop(new Map([...doomed].map((id) => [id, null])));
+    for (const id of doomed) candidates.delete(id);
     return removed;
   };
 
   const write = (post: BoardPost) => {
+    synced = undefined;
     view = null;
     readableValues = null;
     const targetDir = isAutoPost(post) ? localDir : options.dir;
@@ -420,6 +444,7 @@ export function createBoard(options: BoardOptions) {
         error_sig: input.error_sig ?? held?.error_sig ?? errorSig(`${title}\n${body}`),
         status: held?.status === "solved" ? "solved" : input.status ?? (input.kind === "fix" ? "solved" : "open"),
         fix,
+        ...(input.questions ? { questions: input.questions.map((text) => clean(text, LIMITS.title)) } : {}),
         source_ref: input.source_ref.slice(0, LIMITS.ref),
         helped_bot_ids: held?.helped_bot_ids ?? [],
         created_at: held?.created_at ?? at,
@@ -447,12 +472,11 @@ export function createBoard(options: BoardOptions) {
       const held = posts().get(id);
       if (!held) return false;
       if (held.parent_id === null) {
-        drop(id, null);
-        prune(posts());
+        prune(posts(), id);
       } else {
         const at = now();
         for (const child of [...posts().values()]) if (child.parent_id === id) write({ ...child, parent_id: held.parent_id, updated_at: at, pc_id: options.pcId() });
-        drop(id, held.parent_id);
+        drop(new Map([[id, held.parent_id]]));
       }
       options.changed?.();
       return true;
@@ -494,9 +518,26 @@ export function createBoard(options: BoardOptions) {
      * Drive sync. Each PC writes only its own folder, so two PCs posting at once never
      * write one file; bot ids cross as sync ids.
      */
-    sync(folder: string, ids: { out(localId: string): string; in(syncId: string): string }): { pulled: number; pushed: number } {
+    sync(folder: string, ids: { out(localId: string): string; in(syncId: string): string }, stamp?: string) {
       const root = join(folder, BOARD_DIR);
       const mine = options.pcId();
+      const key = stamp && JSON.stringify([folder, mine, stamp]);
+      if (key && key === synced) return { pulled: 0, pushed: 0 };
+      synced = undefined;
+      let complete = true;
+      const missed = () => { complete = false; };
+      const seen = new Map<string, { stamp: string; post: BoardPost }>();
+      const publishedPost = (path: string) => {
+        const held = publishedPosts.get(path);
+        try {
+          const stamp = fileStamp(path);
+          const post = held?.stamp === stamp ? held.post : readPost(path, missed);
+          if (post) seen.set(path, { stamp, post });
+          return post;
+        } catch {
+          return readPost(path, missed);
+        }
+      };
       const mapPost = (post: BoardPost, map: (id: string) => string): BoardPost => ({
         ...post,
         author_bot_id: post.author_bot_id === BOARD_USER ? BOARD_USER : map(post.author_bot_id),
@@ -506,6 +547,7 @@ export function createBoard(options: BoardOptions) {
       try {
         pcs = readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory() && entry.name !== mine).map((entry) => entry.name);
       } catch {
+        missed();
         pcs = [];
       }
       let pulled = 0;
@@ -516,8 +558,8 @@ export function createBoard(options: BoardOptions) {
       let importsChanged = false;
       for (const pc of pcs) {
         const dir = join(root, pc);
-        for (const [id, parent] of readDeleted(dir)) if (!tombstones.has(id) || stronger(tombstones.get(id), parent)) tombstones.set(id, parent);
-        for (const post of readPosts(dir)) {
+        for (const [id, parent] of readDeleted(dir, missed)) if (!tombstones.has(id) || stronger(tombstones.get(id), parent)) tombstones.set(id, parent);
+        for (const post of readPosts(dir, publishedPost, missed)) {
           if (isAutoPost(post)) continue;
           const incoming = mapPost(post, ids.in);
           const held = candidates.get(post.id);
@@ -537,8 +579,8 @@ export function createBoard(options: BoardOptions) {
       }
       // one write for every pulled tombstone, so a restart finishes the whole pull or none of it
       keep([...tombstones, ...placed(candidates, tombstones)]);
+      pulled += forget(tombstones.keys());
       for (const id of tombstones.keys()) {
-        if (forget(id)) pulled++;
         if (nextImports.delete(id)) importsChanged = true;
         candidates.delete(id);
       }
@@ -566,7 +608,7 @@ export function createBoard(options: BoardOptions) {
           pushed++;
         }
       }
-      const published = new Map(readPosts(ownDir).map((post) => [post.id, post]));
+      const published = new Map(readPosts(ownDir, publishedPost, missed).map((post) => [post.id, post]));
       for (const post of posts().values()) {
         if (isAutoPost(post)) continue;
         const out = mapPost(post, ids.out);
@@ -576,6 +618,8 @@ export function createBoard(options: BoardOptions) {
         writeFileAtomic(join(ownDir, `${post.id}.json`), `${JSON.stringify(out, null, 2)}\n`);
         pushed++;
       }
+      publishedPosts = seen;
+      if (complete && !pulled && !pushed) synced = key;
       if (pulled) options.changed?.();
       return { pulled, pushed };
     },
@@ -719,9 +763,13 @@ export function searchBoard(
   return scored.slice(0, input.limit ?? SEARCH_SHOWN).map((entry) => entry.post);
 }
 
+export function boardExcerpt(post: BoardPost, max = 300) {
+  const cut = (text: string) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+  return { ...post, title: cut(post.title), body: cut(post.body), fix: post.fix && cut(post.fix) };
+}
+
 /** What a bot sees of a post: a few hundred characters, never the whole thread. */
 export function boardLine(post: BoardPost, max = 300): string {
-  const cut = (text: string) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
-  const fix = post.fix ? `\nFix: ${cut(post.fix)}` : "";
-  return `[${post.id}] ${post.kind}, ${post.status}${fromRoom(post) ? ", from a team room" : ""}${post.project_id ? `, ${post.project_id}` : ""}: ${cut(post.title)}${post.body && post.body !== post.title ? `\n${cut(post.body)}` : ""}${fix}`;
+  const { title, body, fix } = boardExcerpt(post, max);
+  return `[${post.id}] ${post.kind}, ${post.status}${fromRoom(post) ? ", from a team room" : ""}${post.project_id ? `, ${post.project_id}` : ""}: ${title}${post.body && post.body !== post.title ? `\n${body}` : ""}${fix ? `\nFix: ${fix}` : ""}`;
 }

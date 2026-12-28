@@ -87,6 +87,24 @@ it("answers a chat of launches without reports or requests without walking it, a
   }
 });
 
+it("checks the worker indexes once across the chat list and sees a change to them", async () => {
+  const chats = Array.from({ length: 20 }, (_, i) => `plain-${i}`);
+  for (const id of chats) replaceThread(id, [start], start.id);
+  const count = countRows();
+  try {
+    const found = await lateWorkerStatus(chats, () => start.id, 200);
+    expect([...found.values()]).toEqual(chats.map(() => ({ workerPermissions: [], open: [] })));
+    expect(count.rows).toBeLessThan(chats.length * 6);
+    messageDatabase().exec("DROP INDEX messages_turn_end");
+    const end = { ...ended(1), parentId: start.id };
+    appendMessage(chats[0]!, end);
+    expect(read(chats[0]!)).toEqual(workerProjection([end]));
+  } finally {
+    vi.restoreAllMocks();
+    closeMessageDb();
+  }
+});
+
 it("parses only possible launches for a pane and its queued report", () => {
   const session = sessionOf(1);
   launchChat("queued", {
@@ -796,6 +814,29 @@ it("reads thousands of hidden worker notes once while Show earlier loads page af
   } finally {
     prepared.mockRestore();
   }
+});
+
+it("reads the list's worker status without a history check per quiet chat", async () => {
+  const ids = Array.from({ length: 80 }, (_, i) => `quiet-${i}`);
+  for (const id of ids) replaceThread(id, [start], start.id);
+  replaceThread("busy", [start, ask], ask.id);
+  const count = countRows();
+  try {
+    const found = await lateWorkerStatus([...ids, "busy"], (id) => storedHead(id) ?? null, 200);
+    expect(found.get("busy")?.open).toEqual([ask.id]);
+    for (const id of ids) expect(found.get(id)).toEqual({ workerPermissions: [], open: [] });
+    expect(count.statements).toBeLessThan(ids.length);
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+it("includes a first request that arrives while the list reads another chat", async () => {
+  replaceThread("quiet", [start], start.id);
+  replaceThread("working", [start, ask], ask.id);
+  const status = lateWorkerStatus(["quiet", "working"], (id) => storedHead(id) ?? null, 200, 0);
+  appendMessage("quiet", ask);
+  expect((await status).get("quiet")?.open).toEqual([ask.id]);
 });
 
 it("reads a long chat's helper history and requests a few rows at a time", async () => {

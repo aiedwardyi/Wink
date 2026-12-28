@@ -35,7 +35,7 @@ export function registerEngineInstall(ipcMain, { trusted, server, copy, fetch = 
         try {
           running = platform === "darwin" ? await open(localized, instanceId) : await open(localized);
         } catch (error) {
-          if (error?.code === "ENOSPC" || /\bENOSPC\b/.test(error?.message)) throw new Error("ENOSPC", { cause: error });
+          if (error?.code === "ENOSPC") throw new Error("ENOSPC", { cause: error });
           if (platform === "darwin") throw error;
           console.error("[engine-install] terminal launch failed:", error);
         }

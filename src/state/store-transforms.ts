@@ -1,6 +1,6 @@
 import type { MausMotion } from "@/lib/mascot";
 import type { NotificationTarget } from "@/lib/notify";
-import { isShownMessage } from "@/lib/shown-message";
+import { isLiveArrival, isShownMessage } from "@/lib/shown-message";
 import { canAnswerBotCard, canAnswerCard, updateOpenRequests, type CardAnswerGate } from "@/lib/open-question";
 import { joinedRoomIdOf } from "@/lib/team-rooms";
 import { routineChatOnScreen, unseenWakeChat } from "@/lib/routine-ring";
@@ -156,8 +156,8 @@ export function visibleNotificationThread(
 }
 
 /** A reply pulled from another PC is history, not a fresh answer; a stopped one was cut off on purpose. */
-export function autoSpeaks(frame: { imported?: boolean; message?: { role?: string; text?: string; summarized?: boolean; stopped?: boolean } }): boolean {
-  return !frame.imported && !frame.message?.stopped && Boolean(frame.message?.text?.trim() && isShownMessage(frame.message));
+export function autoSpeaks(frame: { imported?: boolean; replayed?: boolean; message?: { role?: string; text?: string; summarized?: boolean; stopped?: boolean } }): boolean {
+  return isLiveArrival(frame) && !frame.message?.stopped && Boolean(frame.message?.text?.trim() && isShownMessage(frame.message));
 }
 
 /** A conversation on an unfocused or hidden window is not being read, even
@@ -270,7 +270,8 @@ function dismissOnboardingCard(state: AppState, botId: string): AppState {
 }
 
 function holdOlderPatch(state: AppState, conversation: Bot | Group, message: Message): AppState {
-  if (!conversation.hasMore || conversation.messages.some((m) => m.id === message.id)) return state;
+  const switching = state.preSwitchMessageIds["memberIds" in conversation ? `group:${conversation.id}` : conversation.id];
+  if ((!conversation.hasMore && !switching) || conversation.messages.some((m) => m.id === message.id)) return state;
   const thread = { ...state.olderPatches[conversation.threadId], [message.id]: message };
   return { ...state, olderPatches: { ...state.olderPatches, [conversation.threadId]: thread } };
 }

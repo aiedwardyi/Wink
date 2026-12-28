@@ -11,6 +11,8 @@
 // agents-proxy / computer-proxy / permission-proxy). Config comes from env:
 //   DWEB_URL  base URL of the local dweb daemon (http://127.0.0.1:49737)
 import readline from "node:readline";
+import { pathToFileURL } from "node:url";
+import { toolList } from "../tool-access.ts";
 
 const DWEB = (process.env.DWEB_URL ?? "http://127.0.0.1:49737").replace(/\/+$/, "");
 const DWEB_DISPLAY = (() => {
@@ -138,7 +140,9 @@ async function callTool(name: string, args: Json): Promise<{ text: string; isErr
   return { text: `Unknown tool: ${name}`, isError: true };
 }
 
-async function handle(msg: Json) {
+const listed = toolList(TOOLS);
+
+export async function handle(msg: Json) {
   const id = msg.id;
   const method = msg.method as string | undefined;
   if (!method) return;
@@ -158,11 +162,11 @@ async function handle(msg: Json) {
       ok(id, {});
       return;
     case "tools/list":
-      ok(id, { tools: TOOLS });
+      ok(id, { tools: listed });
       return;
     case "tools/call": {
       const name = params.name as string;
-      if (!TOOLS.some((t) => t.name === name)) return rpcErr(id, -32602, `Unknown tool: ${name}`);
+      if (!listed.some((t) => t.name === name)) return rpcErr(id, -32602, `Unknown tool: ${name}`);
       try {
         const rawArgs = params.arguments;
         const args = typeof rawArgs === "object" && rawArgs !== null && !Array.isArray(rawArgs) ? (rawArgs as Json) : {};
@@ -179,18 +183,20 @@ async function handle(msg: Json) {
   }
 }
 
-const rl = readline.createInterface({ input: process.stdin, terminal: false });
-rl.on("line", (line) => {
-  const t = line.trim();
-  if (!t) return;
-  let msg: Json;
-  try {
-    msg = JSON.parse(t) as Json;
-  } catch {
-    return;
-  }
-  void handle(msg).catch((e) => {
-    if (msg.id !== undefined) rpcErr(msg.id, -32603, (e as Error).message);
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const rl = readline.createInterface({ input: process.stdin, terminal: false });
+  rl.on("line", (line) => {
+    const t = line.trim();
+    if (!t) return;
+    let msg: Json;
+    try {
+      msg = JSON.parse(t) as Json;
+    } catch {
+      return;
+    }
+    void handle(msg).catch((e) => {
+      if (msg.id !== undefined) rpcErr(msg.id, -32603, (e as Error).message);
+    });
   });
-});
-rl.on("close", () => process.exit(0));
+  rl.on("close", () => process.exit(0));
+}

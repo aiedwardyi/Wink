@@ -4,6 +4,8 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 
 import type { LiveFrame } from "@/lib/live-events";
+import { sectionIdFor } from "@/lib/sidebar-order";
+import { saveCollapsedSections } from "@/lib/sidebar-preferences";
 import { StoreProvider, useStoreDispatch, type Action, type Bot, type Message } from "@/state/store";
 
 import { Sidebar } from "./Sidebar";
@@ -99,6 +101,69 @@ it("draws only the row left and the row picked again on a bot switch", async () 
   const ui = await mount();
   await ui.drawnBy(() => ui.dispatch({ type: "select", id: "b2" }));
   expect(await ui.drawnBy(() => ui.dispatch({ type: "select", id: "b3" }))).toEqual(["b2", "b3"]);
+});
+
+it.each(["hover", "Shift", "search", "touch", "pen"])("holds places through a sync after %s and keeps the news live", async (change) => {
+  const { host, emit } = await mount();
+  const list = host.querySelector<HTMLElement>("[data-sidebar-list]")!;
+  const row = (i: number) => list.querySelector<HTMLElement>(`[data-sidebar-row-id="b${i}"]`)!;
+  const first = () => list.querySelector<HTMLElement>("[data-sidebar-row]")?.dataset.sidebarRowId;
+  const over = row(3);
+  await act(async () => over.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })));
+  if (change === "Shift") await act(async () => over.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Shift" })));
+  if (change === "touch" || change === "pen") await act(async () => {
+    over.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: change, pointerId: 2 }));
+    over.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: change, pointerId: 2, relatedTarget: document.body }));
+  });
+  if (change === "search") await act(async () => {
+    const search = host.querySelector<HTMLInputElement>("[data-sidebar-search] input")!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "bot");
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => {
+    emit({ kind: "bots.order", botIds: [7, ...Array.from({ length: BOTS }, (_, i) => i).filter(i => i !== 7)].map(i => "b" + i) } as LiveFrame);
+    emit({ kind: "bot", bot: { ...bot(4), busy: true, activity: "working" } } as LiveFrame);
+    emit({ kind: "bot.deleted", botId: "b2" } as LiveFrame);
+  });
+  expect(first()).toBe("b0");
+  expect(row(3)).toBe(over);
+  expect(row(2)).toBeNull();
+  expect(row(4).textContent).toContain("Working");
+  await act(async () => over.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, relatedTarget: document.body })));
+  expect(first()).toBe("b7");
+});
+
+it("keeps the last search hit in place when a rename removes the match", async () => {
+  const { host, dispatch } = await mount();
+  const search = host.querySelector<HTMLInputElement>("[data-sidebar-search] input")!;
+  await act(async () => dispatch({ type: "botPatched", bot: { ...bot(3), name: "Zoe" } }));
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "z");
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const row = host.querySelector<HTMLElement>('[data-sidebar-row-id="b3"]')!;
+  const section = row.closest("[data-sidebar-section-id]")!;
+  expect(section.previousElementSibling).toBeNull();
+  await act(async () => row.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })));
+  await act(async () => dispatch({ type: "botPatched", bot: bot(3) }));
+  expect(section.previousElementSibling).toBeNull();
+  expect(row.isConnected).toBe(true);
+});
+
+it("keeps the space for a deleted selection inside a folded section", async () => {
+  saveCollapsedSections([sectionIdFor("A")]);
+  const { host, dispatch } = await mount();
+  await act(async () => {
+    for (const i of [1, 2]) dispatch({ type: "botPatched", bot: { ...bot(i), section: "A" } });
+    dispatch({ type: "select", id: "b1" });
+  });
+  const row = host.querySelector<HTMLElement>('[data-sidebar-row-id="b1"]')!;
+  const section = row.closest("[data-sidebar-section-id]")!;
+  const count = section.childElementCount;
+  await act(async () => row.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })));
+  await act(async () => dispatch({ type: "deleteBot", botId: "b1" }));
+  expect(row.isConnected).toBe(false);
+  expect(section.childElementCount).toBe(count);
 });
 
 it.each([["desktop", false], ["phone", true]])("shows live news on its row with the very frame that brings it, on a %s", async (_name, phone) => {

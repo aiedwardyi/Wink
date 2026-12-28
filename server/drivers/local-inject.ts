@@ -325,6 +325,7 @@ export async function probeLocalInjects(
   return found;
 }
 
+export const GLIMMER_TOOLS = ["Bash", "Read", "Edit", "Write"];
 /** What Glimmer holds when its server does not say. */
 export const GLIMMER_WINDOW = 16_384;
 /** How much of it a chat may fill; the rest is for the answer. */

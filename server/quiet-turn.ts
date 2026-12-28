@@ -9,12 +9,10 @@ import { takenBack } from "../shared/open-question.ts";
 // Claude names it mcp__agents__no_reply_needed, Codex bare; a shell command quoting it must not match.
 export const QUIET_TOOL = /^(?:(?:mcp[_./:]+)?agents[_./:]+)?no_reply_needed$/;
 
-const REACT_TOOL = /^(?:(?:mcp[_./:]+)?agents[_./:]+)?react$/;
-
-/** A turn's rows without words that still answered: it chose to stay silent or left a card, or it only reacted and ended `ok`. */
+/** A turn's rows without words that still answered: it chose to stay silent or left a card, or it did something with a tool and ended `ok`. */
 export const choseSilence = (rows: readonly Message[], ok: boolean): boolean => rows.some((m) =>
   m.kind === "connector" || m.kind === "secret" || m.card?.askUser ||
-  (m.tool?.ok !== false && (QUIET_TOOL.test(m.tool?.name ?? "") || (ok && REACT_TOOL.test(m.tool?.name ?? "")))));
+  Boolean(m.tool && m.tool.ok !== false && (ok || QUIET_TOOL.test(m.tool.name))));
 
 export const failedRow = (m: Message) => m.kind === "activity" && Boolean(m.tool?.name.startsWith("error:"));
 

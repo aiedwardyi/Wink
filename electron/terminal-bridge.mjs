@@ -175,6 +175,31 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
       } catch {
         return json(res, 400, { error: "Invalid terminal request" });
       }
+      if (parsed.pathname === "/v1/guest/copy" && req.method === "POST") {
+        if (!grantMatches(req.headers.authorization, token)) return json(res, 401, { error: "Unauthorized" });
+        const pending = new AbortController();
+        res.once("close", () => pending.abort());
+        try {
+          const project = await readJson(req);
+          const owner = await host.previewProcess(project);
+          if (owner && !pending.signal.aborted) {
+            const { capture } = await import("./guest-capture.mjs");
+            const page = await capture(project.href, pending.signal);
+            if (page && owner === await host.previewProcess(project)) return json(res, 200, page);
+          }
+        } catch {}
+        if (!res.destroyed) return json(res, 404, { error: "No preview" });
+        return;
+      }
+      if (parsed.pathname === "/v1/guest/thumb" && req.method === "POST") {
+        if (!grantMatches(req.headers.authorization, token)) return json(res, 401, { error: "Unauthorized" });
+        try {
+          const { path } = await readJson(req);
+          const { guestThumb } = await import("./guest-thumb.mjs");
+          const bytes = await guestThumb(path);
+          return res.writeHead(200, { "content-type": "image/webp", "cache-control": "no-store" }).end(bytes);
+        } catch { return json(res, 404, { error: "No picture" }); }
+      }
       if (parsed.pathname.startsWith("/v1/verify/") && verifyFactory) {
         try {
           verify ??= Promise.resolve(verifyFactory(token));
@@ -220,6 +245,11 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
         if (!host.enableWorkerAccounts) return json(res, 503, { error: "Worker account routing is unavailable" });
         host.enableWorkerAccounts();
         return json(res, 200, { enabled: true });
+      }
+      if (parsed.pathname === "/v1/terminal/host-start") {
+        const start = await host.takeHostStart?.(req.headers.authorization?.slice("Bearer ".length));
+        if (start?.error) return json(res, 403, start);
+        return start ? json(res, 200, start) : json(res, 404, { error: "Unknown terminal start" });
       }
       if (parsed.pathname === "/v1/terminal/active-engines") {
         if (!grantMatches(req.headers.authorization, terminalPaneCountsGrant(token))) return json(res, 401, { error: "Unauthorized" });
@@ -362,10 +392,11 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
           // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Terminal text is untyped HTTP request input.
           if (input && typeof input === "object" && typeof input.text === "string") input.text = normalizeTerminalText(input.text);
           const sent = await host.sendBot(botId, input, { person: sendOnly, gone: () => res.destroyed });
+          if (sent?.hold) return json(res, 200, { hold: sent.hold });
           let screen = sent;
           // A line can close its own pane.
           try { screen = host.readBot(botId, input?.sessionId ? { sessionId: sent?.sessionId ?? input.sessionId, observe: true } : undefined); } catch {}
-          return json(res, 200, { ...screen, undrawn: sent?.undrawn, untilEnter: sent?.untilEnter });
+          return json(res, 200, { ...screen, note: sent?.note, undrawn: sent?.undrawn, submittedAt: sent?.submittedAt, untilEnter: sent?.untilEnter });
         }
         return json(res, 405, { error: "Method not allowed" });
       } catch (error) {

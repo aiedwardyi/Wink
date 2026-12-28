@@ -1,5 +1,6 @@
 // The short answers of a question several bots get at once: what each is told, and how an open question is summed up.
 import type { CouncilVerdict } from "../../shared/council.ts";
+import { oneLineName } from "../../shared/room-routing.ts";
 import { NeedsTurn, type ProviderInstance, type QuickText } from "../contracts.ts";
 import { usageLimitFromError } from "../drivers/rate-limits.ts";
 import { redactSecretsInText } from "../redact.ts";
@@ -22,7 +23,7 @@ If the line asks you to do something instead of what you think, reply with exact
 Taste, advice and general knowledge need neither.`;
 
 export function councilPrompt(name: string, persona: string, transcript: string): string {
-  return [persona, `[Newest lines in the group]\n${transcript}`, RULES(name)].join("\n\n");
+  return [persona, `[Newest lines in the group]\n${transcript}`, RULES(oneLineName(name))].join("\n\n");
 }
 
 /** The smartest way each engine answers within a few seconds. */

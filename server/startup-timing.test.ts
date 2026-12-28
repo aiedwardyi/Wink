@@ -480,7 +480,7 @@ describe("startup timing", () => {
     const startTurn = runInNewContext(`${ts.transpile(turn.getText(source), { target: ts.ScriptTarget.ES2022 })}
       async function startClaimedTurn(botId, text, opts, lane = false) { ${body} dispatch(botId, text, opts); return {}; } startTurn`, {
       startupTiming, engineReady: () => startupTiming.waitFor("accounts"), turnStartedByUser, applyPendingModel, currentTurnTrace, traceClaimedTurn, currentTurnEpoch: () => 0, queueMark, dispatch, isSendCancelled,
-      notesOff: new Set(), preparingSends: new Map(),
+      notesOff: new Set(), preparingSends: new Map(), hostShutdownStarted: false,
       store: { bot: () => ({ threadId: task.threadId }), taskByThread: () => task, activeLeaf: () => null }, turnStartClaims: claims,
       tryClaimTurnStart: (id: string) => { if (claims.has(id)) return false; claims.add(id); return true; },
       takeStartingHold: () => () => {},
@@ -520,7 +520,7 @@ describe("startup timing", () => {
     const pending = runInNewContext(`(async () => { ${ts.transpile(`${prefix}\n${folded}\n${stopped}\ndispatch(folded);`, { target: ts.ScriptTarget.ES2022 })} })()`, {
       botId: bot.id, bot, threadId, text: "", opts: {}, lane: false, webhook: false, reportTurn: false, store, startupTiming, engineReady: () => startupTiming.waitFor("accounts"), turnStartedByUser, queueMark, foldPeerQueuedSends, foldedOwners: [], isSendCancelled, currentTurnTrace,
       instance: { adapter: { capabilities: { queueing: false } } },
-      currentTurnEpoch: () => epoch, logSummaryWait() {}, startedTurn() {}, userMessage: {}, dispatch, memoryLookup: { release() {} }, laneKey, roomLanes: createRoomLanes(),
+      currentTurnEpoch: () => epoch, hostShutdownStarted: false, logSummaryWait() {}, startedTurn() {}, userMessage: {}, dispatch, memoryLookup: { release() {} }, laneKey, roomLanes: createRoomLanes(),
     }) as Promise<void>;
     try {
       startupTiming.paint();

@@ -39,7 +39,7 @@ export function useRoomSending(id: string) {
 export const cutRoomSends = () => { for (const send of sends.values()) send.cut?.abort(); };
 
 /** null while a send is already in flight; a retry of an unedited draft reuses its send id. */
-export function startRoomSend(id: string, base: string, text: string, files: File[], chipIds: string[], replyToId?: string, mentionIds?: string[], hold?: HoldLine, questionId?: string) {
+export function startRoomSend(id: string, base: string, text: string, files: File[], chipIds: string[], replyToId?: string, mentionIds?: string[], hold?: HoldLine, questionId?: string, mentionAt?: number[], picks?: FailedComposerSend["picks"]) {
   const current = sends.get(id);
   if (current?.sending) return null;
   const revision = draftRevision(id);
@@ -49,21 +49,26 @@ export function startRoomSend(id: string, base: string, text: string, files: Fil
   const cut = new AbortController();
   const pending = { sendId, revision, sending: true, cut };
   const keep = (fileIds?: string[]) => keepUnconfirmedSend(id, {
-    sendId, text, requestText: text, threadId: base, replyToId, mentionIds, questionId, sending: { room: { chipIds, fileIds } },
+    sendId, text, requestText: text, threadId: base, replyToId, mentionIds, mentionAt, picks, questionId, sending: { room: { chipIds, fileIds } },
   });
   const guest = base.startsWith("/api/joined/rooms/");
   // a browser that keeps no site data still sends, as a bot send does, just without picking it up after a reload
-  const waits = guest && hold?.({ sendId, posted: false, reached: true });
+  const waits = hold?.({ sendId, posted: false, reached: true });
   if (guest && !waits) keep(files.length ? undefined : []);
   sends.set(id, pending);
   publish();
   let sentIds: string[] | undefined;
-  const uploads = guest ? { signal: cut.signal, ready: files.length ? (fileIds: string[]) => (keep(sentIds = fileIds), true) : undefined } : undefined;
-  return holdReload((waits ? Promise.resolve(null) : sendToRoom(base, text, files, sendId, replyToId, mentionIds, uploads, questionId)).then((failed) => {
+  const ready = (fileIds: string[]) => {
+    sentIds = fileIds;
+    if (guest) keep(fileIds);
+    return true;
+  };
+  const uploads = guest || files.length ? { signal: cut.signal, ready: files.length ? ready : undefined } : undefined;
+  return holdReload((waits ? Promise.resolve(null) : sendToRoom(base, text, files, sendId, replyToId, mentionIds, uploads, questionId, mentionAt)).then((failed) => {
     const held = waits || failed?.lost && hold?.({ sendId, posted: true, reached: Boolean(failed.reached), fileIds: sentIds });
     const problem = held ? null : failed;
     result(problem ? "error" : "ok");
-    settleRoomSend(id, text, new Set(chipIds), Boolean(problem), mentionIds, guest ? sendId : undefined);
+    settleRoomSend(id, text, new Set(chipIds), Boolean(problem), mentionIds, guest ? sendId : undefined, [], mentionAt, picks);
     if (guest && !held) confirmUnconfirmedSend(id, sendId);
     if (!problem) sends.delete(id);
     return problem;
@@ -74,9 +79,9 @@ export function startRoomSend(id: string, base: string, text: string, files: Fil
 }
 
 /** Puts a line the group refused after its wait back in the box, with its files. */
-export function returnRoomLine(id: string, { threadId, text, sendId, replyToId, mentionIds }: Pick<FailedComposerSend, "threadId" | "text" | "sendId" | "replyToId" | "mentionIds">, chips: readonly Attachment[], files: readonly File[]): void {
+export function returnRoomLine(id: string, { threadId, text, sendId, replyToId, mentionIds, mentionAt, picks }: Pick<FailedComposerSend, "threadId" | "text" | "sendId" | "replyToId" | "mentionIds" | "mentionAt" | "picks">, chips: readonly Attachment[], files: readonly File[]): void {
   files.forEach((file, at) => handles.set(chips[at]!.id, file));
-  settleRoomSend(id, text, new Set(), true, mentionIds, sendId, chips);
+  settleRoomSend(id, text, new Set(), true, mentionIds, sendId, chips, mentionAt, picks);
   if (replyToId) restoreReplyDraft(threadId, replyToId);
 }
 
@@ -90,8 +95,8 @@ export async function resumeRoomSend(id: string, send: FailedComposerSend) {
   sends.set(id, { sending: true, sendId, revision: draftRevision(id) });
   publish();
   try {
-    const failed = !room.fileIds || await sendToRoom(threadId, text, [], sendId, replyToId, mentionIds, { fileIds: room.fileIds }, questionId);
-    settleRoomSend(id, text, new Set(room.chipIds), Boolean(failed), mentionIds, sendId);
+    const failed = !room.fileIds || await sendToRoom(threadId, text, [], sendId, replyToId, mentionIds, { fileIds: room.fileIds }, questionId, send.mentionAt);
+    settleRoomSend(id, text, new Set(room.chipIds), Boolean(failed), mentionIds, sendId, [], send.mentionAt, send.picks);
     if (failed && replyToId) restoreReplyDraft(threadId, replyToId);
     confirmUnconfirmedSend(id, sendId);
   } finally {

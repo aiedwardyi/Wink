@@ -3,6 +3,7 @@
 export const BOTTOM_FOLLOW_THRESHOLD = 16;
 
 const followScrollTops = new WeakMap<HTMLElement, number>();
+const keyScrollTops = new WeakMap<HTMLElement, number>();
 const followScrollEvents = new WeakSet<Event>();
 const touchHeld = new WeakSet<HTMLElement>();
 
@@ -22,6 +23,7 @@ export function onStopFollow(el: HTMLElement | null, stop: () => void, revealed:
 
 /** Only the finger moves a touched chat. The lift is heard on the touch's own target: a row re-rendered under the finger still gets its touchend. */
 export function holdFollowForTouch(el: HTMLElement, event: TouchEvent, lifted: () => void): void {
+  keyScrollTops.delete(el);
   const target = event.target ?? el;
   const lift = () => {
     target.removeEventListener("touchend", lift);
@@ -44,6 +46,7 @@ export function wheelLeavesBottom(el: HTMLElement, event: WheelEvent): boolean {
   // a menu opened from a row sits outside the chat, but React still sends its wheel here
   const { target } = event;
   if (!(target instanceof Element) || !el.contains(target)) return false;
+  keyScrollTops.delete(el);
   // a sideways swipe is no turn up, and the turns before it no longer add up
   if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
     wheelTurns.delete(el);
@@ -61,6 +64,19 @@ export function wheelLeavesBottom(el: HTMLElement, event: WheelEvent): boolean {
   const leaves = up >= WHEEL_SLACK || off + turn >= BOTTOM_FOLLOW_THRESHOLD;
   wheelTurns.set(el, { at: event.timeStamp, up, turn: leaves ? 0 : turn, top, off: leaves ? 0 : off });
   return leaves;
+}
+
+/** A control inside a row can take the key itself or pass it to the chat. Only the chat's scroll tells which. */
+export function keyLeavesBottom(event: React.KeyboardEvent<HTMLElement> | React.UIEvent<HTMLElement>): boolean {
+  const { currentTarget: el, target } = event;
+  const before = keyScrollTops.get(el);
+  if (before !== undefined) keyScrollTops.delete(el);
+  if (!("key" in event)) return before !== undefined && el.scrollTop < before && el.scrollHeight - el.clientHeight > el.scrollTop;
+  if (event.defaultPrevented || !(target instanceof Element) || !el.contains(target)) return false;
+  if (event.key !== "PageUp" && event.key !== "Home" && event.key !== "ArrowUp" && !(event.key === " " && event.shiftKey)) return false;
+  if (target === el) return true;
+  keyScrollTops.set(el, el.scrollTop);
+  return false;
 }
 
 export function scrollToFollowBottom(el: HTMLElement): number {

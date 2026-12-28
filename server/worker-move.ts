@@ -6,7 +6,8 @@ import { dirname, join } from "node:path";
 import type { AccountContext } from "./account-policy.ts";
 import type { ModelCatalog } from "./contracts.ts";
 import { exhaustedWindow } from "./drivers/rate-limits.ts";
-import { alias, modelWindows, nextEngines, sameLogin, successors, type Login, type Rotation } from "./limit-rotation.ts";
+import { alias, astraBackups, isAstra, modelWindows, nextEngines, sameLogin, successors, type Login, type Rotation } from "./limit-rotation.ts";
+import { listsModel, offeredDefault } from "./plan-models.ts";
 import type { LimitWait } from "./limit-wait-store.ts";
 import { hasCapacity } from "./limit-wait.ts";
 import type { createWorkerLaunch } from "./worker-launch.ts";
@@ -45,7 +46,7 @@ async function carry(worker: WorkerMove, home: string, target: string) {
 
 /** Finds the next sign-in of the same AI for a helper at its usage limit, in the order and with the checks the chats use. */
 export function createWorkerMove(launch: Launch, { rotation, usage, account, models, now = Date.now }: {
-  rotation: Pick<Rotation, "snapshot" | "login" | "allowed" | "stored" | "verify" | "main" | "label">;
+  rotation: Pick<Rotation, "snapshot" | "login" | "allowed" | "stored" | "verify" | "main" | "label" | "pastDue" | "offers" | "hasModelList" | "planCatalog">;
   usage(row: Pick<LimitWait, "selection">, binding: { identity: string; valid(): boolean }): Promise<Parameters<typeof hasCapacity>[0]>;
   account(id: string, generation: number): AccountContext | undefined | Promise<AccountContext | undefined>;
   models(id: string): ModelCatalog | undefined;
@@ -57,8 +58,14 @@ export function createWorkerMove(launch: Launch, { rotation, usage, account, mod
     try {
       if (!await verified(slot)) return false;
       const result = await usage({ selection: { instanceId: slot.id, model } }, { identity: slot.identity, valid: () => ready(slot) });
-      return hasCapacity({ ...result, stored: rotation.stored?.(slot.id) ?? result.stored }, model, now()) && await verified(slot);
+      return hasCapacity({ ...result, stored: rotation.stored?.(slot.id) ?? result.stored }, model, now(), rotation.planCatalog?.(slot.id)) && await verified(slot);
     } catch { return false; }
+  };
+
+  const backups = (from: Login, slots: Login[], model?: string | null) => {
+    if (from.engine === "codex" && isAstra(model)) return astraBackups(slots, model, rotation);
+    const lists = (catalog?: ModelCatalog) => !!catalog && !!model && listsModel(catalog, model);
+    return lists(models(from.id)) ? slots.filter(slot => lists(models(slot.id))) : slots;
   };
 
   async function move(input: Input, worker: WorkerMove) {
@@ -79,23 +86,23 @@ export function createWorkerMove(launch: Launch, { rotation, usage, account, mod
 
     const left = [...(worker.left && now() - worker.left.at < SEARCH_MS ? worker.left.ids : []), source.id];
     const attempted = new Set(slots.filter((slot) => left.includes(slot.id)).map(alias));
-    const lists = (id: string) => {
-      const list = models(id);
-      return list?.default === worker.model || list?.options.some((option) => option.id === worker.model);
-    };
     const main = slots.find((slot) => slot.id === rotation.main(source.base));
-    for (const slot of [...(main ? [main] : []), ...successors(slots, main ?? source, attempted)]) {
-      if (attempted.has(alias(slot)) || (lists(source.id) && !lists(slot.id))) continue;
+    const candidates = [...(main ? [main] : []), ...successors(slots, main ?? source, attempted)];
+    for (const slot of backups(source, candidates, worker.model)) {
+      if (attempted.has(alias(slot))) continue;
       attempted.add(alias(slot));
-      const model = worker.model ?? (slot.engine === "gemini" ? models(slot.id)?.default : undefined);
+      const model = worker.model ?? models(slot.id)?.default;
       const started = await room(slot, model ?? "") && await start(slot, { at: now(), ids: left }).catch(() => undefined);
       if (started) return started;
     }
 
     for (const slot of slots) slot.mainId = rotation.main(slot.base);
     for (const slot of nextEngines({ slots, attempted, visited: new Set([source.base]) }, source)) {
-      const open = slot.engine === "claude" || slot.engine === "codex" ? await room(slot, models(slot.id)?.default ?? "")
-        : await verified(slot) && !exhaustedWindow(modelWindows(rotation.stored?.(slot.id), models(slot.id)?.default ?? ""), now());
+      const list = models(slot.id);
+      const model = list && offeredDefault(slot.id, list, rotation.offers);
+      if (!model && rotation.offers) continue;
+      const open = slot.engine === "claude" || slot.engine === "codex" ? await room(slot, model ?? "")
+        : await verified(slot) && !exhaustedWindow(modelWindows(rotation.stored?.(slot.id), model ?? ""), now());
       if (open) return { kind: "none" as const, next: rotation.label(slot) };
     }
     return { kind: "none" as const };
@@ -103,10 +110,10 @@ export function createWorkerMove(launch: Launch, { rotation, usage, account, mod
 
   /** The next sign-in of that AI with room, for a launch whose Main has none. */
   const spare = async (main: AccountContext, model?: string) => {
-    const slots = rotation.snapshot();
+    const slots = rotation.snapshot(main.id);
     const from = slots.find((slot) => slot.id === main.id && slot.generation === main.generation);
     if (!from) return;
-    for (const slot of successors(slots, from, new Set([alias(from)]))) {
+    for (const slot of backups(from, successors(slots, from, new Set([alias(from)])), model)) {
       if (await room(slot, model ?? models(slot.id)?.default ?? "")) return account(slot.id, slot.generation);
     }
   };
@@ -122,6 +129,6 @@ export function createWorkerMove(launch: Launch, { rotation, usage, account, mod
     const { resume } = input;
     const copied = resume?.forkOf && await account(resume.accountId, resume.accountGeneration);
     // Once Claude has written the copy it opens by itself; until then it is made again.
-    return launch(copied && await claudeFile(copied.home, resume.nativeId) ? { ...input, resume: { ...resume, forkOf: undefined } } : input, spare);
+    return launch(copied && await claudeFile(copied.home, resume.nativeId) ? { ...input, resume: { ...resume, forkOf: undefined } } : input, spare, rotation.pastDue);
   };
 }

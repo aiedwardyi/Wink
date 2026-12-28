@@ -173,6 +173,19 @@ it.each([
   expect(answers(post)).toEqual(sent);
 });
 
+it("sends Deny at once if Always allow is still saving the preference", async () => {
+  const post = vi.fn(ok);
+  const fetch = await mount(page, post);
+  let saved!: (res: Response) => void;
+  fetch.mockReturnValueOnce(new Promise((resolve) => { saved = resolve; }));
+  await act(async () => decide("always allow"));
+  await act(async () => decide("deny"));
+  const beforeSave = answers(post);
+  await act(async () => saved(Response.json({})));
+  expect(beforeSave).toEqual(["deny"]);
+  expect(answers(post)).toEqual(["deny"]);
+});
+
 it.each([
   ["allow", () => Response.json({ error: "already answered" }, { status: 409 })],
   ["always allow", () => Response.json({})],
@@ -183,7 +196,7 @@ it.each([
   let late!: (res: Response) => void;
   fetch.mockReturnValueOnce(new Promise((resolve) => { late = resolve; }));
   await act(async () => decide(first, failed));
-  await act(async () => decide("deny", failed));
+  if (first === "allow") await act(async () => decide("deny", failed));
   expect(answers(post)).toEqual([]);
   askReadsAgain();
   await act(async () => decide("deny", failed));
@@ -266,12 +279,12 @@ it("refuses a missing card before the patch or send", async () => {
   expect(post).not.toHaveBeenCalled();
 });
 
-it("refuses a pin still mounted while the new task is loading", async () => {
+it("removes the previous question and refuses a late answer while the new task is loading", async () => {
   const post = vi.fn(ok);
   const ask = question("previous", 1);
   await mount(page, post, [{ ...bot, messages: [ask] }], []);
   await act(async () => store.dispatch({ type: "botPatched", bot: { ...bot, threadId: "next", messages: undefined } }));
-  expect(store.state.bots[0]!.messages[0]?.id).toBe(ask.id);
+  expect(store.state.bots[0]!.messages).toEqual([]);
   await act(async () => store.dispatch({ type: "answerCard", botId: bot.id, messageId: ask.id, answer: "No" }));
   expect(post).not.toHaveBeenCalled();
 });

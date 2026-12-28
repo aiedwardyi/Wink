@@ -29,6 +29,7 @@ import { addJoinedEntries, closeJoinedDb, saveJoined, saveMyRoomBot, setJoinedSt
 import { MyRoomBotTurns, type MyRoomBotDeps } from "./my-room-bots.ts";
 import { publishTurnAnswer } from "./multiplayer.ts";
 import { captureHostBotPicture, hostedSend, hostRoomFiles, hostSend, type HostFiles } from "./send.ts";
+import { addTeamBot } from "./team-bots.ts";
 
 const copying = vi.hoisted(() => ({ before: null as null | (() => Promise<void>) }));
 vi.mock("./send.ts", async (actual) => {
@@ -410,17 +411,18 @@ describe("a host bot's picture in a room with people", () => {
 });
 
 describe("a host file only shown by name, on a teammate's PC", () => {
-  const ME = { id: "p1", name: "Peter" };
-  const PETE = { id: "tb-AAAAAAAAAAAAAAAA", name: "Pete-Coder", color: "teal", owner: ME.id };
   const name = "Minutes with @Pete-Coder.pdf";
   let outside: string;
 
   beforeEach(() => {
     outside = mkdtempSync(join(tmpdir(), "host-docs-"));
     const roomId = group.hosted.roomId;
-    saveJoined(roomId, "abcdefghijklmnop.wink.test", ME, `wkg_${"k".repeat(43)}`);
-    setJoinedState(roomId, { version: 1, roomName: "Team", instructions: "", host: "Edward", me: ME, people: [ME, { id: "p2", name: "민지" }], bots: [{ id: group.memberIds[0]!, name: "Wink", color: "blue" }], teamBots: [PETE] });
-    saveMyRoomBot(roomId, PETE.id, "local-pete");
+    const me = roomPeople(roomId)[0]!;
+    const minji = addPerson(roomId, "민지", ["Wink"]);
+    const pete = addTeamBot(roomId, me.id, "Pete-Coder", "teal", ["Wink", me.name, minji.name]);
+    saveJoined(roomId, "abcdefghijklmnop.wink.test", me, `wkg_${"k".repeat(43)}`);
+    setJoinedState(roomId, { version: 1, roomName: "Team", instructions: "", host: "Edward", me, people: [me, minji], bots: [{ id: group.memberIds[0]!, name: "Wink", color: "blue" }], teamBots: [pete] });
+    saveMyRoomBot(roomId, pete.id, "local-pete");
   });
   afterEach(() => {
     closeJoinedDb();

@@ -8,6 +8,7 @@ import { paintRun, runPaint, type RunPaint } from "@/lib/ansi-palette";
 import { serverWords } from "@/lib/server-error-text";
 import { isLightBackground } from "@/lib/terminal-appearance";
 import { composerEnterIntent } from "@/lib/composer-enter";
+import { saveField } from "../../shared/saved-field";
 import { restoreComposerDraft, storedDraft, useDraft } from "@/lib/drafts";
 import { createTerminalLineTracker } from "@/lib/terminal-input";
 import { workerPaneOrder } from "@/lib/terminal-hotkeys";
@@ -19,7 +20,7 @@ import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { trackScreen } from "@/lib/usage-stats";
 import { ErrorDetails } from "./ErrorDetails";
-import { WorkerChip, WorkerMark } from "./WorkerRows";
+import { WorkerChip, WorkerMark, WorkerRefusal } from "./WorkerRows";
 
 type RemoteTerminalPane = {
   sessionId: string;
@@ -353,7 +354,7 @@ export function RemoteTerminalView({
 
   const onInputKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     const touch = window.matchMedia?.("(pointer: coarse)").matches;
-    const enter = composerEnterIntent(event, { composing: false, justEnded: false, touch });
+    const enter = composerEnterIntent(event, { composing: event.nativeEvent.isComposing, justEnded: false, touch });
     if (enter !== "send" && enter !== "send-after") return;
     event.preventDefault();
     event.currentTarget.form?.requestSubmit();
@@ -398,6 +399,7 @@ export function RemoteTerminalView({
   };
   // The host starts the same main shell its own panel would open.
   const start = async () => {
+    const leaving = saveField(() => box.current.text);
     setStarting(true);
     setError(null);
     setActionError(null);
@@ -406,7 +408,7 @@ export function RemoteTerminalView({
       appliedRequestRef.current = ++requestRef.current;
       pinnedRef.current = true;
       setSelectedPane(null);
-      draftTo(next.sessionId ? MAIN_TAB : null);
+      leaving.settle(() => draftTo(next.sessionId ? MAIN_TAB : null));
       setSnapshot(next);
     } catch (cause) {
       setActionError(cause instanceof Error ? cause.message : String(cause));
@@ -481,6 +483,7 @@ export function RemoteTerminalView({
           <X size={18} />
         </button>
       </header>
+      <WorkerRefusal activity={watched?.workerActivity} />
       {(actionError || error) && <p role="alert" className="shrink-0 border-b border-hairline px-4 py-2 text-[12px] text-ink-secondary">{actionError ? `${t("terminal.unavailable")}: ${actionError}` : t("errors.shell")}</p>}
       {noTerminal ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-[13px] text-ink-secondary">

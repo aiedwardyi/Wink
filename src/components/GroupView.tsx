@@ -17,7 +17,8 @@ import { VerdictCard } from "./VerdictCard";
 import { VerifyCard } from "./VerifyCard";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Check, ChevronDown, ChevronRight, FolderOpen, Loader2, MessageSquareReply } from "lucide-react";
-import { isVoiceLine } from "../../shared/live-call";
+import { isVoiceLine, wasTyped } from "../../shared/live-call";
+import { isVisitor } from "../../shared/visitors";
 import { leftFolder } from "../../shared/group-folder";
 import { fromTeammate } from "../../shared/room-routing";
 import {
@@ -74,13 +75,13 @@ import { SecretRequestCard } from "./SecretRequestCard";
 import { hasRoutineExecutionTask, RoutineRunCard } from "./RoutineRunCard";
 import { WorkerRow, useWorkerRows, type ShownRun } from "./WorkerRows";
 import { rosterLabels, shownWorkers, workerRuns } from "@/lib/worker-runs";
-import { heldWorkerRuns } from "@/lib/worker-runs-held";
+import { heldWorkerRuns, paneWorkerRuns } from "@/lib/worker-runs-held";
 import { AttachedImageGallery, ShownImage } from "./AttachmentPreview";
 import { MediaViewerProvider } from "./MediaViewerProvider";
 import { FileAttachmentRows } from "./FileAttachmentRow";
 import { HostFileRows, RoomFileRows, RoomLineTranslation, RoomTranslateButton, RoomTranslationText, roomPictures } from "./TeamRoomRow";
 import { GroupCallButton, GroupCallOverlay } from "./GroupCallView";
-import { ReactionBar, ReactionChips } from "./Reactions";
+import { hasReactions, ReactionBar, ReactionChips } from "./Reactions";
 import { MessageMenu, SelectionMenu, contextClickKind, endSelectMode, isTouchPrimary, messageMenuProps, type MessageMenuRequest } from "./MessageMenu";
 import { ApprovalCard } from "./ApprovalCard";
 import { RoomTitle } from "./RoomTitle";
@@ -88,9 +89,9 @@ import { RoomNotice } from "./RoomNotice";
 import { RoomPicture } from "./RoomPicture";
 import { ShowPaneButton } from "./ShowPaneButton";
 import { GroupArchiveBar } from "./GroupArchiveBar";
-import { PersonLabel, RoomJoinLine } from "./GroupPeople";
+import { GroupJoinLine, PersonLabel } from "./GroupPeople";
 import { useGroupArchive } from "@/lib/group-archive";
-import { placeJoins } from "@/lib/room-joins";
+import { joinsOutsideCards, placeJoins } from "@/lib/room-joins";
 import { answerOwnerAsk, groupPictureBase, hostAskEnds, hostLines, hostRoomBase, reactionNames, roomJoins, roomLessons, roomNoticeText, roomOwnerAsks, roomPeople, roomPhotoBase, roomPictureUrl, roomTeamBots, setHostNotice } from "@/lib/team-rooms";
 import { groupActivityRuns, itemMatchesFind, shownRunStep, type LinkedApproval } from "@/lib/activity-runs";
 import { messageVisible, roomTranscriptRows } from "@/lib/room-transcript";
@@ -112,9 +113,9 @@ import { trackButton } from "@/lib/usage-stats";
 import { useSearchFindSeed } from "@/lib/chat-find";
 import { useFindCurrentId } from "@/lib/chat-find";
 import { useFocusMessage } from "@/lib/focus-message";
-import { createEarlierWindow, screenImageUrl, useEarlierPage, useForwardWindow, useJumpWindow, useOlderMessages, useThreadMessage } from "@/lib/message-pages";
+import { createEarlierWindow, screenImageUrl, useEarlierPage, useForwardWindow, useJumpWindow, useOlderMessages, useThreadMessage, useTranscriptHead } from "@/lib/message-pages";
 import { useOlderOnScroll } from "@/lib/use-older-on-scroll";
-import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, newestBelowView, onStopFollow, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, wheelLeavesBottom, type TranscriptScroll } from "@/lib/bottom-follow";
+import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, keyLeavesBottom, newestBelowView, onStopFollow, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, wheelLeavesBottom, type TranscriptScroll } from "@/lib/bottom-follow";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { CHAT_PEEK_WINDOW_SIZE, ChatPeekPart, peekRows, useChatPeekRows, useChatPeekSettled, useChatPreview } from "@/lib/chat-preview";
 import { useIsPhone } from "@/lib/use-phone-swipe";
@@ -122,6 +123,8 @@ import { TRANSCRIPT_GAP, useComposerDockPad } from "@/lib/composer-dock";
 import { roomSendOrder, turnPresenceWaiting, withAcceptedMessages, withStreamingMessage } from "@/lib/send-accept";
 import { picturedReplies, useGroupTab } from "@/lib/show-pane";
 import { useI18n } from "@/lib/i18n";
+import { useSavedField } from "@/lib/saved-field";
+import { bulletinSaved, heldBulletin, holdBulletin } from "@/lib/room-bulletin";
 import { useRoomTurnStage } from "@/lib/room-turn";
 import { useLiveReplies, useLiveReply, useThreadTurn } from "@/lib/thread-stream";
 import { roomStepClock, stepClock } from "@/lib/turn-origin";
@@ -134,7 +137,6 @@ import {
   focusWindow,
   followedWindow,
   resolveTranscriptWindow,
-  shiftForPrepend,
   tailWindowStart,
 } from "@/lib/transcript-window";
 import { useReplyDraft } from "@/lib/drafts";
@@ -146,12 +148,14 @@ export function RoomToolChip({
   notices,
   onRetry,
   group,
+  readOnly,
   onMessageMenu,
 }: {
   message: Message;
   notices?: LinkedApproval[];
   onRetry?: (callbacks?: { onError?: () => void }) => void;
   group?: Group;
+  readOnly?: boolean;
   onMessageMenu?: (menu: MessageMenuRequest) => void;
 }) {
   const { dispatch, state } = useStore();
@@ -213,6 +217,10 @@ export function RoomToolChip({
   if (!tool.name.startsWith("error:")) return <ActivityChip message={message} notices={notices} />;
   if (tool.name === `error: ${askEndLine("cancelled", message.from?.name ?? "")}`) return <ChatGuide notice text={t("askEnd.youStopped")} />;
   const member = message.from?.botId ? state.bots.find((bot) => bot.id === message.from?.botId) : undefined;
+  const question = tool.safetyRefusal && group?.messages.findLast(wasTyped);
+  const canSwitch = question && !readOnly && member && group && !member.hidden && group.memberIds.includes(member.id) &&
+    !tool.otherPc && !worksInGroup(group, member.id) && !isVisitor(question.author) && !question.queued &&
+    message.turnLineId === question.id && group.messages.findLast(row => row.from?.botId === member.id)?.id === message.id;
   const accountId = tool.accountId;
   const setupId = accountId ?? (tool.setup || tool.signIn ? member?.modelSelection?.instanceId : undefined);
   const turnInstanceId = tool.engineId ?? message.turnModel?.instanceId;
@@ -235,6 +243,8 @@ export function RoomToolChip({
       driverKind={driverKind}
       signIn={tool.signIn}
       accountRefused={tool.accountRefused}
+      safetyRefusal={tool.safetyRefusal}
+      switchFor={canSwitch ? { bot: member, threadId: group.threadId, messageId: message.id } : undefined}
       identities={state.instances.map((instance) => instance.snapshot.account)}
     />
   );
@@ -277,6 +287,7 @@ function RoomReplyQuote({ group, replyToId, transcript, fallbackName }: { group:
 }
 
 const NO_JOINS: RoomJoin[] = [];
+const lastEntry = (row: Message) => row.roomParts?.at(-1) ?? row.roomEntryId;
 const NO_ONLINE: readonly string[] = [];
 const NO_ROWS: Message[] = [];
 const NO_RUNS: ShownRun[] = [];
@@ -298,6 +309,7 @@ export const Transcript = memo(function Transcript({
   onMessageMenu,
   workers,
   joins = NO_JOINS,
+  liveTail = true,
   readOnly = false,
 }: {
   /** One answer inside its question's card: no day line and no name above it. */
@@ -322,6 +334,7 @@ export const Transcript = memo(function Transcript({
   onMessageMenu: (menu: MessageMenuRequest) => void;
   workers: ShownRun[];
   joins?: RoomJoin[];
+  liveTail?: boolean;
   /** An older task: shown, never changed. */
   readOnly?: boolean;
 }) {
@@ -376,9 +389,13 @@ export const Transcript = memo(function Transcript({
     return next;
   });
   const joinsAt = useMemo(
-    () => placeJoins(joins, items.map((item, i) => (rows[i].visible ? (item.kind === "message" ? item.message : item.messages[0]).at : null)), messages[0]?.id === transcript[0]?.id),
-    [joins, items, rows, messages, transcript],
+    () => placeJoins(joinsOutsideCards(joins, transcript, council.folded, lastEntry), items.map((item, i) => {
+      const message = item.kind === "message" ? item.message : item.messages[0];
+      return { id: lastEntry(message), at: message.at, hidden: !rows[i].visible };
+    }), !group.hasMore && messages[0]?.id === transcript[0]?.id, liveTail),
+    [joins, items, rows, messages, transcript, council, group.hasMore, liveTail],
   );
+  const joinLine = (grouped?: RoomJoin[]) => grouped?.length ? <GroupJoinLine joins={grouped} people={roomPeople(group)} photoBase={group.hosted && roomPhotoBase(group.hosted.roomId)} /> : null;
   const focus = state.focusMessage;
   const focusedId = focus && !focus.consumed && focus.threadId === group.threadId ? focus.messageId : null;
   const findCurrent = useFindCurrentId();
@@ -401,6 +418,8 @@ export const Transcript = memo(function Transcript({
             groupId: group.id,
             text: target.text,
             replyToId: target.replyToId,
+            mentionIds: target.mentionIds,
+            retryOf: target.retryOf,
             threadId: target.threadId,
             pasted: TAPPED,
             onError,
@@ -421,6 +440,8 @@ export const Transcript = memo(function Transcript({
       {items.map((item, i) => {
         const { visible } = rows[i];
         const newDay = !bare && rows[i].newDay;
+        const arrivals = joinsAt.at.get(i);
+        const dated = arrivals?.[0]?.afterId === undefined;
         const cluster = !bare && rows[i].cluster;
         const found = item.kind === "message"
           ? item.message.kind === "activity" && itemMatchesFind(item, findCurrent)
@@ -432,8 +453,9 @@ export const Transcript = memo(function Transcript({
           const forceOpen = found || item.messages.some((step) => step.id === focusedId);
           return (
             <div key={item.id} className="contents" data-run={item.id} data-settled={settled} {...logLine(skin === "logfile", first.at, item.messages)}>
+              {!dated && joinLine(arrivals)}
               {newDay && <DaySeparator at={first.at} />}
-              {joinsAt.at.get(i)?.map((join) => <RoomJoinLine key={join.personId} name={join.name} />)}
+              {dated && joinLine(arrivals)}
               {first.from && cluster && (
                 <ClusterLabel bot={memberOf(first.from.botId)} teamBot={teamBotOf(first.from.botId)} name={first.from.name} color={first.from.color} />
               )}
@@ -453,6 +475,7 @@ export const Transcript = memo(function Transcript({
                     <div key={step.id} className="contents" data-mid={step.id} data-find-for={item.notices?.get(step.id)?.map((notice) => notice.message.id).join(" ") || undefined}>
                       <RoomToolChip
                         group={group}
+                        readOnly={readOnly}
                         message={step}
                         notices={item.notices?.get(step.id)}
                         onRetry={onRetryFor(step.id)}
@@ -565,6 +588,7 @@ export const Transcript = memo(function Transcript({
           ) : m.kind === "activity" && m.tool ? (
             <RoomToolChip
               group={group}
+              readOnly={readOnly}
               message={m}
               notices={item.notices}
               onRetry={onRetryFor(m.id)}
@@ -594,7 +618,7 @@ export const Transcript = memo(function Transcript({
               <RoomLineTranslation base={roomBase ?? ""} entryId={streaming ? undefined : translateId} text={translateText} canTranslate={canTranslate}>{(translation) => (
               <div
                 data-orbit-message-body
-                data-strip={m.reactions?.length ? "" : undefined}
+                data-strip={hasReactions(m) ? "" : undefined}
                 className={cn("relative w-fit max-w-[min(42rem,78%)]", !readOnly && "pb-8")}
               >
                 {mine && !readOnly && (
@@ -702,8 +726,9 @@ export const Transcript = memo(function Transcript({
         const seats = m.council && !bare ? { live: group.councils?.find((asked) => asked.id === m.id), answers: council.answers.get(m.id) ?? NO_ROWS } : undefined;
         return (
           <div key={key} className="contents" data-mid={m.id} data-settled={settled} data-find-for={item.notices?.map((notice) => notice.message.id).join(" ") || undefined} {...logLine(skin === "logfile", m.at, [m])}>
+            {!dated && joinLine(arrivals)}
             {newDay && <DaySeparator at={m.at} />}
-            {joinsAt.at.get(i)?.map((join) => <RoomJoinLine key={join.personId} name={join.name} />)}
+            {dated && joinLine(arrivals)}
             {!user && m.from && cluster && (
               <ClusterLabel bot={memberOf(m.from.botId)} teamBot={teamBotOf(m.from.botId)} name={m.from.name} color={m.from.color} />
             )}
@@ -740,7 +765,7 @@ export const Transcript = memo(function Transcript({
           </div>
         );
       })}
-      {joinsAt.tail.map((join) => <RoomJoinLine key={join.personId} name={join.name} />)}
+      {joinLine(joinsAt.tail)}
     </>
   );
 });
@@ -784,12 +809,13 @@ function roomNeedsSetup(group: Group): boolean {
 function RoomSetup({ group, members }: { group: Group; members: Bot[] }) {
   const { t } = useI18n();
   const dispatch = useStoreDispatch();
-  const [folder, setFolder] = useState(group.cwd ?? "");
+  const folderField = useSavedField(`group:${group.id}:folder`);
+  const folder = folderField.draft ?? group.cwd ?? "";
   const [behavior, setBehavior] = useState<RoomResponderMode>(setupResponderMode(group.defaultResponder));
   const [leadId, setLeadId] = useState(
     group.defaultResponder.kind === "member" ? group.defaultResponder.botId : members[0]?.id ?? "",
   );
-  const [instructions, setInstructions] = useState(group.bulletin);
+  const [instructions, setInstructions] = useState(() => heldBulletin(group.id, group.bulletin) ?? group.bulletin);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [leadPickerOpen, setLeadPickerOpen] = useState(false);
@@ -821,6 +847,9 @@ function RoomSetup({ group, members }: { group: Group; members: Bot[] }) {
   };
 
   const finish = async (action: "complete" | "skip") => {
+    const done = folderField.begin();
+    if (!done) return;
+    const saved = folderField.receipt();
     setLeadPickerOpen(false);
     setSaving(true);
     setError(null);
@@ -839,6 +868,10 @@ function RoomSetup({ group, members }: { group: Group; members: Bot[] }) {
         body: JSON.stringify(payload),
       });
       const now = Date.now();
+      if (action === "complete") {
+        saved();
+        bulletinSaved(group.id, instructions);
+      }
       const nextGroup = {
         ...(result.group ?? group),
         id: group.id,
@@ -849,13 +882,15 @@ function RoomSetup({ group, members }: { group: Group; members: Bot[] }) {
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
+      done();
       setSaving(false);
     }
   };
 
   const pickFolder = async () => {
+    const picking = folderField.capture();
     const chosen = await window.ogb?.pickFolder?.(folder || group.cwd);
-    if (chosen) setFolder(chosen);
+    if (chosen) picking.settle(() => folderField.change(chosen));
   };
 
   return (
@@ -888,7 +923,7 @@ function RoomSetup({ group, members }: { group: Group; members: Bot[] }) {
           <div className="mt-2 flex gap-2">
             <input
               value={folder}
-              onChange={(event) => setFolder(event.target.value)}
+              onChange={(event) => folderField.change(event.target.value)}
               placeholder={t("room.chooseSharedFolder")}
               className="min-w-0 flex-1 rounded-xl border border-hairline/50 bg-inset px-3 py-2.5 font-mono text-[12.5px] text-ink placeholder:font-sans placeholder:text-ink-secondary focus:border-accent focus:outline-none"
             />
@@ -966,6 +1001,7 @@ function RoomSetup({ group, members }: { group: Group; members: Bot[] }) {
                       return (
                         <button
                           key={member.id}
+                          data-list-press={member.id}
                           type="button"
                           role="option"
                           aria-selected={selected}
@@ -1064,7 +1100,10 @@ function RoomSetup({ group, members }: { group: Group; members: Bot[] }) {
           <span className="mt-1 block text-[12px] text-ink-secondary">{t("room.instructionsHelp")}</span>
           <textarea
             value={instructions}
-            onChange={(event) => setInstructions(event.target.value)}
+            onChange={(event) => {
+              setInstructions(event.target.value);
+              holdBulletin(group.id, event.target.value);
+            }}
             rows={5}
             placeholder={t("room.instructionsPlaceholder")}
             className="mt-2 w-full resize-y rounded-xl border border-hairline/50 bg-inset px-3 py-2.5 text-[13px] leading-relaxed text-ink placeholder:text-ink-secondary focus:border-accent focus:outline-none"
@@ -1102,7 +1141,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const heldArchive = useGroupArchive(live.id);
   const archive = preview ? null : heldArchive;
   const stored = archive?.messages ?? live.messages;
-  const group = useMemo(() => ({ ...live, ...(archive && { threadId: archive.threadId, workerPermissions: undefined, hasMore: false }), messages: withoutNotices(stored) }), [archive, live, stored]);
+  const group = useMemo(() => ({ ...live, ...(archive && { threadId: archive.threadId, workerPermissions: undefined, hasMore: archive.hasMore, pageHead: archive.pageHead }), messages: withoutNotices(stored) }), [archive, live, stored]);
   const { t, locale } = useI18n();
   const { state, dispatch, turnOrigin } = useStore();
   const sidebarOnRight = useSidebarSide() === "right";
@@ -1245,6 +1284,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const livePanes = useMemo(() => state.terminalThreads ? new Set(panes?.map(pane => pane.sessionId)) : null, [state.terminalThreads, panes]);
   const paneLabels = useMemo(() => rosterLabels(panes), [panes]);
   const workers = useMemo(() => shownWorkers(heldWorkerRuns(group.messages, group.workerPermissions), livePanes), [group.messages, group.workerPermissions, livePanes]);
+  const headerWorkers = useMemo(() => group.pageHead ? shownWorkers(paneWorkerRuns(group.messages, group), livePanes) : workers, [group.messages, group.pageHead, group.workerPermissions, livePanes, workers]);
   const picture = roomPictureUrl(groupPictureBase(group), group.picture);
   const face = useMemo(() => picture ? { picture } : undefined, [picture]);
   const rowWorkers = useMemo(() => jump.messages ? shownWorkers(workerRuns(group.messages, [...(group.workerPermissions ?? []), ...jump.messages]), livePanes) : workers, [group.messages, jump.messages, workers, group.workerPermissions, livePanes]);
@@ -1286,16 +1326,6 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const loadOlder = useOlderMessages(dispatch, group.threadId, stored[0]?.id, group.hasMore);
   const revealOlder = useRef(false);
   const head = shown[0]?.id;
-  const [windowHead, setWindowHead] = useState(head);
-  if (windowHead !== head) {
-    setWindowHead(head);
-    const prepended = windowHead ? shown.findIndex((message) => message.id === windowHead) : -1;
-    if (prepended > 0) {
-      const reveal = revealOlder.current;
-      revealOlder.current = false;
-      setTranscriptWindow((w) => shiftForPrepend(w, prepended, reveal, reveal ? prepended - earlier.start(prepended, scrollRef.current) : undefined));
-    }
-  }
   // a line from another PC can land above the window's last row, which stays mounted
   const windowEnd = useRef<{ window?: typeof transcriptWindow; id?: string }>({});
   const end = transcriptWindow.end !== null && windowEnd.current.window === transcriptWindow ? shown.findIndex((message) => message.id === windowEnd.current.id) + 1 : 0;
@@ -1312,6 +1342,10 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
       : transcriptWindow.start, windowSize, transcriptWindow.end),
     [shown, follow, jump.messages, renders, transcriptWindow, windowSize],
   );
+  useTranscriptHead({
+    key: transcriptKey, shown, window: transcriptWindow, setWindow: setTranscriptWindow, startIndex, earlier,
+    jump, follow, hasMore: !preview && Boolean(group.hasMore), scrollRef, previousScrollTop, revealOlder,
+  });
   useLayoutEffect(() => { windowEnd.current = { window: transcriptWindow, id: windowedMessages.at(-1)?.id }; });
   // SAFETY: hostAskEnds returns the rows it was given, only with an end line's text reworded.
   const windowRows = useMemo(() => (hosted ? hostAskEnds(windowedMessages, group, t, locale) as Message[] : windowedMessages), [hosted, windowedMessages, group, t, locale]);
@@ -1402,7 +1436,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     answer: (askId, answer) => answerOwnerAsk(hostRoomBase(group.hosted!.roomId), askId, answer),
   });
   const rosterIdentity = useMemo<PeopleRosterIdentity>(() => ({
-    activeIds: working.map(bot => bot.id), waitingIds, queuedIds, photos: { base: photoBase, mine: myPhoto },
+    working, waitingIds, queuedIds, photos: { base: photoBase, mine: myPhoto },
     name: groupName, face, leadId: peopleLead, members, teamBots: room?.teamBots, people: room?.people, host: hostName, hostSeats: room?.hostSeats, removed: room?.removed, online, directory: state.bots, instances: state.instances, t,
   }), [working, waitingIds, queuedIds, photoBase, myPhoto, groupName, face, peopleLead, members, room?.teamBots, room?.people, hostName, room?.hostSeats, room?.removed, online, state.bots, state.instances, t]);
   const readRoster = useCallback(() => buildPeopleRoster({ ...rosterIdentity, room: readMembers() }), [rosterIdentity, readMembers]);
@@ -1638,7 +1672,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
         </div>
         <div data-no-swipe className="flex min-w-0 items-center gap-1.5 max-md:gap-1">
           {showChannelCallControl() && <GroupCallButton group={group} members={members} />}
-          <ShowPaneButton threadId={group.threadId} workers={{ name: group.name, runs: workers, livePanes, paneLabels, jobs: group.dm ? undefined : jobs, helpers: group.dm ? undefined : helperRows, face, readRoster: group.dm ? undefined : readRoster, rosterIdentity: group.dm ? undefined : rosterIdentity, peopleTarget: group.dm ? undefined : peopleTarget, onMention: group.dm || archive || setupPending ? undefined : onMention }} />
+          <ShowPaneButton threadId={group.threadId} workers={{ name: group.name, runs: headerWorkers, livePanes, waitForLive: Boolean(group.hasMore || group.pageHead), paneLabels, jobs: group.dm ? undefined : jobs, helpers: group.dm ? undefined : helperRows, face, readRoster: group.dm ? undefined : readRoster, rosterIdentity: group.dm ? undefined : rosterIdentity, peopleTarget: group.dm ? undefined : peopleTarget, onMention: group.dm || archive || setupPending ? undefined : onMention }} />
         </div>
       </div>
 
@@ -1689,6 +1723,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
         data-room-transcript
         className="isolate min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
         style={{ overflowAnchor: follow ? "none" : "auto" }}
+        onKeyDown={(e) => { if (!preview && keyLeavesBottom(e)) breakFollow(); }}
         onWheel={(e) => {
           if (e.deltaY < 0) {
             if (wheelLeavesBottom(e.currentTarget, e.nativeEvent)) breakFollow();
@@ -1715,6 +1750,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
         onTouchCancel={() => (reaching.current = false)}
         onScroll={(e) => {
           isBottomFollowScroll(e.nativeEvent);
+          if (!preview && keyLeavesBottom(e)) breakFollow();
           const el = scrollRef.current;
           if (!el) return;
           const scrollTop = el.scrollTop;
@@ -1793,7 +1829,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
             </div>
           )}
           <Transcript
-            key={`${transcriptKey}:${jump.messages ? `jump:${jump.messages.at(-1)?.id}` : "live"}`}
+            key={transcriptKey}
             group={group}
             members={members}
             messages={windowRows}
@@ -1809,6 +1845,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
             onMessageMenu={setMenu}
             workers={rowWorkers}
             joins={archive ? undefined : roomJoins(group)}
+            liveTail={liveTail}
             readOnly={Boolean(archive)}
           />
           {jump.forwardFailed && (

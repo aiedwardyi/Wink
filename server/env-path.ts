@@ -16,7 +16,7 @@ import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, dirname, extname, join, resolve } from "node:path";
 import { ownGitDirs, parseCmdShim, windowsFile, windowsKnownDirs, windowsNode } from "../shared/windows-path.mjs";
-import { writeFileAtomic } from "./atomic.ts";
+import { writeCache, writeFileAtomic } from "./atomic.ts";
 import { resolveDataDir } from "./data-dir.ts";
 
 export { windowsKnownDirs };
@@ -197,8 +197,7 @@ export async function refreshPathCache(names: readonly string[]): Promise<void> 
   }
   const file = pathCacheFile();
   try {
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileAtomic(file, JSON.stringify({ key, path: cached, loginShellPath, entries }), { mode: 0o600 });
+    await writeCache(file, JSON.stringify({ key, path: cached, loginShellPath, entries }));
   } catch {}
 }
 

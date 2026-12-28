@@ -68,7 +68,7 @@ async function mount(
     const path = String(url);
     if (path === "/api/bots?messages=200") return Response.json({ bots, groups, computerControl: {} });
     if (init?.method === "PATCH" && path.includes("/cards/") && cardPatch) return cardPatch();
-    if (init?.method === "POST" && (path.endsWith("/messages") || path.endsWith("/respond"))) return post(init);
+    if (init?.method === "POST" && (path.endsWith("/messages") || path.endsWith("/respond") || path.endsWith("/reactions"))) return post(init);
     const page = path.match(/^\/api\/threads\/([\w-]+)\/messages\?/);
     if (page) return threadPage(page[1]!, init);
     return Response.json({ error: "not in this test" }, { status: 404 });
@@ -106,6 +106,62 @@ const answerFrom = (botId: string, messageId: string, answer: string, threadId: 
   store.dispatch(action);
 };
 const pick = (ask: Message, threadId = bot.threadId) => act(async () => answerFrom(bot.id, ask.id, "No", threadId, [ask]));
+
+it.each([true, false])("restores the last saved reaction after a refused tap (was on %s)", async on => {
+  const message = { ...question("lunch", 1), reactions: on ? [{ emoji: "👍", by: "user" }] : undefined };
+  const post = vi.fn(async (_init?: RequestInit) => Response.json({ error: "refused" }, { status: 409 }));
+  await mount(page, post, [{ ...bot, messages: [message] }]);
+  await act(async () => store.dispatch({ type: "toggleReaction", threadId: bot.threadId, messageId: message.id, emoji: "👍", message }));
+  expect(store.state.bots[0]!.messages[0]!.reactions).toEqual(message.reactions);
+  expect(JSON.parse(String(post.mock.calls[0]![0]?.body))).toMatchObject({ on: !on });
+});
+
+it.each([200, 409])("keeps a newer reaction from the other PC after a late %i", async status => {
+  const message = question("lunch", 1);
+  const like = { emoji: "👍", by: "user" };
+  const saved = { ...message, reactions: [like] };
+  let settle!: (response: Response) => void;
+  const pending = new Promise<Response>(resolve => { settle = resolve; });
+  await mount(page, () => pending, [{ ...bot, messages: [message] }]);
+  await act(async () => store.dispatch({ type: "toggleReaction", threadId: bot.threadId, messageId: message.id, emoji: like.emoji, message }));
+  const frame = (row: Message) => act(async () => FakeEventSource.last!.onmessage!({
+    data: JSON.stringify({ kind: "message.patch", threadId: bot.threadId, message: row }), lastEventId: "",
+  }));
+  await frame(saved);
+  if (status === 200) await frame(message);
+  await act(async () => settle(Response.json(status === 200 ? { message: saved } : { error: "refused" }, { status })));
+  expect(store.state.bots[0]!.messages[0]!.reactions).toEqual(status === 200 ? undefined : [like]);
+});
+
+it("uses the mark on screen for the next tap while the previous reply is in flight", async () => {
+  const message = question("lunch", 1);
+  const like = { emoji: "👍", by: "user" };
+  let settle!: (response: Response) => void;
+  const pending = new Promise<Response>(resolve => { settle = resolve; });
+  const post = vi.fn(async (_init?: RequestInit) => pending);
+  await mount(page, post, [{ ...bot, messages: [message] }]);
+  const tap = () => store.dispatch({ type: "toggleReaction", threadId: bot.threadId, messageId: message.id, emoji: like.emoji, message });
+  await act(async () => tap());
+  for (const row of [{ ...message, reactions: [like] }, message]) {
+    await act(async () => FakeEventSource.last!.onmessage!({
+      data: JSON.stringify({ kind: "message.patch", threadId: bot.threadId, message: row }), lastEventId: "",
+    }));
+  }
+  await act(async () => tap());
+  await act(async () => settle(Response.json({ ok: true })));
+  expect(post.mock.calls.map(([init]) => JSON.parse(String(init?.body)).on)).toEqual([true, true]);
+  expect(store.state.bots[0]!.messages[0]!.reactions).toEqual([like]);
+});
+
+it("keeps both taps in order when only the first one saved", async () => {
+  const message = question("lunch", 1);
+  const post = vi.fn(ok).mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(Response.json({}, { status: 409 }));
+  await mount(page, post, [{ ...bot, messages: [message] }]);
+  const tap = () => store.dispatch({ type: "toggleReaction", threadId: bot.threadId, messageId: message.id, emoji: "👍", message });
+  await act(async () => { tap(); tap(); });
+  expect(post.mock.calls.map(([init]) => JSON.parse(String(init?.body)).on)).toEqual([true, false]);
+  expect(store.state.bots[0]!.messages[0]!.reactions).toEqual([{ emoji: "👍", by: "user" }]);
+});
 
 it("posts once on restored dinner after delivering a local tap on the edit", async () => {
   const lunch = question("lunch", 1);

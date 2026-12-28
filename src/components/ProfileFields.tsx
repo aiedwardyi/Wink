@@ -1,3 +1,4 @@
+import { useSavedField } from "@/lib/saved-field";
 import { fallbackError } from "@/lib/error-text";
 import { useRef, useState } from "react";
 import { api, shownProfile, useStore, type ConfigStatus } from "@/state/store";
@@ -14,10 +15,12 @@ export function ProfileFields() {
   const fileRef = useRef<HTMLInputElement>(null);
   const shown = shownProfile(state);
   const savedName = shown?.profile?.name ?? "";
-  const [name, setName] = useState(savedName);
+  const submitted = useSavedField(`profile:name:${shown?.profile?.email ?? ""}`);
+  const [name, setName] = useState(submitted.draft ?? savedName);
   const [shownName, setShownName] = useState(savedName);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
+  const [photoError, setPhotoError] = useState("");
+  const error = photoError || submitted.error;
   const [rejected, setRejected] = useState(false);
   const avatarUrl = shown?.profile?.avatarUrl;
   // Null until the first config answer or a cached profile: a placeholder, never an empty name or a "?" photo.
@@ -29,20 +32,23 @@ export function ProfileFields() {
     if (name === shownName || name.trim() === savedName) setName(savedName);
   }
 
-  const send = async (request: () => Promise<ConfigStatus>, fallback: MessageKey) => {
+  const send = async (request: () => Promise<ConfigStatus>, fallback: MessageKey, saved?: () => void) => {
     if (saving) return;
     setSaving(true);
-    setError("");
+    setPhotoError("");
     try {
       dispatch({ type: "configStatus", config: await request() });
+      saved?.();
     } catch (cause) {
-      setError(fallbackError(cause, t(fallback)));
+      const message = fallbackError(cause, t(fallback));
+      if (saved) submitted.setError(message);
+      else setPhotoError(message);
     } finally {
       setSaving(false);
     }
   };
 
-  const put = (profile: () => Promise<{ name?: string; avatarUrl?: string }>, fallback: MessageKey) =>
+  const put = (profile: () => Promise<{ name?: string; avatarUrl?: string }>, fallback: MessageKey, saved?: () => void) =>
     send(
       async () =>
         api("/api/config", {
@@ -50,11 +56,17 @@ export function ProfileFields() {
           body: JSON.stringify({ profile: await profile() }),
         }),
       fallback,
+      saved,
     );
 
   // A blank Save with no stored name would mark the name cleared and block the Google fill.
-  const save = () =>
-    name.trim() || savedName.trim() ? put(async () => ({ name: name.trim() }), "settings.profile.saveError") : undefined;
+  const save = () => {
+    if (saving || (!name.trim() && !savedName.trim())) return;
+    const done = submitted.begin();
+    if (!done) return;
+    submitted.change(name);
+    return put(async () => ({ name: name.trim() }), "settings.profile.saveError", submitted.receipt()).finally(done);
+  };
 
   const changePhoto = async (file: File | undefined) => {
     if (!file) return;
@@ -106,7 +118,7 @@ export function ProfileFields() {
             <input
               id="settings-profile-name"
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => { setName(e.target.value); if (submitted.draft !== null) submitted.change(e.target.value); }}
               placeholder={loaded ? t("settings.profile.namePlaceholder") : undefined}
               disabled={saving || !loaded}
               className={`min-w-0 flex-1 ${inputClass} ${loaded ? "" : "animate-pulse motion-reduce:animate-none"}`}

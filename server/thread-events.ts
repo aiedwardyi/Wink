@@ -60,7 +60,7 @@ function assertThreadId(threadId: string) {
   if (!/^[\w-]+$/.test(threadId)) throw new Error("invalid thread id");
 }
 
-function countLines(fd: number, file: string, stat: FileStat): number {
+function countLines(fd: number, file: string, stat: FileStat, start: number, tail: Buffer[]): number {
   const previous = lineCounts.get(file);
   const appended =
     previous &&
@@ -73,12 +73,8 @@ function countLines(fd: number, file: string, stat: FileStat): number {
   let offset = appended ? previous.size : 0;
   let complete = appended ? previous.complete : 0;
   let trailing = appended ? previous.trailing : false;
-  while (offset < stat.size) {
-    const length = Math.min(READ_CHUNK, stat.size - offset);
-    const chunk = Buffer.allocUnsafe(length);
-    const read = readSync(fd, chunk, 0, length, offset);
-    if (read <= 0) break;
-    for (let i = 0; i < read; i++) {
+  const count = (chunk: Buffer, from: number) => {
+    for (let i = from; i < chunk.length; i++) {
       if (chunk[i] === 0x0a) {
         if (trailing) complete++;
         trailing = false;
@@ -86,7 +82,19 @@ function countLines(fd: number, file: string, stat: FileStat): number {
         trailing = true;
       }
     }
+  };
+  while (offset < start) {
+    const length = Math.min(READ_CHUNK, start - offset);
+    const chunk = Buffer.allocUnsafe(length);
+    const read = readSync(fd, chunk, 0, length, offset);
+    if (read <= 0) break;
+    count(chunk.subarray(0, read), 0);
     offset += read;
+  }
+  // An append can start inside a block we already fetched for the page.
+  for (const chunk of tail.reverse()) {
+    count(chunk, Math.max(0, offset - start));
+    start += chunk.length;
   }
   const next = { dev: stat.dev, ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, complete, trailing };
   lineCounts.delete(file);
@@ -97,23 +105,6 @@ function countLines(fd: number, file: string, stat: FileStat): number {
 
 type RecordGuard<T> = (value: unknown) => value is T;
 
-function parseRecent<T>(text: string, includeFirst: boolean, limit: number, valid: RecordGuard<T>): T[] {
-  const lines = text.split("\n");
-  if (!includeFirst) lines.shift();
-  const out: T[] = [];
-  for (const raw of lines) {
-    if (!raw) continue;
-    try {
-      const value: unknown = JSON.parse(raw);
-      if (valid(value)) out.push(value);
-    } catch {
-      // A torn line during a write, or a hand-edited record. Keep looking
-      // farther back until we still have `limit` valid recent entries.
-    }
-  }
-  return out.slice(-limit);
-}
-
 function readRecentLines<T>(file: string, limit: number, valid: RecordGuard<T>): { lines: T[]; total: number } {
   let fd: number;
   try {
@@ -123,32 +114,40 @@ function readRecentLines<T>(file: string, limit: number, valid: RecordGuard<T>):
   }
   try {
     const stat = fstatSync(fd);
-    const total = countLines(fd, file, stat);
+    const lines: T[] = [];
+    const tail: Buffer[] = [];
+    const parts: Buffer[] = [];
+    const first = Math.max(0, stat.size - MAX_TAIL_BYTES);
     let position = stat.size;
-    let bytes = Buffer.alloc(0);
-    let lines: T[] = [];
-    while (position > 0 && bytes.length < MAX_TAIL_BYTES) {
-      const remaining = MAX_TAIL_BYTES - bytes.length;
-      const start = Math.max(0, position - Math.min(READ_CHUNK, remaining));
-      const length = position - start;
-      const chunk = Buffer.allocUnsafe(length);
-      const read = readSync(fd, chunk, 0, length, start);
-      if (read <= 0) break;
-      bytes = Buffer.concat([chunk.subarray(0, read), bytes]);
+    while (position > first && lines.length < limit) {
+      const start = Math.max(first, position - READ_CHUNK);
+      const chunk = Buffer.allocUnsafe(position - start);
+      const read = readSync(fd, chunk, 0, chunk.length, start);
+      if (read !== chunk.length) break;
+      tail.push(chunk);
       position = start;
-      // The first line is partial until we reach byte zero. Parse only once
-      // enough complete candidates exist; corrupt candidates make us keep
-      // walking backwards rather than returning fewer valid rows.
-      const text = bytes.toString("utf8");
-      if (position === 0 || text.split("\n").length - 1 >= limit) {
-        lines = parseRecent(text, position === 0, limit, valid);
-        if (lines.length >= limit || position === 0) break;
+      let end = read;
+      while (end > 0 && lines.length < limit) {
+        const lf = chunk.lastIndexOf(0x0a, end - 1);
+        const part = chunk.subarray(lf + 1, end);
+        if (lf < 0 && start > 0) {
+          parts.push(part);
+          break;
+        }
+        // A UTF-8 character can straddle blocks. Decode only a complete line.
+        const raw = parts.length ? Buffer.concat([...parts, part].reverse()) : part;
+        parts.length = 0;
+        end = lf;
+        if (!raw.length) continue;
+        try {
+          const value: unknown = JSON.parse(raw.toString("utf8"));
+          if (valid(value)) lines.push(value);
+        } catch {
+          // A torn record does not take a place on the page.
+        }
       }
     }
-    if (lines.length === 0 && bytes.length > 0) {
-      lines = parseRecent(bytes.toString("utf8"), position === 0, limit, valid);
-    }
-    return { lines, total };
+    return { lines: lines.reverse(), total: countLines(fd, file, stat, position, tail) };
   } finally {
     closeSync(fd);
   }
@@ -156,7 +155,7 @@ function readRecentLines<T>(file: string, limit: number, valid: RecordGuard<T>):
 
 function readRecentLog<T>(file: string, limit: number, valid: RecordGuard<T>): { lines: T[]; total: number } {
   const current = readRecentLines(file, limit, valid);
-  const backup = readRecentLines(`${file}.1`, Math.max(1, limit - current.lines.length), valid);
+  const backup = readRecentLines(`${file}.1`, limit - current.lines.length, valid);
   return { lines: [...backup.lines, ...current.lines].slice(-limit), total: backup.total + current.total };
 }
 

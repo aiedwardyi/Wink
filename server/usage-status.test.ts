@@ -44,6 +44,12 @@ describe("usage_status text", () => {
     ]);
   });
 
+  it("keeps the last percent until the window is spent", () => {
+    const page = structuredClone(board);
+    page.engines[0].accounts[0].windows[0].usedPercent = 99.9;
+    expect(usageStatusText(page, "UTC")).toContain("5h 1% left");
+  });
+
   it("never offers an account whose sign-in is unconfirmed or whose CLI is missing", () => {
     const unchecked: UsageBoard = { ...board, engines: [{ ...board.engines[0], accounts: [
       account("Claude 2", { signIn: "unknown", windows: [window("session", 10, now + HOUR)] }),

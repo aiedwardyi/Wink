@@ -11,7 +11,7 @@
 // writes a second row when a card comes back.
 //
 // Same discipline as the event tee: 0600 (rows name tools and command
-// lines), through redactSecrets (summaries carry whatever the agent typed,
+// lines), through redactLog (summaries carry whatever the agent typed,
 // credentials included), and fire-and-forget — an audit log must never
 // take down the decision it is auditing.
 //
@@ -24,7 +24,7 @@ import { appendFile, rename, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { AutoVerdictSource } from "./auto-approve.ts";
-import { redactSecrets } from "./redact.ts";
+import { redactLog } from "./redact.ts";
 
 type DecisionKind =
   | "auto-approved"
@@ -86,7 +86,7 @@ async function writeDecision(
   } catch {
     /* no live file yet — nothing to rotate */
   }
-  const record = redactSecrets({ at: new Date().toISOString(), ...row });
+  const record = redactLog({ at: new Date().toISOString(), ...row });
   await appendFile(file, JSON.stringify(record) + "\n", { mode: 0o600 });
 }
 

@@ -12,6 +12,31 @@ export function windowExpired(resetsAt: number | null | undefined, now = Date.no
   return hasFiniteCost(resetsAt) && resetsAt <= now;
 }
 
+export function percentLeft({ usedPercent }: Pick<RateLimitWindow, "usedPercent">): number {
+  const left = Math.max(0, Math.min(100, 100 - usedPercent));
+  return left > 0 ? Math.max(1, Math.round(left)) : 0;
+}
+
+function modelPool(model: string) {
+  return /^gemini-/i.test(model) ? "gemini:" : /^(claude|gpt)-/i.test(model) ? "3p:" : undefined;
+}
+
+export function modelWindows<T extends { id: string }>(report: { windows: T[]; poolWindows?: T[] } | undefined, model: string) {
+  if (!report?.poolWindows?.length) return report?.windows;
+  const pool = modelPool(model);
+  const windows = pool && report.poolWindows.filter(window => window.id.startsWith(pool));
+  return windows?.length ? windows : report.windows;
+}
+
+export function modelBucket(id: string, model: string): boolean {
+  const colon = id.indexOf(":");
+  if (colon < 0) return true;
+  const pool = id.slice(0, colon);
+  if (pool === "gemini" || pool === "3p") return modelPool(model) === `${pool}:`;
+  const name = model.startsWith("openai::") ? model.slice(8) : model;
+  return name === pool || name.endsWith(`-${pool}`);
+}
+
 export function modelLimitReached(
   windows: readonly Pick<RateLimitWindow, "id" | "usedPercent" | "resetsAt" | "otherPoolLeft">[] | undefined,
   model: string,
@@ -21,9 +46,7 @@ export function modelLimitReached(
     if (!Number.isFinite(usedPercent) || usedPercent < 100 || windowExpired(resetsAt, now)) return false;
     // Antigravity reports the fullest pool and flags room in Gemini Models.
     if (otherPoolLeft && model.startsWith("gemini-")) return false;
-    // Codex prefixes separate buckets (spark:five_hour) with their limit id.
-    const [pool, window] = id.split(":", 2);
-    if (window !== undefined) return model === pool || model.endsWith(`-${pool}`);
+    if (!modelBucket(id, model)) return false;
     return !id.startsWith("seven_day_") || model.includes(id.slice(10));
   }) === true;
 }

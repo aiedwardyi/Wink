@@ -141,6 +141,33 @@ describe("previous engine continuations", () => {
     expect(settled).toHaveBeenCalledTimes(2);
   });
 
+  it.each([undefined, base.turnId])("settles a wake once when its engine exits with turn id %s", (turnId) => {
+    const source = new EventBus(vi.fn());
+    const settled = vi.fn();
+    const note = vi.fn();
+    const live = vi.fn();
+    const watch = { activity: vi.fn(), settle: vi.fn(() => true) };
+    const bus = routeContinuations(source, {
+      previousEngine: () => true, started: vi.fn(), note, deny: vi.fn(), settled, watch: () => watch,
+    });
+    bus.subscribe(live);
+    source.publish({ ...base, type: "turn.started" });
+    source.publish({ ...base, type: "thread.token-usage.updated", input: 7, cachedInput: 1, output: 4 });
+    source.publish({ ...base, type: "content.delta", streamKind: "assistant_text", delta: "unfinished" });
+    const unrelated = { ...base, turnId: "other", type: "session.exited" } as const;
+    source.publish(unrelated);
+    expect(bus.hasDiverted("thread")).toBe(true);
+    source.publish({ ...base, turnId, type: "session.exited" });
+    expect(bus.hasDiverted("thread")).toBe(false);
+    expect(bus.stopDiverted("thread")).toEqual([]);
+    expect(watch.settle).toHaveBeenCalledOnce();
+    expect(settled).toHaveBeenCalledExactlyOnceWith("thread", { input: 7, cachedInput: 1, output: 4, costUsd: null });
+    source.publish({ ...base, type: "turn.completed", ok: true, cost: 0.25 });
+    expect(note).not.toHaveBeenCalled();
+    expect(settled).toHaveBeenCalledOnce();
+    expect(live).toHaveBeenCalledExactlyOnceWith(unrelated);
+  });
+
   it("banks stopped spend once and keeps each engine's latest token report separate", () => {
     const source = new EventBus(vi.fn());
     const settled = vi.fn();
@@ -233,6 +260,12 @@ describe("foldContinuationStart", () => {
       watchdog: { watch() {} }, paneNoteTurnThreads: new Set(), wordlessReply: { dispatched() {} },
     });
     if (unattended) markUnattended("thread-a");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3_600_000);
+    try {
+      expect(isUnattended("bot", "thread-a")).toBe(unattended);
+    } finally {
+      clock.mockRestore();
+    }
     adopting.adopt("bot", "thread-a", "own-turn");
     expect(isUnattended("bot", "thread-a", "own-turn")).toBe(unattended);
     expect(isUnattended("bot", "thread-a", "other-turn")).toBe(true);
@@ -329,7 +362,7 @@ describe("joinRunningTurn", () => {
       bot: { id: "bot", autoApprove: true }, live, threadId, workerTurns, myRoomBotTurns: { workerAsk: () => undefined }, joinRunningTurn, turnStartedByUser, lane: false, pauseTarget: null, registration: undefined,
       folded: [], late: [], foldedOwners: [], notOwnerChats: () => new Set(), order: "", retryAccountFor,
       input: { ...turn, threadId, approval: "auto", attended: true, readOnly: false },
-      opts: { sendId: "send", commsDepth: 0 }, webhook: false, reportTurn: false, session: undefined, isUnattended: () => false, isSendCancelled: () => false,
+      opts: { sendId: "send", commsDepth: 0 }, webhook: false, taskOnly: false, reportTurn: false, session: undefined, isUnattended: () => false, isSendCancelled: () => false,
       epoch: 1, currentTurnEpoch: () => 1, holdNotes: false, paneNoteIds: ["note"],
       mailParts: [], markMailRead: vi.fn(), markPaneMailRead: vi.fn(),
       ownsSend: (): boolean => scope.currentTurnEpoch() === scope.epoch && !scope.isSendCancelled(),
@@ -355,6 +388,25 @@ describe("joinRunningTurn", () => {
     };
     return { adapter, steered };
   }
+
+  it.each(["person", "peer", "bot caller"])("marks only a person's late send for an immediate answer (%s)", async sender => {
+    const steer = vi.fn(async () => true);
+    const { scope } = joining({ instanceId: "held", driverKind: "codex", adapter: { ...engine(true).adapter, steer } }, "held");
+    if (sender === "peer") scope.opts.commsDepth = 1;
+    if (sender === "bot caller") Object.assign(scope.opts, { botCaller: true });
+    await runJoin(scope);
+    expect(steer).toHaveBeenCalledOnce();
+    if (sender !== "person") expect(steer).not.toHaveBeenCalledWith(turn.threadId, turn.text, expect.any(Function), expect.objectContaining({ fromUser: true }));
+    else expect(steer).toHaveBeenCalledWith(turn.threadId, turn.text, expect.any(Function), expect.objectContaining({ fromUser: true }));
+  });
+
+  it.each([false, true])("marks only a person's joined line for recovery (bot %s)", async (botCaller) => {
+    const steer = vi.fn(async () => true);
+    const { scope } = joining({ instanceId: "held", driverKind: "claudeAgent", adapter: { ...engine(true).adapter, steer } }, "held");
+    if (botCaller) Object.assign(scope.opts, { botCaller: "other" });
+    await runJoin(scope);
+    expect(steer).toHaveBeenCalledWith(turn.threadId, turn.text, expect.any(Function), botCaller ? undefined : { typed: true });
+  });
 
   it("leaves an idle thread, a fresh session and a system update to sendTurn", async () => {
     const idle = engine(false);

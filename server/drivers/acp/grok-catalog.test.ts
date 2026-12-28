@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { GrokAgentDriver, grokSupport, readGrokModelCatalog, STATIC_GROK_MODELS } from "./grok.ts";
+import { ensureGrokInjectSlug, GrokAgentDriver, grokSupport, readGrokModelCatalog, STATIC_GROK_MODELS } from "./grok.ts";
+import { fullDisk } from "../../testing/full-disk.ts";
 import { DATA_DIR } from "../../config.ts";
 
 const scratchDirs: string[] = [];
@@ -20,6 +21,18 @@ function scratchConfig(toml: string): string {
   writeFileSync(join(dir, ".grok", "config.toml"), toml);
   return dir;
 }
+
+it("keeps the user's model settings when the disk fills while adding a model", () => {
+  const original = "# personal settings\n[model.mine]\nname = \"내 모델\"\n";
+  const home = scratchConfig(original);
+  const restore = fullDisk("personal settings");
+  try {
+    expect(() => ensureGrokInjectSlug("unsloth::Qwen3.8-27B", { HOME: home })).toThrow("disk full");
+    expect(readFileSync(join(home, ".grok", "config.toml"), "utf8")).toBe(original);
+  } finally {
+    restore();
+  }
+});
 
 describe("readGrokModelCatalog", () => {
   it("returns the static cloud model when there is no config", () => {
@@ -247,7 +260,7 @@ describe("Grok allow rule for Wink's own tools", () => {
     expect(read(second)).toContain(RULE);
   });
 
-  it("leaves configs alone after a state read failure until restart", async () => {
+  it("leaves configs alone only as long as the state file cannot be read", async () => {
     startTurn(emptyHome());
     const home = scratchConfig(`[ui]\ntheme = "x"\n`);
     const statePath = join(DATA_DIR, "grok-agents-allow.json");
@@ -259,7 +272,8 @@ describe("Grok allow rule for Wink's own tools", () => {
       const run = () => restarted.grokSupport.resolveTurnModel?.("grok-4.6", { HOME: home }, { cli: "grok", fullAuto: false });
       unchanged(home, run);
       writeFileSync(statePath, saved);
-      unchanged(home, run);
+      run();
+      expect(read(home)).toContain(RULE);
     } finally {
       writeFileSync(statePath, saved);
       vi.resetModules();

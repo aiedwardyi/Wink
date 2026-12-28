@@ -128,9 +128,9 @@ test("closing a hosted pane stops a hidden process it started, and the pane has 
 
 test("a hosted remote pane types its ssh line", { ...windows, timeout: 120_000 }, async (t) => {
   const opens = [];
-  const remote = { open: async (input) => {
+  const remote = { owner: async () => null, open: async (input) => {
     opens.push([input.name, input.command, input.cwd, input.slot.host]);
-    return 'Write-Output ("REMOTE=" + (6 * 7))';
+    return { line: 'Write-Output ("REMOTE=" + (6 * 7))' };
   } };
   const f = await fixture(t, { remote });
   const pane = await f.host.openForBot("bot-1", { label: "FAR-1", host: "work", cwd: "D:\\far\\folder", command: "claude 'Read card.md'" });

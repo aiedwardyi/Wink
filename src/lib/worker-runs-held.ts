@@ -17,6 +17,15 @@ function sameWorkers(before: readonly Message[], after: readonly Message[]): boo
   });
 }
 
+/** The header uses the opening page and live updates. Older launches still belong in the transcript. */
+export function paneWorkerRuns(messages: readonly Message[], chat: { messages: Message[]; pageHead?: string; pageLines?: string[]; workerPermissions?: Message[] }) {
+  const first = chat.pageHead ? chat.messages.findIndex(message => message.id === chat.pageHead) : 0;
+  if (first <= 0) return heldWorkerRuns(messages, chat.workerPermissions);
+  const earlier = new Set(chat.messages.slice(0, first).map(message => message.id));
+  for (const id of chat.pageLines ?? []) earlier.delete(id);
+  return heldWorkerRuns(messages.filter(message => !earlier.has(message.id)), chat.workerPermissions);
+}
+
 /** `workerRuns`, read again only when a worker row arrived or changed. */
 export function heldWorkerRuns(messages: readonly Message[], older: readonly Message[] | undefined): WorkerRun[] {
   const first = messages[0];

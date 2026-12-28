@@ -2137,6 +2137,7 @@ const CLAUDE_THEME = JSON.parse(fs.readFileSync(new URL("../test/fixtures/record
 const CLAUDE_NOTES = JSON.parse(fs.readFileSync(new URL("../test/fixtures/recorded/claude/onboarding-notes.json", import.meta.url), "utf8")).reply;
 const CLAUDE_THEME_2_1_341 = JSON.parse(fs.readFileSync(new URL("../test/fixtures/recorded/claude/onboarding-theme-2.1.341.json", import.meta.url), "utf8")).reply;
 const CLAUDE_NOTES_2_1_341 = JSON.parse(fs.readFileSync(new URL("../test/fixtures/recorded/claude/onboarding-notes-2.1.341.json", import.meta.url), "utf8")).reply;
+const CLAUDE_THEME_2_1_358 = JSON.parse(fs.readFileSync(new URL("../test/fixtures/recorded/claude/onboarding-theme-2.1.358.json", import.meta.url), "utf8")).reply;
 const onboardingScreen = (recorded) => "\x1b[2J\x1b[H" + recorded.screen.replaceAll("\n", "\r\n");
 
 for (const [name, recorded] of [
@@ -2144,6 +2145,7 @@ for (const [name, recorded] of [
   ["security notes", CLAUDE_NOTES],
   ["2.1.341 theme", CLAUDE_THEME_2_1_341],
   ["2.1.341 security notes", CLAUDE_NOTES_2_1_341],
+  ["2.1.358 theme", CLAUDE_THEME_2_1_358],
 ]) {
   test(`answers Claude's ${name} screen once on a worker pane`, async (t) => {
     const f = trustFixture(t, { commandEcho: false });
@@ -2204,6 +2206,22 @@ test("answers 2.1.341 theme, notes, then folder trust in order on a fresh accoun
   child.data(CLAUDE_TRUST_FRESH_2_1_341.afterDown);
   await f.settle();
   assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r", "\r", "\r", "\x1b[B", "\r"]);
+});
+
+test("answers 2.1.358 folder trust before its theme and notes", async (t) => {
+  const f = trustFixture(t, { commandEcho: false });
+  t.after(() => f.host.dispose());
+  await f.host.openForBot("bot-1", { command: CLAUDE_TRUST_COMMAND });
+  const child = f.children[0];
+  for (const entry of CLAUDE_TRUST_FRESH_2_1_358.redraw) child.data(entry.data);
+  await f.settle();
+  child.data(CLAUDE_TRUST_FRESH_2_1_358.afterDown);
+  await f.settle();
+  for (const recorded of [CLAUDE_THEME_2_1_358, CLAUDE_NOTES_2_1_341]) {
+    child.data(onboardingScreen(recorded));
+    await f.settle();
+  }
+  assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r", "\x1b[B", "\r", "\r", "\r"]);
 });
 
 for (const [name, screen] of [
@@ -2305,6 +2323,7 @@ for (const [name, recorded] of [
   ["notes", CLAUDE_NOTES],
   ["2.1.341 theme", CLAUDE_THEME_2_1_341],
   ["2.1.341 notes", CLAUDE_NOTES_2_1_341],
+  ["2.1.358 theme", CLAUDE_THEME_2_1_358],
 ]) {
   test(`waits for the complete onboarding ${name} screen and footer`, async (t) => {
     const f = trustFixture(t, { commandEcho: false });
@@ -2329,6 +2348,7 @@ for (const [name, screen] of [
   ["unmarked cursor on theme option", CLAUDE_THEME_2_1_341.screen.replace("> √   Auto", ">     Auto")],
   ["unknown theme option", CLAUDE_THEME_2_1_341.screen.replace("Light mode", "Solar mode")],
   ["unknown syntax theme", CLAUDE_THEME_2_1_341.screen.replace("Monokai Extended", "Solarized")],
+  ["unknown 2.1.358 footer", CLAUDE_THEME_2_1_358.screen.replace("enter to continue", "enter to buy")],
   ["three-dot security notes footer", CLAUDE_NOTES_2_1_341.screen.replace("Press Enter to continue", "Press Enter to continue...")],
   ["extra words on security notes footer", CLAUDE_NOTES_2_1_341.screen.replace("Press Enter to continue", "Press Enter to continue now")],
 ]) {
@@ -2647,12 +2667,16 @@ test("Claude folder trust waits for the recorded startup redraw to settle", asyn
 
 const CLAUDE_TRUST_FRESH_2_1_341 = JSON.parse(fs.readFileSync(new URL("./terminal-host.claude-trust.fixture.json", import.meta.url), "utf8"));
 const CLAUDE_TRUST_WORKTREE_2_1_341 = JSON.parse(fs.readFileSync(new URL("./terminal-host.claude-trust-worktree.fixture.json", import.meta.url), "utf8"));
+const CLAUDE_TRUST_FRESH_2_1_358 = JSON.parse(fs.readFileSync(new URL("../test/fixtures/recorded/claude/folder-trust-2.1.358.json", import.meta.url), "utf8")).reply;
+const CLAUDE_TRUST_WORKTREE_2_1_358 = JSON.parse(fs.readFileSync(new URL("../test/fixtures/recorded/claude/folder-trust-worktree-2.1.358.json", import.meta.url), "utf8")).reply;
 
 for (const [name, recorded] of [
-  ["fresh folder", CLAUDE_TRUST_FRESH_2_1_341],
-  ["bare-repo worktree", CLAUDE_TRUST_WORKTREE_2_1_341],
+  ["2.1.341 fresh folder", CLAUDE_TRUST_FRESH_2_1_341],
+  ["2.1.341 bare-repo worktree", CLAUDE_TRUST_WORKTREE_2_1_341],
+  ["2.1.358 fresh folder", CLAUDE_TRUST_FRESH_2_1_358],
+  ["2.1.358 worktree", CLAUDE_TRUST_WORKTREE_2_1_358],
 ]) {
-  test(`Claude folder trust answers the recorded 2.1.341 ${name} menu once`, async (t) => {
+  test(`Claude folder trust answers the recorded ${name} menu once`, async (t) => {
     const f = trustFixture(t, { commandEcho: false });
     t.after(() => f.host.dispose());
     await f.host.openForBot("bot-1", { command: CLAUDE_TRUST_COMMAND });
@@ -2940,6 +2964,8 @@ for (const [name, screen] of [
   ["a repository permission menu", "Allow Bash?\r\n > No, exit\r\n   Yes, I trust this folder and its repository\r\n enter to confirm · esc to cancel"],
   ["a different heading", CLAUDE_FOLDER_TRUST.replace("Accessing", "Inspecting")],
   ["a different option", CLAUDE_FOLDER_TRUST_YES.replace("Yes, I trust this folder", "Yes, I trust this project")],
+  ["a different 2.1.358 question", CLAUDE_TRUST_FRESH_2_1_358.redraw.map((entry) => entry.data).join("").replace("folder?", "plugin?")],
+  ["a different 2.1.358 warning", CLAUDE_TRUST_FRESH_2_1_358.redraw.map((entry) => entry.data).join("").replace("asking.", "looking.")],
   ["a different repository option", CLAUDE_FOLDER_TRUST_YES.replace("Yes, I trust this folder", "Yes, I trust this folder and everything").replace("Enter to confirm · Esc to cancel", "enter to confirm · esc to cancel")],
   ["a different lowercase footer", CLAUDE_FOLDER_TRUST_YES.replace("Enter to confirm · Esc to cancel", "enter to confirm · esc to exit")],
   ["a menu followed by an input prompt", CLAUDE_FOLDER_TRUST_YES + "\r\n> "],
@@ -4699,6 +4725,98 @@ test("STALLED reminders wait 30 minutes and then 60 minutes", async (t) => {
   }
 });
 
+const AHEAD = "The user asks: fix the header. Folder D:/site, read src/header.ts. Only read for now: change no file, no commit, no push, no message. Your card comes next.";
+const aheadFixture = (options) => {
+  let threadId;
+  const workerLaunch = async (input) => {
+    if (input.caller) threadId = "chat";
+    return input.mode === "pane" ? { kind: "pane", threadId } : { kind: "unrouted" };
+  };
+  return { ...stallFixture({ workerLaunch, ...options }), settled: () => { threadId = undefined; } };
+};
+
+for (const [engine, line] of [["Claude", "claude --model x"], ["Codex", "codex --model x"], ["Muse", "muse --model x --yolo"], ["Grok", "grok -m x"], ["Gemini", "agy --model x -i"]]) {
+  test(`a ${engine} helper that waits for its card is quiet until the turn that opened it ends, then told once`, async (t) => {
+    const f = aheadFixture();
+    t.after(() => f.host.dispose());
+    const pane = await f.host.openForBot("bot-1", { label: "W", command: `${line} '${AHEAD}'`, caller: "turn" });
+    f.children[0].data("I have read the header.\r\n");
+    await f.settle();
+    assert.equal(f.host.attendBot("bot-1", pane.sessionId, "auto", "I have read the header."), true);
+    await f.advance(5 * 60 * 60_000);
+    assert.deepEqual(f.notes, []);
+    f.settled();
+    await f.settle();
+    assert.equal(f.notes.length, 1);
+    assert.match(f.notes[0].text, /^STALLED: no screen change for \d+ min and no report\. It waits for its card: [^]*I have read the header\.$/);
+    await f.advance(5 * 60 * 60_000);
+    assert.equal(f.notes.length, 1);
+  });
+
+  test(`a ${engine} helper that got its card later is watched like any other`, async (t) => {
+    const f = aheadFixture();
+    t.after(() => f.host.dispose());
+    const pane = await f.host.openForBot("bot-1", { label: "W", command: `${line} '${AHEAD}'`, caller: "turn" });
+    f.children[0].data("I have read the header.\r\n");
+    for (const text of ["\x1b[200~Read D:/cards/W.md and do it.\x1b[201~", "\r"]) await f.host.sendBot("bot-1", { ...pane, text, caller: "turn" });
+    f.children[0].data("Read D:/cards/W.md and do it.\r\nWhich header?\r\n");
+    await f.settle();
+    await f.advance(121_000);
+    assert.equal(f.notes.length, 1);
+    assert.match(f.notes[0].text, /^STALLED: [^]*It may be stuck/);
+    assert.doesNotMatch(f.notes[0].text, /waits for its card/);
+    f.children[0].data("Done, see above.\r\n");
+    f.host.attendBot("bot-1", pane.sessionId, "auto", "Done, see above.");
+    await f.advance(90_000);
+    assert.equal(f.notes.at(-1).text, "Done, see above.");
+  });
+}
+
+test("a helper on another PC has its card once the card's own text came on one line", async (t) => {
+  const f = aheadFixture();
+  t.after(() => f.host.dispose());
+  const pane = await f.host.openForBot("bot-1", { label: "W", command: `claude --model x '${AHEAD}'`, caller: "turn" });
+  const card = "# W | OPUS 5.6 | HIGH | FRESH ## Purpose Fix the header. ## Acceptance - It is blue.";
+  for (const text of [card, "\r"]) await f.host.sendBot("bot-1", { ...pane, text, caller: "turn" });
+  f.children[0].data(`${card}\r\nWhich header?\r\n`);
+  await f.settle();
+  await f.advance(121_000);
+  assert.equal(f.notes.length, 1);
+  assert.match(f.notes[0].text, /^STALLED: [^]*It may be stuck/);
+});
+
+test("a shared job's helper waits for its card as any other", async (t) => {
+  const f = aheadFixture({ platform: "win32" });
+  t.after(() => f.host.dispose());
+  const pane = await f.host.openForBot("bot-1", { label: "W", command: `claude --model x '${AHEAD}'`, helperRun: "a".repeat(36), caller: "turn" });
+  assert.doesNotMatch(f.children[0].writes[0], /card comes next/);
+  f.children[0].data("I have read the header.\r\n");
+  await f.settle();
+  await f.advance(60 * 60_000);
+  assert.deepEqual(f.notes, []);
+  f.settled();
+  await f.settle();
+  assert.match(f.notes[0].text, /It waits for its card/);
+});
+
+test("a waiting helper opened outside a turn keeps its reminder across a redraw", async (t) => {
+  const f = aheadFixture();
+  t.after(() => f.host.dispose());
+  const pane = await f.host.openForBot("bot-1", { label: "W", command: `claude --model x '${AHEAD}'` });
+  f.children[0].data("I have read the header.\r\n");
+  await f.settle();
+  await f.advance(121_000);
+  assert.equal(f.notes.length, 1);
+  await f.host.sendBot("bot-1", { ...pane, text: "Read src/footer.ts too.", caller: "next turn" });
+  f.children[0].data("New version available.\r\n");
+  await f.settle();
+  await f.advance(60 * 60_000);
+  assert.equal(f.notes.length, 1);
+  f.settled();
+  await f.settle();
+  assert.equal(f.notes.length, 1);
+});
+
 test("a report stops pending STALLED repeats", async (t) => {
   const f = stallFixture();
   t.after(() => f.host.dispose());
@@ -5101,6 +5219,36 @@ test("a Claude usage limit sends one LIMIT note with the reset time as shown", a
   assert.match(f.notes[0].text, limitNote("Claude", "3am \\(Asia/Seoul\\)"));
   assert.ok(f.notes[0].text.includes(os.tmpdir()));
   assert.equal(f.notes[0].scope.pane, pane.sessionId);
+  await f.advance(600_000);
+  assert.equal(f.notes.length, 1);
+});
+
+for (const [engine, refusal] of [
+  ["codex", "■ The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account."],
+  ["codex", "■ The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT\r\n  account."],
+  ["claude", "  ⎿  This model is not available on your current plan."],
+  ["grok", "│ This model is not available on your current plan."],
+  ["agy", "PERMISSION_DENIED (code 403): This model is not available on your current plan."],
+  ["muse", "♦ This model is not available on your current plan."],
+  ["codex", "■ Usage not included"],
+  ["codex", "■ The model does not exist or you do not have access to it."],
+  ["codex", "■ Model not found"],
+  ["codex", "■ Your subscription is paused."],
+  ["codex", "■ To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus."],
+  ["claude", "  ⎿  Your Pro trial has expired."],
+  ["claude", "  ⎿  Payment required"],
+  ["claude", "  ⎿  Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due · Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly)"],
+  ["agy", "Permission 'aiplatform.endpoints.predict' denied on resource '/publishers/google/models/gemini-4-neon-medium' (or it may not exist)."],
+  ["muse", "model_not_found"],
+]) test(engine + " leaves one actionable LIMIT note for " + refusal, async () => {
+  const f = stallFixture();
+  await f.host.openForBot("bot-1", { label: "W", command: engine + " go" });
+  f.children[0].data(refusal + "\r\n");
+  await f.settle();
+  await f.advance(121_000);
+  assert.equal(f.notes.length, 1);
+  assert.match(f.notes[0].text, /^LIMIT: .*plan.*model/);
+  assertLimitWaiting(f.notes[0]);
   await f.advance(600_000);
   assert.equal(f.notes.length, 1);
 });
@@ -6002,6 +6150,20 @@ test("a save line still queued after a busy Enter gets one idle Enter", async (t
   assert.deepEqual(contextNotes(f), []);
 });
 
+test("a refused save-line Enter leaves the context warning for the teacher", async (t) => {
+  const f = stallFixture();
+  t.after(() => f.host.dispose());
+  await f.host.openForBot("bot-1", { label: "W", command: "claude go" });
+  const [child] = f.children;
+  child.data(busyScreen("ctx 245k/300k"));
+  await f.advance(10_000);
+  child.data(idleSaveScreen("ctx 245k/300k"));
+  child.write = async () => { throw new Error("refused"); };
+  await f.advance(10_000);
+  await f.advance(10_000);
+  assert.deepEqual(contextNotes(f), [`CONTEXT: W is at 245k of 300k. ${NO_SAVE}`]);
+});
+
 test("an idle save-line Enter rechecks a menu that appears before the write", async (t) => {
   let clock = Date.UTC(2026, 9, 4);
   let onCheck = () => {};
@@ -6266,31 +6428,33 @@ describe("remote panes", () => {
   const GB = 1024 ** 3;
   const HOSTS = { work: { ssh: "work", root: "D:/wink-remote", account: "me@example.com", enabled: true }, far: { ssh: "far", root: "D:/wink-remote", account: "me@example.com", enabled: true }, dad: { ssh: "dad", root: "D:/wink-remote", account: "me@example.com", enabled: false } };
 
-  function remoteFixture(t, { free = 8 * GB, ...options } = {}) {
+  function remoteFixture(t, { free = 8 * GB, signedIn, own, ...options } = {}) {
     const programFiles = fs.mkdtempSync(path.join(os.tmpdir(), "wink-remote-pwsh-"));
     fs.mkdirSync(path.join(programFiles, "PowerShell", "7"), { recursive: true });
     fs.writeFileSync(path.join(programFiles, "PowerShell", "7", "pwsh.exe"), "");
     t.after(() => fs.rmSync(programFiles, { recursive: true, force: true }));
     const probes = [];
-    const remote = createRemoteHosts({ hosts: async () => HOSTS, ssh: async (target, script) => {
-      probes.push(target);
-      return script.includes("FreePhysicalMemory") ? JSON.stringify({ free, hash: "", account: "me@example.com" }) : "";
+    const remote = createRemoteHosts({ hosts: async () => HOSTS, owner: signedIn, own, ssh: async (host) => {
+      probes.push(host.ssh);
+      return JSON.stringify({ free, hash: "", account: "me@example.com", program: ["C:\\tools\\codex.exe"] });
     } });
     const f = stallFixture({ platform: "win32", env: { ProgramFiles: programFiles }, remote, ...options });
     t.after(() => f.host.dispose());
     return { ...f, probes };
   }
+  const typedScript = (child) => Buffer.from(/-EncodedCommand (\S+)"/.exec(child.writes.find((text) => text.includes("ssh -t")))[1], "base64").toString("utf16le");
+  const ticketOf = (child) => /'Bearer ([\w-]{32})'/.exec(typedScript(child))[1];
 
-  test("types the ssh line, keeps the grant in the pane env only and lists the host", async (t) => {
+  test("types the ssh line without the card, keeps the grant in the pane env only and lists the host", async (t) => {
     const f = remoteFixture(t, { commandEcho: false });
     const pane = await f.host.openForBot("bot-1", { label: "far", host: "work", cwd: "D:\\wink-remote\\wt\\far", command: "claude --dangerously-skip-permissions 'Read card.md'" });
     const child = f.children[0];
     assert.equal(child.writes.length, 1);
-    assert.match(child.writes[0], /; ssh -t .* work "powershell -NoProfile -EncodedCommand .*"\r$/);
+    assert.match(child.writes[0], /^ssh -t .* work "powershell -NoProfile -EncodedCommand .*"\r$/);
     assert.match(child.options.env.ORBIT_MSG_AUTH, /^[0-9a-f]{8}\./);
-    assert.ok(!child.writes[0].includes(child.options.env.ORBIT_MSG_AUTH));
+    for (const kept of [child.options.env.ORBIT_MSG_AUTH, "card.md"]) assert.ok(!child.writes[0].includes(kept) && !typedScript(child).includes(kept));
     assert.equal(child.options.cwd, os.homedir());
-    assert.deepEqual(f.probes, ["work", "work"]);
+    assert.deepEqual(f.probes, ["work"]);
     assert.equal(f.host.readBot("bot-1").panes.find((listed) => listed.sessionId === pane.sessionId).host, "work");
   });
 
@@ -6336,10 +6500,99 @@ describe("remote panes", () => {
     const pane = await f.host.openForBot("bot-1", { host: "work", command: "codex 'Read the card'", helperRun: "a".repeat(36) });
     assert.equal(f.host.readBot("bot-1").panes.find(row => row.sessionId === pane.sessionId).host, "work");
     const child = f.children[0];
-    assert.ok(!child.writes[0].includes(child.options.env.ORBIT_MSG_AUTH));
-    const script = Buffer.from(child.writes[0].match(/FromBase64String\('([^']+)'\)/)[1], "base64").toString("utf8");
+    assert.ok(!typedScript(child).includes(child.options.env.ORBIT_MSG_AUTH));
+    const { script } = await f.host.takeHostStart(ticketOf(child));
     assert.match(script, /codex\.exe/);
     assert.match(script, /Send-HelperReceipt 'exit'/);
+  });
+
+  test("a pane's start goes to its own ticket alone, once, and to nobody after its line or the pane has ended", async (t) => {
+    const f = remoteFixture(t, { commandEcho: false, shellIntegration: true });
+    const bridge = createTerminalBridge({ host: f.host });
+    t.after(() => bridge.close());
+    const { url } = await bridge.start();
+    const fetched = async (key) => {
+      const answer = await fetch(`${url}/v1/terminal/host-start`, { headers: key ? { authorization: `Bearer ${key}` } : {} });
+      return answer.ok ? (await answer.json()).script : answer.status;
+    };
+    const open = async () => {
+      const pane = await f.host.openForBot("bot-1", { host: "work", command: "claude 'Read card.md'" });
+      const child = f.children.at(-1);
+      return { pane, child, grant: child.options.env.ORBIT_MSG_AUTH, ticket: ticketOf(child) };
+    };
+    const one = await open();
+    for (const key of [undefined, one.grant, one.pane.sessionId]) assert.equal(await fetched(key), 404);
+    const script = await fetched(one.ticket);
+    for (const part of [one.grant, "Read card.md"]) assert.ok(script.includes(part), part);
+    assert.equal(await fetched(one.ticket), 404);
+    for (const [how, end] of Object.entries({
+      "a PC that said no": ({ pane, child }) => child.data(finishedMark(pane)),
+      "a shell that ended": ({ child }) => child.exit({ exitCode: 1 }),
+      "a closed pane": ({ pane }) => f.host.closeForBot("bot-1", pane.sessionId),
+    })) {
+      const next = await open();
+      await end(next);
+      assert.equal(await fetched(next.ticket), 404, how);
+    }
+  });
+
+  test("a start opened while signed in stays with that person through collection", async (t) => {
+    let owner = "me";
+    const own = () => ({ den: { enabled: true, device: "pc-1", root: "D:/work" } });
+    const f = remoteFixture(t, { own, signedIn: async () => owner });
+    const open = async (host) => {
+      await f.host.openForBot("bot-1", { host, command: "claude 'private card'" });
+      return ticketOf(f.children.at(-1));
+    };
+    for (const host of ["work", "den"]) {
+      for (const changed of [null, "someone else"]) {
+        const ticket = await open(host);
+        owner = changed;
+        assert.deepEqual(await f.host.takeHostStart(ticket), { error: "Owner changed" });
+        owner = "me";
+        assert.equal(await f.host.takeHostStart(ticket), null);
+      }
+      assert.match((await f.host.takeHostStart(await open(host))).script, /private card/);
+    }
+    owner = null;
+    const legacy = await open("work");
+    owner = "me";
+    assert.match((await f.host.takeHostStart(legacy)).script, /private card/);
+
+    const registering = remoteFixture(t, { signedIn: () => owner, workerLaunch: async ({ opening }) => {
+      if (opening) owner = null;
+    } });
+    await registering.host.openForBot("bot-1", { host: "work", caller: "test", command: "claude hi" });
+    assert.deepEqual(await registering.host.takeHostStart(ticketOf(registering.children[0])), { error: "Owner changed" });
+  });
+
+  test("a refusal ends the ticket before the shell reports completion", async (t) => {
+    for (const collecting of [false, true]) {
+      const owner = Promise.withResolvers();
+      let signedIn = "me";
+      const f = remoteFixture(t, { commandEcho: false, shellIntegration: true, signedIn: () => signedIn });
+      await f.host.openForBot("bot-1", { host: "work", command: "claude hi" });
+      const child = f.children[0];
+      const ticket = ticketOf(child);
+      signedIn = owner.promise;
+      const pending = collecting && f.host.takeHostStart(ticket);
+      child.data("\r\nWi");
+      child.data("nk: another PC answers to this name\r\n");
+      owner.resolve("me");
+      if (collecting) assert.equal(await pending, null);
+      assert.equal(await f.host.takeHostStart(ticket), null);
+    }
+  });
+
+  test("a returning prompt ends the ticket even without a command start signal", async (t) => {
+    const f = remoteFixture(t, { commandEcho: false });
+    for (const returned of [true, false]) {
+      const pane = await f.host.openForBot("bot-1", { host: "work", command: "claude hi" });
+      const child = f.children.at(-1);
+      child.data(finishedMark(pane, 0));
+      if (returned) child.data(finishedMark(pane, 0));
+      assert.equal(Boolean(await f.host.takeHostStart(ticketOf(child))), !returned);
+    }
   });
 
   test("rejects unknown hosts and other launches before spawning a pane", async (t) => {
@@ -6418,6 +6671,7 @@ for (const [name, act] of [
     f.host.write(f.event, pane.sessionId, "x");
   }],
   ["it never reaches the prompt", () => {}],
+  ["a question opened below an older one", (_f, _pane, child) => { child.data(`\x1b[2J\x1b[H> Continue from where you were.\r\n${CLAUDE_BLIP}\r\n\r\nDo you want to proceed?\r\n❯ 1. Yes\r\n  2. No`); }],
 ]) {
   test(`the blip nudge is not submitted when ${name}`, async (t) => {
     const f = stallFixture();
@@ -6695,6 +6949,28 @@ test("closing a bot pane stops a 32-bit helper still tagged with the pane after 
   // One pass stops every pid it holds in a single loop, so once the 64-bit helper is gone the pass is over.
   assert.equal(stopped.includes(x86), true);
   await until(() => !alive(x86), 20_000);
+});
+
+test("Mac pane start time must still match before stopping a program", async () => {
+  const killed = [];
+  const started = "Sun Dec 27 23:59:59 2026";
+  const at = Date.parse(started);
+  let current = started;
+  const stop = vm.runInNewContext(`(${paneProcesses.stop})`, {
+    process: { platform: "darwin", env: {}, kill: pid => killed.push(pid) },
+    execText: async (file, args, { env }) => {
+      assert.equal(file, "ps");
+      assert.equal(args.includes("4242"), true);
+      assert.equal(env.LC_ALL, "C");
+      return current;
+    },
+  });
+  for (current of ["Mon Dec 28 00:00:00 2026", "Sun Dec 27 23:59:58 2026", "", "unknown"]) await stop(4242, at);
+  current = `  ${started}\n`;
+  for (const missing of [undefined, NaN, at + 1]) await stop(4242, missing);
+  assert.deepEqual(killed, []);
+  await stop(4242, at);
+  assert.deepEqual(killed, [4242]);
 });
 
 test("the process list names each program on Windows", { skip: process.platform !== "win32" }, async () => {

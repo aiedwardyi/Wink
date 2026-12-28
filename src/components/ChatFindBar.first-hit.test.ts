@@ -102,6 +102,24 @@ describe("ChatFindBar first hit", () => {
     expect(label()).toBe("find.of 1/99");
   });
 
+  it("counts only the real Enter after confirming a Korean syllable", async () => {
+    const { answer } = await open();
+    await answer({ hits: [hit("m0"), hit("m1"), hit("m2")], more: false });
+    const input = document.querySelector<HTMLInputElement>("[data-chat-find] input")!;
+    const enter = (isComposing: boolean, keyCode: number, shiftKey = false) => act(async () => {
+      const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, shiftKey, isComposing });
+      Object.defineProperty(event, "keyCode", { value: keyCode });
+      input.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(!isComposing && keyCode !== 229);
+    });
+    await enter(true, 13);
+    await enter(false, 229);
+    expect(mock.landed).toEqual(["m0"]);
+    await enter(false, 13);
+    await enter(false, 13, true);
+    expect(mock.landed).toEqual(["m0", "m1", "m0"]);
+  });
+
   it("does not step through the last query's hits while a new query is read", async () => {
     const { answer } = await open();
     await answer({ hits: [hit("m0"), hit("m1")], more: false });

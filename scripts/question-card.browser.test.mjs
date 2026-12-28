@@ -25,6 +25,7 @@ const entry = `
   import { OFFERED_SKINS, stampSkin } from "@/lib/skins";
   import { StoreProvider } from "@/state/store";
   import "@/styles.css";
+  import "@/components/MemberCard.css";
 
   const ask = (id, at, subtitle) => ({ id, at, role: "bot", kind: "options", card: { title: "Question", subtitle, askUser: true, staysOpen: true, options: ["On the start page (my pick)", "In Contact", "In the top bar"], details: ["The first thing people see", "Far down the page", "Always in sight"] } });
   const messages = [{ id: "m", at: 1, role: "user", kind: "text", text: "Where do the hours go?" }, ask("q1", 2, "Send the menu to the printer today?"), ask("q2", 3, "Which place is the best one for the opening hours of the shop?")];
@@ -335,8 +336,7 @@ describe.skipIf(!process.env.PLAYWRIGHT)("the question card in a real layout", {
     await page.locator("[data-room-bot]").nth(4).waitFor();
     const rows = await page.evaluate(botRows);
     expect(rows.map(({ name, readable, wrong }) => ({ name, readable, wrong }))).toEqual(["Bookkeeping", "Scout", "가게 예약 담당자 봇", "Scout", "Scout"].map((name) => ({ name, readable: "yes", wrong: [] })));
-    // a status that fits stays beside the name
-    expect(rows[3].status).toBe("beside");
+    expect(rows[3].status).toBe("below");
     await page.close();
   });
 

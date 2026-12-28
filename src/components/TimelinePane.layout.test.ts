@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { build } from "esbuild";
-import { beforeAll, describe, expect, it, onTestFinished } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 
 const PLAYWRIGHT = process.env.PLAYWRIGHT;
 const report = "Send weekly reports on Friday";
@@ -10,24 +10,23 @@ const logo = {
   key: "Logo", picked: "B", picture: { path: "b.png" }, over: ["A", "C"],
   overPictures: [{ path: "a.png" }, { path: "c.png" }],
 };
-const problem = {
-  key: "report", kind: "test", check: "Report", chat: "chat", episode: "report",
-  tries: [{ ts: "2025-11-18T09:00:00", runId: "run", try: 1, expected: "pass", got: "pass", status: "completed", files: [], result: "HIT" }],
-};
-
-type MockPick = { key: string; picked: string; over?: string[]; picture?: { path: string }; overPictures?: { path: string; caption?: string }[]; said?: string };
+type MockPick = { replacedBy?: string; actual?: { text: string; at: number; who: string; asExpected?: boolean }; key: string; picked: string; over?: string[]; picture?: { path: string }; overPictures?: { path: string; caption?: string }[]; said?: string };
 type Route = { request(): { url(): string }; fulfill(response: { contentType?: string; body?: string; json?: unknown }): Promise<void>; abort(): Promise<void> };
 
 describe.skipIf(!PLAYWRIGHT)("Timeline layout in Chromium", () => {
   let script: string;
+  const launch = () => createRequire(import.meta.url)(PLAYWRIGHT!).chromium.launch({ headless: true, args: ["--mute-audio"] });
+  let browser: Awaited<ReturnType<typeof launch>>;
+  afterAll(async () => browser?.close());
   beforeAll(async () => {
+    browser = await launch();
     const bundle = await build({
       stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
         import { createRoot } from "react-dom/client";
         import { TimelinePane } from "./src/components/TimelinePane";
         import { applyLocale } from "./src/lib/i18n";
         applyLocale(navigator.language);
-        createRoot(document.querySelector("main")).render(<TimelinePane botId="bot" threadId="chat" maximized={false} closing={false} />);
+        createRoot(document.querySelector("main")).render(<TimelinePane botId="bot" threadId="chat" profileName="EdwardWithAnExceptionallyLongName" maximized={false} closing={false} />);
       ` },
       bundle: true, write: false, jsx: "automatic", loader: { ".css": "empty", ".svg": "text" },
       define: { "import.meta.env": "{}", "import.meta.glob": "Object" },
@@ -35,35 +34,32 @@ describe.skipIf(!PLAYWRIGHT)("Timeline layout in Chromium", () => {
     script = bundle.outputFiles[0].text;
   });
 
-  async function open(width: number, picks: MockPick[], tries = true, locale = "en") {
-    const { chromium } = createRequire(import.meta.url)(PLAYWRIGHT!);
-    const browser = await chromium.launch({ headless: true, args: ["--mute-audio"] });
-    onTestFinished(() => browser.close());
+  async function open(width: number, picks: MockPick[], results = true, locale = "en", frameWidth = width) {
     const phone = width <= 392;
     const page = await browser.newPage({
       viewport: { width: phone ? width : 1440, height: 844 }, hasTouch: phone, isMobile: phone, reducedMotion: "reduce", locale,
     });
-    const entries = picks.map((pick, i) => ({ id: `2025-11-18 0${i}:00`, files: [], tweaks: [], over: [], overPictures: [], ...pick }));
-    const css = ["ShowPane", "TimelineTries", "TimelinePane"].map(name => readFileSync(`src/components/${name}.css`, "utf8")).join("\n");
+    onTestFinished(() => page.close());
+    const entries = picks.map((pick, i) => ({ id: `2025-11-18 0${i}:00`, files: [], tweaks: [], over: [], overPictures: [], expect: results ? "The report reaches everyone" : undefined, ...pick }));
+    const css = ["ShowPane", "TimelinePane", "TimelineResults"].map(name => readFileSync(`src/components/${name}.css`, "utf8")).join("\n");
     await page.route("**/*", (route: Route) => {
       const path = new URL(route.request().url()).pathname;
       if (path === "/") return route.fulfill({ contentType: "text/html", body: `<!doctype html><meta name="viewport" content="width=device-width">
         <style>* { box-sizing: border-box; margin: 0; padding: 0; border: 0 solid; } body { font: 12px/1.5 sans-serif; }
-        .verify-watch-frame { display: flex; flex-direction: column; width: ${width}px; height: 844px; } ${css}</style><main></main>` });
+        .verify-watch-frame { display: flex; flex-direction: column; width: ${frameWidth}px; height: 844px; } ${css}</style><main></main>` });
       if (path.endsWith("/decisions.md")) return route.fulfill({ json: { entries } });
-      if (path.endsWith("/tries")) return route.fulfill({ json: { project: "", problems: tries ? [problem] : [] } });
       if (path.endsWith("/linked-file")) return route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="180" height="240"/>' });
       return route.abort();
     });
     await page.goto("http://wink.test/");
     await page.addScriptTag({ content: script });
-    await page.locator("[data-timeline-pick]").nth(picks.length - 1).waitFor();
-    if (tries) await page.locator("[data-try-card]").waitFor();
-    expect(await page.locator("[data-try-card]").count()).toBe(tries ? 1 : 0);
+    const visible = picks.filter((pick) => !pick.replacedBy).length;
+    await page.locator("[data-timeline-pick]").nth(visible - 1).waitFor();
+    expect(await page.locator("[data-result]").count()).toBe(results ? visible : 0);
     return page;
   }
 
-  it.each(["en", "ko"])("keeps %s demo words whole with 4px to spare with and without Tries", async locale => {
+  it.each(["en", "ko"])("keeps %s demo words whole with 4px to spare with and without Results", async locale => {
     const demo = await open(584, [], false, locale);
     const picks = await demo.evaluate(() => [...document.querySelectorAll("[data-timeline-pick]")].map(row => ({
       key: row.querySelector(".timeline-key")!.textContent!,
@@ -102,14 +98,14 @@ describe.skipIf(!PLAYWRIGHT)("Timeline layout in Chromium", () => {
     }
   });
 
-  it.each([false, true])("keeps answers and quotes inside the pane as the divider moves, tries=%s", async tries => {
+  it.each([false, true])("keeps answers and quotes inside the pane as the divider moves, results=%s", async results => {
     const picked = "No card (Recommended)";
     const said = "Keep the original question and answer together so I can see what I picked when I come back tomorrow. ".repeat(4).trim();
     const page = await open(971, [
       { key: "Should we put a card on Home for the next update?", picked, said: picked, over: ["Yes, put it on Home (Recommended)", "No, I'll try it at the 5090"] },
       { key: "When should we check again?", picked: "Today", over: ["Tomorrow"] },
       { key: "What should we remember for the next check?", picked: said, said },
-    ], tries);
+    ], results);
     await page.addStyleTag({ content: 'body { font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; }' });
     expect(await page.locator(".timeline-said q").last().textContent()).toBe(said);
     const failures = await page.evaluate(async () => {
@@ -126,17 +122,99 @@ describe.skipIf(!PLAYWRIGHT)("Timeline layout in Chromium", () => {
         pane.style.width = `${width - 49}px`;
         await new Promise(requestAnimationFrame);
         const box = pane.getBoundingClientRect();
-        const overflow = [...pane.querySelectorAll<HTMLElement>(".timeline-label, .timeline-pic, .timeline-note, .try-card, .try-card-foot > span")].some(node => {
+        const overflow = [...pane.querySelectorAll<HTMLElement>(".timeline-label, .timeline-pic, .timeline-note, .timeline-result, .timeline-result header")].some(node => {
           const rect = node.getBoundingClientRect();
           return node.scrollWidth > node.clientWidth || rect.left < box.left || rect.right > box.right;
         });
         const below = quote.getBoundingClientRect().top >= options.getBoundingClientRect().bottom;
-        const moved = !pane.hasAttribute("data-tries") && (below !== (width < 580) || options.offsetWidth !== wide);
+        const moved = !pane.hasAttribute("data-results") && (below !== (width < 580) || options.offsetWidth !== wide);
         if (overflow || moved || answer.scrollHeight > answer.clientHeight || tomorrow.getClientRects().length !== 1) failed.push(width);
       }
       return failed;
     });
     expect(failures).toEqual([]);
+  });
+
+  it.each([390, 420, 590])("connects each result to its own pick at %ipx", async width => {
+    const page = await open(width, [schedule, { ...schedule, key: "Which day fits the whole team during the holiday?" }, schedule]);
+    const checked = await page.evaluate(() => {
+      const cards = [...document.querySelectorAll("[data-result]")];
+      const lines = [...document.querySelectorAll<SVGPathElement>("[data-ink=result]")];
+      const phone = document.querySelector("[data-phone]");
+      return cards.map((node, i) => {
+        const label = node.parentElement!.querySelector("[data-label]")!.getBoundingClientRect();
+        const card = node.getBoundingClientRect();
+        const line = lines[i]!;
+        const end = line.getPointAtLength(line.getTotalLength()).matrixTransform(line.getScreenCTM()!);
+        const hit = phone ? Math.abs(end.y - card.top) < 2 && end.x > card.left && end.x < card.right
+          : Math.abs(end.x - card.left) < 2 && end.y > card.top && end.y < card.bottom;
+        return hit && (phone ? card.top > label.bottom : card.top === label.top) && (!i || cards[i - 1]!.getBoundingClientRect().bottom < card.top);
+      });
+    });
+    expect(checked).toEqual([true, true, true]);
+  });
+
+  it.each([390, 420, 590, 720])("aligns the result path and leaves the time beside the verdict at %ipx", async width => {
+    const actual = { text: "Internationalization", who: "person", at: Date.now(), asExpected: false };
+    const page = await open(width, [{ ...schedule, actual }, schedule], true, "en", width === 390 ? width : width - 49);
+    await page.addStyleTag({ content: "body { font-family: Consolas, monospace; }" });
+    expect(await page.locator(".timeline-result q").evaluate((q: HTMLElement) => q.offsetHeight / parseFloat(getComputedStyle(q).lineHeight))).toBeLessThan(1.1);
+    if (width !== 390) expect(await page.evaluate(() => {
+      const count = document.querySelector(".timeline-lane-title:last-child .timeline-lane-count")!.getBoundingClientRect();
+      const oldest = document.querySelector("[data-end=oldest]")!.getBoundingClientRect();
+      return count.top >= oldest.bottom || count.right <= oldest.left;
+    })).toBe(true);
+    const rows = await page.locator("[data-result]").evaluateAll((cards: HTMLElement[]) => cards.map(card => {
+      const center = (selector: string) => {
+        const box = card.querySelector(selector)?.getBoundingClientRect();
+        return box && box.left + box.width / 2;
+      };
+      const label = card.querySelector("[data-verdict]")!.getBoundingClientRect();
+      const time = card.querySelector("time")?.getBoundingClientRect();
+      const rail = center(".timeline-result-rail");
+      return {
+        aligned: !!rail && rail === center(".timeline-result-mark"),
+        fits: card.scrollWidth <= card.clientWidth,
+        beside: !time || (time.left > label.right && time.top < label.bottom && time.bottom > label.top),
+      };
+    }));
+    expect(rows).toEqual(Array(2).fill({ aligned: true, fits: true, beside: true }));
+  });
+
+  it.each([390, 420, 590])("shows at most three lines of an exact quote and keeps the whole message at %ipx", async width => {
+    const text = "aw the part where it sticks its but into the present to open it up got sloppy, its faded. can you fix this part pls";
+    const page = await open(width, [{ ...schedule, actual: { text, who: "person", at: Date.now() } }]);
+    const quote = page.locator(".timeline-result q");
+    expect(await quote.getAttribute("title")).toBe(text);
+    const visible = await quote.textContent();
+    expect(visible).toContain("...");
+    expect(text).toContain(visible!.replace(/^\.\.\.|\.\.\.$/g, ""));
+    expect(await quote.evaluate((el: HTMLElement) => el.offsetHeight / parseFloat(getComputedStyle(el).lineHeight))).toBeLessThan(3.1);
+  });
+
+  it.each([420, 590])("keeps the middle observation when the message starts with setup and ends with a request at %ipx", async width => {
+    const text = "I refreshed the page and tried on my tablet and on my phone, the menu still jumps, please fix it.";
+    const page = await open(width, [{ ...schedule, actual: { text, who: "person", at: Date.now() } }]);
+    const quote = page.locator(".timeline-result q");
+    expect(await quote.getAttribute("title")).toBe(text);
+    expect(await quote.textContent()).toContain("the menu still jumps");
+    expect(await quote.textContent()).not.toContain("please");
+    expect(await quote.evaluate((el: HTMLElement) => el.offsetHeight / parseFloat(getComputedStyle(el).lineHeight))).toBeLessThan(3.1);
+  });
+
+  it("keeps the next link clear of an open older result on a phone", async () => {
+    const page = await open(390, [schedule, { ...schedule, replacedBy: "2025-11-18 02:00" }, schedule, schedule]);
+    await page.locator("[data-timeline-replaced]").evaluate((el: HTMLElement) => el.click());
+    await page.locator('[data-ink="result"]').nth(3).waitFor({ state: "attached" });
+    const checked = await page.evaluate(() => {
+      const card = document.querySelector(".timeline-old [data-result]")!.getBoundingClientRect();
+      const paths = document.querySelectorAll('[data-ink="link"]');
+      return [...paths].map((path) => {
+        const link = path.getBoundingClientRect();
+        return link.top >= card.bottom - 1 || link.bottom <= card.top + 1;
+      });
+    });
+    expect(checked).toEqual([true, true]);
   });
 
   it("wraps a word wider than the text choice inside it", async () => {
@@ -150,11 +228,11 @@ describe.skipIf(!PLAYWRIGHT)("Timeline layout in Chromium", () => {
     })).toBeGreaterThan(1);
   });
 
-  it("keeps three loaded thumbnails apart and inside the Picks lane beside Tries", async () => {
+  it("keeps three loaded thumbnails apart and inside the Picks lane beside Results", async () => {
     const page = await open(468, [logo]);
     await page.locator(".timeline-open img[data-loaded]").nth(2).waitFor();
     const gaps = await page.evaluate(() => {
-      const lane = document.querySelector(".timeline-lane-picks")!.getBoundingClientRect();
+      const lane = document.querySelector(".timeline-left")!.getBoundingClientRect();
       const [a, b, c] = [...document.querySelectorAll(".timeline-open")].map(el => el.getBoundingClientRect());
       return [a.left - lane.left, b.left - a.right, c.left - b.right, lane.right - c.right, a.width, b.width, c.width];
     });
@@ -162,7 +240,7 @@ describe.skipIf(!PLAYWRIGHT)("Timeline layout in Chromium", () => {
     expect(Math.min(...gaps.slice(-3))).toBeGreaterThan(0);
   });
 
-  it.each([360, 390, 392])("shows both weekdays on a %ipx touch screen without Tries", async width => {
+  it.each([360, 390, 392])("shows both weekdays on a %ipx touch screen without Results", async width => {
     const page = await open(width, [schedule], false);
     expect(await page.evaluate(visibleChoices)).toEqual([...schedule.over, report]);
   });

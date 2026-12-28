@@ -11,6 +11,7 @@ import {
   paneNotesForTurn,
   paneNotesSinceLastUserTurn,
   planCompaction,
+  planCompactionInPieces,
   prepareModelContext,
   repairModelContext,
   routineCardsSinceLastUserTurn,
@@ -37,6 +38,47 @@ const message = (id: string, text: string, patch: Partial<Message> = {}): Messag
   kind: "text",
   text,
   ...patch,
+});
+
+it.each([4_096, 8_192, 16_000])("keeps the last correction alongside pinned goals in a %i token window", async (contextWindow) => {
+  const messages = Array.from({ length: 70 }, (_, i) => [
+    message(`u${i}`, `Item ${String.fromCharCode(65 + i % 26)}.` + " Here are some details.".repeat(7)),
+    message(`b${i}`, "Done.", { role: "bot" }),
+  ]).flat();
+  const plan = planCompaction({ messages, contextWindow });
+  if (!plan.needed) throw new Error("expected a summary");
+  const last = plan.old.findLast((unit) => unit.turn)!.pathIndex;
+  messages[last - 2]!.text = "Here are some details. ".repeat(7) + "Use teal.";
+  messages[last]!.text = "Here are some details. ".repeat(7) + "Use gold.";
+  const goals = () => Array.from({ length: 8 }, (_, i) => ({ name: `Target ${i}`, goal: "Keep a clean composition. ".repeat(17) }));
+  const result = await prepareModelContext({ messages, contextWindow, goals, taskRecordText: "Goal: Keep a clean composition. ".repeat(180) });
+  if (result.status !== "ready" || !result.compaction) throw new Error("expected a stand-in");
+  expect(result.compaction.summary).toContain("Open goals the user set");
+  expect(result.compaction.summary).toContain("Use gold.");
+  expect(estimateContextTokens(result.transcript)).toBeLessThanOrEqual(result.budgetTokens);
+});
+
+it("keeps a correction when repeated requests fill the rest of the digest", async () => {
+  const messages = Array.from({ length: 73 }, (_, i) => [
+    message(`u${i}`, (i === 45 ? "Change the theme to amber." : "More details.") + " Keep the layout calm and plain.".repeat(13)),
+    message(`b${i}`, "Got it.", { role: "bot" }),
+  ]).flat();
+  const result = await prepareModelContext({ messages, contextWindow: 16_000, taskRecordText: "" });
+  if (result.status !== "ready" || !result.compaction) throw new Error("expected a stand-in");
+  expect(result.compaction.summary.includes("Change the theme to amber.")).toBe(true);
+});
+
+it.each([[12, 40], [40, 59]])("keeps a correction in a full digest with %i sentences per request", async (size, correction) => {
+  const messages = Array.from({ length: 70 }, (_, i) => [
+    message(`u${i}`, (i === 3 ? "Use teal. " : i === correction ? "Change to amber. " : `Point ${String.fromCharCode(97 + i % 26)}. `) + "Keep the layout calm and plain. ".repeat(size)),
+    message(`b${i}`, "Done.", { role: "bot" }),
+  ]).flat();
+  const prepared = await prepareModelContext({ messages, contextWindow: 24_000, taskRecordText: "" });
+  if (prepared.status !== "ready" || !prepared.compaction) throw new Error("expected a stand-in");
+  const summary = prepared.compaction.summary;
+  expect(isFallbackSummary(summary)).toBe(true);
+  expect(summary.includes("Change to amber.")).toBe(true);
+  expect(summary.includes("Use teal.")).toBe(false);
 });
 
 it("leaves a line that still waits out of the history of the turn before it", () => {
@@ -696,6 +738,127 @@ describe("provider-neutral context compaction", () => {
     expect(summarize).not.toHaveBeenCalled();
   });
 
+  it("keeps tool runs together across batches while checking for delegations", async () => {
+    const seen = new Set<number>();
+    let most = 0;
+    const messages = Array.from({ length: 2_048 }, (_, i): Message => ({
+      ...message(String(i), "", { role: "bot", kind: "activity" }),
+      get tool() {
+        if (!seen.size) setImmediate(() => seen.clear());
+        seen.add(i);
+        most = Math.max(most, seen.size);
+        return { name: "Read", ok: true };
+      },
+    }));
+    const plan = await planCompactionInPieces({ messages, contextWindow: 128_000 });
+    expect(!plan.needed && plan.status === "fits" && plan.transcript.at(-1)?.text).toBe("[2048 tool calls: Read 2048]");
+    expect(most).toBeGreaterThan(0);
+    expect(most).toBeLessThanOrEqual(512);
+  });
+
+  it.each([false, true])("lets other requests through while replaying a long chat and reading its typed values (speakers: %s)", async (includeSpeakers) => {
+    const messages = Array.from({ length: 2_048 }, (_, i) =>
+      message(`m${i}`, `Project ${i} has a budget of $${i + 10}.`, { role: i % 2 ? "bot" : "user" }));
+    const input = { messages, includeSpeakers, contextWindow: 128_000, taskRecordText: "Keep the latest budget" };
+    const expected = await prepareModelContext({ ...input, plan: planCompaction(input) });
+    const seen = new Set<string>();
+    let most = 0;
+    const read = (id: string) => {
+      if (!seen.size) setImmediate(() => seen.clear());
+      seen.add(id);
+      most = Math.max(most, seen.size);
+    };
+    const watched = messages.map((row) => ({
+      ...row,
+      get text() { read(row.id); return row.text; },
+      get at() { read(row.id); return row.at; },
+    }));
+
+    expect(await prepareModelContext({ ...input, messages: watched })).toEqual(expected);
+    expect(most).toBeGreaterThan(0);
+    expect(most).toBeLessThanOrEqual(512);
+  });
+
+  it("splits a long message at whole characters without sizing its remaining text over and over", async () => {
+    const first = "한".repeat(724) + "AB";
+    const text = first + "🌱" + "a".repeat(10_012);
+    const messages = [message("m1", text), ...Array.from({ length: 38 }, (_, i) =>
+      message("m" + (i + 2), "Reply " + i, { role: i % 2 ? "bot" : "user" }))];
+    const prompts: string[] = [];
+    const summarize = async (prompt: string) => {
+      prompts.push(prompt);
+      return "SUMMARY\nPreserve the build instructions.";
+    };
+    const bytes = vi.spyOn(Buffer, "byteLength");
+    try {
+      await prepareModelContext({ messages, contextWindow: 4_096, taskRecordText: "", summarize });
+      const measured = bytes.mock.calls.reduce((total, [part]) =>
+        typeof part === "string" && part.startsWith("[Message segment]\n") ? total + part.length : total, 0);
+      expect(prompts[0]).toContain(first + "\n</new_history>");
+      expect(prompts[1]).toContain("[Message segment]\n🌱");
+      expect(measured).toBeLessThan(text.length * 3);
+    } finally {
+      bytes.mockRestore();
+    }
+  });
+
+  it("lets requests through a short chat with long replies and keeps pasted text out across batches", async () => {
+    const quote = "There are 215 seconds left in the rollout.";
+    const messages = Array.from({ length: 256 }, (_, i) =>
+      i % 2 ? message(`b${i}`, quote.repeat(100), { role: "bot" }) : message(`u${i}`, `Aim for ${i} percent. ${quote}`));
+    const input = { messages, contextWindow: 128_000 };
+    const expected = planCompaction(input);
+    let served = false;
+    setImmediate(() => { served = true; });
+    const plan = await planCompactionInPieces(input);
+    expect(served).toBe(true);
+    expect(plan).toEqual(expected);
+    expect(plan.needed && plan.typedLines.filter(({ line }) => line.includes(quote))).toHaveLength(1);
+  });
+
+  it("stops reading a chat when its summary is cancelled between pages", async () => {
+    const controller = new AbortController();
+    const planning = planCompactionInPieces({ messages: longHistory(1_024), contextWindow: 128_000 }, controller.signal);
+    controller.abort();
+    await expect(planning).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("quotes the same revision the send read before yielding", async () => {
+    const messages = longHistory(512);
+    messages[1] = message("m1", "Checking the document.", { role: "bot", kind: "note" });
+    messages[510] = message("m510", "How did it go?", { replyToId: "m1" });
+    const referenceMessages = messages.slice();
+    const input = { messages, referenceMessages, contextWindow: 128_000 };
+    const expected = planCompaction(input);
+    const planning = planCompactionInPieces(input);
+    referenceMessages[1] = { ...messages[1]!, text: "Document check complete." };
+    const plan = await planning;
+    expect(plan.needed && plan.transcript.at(-2)?.text).toContain("Checking the document.");
+    expect(plan).toEqual(expected);
+  });
+
+  it("fits a long list of saved values without laying out every line in one turn", async () => {
+    const messages = Array.from({ length: 2_048 }, (_, i) => message(`m${i}`, `The target is ${i} seconds.`));
+    const input = { messages, contextWindow: 128_000, taskRecordText: "Keep the targets" };
+    const plan = planCompaction(input);
+    if (!plan.needed) throw new Error("expected a summary");
+    const expected = await prepareModelContext({ ...input, plan });
+    let reads = 0;
+    let most = 0;
+    const typedLines = plan.typedLines.map((entry) => ({
+      ...entry,
+      get keys() {
+        if (!reads) setImmediate(() => { reads = 0; });
+        most = Math.max(most, ++reads);
+        return entry.keys;
+      },
+    }));
+
+    expect(await prepareModelContext({ ...input, plan: { ...plan, typedLines } })).toEqual(expected);
+    expect(most).toBeGreaterThan(0);
+    expect(most).toBeLessThanOrEqual(512);
+  });
+
   it("counts user turns, not bot bubbles, toward the compaction cap", async () => {
     const messages = Array.from({ length: 20 }, (_, turn) => [
       message(`u${turn}`, `request ${turn}`),
@@ -848,7 +1011,7 @@ describe("provider-neutral context compaction", () => {
     expect(beforeSummarize).toHaveBeenCalledOnce();
     expect(result.compaction?.summary).toContain("reports/green.json");
     expect(result.compaction?.summary).toContain("dist/orbit.exe");
-    expect(result.compaction?.summary).toContain("work item 0");
+    expect(result.compaction?.summary).toContain("work item 76:");
     expect(result.compaction?.summary).toContain("Bash: pnpm test");
     expect(result.compaction?.summary).not.toContain(secret);
     expect(result.transcript.at(-1)?.text).toContain("work item 96");
@@ -878,7 +1041,7 @@ describe("provider-neutral context compaction", () => {
     expect(second.compaction?.previousCompactionId).toBe("c1");
     expect(second.compaction?.summary.split("Model summary unavailable")).toHaveLength(2);
     expect(second.compaction?.summary).not.toContain("[Previous durable summary]");
-    expect(second.compaction?.summary).toContain("work item 0:");
+    expect(second.compaction?.summary).toContain("work item 204:");
     expect(second.compaction?.summary).toContain("second.json");
     expect(second.transcript.at(-1)?.text).toContain("work item 209");
   });
@@ -1139,9 +1302,9 @@ describe("provider-neutral context compaction", () => {
     for (const line of items) expect(line).toMatch(/^(Assistant: )?work item \d+: (detail ){17}detail ?$/);
   });
 
-  it("cuts a first line longer than its section at a word instead of emptying the section", async () => {
+  it("keeps the last words of a request longer than its section", async () => {
     const result = await prepareModelContext({
-      messages: [message("m0", `first request: ${"alpha beta ".repeat(400)}end`, { role: "user" }), ...longHistory(119, 1)],
+      messages: [message("m0", `first request: ${"alpha beta ".repeat(400)}end`), message("m1", "Done.", { role: "bot" })],
       contextWindow: 2_048,
       taskRecordText: "Goal: finish the release",
     });
@@ -1149,7 +1312,7 @@ describe("provider-neutral context compaction", () => {
     expect(result.status).toBe("ready");
     if (result.status !== "ready") return;
     const requests = result.compaction!.summary.split("[User requests in this segment]\n")[1]!;
-    expect(requests).toMatch(/^first request: (alpha beta )*alpha( beta)?\n\[shortened for model context; full transcript remains available\]/);
+    expect(requests).toMatch(/^\[shortened for model context; full transcript remains available\]\n(beta )?(alpha beta )+end/);
   });
 
   it("keeps an oversized previous summary's first lines in a fallback, cut at a line end", async () => {
@@ -1253,7 +1416,7 @@ describe("provider-neutral context compaction", () => {
     if (result.status !== "ready") return;
     expect(result.compaction?.summary).toContain("fact 1:");
     expect(result.compaction?.summary).toContain("fact 100:");
-    expect(result.compaction?.summary).toContain("work item 12");
+    expect(result.compaction?.summary).toContain("work item 118:");
     expect(result.estimatedTokens).toBeLessThanOrEqual(result.budgetTokens);
   });
 
@@ -1340,7 +1503,7 @@ describe("provider-neutral context compaction", () => {
     expect(result.compaction?.summary).toContain("Model summary unavailable");
     expect(result.compaction?.summary).toContain("reports/green.json");
     expect(result.compaction?.summary).toContain("dist/orbit.exe");
-    expect(result.compaction?.summary).toContain("work item 0");
+    expect(result.compaction?.summary).toContain("work item 114:");
     expect(result.transcript.at(-1)?.text).toContain("work item 119");
   });
 
@@ -1667,6 +1830,22 @@ describe("provider-neutral context compaction", () => {
     const all = paneNotesForTurn(path, new Set(), undefined, true, true, 200_000);
     expect(all.notes).toHaveLength(4);
     expect(all.notes.join("\n")).not.toContain("waiting, next turn");
+  });
+
+  it("reads each mail id a bounded number of times while finding undelivered replies", () => {
+    let reads = 0;
+    const replies = Array.from({ length: 512 }, (_, i): Message => ({
+      ...message(`r${i}`, "The answer", { role: "bot", kind: "note" }),
+      get id() { reads++; return `r${i}`; },
+      comm: {
+        groupId: "dm", withBotId: "p", withName: "Mae", withColor: "blue", peer: "reply",
+        taskId: `task-${i}`, mailKey: `task-${i}:reply:t`, state: "done",
+        read: { state: "read", via: "fold", turnId: "turn", at: 1_000, upto: i === 20 ? 3 : 10 },
+      },
+    }));
+    const plan = planCompaction({ messages: [...replies, ...longHistory(160)], contextWindow: 128_000 });
+    expect(plan.needed && plan.deferredMail).toEqual([{ id: "r20", upto: 3 }]);
+    expect(reads).toBeLessThan(20 * replies.length);
   });
 
   it("leaves a held mail reply out of the waiting count, since mail delivers it", () => {
@@ -2310,9 +2489,10 @@ describe("question cards in replay", () => {
     const result = await prepareModelContext({
       messages: [
         message("m0", "prepare the release"),
-        card("m1", { subtitle: "Staging or production?", options: ["Staging", "Production"], askUser: true, answered: "Staging" }),
-        message("m2", "Staging"),
-        ...Array.from({ length: 300 }, (_, index) => [
+        ...Array.from({ length: 300 }, (_, index) => index === 250 ? [
+          card("m1", { subtitle: "Staging or production?", options: ["Staging", "Production"], askUser: true, answered: "Staging" }),
+          message("m2", "Staging"),
+        ] : [
           card(`q${index}`, { subtitle: `Check ${index}?`, options: ["Yes", "No"], askUser: true }),
           message(`u${index}`, "please inspect"),
           message(`a${index}`, "done", { role: "bot" }),
@@ -2653,7 +2833,7 @@ describe("summary repair", () => {
       expect(summary.startsWith(`${NOTICE}\n[Summary part, up to `)).toBe(true);
       expect(summary).toMatch(/\]\ngood summary G\n\n\[Summary part, [^\]\n]+\]\n\[Durable task record\]\n/);
       expect(summary).not.toContain("fallback digest");
-      expect(summary).toContain("work item 6:");
+      expect(summary).toContain("work item 102:");
     } finally {
       warning.mockRestore();
     }
@@ -2993,9 +3173,54 @@ describe("summary grace context", () => {
     });
     if (result.status !== "ready") throw new Error(result.status);
     expect(result.transcript.map(({ text }) => text)).not.toContain("Cancel the send.");
+    expect(result.transcript[0]?.text).toContain("left out 2 earlier messages");
+    expect(result.transcript[0]?.text).not.toContain("everything after it follows verbatim");
+    expect(estimateContextTokens(result.transcript)).toBeLessThanOrEqual(result.budgetTokens);
     expect(result.untrimmed).toHaveLength(5);
     expect(result.untrimmed?.[0]?.text).toContain("Still to do: send the blue draft.");
     expect(result.untrimmed?.[1]?.text).toBe("Cancel the send.");
+  });
+
+  it.each([[0, "short"], [1_500, "short"], [2_500, "short"], [1_500, "note"], [1_500, "long"]] as const)("keeps the correction after %i Korean characters before a %s reply", async (size, reply) => {
+    const messages = [
+      message("old", "Use teal."),
+      compactionMessage("previous", "old", {
+        v: 1, summary: "푸른 하늘".repeat(480) + "\nUse teal.", coveredThroughId: "old", firstKeptId: null,
+        contextWindow: 128_000, estimatedTokensBefore: 1_000, sourceMessageCount: 1,
+      }),
+      message("new", "길".repeat(size) + "Correction, switch to amber."),
+      message("reply", reply === "long" ? "네".repeat(3_000) : "Okay.", { role: "bot" }),
+      ...(reply === "note" ? [message("report", "Worker progress.", { role: "bot", kind: "note" })] : []),
+    ];
+    const result = await prepareModelContext({ messages, contextWindow: 4_096, taskRecordText: "", preserveSummary: true });
+    if (result.status !== "ready") throw new Error(result.status);
+    expect(result.transcript.find((row) => row.id === "new")?.text.endsWith("Correction, switch to amber.")).toBe(true);
+    if (size <= 1_500) expect(result.transcript[1]?.text).toBe(messages[2]!.text);
+    expect(result.transcript[0]!.text).not.toContain("left out");
+    expect(estimateContextTokens(result.transcript)).toBeLessThanOrEqual(result.budgetTokens);
+  });
+
+  it.each([8_192, 128_000])("counts only messages missing from the replay under a %i token window", async (contextWindow) => {
+    const messages = [
+      message("old", "Kickoff notes."),
+      compactionMessage("previous", "old", {
+        v: 1, summary: "Approved for review.", coveredThroughId: "old", firstKeptId: null,
+        contextWindow: 128_000, estimatedTokensBefore: 1_000, sourceMessageCount: 1,
+      }),
+      ...longHistory(140),
+    ];
+    const input = { messages, contextWindow, taskRecordText: "", preserveSummary: true };
+    const plan = planCompaction(input);
+    if (!plan.needed) throw new Error("expected a plan");
+    const result = await prepareModelContext({ ...input, plan });
+    if (result.status !== "ready") throw new Error(result.status);
+    const missing = plan.transcript.length - result.transcript.length;
+    const summary = result.transcript[0]!.text;
+    expect(summary.includes("everything after it follows verbatim")).toBe(!missing);
+    expect(summary.match(/left out \d+ earlier messages/g) ?? []).toEqual(missing ? [`left out ${missing} earlier messages`] : []);
+    if (missing) expect(summary).toContain("still saved in this chat");
+    expect(result.estimatedTokens).toBeLessThanOrEqual(result.budgetTokens);
+    expect(result.transcript.at(-1)?.text).toContain("work item 139");
   });
 
   it("prepares from the plan a send hands in, the same as planning again", async () => {

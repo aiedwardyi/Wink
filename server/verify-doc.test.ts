@@ -153,6 +153,31 @@ it("hands findings to the bot's fix turn, then rechecks the fixed file on the sa
   expect(fix).toHaveBeenCalledOnce();
 });
 
+it("ignores findings returned after Stop aborted the check", async () => {
+  let reply!: (text: string) => void;
+  generate.mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+  doc.schedule(start(["script.md"]));
+  await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce());
+  doc.stop("thread");
+  expect(generate.mock.calls[0]![1]?.signal?.aborted).toBe(true);
+  reply(slip(["회의에서", "회의에서는"]));
+  await vi.waitFor(() => expect(tries().length).toBeGreaterThan(0));
+  expect(tries().at(-1)?.status).toBe("cancelled");
+  expect(cards()).toHaveLength(0);
+  expect(fix).not.toHaveBeenCalled();
+});
+
+it("withdraws a document fix waiting for the stopped reply", async () => {
+  await write({ 49: "계약서는 다음 주에 보내 드리면 되요." });
+  generate.mockResolvedValueOnce(slip(["되요", "돼요"]));
+  doc.schedule(start(["script.md"]));
+  await vi.waitFor(() => expect(fix).toHaveBeenCalledOnce());
+  const ready = fix.mock.calls[0]![4];
+  expect(await ready()).toBe(true);
+  doc.stop("thread");
+  expect(await ready()).toBe(false);
+});
+
 it("shows no card while a check runs, nor while its fix is rechecked", async () => {
   await write({ 49: "계약서는 다음 주에 보내 드리면 되요." });
   let reply!: (text: string) => void;
@@ -225,12 +250,23 @@ it("saves a recheck that could not read every part as no reading, never as fixed
   expect(second).toMatchObject({ episode: first.episode, try: 2, got: null, fixed: false, status: "completed" });
 });
 
+it("names the pages of a part that failed, and counts it as gone through", async () => {
+  await writeFile(join(root, "script.md"), Array.from({ length: 900 }, (_, i) => `${i + 1}번째 문단입니다. 오늘 회의에서 정한 내용을 차례로 적어 둡니다.`).join("\n"));
+  generate.mockRejectedValueOnce(new Error("offline"));
+  doc.schedule(start(["script.md"]));
+  await done();
+  expect(messages.at(-1)!.text).toBe("Live Verify checked script.md, but not all of it. Not checked: pages 1-7.");
+  expect(cards().at(-1)).toMatchObject({ notChecked: ["1-7"], doc: { chunks: [4, 4] } });
+});
+
 it("saves a check of a document cut at the cap as no reading, never as fixed", async () => {
   const huge = Array.from({ length: 9_000 }, (_, i) => `${i + 1}번째 문단입니다. 오늘 회의에서 정한 내용을 차례로 적어 둡니다.`);
   await writeFile(join(root, "script.md"), huge.join("\n"));
   doc.schedule(start(["script.md"]));
   await vi.waitFor(() => expect(tries()).toHaveLength(1), { timeout: 5_000 });
-  expect(cards().at(-1)?.doc?.cut).toBeGreaterThan(0);
+  const cut = cards().at(-1)!.doc!.cut!;
+  expect(cut).toBeGreaterThan(0);
+  expect(messages.at(-1)!.text).toBe(`Live Verify checked script.md, but not all of it. Not checked: the last ${cut.toLocaleString("en")} characters, over the size limit.`);
   expect(tries()[0]).toMatchObject({ try: 1, got: null, fixed: false, status: "completed" });
 });
 
@@ -659,6 +695,7 @@ it("shows names and dates as not checked when the comparison reply is not JSON, 
   doc.schedule(start(["script.md"]));
   await done();
   expect(cards()[0]!.doc!.uncompared).toBe(true);
+  expect(messages[0]!.text).toBe("Live Verify checked script.md, but not all of it. Not checked: names and dates.");
   doc.schedule(start(["script.md"]));
   await vi.waitFor(() => expect(cards()).toHaveLength(2));
 });

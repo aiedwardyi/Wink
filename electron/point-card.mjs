@@ -1,7 +1,6 @@
-import { app, BrowserWindow, nativeImage, screen, session, shell } from "electron";
+import { app, BrowserWindow, nativeImage, screen, session } from "electron";
 import { readFileSync } from "node:fs";
 import { extname, join } from "node:path";
-import { safeExternalUrl } from "./external-open.mjs";
 import { cardBounds, cardRoom } from "./point-bounds.mjs";
 
 function faceFile(face) {
@@ -38,7 +37,7 @@ function cardSession(origin) {
   return local;
 }
 
-export function createPointCard({ page, labels, submit, open, close, failed, front }) {
+export function createPointCard({ page, labels, submit, close, failed, front, returned }) {
   const url = new URL("/point.html", page.getURL());
   if (url.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(url.hostname)) throw new Error("Local window required");
   const face = faceFile(labels.face);
@@ -58,11 +57,7 @@ export function createPointCard({ page, labels, submit, open, close, failed, fro
   win.removeMenu();
   view.on("will-navigate", event => event.preventDefault());
   view.on("will-redirect", event => event.preventDefault());
-  view.setWindowOpenHandler(({ url }) => {
-    const link = safeExternalUrl(url);
-    if (link) void shell.openExternal(link);
-    return { action: "deny" };
-  });
+  view.setWindowOpenHandler(() => ({ action: "deny" }));
   view.on("render-process-gone", close);
   const ipc = view.ipc;
   const listeners = new Map();
@@ -72,7 +67,6 @@ export function createPointCard({ page, labels, submit, open, close, failed, fro
   let focused = false;
   let placement;
   let box;
-  let asked = false;
   const queue = [];
   const gained = () => {
     if (shown) focused = true;
@@ -80,7 +74,7 @@ export function createPointCard({ page, labels, submit, open, close, failed, fro
   const lost = () => {
     if (!focused) return;
     focused = false;
-    if (!showing) close();
+    if (!showing && !returned) close();
   };
   // Only close after the window owns focus so a focus handoff on open cannot dismiss it.
   win.on("focus", gained);
@@ -91,7 +85,6 @@ export function createPointCard({ page, labels, submit, open, close, failed, fro
     win.off("blur", lost);
     // The session can keep the last window's IPC emitter after its renderer exits.
     for (const [channel, handler] of listeners) ipc.off(channel, handler);
-    ipc.removeHandler("point:grow");
   }
   win.once("closed", () => {
     mute();
@@ -154,19 +147,6 @@ export function createPointCard({ page, labels, submit, open, close, failed, fro
     view.send("point:shift", placement.shift);
     cut();
   });
-  ipc.handle("point:grow", (event, height) => {
-    if (event.senderFrame !== view.mainFrame || event.senderFrame.url !== url.href || !box || !Number.isFinite(height)) return box?.height;
-    const next = Math.max(box.height, Math.min(height, win.getContentSize()[1] - 36));
-    if (next !== box.height) {
-      box = { ...box, height: next };
-      cut();
-    }
-    return next;
-  });
-  // The question box has no top bar and keeps the menu of Alt + Space.
-  win.on("system-context-menu", event => {
-    if (asked) event.preventDefault();
-  });
   listen("point:size", size => {
     if (!placement || ![size.width, size.height].every(Number.isFinite)) return;
     box = size;
@@ -183,14 +163,7 @@ export function createPointCard({ page, labels, submit, open, close, failed, fro
       }
     }
   });
-  listen("point:submit", text => {
-    asked = true;
-    submit(text);
-  });
-  listen("point:open", () => {
-    focused = false;
-    open();
-  });
+  listen("point:submit", submit);
   listen("point:close", () => {
     focused = false;
     close();
@@ -209,16 +182,16 @@ export function createPointCard({ page, labels, submit, open, close, failed, fro
       const { bounds, above, right } = cardBounds(row, pointer);
       // The box keeps its place above the spot, its shadow needs this much more window below.
       if (row.marked && above) bounds.y += 12;
-      placement = { above, right, x: pointer.x - bounds.x, height: bounds.height };
+      placement = { above, right, x: pointer.x - bounds.x };
       fit(bounds);
       place();
     },
-    destroy() {
+    destroy(quick = false) {
       if (win.isDestroyed()) return;
       mute();
       const end = () => { if (!win.isDestroyed()) win.destroy(); };
       // Nobody would see the motion, and a dead page would never report its end.
-      if (!win.isVisible() || view.isCrashed()) return end();
+      if (quick || !win.isVisible() || view.isCrashed()) return end();
       cover(true);
       view.once("render-process-gone", end);
       listen("point:left", end);

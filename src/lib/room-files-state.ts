@@ -10,9 +10,22 @@ export function useRoomFilesState(base: string) {
     setState({ deleted: [], error: null });
     if (preview || !base.startsWith("/api/rooms/")) return;
     let alive = true;
-    const refresh = () => request(`${base}/files-state`).then((next) => {
-      if (alive) setState(next);
-    }, () => {});
+    let deleted: string[] = [];
+    let sent = 0;
+    let applied = 0;
+    const refresh = () => {
+      const id = ++sent;
+      const prior = deleted;
+      return request(`${base}/files-state?seen=${prior.length}`).then((next: { deleted: string[]; count?: number; error: string | null }) => {
+        if (!alive || id < applied) return;
+        applied = id;
+        // Older hosts always send the full list. A restarted room can have fewer deletions.
+        const current = next.count === undefined || next.count < prior.length ? next.deleted
+          : next.deleted.length ? prior.concat(next.deleted) : prior;
+        deleted = current;
+        setState(state => state.deleted === current && state.error === next.error ? state : { deleted: current, error: next.error });
+      }, () => {});
+    };
     void refresh();
     const timer = window.setInterval(() => void refresh(), 3_000);
     return () => { alive = false; window.clearInterval(timer); };

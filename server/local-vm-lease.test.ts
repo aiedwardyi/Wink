@@ -1,8 +1,20 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { LocalVmLease, LocalVmLeasePool } from "./local-vm-lease.ts";
 
 describe("LocalVmLease", () => {
+  it("keeps the active owner when the PC clock changes", () => {
+    const lease = new LocalVmLease(60_000);
+    const busy = () => true;
+    lease.claim("thread-a", "bot-a", busy);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3_600_000);
+    try {
+      expect(lease.current(busy)?.botId).toBe("bot-a");
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("serializes different threads while letting the owner renew", () => {
     const lease = new LocalVmLease(100);
     const busy = () => true;

@@ -105,16 +105,16 @@ it("going back from the terminal skips a tab closed meanwhile for another tab, e
   expect(open).toEqual([null, null, null, null, "t6"]);
 });
 
-it("a joined group's pane with nothing chosen opens on Activity, also once its last tab is closed", async () => {
+it("a joined group opens on Activity like its host, then offers the tools when its last tab closes", async () => {
   const joined = "joined:r1";
   let working: string | null = null;
   const Working = () => { working = useWorkersThread(); return null; };
   await act(async () => root.render(createElement("div", null, createElement(Working), createElement(Probe, { thread: joined, messages: [] }))));
-  await act(async () => togglePane(joined));
+  await act(async () => togglePane(joined, undefined, "activity"));
   expect([working, open[4]]).toEqual([joined, null]);
   await act(async () => closeShow());
   await act(async () => { showMedia(joined); closeTab(joined, "media", null); });
-  expect([working, open[4]]).toEqual([joined, null]);
+  expect([working, open[4]]).toEqual([null, joined]);
   await act(async () => { closeShow(); togglePane("t9"); });
   expect([working, open[4]]).toEqual([null, "t9"]);
 });

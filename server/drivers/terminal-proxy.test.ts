@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi, type Mock } from "vitest";
 import { DATA_DIR } from "../config.ts";
-import { PLAYBOOK_HOLD, createPlaybookGate } from "../harness-playbook.ts";
+import { PLAYBOOK_HOLD, createPlaybookGate, harnessPlaybookBody } from "../harness-playbook.ts";
 import { spawnTestNode as spawn } from "../testing/harness-auth.ts";
 import { STATIC_GROK_MODELS } from "./acp/grok.ts";
 import { STATIC_CLAUDE_MODELS } from "./claude.ts";
@@ -15,6 +15,7 @@ import { TOOLS, WORKER_LAUNCH_TEXT, WORKER_GEMINI_EFFORTS, WORKER_GEMINI_FAMILIE
 import { RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
 import { claudeState } from "../../electron/terminal-line.mjs";
 import { createTerminalScreen } from "../../electron/terminal-screen.mjs";
+import { CARD_NEXT } from "../../electron/worker-selector.mjs";
 
 const CONFIG = { host: "http://127.0.0.1:1", token: "grant", botId: "bot-1" };
 const BUSY = "● Working on it\n✽ Undulating… (3s · ↓ 75 tokens · thought for 2s)\n────────────────────\n❯\n────────────────────";
@@ -40,10 +41,10 @@ function scripted(...reads: object[]): FetchMock {
 const posted = (fetchImpl: FetchMock) => fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST").map(([, init]) => JSON.parse(String(init?.body)).text);
 const methods = (fetchImpl: FetchMock) => fetchImpl.mock.calls.map(([, init]) => init?.method ?? "GET");
 
-async function send(fetchImpl: typeof fetch, args: Parameters<typeof callTool>[3]) {
+async function send(fetchImpl: typeof fetch, args: Parameters<typeof callTool>[3], config: Parameters<typeof callTool>[2] = CONFIG) {
   vi.useFakeTimers({ toFake: ["setTimeout"] });
   try {
-    const result = callTool("terminal_send", fetchImpl, CONFIG, args);
+    const result = callTool("terminal_send", fetchImpl, config, args);
     await vi.runAllTimersAsync();
     return await result;
   } finally {
@@ -52,6 +53,53 @@ async function send(fetchImpl: typeof fetch, args: Parameters<typeof callTool>[3
 }
 
 describe("terminal proxy", () => {
+  it("keeps the screen and repeats the pane list only on change or request", async () => {
+    const pane = { sessionId: "worker-1", generation: 1, label: "ship", host: "Home", context: { tokens: 42_000, left: 80 } };
+    const snapshot = { ...pane, screenText: "built", recentText: "started", panes: [pane] };
+    const moved = { ...snapshot, panes: [{ ...pane, host: "Work" }] };
+    const config = { ...CONFIG, history: {} };
+    const fetcher = scripted(snapshot, { ...snapshot, screenText: "done" }, snapshot, moved, moved, { state: "no-terminal" }, moved);
+    const read = async (args: object = {}) => (await callTool("terminal_read", fetcher, config, { sessionId: "worker-1", ...args })).content[0].text;
+    expect(await read()).toContain("Panes:");
+    const second = await read();
+    expect(second).not.toContain("Panes:");
+    expect(second).toContain("Current screen:\ndone\n\nRecent scrollback:\nstarted");
+    expect(second).toContain("Execution PC: Home");
+    expect(await read({ panes: true })).toContain("Panes:");
+    expect(await read()).toContain("PC Work");
+    expect(await read()).not.toContain("Panes:");
+    expect(await read()).toContain("no active");
+    expect(await read()).toContain("Panes:");
+    expect((await callTool("terminal_read", fetcher, { ...CONFIG, history: {} })).content[0].text).toContain("Panes:");
+  });
+
+  it("names a reported finish once even while the shell stays open", async () => {
+    const pane = { sessionId: "worker-1", generation: 1, label: "ship", exited: false };
+    const running = { ...pane, panes: [pane] };
+    const done = { ...pane, panes: [{ ...pane, finished: true }] };
+    const fetcher = scripted(running, done, done, running);
+    const config = { ...CONFIG, history: {} };
+    const read = async () => (await callTool("terminal_read", fetcher, config, { sessionId: pane.sessionId })).content[0].text;
+    expect(await read()).not.toContain("finished");
+    expect(await read()).toContain("finished (see report)");
+    expect(await read()).not.toContain("finished");
+    expect(await read()).toContain("Panes:");
+  });
+
+  it("only folds an identical job list within the same turn and never a direct lookup", async () => {
+    const config = { harness: "http://fixture", commsToken: "test", history: {} };
+    const jobs = { turnId: "first", helpers: [{ id: "a-long-job-id", state: "working", pc: "Home", at: 123456789, botId: "helper" }] };
+    const done = { ...jobs, helpers: [{ ...jobs.helpers[0], state: "done" }] };
+    const responses = [jobs, jobs, jobs, done, { ...done, turnId: "next" }, { helpers: done.helpers }, { helpers: done.helpers }];
+    const fetcher = vi.fn(async () => Response.json(responses.shift()));
+    const read = async (jobId?: string) => (await callTool("terminal_read", fetcher, config, { groupJobs: true, jobId })).content[0].text;
+    expect(await read()).toBe(JSON.stringify(jobs.helpers));
+    expect(await read()).toContain("unchanged");
+    expect(await read("a-long-job-id")).toBe(JSON.stringify(jobs.helpers));
+    for (let i = 0; i < 4; i++) expect(await read()).toBe(JSON.stringify(done.helpers));
+    expect(fetcher).toHaveBeenCalledTimes(7);
+  });
+
   it("shows each worker pane's account name in terminal_read Panes", async () => {
     const panes = [
       { sessionId: "main", generation: 1, label: null, main: true },
@@ -69,6 +117,14 @@ describe("terminal proxy", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     const before = terminalSnapshotText({ sessionId: "main", generation: 1, panes });
     expect(Buffer.byteLength(result.content[0].text) - Buffer.byteLength(before)).toBe(Buffer.byteLength(" · on Claude 2") + Buffer.byteLength(" · on 검토"));
+  });
+
+  it("shows working panes to a guest reply without the owner's account or usage", async () => {
+    const config = { ...CONFIG, role: "guest" as const, nameOf: () => "Studio", harness: "http://127.0.0.1:2", commsToken: "comms" };
+    const panes = [{ sessionId: "one", generation: 1, label: "builder", account: { id: "claude.fixture", generation: 3 }, context: { tokens: 120_000, left: 60 } }];
+    const result = await callTool("terminal_read", scripted({ sessionId: "main", generation: 1, panes }), config);
+    expect(result.content[0].text).toContain("builder: sessionId one");
+    expect(result.content[0].text).not.toMatch(/Studio|120k/);
   });
 
   it("leaves rows without an account unchanged", async () => {
@@ -92,7 +148,7 @@ describe("terminal proxy", () => {
   it("exposes a read-only read tool and destructive send, spawn and close tools, all bot-scoped", () => {
     expect(TOOLS.map((tool) => tool.name)).toEqual(["terminal_read", "terminal_send", "terminal_spawn", "terminal_close", "terminal_playbook"]);
     expect(TOOLS[0]).toMatchObject({ annotations: { readOnlyHint: true, destructiveHint: false } });
-    expect(Object.keys(TOOLS[0].inputSchema.properties)).toEqual(["sessionId", "waitFor", "groupJobs", "jobId", "timeoutMs"]);
+    expect(Object.keys(TOOLS[0].inputSchema.properties)).toEqual(["sessionId", "panes", "waitFor", "groupJobs", "jobId", "timeoutMs"]);
     expect(TOOLS[1]).toMatchObject({ annotations: { readOnlyHint: false, destructiveHint: true }, inputSchema: { required: ["sessionId", "generation"] } });
     expect(Object.keys(TOOLS[1].inputSchema.properties)).not.toContain("botId");
     expect(TOOLS[1].description).toContain("End with a newline to submit the line.");
@@ -121,7 +177,10 @@ describe("terminal proxy", () => {
   });
 
   it("carries the worker spawn recipe in the tool descriptions", () => {
-    expect(WORKER_LAUNCH_TEXT).toContain(`claude --model <model-id> --effort <effort> --dangerously-skip-permissions ${workerReportText(process.platform).claude}'Read <card path> and do it.'`);
+    expect(WORKER_LAUNCH_TEXT).toContain(`claude --model <model-id> --effort <effort> --dangerously-skip-permissions ${workerReportText(process.platform).claude}'<prompt>'`);
+    expect(WORKER_LAUNCH_TEXT).toContain(CARD_NEXT);
+    expect(WORKER_LAUNCH_TEXT).toMatch(/its worktree and its pane, before you read files or write the card.*in the same step as the last write terminal_send `Read <card path> and do it\.`/s);
+    expect(WORKER_LAUNCH_TEXT).toMatch(/needs the user's yes or choice first: ask, and open no pane/);
     expect(WORKER_LAUNCH_TEXT).toContain(`${workerReportText(process.platform).env}${workerReportText(process.platform).notify}'<prompt>'`);
     expect(WORKER_LAUNCH_TEXT).not.toContain("--dangerously-bypass-approvals-and-sandbox");
     expect(WORKER_LAUNCH_TEXT).toContain(workerReportText(process.platform).spawn);
@@ -442,6 +501,14 @@ describe("terminal proxy", () => {
     }
   });
 
+  it("keeps usage out of an opened pane in a guest reply", async () => {
+    const config = { ...CONFIG, role: "guest" as const, harness: "http://127.0.0.1:2", commsToken: "comms" };
+    const answered = vi.fn(async () => new Response(JSON.stringify({ sessionId: "p1", generation: 1, line: "Weekly usage left 63%" })));
+    const result = await callTool("terminal_spawn", answered, config, { label: "worker", command: "codex" });
+    expect(result.content[0].text).toContain('Opened pane "worker"');
+    expect(result.content[0].text).not.toContain("63%");
+  });
+
   it("adds the usage line to an opened pane, and opens without one when the harness has no answer", async () => {
     const line = "Codex usage left: 5h 62% (resets 13:40), weekly 87%.";
     const opened = 'Opened pane "worker": sessionId p1 (generation 1). Use terminal_read and terminal_send with this sessionId.';
@@ -460,6 +527,14 @@ describe("terminal proxy", () => {
     });
     const result = await callTool("terminal_spawn", harnessDown, config, { label: "worker", command: "codex" });
     expect(result).toEqual({ content: [{ type: "text", text: opened }] });
+  });
+
+  it("says a worker may go to another PC and that pc_load names which, once in the playbook's answer", async () => {
+    expect(TOOLS[2].description.split("\n")[0]).toContain("Set host to one pc_load names to run Claude or Codex on that PC.");
+    expect(TOOLS[2].inputSchema.properties).toHaveProperty("host.description", expect.stringContaining("by the host name pc_load shows"));
+    const answer = await callTool("terminal_playbook", async () => Response.json({ text: harnessPlaybookBody() }), { ...CONFIG, harness: "http://127.0.0.1:2", commsToken: "comms" }, {});
+    expect(answer.content[0].text?.match(/[^.]*pc_load[^.]*\./g)).toEqual([expect.stringContaining("in owner chats")]);
+    expect(answer.content[0].text).toContain("You may start Claude and Codex workers on any PC it gives a host");
   });
 
   it("keeps the launch recipes out of the spawn description and points at the playbook", () => {
@@ -568,6 +643,56 @@ describe("terminal proxy", () => {
 
     expect(await typed("p1", "claude --model claude-opus-5-5 --effort max 'Read C:/c/X.md and do it.'\n")).toBe(PLAYBOOK_HOLD);
     expect(usage).toEqual([expect.objectContaining({ command: "claude --model claude-opus-5-5 --effort max 'Read C:/c/X.md and do it.'\n", cwd: "D:/wt/p1" })]);
+  });
+
+  it.each(["Write-Output 'Read C:/c/X.md and do it.'", "Explain 'Read C:/c/X.md and do it.'", "Quote 'Read C:/c/X.md and do it.'"])("passes a harmless line straight to its pane: %s", async (text) => {
+    const fetchImpl: FetchMock = vi.fn(async (url: string | URL | Request) => Response.json(String(url).endsWith("/spawn-usage")
+      ? { hold: PLAYBOOK_HOLD } : { sessionId: "s1", generation: 2, screenText: text.startsWith("Write") ? "PS C:>" : IDLE }));
+    const result = await send(fetchImpl, { text: text + "\n", sessionId: "s1", generation: 2 }, { ...CONFIG, harness: "http://fixture", commsToken: "comms" });
+    expect(result.content[0].text).not.toContain(PLAYBOOK_HOLD);
+    expect(fetchImpl.mock.calls.some(([url]) => String(url).endsWith("/spawn-usage"))).toBe(false);
+    expect(posted(fetchImpl)).toContain(text);
+  });
+
+  it("types a card line into a helper's pane only past the launch check", async () => {
+    const card = "# X\n## Purpose\nFix the header.\n";
+    const gate = createPlaybookGate("## Cards", (path) => path === "C:/c/X.md" ? card : undefined, undefined, () => false);
+    const panes = [{ sessionId: "main", generation: 1, label: null, main: true }, { sessionId: "w1", generation: 1, label: "X" }];
+    const checks: unknown[] = [];
+    const typed: string[] = [];
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const path = String(url);
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      let note;
+      if (path.endsWith("/terminal/send") && body.sessionId === "w1" && !typed.length) {
+        checks.push(body.text);
+        const result = await gate.check(CONFIG.botId, body.text, "D:/wt/x", true);
+        if (result.hold) return Response.json(result);
+        note = result.note;
+      }
+      if (path.endsWith("/terminal/send")) typed.push(body.text);
+      const sessionId = init?.method === "POST" ? body.sessionId : new URL(path).searchParams.get("sessionId");
+      return Response.json({ sessionId, generation: 1, panes, screenText: IDLE, cwd: "D:/wt/x", note });
+    });
+    const send = async (sessionId: string, text: string) => {
+      vi.useFakeTimers({ toFake: ["setTimeout"] });
+      try {
+        const result = callTool("terminal_send", fetchImpl, { ...CONFIG, harness: "http://fixture", commsToken: "comms" }, { text, sessionId, generation: 1 });
+        await vi.runAllTimersAsync();
+        return (await result).content[0].text;
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+    const line = "Read C:/c/X.md and do it.\n";
+    expect(await send("w1", line)).toBe(PLAYBOOK_HOLD);
+    expect(typed).toEqual([]);
+    gate.read(CONFIG.botId);
+    expect(await send("w1", line)).toMatch(/Terminal session: w1[^]*Note: C:\/c\/X\.md has no prior-work search/);
+    expect(typed.join("")).toContain(line.trim());
+    expect(checks).toEqual([line.trim(), line.trim()]);
+    for (const [pane, text] of [["w1", "the footer too\n"], ["main", line]]) await send(pane, text);
+    expect(checks).toHaveLength(2);
   });
 
   it("publishes the same card rules the launch check reports as a note while opening the pane", async () => {
@@ -825,11 +950,15 @@ describe("terminal proxy", () => {
     expect((await sendTo(worker, { text: "echo ok\n", sessionId: "p1", generation: 2 })).isError).toBeUndefined();
     await vi.waitFor(() => expect(notes(worker)).toHaveLength(1));
     const [, init] = notes(worker)[0]!;
-    expect(JSON.parse(String(init?.body))).toEqual({ fromBotId: "bot-1", sessionId: "p1", resumed: true, submittedAgo: expect.any(Number) });
+    expect(JSON.parse(String(init?.body))).toEqual({ fromBotId: "bot-1", sessionId: "p1", resumed: true, submittedAt: expect.any(Number) });
 
     const typed = scripted(snap("p1", false));
     expect((await sendTo(typed, { text: "echo ok", sessionId: "p1", generation: 2 })).isError).toBeUndefined();
     expect(notes(typed)).toHaveLength(0);
+
+    const undrawn = scripted({ ...snap("p1", false), undrawn: true });
+    await sendTo(undrawn, { text: "echo ok\n", sessionId: "p1", generation: 2 });
+    expect(notes(undrawn)).toHaveLength(0);
 
     const keyed = scripted(snap("p1", false));
     expect((await sendTo(keyed, { key: "enter", sessionId: "p1", generation: 2 })).isError).toBeUndefined();
@@ -937,12 +1066,16 @@ describe("terminal proxy", () => {
     expect(result.content[0].text).toContain("❯ go");
   });
 
-  it.each([true, false])("says that nobody knows yet whether the line went in only when the pane says so: %s", async (undrawn) => {
+  it.each([
+    [true, "Enter was pressed"],
+    ["typed", "Typed without Enter"],
+    [false, ""],
+  ])("says that nobody knows yet whether the line went in only when the pane says so: %s", async (undrawn, pressed) => {
     const answer = { sessionId: "s1", generation: 2, screenText: "❯ go", undrawn };
     const fetchImpl: FetchMock = vi.fn(async () => Response.json(answer));
     const said = (await send(fetchImpl, { text: "go\n", sessionId: "s1", generation: 2 })).content[0].text;
     const plain = terminalSnapshotText({ ...answer, undrawn: false }, undefined, true);
-    expect(said).toBe(undrawn ? plain.replace("\n\nCurrent screen:", "\nEnter was pressed, the screen does not show yet that the program took the line: look before you send it again.\n\nCurrent screen:") : plain);
+    expect(said).toBe(undrawn ? plain.replace("\n\nCurrent screen:", `\n${pressed}, the screen does not show yet that the program took the line: look before you send it again.\n\nCurrent screen:`) : plain);
   });
 
   it("says that a text may have gone in when no answer comes", async () => {

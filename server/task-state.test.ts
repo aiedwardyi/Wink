@@ -135,6 +135,22 @@ describe("task resume packets", () => {
     expect(saved.evidence.length).toBeLessThanOrEqual(30);
   });
 
+  it("keeps the correction at the end of a long instruction in the saved task and its anchors", () => {
+    const seeded = seedTaskResumePacket({
+      botId: "bot-1", threadId: "thread-1", messageId: "message-1", now: 100, turnsAtWrite: 0,
+      text: "Use teal. " + "한글🌙".repeat(200) + "Use amber instead.",
+    });
+    const saved = writeTaskResumePacket(seeded, { dir });
+    for (const field of [saved.goal, saved.plan[0]!.step, saved.nextAction]) {
+      expect(field.startsWith("Use teal.")).toBe(true);
+      expect(field.endsWith("Use amber instead.")).toBe(true);
+      expect(Buffer.from(field).toString()).toBe(field);
+    }
+    expect(saved.instructionGoal).toBe(saved.goal);
+    expect(saved.instructionAction).toBe(saved.nextAction);
+    expect(saved.instructionStep).toBe(saved.plan[0]!.step);
+  });
+
   it("keeps bot milestones across more than 30 settled turns", () => {
     let current = seedTaskResumePacket({
       botId: "bot-1",

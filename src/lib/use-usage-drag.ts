@@ -115,7 +115,8 @@ export function useUsageDrag(engines: { base: string; accounts: { id: string }[]
       active.current = null;
       focus(drag);
     };
-    if (reducedMotion() || !drag.node.animate) { finish(); return; }
+    // a hidden page draws no frames, so the motion would never finish
+    if (reducedMotion() || document.hidden || !drag.node.animate) { finish(); return; }
     drag.node.style.removeProperty("translate");
     const animation = drag.node.animate([
       { translate: `0 ${soften(drag.dy, drag.travel)}px`, scale: String(LIFT_SCALE), boxShadow: getComputedStyle(drag.node).boxShadow, backgroundColor: getComputedStyle(drag.node).backgroundColor },
@@ -135,7 +136,7 @@ export function useUsageDrag(engines: { base: string; accounts: { id: string }[]
       const node = lift(pressed);
       if (node && active.current) active.current.y = touchY.current;
       return node;
-    }, over, drop, cancel,
+    }, over, drop, cancel, leave: drop,
   });
   const touchY = useRef(0);
   const ref = useCallback((node: HTMLElement | null) => { list.current = node; touchRef(node); }, [touchRef]);
@@ -167,6 +168,9 @@ export function useUsageDrag(engines: { base: string; accounts: { id: string }[]
       frame = requestAnimationFrame(edge);
     };
     const move = (next: globalThis.PointerEvent) => {
+      if (next.pointerId !== event.pointerId) return;
+      // let go where the page could not see it
+      if (!(next.buttons & 1)) { end(); return; }
       pointerY = next.clientY;
       if (!node) {
         if (Math.hypot(next.clientX - startX, next.clientY - startY) <= slop) return;
@@ -189,18 +193,23 @@ export function useUsageDrag(engines: { base: string; accounts: { id: string }[]
       unbind.current = release;
     };
     const abort = () => { unbind.current(); if (node) cancel(); };
+    const hide = () => { if (document.hidden) end(); };
     const noSelect = (start: Event) => start.preventDefault();
     // a double click keeps its word selection
     const second = (down: MouseEvent) => { if (down.detail > 1) unbind.current(); };
     document.addEventListener("pointermove", move);
     document.addEventListener("pointerup", end, { once: true });
     document.addEventListener("pointercancel", abort, { once: true });
+    window.addEventListener("blur", end);
+    document.addEventListener("visibilitychange", hide);
     document.addEventListener("selectstart", noSelect);
     document.addEventListener("mousedown", second, { once: true });
     unbind.current = () => {
       document.removeEventListener("pointermove", move);
       document.removeEventListener("pointerup", end);
       document.removeEventListener("pointercancel", abort);
+      window.removeEventListener("blur", end);
+      document.removeEventListener("visibilitychange", hide);
       document.removeEventListener("selectstart", noSelect);
       document.removeEventListener("mousedown", second);
       cancelAnimationFrame(frame);

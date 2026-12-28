@@ -10,7 +10,8 @@ import { z } from "zod";
 
 import { googleDiscoveryKeySource, type GoogleKeySource } from "../shared/google-id-token.ts";
 import { relayHost } from "../shared/relay-host.mjs";
-import { PHONE_RELAY_OFF, ROOM_CODE_RE, SETUP_PREFIX, labelFromHost, parseSetupCode, type PhoneRelayStatus, type SetupCodeProblem, type TeamSnag } from "../shared/relay-protocol.ts";
+import { VISITOR_DOOR } from "../shared/visitors.ts";
+import { PHONE_RELAY_OFF, ROOM_CODE_RE, SETUP_PREFIX, labelFromHost, parseSetupCode, type GuestLinkName, type PhoneRelayStatus, type SetupCodeProblem, type TeamSnag } from "../shared/relay-protocol.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import type { HarnessHandler } from "./early-listen.ts";
 import { linkedFileGrant } from "./linked-files.ts";
@@ -41,7 +42,7 @@ import { relayDir } from "./phone-relay/store.ts";
 import { isRelayRequest, keepRelayPlace } from "./phone-relay/via.ts";
 import { parseJson } from "./schema.ts";
 import { visitorCard } from "./visitor-card.ts";
-import { removePhonePushSubscriptions, removeSignedOutPushSubscriptions } from "./web-push.ts";
+import { removePhonePushSubscriptions } from "./web-push.ts";
 
 const MINUTE_MS = 60_000;
 /** A held short code with less than a day left is swapped for a fresh one. */
@@ -50,7 +51,7 @@ const OPEN_CODE_FILE = "open-code.json";
 const openCodeSchema = z.object({ code: z.string().regex(ROOM_CODE_RE), exp: z.number(), host: z.string() });
 const MAX_BODY_BYTES = 4096;
 /** Somebody outside the team writes into what this page shows, so nothing on it runs or loads but its own files. */
-const GUEST_PAGE_POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'";
+const GUEST_PAGE_POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; media-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'";
 /** Room for a Google ID token, which runs to a few KB. */
 const GOOGLE_BODY_BYTES = 16 * 1024;
 /** States in which this PC holds a ticket for its relay host. */
@@ -123,6 +124,8 @@ export interface PhoneAccessOptions {
   liveSync?(req: IncomingMessage, res: ServerResponse): Promise<void>;
   /** Another PC of this Google account uploaded a change. */
   onPoked?(): void;
+  /** The short guest links open on this PC. */
+  links?(): GuestLinkName[];
   /** A phone of the Tailscale link was removed. */
   onTailnetRemoved?(): void;
   /** A phone was signed out or removed. */
@@ -182,7 +185,7 @@ type Reply =
   | { ok: true; phone?: Pick<PublicPhone, "id" | "name">; app?: AppReturn; token?: string }
   | PhoneAccessStatus
   | { phones: PublicPhone[]; paired: PairingReceipt | null }
-  | { id: string; url: string; code: string; expiresAt: number }
+  | { id: string; url: string; code: string; expiresAt: number; remainingMs: number }
   | { code: string | null };
 
 function send(res: ServerResponse, status: number, body: Reply, headers: Record<string, string | string[]> = {}): void {
@@ -306,12 +309,13 @@ export class PhoneAccess {
     this.relay = null;
     this.failure = null;
     this.options.onChange?.();
-    if (old) {
-      await old.stop();
-    }
     const config = this.options.config() ?? {};
     const handler = this.handler;
     const off = relayMode(config, this.options.env).kind === "off";
+    if (old) {
+      if (off) await old.announceLinks?.([]);
+      await old.stop();
+    }
     await this.syncRelay.running(!!handler && off);
     if (!handler || off) return;
     try {
@@ -325,6 +329,7 @@ export class PhoneAccess {
         },
         frontDoor: this.options.teamBase,
         onPoked: this.options.onPoked,
+        links: this.options.links,
       };
       const google = this.options.google;
       if (this.google && google) {
@@ -369,6 +374,20 @@ export class PhoneAccess {
 
   mintRoomCode(long = false): Promise<{ code: string; exp: number } | null> {
     return this.relay?.mintRoomCode?.(long) ?? Promise.resolve(null);
+  }
+
+  /** This PC's label while the relay takes short guest links. */
+  linkLabel(): string | null {
+    const host = this.presenceHost();
+    return host && this.relay?.takesLinks?.() ? host.slice(0, host.indexOf(".")) : null;
+  }
+
+  announceLinks(): Promise<GuestLinkName[] | null> {
+    return this.relay?.announceLinks?.() ?? Promise.resolve(null);
+  }
+
+  linkLeads(link: GuestLinkName): boolean {
+    return this.relay?.linkLeads?.(link) ?? true;
   }
 
   sendActive(): void {
@@ -446,13 +465,20 @@ export class PhoneAccess {
     const base = relayHost(config.base);
     const configured = Boolean(base) && available;
     const status = this.status();
+    let error = status.lastError;
+    if (error && status.host && base) {
+      const name = this.options.google?.name() || "Wink";
+      const door = frontDoorHost(status.host, base, this.options.teamBase);
+      error = error.replaceAll(status.host, () => name);
+      if (door) error = error.replaceAll(door, () => name);
+    }
     return {
       available,
       configured,
       base: configured ? base : null,
       enabled: configured && config.enabled === true,
       ...status,
-      lastError: safeRelayError(status.lastError),
+      lastError: safeRelayError(error),
       problem: relayProblem(status.state, status.lastError),
       joinable: available && !configured && Boolean(this.options.saveSetup && this.google && this.options.teamBase),
     };
@@ -484,7 +510,7 @@ export class PhoneAccess {
         this.openPage(res, "pair.html");
         return HANDLED;
       case "guest-page":
-        this.openPage(res, "guest.html", { "content-security-policy": GUEST_PAGE_POLICY, "x-robots-tag": "noindex" }, (page) => visitorCard(page, req.headers));
+        this.openPage(res, "guest.html", { "content-security-policy": `${GUEST_PAGE_POLICY}; frame-src https://${host}${VISITOR_DOOR}page/`, "x-robots-tag": "noindex" }, (page) => visitorCard(page, req.headers));
         return HANDLED;
       case "pair":
         await this.pair(req, res);
@@ -569,10 +595,9 @@ export class PhoneAccess {
     } catch {
       return send(res, 500, { error: "save-failed" });
     }
+    if (!id) return send(res, 401, { error: "unauthorized", code: "SIGNED_OUT" });
     try {
-      if (id) this.cut(id, req.socket);
-      // Push records follow the file, so the next sign-out or push send drops what a failed push write left.
-      removeSignedOutPushSubscriptions(this.options.dataDir, (phone) => this.phones.paired(phone));
+      this.cut(id, req.socket);
     } catch {
       // The file already dropped this browser, so it still gets its clearing reply.
     }
@@ -894,7 +919,7 @@ export class PhoneAccess {
       const status = this.status();
       if (status.state !== "connected" || !status.host) return reply(409, { error: "phone access is not connected" });
       const window = this.phones.openPairing();
-      return reply(200, { id: window.id, url: `https://${status.host}/pair#k=${window.token}`, code: window.code, expiresAt: window.expiresAt });
+      return reply(200, { id: window.id, url: `https://${status.host}/pair#k=${window.token}`, code: window.code, expiresAt: window.expiresAt, remainingMs: window.expiresAt - this.clock.now() });
     }
     if (method === "GET" && path === "/api/phone/devices") {
       const enabled = this.describe().enabled;

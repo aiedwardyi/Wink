@@ -11,7 +11,7 @@
 .show-pane-tab > [role="tab"] { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 168px; height: 100%; padding: 0 2px 0 10px; outline-offset: -2px; cursor: default; }
 .show-pane-tab > [role="tab"] > span { overflow: hidden; text-overflow: ellipsis; }
 .show-pane-tab-close { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: 18px; height: 18px; margin-right: 4px; border-radius: 4px; color: var(--color-ink-secondary); opacity: var(--tab-close-visible, 0); cursor: default; }
-.show-pane-tab:focus-within { --tab-close-visible: 1; }
+:where(html:not([data-pointer-focus="mouse"])) .show-pane-tab:focus-within { --tab-close-visible: 1; }
 @media (hover: hover) and (pointer: fine) {
   .show-pane-tab:hover { --tab-close-visible: 1; }
   .show-pane-tab-close:hover { background: var(--color-control); color: var(--color-ink); }
@@ -103,6 +103,10 @@
   .show-pane-tab > .show-pane-tab-close:focus-visible { opacity: 1; background: var(--color-control); color: var(--color-ink); outline-offset: 0; pointer-events: auto; }
   .show-pane-tab:not([data-selected]):has(> .show-pane-tab-close:focus-visible) { box-sizing: content-box; padding-right: 19px; }
   .show-pane > .verify-watch-frame { margin: 0 4px; max-height: none; min-height: 0; flex: 1; border-bottom-width: 0; }
+  .show-pane > :is([data-kept="-1"], [data-kept="1"]) { top: calc(44px + env(safe-area-inset-top)); content-visibility: visible; }
+  .show-pane > [data-kept][data-swiping] { visibility: visible; }
+  /* WebKit otherwise repaints the chat behind the opaque sheet on every frame. */
+  body:has(.show-pane [data-swiping]) [data-phone-chat-page] { opacity: 0; }
   /* The sheet also covers a narrow desktop window, where the native buttons sit over its top right. */
   html[data-orbit-caption="win32"] .verify-watch.show-pane { top: var(--orbit-caption-height); }
   /* a thumb a finger can catch */

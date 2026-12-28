@@ -16,9 +16,7 @@ vi.mock("electron", async () => {
       this.type = type;
       this.size = [width, height];
       this.webContents = Object.assign(new EventEmitter(), {
-        ipc: Object.assign(new EventEmitter(), {
-          handle(channel, run) { this[channel] = run; }, removeHandler(channel) { delete this[channel]; },
-        }),
+        ipc: new EventEmitter(),
         mainFrame: {}, send() {}, setWindowOpenHandler() {}, isCrashed: () => false,
       });
       windows.push(this);
@@ -81,8 +79,7 @@ function open({ x = 600, y, screen = 1392, marked, rect = { x: x - 60, y: y - 16
   work.scale = 1;
   work.area = { x: 0, y: 0, width: 2560, height: screen };
   card.spot({ spot: { x, y }, rect, area: work.area, scale: 1, marked });
-  const grow = height => view.ipc["point:grow"]({ senderFrame: view.mainFrame }, height);
-  return { card, win, send, grow };
+  return { card, win, send };
 }
 
 it.each([
@@ -182,15 +179,13 @@ it.each([
   expect(drawn(click).bottom).toBeCloseTo(y / home.scale);
 });
 
-it.each([home, primary, secondary])("keeps the next click at the pointer after dragging an answer on $width at $x", display => {
+it.each([home, primary, secondary])("keeps the next click at the pointer after moving a box on $width at $x", display => {
   const { x, width, bottom, scale } = display;
   const spot = { x: x + 900, y: 500 };
   const release = questions(display, x);
-  const { win, send } = release(spot, { x: x + 700, y: 400, width: 200, height: 100 });
+  const { win } = release(spot, { x: x + 700, y: 400, width: 200, height: 100 });
   expect.soft(win.bounds.x + win.cut.x + 340).toBe(spot.x / scale);
   expect.soft(drawn(win).top).toBe(spot.y / scale + 12);
-  send("point:submit", "Explain");
-  send("point:size", { width: 472, height: 384 });
   win.bounds = { ...win.bounds, x: x / scale + 80, y: 50 };
   win.emit("moved");
   expect(win.bounds.x).toBe(x / scale + 80);
@@ -200,53 +195,12 @@ it.each([home, primary, secondary])("keeps the next click at the pointer after d
   expect(drawn(next).bottom).toBe(click.y / scale);
 });
 
-it("grows the cut with the answer up to the cap, then keeps it, and never shrinks it", () => {
-  const { win, send, grow } = open({ y: 300 });
-  send("point:size", { width: 472, height: 384 });
-  expect(drawn(win)).toEqual({ top: 300, bottom: 684 });
-  expect(grow(600)).toBe(600);
-  expect(drawn(win)).toEqual({ top: 300, bottom: 900 });
-  expect(grow(5000)).toBe(835 - 36);
-  expect(grow(200)).toBe(835 - 36);
-  expect(win.bounds.height).toBe(835);
-  expect(drawn(win)).toEqual({ top: 300, bottom: 300 + 835 - 36 });
-});
-
-it.each([
-  ["below a spot near the bottom edge grows down to it, then up", { y: 1000 }, 384, { top: 1000, bottom: 1384 }, { top: 1392 - 799, bottom: 1392 }],
-  ["above a spot grows up", { y: 1300 }, 384, { top: 916, bottom: 1300 }, { top: 1300 - 799, bottom: 1300 }],
-  ["above an area marked near the top edge grows up to it, then down",
-    { y: 400, marked: true, rect: { x: 540, y: 400, width: 190, height: 200 } }, 364, { top: 24, bottom: 388 }, { top: 12, bottom: 811 }],
-])("a box %s, staying on the screen", (_case, spot, height, start, grown) => {
-  const { win, send, grow } = open(spot);
-  send("point:size", { width: 472, height });
-  expect(win.bounds.height).toBe(835);
-  expect(drawn(win)).toEqual(start);
-  grow(5000);
-  expect(drawn(win)).toEqual(grown);
-});
-
-it("keeps a dragged box where it was left, and its answer on the screen it was left on", () => {
-  const { win, send, grow } = open({ y: 300 });
-  const shifts = [];
-  win.webContents.send = (channel, value) => { if (channel === "point:shift") shifts.push(value); };
-  send("point:size", { width: 472, height: 384 });
-  win.bounds = { ...win.bounds, y: 900 };
-  win.emit("moved");
-  expect(drawn(win)).toEqual({ top: 912, bottom: 1296 });
-  expect(shifts).toEqual([912 - 12 - win.bounds.y]);
-  grow(5000);
-  expect(drawn(win)).toEqual({ top: 1392 - 799 - 24, bottom: 1392 - 24 });
-});
-
-it("opens no window menu once there is a top bar", () => {
-  const { win, send } = open({ y: 300, on: { submit() {} } });
-  const preventDefault = vi.fn();
-  win.emit("system-context-menu", { preventDefault });
-  expect(preventDefault).not.toHaveBeenCalled();
-  send("point:submit", "Placeholder question");
-  win.emit("system-context-menu", { preventDefault });
-  expect(preventDefault).toHaveBeenCalledOnce();
+it("keeps a multiline draft anchored while the box changes size", () => {
+  const { win, send } = open({ y: 1300 });
+  send("point:size", { width: 320, height: 50 });
+  expect(drawn(win)).toEqual({ top: 1250, bottom: 1300 });
+  send("point:size", { width: 320, height: 110 });
+  expect(drawn(win)).toEqual({ top: 1190, bottom: 1300 });
 });
 
 it("puts the visible edge on the click in either direction", () => {
@@ -276,7 +230,7 @@ it("reads its page from the app's own files once installed, so a busy server can
 
 function leave(prepare = () => {}) {
   const asked = [];
-  const { card, win, send } = open({ y: 300, on: Object.fromEntries(["submit", "open"].map(name => [name, () => asked.push(name)])) });
+  const { card, win, send } = open({ y: 300, on: { submit: () => asked.push("submit") } });
   win.webContents.isCrashed = () => win.died;
   win.webContents.send = channel => asked.push(channel);
   prepare(win, send);
@@ -287,7 +241,7 @@ const show = (_win, send) => send("point:size", { width: 320, height: 50 });
 
 it("plays the closing, hears nothing more and ends in one closed window", () => {
   const { asked, win, send } = leave(show);
-  for (const late of ["point:submit", "point:open", "point:close"]) send(late, "Late words");
+  for (const late of ["point:submit", "point:close"]) send(late, "Late words");
   expect(asked).toEqual(["point:leave"]);
   expect(win.ended).toBeUndefined();
   send("point:left");
@@ -324,26 +278,29 @@ it("closes at once when the page dies on the way out", () => {
   expect(win.ended).toBe(1);
 });
 
-it.each(["before sending", "while streaming", "after a reply"])(
-  "closes on focus loss %s after the window has had focus",
-  phase => {
-    const close = vi.fn();
-    const { card, win, send } = open({ y: 300, on: { close, submit() {} } });
-    show(win, send);
-    win.emit("focus");
-    if (phase !== "before sending") {
-      send("point:submit", "What is this?");
-      card.post({ type: "chat", rows: [{ id: "1", text: "Answer", streaming: phase === "while streaming" }] });
-    }
-    win.emit("move");
-    send("point:size", { width: 472, height: 384 });
-    expect(close).not.toHaveBeenCalled();
-    win.emit("blur");
-    expect(close).toHaveBeenCalledOnce();
-    win.emit("blur");
-    expect(close).toHaveBeenCalledOnce();
-  },
-);
+it("keeps a returned question open until the person closes it", () => {
+  const close = vi.fn();
+  const { win, send } = open({ y: 300, on: { close, returned: true } });
+  show(win, send);
+  win.emit("focus");
+  win.emit("blur");
+  expect(close).not.toHaveBeenCalled();
+  send("point:close");
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it("closes on focus loss only after the window has had focus", () => {
+  const close = vi.fn();
+  const { win, send } = open({ y: 300, on: { close } });
+  show(win, send);
+  win.emit("focus");
+  win.emit("move");
+  send("point:size", { width: 320, height: 90 });
+  expect(close).not.toHaveBeenCalled();
+  win.emit("blur");
+  win.emit("blur");
+  expect(close).toHaveBeenCalledOnce();
+});
 
 it("ignores focus loss before the window owns focus and during the front handshake", () => {
   const close = vi.fn();
@@ -377,9 +334,9 @@ it("closes on focus loss when showing the window already gave it focus", () => {
   expect(close).toHaveBeenCalledOnce();
 });
 
-it.each(["point:close", "point:open", "destroy"])("ignores blur after %s starts closing", via => {
+it.each(["point:close", "destroy"])("ignores blur after %s starts closing", via => {
   const close = vi.fn();
-  const { card, win, send } = open({ y: 300, on: { close, open() {} } });
+  const { card, win, send } = open({ y: 300, on: { close } });
   win.webContents.isCrashed = () => false;
   show(win, send);
   win.emit("focus");
@@ -388,4 +345,13 @@ it.each(["point:close", "point:open", "destroy"])("ignores blur after %s starts 
   const before = close.mock.calls.length;
   win.emit("blur");
   expect(close).toHaveBeenCalledTimes(before);
+});
+
+it("a submitted box disappears without waiting for the closing motion", () => {
+  const { card, win, send } = open({ y: 300 });
+  show(win, send);
+  win.webContents.send = vi.fn();
+  card.destroy(true);
+  expect(win.ended).toBe(1);
+  expect(win.webContents.send).not.toHaveBeenCalled();
 });

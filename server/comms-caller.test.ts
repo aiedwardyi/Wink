@@ -27,13 +27,13 @@ it("lets a bot's own token reach every route its agents and terminal tools call 
   const proxy = [...tools, ...shared].join("\n");
   const called = [...new Set([...proxy.matchAll(/["`}](\/api\/internal\/[\w/-]+)/g)].map((m) => m[1]!.replace(/\/$/, "/x")))];
   expect(called.length).toBeGreaterThan(15);
-  for (const path of called) expect(botRoute(path, "b1"), `a bot tool calls ${path} with its own token: add it to BOT_ROUTE in server/comms-caller.ts`).toBe(true);
+  for (const path of called) expect(botRoute(path, "b1"), `Add ${path} to the tool permissions in server/tool-access.ts`).toBe(true);
   for (const path of ["/api/internal/wake", VERIFY_ROUTES.tool, "/api/verify/runs/run-1234/live", "/api/bots/b1/map/repo"]) expect(botRoute(path, "b1"), path).toBe(true);
   for (const path of ["/api/internal/terminal-bridge", "/api/internal/google-account", "/api/phone/pairing", "/api/bots/b1", "/api/config", "/api/internal/agents/x", "/api/verify/runs/run-1234/decision", "/api/bots/b2/map/repo", "/api/bots/b1/map/repo/x", "/api/bots/b1/memory"]) {
     expect(botRoute(path, "b1"), path).toBe(false);
   }
   const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-  expect(index).toContain("return commsCallers.allows(header, path, bootToken);");
+  expect(index).toContain("return commsCallers.allows(header, path, bootToken, caller => callerTools(caller).role);");
   expect(index).toContain("authorizedComms(req.headers.authorization, path)");
 });
 

@@ -11,21 +11,27 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import {
   applySyncedRows,
+  ASK_BATCH,
   closeMessageDb,
   deleteThread,
   insertMessage,
   lastMessageAt,
+  listRowsOn,
   messageDatabase,
   messageDbFile,
   notesBack,
   notesSinceOn,
   readThread,
   replaceThread,
+  roomAskRows,
+  roomSlotOn,
+  roomSlotTail,
   scanThreadRows,
   searchBlockRows,
   searchHaystack,
   searchMessages,
   searchMessagesOn,
+  searchWiped,
   sentFileIdsOn,
   setActiveLeaf,
   stampSearchBlock,
@@ -55,6 +61,103 @@ describe("message-db", () => {
     closeMessageDb();
     removeTestData(DATA_DIR);
     mkdirSync(DATA_DIR, { recursive: true });
+  });
+
+  it("batches plain replies and steps and reads the same slots as a fresh list between batches", () => {
+    const db = messageDatabase();
+    const keys = () => db.prepare("SELECT thread_id, key, position FROM lookup_rows ORDER BY position, key").all();
+    const check = () => {
+      const actual = keys();
+      db.exec("SAVEPOINT rebuild; DELETE FROM lookup_rows");
+      try {
+        const last = Number(db.prepare("SELECT max(rowid) AS n FROM messages").get()!.n);
+        const { rows } = listRowsOn(db, { fill: "lookup_rows", last });
+        db.prepare("INSERT INTO lookup_rows SELECT value ->> 0, value ->> 1, value ->> 2 FROM json_each(?)").run(rows);
+        const completed = last - last % ASK_BATCH;
+        const expected = keys().filter((row) => row.key !== "slot:" || Number(row.position) <= completed);
+        expect(actual.filter((row) => row.key !== "slot:" || Number(row.position) <= completed)).toEqual(expected);
+      } finally {
+        db.exec("ROLLBACK TO rebuild; RELEASE rebuild");
+      }
+      for (const chat of ["a", "b"]) {
+        for (const slot of [chat, "room-reply-side"]) expect(roomSlotTail(chat, slot)).toEqual(roomSlotOn(db, chat, slot));
+      }
+    };
+    const add = (i: number) => insertMessage(i % 2 ? "a" : "b", msg(String(i), "plain", { role: "bot", kind: i % 3 ? "text" : "activity" }));
+    for (let i = 1; i < ASK_BATCH; i++) add(i);
+    expect(keys()).toEqual([]);
+    check();
+    add(ASK_BATCH);
+    expect(keys()).toHaveLength(ASK_BATCH);
+    check();
+    insertMessage("a", msg("reply", "aside", { role: "bot", roomReplyId: "side" }));
+    insertMessage("a", msg("file", "[file](x)", { role: "bot", roomEntryId: "entry" }));
+    expect(keys().slice(-3).map((row) => row.key)).toEqual(["entry", "link", "slot:"]);
+    add(ASK_BATCH + 3);
+    check();
+    updateMessage("a", msg("file", "edited", { role: "bot", roomReplyId: "side" }));
+    db.prepare("DELETE FROM messages WHERE id = 'reply'").run();
+    check();
+    closeMessageDb();
+    expect(roomSlotTail("a", "a")?.[0]?.id).toBe(String(ASK_BATCH + 3));
+  });
+
+  it("only checks imported rows for changes to questions once a room has cached some", () => {
+    const db = messageDatabase();
+    const watchers = () => db.prepare("SELECT name FROM sqlite_temp_schema WHERE name IN ('room_ask_insert', 'room_entry_insert')").all();
+    replaceThread("room", [msg("a", "first")], "a");
+    expect(watchers()).toEqual([]);
+    const read = vi.fn(() => [msg("q", "question")]);
+    roomAskRows("room", read);
+    roomAskRows("room", read);
+    expect(read).toHaveBeenCalledTimes(1);
+    insertMessage("room", msg("a", "replaced", { role: "bot" }));
+    roomAskRows("room", read);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a step that reused the position of a side reply", () => {
+    const main = msg("main", "working", { role: "bot", kind: "activity" });
+    const side = { ...main, id: "reply", roomReplyId: "side" };
+    replaceThread("room", [side], side.id);
+    insertMessage("room", side);
+    replaceThread("room", [main, side], side.id);
+    expect(roomSlotTail("room", "room")).toEqual([main]);
+  });
+
+  it("moves an existing list to batched saves without losing a partial page", () => {
+    const db = messageDatabase();
+    insertMessage("room", msg("typed", "start"));
+    db.exec(`
+      DROP TABLE lookup_replies;
+      DROP TRIGGER lookup_insert;
+      CREATE TRIGGER lookup_insert AFTER INSERT ON messages WHEN new.role <> 'user' OR new.kind <> 'text' BEGIN
+        INSERT INTO lookup_rows VALUES (new.thread_id, 'slot:', new.rowid);
+      END;
+      DROP TRIGGER lookup_batch;
+      CREATE TRIGGER lookup_batch AFTER INSERT ON messages WHEN new.rowid % ${ASK_BATCH} = 0 BEGIN
+        INSERT INTO lookup_rows SELECT thread_id, 'slot:', rowid FROM messages WHERE role = 'user' AND kind = 'text';
+      END;
+    `);
+    closeMessageDb();
+    insertMessage("room", msg("bot", "next", { role: "bot" }));
+    const current = messageDatabase();
+    expect(current.prepare("SELECT * FROM lookup_rows").all()).toEqual([]);
+    expect(roomSlotTail("room", "room")?.[0]?.id).toBe("bot");
+    for (let i = 2; i < ASK_BATCH; i++) insertMessage("other", msg(String(i), "text"));
+    expect(current.prepare("SELECT position FROM lookup_rows WHERE thread_id = 'room'").all()).toEqual([{ position: 1 }, { position: 2 }]);
+  });
+
+  it("rereads a room's questions once the entry one of them quotes arrives", () => {
+    const card = msg("card", "", { role: "bot", kind: "options", turnLineId: "entry-1", card: { askUser: true, staysOpen: true, title: "Pick", subtitle: "", options: ["Yes"] } });
+    insertMessage("room", card);
+    const read = vi.fn(() => [card]);
+    roomAskRows("room", read);
+    roomAskRows("room", read);
+    expect(read).toHaveBeenCalledOnce();
+    insertMessage("room", msg("entry-1", "go", { role: "bot", roomEntryId: "entry-1" }));
+    roomAskRows("room", read);
+    expect(read).toHaveBeenCalledTimes(2);
   });
 
   it("moves a long log on a worker, never inside a commit", async () => {
@@ -376,6 +479,38 @@ describe("message-db", () => {
     for (const query of ["7be2a94c", "attached-image", "pasted-text", "index="]) expect(searchMessages(query), query).toEqual([]);
   });
 
+  it("finds mixed case accents in stored chats, tool details and verdicts", () => {
+    const verdict = { decision: "Äpfel", reason: "CAFÉ", agree: [] };
+    insertMessage("old", msg("plain", "CAFE Apfel"));
+    insertMessage("old", msg("upper", "CAFÉ ÄPFEL CAFÉ", { role: "bot" }));
+    insertMessage("old", msg("lower", "café äpfel"));
+    insertMessage("old", msg("vote", "@everyone", { council: { seats: [], verdict } }));
+    insertMessage("old", msg("tool", "", { kind: "activity", role: "bot", tool: { name: "Bash", ok: true, summary: "ÄPFEL", detail: { output: ["CAFÉ"] } } }));
+    closeMessageDb();
+    for (const thread of ["old", undefined]) {
+      for (const word of ["café", "CAFÉ", "äpfel", "Äpfel"]) {
+        const hits = searchMessages(word, 40, thread);
+        expect(hits.map(hit => hit.messageId).sort(), word).toEqual(["lower", "tool", "upper", "vote"]);
+        expect(hits.find(hit => hit.messageId === "upper")?.matches).toBe(word.length === 4 ? 2 : 1);
+      }
+    }
+    expect(searchMessages("é", 40, "old", { chips: true }).map(hit => hit.messageId).sort()).toEqual(["lower", "upper", "vote"]);
+    expect(searchMessages("ä", 40, "old", { chips: true, ids: ["tool"] })).toMatchObject([{ messageId: "tool" }]);
+    expect(searchMessages("CAFE")).toMatchObject([{ messageId: "plain" }]);
+  });
+
+  it("keeps letters with more than one uppercase spelling in text and file names", () => {
+    const words = "STRAẞE İSTANBUL GlasKugel Å ǅ Ω ᾈ";
+    insertMessage("old", msg("text", words));
+    insertMessage("old", msg("file", file(words + ".csv")));
+    insertMessage("old", msg("other", "STRASSE"));
+    for (const thread of ["old", undefined]) {
+      for (const word of ["ß", "ẞ", "İSTANBUL", "glaskugel", "å", "ǆ", "ω", "ᾀ"]) {
+        expect(searchMessages(word, 40, thread).map(hit => hit.messageId).sort(), word).toEqual(["file", "text"]);
+      }
+    }
+  });
+
   it("search is case-insensitive, escapes LIKE wildcards, and snips long text", () => {
     insertMessage("t5", msg("m1", "Deploy with `railway up --service workers` and verify the heartbeat"));
     insertMessage("t5", msg("m2", "totally unrelated"));
@@ -428,7 +563,7 @@ describe("message-db", () => {
     expect(searchHaystack(msg("typed", text))).toBe(text);
   });
 
-  it("repairs old answer blocks and invalidates the index when only the card link changes", () => {
+  it("repairs old answer blocks and invalidates the index when only the card link changes", async () => {
     const row = msg("answer", "Re: “Private orchard?”\nPlant lavender");
     insertMessage("room", row);
     messageDatabase().exec(`DROP TRIGGER search_block_update;
@@ -446,6 +581,7 @@ describe("message-db", () => {
     updateMessage("room", row);
     expect(stamp.get()).toBeUndefined();
     expect(searchBlockRows(db, 0)).toMatchObject([{ words: row.text!.toLowerCase() }]);
+    await searchWiped();
   });
 
   it("search never matches a summarized bot note", () => {
@@ -882,7 +1018,21 @@ describe("last message time", () => {
     mkdirSync(DATA_DIR, { recursive: true });
   });
 
-  it("reads nothing for a chat list of chats that did not change, and asks the drive once a turn", async () => {
+  it.runIf(process.platform === "win32")("reuses the open database without asking the drive on each request", async () => {
+    const open = messageDatabase();
+    await new Promise((resolve) => setImmediate(resolve));
+    const asked = vi.spyOn(fs, "existsSync");
+    syncBuiltinESMExports();
+    try {
+      expect(messageDatabase()).toBe(open);
+      expect(asked).not.toHaveBeenCalled();
+    } finally {
+      asked.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
+  it("reads nothing for a chat list of chats that did not change, and asks the drive at most once a turn", async () => {
     const chats = Array.from({ length: 300 }, (_, i) => `chat${i}`);
     for (const [i, id] of chats.entries()) insertMessage(id, msg("m", "row", { at: 1_000 + i }));
     const list = () => chats.map(lastMessageAt);

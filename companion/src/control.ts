@@ -14,7 +14,7 @@
 // withhold.
 import { createServer, type Server, type ServerResponse } from "node:http";
 
-import type { DeviceRegistry } from "./devices.ts";
+import { pairingNow, type DeviceRegistry } from "./devices.ts";
 import { companionEndpointCandidates, hostedCompanionUrl } from "./endpoints.ts";
 import { lanAddresses, tailnetName, tailscaleAddress } from "./listener.ts";
 import { defaultHostName } from "./mdns.ts";
@@ -194,7 +194,7 @@ function companionState(options: ControlOptions) {
       name,
       currentHostedUrl(options),
     ),
-    pairing: pairing ? { code: pairing.code, token: pairing.token, expiresAt: pairing.expiresAt } : null,
+    pairing: pairing ? { code: pairing.code, token: pairing.token, expiresAt: pairing.expiresAt, remainingMs: pairing.expiresAt - pairingNow() } : null,
     devices: options.devices.list(),
     connectedDeviceIds: options.connectedDeviceIds?.() ?? [],
     discovery: options.discovery(),
@@ -427,7 +427,7 @@ function render(s) {
   }
   if (s.pairing) {
     const tick = () => {
-      const left = Math.max(0, Math.round((s.pairing.expiresAt - Date.now()) / 1000));
+      const left = Math.max(0, Math.round(s.pairing.remainingMs / 1000));
       const node = el("left");
       if (node) node.textContent = left;
     };

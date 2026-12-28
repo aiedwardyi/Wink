@@ -30,8 +30,8 @@ function classAttr(source: Source, needle: string): string {
   for (const [, value] of source.text.matchAll(/className="([^"]*)"/g)) {
     if (value.includes(needle)) return value;
   }
-  for (const [, expression] of source.text.matchAll(/className=\{cn\(([\s\S]*?)\)\}/g)) {
-    const value = [...expression.matchAll(/"([^"]*)"/g)].map(([, text]) => text).join(" ");
+  for (const [, expression] of source.text.matchAll(/className=\{(?:inPane \? "[^"]*" : )?cn\(([\s\S]*?)\)\}/g)) {
+    const value = [...expression.matchAll(/(?:^|,)\s*"([^"]*)"/g)].map(([, text]) => text).join(" ");
     if (value.includes(needle)) return value;
   }
   throw new Error(

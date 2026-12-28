@@ -27,7 +27,12 @@ export function automaticContinuity(bot: PendingModelBot, threadId: string, inst
     ? recovery.selection : { instanceId, model };
 }
 
-const newPickId = () => crypto.randomUUID().replaceAll("-", "");
+// UUIDv7 keeps the time of the pick through a held turn, a restart or a failed write.
+const newPickId = () => Date.now().toString(16).padStart(12, "0") + "7" + crypto.randomUUID().replaceAll("-", "").slice(13);
+
+export function modelPickTime(id: unknown): number | undefined {
+  return typeof id === "string" && /^[a-f0-9]{12}7[a-f0-9]{3}[89ab][a-f0-9]{15}$/.test(id) ? parseInt(id.slice(0, 12), 16) : undefined;
+}
 
 /** Bot fields a model pick writes: busy holds it, idle applies it. */
 export function modelPickPatch(

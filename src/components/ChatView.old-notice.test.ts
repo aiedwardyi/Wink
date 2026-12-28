@@ -18,6 +18,7 @@ vi.mock("shiki", () => ({ codeToHtml: async (code: string) => `<pre><code>${code
 
 class FakeEventSource {
   static last: FakeEventSource;
+  onopen: (() => void) | null = null;
   onmessage: ((event: { data: string; lastEventId: string }) => void) | null = null;
   close = vi.fn();
   constructor() { FakeEventSource.last = this; }
@@ -90,6 +91,7 @@ async function open(view: View, thread: Message[], page = thread.length, busy = 
   const root = createRoot(host);
   unmount = async () => { await act(async () => root.unmount()); host.remove(); };
   await act(async () => root.render(createElement(StoreProvider, null, createElement(Live))));
+  await act(async () => FakeEventSource.last.onopen!());
   await emit({ kind: "hello", resumed: false, cursor: "c1" });
   return host;
 }

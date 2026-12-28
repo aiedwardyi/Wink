@@ -150,7 +150,7 @@ test("notification never selects an unknown bot like a sidebar cannot", () => {
   assert.ok(at > -1);
   const fn = store.slice(at, at + 1500);
   const ownerAt = fn.indexOf("const owner = notificationOwner(state, target);");
-  const guardAt = fn.indexOf("if (owner) dispatch(");
+  const guardAt = fn.indexOf("if (owner && (archive || uncoveredThread !== target.threadId)) dispatch(");
   const botSelectAt = fn.indexOf('id: owner.id');
   assert.ok(guardAt > -1 && botSelectAt > -1);
   assert.ok(ownerAt > -1 && ownerAt < guardAt);
@@ -169,7 +169,7 @@ test("renderer carries bot target to shell and opens it like sidebar select", ()
   const app = read("src/App.tsx");
   assert.ok(app.includes("openNotificationTarget(dispatch, target"));
   assert.ok(app.includes("setTerminalViews((views) => ({ ...views, [target.botId]: true }))"));
-  assert.ok(app.includes("setTerminalViews((views) => ({ ...views, [target.botId]: false }))"));
+  assert.ok(app.includes("setTerminalViews((views) => views[target.botId] ? { ...views, [target.botId]: false } : views)"));
   const preload = read("electron/preload.cjs");
   assert.ok(preload.includes("desktop:notify"));
   assert.ok(preload.includes("desktop:notification-click"));

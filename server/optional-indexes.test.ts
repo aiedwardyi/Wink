@@ -3,11 +3,12 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { findBootRows, readForMissingIndexes, type BootReadInput } from "./boot-reads.ts";
-import { coldListRows } from "./cold-thread.ts";
+import { coldListRows, coldQuickAsks } from "./cold-thread.ts";
 import { DATA_DIR } from "./config.ts";
 import { mailboxGrant, mailboxSecretFor } from "./mailbox.ts";
 import { appendMessage, buildOptionalIndexes, closeMessageDb, fillRowLists, hasCompaction, lastStoredCompaction, messageDatabase, notesBack, readMessage, sentByKey, storedHead, updateMessage } from "./message-db.ts";
@@ -58,6 +59,14 @@ afterEach(() => {
 });
 
 describe("indexes on messages", () => {
+  it("does not scan a whole old database for links and room steps on the server thread", async () => {
+    writeMessageFile351(FILE, { big: chat(BIG) });
+    const db = messageDatabase();
+    const exec = vi.spyOn(db, "exec");
+    await buildOptionalIndexes();
+    expect(exec.mock.calls.filter(([sql]) => /CREATE INDEX.*messages_(?:links|room_)/.test(sql))).toHaveLength(0);
+  });
+
   it("opening a big file of 1.0.351 builds none", () => {
     writeMessageFile351(FILE, { big: chat(BIG) });
     const before = indexes();
@@ -71,6 +80,19 @@ describe("indexes on messages", () => {
     messageDatabase();
     expect(indexes()).toEqual(expect.arrayContaining(SINCE_351));
     expect(readForMissingIndexes(DATA_DIR)).toBe(false);
+  });
+
+  it("a send before paint skips the reader only when the index rules out a quick ask in this chat", async () => {
+    writeMessageFile351(FILE, { quiet: chat(4).slice(1), asking: chat(4) });
+    const db = messageDatabase();
+    const post = vi.spyOn(Worker.prototype, "postMessage");
+    expect(await coldQuickAsks("quiet")).toEqual([]);
+    expect(post).not.toHaveBeenCalled();
+    expect((await coldQuickAsks("asking")).map((row) => row.id)).toEqual(["ask"]);
+    expect(post).toHaveBeenCalledTimes(1);
+    db.exec("DROP INDEX messages_quick_ask");
+    expect(await coldQuickAsks("quiet")).toEqual([]);
+    expect(post).toHaveBeenCalledTimes(2);
   });
 
   it("every read answers the same without them, and uses them once they are built, with the file still open", async () => {

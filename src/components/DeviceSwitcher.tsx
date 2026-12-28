@@ -2,8 +2,10 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CS
 import { createPortal } from "react-dom";
 import { ArrowLeftRight, Check, Laptop, Monitor, Pencil, Plus } from "lucide-react";
 
+import { isImeKey } from "@/lib/composer-enter";
 import { leaveFor } from "@/lib/back-navigation";
 import { onThisPc } from "@/lib/devices-setup";
+import { useSavedField } from "@/lib/saved-field";
 import { useI18n, type LocaleId } from "@/lib/i18n";
 import { isPhone } from "@/lib/phone-swipe";
 import { cn } from "@/lib/cn";
@@ -289,6 +291,7 @@ export function DeviceSwitcher({
   }, [labeled, drawerOpen]);
 
   const here = devices.find((device) => device.current);
+  const nickname = useSavedField(here && `device:${here.deviceId}`);
   const picker = choosePcUrl(locale);
   const shown = visible && (Boolean(picker) || (devices.length >= 2 && (!labeled || Boolean(here))));
   const tip = iconOnly && here ? `${t("chrome.devices")}: ${here.name}` : undefined;
@@ -303,12 +306,10 @@ export function DeviceSwitcher({
   const rename = (value: string) => {
     const name = value.trim();
     if (!name || name.length > 64) return;
-    api("/api/devices/name", { method: "PUT", body: JSON.stringify({ name }) })
-      .then(() => {
-        window.dispatchEvent(new Event(DEVICES_CHANGE));
-        setRenaming(false);
-      })
-      .catch(() => {});
+    void nickname.save(async () => {
+      await api("/api/devices/name", { method: "PUT", body: JSON.stringify({ name }) });
+      window.dispatchEvent(new Event(DEVICES_CHANGE));
+    }, () => setRenaming(false)).catch((cause) => dispatch({ type: "error", message: cause instanceof Error ? cause.message : String(cause) }));
   };
 
   const menu = presence.mounted && (
@@ -328,13 +329,15 @@ export function DeviceSwitcher({
                   <input
                     ref={renameInput}
                     autoFocus
-                    defaultValue={device.name}
+                    value={nickname.draft ?? device.name}
+                    onChange={(event) => nickname.change(event.currentTarget.value)}
                     maxLength={64}
                     aria-label={t("chrome.renameDevice")}
                     onKeyDown={(event) => {
-                      if (event.key === "Enter" && !event.nativeEvent.isComposing) rename(event.currentTarget.value);
+                      if (event.key === "Enter" && !isImeKey(event.nativeEvent)) rename(event.currentTarget.value);
                       if (event.key === "Escape") {
                         event.stopPropagation();
+                        nickname.change(null);
                         setRenaming(false);
                       }
                     }}

@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
 import { appendDoneLog, doneLines, flushDoneLogAfter, sweepDroppedAsks } from "./task-dropped.ts";
@@ -14,6 +14,21 @@ const DAY = 24 * 60 * 60 * 1000;
 describe("task drop log", () => {
   beforeEach(() => {
     removeTestData(DATA_DIR);
+  });
+
+  it("keeps recent lines when the clock jumps past the end of retention", () => {
+    const dir = join(DATA_DIR, "task-state-dropped");
+    const at = Date.now();
+    const file = join(dir, "thread-1.jsonl");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, JSON.stringify({ at, botId: "bot-1", threadId: "thread-1", ask: { id: "A1", ask: "Ship the notes", status: "done", at, changedAt: at } }) + "\n");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(at + 91 * DAY);
+    try {
+      sweepDroppedAsks();
+      expect(existsSync(file)).toBe(true);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("keeps 90 days of lines at boot and removes a log left empty", () => {

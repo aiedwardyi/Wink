@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { isImeKey } from "@/lib/composer-enter";
 import { useI18n } from "@/lib/i18n";
 import { Presence } from "@/lib/use-presence";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -63,7 +64,7 @@ export function StartFreshRow() {
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key !== "Enter" || !matches) return;
+                if (event.key !== "Enter" || isImeKey(event.nativeEvent) || !matches) return;
                 event.preventDefault();
                 void reset();
               }}

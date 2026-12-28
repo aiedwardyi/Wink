@@ -1,10 +1,11 @@
 // Rooms this PC joined elsewhere. Each "joined" frame names the room that changed.
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 
+import { postedFiles } from "../../shared/room-media";
 import { useChatPreview } from "./chat-preview";
 import { keepUnchanged } from "./keep-unchanged";
 import { orderedReads } from "./ordered-reads";
-import type { JoinedEntry, JoinedView } from "./team-rooms";
+import { joinedRoomBase, type JoinedEntry, type JoinedView, type RoomFile } from "./team-rooms";
 
 export type JoinedRoomDetail = JoinedView & { entries: JoinedEntry[]; hasMore?: boolean; noticeEntry?: JoinedEntry };
 let lastDetail: { roomId: string; detail: JoinedRoomDetail | null } | undefined;
@@ -36,6 +37,35 @@ let listMounts = 0;
 function follow(listener: Listener): () => void {
   listeners.add(listener);
   return () => void listeners.delete(listener);
+}
+
+type SharedFile = RoomFile & { at: number; sender?: string };
+
+/** The open chat already has the last page while this PC reads its whole list. */
+export function heldJoinedFiles(roomId: string): SharedFile[] {
+  const room = lastDetail?.roomId === roomId ? lastDetail.detail : null;
+  if (room?.status !== "joined" || room.gone) return [];
+  return postedFiles(room.entries);
+}
+
+export function useJoinedFileMark(roomId: string | undefined) {
+  return useSyncExternalStore(watchDetail, () => {
+    if (!roomId || lastDetail?.roomId !== roomId) return undefined;
+    return lastDetail.detail?.entries.findLast((entry) => entry.files?.length || entry.links)?.id;
+  });
+}
+
+export function followJoinedFiles(roomId: string, show: (files: SharedFile[]) => void) {
+  const reads = orderedReads();
+  const load = async (changed: string | null) => {
+    if (changed !== null && changed !== roomId) return;
+    const answer = await reads.read(`${joinedRoomBase(roomId)}/files`).catch(() => null);
+    if (answer?.status === 200) show(answer.body.files);
+    else if (answer?.status === 403 || answer?.status === 404) show([]);
+  };
+  void load(roomId);
+  const stop = follow(load);
+  return () => { stop(); reads.drop(); };
 }
 
 /** The store's live stream feeds this, so a page holds one stream: a room id names the room that changed, null reloads them all. */

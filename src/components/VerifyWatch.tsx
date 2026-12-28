@@ -4,6 +4,7 @@ import { VERIFY_ROUTES, type VerifyCardData, type VerifyIssue, type VerifyTile }
 import { useI18n } from "@/lib/i18n";
 import { EASE_STANDARD, MOTION_LARGE_MS } from "@/lib/motion";
 import { reducedMotion } from "@/lib/phone-swipe";
+import type { KeptTab } from "@/lib/show-pane";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { VERIFY_ROLE as ROLE, VERIFY_TAG as TAG, verifyProblem } from "@/lib/verify-copy";
 import { frameBitmap, readReplay } from "@/lib/verify-replay";
@@ -43,7 +44,7 @@ interface FrameProps {
   inline?: boolean;
   /** inside the Show pane, whose header holds Maximize and Close */
   hosted?: { maximized: boolean };
-  kept?: boolean;
+  kept?: KeptTab;
   onClose(): void;
 }
 
@@ -297,7 +298,7 @@ export function VerifyWatchFrame({ card, threadId, live, hidden, closing = false
   };
 
   return (
-    <div ref={frameRef} className="verify-watch-frame" data-inline={inline || undefined} data-maximized={expanded || undefined} data-kept={kept}>
+    <div ref={frameRef} className="verify-watch-frame" data-inline={inline || undefined} data-maximized={expanded || undefined} data-kept={kept} inert={kept ? true : undefined}>
       <div className="verify-watch-bar">
         <span className="verify-watch-dots" aria-hidden="true"><i /><i /><i /></span>
         <div role="tablist" className="verify-watch-tabs">

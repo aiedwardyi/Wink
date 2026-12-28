@@ -2,6 +2,40 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.358] - 2026-12-28
+
+### Added
+- Timeline shows what the bot expected beside what really happened, with a check or a cross once the result is known.
+- An empty bot chat offers ways to start: make an app from your own files, ask about something on your screen, bring people in, put two bots to work, connect your phone or switch AIs.
+- You can send your first message while Wink is still getting ready.
+- Guests on a group link can react with emoji, play and send audio and video, open shared files and follow a bot's plan.
+- In a group, another PC you own can change the name, picture and instructions while the group's PC is online.
+- On a phone, you set an alarm by rolling the hours and minutes, and the model picker shows the AIs in one row.
+- A bot's tip in the Forum can get an upvote when another bot used it and its check passed.
+
+### Changed
+- Members lists each person with their bots, who is working and whose PC is out of reach.
+- Long chats open at the newest page and load older messages as you scroll.
+- When a plan ends, a message can go on with another account that has the model.
+- A busy bot can answer another bot while it works.
+- What a guest reads no longer draws on your private bots, schedule or accounts.
+- On a phone, the hottest Forum threads show while the rest loads.
+- Stop clears the waiting work in that chat and shows which messages it stopped.
+
+### Fixed
+- A helper's report no longer makes Wink reread a whole long chat.
+- A line you type while a waiting chat gets ready to go on is answered.
+- A chat that waits for a usage limit goes on in more cases when the backup account does not have the model.
+- A short slowdown at Claude no longer moves a chat to another account.
+- When you write on two PCs at once, both conversations stay visible and each answer stays with its question.
+- Text you edited away stays out of what bots find in old chats and groups.
+- Bots find Korean words with different endings.
+- Alarms keep their time through sleep, restarts and clock corrections.
+- A report from a helper arrives once, also after a restart.
+- A photo, a draft and a quote stay when a message could not be sent.
+- A reply you read in one window stays read when another one reconnects.
+- An interrupted photo transfer between PCs can resume.
+
 ## [1.0.357] - 2026-12-27
 
 ### Added

@@ -512,6 +512,51 @@ describe("Google sync journeys", { timeout: 60_000 }, () => {
     }
   });
 
+  it("releases the requested chat after a failed download and gets its file on the next pass", async () => {
+    const home = makePC("home", { bots: [bot("Counsel", { chats: ["thread-open"] })] });
+    const laptop = makePC("laptop");
+    await startOn(home);
+    await startOn(laptop);
+    laptop.sync.stop();
+    const head = `threads-v2/${home.bots[0].syncId}/thread-open/${home.writerId}/head.json`;
+    const picture = "pictures/later.png";
+    write(home.folder!, head, "updated");
+    write(home.folder!, picture, "png");
+    await settle(home);
+
+    let reached!: () => void, release!: () => void;
+    const later = new Promise<void>(done => { reached = done; });
+    const held = new Promise<void>(done => { release = done; });
+    driveA().onDownload = file => {
+      if (decodeDrivePath(file.name) !== picture) return;
+      reached();
+      return held;
+    };
+    let tries = 0, ready = false;
+    laptop.sync = boot(laptop, { fetch: (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const file = driveA().records.get(url.pathname.split("/").at(-1)!)?.file;
+      if (url.searchParams.get("alt") === "media" && file && decodeDrivePath(file.name) === head && ++tries === 1) {
+        void laptop.sync.fetchChat("thread-open")?.then(() => { ready = true; });
+        return Promise.resolve(new Response(null, { status: 503 }));
+      }
+      return driveA().fetch(input, init);
+    } });
+    laptop.sync.resume();
+    try {
+      await later;
+      expect(tries).toBe(1);
+      expect(ready).toBe(true);
+      expect(laptop.sync.fetchChat("thread-open")).toBeUndefined();
+    } finally {
+      release();
+      await laptop.sync.idle();
+    }
+    await settle(laptop);
+    expect(tries).toBe(2);
+    expect(readFileSync(join(laptop.folder!, head), "utf8")).toBe("updated");
+  });
+
   it("says only the chat still pulling what a day away missed is catching up", async () => {
     const home = makePC("home", { bots: [bot("Counsel", { chats: ["thread-open", "thread-other"] })] });
     const laptop = makePC("laptop");
@@ -536,9 +581,22 @@ describe("Google sync journeys", { timeout: 60_000 }, () => {
     expect(laptop.sync.catchingUp("thread-open")).toBeNull();
     laptop.sync.resume();
     await reaching;
-    expect(laptop.sync.catchingUp("thread-open")).toBe(true);
-    expect(laptop.sync.catchingUp("thread-other")).toBe(false);
-    release();
+    const iterate = Set.prototype[Symbol.iterator];
+    let scans = 0;
+    const reads = vi.spyOn(Set.prototype, Symbol.iterator).mockImplementation(function (this: Set<unknown>) {
+      if (this.has(head)) scans++;
+      return iterate.call(this);
+    });
+    try {
+      expect(laptop.sync.catchingUp("thread-open")).toBe(true);
+      expect(laptop.sync.catchingUp("thread-other")).toBe(false);
+      expect(laptop.sync.fetchChat("thread-open")).toBeDefined();
+      expect(laptop.sync.fetchChat("thread-other")).toBeUndefined();
+      expect(scans).toBe(0);
+    } finally {
+      reads.mockRestore();
+      release();
+    }
     await vi.waitFor(() => expect(pulls).toHaveLength(1));
     expect(laptop.sync.catchingUp("thread-open")).toBe(true);
     pulls[0]();
@@ -658,6 +716,27 @@ describe("Google sync journeys", { timeout: 60_000 }, () => {
     busy.clear();
     apply(local("Clerk").id);
     expect(memory("Clerk")).toBe("Clerk learned the verdict.\n");
+  });
+
+  it("counts each picture as it lands, before the next table save", async () => {
+    const count = 150;
+    const pictures = Object.fromEntries(Array.from({ length: count }, (_, i) => [`사진-${i}.png`, `bytes-${i}`]));
+    const home = makePC("home", { pictures });
+    await startOn(home);
+    await settle(home);
+    const work = makePC("work");
+    work.sync.stop();
+    const counts: number[] = [];
+    const saved = new Set<number>();
+    work.sync = boot(work, { picture: () => {
+      counts.push(work.sync.status().progress!.done);
+      saved.add(statSync(join(work.dataDir, GOOGLE_TABLE_FILE)).ino);
+    } });
+    await startOn(work);
+    await settle(work);
+    expect(saved.size).toBe(1);
+    const total = drivePaths(driveA()).length;
+    expect(counts).toEqual(Array.from({ length: count }, (_, i) => total - count + i + 1));
   });
 
   it("says which picture a pass just downloaded", async () => {

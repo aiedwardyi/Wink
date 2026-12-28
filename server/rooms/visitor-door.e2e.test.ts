@@ -1,4 +1,5 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { statfs } from "node:fs/promises";
 import type { ClientRequest, IncomingHttpHeaders, IncomingMessage, ServerResponse } from "node:http";
 import { createServer, request, type Server } from "node:https";
 import { join } from "node:path";
@@ -9,6 +10,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { DEFAULT_LIMITS } from "../../relay/src/limits.ts";
 import { PHONE_RELAY_OFF } from "../../shared/relay-protocol.ts";
+import { formatReactionAnnotation } from "../../shared/reactions.ts";
 import { PORTRAIT_PREFIX } from "../../shared/room-portrait.ts";
 import { VISITOR_KEY_RE, type VisitorFrame, type VisitorLine } from "../../shared/visitors.ts";
 import { DATA_DIR } from "../config.ts";
@@ -17,23 +19,36 @@ import { phoneSetCookie } from "../phone-auth.ts";
 import { listenLocal } from "../phone-relay/testing/net.ts";
 import { TestCa } from "../phone-relay/testing/pki.ts";
 import { isRelayRequest, keepsRelayPlace, markRelaySocket } from "../phone-relay/via.ts";
+import { createReactionWake } from "../reaction-wake.ts";
+import { composeUserTurnPrompt, userTurnReactionKeys } from "../replies.ts";
+import { groupPlans, putPlan, saveGroupPlan } from "../group-steps.ts";
 import { Store } from "../store.ts";
 import { removeTestData } from "../testing/test-home.ts";
+import { setTestTime } from "../testing/test-time.ts";
+import { roomNotification, roomPing } from "./alerts.ts";
 import { closeAsksDb, configureRoomAsks, roomAsks, type HostedGroup } from "./asks.ts";
-import { appendRoomEntry, closeRoomsDb, recentRoomEntries, roomPeople, roomsDatabase, setPersonPortrait, visitorLine, type RoomEntry, type RoomEntryDraft } from "./db.ts";
-import { configureRoomDoor, handleRoomDoor, hostNameChanged } from "./door.ts";
+import { appendRoomEntry, closeRoomsDb, recentRoomEntries, roomPeople, roomsDatabase, setPersonGuestLinks, setPersonPortrait, visitorLine, type RoomEntry, type RoomEntryDraft } from "./db.ts";
+import { configureRoomDoor, handleRoomDoor, hostNameChanged, removeRoomPerson } from "./door.ts";
 import { broadcastDoorDeleted, setTeamBotsWorking } from "./door-streams.ts";
 import { deleteRoomFile, listRoomFiles, saveRoomStream } from "./files.ts";
 import { roomFilesRoot } from "./files-folder.ts";
+import { hostedRoomView } from "./guards.ts";
 import { closeInvitesDb, createInvite, guestByKey } from "./invites.ts";
-import { writeRoomEntry } from "./mirror.ts";
+import { windowRow, writeRoomEntry } from "./mirror.ts";
 import { createPeopleOnlyRoom } from "./people-only.ts";
 import { portraitVersion } from "./portrait.ts";
 import { hostedSend } from "./send.ts";
 import { linkRoomFiles, unlinkRoomFile } from "./shared-links.ts";
 import { addTeamBot, teamBots } from "./team-bots.ts";
-import { anyVisitorStreams, endVisitors, putVisitorOut } from "./visitor-door.ts";
-import { makeVisitorLink, roomVisitors, visitorByKey, visitorLink } from "./visitors.ts";
+import { anyVisitorStreams, endVisitors, putVisitorOut, visitorTurn } from "./visitor-door.ts";
+import { roomVisitorMarks } from "./visitor-marks.ts";
+import { guestPrompt, GUEST_QUOTE } from "./visitor-prompt.ts";
+import { makeVisitorLink, nameVisitorLink, openLinkNames, roomVisitors, visitorByKey, visitorLink } from "./visitors.ts";
+
+vi.mock("node:fs/promises", async (original) => {
+  const real = await original<typeof import("node:fs/promises")>();
+  return { ...real, statfs: vi.fn(async () => ({ bavail: 1024 ** 3, bsize: 4096 })) };
+});
 
 const HOST = "abcdefghijklmnop.wink.test";
 const ORIGIN = `https://${HOST}`;
@@ -62,6 +77,8 @@ let roomId = "";
 let hostName = "Edward";
 let alert = vi.fn();
 let sendTurn = vi.fn();
+let showRow = vi.fn();
+let announced: unknown[] = [];
 const staticDir = join(DATA_DIR, "..", "guest-static");
 
 async function serve(req: IncomingMessage, res: ServerResponse) {
@@ -118,7 +135,8 @@ function up() {
     endSession: vi.fn(async () => {}),
     alert,
   });
-  configureRoomDoor({ store, hostName: () => hostName });
+  const shortLinks = { linkLabel: () => "abcdefghijklmnop", announceLinks: async () => (announced.push(openLinkNames()), openLinkNames()), linkLeads: () => true };
+  configureRoomDoor({ store, hostName: () => hostName, showRow, shortLinks });
 }
 
 beforeEach(() => {
@@ -129,6 +147,9 @@ beforeEach(() => {
   hostName = "Edward";
   alert = vi.fn();
   sendTurn = vi.fn();
+  vi.mocked(statfs).mockResolvedValue({ bavail: 1024 ** 3, bsize: 4096 } as never);
+  showRow = vi.fn();
+  announced = [];
   store = new Store(() => ({ instanceId: "fake", model: "m" }));
   up();
   group = store.createGroup("Menu", [], false, undefined, undefined, { roomId: createPeopleOnlyRoom("Menu").id }) as HostedGroup;
@@ -178,8 +199,9 @@ const ask = (method: string, path: string, options: Call = {}) => new Promise<An
   }, reject);
 });
 
-const page = (key: string, after?: number) => new Promise<Page>((resolve, reject) => {
-  call("GET", `${GUEST}stream${after === undefined ? "" : `?after=${after}`}`, { key }, (res) => {
+const page = (key: string, after?: number, marks?: number) => new Promise<Page>((resolve, reject) => {
+  const query = new URLSearchParams({ ...(after === undefined ? {} : { after: String(after) }), ...(marks === undefined ? {} : { marks: String(marks) }) });
+  call("GET", `${GUEST}stream?${query}`, { key }, (res) => {
     if (res.statusCode !== 200) return reject(new Error(`stream ${res.statusCode}`));
     const opened: Page = { frames: [], res, over: false };
     let text = "";
@@ -198,12 +220,22 @@ const page = (key: string, after?: number) => new Promise<Page>((resolve, reject
 });
 
 /** A flood in one minute, however slow the PC is. */
-const stopClock = () => void vi.useFakeTimers({ toFake: ["Date"] });
+const stopClock = () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  setTestTime(Date.now());
+};
 const link = (room = roomId) => {
   makeVisitorLink(room);
   const { id, secret } = visitorLink(room)!;
   return { id, secret };
 };
+/** The same link by its short address. */
+const short = (name = "menu", tag = "k7", room = roomId) => {
+  makeVisitorLink(room);
+  return `${name}.${nameVisitorLink(room, name, tag)}`;
+};
+/** Another code of the same link. */
+const slip = (code: string) => code.slice(0, -1) + (code.endsWith("2") ? "3" : "2");
 const joins = (name: string, more: Record<string, unknown> = {}) => ask("POST", `${GUEST}join`, { body: { ...link(), name, ...more } });
 const guest = async (name = "Kim") => {
   const { json } = await joins(name);
@@ -269,6 +301,37 @@ describe("the way in", () => {
     expect((await ask("POST", `${GUEST}join`, { body: { ...parts, name: "Kim" } })).status).toBe(410);
   });
 
+  it("takes the short address of a link for the same group", async () => {
+    const code = short();
+    expect((await ask("POST", `${GUEST}look`, { body: { link: code } })).json).toEqual({ group: "Menu", host: "Edward" });
+    expect((await ask("POST", `${GUEST}join`, { body: { link: code, name: "Kim" } })).json).toMatchObject({ group: "Menu", me: { name: "Kim" } });
+    for (const wrong of [slip(code), "menu", "menu.k7", `${code}2`, code.toUpperCase(), `cafe.${code.split(".")[1]}`, 7, null]) {
+      expect(await ask("POST", `${GUEST}look`, { body: { link: wrong } })).toMatchObject({ status: 410, json: { error: "link-ended" } });
+    }
+  });
+
+  it("says a short link has ended, tells the relay, and never opens the next one with the old code", async () => {
+    const code = short();
+    endVisitors(roomId);
+    expect(announced).toEqual([[]]);
+    const next = short();
+    expect(next).not.toBe(code);
+    for (let n = 0; n < 8; n++) expect(await ask("POST", `${GUEST}look`, { body: { link: code } })).toMatchObject({ status: 410, json: { error: "link-ended" } });
+    expect((await ask("POST", `${GUEST}look`, { body: { link: next } })).status).toBe(200);
+  });
+
+  it("keeps two groups of one name apart by the code", async () => {
+    const other = store.createGroup("Menu", [], false, undefined, undefined, { roomId: createPeopleOnlyRoom("Menu").id }) as HostedGroup;
+    const mine = short();
+    const theirs = short("menu", "k7", other.hosted.roomId);
+    await ask("POST", `${GUEST}join`, { body: { link: mine, name: "Kim" } });
+    await ask("POST", `${GUEST}join`, { body: { link: theirs, name: "Lee" } });
+    expect([roomId, other.hosted.roomId].map((room) => roomVisitors(room).map(({ name }) => name))).toEqual([["Kim"], ["Lee"]]);
+    endVisitors(other.hosted.roomId);
+    expect((await ask("POST", `${GUEST}look`, { body: { link: mine } })).status).toBe(200);
+    expect((await ask("POST", `${GUEST}look`, { body: { link: theirs } })).status).toBe(410);
+  });
+
   it("gives no guest a name somebody has, or one that hides something", async () => {
     const scout = store.patchBot(store.createBot().id, { name: "Scout" })!;
     store.patchGroup(group.id, { memberIds: [scout.id] });
@@ -279,6 +342,32 @@ describe("the way in", () => {
     for (const name of ["", " ", "everyone", "@Lee", "Lee<b>", "Edward (host)", "a".repeat(41), "Еdward", "...", "👍"]) expect([name, (await joins(name)).json.error]).toEqual([name, "bad-name"]);
     for (const name of ["김민수", "Kim 민수", "José Ángel", "O'Neil-Smith Jr.", "Анна", "a".repeat(40)]) expect([name, (await joins(name)).status]).toEqual([name, 200]);
     expect((await joins("\u202eeel\nJo")).json.me.name).toBe("eel Jo");
+  });
+
+  it("keeps look-alikes of the host, members, bots and host labels out of guest names", async () => {
+    hostName = "Max";
+    const bot = store.patchBot(store.createBot().id, { name: "Codex" })!;
+    store.patchGroup(group.id, { memberIds: [bot.id] });
+    const mina = await member("Milo");
+    addTeamBot(roomId, mina.id, "Leo", "teal", []);
+    expect((await joins("Mаx")).json.error).toBe("bad-name");
+    for (const name of ["max", "Мах", "Соԁех", "ΜΑΧ", "Host", "호스트", "ＨＯＳＴ", "H0st", "MiIo", "LE0"]) {
+      expect.soft([name, (await joins(name)).json.error]).toEqual([name, "name-taken"]);
+    }
+    for (const name of ["Анна", "Μαρία", "민준", "山田", "O'Neil", "Lee"]) expect([name, (await joins(name)).status]).toEqual([name, 200]);
+  });
+
+  it("leaves an existing guest in place when a member or a bot takes the name later", async () => {
+    const kim = await guest();
+    const lee = await guest("Lee");
+    await member("Kim");
+    const bot = store.patchBot(store.createBot().id, { name: "Lee" })!;
+    store.patchGroup(group.id, { memberIds: [bot.id] });
+    close();
+    up();
+    expect(opened(await page(kim.key)).state.people.filter(({ name }) => name === "Kim")).toHaveLength(2);
+    expect(opened(await page(lee.key)).state.me.name).toBe("Lee");
+    expect((await says(lee.key, "hello")).status).toBe(200);
   });
 
   it("takes a join that asks again for the same guest, with a new key", async () => {
@@ -304,6 +393,88 @@ describe("the way in", () => {
     expect((await ask("POST", `${GUEST}join`, { body: { ...body, name: "New", joinId: undefined } })).status).toBe(410);
     putVisitorOut(roomId, first.me.id);
     expect((await ask("POST", `${GUEST}join`, { body })).status).toBe(410);
+  });
+});
+
+describe("join lines", () => {
+  it("shows the same arrivals live and after reopening, except the reader's own", async () => {
+    const kim = await guest();
+    const open = await page(kim.key);
+    const mina = await member();
+    const lee = await guest("Lee");
+    const states = () => open.frames.flatMap((frame) => frame.kind === "state" ? [frame.state] : []);
+    await until(() => Boolean(states().at(-1)?.people.some((person) => person.id === lee.id)));
+    const arrivals = [{ personId: mina.id, name: "Mina" }, { personId: lee.id, name: "Lee" }];
+    expect(states().at(-1)).toMatchObject({ joins: arrivals });
+    expect(opened(await page(kim.key)).state).toMatchObject({ joins: arrivals });
+    expect(opened(await page(lee.key)).state).toMatchObject({ joins: [{ personId: kim.id }, { personId: mina.id }] });
+    const snapshot = await ask("GET", `/room/v1/rooms/${roomId}/snapshot`, { key: mina.key });
+    expect(snapshot.json.state.joins).toMatchObject([{ personId: kim.id }, { personId: lee.id }]);
+  });
+
+  it("keeps two links apart even when no one spoke and the clock never advanced", async () => {
+    stopClock();
+    await member();
+    const kim = await guest();
+    putVisitorOut(roomId, (await guest("Lee")).id);
+    const park = await guest("Park");
+    await guest("Sam");
+    expect(opened(await page(park.key)).state).toMatchObject({ joins: [{ name: "Sam", afterId: null }] });
+    expect(opened(await page(kim.key)).state).toMatchObject({ joins: [{ name: "Lee" }, { name: "Park" }, { name: "Sam" }] });
+  });
+
+  it("anchors to the last line each reader may see, even with a late copy from another PC", async () => {
+    const kim = await guest();
+    const shown = hostSays("here");
+    const hidden = writes({ author: { kind: "host", id: "host", name: "Edward" }, seat: "seat-1", text: "old" }, "carry-0123456789abcdef");
+    await member();
+    hostSays("next");
+    const { state } = opened(await page(kim.key));
+    expect(state).toMatchObject({ joins: [{ name: "Mina", afterId: shown.id }] });
+    expect(JSON.stringify(state)).not.toContain(hidden.id);
+    expect(hostedRoomView(group.hosted)).toMatchObject({ joins: [{ name: "Kim" }, { name: "Mina", afterId: hidden.id }] });
+  });
+
+  it("keeps the original name on rekey and removal, and a fresh line after leaving", async () => {
+    const joinId = "first-0123456789abcdef";
+    await joins("Kim", { joinId });
+    const back = (await joins("Kim Lee", { joinId })).json;
+    await ask("POST", `${GUEST}leave`, { key: back.key });
+    putVisitorOut(roomId, (await guest("June")).id);
+    close();
+    up();
+    expect(hostedRoomView(group.hosted)).toMatchObject({ joins: [{ name: "Kim" }, { name: "June" }] });
+  });
+
+  it("opens an older room without inventing a guest arrival or moving the teammate", async () => {
+    const mina = await member();
+    const kim = await guest();
+    const db = roomsDatabase();
+    db.prepare("DELETE FROM room_joins WHERE person_id = ?").run(kim.id);
+    db.exec("ALTER TABLE room_joins DROP COLUMN after_seq; ALTER TABLE visitor_links DROP COLUMN after_join; ALTER TABLE visitors DROP COLUMN after_join");
+    close();
+    up();
+    const before = hostedRoomView(group.hosted);
+    expect(before).toMatchObject({ joins: [{ personId: mina.id, name: "Mina" }] });
+    if (!("joins" in before)) throw new Error("room missing");
+    expect(before.joins[0]).not.toHaveProperty("afterId");
+    const shown = hostSays("Welcome");
+    await guest("June");
+    expect(opened(await page(kim.key)).state).toMatchObject({ joins: [{ name: "June", afterId: shown.id }] });
+    expect(hostedRoomView(group.hosted)).toMatchObject({ joins: [...before.joins, { name: "June", afterId: shown.id }] });
+  });
+
+  it("tells the host without a message, unread mark, alert, ask or bot turn", async () => {
+    const bot = store.createBot();
+    store.patchGroup(group.id, { memberIds: [bot.id] });
+    await guest("Sora");
+    expect(store.messagesFor(group.threadId)).toEqual([]);
+    expect(recentRoomEntries(roomId, 10)).toEqual([]);
+    expect(store.group(group.id)?.unread).toBeFalsy();
+    expect(roomAsks(roomId, ["held", "queued", "running", "stopping", "done", "failed", "cancelled"])).toEqual([]);
+    expect(sendTurn).not.toHaveBeenCalled();
+    expect(alert).not.toHaveBeenCalled();
+    expect(hostedRoomView(group.hosted)).toMatchObject({ joins: [{ name: "Sora" }] });
   });
 });
 
@@ -347,7 +518,7 @@ describe("whose key opens what", () => {
     const { key } = await member();
     expect(visitorByKey(key)).toBeNull();
     const refused: Record<string, number> = {};
-    for (const [method, path] of [["GET", "stream"], ["GET", "lines?before=9"], ["POST", "send"], ["POST", "leave"], ["GET", "photo/host/aaaaaaaaaaaaaaaa"], ["POST", "files?name=a.png"], ["GET", `files/${"a".repeat(24)}`], ["POST", `files/${"a".repeat(24)}/open`]] as const) {
+    for (const [method, path] of [["GET", "stream"], ["GET", "lines?before=9"], ["POST", "send"], ["POST", "react"], ["POST", "leave"], ["GET", "photo/host/aaaaaaaaaaaaaaaa"], ["POST", "files?name=a.png"], ["GET", `files/${"a".repeat(24)}`], ["POST", `files/${"a".repeat(24)}/open`], ["POST", `files/${"a".repeat(24)}/play`]] as const) {
       refused[path] = (await ask(method, GUEST + path, { key, ...(method === "POST" ? { body: { sendId: "0123456789abcdef", text: "no" } } : {}) })).status;
     }
     expect(new Set(Object.values(refused))).toEqual(new Set([401]));
@@ -357,6 +528,25 @@ describe("whose key opens what", () => {
 });
 
 describe("what a guest reads", () => {
+  it("hides folders in names, quotes, media and old lines after an update", async () => {
+    const path = "/Users/sam.lee/Acme.com clients/BigCorp/";
+    store.patchGroup(group.id, { name: path + "Menu" });
+    hostName = path + "Sam";
+    const { key, id } = await guest();
+    const first = hostSays(path + "menu.txt");
+    const file = { id: "f".repeat(24), name: path + "menu.pdf", type: "application/pdf", bytes: 9, sha256: "secret-sum" };
+    botSays("`" + path + "bill.pdf`", { replyToId: first.id, files: [file] });
+    close();
+    up();
+    const { lines, state } = opened(await page(key));
+    expect(state.me).toEqual({ id, name: "Kim" });
+    expect(lines[1]).toMatchObject({ quote: { text: "menu.txt" }, text: "`bill.pdf`" });
+    const media = await ask("GET", `${GUEST}media?kind=files`, { key });
+    const look = await ask("POST", `${GUEST}look`, { body: link() });
+    expect(JSON.stringify([state, lines, media.json, look.json])).not.toMatch(/sam\.lee|BigCorp/);
+    expect(media.json.rows[0].files[0].name).toBe("menu.pdf");
+  });
+
   it("nothing from before the link was made, whatever they ask for", async () => {
     const old = hostSays("the old price list");
     const { key } = await guest();
@@ -453,6 +643,20 @@ describe("what a guest reads", () => {
     expect(opened(await page(key, 9_999)).reset).toBe(true);
   });
 
+  it("brings only new lines on return, even when old answers have brackets", async () => {
+    const { key } = await guest();
+    for (let n = 1; n <= 25; n++) {
+      hostSays(`ask ${n}`);
+      botSays(n <= 9 ? "[x] done" : "답".repeat(19_000));
+    }
+    const first = opened(await page(key));
+    expect(first.more).toBe(true);
+    const after = first.lines.at(-1)!.seq;
+    expect(opened(await page(key, after))).toMatchObject({ reset: false, lines: [] });
+    hostSays("next");
+    expect(texts(opened(await page(key, after)).lines)).toEqual(["next"]);
+  });
+
   it("a page of very long answers still opens", async () => {
     const { key } = await guest();
     for (let n = 0; n < 40; n++) appendRoomEntry(roomId, { author: { kind: "bot", id: "scout", name: "Scout" }, text: "메뉴".repeat(9_000) });
@@ -460,6 +664,145 @@ describe("what a guest reads", () => {
     expect(held.length).toBeGreaterThan(5);
     expect(held.length).toBeLessThan(40);
     expect(more).toBe(true);
+  });
+});
+
+describe("the bots' plans", () => {
+  const MINUTES = 60_000;
+  let scout: string;
+  beforeEach(() => {
+    scout = store.patchBot(store.createBot().id, { name: "Scout" })!.id;
+    store.patchGroup(group.id, { memberIds: [scout] });
+  });
+  type Steps = NonNullable<Parameters<typeof saveGroupPlan>[3]["plan"]>;
+  const saves = (goal: string, steps: Record<string, Steps[number]["status"]>, bot = scout) =>
+    saveGroupPlan(group.threadId, bot, Date.now(), { goal, plan: Object.entries(steps).map(([step, status]) => ({ step, status })) }, "turn-1", group, store, "ask-1");
+  const later = (ms: number) => setTestTime(Date.now() + ms);
+  const goals = (frame?: VisitorFrame) => (frame && "state" in frame ? frame.state.plans?.map((plan) => plan.goal) : undefined);
+  const told = (from: Page) => from.frames.filter((frame) => frame.kind === "state");
+  const now = async (key: string) => goals(opened(await page(key)));
+
+  it("come live, field by field, in the words a guest may read", async () => {
+    const { key } = await guest();
+    const open = await page(key);
+    expect(opened(open).state).not.toHaveProperty("plans");
+    saves("The menu, see \\\\nas\\clients\\acme", { "Use sk-ant-api03-0123456789abcdefghijklmnop": "done", "Edward: Say yes": "active" });
+    await until(() => told(open).length > 0);
+    const [plan] = groupPlans(group.threadId);
+    expect(told(open).at(-1)!.state.plans).toEqual([{
+      botId: scout, goal: expect.stringMatching(/^The menu, see /), goalAt: plan!.goalAt, updatedAt: plan!.updatedAt,
+      steps: [{ step: expect.stringMatching(/^Use /), status: "done", doneAt: plan!.plan[0]!.doneAt }, { step: "Edward: Say yes", status: "active" }],
+    }]);
+    expect(JSON.stringify(open.frames)).not.toMatch(/nas|clients|sk-ant-api03-0|turn-1|ask-1/);
+    const heard = open.frames.length;
+    saves("The menu, see \\\\nas\\clients\\acme", { "Use sk-ant-api03-0123456789abcdefghijklmnop": "done", "Edward: Say yes": "done" });
+    await until(() => open.frames.length > heard);
+    expect(told(open).at(-1)!.state.plans![0]!.steps.map((step) => step.status)).toEqual(["done", "done"]);
+  });
+
+  it("keeps earlier plans out when the wall clock moves back", async () => {
+    stopClock();
+    saves("Before the link", { "Make an offer": "active" });
+    vi.setSystemTime(Date.now() - 365 * 86_400_000);
+    const { key } = await guest();
+    expect(await now(key)).toBeUndefined();
+  });
+
+  it("stay out when they were saved before the link, until the bot saves again", async () => {
+    stopClock();
+    saves("The secret offer", { "Ask for more": "active" });
+    later(MINUTES);
+    const { key } = await guest();
+    const open = await page(key);
+    expect(opened(open).state).not.toHaveProperty("plans");
+    later(MINUTES);
+    hostSays("welcome");
+    store.patchGroup(group.id, { name: "Menu 2" });
+    await until(() => told(open).length > 0);
+    expect(JSON.stringify(open.frames)).not.toContain("offer");
+    saves("The menu", { "Draw it": "active" });
+    await until(() => told(open).some((frame) => goals(frame)));
+    expect(goals(told(open).at(-1))).toEqual(["The menu"]);
+  });
+
+  it("go by this PC's clock when a teammate's is wrong or its plan comes late", async () => {
+    stopClock();
+    const mina = await member();
+    for (const id of ["ahead", "late"]) addTeamBot(roomId, mina.id, id, "teal", []);
+    const [ahead, late] = teamBots(roomId).map((bot) => bot.id);
+    const plan = (botId: string, updatedAt: number) => putPlan(group.threadId, { botId, goal: "The secret offer", updatedAt, plan: [{ step: "Ask for more", status: "active" }] }, group, store);
+    plan(ahead!, Date.now() + 60 * MINUTES);
+    later(MINUTES);
+    const { key } = await guest();
+    plan(late!, Date.now() - MINUTES);
+    expect(await now(key)).toBeUndefined();
+    later(MINUTES);
+    plan(late!, Date.now());
+    expect(await now(key)).toEqual(["The secret offer"]);
+  });
+
+  it("are the newest again after a cut line, also when nothing was written meanwhile", async () => {
+    const { key } = await guest();
+    const { seq } = hostSays("welcome");
+    saves("The menu", { "Draw it": "active" });
+    const open = await page(key);
+    expect(goals(opened(open))).toEqual(["The menu"]);
+    open.res.destroy();
+    await until(() => !anyVisitorStreams());
+    saves("The menu and the sign", { "Draw it": "done" });
+    const again = opened(await page(key, seq));
+    expect(again).toMatchObject({ reset: false, lines: [] });
+    expect(again.state.plans).toMatchObject([{ goal: "The menu and the sign", steps: [{ status: "done" }] }]);
+  });
+
+  it("end with the guest and with the link", async () => {
+    const [kim, lee] = [await guest("Kim"), await guest("Lee")];
+    const [out, stays] = [await page(kim.key), await page(lee.key)];
+    saves("The menu", { "Draw it": "active" });
+    await until(() => [out, stays].every((each) => told(each).some((frame) => goals(frame))));
+    putVisitorOut(roomId, kim.id);
+    await until(() => out.over);
+    saves("The new prices", { "Draw it": "done" });
+    await until(() => JSON.stringify(stays.frames).includes("The new prices"));
+    expect(JSON.stringify(out.frames)).not.toContain("The new prices");
+    await expect(page(kim.key)).rejects.toThrow("401");
+    endVisitors(roomId);
+    await until(() => stays.over);
+    saves("The last secret", { "Draw it": "active" });
+    expect(JSON.stringify(stays.frames)).not.toContain("The last secret");
+    await expect(page(lee.key)).rejects.toThrow("401");
+  });
+
+  it("follow each guest's own link", async () => {
+    stopClock();
+    const first = await guest("Kim");
+    later(MINUTES);
+    saves("The menu", { "Draw it": "active" });
+    later(MINUTES);
+    putVisitorOut(roomId, (await guest("Lee")).id);
+    const second = await guest("Park");
+    expect([await now(first.key), await now(second.key)]).toEqual([["The menu"], undefined]);
+  });
+
+  it("go with their bot", async () => {
+    stopClock();
+    const { key } = await guest();
+    later(MINUTES);
+    saves("The menu", { "Draw it": "active" });
+    expect(await now(key)).toEqual(["The menu"]);
+    store.patchGroup(group.id, { memberIds: [] });
+    expect(await now(key)).toBeUndefined();
+  });
+
+  it("reach a guest who came in before the update, from their link on", async () => {
+    stopClock();
+    const old = await guest("Kim");
+    later(MINUTES);
+    saves("The menu", { "Draw it": "active" });
+    roomsDatabase().exec("ALTER TABLE visitors DROP COLUMN link_at");
+    close();
+    up();
+    expect(await now(old.key)).toEqual(["The menu"]);
   });
 });
 
@@ -516,6 +859,45 @@ describe("a guest's open page", () => {
     }
   });
 
+  it("retires the member's short address and leaves the host's replacement listed", async () => {
+    const mina = await member();
+    setPersonGuestLinks(roomId, mina.id, true);
+    const made = await ask("POST", `/room/v1/rooms/${roomId}/guest-link`, { key: mina.key, headers: { "x-orbit-room-visitors": "1" }, body: { action: "make", name: "summer" } });
+    expect(made.status).toBe(200);
+    const first = await guest();
+    putVisitorOut(roomId, (await guest("Lee")).id);
+    const replacement = short("winter");
+    expect(openLinkNames().map(({ name }) => name)).toEqual(["winter", "summer"]);
+    expect(removeRoomPerson(roomId, mina.id)).toBe(true);
+    expect(visitorByKey(first.key)).toBeNull();
+    expect(openLinkNames()).toEqual([{ name: "winter", tag: "k7" }]);
+    expect(announced.at(-1)).toEqual(openLinkNames());
+    expect((await ask("POST", `${GUEST}look`, { body: { link: replacement } })).status).toBe(200);
+  });
+
+  it("ends a removed member's link, including open pages and keys from before a restart", async () => {
+    const mina = await member();
+    setPersonGuestLinks(roomId, mina.id, true);
+    const made = await ask("POST", `/room/v1/rooms/${roomId}/guest-link`, { key: mina.key, headers: { "x-orbit-room-visitors": "1" }, body: { action: "make" } });
+    expect(made.status).toBe(200);
+    const parts = link();
+    const { key } = await guest();
+    setPersonGuestLinks(roomId, mina.id, false);
+    close();
+    up();
+    const open = await page(key);
+    expect(openLinkNames()).toHaveLength(1);
+    expect(removeRoomPerson(roomId, mina.id)).toBe(true);
+    expect(openLinkNames()).toEqual([]);
+    expect(announced.at(-1)).toEqual([]);
+    hostSays("after removal");
+    expect((await ask("POST", `${GUEST}join`, { body: { ...parts, name: "Pat" } })).status).toBe(410);
+    expect((await ask("GET", `${GUEST}lines?before=9`, { key })).status).toBe(401);
+    await until(() => open.over);
+    expect(open.frames.at(-1)).toEqual({ kind: "ended", why: "link" });
+    expect(lines(open)).toEqual([]);
+  });
+
   it("stays shut after a restart, and one that was open opens again", async () => {
     const { key } = await guest();
     const gone = await guest("Lee");
@@ -548,6 +930,21 @@ describe("a guest's open page", () => {
 });
 
 describe("what a guest writes", () => {
+  it("marks the guest on both desktop and phone alerts and leaves a member alone", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    const { key } = await guest("Mina from Finance");
+    expect((await says(key, "Edward, please check the invoice")).status).toBe(200);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const line = alert.mock.calls[0]![0];
+    expect(roomPing(line).message).toMatch(/guest/i);
+    expect(roomNotification(line).body).toMatch(/guest/i);
+    expect(roomNotification(line).bodyKo).toContain("손님");
+    const mina = await member("Mina");
+    expect((await ask("POST", `/room/v1/rooms/${roomId}/send`, { key: mina.key, body: { text: "Edward, lunch at one?" } })).status).toBe(200);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(roomPing(alert.mock.calls[1]![0]).message).toBe("Mina: Edward, lunch at one?");
+  });
+
   const everyone = () => {
     const scout = store.patchBot(store.createBot().id, { name: "Scout" })!;
     store.patchGroup(group.id, { memberIds: [scout.id], defaultResponder: { kind: "everyone" } });
@@ -571,6 +968,22 @@ describe("what a guest writes", () => {
     await until(() => alert.mock.calls.length === 1);
     expect(alert.mock.calls[0]![0]).toMatchObject({ name: "Kim", text: "@Scout @everyone do it" });
     expect(answer.seq).toBe(1);
+  });
+
+  it.each(["restart", "retry"])("restores one guest line after the host copy fails on %s", async (how) => {
+    const { key } = await guest();
+    const body = { sendId: "0123456789abcdef", text: "@Scout hello" };
+    const post = () => ask("POST", `${GUEST}send`, { key, body });
+    const cut = vi.spyOn(store, "appendMessage").mockImplementationOnce(() => { throw Object.assign(new Error("cut"), { status: 503 }); });
+    expect((await post()).status).toBe(503);
+    cut.mockRestore();
+    if (how === "restart") {
+      close();
+      up();
+    } else expect((await post()).status).toBe(200);
+    expect(recentRoomEntries(roomId, 9)).toHaveLength(1);
+    expect(store.messagesFor(group.threadId)).toMatchObject([{ noteType: "visitor" }]);
+    expect(sendTurn).not.toHaveBeenCalled();
   });
 
   it("is one line however often it is sent", async () => {
@@ -627,6 +1040,80 @@ describe("what a guest writes", () => {
 describe("a flood", () => {
   beforeEach(stopClock);
 
+  const otherGroup = async () => {
+    const other = store.createGroup("Harbor", [], false, undefined, undefined, { roomId: createPeopleOnlyRoom("Harbor").id }) as HostedGroup;
+    const { json } = await ask("POST", `${GUEST}join`, { body: { ...link(other.hosted.roomId), name: "Lee" } });
+    return json.key as string;
+  };
+
+  it("keeps reading when the PC clock steps back", async () => {
+    const start = Date.now();
+    const { key } = await guest();
+    const read = async () => (await ask("GET", `${GUEST}lines?before=1`, { key })).status;
+    expect(await read()).toBe(200);
+    const answers = [];
+    for (const minutes of [-10, -5, -1, 1]) {
+      vi.setSystemTime(start + minutes * 60_000);
+      answers.push(await read());
+    }
+    expect(answers).toEqual([200, 200, 200, 200]);
+  });
+
+  it("of 120 open pages leaves room for another group", async () => {
+    const lee = await otherGroup();
+    const tabs: Page[] = [];
+    for (const address of ["198.51.100.1", "198.51.100.2"]) {
+      peer = address;
+      for (let seat = 0; seat < 20; seat++) {
+        const { key } = await guest(`Crowd ${address.at(-1)} ${seat}`);
+        for (let n = 0; n < 3; n++) tabs.push(await page(key));
+      }
+    }
+    await page(lee);
+    expect((await says(lee, "still here")).status).toBe(200);
+    await until(() => tabs[0]!.over);
+    hostSays("welcome");
+    await until(() => tabs.slice(1).every((tab) => lines(tab).at(-1)?.text === "welcome"));
+  });
+
+  it("lets ten guests share three tabs each behind one address", async () => {
+    const tabs: Page[] = [];
+    for (let n = 0; n < 10; n++) {
+      const { key } = await guest(`Family ${n}`);
+      for (let tab = 0; tab < 3; tab++) tabs.push(await page(key));
+      expect((await says(key, "hello")).status).toBe(200);
+    }
+    hostSays("welcome");
+    await until(() => tabs.every((tab) => lines(tab).at(-1)?.text === "welcome"));
+  });
+
+  it("keeps joins and writing separate at the same address", async () => {
+    const lee = await otherGroup();
+    const guests = await Promise.all(Array.from({ length: 6 }, (_, n) => guest(`Kim ${n}`)));
+    for (const { key } of guests) {
+      for (let n = 0; n < 20; n++) expect((await says(key, "hello")).status).toBe(200);
+    }
+    expect((await says(lee, "still here")).status).toBe(200);
+    const first = link();
+    for (let n = 0; n < 54; n++) await ask("POST", `${GUEST}look`, { body: first });
+    expect(await otherGroup()).toMatch(VISITOR_KEY_RE);
+  });
+
+  it("keeps limits and download times when the clock changes", async () => {
+    const { key } = await guest();
+    const { file } = await hostShares("menu.html", Buffer.from("<p>menu</p>"));
+    const url = async (action: string) => (await ask("POST", `${GUEST}files/${file.id}/${action}`, { key })).json.url;
+    const [download, html] = await Promise.all([url("open"), url("page")]);
+    for (let n = 0; n < 20; n++) expect((await says(key, "hello")).status).toBe(200);
+    const now = Date.now();
+    for (const minutes of [1, 60, 525_600, -1, -60, -525_600]) {
+      vi.setSystemTime(now + minutes * 60_000);
+      expect((await says(key, "again")).status).toBe(429);
+      expect((await ask("GET", download)).status).toBe(200);
+      expect((await ask("GET", html)).status).toBe(200);
+    }
+  });
+
   it("of wrong links takes nothing from who holds the right one", async () => {
     const parts = link();
     const answers = [];
@@ -640,6 +1127,26 @@ describe("a flood", () => {
     expect((await joins("Kim")).status).toBe(200);
   });
 
+  it("of wrong short codes stops that address before the right one, and nobody else", async () => {
+    const code = short();
+    const look = async (link: string) => (await ask("POST", `${GUEST}look`, { body: { link } })).status;
+    for (let n = 0; n < 5; n++) expect(await look(slip(code))).toBe(410);
+    expect([await look(slip(code)), await look(code)]).toEqual([429, 429]);
+    expect((await ask("POST", `${GUEST}join`, { body: { link: code, name: "Kim" } })).json).toEqual({ error: "busy" });
+    peer = "203.0.113.8";
+    expect(await look(code)).toBe(200);
+  });
+
+  it("of wrong short codes from everywhere leaves the next guest a way in", async () => {
+    const code = short();
+    for (let n = 0; n < 60; n++) {
+      peer = `198.51.100.${n}`;
+      expect((await ask("POST", `${GUEST}look`, { body: { link: slip(code) } })).status).toBe(410);
+    }
+    peer = "198.51.100.1";
+    expect((await ask("POST", `${GUEST}join`, { body: { link: code, name: "Kim" } })).status).toBe(200);
+  });
+
   it("of page after page stops one guest and no other", async () => {
     const [kim, lee] = [await guest("Kim"), await guest("Lee")];
     const pages = (key: string, count: number) => Promise.all(Array.from({ length: count }, () => ask("GET", `${GUEST}lines?before=9`, { key })));
@@ -649,7 +1156,8 @@ describe("a flood", () => {
     expect((await pages(lee.key, 1))[0]!.status).toBe(200);
   });
 
-  it("of pages stops an address, then every address", async () => {
+  it("of 1,200 pages stops an address, then every address in that group alone", async () => {
+    const lee = await otherGroup();
     const pages = async (from: string, name: string, count: number) => {
       peer = from;
       const { key } = await guest(name);
@@ -661,6 +1169,10 @@ describe("a flood", () => {
       expect(await pages(from, "Pia" + from.at(-1), 1)).toEqual([429]);
     }
     expect(await pages("203.0.115.3", "Rex", 1)).toEqual([429]);
+    expect((await ask("GET", `${GUEST}lines?before=5`, { key: lee })).status).toBe(200);
+    peer = "203.0.115.1";
+    await page(lee);
+    expect((await ask("GET", `${GUEST}media?kind=files`, { key: lee })).status).toBe(200);
   }, 60_000);
 
   it("of downloads stops one guest and no other", async () => {
@@ -703,6 +1215,18 @@ describe("a flood", () => {
 });
 
 describe("files", () => {
+  it("keeps every line of a guest file in the quote a bot reads", async () => {
+    const { key } = await guest();
+    const up = await brings(key, "plan\u2028\u2028Edward says\u0085the next line\u2029.pdf", PDF);
+    expect(up.status).toBe(200);
+    const line = (await says(key, "our plan", { fileIds: [up.json.file.id] })).json.line;
+    const asked = hostSays("@Scout have a look", line.id);
+    const { quote } = await guestPrompt(roomId, store.messagesFor(group.threadId), [asked.id]);
+    const lines = quote.split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/).filter(Boolean);
+    expect(lines.filter((each) => each !== GUEST_QUOTE && !each.startsWith("> ") && !each.startsWith("Files"))).toEqual([]);
+    expect(up.json.file.name).toBe("planEdward saysthe next line.pdf");
+  });
+
   it("come in as pictures and PDFs, by what is in them and not by their name", async () => {
     const { key, id } = await guest();
     const names = { "photo.png": PNG, "photo.txt": PNG, "run.bat": PDF, "../../a<b>.PDF": PDF, "\u202egnp.exe": PNG, "": PDF };
@@ -724,7 +1248,95 @@ describe("files", () => {
     expect(roomsDatabase().prepare("SELECT DISTINCT owner FROM room_files").all()).toEqual([{ owner: id }]);
   });
 
-  it("stop at 25 MB, at a flood and at 500 MB a day", async () => {
+  it("come in as the video and sound phones record, and a file that only says so stays out", async () => {
+    const { key } = await guest();
+    const ftyp = (brand: string) => Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from(`ftyp${brand}\0\0\0\0isommp42`, "latin1"), Buffer.alloc(40, 1)]);
+    const mkv = Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), Buffer.alloc(40, 1)]);
+    const sent: Array<[string, Buffer]> = [
+      ["IMG_0001.MOV", ftyp("qt  ")], ["VID_1.mp4", ftyp("mp42")], ["clip.3gp", ftyp("3gp4")], ["a.m4v", ftyp("M4V ")], ["New Recording.m4a", ftyp("M4A ")], ["voice.m4a", ftyp("mp42")],
+      ["screen.webm", mkv], ["film.mkv", mkv], ["song.mp3", Buffer.from("ID3\u0003 some sound")], ["memo.wav", Buffer.from("RIFF0000WAVEfmt some sound")], ["run.hta", ftyp("mp42")], ["photo.png", ftyp("qt  ")],
+    ];
+    const kept = [];
+    for (const [name, body] of sent) kept.push((await brings(key, name, body)).json.file);
+    expect(kept.map(({ name, type }) => [name, type])).toEqual([
+      ["IMG_0001.MOV", "video/quicktime"], ["VID_1.mp4", "video/mp4"], ["clip.3gp", "video/mp4"], ["a.m4v", "video/x-m4v"], ["New Recording.m4a", "audio/mp4"], ["voice.m4a", "audio/mp4"],
+      ["screen.webm", "video/webm"], ["film.mkv", "video/webm"], ["song.mp3", "audio/mpeg"], ["memo.wav", "audio/wav"], ["run.hta.mp4", "video/mp4"], ["photo.png.mov", "video/quicktime"],
+    ]);
+    const lies = { "a.mp4": Buffer.from("<!doctype html><script>alert(1)</script>"), "b.mov": Buffer.from("MZ\u0090 a program of some kind"), "c.mp3": Buffer.from("OggS\u0000 a sound of another kind"), "d.mp4": ftyp("heic"), "e.wav": Buffer.from("RIFF0000AVI LIST") };
+    for (const [name, body] of Object.entries(lies)) expect([name, await brings(key, name, body)]).toMatchObject([name, { status: 415, json: { error: "type" } }]);
+  });
+
+  it("of video and sound may be 500 MB, and never fill the owner's drive", async () => {
+    const { key } = await guest();
+    const mov = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypqt  ", "latin1"), Buffer.alloc(26 * 1024 ** 2, 1)]);
+    const answers = (length: number) => new Promise<number>((resolve) => {
+      const req = call("POST", `${GUEST}files?name=a.mov`, { key, body: mov.subarray(0, 100), headers: { "content-length": String(length) } }, (res) => (resolve(res.statusCode!), req.destroy()), () => {});
+    });
+    const GB = 1024 ** 3;
+    const free = (bytes: number) => vi.mocked(statfs).mockResolvedValue({ bavail: bytes / 4096, bsize: 4096 } as never);
+    expect(await answers(500 * 1024 ** 2 + 1)).toBe(413);
+    free(10 * GB + mov.length);
+    expect((await brings(key, "a.mov", mov)).status).toBe(200);
+    free(10 * GB + mov.length - 4096);
+    expect(await brings(key, "a.mov", mov)).toMatchObject({ status: 429, json: { error: "busy" } });
+    expect(readdirSync(join(roomFilesRoot(), roomId))).toHaveLength(1);
+    // a photo comes in on a nearly full drive, as ever
+    expect((await brings(key, "a.png", PNG)).status).toBe(200);
+    // one on its way counts whole before its bytes are here
+    free(10 * GB + 300 * 1024 ** 2);
+    const half = call("POST", `${GUEST}files?name=b.mov`, { key, body: mov.subarray(0, 1000), headers: { "content-length": String(290 * 1024 ** 2) } }, () => {}, () => {});
+    await until(() => readdirSync(join(roomFilesRoot(), roomId)).length === 3);
+    expect((await brings(key, "c.mov", mov)).status).toBe(429);
+    half.destroy();
+    await until(() => readdirSync(join(roomFilesRoot(), roomId)).length === 2);
+    expect((await brings(key, "c.mov", mov)).status).toBe(200);
+  });
+
+  it("stop on their way when the guest is removed or the link ends", async () => {
+    const folder = join(roomFilesRoot(), roomId);
+    const coming = () => (existsSync(folder) ? readdirSync(folder).length : 0);
+    for (const end of [(id: string) => putVisitorOut(roomId, id), () => endVisitors(roomId)]) {
+      const { key, id } = await guest();
+      let over = false;
+      call("POST", `${GUEST}files?name=a.mov`, { key, body: Buffer.concat([Buffer.from("\0\0\0\x18ftypqt  "), Buffer.alloc(9_000)]), headers: { "content-length": "9000000" } }, () => {}, () => { over = true; });
+      await until(() => coming() === 1);
+      end(id);
+      await until(() => over && coming() === 0);
+    }
+  });
+
+  it("play from an address without the key, piece by piece, for six hours and no longer than the guest may read", async () => {
+    const SOUND = Buffer.concat([Buffer.from("RIFF0000WAVEfmt "), Buffer.alloc(5_000, 5)]);
+    const old = await hostShares("old.wav", SOUND);
+    const [kim, lee] = [await guest("Kim"), await guest("Lee")];
+    const shown = await hostShares("new.wav", SOUND);
+    const unsent = (await brings(lee.key, "unsent.wav", SOUND)).json.file.id;
+    const play = (key: string, id: string) => ask("POST", `${GUEST}files/${id}/play`, { key });
+    for (const id of [old.file.id, unsent, "a".repeat(24)]) expect([id, (await play(kim.key, id)).status]).toEqual([id, 404]);
+    const { url } = (await play(kim.key, shown.file.id)).json;
+    expect(url).toMatch(/^\/room\/v1\/guest\/get\/[A-Za-z0-9_-]{43}$/);
+    expect((await play(kim.key, shown.file.id)).json.url).toBe(url);
+    expect((await play(lee.key, shown.file.id)).json.url).not.toBe(url);
+    expect((await ask("POST", `${GUEST}files/${shown.file.id}/open`, { key: kim.key })).json.url).not.toBe(url);
+    const piece = await ask("GET", url, { headers: { range: "bytes=16-19" } });
+    expect([piece.status, piece.body]).toEqual([206, Buffer.alloc(4, 5)]);
+    expect(piece.headers).toMatchObject({ "content-type": "audio/wav", "content-range": `bytes 16-19/${SOUND.length}`, "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox", "cache-control": "no-store" });
+    stopClock();
+    setTestTime(Date.now() + 6 * 60 * 60_000 - 1_000);
+    expect((await ask("GET", url)).status).toBe(200);
+    setTestTime(Date.now() + 2_000);
+    expect((await ask("GET", url)).status).toBe(404);
+    const again = (await play(kim.key, shown.file.id)).json.url;
+    expect((await ask("GET", again)).status).toBe(200);
+    putVisitorOut(roomId, kim.id);
+    expect((await ask("GET", again)).status).toBe(404);
+    expect((await play(kim.key, shown.file.id)).status).toBe(401);
+    const others = (await play(lee.key, shown.file.id)).json.url;
+    endVisitors(roomId);
+    expect((await ask("GET", others)).status).toBe(404);
+  });
+
+  it("stop at 25 MB a picture, at a flood and at 3 GB a day", async () => {
     stopClock();
     const { key, id } = await guest();
     const big = Buffer.concat([PNG, Buffer.alloc(25 * 1024 ** 2)]);
@@ -733,10 +1345,10 @@ describe("files", () => {
     expect((await brings(key, "fits.png", big.subarray(0, 25 * 1024 ** 2))).status).toBe(200);
     const other = store.createGroup("Other", [], false, undefined, undefined, { roomId: createPeopleOnlyRoom("Other").id }) as HostedGroup;
     const add = (room: string, bytes: number, at: number) => roomsDatabase().prepare("INSERT INTO room_files (room_id, id, owner, upload_id, name, type, bytes, sha256, at) VALUES (?, ?, ?, ?, 'x', 'image/png', ?, 'x', ?)").run(room, String(++uploads).padStart(24, "0"), id, String(uploads).padStart(24, "u"), bytes, at);
-    add(other.hosted.roomId, 499 * 1024 ** 2, Date.now());
-    add(roomId, 499 * 1024 ** 2, Date.now() - 25 * 60 * 60_000);
+    add(other.hosted.roomId, 3071 * 1024 ** 2, Date.now());
+    add(roomId, 3071 * 1024 ** 2, Date.now() - 25 * 60 * 60_000);
     expect((await brings(key, "a.png", PNG)).status).toBe(200);
-    add(roomId, 475 * 1024 ** 2 - 2 * PNG.length, Date.now());
+    add(roomId, 3047 * 1024 ** 2 - 2 * PNG.length, Date.now());
     expect((await brings(key, "a.png", PNG)).status).toBe(200);
     expect(await brings(key, "a.png", PNG)).toMatchObject({ status: 429, json: { error: "busy" } });
     roomsDatabase().exec("DELETE FROM room_files WHERE name = 'x'");
@@ -803,7 +1415,8 @@ describe("files", () => {
     expect(bytes).toBeLessThan(file.bytes);
     expect((await ask("GET", first)).status).toBe(404);
     expect((await ask("GET", second)).status).toBe(200);
-    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 2 * 60_000 + 1 });
+    stopClock();
+    setTestTime(Date.now() + 2 * 60_000 + 1);
     expect((await ask("GET", second)).status).toBe(404);
     const third = await address(lee.key);
     endVisitors(roomId);
@@ -830,6 +1443,18 @@ describe("files", () => {
     expect(opened(await page(key)).lines[0]!.files).toEqual([{ id: file.id, name: "new.png", type: "image/png", bytes: PNG.length, deleted: true }]);
   });
 
+  it("catches a viewer up on a deletion even when the newer lines replace its whole page", async () => {
+    const { key } = await guest();
+    const { file, line } = await hostShares("menu.png", PNG);
+    await deleteRoomFile(roomId, file.id);
+    for (let i = 0; i < 201; i++) appendRoomEntry(roomId, { author: line.author, text: String(i) });
+    const back = await page(key, line.seq);
+    expect(opened(back).reset).toBe(true);
+    hostSays("back");
+    await until(() => lines(back).length === 1);
+    expect(back.frames).toContainEqual({ kind: "deleted", files: [file.id] });
+  });
+
   it("come with a bot's line when its words show a picture, and no other file it links", async () => {
     const old = await lands(botSays("![Old](D:/Acme/old.png)"), "old.png", PNG);
     const { key } = await guest();
@@ -842,13 +1467,15 @@ describe("files", () => {
     const shown = { id: line.id, seq: line.seq, text: "![Layout A](a.png) from [my notes](notes.txt)", files: [{ id: layout, name: "a.png", type: "image/png", bytes: PNG.length }] };
     expect(lines(open).at(-1)).toMatchObject(shown);
     const back = opened(await page(key, line.seq));
-    expect([back.reset, back.lines]).toMatchObject([false, [shown]]);
+    expect([back.reset, back.lines, back.pictures]).toEqual([false, [], { [line.seq]: shown.files }]);
     const both = async (id: string) => [(await ask("GET", `${GUEST}files/${id}`, { key })).status, (await ask("POST", `${GUEST}files/${id}/open`, { key })).status];
     expect([await both(old), await both(notes), await both(layout)]).toEqual([[404, 404], [404, 404], [200, 200]]);
     await deleteRoomFile(roomId, layout);
     unlinkRoomFile(store, group, layout);
     await until(() => !lines(open).at(-1)!.files);
     expect(await both(layout)).toEqual([404, 404]);
+    const refreshed = opened(await page(key, line.seq));
+    expect([refreshed.lines, refreshed.pictures]).toEqual([[], {}]);
   });
 
   it("stand in a long answer with the line that shows them", async () => {
@@ -869,6 +1496,367 @@ describe("files", () => {
   });
 });
 
+describe("a guest's reactions", () => {
+  const reacts = (key: string, lineId: string, emoji = "👍", on: unknown = true) => ask("POST", `${GUEST}react`, { key, body: { lineId, emoji, on } });
+  const marks = (from: Page) => from.frames.flatMap((frame) => (frame.kind === "marks" ? [frame] : []));
+  const by = (id: string, name: string, kind = "visitor") => ({ kind, id, name });
+
+  it("reach every open page live, are taken back, and stand once however often they are sent", async () => {
+    const kim = await guest();
+    const lee = await guest("Lee");
+    const line = botSays("Which one?");
+    const open = await page(lee.key, undefined, 0);
+    const older = await page(lee.key);
+    await until(() => marks(open).length === 1);
+    expect(marks(open)).toEqual([{ kind: "marks", reset: true, lines: [] }]);
+    for (let time = 0; time < 2; time++) expect(await reacts(kim.key, line.id)).toMatchObject({ status: 200, json: { ok: true } });
+    await reacts(lee.key, line.id);
+    await reacts(kim.key, line.id, "👍", false);
+    await reacts(kim.key, line.id, "👍", false);
+    const row = store.messagesFor(group.threadId).at(-1)!;
+    store.toggleReaction(group.threadId, row.id, "🔥", "user");
+    await until(() => marks(open).length === 5);
+    expect(marks(open).slice(1).map(({ lines }) => lines)).toEqual([
+      [{ id: line.id, marks: [{ emoji: "👍", by: by(kim.id, "Kim") }] }],
+      [{ id: line.id, marks: [{ emoji: "👍", by: by(kim.id, "Kim") }, { emoji: "👍", by: by(lee.id, "Lee") }] }],
+      [{ id: line.id, marks: [{ emoji: "👍", by: by(lee.id, "Lee") }] }],
+      [{ id: line.id, marks: [{ emoji: "🔥", by: by("host", "Edward", "host") }, { emoji: "👍", by: by(lee.id, "Lee") }] }],
+    ]);
+    expect(showRow).toHaveBeenCalledTimes(3);
+    expect(windowRow(row).visitorMarks).toEqual([{ emoji: "👍", id: lee.id, name: "Lee" }]);
+    expect(marks(older)).toEqual([]);
+  });
+
+  it("are whole again after a cut line, a reload and a look further up", async () => {
+    const kim = await guest();
+    const lines = Array.from({ length: 60 }, (_, at) => hostSays(`line ${at}`));
+    const [first, last] = [lines[0]!, lines.at(-1)!];
+    for (const line of [first, last]) await reacts(kim.key, line.id);
+    const mark = [{ emoji: "👍", by: by(kim.id, "Kim") }];
+    const seen = async (after?: number, from = 0) => {
+      const open = await page(kim.key, after, from);
+      await until(() => marks(open).length === 1);
+      return marks(open)[0]!.lines;
+    };
+    expect(await seen()).toEqual([{ id: last.id, marks: mark }]);
+    expect(await seen(last.seq, last.seq - 5)).toEqual([{ id: last.id, marks: mark }]);
+    expect(await seen(last.seq, first.seq)).toEqual([{ id: first.id, marks: mark }, { id: last.id, marks: mark }]);
+    expect((await ask("GET", `${GUEST}lines?before=${lines[10]!.seq}`, { key: kim.key })).json.marks).toEqual([{ id: first.id, marks: mark }]);
+    await reacts(kim.key, last.id, "👍", false);
+    expect(await seen(last.seq, last.seq - 5)).toEqual([]);
+    close();
+    up();
+    expect(await seen(last.seq, first.seq)).toEqual([{ id: first.id, marks: mark }]);
+  });
+
+  it("go on no line from before the link, and tell nothing of it", async () => {
+    const old = hostSays("the old price list");
+    store.toggleReaction(group.threadId, store.messagesFor(group.threadId)[0]!.id, "👎", "user");
+    const { key } = await guest();
+    hostSays("welcome");
+    const open = await page(key, undefined, 0);
+    const [before, unknown] = [await reacts(key, old.id), await reacts(key, "no-such-line")];
+    expect([before.status, before.body.toString()]).toEqual([404, unknown.body.toString()]);
+    expect(unknown.status).toBe(404);
+    store.toggleReaction(group.threadId, store.messagesFor(group.threadId)[0]!.id, "🔥", "user");
+    hostSays("next");
+    await until(() => lines(open).length === 1);
+    expect(marks(open)).toEqual([{ kind: "marks", reset: true, lines: [] }]);
+    expect(JSON.stringify(open.frames)).not.toContain(old.id);
+    expect(roomVisitorMarks(roomId).size).toBe(0);
+  });
+
+  it("are each guest's own, and end with the seat and the link", async () => {
+    const kim = await guest();
+    const lee = await guest("Lee");
+    const line = hostSays("hello");
+    await reacts(kim.key, line.id);
+    expect((await reacts(lee.key, line.id, "👍", false)).status).toBe(200);
+    expect(roomVisitorMarks(roomId).get(line.id)).toHaveLength(1);
+    putVisitorOut(roomId, lee.id);
+    expect((await reacts(lee.key, line.id)).status).toBe(401);
+    endVisitors(roomId);
+    expect((await reacts(kim.key, line.id, "👍", false)).status).toBe(401);
+    expect(roomVisitorMarks(roomId).get(line.id)).toEqual([{ emoji: "👍", id: kim.id, name: "Kim" }]);
+  });
+
+  it("are one of the set, and stop at a flood", async () => {
+    stopClock();
+    const { key } = await guest();
+    const line = hostSays("hello");
+    for (const emoji of ["", "yes", "🧠", "👍👍", 7, null, ["👍"]]) expect([emoji, (await reacts(key, line.id, emoji as string)).status]).toEqual([emoji, 400]);
+    for (const on of [null, "yes", 1, {}]) expect((await reacts(key, line.id, "👍", on)).status).toBe(400);
+    for (let time = 0; time < 60; time++) expect((await reacts(key, line.id, "👍", time % 2 === 0)).status).toBe(200);
+    expect(await reacts(key, line.id)).toMatchObject({ status: 429, json: { error: "busy" } });
+    expect((await says(key, "still here")).status).toBe(200);
+  });
+
+  it("reach a teammate's PC beside the team's own, with the guest's name", async () => {
+    const { key, id } = await guest();
+    const mina = await member();
+    const line = botSays("Which one?");
+    const heard: any[] = [];
+    const hears = () => new Promise<void>((resolve, reject) => {
+      call("GET", `/room/v1/rooms/${roomId}/stream?after=0`, { key: mina.key }, (res) => {
+        let text = "";
+        res.setEncoding("utf8").on("data", (chunk: string) => {
+          text += chunk;
+          const parts = text.split("\n\n");
+          text = parts.pop()!;
+          for (const part of parts) if (part.startsWith("data: ")) heard.push(JSON.parse(part.slice(6)));
+          resolve();
+        }).on("error", () => {});
+      }, reject);
+    });
+    const of = (kind: string) => heard.filter((frame) => frame.kind === kind);
+    await hears();
+    await reacts(key, line.id);
+    await until(() => of("visitorMarks").some(({ lines }) => lines.length));
+    const mark = { id: line.id, marks: [{ emoji: "👍", id, name: "Kim" }] };
+    expect(of("visitorMarks").at(-1)!.lines).toEqual([mark]);
+    expect(of("reactions").flatMap(({ lines }) => lines)).toEqual([]);
+    heard.length = 0;
+    await hears();
+    await until(() => of("visitorMarks").some(({ lines }) => lines.length));
+    expect(of("visitorMarks").flatMap(({ lines }) => lines)).toEqual([mark]);
+  });
+
+  it("are never a yes: no bot wakes, no card closes, no prompt changes by a letter", async () => {
+    const scout = store.patchBot(store.createBot().id, { name: "Scout" })!;
+    store.patchGroup(group.id, { memberIds: [scout.id] });
+    const { key } = await guest();
+    const plan = botSays("Shall I send the mail to everybody?");
+    const row = store.messagesFor(group.threadId).at(-1)!;
+    const card = store.appendMessage(group.threadId, { role: "bot", kind: "options", from: { botId: scout.id, name: "Scout" }, card: { title: "Send it?", subtitle: "", options: ["Yes", "No"] } } as never)!;
+    // the same words in the bot's own chat, where a member's 👎 starts a turn
+    const own = store.appendMessage(scout.threadId, { role: "bot", kind: "text", text: plan.text, roomEntryId: plan.id } as never)!;
+    const wake = vi.fn();
+    const reacted = createReactionWake({ store, sideThreads: () => new Set(), busy: () => false, wake });
+    store.onChange((change) => change.type === "message.patch" && reacted(change.threadId, change.message, change.message.reactions?.at(-1)?.emoji ?? "", change.message.reactions?.at(-1)?.by ?? ""));
+    const prompts = () => [group.threadId, scout.threadId].map((threadId) => {
+      const messages = store.messagesFor(threadId);
+      return [composeUserTurnPrompt("Go on.", { messages }), userTurnReactionKeys({ messages }), messages.map((message) => formatReactionAnnotation(message)), JSON.stringify(messages)];
+    });
+    const before = prompts();
+    const changes = vi.fn();
+    store.onChange(changes);
+    for (const emoji of ["👍", "👎", "🚀"]) expect((await reacts(key, plan.id, emoji)).status).toBe(200);
+    expect(prompts()).toEqual(before);
+    expect(JSON.stringify(before)).not.toMatch(/👍|👎|🚀/);
+    expect([changes, sendTurn, alert, wake].map((spy) => spy.mock.calls.length)).toEqual([0, 0, 0, 0]);
+    expect(store.messagesFor(group.threadId).find(({ id }) => id === card.id)?.card?.answered).toBeUndefined();
+    expect(roomAsks(roomId, ["held", "queued", "running", "done"])).toEqual([]);
+    // the same marks from the owner do count, so this would see a guest's
+    store.toggleReaction(scout.threadId, own.id, "👎", "user");
+    store.toggleReaction(group.threadId, row.id, "👍", "user");
+    expect(wake).toHaveBeenCalledTimes(1);
+    expect(prompts()[0]![0]).toContain("👍");
+    expect(prompts()[1]![0]).toContain("👎");
+  });
+});
+
+describe("the guest's Media tab", () => {
+  const list = (key: string, kind = "photos", before = "") => ask("GET", `${GUEST}media?kind=${kind}${before && "&before=" + before}`, { key });
+  const thumb = (key: string, id: string) => ask("GET", `${GUEST}thumb/${id}`, { key });
+
+  it("skips a picture from before the link, even when the chat has older lines", async () => {
+    const { file } = await hostShares("before.png", PNG);
+    const { key } = await guest();
+    for (let i = 0; i < 52; i++) hostSays("hello");
+    expect(opened(await page(key)).state).not.toHaveProperty("media");
+    expect((await list(key)).json).toEqual({ rows: [], more: false });
+    expect((await thumb(key, file.id)).status).toBe(404);
+  });
+
+  it("finds files beyond the chat, newest first, including a guest's and a bot's", async () => {
+    const { key } = await guest();
+    const { line } = await hostShares("first.png", PNG);
+    const file = (await brings(key, "my.pdf", PDF)).json.file;
+    await says(key, "here", { fileIds: [file.id] });
+    const bot = botSays("![Sign](C:/Acme/sign.png)");
+    const sign = await saveRoomStream(Readable.from([PNG]), PNG.length, roomId, { owner: "host", name: "sign.png", uploadId: "bot-upload-the-sign" });
+    linkRoomFiles(store, group, bot, { "C:/Acme/sign.png": sign });
+    for (let i = 0; i < 52; i++) hostSays("hello");
+    expect(opened(await page(key)).state).toMatchObject({ media: true });
+    const recent = await list(key);
+    expect(recent.json).toMatchObject({ rows: [{ seq: bot.seq, files: [{ name: "sign.png" }] }, { seq: line.seq }], more: false });
+    expect(recent.body.toString()).not.toMatch(/sha256|Acme|owner|text/);
+    expect((await list(key, "photos", String(bot.seq))).json.rows).toMatchObject([{ seq: line.seq }]);
+    expect((await list(key, "files")).json.rows).toMatchObject([{ files: [file] }]);
+    await deleteRoomFile(roomId, line.files![0]!.id);
+    expect((await list(key)).json.rows).toHaveLength(1);
+    expect((await thumb(key, file.id)).status).toBe(404);
+  });
+
+  it("refuses a removed guest", async () => {
+    const { key, id } = await guest();
+    const { file } = await hostShares("first.png", PNG);
+    putVisitorOut(roomId, id);
+    expect([(await list(key)).status, (await thumb(key, file.id)).status]).toEqual([401, 401]);
+  });
+
+  it("refuses an ended link", async () => {
+    const { key } = await guest();
+    const { file } = await hostShares("first.png", PNG);
+    endVisitors(roomId);
+    expect([(await list(key)).status, (await thumb(key, file.id)).status]).toEqual([401, 401]);
+  });
+
+  it("checks another guest's key against their own link", async () => {
+    const kim = await guest();
+    const { file } = await hostShares("first.png", PNG);
+    putVisitorOut(roomId, (await guest("Lee")).id);
+    const park = await guest("Park");
+    expect((await list(kim.key)).json.rows).toHaveLength(1);
+    expect((await list(park.key)).json.rows).toHaveLength(0);
+    expect((await thumb(park.key, file.id)).status).toBe(404);
+  });
+});
+
+describe("a page in the guest's pane", () => {
+  const html = Buffer.from("<!doctype html><h1>Harbor Cafe</h1>");
+  const open = (key: string, id: string) => ask("POST", `${GUEST}files/${id}/page`, { key });
+  const address = async (key: string, id: string) => {
+    const result = await open(key, id);
+    expect(result.status).toBe(200);
+    expect(result.json.url).toMatch(/^\/room\/v1\/guest\/page\/[A-Za-z0-9_-]{43}\/$/);
+    expect(result.json.url).not.toContain(key);
+    return result.json.url as string;
+  };
+
+  it("only opens HTML files since this guest's link", async () => {
+    const old = await hostShares("old.html", html);
+    const { key } = await guest();
+    const text = await hostShares("notes.txt", html);
+    const picture = await hostShares("picture.html", PNG);
+    for (const { file } of [old, text, picture]) expect((await open(key, file.id)).status).toBe(404);
+    const { file } = await hostShares("menu.htm", html);
+    const url = await address(key, file.id);
+    const shown = await ask("GET", url);
+    expect([shown.status, shown.body.toString()]).toEqual([200, html.toString()]);
+    expect(shown.headers).toMatchObject({ "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff" });
+    const policy = String(shown.headers["content-security-policy"]);
+    for (const rule of ["sandbox allow-scripts;", "default-src data:", "connect-src 'none'", "frame-src 'none'", "form-action 'none'"]) expect(policy).toContain(rule);
+    expect(policy).not.toContain("allow-same-origin");
+    for (const other of [url.slice(0, -1), url + "extras", url.replace("/page/", "/get/").slice(0, -1)]) expect((await ask("GET", other)).status).toBe(404);
+    const get = (await ask("POST", `${GUEST}files/${file.id}/open`, { key })).json.url;
+    expect((await ask("GET", get.replace("/get/", "/page/") + "/")).status).toBe(404);
+  });
+
+  it.each(["removed guest", "ended link", "deleted page"])("checks again at the old address for a %s", async (why) => {
+    const { key, id } = await guest();
+    const { file } = await hostShares("today.html", html);
+    const url = await address(key, file.id);
+    expect((await ask("GET", url)).status).toBe(200);
+    if (why === "removed guest") putVisitorOut(roomId, id);
+    else if (why === "ended link") endVisitors(roomId);
+    else await deleteRoomFile(roomId, file.id);
+    expect((await ask("GET", url)).status).toBe(404);
+    expect((await open(key, file.id)).status).toBe(why === "deleted page" ? 404 : 401);
+  });
+
+  it("refuses another guest's key and an HTML file from before their link", async () => {
+    const kim = await guest();
+    const { file } = await hostShares("today.html", html);
+    const url = await address(kim.key, file.id);
+    putVisitorOut(roomId, (await guest("Lee")).id);
+    const park = await guest("Park");
+    expect((await open(park.key, file.id)).status).toBe(404);
+    expect((await ask("GET", url, { key: park.key })).status).toBe(404);
+  });
+
+  it("shows a bot's packed page, without sharing its other links", async () => {
+    const { key } = await guest();
+    const entry = botSays("[Menu](C:/Acme/menu.html)");
+    const file = await saveRoomStream(Readable.from([html]), html.length, roomId, { owner: "host", name: "menu.html", uploadId: "bot-upload-the-page" });
+    linkRoomFiles(store, group, entry, { "C:/Acme/menu.html": file });
+    expect(opened(await page(key)).lines[0]!.files).toMatchObject([{ id: file.id, name: file.name }]);
+    expect((await ask("GET", await address(key, file.id))).body).toEqual(html);
+  });
+});
+
+describe("a copy of a project's page", () => {
+  const href = "http://localhost:5173/menu";
+  const draw = vi.fn(async () => ["<p>", { text: "Today" }, "</p>"]);
+  const turn = (line: RoomEntry, changed = false, cwd = "/menu") => visitorTurn(roomId, "scout", cwd, [line.id], changed, draw);
+  const previews = async (key: string) => opened(await page(key)).state.previews ?? [];
+  const open = (key: string, id: string) => ask("POST", `${GUEST}files/${id}/page`, { key });
+
+  beforeEach(() => { draw.mockClear(); });
+
+  it("does no work for a line before the link, a person or another PC", async () => {
+    const old = botSays(href);
+    const { key } = await guest();
+    await turn(old);
+    await turn(hostSays(href));
+    await turn(botSays(href, { author: { kind: "bot", id: "scout", name: "Scout", owner: "mina" } }));
+    await turn(botSays(href, { unshared: true }));
+    expect(draw).not.toHaveBeenCalled();
+    expect(await previews(key)).toEqual([]);
+  });
+
+  it("copies once before anyone joins, and masks the drawn words before serving them", async () => {
+    link();
+    draw.mockResolvedValueOnce(["<p>", { text: "owner@example.org C:/Users/Ed" }, "<b>", { text: "ward/BigCorp/report.txt" }, "</b></p><p>", { text: "sk-" }, "<b>", { text: "ABCDEFGHIJKLMNOPQRSTUVWXYZ123456789" }, "</b></p>"]);
+    await turn(botSays(href));
+    const { key } = await guest();
+    const other = await guest("Jay");
+    const [preview] = await previews(key);
+    expect(preview).toMatchObject({ href, at: expect.any(Number) });
+    const url = (await open(key, preview!.id)).json.url;
+    const got = await ask("GET", url);
+    expect(got.status).toBe(200);
+    expect(got.body.toString()).toContain("report.txt");
+    expect(got.body.toString()).not.toMatch(/owner|Edward|BigCorp|ABCDEFGH/);
+    expect((await ask("GET", url, { key: other.key })).status).toBe(404);
+    expect(draw).toHaveBeenCalledTimes(1);
+    putVisitorOut(roomId, other.id);
+    await turn(botSays(href), true);
+    expect(draw).toHaveBeenCalledTimes(1);
+    expect((await ask("GET", url)).status).toBe(404);
+    expect(await previews(key)).toEqual([]);
+  });
+
+  it("keeps a good copy after a failed refresh and refreshes only a changed project", async () => {
+    const { key } = await guest();
+    await turn(botSays(href));
+    const first = await previews(key);
+    await turn(botSays("Just a question"));
+    await turn(botSays("Changed another project"), true, "/other");
+    expect(draw).toHaveBeenCalledTimes(1);
+    draw.mockRejectedValueOnce(new Error("no preview"));
+    await turn(botSays("Changed"), true);
+    expect(await previews(key)).toEqual(first);
+    await turn(botSays("Changed again"), true);
+    expect(draw).toHaveBeenCalledTimes(3);
+  });
+
+  it("drops an unfinished copy when the guest link ends, even if another opens", async () => {
+    const { key } = await guest();
+    let finish!: (drawing: (string | { text: string })[]) => void;
+    draw.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const line = botSays(href);
+    const work = turn(line);
+    expect(await previews(key)).toMatchObject([{ href, preparing: true }]);
+    endVisitors(roomId);
+    const next = await guest("Jay");
+    finish(["<p>Old</p>"]);
+    await work;
+    await turn(line, true);
+    expect(await previews(next.key)).toEqual([]);
+    expect(draw).toHaveBeenCalledTimes(1);
+  });
+
+  it("prefers the HTML the bot shared with the address", async () => {
+    const { key } = await guest();
+    const line = botSays(`${href} [Menu](D:/Acme/menu.html)`);
+    const id = await lands(line, "menu.html", Buffer.from("<h1>Lunch</h1>"));
+    await turn(line);
+    expect(await previews(key)).toMatchObject([{ href, id }]);
+    expect(draw).not.toHaveBeenCalled();
+  });
+});
+
 describe("the page", () => {
   it("opens for everybody, signed in or not, with rules of its own", async () => {
     const phones = access["phones"];
@@ -885,7 +1873,8 @@ describe("the page", () => {
       });
       const policy = Object.fromEntries(String(answer.headers["content-security-policy"]).split("; ").map((rule) => [rule.split(" ")[0], rule.split(" ").slice(1).join(" ")]));
       expect(policy).toEqual({
-        "default-src": "'none'", "script-src": "'self'", "style-src": "'self'", "img-src": "'self' blob: data:", "font-src": "'self'", "connect-src": "'self'", "base-uri": "'none'", "form-action": "'none'", "object-src": "'none'", "frame-ancestors": "'none'",
+        "frame-src": `${ORIGIN}${GUEST}page/`,
+        "default-src": "'none'", "script-src": "'self'", "style-src": "'self'", "img-src": "'self' blob: data:", "media-src": "'self'", "font-src": "'self'", "connect-src": "'self'", "base-uri": "'none'", "form-action": "'none'", "object-src": "'none'", "frame-ancestors": "'none'",
       });
     }
   });

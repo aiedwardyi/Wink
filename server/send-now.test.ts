@@ -6,9 +6,11 @@ import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createBotChatRoutes } from "./bot-chat-routes.ts";
+import * as atomic from "./atomic.ts";
 import { acceptedSendMatch, parsePasted, parseSendId, SendSequencer, sendFingerprint } from "./send-idempotency.ts";
 import { createCardAnswers } from "./live-sync/card-claims.ts";
 import { steersSend } from "./send-deliver.ts";
+import { mentionPlaces, placedMentions } from "../shared/mention-picks.ts";
 import { askStates, isAskUserCard, shownAnswer } from "../shared/open-question.ts";
 import { askCard, askUserCardPatchSchema, cardIdSchema, cardPrompt, choiceLabel, settledAsk } from "./ask-user.ts";
 import { onceStored, sendPostReceipt, startedTurn } from "./send-receipt.ts";
@@ -18,18 +20,21 @@ import { askStopped, quickAskRecovery, requeueDroppedCall, routesAck, routesQuic
 import { isOrder } from "./quick-route.ts";
 import { coldLoad, coldLoading, coldNewestStamp, sentRow } from "./cold-thread.ts";
 import { hasPeerWatch, watchPeerTurn } from "./peer-takeover.ts";
+import { answering } from "./owed-reply.ts";
 import { isSpokenRequest } from "./voice-outcome.ts";
 import { _resetPeerUserReplies, beginPeerUserReply, drainPeerUserReplies, foldPeerQueuedSends, peerUserRuntime, persistPeerUserReply, settlePeerUserReplies } from "./peer-user-reply.ts";
 import type { ProviderInstance, RuntimeEvent } from "./contracts.ts";
 import { CodexDriver } from "./drivers/codex.ts";
 import { recordEvents } from "./testing/events.ts";
 import { deferred } from "./testing/fragile.ts";
+import { sliceBetween } from "./testing/source-slice.ts";
 import * as queue from "./steer-queue.ts";
 import { stoppedReplies } from "./stopped-reply.ts";
 import { syncHold } from "./sync-hold.ts";
 import { type BotRecord, type Message, Store } from "./store.ts";
 import { turnRegistry } from "./turn-registry.ts";
 import { sendClock } from "../shared/send-clock.ts";
+import { isAppMakerSend } from "../shared/start-cards.ts";
 import { createQueuePressure, QUEUE_PRESSURE_NOTE } from "./queue-pressure.ts";
 import { serverClockCap, serverSendClock } from "./send-clock.ts";
 
@@ -43,7 +48,8 @@ const busyStart = source.indexOf("  const deliverBusy = async (");
 const busyEnd = source.indexOf("  const startQuick = ", busyStart);
 if (send < 0 || start < send || end - tail.length <= start || busyStart < 0 || busyEnd <= busyStart) throw new Error("Missing send route");
 const busy = source.slice(busyStart, busyEnd);
-const route = ts.transpileModule(busy + source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+const receipt = sliceBetween(source, "function sendReceipt(", "\n\n", "server/bot-chat-routes.ts");
+const route = ts.transpileModule(receipt + busy + source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
 // Run only the POST body; importing the server would boot its listeners.
 const runPost = new Function("scope", `return (async () => { with (scope) { ${route} } })();`) as (scope: object) => Promise<{ status: number; body: any }>;
 const deliverIn = new Function("scope", `with (scope) { ${ts.transpileModule(busy, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText} return deliverBusy; }`) as (scope: object) => (...args: unknown[]) => Promise<unknown>;
@@ -58,7 +64,7 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
     messages.push(saved);
     return saved;
   };
-  const store = { bot: () => bot, taskByThread: () => ({ threadId: bot.threadId, title: "", createdAt: 0, resumeCursors: {} }), loaded: () => true, messagesFor: () => messages, row: (_thread: string, id: string) => messages.find((message) => message.id === id), rowsFrom: () => messages, newestStamp: () => sendClock(messages, 0) - 1, activePath: () => messages, activePathBack: () => [...messages].reverse(), appendMessage, patchMessage: vi.fn() };
+  const store = { bot: () => bot, followedThread: (_bot: BotRecord, id: string) => id, taskByThread: () => ({ threadId: bot.threadId, title: "", createdAt: 0, resumeCursors: {} }), loaded: () => true, messagesFor: () => messages, row: (_thread: string, id: string) => messages.find((message) => message.id === id), rowsFrom: () => messages, newestStamp: () => sendClock(messages, 0) - 1, activePath: () => messages, activePathBack: () => [...messages].reverse(), appendMessage, patchMessage: vi.fn() };
   const startTurn = vi.fn(async (_bot: string, text: string, opts: { sendId?: string; replyTo?: Message }) => {
     bot.busy = true;
     return startedTurn(appendMessage(bot.threadId, { role: "user", kind: "text", text, sendId: opts.sendId, replyToId: opts.replyTo?.id }));
@@ -69,14 +75,14 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
   const interruptTurn = vi.fn(async () => {});
   const busyResumeThreads = new Set<string>();
   const scope = {
-    ...queue, askCard, isAskUserCard, shownAnswer, askUserCardPatchSchema, cardIdSchema, cardPrompt, choiceLabel, settledAsk, acceptedSendMatch, parsePasted, parseSendId, sendFingerprint, steersSend, switchHeld, onceStored, sendPostReceipt, parseCallTag, serverClockCap, serverSendClock,
+    ...queue, mentionPlaces, placedMentions, isAppMakerSend, askCard, isAskUserCard, shownAnswer, askUserCardPatchSchema, cardIdSchema, cardPrompt, choiceLabel, settledAsk, acceptedSendMatch, parsePasted, parseSendId, sendFingerprint, steersSend, switchHeld, onceStored, sendPostReceipt, parseCallTag, serverClockCap, serverSendClock,
     store, startTurn, deps: { dispatchedAt: () => 1 }, latestStop: new WeakMap(), sendSequencer: new SendSequencer(), cardAnswers: createCardAnswers(), preflights: new WeakSet(), landing: new Set<string>(), m: ["", bot.id], req: {}, res: {},
     readBody: async () => ({}), json: (_res: unknown, status: number, body: unknown) => ({ status, body }),
     noteTalked: noop, noteSendLocale: noop, threadSyncGate: { enabled: false }, pullSyncedThread: noop, quickAskRecovery, coldLoad, coldLoading, coldNewestStamp, sentRow,
     ensureChatLatency: noop, markChatLatency: noop, resolveReplyTarget: (_thread: string, id?: string) => messages.find((m) => m.id === id),
     botHasActiveTurn: () => false, registry: new Map([["fake", { adapter: { capabilities: { queueing }, steer, interruptTurn } }]]),
     instanceForBot: () => ({ adapter: { capabilities: { queueing }, steer, interruptTurn } }),
-    beginPeerUserReply, turnRegistry, cfg: {},
+    beginPeerUserReply, answering, turnRegistry, cfg: {},
     isSpokenRequest,
     composeUserTurnPrompt: (text: string) => text, promptWithReply: (text: string) => text, closedAskNotes: () => [], ANSWER_NOW: "[answer]", takeLine: vi.fn(), withoutTaker: (message: unknown) => message, queuePressure: undefined, callLinesSinceLastUserTurn: () => [], callLinesTaken: noop,
     userTurnReactionKeys: () => [], hasPeerWatch, beginOwnerSteer: undefined, clearUnattended: noop,
@@ -94,6 +100,15 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
 }
 
 describe("queued send through the message POST", () => {
+  it("delivers a held helper pick with the line on drain", async () => {
+    const h = harness();
+    const text = "@Sam Lee has it";
+    await h.post({ text, sendId: "send-picked-peer-01", deliver: "after", mentionIds: ["sam"], mentionAt: [0] });
+    h.bot.busy = false;
+    h.drain();
+    expect(h.messages[0]).toMatchObject({ text, peerPicks: [{ id: "sam", at: 0 }] });
+  });
+
   it("delivers identical bytes for typed, pasted and mixed text across a retry", async () => {
     const text = "see 🗺️\n지도 한 장\r\nnext";
     for (const pasted of [undefined, [[0, text.length]], [[text.indexOf("지도"), text.indexOf("\r")]]]) {
@@ -380,7 +395,7 @@ describe("queued send through the message POST", () => {
     expect(h.messages).toHaveLength(1);
   });
 
-  it("keeps a failed promotion queued and drains it once after settle", async () => {
+  it("never drains a promotion the engine took before the chat write failed", async () => {
     const h = harness();
     const selected = h.hold("failure");
     const append = vi.spyOn(h.store, "appendMessage").mockImplementationOnce(() => { throw new Error("disk unavailable"); });
@@ -389,8 +404,9 @@ describe("queued send through the message POST", () => {
     h.bot.busy = false;
     h.drain();
     h.drain();
-    expect(h.drainRun).toHaveBeenCalledTimes(1);
-    expect(h.messages).toMatchObject([{ text: "failure", sendId: selected.sendId }]);
+    expect(h.steer.mock.calls.length + h.drainRun.mock.calls.length).toBe(1);
+    await h.post(selected);
+    expect(h.startTurn).not.toHaveBeenCalled();
   });
 });
 
@@ -410,6 +426,175 @@ describe("a line sent as the turn ends", () => {
     return { ...h, steer, finish, consumed, steering };
   }
   const line = { text: "one more thing", sendId: "send-turn-end-000001" };
+
+  it.each([true, false])("keeps an unconfirmed handoff visible without replay after reopening (Send now: %s)", async (promote) => {
+    const h = ending();
+    const body = promote ? h.hold("uncertain") : line;
+    void h.post(body);
+    await h.steering();
+    queue._resetSteerQueue();
+    const reopened = harness();
+    queue.initializeSteerQueue({ ...reopened.store, onChange: () => () => {} });
+    reopened.bot.busy = false;
+    reopened.drain();
+    await reopened.post({ text: body.text, sendId: body.sendId });
+    expect(reopened.drainRun).not.toHaveBeenCalled();
+    expect(reopened.startTurn).not.toHaveBeenCalled();
+    expect(reopened.messages).toMatchObject([{ text: body.text, stopped: true }]);
+  });
+
+  it.each([true, false])("stays off the engine if the handoff cannot be saved (Send now: %s)", async (promote) => {
+    const h = harness();
+    const body = promote ? h.hold("earlier") : line;
+    vi.spyOn(atomic, "writeFileAtomic").mockImplementationOnce(() => { throw new Error("disk full"); });
+    await expect(h.post(body)).rejects.toThrow("disk full");
+    expect(h.steer).not.toHaveBeenCalled();
+    expect(queue._queuedCount(h.bot.threadId)).toBe(promote ? 1 : 0);
+  });
+
+  it("keeps the accepted send when saving the changed promotion fails", async () => {
+    const h = harness(vi.fn(async () => false));
+    const body = h.hold("earlier");
+    const before = queue.waitingSends();
+    const save = atomic.writeFileAtomic;
+    vi.spyOn(atomic, "writeFileAtomic").mockImplementation((file, data, options) => {
+      if (String(data).includes('"promoted":true')) throw new Error("disk full");
+      save(file, data, options);
+    });
+    await expect(h.post(body)).rejects.toThrow("disk full");
+    expect(queue.waitingSends()).toEqual(before);
+  });
+
+  it.each([true, false])("keeps an acknowledged line out of the engine after every chat write fails (Send now: %s)", async (promote) => {
+    const h = ending();
+    const body = promote ? h.hold("failure") : line;
+    const append = vi.spyOn(h.store, "appendMessage").mockImplementation(() => { throw new Error("disk unavailable"); });
+    const sent = h.post(body);
+    await h.steering();
+    h.consumed(true);
+    h.finish.resolve(true);
+    await expect(sent).rejects.toThrow("disk unavailable");
+    append.mockRestore();
+    h.bot.busy = false;
+    h.drain();
+    expect(h.messages.map(row => row.text)).toEqual([body.text]);
+    await h.post(body);
+    expect(h.steer.mock.calls.length + h.drainRun.mock.calls.length + h.startTurn.mock.calls.length).toBe(1);
+    expect(h.messages.map(row => row.text)).toEqual([body.text]);
+  });
+
+  it.each([true, false])("reopens a line taken before its chat write exactly once (Send now: %s)", async (promote) => {
+    const h = ending();
+    const body = promote ? h.hold("taken") : line;
+    const append = vi.spyOn(h.store, "appendMessage").mockImplementation(() => { throw new Error("disk unavailable"); });
+    const sent = h.post(body);
+    await h.steering();
+    h.consumed(true);
+    h.finish.resolve(true);
+    await expect(sent).rejects.toThrow("disk unavailable");
+    append.mockRestore();
+    queue._resetSteerQueue();
+    queue.initializeSteerQueue({ ...h.store, onChange: () => () => {} });
+    h.bot.busy = false;
+    h.drain();
+    await h.post({ text: body.text, sendId: body.sendId });
+    expect(h.steer.mock.calls.length + h.drainRun.mock.calls.length + h.startTurn.mock.calls.length).toBe(1);
+    expect(h.messages.map(row => row.text)).toEqual([body.text]);
+  });
+
+  it.each(["restart", "same words", "live"])("keeps a promoted line on the corrected branch after the chat write fails (%s)", async mode => {
+    const h = ending();
+    const body = h.hold("changed");
+    const older = h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: mode === "same words" ? body.text : "original", sendId: body.sendId });
+    h.store.activePath = () => h.messages.filter(row => row !== older);
+    const append = vi.spyOn(h.store, "appendMessage").mockImplementation(() => { throw new Error("disk full"); });
+    const sent = h.post(body);
+    await h.steering();
+    h.consumed(true);
+    h.finish.resolve(true);
+    await expect(sent).rejects.toThrow("disk full");
+    append.mockRestore();
+    if (mode !== "live") {
+      queue._resetSteerQueue();
+      queue.initializeSteerQueue({ ...h.store, onChange: () => () => {} });
+    }
+    h.bot.busy = false;
+    const result = await h.post(body);
+    expect(result.body.message?.text).toBe(body.text);
+    expect(result.body.message?.id).toBe(h.store.activePath()[0]?.id);
+    expect(h.store.activePath().map(row => row.text)).toEqual([body.text]);
+    expect(h.startTurn).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("does not copy a recorded line to the next branch after failed cleanup (Send now: %s)", async promote => {
+    const h = ending();
+    const body = promote ? h.hold("previous") : line;
+    const sent = h.post(body);
+    await h.steering();
+    const save = vi.spyOn(atomic, "writeFileAtomic").mockImplementation(() => { throw new Error("disk full"); });
+    h.consumed(true);
+    h.finish.resolve(true);
+    await sent;
+    save.mockRestore();
+    h.store.activePath = () => [];
+    queue._resetSteerQueue();
+    queue.initializeSteerQueue({ ...h.store, onChange: () => () => {} });
+    expect(h.messages.map(row => row.text)).toEqual([body.text]);
+  });
+
+  it.each([[true, true], [true, false], [false, true], [false, false]])("records one line after a late read notice (Send now: %s, taken: %s)", async (promote, taken) => {
+    const h = ending();
+    const body = promote ? h.hold("late") : line;
+    const append = vi.spyOn(h.store, "appendMessage").mockImplementationOnce(() => { throw new Error("disk full"); });
+    const sent = h.post(body);
+    await h.steering();
+    h.finish.resolve(true);
+    await expect(sent).rejects.toThrow("disk full");
+    append.mockRestore();
+    if (taken) await h.post(body);
+    h.consumed(taken);
+    h.bot.busy = false;
+    h.drain();
+    await h.post(body);
+    expect(h.drainRun).toHaveBeenCalledTimes(taken ? 0 : 1);
+    expect(h.messages.map(row => row.text)).toEqual([body.text]);
+    expect(h.startTurn).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("preserves an unread line even when the chat is still full at the drop (Send now: %s)", async promote => {
+    const h = ending();
+    const body = promote ? h.hold("unread") : line;
+    const append = vi.spyOn(h.store, "appendMessage").mockImplementation(() => { throw new Error("disk full"); });
+    const sent = h.post(body);
+    await h.steering();
+    h.finish.resolve(true);
+    await expect(sent).rejects.toThrow("disk full");
+    expect(() => h.consumed(false)).not.toThrow();
+    append.mockRestore();
+    h.bot.busy = false;
+    h.drain();
+    h.drain();
+    await h.post(body);
+    expect(h.drainRun).toHaveBeenCalledTimes(1);
+    expect(h.messages.map(row => row.text)).toEqual([body.text]);
+    expect(h.startTurn).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("does not take back a line the engine read if its chat write failed (Send now: %s)", async promote => {
+    const h = ending();
+    const body = promote ? h.hold("taken") : line;
+    const append = vi.spyOn(h.store, "appendMessage").mockImplementationOnce(() => { throw new Error("disk full"); });
+    const sent = h.post(body);
+    await h.steering();
+    h.consumed(true);
+    h.finish.resolve(true);
+    await expect(sent).rejects.toThrow("disk full");
+    append.mockRestore();
+    expect(queue.cancelSteeredMessage(h.bot.id, body.sendId, h.store)).toMatchObject({ cancelled: false, running: true });
+    queue._resetSteerQueue();
+    queue.initializeSteerQueue({ ...h.store, onChange: () => () => {} });
+    expect(h.messages.map(row => row.text)).toEqual([body.text]);
+  });
 
   it("keeps a promoted send on the account that dropped it before acknowledgement", async () => {
     const first = { id: "red", generation: 7 };
@@ -505,6 +690,25 @@ describe("a line sent as the turn ends", () => {
     expect(h.messages.filter((row) => row.role === "user").map((row) => row.id)).toEqual([body.message.id]);
     if (taken) expect(h.drainRun).not.toHaveBeenCalled();
     else expect(h.drainRun).toHaveBeenCalledExactlyOnceWith(h.bot.id, h.bot.threadId, `re earlier: ${line.text}`, expect.objectContaining({ id: body.message.id }), [body.message.id]);
+  });
+
+  it.each([true, false])("keeps a late acknowledgment after Stop out of a second turn (Send now: %s)", async promote => {
+    const latestStop = new WeakMap();
+    const h = ending({ latestStop });
+    const body = promote ? h.hold("late") : line;
+    const sent = h.post(body);
+    await h.steering();
+    latestStop.set(h.bot, {});
+    const returned = queue.cancelQueuedSends(h.bot.id, h.bot.threadId, h.store);
+    h.bot.busy = false;
+    h.consumed(true);
+    h.finish.resolve(true);
+    expect((await sent).body).toMatchObject({ cancelled: true });
+    queue._resetSteerQueue();
+    queue.initializeSteerQueue({ ...h.store, onChange: () => () => {} });
+    await h.post({ text: body.text, sendId: body.sendId });
+    expect(h.startTurn).not.toHaveBeenCalled();
+    expect(returned.map(send => send.text)).toEqual([body.text]);
   });
 
   it("stays unsent when a Stop comes before the bot drops it", async () => {

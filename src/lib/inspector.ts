@@ -125,56 +125,82 @@ export function summarizeNative(r: NativeRecord): string {
   return clip(oneLine(JSON.stringify(msg)));
 }
 
-/** Entries → rows, folding runs of content.delta on the same stream. */
-export function toRows(entries: InspectorEntry[]): InspectorRow[] {
-  const rows: InspectorRow[] = [];
-  for (const [i, entry] of entries.entries()) {
-    if (entry.kind === "native") {
-      rows.push({
-        key: `n${i}`,
-        kind: "native",
-        at: entry.at,
-        tag: entry.data.dir === "out" ? "→ out" : "← in",
-        summary: `${entry.data.source} · ${summarizeNative(entry.data)}`,
-        tone: "plain",
-        data: entry.data,
-        count: 1,
-      });
-      continue;
-    }
-    const e = entry.data;
-    const last = rows.at(-1);
-    if (
-      e.type === "content.delta" &&
-      last?.kind === "runtime" &&
-      last.tag === "content.delta" &&
-      (last.data as RuntimeEvent[])[0]?.type === "content.delta" &&
-      ((last.data as RuntimeEvent[])[0] as { streamKind: string }).streamKind === e.streamKind
-    ) {
-      const list = last.data as RuntimeEvent[];
-      list.push(e);
-      last.count = list.length;
-      last.preview = appendPreview(last.preview, e.delta);
-      last.summary = `${e.streamKind}: ${previewText(last.preview)}`;
-      continue;
-    }
-    const { summary, tone } = summarizeRuntime(e);
-    const preview = e.type === "content.delta" ? appendPreview(undefined, e.delta) : undefined;
-    const streamKind = e.type === "content.delta" ? e.streamKind : undefined;
-    rows.push({
-      key: e.eventId || `r${i}`,
-      kind: "runtime",
-      at: entry.at,
-      tag: e.type,
-      summary: preview && streamKind ? `${streamKind}: ${previewText(preview)}` : summary,
-      tone,
-      data: e.type === "content.delta" ? [e] : e,
-      count: 1,
-      preview,
-    });
-  }
-  return rows;
+const BLOCK_ROWS = 100;
+
+/** The rows of one lens in blocks: a new line makes a new last block and leaves the others as they are. */
+export interface RowLane {
+  /** entries behind the rows */
+  count: number;
+  blocks: { key: number; rows: InspectorRow[] }[];
+  /** the key of the next new block, so that no two blocks ever share one */
+  next: number;
 }
+
+export const EMPTY_LANE: RowLane = { count: 0, blocks: [], next: 0 };
+
+function entryRow(entry: InspectorEntry, i: number): InspectorRow {
+  if (entry.kind === "native") {
+    return {
+      key: `n${i}`,
+      kind: "native",
+      at: entry.at,
+      tag: entry.data.dir === "out" ? "→ out" : "← in",
+      summary: `${entry.data.source} · ${summarizeNative(entry.data)}`,
+      tone: "plain",
+      data: entry.data,
+      count: 1,
+    };
+  }
+  const e = entry.data;
+  const { summary, tone } = summarizeRuntime(e);
+  const preview = e.type === "content.delta" ? appendPreview(undefined, e.delta) : undefined;
+  const streamKind = e.type === "content.delta" ? e.streamKind : undefined;
+  return {
+    key: e.eventId || `r${i}`,
+    kind: "runtime",
+    at: entry.at,
+    tag: e.type,
+    summary: preview && streamKind ? `${streamKind}: ${previewText(preview)}` : summary,
+    tone,
+    data: e.type === "content.delta" ? [e] : e,
+    count: 1,
+    preview,
+  };
+}
+
+/** The last row with one more delta of its stream, or undefined when the entry starts a row of its own. */
+function foldDelta(last: InspectorRow | undefined, entry: InspectorEntry): InspectorRow | undefined {
+  if (entry.kind !== "runtime" || entry.data.type !== "content.delta" || last?.kind !== "runtime" || last.tag !== "content.delta") return undefined;
+  const e = entry.data;
+  const list = last.data as RuntimeEvent[];
+  if ((list[0] as { streamKind: string }).streamKind !== e.streamKind) return undefined;
+  // the row is new, its list is not: copying it would cost more with every delta
+  list.push(e);
+  const preview = appendPreview(last.preview, e.delta);
+  return { ...last, count: list.length, preview, summary: `${e.streamKind}: ${previewText(preview)}` };
+}
+
+/** Adds an entry, folding runs of content.delta on the same stream. `home` names the block a row was in before a reload. */
+export function addEntry(lane: RowLane, entry: InspectorEntry, home?: ReadonlyMap<string, number>): RowLane {
+  const count = lane.count + 1;
+  const block = lane.blocks.at(-1);
+  const inBlock = (rows: InspectorRow[]) => ({ ...lane, count, blocks: [...lane.blocks.slice(0, -1), { ...block!, rows }] });
+  const folded = foldDelta(block?.rows.at(-1), entry);
+  if (block && folded) return inBlock([...block.rows.slice(0, -1), folded]);
+  const row = entryRow(entry, lane.count);
+  const before = home?.get(row.key);
+  const back = before !== undefined && !lane.blocks.some((shown) => shown.key === before);
+  if (block && block.rows.length < BLOCK_ROWS && !back) return inBlock([...block.rows, row]);
+  return { count, blocks: [...lane.blocks, { key: back ? before : lane.next, rows: [row] }], next: back ? lane.next : lane.next + 1 };
+}
+
+/** A lane from disk. Rows already on screen stay in their block, so they keep their focus. */
+export function laneOf(entries: InspectorEntry[], before: RowLane = EMPTY_LANE): RowLane {
+  const home = new Map(before.blocks.flatMap((block) => block.rows.map((row) => [row.key, block.key] as const)));
+  return entries.reduce((lane, entry) => addEntry(lane, entry, home), { ...EMPTY_LANE, next: before.next });
+}
+
+export const toRows = (entries: InspectorEntry[]): InspectorRow[] => laneOf(entries).blocks.flatMap((block) => block.rows);
 
 export function formatTime(iso: string): string {
   const d = new Date(iso);

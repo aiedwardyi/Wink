@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
 import { isCompletedTaskRecord } from "../shared/task-resume.ts";
+import { promptDelivered } from "./pane-delivery.ts";
 import {
   idleReopenStampReason,
   isRecoveringPacket,
@@ -32,6 +33,22 @@ const seed = () => seedTaskResumePacket({
 });
 
 describe("task recovery interruption flush", () => {
+  it.each([["", false], ["Checking the dates", true], ["Friday", false]] as const)("only an answer settles the instruction, reply %s", (reply, progress) => {
+    const end = indexSource.indexOf("if (delivered && event.ok && !interrupted) fileTurnLeftovers(");
+    const start = indexSource.lastIndexOf("persistTaskPacket(recordTaskCompletion(packet, {", end);
+    const fold = indexSource.slice(start, end);
+    const event = { provider: "codex" as const, ok: true, promptAccepted: true };
+    const persistTaskPacket = vi.fn();
+    new Function("scope", `with (scope) { ${fold} }`)({
+      event, delivered: promptDelivered(event, false, reply, progress, false), packet: seed(), reply,
+      settledReply: reply ? { messageId: "result" } : undefined, usage: undefined, interrupted: false,
+      recordTaskCompletion, persistTaskPacket, eventTime: () => 200,
+    });
+    const packet = persistTaskPacket.mock.calls[0]![0];
+    expect(packet.settledInstructionId).toBe(reply === "Friday" ? "message-1" : undefined);
+    expect(packet.evidence).toHaveLength(reply === "Friday" ? 2 : 1);
+  });
+
   it("stamps an existing packet stop or crash without widening eligibility", () => {
     const stopped = packetAfterInterruption(seed(), "stop", { now: 300, turnsAtWrite: 1 });
     const crashed = packetAfterInterruption(seed(), "crash", { now: 400, turnsAtWrite: 1 });
@@ -314,12 +331,12 @@ describe("unsettled request", () => {
   });
 
   it("reads the packet from before this send, and a Resume card names it once", () => {
-    expect(indexSource).toContain('let unsettled = routineTurn ? "" : unsettledRequest(priorTaskPacket, messagesBeforeSummary, skipTranscript);');
+    expect(indexSource).toContain('let unsettled = routineTurn || afterRefusal ? "" : unsettledRequest(priorTaskPacket, messagesBeforeSummary, skipTranscript);');
     expect(indexSource).toContain('(opts?.cardContinuation ? "" : text.trim()) || (unsettled ? "" : latestUser?.text) || ""');
-    expect(indexSource).toContain("{ recovering, latestUserText: recoveryLatestUserText, unsettledRequest: unsettled, allAsks: statusTurn }");
+    expect(indexSource).toContain("{ recovering, latestUserText: recoveryLatestUserText, unsettledRequest: unsettled, allAsks: statusTurn, ownTools }");
     expect(indexSource).toContain('taskRecordBlock(ownerHandoff ? handoffRecord(taskRecord, userMessage.id) : taskRecord,');
-    expect(indexSource).toContain('{ recovering: recovering || Boolean(continuation), latestUserText: ownerHandoff ? "" : recoveryLatestUserText,');
-    expect(indexSource).toContain('unsettledRequest: continuation && ownerHandoff ? "" : unsettled, allAsks: statusTurn }');
+    expect(indexSource).toContain('{ recovering: recovering || (!afterRefusal && Boolean(continuation)), latestUserText: ownerHandoff ? "" : recoveryLatestUserText,');
+    expect(indexSource).toContain('unsettledRequest: continuation && ownerHandoff ? "" : unsettled, allAsks: statusTurn, ownTools }');
   });
 });
 
@@ -413,8 +430,8 @@ describe("turn completion disposition after stop", () => {
   });
 
   it("drops the task's cursors and seed when a rewound turn dispatches, not only the bot mirror", () => {
-    expect(indexSource).toContain("if (!webhook && rewound) store.clearResumeCursors(bot.id, threadId);");
-    expect(indexSource).toContain("if (!webhook && rewound) store.patchBot(bot.id, { rewound: false });");
+    expect(indexSource).toContain("if (!taskOnly && rewound) store.clearResumeCursors(bot.id, threadId);");
+    expect(indexSource).toContain("if (!taskOnly && rewound) store.patchBot(bot.id, { rewound: false });");
     expect(indexSource).not.toContain("{ rewound: false, resumeCursors: {} }");
   });
 
@@ -422,8 +439,8 @@ describe("turn completion disposition after stop", () => {
     const claimed = indexSource.indexOf("async function startClaimedTurn(");
     const dispatch = indexSource.indexOf("const started = await dispatchAdapterTurn(", claimed);
     const send = indexSource.indexOf("return session ? providerEvents.send(live.adapter, input, session) : live.adapter.sendTurn(input);", dispatch);
-    const clear = indexSource.indexOf("if (!webhook && rewound) store.clearResumeCursors(bot.id, threadId);", claimed);
-    const spent = indexSource.indexOf("if (!webhook && rewound) store.patchBot(bot.id, { rewound: false });", claimed);
+    const clear = indexSource.indexOf("if (!taskOnly && rewound) store.clearResumeCursors(bot.id, threadId);", claimed);
+    const spent = indexSource.indexOf("if (!taskOnly && rewound) store.patchBot(bot.id, { rewound: false });", claimed);
     expect(dispatch).toBeGreaterThan(claimed);
     expect(send).toBeGreaterThan(dispatch);
     expect(clear).toBeGreaterThan(claimed);
@@ -470,7 +487,7 @@ describe("turn completion disposition after stop", () => {
 
   it("keeps a routine turn fired in a chat out of that chat's recovery and completion", () => {
     expect(indexSource).toContain("const routineTurn = Boolean(opts?.cardContinuation && opts?.automationSource);");
-    expect(indexSource).toContain("const recovering = !routineTurn && isRecoveringPacket(priorTaskPacket);");
+    expect(indexSource).toContain("const recovering = !afterRefusal && !routineTurn && isRecoveringPacket(priorTaskPacket);");
     expect(indexSource).toMatch(/if \(routineTurn && !routineOwnsTask\) routineTurnThreads\.add\(threadId\);\s+else routineTurnThreads\.delete\(threadId\);/);
     const completions = [...indexSource.matchAll(/persistTaskPacket\(recordTaskCompletion\(packet/g)];
     expect(completions).toHaveLength(3);

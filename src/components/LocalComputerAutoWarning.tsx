@@ -16,13 +16,16 @@ export function LocalComputerAutoWarning({
   onConfirm: () => void;
 }) {
   const { t } = useI18n();
-  const confirmRef = useRef<HTMLButtonElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
   const presence = usePresence(open);
   useBackLayer(open, onCancel);
 
   useEffect(() => {
+    if (open) cancelRef.current?.focus();
+  }, [open]);
+
+  useEffect(() => {
     if (!open) return;
-    confirmRef.current?.focus();
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -62,6 +65,7 @@ export function LocalComputerAutoWarning({
         </div>
         <div className="mt-4 flex justify-end gap-2">
           <button
+            ref={cancelRef}
             type="button"
             onClick={onCancel}
             className={`${CARD_BUTTON} px-4 py-2 text-[13px] text-ink-secondary hover:bg-raised hover:text-ink`}
@@ -69,7 +73,6 @@ export function LocalComputerAutoWarning({
             {t("bot.autoWarning.cancel")}
           </button>
           <button
-            ref={confirmRef}
             type="button"
             onClick={onConfirm}
             className={`${CARD_BUTTON} bg-accent px-4 py-2 text-[13px] font-medium text-accent-ink hover:brightness-110`}

@@ -3,7 +3,7 @@
 // first lines instead of flooding the composer; a file dropped anywhere
 // on the window attaches by path.
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { ClipboardPaste, File as FileIcon, Image as ImageIcon, MessageSquareText, X } from "lucide-react";
+import { ClipboardPaste, Clock, File as FileIcon, Image as ImageIcon, MessageSquareText, X } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { useFileDrop } from "@/lib/use-file-drop";
@@ -79,7 +79,7 @@ export function ComposerAttachments({
     // A concurrent intake's notice must survive this drop.
     if (message) onNotice(message);
   }, [onAdd, allowImages, onNotice, onDropFiles, t]), disabled);
-  const row = Boolean(quote) && items.length > 0 && items.every((a) => a.kind === "image" || a.kind === "file" || (a.kind === "upload" && localFile?.(a.id)));
+  const row = Boolean(quote) && items.length > 0 && items.every((a) => a.kind === "image" || a.kind === "file" || (a.kind === "upload" && a.state !== "waiting" && localFile?.(a.id)));
 
   return (
     <>
@@ -95,10 +95,10 @@ export function ComposerAttachments({
             const media = local || undrawn.includes(a.id) ? undefined : trayMedia(a.id);
             const onError = () => setUndrawn((ids) => [...ids, a.id]);
             return a.kind === "upload" && local?.picture ? (
-              <LocalPictureChip key={a.id} name={a.name} blob={local.file} onRemove={() => onRemove(a.id)} onPreview={setPreview} small={row} />
+              <LocalPictureChip key={a.id} name={a.name} blob={local.file} onRemove={() => onRemove(a.id)} onPreview={setPreview} small={row} waiting={a.state === "waiting"} />
             ) : a.kind === "upload" && local ? (
               <Chip key={a.id} kind="FILE" title={a.name} onRemove={() => onRemove(a.id)} small={row} compact="file">
-                <FileBody name={a.name} small={row} />
+                <FileBody name={a.name} small={row} waiting={a.state === "waiting"} />
               </Chip>
             ) : a.kind === "paste" ? (
               <Chip
@@ -172,19 +172,30 @@ export function ComposerAttachments({
 const PICTURE = "flex items-center justify-center overflow-hidden bg-inset focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50";
 const SMALL_PICTURE = "size-full rounded-[inherit]";
 
-function FileBody({ name, small = false }: { name: string; small?: boolean }) {
+function Waiting() {
+  const { t } = useI18n();
+  return <div className="flex items-center gap-1 break-keep text-[11px] leading-snug text-ink-secondary/70">
+    <Clock size={11} className="shrink-0" aria-hidden="true" />
+    <span>{t("chat.queuedSendsNext")}</span>
+  </div>;
+}
+
+function FileBody({ name, small = false, waiting }: { name: string; small?: boolean; waiting?: boolean }) {
   if (small) return <div className="flex size-full items-center justify-center"><FileIcon size={16} className="text-ink-secondary" /></div>;
   return (
     <div className="flex h-full items-center gap-2">
       <FileIcon size={16} className="shrink-0 text-ink-secondary" />
-      <div className="min-w-0 truncate text-[12px] text-ink">{name}</div>
+      <div className="min-w-0">
+        <div className="truncate text-[12px] text-ink">{name}</div>
+        {waiting && <Waiting />}
+      </div>
     </div>
   );
 }
 
 const thumbBox = (small: boolean) => cn(PICTURE, "relative overflow-hidden", small ? SMALL_PICTURE : "size-(--thumb,76px) rounded-xl");
 
-function LocalPictureChip({ name, blob, onRemove, onPreview, small = false }: { name: string; blob: File; onRemove: () => void; onPreview: (image: PreviewImage) => void; small?: boolean }) {
+function LocalPictureChip({ name, blob, onRemove, onPreview, small = false, waiting }: { name: string; blob: File; onRemove: () => void; onPreview: (image: PreviewImage) => void; small?: boolean; waiting?: boolean }) {
   const url = useMemo(() => URL.createObjectURL(blob), [blob]);
   useEffect(() => () => URL.revokeObjectURL(url), [url]);
   return (
@@ -192,6 +203,7 @@ function LocalPictureChip({ name, blob, onRemove, onPreview, small = false }: { 
       <button type="button" onClick={() => onPreview({ src: url, name })} className={thumbBox(small)} aria-label={`Preview ${name}`}>
         <img src={url} alt={name} className="size-full object-cover" />
       </button>
+      {waiting && <div className="px-1.5 pb-1"><Waiting /></div>}
     </Chip>
   );
 }
@@ -249,6 +261,7 @@ function UploadBody({ upload, media, onError, onRetry, onRepick }: { upload: Upl
   const lines = (
     <>
       {status && <div className="truncate text-[10.5px] text-ink-secondary/70">{status}</div>}
+      {upload.state === "waiting" && <Waiting />}
       {upload.state === "failed" && (
         <button type="button" onClick={onRetry} className={action}>
           {t("composer.uploadRetry")}
@@ -268,7 +281,7 @@ function UploadBody({ upload, media, onError, onRetry, onRepick }: { upload: Upl
           <div className={thumbBox(false)}>
             <MediaThumb blob={media} name={upload.name} onError={onError} />
           </div>
-          {(status || upload.state === "failed" || upload.state === "repick") && <div className="px-1.5 pb-1">{lines}</div>}
+          <div className="px-1.5 pb-1">{lines}</div>
         </>
       ) : (
         <div className="flex h-full items-center gap-2">

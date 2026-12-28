@@ -12,7 +12,7 @@ const SHELL_ENTRY = /<script\b[^>]*\bsrc="\/assets\/index-[\w-]+\.js"/;
 const SHELL_ASSET = /\b(?:src|href)="(\/assets\/[^"?#]+)"/g;
 const FACE_CACHE = "wink-faces-v1";
 const FACE_CAP = 25 * 1024 * 1024;
-const FACE_PATH = /^\/(?:avatars|api\/attachments)\//;
+const FACE_PATH = /^\/(?:avatars|notify-icons|api\/attachments)\//;
 const RELAY_ORIGIN = /^[a-z2-7]{16}\./.test(self.location.hostname) && !self.location.hostname.endsWith(".ts.net");
 
 let keeping = Promise.resolve();
@@ -125,7 +125,7 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin || url.pathname === "/guest") return;
+  if (url.origin !== self.location.origin || /^\/guest(?:\.html)?$/i.test(url.pathname)) return;
   const app = url.pathname === SHELL_URL;
   if (request.mode === "navigate") {
     if (app || RELAY_ORIGIN) event.respondWith(navigate(event, app));
@@ -137,6 +137,9 @@ self.addEventListener("fetch", (event) => {
 });
 
 self.addEventListener("message", (event) => {
+  if (event.data?.type === "wink-call-locale") {
+    return event.waitUntil(caches.open(CALL_CACHE).then(cache => cache.put(LOCALE, new Response(event.data.locale))));
+  }
   if (event.data?.type === "wink-faces-drop") return event.waitUntil(dropFaces());
   if (event.data?.type !== "wink-faces" || !Array.isArray(event.data.paths)) return;
   const epoch = faceEpoch;
@@ -145,6 +148,7 @@ self.addEventListener("message", (event) => {
 });
 
 const CALL_CACHE = "wink-calls-v1";
+const LOCALE = "/call-locale";
 const CALL_VIBRATE = [1000, 500, 1000, 500, 1000, 500, 1000];
 const CALL_KEEP_MS = 10 * 60_000;
 const callKey = (id) => `/call/${encodeURIComponent(id)}`;
@@ -159,15 +163,50 @@ async function handleCall(id) {
   const cache = await caches.open(CALL_CACHE);
   const now = Date.now();
   for (const key of await cache.keys()) {
+    if (new URL(key.url, self.location.origin).pathname === LOCALE) continue;
     const at = Number((await cache.match(key))?.headers.get("x-handled-at"));
     if (!(now - at < CALL_KEEP_MS)) await cache.delete(key);
   }
   await cache.put(callKey(id), new Response("", { headers: { "x-handled-at": String(now) } }));
 }
 
-async function alertOptions(data) {
+// Android loads the large icon outside the page. Give it pixels, so it needs no session of its own.
+async function callerIcon(path) {
+  const url = new URL(path, self.location.origin);
+  if (url.origin !== self.location.origin || !FACE_PATH.test(url.pathname)) return path;
+  const epoch = faceEpoch;
+  const response = await face(new Request(url, { credentials: "same-origin", redirect: "error" }));
+  if (!response.ok || response.redirected) return path;
+  const bitmap = await createImageBitmap(await response.blob());
+  try {
+    const canvas = new OffscreenCanvas(192, 192);
+    const ctx = canvas.getContext("2d");
+    const side = Math.min(bitmap.width, bitmap.height);
+    ctx.beginPath();
+    ctx.arc(96, 96, 96, 0, 2 * Math.PI);
+    ctx.clip();
+    ctx.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, 192, 192);
+    const bytes = new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer());
+    if (epoch !== faceEpoch) return path;
+    return "data:image/png;base64," + btoa(Array.from(bytes, b => String.fromCharCode(b)).join(""));
+  } finally {
+    bitmap.close();
+  }
+}
+
+async function prepareCall(data, locale) {
+  const params = new URL(data.url, self.location.origin).searchParams;
+  if (params.get("ring") !== data.call || !params.get("bot")) return;
+  await fetch("/api/bots/" + encodeURIComponent(params.get("bot")) + "/call/ring", {
+    method: "POST", credentials: "same-origin", redirect: "error",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: data.call, threadId: params.get("thread"), locale, prepare: true }),
+  });
+}
+
+async function alertOptions(data, event) {
   const options = {
-    body: data.body || "",
+    body: (self.navigator?.language?.startsWith("ko") && data.bodyKo) || data.body || "",
     tag: data.tag,
     renotify: Boolean(data.tag),
     vibrate: [200, 100, 200],
@@ -176,6 +215,11 @@ async function alertOptions(data) {
     data: { url: data.url || "/", chat: data.chat, at: data.at },
   };
   if (!data.call) return options;
+  const saved = await (await caches.open(CALL_CACHE)).match(LOCALE);
+  const locale = saved ? await saved.text() : self.navigator?.language?.startsWith("ko") ? "ko" : "en";
+  if (locale === "ko" && data.askKo) options.body = data.askKo;
+  if (event && data.askKo && !(await callHandled(data.call))) event.waitUntil(prepareCall(data, locale).catch(() => {}));
+  options.icon = await callerIcon(options.icon).catch(() => options.icon);
   if (await callHandled(data.call)) {
     // showNotification throws on a silent alert that vibrates.
     delete options.vibrate;
@@ -198,7 +242,7 @@ self.addEventListener("push", (event) => {
     // Malformed payloads still owe the user a visible notification.
   }
   event.waitUntil(
-    alertOptions(data).then((options) => self.registration.showNotification(data.title || "Wink", options)).then(async () => {
+    alertOptions(data, event).then((options) => self.registration.showNotification(data.title || "Wink", options)).then(async () => {
       for (const client of await self.clients.matchAll({ type: "window", includeUncontrolled: true })) {
         client.postMessage({ type: "orbit-push" });
       }

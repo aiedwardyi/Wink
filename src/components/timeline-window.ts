@@ -1,7 +1,7 @@
 // Viewport windowing helpers for large Timelines so only the visible slice plus overscan mounts.
 
 export const INLINE_MAX = 48;
-export const WINDOW_EDGE_MIN = 3;
+const WINDOW_EDGE_MIN = 3;
 const OVERSCAN_VIEWPORTS = 1.25;
 const TRIGGER_MARGIN_VIEWPORTS = 0.35;
 const EDGE_HYSTERESIS = 4;
@@ -29,17 +29,13 @@ interface PickRow {
   key: string;
   picked: string;
   picture?: unknown;
+  expect?: string;
+  actual?: { text: string };
   over: readonly string[];
   said?: string;
   files: readonly string[];
   tweaks: readonly { said: string }[];
   older: readonly { id: string; said?: string }[];
-}
-
-interface DayBucket<R, P> {
-  day: string;
-  rows: readonly R[];
-  problems?: readonly P[];
 }
 
 export function flattenPickSlots<R>(days: readonly { day: string; rows: readonly R[] }[]): PickSlot<R>[] {
@@ -65,28 +61,17 @@ export function slicePickSections<R>(slots: readonly PickSlot<R>[], start: numbe
   return sections;
 }
 
-export function estimatePickHeight(row: PickRow, dayStart: boolean, open: ReadonlySet<string>, compact = false): number {
+export function estimatePickHeight(row: PickRow, dayStart: boolean, open: ReadonlySet<string>, compact = false, phone = false): number {
   const left = compact ? (row.picture ? 220 : 145) : (row.picture ? 300 : 185);
   let notes = compact ? 0 : 112;
   if (row.said !== undefined) notes += Math.min(240, 44 + Math.ceil(row.said.length / 26) * 19);
   if (row.tweaks.length) notes += 38 + row.tweaks.length * 42;
   if (row.files.length) notes += 148;
-  const gap = compact ? 18 : 56;
-  let height = (compact ? left + notes : Math.max(left, notes)) + gap;
+  const result = row.expect || row.actual ? 110 + Math.ceil(((row.expect?.length ?? 0) + (row.actual?.text.length ?? 0)) / 32) * 20 : 0;
+  let height = compact ? (phone ? left + notes + result : Math.max(left + notes, result)) + 26 : Math.max(left, notes) + 56;
   if (dayStart) height += 38;
   for (const old of row.older) if (open.has(old.id)) height += compact ? 170 : 220;
   return height;
-}
-
-export function estimateDayHeight<R extends PickRow, P extends { steps: readonly unknown[] }>(
-  day: DayBucket<R, P>,
-  open: ReadonlySet<string>,
-  phone: boolean,
-): number {
-  const picksH = day.rows.reduce((sum, row) => sum + estimatePickHeight(row, false, open, true), 0);
-  const triesH = (day.problems ?? []).reduce((sum, each) => sum + (each.steps.length > 1 ? 52 + each.steps.length * 24 : 78) + 8, 0);
-  const body = phone ? picksH + triesH + (picksH && triesH ? 32 : 0) : Math.max(picksH, triesH);
-  return 44 + body;
 }
 
 export function sumRange(heights: readonly number[], from: number, to: number): number {
@@ -154,38 +139,4 @@ export function windowCoversViewport(
     if (mountedBottom - viewBottom < margin) return false;
   }
   return true;
-}
-
-/** Extend a desktop Tries day window to neighboring pick days so cross-day ink links stay joined across tries-only days. */
-export function includePickNeighbors<R, P>(days: readonly DayBucket<R, P>[], range: WindowRange): WindowRange {
-  let { start, end } = range;
-  const n = days.length;
-  if (n === 0 || start >= end) return range;
-  let hasPick = false;
-  for (let i = start; i < end; i += 1) {
-    if (days[i]!.rows.length > 0) {
-      hasPick = true;
-      break;
-    }
-  }
-  let prev = -1;
-  if (start > 0 && days[start]!.rows.length === 0) {
-    for (let i = start - 1; i >= 0; i -= 1) {
-      if (days[i]!.rows.length > 0) { prev = i; break; }
-    }
-  }
-  let next = -1;
-  if (end < n && days[end - 1]!.rows.length === 0) {
-    for (let i = end; i < n; i += 1) {
-      if (days[i]!.rows.length > 0) { next = i; break; }
-    }
-  }
-  if (hasPick) {
-    if (prev >= 0) start = prev;
-    if (next >= 0) end = next + 1;
-  } else if (prev >= 0 && next >= 0) {
-    start = prev;
-    end = next + 1;
-  }
-  return { start, end };
 }

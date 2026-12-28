@@ -38,6 +38,8 @@ export interface DeployOptions {
   google?: { desktopClientId: string; webClientId: string; signinOrigin: string };
   /** Written into wink-relay.config.json. Needs the Google flags. */
   teamOwnerEmail?: string;
+  /** Written into wink-relay.config.json: the site with the page for short guest links. */
+  guestSite?: string;
   /** Written into wink-relay.config.json as stats.readKeySha256. */
   statsReadKeySha256?: string;
   /** Written as oldBases: [oldBase]. Resources marked for it count as owned. */
@@ -158,6 +160,7 @@ export function validate(opts: DeployOptions): void {
       throw new PlanError("invalid --team-owner-email");
     }
   }
+  if (opts.guestSite !== undefined && !ORIGIN_RE.test(opts.guestSite)) throw new PlanError("invalid --guest-site");
   if (opts.statsReadKeySha256 !== undefined && !/^[a-f0-9]{64}$/.test(opts.statsReadKeySha256)) {
     throw new PlanError("invalid --stats-read-key-sha256");
   }

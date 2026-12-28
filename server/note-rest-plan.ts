@@ -42,6 +42,8 @@ export interface RestDeps {
   /** The time of the bot's first chat row; undefined when it never chatted. */
   since(botId: string): number | undefined;
   generate: NoteGenerator | null;
+  forum?(date: string): { prompt: string; read(output: string): void | Promise<void>; release?(): void } | undefined;
+  forumReviewed?(through: string): void | Promise<void>;
   /** Name and task of each routine the bot runs. */
   routines(botId: string): string[];
   /** What is on the bot's rest list now, practiced or live. */
@@ -327,6 +329,7 @@ export async function restPlan(botId: string, deps: RestDeps): Promise<RestPlan 
       });
     }
   }
+  if (!deps.signal?.aborted) await deps.forumReviewed?.(yesterday);
   return plan;
 }
 
@@ -361,17 +364,23 @@ async function look(rows: ChatRow[], items: UseItem[], date: string, known: (ite
     const found: DayUse & { empty?: true } = { needed: [], replaced: [], labels: new Map(), ...(text ? {} : { empty: true }) };
     if (!text || !items.length) return found;
     const version = labelVersion();
-    for (const part of dayParts(text)) {
+    for (const [index, part] of dayParts(text).entries()) {
       const fresh = new Set(items.filter((item) => !found.labels.has(item) && (known(item).harm === undefined || known(item).label !== version)));
-      const prompt = usePrompt(items, fresh, date, part);
+      let prompt = usePrompt(items, fresh, date, part);
       if (!deps.generate || deps.fits?.(prompt.length) === false) return null;
+      const extra = index === 0 ? deps.forum?.(date) : undefined;
+      const forum = extra && deps.fits?.(prompt.length + extra.prompt.length + 1) !== false ? extra : undefined;
+      if (forum) prompt += "\n" + forum.prompt;
       let tokens = tokensOf(prompt.length);
       let use: DayUse | null;
       try {
-        use = parseUse(await deps.generate(prompt, deps.signal ?? new AbortController().signal, (usage) => {
+        const output = await deps.generate(prompt, deps.signal ?? new AbortController().signal, (usage) => {
           if (usage) tokens = usage.input + usage.output;
-        }, NO_CLOCK_MS), items, fresh, total);
+        }, NO_CLOCK_MS);
+        use = parseUse(output, items, fresh, total);
+        if (use && forum && !deps.signal?.aborted) await forum.read(output);
       } finally {
+        extra?.release?.();
         deps.spent?.(tokens);
       }
       if (!use) return null;

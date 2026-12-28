@@ -502,7 +502,7 @@ function handle(msg: any) {
         return;
       }
       usageChanged();
-      if (mode === "auth-failure") {
+      if (mode === "auth-failure" || mode === "auth-localized") {
         out({
           jsonrpc: "2.0",
           method: "turn/completed",
@@ -510,7 +510,7 @@ function handle(msg: any) {
             sessionId: SESSION_ID,
             turnId: TURN_ID,
             terminal: "failed",
-            error: { kind: "authRequired", message: "login expired", retryable: false },
+            error: { kind: "authRequired", message: mode === "auth-failure" ? "login expired" : "로그인 만료", retryable: false },
             viewCursor: "v:5",
           },
         });
@@ -528,8 +528,15 @@ function handle(msg: any) {
         awaitingDecide = true;
         return;
       }
-      if (mode === "userinput") {
-        out({ jsonrpc: "2.0", method: "userInput/requested", params: userInputParams });
+      if (["userinput", "questions", "long-question", "blank-id", "blank-question", "hidden-question", "same-id"].includes(mode)) {
+        const first = { ...userInputParams.questions[0]! };
+        if (mode === "long-question") first.question = "가".repeat(199) + "🙂 Send the email?";
+        if (mode === "blank-id") first.id = " ";
+        if (mode === "blank-question") first.question = " ";
+        if (mode === "hidden-question") first.question = "\u200b\u2060\u0000";
+        const questions = [first];
+        if (mode === "questions" || mode === "same-id") questions.push({ ...first, id: mode === "same-id" ? first.id : "q2", question: "Include the appendix?" });
+        out({ jsonrpc: "2.0", method: "userInput/requested", params: { ...userInputParams, questions } });
         awaitingAnswer = true;
         return;
       }

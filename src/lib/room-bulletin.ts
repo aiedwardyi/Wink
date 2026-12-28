@@ -1,6 +1,7 @@
 // Unlike a bot name, an emptied bulletin is a real edit - clearing the
 // instructions has to commit.
 
+import { saveField } from "../../shared/saved-field";
 import type { TypedKey } from "./drafts";
 
 export const BULLETIN_LIMIT = 12_000;
@@ -24,7 +25,8 @@ export function heldBulletin(groupId: string, saved: string): string | null {
 /** The PC saved `draft`: a hold of that same text is done; a newer one stays. */
 export function bulletinSaved(groupId: string, draft: string): void {
   try {
-    if (localStorage.getItem(heldKey(groupId)) === draft) localStorage.removeItem(heldKey(groupId));
+    const key = heldKey(groupId);
+    saveField(() => localStorage.getItem(key), draft).settle(() => localStorage.removeItem(key));
   } catch {
     /* private mode - nothing held */
   }

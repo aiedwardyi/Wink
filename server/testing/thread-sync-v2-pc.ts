@@ -96,7 +96,7 @@ const host = () => ({
     const otherPc = usagePc(message, input.deviceId, () => [], () => true);
     return otherPc ? { ...message, tool: { ...message.tool!, otherPc } } : message;
   },
-  imported: () => { if (!live) store.followNewestTask(bot.id); },
+  imported: (_id: string, newer: boolean) => { if (newer && !live) store.followNewestTask(bot.id); },
   maintenance: () => {},
   onPictures: () => { logs.push("pictures left"); },
 });

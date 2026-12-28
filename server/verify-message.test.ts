@@ -46,3 +46,14 @@ it("keeps a doc card's fix state through redaction and says what is left", () =>
   expect(card.doc).toMatchObject({ fixing: true, fixedFindings: [finding] });
   expect(verifyCardText(card)).toBe("Live Verify checked script.md: fixed 1 problem, 1 left (1 numbering).");
 });
+
+it("says what a doc check left out, in the card's words", () => {
+  const card = { v: 1, runId: "run-123456", owner: "bot", site: "보고서.md", status: "completed", mode: "auto", decisionNonce: "nonce", offeredAt: 1 } as const;
+  const doc = { pages: 9, lines: 300, chunks: [3, 3] as [number, number], by: {}, findingTotal: 0 };
+  const said = (patch: object, docPatch: object = {}) => verifyCardText({ ...card, doc: { ...doc, ...docPatch }, ...patch }).replace("Live Verify checked 보고서.md", "");
+  expect(said({ notChecked: [] })).toBe(": no problems found.");
+  expect(said({ fixed: 2 })).toBe(": fixed 2 problems, none left.");
+  expect(said({ notChecked: ["2", "4-5"] })).toBe(", but not all of it. Not checked: pages 2, 4-5.");
+  expect(said({ fixed: 2 }, { cut: 12_345 })).toBe(": fixed 2 problems. Not checked: the last 12,345 characters, over the size limit.");
+  expect(said({ notChecked: ["3"] }, { findingTotal: 2, by: { spelling: 2 }, uncompared: true })).toBe(": 2 problems (2 spelling). Not checked: pages 3. Not checked: names and dates.");
+});

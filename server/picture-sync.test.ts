@@ -178,6 +178,22 @@ describe("picture sync", () => {
     expect(readFileSync(join(attachments, keptName)).equals(keptBytes)).toBe(true);
   });
 
+  it("keeps a picture sent this minute across a clock jump", () => {
+    const folder = temp("pic-clock-");
+    const dataDir = temp("pic-clock-data-");
+    const name = "dddddddd-dddd-4ddd-8ddd-dddddddddddd.png";
+    mkdirSync(join(dataDir, "attachments"), { recursive: true });
+    writeFileSync(join(dataDir, "attachments", name), Buffer.from("new"));
+    publishThreadPictures({ folder, dataDir, threadId: "t1", messages: [{ image: name, at: Date.now() }] });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + PICTURE_MAX_AGE_MS + 86_400_000);
+    try {
+      pruneSyncedPictures(folder, dataDir);
+      expect(readFileSync(join(folder, PICTURES_DIR, name), "utf8")).toBe("new");
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("keeps a prune entry while the picture cannot be deleted", () => {
     const folder = temp("pic-prune-locked-");
     const dataDir = temp("pic-prune-locked-a-");

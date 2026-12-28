@@ -15,7 +15,7 @@ export type Verdict =
 /** A valid trailing estimate: the projection starts at `from` and climbs `rate` % per ms. */
 export type Projection = { from: Point; rate: number; until: number };
 
-export const leftOf = (window: UsageBoardWindow) => Math.max(0, Math.min(100, 100 - window.usedPercent));
+const leftOf = (window: UsageBoardWindow) => Math.max(0, Math.min(100, 100 - window.usedPercent));
 
 /** The window that runs out first: lowest % left, the shorter window on a tie. */
 export function bindingWindow(windows: UsageBoardWindow[]): UsageBoardWindow | undefined {

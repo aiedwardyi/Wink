@@ -2,8 +2,9 @@
 // LOCAL_ONLY_PREFIXES), so no relay caller reaches them; no reply carries the guest key.
 import { roomModel } from "../../shared/room-model.ts";
 import type { GuestClient, GuestResult } from "./guest-client.ts";
+import { withVisitorMarks } from "./joined.ts";
 
-const ROOM = /^\/api\/joined\/rooms\/([\w-]{1,64})(?:\/(send|leave|rejoin|read|notice|older|stop))?$/;
+const ROOM = /^\/api\/joined\/rooms\/([\w-]{1,64})(?:\/(send|leave|rejoin|read|notice|older|stop|owner))?$/;
 const REACT = /^\/api\/joined\/rooms\/([\w-]{1,64})\/entries\/([\w-]{1,64})\/reactions$/;
 const BOTS = /^\/api\/joined\/rooms\/([\w-]{1,64})\/bots(?:\/([\w-]{1,64}))?$/;
 const SHARE = /^\/api\/joined\/rooms\/([\w-]{1,64})\/bots\/([\w-]{1,64})\/share$/;
@@ -14,6 +15,7 @@ const LOOK = /^\/api\/joined\/rooms\/([\w-]{1,64})\/bots\/([\w-]{1,64})\/look$/;
 const PHOTO = /^\/api\/joined\/rooms\/([\w-]{1,64})\/photo$/;
 const MODEL = /^\/api\/joined\/rooms\/([\w-]{1,64})\/bots\/([\w-]{1,64})\/model$/;
 const INVITES = /^\/api\/joined\/rooms\/([\w-]{1,64})\/invites$/;
+const OUTBOX = /^\/api\/joined\/rooms\/([\w-]{1,64})\/outbox\/([\w-]{16,80})$/;
 
 type Reply = { status: number; body: unknown };
 
@@ -28,10 +30,11 @@ const field = (body: unknown, name: string): unknown =>
   body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>)[name] : undefined;
 
 export async function joinedRoute(
-  method: string, path: string, client: Pick<GuestClient, "start" | "rooms" | "room" | "join" | "send" | "leave" | "rejoin" | "remove" | "read" | "react" | "notice" | "older" | "addBot" | "removeBot" | "shareBot" | "answerOwnerAsk" | "settleOnHost" | "setWorks" | "invite" | "removePerson" | "updateLook" | "updatePhoto" | "updateModel"> & Partial<Pick<GuestClient, "stopOnHost">>, body: () => Promise<unknown>,
+  method: string, path: string, client: Pick<GuestClient, "start" | "rooms" | "room" | "join" | "send" | "leave" | "rejoin" | "remove" | "read" | "react" | "notice" | "older" | "addBot" | "removeBot" | "shareBot" | "answerOwnerAsk" | "settleOnHost" | "setWorks" | "invite" | "removePerson" | "updateLook" | "updatePhoto" | "updateModel"> & Partial<Pick<GuestClient, "stopOnHost" | "ownerAction" | "changePost">>, body: () => Promise<unknown>,
   query = new URLSearchParams(),
   localBot: (botId: string) => { id: string; name: string; color: string; mascotStyle?: string | null } | null = () => null,
   stopMine: (roomId: string, seq?: number) => Promise<void> = async () => {},
+  botCaller = false,
 ): Promise<Reply | null> {
   if (!path.startsWith("/api/joined/")) return null;
   client.start();
@@ -42,7 +45,11 @@ export async function joinedRoute(
     return typeof code === "string" ? reply(await client.join(code), "room") : { status: 400, body: { error: "bad-code" } };
   }
   const reaction = REACT.exec(path);
-  if (reaction) return method === "POST" ? reply(await client.react(reaction[1]!, reaction[2], field(await body(), "emoji")), "marks") : notFound;
+  if (reaction) {
+    if (method !== "POST") return notFound;
+    const tap = await body();
+    return reply(await client.react(reaction[1]!, reaction[2], field(tap, "emoji"), field(tap, "on")), "marks");
+  }
   const bots = BOTS.exec(path);
   if (bots) {
     if (bots[2]) return method === "DELETE" ? reply(await client.removeBot(bots[1]!, bots[2]), "removed") : notFound;
@@ -96,15 +103,26 @@ export async function joinedRoute(
   if (person) return method === "DELETE" ? reply(await client.removePerson(person[1]!, person[2]!), "removed") : notFound;
   const works = WORKS.exec(path);
   if (works) return method === "POST" ? reply(client.setWorks(works[1]!, works[2]!, field(await body(), "on")), "works") : notFound;
+  const waiting = OUTBOX.exec(path);
+  if (waiting && client.changePost) {
+    if (method === "DELETE") return reply(client.changePost(waiting[1]!, waiting[2]!), "removed");
+    if (method === "PATCH") return reply(client.changePost(waiting[1]!, waiting[2]!, field(await body(), "text") ?? null), "changed");
+    return notFound;
+  }
   const route = ROOM.exec(path);
   if (!route) return notFound;
-  const [, roomId, action] = route as unknown as [string, string, "send" | "leave" | "rejoin" | "read" | "notice" | "older" | "stop" | undefined];
+  const [, roomId, action] = route as unknown as [string, string, "send" | "leave" | "rejoin" | "read" | "notice" | "older" | "stop" | "owner" | undefined];
   if (!action) {
     if (method === "DELETE") return reply(await client.remove(roomId), "removed");
     const room = method === "GET" ? client.room(roomId, Number(query.get("limit")) || undefined, Number(query.get("from")) || undefined) : null;
-    return room ? { status: 200, body: { room } } : notFound;
+    return room ? { status: 200, body: { room: { ...room, entries: withVisitorMarks(roomId, room.entries) } } } : notFound;
   }
   if (method !== "POST") return notFound;
+  if (action === "owner") {
+    if (botCaller || !client.ownerAction) return { status: 403, body: { error: "forbidden" } };
+    const result = await client.ownerAction(roomId, await body());
+    return result.ok ? { status: 200, body: result.value } : reply(result, "ok");
+  }
   if (action === "stop") {
     const seq = field(await body(), "seq");
     if (seq !== undefined && client.stopOnHost) {
@@ -121,5 +139,6 @@ export async function joinedRoute(
   if (action === "read") return reply(client.read(roomId, field(fields, "seq")), "room");
   if (action === "older") return reply(await client.older(roomId, field(fields, "before")), "more");
   if (action === "notice") return reply(await client.notice(roomId, field(fields, "entryId") ?? null), "result");
-  return reply(await client.send(roomId, field(fields, "text"), field(fields, "replyToId"), field(fields, "sendId"), field(fields, "fileIds"), field(fields, "mentionIds"), field(fields, "questionId")), "entry");
+  const sent = await client.send(roomId, field(fields, "text"), field(fields, "replyToId"), field(fields, "sendId"), field(fields, "fileIds"), field(fields, "mentionIds"), field(fields, "questionId"), field(fields, "mentionAt"));
+  return sent.ok && !sent.value ? { status: 202, body: { sendId: sent.sendId } } : reply(sent, "entry");
 }

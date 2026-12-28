@@ -24,12 +24,12 @@ test("rewritten Windows notifications keep the script policy and the remote mail
   const host = { ssh: "work", root: "D:/work", account: "fixture@example.invalid", enabled: true };
   const remote = createRemoteHosts({
     hosts: () => ({ work: host }),
-    ssh: async () => JSON.stringify({ account: host.account, free: 16 * 1024 ** 3 }),
+    ssh: async () => JSON.stringify({ account: host.account, free: 16 * 1024 ** 3, program: ["codex.exe"] }),
   });
-  const line = await remote.open({ name: "work", command: "codex -c 'notify=old' 'review'", run: "a".repeat(36), slot: { port: 40123, starting: 0 } });
-  const script = Buffer.from(line.match(/FromBase64String\('([^']+)'\)/)[1], "base64").toString("utf8");
+  const { start } = await remote.open({ name: "work", command: "codex -c 'notify=old' 'review'", run: "a".repeat(36), slot: { port: 40123, starting: 0 } });
+  const { script } = start({});
   assert.doesNotMatch(script, /notify=old/);
-  assert.match(script.replaceAll("''", "'"), /notify=\['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File','D:\/work\/bin\/orbit-msg.ps1','--notify','last-assistant-message'\]/);
+  assert.match(script.replaceAll("''", "'"), /notify=\['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File','''D:\/work\/bin\/orbit-msg.ps1''','--notify','last-assistant-message'\]/);
 });
 
 test("managed helper wraps literal arguments before clearing launch-only variables", () => {
@@ -46,26 +46,11 @@ test("remote account probe accepts token-only and explicit login modes, rejectin
   let probe;
   const remote = createRemoteHosts({
     hosts: () => ({ work: { ssh: "work", root: "D:/work", account: "fixture@example.invalid", enabled: true } }),
-    ssh: async (_target, script) => { probe = script; return JSON.stringify({ account: "other" }); },
+    ssh: async (_target, body) => { probe = body.join("\n"); return JSON.stringify({ account: "other", program: ["codex.exe"] }); },
   });
-  await assert.rejects(remote.open({ name: "work", command: "codex review", slot: { port: 40123, starting: 0 } }), /another account/);
+  await assert.rejects(remote.open({ name: "work", command: "codex review", slot: { port: 40123, starting: 0 } }), /names fixture@example\.invalid for work, but Main for codex there is other,/);
   assert.match(probe, /\(\$null -eq \$auth\.auth_mode -or \$auth\.auth_mode -eq 'chatgpt'\)/);
   assert.match(probe, /!\$env:OPENAI_API_KEY -and !\$env:CODEX_API_KEY/);
-});
-
-test("remote helper resolves an npm-only command on the launching PC", { skip: process.platform !== "win32" }, t => {
-  const dir = mkdtempSync(join(tmpdir(), "remote shim's "));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  writeFileSync(join(dir, "claude.cmd"), '@node "%~dp0\\cli.js" %*\r\n');
-  writeFileSync(join(dir, "cli.js"), 'require("fs").writeFileSync("marker", JSON.stringify(process.argv.slice(2))); process.exit(7)');
-  const env = { ...system, Path: dir + ";" + dirname(process.execPath), ORBIT_URL: "http://fixture.invalid", ORBIT_MSG_AUTH: "fixture" };
-  const script = "function Invoke-RestMethod { param($Method,$Uri,$Headers,$ContentType,$Body,$TimeoutSec,$MaximumRedirection) }\n"
-    + helperScript("a".repeat(36), ["claude", "a & b", "two words"]);
-  const powershell = join(env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const result = spawnSync(powershell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
-    { cwd: dir, env, windowsHide: true, encoding: "utf8", timeout: 10000 });
-  assert.equal(result.status, 7, result.stderr);
-  assert.deepEqual(JSON.parse(readFileSync(join(dir, "marker"), "utf8")), ["a & b", "two words"]);
 });
 
 test("registered npm shim runs once with literal arguments and reports its exit", { skip: process.platform !== "win32" }, t => {

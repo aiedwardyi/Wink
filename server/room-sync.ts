@@ -5,14 +5,14 @@
 // room, each other PC asks with its seat key, and the host seals the room's code
 // to that key, so the folder alone opens nothing. Each PC takes its seat once.
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 
-import { setAsideFile, writeFileAtomic } from "./atomic.ts";
+import { plainAnswer } from "../shared/open-question.ts";
+import { readJsonFile, writeFileAtomic } from "./atomic.ts";
 import { EVENTS_DIR, NATIVE_DIR } from "./config.ts";
 import {
-  applySyncOperations, changesByStamp, createSyncOperation, editStamp, emptyProfileSyncState, fieldStamps, localIdForSyncId, readSyncOperations, writeSyncOperation,
+  applySyncOperations, changesByStamp, createSyncOperation, editStamp, emptyProfileSyncState, fieldStamps, localIdForSyncId, readSyncOperations, syncValueHash, writeSyncOperation,
   type ProfileSyncSettings, type ProfileSyncState, type SyncedRoom,
 } from "./profile-sync.ts";
 import { removeRotatingLog } from "./rotating-log.ts";
@@ -43,6 +43,11 @@ export interface RoomSyncHost {
 }
 
 const MEMBER = "member.";
+const PIN = "pin.";
+// A thread id can be longer than the 64 characters older readers allow in a field name.
+const pinField = (threadId: string) => `${PIN}${syncValueHash(threadId)}`;
+// Older readers marked unknown fields applied even though they only set the open task's pin.
+const appliedKey = (id: string, field: string) => field.startsWith(PIN) || field === "pinnedMessageId" ? `${id}:task:${field}` : `${id}:${field}`;
 /** A pointer's `seat.<device>` is that PC's seat key; `seal.<device>` the room code sealed to it. */
 const SEAT = "seat.";
 const SEAL = "seal.";
@@ -50,6 +55,7 @@ const DEVICE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
 const FIELDS = ["name", "bulletin", "section", "pinned", "pinnedMessageId", "setupCompletedAt", "setupSkippedAt", "defaultResponder"] as const;
 const CLEARED_BY_NULL = new Set(["section", "pinnedMessageId"]);
 
+const duoSchema = z.object({ duoLead: z.string(), threadId: z.string() });
 const pendingSchema = z.object({
   groupId: z.string(),
   at: z.number(),
@@ -83,18 +89,7 @@ const fileOf = (host: RoomSyncHost) => join(host.dataDir, ROOM_SYNC_FILE);
 const empty = (scope = ""): RoomSyncFile => ({ scope, marked: [], applied: {}, stamps: {}, pending: [], unresolved: {}, pointers: {}, seats: {}, sealed: {}, joins: {} });
 
 function load(host: RoomSyncHost): RoomSyncFile {
-  let raw: string;
-  try {
-    raw = readFileSync(fileOf(host), "utf8");
-  } catch {
-    return empty();
-  }
-  try {
-    const parsed = fileSchema.safeParse(JSON.parse(raw));
-    if (parsed.success) return parsed.data;
-  } catch {}
-  setAsideFile(fileOf(host));
-  return empty();
+  return readJsonFile(fileOf(host), fileSchema, empty());
 }
 
 /** Another workspace or folder starts over, keeping only edits not sent yet. */
@@ -138,7 +133,9 @@ function record(host: RoomSyncHost, entry: Pending): void {
 export function roomEdited(host: RoomSyncHost, before: GroupRecord, patch: Partial<GroupRecord>): void {
   if (before.hosted) return;
   const changes: Record<string, unknown> = {};
-  for (const field of FIELDS) if (field in patch) changes[field] = patch[field] ?? null;
+  for (const field of FIELDS) {
+    if (field in patch) changes[field === "pinnedMessageId" && !before.dm ? pinField(before.threadId) : field] = patch[field] ?? null;
+  }
   if (patch.memberIds) {
     for (const id of patch.memberIds) if (!before.memberIds.includes(id)) changes[`${MEMBER}${id}`] = true;
     for (const id of before.memberIds) if (!patch.memberIds.includes(id)) changes[`${MEMBER}${id}`] = false;
@@ -158,15 +155,17 @@ function toSync(store: Store, botMap: Record<string, string>, changes: Record<st
   const sync: Record<string, unknown> = {};
   const held: Record<string, unknown> = {};
   for (const [field, value] of Object.entries(changes)) {
-    const botId = field.startsWith(MEMBER) ? field.slice(MEMBER.length) : responderBot(field, value);
+    const botId = field.startsWith(MEMBER) ? field.slice(MEMBER.length) : field === "duoLead" ? z.string().safeParse(value).data ?? null : responderBot(field, value);
     if (botId === null) {
       sync[field] = value;
+      if (field.startsWith(PIN)) sync.pinnedMessageId = value;
       continue;
     }
     const syncId = botMap[botId];
     if (!syncId) {
       if (store.bot(botId)) held[field] = value;
     } else if (field.startsWith(MEMBER)) sync[`${MEMBER}${syncId}`] = value;
+    else if (field === "duoLead") sync[field] = syncId;
     else sync[field] = { kind: "member", botId: syncId };
   }
   return { sync, held };
@@ -182,9 +181,10 @@ function createChanges(group: GroupRecord): Record<string, unknown> {
     bulletin: group.bulletin,
     section: group.section ?? null,
     pinned: Boolean(group.pinned),
-    pinnedMessageId: group.pinnedMessageId ?? null,
+    [group.dm ? "pinnedMessageId" : pinField(group.threadId)]: group.pinnedMessageId ?? null,
     ...("setupCompletedAt" in group ? { setupCompletedAt: group.setupCompletedAt ?? null } : {}),
     ...("setupSkippedAt" in group ? { setupSkippedAt: group.setupSkippedAt ?? null } : {}),
+    ...(group.duo && { duoLead: group.duo.lead }),
     defaultResponder: group.defaultResponder,
     ...Object.fromEntries(group.memberIds.map((id) => [`${MEMBER}${id}`, true])),
   };
@@ -207,7 +207,7 @@ export function publishRooms(host: RoomSyncHost, folder: string): number {
       });
       writeSyncOperation(folder, operation);
       for (const field of Object.keys(changes)) {
-        file.applied[`${groupId}:${field}`] = operation.operationId;
+        file.applied[appliedKey(groupId, field)] = operation.operationId;
         const key = `room:${groupId}:${field}`;
         file.stamps[key] = Math.max(at, file.stamps[key] ?? 0);
       }
@@ -220,7 +220,9 @@ export function publishRooms(host: RoomSyncHost, folder: string): number {
   };
   const fresh = store.groups.filter((group) => !group.hosted && !marked.has(group.id));
   if (fresh.length) {
-    const known = applySyncOperations(emptyProfileSyncState(), readSyncOperations(folder).operations);
+    const read = readSyncOperations(folder);
+    if (read.incomplete) return 0;
+    const known = applySyncOperations(emptyProfileSyncState(), read.operations);
     for (const group of fresh) {
       if (known.rooms[group.id] || known.tombstones[`room:${group.id}`]) {
         marked.add(group.id);
@@ -230,7 +232,9 @@ export function publishRooms(host: RoomSyncHost, folder: string): number {
       const { sync, held } = toSync(store, settings.botMap, createChanges(group));
       if (!write(group.id, sync, group.createdAt)) continue;
       marked.add(group.id);
-      file.pending = file.pending.filter((entry) => entry.groupId !== group.id || entry.deleted);
+      file.pending = file.pending.filter((entry) => entry.groupId !== group.id || entry.deleted ||
+        Object.keys(entry.changes).some((field) => field.startsWith(PIN) && !(field in sync)) ||
+        ("pinnedMessageId" in entry.changes && entry.changes.pinnedMessageId !== sync.pinnedMessageId));
       if (Object.keys(held).length) file.pending.push({ groupId: group.id, at: group.createdAt, changes: held });
     }
   }
@@ -275,6 +279,12 @@ export function publishRooms(host: RoomSyncHost, folder: string): number {
     }
     const group = store.group(entry.groupId);
     if (!group || group.hosted) continue;
+    const pin = entry.changes.pinnedMessageId;
+    const task = typeof pin === "string" && group.tasks?.find((task) => task.pinnedMessageId === pin);
+    if (task) {
+      entry.changes[pinField(task.threadId)] = pin;
+      delete entry.changes.pinnedMessageId;
+    }
     const { sync, held } = toSync(store, settings.botMap, entry.changes);
     if (Object.keys(sync).length && !write(entry.groupId, sync, entry.at)) left.push(entry);
     else if (Object.keys(held).length) left.push({ ...entry, changes: held });
@@ -318,7 +328,8 @@ function carryBeforeRemoval(host: RoomSyncHost, group: GroupRecord, room: string
   carrying.add(group);
   void (async () => {
     for (const { threadId, lines } of tasks) {
-      if (!await carry(room, group.id, threadId, lines)) return;
+      const shared = lines.map(row => row.answersCard ? { ...row, text: plainAnswer(row.text ?? "", store.row(threadId, row.answersCard)) } : row);
+      if (!await carry(room, group.id, threadId, shared)) return;
     }
     const current = store.group(group.id);
     if (current !== group || current.hosted || host.working(current) || load(host).joins[group.id]?.room !== room) return;
@@ -405,12 +416,48 @@ export function importRooms(host: RoomSyncHost, state: ProfileSyncState, folder:
     // a field edited here and not sent yet keeps its local value
     const waiting = new Set(mine.flatMap((entry) => Object.keys(toSync(store, botMap, entry.changes).sync)));
     const patch: Partial<GroupRecord> = {};
+    let taskPinChanged = false;
+    const pin = state.fieldVersions[`room:${id}:pinnedMessageId`];
+    const pinOp = pin?.operationId;
+    const pins = Object.keys(remote).filter((field) => field.startsWith(PIN));
+    const tagged = pins.some((field) => state.fieldVersions[`room:${id}:${field}`]?.operationId === pinOp);
+    const tasks = new Map(group.tasks?.map((task) => [pinField(task.threadId), task]));
+    const cleared = !tagged && pin?.clearedPin ? group.tasks?.find(task => store.row(task.threadId, pin.clearedPin!)) : undefined;
+    const previousPin = !tagged && remote.pinnedMessageId === null
+      ? pins.filter((field) => remote[field]).sort((a, b) => file.stamps[`room:${id}:${b}`]! - file.stamps[`room:${id}:${a}`]!)[0] : undefined;
     let members = [...group.memberIds];
     const unresolved = file.unresolved[id] ?? { members: [] };
-    for (const [field, value] of Object.entries(remote)) {
+    // An untagged pin or clear is newer than the task fields it supersedes.
+    const { pinnedMessageId, ...rest } = remote;
+    for (const [field, value] of Object.entries({ ...rest, pinnedMessageId })) {
       const version = state.fieldVersions[`room:${id}:${field}`];
-      const key = `${id}:${field}`;
+      const key = appliedKey(id, field);
       if (field === "id" || !version || file.applied[key] === version.operationId || waiting.has(field)) continue;
+      if (field === "pinnedMessageId" && tagged) continue;
+      if (field.startsWith(PIN) || (field === "pinnedMessageId" && !group.dm)) {
+        if (value !== null && (typeof value !== "string" || value.length > 96)) continue;
+        const task = field.startsWith(PIN)
+          ? tasks.get(field)
+          : cleared ?? (previousPin ? tasks.get(previousPin) : (value && group.tasks?.find((task) => store.row(task.threadId, value))) || store.activeGroupTask(id));
+        if (!task || waiting.has(pinField(task.threadId))) continue;
+        if (field.startsWith(PIN) && value && file.applied[`${id}:${field}`] === version.operationId) {
+          for (const other of tasks.values()) {
+            if (other === task || other.pinnedMessageId !== value || waiting.has(pinField(other.threadId))) continue;
+            if (other.threadId === group.threadId) patch.pinnedMessageId = undefined;
+            else {
+              delete other.pinnedMessageId;
+              taskPinChanged = true;
+            }
+          }
+        }
+        file.applied[key] = version.operationId;
+        if (task.threadId === group.threadId) patch.pinnedMessageId = value ?? undefined;
+        else {
+          task.pinnedMessageId = value ?? undefined;
+          taskPinChanged = true;
+        }
+        continue;
+      }
       if (busy && field.startsWith(MEMBER)) {
         deferred = true;
         continue;
@@ -447,8 +494,13 @@ export function importRooms(host: RoomSyncHost, state: ProfileSyncState, folder:
       patch.defaultResponder = { kind: "member", botId: responderId };
       delete unresolved.responder;
     }
+    const duo = !group.dm && !group.duo && remote.duoLead !== undefined && duoSchema.safeParse(remote).data;
+    if (duo) {
+      const lead = localIdForSyncId(botMap, duo.duoLead);
+      if (lead && members.includes(lead)) patch.duo = { lead, threadId: duo.threadId };
+    }
     if (members.join() !== group.memberIds.join()) patch.memberIds = members;
-    if (Object.keys(patch).length) store.patchGroup(id, patch);
+    if (taskPinChanged || Object.keys(patch).length) store.patchGroup(id, patch);
     if (unresolved.members.length || unresolved.responder) file.unresolved[id] = unresolved;
     else delete file.unresolved[id];
   }

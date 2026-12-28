@@ -110,6 +110,7 @@ const BUILT_IN_NAMES: { name: string; label: string; card: CredentialTargetId; d
   { name: "gemini", label: "Gemini", card: "geminiApiKey", domains: ["googleapis.com", "gemini.com"] },
   { name: "vertexai", label: "Vertex AI", card: "vertexApiKey", domains: ["googleapis.com"] },
   { name: "googleapis", label: "Google", card: "geminiApiKey", domains: ["googleapis.com"] },
+  { name: "google", label: "Google", card: "geminiApiKey", domains: ["googleapis.com", "google.com"] },
   { name: "elevenlabs", label: "ElevenLabs", card: "ttsKey", domains: ["elevenlabs.io"] },
   { name: "claude", label: "Claude", card: "anthropicApiKey", domains: ["anthropic.com", "claude.com"] },
   { name: "anthropic", label: "Anthropic", card: "anthropicApiKey", domains: ["anthropic.com", "claude.com"] },
@@ -119,6 +120,7 @@ const LOOKALIKES = "0l1|аеорсхіӏοαιρχı";
 const LOOKS_LIKE = "oiiiaeopcxiioaipxi";
 /** Lowercase, with letters that look alike made the same: OpenAl reads as OpenAI. */
 const looks = (text: string) => [...text.toLowerCase()].map((char) => LOOKS_LIKE[LOOKALIKES.indexOf(char)] ?? char).join("");
+const GOOGLE_ALONE = new RegExp(`^${looks("google")}(?:com|api|key|token|s)*$`);
 
 /** Why a custom service can't be asked for under this name or host: a person would take it for a built-in one. */
 export function builtInLookalike({ name, host }: Pick<CustomService, "name" | "host">): string | null {
@@ -130,9 +132,9 @@ export function builtInLookalike({ name, host }: Pick<CustomService, "name" | "h
   for (const { name: known, label, card, domains } of BUILT_IN_NAMES) {
     if (domains.some((domain) => host === domain || host.endsWith(`.${domain}`))) continue;
     const shown = new RegExp(`^${looks(known)}(?:api|key|token)*$`);
-    // Box is an everyday word, so only a name that opens with it reads as the service
+    // Box is an everyday word, so only a name that opens with it reads as the service; "Serper Google Search" is its own
     const starts = known === "box" ? words.slice(0, 1) : words;
-    if (starts.some((_, i) => words.slice(i).some((_, more) => shown.test(words.slice(i, i + more + 1).join(""))))) {
+    if (known === "google" ? GOOGLE_ALONE.test(words.join("")) : starts.some((_, i) => words.slice(i).some((_, more) => shown.test(words.slice(i, i + more + 1).join(""))))) {
       return `service.name reads as ${label}, but ${host} is not ${label}'s. For a ${label} key use credential_id ${card}; for another service use a name without "${label}"`;
     }
   }

@@ -1,7 +1,8 @@
-import { usageIdentity, usageIdentityChanged } from "../../shared/usage-identity";
+import { usageIdentity, usageLogin, usageLoginChanged } from "../../shared/usage-identity";
 import { heldRows } from "./store-transforms";
 import type { Action, InstanceInfo, RateLimitReport } from "./store-types";
 
+const logins = new WeakMap<InstanceInfo, string>();
 const observations = new WeakMap<RateLimitReport, number>();
 const aged = new Set<() => void>();
 
@@ -24,11 +25,14 @@ export function usageInstances(before: InstanceInfo[], after: InstanceInfo[], pr
   if (!after.length) return after;
   return heldRows(before, after.map((instance) => {
     const previous = before.find((candidate) => candidate.instanceId === instance.instanceId);
-    if (previous && usageIdentityChanged(previous.snapshot, instance.snapshot)) return { ...instance, rateLimits: undefined };
+    const owner = previous && (logins.get(previous) ?? usageLogin(previous.snapshot));
+    const login = previous && usageLogin(instance.snapshot, owner);
+    if (usageLoginChanged(owner, login)) return { ...instance, rateLimits: undefined };
     if (instance.rateLimits) localUsageObservation(instance.rateLimits);
     const current = previous?.rateLimits;
     const next = !preserve || !current || (instance.rateLimits && Date.parse(instance.rateLimits.observedAt) >= Date.parse(current.observedAt))
       ? instance : { ...instance, rateLimits: current };
+    if (login && usageIdentity(instance.snapshot) === undefined) logins.set(next, login);
     if (!previous || facts(previous) !== facts(next)) return next;
     // this page's clock stands still while the PC sleeps, so the age in the new answer counts too
     if (current && instance === next && instance.rateLimits) {
@@ -47,8 +51,11 @@ const facts = (instance: InstanceInfo) => JSON.stringify(instance, (key, value: 
 
 export function usageReport(instance: InstanceInfo, action: Extract<Action, { type: "rateLimits" }>): InstanceInfo {
   if (instance.instanceId !== action.instanceId) return instance;
-  if (action.identity !== undefined && action.identity !== usageIdentity(instance.snapshot)) return instance;
+  if ("identity" in action && action.identity !== usageIdentity(instance.snapshot)) return instance;
   if (instance.rateLimits && Date.parse(action.report.observedAt) < Date.parse(instance.rateLimits.observedAt)) return instance;
   localUsageObservation(action.report, 0);
-  return { ...instance, rateLimits: action.report };
+  const next = { ...instance, rateLimits: action.report };
+  const owner = logins.get(instance);
+  if (owner) logins.set(next, owner);
+  return next;
 }

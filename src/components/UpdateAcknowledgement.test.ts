@@ -15,7 +15,7 @@ applyLocale("en");
  * expired if it were timed from the click. */
 const SLOW_CHECK_MS = 5000;
 
-function installUpdater(status: UpdaterState["status"] = "idle") {
+function installUpdater(status: UpdaterState["status"] = "idle", checked = true) {
   const listeners = new Set<(s: UpdaterState) => void>();
   const emit = (s: UpdaterState) => listeners.forEach((cb) => cb(s));
   const updater = {
@@ -23,7 +23,7 @@ function installUpdater(status: UpdaterState["status"] = "idle") {
       new Promise<void>((resolve) => {
         emit({ status: "checking" });
         setTimeout(() => {
-          emit({ status: "idle" });
+          emit({ status: "idle", checked });
           resolve();
         }, SLOW_CHECK_MS);
       }),
@@ -81,6 +81,13 @@ describe("manual update check acknowledgement", () => {
     });
     expect(host.querySelector("button")!.getAttribute("aria-label")).toContain("1.0.227");
     expect(host.querySelector(".lucide-arrow-down-to-line")).not.toBeNull();
+  });
+
+  it("does not call an inconclusive check up to date", async () => {
+    installUpdater("idle", false);
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(UpdatesRow))));
+    await clickAndSettle(host);
+    expect(host.textContent).not.toMatch(/up to date/i);
   });
 
   it("acknowledges a slow check in the Settings updates row", async () => {

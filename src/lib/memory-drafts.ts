@@ -5,6 +5,7 @@
 // localStorage until a save of exactly that text lands, so a closed page
 // keeps it.
 import { z } from "zod";
+import { saveField } from "../../shared/saved-field";
 
 import { fetchResponse, responseBody } from "./api-request";
 import type { TypedKey } from "./drafts";
@@ -48,9 +49,9 @@ interface Slot {
 const slots = new Map<string, Slot>();
 const key = (botId: string): TypedKey => `omb-memory-draft:${botId}`;
 
-function readStored(botId: string): Draft | null {
+function readStored(botId: string, here = false): Draft | null {
   try {
-    const parsed = draftSchema.safeParse(JSON.parse(localStorage.getItem(key(botId)) ?? "null"));
+    const parsed = draftSchema.safeParse(JSON.parse((here ? sessionStorage : localStorage).getItem(key(botId)) ?? "null"));
     return parsed.success ? parsed.data : null;
   } catch {
     return null;
@@ -60,17 +61,28 @@ function readStored(botId: string): Draft | null {
 function slot(botId: string): Slot {
   let found = slots.get(botId);
   if (!found) {
-    found = { draft: readStored(botId), sending: false, saves: 0, edits: 0, reads: 0, landed: 0, held: false, pause: null, view: null };
+    found = { draft: readStored(botId, true) ?? readStored(botId), sending: false, saves: 0, edits: 0, reads: 0, landed: 0, held: false, pause: null, view: null };
     slots.set(botId, found);
   }
   return found;
 }
 
-function setDraft(botId: string, draft: Draft | null): void {
-  slot(botId).draft = draft;
+function setDraft(botId: string, draft: Draft | null, typed = false): void {
+  const s = slot(botId);
+  const before = s.draft;
+  s.draft = draft;
   try {
+    const held = readStored(botId);
+    const own = saveField(() => JSON.stringify(held), JSON.stringify(before));
+    // A conflict belongs to the other window even after this window's last save finished.
+    if (held && !own.current() && (!typed || before || held.base !== s.revision)) {
+      if (draft) sessionStorage.setItem(key(botId), JSON.stringify(draft));
+      else sessionStorage.removeItem(key(botId));
+      return;
+    }
     if (draft) localStorage.setItem(key(botId), JSON.stringify(draft));
     else localStorage.removeItem(key(botId));
+    sessionStorage.removeItem(key(botId));
   } catch {
     /* quota / private mode - the draft still lives for this page */
   }
@@ -110,7 +122,7 @@ export function openMemory(botId: string, latest: MemoryLatest, asked: number): 
   s.landed = Math.max(s.landed, asked);
   s.revision = latest.revision;
   const draft = s.draft;
-  if (draft && !s.sending && draft.text === latest.text) setDraft(botId, null);
+  if (draft && !s.sending && draft.text === latest.text) saveField(() => s.draft, draft).settle(() => setDraft(botId, null));
   if (!s.draft) {
     s.held = false;
     return null;
@@ -125,7 +137,7 @@ export function openMemory(botId: string, latest: MemoryLatest, asked: number): 
 export function editMemory(botId: string, text: string): void {
   const s = slot(botId);
   s.edits++;
-  setDraft(botId, { text, base: s.draft ? s.draft.base : s.revision });
+  setDraft(botId, { text, base: s.draft ? s.draft.base : s.revision }, true);
   if (s.held) return;
   if (s.pause !== null) clearTimeout(s.pause);
   s.pause = setTimeout(() => void flushMemory(botId), 800);
@@ -144,22 +156,19 @@ export function keepMemory(botId: string, latest: MemoryLatest): void {
 /** Load latest: the draft is dropped unless a newer edit arrived first. */
 export function dropMemory(botId: string, latest: MemoryLatest, expectedEdits?: number): boolean {
   const s = slot(botId);
-  if (expectedEdits !== undefined && s.edits !== expectedEdits) return false;
-  s.edits++;
-  s.held = false;
-  s.revision = latest.revision;
-  setDraft(botId, null);
-  return true;
+  return saveField(() => s.edits, expectedEdits).settle(() => {
+    s.edits++;
+    s.held = false;
+    s.revision = latest.revision;
+    setDraft(botId, null);
+  });
 }
 
 function applySaved(botId: string, s: Slot, sent: Draft, revision: string, truncated: boolean): void {
   s.revision = revision;
   keepSaved(botId, sent.text, truncated);
-  if (s.draft?.text === sent.text) {
-    // another tab may have stored its own draft since
-    if (readStored(botId)?.text === sent.text) setDraft(botId, null);
-    else s.draft = null;
-  } else if (s.draft) setDraft(botId, { text: s.draft.text, base: revision });
+  const cleared = saveField(() => s.draft, sent).settle(() => setDraft(botId, null));
+  if (!cleared && s.draft) setDraft(botId, { text: s.draft.text, base: revision });
   s.view?.saved(truncated, s.draft !== null);
 }
 
@@ -221,8 +230,8 @@ export async function flushMemory(botId: string): Promise<void> {
       }
     }
   } catch (e) {
-    s.view?.failed(e instanceof Error ? e.message : String(e), s.draft?.text !== sent.text);
+    s.view?.failed(e instanceof Error ? e.message : String(e), s.draft !== sent);
   }
   s.sending = false;
-  if (s.draft && s.draft.text !== sent.text && s.pause === null) void flushMemory(botId);
+  if (s.draft && s.draft !== sent && s.pause === null) void flushMemory(botId);
 }
