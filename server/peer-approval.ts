@@ -14,11 +14,22 @@
 // the user-facing Always-allow flow already mirrors that key back into
 // `alwaysAllow`, so the two sides never disagree about what was granted.
 
-import { newId } from "./contracts.ts";
+import type { ServerResponse } from "node:http";
+import { newId, type RequestOutcome } from "./contracts.ts";
+import { json } from "./http-helpers.ts";
 import { peerAllowKey, type PeerAction } from "./peer-approval-key.ts";
 import type { BotRecord, Message, Store } from "./store.ts";
 
 export { peerAllowKey } from "./peer-approval-key.ts";
+
+export type AnswerOutcome = RequestOutcome | "forwarded" | "offline" | "forbidden";
+export type AnswerRequest = (threadId: string, instanceId: string, requestId: string, behavior: "allow" | "deny" | "answer", message?: string, decidedFor?: { id: string; name: string }, source?: "desktop") => Promise<AnswerOutcome>;
+
+export function sendAnswer(res: ServerResponse, outcome: AnswerOutcome) {
+  if (outcome === "forbidden") return json(res, 403, { error: "forbidden" });
+  if (outcome === "offline") return json(res, 503, { error: "Wink couldn't reach your PC. Check your connection." });
+  return json(res, outcome === "forwarded" ? 202 : 200, { ok: true, outcome });
+}
 
 /** What a peer-approval helper needs from the outside world: the store
  * for thread append + persist, and the SSE broadcaster so the chat
@@ -103,12 +114,12 @@ export function requestPeerApproval(
   action: PeerAction,
   sourceThreadId = from.threadId,
   root?: string,
+  requestId = newId(),
 ): Promise<"allow" | "deny"> {
   if (allowKeyAllowed(from, peerAllowKey(action, target.id))) {
     return Promise.resolve("allow");
   }
   return new Promise((resolve) => {
-    const requestId = newId();
     // the card has to exist before the entry, so an answer or cancel can
     // always find it to settle
     const card = pushApprovalCard(bus, from, target, message, action, requestId, sourceThreadId);
@@ -133,9 +144,10 @@ export function resolvePeerComms(
   _bus: ApprovalBus,
   requestId: string,
   behavior: string | undefined,
+  card?: { threadId: string; cardId: string },
 ): boolean {
   const pending = pendingComms.get(requestId);
-  if (!pending) return false;
+  if (!pending || (card && (pending.threadId !== card.threadId || pending.messageId !== card.cardId))) return false;
   pendingComms.delete(requestId);
   const allow = behavior === "allow";
   settleCard(pending, allow ? "allow" : "deny", "user");
@@ -143,14 +155,19 @@ export function resolvePeerComms(
   return true;
 }
 
+export function cancelPeerApproval(requestId: string): void {
+  const pending = pendingComms.get(requestId);
+  if (!pending) return;
+  pendingComms.delete(requestId);
+  settleCard(pending, "deny", "system");
+  pending.resolve("deny");
+}
+
 /** Drop every approval waiting on a bot that no longer exists (or is being
  * deleted), denying it so the caller's turn doesn't hang. */
 export function cancelPeerApprovalsFor(botId: string): void {
   for (const [requestId, pending] of [...pendingComms]) {
-    if (pending.fromBotId !== botId && pending.toBotId !== botId) continue;
-    pendingComms.delete(requestId);
-    settleCard(pending, "deny", "system");
-    pending.resolve("deny");
+    if (pending.fromBotId === botId || pending.toBotId === botId) cancelPeerApproval(requestId);
   }
 }
 
@@ -160,16 +177,14 @@ export function cancelPeerApprovalsFor(botId: string): void {
 export function cancelPeerApprovalsForThread(threadId: string, fromBotId?: string, root?: string): void {
   for (const [requestId, pending] of pendingComms) {
     if (pending.threadId !== threadId || (root && pending.root !== root) || (fromBotId && pending.fromBotId !== fromBotId)) continue;
-    pendingComms.delete(requestId);
-    settleCard(pending, "deny", "system");
-    pending.resolve("deny");
+    cancelPeerApproval(requestId);
   }
 }
 
 /** Cards left on disk by a previous run can never be answered — their
  * in-memory approval died with the process. Settle them at boot so a
  * crashed run doesn't leave a thread with a permanently blocked composer. */
-export function dismissStalePeerCards(bus: ApprovalBus, rows: Array<{ threadId: string; id: string }>): number {
+export function dismissStalePeerCards(bus: ApprovalBus, rows: Array<{ threadId: string; id: string }>, otherWriter?: (threadId: string, id: string) => string | null): number {
   let dismissed = 0;
   const threadIds = new Set([...bus.store.bots, ...bus.store.groups].flatMap((conversation) => [conversation.threadId, ...(conversation.tasks ?? []).map((task) => task.threadId)]));
   for (const row of rows) {
@@ -178,7 +193,7 @@ export function dismissStalePeerCards(bus: ApprovalBus, rows: Array<{ threadId: 
     const card = bus.store.row(row.threadId, row.id)?.card;
     if (!card?.requestId || card.answered || card.dismissed) continue;
     if (card.tool !== "ask_bot" && card.tool !== "delegate_bot") continue;
-    if (pendingComms.has(card.requestId)) continue;
+    if (pendingComms.has(card.requestId) || otherWriter?.(row.threadId, row.id)) continue;
     const patched = bus.store.patchRow(row.threadId, row.id, {
       card: { ...card, answered: "deny", dismissed: true },
     });

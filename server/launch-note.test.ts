@@ -46,6 +46,7 @@ describe("launchNoteText", () => {
     const route = source.slice(source.indexOf('path === "/api/internal/launch-note"'));
     const handler = route.slice(0, route.indexOf('path === "/api/internal/show-image"'));
     expect(handler).toContain("body.resumed === true");
+    expect(handler).toContain("...submitted.parse(body)");
     expect(handler).toContain('{ error: "main terminal" }');
   });
 

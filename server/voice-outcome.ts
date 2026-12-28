@@ -14,6 +14,7 @@ type Told = VoiceOutcome["outcome"];
 type Request = Omit<VoiceOutcome, "outcome" | "also"> & {
   questionId: string;
   sent?: true;
+  question?: string;
   moving?: true;
   /** A running turn's model took it in. */
   joined?: true;
@@ -76,9 +77,18 @@ export class VoiceRequests {
     for (const request of this.of(threadId)) {
       request.sent = true;
       request.due = !request.joined;
+      request.question = turn?.questionId === request.questionId ? turn.question : undefined;
+      if (turn && request.question && request.moving) turn.moving = true;
     }
     if (turn) this.turns.set(threadId, turn);
     else this.turns.delete(threadId);
+  }
+
+  movingQuestion(threadId: string, row: Message) {
+    const requests = this.of(threadId);
+    const request = requests[0];
+    if (requests.length === 1 && request?.moving && request.questionId === row.id &&
+        request.sendId === row.sendId && request.callId === row.call?.id) return request.question;
   }
 
   /** The engine named the turn it started: events of any other turn prove nothing. */

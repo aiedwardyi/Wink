@@ -14,11 +14,13 @@ import { askEndLine, cantWorkLine, restartLine } from "../../shared/ask-end.ts";
 import { groupMentionTargets, tagTaken } from "../group-mentions.ts";
 import { createRoomFixes } from "../room-fixes.ts";
 import { createRoomLanes, laneKey } from "../room-lane.ts";
+import { mayUseTool } from "../tool-access.ts";
+import { turnAudience } from "../turn-audience.ts";
 import { TurnRegistry } from "../turn-registry.ts";
 import { autoVerdict } from "../auto-approve.ts";
 import { RoomReplies, taggedQuestion } from "./question-replies.ts";
 import { createOwnLines } from "./own-line.ts";
-import { freshReplyTags, fromVisitor } from "../../shared/room-routing.ts";
+import { freshReplyTags, fromVisitor, oneLineName } from "../../shared/room-routing.ts";
 import { groupResponders } from "../group-responders.ts";
 import { GROUP_PLAN_NOTICE } from "../group-steps.ts";
 import { writeRoomEcho } from "../one-mind.ts";
@@ -28,12 +30,13 @@ import { PANE_WAKE_PROMPT } from "../pane-wake.ts";
 import { composeUserTurnPrompt } from "../replies.ts";
 import { _queuedCount, _resetSteerQueue, cancelQueuedRoomParticipations, continueQueuedDrainIfIdle, drainSteeredMessages, queuedRoomBotIds, queueRoomParticipation, type RoomDrain } from "../steer-queue.ts";
 import { mentionedBots, roomResponders, Store, type GroupRecord, type Message } from "../store.ts";
+import { countRows } from "../testing/count-rows.ts";
 import { roomChain } from "./chain.ts";
 import { ASK_DENY_NOTE, askById, askFromHost, askRiders, asksWork, closeAsksDb, configureRoomAsks, endAsk, failInterruptedAsks, failTeammateAskTurn, hopStarts, hopWorks, hostedTurnRefused, moveAsk, readOnlyAskTurn, roomAsks, settleAsk, startAsk, startersMay, teammateAskTurn, type HostedGroup, type RoomAsk, type RoomAskDeps } from "./asks.ts";
 import { closeInvitesDb, joinRoom, ownerRoomCode, roomCode } from "./invites.ts";
 import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, lastRoomPersonLine, recentRoomEntries, roomEntry, roomPeople, setPersonWorks, type RoomAuthor, type RoomEntry, type RoomEntryDraft, type RoomPerson } from "./db.ts";
 import { doorEntry, goLive, openDoorStream } from "./door-streams.ts";
-import { askAnswer, askNote, COLLAB_LINE, cutHostJobs, dropHostJobs, endInterruptedHostJobs, GROUP_REPLY_LINE, guestsRead, hostedBotAnswered, hostedGuestLine, hostedTurnRoot, keepHostJobs, LINKED_FILES_LINE, publishSilentEnd, publishTurnAnswer, runHostJobs, teammatesLine, turnAnswer } from "./multiplayer.ts";
+import { askAnswer, askNote, COLLAB_LINE, cutHostJobs, dropHostJobs, endInterruptedHostJobs, GROUP_REPLY_LINE, hostedBotAnswered, hostedTurnRoot, keepHostJobs, linkShortAnswers, LINKED_FILES_LINE, publishSilentEnd, publishTurnAnswer, runHostJobs, teammatesLine, turnAnswer } from "./multiplayer.ts";
 import { voteInstruction } from "./verdict.ts";
 import { linkRoomEntry, writeRoomEntry } from "./mirror.ts";
 import { peopleOnlyRoom } from "./people-only.ts";
@@ -119,7 +122,7 @@ describe("the host bot's room prompt", () => {
     const deps = {
       bot: store.bot(wink), group: { ...group, hosted: room.hosted }, roster: "@Wink", userName: "Edward", teammatesLine: teammates,
       detailedRepliesEnabled: () => false, cfg: {}, reactionSystemGuidance: () => "", coordinationPrompt: "", fullTools: false, peerLimited: false, integrations: {},
-      works: true, guestReadOnly: false, unshared: false, TASK_STATE_GUIDANCE: "Keep the task state.", GROUP_PLAN_NOTICE, reactionToolGuidance: () => "", roomPersona: load("roomPersona", { store }), bulletinLine: () => "", ...turn,
+      works: true, guestReadOnly: false, unshared: false, TASK_STATE_GUIDANCE: "Keep the task state.", GROUP_PLAN_NOTICE, reactionToolGuidance: () => "", roomPersona: load("roomPersona", { store, oneLineName }), bulletinLine: () => "", ...turn,
     };
     return new Function(...Object.keys(deps), `${js(system.getText(index))}\nreturn system;`)(...Object.values(deps));
   }
@@ -186,15 +189,15 @@ describe("a group turn's reply line", () => {
   const declared = (scope: ts.Node, name: string) => find(scope, (node): node is ts.VariableStatement => ts.isVariableStatement(node) && node.declarationList.declarations[0]!.name.getText(index) === name)!;
   const property = (name: string, has: string) => find(index, (node): node is ts.PropertyAssignment => ts.isPropertyAssignment(node) && node.name.getText(index) === name && node.initializer.getText(index).includes(has))!;
   const room = fn("runClaimedGroupMemberTurn");
-  const sent = property("text", "accountNote.text");
+  const sent = property("text", "accountNote?.text");
   // the text a local or hosted room member's turn sends, from runClaimedGroupMemberTurn itself
   function roomTurnText(authority?: string, cfg: object = {}, member = false): string {
-    const deps = { member: member ? { votes: {} } : undefined, vote: member, sharing: [], atWork: "", restNote: undefined, guests: { here: "", quote: "" }, voteInstruction, roomContext: "Edward: hi", linkedFiles: "", askNote, authority, bot: { name: "Wink" }, riders: [], cardContinuation: undefined, accountNote: { text: "" }, topics: "", finishedNotice: "", roomPauseNotice: () => "", GROUP_REPLY_LINE, cfg, detailedRepliesEnabled };
+    const deps = { member: member ? { votes: {} } : undefined, vote: member, sharing: [], atWork: "", restNote: undefined, guests: { here: "", quote: "" }, voteInstruction, roomContext: "Edward: hi", linkedFiles: "", askNote, authority, bot: { name: "Wink" }, riders: [], ownTools: false, forGuests: false, duoNote: () => "", group: {}, roomThreadId: "room", latestUser: undefined, store: {}, cardContinuation: undefined, accountNote: { text: "" }, topics: "", finishedNotice: "", roomPauseNotice: () => "", GROUP_REPLY_LINE, cfg, detailedRepliesEnabled };
     return new Function(...Object.keys(deps), `${js(declared(room, "text").getText(index))}\nreturn ${sent.initializer.getText(index)};`)(...Object.values(deps));
   }
   // the current message a 1:1-engine turn sends, from startClaimedTurn itself
   function currentPrompt(opts: StartOpts, cfg: object = {}): string {
-    const deps = { composeUserTurnPrompt, text: "hi", turnOpts: { userName: "Edward", messages: [] }, folded: [], opts, GROUP_REPLY_LINE, cfg, detailedRepliesEnabled };
+    const deps = { taskOnly: false, composeUserTurnPrompt, text: "hi", turnOpts: { userName: "Edward", messages: [] }, folded: [], opts, GROUP_REPLY_LINE, cfg, detailedRepliesEnabled };
     return new Function(...Object.keys(deps), `${js(declared(fn("startClaimedTurn"), "currentPrompt").getText(index))}\nreturn currentPrompt;`)(...Object.values(deps));
   }
   // what a room this PC joined hands startTurn
@@ -398,13 +401,13 @@ describe("a teammate's line in a shared bot group", () => {
         store.appendMessage(thread, { role: "bot", kind: "activity", ...(from ? { from } : {}), tool: { name: `error: ${message}`, ok: false } }),
     });
     const runner = index.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "runClaimedGroupMemberTurn")!.getText(index);
-    const chain = runner.slice(runner.indexOf("  if ((vote || !isCancelled?.()) && replyText.trim()"), runner.lastIndexOf("  return true;"));
+    const chain = runner.slice(runner.indexOf("  if (!replyOnly && (vote || !isCancelled?.()) && replyText.trim()"), runner.lastIndexOf("  return true;"));
     expect(chain).toContain("await runGroupMemberTurn");
     const handoff = new Function("store", "groupResponders", "runGroupMemberTurn", "args", js(`
       const { group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked, groupLines, turn, enqueueDrainedRoomTurn, messagesAtStart, freshReplyTags } = args;
       const works = true;
       const webhook = false, unshared = false, vote = undefined;
-      const isCancelled = () => false;
+      const isCancelled = () => false, replyOnly = false;
       return (async () => { ${chain} })();
     `));
     const runs: Array<[string, number]> = [];
@@ -489,12 +492,12 @@ describe("a teammate's line in a shared bot group", () => {
     let busy: string | undefined = helper.id;
     const botHasActiveTurn = (id: string) => id === busy;
     const runner = index.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "runClaimedGroupMemberTurn")!.getText(index);
-    const chain = runner.slice(runner.indexOf("  if ((vote || !isCancelled?.()) && replyText.trim()"), runner.lastIndexOf("  return true;"));
+    const chain = runner.slice(runner.indexOf("  if (!replyOnly && (vote || !isCancelled?.()) && replyText.trim()"), runner.lastIndexOf("  return true;"));
     const handoff = new Function("store", "groupResponders", "runGroupMemberTurn", "args", js(`
       const { group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked, groupLines, turn, enqueueDrainedRoomTurn, messagesAtStart, freshReplyTags } = args;
       const works = true;
       const webhook = false, unshared = false, vote = undefined;
-      const isCancelled = () => false;
+      const isCancelled = () => false, replyOnly = false;
       return (async () => { ${chain} })();
     `));
     const listeners: Array<(event: { type: string; threadId: string; turnId: string; ok: boolean }) => void> = [];
@@ -681,7 +684,7 @@ describe("a teammate's request under the host's setting for the bot", () => {
   /** Whether a room turn may make the bot work: the `works` of index.ts, from the asks it answers. */
   function turnWorks(authority: string | undefined, chainAsk?: string) {
     const deps = { authority, chainAsk, chainAnswer: undefined, askById, askRiders, asksWork, askAnswer, hopStarts, bot: { id: wink } };
-    return new Function(...Object.keys(deps), `const riders = ${runnerConst("riders")};\nconst requestId = ${runnerConst("requestId")};\nconst lead = ${runnerConst("lead")};\nreturn ${runnerConst("works")};`)(...Object.values(deps)) as boolean;
+    return new Function(...Object.keys(deps), `const riders = ${runnerConst("riders")};\nconst requestId = ${runnerConst("requestId")};\nconst lead = ${runnerConst("lead")};\nconst replyOnly = false; return ${runnerConst("works")};`)(...Object.values(deps)) as boolean;
   }
 
   /** The request.opened fold of index.ts for a request on the room's thread, up to its first break. */
@@ -965,9 +968,9 @@ describe("a teammate's request under the host's setting for the bot", () => {
 
   it("keeps About You out of a chained turn that carries a teammate's ask and prior answer", () => {
     const aboutYou = (authority: string | undefined, chainAsk: unknown, forGuests = false) => new Function(
-      "authority", "chainAsk", "forGuests", "aboutYouPrompt", "bot", "notesShare",
+      "authority", "chainAsk", "forGuests", "aboutYouPrompt", "bot", "role", "mayUseTool", "notesShare",
       `const asked = ${runnerConst("asked")};\nreturn ${runnerConst("roomSystem").match(/\(\(typeof asked[\s\S]*?aboutYouPrompt\(bot\.id, notesShare\?\.facts\)\)/)![0]};`,
-    )(authority, chainAsk, forGuests, () => "owner-about-you", { id: wink });
+    )(authority, chainAsk, forGuests, () => "owner-about-you", { id: wink }, "owner", mayUseTool);
     expect(aboutYou(undefined, undefined)).toBe("owner-about-you");
     expect(aboutYou(undefined, { answerId: "host-answer" })).toBe("owner-about-you");
     expect(aboutYou("ask-1", undefined)).toBe("");
@@ -1011,7 +1014,7 @@ describe("a teammate's request under the host's setting for the bot", () => {
   it("never hands a teammate's turn the host's 1:1 chat search or topics, even with the switch on", () => {
     // only these names are in reach: the tool list never depends on what the 1:1 holds
     const searchable = (authority: string | undefined, dm = false, chainAsk?: string) =>
-      new Function("group", "authority", "chainAsk", "guestFollowUp", "instance", `const requestId = ${runnerConst("requestId")};\nreturn ${runnerConst("searchable")};`)({ dm }, authority, chainAsk, false, { adapter: { capabilities: { agentsMcp: true } } });
+      new Function("group", "authority", "chainAsk", "guestFollowUp", "instance", "role", "mayUseTool", `const requestId = ${runnerConst("requestId")};\nconst replyOnly = false; return ${runnerConst("searchable")};`)({ dm }, authority, chainAsk, false, { adapter: { capabilities: { agentsMcp: true } } }, "owner", mayUseTool);
     expect(searchable(undefined)).toBe(true);
     expect(searchable("ask-1")).toBe(false);
     expect(searchable(undefined, false, "ask-1")).toBe(false);
@@ -1021,8 +1024,8 @@ describe("a teammate's request under the host's setting for the bot", () => {
 
   it("keeps the search closed on a wake after a teammate's ask and on the hops that follow it", () => {
     const searchable = (scope: { guest: boolean; hop: number; guestChain: boolean; forGuests?: boolean }) =>
-      new Function("guest", "hop", "guestChain", "forGuests", "instance", "group", "requestId", `const guestFollowUp = ${runnerConst("guestFollowUp")};\nreturn ${runnerConst("searchable")};`)(
-        scope.guest, scope.hop, scope.guestChain, scope.forGuests, { adapter: { capabilities: { agentsMcp: true } } }, { dm: false }, undefined);
+      new Function("guest", "hop", "guestChain", "forGuests", "instance", "group", "requestId", "role", "mayUseTool", `const guestFollowUp = ${runnerConst("guestFollowUp")};\nconst replyOnly = false; return ${runnerConst("searchable")};`)(
+        scope.guest, scope.hop, scope.guestChain, scope.forGuests, { adapter: { capabilities: { agentsMcp: true } } }, { dm: false }, undefined, "owner", mayUseTool);
     expect(searchable({ guest: false, hop: 0, guestChain: false })).toBe(true);
     expect(searchable({ guest: false, hop: 1, guestChain: false })).toBe(true);
     expect(searchable({ guest: true, hop: 0, guestChain: false })).toBe(false);
@@ -1033,7 +1036,7 @@ describe("a teammate's request under the host's setting for the bot", () => {
   const says = (author: RoomAuthor, text: string, extra: Partial<RoomEntryDraft> = {}) => writeRoomEntry(store, group, { author, text, ...extra }).entry;
   const edward: RoomAuthor = { kind: "host", id: "host", name: "Edward" };
   /** What Wink's turn on this line may open, and what the 1:1 hears of it. */
-  const turn = (line: RoomEntry, { authority, hop = 0, continued = false, webhook = false }: { authority?: string; hop?: number; continued?: boolean; webhook?: boolean } = {}) => {
+  const turn = (line: RoomEntry, { authority, hop = 0, continued = false, webhook = false, chain = roomChain(new Set()), chainAnswer, resumes = false }: { authority?: string; hop?: number; continued?: boolean; webhook?: boolean; chain?: ReturnType<typeof roomChain>; chainAnswer?: string; resumes?: boolean } = {}) => {
     const { threadId } = group;
     const rights = sliceBetween(index.text, "  grantSearch(bot.id, threadId, searchable);", "  const canMessage = works", "index.ts");
     const owed = sliceBetween(index.text, "owedEcho ??= ", "\n  if (continuation) continuation.owedEcho", "index.ts").replace("owedEcho ??= ", "");
@@ -1041,23 +1044,24 @@ describe("a teammate's request under the host's setting for the bot", () => {
     const integrations = { agents: { env: {} as Record<string, string> } };
     let search = false as boolean | string;
     const scope = {
-      authority, turnRootId: continued ? undefined : line.id, cardContinuation: continued ? "a wake" : undefined, chainAsk: undefined, chainAnswer: undefined, dispatchedInstructionId: row, answering: row, hop, typed: hop === 0 && !continued, works: true, webhook, guest: false, guestChain: false, integrations,
-      store, group, threadId, bot: store.bot(wink), userName: "Edward", askById, askFromHost, askRiders, askAnswer, roomEntry, roomPeople, startersMay, hostedGuestLine, guestsRead, botShared: () => false, maySearchOwnerChats: () => false,
+      mayUseTool, turnAudience, authority, turnRootId: continued ? undefined : line.id, cardContinuation: continued ? "a wake" : undefined, chainAsk: undefined, chainAnswer, instructionId: continued && !resumes ? undefined : row, dispatchedInstructionId: row, answering: row, hop, typed: hop === 0 && !continued, works: true, webhook, guest: false, guestChain: false, guestReadOnly: false, chain, integrations,
+      store, group, threadId, bot: store.bot(wink), userName: "Edward", askById, askFromHost, askRiders, askAnswer, roomEntry, roomPeople, startersMay, botShared: () => false, sharedBotIds: () => new Set(), roomBotIds: () => new Set([wink]), maySearchOwnerChats: () => false,
       instance: { adapter: { capabilities: { agentsMcp: true } } }, lessonTurns: new Map(), groupLessons: () => [], ownerAsksChanged: () => {},
       ownerQuestion: () => ({}), askOwnerOf: vi.fn(), grantSearch: (_bot: string, _thread: string, open: boolean) => { search = open; }, shutSearch: () => { search = "shut"; }, owedEchoes: { start: (echo: { ask?: string }) => echo },
     };
-    const names = ["riders", "requestId", "lead", "askedLines", "guestLine", "forGuests", "guestFollowUp", "searchable"].map((name) => `const ${name} = ${runnerConst(name)};`).join("\n");
-    const { ask } = new Function(...Object.keys(scope), js(`${names}\n${rights}\nreturn ${owed}`))(...Object.values(scope)) as { ask?: string };
+    const before = ["riders", "requestId", "askEntry", "lead", "askedLines", "follows", "audienceNow", "audience", "guestLine", "forGuests", "scope"].map((name) => `const ${name} = ${runnerConst(name)};`).join("\n");
+    const after = ["guestFollowUp", "searchable"].map((name) => `const ${name} = ${runnerConst(name)};`).join("\n");
+    const { ask, role } = new Function(...Object.keys(scope), js(`const replyOnly = false;\n${before}\nconst { role } = scope;\n${after}\n${rights}\nconst echo = ${owed}\nreturn { ...echo, role };`))(...Object.values(scope)) as { ask?: string; role: string };
     const since = store.messagesFor(threadId).length;
     says({ kind: "bot", id: wink, name: "Wink" }, "It says qorvex.");
-    return { search, lesson: integrations.agents.env.OMB_GROUP_LESSONS === "1", echo: writeRoomEcho(store, store.bot(wink)!, group, threadId, since, "Edward", ask)!.text };
+    return { role, search, lesson: integrations.agents.env.OMB_GROUP_LESSONS === "1", echo: writeRoomEcho(store, store.bot(wink)!, group, threadId, since, "Edward", ask)!.text };
   };
 
   it("keeps the host's 1:1 closed, and tells it no word, wherever one of the lines a turn answers replies to a guest", () => {
     const room = group.hosted.roomId;
     const guest = says({ kind: "person", id: `visitor-${"k".repeat(22)}`, name: "Kim (guest)" }, "qorvex", { typed: "" });
-    const open = { search: true, lesson: true, echo: expect.stringContaining("You answered: \"It says qorvex.\"") };
-    const shut = { search: "shut", lesson: false, echo: "In \"Crew\" you answered a guest's line." };
+    const open = { role: "owner", search: true, lesson: true, echo: expect.stringContaining("You answered: \"It says qorvex.\"") };
+    const shut = { role: "guest", search: "shut", lesson: false, echo: "In \"Crew\" you answered a guest's line." };
 
     const lead = hostedSend(group, said(sora), "@Wink count the boats").ask!;
     const boats = roomEntry(room, lead.entryId)!;
@@ -1080,14 +1084,41 @@ describe("a teammate's request under the host's setting for the bot", () => {
     const pressed = hostSend(group, "Yes", undefined, undefined, undefined, { answersCard: question.id }).entry;
     // a wake or a worker's report, a bot another bot tagged, a webhook, a pressed answer, and the host's own line
     const searches = () => [turn(line, { continued: true }), turn(line, { hop: 1 }), turn(line, { webhook: true }), turn(pressed), turn(line)].map(({ search }) => search);
-    expect(searches()).toEqual([true, true, true, true, true]);
+    expect(searches()).toEqual([true, true, false, true, true]);
     makeVisitorLink(room);
     expect(searches()).toEqual(["shut", "shut", "shut", "shut", true]);
     const { id, entryId } = hostedSend(group, said(sora), "@Wink count the boats").ask!;
     expect(turn(roomEntry(room, entryId)!, { authority: id }).search).toBe(true);
     expect(turn(roomEntry(room, entryId)!, { authority: id, continued: true }).search).toBe("shut");
     endVisitorLink(room);
-    expect(searches()).toEqual([true, true, true, true, true]);
+    expect(searches()).toEqual([true, true, false, true, true]);
+  });
+
+  it("lets a bot that takes a member's line over, or up again, work for the team while guests can read", () => {
+    const bot: RoomAuthor = { kind: "bot", id: wink, name: "Wink" };
+    const line = says(edward, "@Wink lunch?");
+    const handed = says(bot, "@Wink take over", { turnRootId: line.id, requestIds: [line.id] });
+    const woke = says(bot, "@Wink take over");
+    // the hop after a wake still names the last typed line as its instruction
+    const afterWake = says(bot, "@Wink take over", { turnRootId: line.id, requestIds: [woke.id] });
+    const ask = hostedSend(group, said(sora), "@Wink count the boats").ask!;
+    makeVisitorLink(group.hosted.roomId);
+    const roles = () => [
+      turn(line, { hop: 1, chainAnswer: handed.id }), turn(line, { continued: true, resumes: true }), turn(roomEntry(group.hosted.roomId, ask.entryId)!, { authority: ask.id }),
+      turn(line, { continued: true }), turn(line, { hop: 1, chainAnswer: woke.id }), turn(line, { hop: 1, chainAnswer: afterWake.id }),
+    ].map(({ role }) => role);
+    expect(roles()).toEqual(["owner", "owner", "owner", "guest", "guest", "guest"]);
+    endVisitorLink(group.hosted.roomId);
+    expect(roles()).toEqual(Array(6).fill("owner"));
+  });
+
+  it("gives a wake from before End and the bot it tags the host's chats back, unless it answers a guest", () => {
+    const line = says(edward, "@Wink lunch?");
+    const team = { guest: false, forGuests: true } as const;
+    for (const from of [{ continued: true }, { hop: 1 }]) {
+      expect(turn(line, { ...from, chain: team }).search).toBe(true);
+      expect(turn(line, { ...from, chain: { ...team, answersGuest: true } }).search).toBe("shut");
+    }
   });
 
   it("hands no bot the search on from a turn that answers a guest's line", () => {
@@ -1222,7 +1253,7 @@ describe("a teammate's request under the host's setting for the bot", () => {
     };
     walk(runner);
     expect(chains).toHaveLength(1);
-    const chains_ = (published: boolean) => new Function("vote", "isCancelled", "replyText", "group", "published", `return Boolean(${chains[0]!.expression.getText(index)});`)(undefined, undefined, "@Sora-Code take this", group, published);
+    const chains_ = (published: boolean) => new Function("vote", "isCancelled", "replyText", "group", "published", `const replyOnly = false; return Boolean(${chains[0]!.expression.getText(index)});`)(undefined, undefined, "@Sora-Code take this", group, published);
     expect([chains_(true), chains_(false)]).toEqual([true, false]);
     const targets = /const targets = ([\s\S]*?);/.exec(chains[0]!.thenStatement.getText(index))![1]!;
     const bots = ["me", "open", "shut"].map((id) => ({ id }));
@@ -1663,6 +1694,24 @@ describe("what a host bot's turn leaves the group", () => {
   describe("after a restart", () => {
     const keep = (id: string, bots = [wink]) => keepHostJobs(group.hosted.roomId, id, bots);
 
+    it.each(["answers", "jobs"])("checks saved %s without loading an unrelated group history", (what) => {
+      store.appendTogether(group.threadId, Array.from({ length: 300 }, (_, i) => ({
+        id: `m${i}`, role: "bot" as const, kind: "text" as const, text: "older",
+      })), () => {});
+      const { root, line } = hostLine();
+      keep(root.id);
+      const cold = new Store(() => ({ instanceId: "fake", model: "m" }));
+      const count = countRows();
+      try {
+        if (what === "answers") linkShortAnswers(cold);
+        else expect(endInterruptedHostJobs(cold).map(job => job.line.id)).toEqual([line.id]);
+        expect(count.rows).toBeLessThan(30);
+        expect(cold.loaded(group.threadId)).toBe(false);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    });
+
     it("never replays a waiting host line after Stop and restart", () => {
       keep(hostLine().root.id);
       stopBotChain(group.hosted.roomId);
@@ -1834,7 +1883,7 @@ describe("group post handoffs", () => {
         if (result.error) throw new Error(result.error);
       }
       ${part("async function runClaimedGroupMemberTurn(", "  const slot = member?.slot")}
-        const group = store.group(groupId), bot = store.bot(botId), works = true;
+        const group = store.group(groupId), bot = store.bot(botId), works = true, replyOnly = false;
         const dispatchedInstructionId = instructionId;
         const since = store.messagesFor(threadId).length;
         const messagesAtStart = since;
@@ -1863,7 +1912,7 @@ describe("group post handoffs", () => {
         } else store.appendMessage(threadId, { role: "bot", kind: "text", text: replyText, from, turnLineId: dispatchedInstructionId });
         const published = group.hosted && publishTurnAnswer(store, group, threadId, bot, since, authority, turnRootId, turnRootId);
         const answerId = store.messagesFor(threadId).at(-1).roomEntryId, asked = { answerId };
-        ${part("  if ((vote || !isCancelled?.()) && replyText.trim()", "  } finally {")}
+        ${part("  if (!replyOnly && (vote || !isCancelled?.()) && replyText.trim()", "  } finally {")}
       }
       async function settled(id) {
         let last;

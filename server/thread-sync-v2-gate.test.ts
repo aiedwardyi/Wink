@@ -1,10 +1,10 @@
-import { existsSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmdirSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { writeDeviceRecord } from "./device-sync.ts";
-import { createThreadSyncV2Gate } from "./thread-sync-v2-gate.ts";
+import { createThreadSyncV2Gate, THREAD_SYNC_V2_CUTOVER_FILE } from "./thread-sync-v2-gate.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
 
 const temps = createTempDirs();
@@ -15,6 +15,18 @@ const now = 1_800_000_000_000;
 const record = (deviceId: string) => ({ deviceId, name: deviceId, host: `${deviceId}.example.com` });
 
 describe("chat sync cutover", () => {
+  it("keeps the old sync until the move can be recorded", () => {
+    const dir = temp();
+    const folder = temp();
+    const gate = createThreadSyncV2Gate(dir, "");
+    const file = join(dir, THREAD_SYNC_V2_CUTOVER_FILE);
+    mkdirSync(file);
+    expect(gate.check(folder, now)).toBe(false);
+    expect(gate.started).toBe(false);
+    rmdirSync(file);
+    expect(gate.check(folder, now)).toBe(true);
+  });
+
   it("waits for fresh old builds, ignores stale records and never reverts", () => {
     const folder = temp();
     const dataDir = temp();

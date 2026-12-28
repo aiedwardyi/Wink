@@ -7,6 +7,7 @@ import { augmentedPath, findCliCandidates, resolveCliSpawn } from "./env-path.ts
 import { cliVersion, killCliTree } from "./procs.ts";
 import { accountLaunch, type AccountContext } from "./account-policy.ts";
 import { assertSafeAntigravityHome } from "./drivers/antigravity-home.ts";
+import { relayAgyDiagnostic, type CliBuild } from "./drivers/engine-errors.ts";
 
 export interface LoginCapture {
   url?: string;
@@ -225,7 +226,8 @@ export class EngineLogin {
         job.child = child;
         child.stdin.on("error", () => {});
         this.read(child.stdout, job, authHosts);
-        this.read(child.stderr, job, authHosts);
+        const agy = scope === "antigravityAgent" && env.OMB_AGY_CLI;
+        this.read(child.stderr, job, authHosts, agy ? () => new Promise((done) => cliVersion(agy, { env: launch.env }, done)) : undefined);
         let spawnError: string | undefined;
         child.once("error", (error) => { spawnError = launchErrorCode(error); job!.finish("failed"); });
         // A process the CLI leaves behind can hold its pipes long after it ended: a success counts from its exit.
@@ -332,12 +334,13 @@ export class EngineLogin {
     return job;
   }
 
-  private read(stream: NodeJS.ReadableStream, job: LoginJob, authHosts: string[]): void {
+  private read(stream: NodeJS.ReadableStream, job: LoginJob, authHosts: string[], agyVersion?: CliBuild): void {
     let line = "";
     let dropping = false;
     stream.setEncoding("utf8");
     const parse = () => {
       const clean = stripVTControlCharacters(line).trim();
+      if (agyVersion && relayAgyDiagnostic(clean, agyVersion)) { line = ""; return; }
       if (job.state !== "pending") { line = ""; return; }
       if (job.pasteBack && PASTE_PROMPT.test(clean)) job.capture.inputGeneration = job.generation;
       if (job.scope === "codex" && /\bdevice[ _-]+limit(?:[ _-]+reached)?\b|\btoo many (?:paid )?accounts (?:on|for) (?:this|the same) device\b/i.test(clean)) {

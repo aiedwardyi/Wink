@@ -1,5 +1,6 @@
 // A short room code typed as eight boxes, like a sign-up verify code.
 import { useEffect, useRef } from "react";
+import { isImeKey } from "@/lib/composer-enter";
 
 const SHORT_CODE_LENGTH = 8;
 /** Codes minted before 8 characters still work until they expire: a paste or Enter sends one. */
@@ -87,7 +88,7 @@ export function CodeBoxes({ value, onChange, onDone, onOther, label, disabled }:
             else onOther(text);
           }}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && value.length === OLD_LENGTH && !value.includes(" ")) return onDone(value);
+            if (e.key === "Enter" && !isImeKey(e.nativeEvent) && value.length === OLD_LENGTH && !value.includes(" ")) return onDone(value);
             if (e.key !== "Backspace") return;
             e.preventDefault();
             const at = value[i]?.trim() ? i : i - 1;

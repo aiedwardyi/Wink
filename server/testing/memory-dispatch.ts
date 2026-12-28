@@ -1,7 +1,10 @@
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 
-const lines = readFileSync(new URL("../index.ts", import.meta.url), "utf8").split("\n");
+import { sliceBetween } from "./source-slice.ts";
+
+const source = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
+const lines = source.split("\n");
 function line(fragment: string) {
   const found = lines.find((row) => row.includes(fragment));
   if (!found) throw new Error("Missing dispatch expression: " + fragment);
@@ -10,7 +13,7 @@ function line(fragment: string) {
 
 export const owner = line("const ownerTurn = ");
 export const solo = ts.transpile([
-  line("const memory = (held"),
+  sliceBetween(source, "const memory = (held", "const turnMemory = ", "index.ts"),
   line("const turnMemory = "),
   line('tracePart("memory", turnMemory)'),
 ].join("\n"), { target: ts.ScriptTarget.ESNext });

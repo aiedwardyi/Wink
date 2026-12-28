@@ -411,6 +411,7 @@ describe("Acceptance 2: Group workers as compact sub-rows under their bot, stray
     const underScout = items.slice(scoutIdx + 1, junoIdx);
     expect(underScout.map((li) => li.dataset.memberWorker)).toEqual(["helper:deploy", "helper:build"]);
     expect(underScout[0]!.textContent).toContain("deploy");
+    expect(underScout[0]!.textContent).toContain("Scout");
     expect(underScout[0]!.textContent).toContain("Studio PC");
     expect(underScout[0]!.textContent).toContain("Queued");
     expect(underScout[1]!.textContent).toContain("build");
@@ -451,7 +452,7 @@ describe("Acceptance 2: Group workers as compact sub-rows under their bot, stray
     ]).map((run) => ({ run, state: run.state }));
     const roster: PeopleRoster = buildPeopleRoster({
       name: "Launch Crew",
-      room: { bots: [{ id: "scout", name: "Scout" }], people: [], host: "Edward", me: { id: "host", host: true }, working: [] },
+      room: { bots: [{ id: "scout", name: "Scout" }, { id: "second", name: "Second" }], people: [], host: "Edward", me: { id: "host", host: true }, working: [] },
       directory: [scout],
       instances: INSTANCES,
       t: (key, vars) => translate("en", key, vars),
@@ -480,6 +481,7 @@ describe("Acceptance 2: Group workers as compact sub-rows under their bot, stray
     expect(buildRow).not.toBeNull();
     expect(buildRow.previousElementSibling?.getAttribute("data-room-bot")).toBe("scout");
     expect(buildRow.textContent).toContain("BUILD");
+    expect(buildRow.textContent).toContain("Scout");
     await click(buildRow.querySelector("button"));
     expect(onOpenTerminalPane).toHaveBeenCalledWith("aaaaaaaa-1");
 
@@ -712,7 +714,7 @@ describe("Acceptance 3: Real model icons (ProviderBrandMark) and modelDriverKind
 
 // Layout, :hover and pointer vs keyboard focus need a real browser.
 describe.skipIf(!process.env.PLAYWRIGHT)("Members row in Chromium", () => {
-  async function openRoster() {
+  async function openRoster(awayName?: string) {
     const require = createRequire(import.meta.url);
     const { chromium } = require(process.env.PLAYWRIGHT!);
     const browser = await chromium.launch({ headless: true, args: ["--mute-audio"] });
@@ -720,7 +722,11 @@ describe.skipIf(!process.env.PLAYWRIGHT)("Members row in Chromium", () => {
     const page = await browser.newPage();
     const roster = buildPeopleRoster({
       name: "Launch Crew",
-      room: { bots: [scout, juno], people: [{ id: "mina", name: "Mina" }], online: ["mina"], host: "Edward", me: { id: "host", host: true }, working: [], needs: new Set(["scout"]), queued: ["juno"] },
+      room: {
+        bots: [scout, juno, { id: "third", name: "세 번째", model: { kind: "codex", label: "GPT-6.3 Astra" } }, ...(awayName ? [{ id: "fourth", name: "Fourth", owner: "mina" }] : [])],
+        people: [{ id: "mina", name: awayName ?? "Mina" }], online: awayName ? [] : ["mina"], host: "Edward", me: { id: "host", host: true },
+        working: [], needs: new Set(["scout"]), queued: ["juno"],
+      },
       directory: [scout, juno], instances: INSTANCES, t: (key, vars) => translate("en", key, vars),
     });
     const { build } = require("esbuild") as typeof import("esbuild");
@@ -742,7 +748,7 @@ describe.skipIf(!process.env.PLAYWRIGHT)("Members row in Chromium", () => {
     const row = page.locator('[data-room-bot="scout"]');
     await row.waitFor({ timeout: 3000 });
     const { compile } = await import("tailwindcss");
-    const compiler = await compile('@import "./src/styles.css";', {
+    const compiler = await compile('@import "./src/styles.css"; @import "./src/components/PaneTray.css"; @import "./src/components/MemberCard.css";', {
       base: process.cwd(),
       loadStylesheet: async (id, base) => {
         const path = id === "tailwindcss" ? resolve(dirname(require.resolve("tailwindcss")), "../index.css") : resolve(base, id);
@@ -757,7 +763,7 @@ describe.skipIf(!process.env.PLAYWRIGHT)("Members row in Chromium", () => {
     return { page, row, more, opacity };
   }
 
-  it("keeps status words fixed on hover and ending on one line", async () => {
+  it("keeps both columns and their status words fixed on hover", async () => {
     const { page, row, opacity } = await openRoster();
     const edges = () => page.locator("[data-worker-state]").evaluateAll((els: Element[]) => els.map(el => el.getBoundingClientRect().right));
     await expect.poll(opacity).toBe("0");
@@ -765,30 +771,29 @@ describe.skipIf(!process.env.PLAYWRIGHT)("Members row in Chromium", () => {
     await row.hover();
     await expect.poll(opacity).toBe("1");
     expect(await edges()).toEqual(rest);
-    expect([rest.length, new Set(rest).size]).toEqual([2, 1]);
+    expect([rest.length, new Set(rest).size]).toEqual([2, 2]);
   });
 
-  it("shows a bot's model name whole or not at all as the row gets tight, before its own name is cut", async () => {
-    const { page } = await openRoster();
-    const seen = new Set<string>();
-    for (let width = 440; width >= 144; width -= 8) {
-      const rows: string[] = await page.evaluate((px: number) => {
-        document.querySelector<HTMLElement>("main")!.style.width = `${px}px`;
-        return [...document.querySelectorAll("[data-bot-model-line]")].map((line) => {
-          const box = line.getBoundingClientRect(), model = line.lastElementChild!, name = model.getBoundingClientRect();
-          const own = line.parentElement!.querySelector(".font-medium")!;
-          const whole = model.scrollWidth <= model.clientWidth && name.right <= box.right + 0.5 && name.bottom <= box.bottom + 0.5;
-          const icon = line.querySelector("svg")!.getBoundingClientRect();
-          return `model ${whole ? "whole" : name.top >= box.bottom ? "gone" : "cut"}, own name ${own.scrollWidth > own.clientWidth ? "cut" : "whole"}, icon ${icon.top >= box.top && icon.bottom <= box.bottom ? "there" : "gone"}, hint ${(line as HTMLElement).title === model.textContent}`;
-        });
+  it("fits two bots per row with names, models and states, and one last bot across both columns", async () => {
+    const { page } = await openRoster("디자인시스템개발팀김민서매니저프로젝트협업서비스운영팀");
+    for (const width of [300, 340, 390, 500, 600, 900]) {
+      const layout = await page.evaluate((px: number) => {
+        const main = document.querySelector<HTMLElement>("main")!;
+        main.style.width = `${px}px`;
+        const [first, second, last] = [...main.querySelectorAll<HTMLElement>("[data-room-bot]")];
+        const a = first!.getBoundingClientRect(), b = second!.getBoundingClientRect();
+        const fits = [...main.querySelectorAll<HTMLElement>("[data-bot-model-line], [data-bot-model-line] span, [data-worker-state], .truncate.font-medium")]
+          .every((el) => el.clientWidth >= el.scrollWidth && el.clientHeight >= el.scrollHeight);
+        const sameRow = a.top === b.top && Math.abs(a.right - b.left) < 1;
+        const c = last!.getBoundingClientRect();
+        const full = c.left === a.left && c.right === b.right && c.top >= a.bottom;
+        const model = first!.querySelector("[data-bot-model-line]")!.getBoundingClientRect();
+        const menu = first!.querySelector("[data-member-more]")!.getBoundingClientRect();
+        const clear = model.top >= menu.bottom || model.right <= menu.left;
+        return { fits, sameRow, overflow: main.scrollWidth > px, full, clear };
       }, width);
-      rows.forEach((row) => seen.add(row));
+      expect(layout, String(width)).toEqual({ fits: true, sameRow: true, overflow: false, full: true, clear: true });
     }
-    expect([...seen].sort()).toEqual([
-      "model gone, own name cut, icon there, hint true",
-      "model gone, own name whole, icon there, hint true",
-      "model whole, own name whole, icon there, hint true",
-    ]);
   });
 
   it("hides ⋯ after pointer leave when a second click, Escape or an outside click closes the menu", async () => {
@@ -807,12 +812,62 @@ describe.skipIf(!process.env.PLAYWRIGHT)("Members row in Chromium", () => {
   it("shows ⋯ on Tab and returns visible keyboard focus after Escape", async () => {
     const { page, more, opacity } = await openRoster();
     await page.keyboard.press("Tab");
+    expect(await page.locator("[data-member-toggle]").first().evaluate((el: Element) => el.matches(":focus-visible"))).toBe(true);
+    await page.keyboard.press("Tab");
     await expect.poll(opacity).toBe("1");
     await page.keyboard.press("Enter");
     await page.getByRole("menu").waitFor();
     await page.keyboard.press("Escape");
     expect(await more.evaluate((el: Element) => el.matches(":focus-visible"))).toBe(true);
     await expect.poll(opacity).toBe("1");
+  });
+
+  it("folds and unfolds your own bots on a press beside the chevron", async () => {
+    const { page } = await openRoster();
+    const toggle = page.locator("[data-member-toggle]").first();
+    // Your own name is no label for the chevron, so only the chevron's cover takes the press.
+    await page.evaluate(() => {
+      const label = document.querySelector(".member-details > label")!;
+      const name = document.createElement("span");
+      name.className = label.className;
+      name.append(...label.childNodes);
+      label.replaceWith(name);
+    });
+    const { x, y, width, height } = await page.locator(".member-head").first().boundingBox();
+    for (const open of ["false", "true"]) {
+      await page.mouse.click(x + width * 0.6, y + height / 2, { delay: 150 });
+      expect(await toggle.getAttribute("aria-expanded")).toBe(open);
+    }
+  });
+
+  it("keeps the tails of the letters in the group's name", async () => {
+    const { page } = await openRoster();
+    for (const width of [300, 384, 440, 600, 900]) {
+      const cut = await page.evaluate((px: number) => {
+        document.querySelector<HTMLElement>("main")!.style.width = `${px}px`;
+        const name = document.querySelector(".show-workers-title h2")!;
+        return name.scrollHeight - name.clientHeight;
+      }, width);
+      expect(cut, String(width)).toBeLessThanOrEqual(0);
+    }
+  });
+
+  it("clicks the focused chevron without opening an invisible menu button", async () => {
+    const { page } = await openRoster("Mina");
+    const online = page.locator(".member-face[title]").first();
+    expect(await online.evaluate((face: Element) => {
+      const rect = face.getBoundingClientRect();
+      return face.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    })).toBe(true);
+    await online.click();
+    expect(await page.locator("[data-member-toggle]").first().getAttribute("aria-expanded")).toBe("false");
+    await page.keyboard.press("Tab");
+    const toggle = page.locator('[data-member-card="mina"] [data-member-toggle]');
+    await toggle.focus();
+    const { x, y, width, height } = await toggle.boundingBox();
+    await page.mouse.click(x + width / 2, y + height / 2);
+    expect(await toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(await page.getByRole("menu").count()).toBe(0);
   });
 });
 

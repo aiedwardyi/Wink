@@ -12,6 +12,7 @@ import { StoreProvider, useStore, type Bot, type InstanceInfo, type ModelSelecti
 
 class FakeEventSource {
   static last: FakeEventSource | null = null;
+  onopen: (() => void) | null = null;
   onmessage: ((event: { data: string; lastEventId: string }) => void) | null = null;
   close = vi.fn();
   constructor(readonly url: string) {
@@ -72,6 +73,7 @@ async function mount(bot: Bot, render?: () => ReturnType<typeof createElement> |
   const root = createRoot(host);
   await act(async () => root.render(createElement(StoreProvider, null, createElement(Probe))));
   await act(async () => {
+    FakeEventSource.last!.onopen!();
     FakeEventSource.last!.onmessage!({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "c1" }), lastEventId: "" });
   });
   await vi.waitFor(() => expect(store.state.bots).toHaveLength(1));

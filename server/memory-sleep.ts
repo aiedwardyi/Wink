@@ -9,10 +9,12 @@ import { writeFileAtomic } from "./atomic.ts";
 import { DREAMED_FILE, putBack } from "./dream-archive.ts";
 import type { DreamAsks } from "./dream-live.ts";
 import { cleanerSkip, sha8 } from "./memory-clean.ts";
-import { secretLike } from "./memory-pass.ts";
+import { pendingRows, secretLike } from "./memory-pass.ts";
 import { worksBy, type RestItem, type RestPlan } from "./note-rest-plan.ts";
 import { backNow, idleRows, isNight, lineMark, listedAsResting, nextNightAt, pickMark, readPicks, renderResting, RESTING_FILE, restingItems, restingPicks, restNoteKey, salvageResting, standing, standingOf, staysAwake, type RestLine, type RestNight } from "./note-rest.ts";
-import { PICKS_FILE, picksBlock, pickStamp, touchedAt } from "./picks.ts";
+import { pickOutcome, savePickResult, type ResultReader } from "./pick-results.ts";
+import type { Message } from "./store.ts";
+import { parseTimeline, PICKS_FILE, picksBlock, pickStamp, renderTimeline, touchedAt, type PickEntry } from "./picks.ts";
 import { redactRoomMemory } from "./redact.ts";
 import { clearSwaps, loadedMemory, MEMORY_SEED, memoryFileRaw, rawRevision, readMemoryFile, readMemoryTopic, savedNotes, saveMemoryFile, shownMemory, workspaceDir } from "./workspace.ts";
 
@@ -81,6 +83,7 @@ export interface MemorySleepDeps {
   routines?(botId: string): string[];
   /** What to rest tonight and what to load again; null when it could not look, and then nothing rests or comes back. */
   restPlan?(botId: string, signal: AbortSignal): Promise<RestPlan | null>;
+  pickResults?: { messages(threadId: string): readonly Message[]; read: ResultReader };
   /** Dreaming (dream-live.ts): a dry bot's pass plans its asks and choices and writes nothing else. */
   dream?: {
     asks(botId: string, signal: AbortSignal): Promise<DreamAsks | null>;
@@ -121,6 +124,29 @@ function timelineOf(botId: string): string {
   }
 }
 const listOf = (botId: string) => salvageResting(readMemoryTopic(botId, RESTING_FILE) ?? "");
+
+function readPickResults(entries: readonly PickEntry[], reader: NonNullable<MemorySleepDeps["pickResults"]>): boolean {
+  const chats = new Map<string, PickEntry[]>();
+  for (const pick of entries) {
+    if (pick.kind || !pick.thread || pick.binding === "unbound" || pickOutcome(pick).actual) continue;
+    const picks = chats.get(pick.thread);
+    if (picks) picks.push(pick);
+    else chats.set(pick.thread, [pick]);
+  }
+  let changed = false;
+  for (const [thread, picks] of chats) {
+    const messages = reader.messages(thread);
+    const reports = picks.flatMap((pick) => {
+      const result = reader.read(pick, messages);
+      return result ? [{ pick, result }] : [];
+    });
+    const sources = pendingRows(messages, reports.map(({ result }) => result.messageId));
+    for (const { pick, result } of reports) {
+      if (savePickResult(pick, result, sources.get(result.messageId))) changed = true;
+    }
+  }
+  return changed;
+}
 
 type AskedRest = { plan: RestPlan; before: string; madeAt: number };
 type Rest = { lines: RestLine[]; nights: RestNight[]; torn: boolean; counts: RestCounts };
@@ -351,6 +377,13 @@ export function createMemorySleep(deps: MemorySleepDeps): MemorySleep {
     }
     if (!deps.live(botId)) return log({ botId, ms: now() - started, result: "dry" });
     try {
+      if (deps.pickResults) {
+        const notes = parseTimeline(readMemoryTopic(botId, PICKS_FILE) ?? "");
+        if (readPickResults(notes.entries, deps.pickResults)) {
+          writeFileAtomic(join(workspaceDir(botId), "memory", PICKS_FILE), renderTimeline(notes), { mode: 0o600 });
+          deps.changed(botId);
+        }
+      }
       const rest = plan && planRest(botId, plan);
       if (rest?.lines.length) putRest(botId, rest);
       // nothing new to rest, but a torn list rests nothing until it reads whole again

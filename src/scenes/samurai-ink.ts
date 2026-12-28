@@ -474,6 +474,7 @@ export default flowScene({
   frag: FRAG,
   colors: { uCool: "#e3ecf8", uWarm: "#fff3e2" },
   period: PERIOD,
+  stretchWhileResizing: true,
   backdrop: paint,
   extra: poses,
 });

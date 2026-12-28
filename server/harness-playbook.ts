@@ -142,8 +142,8 @@ export function createPlaybookGate(body = harnessPlaybookBody(), readCard = read
       return body && noGit() ? `${body}\n\n${GIT_MISSING_NOTE}` : body;
     },
     // Never marks the session: spawns sent side by side must all be held until the playbook is read.
-    async check(session: string, command: string, cwd?: string): Promise<{ hold?: string; note?: string }> {
-      if (!body || !WORKER_COMMAND.test(command)) return {};
+    async check(session: string, command: string, cwd?: string, waiting = false): Promise<{ hold?: string; note?: string }> {
+      if (!body || !(waiting || WORKER_COMMAND.test(command))) return {};
       if (!read.has(session)) return { hold: PLAYBOOK_HOLD };
       return cardCheck(command, cwd, readCard, lookFirst(cwd));
     },

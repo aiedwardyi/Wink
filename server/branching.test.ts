@@ -374,10 +374,13 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
       expect(methods).not.toContain("thread/resume");
       const threadStart = switched.calls.find((call: { method: string }) => call.method === "thread/start");
       expect(threadStart.params.model).toBe("gpt-page-two");
+      const history = switched.calls.find((call: { method: string }) => call.method === "thread/inject_items").params.items;
+      expect(history).toEqual(expect.arrayContaining([
+        { type: "message", role: "user", content: [{ type: "input_text", text: expect.stringContaining("my dog is named Biscuit") }] },
+        { type: "message", role: "user", content: [{ type: "input_text", text: expect.stringContaining("remember that") }] },
+      ]));
       const turnStart = switched.calls.find((call: { method: string }) => call.method === "turn/start");
-      expect(turnStart.params.input[0].text).toMatch(
-        /joining this conversation[\s\S]*my dog is named Biscuit[\s\S]*what is my dog called\?/,
-      );
+      expect(turnStart.params.input[0].text).toMatch(/joining this conversation[\s\S]*what is my dog called\?/);
     },
     40_000,
   );

@@ -1,5 +1,6 @@
 export declare const ACCOUNT_SELECTOR: RegExp;
 export declare const CODEX_REFERENCE: RegExp;
+export declare const CARD_NEXT: string;
 export declare const HOME_SELECTOR: RegExp;
 export declare const UNMANAGED_HOME_SELECTOR: RegExp;
 export declare function isEngineSignIn(command: string): boolean;

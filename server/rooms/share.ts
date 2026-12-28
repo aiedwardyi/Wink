@@ -1,14 +1,14 @@
 // Share: a group gets a room, its recent chat carried in, then its one code.
 // The seed is one rooms.db transaction that also records which thread row
 // became which entry, so a retry or restart reuses that room and never
-// imports twice. Joins are kept here too, for the host's join lines.
+// imports twice.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 
 import { plainAnswer } from "../../shared/open-question.ts";
 import { json } from "../http-helpers.ts";
 import type { GroupRecord, Message, Store } from "../store.ts";
-import { appendRoomEntry, committedRoomText, createRoom, roomById, roomsDatabase, type RoomAuthor, type RoomPerson } from "./db.ts";
+import { appendRoomEntry, committedRoomText, createRoom, roomById, roomsDatabase, type RoomAuthor } from "./db.ts";
 import { shareGroupPicture } from "./files.ts";
 import { roomCode, shortRoomCode } from "./invites.ts";
 import { markPeopleOnly } from "./people-only.ts";
@@ -34,8 +34,6 @@ export interface ShareDeps {
 
 export type Shared = { roomId: string; code: string; carried: number };
 
-export type RoomJoin = { personId: string; name: string; at: number };
-
 const statusError = (status: number, message: string) => Object.assign(new Error(message), { status });
 
 const ready = new WeakSet<DatabaseSync>();
@@ -53,13 +51,6 @@ function tables(db: DatabaseSync): DatabaseSync {
       message_id TEXT NOT NULL,
       entry_id TEXT NOT NULL,
       PRIMARY KEY (room_id, message_id)
-    );
-    CREATE TABLE IF NOT EXISTS room_joins (
-      room_id TEXT NOT NULL,
-      person_id TEXT NOT NULL,
-      name TEXT NOT NULL,
-      at INTEGER NOT NULL,
-      PRIMARY KEY (room_id, person_id)
     );
   `);
   ready.add(db);
@@ -137,16 +128,6 @@ export function shareGroup(deps: ShareDeps, groupId: string): Shared {
   if (group.hosted?.roomId !== roomId) store.patchGroup(group.id, { hosted: { roomId } });
   const code = roomCode(roomId);
   return { roomId, code: `wkr1:${relayHost}:${code.id}.${code.secret}`, carried: imports.length };
-}
-
-/** Kept once per person, so a rejoin from the same PC adds no second line. */
-export function recordRoomJoin(roomId: string, person: RoomPerson): void {
-  tables(roomsDatabase()).prepare("INSERT OR IGNORE INTO room_joins (room_id, person_id, name, at) VALUES (?, ?, ?, ?)").run(roomId, person.id, person.name, person.joinedAt);
-}
-
-export function roomJoins(roomId: string): RoomJoin[] {
-  const rows = tables(roomsDatabase()).prepare("SELECT person_id, name, at FROM room_joins WHERE room_id = ? ORDER BY at, rowid").all(roomId) as Array<{ person_id: string; name: string; at: number }>;
-  return rows.map((row) => ({ personId: row.person_id, name: row.name, at: row.at }));
 }
 
 /** POST /api/groups/:id/share. Local only: the host and their own bots. False when the path isn't ours. */

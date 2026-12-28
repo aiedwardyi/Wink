@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
@@ -9,7 +9,7 @@ import { findInChats, indexChats } from "./cold-thread.ts";
 import { DATA_DIR } from "./config.ts";
 import {
   activePathIdsOn, applySyncedRows, closeMessageDb, deleteThread, insertMessage, messageDatabase, messageDbFile, searchBlockRows, searchMessages, searchMessagesOn,
-  setActiveLeaf, stampSearchBlock, storedHeadOn, updateMessage, withMessageTransaction,
+  searchWiped, setActiveLeaf, stampSearchBlock, storedHeadOn, updateMessage, withMessageTransaction,
 } from "./message-db.ts";
 import { addSearchBlock, BLOCK_ROWS, openSearchIndex, SearchIndex, searchIndexFile, sweepSearchIndex } from "./search-index.ts";
 import { Store, type Message } from "./store.ts";
@@ -172,6 +172,17 @@ describe("the search index as chats change", () => {
   };
   const secret = "쀼뺩쬻";
 
+  it("matches upper and lower case accents in indexed rows and the live tail", async () => {
+    insertMessage("old", line("upper", "CAFÉ Äpfel"));
+    fill(BLOCK_ROWS);
+    await indexChats();
+    insertMessage("new", line("lower", "café äpfel"));
+    for (const query of ["café", "CAFÉ", "äpfel", "ÄPFEL"]) {
+      const hits = reading((db, index) => searchMessagesOn(db, query, 40, undefined, { index }));
+      expect(hits.map(hit => hit.messageId)).toEqual(["lower", "upper"]);
+    }
+  });
+
   it("finds a written verdict after indexing its question", async () => {
     const verdict = { decision: "Cook pasta", reason: "The sunbowl is there.", agree: ["b1", "b2"] };
     insertMessage("room", line("question", "@everyone What do we eat?", { role: "user", council: { seats: [], verdict } }));
@@ -271,12 +282,179 @@ describe("the search index as chats change", () => {
   }
 
   const goneFromDisk = async () => {
-    await Promise.resolve();
+    await searchWiped();
     const bytes = readFileSync(FILE());
     expect(bytes.includes(storedKey(secret))).toBe(false);
     expect(bytes.includes("secret-chat")).toBe(false);
     expect(readdirSync(DATA_DIR).filter((name) => name.startsWith("search-index"))).toEqual(["search-index.db"]);
   };
+
+  it("clears a deleted chat without dropping any index pages on the server thread", async () => {
+    await home();
+    const calls = vi.spyOn(DatabaseSync.prototype, "exec");
+    deleteThread("secret-chat");
+    await goneFromDisk();
+    expect(calls.mock.calls.filter(([sql]) => sql.includes("DROP TABLE IF EXISTS b"))).toHaveLength(0);
+  });
+
+  it("waits for the outer import to commit before asking the worker to erase", async () => {
+    await home();
+    const db = messageDatabase();
+    const sent = vi.spyOn(Worker.prototype, "postMessage");
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      deleteThread("secret-chat");
+      await written();
+      expect.soft(sent.mock.calls.filter(([request]) => request.cleanup)).toHaveLength(0);
+    } finally {
+      db.exec("COMMIT");
+    }
+    await goneFromDisk();
+  });
+
+  it("clears an unstamped block left by a crash before the next deletion", async () => {
+    await home();
+    const file = messageDbFile();
+    closeMessageDb();
+    const peer = new DatabaseSync(file);
+    try {
+      peer.exec("DELETE FROM messages WHERE thread_id = 'filler' AND rowid = 3");
+    } finally {
+      peer.close();
+    }
+    expect(builtBlocks()).toEqual([0]);
+    deleteThread("secret-chat");
+    await goneFromDisk();
+  });
+
+  it.each(["bot", "sync", "group"])("publishes a %s deletion and later changes even if cleanup fails", async (kind) => {
+    const store = new Store(() => ({ instanceId: "claude", model: "opus" }));
+    const bot = store.createBot({}, { seedMessages: false });
+    const group = store.createGroup("Team", [bot.id]);
+    const threadId = kind === "group" ? group.threadId : bot.threadId;
+    store.createGroupTask(group.id);
+    store.createTask(bot.id);
+    store.appendMessage(threadId, { role: "user", kind: "text", text: secret });
+    fill(BLOCK_ROWS);
+    await indexChats();
+    expect(builtBlocks()).toEqual([0]);
+    const send = Worker.prototype.postMessage;
+    vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (this: Worker, request, transfer) {
+      if (request.cleanup) throw new Error("worker gone");
+      send.call(this, request, transfer);
+    });
+    const notice = vi.fn();
+    store.onChange((change) => {
+      if (change.type === (kind === "group" ? "group" : "bot")) notice();
+    });
+    if (kind === "group") store.deleteGroupTask(group.id, threadId);
+    else if (kind === "sync") store.removeSyncedTask(bot.id, threadId);
+    else store.deleteTask(bot.id, threadId);
+    expect.soft(notice).toHaveBeenCalledOnce();
+    await expect(searchWiped()).rejects.toThrow("worker gone");
+    if (kind === "group") {
+      store.patchGroup(group.id, { name: "Renamed" });
+      store.patchGroup(group.id, { unread: true });
+    } else {
+      store.patchBot(bot.id, { name: "Renamed" });
+      store.patchBot(bot.id, { unread: true });
+    }
+    store.flushSaves();
+    expect(notice).toHaveBeenCalledTimes(3);
+  });
+
+  it("publishes the task removal and the next rename when the index file cannot be cleared", async () => {
+    const store = new Store(() => ({ instanceId: "claude", model: "opus" }));
+    const bot = store.createBot({ name: "Ada" }, { seedMessages: false });
+    const threadId = bot.threadId;
+    store.createTask(bot.id);
+    store.appendMessage(threadId, { role: "user", kind: "text", text: secret });
+    fill(BLOCK_ROWS);
+    await indexChats();
+    expect(builtBlocks()).toEqual([0]);
+    renameSync(FILE(), FILE() + ".aside");
+    mkdirSync(FILE());
+    const seen: string[] = [];
+    store.onChange((change) => {
+      if (change.type === "bot") seen.push(change.botId);
+    });
+    try {
+      store.deleteTask(bot.id, threadId);
+      await expect(searchWiped()).rejects.toThrow();
+      expect(seen).toEqual([bot.id]);
+    } finally {
+      rmdirSync(FILE());
+      renameSync(FILE() + ".aside", FILE());
+    }
+    store.patchBot(bot.id, { name: "Grace" });
+    expect(seen).toEqual([bot.id, bot.id]);
+  });
+
+  it("omits deleted words while the cleanup reader has not answered", async () => {
+    await home();
+    const send = Worker.prototype.postMessage;
+    const blocked = new Promise<() => void>((resolve) => {
+      vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (this: Worker, request, transfer) {
+        if (request.cleanup) return resolve(() => send.call(this, request, transfer));
+        send.call(this, request, transfer);
+      });
+    });
+    deleteThread("secret-chat");
+    const release = await blocked;
+    try {
+      expect(readFileSync(FILE()).includes(storedKey(secret))).toBe(true);
+      expect(reading((db, index) => searchMessagesOn(db, secret, 1, undefined, { index }))).toEqual([]);
+      expect(await search(secret)).toEqual([]);
+    } finally {
+      release();
+      await searchWiped();
+    }
+  });
+
+  it("clears a deletion on restart when cleanup never ran", async () => {
+    await home();
+    const send = Worker.prototype.postMessage;
+    const post = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (this: Worker, request, transfer) {
+      if (request.cleanup) throw new Error("worker gone");
+      send.call(this, request, transfer);
+    });
+    deleteThread("secret-chat");
+    await expect(searchWiped()).rejects.toThrow("worker gone");
+    post.mockRestore();
+    expect(readFileSync(FILE()).includes(storedKey(secret))).toBe(true);
+    closeMessageDb();
+    messageDatabase();
+    await goneFromDisk();
+  });
+
+  it("clears a failed block on the next deletion even when its stamp is already gone", async () => {
+    insertMessage("other", line("other", "something else"));
+    await home();
+    const send = Worker.prototype.postMessage;
+    const post = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (this: Worker, request, transfer) {
+      if (request.cleanup) throw new Error("worker gone");
+      send.call(this, request, transfer);
+    });
+    deleteThread("other");
+    await expect(searchWiped()).rejects.toThrow("worker gone");
+    post.mockRestore();
+    deleteThread("secret-chat");
+    await goneFromDisk();
+  });
+
+  it("finishes a failed sweep when the next deleted chat was empty", async () => {
+    await home();
+    const send = Worker.prototype.postMessage;
+    const post = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (this: Worker, request, transfer) {
+      if (request.cleanup) throw new Error("worker gone");
+      send.call(this, request, transfer);
+    });
+    deleteThread("secret-chat");
+    await expect(searchWiped()).rejects.toThrow("worker gone");
+    post.mockRestore();
+    deleteThread("empty");
+    await goneFromDisk();
+  });
 
   it.each<[string, () => void]>([
     ["a deleted line", () => void messageDatabase().prepare("DELETE FROM messages WHERE id = 's1'").run()],
@@ -304,7 +482,7 @@ describe("the search index as chats change", () => {
     const path = reading((db, index) => index.onPath("chat", "c", ids) ?? [...activePathIdsOn(db, "chat", "c")]);
     expect.soft(path.sort()).toEqual(ids);
     updateMessage("chat", { ...middle, text: "removed" });
-    await written();
+    await searchWiped();
     closeMessageDb();
     await indexChats();
     expect(readFileSync(FILE()).includes(storedKey(secret))).toBe(false);
@@ -316,8 +494,7 @@ describe("the search index as chats change", () => {
     try {
       reader.exec("BEGIN; SELECT * FROM blocks");
       deleteThread("secret-chat");
-      await written();
-      expect(builtBlocks()).toEqual([]);
+      await vi.waitFor(() => expect(builtBlocks()).toEqual([]));
     } finally {
       reader.close();
     }
@@ -340,12 +517,18 @@ describe("the search index as chats change", () => {
       });
       deleteThread("secret-chat");
       deleteThread("filler");
+      const said = vi.fn();
+      const acknowledged = searchWiped()!.then(said, () => false);
       await blocked;
+      expect(said).not.toHaveBeenCalled();
       expect(builtBlocks()).toEqual([]);
       expect(readFileSync(FILE()).includes(storedKey(secret))).toBe(true);
       expect(await search(secret)).toEqual([]);
       expect(sweeps).toHaveLength(2);
       await sweeps[1];
+      await acknowledged;
+      expect(said).toHaveBeenCalledOnce();
+      expect(searchWiped()).toBeUndefined();
       expect(readFileSync(FILE()).includes(storedKey(secret))).toBe(false);
       expect(readFileSync(FILE()).includes("secret-chat")).toBe(false);
       const wal = `${FILE()}-wal`;
@@ -353,6 +536,32 @@ describe("the search index as chats change", () => {
     } finally {
       reader.close();
     }
+  });
+
+  it.each(["ended", "failed"])("waits for a deletion's second sweep when the first has %s", async (first) => {
+    await home();
+    const send = Worker.prototype.postMessage;
+    const sweeps: Array<(result?: string) => Promise<void>> = [];
+    vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (this: Worker, request, transfer) {
+      if (!request.cleanup) return send.call(this, request, transfer);
+      sweeps.push((result) => new Promise((answered) => {
+        this.on("message", ({ id }) => { if (id === request.id) answered(); });
+        if (result === "failed") this.emit("message", { id: request.id, error: "database is locked" });
+        else send.call(this, request, transfer);
+      }));
+    });
+    deleteThread("secret-chat");
+    await vi.waitFor(() => expect(sweeps).toHaveLength(1));
+    deleteThread("filler");
+    await vi.waitFor(() => expect(sweeps).toHaveLength(2));
+    const said = vi.fn();
+    const wiped = searchWiped()!.then(said, said);
+    await sweeps[0]!(first);
+    await written();
+    expect(said).not.toHaveBeenCalled();
+    await sweeps[1]!();
+    await wiped;
+    expect(searchWiped()).toBeUndefined();
   });
 
   it("clears a deleted chat after an index writer releases the file without another search", async () => {

@@ -224,6 +224,18 @@ describe("receiveChatSwitch", () => {
     expect(log).toHaveBeenCalledWith(`[chat-switch] ${JSON.stringify(line)}`);
   });
 
+  it("separates the first edit from the switch count and accepts no words", async () => {
+    const log = vi.fn();
+    const click = { ...line, handAt: 1000, foregroundMs: 235, queueMs: 46, down: "a", up: "b", movedPx: 48 };
+    const receive = (body: object) => receiveChatSwitch(post(JSON.stringify(body)), log);
+    expect(await receive(click)).toEqual({ status: 200 });
+    expect(await receive({ ...line, typedAfterMs: 60_000 })).toEqual({ status: 200 });
+    expect(log.mock.calls[1]![0]).toContain("[typed-after-switch]");
+    expect(await receive({ ...line, typedAfterMs: 60_001 })).toMatchObject({ status: 400 });
+    expect(await receive({ ...click, text: "private" })).toMatchObject({ status: 400 });
+    expect(log).toHaveBeenCalledTimes(2);
+  });
+
   it("logs a [dead-taps] line", async () => {
     const log = vi.fn();
     const dead = {

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Group, Message } from "@/state/store-types";
 
-import { closeGroupArchive, groupTaskTicket, showGroupTask, useGroupArchive, type GroupArchive } from "./group-archive";
+import { closeGroupArchive, groupTaskTicket, prependGroupArchive, showGroupTask, useGroupArchive, type GroupArchive } from "./group-archive";
 
 const older: Message[] = [{ id: "m1", role: "user", kind: "text", at: 1, text: "Last week's plan" }];
 const view = (hosted: boolean) => ({ id: "g1", threadId: "older", messages: older, ...(hosted ? { hosted: { roomId: "r1" } } : {}) }) as unknown as Group;
@@ -32,10 +32,35 @@ describe("an older task of a shared group", () => {
     vi.unstubAllGlobals();
   });
 
+  it("keeps the cursor when the shared room's older task is longer than a page", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    let seen: GroupArchive | null = null;
+    function Probe() {
+      seen = useGroupArchive("g1");
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () => root.render(createElement(Probe)));
+      await act(async () => showGroupTask({ ...view(true), hasMore: true }, vi.fn(), groupTaskTicket()));
+      expect(seen).toMatchObject({ hasMore: true, messages: older });
+      const earlier = { ...older[0]!, id: "first" };
+      const page = { type: "olderMessages", threadId: "older", before: "m1", hasMore: false } as const;
+      await act(async () => {
+        prependGroupArchive({ ...page, messages: [earlier] });
+        prependGroupArchive({ ...page, messages: [{ ...earlier, id: "stale" }] });
+      });
+      expect(seen).toMatchObject({ hasMore: false, pageHead: "m1", messages: [earlier, ...older] });
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("switches a group that isn't shared, as before", () => {
     const dispatch = vi.fn();
     showGroupTask(view(false), dispatch, groupTaskTicket());
-    expect(dispatch).toHaveBeenCalledWith({ type: "groupPatched", group: view(false) });
+    expect(dispatch).toHaveBeenCalledWith({ type: "groupPatched", group: view(false), taskResponse: true });
   });
 
 

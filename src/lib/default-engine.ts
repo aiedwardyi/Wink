@@ -3,20 +3,23 @@
 import type { ModelCatalog, ModelSelection, RateLimitWindow } from "../../server/contracts.ts";
 import { providerDestination } from "../../shared/local-models.ts";
 import { hasEngineAccess, isHandPickedEngineKind, isRetiredEngineKind } from "../../shared/model-selection.ts";
-import { modelLimitReached } from "../../shared/usage-limits.ts";
+import { usageAccount } from "../../shared/usage-identity.ts";
+import { modelLimitReached, modelWindows } from "../../shared/usage-limits.ts";
 
 type EngineStatus = { state: string; authenticated?: boolean };
 type DefaultEngineCandidate = {
   instanceId: string;
   driverKind: string;
   accountOf?: string;
+  accountMain?: boolean;
+  drain?: { destinationId: string; phase: string };
   loginState?: string;
   access?: string;
   snapshot: EngineStatus;
   pickerSnapshot?: EngineStatus;
   models: Omit<ModelCatalog, "options">;
   pickerModels?: Omit<ModelCatalog, "options">;
-  rateLimits?: { windows: readonly RateLimitWindow[] };
+  rateLimits?: { windows: RateLimitWindow[]; poolWindows?: RateLimitWindow[] };
 };
 
 export function defaultModelSelection(
@@ -31,11 +34,16 @@ export function defaultModelSelection(
       Boolean((instance.pickerModels ?? instance.models).default) &&
       (instance.pickerSnapshot ?? instance.snapshot).state === "available",
   );
-  const exhausted = (instance: DefaultEngineCandidate): boolean =>
-    modelLimitReached(instance.rateLimits?.windows, (instance.pickerModels ?? instance.models).default, now);
+  const exhausted = (instance: DefaultEngineCandidate): boolean => {
+    const model = (instance.pickerModels ?? instance.models).default;
+    const main = usageAccount(instances, instance.instanceId);
+    return modelLimitReached(modelWindows(main?.rateLimits, model), model, now);
+  };
   const connected = eligible.filter((instance) => {
     const snapshot = instance.pickerSnapshot ?? instance.snapshot;
-    return instance.loginState !== "pending" && hasEngineAccess({ ...instance, authenticated: snapshot.authenticated });
+    const main = usageAccount(instances, instance.instanceId);
+    return main && main.loginState !== "pending" &&
+      hasEngineAccess({ driverKind: instance.driverKind, access: instance.access, authenticated: snapshot.authenticated });
   });
   const pool = connected.length || connectedOnly ? connected : eligible.filter((instance) => {
     const catalog = instance.pickerModels ?? instance.models;

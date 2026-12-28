@@ -49,6 +49,10 @@ describe("withoutParticle", () => {
     for (const word of "사과 회의 바나나 도로 나이 날씨 온도 가을 작가 전문가 7은 reports 2024 a".split(" ")) expect(withoutParticle(word)).toBe(word);
   });
 
+  it("keeps chat-only endings out of the default terms used for picks", () => {
+    expect(withNouns(["보고서입니다", "결과는"])).toEqual(["보고서입니다", "결과는"]);
+  });
+
   it("adds the noun to a text search only when it is long enough to tell words apart", () => {
     expect(withNouns(["보고서를", "나는", "ai는", "report"])).toEqual(["보고서를", "보고서", "나는", "ai는", "report"]);
   });

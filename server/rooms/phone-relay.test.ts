@@ -16,7 +16,7 @@ import { FakeClock } from "../phone-relay/testing/fake-clock.ts";
 import { rig, StatusLog, type Rig } from "../phone-relay/testing/harness.ts";
 import { isRelayRequest } from "../phone-relay/via.ts";
 import { apiRequestAuthorized } from "../remote-access.ts";
-import { Store, type GroupRecord } from "../store.ts";
+import { Store, usesRoomOrder, type GroupRecord } from "../store.ts";
 import { createThreadRoutes } from "../thread-routes.ts";
 import { closeAsksDb, configureRoomAsks, type HostedGroup } from "./asks.ts";
 import { closeRoomsDb, recentRoomEntries, roomPeople } from "./db.ts";
@@ -133,7 +133,12 @@ beforeAll(async () => {
     isLoopbackHost: () => true, hostMatchesRemote: () => false, isAllowedOrigin: () => true, originAllowedByRemote: () => false, linkedFileGrant: () => null,
     peopleRoute, hostFileRoute, joinedRoute, joinedFileRoute, commsCallers: { resolve: (value: string) => value === BOT },
     traceOpenBots: () => {}, desktopRequest: () => false, pageSize: () => undefined, OPEN_CHAT_HEADER: "x-open-chat", offscreenLimit: () => 0,
-    publicBotRecord: (bot: unknown) => bot, messagePage: (id: string) => ({ messages: store.messagesFor(id) }), publicGroupState: (group: unknown) => group,
+    MESSAGE_PAGE_MAX: 200, lateWorkerStatus: async () => {}, chatListPage: async () => null, usesRoomOrder,
+    publicBotRecord: (bot: unknown) => bot, publicGroupState: (group: unknown) => group,
+    messagePage: (id: string, limit: number) => {
+      const rows = store.messagesFor(id);
+      return { messages: rows.slice(Math.max(0, rows.length - limit)), hasMore: rows.length > limit };
+    },
     computerControl: { snapshot: () => ({ held: false }) }, waitingSends: () => ({}), STREAM_ID: "s", lastSeq: 0,
     createdSections: [], liveTurnSteps: new Map(),
     groupRoutes: createGroupRoutes({ store, publicGroupState: (group: GroupRecord) => group } as unknown as Parameters<typeof createGroupRoutes>[0]),

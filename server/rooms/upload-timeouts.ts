@@ -2,7 +2,7 @@ import type { IncomingMessage, Server } from "node:http";
 import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
 
-const UPLOAD_PATH = /^\/(?:api\/(?:joined\/)?|room\/v1\/)rooms\/[\w-]{1,64}\/files$/;
+const UPLOAD_PATH = /^\/(?:(?:api\/(?:joined\/)?|room\/v1\/)rooms\/[\w-]{1,64}|room\/v1\/guest)\/files$/;
 const NODE_REPLIES: Record<string, string> = {
   ERR_HTTP_REQUEST_TIMEOUT: "408 Request Timeout",
   HPE_HEADER_OVERFLOW: "431 Request Header Fields Too Large",

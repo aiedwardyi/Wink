@@ -147,7 +147,7 @@ function publishProfile(folder: string): void {
   settings.pendingBotDeletes = deletes.pendingBotDeletes;
 }
 
-function syncProfile(folder: string): void {
+async function syncProfile(folder: string): Promise<void> {
   if (!old) publishTrashMarks(host, folder);
   const operations = readSyncOperations(folder).operations.filter((op) => !old || !("trashed" in (op.changes ?? {})));
   const state = applySyncOperations(emptyProfileSyncState(), operations);
@@ -156,7 +156,7 @@ function syncProfile(folder: string): void {
   if (!old) importRooms(roomHost, state, folder);
   publishProfile(folder);
   if (!old) publishRooms(roomHost, folder);
-  finishRevive(host, marks.revive, (botId) => v2?.rebuild(botId));
+  await finishRevive(host, marks.revive, (botId) => v2?.rebuild(botId));
   for (const bot of store.bots) if (settings.botMap[bot.id]) syncBotMemory(folder, settings.botMap[bot.id]!, workspaceDir(bot.id), ledger);
   writeDeviceRecord(folder, { deviceId: settings.deviceId, name: "Test PC", host: `${settings.deviceId}.example.ts.net`, chatSync: 2 }, Date.now());
   save();
@@ -178,8 +178,8 @@ function chats() {
     running: () => busy,
     project: (message) => message,
     imported: (botId) => { store.followNewestTask(botId); },
-    maintenance: () => {
-      syncProfile(settings.folder!);
+    maintenance: async () => {
+      await syncProfile(settings.folder!);
       pruneSyncedPictures(settings.folder!, dataDir);
     },
     // an old build has no room owners
@@ -321,7 +321,7 @@ async function run(method: string, args: TestArgs): Promise<TestResult> {
     }
     case "republish":
       // index.ts activate mints bot sync ids, then republishes chats under them.
-      if (settings.folder && settings.syncChats) syncProfile(settings.folder);
+      if (settings.folder && settings.syncChats) await syncProfile(settings.folder);
       chats()?.republish();
       return chats()?.republishing() ?? false;
     case "start":
@@ -445,7 +445,7 @@ async function run(method: string, args: TestArgs): Promise<TestResult> {
     case "botIds":
       return Object.fromEntries(store.bots.map((bot) => [bot.name, bot.id]));
     case "rebuild":
-      v2?.rebuild(live(args.bot!).id);
+      await v2?.rebuild(live(args.bot!).id);
       return;
     case "old":
       old = args.old!;

@@ -1,15 +1,17 @@
-// The link a client reads along with in a browser, for Members and Group details alike.
+// The link a guest reads along with in a browser, for Members and Group details alike.
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, Eye } from "lucide-react";
 
 import { PRIMARY_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
+import { useSavedField } from "@/lib/saved-field";
 import { endGuestLink, makeGuestLink, readGuestLink, removeGuest, type GuestLinkAnswer } from "@/lib/guest-link";
 import { useI18n, type MessageKey } from "@/lib/i18n";
-import { turnOnPhoneAccess } from "@/lib/team-rooms";
+import { turnOnPhoneAccess, type JoinedView } from "@/lib/team-rooms";
 import { usePresence } from "@/lib/use-presence";
 import { useStoreDispatch, type Group } from "@/state/store";
-import type { VisitorLinkView } from "../../shared/visitors";
+import { GUEST_SITE, LINK_NAME_MAX, linkName } from "../../shared/link-name";
+import type { VisitorLinkView, VisitorsHere } from "../../shared/visitors";
 
 import { PersonFace } from "./Avatar";
 import { DETAILS_BOX, DETAILS_ROW } from "./BotDetailsRows";
@@ -20,8 +22,47 @@ import { RoomCode } from "./RoomCode";
 const HINT = "text-[12.5px] leading-relaxed text-ink-secondary";
 const CREATE = cn(PRIMARY_BUTTON, "rounded-lg px-3 py-1.5 text-[13px] font-semibold disabled:opacity-40 pointer-coarse:min-h-11 pointer-coarse:px-4");
 
+type LinkGroup = Group | { id: string; joined: string; owner: boolean; visitors?: VisitorsHere };
+
+const ownsGroup = (room: JoinedView) => Boolean(room.state?.me?.guestLinks);
+
+/** The link as it will be. Leaving the field turns what was typed into the name it gets. */
+function LinkName({ name, onName }: { name: string; onName: (name: string) => void }) {
+  const { t } = useI18n();
+  return (
+    <div className="w-full">
+      <label data-guest-link-name className="flex items-center rounded-lg bg-inset px-3 py-2 font-mono text-[12.5px] text-ink-secondary">
+        <span className="shrink-0">{GUEST_SITE.slice("https://".length)}/</span>
+        <input
+          value={name}
+          onChange={(event) => onName(event.target.value)}
+          onBlur={() => onName(linkName(name))}
+          maxLength={LINK_NAME_MAX}
+          autoCapitalize="none"
+          autoComplete="off"
+          spellCheck={false}
+          aria-label={t("guestLink.name")}
+          style={{ width: `${Math.max(name.length, 3) + 1}ch` }}
+          className="min-w-0 border-b border-hairline bg-transparent text-ink focus:border-accent focus:outline-none max-md:text-[16px]"
+        />
+        <span aria-hidden className="shrink-0">#••••••••</span>
+      </label>
+      <p className={cn(HINT, "mt-1.5 px-3")}>{t("guestLink.nameHint")}</p>
+    </div>
+  );
+}
+
+export const canManageGuestLink = (room: JoinedView) =>
+  room.status === "joined" && (ownsGroup(room) || room.state?.people.some((person) => person.id === room.me.id && person.guestLinks));
+
+export function JoinedGuestLink({ room, compact }: { room: JoinedView; compact?: boolean }) {
+  if (!canManageGuestLink(room)) return null;
+  const group = { id: room.roomId, joined: room.roomId, owner: ownsGroup(room), visitors: room.state?.visitors };
+  return compact ? <GuestLinkRow key={group.id} group={group} /> : <div className="mt-4"><HostGuestLink group={group} /></div>;
+}
+
 /** `compact`: the Members pane keeps it to one row until it is opened or a link is on. */
-export function HostGuestLink({ group, compact = false }: { group: Group; compact?: boolean }) {
+export function HostGuestLink({ group, compact = false }: { group: LinkGroup; compact?: boolean }) {
   const { t } = useI18n();
   if (compact) return <GuestLinkRow key={group.id} group={group} />;
   return (
@@ -35,7 +76,7 @@ export function HostGuestLink({ group, compact = false }: { group: Group; compac
   );
 }
 
-function GuestLinkRow({ group }: { group: Group }) {
+function GuestLinkRow({ group }: { group: LinkGroup }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(Boolean(group.visitors));
   return (
@@ -59,19 +100,26 @@ function GuestLinkRow({ group }: { group: Group }) {
   );
 }
 
-function GuestLink({ group }: { group: Group }) {
+function GuestLink({ group }: { group: LinkGroup }) {
   const { t } = useI18n();
   const dispatch = useStoreDispatch();
   const [link, setLink] = useState<VisitorLinkView | null>(null);
+  const [next, setNext] = useState<string>();
+  const { draft: typed, change: setTyped, receipt, begin } = useSavedField(`guest-link:${group.id}`);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<MessageKey | null>(null);
   const [asking, setAsking] = useState<"turnOn" | "end" | { id: string; name: string } | null>(null);
   const dialog = usePresence(asking);
   const newest = useRef(0);
-  const roomId = group.hosted?.roomId;
+  const joined = "joined" in group;
+  const mayRemove = !joined || group.owner;
+  const roomId = joined ? group.joined : group.hosted?.roomId;
   const { since, here } = group.visitors ?? {};
   const was = useRef(since);
   const on = link ? link.on : since !== undefined;
+  const title = "name" in group ? group.name : undefined;
+  const fits = link?.name ?? (on ? undefined : next);
+  const name = fits && (typed ?? fits);
 
   // An older answer can still name a guest who is out by now, so only the newest one shows.
   const show = async (question: Promise<GuestLinkAnswer>) => {
@@ -81,7 +129,7 @@ function GuestLink({ group }: { group: Group }) {
     if (mine === newest.current) setLink(answer.link);
     return null;
   };
-  const read = async (id: string) => setProblem(await show(readGuestLink(id)));
+  const read = async (id: string) => setProblem(await show(readGuestLink(id, joined)));
   const act = async (question: Promise<GuestLinkAnswer>) => {
     setBusy(true);
     setProblem(null);
@@ -91,8 +139,13 @@ function GuestLink({ group }: { group: Group }) {
     return failed;
   };
   const create = async (turnedOn = false) => {
-    const failed = await act(makeGuestLink(group, (shared) => dispatch({ type: "groupPatched", group: shared })));
-    if (failed !== "teamRoom.phoneOff" || turnedOn) return;
+    const done = begin();
+    if (!done) return;
+    const created = receipt();
+    const failed = await act(makeGuestLink(group, (shared) => dispatch({ type: "groupPatched", group: shared }), name && linkName(name)));
+    done();
+    if (!failed) created();
+    if (joined || failed !== "teamRoom.phoneOff" || turnedOn) return;
     setProblem(null);
     setAsking("turnOn");
   };
@@ -112,10 +165,18 @@ function GuestLink({ group }: { group: Group }) {
     was.current = since;
   }, [roomId, since, here]);
 
+  // The name a link would get. Without an answer there is no line, and Create makes the long link.
+  useEffect(() => {
+    if (since !== undefined) return;
+    let latest = true;
+    void readGuestLink(roomId ?? group.id, joined).then((answer) => latest && "link" in answer && setNext(answer.link.name));
+    return () => { latest = false; };
+  }, [roomId, since, title]);
+
   const confirm = () => {
     setAsking(null);
     if (asking === "turnOn") void turnOn();
-    else if (roomId && asking) void act(asking === "end" ? endGuestLink(roomId) : removeGuest(roomId, asking.id));
+    else if (roomId && asking) void act(asking === "end" ? endGuestLink(roomId, joined) : removeGuest(roomId, asking.id, joined));
   };
   const question = dialog.value;
 
@@ -124,16 +185,18 @@ function GuestLink({ group }: { group: Group }) {
       {!on && (
         <>
           <p className={HINT}>{t("guestLink.before")} {t("guestLink.readers")}</p>
+          {name !== undefined && <LinkName name={name} onName={setTyped} />}
           <button type="button" data-guest-create onClick={() => void create()} disabled={busy} className={CREATE}>{t("guestLink.create")}</button>
         </>
       )}
       {on && link && (
         <>
           {link.url ? (
-            <div className="w-full"><RoomCode key={link.url} code={link.url} label={t("guestLink.link")} hint={`${t("guestLink.hint")} ${t("guestLink.readers")}`} /></div>
+            <div className="w-full"><RoomCode key={link.short ?? link.url} code={link.short ?? link.url} label={t("guestLink.link")} hint={`${t("guestLink.hint")} ${t("guestLink.readers")}`} /></div>
           ) : (
             <>
               <p className={HINT}>{t(link.open ? "teamRoom.phoneOff" : "guestLink.closed")}</p>
+              {name !== undefined && <LinkName name={name} onName={setTyped} />}
               <button type="button" data-guest-create onClick={() => void create()} disabled={busy} className={CREATE}>{t(link.open ? "settings.devices.turnOn" : "guestLink.createNew")}</button>
             </>
           )}
@@ -143,7 +206,7 @@ function GuestLink({ group }: { group: Group }) {
                 <li key={guest.id} data-guest className="flex min-h-[36px] items-center gap-2.5 text-[13.5px]">
                   <PersonFace name={guest.name} online={guest.here} />
                   <span className="min-w-0 flex-1 truncate text-ink">{guest.name}</span>
-                  <button
+                  {mayRemove && <button
                     type="button"
                     onClick={() => setAsking({ id: guest.id, name: guest.name })}
                     disabled={busy}
@@ -151,7 +214,7 @@ function GuestLink({ group }: { group: Group }) {
                     className="shrink-0 rounded-md px-2 py-1 text-[12px] font-medium text-accent-text hover:bg-raised disabled:opacity-40 pointer-coarse:min-h-11 pointer-coarse:px-3"
                   >
                     {t("teamRoom.remove")}
-                  </button>
+                  </button>}
                 </li>
               ))}
             </ul>
@@ -160,7 +223,7 @@ function GuestLink({ group }: { group: Group }) {
         </>
       )}
       {problem && <p role="alert" className="text-[12.5px] text-danger">{t(problem)}</p>}
-      {problem === "teamRoom.phoneOff" && (
+      {!joined && problem === "teamRoom.phoneOff" && (
         <button type="button" onClick={() => dispatch({ type: "toggleAppSettings", open: true, section: "companion" })} className="text-[12.5px] font-medium text-accent hover:underline">
           {t("teamRoom.openPhoneAccess")}
         </button>

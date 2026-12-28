@@ -5,8 +5,8 @@ import { request } from "./api-request";
 import type { MediaRef } from "./chat-media";
 import { localeTag, type LocaleId } from "./i18n";
 import { mediaFile, roomMedia, type MediaFile } from "./show-media";
-import { hostRoomBase, type RoomFile } from "./team-rooms";
-import { isRealTime } from "../../shared/real-time";
+import { hostRoomBase, joinedRoomIdOf, ownerAction, type RoomFile } from "./team-rooms";
+import { groupMedia, type GridGroup } from "./media-grid";
 
 export interface MediaWire {
   v: string;
@@ -24,12 +24,7 @@ export interface MediaWire {
 
 export type MediaKind = "photos" | "files";
 
-export interface MediaMonth {
-  key: string;
-  label: string;
-  images: MediaFile[];
-  files: MediaFile[];
-}
+export type MediaMonth = GridGroup<MediaFile>;
 
 interface Held {
   v?: string;
@@ -42,12 +37,12 @@ interface Held {
 const HELD = 16;
 const RETRY_MS = 1_000;
 const held = new Map<string, Held>();
-const loads = new Map<string, Promise<Held>>();
+const loads = new Map<string, { mark?: string; promise: Promise<Held> }>();
 const tails = new WeakMap<MediaFile[], { known: Set<string>; fresh: string; files: MediaFile[] }>();
 const kinds = new Map<string, MediaKind>();
 const warmed = new Set<string>();
 
-const heldKey = (threadId: string, roomId?: string) => roomId ? `room:${roomId}` : threadId;
+const heldKey = (threadId: string, roomId?: string) => roomId && !joinedRoomIdOf(threadId) ? `room:${roomId}` : threadId;
 
 export function decodeMedia(threadId: string, wire: MediaWire): MediaFile[] {
   let room = 0;
@@ -66,26 +61,29 @@ export const heldMedia = (threadId: string, roomId?: string) => held.get(heldKey
 export const pickedKind = (threadId: string, roomId?: string) => kinds.get(heldKey(threadId, roomId));
 export const pickKind = (threadId: string, roomId: string | undefined, kind: MediaKind) => void kinds.set(heldKey(threadId, roomId), kind);
 
-/** One request per chat or room at a time, asked once more after a failure. */
-export function loadMedia(threadId: string, roomId?: string): Promise<Held> {
+/** A room change leaves any list still in flight out of date. */
+export function loadMedia(threadId: string, roomId?: string, mark?: string): Promise<Held> {
   const key = heldKey(threadId, roomId);
   let load = loads.get(key);
-  if (!load) {
+  if (!load || load.mark !== mark) {
     const was = held.get(key);
+    const joined = roomId && joinedRoomIdOf(threadId);
     const ask = (): Promise<Held> => roomId
-      ? request(`${hostRoomBase(roomId)}/files`).then((list: RoomFiles & { files: Array<RoomFile & { at: number; sender?: string }> }) => ({ files: roomMedia(threadId, roomId, list.files), list }))
+      ? (joined ? ownerAction(roomId, { files: true }) : request(`${hostRoomBase(roomId)}/files`)).then((list: RoomFiles & { files: Array<RoomFile & { at: number; sender?: string }> }) => ({ files: roomMedia(threadId, roomId, list.files), list }))
       : request(`/api/threads/${threadId}/media${was?.v ? `?v=${encodeURIComponent(was.v)}` : ""}`)
         .then((wire: MediaWire | { v: string }) => "ids" in wire ? { v: wire.v, files: decodeMedia(threadId, wire) } : was ?? Promise.reject(new Error("an unchanged media answer with nothing held")));
-    const next = ask().catch(() => new Promise((wait) => setTimeout(wait, RETRY_MS)).then(ask));
-    load = next.then((got) => {
+    const next = joined ? ask() : ask().catch(() => new Promise((wait) => setTimeout(wait, RETRY_MS)).then(ask));
+    const promise = next.then((got) => {
+      if (loads.get(key) !== load) return got;
       held.delete(key);
       held.set(key, got);
       if (held.size > HELD) held.delete(held.keys().next().value!);
       return got;
-    }).finally(() => loads.delete(key));
+    }).finally(() => { if (loads.get(key) === load) loads.delete(key); });
+    load = { mark, promise };
     loads.set(key, load);
   }
-  return load;
+  return load.promise;
 }
 
 /** Asks once per chat per session, ahead of the Media tab, so its first press draws the held list. */
@@ -118,22 +116,5 @@ export function withLive(index: MediaFile[], live: readonly MediaFile[]): MediaF
 
 /** Newest month first, each with its pictures and videos, then its other files. */
 export function mediaMonths(files: readonly MediaFile[], locale: LocaleId): MediaMonth[] {
-  const format = new Intl.DateTimeFormat(localeTag(locale), { year: "numeric", month: "long" });
-  const months: MediaMonth[] = [];
-  const keys = new Set<string>();
-  let month: MediaMonth | undefined;
-  let stamp = NaN;
-  for (const file of files) {
-    const date = new Date(file.at);
-    const next = date.getFullYear() * 12 + date.getMonth();
-    if (!month || next !== stamp) {
-      stamp = next;
-      let key = String(next);
-      while (keys.has(key)) key += "+";
-      keys.add(key);
-      months.push(month = { key, label: isRealTime(file.at) ? format.format(date) : "", images: [], files: [] });
-    }
-    (file.image || file.video ? month.images : month.files).push(file);
-  }
-  return months;
+  return groupMedia(files, localeTag(locale));
 }

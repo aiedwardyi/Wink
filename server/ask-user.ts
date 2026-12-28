@@ -6,9 +6,11 @@
 // activity is never set to waiting-on-you.
 import { z } from "zod";
 
-import { ANSWERED_IN_CHAT, answerPrefix, answersQuestion, asksOrAnswers, askStates, isAskUserCard, isSentByPerson, scanQuestion, selectedAskStates, takenBack, waitingAsks, type AskState, type ReplayedAsks } from "../shared/open-question.ts";
+import { ANSWERED_IN_CHAT, answerPrefix, answersQuestion, asksOrAnswers, askStates, isAskUserCard, isOpenRequest, isSentByPerson, scanQuestion, selectedAskStates, shownAnswer, takenBack, waitingAsks, type AskState, type ReplayedAsks } from "../shared/open-question.ts";
 import { wasTyped } from "../shared/live-call.ts";
-import { pathPlaces, pathRows } from "../shared/path-rows.ts";
+import { pathPlaces, pathRows, pathRuns } from "../shared/path-rows.ts";
+import { rowCursor } from "./message-db.ts";
+import { optionLabel, tellsResult, validExpectation } from "./pick-results.ts";
 import { cardAnswer, QUOTED, spoken, typedWords } from "./pick-sources.ts";
 import { linkedAnswerText, replyExcerpt } from "./replies.ts";
 import type { BotRecord, Message, OpenCard, Store } from "./store.ts";
@@ -28,6 +30,9 @@ export const askUserRequestSchema = z
     question: z.string().catch(""),
     // a choice may carry a one-line detail the card shows under it on a phone
     choices: z.array(z.union([z.string(), z.object({ label: z.string(), detail: z.string().optional().catch(undefined) })]).catch("")).catch([]),
+    expect: z.string().trim().refine(validExpectation).optional().catch(undefined),
+    came: z.string().trim().min(1).optional().catch(undefined),
+    asExpected: z.boolean().optional().catch(undefined),
     close: z.boolean().optional().catch(undefined),
     // with close: the person's words that answered it, as they typed them
     answer: z.string().optional().catch(undefined),
@@ -85,6 +90,8 @@ export interface AskUserDeps<B extends Sender> {
   joinedAsk?(threadId: string): string | undefined;
   /** The bot's open cards in its other chats; none on a turn its owner did not start, undefined when that is not known yet. */
   otherChatCards?(botId: string, threadId: string): OpenCard[] | undefined;
+  directThrough?(bot: B, threadId: string): string | null;
+  otherWriter?(threadId: string, messageId: string): string | null;
   /** An answer to that card is on its way to a bot. */
   answering?(threadId: string, cardId: string): boolean;
   cancelHeld(botId: string, threadId: string, question: string, forumOnly?: boolean): boolean;
@@ -119,6 +126,50 @@ export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: Ask
     const asked = loose(question);
     const states = [...askStates(path)];
     const here = states.filter(([message]) => (owner.group ? message.from?.botId === from.id : !message.from)).map(([message, state]) => [message, state, request.fromThreadId] as const);
+    const reported = (message: Message, by?: Message) => {
+      const text = request.came;
+      if (!text || !by || message.card!.subtitle.trim() !== question) return;
+      // A repeated tap renews the time but keeps the original answer id in decisions.md.
+      let answered = path.indexOf(by);
+      let answer = by;
+      for (let i = answered + 1; i < path.length; i++) {
+        const row = path[i]!;
+        if (row.answersCard !== message.id || !answersQuestion(row)) continue;
+        if (shownAnswer(row) !== shownAnswer(answer)) answer = row;
+        answered = i;
+      }
+      // The words belong to the choice the bot names, and the person may have changed it since.
+      const named = message.card!.options.find((option) => optionLabel(option) === optionLabel(request.answer ?? ""));
+      const now = cardAnswer(message, answer).choice;
+      if (named && now && named !== now) return;
+      const last = path[answered]!;
+      const supports = (row: Message, index: number, words: string) => index > answered && row.kind === "text" && !row.comm && !row.queued && !row.takenBack
+        && (row.role === "bot" ? row.from?.botId === message.from?.botId : answersQuestion(row))
+        && (row.actedAt ?? row.at) > (last.actedAt ?? last.at) && tellsResult(row, words);
+      const told = path.filter((row, index) => supports(row, index, text));
+      const source = told.findLast((row) => row.role === "user") ?? told.at(-1);
+      const came = message.card!.came;
+      const prior = came?.answerId === answer.id && path.find((row, index) => row.id === came.messageId && supports(row, index, came.text));
+      // the first report stands, but the person's own words beat a bot's
+      if (source && (!prior || (prior.role === "bot" && source.role === "user"))) return {
+        text, messageId: source.id, answerId: answer.id, at: Math.max(Date.now(), (came?.at ?? 0) + 1),
+        gone: prior || !came?.at ? came?.gone : [...(came.gone ?? []), came.at],
+        ...(request.asExpected !== undefined && { asExpected: request.asExpected }),
+      };
+    };
+    if (request.came) {
+      const matching = here.filter(([message, state]) => (state.state === "answered" || state.state === "waiting") && message.card!.subtitle.trim() === question);
+      const [match] = matching;
+      if (matching.length === 1 && match?.[1].state === "answered") {
+        const [message, state] = match;
+        const by = state.by ?? path.find((row) => row.id === message.card!.answeredBy)
+          ?? path.find((row) => row.answersCard === message.id && answersQuestion(row) && row.text === state.reply);
+        const came = reported(message, by);
+        if (came) deps.patchMessage(request.fromThreadId, message.id, { card: { ...message.card!, came } });
+        if (deps.cancelHeld(from.id, request.fromThreadId, question)) return { status: 200, body: { closed: true } };
+        return { status: 200, body: { closed: false, settled: "answered" } };
+      }
+    }
     const others = deps.otherChatCards ? deps.otherChatCards(from.id, request.fromThreadId) : [];
     const elsewhere = (others ?? []).map(({ card, threadId }) => [card, { state: "waiting" }, threadId] as const);
     const mine = here.filter(([message]) => loose(message.card!.subtitle) === asked);
@@ -128,7 +179,8 @@ export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: Ask
     if (away && deps.cancelHeld(from.id, request.fromThreadId, question)) return { status: 200, body: { closed: true } };
     if (!others && away) return { status: 409, body: { error: "your other chats are still being read after the update, so that question may be open in one of them: try again in a few minutes" } };
     const words = request.answer ?? "";
-    const answers = (rows: readonly Message[], cards: typeof here) => cards.some(([message]) => "by" in chatAnswer(rows, message, words));
+    const answer = (rows: readonly Message[], card: Message, threadId: string) => chatAnswer(rows, card, words, threadId, request.fromThreadId, deps.otherWriter);
+    const answers = (rows: readonly Message[], cards: typeof here) => cards.some(([message, , threadId]) => "by" in answer(rows, message, threadId));
     let lines = path;
     if (away) {
       const typed = ([, state]: readonly [Message, AskState<Message>, ...unknown[]]) => (state.state === "answered" && state.by ? [state.by.id] : []);
@@ -138,8 +190,7 @@ export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: Ask
       // a line that answered a question here settles none elsewhere, unless this bot closed that one on other words of it
       const spent = new Set([...own, ...states.flatMap((entry) => (byBot.has(entry[0]) ? typed : used)(entry))]);
       const closed = new Set(here.map(([message]) => message.card!.answeredBy));
-      const since = Math.min(...theirs.map(([message]) => message.at));
-      lines = path.filter((row) => row.at > since && !spent.has(row.id) && !(closed.has(row.id) && loose(typedWords(row)) === loose(spoken(words))));
+      lines = path.filter((row) => !spent.has(row.id) && !(closed.has(row.id) && loose(typedWords(row)) === loose(spoken(words))));
       if (mine.length && answers(path.filter((row) => own.has(row.id)), mine) && !answers(lines, theirs)) return { status: 200, body: { closed: false, settled: "answered" } };
     }
     const matches = away ? theirs : mine;
@@ -163,14 +214,18 @@ export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: Ask
         continue;
       }
       // a card closed with no message to file loses its answer at the next restart
-      const source = chatAnswer(lines, message, words);
+      const source = answer(lines, message, threadId);
       if ("error" in source) return { status: 400, body: { error: source.error } };
       closing.push([message, source.by, threadId]);
     }
     let closed = deps.cancelHeld(from.id, request.fromThreadId, question);
     for (const [message, by, threadId] of closing) {
       const card: NonNullable<Message["card"]> = { ...message.card!, answered: ANSWERED_IN_CHAT };
-      if (threadId === request.fromThreadId) card.answeredBy = by.id;
+      if (threadId === request.fromThreadId) {
+        card.answeredBy = by.id;
+        const came = reported(message, by);
+        if (came && closing.length === 1) card.came = came;
+      }
       closed = Boolean(deps.patchMessage(threadId, message.id, { card })) || closed;
     }
     return { status: 200, body: closed || !settled ? { closed } : { closed, settled } };
@@ -187,7 +242,7 @@ export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: Ask
   const message: Omit<Message, "id" | "at"> = {
     role: "bot",
     kind: "options",
-    card: { title: ASK_USER_TITLE, subtitle: question, options: choices, ...(details && { details }), askUser: true, staysOpen: true },
+    card: { title: ASK_USER_TITLE, subtitle: question, options: choices, ...(details && { details }), ...(request.expect && { expect: request.expect }), askUser: true, staysOpen: true },
   };
   // rooms attribute the question to the member who asked, like show_image
   if (owner.group) message.from = { botId: from.id, name: from.name, color: from.color };
@@ -202,8 +257,10 @@ export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: Ask
     // a bot deleted or removed from the room while its card waited has nobody to ask for
     if (!deps.conversation(from.id, threadId)) return;
     const replyId = deps.turnText?.(from.id, threadId);
+    const through = owner.group && deps.directThrough?.(from, threadId);
+    if (through) message.card!.directThrough = through;
     posted = deps.appendMessage(threadId, replyId ? { ...message, card: { ...message.card!, replyId } } : message);
-    deps.notifyQuestion(from, target, question, owner.group && target === threadId ? posted.id : undefined);
+    deps.notifyQuestion(from, target, question, target === threadId ? posted.id : undefined);
   }, question, Boolean(notice));
   if (notice) return { status: 200, body: { notice } };
   return posted ? { status: 201, body: { messageId: posted.id } } : { status: 202, body: { held: true } };
@@ -225,21 +282,31 @@ const saysWhole = (words: string) => {
 };
 
 /** The one message from the person since `card` holding `words` as typed, or saying them outside a quotation when several hold them, else their newest: what a close:true answered. */
-function chatAnswer(path: readonly Message[], card: Message, words: string): { by: Message } | { error: string } {
+function chatAnswer(path: readonly Message[], card: Message, words: string, cardThread: string, replyThread: string, otherWriter: AskUserDeps<Sender>["otherWriter"]): { by: Message } | { error: string } {
   const said = flat(spoken(words));
   const required = { error: "answer required: the person's exact words from the message that answered it" };
   if (!said) return required;
   const own = answerPrefix(card);
   const body = (text = "") => text.startsWith(own) ? text.slice(own.length) : text;
   const at = path.indexOf(card);
-  // a card of another chat is not on this path: only its time says what came after it
-  const replies = path.filter((row, i) => (at < 0 ? row.at > card.at : i > at)).filter((row) => {
+  const through = at < 0 && card.card?.directThrough;
+  const start = through ? path.findLastIndex(row => row.id === through) : at;
+  const replies = path.slice(start + 1).filter((row) => {
     const text = row.text ?? "";
     return answersQuestion(row) && (!row.answersCard || row.answersCard === card.id) && (!text.startsWith("Re: “") || text.startsWith(own));
   });
   const says = at < 0 ? saysWhole(said) : (text: string) => text.includes(said);
-  // the words filing keeps, quote marks and labels aside, so a close never succeeds on words its pick drops; for another chat only what the person typed themselves
-  const holding = replies.filter((row) => says(flat(at < 0 ? body(typedWords(row)) : spoken(cardAnswer(card, row).answer))));
+  const received = at < 0 ? rowCursor(cardThread, card.id) : undefined;
+  const afterQuestion = (row: Message) => {
+    if (at >= 0) return true;
+    const sent = rowCursor(replyThread, row.id);
+    if (received === undefined || sent === undefined) return false;
+    if (sent > received) return true;
+    if (!otherWriter?.(cardThread, card.id)) return false;
+    // The asking PC knew the chat through start. Older cards and queued words have only the action time.
+    return (start >= 0 && row.actedAt === undefined) || (row.actedAt ?? row.at) > card.at;
+  };
+  const holding = replies.filter((row) => says(flat(at < 0 ? body(typedWords(row)) : spoken(cardAnswer(card, row).answer))) && afterQuestion(row));
   const saying = holding.length > 1 ? holding.filter((row) => says(flat(body(row.text).split("\n").filter((line) => !QUOTED.test(line)).join("\n")))) : holding;
   // here the newest line stands beside the card, but in another chat it may be about anything
   if (at < 0 && !holding.length) return required;
@@ -273,6 +340,7 @@ export function askTurnTexts() {
 export function settledReplayQuestions(
   frames: readonly { question?: { threadId: string; cardId?: string } }[],
   rowsFrom: (threadId: string, ids: ReadonlySet<string>) => readonly Message[],
+  activeLeaf?: (threadId: string) => string | null | undefined,
 ) {
   const byThread = new Map<string, Set<string>>();
   for (const { question } of frames) {
@@ -283,7 +351,13 @@ export function settledReplayQuestions(
   }
   for (const [threadId, ids] of byThread) {
     const settled = new Set<string>();
-    for (const [card, state] of selectedAskStates(rowsFrom(threadId, ids)).states) {
+    const rows = rowsFrom(threadId, ids);
+    const leaf = activeLeaf?.(threadId);
+    const path = leaf ? pathRuns(rows, rows.findLastIndex(row => row.id === leaf)).flatMap(([start, end]) => rows.slice(start, end)) : undefined;
+    for (const row of rows) {
+      if (row.card?.requestId && ids.delete(row.id) && !isOpenRequest(row)) settled.add(row.id);
+    }
+    for (const [card, state] of selectedAskStates(rows, path).states) {
       if (ids.delete(card.id) && state.state !== "waiting") settled.add(card.id);
       if (!ids.size) break;
     }
@@ -315,12 +389,12 @@ export function cardPrompt(path: readonly Message[], asked: Message | undefined,
 }
 
 /** The bot's notes on the person's message: an older ask_user card it closed unanswered, or every card still open, `elsewhere` those of its other chats. No `closerId`: a steer not yet in `messages`. */
-export function closedAskNotes(messages: readonly Message[], text: string, closerId?: string, botId?: string, elsewhere: readonly OpenCard[] = []): string[] {
+export function closedAskNotes(messages: readonly Message[], text: string, closerId?: string, botId?: string, elsewhere: readonly OpenCard[] = [], ownTools = false): string[] {
   // ids are unique, and the closer is the newest line: read from the end
   const end = closerId === undefined ? messages.length : messages.findLastIndex((message) => message.id === closerId);
   if (end < 0 || (closerId !== undefined && !isSentByPerson(messages[end]!))) return [];
   const linked = messages[end]?.answersCard;
-  return [...(linked ? [] : closedNote(messages, end, text, botId)), ...openAsksNote(messages, end, text, botId), ...elsewhereNote(elsewhere)];
+  return [...(linked ? [] : closedNote(messages, end, text, botId)), ...openAsksNote(messages, end, text, botId, ownTools), ...elsewhereNote(elsewhere, ownTools)];
 }
 
 function closedNote(messages: readonly Message[], end: number, text: string, botId?: string): string[] {
@@ -340,7 +414,8 @@ function closedNote(messages: readonly Message[], end: number, text: string, bot
 const replayedAsks: ReplayedAsks<Message> = new WeakMap();
 
 // full questions, not excerpts: closing one needs its exact text
-function openAsksNote(messages: readonly Message[], end: number, text: string, botId?: string): string[] {
+function openAsksNote(messages: readonly Message[], end: number, text: string, botId: string | undefined, ownTools: boolean): string[] {
+  if (!pathPlaces(messages, isAskUserCard).length) return [];
   const typed: Message = { id: "", at: 0, role: "user", kind: "text", text, answersCard: messages[end]?.answersCard };
   const rows = pathPlaces(messages, asksOrAnswers).filter((at) => at < end).map((at) => messages[at]!);
   const states = [...waitingAsks(rows, replayedAsks, typed)];
@@ -348,22 +423,23 @@ function openAsksNote(messages: readonly Message[], end: number, text: string, b
   if (states.some(([, state]) => state.state === "answered" && state.by === typed)) return [];
   const open = states.filter(([card, state]) => state.state === "waiting" && (!botId || card.from?.botId === botId)).map(([card]) => `"${card.card!.subtitle.trim()}"`);
   if (!open.length) return [];
-  if (open.length === 1) return [`[Your question card is still open: ${open[0]}. If their latest message answers it in their own words, close it with ask_user close:true, its exact question text and their exact words as answer.]`];
-  return [`[${open.length} of your question cards are still open: ${open.join("; ")}. If their latest message answers one in their own words, close that card with ask_user close:true, its exact question text and their exact words as answer.]`];
+  const title = open.length === 1 ? "Your question card is still open" : `${open.length} of your question cards are still open`;
+  const close = open.length === 1 ? "answers it in their own words, close it" : "answers one in their own words, close that card";
+  return [`[${title}: ${open.join("; ")}.${ownTools ? "" : ` If their latest message ${close} with ask_user close:true, its exact question text and their exact words as answer.`}]`];
 }
 
-function elsewhereNote(cards: readonly OpenCard[]): string[] {
+function elsewhereNote(cards: readonly OpenCard[], ownTools: boolean): string[] {
   if (!cards.length) return [];
   const open = cards.map(({ card, group }) => `"${card.card!.subtitle.trim()}"${group === undefined ? "" : ` (group ${group})`}`);
-  return [`[Question cards of yours still open in your other chats: ${open.join("; ")}. If their latest message answers or settles one, close it from here with ask_user close:true, its exact question text and their exact words as answer.]`];
+  return [`[Question cards of yours still open in your other chats: ${open.join("; ")}.${ownTools ? "" : " If their latest message answers or settles one, close it from here with ask_user close:true, its exact question text and their exact words as answer."}]`];
 }
 
 /** A room member's note, until it first speaks after the message that closed its card. */
-export function memberClosedAskNotes(messages: readonly Message[], botId: string): string[] {
+export function memberClosedAskNotes(messages: readonly Message[], botId: string, ownTools = false): string[] {
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]!;
     if (message.from?.botId === botId) return [];
-    if (isSentByPerson(message)) return closedAskNotes(messages, message.text ?? "", message.id, botId);
+    if (isSentByPerson(message)) return closedAskNotes(messages, message.text ?? "", message.id, botId, [], ownTools);
   }
   return [];
 }
@@ -414,12 +490,13 @@ export function watchSkippedQuestions(
     } else if (change.type === "message.patch" && !change.imported && takenBack(change.message)) {
       const line = change.message;
       const open = store.openCards(change.threadId, store.activeLeaf(change.threadId));
-      if (open?.every((card) => card.id === store.findLastOnPath(change.threadId, isAskUserCard)?.id)) return;
+      if (open?.length === 0) return;
+      const newest = store.findLastOnPath(change.threadId, isAskUserCard);
+      if (open?.every((card) => card.id === newest?.id)) return;
       const path = store.activePath(change.threadId);
       const states = askStates(path);
-      const newest = path.findLast(isAskUserCard);
       for (const [card, state] of askStates(path.map((row) => (row.id === line.id ? { ...row, takenBack: undefined, stopped: undefined } : row)))) {
-        if (state.state !== "answered" || state.by?.id !== line.id || card === newest || states.get(card)?.state !== "waiting") continue;
+        if (state.state !== "answered" || state.by?.id !== line.id || card.id === newest?.id || states.get(card)?.state !== "waiting") continue;
         update(change.threadId, (book) => reopenQuestionAsk(book, card.card!.subtitle, card.card!.options ?? [], card.at, line.at, now()));
       }
     }

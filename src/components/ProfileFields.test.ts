@@ -1,7 +1,7 @@
 import "./ProfileFields.test-dom.ts";
 import { act, createElement, Fragment, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mock = vi.hoisted(() => ({
   dispatch: vi.fn(),
@@ -22,7 +22,12 @@ vi.mock("@/state/store", async (importOriginal) => {
   };
 });
 
-import { ProfileFields } from "./ProfileFields";
+let ProfileFields: typeof import("./ProfileFields").ProfileFields;
+
+beforeEach(async () => {
+  vi.resetModules();
+  ({ ProfileFields } = await import("./ProfileFields"));
+});
 
 type FetchResult = {
   ok: boolean;
@@ -158,6 +163,9 @@ describe("ProfileFields Save", () => {
     await act(async () => {
       root.unmount();
     });
+    const reopened = await renderProfile();
+    expect(reopened.name.value).toBe("Ada");
+    await act(async () => reopened.root.unmount());
   });
 
   it("keeps a typed name when another PC changes the profile before Save", async () => {

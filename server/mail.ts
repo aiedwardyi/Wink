@@ -5,10 +5,11 @@ import { webhookWork } from "./webhook-work.ts";
 import type { WakeAdmission } from "./pane-wake.ts";
 import { findDelegationReceipt, toldReceipts } from "./delegation-ledger.ts";
 import { delegationGist } from "./delegation-context.ts";
+import { isSendCancelled, stopReplyRow } from "./steer-queue.ts";
 
-export function recentDelegations(store: Pick<Store, "botByThread" | "messagesFor">, botId: string, threadId: string) {
+export function recentDelegations(store: Pick<Store, "botByThread" | "messagesFor">, botId: string, threadId: string, roster?: ReadonlySet<string>) {
   const rows = new Map<string, Message[]>();
-  const tasks = toldReceipts().filter((row) => row.sourceThreadId === threadId && (row.source?.botId ?? store.botByThread(row.sourceThreadId)?.id) === botId);
+  const tasks = toldReceipts().filter((row) => row.sourceThreadId === threadId && (!roster || roster.has(row.toBotId)) && (row.source?.botId ?? store.botByThread(row.sourceThreadId)?.id) === botId);
   const created = (task: typeof tasks[number]) => {
     if (!rows.has(task.sourceThreadId)) rows.set(task.sourceThreadId, store.messagesFor(task.sourceThreadId));
     const messages = rows.get(task.sourceThreadId)!;
@@ -25,6 +26,11 @@ export function recentDelegations(store: Pick<Store, "botByThread" | "messagesFo
 type MailStore = Pick<Store, "bot" | "botByThread" | "taskByThread" | "groupByThread" | "activePath" | "onActivePath" | "messagesFor" | "patchMessage" | "row" | "mailRow" | "patchRow">;
 export interface MailPart { id: string; text: string; upto: number; part?: number }
 const replyWakeKeys = new Set<string>();
+
+function wakes(row: Message) {
+  const key = row.comm?.mailKey;
+  return key && !isSendCancelled(row.id) && (row.comm?.wake || replyWakeKeys.has(key));
+}
 
 export function registerReplyWake(row: Message): void {
   if (row.comm?.mailKey) replyWakeKeys.add(row.comm.mailKey);
@@ -65,11 +71,12 @@ const frame = (store: MailStore, row: Message, text: string) => peerMessagePromp
 );
 const tokens = (text: string) => Math.max(1, Math.ceil(Buffer.byteLength(text, "utf8") / 3)) + 6;
 
-export function mailForTurn(store: MailStore, threadId: string, paneIds: readonly string[] = [], contextWindow = 128_000, usedTokens = 0, snapshot?: Message[], webhook = false): MailPart[] {
+export function mailForTurn(store: MailStore, threadId: string, paneIds: readonly string[] = [], contextWindow = 128_000, usedTokens = 0, snapshot?: Message[], webhook = false, roster?: ReadonlySet<string>, ownTools = false): MailPart[] {
   const budget = Math.floor(contextWindow * 0.5);
   let left = Math.max(0, budget - Math.floor(budget * 0.35) - usedTokens);
   const parts: MailPart[] = [];
   for (const row of unreadMail(store, threadId, snapshot)) {
+    if (roster && !roster.has(row.comm!.withBotId)) continue;
     if (paneIds.includes(row.id) || (row.comm?.wake && webhookWork(row) !== webhook)) continue;
     const offset = row.comm?.read?.upto ?? 0;
     const part = (row.comm?.read?.part ?? 0) + 1;
@@ -81,7 +88,7 @@ export function mailForTurn(store: MailStore, threadId: string, paneIds: readonl
       left -= tokens(text);
       continue;
     }
-    const tail = `\n[Reply continues next turn; check_delegation ${row.comm!.taskId}]`;
+    const tail = ownTools ? "\n[Reply continues next turn.]" : `\n[Reply continues next turn; check_delegation ${row.comm!.taskId}]`;
     let low = 0;
     let cap = remainder.length;
     while (low < cap) {
@@ -182,7 +189,7 @@ export function settleMail(store: MailStore, threadId: string, turnId: string, o
     const next: MailRead | undefined = clean ? { ...read, state: "read", upto: read.handedUpto ?? row.text?.length, at: Date.now() }
       : read.upto ? { ...read, state: "read" } : undefined;
     store.patchMessage(threadId, row.id, { comm: { ...row.comm!, read: next } });
-    reverted ||= !clean && Boolean(row.comm?.wake || row.comm?.mailKey && replyWakeKeys.has(row.comm.mailKey));
+    reverted ||= !clean && Boolean(wakes(row));
   }
   return reverted;
 }
@@ -196,21 +203,25 @@ export function mailReplayText(row: Message, offset = 0, upto?: number): string 
 }
 
 export function stopReplyWakes(store: MailStore, threadId: string): void {
+  const failures: unknown[] = [];
   for (const row of openMail(store, threadId)) {
     const comm = row.comm;
     if (comm?.peer !== "reply" || !comm.mailKey) continue;
     replyWakeKeys.delete(comm.mailKey);
-    if (comm.wake && comm.read?.state !== "read") store.patchMessage(threadId, row.id, { comm: { ...comm, wake: undefined } });
+    if (comm.wake && comm.read?.state !== "read") {
+      stopReplyRow(row.id, () => store.patchMessage(threadId, row.id, { comm: { ...comm, wake: undefined } }), failures);
+    }
   }
+  if (failures.length) throw failures[0];
 }
 
 export function hasUnreadReplyWake(store: MailStore, threadId: string): boolean {
-  return unreadMail(store, threadId).some((row) => row.comm!.wake || replyWakeKeys.has(row.comm!.mailKey!));
+  return unreadMail(store, threadId).some(wakes);
 }
 
 /** Coalesced replies start one wake, for the request of the newest one. */
 export function admitPaneWake(store: MailStore, threadId: string): WakeAdmission {
-  const row = unreadMail(store, threadId).findLast((row) => row.comm!.wake || replyWakeKeys.has(row.comm!.mailKey!));
+  const row = unreadMail(store, threadId).findLast(wakes);
   if (!row) return { rootId: null };
   const rootId = (row.comm!.taskId && findDelegationReceipt(row.comm!.taskId)?.root) || null;
   return { reply: true, rootId, ...(webhookWork(row) && { webhook: true }) };

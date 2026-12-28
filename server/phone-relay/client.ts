@@ -13,11 +13,14 @@ import {
   FrameDecoder,
   PROTOCOL_VERSION,
   encodeFrame,
+  GUEST_LINKS_PER_PC,
   signAuth,
   type AuthMessage,
+  type GuestLinkName,
   type RelayMessage,
   type TeamSnag,
 } from "../../shared/relay-protocol.ts";
+import { announceGuestLinks } from "./announce-guest-links.ts";
 import type { Cancel, Clock } from "./clock.ts";
 import type { Identity } from "./store.ts";
 
@@ -97,6 +100,8 @@ export interface RelayClientOptions {
   onAccount?(account: string): void;
   /** Another PC of this Google account uploaded a change. Set, auth asks the relay for poked frames. */
   onPoked?(): void;
+  /** The short guest links open on this PC. Set, auth tells the relay this PC can answer them. */
+  links?(): GuestLinkName[];
   /** Something in snapshot() changed. */
   onChange(): void;
 }
@@ -127,6 +132,10 @@ interface Session {
   snagWait: { id: string; settle(ok: boolean): void } | null;
   roomCodes: boolean;
   roomCodeWaits: Map<string, (minted: { code: string; exp: number } | null) => void>;
+  links: boolean;
+  /** What the relay last said leads here, null before its first answer. */
+  linked: Set<string> | null;
+  linkWaits: Map<string, (linked: GuestLinkName[] | null) => void>;
   active: boolean;
   pokes: boolean;
   reportOwner?: string;
@@ -209,6 +218,36 @@ export class RelayClient {
       session.roomCodeWaits.set(id, settle);
       this.send(session.socket, { type: "roomcode", id, ...(long ? { long: true as const } : {}) });
     });
+  }
+
+  /** Tells the relay every open short link and hears which lead here. Null when the relay is down, old, or without the site. */
+  announceLinks(links = this.opts.links?.() ?? []): Promise<GuestLinkName[] | null> {
+    const session = this.session;
+    if (!session?.ready || !session.links) return Promise.resolve(null);
+    const id = `l${++this.roomCodeSeq}`;
+    return new Promise((resolve) => {
+      const timeout = this.clock.schedule(ROOM_CODE_TIMEOUT_MS, () => settle(null));
+      const settle = (linked: GuestLinkName[] | null) => {
+        if (!session.linkWaits.delete(id)) return;
+        timeout();
+        session.cancels.delete(timeout);
+        if (linked) session.linked = new Set(linked.map(({ name, tag }) => `${name} ${tag}`));
+        resolve(linked);
+      };
+      session.cancels.add(timeout);
+      session.linkWaits.set(id, settle);
+      this.send(session.socket, { type: "links", id, links: links.slice(0, GUEST_LINKS_PER_PC) });
+    });
+  }
+
+  takesLinks(): boolean {
+    return this.session?.ready === true && this.session.links;
+  }
+
+  /** False only when the relay we are on says so: a lost line does not change what a link is. */
+  linkLeads({ name, tag }: GuestLinkName): boolean {
+    const session = this.session;
+    return !session?.ready || (session.links && session.linked?.has(`${name} ${tag}`) !== false);
   }
 
   /** This PC uploaded a change. Only after a ready that offered pokes: an older relay closes the channel on one. */
@@ -314,6 +353,9 @@ export class RelayClient {
       snagWait: null,
       roomCodes: false,
       roomCodeWaits: new Map(),
+      links: false,
+      linked: null,
+      linkWaits: new Map(),
       active: false,
       pokes: false,
       channels: new Set(),
@@ -369,6 +411,7 @@ export class RelayClient {
         const account = entry === undefined ? {} : entry === null ? { account: null } : entry;
         const auth: AuthMessage = { type: "auth", label, pk, ticket: this.ticket, sig: signAuth(privateKey, msg.nonce, label), ...account };
         if (this.opts.onPoked) auth.pokes = true;
+        if (this.opts.links) auth.links = true;
         this.send(session.socket, auth);
         session.authSent = true;
         return;
@@ -377,6 +420,7 @@ export class RelayClient {
         if (!session.authSent || session.ready) throw new Error("unexpected ready");
         session.snags = msg.snags === true;
         session.roomCodes = msg.roomCodes === true;
+        session.links = msg.links === true && this.opts.links !== undefined;
         session.active = msg.active === true;
         session.pokes = msg.pokes === true;
         session.reportOwner = msg.reportOwner;
@@ -384,6 +428,7 @@ export class RelayClient {
         if (session.active && this.activeAt !== null && this.clock.now() - this.activeAt < ACTIVE_HOLD_MS) this.send(session.socket, { type: "active" });
         this.activeAt = null;
         if (msg.account) this.opts.onAccount?.(msg.account);
+        void announceGuestLinks(this);
         return;
       case "want":
         if (!session.ready) throw new Error("unexpected want");
@@ -408,6 +453,9 @@ export class RelayClient {
         return;
       case "roomcoded":
         session.roomCodeWaits.get(msg.id)?.(msg.code && msg.exp ? { code: msg.code, exp: msg.exp } : null);
+        return;
+      case "linked":
+        session.linkWaits.get(msg.id)?.(msg.links);
         return;
       case "notice":
         if (msg.code === "draining") {
@@ -476,6 +524,7 @@ export class RelayClient {
     this.session = null;
     session.snagWait?.settle(false);
     for (const settle of [...session.roomCodeWaits.values()]) settle(null);
+    for (const settle of [...session.linkWaits.values()]) settle(null);
     this.refillTimer?.();
     this.refillTimer = null;
     for (const cancel of session.cancels) cancel();

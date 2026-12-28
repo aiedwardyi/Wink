@@ -25,7 +25,8 @@ const AFTER_VOWEL = /^[는가를와랑로]/;
 const NOT_AFTER_ONE = /^[로의도만랑씨님]/;
 const isHangul = (code: number) => code >= 0xac00 && code <= 0xd7a3;
 
-function carries(noun: string, particle: string): boolean {
+function carries(noun: string, particle: string, search = false): boolean {
+  if (search && /^(?:엔|에선|입니다)$/.test(particle) && isHangul(noun.charCodeAt(noun.length - 1))) return true;
   if (!PARTICLE.test(particle) || /^\d+$/.test(noun)) return false;
   const end = noun.charCodeAt(noun.length - 1);
   if (!isHangul(end)) return true;
@@ -36,31 +37,54 @@ function carries(noun: string, particle: string): boolean {
 }
 
 /** The noun a Korean particle hangs on (보고서를 → 보고서, pdf는 → pdf), or the word as it is. */
-export function withoutParticle(word: string): string {
+export const withoutParticle = (word: string) => nounOf(word, 1);
+
+function nounOf(word: string, minimum: number): string {
   if (!isHangul(word.charCodeAt(word.length - 1))) return word;
-  for (let at = Math.max(1, word.length - PARTICLE_CHARS); at < word.length; at++) {
-    if (carries(word.slice(0, at), word.slice(at))) return word.slice(0, at);
+  for (let at = Math.max(minimum, word.length - PARTICLE_CHARS); at < word.length; at++) {
+    if (carries(word.slice(0, at), word.slice(at), minimum === 2)) return word.slice(0, at);
   }
   return word;
 }
 
+export const searchWord = (word: string) => word.length >= (/^\p{ASCII}*$/u.test(word) ? 3 : 2);
+
+export function searchNoun(word: string): string {
+  const noun = nounOf(word, 2);
+  return searchWord(noun) ? noun : word;
+}
+
 /** Search terms for text matched by its letters: each as typed, then its noun; one too short to tell words apart stays out. */
-export const withNouns = (terms: string[]) =>
-  [...new Set(terms.flatMap((term) => [term, withoutParticle(term)].filter((form) => form === term || form.length >= (/^\p{ASCII}*$/u.test(form) ? 3 : 2))))];
+export const withNouns = (terms: string[], noun = withoutParticle) =>
+  [...new Set(terms.flatMap((term) => [term, noun(term)].filter((form) => form === term || searchWord(form))))];
+
+export function loneNoun(terms: string[]): string | undefined {
+  const noun = terms[0] && searchNoun(terms[0]);
+  return noun && /[가-힣]$/.test(noun) && terms.every((term) => searchNoun(term) === noun) ? noun : undefined;
+}
+// a noun used as a verb or closing the sentence is still that word: 결제했어요, 환불받은, 부산이에요
+const ENDING = /^(?:[하해했한할합되돼됐된될됩받]|시[키켜켰킨킬킵]|이[에야었고라면지니다죠]|예요|였|인데|야$)/;
+/** Whether the noun stands in the text as a word, not only inside a longer one (계약 in 계약서). */
+export const hasNoun = (text: string, noun: string) => text.includes(noun) && words(text).some((word) => {
+  const rest = word.startsWith(noun) ? word.slice(noun.length) : undefined;
+  return rest !== undefined && (!rest || carries(noun, rest, true) || ENDING.test(rest));
+});
 
 // Rows come from files a bot can be talked into writing, so nothing here may read as markup or as Wink's own framing.
 // placeholders: a bare <name> such as <user> stays readable as ‹name›, which no reader takes for a tag
-export function clean(line: string, placeholders = false): string {
+export function clean(line: string, placeholders = false, spaces = /\s+/g): string {
   const text = (placeholders ? line.replace(/<([a-zA-Z][\w-]*)>/g, "‹$1›") : line)
     .replace(/<\/?[a-zA-Z!][^<>]*>/g, " ")
     .replace(/<(?=[a-zA-Z/!])/g, " ")
-    .replace(/\s+/g, " ")
+    .replace(spaces, " ")
     .replace(/\[\s*\/?\s*Wink\b[^\]]*\]?/gi, " ")
     .replace(/current\s*message\s*:/gi, "current message -")
-    .replace(/\s+/g, " ")
+    .replace(spaces, " ")
     .replace(/^[\s|]+|[\s|]+$/g, "");
   return redactSecretsInText(text);
 }
+
+export const cleanExcerpt = (text: string) => clean(text, false, /[^\S\n]+/g);
 
 /** A part of a choice as recall sends it; empty when it is withheld. */
 // the dash keeps "#fff" from reading as a heading

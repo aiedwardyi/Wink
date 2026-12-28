@@ -7,7 +7,7 @@
 // explicit rescan - or when WSL is already up; otherwise it is refused and
 // the engine reads as asleep until the user wakes it.
 import { AsyncLocalStorage } from "node:async_hooks";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { join, win32 } from "node:path";
 import { splitCliString } from "./env-path.ts";
 
@@ -27,59 +27,60 @@ export function isWslCommand(cli: string): boolean {
 
 /** Verified on Windows 11 with WSL shut down: this starts wslservice.exe
  * only - no vmmem process appears. wsl.exe answers in UTF-16LE. */
-function listRunningDistros(): string {
+function listRunningDistros(): Promise<string> {
   const exe = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "wsl.exe");
-  const out = execFileSync(exe, ["--list", "--running", "--quiet"], {
-    timeout: 3_000,
-    windowsHide: true,
-    stdio: ["ignore", "pipe", "ignore"],
+  return new Promise((resolve) => {
+    execFile(exe, ["--list", "--running", "--quiet"], { timeout: 3_000, windowsHide: true, encoding: "buffer" }, (error, out) => {
+      resolve(error ? "" : out.toString("utf16le"));
+    });
   });
-  return Buffer.from(out).toString("utf16le");
 }
 
-type Gate = { platform: NodeJS.Platform; env: NodeJS.ProcessEnv; listRunning: () => string };
+type Gate = { platform: NodeJS.Platform; env: NodeJS.ProcessEnv; listRunning: () => string | Promise<string> };
 const live: Gate = { platform: process.platform, env: process.env, listRunning: listRunningDistros };
 let gate = live;
 let runningAt = 0;
-let running = false;
+let running: Promise<boolean> | undefined;
+
+function listing(): Promise<boolean> {
+  const current = gate;
+  return running ??= Promise.resolve().then(() => current.listRunning()).then(
+    (names) => names.trim().length > 0, () => false,
+  ).then((active) => {
+    if (current === gate) runningAt = Date.now();
+    return active;
+  });
+}
 
 /** A registry refresh shares one asynchronous WSL listing across its probes. */
 export async function withWslProbeSnapshot<T>(fn: () => Promise<T>): Promise<T> {
   if (gate.platform !== "win32" || gate.env.ORBIT_NO_WSL === "1") return fn();
-  const active = await new Promise<boolean>((resolve) => {
-    const exe = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "wsl.exe");
-    execFile(exe, ["--list", "--running", "--quiet"], { timeout: 3_000, windowsHide: true, encoding: "buffer" }, (error, out) => {
-      resolve(!error && out.toString("utf16le").trim().length > 0);
-    });
-  });
-  running = active;
-  runningAt = Date.now();
-  return listings.run(active, fn);
+  if (runningAt) {
+    running = undefined;
+    runningAt = 0;
+  }
+  return listings.run(await listing(), fn);
 }
 
 /** Test hook - the gate reads the real platform and the real wsl.exe otherwise. */
 export function setWslGateForTests(overrides: Partial<Gate> | null): void {
   gate = overrides ? { ...live, ...overrides } : live;
   runningAt = 0;
-  running = false;
+  running = undefined;
 }
 
 /** One listing per burst: a describe() asks once per WSL-backed instance. */
-function wslRunning(): boolean {
+function wslRunning(): boolean | Promise<boolean> {
   const snapshot = listings.getStore();
   if (snapshot !== undefined) return snapshot;
-  const now = Date.now();
-  if (runningAt && now - runningAt < 3_000) return running;
-  try {
-    running = gate.listRunning().trim().length > 0;
-  } catch {
-    running = false;
+  if (runningAt && Date.now() - runningAt >= 3_000) {
+    running = undefined;
+    runningAt = 0;
   }
-  runningAt = now;
-  return running;
+  return listing();
 }
 
-export function wslProbeAllowed(reason: WslProbeReason = reasons.getStore() ?? "passive"): boolean {
+export async function wslProbeAllowed(reason: WslProbeReason = reasons.getStore() ?? "passive"): Promise<boolean> {
   if (gate.env.ORBIT_NO_WSL === "1") return false;
   if (gate.platform !== "win32") return true;
   return reason !== "passive" || wslRunning();

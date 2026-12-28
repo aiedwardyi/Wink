@@ -3,24 +3,28 @@
 // bot in the room, and only when this PC's person asks it. The guest key lives
 // only in this file and is dropped once the room ends.
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, closeSync, existsSync, openSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, openSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { offersChoice } from "../../shared/chat-options.ts";
 import type { RoomCouncil } from "../../shared/council.ts";
 import type { RoomModel } from "../../shared/room-model.ts";
-import type { RoomRule } from "../../shared/room-routing.ts";
-import { isVisitor, type VisitorsHere } from "../../shared/visitors.ts";
+import { postedFiles, type PostedFile } from "../../shared/room-media.ts";
+import { mentionPositions, moveMentionPicks, placedMentions } from "../../shared/mention-picks.ts";
+import { EVERYONE_MENTION, HOST_LABELS, type RoomRule } from "../../shared/room-routing.ts";
+import { isVisitor, type RoomJoin, type VisitorMark, type VisitorsHere } from "../../shared/visitors.ts";
 import { DATA_DIR } from "../config.ts";
 import { deleteGroupLessons, keepLessonsOf, openLessons } from "../group-lessons.ts";
 import { hasTable, makeTable } from "../lazy-table.ts";
 import type { OwnerAnswer, OwnerAsk } from "../owner-search.ts";
 import { questionText } from "./alerts.ts";
 import { committedRoomText } from "./db.ts";
+import { failedStops } from "./failed-stops.ts";
+import { dropOlderMedia, olderMedia, replaceOlderMedia } from "./older-media.ts";
 import { isOwnerRoomCode } from "./seat-key.ts";
 import { createTranslationTables, translationStore } from "./translation-store.ts";
-import { readable, sqlMember, sqlVisitor } from "./visitor-lines.ts";
+import { readable, sqlMember, sqlVisitor, VISITOR_STAND_IN } from "./visitor-lines.ts";
 
 export interface JoinedEntry {
   seq: number;
@@ -29,10 +33,12 @@ export interface JoinedEntry {
   author: { kind: "host" | "person" | "bot"; id: string; name: string; owner?: string };
   seat?: string;
   text: string;
+  standIn?: true;
   replyToId?: string;
   turnRootId?: string;
   /** Every request a host bot's line answers; an older host sends none. */
   requestIds?: string[];
+  responderIds?: string[];
   files?: JoinedFile[];
   /** From a host that shows an unshared file by name; an older host sends none. */
   typed?: string;
@@ -72,15 +78,17 @@ export interface JoinedState {
   instructions: string;
   answers?: RoomRule;
   host: string;
-  me: { id: string; name: string; host?: true; pinned?: boolean };
+  me: { id: string; name: string; host?: true; pinned?: boolean; guestLinks?: true };
+  removed?: Array<{ id: string; name: string }>;
   hostSeats?: string[];
+  joins?: RoomJoin[];
   botSyncIds?: Record<string, string>;
   /** What teammates taught the host's bots, waiting for their owner, only on the owner's own PCs. */
   lessons?: OwnerAsk[];
   /** Settings photo versions; absent from an older host. */
   hostPhoto?: string;
   /** `works`: some bot of the host's works for them; absent from an older host. */
-  people: Array<{ id: string; name: string; works?: boolean; photo?: string }>;
+  people: Array<{ id: string; name: string; works?: boolean; guestLinks?: true; photo?: string }>;
   /** People the older per-person switch is on for; absent from a host that can't share a bot with everyone. */
   workers?: string[];
   /** `model`: each bot's engine and model name; absent from an older host or PC. `shared`: its owner's Share with everyone, absent until used. */
@@ -117,10 +125,16 @@ type RoomRow = {
 };
 
 const DB_FILE = () => join(DATA_DIR, "joined.db");
+const withdrawals = failedStops(DB_FILE);
 export { DB_FILE as joinedDbFile };
+
+const guestStandIn = (entry: JoinedEntry) => entry.text === VISITOR_STAND_IN && entry.author.name === "Guest" && isVisitor(entry.author);
+const standInVersion = () => process.env.OMB_APP_VERSION || "dev";
 
 let handle: DatabaseSync | null = null;
 let handlePath: string | null = null;
+
+const hasJoinedDb = () => handle !== null || statSync(DB_FILE(), { throwIfNoEntry: false }) !== undefined;
 
 function open(): DatabaseSync {
   const file = DB_FILE();
@@ -201,6 +215,14 @@ function open(): DatabaseSync {
       seen_seq INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (room_id, id)
     );
+    CREATE TABLE IF NOT EXISTS joined_outbox (
+      room_id TEXT NOT NULL, send_id TEXT NOT NULL, body TEXT, at INTEGER NOT NULL, failed INTEGER NOT NULL DEFAULT 0, edited INTEGER NOT NULL DEFAULT 0, picks TEXT,
+      PRIMARY KEY (room_id, send_id)
+    );
+    CREATE TABLE IF NOT EXISTS joined_uploads (
+      room_id TEXT NOT NULL, id TEXT NOT NULL, upload_id TEXT NOT NULL, file TEXT NOT NULL, hosted TEXT,
+      PRIMARY KEY (room_id, id), UNIQUE (room_id, upload_id)
+    );
     CREATE TABLE IF NOT EXISTS bot_answers (
       room_id TEXT NOT NULL,
       id TEXT NOT NULL,
@@ -225,7 +247,25 @@ function open(): DatabaseSync {
     -- rooms the user left by hand; kept after Remove, so sync never seats this PC there again
     CREATE TABLE IF NOT EXISTS left_rooms (room_id TEXT PRIMARY KEY);
   `);
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('joined_outbox') WHERE name = 'picks'").get()) db.exec("ALTER TABLE joined_outbox ADD COLUMN picks TEXT");
   createTranslationTables(db, "joined", "room_id");
+  if (!hasTable(db, "stand_ins")) {
+    db.exec(`
+      BEGIN IMMEDIATE;
+      CREATE TABLE stand_ins (
+        room_id TEXT NOT NULL, seq INTEGER NOT NULL, version TEXT NOT NULL,
+        PRIMARY KEY (room_id, seq),
+        FOREIGN KEY (room_id, seq) REFERENCES entries(room_id, seq) ON DELETE CASCADE
+      );
+    `);
+    // Before the flag, only a hidden guest had this name and text together.
+    const old = db.prepare("SELECT room_id, seq, body FROM entries WHERE instr(body, ?)");
+    const mark = db.prepare("INSERT INTO stand_ins VALUES (?, ?, '')");
+    for (const row of old.iterate(VISITOR_STAND_IN) as Iterable<{ room_id: string; seq: number; body: string }>) {
+      if (guestStandIn(JSON.parse(row.body))) mark.run(row.room_id, row.seq);
+    }
+    db.exec("COMMIT");
+  }
   // Index only references. The entry remains authoritative for deleted files.
   // Install and backfill together so an interrupted upgrade cannot hide pictures.
   if (indexFiles) db.exec(`
@@ -367,12 +407,15 @@ export function saveJoined(roomId: string, relayHost: string, me: { id: string; 
     database.prepare("DELETE FROM translations WHERE room_id = ?").run(roomId);
     database.prepare("DELETE FROM reactions WHERE room_id = ?").run(roomId);
     dropLinks(database, roomId);
+    dropVisitorMarks(database, roomId);
     dropCouncils(database, roomId);
     database.prepare("DELETE FROM left_rooms WHERE room_id = ?").run(roomId);
     // The host keeps a returning person's bots, so this PC keeps its record of them.
     const before = database.prepare("SELECT person_id FROM joined WHERE room_id = ?").get(roomId) as { person_id: string } | undefined;
     if (before?.person_id !== me.id) {
       deleteGroupLessons(roomId);
+      database.prepare("DELETE FROM joined_outbox WHERE room_id = ?").run(roomId);
+      database.prepare("DELETE FROM joined_uploads WHERE room_id = ?").run(roomId);
       database.prepare("DELETE FROM joined_receipts WHERE room_id = ?").run(roomId);
       database.prepare("DELETE FROM my_room_bots WHERE room_id = ?").run(roomId);
       database.prepare("DELETE FROM people_works WHERE room_id = ?").run(roomId);
@@ -383,10 +426,12 @@ export function saveJoined(roomId: string, relayHost: string, me: { id: string; 
     `).run(roomId, relayHost, me.id, me.name, key, joinedAt);
     if (code) database.prepare("INSERT OR REPLACE INTO joined_codes (room_id, code) VALUES (?, ?)").run(roomId, code);
   });
+  withdrawals.forget(db(), roomId);
   return { roomId, relayHost, me, status: "joined", state: null, joinedAt };
 }
 
 export function joinedRooms(): JoinedRoom[] {
+  if (!hasJoinedDb()) return [];
   return (db().prepare(`SELECT ${COLUMNS} FROM joined ORDER BY joined_at, rowid`).all() as RoomRow[]).map(rowToRoom);
 }
 
@@ -451,8 +496,25 @@ function linesOf({ author, text, replyToId, files, typed }: JoinedEntry): string
 }
 
 /** Kept before the post leaves: the stream can bring the line ahead of the reply, and the reply can get lost. */
-export function keepSentLine(roomId: string, body: string, line: string): void {
-  db().prepare("INSERT OR IGNORE INTO joined_receipts (room_id, receipt, line) VALUES (?, ?, ?)").run(roomId, `line:${receiptOf(body)}`, line);
+export function keepSentLine(roomId: string, body: string, line: string): boolean {
+  const receipt = `line:${receiptOf(body)}`;
+  const added = db().prepare("INSERT OR IGNORE INTO joined_receipts (room_id, receipt, line) VALUES (?, ?, ?)").run(roomId, receipt, line);
+  // An unposted file may have expired on the host and come back under a new id.
+  if (!added.changes) db().prepare("UPDATE joined_receipts SET line = ? WHERE room_id = ? AND receipt = ? AND seq IS NULL").run(line, roomId, receipt);
+  return Boolean(added.changes);
+}
+
+export function unsentLine(roomId: string, body: string): void {
+  db().prepare("DELETE FROM joined_receipts WHERE room_id = ? AND receipt = ? AND seq IS NULL").run(roomId, `line:${receiptOf(body)}`);
+}
+
+export function retiredJoinedPost(roomId: string, sendId: string): boolean {
+  return Boolean(db().prepare("SELECT 1 FROM joined_outbox WHERE room_id = ? AND send_id = ? AND body IS NULL").get(roomId, sendId));
+}
+
+export function canChangePost(roomId: string, sendId: string): boolean {
+  const row = db().prepare("SELECT body FROM joined_outbox WHERE room_id = ? AND send_id = ? AND body IS NOT NULL AND NOT failed").get(roomId, sendId);
+  return Boolean(row && !db().prepare("SELECT 1 FROM joined_receipts WHERE room_id = ? AND receipt = ?").get(roomId, `line:${receiptOf(String(row.body))}`));
 }
 
 /** Which send of this PC a line under its person's or one of its bots' names is; null when this PC never sent it. */
@@ -477,6 +539,131 @@ export function joinedReceipt(roomId: string, body: string): JoinedEntry | null 
   return row ? read(row.body) : null;
 }
 
+export interface JoinedPost {
+  sendId: string;
+  text: string;
+  replyToId?: string;
+  fileIds?: string[];
+  mentionIds?: string[];
+  mentionAt?: number[];
+  responderIds?: string[];
+  questionId?: string;
+}
+
+export function joinedUploadBytes(roomId: string): number {
+  const row = db().prepare("SELECT COALESCE(SUM(json_extract(file, '$.bytes')), 0) AS bytes FROM joined_uploads WHERE room_id = ?").get(roomId);
+  return Number(row!.bytes);
+}
+
+export function saveJoinedUpload(roomId: string, uploadId: string, file: JoinedFile): JoinedFile {
+  const inserted = db().prepare("INSERT OR IGNORE INTO joined_uploads (room_id, id, upload_id, file) VALUES (?, ?, ?, ?)").run(roomId, file.id, uploadId, JSON.stringify(file));
+  if (inserted.changes) return file;
+  return JSON.parse(String(db().prepare("SELECT file FROM joined_uploads WHERE room_id = ? AND upload_id = ?").get(roomId, uploadId)!.file));
+}
+
+export function joinedUpload(roomId: string, id: string): { file: JoinedFile; hosted: string | null } | undefined {
+  const row = db().prepare("SELECT file, hosted FROM joined_uploads WHERE room_id = ? AND id = ?").get(roomId, id) as { file: string; hosted: string | null } | undefined;
+  return row && { file: JSON.parse(row.file), hosted: row.hosted };
+}
+
+export function noteHostedUpload(roomId: string, id: string, hosted: string | null): void {
+  db().prepare("UPDATE joined_uploads SET hosted = ? WHERE room_id = ? AND id = ?").run(hosted, roomId, id);
+}
+
+function waitingPicks(roomId: string, post: JoinedPost) {
+  if (!post.mentionIds?.length) return;
+  const state = joinedRoom(roomId)?.state;
+  if (!state) return;
+  const host = [state.host, ...HOST_LABELS].map((name) => ({ id: "host", name }));
+  const members = [...host, ...state.people, ...state.bots, ...state.teamBots ?? [], EVERYONE_MENTION];
+  const picks = placedMentions(post.text, post.mentionIds, post.mentionAt);
+  return moveMentionPicks(picks, post.text, post.text, members);
+}
+
+/** An edit or takeback keeps its id so a phone that lost the reply cannot put the old words back. */
+export function keepJoinedPost(roomId: string, post: JoinedPost): boolean {
+  const picks = waitingPicks(roomId, post);
+  return Boolean(db().prepare("INSERT OR IGNORE INTO joined_outbox (room_id, send_id, body, at, picks) VALUES (?, ?, ?, ?, ?)")
+    .run(roomId, post.sendId, JSON.stringify(post), Date.now(), picks ? JSON.stringify(picks) : null).changes);
+}
+
+export function nextJoinedPost(roomId: string): JoinedPost | undefined {
+  const row = db().prepare("SELECT body FROM joined_outbox WHERE room_id = ? AND body IS NOT NULL AND NOT failed ORDER BY rowid LIMIT 1")
+    .get(roomId) as { body: string } | undefined;
+  return row && JSON.parse(row.body);
+}
+
+export function* pendingBoxPosts(roomId: string): Generator<JoinedPost> {
+  const posts = db().prepare("SELECT send_id FROM joined_outbox WHERE room_id = ? AND body IS NOT NULL AND NOT failed ORDER BY rowid").all(roomId);
+  const current = db().prepare("SELECT body FROM joined_outbox WHERE room_id = ? AND send_id = ? AND body IS NOT NULL AND NOT failed");
+  for (const post of posts) {
+    const row = current.get(roomId, post.send_id!);
+    if (row) yield JSON.parse(String(row.body));
+  }
+}
+
+const boxes = () => makeTable(db(), "joined_boxes", "room_id TEXT PRIMARY KEY, seat TEXT, pk TEXT, seen INTEGER DEFAULT 0");
+
+export function joinedBox(roomId: string) {
+  return boxes().prepare("SELECT pk, seen FROM joined_boxes JOIN joined USING(room_id) WHERE room_id = ? AND seat = person_id AND status = 'joined'")
+    .get(roomId) as { pk: string; seen: number } | undefined;
+}
+
+export function pinJoinedBox(roomId: string, pk: string) {
+  boxes().prepare(`INSERT INTO joined_boxes (room_id, seat, pk) SELECT room_id, person_id, ? FROM joined WHERE room_id = ? AND status = 'joined'
+    ON CONFLICT(room_id) DO UPDATE SET seat = excluded.seat, pk = excluded.pk, seen = 0 WHERE seat <> excluded.seat OR pk <> excluded.pk`).run(pk, roomId);
+}
+
+export function readJoinedBox(roomId: string, seq: number) {
+  return boxes().prepare("UPDATE joined_boxes SET seen = ? WHERE room_id = ? AND seen < ?").run(seq, roomId, seq).changes > 0;
+}
+
+export function boxPeople(roomId: string, people: JoinedState["people"]) {
+  return db().prepare("UPDATE joined SET state = json_set(state, '$.people', json(?)) WHERE room_id = ? AND state IS NOT NULL AND status = 'joined'")
+    .run(JSON.stringify(people), roomId);
+}
+
+export function joinedOutbox(roomId: string) {
+  const rows = db().prepare("SELECT body, at, failed FROM joined_outbox WHERE room_id = ? AND body IS NOT NULL ORDER BY rowid")
+    .all(roomId) as Array<{ body: string; at: number; failed: number }>;
+  if (!rows.length) return [];
+  // The stream can show the accepted line while the post still needs its receipt.
+  const shown = db().prepare("SELECT 1 FROM joined_receipts JOIN entries USING(room_id, seq) WHERE room_id = ? AND receipt = ?");
+  return rows.filter(({ body }) => !shown.get(roomId, `line:${receiptOf(body)}`)).map(({ body, at, failed }) => {
+    const { sendId, text, fileIds } = JSON.parse(body) as JoinedPost;
+    const files = fileIds?.flatMap((id) => joinedUpload(roomId, id)?.file ?? []);
+    return { sendId, text, at, ...(files?.length && { files }), ...(failed && { failed: true }) };
+  });
+}
+
+export function changeJoinedPost(roomId: string, sendId: string, text: string): boolean {
+  const row = db().prepare("SELECT body, picks FROM joined_outbox WHERE room_id = ? AND send_id = ? AND body IS NOT NULL AND NOT failed").get(roomId, sendId);
+  if (!row) return false;
+  const post = JSON.parse(String(row.body)) as JoinedPost;
+  const before: ReturnType<typeof waitingPicks> = row.picks ? JSON.parse(String(row.picks)) : waitingPicks(roomId, post);
+  const kept = before && moveMentionPicks(before, post.text, text, []);
+  if (kept) {
+    post.mentionIds = kept.map((pick) => pick.id);
+    post.mentionAt = mentionPositions(kept, text);
+    if (!post.mentionIds.length) delete post.mentionIds;
+  }
+  if (text !== post.text) delete post.responderIds;
+  post.text = text;
+  return Boolean(db().prepare("UPDATE joined_outbox SET edited = 1, body = ?, picks = ? WHERE room_id = ? AND send_id = ?").run(JSON.stringify(post), kept ? JSON.stringify(kept) : null, roomId, sendId).changes);
+}
+
+export function finishJoinedPost(roomId: string, sendId: string, end: "sent" | "cancelled" | "failed" | "refused"): string[] {
+  return transaction((database) => {
+    const files = end === "sent" || end === "cancelled" ? database.prepare(`DELETE FROM joined_uploads WHERE room_id = ? AND id IN (
+      SELECT value FROM joined_outbox, json_each(body, '$.fileIds') WHERE room_id = ? AND send_id = ?
+    ) RETURNING id`).all(roomId, roomId, sendId).map((row) => String(row.id)) : [];
+    const edited = end === "sent" && database.prepare("SELECT 1 FROM joined_outbox WHERE room_id = ? AND send_id = ? AND edited").get(roomId, sendId);
+    const change = end === "cancelled" || edited ? "UPDATE joined_outbox SET body = NULL, picks = NULL" : end === "failed" ? "UPDATE joined_outbox SET failed = 1" : "DELETE FROM joined_outbox";
+    database.prepare(`${change} WHERE room_id = ? AND send_id = ?`).run(roomId, sendId);
+    return files;
+  });
+}
+
 /** Same-seq entries are kept as held. Only snapshot and stream move `cursor`: a send reply can be ahead of unseen entries. */
 export function addJoinedEntries(roomId: string, entries: readonly JoinedEntry[], cursor?: number, sentBody?: string): number {
   return transaction((database) => {
@@ -490,12 +677,42 @@ export function addJoinedEntries(roomId: string, entries: readonly JoinedEntry[]
       ORDER BY seq IS NOT ?1 LIMIT 1)`);
     for (const entry of entries) {
       if (!insert.run(roomId, entry.seq, JSON.stringify(entry)).changes) continue;
+      if (entry.standIn || guestStandIn(entry)) database.prepare("INSERT INTO stand_ins VALUES (?, ?, ?)").run(roomId, entry.seq, standInVersion());
       added += 1;
       if (writerOf(entry) === me) linesOf(entry).some((line) => claim.run(entry.seq, roomId, line).changes);
     }
     if (sentBody && entries.length === 1) database.prepare("INSERT OR IGNORE INTO joined_receipts (room_id, receipt, seq) VALUES (?, ?, ?)").run(roomId, receiptOf(sentBody), entries[0]!.seq);
     if (cursor !== undefined) database.prepare("UPDATE joined SET cursor = MAX(cursor, ?) WHERE room_id = ?").run(cursor, roomId);
     return added;
+  });
+}
+
+export function joinedStandIns(roomId: string, limit: number): JoinedEntry[] {
+  const rows = db().prepare(`
+    SELECT body FROM stand_ins CROSS JOIN entries USING (room_id, seq)
+    WHERE room_id = ? AND version != ? ORDER BY seq DESC LIMIT ?
+  `).all(roomId, standInVersion(), limit) as Array<{ body: string }>;
+  return rows.map((row) => read(row.body));
+}
+
+/** A missing or withheld line stays in place until another build can ask. */
+export function fillJoinedStandIns(roomId: string, asked: JoinedEntry[], entries: JoinedEntry[]): boolean {
+  return transaction((database) => {
+    const mark = database.prepare("UPDATE stand_ins SET version = ?1 WHERE room_id = ?2 AND seq = ?3 AND version != ?1");
+    const drop = database.prepare("DELETE FROM entries WHERE room_id = ? AND seq = ? AND json_extract(body, '$.id') = ?");
+    const put = database.prepare("INSERT INTO entries (room_id, seq, body) VALUES (?, ?, ?)");
+    let changed = false;
+    for (const { id, seq, author } of asked) {
+      if (!mark.run(standInVersion(), roomId, seq).changes) continue;
+      const line = entries.find((entry) => entry.seq === seq && entry.id === id);
+      if (!line || line.standIn || guestStandIn(line) || line.author.kind !== author.kind || line.author.id !== author.id) continue;
+      // The delete and insert triggers rebuild file references and invalidate the count together.
+      if (!drop.run(roomId, seq, id).changes) continue;
+      put.run(roomId, seq, JSON.stringify(line));
+      database.prepare("DELETE FROM translations WHERE room_id = ? AND entry_id = ?").run(roomId, id);
+      changed = true;
+    }
+    return changed;
   });
 }
 
@@ -509,7 +726,7 @@ export function markJoinedFilesDeleted(roomId: string, ids: readonly string[]): 
       )
     `).all(roomId, roomId, JSON.stringify(ids)) as Array<{ seq: number; body: string }>;
     const update = database.prepare("UPDATE entries SET body = ? WHERE room_id = ? AND seq = ?");
-    let changed = 0;
+    let changed = dropOlderMedia(database, roomId, ids);
     for (const row of rows) {
       const entry = JSON.parse(row.body) as JoinedEntry;
       if (!entry.files?.some((file) => gone.has(file.id) && !file.deleted)) continue;
@@ -522,6 +739,7 @@ export function markJoinedFilesDeleted(roomId: string, ids: readonly string[]): 
 
 /** What this PC sent stays known, so its lines count as its own when the host lists them again. */
 function dropEntries(database: DatabaseSync, roomId: string): void {
+  dropOlderMedia(database, roomId);
   database.prepare("DELETE FROM entries WHERE room_id = ?").run(roomId);
   database.prepare("DELETE FROM joined_receipts WHERE room_id = ? AND line IS NULL").run(roomId);
 }
@@ -640,6 +858,33 @@ export function setJoinedReactions(roomId: string, lines: ReadonlyArray<{ id: st
   });
 }
 
+function dropVisitorMarks(database: DatabaseSync, roomId: string): void {
+  if (hasTable(database, "visitor_marks")) database.prepare("DELETE FROM visitor_marks WHERE room_id = ?").run(roomId);
+}
+
+/** What guests reacted with. Not in the entry: this PC's bots read those. */
+export function setJoinedVisitorMarks(roomId: string, lines: ReadonlyArray<{ id: string; marks: VisitorMark[] }>, reset = false): void {
+  if (!hasTable(db(), "visitor_marks") && !lines.some((line) => line.marks.length)) return;
+  transaction((database) => {
+    makeTable(database, "visitor_marks", "room_id TEXT NOT NULL, entry_id TEXT NOT NULL, marks TEXT NOT NULL, PRIMARY KEY (room_id, entry_id)");
+    if (reset) dropVisitorMarks(database, roomId);
+    const put = database.prepare("INSERT OR REPLACE INTO visitor_marks (room_id, entry_id, marks) VALUES (?, ?, ?)");
+    const drop = database.prepare("DELETE FROM visitor_marks WHERE room_id = ? AND entry_id = ?");
+    for (const line of lines) {
+      if (line.marks.length) put.run(roomId, line.id, JSON.stringify(line.marks));
+      else drop.run(roomId, line.id);
+    }
+  });
+}
+
+/** The lines as this PC's windows show them. */
+export function withVisitorMarks<L extends { id: string }>(roomId: string, lines: L[]): Array<L & { visitorMarks?: VisitorMark[] }> {
+  if (!hasTable(db(), "visitor_marks")) return lines;
+  const rows = db().prepare("SELECT entry_id AS id, marks FROM visitor_marks WHERE room_id = ? AND entry_id IN (SELECT value FROM json_each(?))").all(roomId, JSON.stringify(lines.map((line) => line.id))) as Array<{ id: string; marks: string }>;
+  const marks = new Map(rows.map((row) => [row.id, JSON.parse(row.marks) as VisitorMark[]]));
+  return lines.map((line) => (marks.has(line.id) ? { ...line, visitorMarks: marks.get(line.id) } : line));
+}
+
 // A copy held from before bot lines stored each bot as the host's person alias.
 function botLine(entry: JoinedEntry): JoinedEntry {
   const { author } = entry;
@@ -665,6 +910,11 @@ export function joinedSummary(room: JoinedRoom): { unread: number; lastEntry?: J
   `).get(room.roomId, kind, id, room.roomId, kind, id, room.roomId)) as { unread: number };
   const lastEntry = joinedEntries(room.roomId, 1)[0];
   return { unread, ...(lastEntry ? { lastEntry } : {}) };
+}
+
+export function joinedReadThrough(roomId: string): number {
+  const read = db().prepare("SELECT seq FROM room_reads WHERE room_id = ?").get(roomId);
+  return Number(read?.seq ?? 0);
 }
 
 export function readJoined(roomId: string, seq: number): boolean {
@@ -734,7 +984,27 @@ export function joinedLinkedFile(roomId: string, fileId: string): JoinedFile | n
   return row ? JSON.parse(row.file) as JoinedFile : null;
 }
 
-/** A file some held entry of this room carries or links; nothing else can be fetched. */
+/** Read just the lines with a file or a link, including those above the open chat. */
+export function joinedMedia(roomId: string) {
+  const database = db();
+  const first = database.prepare("SELECT MIN(seq) AS seq FROM entries WHERE room_id = ?").get(roomId);
+  const rows = database.prepare(`SELECT body FROM entries WHERE room_id = ? AND seq IN
+    (SELECT seq FROM entry_files WHERE room_id = ?)`).all(roomId, roomId);
+  const linked = hasTable(database, "entry_links") ? database.prepare(`
+    SELECT e.body, l.links FROM entry_links l JOIN entries e ON e.room_id = l.room_id AND json_extract(e.body, '$.id') = l.entry_id
+    WHERE l.room_id = ?
+  `).all(roomId) : [];
+  const lines = [...rows, ...linked].map(row => ({
+    ...JSON.parse(String(row.body)) as JoinedEntry,
+    links: row.links ? JSON.parse(String(row.links)) as Record<string, JoinedFile> : undefined,
+  }));
+  return { before: Number(first?.seq), files: postedFiles(lines, olderMedia(database, roomId)) };
+}
+
+export const keepOlderMedia = (roomId: string, files: PostedFile<JoinedFile>[]) =>
+  transaction(database => replaceOlderMedia(database, roomId, files));
+
+/** A file some held entry of this room carries or links, including the host's index of older lines. */
 export function joinedFile(roomId: string, fileId: string): JoinedFile | null {
   const row = db().prepare(`
     SELECT file.value AS file FROM entry_files AS ref
@@ -743,7 +1013,8 @@ export function joinedFile(roomId: string, fileId: string): JoinedFile | null {
     WHERE ref.room_id = ? AND ref.file_id = ? AND json_extract(file.value, '$.id') = ref.file_id LIMIT 1
   `).get(roomId, fileId) as { file: string } | undefined;
   const file = row ? (JSON.parse(row.file) as JoinedFile) : joinedLinkedFile(roomId, fileId);
-  return file?.deleted ? null : file;
+  if (file) return file.deleted ? null : file;
+  return joinedKey(roomId) ? olderMedia(db(), roomId, fileId)[0] ?? null : null;
 }
 
 export function joinedPictureFile(roomId: string): JoinedFile | null {
@@ -783,7 +1054,7 @@ export function setJoinedState(roomId: string, state: JoinedState): boolean {
     const previous = held?.me.host && held.me.id === state.me.id ? held.me.pinned : undefined;
     let pinned = state.me.host ? state.me.pinned ?? previous : undefined;
     if (held && row.version === state.version) {
-      const fillsRoster = !held.bots || (!held.teamBots && state.teamBots) || (!held.botSyncIds && state.botSyncIds) || (!held.workers && state.workers)
+      const fillsRoster = !held.bots || (!held.teamBots && state.teamBots) || (!held.botSyncIds && state.botSyncIds) || (!held.workers && state.workers) || (!held.removed && state.removed)
         || (state.bots.some((bot) => bot.photo) && !held.bots.some((bot) => bot.photo));
       const fillsPin = held.me.host && previous === undefined && pinned !== undefined;
       if (!fillsRoster && !fillsPin) return false;
@@ -828,6 +1099,7 @@ export function endJoined(roomId: string, status: "removed" | "left"): boolean {
   return transaction((database) => {
     const ended = database.prepare("UPDATE joined SET status = ?, key = NULL WHERE room_id = ? AND status = 'joined'").run(status, roomId).changes > 0;
     if (ended) database.prepare("DELETE FROM bot_answers WHERE room_id = ? AND json_extract(body, '$.owed') IS NULL").run(roomId);
+    if (ended) database.prepare("UPDATE joined_outbox SET failed = 1 WHERE room_id = ?").run(roomId);
     if (ended && status === "left") database.prepare("INSERT OR IGNORE INTO left_rooms (room_id) VALUES (?)").run(roomId);
     return ended;
   });
@@ -852,10 +1124,13 @@ export function saveJoinedCode(roomId: string, code: string): void {
 }
 
 export function removeJoined(roomId: string): boolean {
-  return transaction((database) => {
+  const dropped = transaction((database) => {
     const removed = database.prepare("DELETE FROM joined WHERE room_id = ? AND status != 'joined'").run(roomId).changes > 0;
     if (removed) {
+      dropOlderMedia(database, roomId);
       deleteGroupLessons(roomId);
+      database.prepare("DELETE FROM joined_outbox WHERE room_id = ?").run(roomId);
+      database.prepare("DELETE FROM joined_uploads WHERE room_id = ?").run(roomId);
       database.prepare("DELETE FROM entries WHERE room_id = ?").run(roomId);
       database.prepare("DELETE FROM joined_receipts WHERE room_id = ?").run(roomId);
       database.prepare("DELETE FROM room_reads WHERE room_id = ?").run(roomId);
@@ -864,6 +1139,7 @@ export function removeJoined(roomId: string): boolean {
       database.prepare("DELETE FROM deleted_counts WHERE room_id = ?").run(roomId);
       database.prepare("DELETE FROM reactions WHERE room_id = ?").run(roomId);
       dropLinks(database, roomId);
+      dropVisitorMarks(database, roomId);
       dropCouncils(database, roomId);
       dropGap(database, roomId);
       database.prepare("DELETE FROM my_room_bots WHERE room_id = ?").run(roomId);
@@ -871,6 +1147,8 @@ export function removeJoined(roomId: string): boolean {
     }
     return removed;
   });
+  if (dropped) withdrawals.forget(db(), roomId);
+  return dropped;
 }
 
 /** Who may make this PC's bots work in the room: "host" or a person id. */
@@ -1024,7 +1302,7 @@ export function endMyShare(askId: string, shared: boolean): void {
 
 /** Questions I said yes to whose turn has not ended. */
 export function myYeses(): Array<{ roomId: string; id: string; entryId: string }> {
-  if (!hasTable(db(), "owner_asks")) return [];
+  if (!hasJoinedDb() || !hasTable(db(), "owner_asks")) return [];
   const rows = db().prepare("SELECT room_id, id, entry_id FROM owner_asks WHERE said != '' ORDER BY rowid").all() as Array<{ room_id: string; id: string; entry_id: string }>;
   return rows.map((row) => ({ roomId: row.room_id, id: row.id, entryId: row.entry_id }));
 }
@@ -1034,8 +1312,14 @@ export function dropMyYes(roomId: string, id: string, entryId: string): void {
 }
 
 export function stopJoinedRoom(roomId: string, seq: number, by: string): void {
-  makeTable(db(), "joined_person_stops", "room_id TEXT NOT NULL REFERENCES joined(room_id) ON DELETE CASCADE, person_id TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (room_id, person_id)")
-    .prepare("INSERT INTO joined_person_stops VALUES (?, ?, ?) ON CONFLICT(room_id, person_id) DO UPDATE SET seq = MAX(seq, excluded.seq)").run(roomId, by, seq);
+  const database = db();
+  try {
+    makeTable(database, "joined_person_stops", "room_id TEXT NOT NULL REFERENCES joined(room_id) ON DELETE CASCADE, person_id TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (room_id, person_id)")
+      .prepare("INSERT INTO joined_person_stops VALUES (?, ?, ?) ON CONFLICT(room_id, person_id) DO UPDATE SET seq = MAX(seq, excluded.seq)").run(roomId, by, seq);
+  } catch (error) {
+    withdrawals.keep(database, roomId, by, seq);
+    throw error;
+  }
 }
 
 export function joinedStops(roomId: string): Map<string, number> {
@@ -1049,6 +1333,7 @@ export function joinedStops(roomId: string): Map<string, number> {
       stops.set(String(row.person_id), Number(row.seq));
     }
   }
+  withdrawals.merge(db(), roomId, stops);
   return stops;
 }
 
@@ -1069,7 +1354,7 @@ export function keepMyBotJob(roomId: string, id: string, entry: JoinedEntry, run
 
 /** Requests the last run left, oldest first. */
 export function myBotJobs(): Array<{ roomId: string; id: string; entry: JoinedEntry; running: boolean }> {
-  if (!hasTable(db(), "my_bot_jobs")) return [];
+  if (!hasJoinedDb() || !hasTable(db(), "my_bot_jobs")) return [];
   const rows = db().prepare("SELECT room_id, id, json_extract(lines, '$[0]') AS entry, running FROM my_bot_jobs ORDER BY rowid").all() as Array<{ room_id: string; id: string; entry: string; running: number }>;
   return rows.map((row) => ({ roomId: row.room_id, id: row.id, entry: read(row.entry), running: row.running === 1 }));
 }
@@ -1142,6 +1427,7 @@ export function finishBotAnswer(sendId: string, seq?: number, echo?: string | nu
 
 /** Echoes of answers a host took that are not in their bot's 1:1 yet. */
 export function takenEchoes(): Array<{ sendId: string; echo: string }> {
+  if (!hasJoinedDb()) return [];
   const inRows = "SELECT send_id AS sendId, json_extract(body, '$.owed') AS echo FROM bot_answers WHERE json_extract(body, '$.owed') IS NOT NULL";
   // SAFETY: This projection selects the two TEXT columns.
   return db().prepare(hasTable(db(), "answer_echoes") ? `SELECT * FROM (SELECT send_id AS sendId, echo FROM answer_echoes WHERE waiting IS NULL ORDER BY rowid) UNION ALL ${inRows}` : inRows).all() as Array<{ sendId: string; echo: string }>;
@@ -1159,10 +1445,12 @@ export function setMyRoomBotTurn(roomId: string, id: string, threadId: string, s
 
 /** Every room task thread on this PC, so chat sync leaves them alone. */
 export function myRoomBotThreads(): Set<string> {
+  if (!hasJoinedDb()) return new Set();
   return new Set((db().prepare("SELECT thread_id FROM my_room_bots WHERE thread_id IS NOT NULL").all() as Array<{ thread_id: string }>).map((row) => row.thread_id));
 }
 
 /** Every thread that ever ran a room turn, kept after the bot leaves the room, so it never reads as a 1:1. */
 export function roomTaskThreads(): Set<string> {
+  if (!hasJoinedDb()) return new Set();
   return new Set((db().prepare("SELECT thread_id FROM room_task_threads UNION SELECT thread_id FROM my_room_bots WHERE thread_id IS NOT NULL").all() as Array<{ thread_id: string }>).map((row) => row.thread_id));
 }

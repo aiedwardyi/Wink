@@ -147,6 +147,43 @@ describe("bot patch queue", () => {
     );
   });
 
+  it("releases the next line when the link is lost during the read after a refused save", async () => {
+    const posted = vi.fn(async () => ({}));
+    let reading!: AbortSignal;
+    const queue = createBotPatchQueue({
+      send: async () => { throw new Error("refused"); },
+      reconcile: async (_id, signal) => new Promise<never>((_, reject) => {
+        reading = signal;
+        signal.addEventListener("abort", () => reject(signal.reason));
+      }),
+      onAuthoritative: vi.fn(),
+      onError: vi.fn(),
+    });
+    queue.enqueue("bot-1", { name: "First" }, bot());
+    const line = queue.inTurn("bot-1", posted, "line");
+    await vi.runAllTimersAsync();
+    expect(posted).not.toHaveBeenCalled();
+    for (const request of queue.requests()) request.abort();
+    expect(reading.aborted).toBe(true);
+    await line;
+    expect(posted).toHaveBeenCalledOnce();
+    await queue.flush("bot-1");
+    expect(queue.requests()).toEqual([]);
+  });
+
+  it("ends a queued change on deletion but leaves it for the next window on close", () => {
+    const ended = vi.fn();
+    const queue = createBotPatchQueue({
+      send: async () => bot(), reconcile: async () => null, onAuthoritative: vi.fn(), onError: vi.fn(),
+    });
+    queue.enqueue("bot-1", { name: "First" }, bot(), undefined, { id: "one", behind: ["line"], waiting: () => true, ended });
+    queue.enqueue("bot-2", { name: "Second" }, bot(), undefined, { id: "two", behind: ["line"], waiting: () => true, ended });
+    queue.cancel("bot-1");
+    expect(ended).toHaveBeenCalledOnce();
+    queue.dispose();
+    expect(ended).toHaveBeenCalledOnce();
+  });
+
   it("does not restore a bot whose queued mutation was cancelled for deletion", async () => {
     const request = deferredBot();
     const authoritative = vi.fn();

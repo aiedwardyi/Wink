@@ -15,6 +15,7 @@ import { mapWorkerColor, mapWorkerSlots } from "@/lib/map-worker-colors";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { chipEffortLabel } from "@/lib/model-chip";
 import { fileOpen, openFile } from "@/lib/open-file";
+import type { KeptTab } from "@/lib/show-pane";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { Counts, FilesToggle, Pr, Stream, fileName, folder, usePop, type StreamFile } from "./CodeParts";
 import { PrPage, PrSwitch, usePrs, type CodePage } from "./CodePrs";
@@ -158,7 +159,7 @@ function useRead<T>(url: string | null, active: boolean, revision?: string) {
   return { got: got?.url === url ? got : undefined, retry: () => setTries(tries + 1) };
 }
 
-export const CodePane = keptPane(function CodePane({ botId, threadId, project, maximized, active = true, kept, viewSlot = null, botName = "" }: { botId: string; botName?: string; threadId?: string; project?: string | null; maximized?: boolean; active?: boolean; kept?: boolean; viewSlot?: HTMLElement | null }) {
+export const CodePane = keptPane(function CodePane({ botId, threadId, project, maximized, active = true, kept, viewSlot = null, botName = "" }: { botId: string; botName?: string; threadId?: string; project?: string | null; maximized?: boolean; active?: boolean; kept?: KeptTab; viewSlot?: HTMLElement | null }) {
   const { t } = useI18n();
   const phone = useIsPhone();
   const base = `/api/bots/${encodeURIComponent(botId)}/map`;
@@ -219,7 +220,7 @@ export const CodePane = keptPane(function CodePane({ botId, threadId, project, m
   });
 
   const listing = Boolean(prs) && tab === "prs";
-  const frame = (body: ReactNode) => <section className="verify-watch-frame code-pane" data-kept={kept} data-maximized={maximized || undefined} aria-busy={(reading ? waiting : active && !failed) || undefined}>
+  const frame = (body: ReactNode) => <section className="verify-watch-frame code-pane" data-kept={kept} inert={kept ? true : undefined} data-maximized={maximized || undefined} aria-busy={(reading ? waiting : active && !failed) || undefined}>
     {prs && <PrSwitch total={prs.total} page={tab} onPage={setPage} slot={phone ? null : viewSlot} />}
     {list && prs && listing && <PrPage list={list} chat={{ botId, threadId, botName, phone }} onRetry={retryPrs} />}
     {(helper || !listing) && <div className="code-changes" data-kept={listing || undefined}>{body}</div>}
@@ -426,7 +427,7 @@ function Picker({ workers, helper, color, runs, onPick }: { workers: readonly Ma
             const shown = runs.get(worker.id);
             const run = shown?.run;
             return (
-              <button key={worker.id} type="button" role="menuitemradio" aria-checked={worker.id === helper.id} className={cn("code-pick-row", MENU_ITEM_HOVER)} onClick={() => { pop.close(); onPick(worker); }}>
+          <button key={worker.id} data-list-press={worker.id} type="button" role="menuitemradio" aria-checked={worker.id === helper.id} className={cn("code-pick-row", MENU_ITEM_HOVER)} onClick={() => { pop.close(); onPick(worker); }}>
                 <i style={{ background: color(worker.id) }} />
                 <b>{worker.nick}</b>
                 <span className="code-model">{run?.model && [run.model, run.effort && chipEffortLabel(run.effort, t)].filter(Boolean).join(" · ")}</span>

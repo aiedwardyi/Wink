@@ -173,9 +173,8 @@ export function createDevicePresence(request: typeof fetch = fetch, now = () => 
           }
           return !due;
         } catch {
-          // A slow answer from a PC whose record is fresh is no answer yet, not offline.
-          state.timedOut = signal.aborted && !item.offline;
-          if (!state.timedOut) state.online = false;
+          state.timedOut = signal.aborted;
+          if (!state.timedOut || item.offline) state.online = false;
           state.verified = false;
           return false;
         } finally {
@@ -203,6 +202,8 @@ export function createDevicePresence(request: typeof fetch = fetch, now = () => 
       if ((scope instanceof LoadPeers && scope.preserveStatus) || !includesPeer(scope, item)) return item;
       const state = cachedPeer(item);
       if (!state) return item;
+      // The record can come back while a probe is still waiting.
+      if (state.timedOut) return { ...item, checking: !item.offline && !state.online, unreachable: true };
       // Live Wink health wins over a Drive record that has not caught up yet.
       return { ...item, checking: state.online === undefined, offline: state.online === false, unreachable: state.timedOut };
     });

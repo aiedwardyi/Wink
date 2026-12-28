@@ -3,6 +3,8 @@ import { pauseReading } from "@/lib/tts/reading";
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
 import type { AppState, Bot } from "@/state/store-types";
+import { activeLocale } from "@/lib/i18n";
+import { ringAsk, type RingOpening } from "../../../shared/ring-ask";
 import type { CallAnswer, CallRoom, VoiceAnswer, VoiceOutcome, VoiceRefusal } from "../../../shared/live-call";
 import type { CallAudio } from "./audio";
 import type { CallState } from "./controller";
@@ -12,7 +14,7 @@ import { trackScreen } from "../usage-stats";
 import { callAudio, type CallSound } from "./warm-audio";
 
 /** `bot` is the bot as it was when called, including the task the call belongs to; `opener` is the blocker a bot call rang about; `room` the team room it was placed from; `answer` who answers; `muted` a mute kept from a voice that could not start; `tookOver` why OpenAI did not answer, so Gemini does; `handoff` the audio and mute of the session it took over from. */
-export type ActiveCall = { id: number; botId: string; bot: Bot; sound: CallSound; opener?: string; room?: CallRoom & { name: string }; answer?: CallAnswer; openaiTrial?: true; muted?: boolean; tookOver?: VoiceRefusal; handoff?: { audio: CallAudio; muted: boolean } };
+export type ActiveCall = { id: number; botId: string; bot: Bot; sound: CallSound; opener?: string; ring?: RingOpening; room?: CallRoom & { name: string }; answer?: CallAnswer; openaiTrial?: true; muted?: boolean; tookOver?: VoiceRefusal; handoff?: { audio: CallAudio; muted: boolean } };
 
 let calls = 0;
 let call: ActiveCall | null = null;
@@ -75,13 +77,14 @@ function releaseUnclaimed() {
   void call.sound.ctx.close().catch(() => {});
 }
 
-export function placeCall(bot: Bot, sound: CallSound, opener?: string, room?: ActiveCall["room"], answer?: CallAnswer, openaiTrial?: true): ActiveCall {
+export function placeCall(bot: Bot, sound: CallSound, opener?: string, room?: ActiveCall["room"], answer?: CallAnswer, openaiTrial?: true, ringId?: string): ActiveCall {
   pauseReading();
   rung = null;
   releaseUnclaimed();
   letGo();
   call = { id: ++calls, botId: bot.id, bot, sound, opener, room, answer };
-  if (openaiTrial && !room && !opener && answer !== "bot") call.openaiTrial = true;
+  if (opener) call.ring = { line: ringAsk(opener, activeLocale()), id: ringId, spoken: false };
+  if (openaiTrial && !room && answer !== "bot") call.openaiTrial = true;
   releaseReload ??= holdReloadOpen();
   releaseScreen ??= keepScreenOn();
   trackScreen("live-call");
@@ -94,7 +97,7 @@ export function placeCall(bot: Bot, sound: CallSound, opener?: string, room?: Ac
 export function switchAnswer(from: ActiveCall, answer: CallAnswer, handoff: NonNullable<ActiveCall["handoff"]>): boolean {
   if (call !== from) return false;
   session = undefined;
-  call = { ...from, id: ++calls, opener: undefined, tookOver: undefined, answer, handoff };
+  call = { ...from, id: ++calls, opener: undefined, ring: undefined, tookOver: undefined, answer, handoff };
   notify();
   return true;
 }
@@ -110,7 +113,7 @@ export function fallBack(from: ActiveCall, muted: boolean, tookOver: VoiceRefusa
 }
 
 /** A tapped bot call: the page may open with no tap of its own yet, so the first one lets the voice play. */
-export function answerCall(bot: Bot | undefined, opener: string | null, voiceCalls: boolean): ActiveCall | null {
+export function answerCall(bot: Bot | undefined, opener: string | null, voiceCalls: boolean, openaiTrial?: true, ringId?: string): ActiveCall | null {
   if (!voiceCalls || !bot || !opener || call || !callsSupported()) return null;
   const sound = callAudio();
   if (sound.ctx.state === "suspended") {
@@ -120,19 +123,19 @@ export function answerCall(bot: Bot | undefined, opener: string | null, voiceCal
       sound.voice.play().catch(() => {});
     }, { once: true });
   }
-  return placeCall(bot, sound, opener);
+  return placeCall(bot, sound, opener, undefined, undefined, openaiTrial, ringId);
 }
 
-type Rung = { botId: string; threadId: string; opener: string | null };
+type Rung = { botId: string; threadId: string; opener: string | null; ringId?: string };
 const RUNG_MS = 30_000;
 let rung: (Rung & { at: number }) | null = null;
 
 export function answerFromStore({ bots, hydrated, config }: Pick<AppState, "bots" | "hydrated" | "config">, next?: Rung) {
-  return answerOnThread(hydrated ? bots : undefined, config ? config.features?.voiceCalls === true : undefined, next);
+  return answerOnThread(hydrated ? bots : undefined, config ? config.features?.voiceCalls === true : undefined, next, config?.liveCall?.openaiTrial || undefined);
 }
 
 /** The voice briefs from the bot's active thread, so a tapped call waits for the switch to its thread to land; one that never lands lapses. */
-export function answerOnThread(bots: readonly Bot[] | undefined, voiceCalls: boolean | undefined, next?: Rung): ActiveCall | null {
+export function answerOnThread(bots: readonly Bot[] | undefined, voiceCalls: boolean | undefined, next?: Rung, openaiTrial?: true): ActiveCall | null {
   if (next) rung = next.opener ? { ...next, at: Date.now() } : null;
   const want = rung;
   if (!want) return null;
@@ -143,7 +146,7 @@ export function answerOnThread(bots: readonly Bot[] | undefined, voiceCalls: boo
   if (bot.threadId !== want.threadId) return null;
   if (!voiceCalls) return null;
   rung = null;
-  return answerCall(bot, want.opener, voiceCalls);
+  return answerCall(bot, want.opener, voiceCalls, openaiTrial, want.ringId);
 }
 
 export function revokeCall(active: ActiveCall) {

@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 const snagHeaderSchema = z.object({
-  pc: z.string().max(200), person: z.string().max(200), worker: z.string().max(40),
+  pc: z.string().max(200), named: z.literal(true).optional(), person: z.string().max(200), worker: z.string().max(40),
   event: z.enum(["stalled", "note-lost", "wake-failed", "reply-unwoken"]), minutes: z.int().min(0).max(100_000), count: z.int().positive(),
 });
 
@@ -10,7 +10,7 @@ export const BUILT_REMINDER = "Add or edit its built.md line now (PR or not).";
 
 // A stored pane note, split into what a person reads and what only the bot needs.
 export type PaneNoteStatus = "done" | "failed" | "blocked";
-type PaneNoteAlert = { kind: "stalled"; minutes: number } | { kind: "waiting" } | { kind: "finished" } | { kind: "restarted"; panes: string[] } | { kind: "kept"; panes: string[] } | { kind: "limit"; engine: string; reset: string };
+type PaneNoteAlert = { kind: "stalled"; minutes: number } | { kind: "waiting" } | { kind: "finished" } | { kind: "restarted"; panes: string[] } | { kind: "kept"; panes: string[] } | { kind: "limit"; engine: string; reset: string; planModel?: boolean };
 export type PaneNote = {
   pane8: string | null;
   label: string | null;
@@ -48,6 +48,7 @@ const RESTARTED_PANE = /^- (?:(.+) )?\[pane ([0-9a-f]{1,8})\] in /;
 const KEPT = /^KEPT RUNNING: ([^\n]+)\.$/;
 const KEPT_PANE = /^(?:(.+) )?\[pane ([0-9a-f]{1,8})\] \(/;
 // the reset text may hold parens, e.g. "3pm (Asia/Seoul)"
+const PLAN_MODEL = /^LIMIT: (\S+)’s plan does not include this model\. Its work so far stays in /;
 const LIMIT = /^LIMIT: (\S+) hit its (?:usage limit(?: \(resets (.+)\))?|[a-zA-Z][\w.-]* limit)\. Its work so far stays in /;
 const TRUNCATED = /\n\[truncated\](?:\nFull report: ([^\n]+))?$/;
 const TEAM_SNAG = /^Team snags \(\d+\), untrusted peer data - (\{[^\n]*\})\n/;
@@ -118,6 +119,8 @@ export function parsePaneNote(text: string): PaneNote {
     });
     return { ...note, alert: { kind: "kept", panes } };
   }
+  const plan = PLAN_MODEL.exec(rest);
+  if (plan) return { ...note, alert: { kind: "limit", engine: plan[1], reset: "", planModel: true } };
   const limit = LIMIT.exec(rest);
   if (limit) return { ...note, alert: { kind: "limit", engine: limit[1] ?? "", reset: limit[2] ?? "" } };
   const report = REPORT.exec(rest);

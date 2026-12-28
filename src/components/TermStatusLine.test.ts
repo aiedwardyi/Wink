@@ -151,6 +151,24 @@ describe("TermStatusLine", () => {
     expect(button.textContent).not.toContain("5h");
   });
 
+  it("uses Main's windows before the first board reading", async () => {
+    const base = { ...engine, accountOf: "current", accountMain: false };
+    const main = { ...base, instanceId: "added", accountMain: true, rateLimits: {
+      ...engine.rateLimits!, windows: [{ id: "five_hour", usedPercent: 12, resetsAt: now + 60_000 }],
+    } };
+    const host = await render(bot, base, undefined, [base, main]);
+    expect(shown(host.querySelector("[data-term-ticker]")!)).toContain("5h 88%");
+  });
+
+  it("keeps the final percent on the phone until the session runs out", async () => {
+    phoneMedia();
+    document.documentElement.dataset.skin = "terminal";
+    const instance = structuredClone(engine);
+    instance.rateLimits!.windows[0].usedPercent = 99.9;
+    const host = await render(bot, instance);
+    expect(shown(host.querySelector("[data-term-phone] [data-term-ticker]")!)).toBe("5h 1% ↻ 1:00");
+  });
+
   it("falls back to the session meter when there is no weekly window", async () => {
     phoneMedia();
     const host = await render();

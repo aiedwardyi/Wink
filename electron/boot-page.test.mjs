@@ -21,13 +21,13 @@ describe("packaged connecting page", () => {
       locale: "en",
       fontStack: "system-ui,sans-serif",
       backgroundColor: "#0a0a0b",
-      message: "Connecting to the bot server…",
+      message: "Connecting to Wink server…",
     });
     expect(href.startsWith("data:text/html;charset=utf-8,")).toBe(true);
     const html = decodeURIComponent(href.slice("data:text/html;charset=utf-8,".length));
     expect(html).toContain('lang="en"');
     expect(html).toContain("#0a0a0b");
-    expect(html).toContain("Connecting to the bot server…");
+    expect(html).toContain("Connecting to Wink server…");
     expect(html).toContain("system-ui,sans-serif");
     expect(html).not.toContain("Couldn't start");
     expect(html).toContain('data-orbit-boot="connecting"');
@@ -42,7 +42,7 @@ describe("packaged connecting page", () => {
       fontStack: "system-ui,sans-serif",
       backgroundColor: "#e9e9e9",
       color: "#575757",
-      message: "Connecting to the bot server…",
+      message: "Connecting to Wink server…",
     });
     const html = decodeURIComponent(href.slice("data:text/html;charset=utf-8,".length));
     expect(html).toContain("#e9e9e9");
@@ -56,6 +56,16 @@ describe("packaged connecting page", () => {
     expect(href.length).toBeLessThan(2048);
     expect(html).toContain("url(wink-font://bundle/Geist-Variable.woff2)");
     expect(html).toContain(`${look.style}<body `);
+  });
+
+  it("puts the Wink logo before the connecting words, and only where it is asked for", () => {
+    const page = { locale: "en", fontStack: "sans-serif", backgroundColor: "#22272e", message: "Connecting to Wink server…" };
+    const html = (href) => decodeURIComponent(href.slice("data:text/html;charset=utf-8,".length));
+    const look = nativePageLook("github-dimmed", "'Geist', sans-serif");
+    const marked = buildConnectingPage({ ...page, fontStack: look.font, style: look.style, mark: true, captionInset: 32 });
+    expect(html(marked)).toMatch(/<svg [^>]*aria-hidden="true">.*<\/svg>Connecting to Wink server…<\/p>/);
+    expect(marked.length).toBeLessThan(2048);
+    expect(html(buildConnectingPage(page))).not.toContain("<svg");
   });
 
   it("draws its text in a layer of its own, so a maximized window need not draw it again", () => {
@@ -86,7 +96,7 @@ describe("packaged boot-phase URL policy", () => {
     locale: "en",
     fontStack: "system-ui",
     backgroundColor: "#111",
-    message: "Connecting to the bot server…",
+    message: "Connecting to Wink server…",
   });
   const failed = "data:text/html;charset=utf-8," + encodeURIComponent(markFailedBootPage('<html lang="en"><body>down</body>'));
 

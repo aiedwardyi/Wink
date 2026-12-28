@@ -7,6 +7,7 @@ const EXACT = new Map<string, MessageKey>([
   ["forbidden: cross-origin request", "serverErrors.pcOnly"],
   ["unauthorized", "serverErrors.reconnect"],
   ["forbidden", "serverErrors.pcOnly"],
+  ["Wink couldn't reach your PC. Check your connection.", "chat.localPage.unreached"],
   ["terminal bridge URL is invalid", "serverErrors.terminalAway"],
   ["credential-rejected", "serverErrors.keyRejected"],
   ["no such bot", "serverErrors.botGone"],

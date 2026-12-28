@@ -7,7 +7,7 @@ import { newEventId, type ModelCatalog, type ProviderDriver, type RuntimeEvent, 
 import { augmentedPath } from "../env-path.ts";
 import { ClaudeDriver, type ClaudeConfig } from "./claude.ts";
 import { checkCliVersion } from "./cli-version.ts";
-import { encodeInjectId, GLIMMER_CHAT_SHARE, GLIMMER_WINDOW, glimmerWindow } from "./local-inject.ts";
+import { encodeInjectId, GLIMMER_CHAT_SHARE, GLIMMER_TOOLS, GLIMMER_WINDOW, glimmerWindow } from "./local-inject.ts";
 
 const DRIVER_KIND = "glimmerAgent";
 const SERVED = encodeInjectId(GLIMMER_HOST.id, GLIMMER_SERVES);
@@ -78,7 +78,7 @@ export const GlimmerDriver: ProviderDriver<ClaudeConfig> = {
     const carrier = await ClaudeDriver.create({
       ...input,
       environment,
-      config: { ...input.config, tools: ["Bash", "Read", "Edit", "Write"], disallowedTools: UNSEEN, bare: true },
+      config: { ...input.config, tools: [...GLIMMER_TOOLS], disallowedTools: UNSEEN, bare: true },
     });
     const tell = (event: RuntimeEvent) => { for (const listener of listeners) listener({ ...event, provider: DRIVER_KIND }); };
     carrier.adapter.onEvent((event) => {

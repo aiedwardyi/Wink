@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 import { z } from "zod";
 
+import { steadyNow } from "../shared/steady-time.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import { redactRoomMemory } from "./redact.ts";
@@ -39,7 +40,7 @@ export function logDroppedAsks(saved: TaskResumePacket, ...held: (readonly TaskA
       if (!kept.has(ask.id) && ask.changedAt >= (dropped.get(ask.id)?.changedAt ?? 0)) dropped.set(ask.id, ask);
     }
     if (!dropped.size) return;
-    const at = Date.now();
+    const at = steadyNow();
     const lines = [...dropped.values()].map((ask) => `${JSON.stringify({ at, botId: saved.botId, threadId: saved.threadId, ask: redacted(ask) })}\n`);
     mkdirSync(DROPPED_DIR, { recursive: true, mode: 0o700 });
     appendFileSync(join(DROPPED_DIR, `${saved.threadId}.jsonl`), lines.join(""), { mode: 0o600 });
@@ -57,7 +58,7 @@ function fresh(line: string, now: number): boolean {
   }
 }
 
-export function sweepDroppedAsks(now = Date.now()): void {
+export function sweepDroppedAsks(now = steadyNow()): void {
   let names: string[];
   try {
     names = readdirSync(DROPPED_DIR).filter((name) => name.endsWith(".jsonl"));

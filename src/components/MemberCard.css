@@ -1,0 +1,122 @@
+.show-people-scroll {
+  container: members / inline-size;
+  --member-line: color-mix(in oklab, var(--color-hairline) 52%, var(--color-card));
+  --member-edge: color-mix(in oklab, var(--color-hairline) 82%, var(--color-card));
+  scroll-padding-top: 90px;
+}
+.show-people-scroll > .verify-watch-bar, .show-people-scroll > ul { font-size: clamp(14px, 3.3cqw, 18px); line-height: 1.35; }
+.show-people-scroll > .verify-watch-bar {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  height: auto;
+  min-height: 4.95em;
+  padding: .65em 1.18em;
+  flex-wrap: wrap;
+  gap: .55em;
+  background: light-dark(color-mix(in oklab, var(--color-card) 65%, var(--color-panel)), var(--color-app));
+  border-bottom-color: var(--member-line);
+}
+.show-people-scroll .show-workers-title { flex: 1; }
+.show-people-scroll .show-workers-title h2 { font-size: 1.24em; line-height: 1.4; letter-spacing: -.02em; }
+.show-people-scroll .show-workers-title p { font-size: .89em; }
+.show-people-scroll [data-worker-crest] { margin-right: .25em; }
+.member-action { display: inline-flex; align-items: center; justify-content: center; gap: .5em; min-height: 2.58em; padding: 0 .96em; font-size: .92em; font-weight: 550; white-space: nowrap; }
+.member-action:is([data-room-add-bot], [data-add-my-bot]) { border-color: color-mix(in oklab, var(--color-hairline) 68%, var(--color-ink-secondary)); }
+.member-action[data-group-invite] { color: color-mix(in oklab, var(--color-accent-text) 70%, var(--color-ink)); }
+/* The pickers and invite code can grow taller than the pane. They scroll with the list. */
+.show-people-scroll > .verify-watch-bar:has([aria-expanded="true"], [data-team-room-code], [role="status"], [role="alert"]) { position: relative; }
+.show-people-scroll > .verify-watch-bar > :not(.member-action, .show-workers-title, .show-workers-crest, [data-worker-crest], .contents),
+.show-people-scroll > .verify-watch-bar > .contents > :not(.member-action) { order: 1; flex-basis: 100%; min-width: 0; margin-inline: 0; }
+
+.show-people-scroll > ul { display: grid; gap: .88em; padding: .88em .84em; grid-template-columns: minmax(0, 1fr); }
+[data-member-card], .show-people-scroll > ul > li > .member-bots:only-child { border: 1px solid var(--member-edge); border-radius: .75em; overflow: clip; background: var(--color-card); }
+.member-head { position: relative; display: flex; align-items: center; gap: .45em; min-height: 3.73em; padding: .5em .5em .5em .94em; }
+.member-details { display: flex; flex: 1; min-width: 0; flex-wrap: wrap; align-items: center; gap: .3em .5em; }
+.member-details > :first-child { flex: 1 1 auto; }
+.member-name { white-space: normal; overflow-wrap: anywhere; font-size: 1.1em; font-weight: 620; letter-spacing: -.02em; }
+.member-summary, .member-signs, .member-bot [data-bot-model-line] { font-size: max(12px, .82em); }
+.member-summary { margin-left: auto; }
+.member-head:has(input) :is(.member-summary, [data-member-toggle]) { display: none; }
+.member-head [data-member-toggle]::before { content: ""; position: absolute; inset: 0; }
+/* The press dip would make the button the frame of its own cover and pull it off the row. */
+.member-head [data-member-toggle]:active { scale: none; }
+.member-head label[for] { position: relative; z-index: 1; cursor: pointer; }
+.member-head [data-member-more] { position: relative; }
+.member-head [data-bot-shared] { height: 1.7em; font-size: .94em; }
+.member-head .member-face { zoom: 1.55; }
+@media (min-width: 768px) and (hover: hover) and (pointer: fine) {
+  .member-head:has([data-member-toggle]) [data-member-more] { position: absolute; right: .5em; }
+  .member-head:has([data-member-more]):is(:hover, :has([data-member-more]:is(:focus-visible, [aria-expanded="true"]))) [data-member-toggle]:not(:focus-visible) { opacity: 0; }
+  .member-head:has([data-member-toggle]:focus-visible) [data-member-more] { opacity: 0; pointer-events: none; }
+}
+@media (pointer: coarse), (hover: none) {
+  [data-member] [data-member-more] { opacity: 1; }
+}
+
+.member-bots:not([hidden]) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-flow: row dense; background: color-mix(in oklab, var(--color-card) 73%, var(--color-app)); }
+.member-bots > li { min-width: 0; border-top: 1px solid var(--member-line); }
+.member-bots > [data-room-bot]:nth-child(even of [data-room-bot]) { border-left: 1px solid var(--member-line); }
+.member-bots > [data-member-worker], .member-bots > [data-room-bot][data-wide] { grid-column: 1 / -1; }
+.member-bots > [data-member-worker] > * { min-height: 36px; }
+.member-bots > [data-member-worker] > :focus-visible { outline-offset: -2px; }
+/* Reserve the helper's name and model space while its PC is visible. */
+[data-member-worker] [data-name-fit]::before, [data-member-worker] [data-model-fit]::after { overflow: hidden; white-space: nowrap; visibility: hidden; }
+[data-member-worker] [data-name-fit]::before { content: attr(data-name-fit); display: block; }
+[data-member-worker] [data-model-fit]::after { content: attr(data-model-fit); font-size: 12px; font-weight: 400; }
+[data-member-worker] [data-job-pc] { opacity: var(--pc-shown, 0); transition: opacity var(--motion-fast) var(--ease-standard); pointer-events: none; }
+[data-member-worker] > :focus-visible { --pc-shown: 1; }
+@media (hover: hover) and (pointer: fine) { [data-member-worker]:hover { --pc-shown: 1; } }
+@media not all and (hover: hover) and (pointer: fine) { [data-member-worker] > div:focus { --pc-shown: 1; } }
+
+.member-bot {
+  display: grid;
+  position: relative;
+  height: 100%;
+  min-height: 4.58em;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: .13em .6em;
+  align-items: center;
+  align-content: center;
+  padding: .65em 1.93em .65em .94em;
+}
+.member-avatar { grid-column: 1; grid-row: 1; }
+.member-bot:has([data-bot-model-line]) .member-avatar { grid-row: 1 / 3; }
+.member-bot-name > .font-medium { font-size: .96em; white-space: normal; overflow-wrap: anywhere; }
+.member-bot [data-member-more] { position: absolute; right: .17em; top: calc(50% - 14px); }
+.member-signs { grid-column: 1 / -1; margin-top: .17em; }
+.member-bot [data-worker-state] { overflow-wrap: anywhere; }
+[data-room-bot][data-wide] .member-bot:has(.member-signs) { grid-template-columns: auto minmax(0, 1fr) fit-content(46%); }
+[data-room-bot][data-wide] .member-signs { grid-area: 1 / 3 / 3 / 4; justify-content: flex-end; }
+[data-room-bot][data-wide]:not(:first-child) .member-bot:not(:has(.member-signs)) { grid-template-columns: auto minmax(0, 1fr) minmax(0, 44%); }
+[data-room-bot][data-wide]:not(:first-child) .member-bot:not(:has(.member-signs)) .member-avatar { grid-row: 1; }
+
+@container members (max-width: 490px) {
+  .show-people-scroll > .verify-watch-bar { min-height: 4.55em; padding: .7em 1em; gap: .45em; }
+  .show-people-scroll .show-workers-title h2 { font-size: 1.16em; }
+  .member-action { padding: 0 .85em; font-size: .95em; min-height: 2.93em; }
+  .show-people-scroll > ul { gap: .75em; padding: .75em .72em; }
+  .member-head { padding: .53em .36em .53em .76em; gap: .24em; min-height: 3.43em; }
+  .member-head .member-face { zoom: 1.2; }
+  .member-head [data-member-more] { width: 30px; height: 32px; }
+  .member-name { font-size: 1.075em; }
+  .member-bot { min-height: 4.2em; padding: .64em 2.75em .64em .8em; }
+  .member-avatar { zoom: .8; }
+  [data-room-bot]:not([data-wide]) .member-bot { grid-template-rows: minmax(2em, auto); gap: .29em .48em; padding: .63em .69em; }
+  [data-room-bot]:not([data-wide]) .member-bot .member-avatar { grid-row: 1; zoom: .72; }
+  [data-room-bot]:not([data-wide]) .member-bot-name { margin-right: 1.95em; }
+  [data-room-bot]:not([data-wide]) .member-bot [data-bot-model-line] { grid-column: 1 / -1; }
+  [data-room-bot]:not([data-wide]) .member-bot [data-member-more] { top: 0; right: .17em; height: 39px; width: 34px; }
+  .member-signs { margin-top: 0; }
+}
+@container members (max-width: 365px) {
+  .show-people-scroll > .verify-watch-bar { padding-inline: .7em; }
+  .show-people-scroll [data-worker-crest] { margin-right: 0; zoom: .9; }
+  .member-action { padding-inline: .63em; }
+  .show-people-scroll > ul { gap: .58em; padding: .58em .55em; }
+  [data-room-bot]:not([data-wide]) .member-bot { gap: .26em .38em; padding: .64em .48em; }
+  [data-room-bot]:not([data-wide]) .member-bot-name { margin-right: 1.65em; }
+  [data-room-bot]:not([data-wide]) .member-bot [data-member-more] { width: 30px; right: 0; }
+  [data-room-bot][data-wide] .member-bot:has(.member-signs) { grid-template-columns: auto minmax(0, 1fr); }
+  [data-room-bot][data-wide] .member-signs { grid-area: auto / 2; justify-content: flex-start; }
+}

@@ -1,0 +1,62 @@
+import { createHash } from "node:crypto";
+import { isVoiceLine } from "../shared/live-call.ts";
+import type { Message } from "./store.ts";
+
+interface Input {
+  id: string;
+  taken: boolean;
+  answered?: boolean;
+  text?: string;
+  digest?: string;
+  afterId?: string | null;
+}
+
+interface Turn {
+  botId: string;
+  inputs: Input[];
+  local?: boolean;
+  stopped?: boolean;
+  attempted?: boolean;
+  answers?: string[];
+}
+
+export const lineDigest = (text: string) => createHash("sha256").update(text).digest("hex");
+export const hasWords = (text?: string) => Boolean(text && /[^\s\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(text));
+
+/** Only local reads can open a question. A reply arriving from any PC can close it. */
+export function owedLines(rows: readonly Message[], turns: readonly Turn[]) {
+  const open = new Map<string, { botId: string; input: Input }>();
+  const closed = new Set<string>();
+  for (const turn of turns) {
+    for (const id of turn.answers ?? []) closed.add(id);
+    for (const input of turn.inputs) {
+      if (input.answered || turn.stopped || turn.attempted) closed.add(input.id);
+      else if (input.taken && turn.local !== false) open.set(input.id, { botId: turn.botId, input });
+    }
+  }
+  const boundaries = new Set([...open.values()].map(read => read.input.afterId));
+  const pending = new Map<string, string>();
+  for (const row of rows) {
+    const read = open.get(row.id);
+    if (read && row.role === "user" && row.kind === "text" && hasWords(row.text) && !row.takenBack && !row.stopped &&
+      !row.reactions?.some(mark => mark.by === read.botId) &&
+      (read.input.text === undefined || read.input.text === row.text) &&
+      (!read.input.digest || read.input.digest === lineDigest(row.text!))) pending.set(row.id, read.botId);
+    boundaries.delete(row.id);
+    if (row.role !== "bot" || row.kind !== "text" || row.summarized || row.replySource === "summary" || row.comm || row.roomEcho || isVoiceLine(row) || !hasWords(row.text)) continue;
+    if (row.quick) {
+      if (row.quick.state !== "answer" || row.quick.receipt) continue;
+      if (row.quick.askId) closed.add(row.quick.askId);
+      for (const id of row.quick.covers ?? []) closed.add(id);
+    } else if (row.replyToId) {
+      closed.add(row.replyToId);
+    } else {
+      for (const [id, botId] of pending) {
+        if (row.from && (row.from.botId !== botId || /(?:^|\s)@\S/u.test(row.text!))) continue;
+        const after = open.get(id)!.input.afterId;
+        if (!after || after !== row.id && !boundaries.has(after)) closed.add(id);
+      }
+    }
+  }
+  return [...pending.keys()].filter(id => !closed.has(id)).map(id => ({ id, reason: "taken here, no visible answer or reaction" }));
+}

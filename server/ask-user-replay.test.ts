@@ -11,6 +11,27 @@ const answer = (answersCard: string): Message => ({
 });
 const alert = (cardId: string, threadId = "room") => ({ question: { threadId, cardId } });
 
+it("keeps a direct question open after its answer was edited away on the active branch", () => {
+  const question = { ...ask("q"), from: undefined, parentId: null };
+  const yes: Message = { id: "y", at: 2, parentId: "q", role: "user", kind: "text", text: "Yes" };
+  const rows = [question, yes, { ...yes, id: "edit", text: "Decide later" }];
+  const closed = (leaf: string) => settledReplayQuestions([alert("q", "direct")], () => rows, () => leaf).get("direct");
+  expect(closed("y")).toEqual(new Set(["q"]));
+  expect(closed("edit")).toEqual(new Set());
+});
+
+it("drops resolved requests and keeps the other approval with the same wording", () => {
+  const rows: Message[] = ["one", "two"].map(id => ({
+    id, at: 1, role: "bot", kind: "options", card: { title: "Allow?", subtitle: "Run it?", requestId: id, options: ["Allow", "Deny"] },
+  }));
+  const replay = () => settledReplayQuestions(rows.map(row => alert(row.id)), () => rows).get("room");
+  expect(replay()).toEqual(new Set());
+  rows[0].card!.answered = "Allow";
+  expect(replay()).toEqual(new Set(["one"]));
+  rows[1].card!.dismissed = true;
+  expect(replay()).toEqual(new Set(["one", "two"]));
+});
+
 it("reads a long room once for fourteen missed questions", () => {
   const live = Array.from({ length: 12 }, (_, i) => `live-${i}`);
   const ids = [live[0], "old", "dismissed", ...live.slice(1)];

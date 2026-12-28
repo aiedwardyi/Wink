@@ -11,7 +11,7 @@ import { readTextBody } from "./feed.ts";
 
 export const ANSWER_MS = 10_000;
 const CHALLENGE_MAX_BYTES = 16 * 1024;
-const LINK_TARGET = /^\/api\/threads\/[\w-]+\/(?:local-page|linked-(?:file(?:\/[^?]*)?|folder))(?:\?|$)/;
+const LINK_TARGET = /^\/api\/threads\/(?:(?:joined%3A)?[\w-]+\/local-page|[\w-]+\/linked-(?:file(?:\/[^?]*)?|folder))(?:\?|$)/;
 const ASKED = ["range", "if-range", "sec-fetch-dest"] as const;
 const ANSWERED = [
   "accept-ranges", "access-control-allow-origin", "cache-control", "content-disposition", "content-length", "content-range", "content-security-policy",

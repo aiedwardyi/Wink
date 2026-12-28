@@ -333,6 +333,26 @@ describe("reaction picker dismiss scoping", () => {
     expect(openPickers()).toHaveLength(0);
   });
 
+  it("only closes on a finger's tap beside it, and stays open under a swipe", async () => {
+    await openPicker(120);
+    const pressed = vi.fn();
+    const below = document.body.appendChild(document.createElement("button"));
+    below.addEventListener("click", pressed);
+    const lift = (cancelable: boolean) => act(async () => {
+      below.dispatchEvent(new Event("touchstart", { bubbles: true, cancelable: true }));
+      if (!below.dispatchEvent(new Event("touchend", { bubbles: true, cancelable })) || !cancelable) return;
+      for (const type of ["mousedown", "mouseup", "click"]) below.dispatchEvent(new MouseEvent(type, { bubbles: true }));
+    });
+    await lift(false);
+    expect(openPickers()).toHaveLength(1);
+    await lift(true);
+    expect(openPickers()).toHaveLength(0);
+    expect(pressed).not.toHaveBeenCalled();
+    await lift(true);
+    expect(pressed).toHaveBeenCalledTimes(1);
+    below.remove();
+  });
+
   it("stays open when its own picker is pressed", async () => {
     const { triggers } = await mountPair(DESK.pane.bottom - 120);
     await act(async () => {

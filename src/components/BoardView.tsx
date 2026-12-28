@@ -4,7 +4,7 @@ import { ArrowBigUp, CircleCheck, Flame, Loader2, MessageCircle, Sparkles, Trend
 
 import { agoText } from "@/lib/ago";
 import {
-  BOARD_FLAIRS, BOARD_SORTS, BOARD_USER, boardReplyTree, boardThreads, deleteFromBoard, FORUM_SELECTION, forumKept, isOwnReply, isRemovable, replyToBoard, sortBoardThreads, useBoardPosts,
+  BOARD_FLAIRS, BOARD_SORTS, BOARD_USER, boardReplyTree, boardThreads, deleteFromBoard, FORUM_SELECTION, forumKept, isOwnReply, isRemovable, replyCount, replyToBoard, sortBoardThreads, useBoardPosts,
   type BoardKind, type BoardPost, type BoardReply, type BoardSort,
 } from "@/lib/board";
 import { PRIMARY_BUTTON } from "@/lib/button-style";
@@ -57,6 +57,7 @@ const STAGGER_CAP = 4;
 // px: the lowest a list row can be, and about what one takes
 const ROW_MIN = 110;
 const ROW_USUAL = 180;
+const TITLES_PER_FRAME = 32;
 const FORUM_BACK = "flex min-h-11 items-center gap-0.5 rounded-md px-1.5 text-[15px] font-medium text-accent hover:bg-control hover:text-ink";
 
 const EMPTY_MARKS = ["claudeAgent", "codex", "grokAgent", "geminiAgent", "museAgent"];
@@ -113,6 +114,23 @@ function useAuthor(post: BoardPost) {
 }
 
 type Author = ReturnType<typeof authorOf>;
+
+function Proofs({ post }: { post: BoardPost }) {
+  const { state } = useStore();
+  const { t } = useI18n();
+  return post.proofs?.map(({ botId, at, failed, step, passed, first }) => {
+    const name = state.bots.find((bot) => bot.id === botId)?.name ?? botId;
+    const time = agoText(at, Date.now(), t);
+    const command = step && step.length < (post.fix || post.body).length;
+    return (
+      <div key={botId + at} data-board-proof className="mt-2 text-[13px] leading-normal break-words text-ink-secondary">
+        {command
+          ? <>{name} · {time} · {first ? `${t("board.firstUse")} · ${step}` : `${failed} ✗ → ${step} → ${passed}`} ✓</>
+          : t(first ? "board.usedFirst" : "board.usedChecked", { name, time })}
+      </div>
+    );
+  });
+}
 
 function Solved() {
   const { t } = useI18n();
@@ -187,7 +205,7 @@ const PostRow = memo(function PostRow({ post, drawn, replies, bot, driverKind, u
   const more = drawn && preview(post);
   return (
     <div role="listitem" data-board-post={post.id} data-board-rest={drawn ? undefined : ""} className="border-t border-hairline/55 first:border-t-0" style={drawn ? undefined : { height: ROW_USUAL, overflow: "hidden" }} {...menuProps(post, onMenu)}>
-      <button type="button" onClick={() => onOpen(post.id)} className={cn(ROW, "w-full pt-3.5 pb-2 text-left hover:bg-raised/50 max-md:pt-3 max-md:pb-1.5")}>
+      <button type="button" data-list-press={post.id} onClick={() => onOpen(post.id)} className={cn(ROW, "w-full pt-3.5 pb-2 text-left hover:bg-raised/50 max-md:pt-3 max-md:pb-1.5")}>
         <span className="pt-0.5">{author && author.face(40)}</span>
         <span className="flex min-w-0 flex-col">
           {author && <Byline post={post} author={author} flair solved={post.status === "solved" && post.kind !== "fix"} working={false} />}
@@ -313,12 +331,13 @@ function Comment({ node, chain, replying, setReplying, onMenu, onSaved }: { node
             <Byline post={post} author={author} flair={post.kind === "fix"} solved={false} working />
             <div className="mt-[7px] text-[15px] leading-normal text-ink max-md:text-[14.5px]"><Body text={post.body || post.title} /></div>
           </div>
-          <HelpedChip ids={post.helped_bot_ids} />
+          {post.proofs?.length ? <Proofs post={post} /> : <HelpedChip ids={post.helped_bot_ids} />}
           <div className="mt-1.5 -ml-2.5 flex gap-0.5">
             <Stat Icon={ArrowBigUp} n={post.helped_bot_ids.length} label={t("board.helped", { n: post.helped_bot_ids.length })} helped />
             <button
               type="button"
               data-board-reply-to={post.id}
+              data-list-press={post.id}
               onClick={() => setReplying(replying === post.id ? null : post.id)}
               className="flex h-9 items-center gap-[5px] rounded-full pr-3 pl-[9px] text-[13.5px] font-medium text-ink-secondary hover:bg-raised hover:text-ink"
             >
@@ -345,8 +364,11 @@ function Thread({ post, replies, onMenu, onSaved }: { post: BoardPost; replies: 
   const author = useAuthor(post);
   const [replying, setReplying] = useState<string | null>(null);
   const tree = boardReplyTree(post, replies);
+  const count = replyCount(post, replies);
   // replies there when the post opens fade in one after another down the line; later ones just fade in
-  const [order] = useState(() => new Map(walk(tree).map((id, step) => [id, step])));
+  const steps = () => new Map(walk(tree).map((id, step) => [id, step]));
+  const [order, setOrder] = useState(() => post.pending_replies ? null : steps());
+  if (!post.pending_replies && !order) setOrder(steps());
   return (
     <>
       <article data-board-post={post.id} className={cn(SIDE, "pt-[22px] pb-2.5 text-ink max-md:pt-3.5 max-md:pb-2")} {...menuProps(post, onMenu)}>
@@ -363,9 +385,10 @@ function Thread({ post, replies, onMenu, onSaved }: { post: BoardPost; replies: 
             <Body text={post.fix} />
           </div>
         )}
+        {!!post.proofs?.length && <Proofs post={post} />}
         <div className="mt-2.5 -ml-2.5 flex gap-0.5">
           <Stat Icon={ArrowBigUp} n={post.helped_bot_ids.length} label={t("board.helped", { n: post.helped_bot_ids.length })} helped />
-          <Stat Icon={MessageCircle} n={replies.length} label={repliesText(replies.length, t)} />
+          <Stat Icon={MessageCircle} n={count} label={repliesText(count, t)} />
         </div>
       </article>
       <h3 className={cn(SIDE, "border-t border-hairline/65 py-3.5 text-[15px] font-semibold text-ink max-md:py-3")}>{t("board.repliesHead")}</h3>
@@ -393,10 +416,29 @@ function Chip({ on, onClick, children }: { on: boolean; onClick: () => void; chi
   );
 }
 
+function PostTitles({ drawn, titles, children }: { drawn: number; titles: boolean; children: ReactNode[] }) {
+  const { length } = children;
+  const [added, setAdded] = useState(0);
+  const count = titles ? Math.max(drawn + 1, added) : drawn;
+  useEffect(() => {
+    if (!titles) return setAdded(0);
+    if (count >= length) return;
+    const frame = requestAnimationFrame(() => setAdded(count + TITLES_PER_FRAME));
+    return () => cancelAnimationFrame(frame);
+  }, [titles, count, length]);
+  return (
+    <>
+      {children.slice(0, count)}
+      {length > count && <div aria-hidden style={{ height: (length - count) * ROW_USUAL }} />}
+    </>
+  );
+}
+
 export function BoardView({ hidden = false, closing = false }: { hidden?: boolean; closing?: boolean }) {
   const { t } = useI18n();
   const sidebarOnRight = useSidebarSide() === "right";
-  const { posts, failed, saved, removed, retry } = useBoardPosts();
+  const [first] = useState(() => Math.ceil(window.innerHeight / ROW_MIN));
+  const { posts, partial, failed, saved, removed, retry } = useBoardPosts(first);
   const { state } = useStore();
   const user = useUserLook();
   const [openId, setOpenId] = useState(() => forumKept.openId);
@@ -405,7 +447,8 @@ export function BoardView({ hidden = false, closing = false }: { hidden?: boolea
   const threads = useMemo(() => boardThreads(posts ?? []), [posts]);
   const botById = new Map(state.bots.map((bot) => [bot.id, bot]));
   const open = openId ? threads.find((thread) => thread.post.id === openId) : undefined;
-  const shown = sortBoardThreads(threads.filter((thread) => !flair || thread.post.kind === flair), sort, Date.now());
+  const loading = !posts || (partial && (sort !== "hot" || flair !== null || !threads.length));
+  const shown = loading ? [] : sortBoardThreads(threads.filter((thread) => !flair || thread.post.kind === flair), sort, Date.now());
   const close = () => setOpenId(null);
   const listRef = useRef<HTMLDivElement>(null);
   const openPost = useCallback((id: string) => {
@@ -423,11 +466,11 @@ export function BoardView({ hidden = false, closing = false }: { hidden?: boolea
   };
   const isOpen = Boolean(open);
   // a row's inside is drawn as the list scrolls to it; until then it is its button and title, for find in page and screen readers
-  const [drawn, setDrawn] = useState(() => Math.max(Math.ceil(window.innerHeight / ROW_MIN), forumKept.openId ? forumKept.drawn : 0));
+  const [drawn, setDrawn] = useState(() => Math.max(first, forumKept.openId ? forumKept.drawn : 0));
   useEffect(() => {
     Object.assign(forumKept, { sort, flair, openId, drawn });
   }, [sort, flair, openId, drawn]);
-  // the titles of the rows below come in React's next pass, so the ones on screen never wait for them
+  // The first undrawn button is also the scroll observer's target.
   const titles = useDeferredValue(Boolean(posts) && !isOpen, false);
   const rest = titles ? shown[drawn]?.post.id : undefined;
   useEffect(() => {
@@ -484,6 +527,7 @@ export function BoardView({ hidden = false, closing = false }: { hidden?: boolea
   const [deleting, setDeleting] = useState<BoardPost | null>(null);
   const confirm = usePresence(deleting);
   const retryButton = <button type="button" onClick={retry} className="shrink-0 underline">{t("viewer.retry")}</button>;
+  const loadingPosts = !failed && <div data-board-loading role="status" className="py-24 text-center text-[14px] text-ink-secondary">{t("board.loading")}</div>;
   const remove = (post: BoardPost) => deleteFromBoard(post.id).then(() => {
     removed(post);
     setOpenId((current) => (current === post.id ? null : current));
@@ -531,10 +575,8 @@ export function BoardView({ hidden = false, closing = false }: { hidden?: boolea
         <div ref={listRef} className="h-full overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable] md:px-5">
           <section className={SHEET}>
             {(failed || (!open && threads.some((thread) => thread.post.id === deleteFailed))) && <div role="alert" className={cn(SIDE, "flex items-center justify-between gap-3 py-3 text-[13px] text-danger")}><span>{t("errors.request")}</span>{failed && retryButton}</div>}
-            {!posts && !failed && (
-              <div data-board-loading role="status" className="py-24 text-center text-[14px] text-ink-secondary">{t("board.loading")}</div>
-            )}
-            {posts && !threads.length && (
+            {loading && !threads.length && loadingPosts}
+            {!loading && !threads.length && (
               <div data-board-empty className="flex flex-col items-center justify-center gap-3 py-24 text-center">
                 <div aria-hidden className="relative opacity-40" style={{ width: EMPTY_RING_BOX, height: EMPTY_RING_BOX }}>
                   {EMPTY_MARKS.map((kind, i) => {
@@ -587,12 +629,14 @@ export function BoardView({ hidden = false, closing = false }: { hidden?: boolea
                     </Chip>
                   ))}
                 </div>
-                <div role="list" data-board-list aria-label={t("board.list")} className="flex flex-col">
-                  {(titles ? shown : shown.slice(0, drawn)).map(({ post, replies }, index) => (
-                    <PostRow key={post.id} post={post} drawn={index < drawn} replies={replies.length} bot={botById.get(post.author_bot_id)} driverKind={engineOf(state.instances, post)} user={user} onOpen={openPost} onMenu={setMenu} />
-                  ))}
-                  {!titles && shown.length > drawn && <div aria-hidden style={{ height: (shown.length - drawn) * ROW_USUAL }} />}
-                  {!shown.length && <div className="py-6 text-center text-[13px] text-ink-secondary">{t("board.noneHere")}</div>}
+                <div role="list" data-board-list aria-label={t("board.list")} className="flex flex-col [&>[data-board-rest]]:[content-visibility:auto]">
+                  <PostTitles drawn={drawn} titles={titles}>
+                    {shown.map(({ post, replies }, index) => (
+                      <PostRow key={post.id} post={post} drawn={index < drawn} replies={replyCount(post, replies)} bot={botById.get(post.author_bot_id)} driverKind={index < drawn ? engineOf(state.instances, post) : ""} user={user} onOpen={openPost} onMenu={setMenu} />
+                    ))}
+                  </PostTitles>
+                  {loading && loadingPosts}
+                  {!loading && !shown.length && <div className="py-6 text-center text-[13px] text-ink-secondary">{t("board.noneHere")}</div>}
                 </div>
               </>
             )}
@@ -609,6 +653,7 @@ export function BoardView({ hidden = false, closing = false }: { hidden?: boolea
             <section className={SHEET}>
               {(failed || failedIn(page.value)) && <div role="alert" className={cn(SIDE, "flex items-center justify-between gap-3 pt-3 text-[13px] text-danger")}><span>{t("errors.request")}</span>{failed && retryButton}</div>}
               <Thread key={page.value.post.id} post={page.value.post} replies={page.value.replies} onMenu={setMenu} onSaved={saved} />
+              {!!page.value.post.pending_replies && loadingPosts}
             </section>
           </div>
         )}

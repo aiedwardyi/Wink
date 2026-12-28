@@ -21,10 +21,13 @@ import { currentTurnId, type TurnStreamState } from "@/lib/turn-stage";
 
 export type PeerPreviewFrame = { kind: "peer.preview"; threadId: string; delta?: PeerPreviewDelta; clear?: PeerPreviewClear; ended?: PeerPreviewEnd };
 
-/** A line typed while a turn runs here stays a row of its own after that turn, until its saved row shows. */
+/** Overlapping replies keep their own rows until their saved rows show. */
 export function withTurnsHere(peers: PeerPreviewState, stream: TurnStreamState): PeerPreviewState {
-  return Object.keys(peers.byThread).reduce((next, threadId) =>
-    stream.signal[threadId] !== undefined || stream.streaming[threadId] !== undefined ? besidePeerPreviews(next, threadId) : next, peers);
+  return Object.entries(peers.byThread).reduce((next, [threadId, bucket]) => {
+    const lines = Object.values(bucket);
+    const overlaps = lines.some((line) => line.source !== lines[0].source);
+    return overlaps || stream.signal[threadId] !== undefined || stream.streaming[threadId] !== undefined ? besidePeerPreviews(next, threadId) : next;
+  }, peers);
 }
 
 /** This PC's stream with other PCs' previews: rows beside a turn here, else drawn into chats that have no answer of their own typing. */

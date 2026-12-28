@@ -64,12 +64,6 @@ export const GEMINI_KEY_ENV = "GEMINI_API_KEY";
 /** The chat line when Google refuses the saved key; the chat then asks for a new one. */
 export const GEMINI_KEY_REJECTED = "Google did not accept the saved Gemini API key.";
 
-const KEY_REFUSED = /\bAPI[_ ]key[_ ](?:not[_ ]valid|invalid|expired)\b|\bAPI_KEY_(?:INVALID|EXPIRED)\b|\breported as leaked\b/i;
-
-export function isGeminiKeyRefusal(text: string): boolean {
-  return KEY_REFUSED.test(text);
-}
-
 export type GeminiFreeTierQuota = {
   kind: "model_unavailable" | "daily" | "minute";
   model: string | null;

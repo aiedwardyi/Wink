@@ -249,8 +249,8 @@ async function start({ resourcesPath, harnessPort, harnessToken, hostedUrl = nul
     lastError = "the companion process could not be started";
     return companionState();
   }
-  child.stdout?.on("data", (d) => log?.(`[companion] ${String(d).trimEnd()}`));
-  child.stderr?.on("data", (d) => log?.(`[companion err] ${String(d).trimEnd()}`));
+  child.stdout?.setEncoding("utf8").on("data", (d) => log?.(`[companion] ${String(d).trimEnd()}`));
+  child.stderr?.setEncoding("utf8").on("data", (d) => log?.(`[companion err] ${String(d).trimEnd()}`));
 
   let exited = false;
   child.once("exit", (code) => {

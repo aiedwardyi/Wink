@@ -1,17 +1,20 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
+import { checkSavedFields } from "./check-saved-fields.mjs";
 import { location, parseSource, readSource, runCheck, testFile, trackedFiles, walk } from "./repo-check.mjs";
 
 // Each screen uses the shared parts in docs/ui-kit.md; a hand-rolled copy drifts from the rest of the app.
 const allowedUrl = new URL("./ui-kit.json", import.meta.url);
-const uiFile = /^src\/.+\.(?:tsx?|css)$/;
-const rules = ["motion", "back", "menu", "button", "pill", "switch", "segmented", "select", "press", "row", "link", "keys", "dispatch", "engines", "has", "tabs", "follow"];
+const uiFile = /^(?:src\/.+\.(?:tsx?|css)|server\/steer-queue\.ts)$/;
+const rules = ["motion", "back", "menu", "button", "pill", "switch", "segmented", "select", "press", "focus", "row", "link", "keys", "dispatch", "engines", "has", "tabs", "follow", "saved-field", "list", "clipboard"];
 const tokenFiles = new Set(["src/motion.css", "src/lib/motion.ts", "src/lib/motion-character.ts", "src/lib/phone-swipe.ts"]);
 // Filters, tabs, chips and page actions keep the full round; a text button in any other file is on a card, notice or pop-up.
 const pillPages = /^src\/components\/(?:BoardView|JumpToLatest|ModelIndexPhone|PluginsPanel|Reactions|Sidebar|SidebarConversations|TeamLibraryPanel)\.tsx$/;
 
 const fix = {
+  "saved-field": "use useSavedField from src/lib/saved-field.ts or capture the edit with saveField and apply the answer through .settle()",
+  list: "add data-list-press={item.id} to the button so a moving row can only open the item pressed",
   motion: "use the --motion-* and --ease-* tokens or animate-* classes from src/motion.css, or MOTION_*_MS and EASE_* from src/lib/motion.ts (docs/ui-kit.md#motion)",
   back: "use <BackButton> from src/components/BackButton.tsx (docs/ui-kit.md#back)",
   menu: "use MENU_CLASS from src/components/MessageMenu.tsx for the panel and MENU_ITEM_HOVER from src/lib/menu-style.ts for its rows (docs/ui-kit.md#menus)",
@@ -24,11 +27,13 @@ const fix = {
   link: 'add target="_blank" rel="noreferrer": a link without it replaces the Wink page, in the app window and in a browser tab',
   keys: "take the keys from shortcutKeys() or shortcutLabel() in src/lib/shortcuts.ts, which name them Option and Cmd on a Mac",
   press: "buttons get the shared press and hover fade from src/motion.css; drop the button's own transition-* (bare transition if it also moves) and active: classes, and make a clickable element a <button> (docs/ui-kit.md#hover-and-press)",
+  focus: "use the shared keyboard outline, or focus-visible: for a keyboard-only style (docs/ui-kit.md#focus-ring)",
   dispatch: "use useStoreDispatch() from src/state/store.tsx; useStore() re-renders the component on every store change",
   engines: "read state.instances and ask through refreshInstances(), both from useStore() in src/state/store.tsx (lastEngineCheck() outside React): a screen with its own request runs a second full engine check and shows its rows late",
   has: "style the :has() element itself or give the styled child a class or attribute and name it (a custom property set on the :has() element can reach the rest); in Tailwind use has-[...]: on the element or in-[<ancestor>:has(...)]: instead of group-has- or peer-has-. A * or bare tag subject (div, svg) after :has() makes Chrome restyle every such element under it, the whole side pane, on every node added or removed",
   tabs: "use <TabScroll tab={...}> from src/components/TabScroll.tsx, which gives each tab its own scroll box; one box for every tab opens the next tab already scrolled down (docs/ui-kit.md#pages-and-panels)",
   follow: "use scrollToFollowBottom() from src/lib/bottom-follow.ts, which marks the move as the list's own and waits for a finger on it: a plain scroll closes an open message menu and drops a held one. A press on Jump to latest goes in jumpToLatest()",
+  clipboard: "use useCopyText() from src/lib/clipboard.ts, which is true only once the clipboard took the text and tells the person when it did not (docs/ui-kit.md#buttons)",
 };
 
 const time = /(?<![\w.-])(\d*\.?\d+)(m?s)\b/g;
@@ -135,13 +140,51 @@ export function wideHas(selector) {
   return false;
 }
 
+function ringClass(token) {
+  return /^(?:(?:inset-)?(?:ring|outline|shadow)(?:$|-(?!none$|0$))|\[(?:outline|box-shadow)[:-])/.test(utility(token));
+}
+
+function ringVariables(text) {
+  const reads = new Map();
+  const names = new Set();
+  for (const [, prop, value] of text.matchAll(/(?<![\w-])(--[\w-]+|outline(?:-style|-width|-color)?|box-shadow)\s*:([^;{}]*)/gi)) {
+    const vars = value.match(/--[\w-]+/g);
+    if (!vars) continue;
+    if (prop.startsWith("--")) reads.set(prop, [...(reads.get(prop) ?? []), ...vars]);
+    else for (const name of vars) names.add(name);
+  }
+  // Set visits newly added names once, even when two variables refer to each other.
+  for (const name of names) for (const ref of reads.get(name) ?? []) names.add(ref);
+  return names;
+}
+
+function cssBlock(text, start) {
+  let depth = 1;
+  for (let i = start; i < text.length; i += 1) {
+    if (text[i] === "{") depth += 1;
+    else if (text[i] === "}" && !--depth) return text.slice(start, i);
+  }
+  return text.slice(start);
+}
+
 function cssHits(file, text) {
   const plain = text.replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, " "));
+  const ringVars = ringVariables(plain);
   const hits = [];
   for (const match of plain.matchAll(/([^{};]+)\{/g)) {
     const prelude = match[1].trim();
-    if (prelude.startsWith("@") || !prelude.includes(":has(")) continue;
+    if (prelude.startsWith("@")) continue;
     let at = match.index + match[1].indexOf(prelude);
+    if (/:focus/i.test(prelude)) {
+      const body = cssBlock(plain, match.index + match[0].length);
+      const direct = !body.includes("{") && topLevel(prelude, (char) => char === ",").every((part) => !/:focus/i.test(part) || /:focus-visible(?:::(?:before|after))?\s*$/i.test(part));
+      const outline = /\boutline(?:-style|-width|-color)?\s*:\s*(?!\s|none\b|0(?:[a-z]+)?(?:\s|;|$))[^;]*/i.exec(body);
+      const shadow = /\bbox-shadow\s*:\s*(?!\s|none\b)/i.test(body);
+      const indirect = [...body.matchAll(/(--[\w-]+)\s*:/g)].some(([, name]) => ringVars.has(name));
+      const applied = [...body.matchAll(/@apply\s+([^;{}]+)/g)].some(([, classes]) => classes.split(/\s+/).some(ringClass));
+      if (shadow || indirect || applied || (outline && (!direct || /!\s*important/i.test(outline[0])))) hits.push({ rule: "focus", line: plain.slice(0, at).split("\n").length, what: "pointer focus ring", fix: fix.focus });
+    }
+    if (!prelude.includes(":has(")) continue;
     for (const selector of topLevel(prelude, (char) => char === ",")) {
       const start = at + selector.length - selector.trimStart().length;
       at += selector.length + 1;
@@ -263,10 +306,12 @@ function tsHits(file, text) {
   const done = new Set();
   const looked = new Set();
   const hit = (rule, node, what) => hits.push({ rule, line: location(source, node), what, fix: fix[rule] });
+  checkSavedFields(source, (node, reason = "a late answer can replace typed text") => hit("saved-field", node, reason));
   const claim = (node) => walk(node, (child) => done.add(child));
   walk(source, (node) => {
     if (done.has(node)) return;
     if (dispatchOnly(node)) hit("dispatch", node, "useStore() read only for dispatch");
+    if (file !== "src/lib/clipboard.ts" && ts.isCallExpression(node) && /\bclipboard\??\.write(?:Text)?$/.test(node.expression.getText().replace(/\s/g, ""))) hit("clipboard", node, "a clipboard write by hand");
     // A hook or helper can hold the chat list too, so a move to the end counts in every file.
     if (file !== "src/lib/bottom-follow.ts" && handScroll(node) && (chatList || /\bscrollHeight\b/.test(node.getText()))) hit("follow", node, chatList ? "a chat list scrolled by hand" : "a box moved to its end by hand");
     if (exportedButton(node) && !pillPages.test(file) && fullRound(words(classText(node.initializer, consts)))) hit("pill", node, `full-round ${nameOf(node.name)}`);
@@ -295,6 +340,7 @@ function tsHits(file, text) {
     if (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node)) {
       if (file !== "src/state/store.tsx" && engineList.test(ts.isTemplateExpression(node) ? node.head.text : node.text)) hit("engines", node, "engine list requested outside the store");
       const tokens = words(textOf(node));
+      if ([...tokens].some((token) => /(?:\bfocus(?:-within)?(?:\/\w+)?:|\[[^\]]*:focus\b)/.test(token) && ringClass(token))) hit("focus", node, "pointer focus ring");
       const wide = [...tokens].find(wideHasClass);
       if (wide) hit("has", node, `class ${wide} restyles every element under its :has()`);
       if (motion && [...tokens].some(rawClass)) hit("motion", node, "raw duration, delay or easing class");
@@ -326,6 +372,10 @@ function tsHits(file, text) {
     const rowHover = classes.has("w-full") && classes.has("text-left") && [...classes].find((name) => /^hover:bg-raised\/\d+$/.test(name) && name !== "hover:bg-raised/50");
     if (rowHover) hit("row", node, `list row hover ${rowHover}`);
     const tag = nameOf(node.tagName);
+    if (attr("onClick") && role !== "radio" && !attr("aria-pressed") && !attr("data-list-press") && /\.(?:id|key|messageId)$/.test(literal(attr("key"))?.getText() ?? "") &&
+        ts.findAncestor(node, (parent) => ts.isCallExpression(parent) && ts.isPropertyAccessExpression(parent.expression) && parent.expression.name.text === "map")) {
+      hit("list", node, "list button without a press identity");
+    }
     if (tag === "select") hit("select", node, "browser-made list");
     if (/^(?:div|span|li|img|p|td|tr|section|article)$/.test(tag) && attr("onClick") && role !== "separator" && role !== "button" && [...classes].some((name) => /(?:^|:)hover:/.test(name))) hit("press", node, `clickable <${tag}> with a hover`);
     if ((tag === "button" || role === "button") && [...classes].some((name) => !name.startsWith("motion-reduce:") && /^transition-(?:colors|opacity|shadow|transform|none|\[.+\])$/.test(utility(name)))) hit("press", node, "own transition class on a button");

@@ -6,6 +6,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { z } from "zod";
 
 import { writeFileAtomic } from "./atomic.ts";
+import { checkFolder } from "./folder-check.ts";
 import { DREAMED_FILE, shareUndone } from "./dream-archive.ts";
 import { goneNotes, isRestingFile, mergeResting, RESTING_FILE, restLost, restNoteKey, retireCorrected, salvageResting, standing, standingOf } from "./note-rest.ts";
 import { mergeTimelines, PICKS_FILE } from "./picks.ts";
@@ -914,7 +915,17 @@ function dropMergedCopies(workspace: string, texts: Map<string, string | null>, 
 }
 
 /** True when nothing a pass reads has changed since the last one, so its snapshots need not be read at all. */
-export function memorySyncUnchanged(folder: string, botSyncId: string, workspace: string, ledger: MemorySyncLedger, { now = Date.now(), host = machine() }: MemorySyncOptions = {}): boolean {
+export async function memorySyncUnchanged(folder: string, bot: string, workspace: string, ledger: MemorySyncLedger, { now = Date.now(), host = machine() }: MemorySyncOptions = {}): Promise<boolean> {
+  const known = ledger.bots[bot];
+  if (!known?.seen) return false;
+  const device = deviceId(ledger, host);
+  const talked = ledger.talked?.[bot] ?? 0;
+  const seen = known.seen;
+  const same = await checkFolder({ folder, bot, workspace, now, host, ledger: { host, device, bots: { [bot]: known }, talked: { [bot]: talked } } });
+  return same === true && seen === ledger.bots[bot]?.seen && (ledger.talked?.[bot] ?? 0) === talked && ledger.device === device;
+}
+
+export function unchangedMemoryFiles(folder: string, botSyncId: string, workspace: string, ledger: MemorySyncLedger, { now = Date.now(), host = machine() }: MemorySyncOptions = {}): boolean {
   const known = ledger.bots[botSyncId];
   if (!known?.seen) return false;
   try {

@@ -92,7 +92,7 @@ describe("TeamSnags", () => {
   let sent: TeamSnag[];
   let accept: boolean;
   const spool = () => join(userData, SNAG_SPOOL_DIR);
-  const make = (enabled?: () => boolean) => new TeamSnags({
+  const make = (enabled?: () => boolean, systemClock = false) => new TeamSnags({
     userData,
     enabled,
     status: () => status,
@@ -106,7 +106,7 @@ describe("TeamSnags", () => {
     build: "1.0.217",
     os: "win32",
     scrub: ctx,
-    now: () => now,
+    now: systemClock ? undefined : () => now,
   });
   const queue = (snag: Partial<SpooledSnag> & { key: string }) => {
     mkdirSync(spool(), { recursive: true });
@@ -135,6 +135,21 @@ describe("TeamSnags", () => {
     expect(sent[1].teacher).toBe("claude:bot-1");
     expect(sent[1].tail).toBe("");
     expect(readdirSync(spool())).toEqual([]);
+  });
+
+  it("keeps a queued report when the clock skips a week", async () => {
+    now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const snags = make(undefined, true);
+      await snags.sync();
+      queue({ key: "a" });
+      clock.mockReturnValue(now + 8 * 86_400_000);
+      await snags.sync();
+      expect(sent.map((s) => s.event)).toEqual(["stalled"]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("switch off deletes the queue and sends nothing", async () => {

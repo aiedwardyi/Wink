@@ -5,6 +5,7 @@
 import type { Action } from "@/state/store-types";
 import { backDepth } from "./back-navigation";
 import { isBottomFollowScroll } from "./bottom-follow";
+import { releaseTarget } from "./list-press";
 import { isPhone } from "./phone-swipe";
 
 export const CHAT_SWITCH_PATH = "/api/diag/chat-switch";
@@ -15,6 +16,84 @@ const callers = new WeakMap<Action, Caller>();
 const reported = new WeakSet<Action>();
 let lastSwitch = 0;
 let switches = 0;
+
+type Hand = { handAt: number; queueMs: number; foregroundMs: number; down?: string; up?: string };
+let hand: Hand | undefined;
+let pendingTyping: ((at: number) => void) | undefined;
+const movement: { at: number; px: number }[] = [];
+
+function movedPx(now: number) {
+  while (movement.length && movement[0]!.at < now - 1000) movement.shift();
+  return movement.reduce((max, move) => Math.max(max, move.px), 0);
+}
+
+export function watchRowMotion(aside: HTMLElement | null) {
+  const list = aside?.querySelector<HTMLElement>("[data-sidebar-list]");
+  if (!list || typeof ResizeObserver === "undefined") return;
+  let previous = new Map<string, number>();
+  const measure = () => {
+    const positions = new Map<string, number>();
+    let distance = 0;
+    for (const row of list.querySelectorAll<HTMLElement>("[data-sidebar-row-id]")) {
+      const id = row.dataset.sidebarRowId!;
+      const y = row.getBoundingClientRect().top + list.scrollTop;
+      distance = Math.max(distance, Math.abs(y - (previous.get(id) ?? y)));
+      positions.set(id, y);
+    }
+    previous = positions;
+    if (!distance) return;
+    const at = performance.now();
+    movedPx(at);
+    movement.push({ at, px: Math.ceil(distance) });
+  };
+  const resize = new ResizeObserver(measure);
+  const observe = () => {
+    resize.disconnect();
+    resize.observe(list);
+    for (const row of list.querySelectorAll("[data-sidebar-row], [data-sidebar-section-header]")) resize.observe(row);
+  };
+  const rows = new MutationObserver((records) => {
+    if (records.some(({ target }) => target instanceof Element && target.matches("[data-sidebar-section-id], [data-sidebar-priority-tier], [data-sidebar-list] > div"))) observe();
+  });
+  observe();
+  rows.observe(list, { childList: true, subtree: true });
+  return () => {
+    rows.disconnect();
+    resize.disconnect();
+  };
+}
+
+export function watchChatInput() {
+  const controller = new AbortController();
+  const options = { capture: true, signal: controller.signal };
+  let focused = document.hasFocus() ? 0 : undefined;
+  window.addEventListener("focus", (event) => { focused = event.timeStamp; }, { signal: controller.signal });
+  window.addEventListener("blur", () => { focused = undefined; hand = undefined; }, { signal: controller.signal });
+  const rowId = (node: EventTarget | null) => node instanceof Element ? node.closest<HTMLElement>("[data-sidebar-row-id]")?.dataset.sidebarRowId : undefined;
+  document.addEventListener("pointerdown", (event) => {
+    hand = {
+      handAt: Math.round(performance.timeOrigin + event.timeStamp),
+      queueMs: Math.max(0, Math.round(performance.now() - event.timeStamp)),
+      foregroundMs: focused === undefined ? -1 : Math.round(event.timeStamp - focused),
+      down: rowId(event.target),
+    };
+  }, options);
+  document.addEventListener("pointerup", (event) => {
+    if (hand) hand.up = rowId(releaseTarget(event));
+  }, options);
+  document.addEventListener("pointercancel", () => { hand = undefined; }, options);
+  document.addEventListener("keydown", () => { hand = undefined; }, options);
+  document.addEventListener("input", (event) => {
+    if (!pendingTyping || !(event.target instanceof HTMLTextAreaElement) || !event.target.matches("[data-orbit-composer]")) return;
+    pendingTyping(event.timeStamp);
+    pendingTyping = undefined;
+  }, options);
+  return () => {
+    controller.abort();
+    pendingTyping = undefined;
+    hand = undefined;
+  };
+}
 
 /** At dispatch time, while the caller and its event are still on the stack. */
 export function noteDispatch(action: Action) {
@@ -34,17 +113,26 @@ export function reportChatSwitch(action: Action, from: string, to: string | unde
   reported.add(action);
   lastSwitch = performance.now();
   switches++;
-  send({
+  const input = callers.get(action);
+  const line = {
     from,
     // a delete that leaves no chat open still logs; the server requires "to"
     to: to ?? "",
     action: action.type,
-    ...callers.get(action),
+    ...input,
+    ...(input?.event === "click" && hand),
+    movedPx: movedPx(lastSwitch),
     focused: document.hasFocus(),
     visibility: document.visibilityState,
     desktop: Boolean(window.ogb),
     userAgent: navigator.userAgent.slice(0, 512),
-  });
+  };
+  send(line);
+  const switchedAt = lastSwitch;
+  pendingTyping = input?.trusted && /^(click|key|touch|pointer|mouse)/.test(input.event ?? "") ? undefined : (at) => {
+    const typedAfterMs = Math.round(at - switchedAt);
+    if (typedAfterMs >= 0 && typedAfterMs <= 60_000) send({ ...line, typedAfterMs });
+  };
 }
 
 // PHONE-FREEZE: taps in the chat column stop doing anything until the app is left and reopened. Three taps in

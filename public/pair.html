@@ -454,7 +454,10 @@
           } else sessionStorage.removeItem(APP_SIGN_IN);
         } catch {}
         const googleStartPath = `/api/phone/google/start${app}`;
-        const pcName = query.get("n") || fragment.get("n") || "Wink";
+        const given = (query.get("n") || fragment.get("n") || "").trim();
+        const label = location.hostname.split(".")[0];
+        const named = /^[a-z2-7]{16}$/.test(label) && (given === label || given.startsWith(`${label}.`)) ? "" : given;
+        const pcName = named || "Wink";
 
         // ?g=1 and a Google return finish on their own, so they show only which PC is opening.
         if (goGoogle || googleToken) {
@@ -592,7 +595,6 @@
           const gHint = $("g-hint");
           const gPair = $("g-pair");
           const cells = [...document.querySelectorAll(".g-group span")];
-          const named = query.get("n") || fragment.get("n");
           document.body.classList.add("glasses");
           $("glass").hidden = false;
           $("g-title").textContent = GLASS.title;

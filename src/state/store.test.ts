@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { closeGroupArchive, groupTaskTicket, showGroupTask } from "@/lib/group-archive";
+import { joinedSelection } from "@/lib/team-rooms";
 import { isTaskRecoveryVisible } from "@/lib/task-recovery";
+import { paneWorkerRuns } from "@/lib/worker-runs-held";
 import { openQuestions, pinnedQuestion } from "@/lib/open-question";
 import { turnPresenceWaiting } from "@/lib/send-accept";
 import {
@@ -158,7 +161,29 @@ describe("notification routing", () => {
 
     openNotificationTarget(dispatch, { botId: "bot-1", threadId: "room-thread" }, { bots, groups, hydrated: true });
 
-    expect(dispatch.mock.calls.map(([action]) => action)).toEqual([{ type: "select", id: "room-1", reveal: true }]);
+    expect(dispatch.mock.calls.map(([action]) => action)).toEqual([
+      { type: "select", id: "room-1", reveal: true },
+      { type: "notificationSwitchPending", target: { botId: "bot-1", threadId: "room-thread" } },
+    ]);
+  });
+
+  it.each(["room-thread", "older-room-thread"])("routes a tap on %s by the room task on screen", threadId => {
+    const dispatch = vi.fn();
+    const archive = { ...groups[0]!, threadId: "older-room-thread", hosted: { roomId: "shared" }, messages: [] } as unknown as Group;
+    showGroupTask(archive, dispatch, groupTaskTicket());
+    try {
+      openNotificationTarget(dispatch, { botId: "bot-1", threadId }, { bots, groups, hydrated: true }, false, "room-thread");
+      const actions = dispatch.mock.calls.map(([action]) => action.type);
+      if (threadId === archive.threadId) expect(actions).toEqual([]);
+      else expect(actions).toContain("select");
+    } finally { closeGroupArchive(); }
+  });
+
+  it("leaves the open joined room in place", () => {
+    const dispatch = vi.fn();
+    const threadId = joinedSelection("shared");
+    openNotificationTarget(dispatch, { botId: "bot-1", threadId }, { bots, groups, hydrated: true }, false, threadId);
+    expect(dispatch).not.toHaveBeenCalled();
   });
 
   it("opens the room and restores the exact inactive channel task", () => {
@@ -172,10 +197,17 @@ describe("notification routing", () => {
     ]);
   });
 
+  it("checks a new task missing on the waking phone against the next list", () => {
+    const dispatch = vi.fn();
+    const target = { botId: "bot-1", threadId: "new-task" };
+    openNotificationTarget(dispatch, target, { bots, groups, hydrated: true });
+    expect(dispatch).toHaveBeenCalledWith({ type: "notificationSwitchPending", target });
+  });
+
   it("lands on a plain bot select for a thread it cannot place, not an error", () => {
     const dispatch = vi.fn();
 
-    openNotificationTarget(dispatch, { botId: "bot-1", threadId: "deleted-task-thread" }, { bots, groups, hydrated: true });
+    openNotificationTarget(dispatch, { botId: "bot-1", threadId: "deleted-task-thread" }, { bots, groups, hydrated: true }, true);
 
     expect(dispatch.mock.calls.map(([action]) => action)).toEqual([{ type: "select", id: "bot-1", reveal: true }]);
   });
@@ -188,15 +220,17 @@ describe("notification routing", () => {
     expect(dispatch.mock.calls.map(([action]) => action)).toEqual([{ type: "select", id: "bot-1", reveal: true }]);
   });
 
-  it("still switches on a warm tap whose cached state shows the thread active", () => {
+  it("checks a warm tap against the resumed chat before switching", () => {
     const dispatch = vi.fn();
-
-    openNotificationTarget(dispatch, { botId: "bot-1", threadId: "main-thread" }, { bots, groups, hydrated: true });
-
-    expect(dispatch.mock.calls.map(([action]) => action)).toEqual([
-      { type: "select", id: "bot-1", reveal: true },
-      { type: "switchTask", botId: "bot-1", threadId: "main-thread" },
-    ]);
+    const target = { botId: "bot-1", threadId: "main-thread" };
+    openNotificationTarget(dispatch, target, { bots, groups, hydrated: true }, false, target.threadId);
+    expect(dispatch.mock.calls.map(([action]) => action)).toEqual([{ type: "notificationSwitchPending", target }]);
+    dispatch.mockClear();
+    switchToNotificationThread(dispatch, target, { bots, groups });
+    expect(dispatch).not.toHaveBeenCalled();
+    const moved = [{ id: target.botId, threadId: "detached-thread", tasks: [{ threadId: target.threadId }] }];
+    switchToNotificationThread(dispatch, target, { bots: moved, groups });
+    expect(dispatch).toHaveBeenCalledWith({ type: "switchTask", ...target });
   });
 
   it("selects from a cached snapshot but switches only on fresh state", () => {
@@ -1844,12 +1878,27 @@ describe("auto-speak", () => {
 
 describe("reply buzz", () => {
   const screen = { selectedId: "bot-1", bots: [{ id: "bot-1", threadId: "t1" }], groups: [] };
-  const reply = { threadId: "t1", message: { role: "bot", kind: "text" } };
+  const reply = { threadId: "t1", message: { role: "bot", kind: "text", text: "Done" } };
 
   it("buzzes once for a finished reply in the open chat", () => {
     const buzz = vi.fn();
     buzzOnReply(reply, screen, true, buzz);
     expect(buzz).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a reply replayed after wake out of both the buzz and automatic speech", () => {
+    const buzz = vi.fn();
+    const replay = { ...reply, replayed: true, message: { ...reply.message, text: "Already seen" } };
+    buzzOnReply(replay, screen, true, buzz);
+    expect.soft(buzz).not.toHaveBeenCalled();
+    expect(autoSpeaks(replay)).toBe(false);
+  });
+
+  it("keeps an empty final bubble quiet", () => {
+    const buzz = vi.fn();
+    const empty = { ...reply, message: { ...reply.message, text: "" } };
+    buzzOnReply(empty, screen, true, buzz);
+    expect(buzz).not.toHaveBeenCalled();
   });
 
   it("stays silent for hidden pages, other chats, own messages, streams, imports and summarized notes", () => {
@@ -1973,6 +2022,30 @@ describe("paged transcripts", () => {
     type: "olderMessages", threadId: "thread-a", before: "m271", messages: [question, ...rows(201, 271)], hasMore: true,
   });
 
+  it("ignores a pick that lost its row before it landed", () => {
+    const opened = hydrate(initialState, [bot([], false)], [group([], false)]);
+    const picked = reducer(opened, { type: "select", id: "a" });
+    const removed = reducer(picked, { type: "groupDeleted", groupId: "g" });
+    expect(reducer(removed, { type: "select", id: "g" })).toBe(removed);
+  });
+
+  it("keeps the window's choice across an unreadable list, until a good list confirms a deletion", () => {
+    const bots = [bot([], false), { ...bot([], false), id: "b", threadId: "thread-b" }];
+    const chosen = reducer(hydrate(initialState, bots), { type: "select", id: "b" });
+    const lost = reducer(chosen, { type: "hydrate", bots: [], groups: [], botsUnreadable: true, sidebarOrder: { sectionOrder: [], itemOrder: {} } });
+    expect(hydrate(lost, bots).selectedId).toBe("b");
+    expect(hydrate(lost, bots.slice(0, 1)).selectedId).toBe("a");
+  });
+
+  it.each(["bot", "group"])("a new %s task never borrows the last task's lines before its own arrive", (kind) => {
+    const opened = hydrate(initialState, [bot(rows(1, 3), true)], [group(rows(3, 6), true)]);
+    const changed = kind === "bot"
+      ? reducer(opened, { type: "botPatched", bot: { ...opened.bots[0]!, threadId: "thread-b", messages: undefined } }).bots[0]!
+      : reducer(opened, { type: "groupPatched", group: { id: "g", threadId: "thread-b" } }).groups[0]!;
+    expect(changed).toMatchObject({ threadId: "thread-b", messages: [] });
+    expect(changed.hasMore).toBeFalsy();
+  });
+
   it("prepends an older page only onto the head it was requested before", () => {
     const state = hydrate(initialState, [bot(rows(4, 6), true)]);
     const older = reducer(state, { type: "olderMessages", threadId: "thread-a", before: "m4", messages: rows(2, 4), hasMore: true });
@@ -1982,6 +2055,46 @@ describe("paged transcripts", () => {
     const top = reducer(older, { type: "olderMessages", threadId: "thread-a", before: "m2", messages: rows(0, 2), hasMore: false });
     expect(ids(top)).toEqual(["m0", "m1", "m2", "m3", "m4", "m5"]);
     expect(top.bots[0]!.hasMore).toBe(false);
+  });
+
+  it("keeps loaded lines and the older page on its way through a sync update", () => {
+    const state = hydrate(initialState, [bot(rows(200, 400), true)]);
+    const reading = reducer(state, { type: "olderMessages", threadId: "thread-a", before: "m200", messages: rows(100, 200), hasMore: true });
+    const page = bot(rows(202, 402), true);
+    page.messages[0] = { ...row(202), text: "edited" };
+    const updated = reducer(reading, { type: "botPatched", bot: page, history: true });
+    expect(ids(updated)).toEqual(rows(100, 402).map(message => message.id));
+    expect(updated.bots[0]!.messages[102]!.text).toBe("edited");
+    const older = reducer(updated, { type: "olderMessages", threadId: "thread-a", before: "m100", messages: rows(0, 100), hasMore: false });
+    expect(ids(older)).toEqual(rows(0, 402).map(message => message.id));
+    expect(older.bots[0]!.hasMore).toBe(false);
+  });
+
+  it("keeps the start of the chat when the next sync page follows it directly", () => {
+    const state = hydrate(initialState, [bot(rows(100, 300), true)]);
+    const reading = reducer(state, { type: "olderMessages", threadId: "thread-a", before: "m100", messages: rows(0, 100), hasMore: false });
+    const page = bot(rows(300, 500), true);
+    page.messages[0] = { ...row(300), parentId: "m299" };
+    const updated = reducer(reading, { type: "botPatched", bot: page, history: true });
+    expect(updated.bots[0]!.messages).toHaveLength(500);
+    expect(updated.bots[0]!.hasMore).toBe(false);
+  });
+
+  it("keeps a live room line that arrived while the sync page was being read", () => {
+    const state = hydrate(initialState, [], [group(rows(0, 2), false)]);
+    const live = reducer(state, { type: "messageAdded", threadId: "thread-a", message: { ...row(3), parentId: "m2" } });
+    expect(live.groups[0]!.messages.at(-1)?.id).toBe("m3");
+    const updated = reducer(live, { type: "groupPatched", group: group(rows(0, 3), false) });
+    expect(updated.groups[0]!.messages.map(message => message.id)).toEqual(["m0", "m1", "m2", "m3"]);
+  });
+
+  it("keeps only the replies to a newly arrived parent until a complete room page removes them", () => {
+    const held = [...rows(0, 2), { ...row(3), parentId: "m2" }, { ...row(4), parentId: "m3" }, { ...row(5), parentId: "m1" }];
+    const state = hydrate(initialState, [], [group(held, false)]);
+    const frame: Action = { type: "groupPatched", group: group(rows(0, 3), false) };
+    const joined = reducer(state, frame);
+    expect(joined.groups[0]!.messages.map(message => message.id)).toEqual(["m0", "m1", "m2", "m3", "m4"]);
+    expect(reducer(joined, frame).groups[0]!.messages).toEqual(rows(0, 3));
   });
 
   it("drops loaded scrollback on a re-hydrate, since it may have missed edits", () => {
@@ -2244,8 +2357,7 @@ describe("paged transcripts", () => {
     const destination = { ...opened, threadId: "thread-b", hasMore: false, activeLeafId: waiting.id };
     const slim = { ...destination, messages: undefined, activeLeafId: undefined };
     const pending = reducer(scrolled, { type: "botPatched", bot: slim });
-    expect(pending.bots[0]!.messages).toBe(scrolled.bots[0]!.messages);
-    expect(visibleMessages(pending.bots[0]!)).not.toHaveLength(0);
+    expect(visibleMessages(pending.bots[0]!)).toEqual([]);
 
     let state = reducer(pending, { type: "messageAdded", threadId: "thread-b", message: live });
     for (const type of frames) {
@@ -2256,6 +2368,185 @@ describe("paged transcripts", () => {
       expect.soft(pinnedQuestion(switched)).toBe(waiting);
       expect.soft(openQuestions(switched)).toEqual([waiting]);
     }
+  });
+
+  it.each(["bots", "groups"] as const)("keeps earlier pages above a refreshed tail for %s", list => {
+    const page = rows(271, 301);
+    const scrolled = scrollBack({ ...initialState, bots: [bot(page, true)], groups: [group(page, true)] });
+    const more = rows(282, 312);
+    const refreshed = reducer(scrolled, list === "bots"
+      ? { type: "taskSwitched", bot: bot(more, true) }
+      : { type: "groupPatched", group: group(more, true) });
+    const chat = refreshed[list][0]!;
+    expect(chat.messages.map(row => row.id)).toEqual(rows(200, 312).map(row => row.id));
+    expect(chat.pageHead).toBe("m271");
+    expect(pinnedQuestion(chat)).toBeNull();
+    expect(chat.hasMore).toBe(true);
+  });
+
+  it.each(["bot", "room"] as const)("keeps earlier %s rows without pinning stale cards after a missed replay", kind => {
+    const held = [{ ...question, id: "m101" }, ...rows(102, 301)];
+    const next = rows(102, 302);
+    const state = kind === "bot" ? hydrate(initialState, [bot(held, true)]) : hydrate(initialState, [], [group(held, true)]);
+    const fresh = reducer(state, {
+      type: "hydrate", keepThread: "thread-a", bots: kind === "bot" ? [bot(next, true)] : [],
+      groups: kind === "room" ? [group(next, true)] : [], sidebarOrder: { sectionOrder: [], itemOrder: {} },
+    });
+    const chat = fresh.bots[0] ?? fresh.groups[0]!;
+    expect(chat.messages[0]).toBe(held[0]);
+    expect(pinnedQuestion(chat)).toBeNull();
+  });
+
+  it("keeps the selected branch's question and workers as its rows move before the opening cursor", () => {
+    const branch = rows(1, 51).map((row, i) => ({ ...row, parentId: i ? `m${i}` : null }));
+    const launch: Message = { ...branch[1]!, role: "bot", kind: "launch", remoteWorker: true, text: "Launched W0 | Opus 5.5 | high\nSession: 00000000-1" };
+    const selected = [branch[0]!, launch, ...branch.slice(2, -1), { ...question, id: "m50", parentId: "m49" }];
+    const other = rows(51, 251).map((row, i) => ({ ...row, parentId: i ? `m${i + 50}` : "m1" }));
+    const page = { ...bot([other[0]!, ...selected, ...other.slice(1)], true), activeLeafId: "m50" };
+    const scrolled = reducer({ ...initialState, bots: [page] }, {
+      type: "olderMessages", threadId: page.threadId, before: "m51", messages: selected, hasMore: false,
+    });
+    for (const chat of [page, scrolled.bots[0]!]) {
+      expect.soft(pinnedQuestion(chat)?.id).toBe("m50");
+      expect.soft(paneWorkerRuns(visibleMessages(chat), chat)).toHaveLength(1);
+    }
+  });
+
+  it("keeps the physical cursor when a repeated page includes a branch from farther back", () => {
+    const page = { ...bot([row(101), ...rows(1, 51), ...rows(102, 301)], true), activeLeafId: "m50" };
+    const scrolled = reducer({ ...initialState, bots: [page] }, {
+      type: "olderMessages", threadId: page.threadId, before: "m101", messages: rows(1, 101), hasMore: false,
+    });
+    const refreshed = reducer(scrolled, { type: "taskSwitched", bot: page });
+    expect(ids(refreshed)).toEqual(ids(scrolled));
+    expect(refreshed.bots[0]!.hasMore).toBe(false);
+    expect(refreshed.bots[0]!.pageHead).toBe("m101");
+  });
+
+  it.each(["bot", "room"] as const)("keeps a question settled while the %s page opens", kind => {
+    const threadId = "other";
+    const room = group(rows(50, 60), false);
+    const start = bot(rows(50, 60), false);
+    const slim = kind === "room"
+      ? reducer({ ...initialState, groups: [room] }, { type: "groupPatched", group: { id: room.id, threadId } })
+      : reducer({ ...initialState, bots: [start] }, { type: "botPatched", bot: { ...start, threadId, messages: undefined } });
+    const answer = { ...question, card: { ...question.card!, dismissed: true } };
+    const pending = reducer(slim, { type: "messagePatched", threadId, message: answer });
+    const view = { threadId, messages: [question], hasMore: true };
+    const incoming: Action = kind === "room"
+      ? { type: "groupPatched", group: { id: room.id, ...view } }
+      : { type: "botPatched", bot: { ...start, ...view } };
+    const loaded = reducer(pending, incoming);
+    const again = reducer(loaded, kind === "room" ? incoming : { type: "taskSwitched", bot: { ...start, ...view } });
+    expect(pinnedQuestion(again.groups[0] ?? again.bots[0]!)).toBeNull();
+  });
+
+  it.each(["bot", "room"] as const)("uses a held %s edit only on its own visit", kind => {
+    const start = bot(rows(50, 60), false);
+    const room = group(start.messages, false);
+    let state = { ...initialState, bots: [start], groups: [room] };
+    const visit = (threadId: string, messages?: Message[]) => {
+      state = reducer(state, kind === "bot"
+        ? { type: "botPatched", bot: { ...start, threadId, messages } }
+        : { type: "groupPatched", group: { id: room.id, threadId, messages } });
+    };
+    const threadId = "other";
+    const dismissed = { ...question, card: { ...question.card!, dismissed: true } };
+    visit(threadId);
+    state = reducer(state, { type: "messagePatched", threadId, message: question });
+    visit(threadId, [question]);
+    state = reducer(state, { type: "messagePatched", threadId, message: dismissed });
+    const current = () => kind === "bot" ? state.bots[0]! : state.groups[0]!;
+    expect(pinnedQuestion(current())).toBeNull();
+    visit("home", start.messages);
+    visit(threadId);
+    visit(threadId, [dismissed]);
+    expect(pinnedQuestion(current())).toBeNull();
+  });
+
+  it.each(["bot", "room"] as const)("uses the server's rows inside a refreshed %s page", kind => {
+    const refresh = (held: Message[], messages: Message[], hasMore: boolean) => {
+      const next = kind === "room"
+        ? reducer({ ...initialState, groups: [group(held, false)] }, { type: "groupPatched", group: group(messages, hasMore) })
+        : reducer({ ...initialState, bots: [bot(held, false)] }, { type: "botPatched", bot: bot(messages, hasMore) });
+      return (next.groups[0] ?? next.bots[0]!).messages.map(message => message.id);
+    };
+    expect.soft(refresh([row(1)], [], false)).toEqual([]);
+    expect.soft(refresh(rows(1, 3), [row(2)], false)).toEqual(["m2"]);
+    expect.soft(refresh(rows(1, 4), rows(1, 3), false)).toEqual(["m1", "m2"]);
+    expect.soft(refresh(rows(1, 6), [row(2), row(4)], true)).toEqual(["m1", "m2", "m4", "m5"]);
+    expect.soft(refresh(rows(1, 4), [row(1), row(4)], false)).toEqual(["m1", "m4"]);
+  });
+
+  it.each(["bot", "room"] as const)("keeps a new %s reply when the empty switch response follows the stream", kind => {
+    const start = kind === "room"
+      ? { ...initialState, groups: [group([], false)] }
+      : { ...initialState, bots: [bot([], false)] };
+    const live = reducer(start, { type: "messageAdded", threadId: "thread-a", message: row(1) });
+    const arrived = reducer(live, kind === "room"
+      ? { type: "groupPatched", group: group([], false), taskResponse: true }
+      : { type: "taskSwitched", bot: bot([], false) });
+    expect((arrived.groups[0] ?? arrived.bots[0]!).messages).toEqual([row(1)]);
+  });
+
+  it("keeps a synced insert and a later removal when the room's switch response follows its stream", () => {
+    const old = group([row(1), { ...row(3), parentId: "m1" }], false);
+    const reply: Action = { type: "groupPatched", group: old, taskResponse: true };
+    const opened = reducer({ ...initialState, groups: [{ ...old, threadId: "other" }] }, { type: "groupPatched", group: old });
+    const threadId = old.threadId;
+    const added = reducer(opened, { type: "messageAdded", threadId, message: { ...row(2), parentId: "m1" }, imported: true });
+    const moved = reducer(added, { type: "messagePatched", threadId, message: { ...row(3), parentId: "m2" }, moved: true });
+    const live = reducer(moved, { type: "threadActive", threadId, activeLeafId: "m3" });
+    expect(live.groups[0]!.messages.map(message => message.id)).toEqual(["m1", "m2", "m3"]);
+    expect(reducer(live, reply)).toBe(live);
+    const removed = reducer(live, { type: "groupPatched", group: group([row(3)], false) });
+    expect(reducer(removed, reply).groups[0]!.messages).toEqual([row(3)]);
+  });
+
+  it("opens a task from the reply alone unless the task or group is gone", () => {
+    const tasks = ["thread-a", "other"].map((threadId, createdAt) => ({ threadId, title: threadId, createdAt }));
+    const old = { ...group([row(1)], false), tasks };
+    const current = { ...old, threadId: "other", messages: [] };
+    const reply: Action = { type: "groupPatched", group: old, taskResponse: true };
+    const opened = reducer({ ...initialState, groups: [current] }, reply);
+    expect(opened.groups[0]!.threadId).toBe(old.threadId);
+    expect(opened.groups[0]!.messages).toEqual(old.messages);
+    const removed = reducer(opened, { type: "groupPatched", group: { ...current, tasks: tasks.slice(1) } });
+    expect(reducer(removed, reply)).toBe(removed);
+    const gone = reducer(opened, { type: "groupDeleted", groupId: old.id });
+    expect(reducer(gone, reply)).toBe(gone);
+  });
+
+  it.each(["bot", "room"] as const)("keeps an imported parent above the opening %s page", kind => {
+    const threadId = "other";
+    const start = bot([row(0)], false);
+    const opened = kind === "room"
+      ? reducer({ ...initialState, groups: [group(start.messages, false)] }, { type: "groupPatched", group: { id: "g", threadId } })
+      : reducer({ ...initialState, bots: [start] }, { type: "botPatched", bot: { ...start, threadId, messages: undefined } });
+    const page = rows(2, 202).map(message => ({ ...message, parentId: `m${message.at - 1}` }));
+    for (const incoming of [[row(1)], [row(1), ...page]]) {
+      let state = opened;
+      for (const message of incoming) state = reducer(state, { type: "messageAdded", threadId, message, imported: true });
+      const frame = { threadId, messages: page, hasMore: true };
+      const next = reducer(state, kind === "room"
+        ? { type: "groupPatched", group: { id: "g", ...frame } }
+        : { type: "botPatched", bot: { ...start, ...frame } });
+      const chat = next.groups[0] ?? next.bots[0]!;
+      expect.soft(chat.messages.map(message => message.id)).toEqual(rows(1, 202).map(message => message.id));
+      expect.soft(chat.hasMore).toBe(true);
+    }
+  });
+
+  it.each([true, false])("keeps a room line between the switch and its two copies of the page (hasMore=%s)", hasMore => {
+    const room = group(rows(50, 60), true);
+    const threadId = "other";
+    const slim = { id: room.id, threadId };
+    const pending = reducer({ ...initialState, groups: [room] }, { type: "groupPatched", group: slim });
+    const live = reducer(pending, { type: "messageAdded", threadId, message: row(13) });
+    const frame: Action = { type: "groupPatched", group: { ...slim, messages: rows(10, 13), hasMore } };
+    const arrived = reducer(reducer(live, { ...frame, taskResponse: true }), frame);
+    expect(arrived.groups[0]!.messages.map(row => row.id)).toEqual(["m10", "m11", "m12", "m13"]);
+    expect(reducer(arrived, frame).groups[0]!.messages).toEqual(rows(10, hasMore ? 14 : 13));
   });
 
   it("keeps older questions unpinned after a same-thread task response", () => {
@@ -2349,6 +2640,22 @@ describe("task switch snapshot", () => {
     const next = reducer(state, { type: "taskSwitched", bot: echo("t1", [msg("b", 2)], "b"), generation: 1 });
     expect(next.bots[0]!.threadId).toBe("t0");
     expect(next.bots[0]!.messages.map((m) => m.id)).toEqual(["a"]);
+  });
+
+  it("does not reopen a wake after its task closed before the response landed", () => {
+    const home = echo("t0", [msg("a", 1)], "a");
+    const wake = echo("t1", [msg("b", 2)], "b");
+    let state = reducer({ ...initialState, bots: [home] }, { type: "switchTask", botId: "echo", threadId: "t1", wakeRunId: "wake", generation: 1 });
+    state = reducer(state, { type: "botPatched", bot: wake });
+    state = reducer(state, { type: "botPatched", bot: home });
+    expect(reducer(state, { type: "taskSwitched", bot: wake, generation: 1 })).toBe(state);
+  });
+
+  it("keeps the search hit in this task over a pending task switch", () => {
+    const home = echo("t0", [msg("a", 1)], "a");
+    let state = reducer({ ...initialState, bots: [home] }, { type: "switchTask", botId: "echo", threadId: "t1", generation: 1 });
+    state = reducer(state, { type: "select", id: "echo", searchLanding: { threadId: "t0", request: new AbortController() } });
+    expect(reducer(state, { type: "taskSwitched", bot: echo("t1", []), generation: 1 })).toBe(state);
   });
 
   const forked = () => [msg("r", 1), msg("a", 2, "r"), msg("b", 3, "r")];

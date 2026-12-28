@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { NATIVE_DIR } from "../config.ts";
 import { appendRotatingLog } from "../rotating-log.ts";
-import { endsContentStream, redactSecrets, redactSecretsInText, StreamSecretMasker } from "../redact.ts";
+import { endsContentStream, redactLog, redactLogText, StreamSecretMasker } from "../redact.ts";
 
 type NativeEntry = { dir: "in" | "out"; source: string; msg: unknown };
 type NativeStream = { masker: StreamSecretMasker; dir: NativeEntry["dir"]; source: string; path: string[] };
@@ -18,20 +18,20 @@ const TEXT_FIELDS = /^(text|delta|thinking|reasoning|reasoning_content|content|a
 function maskNative(threadId: string, entry: NativeEntry, value: unknown, safe: unknown, path: string[] = [], content = false): unknown {
   if (typeof value === "string") {
     // Name-based credential masks must not reappear later as context-free tails.
-    if ((path.length && !content) || safe !== redactSecretsInText(value)) return safe;
+    if ((path.length && !content) || safe !== redactLogText(value)) return safe;
     let streams = nativeMaskers.get(threadId);
     if (!streams) nativeMaskers.set(threadId, streams = new Map());
     const key = JSON.stringify([entry.dir, entry.source, path]);
     let stream = streams.get(key);
     if (!stream) {
-      stream = { masker: new StreamSecretMasker(), dir: entry.dir, source: entry.source, path };
+      stream = { masker: new StreamSecretMasker("log"), dir: entry.dir, source: entry.source, path };
       streams.set(key, stream);
     }
     return stream.masker.push(value);
   }
   if (!value || typeof value !== "object" || !safe || typeof safe !== "object") return safe;
   if (Array.isArray(value)) {
-    // SAFETY: redactSecrets preserves arrays until it replaces a subtree with a string.
+    // SAFETY: redactLog preserves arrays until it replaces a subtree with a string.
     const safeItems = safe as unknown[];
     return value.map((item, index) => maskNative(threadId, entry, item, safeItems[index], [...path, String(index)], content));
   }
@@ -61,7 +61,7 @@ export function finishNative(event: { threadId: string; type: string }) {
     if (!streams) return;
     for (const { masker, dir, source, path } of streams.values()) {
       const text = masker.flush();
-      if (text) writeNative(event.threadId, { dir, source, msg: { nativeTextTail: { path: redactSecrets(path), text } } });
+      if (text) writeNative(event.threadId, { dir, source, msg: { nativeTextTail: { path: redactLog(path), text } } });
     }
   } catch {
     /* never let logging break a run */
@@ -70,7 +70,7 @@ export function finishNative(event: { threadId: string; type: string }) {
 
 export function appendNative(threadId: string, entry: NativeEntry) {
   try {
-    const safe = redactSecrets(entry.msg);
+    const safe = redactLog(entry.msg);
     // Outbound protocol requests are complete messages, not provider deltas.
     const msg = entry.dir === "out" ? safe : maskNative(threadId, entry, entry.msg, safe);
     writeNative(threadId, { ...entry, msg });

@@ -33,13 +33,13 @@ function screenshot(metadata = false): Buffer {
     ...(metadata ? [chunk("tEXt", Buffer.from("Comment\0password=MetadataSecret123"))] : []), chunk("IDAT", data), chunk("IEND", Buffer.alloc(0))]);
 }
 
-async function fixture(bytes: Buffer, mime: TeamReport["images"][number]["mime"] = "image/png") {
+async function fixture(bytes: Buffer, mime: TeamReport["images"][number]["mime"] = "image/png", summary = "Broken sidebar") {
   const dir = await mkdtemp(join(tmpdir(), "report-relay-")); dirs.push(dir);
   const owner = reportOwnerHash("edward@example.test");
   const keys = generateKeyPairSync("ed25519");
   const auth = { idToken: "token", ticket: "ticket", pk: keys.publicKey.export({ type: "spki", format: "der" }).subarray(-32).toString("base64url"), sig: "A".repeat(86) };
   const report: TeamReport = { id: "a".repeat(32), owner, at: 1, bot: { id: "helper", name: "Helper" }, threadId: "thread", branchId: "request", selectedMessageId: "request", requestMessageId: "request",
-    summary: "Broken sidebar", diagnosis: "", originals: [], images: [{ messageId: "request", mime, base64: bytes.toString("base64"), sha256: createHash("sha256").update(bytes).digest("hex"), source: "stored-message", collectedAt: 1 }],
+    summary, diagnosis: "", originals: [], images: [{ messageId: "request", mime, base64: bytes.toString("base64"), sha256: createHash("sha256").update(bytes).digest("hex"), source: "stored-message", collectedAt: 1 }],
     diagnostics: "", incident: { engine: "unknown", model: "unknown", version: "unknown" }, current: { engine: "fixture", model: "fixture", version: "fixture" }, missing: [] };
   const envelope = { auth, report, signature: sign(null, reportPayload(owner, auth, report), keys.privateKey).toString("base64url") };
   const accounts = { register: async () => ({ ok: true as const, label: "abcdefghijklmnop", subHash: "subject", account: "unused" }) };
@@ -59,16 +59,23 @@ describe("report image validation", () => {
   it("R7 keeps JPEG pixels opaque across stuffing, restart markers and multiple scans", () => {
     const scan = Buffer.concat([Buffer.from("ffda0008010100003f00", "hex"), Buffer.from("password=PixelPattern123"), Buffer.from("ff00feffffd0ffd711", "hex")]);
     const metadata = Buffer.from("fffe000673616665", "hex");
-    const bytes = Buffer.concat([Buffer.from("ffd8", "hex"), scan, metadata, scan, metadata, Buffer.from("ffd9", "hex")]);
+    const bytes = Buffer.concat([Buffer.from("ffd8", "hex"), scan, metadata, scan, metadata, Buffer.from("ffd9", "hex"), Buffer.from("tail")]);
     const seen: string[] = [];
     expect(safeImageMetadata(bytes, "image/jpeg", (text) => { seen.push(text); return redactSecretsInText(text); })).toBe(true);
-    expect(seen).toEqual(["safe", "safe"]);
+    const header = scan.toString("latin1", 4, 10);
+    expect(seen).toEqual([header, "safe", header, "safe", "tail"]);
   });
   it("R5 accepts real PNG pixel data resembling credentials without scanning IDAT", async () => {
     const bytes = screenshot(); expect(bytes.toString("latin1")).toContain("password=PixelPattern123");
     const f = await fixture(bytes);
     expect((await f.store.submit(f.envelope, f.accounts, Date.now())).status).toBe(200);
     expect(Buffer.from((await f.store.claim())[0]!.report.images[0]!.base64, "base64")).toEqual(bytes);
+  });
+  it("keeps a report from an older sender without storing its phone code", async () => {
+    const code = "wkt_" + "r".repeat(43);
+    const f = await fixture(screenshot(), "image/png", "See " + code);
+    expect((await f.store.submit(f.envelope, f.accounts, Date.now())).status).toBe(200);
+    expect((await f.store.claim())[0]!.report.summary).toBe("See «redacted 47 chars»");
   });
   it("rejects secrets in PNG text metadata", async () => {
     const f = await fixture(screenshot(true));

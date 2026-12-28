@@ -77,6 +77,32 @@ describe("lagoon", () => {
     scene.dispose();
   });
 
+  it("keeps the shader moving by one frame across a clock wrap, even days later", () => {
+    let time = 0;
+    const context = new Proxy(gl, {
+      get: (target, key) => key === "getUniformLocation" ? (_: unknown, name: string) => name
+        : key === "uniform1f" ? (name: string, value: number) => { if (name === "uT") time = Math.fround(value); }
+        : Reflect.get(target, key),
+    });
+    Object.defineProperty(HTMLCanvasElement.prototype, "getContext", { configurable: true, value: () => context });
+    const scene = start();
+    scene.event({ name: "loop" });
+    const period = 200 * Math.PI;
+    for (const days of [0, 10, 100]) {
+      const step = (days * 86400 + 1) * 1000;
+      scene.frame(now += step, step);
+      expect(time).toBeLessThan(period);
+      const toEdge = (period - time - 0.008) * 1000;
+      scene.frame(now += toEdge, toEdge);
+      const before = time;
+      scene.frame(now += 16, 16);
+      expect(time).toBeCloseTo(0.008, 3);
+      expect(time + period - before).toBeCloseTo(0.016, 3);
+    }
+    expect(lagoon.pauseOnBlur).toBe(false);
+    scene.dispose();
+  });
+
   it("idles between frames of a busy turn once the send ripple is gone, and plays send and reply at full rate", () => {
     const scene = start();
     scene.event({ name: "send", at: layer });

@@ -2,7 +2,7 @@
 // the current request. Only the last tag should be answered on this turn.
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { join } from "node:path";
 
@@ -26,6 +26,10 @@ export function taggedReply(input: string | { text?: string }[], thread?: { sand
   const home = process.env.FAKE_TEAM_HOME;
   if (!dir && !home) return;
   const prompt = Array.isArray(input) ? input.map(part => part.text).join("\n") : input;
+  // say:<name> answers with what the hold folder's <name>.say holds by then
+  const said = process.env.FAKE_CLAUDE_HOLD_DIR && prompt.match(/\bsay:([\w-]+)/g)?.at(-1);
+  const words = said && join(process.env.FAKE_CLAUDE_HOLD_DIR!, `${said.slice(4)}.say`);
+  if (words && existsSync(words)) return readFileSync(words, "utf8");
   const tag = prompt.match(/ticket-\d+/g)?.at(-1);
   if (home && tag) {
     const argv = process.argv.slice(2);

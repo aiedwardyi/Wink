@@ -35,6 +35,18 @@ describe("team snag note", () => {
     ]);
   });
 
+  it("marks a real 16-letter name so it stays readable in the archive", () => {
+    const name = "homeworkcomputer";
+    const note = teamSnagNote([{ ...snag, pc: { ...snag.pc, name } }], "f");
+    expect(parsePaneNote(note).snag).toMatchObject({ pc: name, named: true });
+  });
+
+  it("keeps a relay code out of the summary, lines and tail headings", () => {
+    const missing = { ...snag, pc: { ...snag.pc, name: snag.pc.label } };
+    const note = teamSnagNote([missing, { ...missing, pc: { ...missing.pc, name: "" } }], "f");
+    expect(note).not.toContain(snag.pc.label);
+  });
+
   it("keeps the newest two tails and points at the file when long", () => {
     const many = Array.from({ length: 5 }, (_, i) => ({ ...snag, id: String(i).repeat(32), at: snag.at + i, tail: `tail ${i}\n${"x".repeat(2500)}` }));
     const note = teamSnagNote(many, "/home/e/.orbit/team-snags.jsonl", "Asia/Seoul");

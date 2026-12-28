@@ -1,19 +1,33 @@
 import { RotateCw } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { VISITOR_PICTURES, type VisitorFile, type VisitorState } from "../../shared/visitors";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { visitorSite, VISITOR_PICTURES, type VisitorFile, type VisitorState } from "../../shared/visitors";
 import { botPicture, initials } from "./face";
+import { PageLine, Pages } from "./pages";
 import type { Pictures, Room } from "./room";
 import type { Shown } from "./Viewer";
-import { locale, say } from "./words";
-
-/** The site's visit counter sorts by utm_source; the link itself sends no referrer. */
-export const WINK_SITE = `https://getwink.dev/?${locale === "ko" ? "lang=ko&" : ""}utm_source=guest-link`;
+import { say, WINK_SITE } from "./words";
 
 export const Mark = ({ size, className }: { size: number; className?: string }) =>
   <img className={className} src="/app-icon.svg?v=2" alt="Wink" width={size} height={size} draggable={false} />;
 
-export const WebLink = ({ href, children, className, label }: { href: string; children: ReactNode; className?: string; label?: string }) =>
-  <a className={className} href={href} target="_blank" rel="noopener noreferrer" aria-label={label} title={label}>{children}</a>;
+export function WebLink({ href, children, className, label }: { href: string; children: ReactNode; className?: string; label?: string }) {
+  const site = visitorSite(href);
+  const open = useContext(Pages);
+  const line = useContext(PageLine);
+  if (site) {
+    const { host, pathname } = new URL(site);
+    const show = () => open({ id: line + ":" + site, name: host + (pathname === "/" ? "" : pathname), site: { href: site, line } });
+    return <a role="button" tabIndex={0} onClick={show} onKeyDown={(event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      show();
+    }}>{children}</a>;
+  }
+  return <a className={className} href={href} target="_blank" rel="noopener noreferrer" aria-label={label} title={label}>{children}</a>;
+}
+
+/** The outline that turns around a box in use, as around the chat box in the app. */
+export const BoxGlow = () => <span className="box-glow" aria-hidden="true"><span /></span>;
 
 export function WinkCard() {
   return (
@@ -25,7 +39,7 @@ export function WinkCard() {
 }
 
 /** A picture behind the guest's key: its address once it is here, or what went wrong. */
-function usePicture(pictures: Pictures, path: string | undefined, wanted = true) {
+export function usePicture(pictures: Pictures, path: string | undefined, wanted = true) {
   const [found, setFound] = useState<{ path: string; url?: string } | null>(null);
   const [round, setRound] = useState(0);
   useEffect(() => {
@@ -42,12 +56,12 @@ function usePicture(pictures: Pictures, path: string | undefined, wanted = true)
 export function useBlobUrl(blob: Blob | undefined): string | undefined {
   const [url, setUrl] = useState<string>();
   useEffect(() => {
-    if (!blob) return;
+    if (!blob) return setUrl(undefined);
     const made = URL.createObjectURL(blob);
     setUrl(made);
     return () => URL.revokeObjectURL(made);
   }, [blob]);
-  return url;
+  return blob ? url : undefined;
 }
 
 export type Speaker = { kind: "bot" | "person"; id: string; name: string };

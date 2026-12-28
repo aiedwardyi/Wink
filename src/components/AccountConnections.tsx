@@ -187,7 +187,7 @@ function ConnectionAccount({ account, label, named, emailName, revision, busy, d
     <div data-connection-account={account.instanceId} data-account-row={account.instanceId} tabIndex={-1} {...(reorder && reorderable(t("usage.desk.reorder", { name: name?.name ?? account.displayName })))} className={ACCOUNT_ROW}>
       {/* A signed-out row keeps a signed-in row's shape: its status where the address goes, Sign In beside Remove (desktop) or the menu (phone). */}
       {signInRow ? <SignInRow instance={account} name={ready ? label : undefined} onUpdated={() => void reload()} head={name ? (signIn, status) => head(<>{!phone && clearable && remove}{signIn}{phone && (canName || removable) && more}</>, ready ? label : status) : undefined} />
-        : head(control, !checking && label)}
+        : head(control, !checking && (named?.signIn === "free" && !draining ? <>{label} · {t("usage.chat.freePlan")}</> : label))}
       {named?.codexPromo && <p className="pb-2 text-[12px] text-ink-secondary">{t("usage.desk.codexPromo")}</p>}
       <Fold open={menu} id={`${id}-actions`} onOpened={() => revealOnOpen(actions.current)}>
         <div ref={actions} className="flex min-w-0 flex-wrap justify-end gap-2 pt-2"

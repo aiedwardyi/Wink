@@ -6,10 +6,10 @@ import { sendPicture, uploadedFile } from "./chip-upload";
 import { chipFiles } from "./drafts";
 import { boxFiles, composeMessage, type Attachment, type UploadAttachment } from "./composer-attachments";
 import { roomFile } from "./room-drafts";
+import { waitingForLink } from "./upload-link";
 import { dropWaitingPicture, keepWaitingPicture, waitingPicture } from "./tray-media";
 
 const files = new Map<string, File>();
-const uploading = new Set<string>();
 let opened: Promise<IDBDatabase> | undefined;
 
 const isUpload = (chip: Attachment): chip is UploadAttachment => chip.kind === "upload";
@@ -40,7 +40,10 @@ async function disk<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) =>
   opened ??= (() => {
     const request = indexedDB.open("wink-waiting-files", 1);
     request.onupgradeneeded = () => request.result.createObjectStore("files");
-    return ended(request);
+    return ended(request).catch((error) => {
+      opened = undefined;
+      throw error;
+    });
   })();
   return ended(run((await opened).transaction("files", mode).objectStore("files")));
 }
@@ -55,9 +58,12 @@ function hold(chip: UploadAttachment, file: File) {
 /** Takes the files over from the composer's uploads. Without room on disk they last as long as the page. */
 export async function keepWaitingFiles(chips: readonly Attachment[]): Promise<void> {
   const taken = chips.filter(isUpload).flatMap((chip) => {
-    const file = uploadJobs().get(chip.id)?.file ?? roomFile(chip.id);
+    const job = uploadJobs().get(chip.id);
+    const file = job?.file ?? roomFile(chip.id);
     if (!(file instanceof File)) return [];
     hold(chip, file);
+    // A held line takes over a paused upload. A request already reaching the PC keeps its answer.
+    if (job?.send && waitingForLink(job.controller.signal)) dropUpload(chip.id);
     return [{ id: chip.id, file }];
   });
   await Promise.all(taken.map(({ id, file }) => disk("readwrite", (store) => store.put(file, id)))).catch(() => {});
@@ -113,21 +119,14 @@ export function waitingText(text: string, chips: readonly Attachment[]): string 
   }));
 }
 
-/** Stops whole-file uploads on a cut link; each goes again from the start. */
-export function cutWaitingUploads(): void {
-  for (const id of uploading) if (uploadJobs().get(id)?.send) dropUpload(id);
-}
-
 async function upload(chip: UploadAttachment): Promise<{ chip: Attachment; failed?: "unreachable" | "refused" }> {
   const before = uploadJobs().get(chip.id);
-  // a whole-file send from before the link dropped may never answer
-  if (!before || before.phase === "failed" || (before.send && before.phase !== "done")) {
+  if (!before || before.phase === "failed") {
     const file = files.get(chip.id);
     if (!file) return { chip, failed: "refused" };
     if (before) dropUpload(chip.id);
     queueUpload(chip.id, file, chip.uploadId, undefined, chip.shrink, sendPicture(file, chip));
   }
-  uploading.add(chip.id);
   const job = await new Promise<ReturnType<ReturnType<typeof uploadJobs>["get"]>>((resolve) => {
     const look = () => {
       const now = uploadJobs().get(chip.id);
@@ -138,7 +137,6 @@ async function upload(chip: UploadAttachment): Promise<{ chip: Attachment; faile
     const stop = onUploadJobs(look);
     look();
   });
-  uploading.delete(chip.id);
   if (job?.phase === "done" && job.result) {
     forgetUpload(chip.id);
     return { chip: uploadedFile(chip.id, job.result, job.uploadId, chip.picture) };

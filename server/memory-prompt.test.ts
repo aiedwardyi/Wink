@@ -80,19 +80,20 @@ describe("memory notes prompt", () => {
     [{ features: { memoryNotes: true } }, { memoryNotes: false }, false],
   ] as const)("uses the effective bot setting in solo and room dispatch: %j %j", (cfg, setting, enabled) => {
     seed("populated");
-    const context = { cfg, bot: { id: botId, ...setting }, privateWorkspace: true, workspace: true, lane: false, beside: false, parallel: false, ownerTurn: true, heldSystem: undefined, notesShare: undefined, memoryNotesEnabled, memorySystemPrompt, tracePart: (_kind: string, text: string) => text };
+    const context = { cfg, bot: { id: botId, ...setting }, privateWorkspace: true, workspace: true, webhook: false, taskOnly: false, ownTools: false, lane: false, beside: false, parallel: false, ownerTurn: true, heldSystem: undefined, notesShare: undefined, memoryNotesEnabled, memorySystemPrompt, tracePart: (_kind: string, text: string) => text };
     expect(runInNewContext(solo, context)).toBe(memorySystemPrompt(botId, false, enabled));
     expect(runInNewContext(room, context)).toBe(`\n${memorySystemPrompt(botId, false, enabled, false).trim()}`);
   });
 
   it("omits memory repair instructions while notes are OFF", () => {
-    const line = source.split("\n").find((line) => line.includes("const memoryNotice = privateWorkspace"))!;
+    const line = source.split("\n").find((line) => line.includes("const memoryNotice = "))!;
     const take = vi.fn(() => "Edit MEMORY.md to repair its pointer lines.");
-    for (const enabled of [false, true]) {
+    for (const enabled of [false, true]) for (const noticeMarks of [undefined, []]) {
       take.mockClear();
-      const notice = runInNewContext(`${line}\nmemoryNotice`, { privateWorkspace: true, memoryHealthCheck: { take }, bot: { id: botId, memoryNotes: enabled }, cfg: {}, threadId: "t1", resume: false, memoryNotesEnabled });
+      const notice = runInNewContext(`${line}\nmemoryNotice`, { privateHelper: false, privateWorkspace: true, memoryHealthCheck: { take }, bot: { id: botId, memoryNotes: enabled }, cfg: {}, threadId: "t1", resume: false, memoryNotesEnabled, noticeMarks });
       expect(notice).toBe(enabled ? "Edit MEMORY.md to repair its pointer lines." : "");
       expect(take).toHaveBeenCalledTimes(enabled ? 1 : 0);
+      if (enabled) expect(take).toHaveBeenCalledWith(botId, "t1", undefined, noticeMarks);
     }
   });
 });

@@ -12,6 +12,7 @@ import { createWarmPool } from "./drivers/warm-pool.ts";
 import { cliLauncher, findCliCandidates, refreshPathCache, resetCliPath, resetPathCacheForTests } from "./env-path.ts";
 import type { ProviderSnapshot } from "./contracts.ts";
 import { ProviderRegistry } from "./harness/registry.ts";
+import { PlanModels } from "./plan-models.ts";
 import * as procs from "./procs.ts";
 import { cliVersion, resolveCli } from "./procs.ts";
 import { providerVersion } from "../shared/provider-update.ts";
@@ -676,7 +677,8 @@ it("does not block app startup on launcher recovery and only holds launches of t
   let registry!: ProviderRegistry;
   // SAFETY: the VM snippet runs server/index.ts's boot slice and returns its ProviderRegistry.
   const boot = (runInNewContext(`(async () => { ${ts.transpile(slice, { target: ts.ScriptTarget.ES2022 })}\n return registry; })()`, {
-    providerUpdates, keptLaunchers, DATA_DIR: d.data, ProviderRegistry, settleSizeRefusals,
+    providerUpdates, keptLaunchers, DATA_DIR: d.data, ProviderRegistry, settleSizeRefusals, PlanModels,
+    limitWaits: { deps: { rotation: { login: () => undefined } } },
     BUILT_IN_DRIVERS: [
       fakeDriver("codex", { catalog: codexCatalog, generate: codexGenerate, snapshot: codexSnapshot }),
       fakeDriver("claudeAgent", { generate: claudeGenerate, snapshot: claudeSnapshot }),

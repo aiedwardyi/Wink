@@ -6,7 +6,27 @@
 // failure to read. These helpers exist so the fix lives in one place
 // instead of being re-derived (or forgotten) per suite.
 import type { ChildProcess } from "node:child_process";
+import { channel } from "node:diagnostics_channel";
 import { mkdtempSync, rmSync } from "node:fs";
+
+export function watchFixtureChildren() {
+  const children = new Set<Promise<void>>();
+  const starts = channel("child_process");
+  const watch = (message: unknown) => {
+    const { process: child } = message as { process: ChildProcess };
+    const closed = new Promise<void>((resolve) => child.once("close", () => {
+      children.delete(closed);
+      resolve();
+    }));
+    children.add(closed);
+  };
+  starts.subscribe(watch);
+  return async () => {
+    // A driver can start a helper to stop its CLI while another child is closing.
+    while (children.size) await Promise.all(children);
+    starts.unsubscribe(watch);
+  };
+}
 
 export function createTempDirs() {
   const dirs: string[] = [];

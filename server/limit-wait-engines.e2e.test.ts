@@ -135,12 +135,6 @@ it("continues a chat waiting on a replaced Codex model once after the update", a
   expect(h.turns()).toHaveLength(2);
 }, 120_000);
 
-it("still corrects a Codex question when Astra falls back on Codex", async () => {
-  const h = await chat("codex", { astra: true });
-  await until(async () => expect((await h.rows()).some(row => row.text === "done from fake codex")).toBe(true));
-  expect((await h.rows()).find(row => row.role === "user")?.turnModel).toMatchObject({ instanceId: "deskCodex", model: "gpt-6.2-astra" });
-}, 60_000);
-
 it("keeps the original Sonnet label when Astra starts and after reload", async () => {
   const h = await chat("claude", { pinned: true, astra: true });
   await until(async () => expect(await h.wait()).toBe("finished"));

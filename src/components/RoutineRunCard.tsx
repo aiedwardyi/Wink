@@ -45,6 +45,7 @@ export function hasRoutineExecutionTask(
 
 // cards made before 1.0.184 carry no run times, so fall back to the card's own
 function failedReason(run: RoutineRunCardData, t: Translate, locale: LocaleId): string {
+  if (run.usageLimit?.planModel) return t("chat.planModel");
   if (run.usageLimit || run.error === "usage_limit") return planLine(t, locale, run.usageLimit?.driverKind, run.usageLimit?.resetsAt, Date.now()).text;
   return chatErrorText(run.error ?? run.summary ?? "", t("errors.bot"), t)?.text ?? t("errors.request");
 }
@@ -60,7 +61,7 @@ function footer(run: RoutineRunCardData, at: number, ringing: boolean, t: Transl
     case "failed":
       return {
         icon: <CircleAlert size={14} className={cn(className, "text-warning")} />,
-        text: t("routine.card.failed", { reason: failedReason(run, t, locale) }),
+        text: run.safetyRefusal ? t("chatNotice.safetyLine", { engine: run.safetyRefusal }) : t("routine.card.failed", { reason: failedReason(run, t, locale) }),
       };
     case "missed":
       return { icon: <CircleAlert size={14} className={cn(className, "text-danger")} />, text: t("routine.card.missed", { time: scheduled }) };
@@ -135,12 +136,12 @@ export function RoutineRunCard({
         <span className="min-w-0 truncate">{run.routineName}</span>
         {time && <span className="ml-auto shrink-0 text-[12.5px] font-medium text-ink-secondary">{time}</span>}
       </div>
-      {run.status === "failed" && <ErrorDetails raw={chatErrorText(run.error ?? run.summary ?? "", t("errors.bot"), t)?.raw} />}
+      {run.status === "failed" && <ErrorDetails raw={run.safetyRefusal ? run.error : chatErrorText(run.error ?? run.summary ?? "", t("errors.bot"), t)?.raw} />}
       {instruction && <div className="mt-1 truncate text-[14px] leading-relaxed text-ink">{instruction}</div>}
       {result && <p className="mt-1 line-clamp-2 text-[13px] leading-relaxed text-ink-secondary">{result}</p>}
       <div className="mt-3 flex min-w-0 items-center gap-1.5 text-[13px] text-ink-secondary">
         {foot.icon}
-        <span aria-live="polite" className="min-w-0 truncate">{foot.text}</span>
+        <span aria-live="polite" className={run.safetyRefusal ? "min-w-0" : "min-w-0 truncate"}>{foot.text}</span>
         {onOpen && run.executionThreadId && (
           <button
             type="button"

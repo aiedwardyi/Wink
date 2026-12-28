@@ -55,6 +55,8 @@ const LOCK_ACQUIRE_TIMEOUT_MS = 5_000;
 const STATUS_CACHE_TTL_MS = 10_000;
 const statusCache = new Map<string, { status: VpsComputerStatus; expiresAt: number }>();
 const viewerConnections = new Map<string, { privateIp: string; password: string }>();
+type DesktopJoin = { joinUrl: string; state: "running" };
+const desktopJoins = new Map<string, Promise<DesktopJoin>>();
 const desktopTunnels = new Map<
   string,
   { child: ReturnType<typeof spawn>; joinUrl: string; expiry: ReturnType<typeof setTimeout> }
@@ -847,7 +849,7 @@ export async function vpsComputerJoin(
   cfg: AppConfig,
   botId: string,
   runner: VpsCommandRunner = defaultRunner,
-): Promise<{ joinUrl: string; state: "running" }> {
+): Promise<DesktopJoin> {
   const alias = vpsSshAlias(cfg);
   if (!alias) throw Object.assign(new Error("VPS is not configured"), { status: 409 });
 
@@ -855,8 +857,20 @@ export async function vpsComputerJoin(
   if (existing && existing.child.exitCode === null && !existing.child.killed) {
     return { joinUrl: existing.joinUrl, state: "running" };
   }
+  const pending = desktopJoins.get(botId);
+  if (pending) return pending.catch(() => vpsComputerJoin(cfg, botId, runner));
   stopDesktopTunnel(botId);
 
+  const join = startDesktopTunnel(cfg, botId, runner, alias);
+  desktopJoins.set(botId, join);
+  try {
+    return await join;
+  } finally {
+    desktopJoins.delete(botId);
+  }
+}
+
+async function startDesktopTunnel(cfg: AppConfig, botId: string, runner: VpsCommandRunner, alias: string): Promise<DesktopJoin> {
   // Always re-inspect here. A cached IP or password from before a container
   // replacement is exactly the sort of secret-bearing stale state a viewer
   // endpoint must not reuse.

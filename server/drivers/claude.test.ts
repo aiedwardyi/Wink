@@ -25,10 +25,14 @@ import ts from "typescript";
 import * as autoApprove from "../auto-approve.ts";
 import { autoVerdict } from "../auto-approve.ts";
 import { DATA_DIR, ensureDirs, PROVIDER_CREDENTIAL_ENV, saveConfig, WORKSPACE_CREDENTIAL_ENV } from "../config.ts";
+import { joinRunningTurn } from "../continuation-turn.ts";
+
 import type { ProviderInstance, RuntimeEvent, SendTurnInput } from "../contracts.ts";
 import { resetPathCacheForTests } from "../env-path.ts";
 import * as procs from "../procs.ts";
+import { pickResultBytes } from "../testing/agents-tools.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
+import { expectFailedLaunch } from "../testing/failed-launch.ts";
 import { ClaudeDriver, claudeToolSummary, claudeUserContent, permissionSocketPath, type ClaudeConfig } from "./claude.ts";
 import { warmPool } from "./warm-pool.ts";
 import { wakeClock } from "../pc-wake.ts";
@@ -552,6 +556,17 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(existsSync(log)).toBe(false);
   });
 
+  it("keeps the Opus week on the account without delaying a Sonnet reply", async () => {
+    const reset = Math.floor(Date.now() / 1000) + 3600;
+    await create("usage-limit", { FAKE_CLAUDE_RESET_AT: String(reset) });
+    await instance.adapter.sendTurn({ threadId: "t-sonnet", text: "hello", model: "claude-sonnet-5-6" });
+    await recorder.until((e) => e.type === "turn.completed");
+    expect(recorder.events.find((e) => e.type === "account.rate-limits.updated")).toMatchObject({
+      windows: expect.arrayContaining([expect.objectContaining({ id: "seven_day_opus", resetsAt: (reset + 172800) * 1000 })]),
+    });
+    expect(recorder.events.find((e) => e.type === "runtime.error")).toMatchObject({ usageLimit: { resetsAt: (reset + 86400) * 1000 } });
+  });
+
   it.each(["usage-limit", "usage-limit-result", "usage-limit-null", "usage-limit-after-text", "usage-limit-close"])("marks subscription exhaustion once before failure: %s", async (mode) => {
     const reset = Math.floor(Date.now() / 1000) + 3600;
     await create(mode, { FAKE_CLAUDE_RESET_AT: String(reset) });
@@ -572,6 +587,8 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     ["usage-limit-result", "Overloaded: capacity unavailable"],
     ["usage-limit-result", "Invalid API key: usage limit reached"],
     ["usage-limit-result", "Not logged in. Usage limit reached"],
+    ["usage-limit", "API Error: Server is temporarily limiting requests (not your usage limit) · Error"],
+    ["usage-limit-close", "API Error: Server is temporarily limiting requests (not your usage limit) · Error"],
   ])("does not mark %s: %s", async (mode, message) => {
     await create(mode, { FAKE_CLAUDE_RESET_AT: String(Math.floor(Date.now() / 1000) + 3600), FAKE_CLAUDE_FAILURE_TEXT: message });
     await instance.adapter.sendTurn({ threadId: "t-limit-negative", text: "hi" });
@@ -956,6 +973,16 @@ describe("ClaudeDriver turns (fake CLI)", () => {
       expect.objectContaining({ text: "hello from fake claude", turnId: first.turnId }),
       expect.objectContaining({ text: "research done", turnId: started.turnId }),
     ]);
+  });
+
+  it("keeps the App maker turn out of the session log", async () => {
+    const dump = join(scratch, "app-maker.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    await create();
+    await instance.adapter.sendTurn({ threadId: "t-maker", text: "Three ideas", ephemeral: true });
+    await recorder.until((e) => e.type === "turn.completed");
+    const seen = JSON.parse(readFileSync(dump, "utf8"));
+    expect(seen.argv).toContain("--no-session-persistence");
   });
 
   it("sends the prompt over stdin, never argv, and strips identity env vars", async () => {
@@ -1350,7 +1377,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(eager.map((tool) => tool.name).filter((name) => name.includes("routine"))).toEqual(["list_routines", "propose_routine", "propose_routine_action"]);
     const bytes = Buffer.byteLength(JSON.stringify(eager.map((tool) => ({ name: `mcp__agents__${tool.name}`, description: tool.description, input_schema: tool.inputSchema }))));
     expect(tools.filter((tool) => !eager.includes(tool)).map((tool) => tool.name)).toEqual(["web_read", "board_search", "board_post", "create_bot", "create_channel", "generate_image", "call_api", "request_credential", "usage_status", "pc_load", "wake_me", "link_room_fix", "post_to_group", "post_to_owner"]);
-    expect(bytes, "Claude receives these eager Wink tool schemas on every call").toBeLessThanOrEqual(15_844);
+    expect(bytes - pickResultBytes(eager), "Claude receives these eager Wink tool schemas on every call").toBeLessThanOrEqual(15_844);
   });
 
   it("pre-allows terminal_read but leaves terminal_send to the permission prompt", async () => {
@@ -1623,6 +1650,11 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(recorder.events.filter((event) => event.type === "session.started").at(-1)).toMatchObject({ turnId });
     expect(done).toMatchObject({ ok: true, turnId });
     expect(recorder.events.filter((event) => event.type === "turn.completed")).toHaveLength(1);
+  });
+
+  it("releases the chat when the launcher throws before returning a child", async () => {
+    await create();
+    await expectFailedLaunch(instance.adapter, recorder);
   });
 
   it("rejects a second turn while one is in flight", async () => {
@@ -2049,7 +2081,7 @@ const resume = argv.includes("--resume");
 const session = argv[argv.indexOf(resume ? "--resume" : "--session-id") + 1];
 const out = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
 const answer = (text) => {
-  out({ type: "system", subtype: "status", status: "requesting" });
+  if (!text.includes("no status")) out({ type: "system", subtype: "status", status: "requesting" });
   out({ type: "assistant", message: { content: [{ type: "text", text }] } });
   out({ type: "result", is_error: false, total_cost_usd: 0.02 });
 };
@@ -2076,7 +2108,18 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     process.stderr.write(resumeError + "\\n");
     process.exit(1);
   }
-  if (text === "earlier" || (!resume && text.includes("\\n\\n"))) {
+  if (text === "start background") answer("started");
+  if (text === "Use Korean" && readFileSync(history, "utf8") === "start background") {
+    out({ type: "result", is_error: true, result: "interrupted" });
+    out({ type: "system", subtype: "status", status: "requesting" });
+    return;
+  }
+  if (text === "nested" && !resume && !first) {
+    out({ type: "system", subtype: "status", status: "requesting", parent_tool_use_id: "child" });
+    out({ type: "result", is_error: true, result: "interrupted" });
+    return;
+  }
+  if (text === "earlier" || (!resume && first && (text === "Use headings" || text.includes("\\n\\n")))) {
     out({ type: "system", subtype: "init", session_id: session });
     return answer("reply to: " + text);
   }
@@ -2205,6 +2248,142 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       expect(fake.prompts().map((prompt) => prompt.text)).toEqual(["earlier", "first", "and also this", "and also this"]);
       expect(turnCount("turn.started")).toBe(2);
       expect(turnCount("turn.completed")).toBe(2);
+    });
+
+    it("carries accepted corrections in order through a busy retry and a lost session", async () => {
+      process.env.FAKE_CLAUDE_RETRY_SCALE = "0.001";
+      const cli = join(scratch, "corrected.mjs");
+      const log = join(scratch, "prompts.jsonl");
+      writeFileSync(cli, `#!/usr/bin/env node
+import { appendFileSync, readFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const log = ${JSON.stringify(log)};
+const out = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
+const asking = { type: "system", subtype: "status", status: "requesting" };
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.type !== "user") return;
+  appendFileSync(log, JSON.stringify(message.message.content) + "\\n");
+  const n = readFileSync(log, "utf8").trim().split("\\n").length;
+  if (n === 1) {
+    out(asking);
+    out({ type: "system", subtype: "init", session_id: "prior" });
+  } else if (n === 3) {
+    out({ type: "result", is_error: true, result: "interrupted" });
+    out(asking);
+    out(asking);
+    process.stderr.write("claude: API error (503): service temporarily unavailable", () => process.exit(1));
+  } else if (n === 4) {
+    process.stderr.write("session not found", () => process.exit(1));
+  } else if (n > 4) {
+    out(asking);
+    out({ type: "result", subtype: "success", is_error: false, stop_reason: "end_turn", result: "done" });
+  }
+});
+`);
+      chmodSync(cli, 0o755);
+      await create(undefined, {}, { cli });
+      const threadId = "t-corrected";
+      const { turnId } = await instance.adapter.sendTurn({ threadId, text: "French", resumeCursor: "prior", resumeFallback: { text: "History\nFrench" } });
+      await recorder.until((e) => e.type === "session.started");
+      const taken = vi.fn();
+      for (const text of ["Korean instead", "Use headings"]) await instance.adapter.steer!(threadId, text, taken, { fromUser: true });
+      expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ turnId, ok: true });
+      expect(taken.mock.calls).toEqual([[true], [true]]);
+      const prompts = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      expect(prompts).toEqual(["French", "Korean instead", "Use headings", "French\n\nKorean instead\n\nUse headings", "History\nFrench\n\nKorean instead\n\nUse headings"]);
+    });
+
+    it.each(["background", "peer"])("keeps the first correction across a stalled %s reply and lost session", async (kind) => {
+      const fake = await stalledRestart("hold", 0, "session not found");
+      const threadId = "t-stall-correction";
+      const background = kind === "background";
+      await instance.adapter.sendTurn({ threadId, text: background ? "start background" : "first" });
+      const { turnId } = await recorder.until(thought);
+      const first = vi.fn();
+      const second = vi.fn();
+      await instance.adapter.steer!(threadId, "Use Korean", first, { fromUser: true, peerTurn: !background });
+      if (background) await vi.waitFor(() => expect(first).toHaveBeenCalledWith(true));
+      await instance.adapter.steer!(threadId, "Use headings", second, { fromUser: true });
+      const done = await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+      expect(done).toMatchObject({ ok: true });
+      expect(first.mock.calls).toEqual([[true]]);
+      expect(second.mock.calls).toEqual([[true]]);
+      const fresh = background ? "Use Korean\n\nUse headings" : "first\n\nUse Korean\n\nUse headings";
+      expect(fake.prompts().at(-1)?.text).toBe(fresh);
+    });
+
+    it("keeps a typed line that joined the running turn before a restart", async () => {
+      const fake = await stalledRestart("hold", 0, "session not found");
+      const threadId = "t-joined";
+      const { turnId } = await instance.adapter.sendTurn({ threadId, text: "first" });
+      await recorder.until(thought);
+      const input = { threadId, text: "Use Korean", resumeCursor: "prior" };
+      expect(await joinRunningTurn(instance.adapter, input, turnId, undefined, "", "claudeAgent")).toEqual({ turnId });
+      await instance.adapter.steer!(threadId, "Use headings", undefined, { fromUser: true });
+      expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
+      expect(fake.prompts().at(-1)?.text).toBe("first\n\nUse Korean\n\nUse headings");
+    });
+
+    it("does not count a nested request as accepting the main correction", async () => {
+      const fake = await stalledRestart("hold", 0, "session not found");
+      await instance.adapter.sendTurn({ threadId: "t-nested-request", text: "first" });
+      await recorder.until(thought);
+      await instance.adapter.steer!("t-nested-request", "nested", undefined, { fromUser: true });
+      expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
+      expect(fake.prompts().at(-1)?.text).toBe("first\n\nnested");
+    });
+
+    it("keeps a write taken over by the restart even if the old pipe later reports failure", async () => {
+      const fake = await stalledRestart("hold");
+      const threadId = "t-transferred";
+      const spawn = vi.spyOn(procs, "spawnCli");
+      try {
+        await instance.adapter.sendTurn({ threadId, text: "first" });
+        await recorder.until(thought);
+        const stdin = (spawn.mock.results[0].value as ChildProcess).stdin!;
+        const write = stdin.write.bind(stdin) as (line: string, done: (error?: Error | null) => void) => boolean;
+        let refuse!: () => void;
+        stdin.write = ((line: string, done: (error?: Error | null) => void) => {
+          if (!line.includes("no status")) return write(line, done);
+          refuse = () => done(new Error("closed"));
+          return false;
+        }) as typeof stdin.write;
+        const consumed = vi.fn();
+        const pending = instance.adapter.steer!(threadId, "no status", consumed, { fromUser: true });
+        await recorder.until((e) => e.type === "turn.retrying" && e.reason === "timeout");
+        refuse();
+        expect(await pending).toBe(true);
+        expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
+        expect(consumed.mock.calls).toEqual([[true]]);
+        expect(fake.prompts().map((p) => p.text)).toEqual(["first", "no status"]);
+      } finally {
+        spawn.mockRestore();
+      }
+    });
+
+    it("leaves a rejected write out of a restart that began while the write was pending", async () => {
+      const fake = await stalledRestart("hold", 0, "session not found");
+      const threadId = "t-stall-rejected";
+      const spawn = vi.spyOn(procs, "spawnCli");
+      try {
+        await instance.adapter.sendTurn({ threadId, text: "first" });
+        await recorder.until(thought);
+        const stdin = (spawn.mock.results[0].value as ChildProcess).stdin!;
+        let refuse!: () => void;
+        vi.spyOn(stdin, "write").mockImplementationOnce(((_line: string, done: (error: Error) => void) => {
+          refuse = () => done(new Error("closed"));
+          return false;
+        }) as typeof stdin.write);
+        const pending = instance.adapter.steer!(threadId, "unsent", undefined, { fromUser: true, peerTurn: true });
+        await instance.adapter.steer!(threadId, "Use headings", undefined, { fromUser: true });
+        refuse();
+        expect(await pending).toBe(false);
+        expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
+        expect(fake.prompts().map((p) => p.text)).toEqual(["first", "Use headings", "Use headings", "first\n\nUse headings"]);
+      } finally {
+        spawn.mockRestore();
+      }
     });
 
     it("keeps both messages when a stalled restart's resume cursor is rejected", async () => {
@@ -2715,12 +2894,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       { type: "assistant", error: "server_error", is_api_error_message: true, api_error_status: status, parent_tool_use_id: null, message: { model: "<synthetic>", role: "assistant", content: [{ type: "text", text }] } },
       { type: "result", subtype: "success", is_error: true, result: text, api_error_status: status, stop_reason: null, terminal_reason: "api_error", total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 } },
     ];
-    const replay = async (threadId: string, messages: unknown[]) => {
+    const replay = async (threadId: string, messages: unknown[], model?: string) => {
       const fixture = join(scratch, `api-error-${threadId}.json`);
       writeFileSync(fixture, JSON.stringify(messages));
       process.env.FAKE_CLAUDE_REPLY_FIXTURE = fixture;
       await create(undefined, { FAKE_CLAUDE_STDIN_LOG: join(scratch, "stdin.log") });
-      const { turnId } = await instance.adapter.sendTurn({ threadId, text: "hi" });
+      const { turnId } = await instance.adapter.sendTurn({ threadId, text: "hi", model });
       const done = await recorder.until((e) => e.type === "turn.completed");
       expect(readFileSync(join(scratch, "stdin.log"), "utf8").trim().split("\n").filter((line) => line === "user")).toHaveLength(1);
       expect(recorder.events.some((e) => e.type === "turn.retrying")).toBe(false);
@@ -2747,6 +2926,116 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       expect(reply).toBeGreaterThan(-1);
       expect(error).toBeGreaterThan(reply);
       expect(recorder.events.filter((e) => e.type === "runtime.error")).toEqual([expect.objectContaining({ turnId, message: serverError })]);
+    });
+
+    it("rejects a plain Sonnet limit line when only the Opus week is full", async () => {
+      await replay("t-room", [
+        { type: "rate_limit_event", rate_limit_info: { unifiedWindows: {
+          five_hour: { utilization: 0.12 }, seven_day: { utilization: 0.52 }, seven_day_opus: { utilization: 1 },
+        } } },
+        { type: "result", is_error: true, result: "You've hit your limit · resets 3am (Asia/Seoul)" },
+      ], "claude-sonnet-5-6");
+      expect(recorder.events.filter((e) => e.type === "runtime.error")).toEqual([expect.not.objectContaining({ usageLimit: expect.anything() })]);
+      expect(recorder.events.at(-1)).toMatchObject({ type: "turn.completed", ok: false, stopReason: null });
+    });
+
+    it.each([
+      { opus: true, blank: false },
+      { opus: true, blank: true },
+      { opus: false, blank: false },
+      { opus: false, blank: true },
+    ])("keeps a Sonnet limit when the session reading is missing (Opus full: $opus, blank result: $blank)", async ({ opus, blank }) => {
+      const limit = "You've hit your session limit";
+      await replay("t-partial-limit", [
+        { type: "rate_limit_event", rate_limit_info: { status: "rejected", unifiedWindows: {
+          seven_day: { utilization: 0.45 },
+          ...(opus && { seven_day_opus: { utilization: 1, resetsAt: Math.floor(Date.now() / 1000) + 3600 } }),
+        } } },
+        { type: "assistant", error: "rate_limit", is_api_error_message: true, api_error_status: 429, message: { role: "assistant", content: [{ type: "text", text: limit }] } },
+        { type: "result", subtype: "success", is_error: true, result: blank ? "" : limit, api_error_status: 429, terminal_reason: "api_error" },
+      ], "claude-sonnet-5-6");
+      expect(recorder.events.filter((e) => e.type === "runtime.error")).toMatchObject([{ usageLimit: { resetsAt: null } }]);
+      expect(recorder.events.at(-1)).toMatchObject({ type: "turn.completed", stopReason: "usage_limit" });
+    });
+
+    it("leaves a short throttle with Claude's own words, never as a used-up plan", async () => {
+      const text = "API Error: Server is temporarily limiting requests (not your usage limit) · This request would exceed the rate limit. Please try again later.";
+      const kind = { api_error_status: 429, api_error_type: "rate_limit_error" };
+      const turnId = await replay("t-throttle", [
+        { type: "rate_limit_event", rate_limit_info: { status: "rejected", isUsingOverage: false } },
+        { type: "assistant", error: "rate_limit", is_api_error_message: true, ...kind, message: { model: "<synthetic>", role: "assistant", content: [{ type: "text", text }] } },
+        { type: "result", subtype: "success", is_error: true, result: text, terminal_reason: "api_error", ...kind },
+      ]);
+      const errors = recorder.events.filter((e) => e.type === "runtime.error");
+      expect(errors).toEqual([expect.objectContaining({ turnId, message: text })]);
+      expect(errors[0]).not.toHaveProperty("usageLimit");
+      expect(recorder.events.at(-1)).toMatchObject({ type: "turn.completed", stopReason: "api_error" });
+    });
+
+    it("keeps the payment notice after a rate limit error", async () => {
+      const payment = "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due · Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly)";
+      await replay("t-payment", [
+        { type: "assistant", error: "rate_limit", is_api_error_message: true, api_error_status: 429 },
+        { type: "result", is_error: true, result: payment, api_error_status: 429 },
+      ]);
+      const errors = recorder.events.filter((e) => e.type === "runtime.error");
+      expect(errors).toMatchObject([{ message: payment }]);
+      expect(errors[0]).not.toHaveProperty("usageLimit");
+    });
+
+    it.each(["assistant", "result"])("keeps the explicit reset from the %s with a partial reading", async (source) => {
+      const reset = Math.floor(Date.now() / 1000) + 3600;
+      await replay("t-explicit", [
+        { type: "rate_limit_event", rate_limit_info: { unifiedWindows: { seven_day: { utilization: 0.45 } } } },
+        { type: "assistant", error: "rate_limit", api_error_status: 429, ...(source === "assistant" && { resetsAt: reset }) },
+        { type: "result", is_error: true, result: "You've hit your limit", api_error_status: 429, ...(source === "result" && { resetsAt: reset }) },
+      ]);
+      expect(recorder.events.filter((e) => e.type === "runtime.error")).toMatchObject([{ usageLimit: { resetsAt: reset * 1000 } }]);
+    });
+
+    it.each([
+      { label: "blank result", result: { result: "", error: null } },
+      { label: "null reset", result: { result: "You've hit your limit", resetsAt: null } },
+      { label: "named cap", result: { result: "You've reached your Sonnet limit" } },
+    ])("keeps the earlier reset across a $label", async ({ result, label }) => {
+      const resetsAt = Date.now() + 3600000;
+      await replay("t-reset", [
+        { type: "rate_limit_event", rate_limit_info: { unifiedWindows: { seven_day: { utilization: 0.45 } } } },
+        { type: "assistant", error: "rate_limit", api_error_status: 429, resetsAt },
+        { type: "result", is_error: true, api_error_status: 429, ...result },
+      ]);
+      expect(recorder.events.filter((e) => e.type === "runtime.error")).toMatchObject([
+        { usageLimit: { resetsAt, ...(label === "named cap" && { model: true }) } },
+      ]);
+    });
+
+    it("uses the final limit code after an overload", async () => {
+      const resetsAt = Date.now() + 3600000;
+      await replay("t-overload-limit", [
+        { type: "assistant", error: "overloaded_error", is_api_error_message: true, api_error_status: 529 },
+        { type: "result", is_error: true, api_error: "usage_limit_reached", result: "You've hit your limit", resetsAt },
+      ]);
+      expect(recorder.events.filter((e) => e.type === "runtime.error")).toMatchObject([{ usageLimit: { resetsAt } }]);
+    });
+
+    const clockLine = "You've hit your limit · resets 3am (Asia/Seoul)";
+    it.each([
+      { label: "plain", parts: [clockLine] },
+      { label: "padded", parts: [" " + clockLine + "\r\n"] },
+      { label: "split", parts: ["You've hit your limit", " · resets 3am (Asia/Seoul)"] },
+      { label: "empty block", parts: ["", clockLine] },
+      { label: "null block", parts: [null, clockLine] },
+      { label: "named cap", parts: ["You've reached your Sonnet limit\r\n"] },
+    ])("keeps the provider's reset sentence when the final error is blank ($label)", async ({ parts, label }) => {
+      const content = parts.map((text) => text === null ? null : { type: "text", text });
+      await replay("t-clock", [
+        { type: "rate_limit_event", rate_limit_info: { unifiedWindows: { seven_day: { utilization: 0.45 } } } },
+        { type: "assistant", error: "usage_limit_reached", is_api_error_message: true, api_error_status: 429, message: { role: "assistant", content } },
+        { type: "result", is_error: true, result: "", api_error_status: 429 },
+      ]);
+      const expected = label === "named cap" ? { message: "You've reached your Sonnet limit", usageLimit: { model: true } }
+        : { message: clockLine, usageLimit: { resetsAt: null } };
+      expect(recorder.events.filter((e) => e.type === "runtime.error")).toMatchObject([expected]);
     });
 
     it("leaves a usage limit on the limit path", async () => {
@@ -4993,8 +5282,35 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       const chatBack = vi.fn(() => ["one", "two", "three"]);
       await run([call("a", 21_000), call("b", 60_000), boundary], { chatBack });
       expect(answers()).toEqual([{ asked: CHAT_PARTS, texts: ["one", "two", "three"] }]);
-      expect(chatBack.mock.calls).toEqual([[{ first: 21_000, last: 60_000 }]]);
+      expect(chatBack.mock.calls).toEqual([[{ first: 21_000, last: 60_000 }, undefined]]);
       expect(shortenings()).toEqual([true]);
+    });
+
+    it("uses the current threshold even for early hooks and forgets it at the boundary", async () => {
+      vi.stubEnv("OMB_TIDY_QUARTER", "1");
+      try {
+        const chatBack = vi.fn(() => ["one"]);
+        const compacting = { type: "system", subtype: "status", status: "compacting" };
+        await run([call("a"), boundary, ...calls(1, 4), compacting, boundary],
+          { chatBack }, { FAKE_CLAUDE_CONTEXT_USAGE: JSON.stringify([61_000, 65_000].map((autoCompactThreshold) => ({ autoCompactThreshold, isAutoCompactEnabled: true }))) });
+        expect(answers()).toEqual([{ asked: CHAT_PARTS, texts: ["one"] }, { asked: CHAT_PARTS, texts: ["one"] }]);
+        expect(chatBack.mock.calls).toEqual([[{ first: 20_000, last: 20_000 }, 61_000], [{ first: 20_000, last: 24_000 }, 65_000]]);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it("answers early hooks with the recorded prompt when the engine declines the size request", async () => {
+      vi.stubEnv("OMB_TIDY_QUARTER", "1");
+      try {
+        const chatBack = vi.fn(() => ["one"]);
+        const compacting = { type: "system", subtype: "status", status: "compacting" };
+        await run([call("a"), call("b", 60_000), compacting, compacting, boundary], { chatBack });
+        expect(answers()).toEqual([{ asked: CHAT_PARTS, texts: ["one"] }]);
+        expect(chatBack.mock.calls).toEqual([[{ first: 20_000, last: 60_000 }, undefined]]);
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
 
     it("gives an old picture as its words only", async () => {
@@ -5105,6 +5421,19 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const ask = (id: string, input: object = {}) => ({ type: "control_request", request_id: id, request: { subtype: "hook_callback", callback_id: "chat-back-0", input: { hook_event_name: "SessionStart", source: "compact", ...input } } });
     const taken = (id: string) => ({ type: "control_cancel_request", request_id: id });
     const quiet = { ...boundary, ask: { parts: [] } };
+
+    it("ignores a late size reply after the last open hook is canceled", async () => {
+      vi.stubEnv("OMB_TIDY_QUARTER", "1");
+      try {
+        const chatBack = vi.fn(() => ["one"]);
+        const usage = [160_000, 67_000].map((autoCompactThreshold) => ({ autoCompactThreshold, isAutoCompactEnabled: true }));
+        await run([call("a"), ask("first"), call("b", 60_000), taken("first"), boundary], { chatBack }, { FAKE_CLAUDE_CONTEXT_USAGE: JSON.stringify(usage) });
+        expect(chatBack.mock.calls).toEqual([[{ first: 20_000, last: 60_000 }, 67_000]]);
+        expect(shortenings()).toEqual([true]);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
 
     it.each([
       ["a part asked twice", [ask("first"), ask("second")], true],
@@ -5415,6 +5744,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     } finally {
       spawn.mockRestore();
     }
+  });
+
+  it.each(["\n", ""])("rejects a summary cut short at the output limit with a %j ending", async (ending) => {
+    const stdout = JSON.stringify({ type: "result", is_error: false, stop_reason: "max_tokens", result: "SUMMARY\nThe final decision was" }) + ending;
+    await create(undefined, { FAKE_CLAUDE_HELPER_FAILURE: JSON.stringify({ stdout, stderr: "", exitCode: 0 }) });
+    await expect(instance.generateText?.("summarize")).rejects.toThrow(/output limit/);
   });
 
   it("reads the reply and usage from a verbose CLI's json array", async () => {

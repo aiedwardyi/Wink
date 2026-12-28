@@ -17,7 +17,7 @@ export function groupOthers(group: Pick<GroupRecord, "hosted">): Array<{ id: str
   return roomId ? [...groupPeople(group), ...teamBots(roomId)] : [];
 }
 
-/** This PC's bots a line wakes; a shared group's people and teammates' bots wake none of them. */
+/** Return the local bots and record the same decision for the whole room before splitting by PC. */
 export function groupResponders<T extends { id: string; name: string; hidden?: boolean }>(
   group: Pick<GroupRecord, "hosted">,
   text: string,
@@ -26,8 +26,12 @@ export function groupResponders<T extends { id: string; name: string; hidden?: b
   replyTo?: Pick<Message, "from" | "author" | "noteType">,
   picked?: readonly string[],
   host?: string,
+  responderIds?: string[],
+  mentionAt?: readonly number[],
 ): T[] {
   const roomId = group.hosted?.roomId;
   const people = [...(host ? [{ id: "host", name: host }] : []), ...groupPeople(group)];
-  return groupLineResponders(text, members, roomId ? teamBots(roomId) : [], people, defaultResponder, replyTo, picked).filter((bot): bot is T => members.includes(bot as T));
+  const targets = groupLineResponders(text, members, roomId ? teamBots(roomId) : [], people, defaultResponder, replyTo, picked, mentionAt);
+  responderIds?.push(...targets.map((bot) => bot.id));
+  return targets.filter((bot): bot is T => members.includes(bot as T));
 }

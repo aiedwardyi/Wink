@@ -1,7 +1,7 @@
-import { rowCompaction } from "../shared/context-compaction.ts";
+import { isCompactionRow, rowCompaction } from "../shared/context-compaction.ts";
 import { isVoiceLine } from "../shared/live-call.ts";
-import { asksOrAnswers, askStates, isAskUserCard, isSentByPerson } from "../shared/open-question.ts";
-import { pathRows, pathRuns, rowKind } from "../shared/path-rows.ts";
+import { asksOrAnswers, askStates, isAskUserCard, isSentByPerson, takenBack, webhookWork } from "../shared/open-question.ts";
+import { pathPlaces, pathRows, pathRuns, rowKind } from "../shared/path-rows.ts";
 import { handedOn } from "./boot-reads.ts";
 import { coldLoad, coldPromptRows, WARM_ROW_CAP } from "./cold-thread.ts";
 import { applicableCompaction, routineCardLanded } from "./context-compaction.ts";
@@ -18,18 +18,50 @@ import { untaken } from "./task-recovery-flush.ts";
 const firstWords = (heard = new Set<string>()) => ({ from, author }: Message): boolean =>
   [from?.botId, author?.kind === "person" && `person:${author.id}`].filter((id) => id && !heard.has(id) && heard.add(id)).length > 0;
 const byLastUse = (names: string[]) => [...new Set(names.reverse())].reverse();
-const mayKeep = rowKind((row: Message) => asksOrAnswers(row) || isTaskReply(row) || Boolean(row.from || row.author || row.reactions?.length || row.roomEcho || row.routineRun || row.tool?.writes?.length || row.recorded?.length));
+const mayKeep = rowKind((row: Message) => isAskUserCard(row) || isTaskReply(row) || Boolean(row.from || row.author || row.reactions?.length || row.roomEcho || row.routineRun || row.tool?.writes?.length || row.recorded?.length));
+
+const outside = rowKind((row: Message) => row.role === "user" && (webhookWork(row) || takenBack(row)));
+
+export function skipOutside(path: readonly Message[], skip: Set<string>): void {
+  for (const row of pathRows(path, outside)) skip.add(row.id);
+}
+
+// Appending below a summary keeps its places array. A new branch or a change above it gets a new one.
+const checked = new WeakMap<readonly number[], ReturnType<typeof applicableCompaction>>();
+
+export function saveNextPrompt(store: Store, threadId: string): void {
+  if (!store.loaded(threadId)) return;
+  const rows = store.messagesFor(threadId);
+  if (rows.length <= WARM_ROW_CAP || !pathPlaces(rows, isCompactionRow).length) return;
+  const path = store.activePath(threadId);
+  if (path[0]?.parentId) return;
+  const summaries = pathPlaces(path, isCompactionRow);
+  for (let i = summaries.length - 1; i >= 0; i--) {
+    const summary = rowCompaction(path[summaries[i]!]!);
+    if (summary.status === "unsupported") return;
+    if (summary.status === "invalid") continue;
+    const { coveredThroughId, firstKeptId } = summary.value;
+    if (promptRowsFor(threadId) === coveredThroughId) return;
+    if (rowCursor(threadId, coveredThroughId) === undefined || (firstKeptId && rowCursor(threadId, firstKeptId) === undefined)) continue;
+    let found = checked.get(summaries);
+    if (found === undefined) {
+      found = applicableCompaction(path);
+      checked.set(summaries, found);
+    }
+    return savePromptRows(threadId, path, rows, found);
+  }
+}
 
 /** Keeps what a turn's start looks for above a long chat's newest summary: the first turn after a start then need not wait for the whole chat. */
-export function savePromptRows(threadId: string, path: Message[], rows: Message[]): void {
-  const summary = applicableCompaction(path);
+export function savePromptRows(threadId: string, path: Message[], rows: Message[], summary = applicableCompaction(path)): void {
   // a first line that names a parent waits for it from another PC, and more of the chat comes back above it
   if (!summary || "unsupported" in summary || path[0]!.parentId || promptRowsFor(threadId) === summary.value.coveredThroughId) return;
   const cut = path[summary.coveredIndex]!;
   const tail = new Set(path.slice(summary.coveredIndex + 1));
   const old = pathRows(path, mayKeep).filter((row) => row !== cut && !tail.has(row));
   // a card its answer only marked stays open to the lines after it, as askStates replays them
-  const asks = old.filter((row) => asksOrAnswers(row)).map((row) => row.card?.answered ? { ...row, card: { ...row.card, answered: undefined, dismissed: undefined } } : row);
+  const asks = old.some(isAskUserCard) ? pathRows(path, asksOrAnswers).filter((row) => row !== cut && !tail.has(row))
+    .map((row) => row.card?.answered ? { ...row, card: { ...row.card, answered: undefined, dismissed: undefined } } : row) : [];
   const waiting = new Set([...askStates(asks)].flatMap(([card, { state }]) => state === "waiting" ? card.id : []));
   const speaks = firstWords();
   const kept = old.flatMap((row) => isAskUserCard(row)
@@ -41,10 +73,17 @@ export function savePromptRows(threadId: string, path: Message[], rows: Message[
   // a synced line can stand early in the chat and late in the file: the kept rows stand for all up to the last covered one, so those after the cut stored before it are kept too
   const runs = pathRuns(rows, rows.lastIndexOf(cut)).toSorted(([a], [b]) => a - b);
   const last = runs.at(-1)![1] - 1;
-  const strays = runs.flatMap(([from], index) => rows.slice(runs[index - 1]?.[1] ?? 0, from)).map(({ id }) => id);
   const opens = firstWords();
-  const found = new Set(pathRows(rows, mayKeep).filter((row) => isTaskReply(row) || opens(row)));
-  const all = rows.slice(0, last + 1).filter((row) => tail.has(row) || found.has(row));
+  const found = new Set(pathPlaces(rows, mayKeep).filter((at) => at <= last && (isTaskReply(rows[at]!) || opens(rows[at]!))));
+  const strays: string[] = [];
+  for (const [index, [from]] of runs.entries()) {
+    for (let at = runs[index - 1]?.[1] ?? 0; at < from; at++) {
+      const row = rows[at]!;
+      strays.push(row.id);
+      if (tail.has(row)) found.add(at);
+    }
+  }
+  const all = [...found].sort((a, b) => a - b).map((at) => rows[at]!);
   keepPromptRows(threadId, rows[last]!.id, rows.length - last - 1, { cut: cut.id, path: [...kept, files, cut], all }, strays);
 }
 
@@ -55,6 +94,9 @@ function holdsPrompt(threadId: string, { cut, path }: PromptRows, { sent, skip, 
   const before = at < 0 ? rows : rows.slice(0, at);
   const summary = applicableCompaction(path);
   if (!summary || "unsupported" in summary || summary.value.deferredMail || summary.value.uncoveredIds) return false;
+  // A shortened read cannot disprove a copied line whose source may be above the cut.
+  const saved = rowCompaction(path[summary.pathIndex]!);
+  if (saved.status === "valid" && saved.value.summary !== summary.value.summary) return false;
   const past = untaken(packet, path, skip);
   const typed = before.findLastIndex((row) => endsNoteWindow(row) && isSentByPerson(row) && !row.queued && !past.has(row.id));
   const notes = task.paneNotesPendingIds ?? [];
@@ -84,7 +126,7 @@ export async function promptChat(store: Store, threadId: string, turn: Parameter
   const readAgain = () => take(state(), promptRowsOn(messageDatabase(), threadId, WARM_ROW_CAP));
   const current = () => part && (state() === seen ? part : readAgain());
   const path = () => current()?.path ?? store.activePath(threadId);
-  const place = (rows: readonly Message[]) => rows.findLastIndex((row) => row.id === cut);
+  const place = (rows: readonly Message[]) => cut === undefined ? -1 : rows.findLastIndex((row) => row.id === cut);
   const whole = async () => {
     part = undefined;
     if (!store.loaded(threadId)) await coldLoad(store, threadId);

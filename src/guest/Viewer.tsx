@@ -21,7 +21,9 @@ export function PictureViewer({ shown, room, onClose }: { shown: Shown; room: Ro
   }, []);
   return (
     <dialog ref={dialog} className="viewer" aria-label={shown.file.name} onClose={onClose} onClick={close}>
-      <img src={shown.url} alt={shown.file.name} />
+      {shown.file.type.startsWith("video/")
+        ? <video src={shown.url} aria-label={shown.file.name} controls playsInline autoPlay onClick={(event) => event.stopPropagation()} />
+        : <img src={shown.url} alt={shown.file.name} />}
       <div onClick={(event) => event.stopPropagation()}>
         <button type="button" className="icon" aria-label={say("save")} title={say("save")} onClick={() => void room.openFile(shown.file.id).then((url) => location.assign(url), () => {})}><Download size={20} aria-hidden /></button>
         <button type="button" className="icon" aria-label={say("close")} title={say("close")} onClick={close}><X size={22} aria-hidden /></button>

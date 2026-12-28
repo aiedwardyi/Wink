@@ -70,6 +70,18 @@ afterAll(async () => {
   removeTestData(home);
 });
 
+it.each([
+  [{ type: "unknown" }, "schedule.type"],
+  [{ type: "once", at: "today" }, "schedule.at"],
+  [{ type: "daily", time: "26:30" }, "schedule.time"],
+  [{ type: "interval", minutes: 0 }, "schedule.minutes"],
+  [{ type: "github", repo: "org", event: "opened" }, "schedule.repo"],
+] as const)("names the bad schedule field for %j", async (schedule, field) => {
+  const reply = await api("POST", "/api/routines", { name: "Nightly", prompt: "Report", botId: "gone", schedule });
+  expect(reply.status).toBe(400);
+  expect(reply.body.error).toContain(field);
+});
+
 describe("seen runs and replay", () => {
   it("keeps a missed notification in replay while a chat with many seen runs is opened", async () => {
     const bot = (await api("POST", "/api/bots")).body.bot as { id: string; threadId: string };

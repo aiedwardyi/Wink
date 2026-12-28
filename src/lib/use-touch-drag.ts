@@ -71,6 +71,8 @@ export type TouchDragHandlers = {
   over: (target: Element | null, y: number) => [HTMLElement, TouchDropMark] | null;
   drop: (target: Element | null, y: number) => void;
   cancel: () => void;
+  /** The window or the browser took a row that had moved; without it that cancels. */
+  leave?: () => void;
   /** The element that really scrolls, when it is not the list. */
   scroller?: () => HTMLElement | null;
   /** A press starting here is the control's own, never a drag. */
@@ -244,15 +246,20 @@ export function useTouchDrag(selector: string, targets: string, handlers: TouchD
       if (done?.menu) latest.current.holdMenu?.close();
       if (done?.lifted) latest.current.cancel();
     };
+    const leave = () => {
+      if (!press?.lifted || !press.moved || !latest.current.leave) return cancel();
+      release();
+      latest.current.leave();
+    };
     const onMoreTouches = (event: TouchEvent) => {
       if (event.touches.length > 1) cancel();
     };
     const onVisibility = () => {
-      if (doc.hidden) cancel();
+      if (doc.hidden) leave();
     };
     // the browser took the touch, not the person: a menu that already opened stays, as after a release
     const onTouchCancel = () => {
-      if (!press?.menu || press.lifted) return cancel();
+      if (!press?.menu || press.lifted) return leave();
       release();
       clearTouchTail = guardMenuTouch(list.ownerDocument, true);
     };
@@ -370,7 +377,7 @@ export function useTouchDrag(selector: string, targets: string, handlers: TouchD
     const doc = list.ownerDocument;
     // Menu dismissal can consume the second touch at document capture.
     doc.defaultView?.addEventListener("touchstart", onMoreTouches, { capture: true, passive: true });
-    doc.defaultView?.addEventListener("blur", cancel);
+    doc.defaultView?.addEventListener("blur", leave);
     doc.addEventListener("visibilitychange", onVisibility);
     for (const name of ["contextmenu", "dragstart", "selectstart"]) doc.addEventListener(name, refuse, true);
     list.addEventListener("scroll", onScroll, { passive: true });
@@ -380,7 +387,7 @@ export function useTouchDrag(selector: string, targets: string, handlers: TouchD
       list.removeEventListener("touchend", onEnd);
       list.removeEventListener("touchcancel", onTouchCancel);
       doc.defaultView?.removeEventListener("touchstart", onMoreTouches, true);
-      doc.defaultView?.removeEventListener("blur", cancel);
+      doc.defaultView?.removeEventListener("blur", leave);
       doc.removeEventListener("visibilitychange", onVisibility);
       for (const name of ["contextmenu", "dragstart", "selectstart"]) doc.removeEventListener(name, refuse, true);
       list.removeEventListener("scroll", onScroll);

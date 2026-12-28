@@ -12,9 +12,60 @@ const page = async () => {
   return import("./drafts");
 };
 
+it("drops the pick after typing over just one letter of the name", async () => {
+  const d = await page();
+  d.noteMentionPick("case", "sam", 0, "@Sam Lee has it", "Sam");
+  d.keepMentionPicks("case", "@sam Lee has it", [], 2);
+  expect(d.mentionPicks("case")).toBeUndefined();
+});
+
+it("skips tags inside paste markup when locating the picked name", async () => {
+  const d = await page();
+  const prefix = "<pasted-text>@Alice</pasted-text> ";
+  const text = "@Sam Lee has it";
+  d.noteMentionPick("paste", "sam", 0, text, "Sam");
+  d.keepMentionPicks("paste", prefix + text, [], prefix.length);
+  expect(d.mentionPlaces("paste")).toEqual([0]);
+});
+
+it("keeps the picked spelling when a rejected line returns before a rename", async () => {
+  const d = await page();
+  const text = "@Sam Lee has it";
+  const id = "bot:b1:t1";
+  d.noteMentionPick(id, "p", 0, text, "Sam");
+  const snapshot = sent(d, { after: false, text, requestText: text, mentionIds: ["p"], mentionAt: [0], picks: d.draftPicks(id) });
+  d.setMentionPicks(id, undefined);
+  expect(d.recoverFailedComposerSend(snapshot)).toBe("restored");
+  d.keepMentionPicks(id, `**${text}**`, [{ id: "p", name: "Rae" }]);
+  expect(d.mentionPicks(id)).toEqual(["p"]);
+});
+
+it("keeps the restored pick when a paste opens beside it", async () => {
+  const d = await page();
+  const text = "@Sam Lee has it";
+  const shown = "pasted note\n";
+  d.setMentionPicks("restored", ["sam"], text, [{ id: "sam", at: 0 }]);
+  d.keepMentionPicks("restored", shown + text, [], shown.length);
+  expect(d.mentionPicks("restored")).toEqual(["sam"]);
+  expect(d.mentionPlaces("restored")).toEqual([0]);
+});
+
+it("keeps the second tag picked across reload and removal of the first", async () => {
+  const before = await page();
+  const sam = { id: "person", name: "Sam" };
+  const line = "@Sam first, @Sam Lee second";
+  before.noteMentionPick("two", sam.id, line.lastIndexOf("@"), line);
+  before.setDraft(localStorage, "two", line);
+  const after = await page();
+  expect(after.getDraft(localStorage, "two")).toBe(line);
+  after.keepMentionPicks("two", "@Sam Lee second", [sam], 0);
+  expect(after.mentionPicks("two")).toEqual([sam.id]);
+});
+
 afterEach(() => {
   vi.unstubAllGlobals();
   localStorage.clear();
+  sessionStorage.clear();
 });
 
 const sent = (drafts: Awaited<ReturnType<typeof page>>, over = {}) => ({
@@ -27,6 +78,18 @@ const sent = (drafts: Awaited<ReturnType<typeof page>>, over = {}) => ({
   threadId: "t1",
   after: true,
   ...over,
+});
+
+it("counts inline pictures waiting for the PC, excluding copies sent as files", async () => {
+  const { carriesPicture } = await page();
+  const upload = { kind: "upload", id: "photo", name: "photo.png", size: 14_000_000, type: "image/png", lastModified: 0, sent: 0, state: "waiting" } as const;
+  expect(carriesPicture("", [{ ...upload, shrink: true }])).toBe(true);
+  expect(carriesPicture("", [{ ...upload, picture: "image" }])).toBe(true);
+  expect(carriesPicture("", [{ ...upload, shrink: true, picture: "file" }])).toBe(false);
+  const file = { kind: "file", id: "photo", name: "photo.png", size: upload.size, path: "photo.png" } as const;
+  for (const chip of [{ ...file, preview: "small.png" }, { ...file, copy: "small.png" }]) {
+    expect(carriesPicture("", [chip])).toBe(carriesPicture(composeMessage("", [chip])));
+  }
 });
 
 it("keeps a reply target across a reload until it is sent or cleared", async () => {
@@ -192,6 +255,24 @@ it.each(["", "newer"])("saves what the box said last once storage takes writes a
   expect([drafts.storedDraft(box), drafts.getDraftAttachments(localStorage, box)]).toEqual([text, []]);
 });
 
+it.each(["read", "refusal"])("a passive %s leaves both edits with their writers", async (how) => {
+  const here = await page();
+  const there = await page();
+  const refuse = flaky();
+  here.setDraft(localStorage, box, "first");
+  there.setDraft(localStorage, box, "second");
+  if (how === "read") {
+    expect(here.storedDraft(box)).toBe("second");
+    here.setDraft(localStorage, box, "");
+  } else {
+    refuse.reads = 1;
+    here.setDraft(localStorage, box, "third");
+    here.saveLate();
+    expect(here.storedDraft(box)).toBe("third");
+  }
+  expect(there.storedDraft(box)).toBe("second");
+});
+
 it("steps back when another window changed the box in between", async () => {
   const drafts = await page();
   const refuse = flaky();
@@ -294,6 +375,8 @@ it.each(["Stop", "a refused room line", "a waiting line taken back"])("%s puts w
     }
   });
   expect([words, chips, drafts.storedDraft(box)]).toEqual(["came back\n\ntyped here", ["here"], "came back\n\ntyped here"]);
+  expect(JSON.parse(localStorage.getItem("omb-drafts")!)[box]).toBe("typed there");
+  expect(JSON.parse(localStorage.getItem("omb-draft-attachments")!)[box]).toEqual([chip("there")]);
   // also after a look at another chat
   await act(async () => root.render(null));
   await act(async () => root.render(createElement(Box)));

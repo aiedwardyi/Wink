@@ -1,19 +1,89 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import { linkOldLines, roomOrder, type RoomLine } from "../shared/room-order.ts";
-import type { Tail } from "./chat-tail.ts";
-import { rowToMessage } from "./message-db.ts";
+import { isConflictNotice } from "../shared/sync-notice.ts";
+import { isReply, readBoundary } from "../src/lib/shown-message.ts";
+import { canWait, listPage, type Tail } from "./chat-tail.ts";
+import type { TailRead } from "./cold-thread-worker.ts";
+import { activePathBackOn, linesUpOn, rowToMessage, startsRoomOn, threadPageBeforeOn, threadTailOn } from "./message-db.ts";
 import type { Message } from "./store.ts";
 
-export type RoomPlace = { before?: string | null; around?: string | null };
+export type RoomPlace = { before?: string | null; around?: string | null; leaf?: string | null };
+export type EarlierReplies = { before: string; readAt?: number; seen: number; pageSize: number; leaf?: string | null; page?: { ids: string[]; readThrough?: string | null; unreadFromId?: string } };
+
+export function earlierRepliesOn(db: DatabaseSync, threadId: string, { before, readAt, seen, pageSize, leaf, page: direct }: EarlierReplies) {
+  const result = { before, readAt, count: 0 };
+  // Stop once every candidate is accounted for, even in a room with no line of our own.
+  let left = readAt === undefined ? Infinity : Number(db.prepare("SELECT COUNT(*) AS n FROM messages WHERE thread_id = ? AND at > ? AND kind = 'text'").get(threadId, readAt)!.n) - seen;
+  if (direct) {
+    if (left <= 0) return result;
+    const shown = new Set(direct.ids);
+    if (direct.unreadFromId && shown.has(direct.unreadFromId)) return result;
+    let sinceMark = 0;
+    result.before = direct.ids.at(-1) ?? before;
+    let above = false;
+    for (const row of activePathBackOn(db, threadId) ?? []) {
+      if (row.id === direct.readThrough || (readAt === undefined && readBoundary(row))) break;
+      if (!above && shown.has(row.id)) {
+        if (!isConflictNotice(row)) result.before = row.id;
+        continue;
+      }
+      above = true;
+      if (direct.unreadFromId && isReply(row)) {
+        sinceMark++;
+        if (row.id === direct.unreadFromId) return { ...result, count: sinceMark, unreadFromId: row.id };
+      }
+      if (row.kind === "text" && !readBoundary(row, readAt)) {
+        if (isReply(row)) result.count++;
+        if (--left === 0) break;
+      }
+    }
+    return result;
+  }
+  while (left > 0) {
+    const page = roomPageOn(db, threadId, pageSize, { before, leaf });
+    for (let i = page.messages.length - 1; i >= 0; i--) {
+      const row = page.messages[i]!;
+      if (readBoundary(row, readAt)) {
+        if (readBoundary(row)) return result;
+      } else if (row.kind === "text") {
+        left--;
+        if (isReply(row)) result.count++;
+      }
+    }
+    if (!page.hasMore || !page.messages.length) break;
+    before = page.messages[0]!.id;
+  }
+  return result;
+}
+
+export function pageOn(db: DatabaseSync, { threadId, count, room, before, lines, list }: Extract<TailRead, { count: number }>): Tail {
+  const offscreen = Boolean(list?.offscreen);
+  const page = room ? roomPageOn(db, threadId, count - 1, room, offscreen)
+    : before !== undefined ? threadPageBeforeOn(db, threadId, before, count) : threadTailOn(db, threadId, count, offscreen);
+  const from = lines === true && before === undefined ? page.activeLeafId || page.messages.at(-1)?.id : lines;
+  const found = from ? { ...page, lines: linesUpOn(db, threadId, from, count - 1, page.messages.slice(1 - count)) } : page;
+  return list ? listPage(found, count - 1, list.offscreen) : found;
+}
 
 const PARENT = "json_extract(json, '$.parentId')";
 const UP = "SELECT json FROM messages WHERE thread_id = ?1 AND rowid <= (SELECT rowid FROM messages WHERE thread_id = ?1 AND id = coalesce(?2, (SELECT active_leaf_id FROM thread_state WHERE thread_id = ?1))) ORDER BY rowid DESC";
 const DOWN = `SELECT json FROM messages WHERE thread_id = ?1 AND rowid >= (SELECT MIN(rowid) FROM messages WHERE thread_id = ?1 AND ${PARENT} = ?2) ORDER BY rowid`;
 const BELOW = `WITH RECURSIVE below(id) AS (SELECT ?2 UNION SELECT messages.id FROM below CROSS JOIN messages ON thread_id = ?1 AND ${PARENT} = +below.id) SELECT json FROM below CROSS JOIN messages ON thread_id = ?1 AND messages.id = below.id`;
 
-/** A page of a group in shared/room-order.ts's order, the line above it first when `hasMore`. A fork further up, the top or a line without a parent takes the links of the whole group: never on the server's thread. */
-export function roomPageOn(handle: DatabaseSync, threadId: string, limit: number, { before, around }: RoomPlace): Tail {
+/** A group page in shared/room-order.ts's order, with the line above it first when `hasMore`. */
+export function roomPageOn(handle: DatabaseSync, threadId: string, limit: number, place: RoomPlace, offscreen = false): Tail {
+  if (handle.isTransaction) return roomPage(handle, threadId, limit, place, offscreen);
+  // The upward walk and the branch it describes must see the same commit.
+  handle.exec("BEGIN");
+  try {
+    return roomPage(handle, threadId, limit, place, offscreen);
+  } finally {
+    handle.exec("ROLLBACK");
+  }
+}
+
+function roomPage(handle: DatabaseSync, threadId: string, limit: number, { before, around, leaf }: RoomPlace, offscreen: boolean): Tail {
   // SAFETY: Each statement here selects the columns its caller names, of the stored message JSON or the thread's state.
   const all = <T>(sql: string, ...given: string[]) => handle.prepare(sql).all(threadId, ...given) as T[];
   const walk = (sql: string, key: "id" | "parentId", next: "id" | "parentId", from: string | null, most: number): Message[] => {
@@ -35,7 +105,7 @@ export function roomPageOn(handle: DatabaseSync, threadId: string, limit: number
   const answers = () => all<{ id: string; ask: string }>("SELECT id, json_extract(json, '$.turnLineId') AS ask FROM messages WHERE thread_id = ? AND instr(json, '\"vote\":') > 0");
   const page = (messages: Message[], hasMore: boolean): Tail => {
     const shown = new Set(messages.map((row) => row.id));
-    const options = place ? [] : all<{ json: string }>("SELECT json FROM messages WHERE thread_id = ? AND kind = 'options' ORDER BY rowid");
+    const options = !place && offscreen && messages.some(canWait) ? all<{ json: string }>("SELECT json FROM messages WHERE thread_id = ? AND kind = 'options' ORDER BY rowid") : [];
     return { messages, hasMore, options: options.map(rowToMessage).filter((row) => !shown.has(row.id)), activeLeafId: head };
   };
 
@@ -48,8 +118,9 @@ export function roomPageOn(handle: DatabaseSync, threadId: string, limit: number
   // the line below the page, when there is one, says where the page ends
   const past = before || newer.length > below ? 1 : 0;
   const held = ids.slice(0, rows.length - past);
-  const { head, under } = all<{ head: string | null; under: number }>(`SELECT (SELECT active_leaf_id FROM thread_state WHERE thread_id = ?1) AS head, COUNT(*) AS under FROM messages WHERE thread_id = ?1 AND ${PARENT} IN (SELECT value FROM json_each(?2))`,
+  const { head: stored, under } = all<{ head: string | null; under: number }>(`SELECT (SELECT active_leaf_id FROM thread_state WHERE thread_id = ?1) AS head, COUNT(*) AS under FROM messages WHERE thread_id = ?1 AND ${PARENT} IN (SELECT value FROM json_each(?2))`,
     JSON.stringify(held))[0]!;
+  const head = leaf === undefined ? stored : leaf;
   const end = ids.indexOf(head ?? "");
   const known = ids.length === rows.length && !rows.some((row) => row.parentId === undefined);
   const straight = under === ids.length - 1;
@@ -61,6 +132,10 @@ export function roomPageOn(handle: DatabaseSync, threadId: string, limit: number
     const shown = rows.slice(0, held.length);
     const asked = new Set(around ? shown.filter((row) => row.council).map((row) => row.id) : []);
     if (!asked.size || answers().every(({ id, ask }) => !asked.has(ask) || held.includes(id))) return page(shown, true);
+  }
+
+  if (before && known && straight && rows[0]?.parentId === null && startsRoomOn(handle, threadId, rows[0].id)) {
+    return page(rows.slice(0, -1), rows.length > limit + 1);
   }
 
   const lines = all<RoomLine>(`SELECT id, at, ${PARENT} AS parentId FROM messages WHERE thread_id = ?`);

@@ -7,6 +7,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { PHONE_RELAY_OFF } from "../../shared/relay-protocol.ts";
 import { DATA_DIR } from "../config.ts";
+import { createGroupRoutes } from "../group-routes.ts";
+import { readBody } from "../http-helpers.ts";
 import { PhoneAccess } from "../phone-access.ts";
 import { relayVerdict } from "../phone-auth.ts";
 import { isRelayRequest, markRelaySocket } from "../phone-relay/via.ts";
@@ -16,12 +18,15 @@ import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, roomPeople } from
 import { hostedRoomView } from "./guards.ts";
 import { configureRoomDoor, handleRoomDoor } from "./door.ts";
 import type { DoorFrame } from "./door-streams.ts";
-import { saveRoomStream } from "./files.ts";
-import { closeInvitesDb, createInvite, joinRoom, ownerRoomCode, roomInvites } from "./invites.ts";
+import { roomFile, saveRoomStream } from "./files.ts";
+import { closeInvitesDb, createInvite, joinRoom, ownerRoomCode, removeGuest, roomInvites } from "./invites.ts";
 import { createPeopleOnlyRoom } from "./people-only.ts";
 import { peopleRoute } from "./people-routes.ts";
 import { linkRoomFiles } from "./shared-links.ts";
+import { addVisitor, visitorByKey, visitorsSince } from "./visitors.ts";
+import { guestLinkRoute } from "./visitor-routes.ts";
 import { removeTestData } from "../testing/test-home.ts";
+import { setTestTime } from "../testing/test-time.ts";
 
 const HOST = "abcdefghijklmnop.wink.test";
 const ORIGIN = `https://${HOST}`;
@@ -44,6 +49,7 @@ async function app(req: IncomingMessage, res: ServerResponse) {
   reached.push(path);
   const deps = { store, relayHost: () => relayHost };
   if (await peopleRoute(req, res, req.method ?? "GET", path, deps)) return;
+  if (await guestLinkRoute(res, req.method ?? "GET", path, { ...deps, botCaller: req.headers.authorization === BOT, body: () => readBody(req), hostName: () => "Edward", groupIsWorking: () => false })) return;
   res.writeHead(404, { "content-type": "application/json" });
   res.end(JSON.stringify({ error: "not found" }));
 }
@@ -58,11 +64,12 @@ interface Reply {
   body: any;
 }
 
-function call(path: string, init: { method?: string; body?: unknown; relay?: boolean; key?: string; authorization?: string; device?: string } = {}): Promise<Reply> {
+function call(path: string, init: { method?: string; body?: unknown; relay?: boolean; key?: string; authorization?: string; device?: string; visitors?: boolean } = {}): Promise<Reply> {
   const method = init.method ?? "GET";
   const headers: Record<string, string> = init.relay ? { host: HOST, ...(method === "GET" ? {} : { origin: ORIGIN }) } : { host: "127.0.0.1" };
   if (init.key) headers.authorization = `Bearer ${init.key}`;
   if (init.device) headers["x-wink-device"] = init.device;
+  if (init.visitors) headers["x-orbit-room-visitors"] = "1";
   if (init.authorization) headers.authorization = init.authorization;
   if (init.body !== undefined) headers["content-type"] = "application/json";
   return new Promise((resolve, reject) => {
@@ -185,7 +192,7 @@ afterAll(async () => {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   clock = Math.max(clock, Date.now()) + 60_000;
-  vi.setSystemTime(clock);
+  setTestTime(clock);
   close();
   removeTestData(DATA_DIR);
   relayHost = HOST;
@@ -199,6 +206,227 @@ afterEach(() => {
   vi.restoreAllMocks();
   relayServer.closeAllConnections();
   close();
+});
+
+describe("the owner on another PC", () => {
+  const otherPc = (roomId: string, pc: string) => {
+    const device = pcOf(pc);
+    const code = ownerRoomCode(roomId, device);
+    const seat = joinRoom(code.id, code.secret, [], { name: "Edward", device });
+    if (!seat.ok) throw new Error(seat.error);
+    return seat;
+  };
+
+  async function studio(working = false) {
+    const broadcast = vi.fn();
+    const routes = createGroupRoutes({
+      store, broadcast, lastReply: new Map(), userName: () => "Edward", groupIsWorking: () => working,
+      checkedGroupResponder: (value: { kind: string }) => value?.kind === "mentions" ? value : null,
+    } as unknown as Parameters<typeof createGroupRoutes>[0]);
+    configureRoomDoor({ store, hostName: () => "Edward", ownerEdit: routes.ownerEdit });
+    const group = peopleRoom("Studio");
+    const { roomId } = group.hosted;
+    const own = otherPc(roomId, "Laptop");
+    const mina = await joined(group, "Mina");
+    const joon = await joined(group, "Joon");
+    expect((await remove(roomId, joon.personId)).body.barred).toBe(true);
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+    const file = await saveRoomStream(Readable.from([png]), png.length, roomId, { owner: own.person.id, name: "studio.png", uploadId: "u".repeat(24) });
+    const edit = (body: unknown, key = own.key, id = roomId) => call(`/room/v1/rooms/${id}/owner`, { relay: true, method: "POST", key, body });
+    const actions = {
+      name: { name: "Garden" }, picture: { picture: file.id }, bulletin: { bulletin: "Use Korean" },
+      defaultResponder: { defaultResponder: { kind: "mentions" } }, letBack: { letBack: joon.personId },
+      guestLinks: { guestLinks: { personId: mina.personId, on: true } }, deleteFile: { deleteFile: file.id }, deleteGroup: { deleteGroup: true },
+    };
+    return { group, roomId, own, mina, joon, file, edit, actions, broadcast };
+  }
+
+  it.each(["name", "picture", "bulletin", "defaultResponder", "letBack", "guestLinks", "deleteFile", "deleteGroup"] as const)("accepts the owner's %s and changes the group here", async (action) => {
+    const { group, roomId, mina, file, actions, edit, broadcast } = await studio();
+    expect(await edit(actions[action])).toEqual({ status: 200, body: { ok: true } });
+    if (action === "deleteGroup") expect(store.group(group.id)).toBeFalsy();
+    else if (action === "deleteFile") {
+      expect(roomFile(roomId, file.id)).toBeNull();
+      expect(broadcast).toHaveBeenCalledWith({ kind: "room.files", roomId });
+    } else if (action === "letBack") expect(hostedRoomView(group.hosted)).not.toHaveProperty("removed");
+    else if (action === "guestLinks") expect(roomPeople(roomId)).toMatchObject([{ id: mina.personId, guestLinks: true }]);
+    else expect(store.group(group.id)).toMatchObject(actions[action]);
+  });
+
+  it.each(["teammate", "link manager", "guest", "removed owner PC"] as const)("refuses all eight requests by a %s", async (who) => {
+    const { group, roomId, mina, own, file, actions, edit } = await studio();
+    let key = mina.key;
+    if (who === "link manager") {
+      expect((await call(`/api/rooms/${roomId}/people/${mina.personId}/guest-link`, { method: "POST", body: { on: true } })).status).toBe(200);
+    } else if (who === "guest") {
+      expect((await call(`/api/rooms/${roomId}/guest-link`, { method: "POST" })).status).toBe(200);
+      key = addVisitor(roomId, "Sol").key;
+    } else if (who === "removed owner PC") {
+      expect(removeGuest(roomId, own.person.id)).toMatchObject({ ids: [] });
+      key = own.key;
+    }
+    for (const [name, action] of Object.entries(actions)) {
+      expect.soft((await edit(action, key)).status, name).toBe(who === "guest" || who === "removed owner PC" ? 401 : 403);
+    }
+    expect(store.group(group.id)).toMatchObject({ name: "Studio", bulletin: "" });
+    expect(roomFile(roomId, file.id)).toEqual(file);
+    expect(hostedRoomView(group.hosted)).toMatchObject({ removed: [{ name: "Joon" }] });
+  });
+
+  it("keeps the host's checks and takes exactly one allowed change in this group", async () => {
+    const { group, edit, actions, own } = await studio(true);
+    for (const change of [{ name: " " }, { name: "x".repeat(101) }, { name: "New", cwd: "/" }, { memberIds: [] }, { picture: "bad" }, { defaultResponder: { kind: "member", botId: "none" } }, { deleteGroup: false }, {}]) {
+      expect((await edit(change)).status).toBe(400);
+    }
+    expect((await edit(actions.name, own.key, peopleRoom().hosted.roomId)).status).toBe(404);
+    expect((await edit(actions.bulletin)).status).toBe(409);
+    expect((await edit(actions.deleteGroup)).status).toBe(409);
+    expect(store.group(group.id)?.name).toBe("Studio");
+  });
+
+  it("lists the files that can be deleted only for the owner and shows another removal before letting them back in", async () => {
+    const { roomId, file, mina, own, edit } = await studio();
+    expect((await edit({ files: true }, mina.key)).status).toBe(403);
+    expect((await edit({ files: true })).body.files).toMatchObject([file]);
+    const stream = await openStream(roomId, own.key);
+    expect((await call(`/room/v1/rooms/${roomId}/people/${mina.personId}/remove`, { method: "POST", key: own.key, relay: true, body: {} })).status).toBe(200);
+    await stream.until((frames) => frames.some((frame) => frame.kind === "state" && frame.state.removed?.some((p) => p.id === mina.personId)));
+    expect((await edit({ letBack: mina.personId })).status).toBe(200);
+    expect((await joinAs((await invite(roomId)).body.code, "Mina", pcOf("Mina"))).status).toBe(200);
+  });
+
+  it("shows both owners and a teammate the same last edit and file deletion, then ends all three streams", async () => {
+    const { group, roomId, own, mina, file, actions, edit } = await studio();
+    const work = otherPc(roomId, "Work");
+    const streams = await Promise.all([own, work, mina].map(({ key }) => openStream(roomId, key)));
+    const states = (frames: DoorFrame[]) => frames.flatMap((frame) => frame.kind === "state" ? [frame.state] : []);
+    for (const [index, stream] of streams.entries()) {
+      const first = states(await stream.until((frames) => states(frames).length > 0))[0]!;
+      if (index === 2) expect(first.removed).toBeUndefined();
+      else expect(first.removed).toMatchObject([{ name: "Joon" }]);
+    }
+    expect((await edit(actions.letBack)).status).toBe(200);
+    for (const stream of streams.slice(0, 2)) await stream.until((frames) => states(frames).at(-1)?.removed?.length === 0);
+    const edits = await Promise.all([edit(actions.name), edit({ name: "Park" }, work.key)]);
+    expect(edits.map((reply) => reply.status)).toEqual([200, 200]);
+    expect((await edit(actions.guestLinks)).status).toBe(200);
+    expect((await edit(actions.picture)).status).toBe(200);
+    expect((await edit(actions.bulletin)).status).toBe(200);
+    expect((await edit(actions.defaultResponder)).status).toBe(200);
+    expect((await edit(actions.deleteFile)).status).toBe(200);
+    for (const stream of streams) {
+      const frames = await stream.until((frames) => frames.some((frame) => frame.kind === "deleted" && frame.ids.includes(file.id)));
+      const changes = states(frames);
+      expect(changes.some((state) => state.picture === file.id)).toBe(true);
+      expect(changes.at(-1)?.picture).toBeUndefined();
+      expect(changes.at(-1)).toMatchObject({ roomName: store.group(group.id)?.name, instructions: "Use Korean", answers: { kind: "mentions" }, people: [{ guestLinks: true }] });
+      expect(changes.every((state, i) => !i || state.version > changes[i - 1]!.version)).toBe(true);
+    }
+    expect(await edit(actions.deleteGroup)).toEqual({ status: 200, body: { ok: true } });
+    for (const stream of streams) await stream.until((frames) => frames.some((frame) => frame.kind === "ended"));
+  });
+});
+
+describe("who manages the guest link", () => {
+  it("lets one member make, read and end it only while the host allows it", async () => {
+    const group = peopleRoom();
+    const { roomId } = group.hosted;
+    const mina = await joined(group, "Mina");
+    const joon = await joined(group, "Joon");
+    const grant = (on: boolean, authorization?: string) => call(`/api/rooms/${roomId}/people/${mina.personId}/guest-link`, { method: "POST", body: { on }, authorization });
+    const manage = (action: string, key = mina.key, visitors = true) =>
+      call(`/room/v1/rooms/${roomId}/guest-link`, { relay: true, method: "POST", key, body: { action }, visitors });
+    expect((await grant(true, BOT)).status).toBe(403);
+    expect((await manage("make")).status).toBe(403);
+    expect((await grant(true)).status).toBe(200);
+    expect(roomPeople(roomId)).toMatchObject([{ guestLinks: true, works: false }, { works: false }]);
+    expect((await manage("make", mina.key, false)).status).toBe(403);
+    expect((await manage("make", joon.key)).status).toBe(403);
+    expect(visitorsSince(roomId)).toBeUndefined();
+    const made = await manage("make");
+    expect(made).toMatchObject({ status: 200, body: { on: true, url: expect.stringContaining(`${ORIGIN}/guest#`) } });
+    const { key } = addVisitor(roomId, "Sol");
+    expect((await manage("read", key)).status).toBe(401);
+    expect((await manage("read")).body.url).toBe(made.body.url);
+    expect((await grant(false)).status).toBe(200);
+    for (const action of ["read", "make", "end"]) expect((await manage(action)).status).toBe(403);
+    expect(visitorsSince(roomId)).toBeDefined();
+    await grant(true);
+    expect(await manage("end")).toEqual({ status: 200, body: { on: false, guests: [] } });
+    expect(visitorsSince(roomId)).toBeUndefined();
+  });
+
+  it("lets the owner's other PC make, read and end it and put a guest out, and a member never that", async () => {
+    const group = peopleRoom();
+    const { roomId } = group.hosted;
+    const mina = await joined(group, "Mina");
+    const seat = ownerRoomCode(roomId, pcOf("Other"));
+    const own = joinRoom(seat.id, seat.secret, [], { name: "Edward", device: pcOf("Other") });
+    if (!own.ok) throw new Error(own.error);
+    const manage = (body: object, key = own.key, visitors = true) => call(`/room/v1/rooms/${roomId}/guest-link`, { relay: true, method: "POST", key, body, visitors });
+    const made = await manage({ action: "make" });
+    expect(made).toMatchObject({ status: 200, body: { on: true, url: expect.stringContaining(`${ORIGIN}/guest#`) } });
+    expect((await manage({ action: "read" })).body.url).toBe(made.body.url);
+    expect((await manage({ action: "read" }, own.key, false)).status).toBe(403);
+
+    const { visitor, key } = addVisitor(roomId, "Sol");
+    const { visitor: stays } = addVisitor(roomId, "Kim");
+    const out = { action: "remove", guest: visitor.id };
+    expect((await manage(out, mina.key)).status).toBe(403);
+    expect((await call(`/api/rooms/${roomId}/people/${mina.personId}/guest-link`, { method: "POST", body: { on: true } })).status).toBe(200);
+    expect((await manage(out, mina.key)).status).toBe(403);
+    expect((await manage(out, key)).status).toBe(401);
+    expect((await manage({ action: "remove" })).status).toBe(404);
+    expect((await manage({ action: "read" })).body.guests).toHaveLength(2);
+    expect(await manage(out)).toMatchObject({ status: 200, body: { on: true, open: false, guests: [{ id: stays.id }] } });
+    expect(await manage({ action: "end" })).toEqual({ status: 200, body: { on: false, guests: [] } });
+
+    const told = async (key: string) => {
+      const stream = await openStream(roomId, key);
+      const [state] = (await stream.until((frames) => frames.some((frame) => frame.kind === "state"))).flatMap((frame) => frame.kind === "state" ? [frame.state] : []);
+      return state!.me;
+    };
+    expect(await told(own.key)).toMatchObject({ host: true, guestLinks: true });
+    expect(await told(mina.key)).toEqual({ id: mina.personId, name: "Mina" });
+  });
+
+  it.each(["member", "host", "replacement"])("removes only guests invited by the removed member with a %s link", async (madeBy) => {
+    const group = peopleRoom();
+    const { roomId } = group.hosted;
+    const { personId, key } = await joined(group, "Mina");
+    const path = `/api/rooms/${roomId}/guest-link`;
+    await call(`/api/rooms/${roomId}/people/${personId}/guest-link`, { method: "POST", body: { on: true } });
+    if (madeBy === "host") await call(path, { method: "POST" });
+    const made = await call(`/room/v1/rooms/${roomId}/guest-link`, { relay: true, method: "POST", key, body: { action: "make" }, visitors: true });
+    expect(made.status).toBe(200);
+    const first = addVisitor(roomId, "Sol");
+    if (madeBy === "replacement") {
+      const other = addVisitor(roomId, "Joon");
+      await call(`${path}/${other.visitor.id}`, { method: "DELETE" });
+      await call(path, { method: "POST" });
+    }
+    const next = addVisitor(roomId, "Pat");
+    expect((await remove(roomId, personId)).status).toBe(200);
+    expect((await call(path)).body.on).toBe(madeBy !== "member");
+    expect(Boolean(visitorByKey(first.key))).toBe(madeBy === "host");
+    expect(Boolean(visitorByKey(next.key))).toBe(madeBy !== "member");
+  });
+
+  it("updates the member's open room without sending the link", async () => {
+    const group = peopleRoom();
+    const { roomId } = group.hosted;
+    const { personId, key } = await joined(group, "Mina");
+    const stream = await openStream(roomId, key);
+    const states = (frames: DoorFrame[]) => frames.flatMap((frame) => frame.kind === "state" ? [frame.state] : []);
+    await stream.until((frames) => states(frames).length > 0);
+    const path = `/api/rooms/${roomId}/people/${personId}/guest-link`;
+    for (const on of [true, false]) {
+      expect((await call(path, { method: "POST", body: { on } })).status).toBe(200);
+      const frames = await stream.until((frames) => states(frames).length === (on ? 2 : 3));
+      expect(Boolean(states(frames).at(-1)!.people[0]!.guestLinks)).toBe(on);
+      expect(JSON.stringify(frames)).not.toContain("/guest#");
+    }
+  });
 });
 
 describe("invite", () => {

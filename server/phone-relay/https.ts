@@ -36,6 +36,8 @@ export interface HttpsResponse {
 }
 
 export class HttpsError extends Error {
+  beforeSend = false;
+
   constructor(message: string) {
     super(message);
     this.name = "HttpsError";
@@ -104,7 +106,9 @@ function once(url: URL, req: HttpsRequest, deps: HttpsDeps): Promise<HttpsRespon
     timer.unref();
     function fail(error: Error) {
       clearTimeout(timer);
-      reject(error instanceof HttpsError ? error : new HttpsError(error.message));
+      const failure = error instanceof HttpsError ? error : new HttpsError(error.message);
+      failure.beforeSend = !client.writableFinished;
+      reject(failure);
     }
     client.on("error", fail);
     if (!(req.body instanceof Readable)) return void client.end(req.body);

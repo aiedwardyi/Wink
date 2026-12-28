@@ -21,7 +21,7 @@ const settle = () => vi.advanceTimersByTimeAsync(800);
 /** What the voice was given to say about an answer, without the short line that a request went out or got lost. */
 const spoken = (sent: Record<string, string>[]) => sent.filter(e => e.type === "session.commentary.append" && !/^(?:The request was passed on|Delivery not confirmed)/.test(e.content!));
 
-function rig(fallBack?: (muted: boolean, why: string) => boolean, measured = false, korean = false) {
+function rig(fallBack?: (muted: boolean, why: string) => boolean, measured = false, korean = false, ring?: { line: string; spoken: boolean; id?: string }) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", ...(measured ? ["setInterval", "clearInterval", "Date"] as const : [])] });
   const mic = { loud: false, until: -Infinity };
   const sent: Record<string, string>[] = [];
@@ -76,7 +76,7 @@ function rig(fallBack?: (muted: boolean, why: string) => boolean, measured = fal
   const hangUp = vi.fn();
   const record = vi.fn();
   const rows = vi.fn(async (): Promise<Message[] | undefined> => undefined);
-  const call = new OpenAICall({ rows, hangUp, record, botId: "bot-1", threadId: "original", sound: { voice: new Audio(), ctx: new AudioContext() }, post, delivery, fallBack, korean });
+  const call = new OpenAICall({ rows, hangUp, record, botId: "bot-1", threadId: "original", sound: { voice: new Audio(), ctx: new AudioContext() }, post, delivery, fallBack, korean, ring });
   const event = (type: string, data = {}) => channel.onmessage?.({ data: JSON.stringify({ type, event_id: crypto.randomUUID(), ...data }) });
   const fragment = (delta: string, start_ms = 10, end_ms = 420) => event("session.input_transcript.delta", { delta, start_ms, end_ms });
   const output = (delta: string, start_ms: number, end_ms: number) => event("session.output_transcript.delta", { delta, start_ms, end_ms });
@@ -101,6 +101,233 @@ async function end(r: ReturnType<typeof rig>) {
   await vi.runAllTimersAsync();
   return r.post.mock.calls.flatMap(([, body]) => "lines" in body ? body.lines.map(line => line.text) : []);
 }
+
+describe("a call the bot placed", () => {
+  const line = "Hey, can you come sign in real quick for me?";
+
+  it("plays a prepared request before connecting and never queues it again", async () => {
+    const ring = { line, spoken: false, id: "ring" };
+    const r = rig(undefined, true, false, ring);
+    r.clip.mockResolvedValue({ ok: true, arrayBuffer: async () => new Int16Array([3100, -3000]).buffer });
+    Object.assign(r.ctx, { createBuffer: () => ({ getChannelData: () => new Float32Array(2) }) });
+    await r.call.start();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(r.ctx.createBufferSource.mock.results[0]?.value.start).toHaveBeenCalledOnce();
+    expect(ring.spoken).toBe(true);
+    r.remote();
+    r.event("session.started");
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(spoken(r.sent)).toEqual([]);
+    await end(r);
+  });
+
+  it.each(["credit", "access", "key"])("lets Gemini ask after a %s refusal and drops a late recording", async why => {
+    const fallback = vi.fn(() => true);
+    const ring = { line, spoken: false, id: "ring" };
+    const r = rig(fallback, true, false, ring);
+    let finish!: (pcm: ArrayBuffer) => void;
+    const audio = new Promise<ArrayBuffer>(resolve => { finish = resolve; });
+    r.clip.mockResolvedValue({ ok: true, arrayBuffer: () => audio });
+    r.post.mockResolvedValueOnce({ status: 502, data: { why } });
+    await r.call.start();
+    finish(new Int16Array(4).buffer);
+    await settle();
+    expect(fallback).toHaveBeenCalledWith(false, why);
+    expect(r.ctx.createBufferSource).not.toHaveBeenCalled();
+    expect(ring.spoken).toBe(false);
+    expect(r.track.stop).toHaveBeenCalledOnce();
+  });
+
+  it("says the words live once if the recording is missing", async () => {
+    const r = rig(undefined, true, false, { line, spoken: false });
+    await r.start();
+    r.remote();
+    await vi.advanceTimersByTimeAsync(10);
+    r.call.resume();
+    expect(spoken(r.sent).map(e => e.content)).toEqual([expect.stringContaining(line)]);
+    await end(r);
+  });
+
+  it("does not mistake a silent remote track for the request", async () => {
+    const fallback = vi.fn(() => true);
+    const ring = { line, spoken: false };
+    const r = rig(fallback, true, false, ring);
+    await r.start();
+    r.remote();
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(fallback).toHaveBeenCalledOnce();
+    expect(ring.spoken).toBe(false);
+  });
+
+  it("does not count a transcript as heard before the first audio samples", async () => {
+    const ring = { line, spoken: false };
+    const r = rig(undefined, true, false, ring);
+    await r.start();
+    r.remote();
+    await vi.advanceTimersByTimeAsync(350);
+    r.output(line, 0, 400);
+    expect(ring.spoken).toBe(false);
+    await vi.advanceTimersByTimeAsync(800);
+    r.mic.until = performance.now();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(ring.spoken).toBe(true);
+    await end(r);
+    expect(r.record.mock.calls[0]![1].start.soundMs).toBeGreaterThanOrEqual(1_149);
+  });
+
+  it("still has the recorded words when playback is suspended until the first touch", async () => {
+    const ring = { line, spoken: false, id: "ring" };
+    const r = rig(undefined, true, false, ring);
+    const target = new EventTarget();
+    Object.assign(r.ctx, { state: "suspended", addEventListener: target.addEventListener.bind(target), createBuffer: () => ({ getChannelData: () => new Float32Array(2) }) });
+    r.clip.mockResolvedValue({ ok: true, arrayBuffer: async () => new Int16Array([3100, -3000]).buffer });
+    await r.start();
+    r.remote();
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(ring.spoken).toBe(false);
+    expect(spoken(r.sent)).toEqual([]);
+    r.ctx.state = "running";
+    target.dispatchEvent(new Event("statechange"));
+    expect(ring.spoken).toBe(true);
+    expect(r.ctx.createBufferSource).toHaveBeenCalledOnce();
+    await end(r);
+  });
+
+  it("keeps a no in the conversation without turning it into an order", async () => {
+    const r = rig(undefined, true, false, { line, spoken: true });
+    await r.start();
+    r.remote();
+    r.fragment("No.");
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(r.call.state().status).not.toBe("ended");
+    expect(await end(r)).toContain("No.");
+    expect(messages(r)).toEqual([]);
+  });
+
+  it("keeps the request when the browser needs a touch anywhere in the page", async () => {
+    const page = new EventTarget();
+    vi.stubGlobal("addEventListener", page.addEventListener.bind(page));
+    const fallback = vi.fn(() => true);
+    const ring = { line, spoken: false };
+    const r = rig(fallback, true, false, ring);
+    await r.start();
+    r.voice.play.mockRejectedValueOnce(new Error("Gesture required"));
+    r.remote();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(fallback).not.toHaveBeenCalled();
+    expect(spoken(r.sent)).toEqual([]);
+    page.dispatchEvent(new Event("pointerdown"));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(spoken(r.sent)).toHaveLength(1);
+    r.output(line, 20, 2500);
+    r.call.resume();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(spoken(r.sent)).toHaveLength(1);
+    await end(r);
+  });
+
+  it("hands the question to the live voice once if the recording arrives while play is pending", async () => {
+    const ring = { line, spoken: false, id: "r" };
+    const r = rig(undefined, true, false, ring);
+    let finish!: (pcm: ArrayBuffer) => void;
+    const audio = new Promise<ArrayBuffer>(resolve => { finish = resolve; });
+    r.clip.mockResolvedValue({ ok: true, arrayBuffer: () => audio });
+    Object.assign(r.ctx, { createBuffer: () => ({ getChannelData: () => new Float32Array(2) }) });
+    r.voice.play.mockImplementationOnce(async () => {
+      finish(new Int16Array([3100, -3000]).buffer);
+      await audio;
+      r.voice.paused = false;
+    });
+    await r.start();
+    r.remote();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(ring.spoken).toBe(true);
+    expect(spoken(r.sent)).toEqual([]);
+    expect(r.sent.filter(e => e.type === "session.thinking.append" && e.content?.includes(line))).toHaveLength(1);
+    await end(r);
+  });
+
+  it.each(["a hello", "a blocked speaker"])("still hands off a silent call after %s", async condition => {
+    const fallback = vi.fn(() => true);
+    const r = rig(fallback, true, false, { line, spoken: false });
+    await r.start();
+    if (condition === "a blocked speaker") r.voice.play.mockRejectedValueOnce(new Error("Gesture required"));
+    r.remote();
+    if (condition === "a blocked speaker") {
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fallback).not.toHaveBeenCalled();
+      r.call.resume();
+    } else r.fragment("Hello?");
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(fallback).toHaveBeenCalledOnce();
+  });
+
+  it("hands off when the live session closes before the first sound", async () => {
+    const fallback = vi.fn(() => true);
+    const r = rig(fallback, true, false, { line, spoken: false });
+    await r.start();
+    r.event("session.closed");
+    expect(fallback).toHaveBeenCalledOnce();
+  });
+
+  it("cancels a goodbye if the yes continues with a question", async () => {
+    const r = rig(undefined, true, false, { line, spoken: true });
+    await r.start();
+    r.remote();
+    r.fragment("Yes.");
+    r.output("Thanks.", 500, 780);
+    await vi.advanceTimersByTimeAsync(1_000);
+    r.fragment("Wait, which computer?", 810, 1300);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(r.call.state().status).not.toBe("ended");
+    await end(r);
+  });
+
+  it.each(["mic", "answer", "track", "session"])("hands the same tap to Gemini at four seconds with no %s", async step => {
+    const fallback = vi.fn(() => true);
+    const r = rig(fallback, true, false, { line, spoken: false });
+    if (step === "mic") r.getUserMedia.mockImplementation(() => new Promise(() => {}));
+    if (step === "answer") r.post.mockImplementationOnce(() => new Promise(() => {}));
+    void r.call.start();
+    await vi.advanceTimersByTimeAsync(500);
+    if (step === "track") r.event("session.started");
+    if (step === "session") r.remote();
+    await vi.advanceTimersByTimeAsync(3_499);
+    expect(fallback).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fallback).toHaveBeenCalledOnce();
+    r.event("session.started");
+    r.remote();
+    expect(spoken(r.sent)).toEqual([]);
+  });
+
+  it.each(["Okay.", "네."])("ends after a plain %s, thanks and quiet without sending an order", async words => {
+    const r = rig(undefined, true, words === "네.", { line, spoken: true });
+    await r.start();
+    r.remote();
+    r.fragment(words);
+    r.delegate();
+    await settle();
+    r.output("Thanks!", 800, 1100);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(r.call.state().status).not.toBe("ended");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(r.call.state().status).toBe("ended");
+    expect(messages(r)).toEqual([]);
+  });
+
+  it.each(["No, check with Sam.", "Which computer?", "Okay, send the logs."])("keeps the call and the handover for %s", async words => {
+    const r = rig(undefined, true, false, { line, spoken: true });
+    await r.start();
+    r.remote();
+    r.fragment(words);
+    r.delegate();
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(r.call.state().status).not.toBe("ended");
+    expect(messages(r)).toEqual([words]);
+    await end(r);
+  });
+});
 
 describe("the record of a start", () => {
   const start = (r: ReturnType<typeof rig>) => r.record.mock.calls.map(([, stats]) => stats.start);

@@ -228,24 +228,22 @@ export function antigravityHelperHome(env: Record<string, string | undefined>, d
   }
   const source = antigravityCredentialStore(env);
   const copy = antigravityCredentialStore({ HOME: home });
-  source.paths.forEach((path, i) => {
-    if (hasAntigravityToken(path)) {
-      mkdirSync(dirname(copy.paths[i]), { recursive: true, mode: 0o700 });
-      assertSafeAntigravityHome(home, { config: true });
-      writeFileAtomic(copy.paths[i], readFileSync(path), { mode: 0o600 });
-    } else {
-      assertSafeAntigravityHome(home, { config: true });
-      rmSync(copy.paths[i], { force: true });
-    }
-  });
-  // An empty marker selects the unified sign-in, also when the token lives in the keyring: without it agy opens Google's sign-in page.
-  source.markers.forEach((marker, i) => {
+  const refresh = (path: string, target: string, present: boolean) => {
     assertSafeAntigravityHome(home, { config: true });
-    if (existsSync(marker)) {
-      mkdirSync(dirname(copy.markers[i]), { recursive: true, mode: 0o700 });
-      assertSafeAntigravityHome(home, { config: true });
-      writeFileAtomic(copy.markers[i], readFileSync(marker), { mode: 0o600 });
-    } else rmSync(copy.markers[i], { force: true });
-  });
+    const prior = lstatSync(target, { throwIfNoEntry: false });
+    if (!present) {
+      if (prior) rmSync(target);
+      return;
+    }
+    const bytes = readFileSync(path);
+    if (prior?.isFile() && prior.nlink === 1 && (process.platform === "win32" || !(prior.mode & 0o077)) &&
+      prior.size === bytes.length && bytes.equals(readFileSync(target))) return;
+    mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+    assertSafeAntigravityHome(home, { config: true });
+    writeFileAtomic(target, bytes, { mode: 0o600 });
+  };
+  source.paths.forEach((path, i) => refresh(path, copy.paths[i], hasAntigravityToken(path)));
+  // An empty marker selects the unified sign-in, also when the token lives in the keyring: without it agy opens Google's sign-in page.
+  source.markers.forEach((marker, i) => refresh(marker, copy.markers[i], existsSync(marker)));
   return home;
 }

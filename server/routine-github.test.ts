@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { webhookMessageView } from "../src/lib/webhook-message.ts";
 import { listDevices, writeDeviceRecord } from "./device-sync.ts";
-import { startsAcrossPcs, type GithubOptions } from "./routine-github.ts";
+import { githubStartKey, githubWatchOwners, startsAcrossPcs, type GithubOptions } from "./routine-github.ts";
 import { RoutineManager, routineRunCard } from "./routines.ts";
 import type { JsonValue } from "./schema.ts";
 
@@ -41,6 +41,7 @@ beforeEach(async () => {
   refusal = undefined;
   busy = false;
   starts.mockClear();
+  tasks.mockClear();
   let task = 0;
   tasks.mockImplementation(() => ({ threadId: "task-" + task++ }));
   reads.length = 0;
@@ -477,6 +478,430 @@ async function both(...list: { m: RoutineManager }[]) {
   now += 60_000;
   for (const { m } of list) await settle(m);
 }
+
+it("runs a manual review here when the original PC is away", async () => {
+  const m = manager("laptop", startsAcrossPcs({
+    own: () => "laptop", syncId: () => "shared", owner: () => "desk",
+    devices: () => [], publish: () => false,
+  }));
+  const review = watch(m);
+  m.runNow(review.id);
+  await m.tick();
+  expect(starts).toHaveBeenCalledOnce();
+  expect(m.listRoutines()[0]!.githubError).toBeUndefined();
+});
+
+it.each(["missing", "offline", "unreachable"] as const)("starts a shared review on the first poll when the original PC is %s", async (state) => {
+  const key = githubStartKey("shared", { event: "opened", repo: "org/app" });
+  const desk = { deviceId: "desk", current: false, prStarts: { [key]: now - 1 }, offline: state === "offline", unreachable: state === "unreachable" };
+  const m = manager("laptop", startsAcrossPcs({
+    own: () => "laptop", syncId: () => "shared", owner: () => "desk",
+    devices: () => state === "missing" ? [] : [desk], publish: () => true,
+  }));
+  watch(m);
+  await poll(m);
+  expect(starts).toHaveBeenCalledOnce();
+  expect(m.listRoutines()[0]!.githubError).toBeUndefined();
+  expect(m.listRuns()[0]?.deliveryId).toBe("org/app/7/open");
+  await poll(m);
+  expect(starts).toHaveBeenCalledOnce();
+});
+
+it("starts once on each isolated PC and never repeats after both restart", async () => {
+  function open(device: string) {
+    const pcs = {
+      own: () => device, syncId: () => "shared", owner: () => "desk",
+      devices: () => [], publish: () => true,
+    };
+    return manager(join(device, "routines.json"), startsAcrossPcs(pcs));
+  }
+  const desk = open("desk"), laptop = open("laptop");
+  watch(laptop, "opened", "org/app", "bot-b");
+  watch(desk, "opened", "org/app", "bot-a");
+  for (let i = 0; i < 3; i++) await both({ m: laptop }, { m: desk });
+  finish(desk);
+  finish(laptop);
+  const other = open("laptop"), owner = open("desk");
+  for (let i = 0; i < 3; i++) await both({ m: other }, { m: owner });
+  expect(other.listRuns().map(run => run.deliveryId)).toEqual(["org/app/7/open"]);
+  expect(starts).toHaveBeenCalledTimes(2);
+  expect(owner.listRuns()[0]?.deliveryId).toBe("org/app/7/open");
+});
+
+it.each([0, 3_600_000])("reviews locally during a split and starts only once after reconnecting (idle PC %i ms behind)", async age => {
+  let split = true;
+  const sync = join(dir, "devices");
+  const open = (deviceId: string) => manager(join(deviceId, "routines.json"), startsAcrossPcs({
+    own: () => deviceId, syncId: () => "shared", owner: () => "desk",
+    devices: () => listDevices(sync, deviceId, now).filter(pc => !split || pc.current || pc.deviceId === "desk"),
+    publish: prStarts => {
+      writeDeviceRecord(sync, { deviceId, name: deviceId, host: deviceId + ".example", prStarts }, deviceId === "desk" ? now - age : now);
+      return true;
+    },
+  }));
+  const tick = async (...ms: RoutineManager[]) => {
+    for (let i = 0; i < 3; i++) await both(...ms.map(m => ({ m })));
+  };
+  const desk = open("desk"), a = open("laptop"), b = open("work");
+  watch(a, "opened", "org/app", "bot-a");
+  watch(b, "opened", "org/app", "bot-b");
+  await tick(desk, b, a);
+  expect(starts).toHaveBeenCalledTimes(2);
+  expect(tasks).toHaveBeenCalledTimes(2);
+  for (const m of [a, b]) {
+    expect(m.listRoutines()[0]!.githubError).toBeUndefined();
+    expect(m.listRuns().map(run => run.deliveryId)).toEqual(["org/app/7/open"]);
+    finish(m);
+  }
+  routes[repo + "/pulls"] = [];
+  const work = open("work"), laptop = open("laptop");
+  await tick(work, laptop);
+  expect(starts).toHaveBeenCalledTimes(2);
+  split = false;
+  await tick(work, laptop);
+  expect(starts).toHaveBeenCalledTimes(2);
+  routes[repo + "/pulls"] = [pull(8)];
+  await tick(work, laptop);
+  expect([...laptop.listRuns(), ...work.listRuns()].filter(run => run.deliveryId === "org/app/8/open")).toHaveLength(1);
+  expect(starts).toHaveBeenCalledTimes(3);
+  finish(laptop);
+  finish(work);
+  routes[repo + "/pulls"] = [pull(7, -60_000)];
+  await tick(open("desk"), open("laptop"), open("work"));
+  expect(tasks).toHaveBeenCalledTimes(3);
+  expect(starts).toHaveBeenCalledTimes(3);
+});
+
+function sharedWatches() {
+  const folder = join(dir, "shared");
+  const open = (deviceId: string) => {
+    const devices = () => listDevices(folder, deviceId, now);
+    return manager(join(deviceId, "routines.json"), startsAcrossPcs({
+      own: () => deviceId, syncId: id => id === "other" ? "other" : "shared", owner: () => "desk", devices,
+      publish: prStarts => {
+        const prOwners = githubWatchOwners(prStarts, devices());
+        writeDeviceRecord(folder, { deviceId, name: deviceId, host: deviceId + ".example", prStarts, prOwners }, now);
+        return true;
+      },
+    }));
+  };
+  return { open, folder };
+}
+
+it.each(["laptop", "work"])("starts once when connected peers see %s first with the publisher away", async first => {
+  const { open } = sharedWatches();
+  const a = open(first), b = open(first === "work" ? "laptop" : "work");
+  watch(a);
+  watch(b);
+  await poll(a);
+  expect(a.listRuns().map(run => run.deliveryId)).toEqual(["org/app/7/open"]);
+  expect(starts).toHaveBeenCalledOnce();
+  await both({ m: b }, { m: a });
+  expect(b.listRuns()).toEqual([]);
+  expect(starts).toHaveBeenCalledOnce();
+});
+
+it("starts once between connected peers even when the publisher is isolated", async () => {
+  const { open, folder } = sharedWatches();
+  const desk = open("desk"), laptop = open("laptop"), work = open("work");
+  await poll(desk);
+  const record = join(folder, "devices", "desk.json");
+  const idle = readFileSync(record);
+  for (const m of [desk, laptop, work]) watch(m);
+  routes[repo + "/pulls"] = [pull()];
+  await poll(desk);
+  const active = readFileSync(record);
+  writeFileSync(record, idle);
+  for (let i = 0; i < 4; i++) await both({ m: laptop }, { m: work });
+  writeFileSync(record, active);
+  await both({ m: desk }, { m: laptop }, { m: work });
+  expect(desk.listRuns()[0]?.deliveryId).toBe("org/app/7/open");
+  expect([...laptop.listRuns(), ...work.listRuns()].map(run => run.deliveryId)).toEqual(["org/app/7/open"]);
+  expect(starts).toHaveBeenCalledTimes(2);
+});
+
+it("keeps a local review when the publisher starts watching after that pull", async () => {
+  const { open } = sharedWatches();
+  const desk = open("desk"), laptop = open("laptop");
+  await poll(desk);
+  watch(laptop);
+  routes[repo + "/pulls"] = [pull()];
+  await poll(laptop);
+  await poll(laptop);
+  expect(starts).toHaveBeenCalledOnce();
+  expect(laptop.listRoutines()[0]?.githubError).toBeUndefined();
+  watch(desk);
+  routes[repo + "/pulls"] = [pull(8)];
+  for (let i = 0; i < 4; i++) await both({ m: desk }, { m: laptop });
+  expect(laptop.listRuns().map(run => run.deliveryId)).toEqual(["org/app/7/open"]);
+  expect(desk.listRuns().map(run => run.deliveryId)).toEqual(["org/app/8/open"]);
+  expect(starts).toHaveBeenCalledTimes(2);
+});
+
+it("keeps a review with the chosen watcher when only its watch reaches the other PC", async () => {
+  const desk = { deviceId: "desk", current: false, prStarts: {}, lastSeen: now + 120_000 };
+  let record: Record<string, number> = {};
+  const work = manager(join("work", "routines.json"), startsAcrossPcs({
+    own: () => "work", syncId: () => "shared", owner: () => "desk",
+    devices: () => [{ ...desk, prOwners: githubWatchOwners({}, [{ deviceId: "work", current: false, prStarts: record }]) }],
+    publish: starts => { record = starts; return true; },
+  }));
+  const laptop = manager(join("laptop", "routines.json"), startsAcrossPcs({
+    own: () => "laptop", syncId: () => "shared", owner: () => "desk",
+    devices: () => [desk, { deviceId: "work", current: false, prStarts: record }],
+    publish: () => true,
+  }));
+  watch(laptop);
+  watch(work);
+  for (let i = 0; i < 3; i++) await both({ m: work }, { m: laptop });
+  expect(work.listRuns()).toHaveLength(1);
+  expect(laptop.listRuns()).toHaveLength(0);
+  expect(starts).toHaveBeenCalledOnce();
+});
+
+it("publishes the watch in the first device update", async () => {
+  const publish = vi.fn(() => true);
+  const m = manager("desk", startsAcrossPcs({
+    own: () => "desk", syncId: () => "shared", devices: () => [], publish,
+  }));
+  watch(m);
+  await poll(m);
+  expect(publish).toHaveBeenCalledExactlyOnceWith({ [githubStartKey("shared", { event: "opened", repo: "org/app" })]: now - 60_000 });
+});
+
+it("shares a review receipt across watches even without a device record", async () => {
+  const open = (device: string) => manager(device, startsAcrossPcs({
+    own: () => device, syncId: () => "shared", devices: () => [], publish: () => true,
+  }));
+  const a = open("desk"), b = open("other");
+  watch(a);
+  watch(a);
+  watch(b, "opened", "org/app", "other-bot");
+  for (let i = 0; i < 3; i++) await both({ m: a }, { m: b });
+  expect(starts).toHaveBeenCalledOnce();
+  expect(tasks).toHaveBeenCalledOnce();
+});
+
+it("starts before its bot's original publisher syncs and keeps the receipt", async () => {
+  let owner: string | null = null;
+  const m = manager("desk", startsAcrossPcs({
+    own: () => "desk", syncId: () => "shared", owner: () => owner, devices: () => [], publish: () => true,
+  }));
+  watch(m);
+  await poll(m);
+  expect(starts).toHaveBeenCalledOnce();
+  expect(m.listRoutines()[0]?.githubError).toBeUndefined();
+  owner = "desk";
+  await poll(m);
+  expect(starts).toHaveBeenCalledOnce();
+});
+
+function confirmLaptop(from: number) {
+  const key = githubStartKey("shared", { event: "opened", repo: "org/app" });
+  return githubWatchOwners({}, [{ deviceId: "laptop", current: false, prStarts: { [key]: from } }]);
+}
+
+it("does not repeat a local review when a stale publisher record arrives", async () => {
+  const from = now;
+  let lastSeen: number | undefined;
+  const m = manager("laptop", startsAcrossPcs({
+    own: () => "laptop", syncId: () => "shared", owner: () => "desk", publish: () => true,
+    devices: () => lastSeen === undefined ? [] : [{ deviceId: "desk", current: false, prStarts: {}, lastSeen, prOwners: confirmLaptop(from) }],
+  }));
+  watch(m);
+  for (const stamp of [undefined, from - 1000, from + 500]) {
+    lastSeen = stamp;
+    await poll(m);
+    await poll(m);
+    expect(starts).toHaveBeenCalledOnce();
+    expect(m.listRoutines()[0]?.githubError).toBeUndefined();
+  }
+  lastSeen = now;
+  await poll(m);
+  expect(starts).toHaveBeenCalledOnce();
+});
+
+it("starts on the only watching PC without waiting for the idle publisher to confirm", async () => {
+  const folder = join(dir, "sync");
+  const desk = { deviceId: "desk", name: "Desk", host: "desk.example", prStarts: {} };
+  writeDeviceRecord(folder, desk, now);
+  const m = manager("laptop", startsAcrossPcs({
+    own: () => "laptop", syncId: () => "shared", owner: () => "desk",
+    publish: prStarts => {
+      writeDeviceRecord(folder, { deviceId: "laptop", name: "Laptop", host: "laptop.example", prStarts }, now);
+      return true;
+    },
+    devices: () => listDevices(folder, "laptop", now),
+  }));
+  watch(m);
+  await poll(m);
+  expect(starts).toHaveBeenCalledOnce();
+  expect(m.listRoutines()[0]?.githubError).toBeUndefined();
+  const prOwners = githubWatchOwners({}, listDevices(folder, "desk", now));
+  writeDeviceRecord(folder, { ...desk, prOwners }, now);
+  await poll(m);
+  expect(starts).toHaveBeenCalledOnce();
+});
+
+it("reads a pull the other PC left unread when its watch ended between polls", async () => {
+  const { open } = sharedWatches();
+  const desk = open("desk"), laptop = open("laptop");
+  const original = watch(desk);
+  watch(laptop);
+  routes[repo + "/pulls"] = [];
+  await both({ m: desk }, { m: laptop });
+  routes[repo + "/pulls"] = [pull()];
+  await poll(laptop);
+  expect(starts).not.toHaveBeenCalled();
+  desk.remove(original.id);
+  await both({ m: desk }, { m: laptop });
+  expect(laptop.listRuns().map(run => run.deliveryId)).toEqual(["org/app/7/open"]);
+});
+
+it("keeps a pull from before the watch the publisher confirmed", async () => {
+  const { open } = sharedWatches();
+  const desk = open("desk"), laptop = open("laptop"), work = open("work");
+  watch(laptop);
+  now += 2000;
+  watch(work);
+  await both({ m: work }, { m: desk }, { m: laptop });
+  expect(laptop.listRuns().map(run => run.deliveryId)).toEqual(["org/app/7/open"]);
+  expect(starts).toHaveBeenCalledOnce();
+});
+
+it("keeps a second queued pull when only the first has a receipt", async () => {
+  const { open, folder } = sharedWatches();
+  const laptop = open("laptop"), desk = open("desk");
+  watch(laptop);
+  watch(desk);
+  await poll(laptop);
+  const path = join(folder, "devices", "laptop.json");
+  const record = readFileSync(path);
+  rmSync(path);
+  busy = true;
+  routes[repo + "/pulls"] = [pull(7, -59_000), pull(8)];
+  await poll(desk);
+  expect(desk.listRuns().map(run => run.status)).toEqual(["queued", "queued"]);
+  writeFileSync(path, record);
+  busy = false;
+  await desk.tick();
+  expect(desk.listRuns().filter(run => run.status === "running").map(run => run.deliveryId)).toEqual(["org/app/8/open"]);
+  expect(starts).toHaveBeenCalledTimes(2);
+});
+
+function previousQueue(device: string) {
+  const path = join(dir, device, "routines.json");
+  const saved = JSON.parse(readFileSync(path, "utf8"));
+  for (const run of saved.runs) {
+    if (!run.github) continue;
+    const { device, pull, events } = run.github;
+    run.github = { device, pull, events };
+  }
+  writeFileSync(path, JSON.stringify(saved));
+}
+
+it.each(["time", "bot", "time after upgrade"])("checks the queued review's receipt even after changing the %s", async edit => {
+  const { open } = sharedWatches();
+  const laptop = open("laptop"), desk = open("desk");
+  const local = watch(laptop);
+  watch(desk);
+  busy = true;
+  await poll(laptop);
+  expect(laptop.listRuns()[0]?.status).toBe("queued");
+  busy = false;
+  await poll(desk);
+  expect(starts).toHaveBeenCalledOnce();
+  if (edit === "time after upgrade") previousQueue("laptop");
+  const back = open("laptop");
+  back.update(local.id, edit === "bot" ? { botId: "other" } : { schedule: { type: "once", at: now + 60_000 } });
+  await back.tick();
+  expect(starts).toHaveBeenCalledOnce();
+});
+
+it.each(["watching", "gone", "upgrade"])("keeps only the unread comment after a restart (%s)", async state => {
+  const { open } = sharedWatches();
+  const laptop = open("laptop"), desk = open("desk");
+  watch(laptop, "comment");
+  const first = { ...comment(1), body: "first line\nnext line" };
+  now += 2000;
+  const original = watch(desk, "comment");
+  routes[repo + "/pulls"] = [touched({ updated_at: when(3000) })];
+  routes[comments] = [first, { ...comment(2), body: "second comment" }];
+  busy = true;
+  await poll(laptop);
+  expect(laptop.listRuns()[0]?.github?.events).toHaveLength(2);
+  busy = false;
+  await poll(desk);
+  if (state === "gone") {
+    desk.remove(original.id);
+    await poll(desk);
+  }
+  if (state === "upgrade") previousQueue("laptop");
+  const back = open("laptop");
+  await back.tick();
+  expect(back.listRuns()[0]).toMatchObject({ deliveryId: "org/app/7/comment/1", github: { events: ["org/app/7/comment/1"] } });
+  expect(starts).toHaveBeenCalledTimes(2);
+  expect(startedWith()[1]).toContain("first line");
+  expect(startedWith()[1]).not.toContain("second comment");
+});
+
+it("keeps the busy publisher's comment out of a replacement bot's queue", async () => {
+  const { open } = sharedWatches();
+  const laptop = open("laptop"), desk = open("desk");
+  const local = watch(laptop, "comment");
+  const first = comment(1);
+  now += 2000;
+  watch(desk, "comment");
+  routes[repo + "/pulls"] = [touched({ updated_at: when(3000) })];
+  routes[comments] = [first, { ...comment(2), body: "for the publisher" }];
+  busy = true;
+  await both({ m: laptop }, { m: desk });
+  laptop.update(local.id, { botId: "other" });
+  busy = false;
+  await laptop.tick();
+  finish(laptop);
+  await poll(laptop);
+  await desk.tick();
+  expect(starts).toHaveBeenCalledTimes(2);
+  expect(laptop.listRuns().map(run => run.deliveryId)).toEqual(["org/app/7/comment/1"]);
+  expect(desk.listRuns().map(run => run.deliveryId)).toEqual(["org/app/7/comment/2"]);
+});
+
+it("remembers the reviewed pull after the watch leaves, even if another opened at the same time", async () => {
+  let published: Record<string, number> = {};
+  const from = now;
+  const open = (device: string) => manager(join(device, "routines.json"), startsAcrossPcs({
+    own: () => device, syncId: () => "shared", owner: () => "desk",
+    devices: () => [{ deviceId: "desk", current: device === "desk", prStarts: published, lastSeen: now, prOwners: confirmLaptop(from) }],
+    publish: record => {
+      if (device === "desk") published = record;
+      return true;
+    },
+  }));
+  const desk = open("desk"), laptop = open("laptop");
+  const first = watch(desk);
+  watch(laptop);
+  const bothPulls = [pull(), pull(8)];
+  await poll(desk);
+  await poll(desk);
+  finish(desk);
+  desk.remove(first.id);
+  await poll(open("desk"));
+  routes[repo + "/pulls"] = bothPulls;
+  await poll(laptop);
+  await poll(laptop);
+  expect(laptop.listRuns().map(run => run.deliveryId)).toEqual(["org/app/8/open"]);
+  expect(starts).toHaveBeenCalledTimes(2);
+});
+
+it("starts a review on a lone PC without device records", async () => {
+  const m = manager("desk", startsAcrossPcs({
+    own: () => "desk", syncId: () => undefined, devices: () => [], publish: () => false,
+  }));
+  watch(m);
+  await poll(m);
+  expect(starts).toHaveBeenCalledOnce();
+});
 
 it("withdraws a queued start when the other PC owns the watch", async () => {
   let taken = false;

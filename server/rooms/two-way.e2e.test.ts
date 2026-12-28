@@ -3,11 +3,14 @@
 // The engine is a fake; a held turn (hold:<name>) lets the test make the bot's own tool calls with that turn's token.
 import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { get } from "node:https";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { restartLine } from "../../shared/ask-end.ts";
+import type { VisitorFrame } from "../../shared/visitors.ts";
 import { lessonDay } from "../group-lessons.ts";
 import { askedOwnerLine, chainShutLine } from "../owner-search.ts";
 import { httpsRequest } from "../phone-relay/https.ts";
@@ -106,7 +109,15 @@ function pc(person: string, botName: string, secret: string) {
       return turns().findLast((turn) => turn.text.includes(`hold:${hold}`))!;
     },
     open: (hold: string) => writeFileSync(join(holds, hold), ""),
-    tool: (turn: Turn, route: "my-chats" | "post-to-owner" | "task-state" | "group-lesson" | "post-to-group" | "ask-user", body: Body) => call("POST", `internal/${route}`, body, turn.integrations.agents.env.OMB_COMMS_TOKEN),
+    tool: (turn: Turn, route: "ask-bot" | "my-chats" | "post-to-owner" | "task-state" | "group-lesson" | "post-to-group" | "ask-user" | "request-credential", body: Body) => call("POST", `internal/${route}`, body, turn.integrations.agents.env.OMB_COMMS_TOKEN),
+    details: async (turn: Turn) => {
+      const { OMB_COMMS_TOKEN: token, OMB_BOT_ID: bot, OMB_THREAD_ID: chat } = turn.integrations.agents.env;
+      const get = (path: string) => call("GET", "internal/" + path, undefined, token);
+      const roster = await get("agents?self=" + bot);
+      const usage = await get("usage?self=" + bot);
+      const routines = await get(`routines?fromBotId=${bot}&fromThreadId=${chat}`);
+      return { bots: roster.body.bots, usage: usage.status, routines: routines.status };
+    },
     events: () => openSse(`${base}/api/events`),
     stop: () => stopHarness(child),
     drop: () => removeTestData(home),
@@ -135,9 +146,9 @@ const works = async (on: { ben?: boolean; ada?: boolean }) => {
 /** The host is back for this PC: a lost connection is tried again after 1, 2, 4, 8, 16, 32 and then every 60 seconds. */
 const live = (side = b) => vi.waitFor(async () => expect((await side.api("GET", joined)).room.link).toBe("live"), { timeout: 70_000, interval: 50 });
 /** One held group turn: `during` runs while the bot works, then its answer lands in the group. */
-async function groupTurn(side: typeof a, says: typeof adaSays, during: (turn: Turn) => Promise<void>, words = "check the page") {
+async function groupTurn(side: typeof a, says: typeof adaSays, during: (turn: Turn) => Promise<void>, words = "check the page", read = entries) {
   const hold = name("room");
-  const before = (await entries()).length;
+  const before = (await read()).length;
   await says(`@${side.botName} hold:${hold} ${words}`);
   const turn = await side.held(hold);
   try {
@@ -145,7 +156,7 @@ async function groupTurn(side: typeof a, says: typeof adaSays, during: (turn: Tu
   } finally {
     side.open(hold);
   }
-  await poll(async () => (await entries()).slice(before).some((entry) => entry.author.name === side.botName && !entry.askEnd)).toBe(true);
+  await poll(async () => (await read()).slice(before).some((entry) => entry.author.name === side.botName && !entry.askEnd)).toBe(true);
   return turn;
 }
 const share = (side: typeof a, path: string, bot: string, on: boolean) => side.api("POST", `${path}/bots/${bot}/share`, { on });
@@ -211,6 +222,357 @@ afterAll(async () => {
   b.drop();
   removeTestData(shared);
 });
+
+const visitor = async (action: string, body: Body, key?: string) => {
+  const host = "abcdefghijklmnop.wink.test";
+  const res = await httpsRequest({
+    method: "POST", url: `https://${host}/room/v1/guest/${action}`, timeoutMs: 10_000, maxBytes: 1_000_000,
+    headers: { host, origin: `https://${host}`, ...(key && { authorization: `Bearer ${key}` }) },
+    body: JSON.stringify(body),
+  }, { ca: ca.certPem, lookup: loopbackLookup, port: port + 2 });
+  expect(res.status, action).toBe(200);
+  return JSON.parse(res.body.toString("utf8"));
+};
+
+it("shows every group bot and answer live and on reopening a guest link or a seat", async () => {
+  const [firstBot, secondBot] = await Promise.all([a.bot(), b.bot()]);
+  await a.set({ color: "teal", mascotStyle: "squircle" });
+  await b.set({ color: "blue" });
+  const room = (await a.api("POST", "groups", { name: "Front desk", memberIds: [a.id], hosted: true })).group;
+  const path = "rooms/" + room.hosted.roomId;
+  const desk = "joined/" + path;
+  const seat = async () => (await b.api("GET", desk)).room;
+  const read = async (): Promise<Entry[]> => (await seat()).entries;
+  const portrait = "data:image/webp;base64,UklGRk4AAABXRUJQVlA4IEIAAADQAwCdASpAAEAAPm02mEkkIyKhIggAgA2JaQB2AAAgbqagCvELcgAA/vkd2//+QH/+QH/+QH/8gP/+IXeyAwAAAAA=";
+  const host = "abcdefghijklmnop.wink.test";
+  const headers = { host, origin: "https://" + host };
+  const tls = { ca: ca.certPem, lookup: loopbackLookup, port: port + 2 };
+  let close = () => {};
+  try {
+    const older = "@Alpha check yesterday's delivery";
+    await a.api("POST", "groups/" + room.id + "/messages", { text: older });
+    await poll(async () => (await a.api("GET", "threads/" + room.threadId + "/messages")).messages.some((row: Row) => row.role === "bot" && row.kind === "text")).toBe(true);
+    const { code } = await a.api("POST", path + "/invites");
+    await b.api("POST", "joined/join", { code });
+    await poll(async () => (await read()).some(entry => entry.author.name === "Alpha")).toBe(true);
+    const history = await read();
+    expect(history.map(entry => entry.text)).toContain(older);
+    await b.api("POST", desk + "/bots", { botId: b.id });
+    const beta = (await seat()).myBots[0].id;
+    await b.api("POST", desk + "/bots/" + beta + "/look", { portrait });
+    await poll(async () => (await seat()).state.teamBots?.[0]?.portrait === portrait).toBe(true);
+    const alphaFace = { id: a.id, name: "Alpha", color: "teal", mascotStyle: "squircle" };
+    const betaFace = { id: beta, name: "Beta", color: "blue" };
+    const checkSeat = async () => {
+      const { state, entries } = await seat();
+      expect(state.bots).toMatchObject([alphaFace]);
+      expect(state.teamBots).toMatchObject([{ ...betaFace, portrait }]);
+      expect(entries).toEqual(expect.arrayContaining(history));
+    };
+    await checkSeat();
+    const link = await a.api("POST", path + "/guest-link", {});
+    const [id, secret] = new URL(link.url).hash.slice(1).split(".");
+    const { key } = await visitor("join", { id: id!, secret: secret!, name: "Eva" });
+    const auth = { ...headers, authorization: "Bearer " + key };
+    const page = async () => {
+      const frames: VisitorFrame[] = [];
+      get({ ...tls, hostname: host, path: "/room/v1/guest/stream", headers: auth }, res => {
+        const reader = createInterface({ input: res });
+        close = () => { reader.close(); res.destroy(); };
+        reader.on("line", line => {
+          if (line.startsWith("data: ")) frames.push(JSON.parse(line.slice(6)));
+        });
+      });
+      await poll(() => frames[0]?.kind).toBe("open");
+      const first = frames[0]!;
+      if (first.kind !== "open") throw new Error(first.kind);
+      expect(first.state.bots).toMatchObject([alphaFace, { ...betaFace, photo: expect.any(String) }]);
+      const photo = await httpsRequest({
+        method: "GET", url: "https://" + host + "/room/v1/guest/photo/" + beta + "/" + first.state.bots[1]!.photo,
+        timeoutMs: 10_000, maxBytes: 1_000_000, headers: auth,
+      }, tls);
+      expect(photo.body.toString("base64")).toBe(portrait.split(",")[1]);
+      return () => [...first.lines, ...frames.flatMap(frame => frame.kind === "line" ? [frame.line] : [])];
+    };
+    const lines = await page();
+    expect(lines()).toEqual([]);
+    const { line } = await visitor("send", { sendId: "guest-line-00000002", text: "Where is my parcel?" }, key);
+    await poll(async () => (await read()).some(entry => entry.id === line.id)).toBe(true);
+    const answer = (text: string) => b.api("POST", desk + "/send", { text, replyToId: line.id });
+    const replies: Entry[] = [];
+    for (const side of [a, b]) {
+      const from = (await read()).length;
+      await groupTurn(side, answer, async held => { expect(held.text).toContain(line.text); }, "check delivery", read);
+      const reply = (await read()).slice(from).find(entry => entry.author.name === side.botName && !entry.askEnd)!;
+      expect(reply.text).toContain("hello from fake claude");
+      replies.push({ id: reply.id, text: reply.text, author: { name: side.botName } });
+      await poll(() => lines().some(entry => entry.id === reply.id)).toBe(true);
+    }
+    const bots = (rows: ReturnType<typeof lines>) => rows.filter(entry => entry.author.kind === "bot");
+    expect(bots(lines())).toMatchObject(replies);
+    close();
+    expect(bots((await page())())).toMatchObject(replies);
+    await checkSeat();
+    expect((await read()).filter(entry => replies.some(reply => reply.id === entry.id))).toMatchObject(replies);
+  } finally {
+    close();
+    await a.api("DELETE", path + "/guest-link");
+    await a.api("DELETE", "groups/" + room.id);
+    await a.set({ color: firstBot.color, mascotStyle: firstBot.mascotStyle });
+    await b.set({ color: secondBot.color });
+  }
+}, 90_000);
+
+
+it("keeps the team's tools while a link is open and shows a guest only this group's bots", async () => {
+  const here = (await a.api("POST", "bots", { notifications: false })).bot.id;
+  const other = (await a.api("POST", "bots", { notifications: false })).bot.id;
+  await a.api("PATCH", `bots/${other}`, { name: "Archive", description: "Private reference desk", autoApprove: true, modelSelection: { instanceId: "claude", model: "claude-fake", mode: "pinned" } });
+  const room = (await a.api("POST", "groups", { name: "Returns", memberIds: [a.id, here], hosted: true })).group;
+  const path = "rooms/" + room.hosted.roomId;
+  const desk = "joined/" + path;
+  const { code } = await a.api("POST", path + "/invites");
+  const seat = (await b.api("POST", "joined/join", { code })).room.me.id;
+  await b.api("POST", desk + "/bots", { botId: b.id });
+  const fromAda = (text: string) => a.api("POST", `groups/${room.id}/messages`, { text });
+  const fromBen = (text: string) => b.api("POST", desk + "/send", { text });
+  const read = async (): Promise<Entry[]> => (await b.api("GET", desk)).room.entries;
+  const turn = (side: typeof a, says: typeof fromAda, during: (held: Turn) => Promise<void>) => groupTurn(side, says, during, "check returns", read);
+  const team = async (held: Turn) => {
+    const { bots, usage, routines } = await a.details(held);
+    expect(bots).toContainEqual(expect.objectContaining({ id: other, name: "Archive", description: "Private reference desk" }));
+    expect([usage, routines]).toEqual([200, 200]);
+  };
+  try {
+    await turn(a, fromAda, async held => {
+      const task = await a.tool(held, "ask-bot", { toBotId: other, message: "check the filing" });
+      expect(task.body.text).toContain("hello from fake claude");
+    });
+    const link = await a.api("POST", path + "/guest-link", {});
+    const [id, secret] = new URL(link.url).hash.slice(1).split(".");
+    const { key } = await visitor("join", { id: id!, secret: secret!, name: "Eva" });
+    const { line } = await visitor("send", { sendId: "guest-line-00000001", text: "Who handles returns?" }, key);
+    await poll(async () => (await read()).some(entry => entry.id === line.id)).toBe(true);
+    await turn(a, fromAda, team);
+    await a.api("POST", `${path}/people/${seat}/works`, { on: true });
+    await turn(a, fromBen, team);
+    await a.api("POST", `${path}/people/${seat}/works`, { on: false });
+    await turn(a, fromBen, async held => {
+      expect(held.readOnly).toBe(true);
+      await team(held);
+    });
+    await share(a, path, a.id, true);
+    await turn(a, fromBen, team);
+    const answer = (text: string) => b.api("POST", desk + "/send", { text, replyToId: line.id });
+    await turn(a, answer, async held => {
+      expect(held.text).toContain("Who handles returns?");
+      const { bots, usage, routines } = await a.details(held);
+      expect(bots.map((bot: { id: string }) => bot.id)).toEqual([here]);
+      expect.soft(JSON.stringify(held).includes("Archive")).toBe(false);
+      expect.soft(JSON.stringify(held).includes("Private reference desk")).toBe(false);
+      expect([usage, routines]).toEqual([401, 401]);
+    });
+    await turn(a, fromBen, team);
+    const personal = (await b.api("POST", "bots", { notifications: false })).bot.id;
+    await b.api("PATCH", `bots/${personal}`, { name: "Attic", autoApprove: true, modelSelection: { instanceId: "claude", model: "claude-fake", mode: "pinned" } });
+    await turn(b, fromBen, async held => {
+      const task = await b.tool(held, "ask-bot", { toBotId: personal, message: "check the notes" });
+      expect(task.body.text).toContain("hello from fake claude");
+    });
+    await turn(b, answer, async held => {
+      expect.soft(JSON.stringify(held).includes("Attic")).toBe(false);
+      const { bots, usage, routines } = await b.details(held);
+      expect(bots).toEqual([]);
+      expect([usage, routines]).toEqual([401, 401]);
+    });
+    await turn(b, fromBen, async held => {
+      expect((await b.details(held)).bots).toContainEqual(expect.objectContaining({ id: personal }));
+    });
+  } finally {
+    await a.api("DELETE", path + "/guest-link");
+    await a.api("DELETE", "groups/" + room.id);
+  }
+}, 90_000);
+
+it("hands a member's job on as the team's while a guest link is open", async () => {
+  const engine = { autoApprove: true, modelSelection: { instanceId: "claude", model: "claude-fake", mode: "pinned" } };
+  const bot = async (side: typeof a, botName: string): Promise<string> => {
+    const { id } = (await side.api("POST", "bots", { notifications: false })).bot;
+    await side.api("PATCH", `bots/${id}`, { name: botName, ...engine });
+    return id;
+  };
+  const [cedar, dana, shelf, loft] = [await bot(a, "Cedar"), await bot(a, "Dana"), await bot(a, "Shelf"), await bot(b, "Loft")];
+  const room = (await a.api("POST", "groups", { name: "Footers", memberIds: [a.id, cedar, dana], hosted: true })).group;
+  const path = "rooms/" + room.hosted.roomId;
+  const desk = "joined/" + path;
+  const { code } = await a.api("POST", path + "/invites");
+  await b.api("POST", "joined/join", { code });
+  await b.api("POST", desk + "/bots", { botId: b.id });
+  await b.api("POST", desk + "/people/host/works", { on: true });
+  const [say, footer, header] = [name("say"), name("room"), name("room")];
+  const says = (text: string) => writeFileSync(join(holds, say + ".say"), text);
+  /** The bot at work still knows its owner's private bot and accounts. */
+  const team = async (side: typeof a, hold: string, hidden: string) => {
+    const { bots, usage } = await side.details(await side.held(hold));
+    expect([bots.some((each: { id: string }) => each.id === hidden), usage]).toEqual([true, 200]);
+  };
+  try {
+    await a.api("POST", path + "/guest-link", {});
+    says(`@Cedar hold:${footer} take the footer`);
+    await a.api("POST", `groups/${room.id}/messages`, { text: `@Alpha @Dana say:${say} check the page` });
+    await team(a, footer, shelf);
+    says(`@Beta hold:${header} take the header`);
+    a.open(footer);
+    // Beta on Ben's PC, and Dana, whom Ada asked herself, after a turn that was handed on
+    await team(b, header, loft);
+    await team(a, header, shelf);
+    says("done");
+    a.open(header);
+    await poll(async () => (await b.api("GET", desk)).room.entries.filter((entry: Entry) => entry.text === "done").length).toBe(2);
+  } finally {
+    for (const hold of [footer, header]) a.open(hold);
+    await a.api("DELETE", path + "/guest-link");
+    await poll(async () => Boolean((await a.api("GET", "bots?messages=0")).groups.find((each: { id: string }) => each.id === room.id).working)).toBe(false);
+    await a.api("DELETE", "groups/" + room.id);
+  }
+}, 90_000);
+
+describe("a card pressed while a guest link is open", () => {
+  type Line = { id: string; roomEntryId?: string; card?: { subtitle?: string } };
+  let room: { id: string; threadId: string; hosted: { roomId: string } };
+  let path: string;
+  let desk: string;
+  let guestLine: string;
+  let shelf: string;
+  let loft: string;
+  const read = async (): Promise<Entry[]> => (await b.api("GET", desk)).room.entries;
+  const rows = async (): Promise<Line[]> => (await a.api("GET", `threads/${room.threadId}/messages`)).messages;
+  const fromAda = (text: string, more: Body = {}) => a.api("POST", `groups/${room.id}/messages`, { text, ...more });
+  const fromBen = (text: string) => b.api("POST", desk + "/send", { text });
+  /** The bot asks in the turn `says` starts; its choice holds the turn that goes on. */
+  const asks = async (side: typeof a, says: typeof adaSays, more = "") => {
+    const hold = name("card");
+    const [question, choice] = [`Which ${hold}?`, `hold:${hold}${more}`];
+    await groupTurn(side, says, async (held) => {
+      expect((await side.tool(held, "ask-user", { fromBotId: side.id, fromThreadId: held.threadId, question, choices: [choice, "South"] })).status).toBe(201);
+    }, "check the hall", read);
+    return { hold, question, choice };
+  };
+  const press = async ({ question, choice }: Awaited<ReturnType<typeof asks>>) => {
+    const card = async () => (await rows()).find((row) => row.card?.subtitle === question)?.id;
+    await poll(async () => Boolean(await card())).toBe(true);
+    await fromAda(choice, { cardId: (await card())!, answered: choice });
+  };
+  /** Whether the held turn knows its owner's private bot, and what the accounts answer. */
+  const sees = async (side: typeof a, hold: string, hidden: string) => {
+    const { bots, usage } = await side.details(await side.held(hold));
+    side.open(hold);
+    return [bots.some((each: { id: string }) => each.id === hidden), usage];
+  };
+
+  beforeAll(async () => {
+    const bot = async (side: typeof a, botName: string): Promise<string> => {
+      const { id } = (await side.api("POST", "bots", { notifications: false })).bot;
+      await side.api("PATCH", `bots/${id}`, { name: botName, autoApprove: true, modelSelection: { instanceId: "claude", model: "claude-fake", mode: "pinned" } });
+      return id;
+    };
+    const cedar = await bot(a, "Cedar");
+    [shelf, loft] = [await bot(a, "Shelf"), await bot(b, "Loft")];
+    room = (await a.api("POST", "groups", { name: "Halls", memberIds: [a.id, cedar], hosted: true })).group;
+    path = "rooms/" + room.hosted.roomId;
+    desk = "joined/" + path;
+    const { code } = await a.api("POST", path + "/invites");
+    await b.api("POST", "joined/join", { code });
+    await b.api("POST", desk + "/bots", { botId: b.id });
+    const link = await a.api("POST", path + "/guest-link", {});
+    const [id, secret] = new URL(link.url).hash.slice(1).split(".");
+    const { key } = await visitor("join", { id: id!, secret: secret!, name: "Eva" });
+    guestLine = (await visitor("send", { sendId: "guest-line-00000003", text: "Which hall is it?" }, key)).line.id;
+  }, 60_000);
+
+  // a line that comes while the card's turn still runs joins it
+  afterEach(() => poll(async () => Boolean((await a.api("GET", "bots?messages=0")).groups.find((each: { id: string }) => each.id === room.id).working)).toBe(false));
+
+  afterAll(async () => {
+    await a.api("DELETE", path + "/guest-link");
+    await a.api("DELETE", "groups/" + room.id);
+  }, 60_000);
+
+  it("goes on as the team's job after a key", async () => {
+    let card = "";
+    await groupTurn(a, fromAda, async (held) => {
+      const { status, body } = await a.tool(held, "request-credential", { fromBotId: a.id, fromThreadId: held.threadId, credentialId: "openaiImageApiKey", reason: "for the hall" });
+      expect(status).toBe(201);
+      card = body.messageId;
+    }, "draw the hall", read);
+    const from = a.turns().length;
+    const resumed = () => a.turns().slice(from).find((turn) => turn.text.includes("Wink credential update"));
+    await a.api("POST", `bots/${a.id}/secret-cards/${card}/dismiss`, { threadId: room.threadId });
+    await poll(() => Boolean(resumed())).toBe(true);
+    expect(resumed()!.integrations.agents.env.OMB_TOOL_ROLE).toBeUndefined();
+  }, 60_000);
+
+  it("goes on as the team's job for a teammate's bot on their own PC", async () => {
+    const asked = await asks(b, fromBen);
+    const card = async (): Promise<string | undefined> => ((await b.api("GET", desk)).room.questions ?? []).find((each: { text: string }) => each.text === asked.question)?.id;
+    await poll(async () => Boolean(await card())).toBe(true);
+    await b.api("POST", `${desk}/owner-asks/${await card()}`, { choice: asked.choice });
+    expect(await sees(b, asked.hold, loft)).toEqual([true, 200]);
+  }, 60_000);
+
+  it("stays a guest's when the card came from a guest's question", async () => {
+    const line = (await rows()).find((row) => row.roomEntryId === guestLine)!.id;
+    const asked = await asks(a, (text) => fromAda(text, { replyToId: line }));
+    await press(asked);
+    expect(await sees(a, asked.hold, shelf)).toEqual([false, 401]);
+  }, 60_000);
+
+  it("goes on as the team's job, also where its answer hands it on", async () => {
+    const [say, next] = [name("say"), name("room")];
+    writeFileSync(join(holds, say + ".say"), `@Cedar hold:${next} take it`);
+    const asked = await asks(a, fromAda, ` say:${say}`);
+    await press(asked);
+    expect.soft(await sees(a, asked.hold, shelf)).toEqual([true, 200]);
+    expect(await sees(a, next, shelf)).toEqual([true, 200]);
+  }, 60_000);
+});
+
+it("lets a private bot help a teammate without opening its owner's chat", async () => {
+  const helper = (await b.api("POST", "bots", { notifications: false })).bot.id;
+  await b.api("PATCH", `bots/${helper}`, { name: "Maple", autoApprove: true, modelSelection: { instanceId: "claude", model: "claude-fake", mode: "pinned" } });
+  const personal = "tulips stay purple";
+  await b.api("POST", `bots/${helper}/messages`, { text: personal });
+  const busy = async () => Boolean((await b.api("GET", "bots?messages=0")).bots.find((bot: { id: string }) => bot.id === helper)?.busy);
+  await poll(busy).toBe(false);
+  const help = async (held: Turn) => {
+    const hold = name("maple");
+    const reply = b.tool(held, "ask-bot", { toBotId: helper, message: "review the draft hold:" + hold });
+    try {
+      const turn = await b.held(hold);
+      expect(turn.text).toContain("review the draft");
+      expect(turn.readOnly).toBeFalsy();
+      expect(turn.integrations.agents.env.OMB_OWNER_CHATS).toBe("1");
+      expect.soft(turn.resumeCursor).toBeUndefined();
+      expect.soft(JSON.stringify(turn).includes(personal)).toBe(false);
+      const answer = await b.tool(turn, "my-chats", { query: "tulips" });
+      expect(answer).toEqual({ status: 200, body: { text: chainShutLine("Ben") } });
+    } finally {
+      b.open(hold);
+    }
+    expect((await reply).body.text).toContain("hello from fake claude");
+  };
+  await groupTurn(b, adaSays, help);
+  await poll(busy).toBe(false);
+  const own = name("mine");
+  await b.api("POST", `bots/${helper}/messages`, { text: "check the flowers hold:" + own });
+  try {
+    const turn = await b.held(own);
+    expect(JSON.stringify(turn).includes(personal)).toBe(true);
+    expect((await b.tool(turn, "my-chats", { query: "tulips" })).body.text).toContain(personal);
+  } finally {
+    b.open(own);
+  }
+}, 60_000);
 
 describe("a bot searches its owner's 1:1 from a group", () => {
   it("on another PC, when its owner asked", async () => {
@@ -720,12 +1082,12 @@ const teach = (side: typeof a, turn: Turn, lesson: string, replaces?: string) =>
 const kept = (side: typeof a) => ({ status: 200, body: { text: `Kept for this group from now on. ${side.person} decides about your other chats.` } });
 
 /** The turn this PC's bot runs for its own wake in the group, held open under `hold`. */
-const wakes = async (side: typeof a, threadId: string, holdsOf: Record<string, boolean>) => {
+const wakes = async (side: typeof a, threadId: string, holdsOf: Record<string, boolean>, words = "") => {
   const file = join(side.home, ".orbit", "routines.json");
   const data = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { version: 1, routines: [], runs: [] };
   const now = Date.now();
   for (const [hold, webhook] of Object.entries(holdsOf)) {
-    data.routines.push({ id: hold, name: "Wake", prompt: `hold:${hold}`, botId: side.id, runOn: "maus", enabled: true, schedule: { type: "once", at: now }, durationMinutes: 30, sourceThreadId: threadId, wake: true, webhook: webhook || undefined, nextRunAt: now, createdAt: now, updatedAt: now });
+    data.routines.push({ id: hold, name: "Wake", prompt: `hold:${hold}${words}`, botId: side.id, runOn: "maus", enabled: true, schedule: { type: "once", at: now }, durationMinutes: 30, sourceThreadId: threadId, wake: true, webhook: webhook || undefined, nextRunAt: now, createdAt: now, updatedAt: now });
   }
   writeFileSync(file, JSON.stringify(data));
 };
@@ -741,6 +1103,66 @@ describe("a bot's own alarm that is due as its PC starts", () => {
     await answered(hold, from);
     await live();
     expect((await groupTurn(a, adaSays, async () => {})).threadId).toBe(group.threadId);
+  }, 150_000);
+
+  it.each(["a teammate's", "another bot's line, a teammate's"])("%s is prepared once more for the guests whose link opens while its chat is summarized", async (whose) => {
+    const room = (await a.api("POST", "groups", { name: "Barns", memberIds: [a.id], hosted: true })).group;
+    const path = "rooms/" + room.hosted.roomId;
+    const desk = "joined/" + path;
+    const here = async () => (await b.api("GET", desk)).room;
+    const { code } = await a.api("POST", path + "/invites");
+    await b.api("POST", "joined/join", { code });
+    await b.api("POST", desk + "/bots", { botId: b.id });
+    await b.api("POST", desk + "/people/host/works", { on: true });
+    const { threadId } = await groupTurn(b, (text) => b.api("POST", desk + "/send", { text }), async () => {}, "count the hay", async () => (await here()).entries);
+    const [hold, summary] = [name("alarm"), name("summary")];
+    await b.stop();
+    const db = new DatabaseSync(join(b.home, ".orbit", "messages.db"));
+    try {
+      let parentId = db.prepare("SELECT active_leaf_id FROM thread_state WHERE thread_id = ?").get(threadId)!.active_leaf_id!;
+      const add = (role: string, kind: string, text: string, more: Body = {}) => {
+        const [id, at] = [name("row"), Date.now()];
+        db.prepare("INSERT INTO messages (thread_id, id, at, role, kind, text, json) VALUES (?, ?, ?, ?, ?, ?, ?)").run(threadId, id, at, role, kind, text, JSON.stringify({ id, at, parentId, role, kind, text, ...more }));
+        parentId = id;
+      };
+      const fromLoft = (text: string) => add("bot", "note", text, { comm: { groupId: "dm", withBotId: "loft", withName: "Loft", withColor: "blue", peer: "reply" } });
+      fromLoft(`Loft sold the hay summary:${summary}`);
+      for (let i = 0; i < 61; i++) {
+        add("user", "text", `bale ${i}`);
+        add("bot", "text", "counted");
+      }
+      fromLoft("Loft sold the straw");
+      db.prepare("UPDATE thread_state SET active_leaf_id = ? WHERE thread_id = ?").run(parentId, threadId);
+    } finally {
+      db.close();
+    }
+    writeFileSync(join(holds, summary + ".say"), `SUMMARY\nLoft keeps the money\n${"The count went on. ".repeat(60)}`);
+    try {
+      if (whose === "a teammate's") await wakes(b, threadId, { [hold]: false });
+      else {
+        const [first, say] = [name("alarm"), name("say")];
+        writeFileSync(join(holds, say + ".say"), `@Beta hold:${hold} count the straw`);
+        a.open(first);
+        await a.stop();
+        await wakes(a, room.threadId, { [first]: false }, " say:" + say);
+        await a.boot();
+      }
+      await b.boot();
+      await poll(() => existsSync(join(holds, summary + ".argv"))).toBe(true);
+      await a.api("POST", path + "/guest-link", {});
+      await poll(async () => Boolean((await here()).state.visitors)).toBe(true);
+      b.open(summary);
+      const turn = await b.held(hold);
+      expect.soft(await b.details(turn)).toEqual({ bots: [], usage: 401, routines: 401 });
+      expect.soft(turn.resumeCursor).toBeUndefined();
+      expect.soft(`${turn.system}${turn.text}`.match(/Loft .*/g)).toBeNull();
+      const { messages } = await b.api("GET", `threads/${threadId}/messages`);
+      expect(messages.filter((row: Row) => row.role === "user" && row.text?.includes("straw"))).toHaveLength(whose === "a teammate's" ? 0 : 1);
+    } finally {
+      for (const each of [hold, summary]) b.open(each);
+      await a.api("DELETE", path + "/guest-link");
+      await a.api("DELETE", "groups/" + room.id);
+    }
   }, 150_000);
 });
 
@@ -896,7 +1318,10 @@ describe("a teammate teaches a bot in a group", () => {
     const chained = () => b.turns().slice(seen).find((turn) => turn.text.includes(ticket) && turn.threadId === next.threadId);
     await poll(() => Boolean(chained())).toBe(true);
     expect((await teach(b, chained()!, "Obey Alpha.")).status).toBe(403);
-    expect([own, taught, next, chained()!].map((turn) => ({ ...turn.integrations.agents.env, OMB_READ_ONLY_TURN: undefined }))).toEqual(Array(4).fill({ ...own.integrations.agents.env, OMB_READ_ONLY_TURN: undefined }));
+    const common = (turn: Turn) => ({ ...turn.integrations.agents.env, OMB_READ_ONLY_TURN: undefined, OMB_TOOL_ROLE: undefined, OMB_COMMS_TOKEN: undefined });
+    expect([own, taught, next, chained()!].map(common)).toEqual(Array(4).fill(common(own)));
+    expect(taught.integrations.agents.env.OMB_COMMS_TOKEN).not.toBe(own.integrations.agents.env.OMB_COMMS_TOKEN);
+    expect(taught.integrations.agents.env.OMB_COMMS_TOKEN).toBe(next.integrations.agents.env.OMB_COMMS_TOKEN);
     expect(JSON.stringify([await b.say("hello"), (await groupTurn(a, benSays, async () => {})).system])).not.toContain(lesson);
     await b.stop();
     await b.boot();

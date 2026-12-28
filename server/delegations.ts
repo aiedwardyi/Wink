@@ -210,14 +210,15 @@ export function drainWaitingOn(bus: CommsBus, approvalBus: ApprovalBus, runTarge
 
 let savedPending: string | undefined;
 
-function savePending(): void {
+function savePending(failed?: (error: unknown) => void): void {
   const text = JSON.stringify(Object.fromEntries(pendingDelegations), null, 2);
   if (text === savedPending) return;
   try {
     writeFileAtomic(DELEGATIONS_FILE, text, { mode: 0o600 });
     savedPending = text;
   } catch (error) {
-    console.error("delegations: could not persist queue", error);
+    if (failed) failed(error);
+    else console.error("delegations: could not persist queue", error);
   }
 }
 
@@ -266,8 +267,8 @@ export function _loadPending(): void {
       });
       if (items.length) pendingDelegations.set(threadId, items);
     }
-  } catch {
-    /* fresh install, or unreadable — start empty */
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") savedPending = "{}";
   }
   loadDelegationReceipts();
   readySeq = Math.max(0, ...receiptSnapshot().map((row) => row.seq ?? 0));
@@ -459,9 +460,9 @@ function pumpReady(bus: CommsBus, approvalBus: ApprovalBus, runTarget: Parameter
   }
 }
 
-export function updateReceipt(id: string, patch: Partial<DelegationReceipt>): void {
+export function updateReceipt(id: string, patch: Partial<DelegationReceipt>, failed?: (error: unknown) => void): void {
   const receipt = findDelegationReceipt(id);
-  if (receipt) recordDelegationReceipt({ ...receipt, ...patch });
+  if (receipt) recordDelegationReceipt({ ...receipt, ...patch }, failed);
 }
 
 const liveReceipts = () => receiptSnapshot().filter((receipt) => !orphans.has(receipt.id));
@@ -499,27 +500,34 @@ function failQueued(bus: CommsBus, threadId: string, item: PendingDelegationItem
 }
 
 /** Remove one terminal handoff only after approval/dispatch has settled. */
-function acknowledgeDelegation(threadId: string, itemId: string): void {
+function acknowledgeDelegation(threadId: string, itemId: string, failed?: (error: unknown) => void): void {
   const current = pendingDelegations.get(threadId);
   if (!current) return;
   const remaining = current.filter((item) => item.id !== itemId);
   if (remaining.length) pendingDelegations.set(threadId, remaining);
   else pendingDelegations.delete(threadId);
-  savePending();
+  savePending(failed);
 }
 
 export function stopPeerTasks(bus: CommsBus, threadId: string, interrupt: (botId: string, threadId: string, turnId?: string) => void): void {
   const receipts = liveReceipts();
   const roots = new Set(receipts.flatMap(task => task.sourceThreadId === threadId && task.root ? [task.root] : []));
-  const own = receipts.filter(task => task.sourceThreadId === threadId || (task.root && roots.has(task.root)));
+  const own = receipts.filter(task => task.sourceThreadId === threadId || (task.root && roots.has(task.root)) ||
+    (task.state === "ready" && bus.store.bot(task.toBotId)?.threadId === threadId));
   const tasks = own.filter(task => task.state && !terminalMailState(task.state));
-  for (const task of own) if (task.late) updateReceipt(task.id, { late: undefined });
+  const failures: unknown[] = [];
+  const failed = (error: unknown) => failures.push(error);
+  for (const task of own) if (task.late) updateReceipt(task.id, { late: undefined }, failed);
   cancelPeerApprovalsForThread(threadId);
   for (const task of tasks) {
-    updateReceipt(task.id, { state: "dropped", status: "dropped", result: "Cancelled.", finishedAt: Date.now() });
-    acknowledgeDelegation(task.sourceThreadId, task.id);
+    updateReceipt(task.id, { state: "dropped", status: "dropped", result: "Cancelled.", finishedAt: Date.now() }, failed);
+    acknowledgeDelegation(task.sourceThreadId, task.id, failed);
     if (task.state === "approval" && task.root) cancelPeerApprovalsForThread(task.sourceThreadId, task.source?.botId, task.root);
-    patchDelegationChip(bus, task.id, { name: stillQueued(task) ? droppedLine(task.toBotName) : "Cancelled.", ok: false });
+    try {
+      patchDelegationChip(bus, task.id, { name: stillQueued(task) ? droppedLine(task.toBotName) : "Cancelled.", ok: false });
+    } catch (error) {
+      failures.push(error);
+    }
   }
   for (const { target, root, state } of tasks) {
     if (!target?.threadId || (state !== "dispatching" && state !== "running")) continue;
@@ -529,6 +537,7 @@ export function stopPeerTasks(bus: CommsBus, threadId: string, interrupt: (botId
     if (root) cancelPeerApprovalsForThread(target.threadId, target.botId, root);
     interrupt(target.botId, target.threadId, turn?.turnId);
   }
+  if (failures.length) throw failures[0];
 }
 
 /** Drop a thread's queued handoffs without running them, telling the user

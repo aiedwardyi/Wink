@@ -7,7 +7,7 @@ import { json, readBody } from "../http-helpers.ts";
 import { isOwnerAnswer, OWNER_ANSWERS } from "../owner-search.ts";
 import type { Store } from "../store.ts";
 import { setPersonWorks } from "./db.ts";
-import { answerOwnerAsk, removeRoomPerson, removeRoomTeamBot, shareRoomBot } from "./door.ts";
+import { answerOwnerAsk, removeRoomPerson, removeRoomTeamBot, retireRoomSeat, shareRoomBot } from "./door.ts";
 import { barRoomPerson, roomCode, shortRoomCode, unbarRoomPerson } from "./invites.ts";
 
 const ROUTE = /^\/api\/rooms\/([\w-]{1,64})\/(?:invites|people\/([\w-]{1,64})\/(back|works)|people\/([\w-]{1,64})|bots\/([\w-]{1,64})\/share|bots\/([\w-]{1,64})|owner-asks\/([\w-]{1,64}))$/;
@@ -58,7 +58,8 @@ export async function peopleRoute(req: IncomingMessage, res: ServerResponse, met
       json(res, 200, { ok: true });
     } else json(res, 404, { error: "not found" });
   } else if (personId) {
-    if (removeRoomPerson(roomId, personId)) {
+    if (!await retireRoomSeat(roomId, personId)) json(res, 503, { error: "unavailable" });
+    else if (removeRoomPerson(roomId, personId)) {
       const barred = barRoomPerson(roomId, personId);
       // The frame removeRoomPerson sent predates the bar.
       deps.store.emit({ type: "group", groupId: group.id });

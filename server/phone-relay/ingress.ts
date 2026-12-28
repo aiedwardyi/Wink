@@ -145,7 +145,7 @@ export class RelayIngress {
     this.onReject = options.onReject ?? (() => {});
     this.http = createServer((req, res) => {
       if (this.crowded(req.socket)) res.setHeader("connection", "close");
-      return options.handler(req, res);
+      return options.handler.call(this.http, req, res);
     });
     this.http.keepAliveTimeout = KEEP_ALIVE_TIMEOUT_MS;
     this.http.timeout = IDLE_TIMEOUT_MS;

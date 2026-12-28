@@ -7,7 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { botNotifyIconPath } from "../shared/bot-avatar.ts";
 import { buildNotification } from "./notify.ts";
+import { PhoneDevices } from "./phone-devices.ts";
 import { pingForMailbox, pingForNotification } from "./phone-ping.ts";
+import { roomPing } from "./rooms/alerts.ts";
 import {
   WEB_PUSH_KEYS_FILE,
   WEB_PUSH_SUBS_FILE,
@@ -22,6 +24,7 @@ import {
   removePushSubscription,
   sendWebPush,
   sendWebPushToDevices,
+  testPushPayload,
   vapidAuthorization,
 } from "./web-push.ts";
 
@@ -176,6 +179,30 @@ describe("subscription store", () => {
     expect(loadPushSubscriptions(dir).map((s) => s.endpoint)).toEqual(["https://fcm.googleapis.com/fcm/send/b"]);
   });
 
+  it.each(["group-1", "joined:r1"])("says guest on each phone in its language for %s", async (chat) => {
+    for (const locale of ["en", "ko"] as const) addPushSubscription(dir, { ...sub(locale), on: [chat], locale });
+    const ping = roomPing({ chat, threadId: chat, room: "Menu", guest: true, name: "Kim", text: "/Users/sam.lee/Clients/menu.pdf" });
+    const heard: string[] = [];
+    await sendWebPushToDevices(dir, pushPayload(ping, { botId: chat, threadId: chat }, chat), "https://pc.tail.ts.net", signedIn, undefined, async (_, init) => {
+      heard.push(JSON.parse(decryptAsUserAgent(Buffer.from(init!.body as Uint8Array))).body);
+      return new Response(null, { status: 201 });
+    });
+    expect(heard).toEqual(["(Guest) Kim: menu.pdf", "(손님) Kim: menu.pdf"]);
+  });
+
+  it("leaves both refusal lines for the browser even with a saved guest language", async () => {
+    const bot = { id: "bot-1", name: "Scout", threadId: "thread-1" };
+    const frame = buildNotification("routine-failed", bot, bot.threadId, "private", { safetyRefusal: "ChatGPT" })!;
+    const alert = pushPayload(pingForNotification(frame)!, { botId: bot.id, threadId: bot.threadId });
+    for (const locale of ["en", "ko"] as const) addPushSubscription(dir, { ...sub(locale), locale });
+    const heard: unknown[] = [];
+    await sendWebPushToDevices(dir, alert, "https://pc.tail.ts.net", signedIn, undefined, async (_, init) => {
+      heard.push(JSON.parse(decryptAsUserAgent(Buffer.from(init!.body as Uint8Array))));
+      return new Response(null, { status: 201 });
+    });
+    expect(heard).toEqual([alert, alert]);
+  });
+
   it("ignores corrupt files and invalid entries", () => {
     writeFileSync(join(dir, WEB_PUSH_SUBS_FILE), "{nope");
     expect(loadPushSubscriptions(dir)).toEqual([]);
@@ -249,6 +276,23 @@ describe("subscription store", () => {
       await sendWebPushToDevices(dir, pushPayload(ping, { botId: "bot-1", threadId: "thread-g" }, chat), "https://pc.tail.ts.net", signedIn, undefined, fetchImpl);
     await sendWebPushToDevices(dir, pushPayload(ping, { botId: "bot-1", threadId: "thread-1" }), "https://pc.tail.ts.net", signedIn, undefined, fetchImpl);
     expect(fetchImpl.mock.calls.map(([url]) => url.toString().split("/").at(-1))).toEqual(["loud", "loud", "quiet", "loud"]);
+    const question = pushPayload(ping, { botId: "joined:r1", threadId: "joined:r1" });
+    await sendWebPushToDevices(dir, question, "https://pc.tail.ts.net", signedIn, undefined, fetchImpl);
+    expect(fetchImpl.mock.calls.slice(4).map(([url]) => url.toString().split("/").at(-1))).toEqual(["loud"]);
+  });
+
+  it("rings Chrome once while the installed Samsung app keeps its own sign-in", async () => {
+    const phones = new PhoneDevices(dir);
+    const old = phones.admit("Galaxy", "google", "owner");
+    const chrome = phones.admit("Galaxy", "google", "owner");
+    if (!old.ok || !chrome.ok) throw new Error("Sign-in failed");
+    addPushSubscription(dir, { ...sub("samsung"), muted: true }, old.phone.id);
+    addPushSubscription(dir, sub("chrome"), chrome.phone.id);
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => new Response(null, { status: 201 }));
+    await sendWebPushToDevices(dir, payload, "https://pc.tail.ts.net", (id) => phones.paired(id), undefined, fetchImpl);
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([sub("chrome").endpoint]);
+    expect(phones.authenticate(old.token)?.phone.id).toBe(old.phone.id);
+    expect(phones.authenticate(chrome.token)?.phone.id).toBe(chrome.phone.id);
   });
 
   it("sends a test to one device only", async () => {
@@ -262,8 +306,23 @@ describe("subscription store", () => {
 });
 
 describe("pushPayload", () => {
+  it.each([
+    ["en", "Alerts from 5090 reach this phone."],
+    ["ko", "5090에서 보낸 알림이 이 휴대폰에 도착했어요."],
+  ] as const)("names the PC on a test alert (%s)", (locale, body) => {
+    expect(testPushPayload("5090", "/face.png", locale)).toEqual({ title: "Wink", body, tag: "orbit:test", url: "/", icon: "/face.png" });
+  });
+
   const bot = { id: "bot-1", name: "Scout", threadId: "thread-1" };
   const target = { botId: "bot-1", threadId: "thread-1" };
+
+  it("sends both versions of the safety line without the engine diagnostic", () => {
+    const frame = buildNotification("routine-failed", bot, "thread-1", "private", { safetyRefusal: "ChatGPT" })!;
+    const payload = pushPayload(pingForNotification(frame)!, target);
+    expect(payload.body).toContain("ChatGPT's safety check");
+    expect(payload.bodyKo).toContain("ChatGPT 안전 검사");
+    expect(JSON.stringify(payload)).not.toContain("private");
+  });
 
   it("follows the phone ping filters", () => {
     expect(pingForNotification(buildNotification("done", bot, "thread-1", "all set")!, 59_999)).toBeNull();
@@ -328,7 +387,7 @@ describe("pushPayload", () => {
     const index = readFileSync(join(import.meta.dirname, "index.ts"), "utf8");
     expect(index).toContain("pingForMailbox(source.name || source.id, text, botNotifyIconPath(source))");
     expect(index).toContain("const icon = botNotifyIconPath(body.data.botId === undefined ? undefined : store.bot(body.data.botId));");
-    expect(index).toContain('tag: "orbit:test", url: "/", icon }');
+    expect(index).toContain("testPushPayload(thisPcName(), icon, body.data.locale)");
   });
 
   it("keeps a max-length Korean ping with its icon inside one push record", () => {

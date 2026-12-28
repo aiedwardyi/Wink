@@ -325,12 +325,37 @@ describe("what this PC sent", () => {
   it("starts its bot once a line that waited for the host is delivered", async () => {
     const c = await open();
     host.up = false;
-    const failed = await sent(c, "@Pete tidy up");
-    expect(failed).toMatchObject({ ok: false, status: 503 });
+    expect(await sent(c, "@Pete tidy up")).toMatchObject({ ok: true, value: null });
     expect(started).toEqual([]);
     host.up = true;
-    expect((await sent(c, "@Pete tidy up", undefined, failed.sendId)).ok).toBe(true);
+    await until(() => started.length > 0);
     expect(started).toMatchObject([work]);
+  });
+
+  it("does not promise an edit or takeback when the host may already have the line", async () => {
+    const c = await open();
+    host.loses = 1;
+    host.before = () => { host.up = false; };
+    const result = await sent(c, "original");
+    c.stop();
+    closeJoinedDb();
+    expect(c.changePost(ROOM, result.sendId!, "changed")).toMatchObject({ ok: false, status: 409 });
+    expect(c.changePost(ROOM, result.sendId!)).toMatchObject({ ok: false, status: 409 });
+    expect(host.log.map((row) => row.text)).toEqual(["original"]);
+  });
+
+  it("shows only the delivered line when the stream gets there but the send reply is lost", async () => {
+    const c = await open();
+    host.loses = 1;
+    host.before = (entry) => {
+      host.stream(entry);
+      host.up = false;
+    };
+    await sent(c, "just once");
+    await until(() => joinedEntries(ROOM, 5).length === 1);
+    expect(c.room(ROOM)?.outbox ?? []).toEqual([]);
+    await sent(c, "just once");
+    expect(c.room(ROOM)?.outbox).toHaveLength(1);
   });
 
   it.each(["the same run", "a restart"])("starts its bot once when the answer got lost and the line is sent again after %s", async (when) => {
@@ -338,13 +363,13 @@ describe("what this PC sent", () => {
     host.loses = 2;
     host.before = (entry) => void host.stream(entry);
     const lost = await sent(c, "@Pete tidy up");
-    expect(lost.ok).toBe(false);
+    expect(lost.ok).toBe(true);
     await until(() => joinedEntries(ROOM, 5).length === 1);
     if (when === "a restart") {
       await stop();
       c = await open();
     }
-    expect((await sent(c, "@Pete tidy up", undefined, lost.sendId)).ok).toBe(true);
+    await until(() => !c.room(ROOM)?.outbox?.length && started.length > 0);
     expect((await sent(c, "@Pete tidy up", undefined, lost.sendId)).ok).toBe(true);
     expect(host.log).toHaveLength(1);
     expect(started).toMatchObject([work]);

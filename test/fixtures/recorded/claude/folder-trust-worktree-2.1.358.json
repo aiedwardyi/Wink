@@ -1,0 +1,36 @@
+{
+  "stamp": {
+    "engine": "claude",
+    "cliVersion": "2.1.358 (Claude Code)",
+    "recordedAt": "2026-12-26T07:32:13.855Z",
+    "sourcePc": "5090",
+    "source": "Isolated unsigned-in node-pty start in a new git worktree, Down at the question, paths renamed, 120x30"
+  },
+  "reply": {
+    "cols": 120,
+    "rows": 30,
+    "redraw": [
+      {
+        "t": 15,
+        "data": "\u001b[?9001h\u001b[?1004h"
+      },
+      {
+        "t": 186,
+        "data": "\u001b[?25l\u001b[2J\u001b[m\u001b[H\u001b]0;claude\u0007\u001b[?25h"
+      },
+      {
+        "t": 320,
+        "data": "\u001b[?25l\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+      },
+      {
+        "t": 323,
+        "data": "\u001b[>0q\u001b[?u\u001b]7501;?\u0007"
+      },
+      {
+        "t": 332,
+        "data": "\u001b[38;2;255;193;7m\r\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[1m\u001b[3;2HTrust\u001b[1Cthis\u001b[1Crepository?\u001b[m\u001b[1m\u001b[5;2HC:/Users/alice/AppData/Local/Temp/claude-trust/demo\u001b[38;2;168;168;168m\u001b[22m\u001b[6;2HOpened\u001b[1Cfrom\u001b[1CC:\\Users\\alice\\AppData\\Local\\Temp\\claude-trust\\worktree\u001b[m\u001b[8;2HFiles\u001b[1Chere\u001b[1Ccan\u001b[1Crun\u001b[1Ccode\u001b[1Cwithout\u001b[1Casking.\u001b[38;2;168;168;168m\u001b]8;id=u-tq3bj3%8716821836583597276;https://code.claude.com/docs/en/permissions#project-allow-rules-and-workspace-trust\u001b\\\u001b[1CLearn more: https://code.claude.com/docs/en/permissions\u001b[38;2;177;185;249m\u001b]8;;\u001b\\\u001b[10;2H>\u001b[1CNo,\u001b[1Cexit\u001b[m\u001b[11;4HYes,\u001b[1CI\u001b[1Ctrust\u001b[1Cthis\u001b[1Crepository\u001b[38;2;168;168;168m\u001b[13;2Henter\u001b[1Cto\u001b[1Cconfirm\u001b[1C·\u001b[1Cesc\u001b[1Cto\u001b[1Ccancel"
+      }
+    ],
+    "afterDown": "\u001b[m\u001b[10;2H \u001b[1CNo, exit\u001b[38;2;177;185;249m\u001b[11;2H>\u001b[1CYes, I trust this repository\u001b[m"
+  }
+}

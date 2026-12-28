@@ -1,6 +1,7 @@
 import { setImmediate } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { createDeviceDirectory } from "./device-directory.ts";
+import { createDevicePicker } from "./device-status.ts";
 
 const base = "link.invalid";
 const label = (key: string) => key.repeat(16);
@@ -23,6 +24,14 @@ function fixture(request: typeof fetch) {
   const read = createDeviceDirectory(base, account, changed, request, () => time);
   return { read, changed, advance(ms: number) { time += ms; }, switchTo(id: string | null) { sub = id; reset(); } };
 }
+
+it("keeps the routing label out of Devices while the directory lacks a name", async () => {
+  const { read } = fixture(async () => Response.json([{ label: label("a"), name: "" }, { label: label("b"), name: label("b") }]));
+  const local = { ...here, name: "Studio" };
+  read([], [], local);
+  await setImmediate();
+  expect(read([], [], local).map(({ name, host }) => [name, host])).toEqual([["Studio", host("a")], ["Wink", host("b")]]);
+});
 
 it("adds only missing labels in name order and recognizes this PC before its record arrives", async () => {
   const request = vi.fn(async () => Response.json([...entries, entries[0], { label: "../other", name: "x" }]));
@@ -145,4 +154,58 @@ it.each([429, 503, "offline", "invalid"] as const)("keeps the same account's PCs
   switchTo(null);
   expect(read([], [], here)).toEqual([]);
   expect(changed).toHaveBeenLastCalledWith(true);
+});
+
+it.each([429, 503, 200])("uses a newer live PC list over a stale record and a %s status reply", async code => {
+  const { read, advance, switchTo } = fixture(async () => Response.json([entries[2]]));
+  let time = 0;
+  const pick = createDevicePicker(async () => Response.json({ online: false }, { status: code }), () => time);
+  const saved = [{ deviceId: "work", name: "Work", host: "work.net.ts.net", relayHost: host("b"), current: false, offline: true, lastSeen: 0 }];
+  const phone = () => read(pick(saved, base, base, Date.now(), false, undefined, true, read.onlineAt), saved, here);
+  pick(saved, base, base, Date.now(), false);
+  await setImmediate();
+  advance(1);
+  time++;
+  expect(phone()[0].offline).toBe(true);
+  await setImmediate();
+  expect(phone()).toEqual([expect.objectContaining({ deviceId: "work", name: "Work", host: host("b"), offline: false, checking: false })]);
+  expect(pick(saved, base, base, Date.now(), false)[0].offline).toBe(true);
+  switchTo("other");
+  expect(phone()[0].offline).toBe(true);
+});
+
+it.each(["list", "status"])("keeps Work online while the next %s is pending", async pending => {
+  const { read, advance } = fixture(async () => Response.json([entries[2]]));
+  let time = 0;
+  const pick = createDevicePicker(async () => time ? new Promise<Response>(() => {}) : Response.json({ online: false }), () => time);
+  const saved = [{ deviceId: "work", name: "Work", host: host("b"), relayHost: host("b"), current: false, offline: true, lastSeen: 0 }];
+  const phone = (ms: number) => {
+    advance(ms - time);
+    time = ms;
+    return read(pick(saved, base, base, Date.now(), false, undefined, true, read.onlineAt), saved, here)[0];
+  };
+  pick(saved, base, base, Date.now(), false);
+  await setImmediate();
+  phone(1);
+  await setImmediate();
+  expect(phone(2).offline).toBe(false);
+  const refreshing = phone(10_001);
+  await setImmediate();
+  expect((pending === "list" ? refreshing : phone(15_000)).offline).toBe(false);
+});
+
+it("a live list cannot undo a newer offline reply or keep a PC online through a failed refresh", async () => {
+  const { read, advance } = fixture(vi.fn(async () => Response.json({}, { status: 503 })).mockResolvedValueOnce(Response.json([entries[2]])));
+  const saved = [{ deviceId: "work", name: "Work", host: host("b"), relayHost: host("b"), current: false, offline: true, lastSeen: 0 }];
+  read([], saved, here);
+  await setImmediate();
+  const pick = createDevicePicker(async () => Response.json({ online: false }), () => 1);
+  const phone = () => pick(saved, base, base, Date.now(), false, undefined, true, read.onlineAt)[0];
+  expect(phone().offline).toBe(false);
+  await setImmediate();
+  expect(phone().offline).toBe(true);
+  advance(10_000);
+  read([], saved, here);
+  await setImmediate();
+  expect(read.onlineAt(host("b"))).toBeUndefined();
 });

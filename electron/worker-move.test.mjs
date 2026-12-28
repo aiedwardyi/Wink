@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AccountService } from "../server/accounts.ts";
+import { createPlaybookGate, PLAYBOOK_HOLD } from "../server/harness-playbook.ts";
 import { permitted } from "../server/limit-rotation.ts";
 import { createPaneOwners, paneOrigin } from "../server/pane-owners.ts";
 import { testHome } from "../server/testing/test-home.ts";
@@ -36,6 +37,7 @@ const until = (check) => vi.waitFor(check, { timeout: 6_000, interval: 5 });
 
 const open = [];
 afterEach(async () => {
+  vi.useRealTimers();
   for (const f of open.splice(0)) {
     f.release();
     await f.host.dispose();
@@ -97,7 +99,7 @@ async function fixture(engine = "claude", { added = 2, auto = true, processes = 
     const { ORBIT_PANE: pane, ORBIT_SESSION_AUTH: auth, ORBIT_SESSION_GENERATION: launchGeneration, CLAUDE_CONFIG_DIR, CODEX_HOME, GROK_HOME } = child.options.env;
     const [program, ...args] = [...line.replace(/^& /, "").matchAll(/'((?:[^']|'')*)'|(\S+)/g)].map(([, quoted, bare]) => bare ?? quoted.replaceAll("''", "'"));
     const home = program === "agy" && args[0] === "--gemini_dir" ? path.dirname(args[1]) : (program === "claude" ? CLAUDE_CONFIG_DIR : program === "grok" ? GROK_HOME : CODEX_HOME) ?? path.join(root, program);
-    const prompt = args.find((arg) => arg.includes("the card"));
+    const prompt = args.find((arg) => arg.includes("card"));
     const entry = { engine: program, args, home, pane, child, cwd: child.options.cwd, prompt };
     f.log.push(`run ${f.programs.push(entry) - 1}`);
     child.entry = f.programs.length - 1;
@@ -139,11 +141,13 @@ async function fixture(engine = "claude", { added = 2, auto = true, processes = 
   const boot = () => {
     const runs = createPaneRuns(ledger);
     const owners = createPaneOwners({ caller: () => ({ botId: "bot", threadId: "thread" }), resolve: turns.resolveWorkerTurn, room: thread => thread });
+    f.settled = () => owners.settled("thread");
     f.host = createTerminalHost({ authorize() {}, owner: () => owner, resolveCwd: async () => root, platform: "win32", env: { ProgramFiles: root, SystemRoot: root, PATH: root },
       freeMemory: () => 8 * 1024 ** 3, setPriority() {}, stallCheckMs: 5, now: () => f.clock, paneRuns: runs, workerAccountsEnabled: added > 0, processes, mailbox, notePane,
-      remote: { open: async () => "& 'ssh' 'pc'" }, loadPty: () => ({ spawn }),
+      remote: { owner: async () => null, open: async () => ({ line: "& 'ssh' 'pc'" }) }, loadPty: () => ({ spawn }),
       workerLaunch: async (input) => {
-        const { status, body } = await workerLaunchResponse({ url: "http://127.0.0.1:9", token: "fixture" }, "fixture", JSON.parse(JSON.stringify(input)), prepare, owners.claim);
+        const { status, body } = await workerLaunchResponse({ url: "http://127.0.0.1:9", token: "fixture" }, "fixture", JSON.parse(JSON.stringify(input)), prepare, owners.claim, owners.started, f.check);
+        f.answered?.(input);
         if (status !== 200) throw new Error(body.error);
         return body.launch;
       } });
@@ -174,6 +178,24 @@ async function fixture(engine = "claude", { added = 2, auto = true, processes = 
 }
 
 describe.each(["claude", "codex"])("a %s helper at its usage limit", (engine) => {
+  it("moves only the refused pane and names the account that took over", async () => {
+    const f = await fixture(engine);
+    const pane = await f.open("ONE");
+    const model = engine === "claude" ? "opus" : "gpt-6.2-sol";
+    await f.show(pane, engine === "claude" ? "  ⎿  This model is not available on your current plan."
+      : "■ The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account.");
+    f.clock += 121_000;
+    const next = await f.starts(2);
+    await until(() => expect(next.said).toEqual([CARD, `Continuing with the ${NAME[engine]} 2 account. ${CONTINUE}`]));
+    expect(next).toMatchObject({ engine, pane: pane.sessionId, home: f.home(engine, 2) });
+    expect(f.notes.map(note => note.text)).toEqual([expect.stringContaining(`Switched to ${NAME[engine]} 2 in the same pane.`)]);
+    expect(next.args).toContain(model);
+    const other = await f.open("TWO");
+    const fresh = await f.starts(3);
+    expect(fresh).toMatchObject({ engine, pane: other.sessionId, home: f.home(engine, 1) });
+    expect(fresh.args).toContain(model);
+  });
+
   it("goes on with the next sign-in in the same pane, conversation and settings", async () => {
     const f = await fixture(engine);
     await f.open("BEFORE");
@@ -258,6 +280,255 @@ it("restarts a Gemini card on the next Google login in the same pane at quota", 
   expect(f.listed().map(row => row.label)).toEqual(["ONE"]);
   expect(f.log.slice(-3)).toEqual(["stop 0", "ended 0", "run 1"]);
   expect(f.notes[0].text).toContain("Gemini hit its usage limit and started again on Gemini 2");
+});
+
+const AHEAD = "The user asks: fix the header. Only read for now. Your card comes next.";
+
+async function reading(engine = "codex", opening) {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const f = await fixture(engine);
+  if (opening) f.answered = (input) => { if (input.command) f.settled(); };
+  const pane = await f.open("ONE", COMMAND[engine].replace(CARD, AHEAD));
+  const { child } = f.programs[0];
+  const draw = (line) => child.data(`\x1b[2J\x1b[H${line}\r\n› `);
+  draw("Reading the files.");
+  f.checkNotes = () => vi.advanceTimersByTimeAsync(5);
+  await f.checkNotes();
+  const send = (text, enter) => f.host.sendBot("bot", { ...pane, text, caller: "turn", enter });
+  const press = (data) => f.host.inputBot("bot", { ...pane, data });
+  const note = (text) => f.host.attendBot("bot", pane.sessionId, "auto", text, { messageId: randomUUID(), sentAt: f.clock });
+  const run = () => f.ledger().find((row) => row.id === pane.sessionId);
+  return { f, pane, child, draw, send, press, note, run };
+}
+
+it.each(["draft", "cleared", "refused", "failed write"])("never starts a %s instruction on another sign-in", async (kind) => {
+  const { f, pane, child, draw, send, run } = await reading("antigravity");
+  const draft = "Read DRAFT.md and do it.";
+  if (kind !== "failed write") await send(draft, false);
+  if (kind === "cleared") {
+    await send("\x15");
+    await send("Check the other file.\r");
+    draw("Check the other file.");
+  } else if (kind !== "draft") {
+    const write = child.write;
+    child.write = () => { throw new Error("refused"); };
+    await expect(send(kind === "refused" ? "\r" : draft)).rejects.toThrow("refused");
+    child.write = write;
+  }
+  expect.soft(run().waits).toBe(kind !== "cleared");
+  await f.show(pane, LIMIT.antigravity);
+  await f.checkNotes();
+  f.clock += 121_000;
+  await f.checkNotes();
+  const next = await f.starts(2);
+  expect(next.prompt).not.toContain(draft);
+  expect(next.prompt).toContain(kind === "cleared" ? "Check the other file." : AHEAD);
+});
+
+it.each(["in the box", "under a menu"])("keeps waiting while the program leaves the line %s after Enter", async (where) => {
+  const { child, run, send } = await reading();
+  const line = "Read DRAFT.md and do it.";
+  child.write = (data) => child.data("\x1b[2J\x1b[H" + (where === "under a menu" && data.endsWith("\r") ? "❯ 1. Yes\r\n  2. No\r\nEnter to confirm" : `› ${line}${data.endsWith("\r") ? "\r\n" : ""}`));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const result = send(line, true);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect((await result).undrawn).toBe(true);
+  expect(run().session.template.args).toContain(AHEAD);
+  expect(run().waits).toBe(true);
+});
+
+it("does not announce a line when the pane refuses the Enter after drawing", async () => {
+  const { child, run, send, draw } = await reading();
+  const line = "Read DRAFT.md and do it.";
+  child.write = async (data) => {
+    if (!data.endsWith("\r")) return child.data(`\x1b[2J\x1b[H› ${line}`);
+    draw(line);
+    throw new Error("refused");
+  };
+  await expect(send(line, true)).rejects.toThrow("refused");
+  expect(run().session.template.args).toContain(AHEAD);
+});
+
+it("keeps Enter behind a write the pane echoes before acknowledging", async () => {
+  const { child, run, send, draw } = await reading();
+  const line = "Read JOB.md and do it.";
+  child.write = async (data) => {
+    if (data.endsWith("\r")) return draw(line);
+    child.data(`\x1b[2J\x1b[H› ${line}`);
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  await send(line, true);
+  expect(run().session.template.args).toContain(line);
+});
+
+it.each(["bot", "keys", "mixed"])("keeps the complete instruction from %s and delivers its answer", async (how) => {
+  const { f, send, press, draw, note, run } = await reading();
+  const line = "Read 작업 1.md and do it.";
+  await (how === "bot" ? send("Read ") : press("Read "));
+  await (how === "keys" ? press("작업 1.md and do it.") : send("작업 1.md and do it."));
+  await (how === "bot" ? send("\r") : press("\r"));
+  draw(line);
+  await f.checkNotes();
+  note("The header is fixed.");
+  f.settled();
+  f.clock += 5 * 60 * 60_000;
+  await f.checkNotes();
+  expect(f.notes.map(({ text }) => text)).toEqual(["The header is fixed."]);
+  expect(run().session.template.args).toContain(line);
+});
+
+it.each(["keys", "bot"])("keeps pieces written by %s before the first acknowledgement", async (how) => {
+  const { child, draw, send, press, run, f } = await reading();
+  child.write = () => new Promise((resolve) => setImmediate(resolve));
+  f.check = vi.fn(async () => ({}));
+  const write = how === "bot" ? send : press;
+  const line = "Read JOB.md and do it.";
+  await Promise.all([write("Read "), write("JOB.md and do it."), write("\r")]);
+  draw(line);
+  if (how === "bot") expect(f.check.mock.calls.at(-1)[2]).toBe(line);
+  expect(run().session.template.args).toContain(line);
+});
+
+it.each(["opening", "claim", "lost notice"])("asks about the opening turn before the reminder after a late %s", async (when) => {
+  const { f, pane, send } = await reading("claude", when === "opening");
+  if (when === "claim") {
+    f.answered = (input) => { if (input.caller) f.settled(); };
+    await send("Still typing", false);
+  }
+  if (when === "lost notice") f.settled();
+  await f.show(pane, "Ready.\r\n");
+  await f.checkNotes();
+  f.clock += 5 * 60 * 60_000;
+  await f.checkNotes();
+  expect(f.notes.map(({ text }) => text)).toEqual([expect.stringContaining("It waits for its card")]);
+});
+
+it.each(["Resume", "a move"])("keeps the reminder across a redraw and %s", async (how) => {
+  const { f, pane } = await reading("claude", true);
+  await f.show(pane, "Ready.\r\n");
+  await f.checkNotes();
+  f.clock += 121_000;
+  await f.checkNotes();
+  expect(f.notes).toHaveLength(1);
+  await f.show(pane, "New version available.\r\n");
+  await f.checkNotes();
+  f.clock += 121_000;
+  await f.checkNotes();
+  expect.soft(f.notes).toHaveLength(1);
+  if (how === "Resume") {
+    await f.host.dispose();
+    await f.restart();
+  } else {
+    await f.show(pane, LIMIT.claude);
+    await f.checkNotes();
+    f.clock += 121_000;
+    await f.checkNotes();
+  }
+  const next = await f.starts(2);
+  await f.show({ sessionId: next.pane }, "Ready again.\r\n");
+  await f.checkNotes();
+  f.clock += 121_000;
+  await f.checkNotes();
+  if (how === "Resume") await until(() => expect(f.notes.some(({ text }) => text.startsWith("RESUMED:"))).toBe(true));
+  expect(f.notes.filter(({ text }) => text.includes("It waits for its card"))).toHaveLength(1);
+});
+
+it("keeps a person's confirmed send out of the bot's launch check", async () => {
+  const { f, child, pane, run, draw } = await reading();
+  const line = "Read JOB.md and do it.";
+  f.check = vi.fn(async () => ({ hold: PLAYBOOK_HOLD }));
+  await f.host.sendBot("bot", { ...pane, text: line + "\r" }, { typed: true });
+  expect(child.writes.at(-1)).toContain(line);
+  draw(line);
+  expect(f.check).not.toHaveBeenCalled();
+  expect(run().session.template.args).toContain(line);
+});
+
+it.each(["on time", "late"])("only delivers the card's answer when the reading reply arrives %s", async (timing) => {
+  const { f, pane, send, note, draw, run } = await reading();
+  const { file } = f.programs[0];
+  fs.writeFileSync(file, "");
+  const record = async (type) => {
+    const timestamp = new Date(f.clock += 1000).toISOString();
+    fs.appendFileSync(file, JSON.stringify({ type: "event_msg", timestamp, payload: { type } }) + "\n");
+    await f.host.readTurns();
+  };
+  await record("task_started");
+  f.clock += 1000;
+  await send("Read FINAL.md and do it.\r");
+  draw("Read FINAL.md and do it.");
+  await record("task_complete");
+  const sentAt = f.clock;
+  if (timing === "on time") note("Finished reading.");
+  await record("task_started");
+  if (timing === "late") f.host.attendBot("bot", pane.sessionId, "auto", "Finished reading.", { messageId: randomUUID(), sentAt });
+  f.clock += 90_001;
+  await f.checkNotes();
+  await record("task_complete");
+  expect.soft(run().state).toBe("running");
+  note("Fixed the header.");
+  f.clock += 90_001;
+  await f.checkNotes();
+  expect(f.notes.map(({ text }) => text)).toEqual(["Fixed the header."]);
+});
+
+it.each(["", "## Purpose: Fix the header.\n", "## Purpose\nFix the header.\n"])("holds the whole line before typing the last part of a card with %j", async (heading) => {
+  const { f, child, send, press } = await reading();
+  const revert = { sha: "6cf938e74", at: 0, subject: "revert: header (#1595)", pr: 1595, files: ["a.ts"], undid: { prs: [1587], shas: [] } };
+  const gate = createPlaybookGate("BODY", (file) => file === path.join(f.root, "FIX.md") ? `# FIX\n${heading}## Files\na.ts` : undefined, { reverts: { hit: async () => ({ file: "a.ts", revert }) }, enforce: true }, () => false);
+  f.check = (bot, thread, line, cwd) => gate.check(thread, line, cwd, true);
+  await press("Read FI");
+  const before = [...child.writes];
+  const last = "X.md and do it.\r";
+  expect((await send(last)).hold).toBe(PLAYBOOK_HOLD);
+  gate.read("thread");
+  const answer = await send(last);
+  expect(answer.hold).toContain("1595");
+  expect(child.writes).toEqual(before);
+});
+
+describe.each(["claude", "codex", "antigravity", "grok"])("a %s helper opened ahead of its card", (engine) => {
+  const LATER = "Read D:/cards/ONE.md and do it.";
+  const NONE = "You have no card yet: only read, change nothing. Your card comes next.";
+  // Gemini and Grok start again on the next sign-in; Claude and Codex open their conversation again after a restart.
+  const again = async (typed) => {
+    const f = await fixture(engine);
+    const pane = await f.open("ONE", COMMAND[engine].replace(CARD, AHEAD), { cols: 120, rows: 30 });
+    if (typed) {
+      for (const text of [`\x1b[200~${LATER}\x1b[201~`, "\r"]) await f.host.sendBot("bot", { ...pane, text, caller: "turn" });
+      f.programs[0].child.data(`${LATER}\r\n› `);
+    }
+    if (engine === "grok" || engine === "antigravity") await f.limit(pane);
+    else {
+      await until(() => expect(f.programs[0].file && fs.existsSync(f.programs[0].file)).toBe(true));
+      await f.host.dispose();
+      await f.restart();
+    }
+    const next = await f.starts(2);
+    await until(() => expect(f.notes).toHaveLength(1));
+    return { f, next, template: f.ledger().find((run) => run.id === next.pane).session.template.args };
+  };
+
+  it("goes on with the card that was typed later", async () => {
+    const { f, next, template } = await again(true);
+    expect(template).toContain(LATER);
+    expect(template.join(" ")).not.toContain("Your card comes next");
+    expect(next.prompt).toMatch(/Then continue the card\.$/);
+    expect(next.prompt.startsWith(LATER)).toBe(engine === "grok" || engine === "antigravity");
+    expect(f.listed().map((row) => row.label)).toEqual(["ONE"]);
+  });
+
+  it("still only reads when none was typed, and its bot is told", async () => {
+    const { f, next, template } = await again(false);
+    expect(template).toContain(AHEAD);
+    expect(next.prompt.endsWith(NONE)).toBe(true);
+    expect(next.prompt).not.toContain("the card");
+    f.settled();
+    await f.show({ sessionId: next.pane }, "I have read the header.\r\n");
+    f.clock += 121_000;
+    await until(() => expect(f.notes).toHaveLength(2));
+    expect(f.notes[1].text).toMatch(/^STALLED: [^]*It waits for its card/);
+  });
 });
 
 describe("a grok helper at its usage limit", () => {
@@ -458,6 +729,18 @@ it("a line sent while the programs change places is typed into the new one", asy
   expect(await sent).toMatchObject({ sessionId: pane.sessionId });
   expect((await sent).undrawn).toBeUndefined();
   expect(f.programs[0].child.writes.join("")).not.toContain("note this");
+});
+
+it.each([["1", { enter: true }], ["\r", {}]])("the key %j for the question of the old program goes into no other one", async (text, line) => {
+  const f = await fixture();
+  const pane = await f.open("ONE");
+  f.hold();
+  await f.limit(pane);
+  await until(() => expect(f.log).toContain("stop 0"));
+  const sent = expect((async () => f.host.sendBot("bot", { sessionId: pane.sessionId, generation: pane.generation, text, ...line }))()).rejects.toThrow(/stale/);
+  f.release();
+  await sent;
+  expect((await f.starts(2)).child.writes).not.toContain(text);
 });
 
 // The next sign-in is being looked for until the answer is called.

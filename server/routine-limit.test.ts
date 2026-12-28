@@ -112,7 +112,7 @@ function harness(ids = ["claude", "claude-2", "claude-3"]) {
       limitWaits: () => waits,
       routines: () => routines,
       startTurn: async (botId, prompt, opts) => {
-        started.push({ botId, threadId: opts.threadId, prompt, limitWaitId: opts.limitWaitId, excludeMessageIds: opts.excludeMessageIds, automationSource: opts.automationSource, rootStart: opts.rootStart, onDispatchError: opts.onDispatchError });
+        started.push({ botId, prompt, ...opts });
         return await startResult();
       },
       now: () => state.now,
@@ -279,6 +279,23 @@ it("does not cancel a coexisting 1:1 chat wait when cancelling a routine mid-mov
 
   expect(h.routines().getRun(run.id)?.status).toBe("cancelled");
   expect(h.waits().store.all().map((r) => r.id)).toEqual([chatWaitId]);
+});
+
+it("keeps a guest wake with its audience when the next account takes over", async () => {
+  const h = harness(["claude", "claude-2"]);
+  const routines = h.routines();
+  const audience = { forGuests: true, answersGuest: true };
+  const routine = routines.create(
+    { name: "Answer", prompt: "answer the guest", botId: "bot", enabled: false, schedule: { type: "once", at: h.state.now + 60_000 } },
+    undefined, { threadId: "open", ...audience },
+  );
+  const run = routines.runNow(routine.id)!;
+  await routines.tick();
+  expect(run).toMatchObject(audience);
+  expect(h.trackAndLimit(run, "wake").held).toBe(true);
+  await flush();
+  expect(h.state.main).toBe("claude-2");
+  expect(h.started[1]).toMatchObject(audience);
 });
 
 it("keeps a routine open across multiple hops and fails once on a non-limit error", async () => {

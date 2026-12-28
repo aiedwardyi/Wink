@@ -44,6 +44,12 @@ function fakeStore() {
     bot: (id: string) => ({ id, threadId: id.slice(4) }) as never,
     // SAFETY: the pass only reads the bot id.
     botByThread: (threadId: string) => ({ id: `bot-${threadId}` }) as never,
+    patchMessage(threadId: string, id: string, patch: Partial<Message>) {
+      const row = threads.get(threadId)!.find((message) => message.id === id)!;
+      Object.assign(row, patch);
+      for (const listener of listeners) listener({ type: "message.patch", threadId, message: row });
+      return row;
+    },
     appendMessage(threadId: string, message: Omit<Message, "id" | "at">) {
       const full: Message = { id: `m${++seq}`, at: Date.now(), ...message };
       threads.set(threadId, [...(threads.get(threadId) ?? []), full]);
@@ -88,6 +94,16 @@ describe("decision timeline", () => {
     return mock;
   };
 
+  it.each(["t1", "older"])("uses the pinned room project for results on %s", async (threadId) => {
+    choose("Tiles (my pick)", "The menu fits");
+    await settle();
+    const room = { threadId, memberIds: [BOT], pinnedCwd: "other", tasks: [{ threadId: "t1", pinnedCwd: "room" }] };
+    const profile = { id: BOT, threadId: "direct", cwd: "own" };
+    // SAFETY: Only the thread ids, folder pins, members and messages participate in the Timeline read.
+    const [entry] = timelinePicks(parseTimeline(timeline()).entries, profile as never, { groups: [room], messagesFor: store.messagesFor } as never);
+    expect(entry?.project).toBe("room");
+  });
+
   it("saves the owner's room switch for each member and ignores a teammate's pick", async () => {
     bot("For the forum: A - plain list, B - tiles, C - Reddit cards. Which one?");
     say("I choose A");
@@ -126,6 +142,158 @@ describe("decision timeline", () => {
     reply(...asks.map(([thing, first]) => ({ kind: "decision", key: thing, fact: first, quote: `I choose A for the ${thing}` })));
     await settle();
     expect(currentPicks(timeline()).map((pick) => pick.key).sort()).toEqual(["footer", "forum", "header", "theme"]);
+  });
+
+  // SAFETY: The Timeline read needs only the bot and thread ids, rooms and chat messages.
+  const shown = () => timelinePicks(parseTimeline(timeline()).entries, { id: BOT, threadId: "t1" } as never, { groups: [], messagesFor: store.messagesFor } as never);
+  const choose = (choice: string, forecast?: string, delay = 1000) => {
+    const question = store.appendMessage("t1", { role: "bot", kind: "options", card: { title: "", subtitle: "Which layout?", options: ["Tiles (my pick)", "List"], askUser: true, expect: forecast } });
+    vi.setSystemTime(NOW + delay);
+    return store.appendMessage("t1", { role: "user", kind: "text", text: choice, answersCard: question.id });
+  };
+
+  const report = (row: Message) => {
+    const rows = store.messagesFor("t1");
+    const question = rows.find((message) => message.card)!;
+    const came = { messageId: row.id, text: row.text!, answerId: rows.find((message) => message.answersCard === question.id)!.id };
+    store.patchMessage("t1", question.id, { card: { ...question.card!, came } });
+  };
+
+  it("keeps the guess made before the pick and shows the first reported words without another call", async () => {
+    choose("Tiles (my pick)", "The menu fits");
+    await settle();
+    expect(shown()[0]).toMatchObject({ expect: "The menu fits" });
+    const key = currentPicks(timeline())[0]!.key;
+    const first = say("The menu is too wide, make it smaller");
+    vi.setSystemTime(Date.now() + MINUTE);
+    const second = say("The title is too long");
+    reply(...[first, second].map((line) => ({ kind: "tweak", key, fact: line.text, quote: line.text, message_id: line.id })));
+    await settle();
+    expect(shown()[0]!.tweaks).toHaveLength(2);
+    expect(shown()[0]).not.toHaveProperty("actual");
+    report(second);
+    report(first);
+    expect(shown()[0]).toMatchObject({ actual: { who: "person", text: first.text, messageId: first.id, at: first.at } });
+    expect(shown()[0]!.actual).not.toHaveProperty("asExpected");
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(generate.mock.calls[1]![0]).not.toContain("The menu fits");
+  });
+
+  it.each([
+    ["More jackpots"], ["i would make circle smaller."], ["The menu still jumps."], ["Can we make the menu smaller?"], ["Lower the menu height"], ["메뉴를 고쳐 주세요."],
+    ["The export is broken. Please make the header smaller.", "Please make the header smaller."],
+  ])("never shows a wish as what really happened: %s", async (text, quote = text) => {
+    choose("Tiles (my pick)", "The menu fits");
+    await settle();
+    const row = say(text);
+    reply({ kind: "tweak", key: currentPicks(timeline())[0]!.key, fact: quote, quote, message_id: row.id });
+    await settle();
+    expect(shown()[0]!.tweaks).toHaveLength(1);
+    expect(shown()[0]).not.toHaveProperty("actual");
+  });
+
+  it.each([["Tiles (my pick)", 0], ["Tiles (my pick)", -1], ["List", 1000]] as const)("ignores an inapplicable forecast for %s at %i", async (choice, delay) => {
+    choose(choice, "The menu fits", delay);
+    await settle();
+    expect(shown()[0]).toBeDefined();
+    expect(shown()[0]).not.toHaveProperty("expect");
+  });
+
+  it("keeps a bot report made before the note-taker files the answer", async () => {
+    const answer = choose("Tiles (my pick)", "The menu fits");
+    vi.setSystemTime(NOW + 2000);
+    const report = bot("The menu fits");
+    const question = store.messagesFor("t1")[0]!;
+    question.card!.came = { messageId: report.id, text: report.text!, answerId: answer.id, asExpected: true };
+    await settle();
+    expect(shown()[0]).toMatchObject({ actual: { who: "bot", text: report.text, at: report.at, asExpected: true } });
+  });
+
+  it("attaches a report to an already filed answer without running another pass", async () => {
+    const answer = choose("Tiles (my pick)", "The menu fits");
+    await settle();
+    const question = store.messagesFor("t1")[0]!;
+    const report = bot("The menu scrolls");
+    const came = { messageId: report.id, text: report.text!, answerId: answer.id, asExpected: false };
+    store.patchMessage("t1", question.id, { card: { ...question.card!, came } });
+    expect(shown()[0]).toMatchObject({ actual: { who: "bot", text: report.text, at: report.at, asExpected: false } });
+    expect(generate).toHaveBeenCalledTimes(1);
+  });
+
+  it("replaces a bot report after the question switches to a new verified citation", async () => {
+    choose("Tiles (my pick)", "The menu fits");
+    await settle();
+    const first = bot("The menu is too wide");
+    report(first);
+    expect(shown()[0]!.actual?.text).toBe(first.text);
+    first.takenBack = true;
+    vi.setSystemTime(Date.now() + MINUTE);
+    const latest = bot("The menu fits");
+    report(latest);
+    expect(shown()[0]!.actual?.text).toBe(latest.text);
+  });
+
+  it("matches a Korean result that repeats the forecast", async () => {
+    choose("Tiles (my pick)", "메뉴가 잘 맞아요");
+    await settle();
+    report(say("예상대로 메뉴가 잘 맞아요."));
+    expect(shown()[0]!.actual).toMatchObject({ text: "예상대로 메뉴가 잘 맞아요.", asExpected: true });
+  });
+
+  it.each([
+    ["The menu doesn't work", undefined], ["The menu doesn’t work.", undefined], ["Not as expected, the menu doesn't work.", false],
+    ["It is not too wide.", undefined], ["The menu is no longer too wide.", undefined], ["The menu is not broken.", undefined], ["메뉴가 너무 넓지 않아요", undefined],
+    ["The menu fits", undefined], ["As expected, the menu fits.", true], ["예상대로 메뉴가 잘 맞아요.", undefined], ["예상과 같아요.", true], ["예상과 달라요.", false],
+  ])("reads the person's words against the guess: %s is %s", async (text, expected) => {
+    choose("Tiles (my pick)", "The menu fits");
+    await settle();
+    report(say(text));
+    expect(shown()[0]!.actual?.text).toBe(text);
+    expect(shown()[0]!.actual?.asExpected).toBe(expected);
+  });
+
+  it("keeps the chat answer and existing picks when the report cannot read the notes", async () => {
+    const answer = choose("Tiles (my pick)", "The menu fits");
+    await settle();
+    const saved = timeline();
+    const question = store.messagesFor("t1")[0]!;
+    const report = bot("The menu fits");
+    const came = { messageId: report.id, text: report.text!, answerId: answer.id };
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    failTimelineRead("EBUSY");
+    expect(() => store.patchMessage("t1", question.id, { card: { ...question.card!, came } })).not.toThrow();
+    expect(question.card?.came).toEqual(came);
+    expect(timeline()).toBe(saved);
+  });
+
+  it("keeps the named time when two later messages say the same thing", async () => {
+    choose("Tiles (my pick)", "The menu fits");
+    await settle();
+    const first = say("The menu is too wide");
+    vi.setSystemTime(Date.now() + MINUTE);
+    say(first.text!);
+    report(first);
+    expect(shown()[0]!.actual).toMatchObject({ messageId: first.id, at: first.at });
+  });
+
+  it.each([["Tiles  (my pick)", "Tiles  (my pick)", true], ["타일 (추천)", "목록", false]])("ties the forecast only to the recommended choice %s", async (option, picked, applies) => {
+    const question = store.appendMessage("t1", { role: "bot", kind: "options", card: { title: "", subtitle: "Which layout?", options: [option, "목록"], askUser: true, expect: "The menu fits" } });
+    vi.setSystemTime(NOW + 1000);
+    store.appendMessage("t1", { role: "user", kind: "text", text: picked, answersCard: question.id });
+    await settle();
+    expect(shown()[0]).toBeDefined();
+    expect(Boolean(shown()[0]!.expect)).toBe(applies);
+  });
+
+  it("shows a report alone for an older pick and rejects a wrong message id", async () => {
+    choose("Tiles (my pick)");
+    await settle();
+    const real = say("The menu is too wide");
+    report({ ...real, id: "missing" });
+    expect(shown()[0]).not.toHaveProperty("actual");
+    report(real);
+    expect(shown()[0]).not.toHaveProperty("expect");
+    expect(shown()[0]).toMatchObject({ actual: { who: "person", text: real.text, messageId: real.id } });
   });
 
   it("keeps an introductory letter pick and its tweak", async () => {

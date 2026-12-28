@@ -169,3 +169,38 @@ it("S14 allows only exact shipped wall files and a restrictive CSP", async () =>
   expect(response.headers.get("content-security-policy")).not.toContain("unsafe-eval");
   for (const bad of [url + "?alias", new URL("../secret", url).href, "https://example.invalid/"]) expect(callback(f.handlers.onBeforeRequest, { url: bad, method: "GET" }).cancel).toBe(true);
 });
+
+it("opens an empty renderer before setting up the guest preview and closes it after drawing", async () => {
+  const { ses, contents, calls, handlers } = fixture();
+  let closed = false;
+  let loaded;
+  ses.webRequest.onCompleted = () => {};
+  ses.clearStorageData = async () => calls.push(["clear"]);
+  contents.isDestroyed = () => closed;
+  contents.close = () => { closed = true; };
+  contents.loadURL = async (url) => {
+    if (url !== "about:blank") {
+      expect(callback(handlers.onBeforeRequest, { method: "GET", url, resourceType: "mainFrame" })).toEqual({ cancel: false });
+      expect(callback(handlers.onBeforeRequest, { method: "GET", url, resourceType: "xhr" })).toEqual({ cancel: true });
+      const policy = callback(handlers.onHeadersReceived, { statusCode: 200, resourceType: "mainFrame", responseHeaders: { "Content-Type": ["text/html"] } }).responseHeaders;
+      expect(policy["Content-Security-Policy"][0]).toContain("default-src 'none'");
+      expect(policy["Content-Security-Policy"][0]).not.toMatch(/connect-src|unsafe-eval/);
+    }
+    loaded = url;
+  };
+  contents.setVisualZoomLevelLimits = async () => { expect(loaded).toBe("about:blank"); };
+  contents.executeJavaScriptInIsolatedWorld = async () => [{ text: "Morning" }];
+  vi.doMock("electron", () => ({
+    session: { fromPartition: () => ses },
+    WebContentsView: class { webContents = contents; setBounds() {} },
+  }));
+  try {
+    const { capture } = await import("./guest-capture.mjs");
+    expect(await capture("http://127.0.0.1:12345/", new AbortController().signal)).toEqual([{ text: "Morning" }]);
+    expect(loaded).toBe("http://127.0.0.1:12345/");
+    expect(closed).toBe(true);
+    expect(calls.at(-1)).toEqual(["clear"]);
+  } finally {
+    vi.doUnmock("electron");
+  }
+});

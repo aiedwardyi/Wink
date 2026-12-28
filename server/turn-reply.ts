@@ -3,6 +3,7 @@
 // not stop it reaching a collector; each collector applies the same rule.
 import type { RuntimeEvent } from "./contracts.ts";
 import { isWakeCard } from "../shared/routine-run.ts";
+import { isReply } from "../src/lib/shown-message.ts";
 import { ENGINE_SUMMARY_PREFIX } from "./replies.ts";
 import type { Message, RowMark } from "./store.ts";
 
@@ -49,8 +50,7 @@ export function ownTurnReply(stale: (threadId: string, turnId: string | undefine
 
 // the 50 most common English words, those of 3+ letters
 const COMMON = new Set("the and that have for not with you this but his from they say her she will one all would there their what out about who get which".split(" "));
-const words = (text: string) => (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((word) => /^\p{N}+$/u.test(word) || (word.length >= 3 && !COMMON.has(word)));
-const numbers = (text: string) => new Set(text.match(/\p{N}+(?:[.,:]\p{N}+)*/gu) ?? []);
+const words = (text: string) => (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((word) => /^\p{N}+$/u.test(word) || /[가-힣]/u.test(word) || (word.length >= 3 && !COMMON.has(word)));
 // links, link or image targets, code, paths and file names
 const KEPT = /https?:\/\/[^\s<>()\]]*[^\s<>()\].,;:!?'"]|\]\([^)\s]+\)|```[\s\S]*?```|`[^`\n]+`|(?:[A-Za-z]:)?[\w.~-]*(?:[\\/][\w.~-]+)+|\b[\w-]+\.[A-Za-z]\w{1,4}\b/g;
 
@@ -58,23 +58,71 @@ const SHOWS = [/https?:\/\/[^\s<>()\]]*[^\s<>()\].,;:!?'"]/g, /\]\(([^)\s]+)\)/g
 /** The links, link or image targets and file names a text shows. */
 const shows = (text: string) => SHOWS.flatMap((pattern) => [...text.matchAll(pattern)].map((match) => match[1] ?? match[0]));
 
-type Said = { id: string; text: string; words: string[]; numbers: Set<string>; stays?: boolean };
+type Said = { id: string; text: string; substantial?: boolean; sentences?: string[]; stays?: boolean };
 
-/** Most of an answer's content words come back together in a later text of
- * the same turn, and every link, path, code and number it had. */
-function restates(later: Said, earlier: Said): boolean {
-  const own = new Set(earlier.words);
-  if (own.size < 8) return false;
-  // close together: a long answer holds most words of any short line somewhere
-  const span = Math.ceil(1.5 * earlier.words.length);
-  let kept = 0;
-  for (let i = 0; i === 0 || i + span <= later.words.length; i++) kept = Math.max(kept, new Set(later.words.slice(i, i + span).filter((word) => own.has(word))).size);
-  if (kept / own.size < 0.7) return false;
-  for (const number of earlier.numbers) if (!later.numbers.has(number)) return false;
-  return (earlier.text.match(KEPT) ?? []).every((part) => later.text.includes(part));
+// Only fold wording within a sentence. Case, punctuation and order can change the result.
+function sentences(row: Said): string[] {
+  if (row.sentences) return row.sentences;
+  const text = row.text
+    .replace(/^(?:(?:echo|recap|summary):|\*\*(?:done\.|results:?)\*\*)\s+/i, "")
+    .replace(/(^|\s)\*\*([^*\n]+)\*\*(?=$|[\s,.:;!?])/g, "$1$2");
+  return row.sentences = text.split(/\r?\n|(?<=[.!?])\s+/).map((line) => {
+    const plain = line.trim()
+      .replace(/^(?:I (?=\w+ed\b)|It (?=took\b))([a-z])/, (_, first: string) => first.toUpperCase())
+      .replace(/^See (?=https?:\/\/)/, "")
+      .replace(/(?<=\S)[.!]$/, "")
+      .replace(/ has its /g, "'s ")
+      .replace(/(\d)['’]s\b(?![^:[\]]*\.\w+\b)/g, "$1")
+      .replace(/: (?=\w+(?:ed|built)\b)/g, " is ");
+    // A filename may contain ordinary words and spaces.
+    if (/\.\w+\b/.test(plain)) return plain;
+    return plain
+      .replace(/^The ([a-z])/, (_, first: string) => first.toUpperCase())
+      .replace(/[ \t]+/g, " ")
+      .replace(/\b(?:has|have) been\b/g, "was")
+      .replace(/\b(?:has|have) (?=\w+ed\b|sent\b)/g, "")
+      .replace(/\bmost recent\b/g, "latest")
+      .replace(/\beach\b/g, "every")
+      .replace(/\bfollowing (?=the \w+ (?:update|patch)\b)/g, "after ")
+      .replace(/\bnow available\b/g, "available")
+      .replace(/\bentire\b/g, "whole")
+      .replace(/\bis ready for\b/g, "for")
+      .replace(/\blisten to\b/g, "hear")
+      .replace(/\b(?:everything|both) passed\b/g, "all passed")
+      .replace(/, (?=and\b)/g, " ")
+      .replace(/,? at (?=\d+:\d+)/g, " ")
+      .replace(/\((\d+:\d+(?: and \d+:\d+)*)\)/g, "$1")
+      .replace(/([가-힣][했였었았])(?:습니다|어요)$/u, "$1다");
+  }).filter(Boolean);
 }
 
-const said = (text: string, id = ""): Said => ({ id, text, words: words(text), numbers: numbers(text) });
+/** Keep headings with their results. Links and timings may move to the end. */
+function restates(later: Said, earlier: Said): boolean {
+  if (!(earlier.substantial ??= new Set(words(earlier.text)).size >= 8)) return false;
+  if (later.text === earlier.text || (earlier.text.endsWith("\n") && later.text.startsWith(earlier.text))) return true;
+  const after = sentences(later);
+  const before = sentences(earlier);
+  // A preface can deny or quote the entire earlier answer.
+  let start = 0;
+  for (const sentence of before) {
+    if (after[start] !== sentence) {
+      if (!start) return false;
+      if (!/^(?:https?:\/\/|Took \d)/.test(sentence) || after[start + 1] !== sentence) return false;
+      if (!/^Your [a-z ]+ (?:is|are) (?:in|on) your [a-z]+$/.test(after[start] ?? "")) return false;
+      start++;
+    }
+    start++;
+  }
+  for (const quote of earlier.text.match(/"[^"\n]+"|(?<!\w)'[^'\n]+'|“[^”\n]+”|‘[^’\n]+’|「[^」\n]+」/g) ?? []) {
+    if (!later.text.includes(quote)) return false;
+  }
+  const parts = earlier.text.match(KEPT);
+  if (!parts) return true;
+  const kept = new Set(later.text.match(KEPT));
+  return parts.every((part) => kept.has(part));
+}
+
+const said = (text: string, id = ""): Said => ({ id, text });
 
 /** The texts no later one restates. */
 export function unrestated(texts: string[]): string[] {
@@ -143,7 +191,7 @@ export function turnAddedMessage(messages: readonly Message[], start: number, wo
     if (message.kind === "activity") {
       return Boolean(message.comm || (workSteps && message.tool?.ok === false) || message.tool?.name.startsWith("error:"));
     }
-    if (message.kind === "text") return Boolean(message.text?.trim());
+    if (message.kind === "text") return isReply(message);
     // a card the person has answered is nothing new
     if (message.kind === "options") return Boolean(message.card && !message.card.answered && !message.card.dismissed);
     if (message.kind === "connector") return Boolean(message.connector && message.connector.status !== "connected" && !message.connector.dismissed && !message.connector.resumed);

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { isImeKey } from "@/lib/composer-enter";
 import { I18nProvider } from "@/lib/i18n";
 import { neighborId, swipeChatIds } from "@/lib/phone-swipe";
 import { loadSidebarOrder } from "@/lib/sidebar-preferences";
@@ -92,7 +93,7 @@ function Glasses() {
     };
     const onKey = (event: KeyboardEvent) => {
       const { bot, ids, draft, picking, models, deck, reading } = latest.current;
-      if (!bot) return;
+      if (!bot || isImeKey(event)) return;
       if (deck && event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
         clearTimeout(deckTimer.current);
         setDeck(false);

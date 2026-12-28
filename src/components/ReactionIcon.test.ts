@@ -13,7 +13,7 @@ vi.mock("@/state/store", async (importOriginal) => {
   return { ...actual, useStoreDispatch: () => () => undefined };
 });
 
-import { ReactionChips } from "./Reactions";
+import { hasReactions, ReactionChips } from "./Reactions";
 import type { Message } from "@/state/store";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -69,6 +69,13 @@ describe("reaction icons", () => {
     const message = { ...withMarks(["👍"]), reactions: [{ emoji: "👍", by: "user" }, { emoji: "👍", by: "helper" }] };
     act(() => root.render(createElement(ReactionChips, { threadId: "t", message, corner: "left" })));
     expect(host.querySelector("[data-message-reactions] button")?.getAttribute("aria-label")).toBe("👍 2");
+  });
+
+  it("counts a guest's among them and says it was a guest", () => {
+    const message = { ...withMarks(["👍"]), visitorMarks: [{ emoji: "👍", id: "visitor-1", name: "Kim" }, { emoji: "🔥", id: "visitor-1", name: "Kim" }] };
+    act(() => root.render(createElement(ReactionChips, { threadId: "t", message, corner: "left" })));
+    expect([...host.querySelectorAll("[data-message-reactions] button")].map((chip) => chip.getAttribute("title"))).toEqual(["You", "Kim (Guest)"].map((name, at) => (at ? name : `${name}, Kim (Guest)`)));
+    expect(hasReactions({ visitorMarks: message.visitorMarks })).toBe(true);
   });
 
   it("keeps the text glyph for an older emoji with no icon", () => {

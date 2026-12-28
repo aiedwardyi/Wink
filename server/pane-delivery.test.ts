@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { estimateContextTokens, nativeReplayBudget } from "./context-compaction.ts";
-import { finalPaneDelivery, PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
+import { finalPaneDelivery, PaneDeliveries, planPaneDelivery, promptDelivered } from "./pane-delivery.ts";
 import { paneNoteWaiting, paneWakeEnabled } from "./pane-wake.ts";
 import { unstampedAsGuest } from "./replies.ts";
 import { deferred } from "./testing/fragile.ts";
@@ -290,6 +290,29 @@ it("remembers unsent reports across restart and only delivers rows on the active
   expect(planPaneDelivery(reopened.activePath(threadId), new Set(), task, 4096).ids).toEqual([]);
 });
 
+it.each([
+  ["refused", false, true, false, ""],
+  ["disconnected before start", false, false, false, ""],
+  ["disconnected after start", false, true, false, "Partial reply"],
+  ["stopped", true, true, true, "Partial reply"],
+  ["silent", true, true, false, "  "],
+  ["answered", true, true, false, "Done"],
+] as const)("settles the prompt once when %s", async (name, ok, promptAccepted, interrupted, reply) => {
+  const markPaneNotesDelivered = vi.fn();
+  const mark = vi.fn();
+  const turns = new PaneDeliveries({ markPaneNotesDelivered });
+  await turns.dispatch("bot", "chat", ["note"], async () => ({ turnId: "turn" }), undefined, mark);
+  const event = { provider: "codex" as const, ok, promptAccepted };
+  turns.complete("chat", "turn", promptDelivered(event, interrupted, reply, false, false));
+  turns.complete("chat", "turn", true);
+  expect(mark).toHaveBeenCalledTimes(name === "answered" ? 1 : 0);
+  expect(markPaneNotesDelivered).toHaveBeenCalledTimes(mark.mock.calls.length);
+  expect(promptDelivered(event, interrupted, "I will look into it", true, false)).toBe(false);
+  // a woken bot, or one that said it needs no reply, may end without words
+  for (const words of ["", reply]) expect(promptDelivered(event, interrupted, words, undefined, true)).toBe(ok && !interrupted);
+  expect(promptDelivered({ ...event, provider: "claudeAgent" }, interrupted, reply, false, false)).toBe(promptAccepted || ok && !interrupted);
+});
+
 it("keeps failed or stopped sends retryable and ignores late results and duplicate acknowledgements", async () => {
   const markPaneNotesDelivered = vi.fn();
   const turns = new PaneDeliveries({ markPaneNotesDelivered });
@@ -311,14 +334,20 @@ it("matches a completion before the handle and never binds a replaced handle", a
   const markPaneNotesDelivered = vi.fn();
   const turns = new PaneDeliveries({ markPaneNotesDelivered });
   const late = deferred<{ turnId: string }>();
-  const old = turns.dispatch("bot", "chat", ["a"], () => late.promise);
+  const mark = vi.fn();
+  const saved = vi.fn();
+  const old = turns.dispatch("bot", "chat", ["a"], () => late.promise, undefined, mark);
   await turns.dispatch("bot", "chat", ["b"], async () => {
-    turns.complete("chat", "old", true);
-    turns.complete("chat", "new", true);
+    turns.complete("chat", "old", true, saved);
+    turns.complete("chat", "new", true, saved);
+    turns.complete("chat", "new", false);
     return { turnId: "new" };
-  });
+  }, undefined, mark);
   late.resolve({ turnId: "old" });
   await old;
+  expect(mark).toHaveBeenCalledExactlyOnceWith({ turnId: "new" });
+  expect(saved).toHaveBeenCalledTimes(1);
+  expect(mark).toHaveBeenCalledBefore(saved);
   expect(markPaneNotesDelivered).toHaveBeenCalledExactlyOnceWith("bot", "chat", "b", ["b"]);
 });
 

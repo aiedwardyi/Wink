@@ -93,6 +93,17 @@ describe("team cards", () => {
     expect(text).not.toMatch(/PC|Phone|avg/);
   });
 
+  it("uses a known PC name or Wink when the team directory sends a relay label as the person's name", async () => {
+    const people = view.people.slice(0, 2).map((person) => {
+      const name = person.pcs[0]!.label;
+      return { ...person, name, pcs: [{ ...person.pcs[0]!, name }, ...person.pcs.slice(1)] };
+    });
+    const cards = (await renderTeam({ ...view, people })).querySelectorAll("article");
+    expect(cards[0]?.textContent).toContain("Studio");
+    expect(cards[1]?.textContent).toContain("Wink");
+    for (const person of people) expect(document.body.textContent).not.toContain(person.name);
+  });
+
   it("counts today's mobile visits on the card, singular for one", async () => {
     const cards = (await renderTeam()).querySelectorAll("article");
     expect(cards[0]?.textContent).toContain("Mobile today · 3 visits · 4m");

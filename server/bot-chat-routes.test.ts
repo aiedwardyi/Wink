@@ -8,13 +8,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { answerText, askStates } from "../shared/open-question.ts";
 import { sendClock } from "../shared/send-clock.ts";
 import { settledAsk } from "./ask-user.ts";
+import * as atomic from "./atomic.ts";
+import { messageDatabase } from "./message-db.ts";
 import { createBotChatRoutes, pathSince } from "./bot-chat-routes.ts";
 import { DATA_DIR } from "./config.ts";
 import { createCardClaims, type CardClaims } from "./live-sync/card-claims.ts";
 import type { LiveCardFrame } from "./live-sync/protocol.ts";
-import { composeUserTurnPrompt } from "./replies.ts";
+import { requeueDroppedCall } from "./quick-ask.ts";
+import { composeUserTurnPrompt, promptWithReply } from "./replies.ts";
 import { SendSequencer } from "./send-idempotency.ts";
-import { _resetSteerQueue, drainSteeredMessages, markSendRunning, queuedSteeredMessage, queueSteeredMessage, waitingSends } from "./steer-queue.ts";
+import { _resetSteerQueue, cancelSteeredMessage, drainSteeredMessages, foldQueuedSends, initializeSteerQueue, markSendRunning, queuedSteeredMessage, queueSteeredMessage, waitingSends, withQueuedSend } from "./steer-queue.ts";
 import { Store, type Message } from "./store.ts";
 import { syncHold } from "./sync-hold.ts";
 import { evalSlice, sliceBetween } from "./testing/source-slice.ts";
@@ -57,6 +60,21 @@ describe("prewarm route", () => {
     expect(prepare).not.toHaveBeenCalled();
     ready();
     await vi.waitFor(() => expect(prepare).toHaveBeenCalledWith(undefined, { threadId: "t1", model: "claude-opus-5-5", effort: "medium", approval: "ask" }));
+  });
+
+  it.each(["chat", "account"])("leaves the engine alone if a folder check finishes on another %s", async (change) => {
+    const prepare = vi.fn(async () => {});
+    let ready!: () => void;
+    const launch = new Promise<null>(resolve => { ready = () => resolve(null); });
+    const bot = { id: "b1", threadId: "t1", modelSelection: { instanceId: "claude", model: "test" } };
+    const routes = createBotChatRoutes({ store: { bot: () => bot, loaded: () => true, activePath: () => [] }, instanceForBot: () => ({ prepare }), prepareLaunch: () => launch } as never);
+    const res = { writeHead: vi.fn(), end: vi.fn() } as unknown as ServerResponse;
+    await routes.prewarm(res, ["", "b1"] as unknown as RegExpMatchArray);
+    if (change === "chat") bot.threadId = "t2";
+    else bot.modelSelection.instanceId = "second";
+    ready();
+    await launch;
+    expect(prepare).not.toHaveBeenCalled();
   });
 
   it("re-opens a stored session only after the after-paint jobs", async () => {
@@ -180,20 +198,20 @@ const question = (subtitle: string): Pick<Message, "role" | "kind" | "card"> => 
   card: { title: "Q", subtitle, options: ["Yes", "No"], askUser: true, staysOpen: true },
 });
 
-function client(store: Store, botId: string, threadId: string, cardClaims?: CardClaims) {
+function client(store: Store, botId: string, threadId: string, cardClaims?: CardClaims, pullSyncedThread: (id: string) => void = () => {}) {
   type Deps = Parameters<typeof createBotChatRoutes>[0];
   const noop = () => {};
   const starts: string[] = [];
   const deps: Partial<Deps> = {
     store, cardClaims, sendSequencer: new SendSequencer(),
     botHasActiveTurn: () => false, resolveReplyTarget: () => undefined,
-    noteTalked: noop, pullSyncedThread: noop, clearUnattended: noop, resumePaneWakes: noop,
+    noteTalked: noop, pullSyncedThread, clearUnattended: noop, resumePaneWakes: noop,
     paneNoteTurnThreads: new Set(), busyResumeThreads: new Set(), drainQueuedSends: noop,
     ensureChatLatency: noop, markChatLatency: noop, clientMessage: m => m,
     startTurn: async (_botId, text, opts) => {
       starts.push(text);
-      return { message: store.appendMessage(threadId, {
-        role: "user", kind: "text", text, sendId: opts?.sendId, answersCard: opts?.answersCard, waited: opts?.waited,
+      return { message: store.appendMessage(opts?.threadId ?? threadId, {
+        role: "user", kind: "text", text, sendId: opts?.sendId, answersCard: opts?.answersCard, waited: opts?.waited, peerPicks: opts?.peerPicks,
         actedAt: opts?.actedAt, sendSeq: opts?.sendSeq, sentAfterId: opts?.sentAfterId,
       }) };
     },
@@ -216,6 +234,84 @@ function client(store: Store, botId: string, threadId: string, cardClaims?: Card
   }
   return { starts, post };
 }
+
+it.each([false, true])("keeps the receipt for the empty first task's replacement (another import: %s)", async (again) => {
+  const store = new Store(selection);
+  const bot = store.createBot({});
+  const first = bot.threadId;
+  const phone = client(store, bot.id, first);
+  const here = randomUUID();
+  store.applySyncChanges(bot.id, here, [
+    { cursor: 1, kind: "row", rowId: "before", value: { id: "before", parentId: null, role: "bot", kind: "text", text: "earlier", at: 1 }, conflict: false },
+    { cursor: 2, kind: "head", rowId: "", value: "before", conflict: false },
+  ]);
+  store.applySyncImport(() => { store.followNewestTask(bot.id); });
+  const post = { text: "some more", sendId: randomUUID() };
+  const sent = await phone.post(post);
+  expect(sent.message?.parentId).toBe("before");
+  expect((await phone.post(post)).message?.id).toBe(sent.message?.id);
+  expect(store.messagesFor(here).map(row => row.text)).toEqual(["earlier", "some more"]);
+  expect(store.messagesFor(first)).toEqual([]);
+  if (again) {
+    store.applySyncChanges(bot.id, "t-later", [
+      { cursor: 1, kind: "row", rowId: "later", value: { id: "later", parentId: null, role: "bot", kind: "text", text: "later", at: sent.message!.at + 1 }, conflict: false },
+      { cursor: 2, kind: "head", rowId: "", value: "later", conflict: false },
+    ]);
+    store.applySyncImport(() => { store.followNewestTask(bot.id); });
+    expect(bot.threadId).toBe("t-later");
+    expect((await phone.post(post)).message?.id).toBe(sent.message?.id);
+    expect(phone.starts).toEqual(["some more"]);
+    expect(store.messagesFor("t-later").map(row => row.text)).toEqual(["later"]);
+  }
+  const reopened = new Store(selection);
+  const retry = client(reopened, bot.id, first);
+  expect((await retry.post(post)).message?.id).toBe(sent.message?.id);
+  expect((await retry.post({ ...post, sendId: randomUUID() })).status).toBe(409);
+  expect(retry.starts).toEqual([]);
+});
+
+it("places a first send after the line its own pull brought to the empty chat", async () => {
+  const store = new Store(selection);
+  const bot = store.createBot({});
+  const first = bot.threadId;
+  const phone = client(store, bot.id, first, undefined, () => {
+    store.applySyncChanges(bot.id, "home", [
+      { cursor: 1, kind: "row", rowId: "prior", value: { id: "prior", parentId: null, role: "bot", kind: "text", text: "earlier", at: 1 }, conflict: false },
+      { cursor: 2, kind: "head", rowId: "", value: "prior", conflict: false },
+    ]);
+    store.applySyncImport(() => { store.followNewestTask(bot.id); });
+  });
+  const sent = await phone.post({ text: "answer", sendId: randomUUID() });
+  expect(sent.message?.parentId).toBe("prior");
+  expect(store.messagesFor("home").map(row => row.text)).toEqual(["earlier", "answer"]);
+  expect(store.messagesFor(first)).toEqual([]);
+});
+
+it("keeps a first send with the newest task when two arrive together", async () => {
+  const store = new Store(selection);
+  const bot = store.createBot({});
+  const phone = client(store, bot.id, bot.threadId);
+  for (const [at, threadId] of ["older", "newer"].entries()) {
+    store.applySyncChanges(bot.id, threadId, [
+      { cursor: 1, kind: "row", rowId: threadId, value: { id: threadId, parentId: null, role: "bot", kind: "text", text: threadId, at: at + 1 }, conflict: false },
+      { cursor: 2, kind: "head", rowId: "", value: threadId, conflict: false },
+    ]);
+    store.applySyncImport(() => { store.followNewestTask(bot.id); });
+  }
+  const sent = await phone.post({ text: "some more", sendId: randomUUID() });
+  expect(sent.message?.parentId).toBe("newer");
+  expect(store.messagesFor("older")).toHaveLength(1);
+});
+
+it("passes the picked helper to a private turn and keeps it through a later edit", async () => {
+  const store = new Store(selection);
+  const { id, threadId } = store.createBot({}, { seedMessages: false });
+  const sam = store.createBot({ name: "Sam" }, { seedMessages: false });
+  const packet = { text: "@Sam Lee has it", sendId: randomUUID(), mentionIds: [sam.id], mentionAt: [0] };
+  const { message } = await client(store, id, threadId).post(packet);
+  expect(message?.peerPicks).toEqual([{ id: sam.id, at: 0, name: "Sam" }]);
+  expect(store.branchMessage(threadId, message!.id, "Hi **@Sam Lee**")?.peerPicks).toEqual([{ id: sam.id, at: 5, name: "Sam" }]);
+});
 
 it("starts the turn that still takes in other PCs' lines when an edit is refused for it", async () => {
   const store = new Store(selection);
@@ -247,19 +343,20 @@ function savedChats() {
 }
 
 /** Routes over a bot at work, its engine still ending the turn until the edit's own Stop. */
-function atWork(store: Store, threadId: string, onStop = () => {}) {
+function atWork(store: Store, threadId: string, onStop = () => {}, queuePressure?: { note: () => Promise<null> }) {
   const started: string[] = [];
   const frames: Array<{ kind: string; sends?: Array<{ text: string; answersCard?: string }> }> = [];
   const bot = store.botByThread(threadId)!;
+  const steer = vi.fn(async () => true);
   let working = true;
   const deps = {
     store, cfg: {}, continuations: undefined, routines: { activeRunForBot: () => null }, turnStartClaims: new Map(), taskResumes: { forgetThread() {} },
     botHasActiveTurn: () => working, onStop, resolveReplyTarget: (thread: string, id: string) => store.row(thread, id),
-    instanceForBot: () => ({ adapter: { capabilities: { queueing: true }, steer: async () => true, interruptTurn: async () => { working = false; } } }),
+    instanceForBot: () => ({ adapter: { capabilities: { queueing: true }, steer, interruptTurn: async () => { working = false; } } }),
     startTurn: async (_bot: string, text: string) => { started.push(text); },
     drainQueuedSends: () => { while (!working && waitingSends()[threadId]?.length) drainSteeredMessages(store, (_bot, _thread, prompt) => { started.push(prompt); }); },
     broadcast: (frame: (typeof frames)[number]) => { frames.push(frame); }, releaseInterruptedBot: () => { store.setActivity(bot.id, "idle"); },
-    paneNoteTurnThreads: new Set(), busyResumeThreads: new Set(), reportTurnThreads: new Set(), sendSequencer: new SendSequencer(), clientMessage: (m: Message) => m, quick: undefined, queuePressure: undefined,
+    paneNoteTurnThreads: new Set(), busyResumeThreads: new Set(), reportTurnThreads: new Set(), sendSequencer: new SendSequencer(), clientMessage: (m: Message) => m, quick: undefined, queuePressure,
   };
   const routes = createBotChatRoutes(new Proxy(deps, { get: (known, name) => name in known ? Reflect.get(known, name) : () => undefined }) as never);
   const call = async (route: "edit" | "send" | "interrupt", body: object, ...path: string[]) => {
@@ -269,8 +366,262 @@ function atWork(store: Store, threadId: string, onStop = () => {}) {
     expect(res.writeHead).toHaveBeenCalledWith(expect.toSatisfy((code: number) => code < 300), expect.anything());
     return JSON.parse(String(res.end.mock.calls[0]![0])) as { returned?: Array<{ text: string }> };
   };
-  return { started, frames, call, stillEnding: () => { working = true; } };
+  return { started, frames, call, steer, stillEnding: () => { working = true; } };
 }
+
+it("drops a busy send stopped before it reached the bot", async () => {
+  const store = new Store(selection);
+  const { id, threadId } = store.createBot({}, { seedMessages: false });
+  const { call, steer } = atWork(store, threadId, undefined, { note: async () => { await call("interrupt", { threadId }); return null; } });
+  store.appendMessage(threadId, { role: "user", kind: "text", text: "Red" });
+  store.setActivity(id, "working", threadId);
+  expect(await call("send", { text: "Blue", sendId: randomUUID() })).toMatchObject({ cancelled: true });
+  expect(steer).not.toHaveBeenCalled();
+  expect(store.messagesFor(threadId).map((message) => message.text)).toEqual(["Red"]);
+});
+
+it("interrupts the turn and reports a failed Stop save without releasing the waiting send", async () => {
+  const store = new Store(selection);
+  const { id, threadId } = store.createBot({}, { seedMessages: false });
+  const stopped = vi.fn();
+  const { call, started } = atWork(store, threadId, stopped);
+  store.setActivity(id, "working", threadId);
+  queueSteeredMessage(id, threadId, "wait", { sendId: "stop-save-00000001" });
+  const write = atomic.writeFileAtomic;
+  const fail = vi.spyOn(atomic, "writeFileAtomic").mockImplementation((file, ...args) => {
+    if (file.endsWith("queued-sends.json")) throw new Error("disk full");
+    write(file, ...args);
+  });
+  try {
+    await expect(call("interrupt", { threadId })).rejects.toThrow("disk full");
+  } finally {
+    fail.mockRestore();
+  }
+  expect(stopped).toHaveBeenCalledWith(id, threadId);
+  expect(store.bot(id)?.busy).toBe(false);
+  expect(waitingSends()[threadId]).toBeUndefined();
+  expect(started).toEqual([]);
+});
+
+it("keeps the last saved words when a waiting edit cannot be saved", async () => {
+  const store = new Store(selection);
+  const { id, threadId } = store.createBot({}, { seedMessages: false });
+  const { call, frames } = atWork(store, threadId);
+  const queued = queueSteeredMessage(id, threadId, "Blue", { prompt: "Use Blue", pasted: [[0, 4]] });
+  vi.spyOn(atomic, "writeFileAtomic").mockImplementationOnce(() => { throw new Error("disk full"); });
+  await expect(call("edit", { text: "Orange" }, queued.id)).rejects.toThrow("disk full");
+  expect(frames).toEqual([]);
+  expect.soft(waitingSends()[threadId]).toMatchObject([{ text: "Blue", pasted: [[0, 4]] }]);
+  const run = vi.fn();
+  drainSteeredMessages(store, run);
+  expect(run.mock.calls[0]?.slice(2, 4)).toMatchObject(["Use Blue", { text: "Blue", pasted: [[0, 4]] }]);
+});
+
+it("keeps a refused edit out of the chat and queue if the chat write fails", async () => {
+  const store = new Store(selection);
+  const { id, threadId } = store.createBot({}, { seedMessages: false });
+  const { call, frames } = atWork(store, threadId);
+  const row = store.appendMessage(threadId, { role: "user", kind: "text", text: "Blue" });
+  const queued = queueSteeredMessage(id, threadId, row.text!, { rowId: row.id });
+  store.patchMessage(threadId, row.id, { queueId: queued.id, queued: true });
+  store.setSyncWriter(() => { throw new Error("disk full"); });
+  await expect(call("edit", { text: "Orange" }, queued.id)).rejects.toThrow("disk full");
+  store.setSyncWriter(undefined);
+  expect(frames).toEqual([]);
+  expect.soft(store.row(threadId, row.id)?.text).toBe("Blue");
+  expect.soft(waitingSends()[threadId]?.[0]?.text).toBe("Blue");
+  _resetSteerQueue();
+  const reopened = new Store(selection);
+  initializeSteerQueue(reopened);
+  const run = vi.fn();
+  drainSteeredMessages(reopened, run);
+  expect(run.mock.calls[0]?.slice(2, 4)).toMatchObject(["Blue", { id: row.id, text: "Blue" }]);
+});
+
+it.each(["drain", "fold"])("edits the waiting line in place before and after restart (%s)", async how => {
+  const store = new Store(selection);
+  const { id, threadId } = store.createBot({}, { seedMessages: false });
+  const { call, frames } = atWork(store, threadId);
+  const row = store.appendMessage(threadId, { role: "user", kind: "text", text: "Blue" });
+  const queued = queueSteeredMessage(id, threadId, row.text!, { rowId: row.id });
+  const before = store.patchMessage(threadId, row.id, { queueId: queued.id, ...(how === "drain" ? { queued: true } : { quick: { state: "handoff" } }) })!;
+  queueSteeredMessage(id, threadId, "Next", { after: true });
+  const edited = { text: "Use green", pasted: [[4, 9]] };
+  await call("edit", edited, queued.id);
+  expect(frames).toMatchObject([{ kind: "queue.waiting", queued: [edited, { text: "Next" }] }]);
+  expect.soft(store.row(threadId, row.id)).toMatchObject(edited);
+  // A close between the queue write and the chat write leaves the old row on disk.
+  store.patchMessage(threadId, row.id, { text: before.text, pasted: before.pasted });
+  store.flushSaves();
+  _resetSteerQueue();
+  const reopened = new Store(selection);
+  initializeSteerQueue(reopened);
+  expect.soft(reopened.row(threadId, row.id)).toMatchObject(edited);
+  const prompts: string[] = [];
+  if (how === "fold") prompts.push(...foldQueuedSends(reopened, id, threadId, 0));
+  const drain = () => drainSteeredMessages(reopened, (_bot, _thread, prompt) => { prompts.push(prompt); });
+  drain();
+  drain();
+  expect(prompts).toEqual([edited.text, "Next"]);
+  expect(reopened.activePath(threadId)).toMatchObject([{ id: row.id, ...edited }, { text: "Next" }]);
+});
+
+it.each(["drain", "fold"])("keeps a corrected reply when a peer reacts to the old words before %s", async how => {
+  const store = new Store(selection);
+  const { id, threadId } = store.createBot({}, { seedMessages: false });
+  const { call } = atWork(store, threadId);
+  const target = store.appendMessage(threadId, { role: "bot", kind: "text", text: "Which gate?" });
+  const line = store.appendMessage(threadId, { role: "user", kind: "text", text: "Blue", steered: true, sendId: randomUUID(), replyToId: target.id });
+  requeueDroppedCall(store, id, threadId, line, () => {}, promptWithReply("Blue", target));
+  const earlier = how === "drain" ? line : store.row(threadId, line.id)!;
+  const held = waitingSends()[threadId]![0]!;
+  const edited = { text: "Use green", pasted: [[4, 9]] };
+  await call("edit", edited, held.queueId);
+  store.flushSaves();
+  _resetSteerQueue();
+  const reopened = new Store(selection);
+  initializeSteerQueue(reopened);
+  const reactions = [{ emoji: "👍", by: "user" }];
+  reopened.applySyncChanges(id, threadId, [{ cursor: 1, kind: "row", rowId: line.id, conflict: true, value: { ...earlier, reactions } }]);
+  const prompts: string[] = [];
+  if (how === "fold") prompts.push(...foldQueuedSends(reopened, id, threadId, 0));
+  else drainSteeredMessages(reopened, (_bot, _thread, prompt) => { prompts.push(prompt); });
+  expect(prompts).toEqual([promptWithReply(edited.text, target)]);
+  expect(new Store(selection).activePath(threadId)).toMatchObject([{ id: target.id }, { id: line.id, ...edited, reactions, replyToId: target.id, queueId: held.queueId }]);
+});
+
+it("keeps the chosen helper on a dropped reply through a correction and a restart", async () => {
+  const store = new Store(selection);
+  const { id, threadId } = store.createBot({}, { seedMessages: false });
+  const target = store.appendMessage(threadId, { role: "bot", kind: "text", text: "Which list?" });
+  const sendId = randomUUID();
+  const pick = { id: "one", at: 0, name: "Sam" };
+  const line = store.appendMessage(threadId, { role: "user", kind: "text", text: "@Sam Lee has it", steered: true, sendId, replyToId: target.id, peerPicks: [pick] });
+  requeueDroppedCall(store, id, threadId, line, () => {});
+  const { queueId } = waitingSends()[threadId]![0]!;
+  const text = "Hello **@Sam Lee**";
+  await atWork(store, threadId).call("edit", { text }, queueId);
+  store.flushSaves();
+  _resetSteerQueue();
+  const reopened = new Store(selection);
+  initializeSteerQueue(reopened);
+  const expected = { text, replyToId: target.id, peerPicks: [{ ...pick, at: 8 }] };
+  expect.soft(queuedSteeredMessage(id, threadId, sendId)).toMatchObject(expected);
+  expect(reopened.row(threadId, line.id)).toMatchObject(expected);
+});
+
+it.each(["dropped", "reacted", "refused", "promoted", "late reaction", "twice"])("withdraws only the waiting answer after restart (%s)", async how => {
+  const store = new Store(selection);
+  const { id, threadId } = store.createBot({}, { seedMessages: false });
+  const asked = store.appendMessage(threadId, question("Book lunch?"));
+  const sendId = randomUUID();
+  if (how === "dropped") {
+    const row = store.appendMessage(threadId, { role: "user", kind: "text", text: "Yes", steered: true, sendId: randomUUID(), answersCard: asked.id });
+    requeueDroppedCall(store, id, threadId, row, () => {});
+  } else queueSteeredMessage(id, threadId, "Yes", { answersCard: asked.id, sendId }, store);
+  const queueId = waitingSends()[threadId]![0]!.queueId;
+  const earlier = store.patchMessage(threadId, asked.id, { card: { ...asked.card!, answered: "Yes" } })!;
+  const { call } = atWork(store, threadId);
+  if (how === "promoted") await withQueuedSend(id, threadId, queueId, sendId, async () => ({ ok: true, queued: true }));
+  if (how === "reacted") await call("edit", { text: "Maybe" }, queueId);
+  await call("edit", { text: "No" }, queueId);
+  if (how === "twice") {
+    await call("edit", { text: "Maybe" }, queueId);
+    expect(store.row(threadId, asked.id)?.card?.answered).toBe("Maybe");
+  }
+  if (how === "reacted" || how === "twice") {
+    store.applySyncChanges(id, threadId, [{ cursor: 1, kind: "row", rowId: asked.id, conflict: true, value: { ...earlier, reactions: [{ emoji: "👍", by: "user" }] } }]);
+  }
+  if (how === "refused") {
+    store.setSyncWriter(() => { throw new Error("write refused"); });
+    expect(() => cancelSteeredMessage(id, queueId, store)).toThrow("write refused");
+    store.setSyncWriter(undefined);
+  } else expect(cancelSteeredMessage(id, queueId, store).cancelled).toBe(true);
+  if (how === "late reaction") {
+    store.applySyncChanges(id, threadId, [{ cursor: 1, kind: "row", rowId: asked.id, conflict: true, value: { ...earlier, reactions: [{ emoji: "👍", by: "user" }] } }]);
+    expect(store.row(threadId, asked.id)?.reactions).toHaveLength(1);
+  }
+  store.flushSaves();
+  _resetSteerQueue();
+  const reopened = new Store(selection);
+  initializeSteerQueue(reopened);
+  if (how === "refused") {
+    expect(waitingSends()[threadId]?.[0]?.text).toBe("No");
+    expect(cancelSteeredMessage(id, queueId, reopened).cancelled).toBe(true);
+  }
+  expect(waitingSends()[threadId] ?? []).toEqual([]);
+  expect(settledAsk(reopened.messagesFor(threadId), asked.id)).toBeNull();
+});
+
+it.each([true, false])("takes back an answer without loading the whole chat, another answer %s", (another) => {
+  const first = new Store(selection);
+  const { id, threadId } = first.createBot({}, { seedMessages: false });
+  const asked = first.appendMessage(threadId, question("Book lunch?"));
+  first.patchMessage(threadId, asked.id, { card: { ...asked.card!, answered: "Yes" } });
+  if (another) first.appendMessage(threadId, { role: "user", kind: "text", text: "No", answersCard: asked.id });
+  first.flushSaves();
+  const { store, allow } = savedChats();
+  const queued = queueSteeredMessage(id, threadId, "Yes", { answersCard: asked.id }, store);
+  expect(cancelSteeredMessage(id, queued.id, store).cancelled).toBe(true);
+  expect(store.loaded(threadId)).toBe(false);
+  allow();
+  expect(store.row(threadId, asked.id)?.card?.answered).toBe(another ? "No" : undefined);
+});
+
+it.each(["drain", "cancel"])("updates the answer on the question before %s", async how => {
+  const store = new Store(selection);
+  const { id, threadId } = store.createBot({}, { seedMessages: false });
+  const asked = store.appendMessage(threadId, question("Book lunch?"));
+  const queued = queueSteeredMessage(id, threadId, "Yes", { answersCard: asked.id }, store);
+  const earlier = store.patchMessage(threadId, asked.id, { card: { ...asked.card!, answered: "Yes" } })!;
+  await atWork(store, threadId).call("edit", { text: "No" }, queued.id);
+  expect(store.row(threadId, asked.id)?.card?.answered).toBe("No");
+  store.applySyncChanges(id, threadId, [{ cursor: 1, kind: "row", rowId: asked.id, conflict: true, value: { ...earlier, reactions: [{ emoji: "👍", by: "user" }] } }]);
+  if (how === "cancel") expect(cancelSteeredMessage(id, queued.id, store).cancelled).toBe(true);
+  else drainSteeredMessages(store, vi.fn());
+  const reopened = new Store(selection);
+  expect(settledAsk(reopened.messagesFor(threadId), asked.id)?.message.card?.answered).toBe(how === "drain" ? "No" : undefined);
+});
+
+it.each(["restart", "answer write fails", "line write fails"])("keeps both rows of a dropped answer consistent when a waiting edit is saved (%s)", async how => {
+  const store = new Store(selection);
+  const { id, threadId } = store.createBot({}, { seedMessages: false });
+  const { call } = atWork(store, threadId);
+  const asked = store.appendMessage(threadId, question("Open the gate?"));
+  const line = store.appendMessage(threadId, { role: "user", kind: "text", text: "Yes", steered: true, sendId: randomUUID(), answersCard: asked.id });
+  const answered = store.patchMessage(threadId, asked.id, { card: { ...asked.card!, answered: "Yes" } })!;
+  requeueDroppedCall(store, id, threadId, line, () => {});
+  const held = waitingSends()[threadId]![0]!;
+  const edit = () => call("edit", { text: "No" }, held.queueId);
+  if (how === "restart") {
+    await edit();
+    store.patchMessage(threadId, line.id, { text: "Yes" });
+    store.patchMessage(threadId, asked.id, { card: answered.card! });
+  } else {
+    const fail = how === "answer write fails" ? asked.id : line.id;
+    store.setSyncWriter((_thread, mutations, write) => {
+      if (mutations.some(change => change.kind === "row" && change.value.id === fail)) throw new Error("write refused");
+      write();
+    });
+    await expect(edit()).rejects.toThrow("write refused");
+    store.setSyncWriter(undefined);
+    expect.soft(store.row(threadId, line.id)?.text).toBe("Yes");
+    expect.soft(store.row(threadId, asked.id)?.card?.answered).toBe("Yes");
+  }
+  store.flushSaves();
+  _resetSteerQueue();
+  const reopened = new Store(selection);
+  initializeSteerQueue(reopened);
+  const expected = how === "restart" ? "No" : "Yes";
+  expect(waitingSends()[threadId]![0]!.text).toBe(expected);
+  expect.soft(reopened.row(threadId, line.id)?.text).toBe(expected);
+  expect.soft(reopened.row(threadId, asked.id)?.card?.answered).toBe(expected);
+  if (how === "restart") reopened.applySyncChanges(id, threadId, [{ cursor: 1, kind: "row", rowId: line.id, conflict: true, value: line }]);
+  const run = vi.fn();
+  drainSteeredMessages(reopened, run);
+  expect(run.mock.calls[0]?.slice(2, 4)).toMatchObject([expected, { id: line.id, text: expected }]);
+  expect(settledAsk(reopened.activePath(threadId), asked.id)?.message.card?.answered).toBe(expected);
+});
 
 it.each([
   ["on the open version", ["Shade?", "Re: “Book lunch?”\nYes"]],
@@ -351,6 +702,78 @@ it.each(lines.flatMap(([line, play, again]) => [false, true].map((synced) => [li
   const { started, call } = atWork(chat.store, chat.threadId);
   await call("edit", { text: "Shade?" }, chat.first.id);
   expect(started).toEqual(["Shade?", ...again]);
+});
+
+it.each(["waiting", "visible", "synced"])("restores the waiting choice and bot when the edit transaction cannot commit (%s)", async kind => {
+  const { store, id, threadId, first, says, line } = correctedChat(kind === "synced");
+  const question = says("Which gate?\n- North\n- South");
+  const row = kind === "waiting" ? undefined : line("North", { queued: true });
+  const held = queueSteeredMessage(id, threadId, "North", { sendId: "choice-edit-000001", rowId: row?.id }, store);
+  const previous = row ? store.patchMessage(threadId, row.id, { queueId: held.id })! : question;
+  const published: Message[] = [];
+  store.onChange(change => {
+    if (change.type === "message.patch" && change.message.id === row?.id) published.push(change.message);
+  });
+  const db = messageDatabase();
+  const exec = db.exec.bind(db);
+  const { call } = atWork(store, threadId);
+  const fail = vi.spyOn(db, "exec").mockImplementation(sql => {
+    if (sql === "COMMIT" && store.bot(id)?.rewound) throw new Error("commit failed");
+    exec(sql);
+  });
+  try {
+    await expect(call("edit", { text: "Shade?" }, first.id)).rejects.toThrow("commit failed");
+  } finally {
+    fail.mockRestore();
+  }
+  expect(store.activeLeaf(threadId)).toBe(previous.id);
+  expect.soft(published).toEqual([]);
+  expect.soft(store.row(threadId, previous.id)).toEqual(previous);
+  expect.soft(store.bot(id)?.rewound).toBeFalsy();
+  expect.soft(waitingSends()[threadId]?.[0]?.queueId).toBe(held.id);
+  const reopened = new Store(selection);
+  _resetSteerQueue();
+  initializeSteerQueue(reopened);
+  expect(reopened.activeLeaf(threadId)).toBe(previous.id);
+  expect(reopened.bot(id)?.rewound).toBeFalsy();
+  expect(waitingSends()[threadId]?.[0]?.queueId).toBe(held.id);
+});
+
+it.each(["bots.json", "queued-sends.json"])("keeps the previous chat if an edit cannot save %s", async fileName => {
+  const { store, id, threadId, first, says } = correctedChat();
+  const previous = says("Which gate?\n- North\n- South");
+  const bot = store.bot(id)!;
+  if (fileName === "queued-sends.json") queueSteeredMessage(id, threadId, "North", {}, store);
+  vi.restoreAllMocks();
+  const { call, started } = atWork(store, threadId, () => {
+    const write = atomic.writeFileAtomic;
+    vi.spyOn(atomic, "writeFileAtomic").mockImplementation((file, ...args) => {
+      if (file.endsWith(fileName) && (fileName !== "bots.json" || bot.rewound)) throw new Error("disk full");
+      write(file, ...args);
+    });
+  });
+  try {
+    await expect(call("edit", { text: "Shade?" }, first.id)).rejects.toThrow("disk full");
+  } finally {
+    vi.restoreAllMocks();
+  }
+  expect(started).toEqual([]);
+  expect(store.activeLeaf(threadId)).toBe(previous.id);
+  expect(new Store(selection).activeLeaf(threadId)).toBe(previous.id);
+  expect(store.messagesFor(threadId).map(row => row.text)).toEqual([first.text, previous.text]);
+  if (fileName === "queued-sends.json") expect(waitingSends()[threadId]?.map(line => line.text)).toEqual(["North"]);
+});
+
+it("reads an old list of choices just once for five waiting lines", async () => {
+  const { store, id, threadId, first, says } = correctedChat();
+  const choices = says("Which gate?\n- North\n- South");
+  for (const text of ["Print", "Count", "Search", "South", "North"]) queueSteeredMessage(id, threadId, text, {}, store);
+  const { call } = atWork(store, threadId);
+  const read = vi.fn(() => "Which gate?\n- North\n- South");
+  Object.defineProperty(store.row(threadId, choices.id)!, "text", { get: read });
+  const { returned } = await call("edit", { text: "Shade?" }, first.id);
+  expect(returned!.map(({ text }) => text)).toEqual(["South", "North"]);
+  expect(read).toHaveBeenCalledTimes(1);
 });
 
 it("asks a tapped answer again as a tapped one", async () => {

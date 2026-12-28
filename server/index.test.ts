@@ -1711,7 +1711,7 @@ describe("harness HTTP API", () => {
       body: "executable",
     });
     expect(rejected.status).toBe(400);
-    expect(await rejected.json()).toEqual({ error: "unsupported document type" });
+    expect(await rejected.json()).toEqual({ error: "unsupported document type", code: "unsupported_type" });
 
     const tooBig = await fetch(`${BASE}/api/attachments`, {
       method: "POST",
@@ -4225,9 +4225,9 @@ describe("harness HTTP API", () => {
       );
       expect(checked).toMatchObject({ status: 200, body: { status: "queued" } });
 
-      // the caller is the token's bot: a spoofed body id still acts as the member
       const outsiderPath = `/api/internal/delegations/${taskId}?fromBotId=${outsider.id}&fromThreadId=${room.threadId}`;
-      expect(await internal("GET", outsiderPath)).toMatchObject({ status: 200, body: { status: "queued" } });
+      expect(await internal("GET", outsiderPath)).toEqual({ status: 403, body: { error: "source conversation does not belong to sender" } });
+      expect(await internal("GET", `/api/internal/delegations/${taskId}`)).toMatchObject({ status: 200, body: { status: "queued" } });
       expect((await api("PATCH", `/api/bots/${outsider.id}`, {
         modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
       })).status).toBe(200);
@@ -4501,16 +4501,22 @@ describe("harness HTTP API", () => {
       // One chat per bot means a bot itself can no longer grow a second
       // task — a scratch room the bot belongs to stands in for the
       // disposable source thread.
-      const scratchRoom = (await api("POST", "/api/groups", { name: "Orphan scope", memberIds: [bot.id] })).body.group;
+      const scratchRoom = (await api("POST", "/api/groups", {
+        name: "Orphan scope", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } },
+      })).body.group;
       scratchRoomId = scratchRoom.id;
       const orphanSource = await api("POST", `/api/groups/${scratchRoomId}/tasks`, { title: "Temporary routine source" });
       expect(orphanSource.status).toBe(201);
       const orphanThreadId = z.object({
         task: z.object({ threadId: z.string() }),
       }).parse(orphanSource.body).task.threadId;
+      const roomHeaders = await agentsHeaders(api, fakeClaudeDump, bot.id, orphanThreadId, scratchRoomId);
+      expect((await api("PATCH", `/api/bots/${bot.id}`, {
+        modelSelection: { instanceId: "ghost", model: "unavailable-fixture" },
+      })).status).toBe(200);
       const orphanProposalResponse = await fetch(`${BASE}/api/internal/routine-requests`, {
         method: "POST",
-        headers: internalHeaders,
+        headers: roomHeaders,
         body: JSON.stringify({
           fromBotId: bot.id,
           fromThreadId: orphanThreadId,
@@ -5063,11 +5069,10 @@ describe("message pages", () => {
     return after.body.groups.find((g: { id: string }) => g.id === groupId);
   };
 
-  it("returns the whole transcript when nothing is asked for", async () => {
+  it("returns the opening page by default and marks a short room complete", async () => {
     const room = await seedRoom(6);
     expect(room.messages).toHaveLength(6);
-    // the original shape carries no pagination fields at all
-    expect(room).not.toHaveProperty("hasMore");
+    expect(room.hasMore).toBe(false);
   });
 
   it("returns only the newest n when asked", async () => {

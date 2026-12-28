@@ -71,6 +71,19 @@ afterEach(async () => {
   applyLocale("en");
 });
 
+it("shows the three App maker reasons on desktop and answers with just the chosen label", async () => {
+  const ideas = message("ideas", ["Timer", "Checklist", "Palette"]);
+  ideas.card!.details = ["Time a sketch.", "Track each task.", "Try three colors."];
+  host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  await act(async () => root!.render(createElement(PendingQuestionPanel, { message: ideas, askerName: "Wink", count: 1, onPick, showDetails: true })));
+  const choices = host.querySelectorAll<HTMLButtonElement>("[data-ask-choices] button");
+  expect(Array.from(choices, (choice) => choice.textContent)).toEqual(["TimerTime a sketch.", "ChecklistTrack each task.", "PaletteTry three colors."]);
+  for (const choice of choices) expect(choice.querySelector("[title]")?.classList.contains("truncate")).toBe(false);
+  await press(choices[1]!, 1);
+  expect(onPick).toHaveBeenCalledWith("Checklist");
+});
+
 describe("question folding", () => {
   it("arrives as the full card, folds to the row and opens again without answering or dismissing", async () => {
     await render("fold-chevron");

@@ -111,6 +111,7 @@ it("continues a room ask on the next Codex sign-in when its ChatGPT plan ended",
   expect(roomLines[0]!.askEnd).toBeUndefined();
   const moved = read(join(h.codexSlot.home, "plan.json.turns"));
   expect(moved).toContain("check codex fallback");
+  expect(JSON.parse(read(join(h.dir, "accounts.json"))).defaults?.deskCodex).toBe(h.codexSlot.id);
   expect(moved).toContain(TASK_RESUME_PROMPT);
 }, 60_000);
 
@@ -128,6 +129,7 @@ it("continues a room ask when Claude rejects the subscription as payment-due", a
   expect(roomLines[0]!.text).toBe("hello from fake claude");
   expect(promptEntries(h.claude)).toHaveLength(1);
   expect(promptEntries(h.profiles[0]!.home)).toHaveLength(1);
+  expect(JSON.parse(read(join(h.dir, "accounts.json"))).defaults?.deskClaude).toBe(h.profiles[0]!.id);
 }, 60_000);
 
 it("keeps a read-only teammate's room ask read-only on the next sign-in", async () => {
@@ -232,6 +234,15 @@ it("continues a host room ask on the next Claude sign-in after usage_limit_reach
   expect(promptEntries(h.claude)).toHaveLength(1);
   expect(promptEntries(h.profiles[0]!.home)).toHaveLength(1);
   expect(JSON.parse(read(join(h.dir, "accounts.json"))).defaults.deskClaude).toBe(h.profiles[0]!.id);
+}, 60_000);
+
+it("goes on with the next sign-in as the team's bot while a guest link is open", async () => {
+  const h = await setup({ alternatives: 1, spent: true });
+  await h.guestLink();
+  await h.api(`groups/${h.group.id}/messages`, "POST", { text: "@Scout host check" });
+  const next = h.profiles[0]!.home;
+  await until(async () => expect(promptEntries(next)).toHaveLength(1));
+  expect(promptEntries(next)[0]!.systemPrompt).toBe(promptEntries(h.claude)[0]!.systemPrompt);
 }, 60_000);
 
 it("moves a bot to the next sign-in while another keeps working on the first, untouched", async () => {

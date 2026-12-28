@@ -1,13 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync, type BigIntStats } from "node:fs";
+import { closeSync, fsync, fsyncSync, ftruncateSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync, writeSync, type BigIntStats } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { setImmediate as yieldLoop, setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
 import { z } from "zod";
 
 import { writeFileAtomic } from "./atomic.ts";
 import { DriveClientError, type DriveChange, type DriveClient, type DriveFile } from "./drive-client.ts";
 import { driveOwnIdsSchema, type DriveOwnIds } from "./drive-own-ids.ts";
+import { syncAvatarHash } from "./profile-sync.ts";
 import { decodeThreadHead } from "./thread-sync-v2-engine.ts";
 import { DRIVE_HEAD_COPY, SYNC_RELAY_FILE, THREAD_SYNC_V2_HEAD_BYTES } from "./thread-sync-v2.ts";
 
@@ -33,6 +35,7 @@ function validPath(path: string): boolean {
 
 const pathSchema = z.string().refine(validPath);
 const entrySchema = z.object({ driveId: z.string().min(1), md5: z.string().regex(/^[a-f0-9]{32}$/), size: z.string().regex(/^\d+$/) }).strict();
+const uploadSchema = z.tuple([pathSchema, entrySchema]);
 const bindingSchema = z.object({ owner: ownerSchema, rootId: z.string().min(1).nullable(), mirrorPath: z.string().min(1), generation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict();
 const tableSchema = z.object({
   version: z.literal(1), binding: bindingSchema, files: z.record(pathSchema, entrySchema),
@@ -44,6 +47,7 @@ const kindsSchema = z.object({
 const RETRY_BASE_MS = 1_000;
 const RETRY_MAX_MS = 5 * 60 * 1_000;
 const TRANSFERS_AT_ONCE = 8;
+const TABLE_SAVE_EVERY = 200;
 // Pictures and chats: a join leaves them to the passes after it.
 const BULK = /^(?:pictures|threads[^/]*)\//;
 type Table = z.infer<typeof tableSchema>;
@@ -64,7 +68,7 @@ export interface DriveMirrorSummary {
 
 /** Local md5s by path, trusted while size and mtime hold; outlives one mirror so later passes skip rehashing. */
 export type DriveHashes = Map<string, { size: bigint; mtimeNs: bigint; md5: string }>;
-type Options = { owner: DriveOwner; mirrorPath: string; statePath: string; kindsPath?: string; allowKindRescan?: boolean; ownIds: DriveOwnIds; client: DriveClient; now?: () => number; uploads?: boolean; hashes?: DriveHashes; rateLimit?: { strikes: number }; chatFirst?: boolean; openThread?: string | null; bulk?: boolean; downloaded?: (path: string) => void; behind?: (paths: ReadonlySet<string>, landed?: string) => void; listed?: (files: ReadonlyMap<string, readonly DriveFile[]> | null) => void };
+type Options = { owner: DriveOwner; mirrorPath: string; statePath: string; kindsPath?: string; allowKindRescan?: boolean; ownIds: DriveOwnIds; client: DriveClient; now?: () => number; uploads?: boolean; hashes?: DriveHashes; rateLimit?: { strikes: number }; chatFirst?: boolean; openThread?: string | null; preferred?: () => RequestedChat | undefined; bulk?: boolean; progress?: (done: number) => void; downloaded?: (path: string) => void; behind?: (paths: ReadonlySet<string>, landed?: string) => void; listed?: (files: ReadonlyMap<string, readonly DriveFile[]> | null) => void };
 const passes = new Set<string>();
 const samePath = (a: string, b: string) => process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
 const md5 = (bytes: Uint8Array) => createHash("md5").update(bytes).digest("hex");
@@ -131,6 +135,13 @@ function priority(path: string, rule: DrivePathRule, chatFirst = false, openThre
   return 5 + offset;
 }
 
+interface RequestedChat { threadId: string; botSyncId?: string }
+
+function wantsChat(path: string, chat: RequestedChat): boolean {
+  const part = chatPart(path);
+  return !!part && (chat.botSyncId ? path.split("/")[1] === chat.botSyncId : part.thread === chat.threadId);
+}
+
 function chatPart(path: string): { thread: string; head: boolean } | null {
   const match = /^threads-v2(?: \([1-9]\d*\))?\/[^/]+\/([^/]+)\/[^/]+\/([^/]+)$/.exec(path);
   return match && (match[2] === "head.json" || sealedChatFile(match[2])) ? { thread: match[1], head: match[2] === "head.json" } : null;
@@ -180,6 +191,30 @@ function sameBinding(a: Binding, b: Binding): boolean {
     && samePath(a.mirrorPath, b.mirrorPath) && a.generation === b.generation;
 }
 
+const uploadHeader = ({ owner, rootId, generation }: Binding) => JSON.stringify([owner.sub, rootId, generation]);
+const syncUploads = promisify(fsync);
+
+/** The saved line, or undefined where a power cut left empty bytes or half a line. */
+function savedLine<T>(line: string, schema: z.ZodType<T>): T | undefined {
+  try { return schema.safeParse(JSON.parse(line)).data; } catch { return; }
+}
+
+/** A receipt that cannot be read confirms nothing: its file is looked up on Drive again. */
+function recoverUploads(path: string, table: Table): boolean {
+  const stat = fileStat(path);
+  if (!stat) return false;
+  if (!stat.isFile() || stat.nlink !== 1n) throw new DriveMirrorError("unsafe-path");
+  const lines = readFileSync(path, "utf8").split("\n");
+  const header = lines.shift()!;
+  if (!savedLine(header, z.array(z.unknown()))) return true;
+  if (header !== uploadHeader(table.binding)) throw new DriveMirrorError("binding");
+  for (const line of lines) {
+    const receipt = savedLine(line, uploadSchema);
+    if (receipt) table.files[receipt[0]] ??= receipt[1];
+  }
+  return true;
+}
+
 export async function renameDriveFile(source: string, target: string, check: () => void, rename = renameSync): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     check();
@@ -198,6 +233,7 @@ export function createDriveMirror(options: Options) {
   const ids = driveOwnIdsSchema.parse(options.ownIds);
   const mirrorPath = resolve(options.mirrorPath);
   const statePath = canonicalPath(options.statePath);
+  const uploadPath = `${statePath}.uploads`;
   const stateRelative = relative(canonicalPath(mirrorPath), statePath);
   if (!stateRelative || (!isAbsolute(stateRelative) && stateRelative !== ".." && !stateRelative.startsWith(`..${sep}`))) throw new DriveMirrorError("unsafe-path");
   const kindsRequested = options.kindsPath ? resolve(options.kindsPath) : null;
@@ -208,7 +244,7 @@ export function createDriveMirror(options: Options) {
     const rel = relative(canonicalPath(mirrorPath), path);
     const stat = fileStat(kindsRequested);
     if (!samePath(path, kindsPath) || !rel || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`))
-      || samePath(path, statePath) || (stat && (!stat.isFile() || stat.isSymbolicLink()))
+      || samePath(path, statePath) || samePath(path, uploadPath) || (stat && (!stat.isFile() || stat.isSymbolicLink()))
       || (stat && identityOf(stat) === fileIdentity(statePath))) throw new DriveMirrorError("unsafe-path");
   }
   checkKindsPath();
@@ -293,8 +329,8 @@ export function createDriveMirror(options: Options) {
     return drivePathRule(own, ids) === "own" ? own : null;
   }
 
-  function assertDownloadPath(path: string, ownPaths: string[]): void {
-    assertSafePath(path);
+  function assertDownloadPath(path: string, ownPaths: string[]): boolean {
+    const exists = assertSafePath(path);
     const target = join(mirrorPath, ...path.split("/"));
     const resolved = canonicalPath(target);
     if (drivePathRule(relative(mirrorPath, resolved).split(sep).join("/"), ids) === "own") throw new DriveMirrorError("path-alias");
@@ -304,9 +340,10 @@ export function createDriveMirror(options: Options) {
       const ownTarget = join(mirrorPath, ...own.split("/"));
       if (samePath(resolved, canonicalPath(ownTarget)) || (identity && identity === fileIdentity(ownTarget))) throw new DriveMirrorError("path-alias");
     }
+    return exists;
   }
 
-  async function download(path: string, bytes: Buffer, once: boolean, check: () => void, ownPaths: string[]): Promise<boolean> {
+  async function download(path: string, bytes: Buffer, once: boolean, check: () => void, ownPaths: string[], flush: () => void): Promise<boolean> {
     check();
     parents(path, true);
     const target = join(mirrorPath, ...path.split("/"));
@@ -321,7 +358,10 @@ export function createDriveMirror(options: Options) {
       }
       check();
       assertDownloadPath(path, ownPaths);
-      if (!once) await renameDriveFile(tmp, target, () => { check(); assertDownloadPath(path, ownPaths); });
+      if (!once) await renameDriveFile(tmp, target, () => {
+        check();
+        if (assertDownloadPath(path, ownPaths)) flush();
+      });
       else {
         try {
           linkSync(tmp, target);
@@ -344,11 +384,16 @@ export function createDriveMirror(options: Options) {
     if (table && (table.binding.owner.issuer !== owner.issuer || table.binding.owner.sub !== owner.sub || !samePath(table.binding.mirrorPath, mirrorPath))) throw new DriveMirrorError("binding");
     if (bound && (!table || !sameBinding(table.binding, bound))) throw new DriveMirrorError(table ? "binding" : "missing-table");
     if (!table) {
+      if (fileStat(uploadPath)) throw new DriveMirrorError("missing-table");
       table = { version: 1, binding: { owner, rootId: null, mirrorPath, generation: 1 }, files: {}, syncedAt: now() };
       mkdirSync(dirname(statePath), { recursive: true });
       writeFileAtomic(statePath, `${JSON.stringify(table, null, 2)}\n`, { mode: 0o600 });
     }
     let captured = structuredClone(table.binding);
+    let receipts: { fd: number; offset: number; lines: string } | undefined;
+    let writing = Promise.resolve();
+    let pending: Promise<void> | undefined;
+    let unsaved = 0;
     bound = structuredClone(captured);
     function check(): void {
       checkRoot();
@@ -364,7 +409,22 @@ export function createDriveMirror(options: Options) {
       table!.syncedAt = now();
       writeFileAtomic(statePath, `${JSON.stringify(table, null, 2)}\n`, { mode: 0o600 });
       checked = lstatSync(statePath, { bigint: true });
+      unsaved = 0;
+      if (receipts) {
+        ftruncateSync(receipts.fd);
+        receipts.offset = 0;
+        receipts.lines = "";
+      }
     }
+    function flush(): void {
+      if (unsaved) save();
+    }
+    if (recoverUploads(uploadPath, table)) {
+      save();
+      unlinkSync(uploadPath);
+    }
+    let done = options.progress ? Object.keys(table.files).length : 0;
+    options.progress?.(done);
     const summary: DriveMirrorSummary = { uploaded: [], downloaded: [], skipped: [], conflicts: [], failed: [], duplicates: [], retryAfterMs: null, driveFull: false };
     let uploads = options.uploads ?? true;
     function held(): boolean {
@@ -597,11 +657,34 @@ export function createDriveMirror(options: Options) {
     }
     const ownPaths = [...paths].filter((path) => drivePathRule(path, ids) === "own");
 
-    function track(path: string, file: ContentFile): void {
+    function recordUpload(path: string, entry: Table["files"][string]): Promise<void> {
+      receipts ??= { fd: openSync(uploadPath, "wx", 0o600), offset: 0, lines: "" };
+      receipts.lines += JSON.stringify([path, entry]) + "\n";
+      // Replies during one disk flush share the next. Each worker keeps its slot until its receipt is durable.
+      if (pending) return pending;
+      writing = writing.then(() => {
+        pending = undefined;
+        if (!receipts?.lines) return;
+        const header = receipts.offset ? "" : uploadHeader(captured) + "\n";
+        const line = Buffer.from(header + receipts.lines);
+        const written = writeSync(receipts.fd, line, 0, line.length, receipts.offset);
+        if (written !== line.length) throw new DriveMirrorError("corrupt-table");
+        receipts.offset += written;
+        receipts.lines = "";
+        return syncUploads(receipts.fd);
+      });
+      pending = writing;
+      return pending;
+    }
+
+    function track(path: string, file: ContentFile, created = false): Promise<void> | void {
       const previous = table!.files[path];
       if (previous?.driveId === file.id && previous.md5 === file.md5Checksum && previous.size === file.size) return;
-      table!.files[path] = { driveId: file.id, md5: file.md5Checksum, size: file.size };
-      save();
+      const entry = { driveId: file.id, md5: file.md5Checksum, size: file.size };
+      table!.files[path] = entry;
+      if (!previous) options.progress?.(++done);
+      if (++unsaved === TABLE_SAVE_EVERY) save();
+      else if (created && !previous) return recordUpload(path, entry);
     }
 
     function needsWork(path: string): boolean {
@@ -624,6 +707,7 @@ export function createDriveMirror(options: Options) {
           const match = DRIVE_HEAD_COPY.exec(name);
           if (match && !keep.has(match[1]) && assertSafePath(dir + name)) {
             check();
+            flush();
             unlinkSync(join(mirrorPath, dir, name));
           }
         }
@@ -632,7 +716,7 @@ export function createDriveMirror(options: Options) {
         if (copy === winner) continue;
         const target = `${dir}head.drive-${copy.md5Checksum}.json`;
         const local = localHash(target);
-        if (!local || !same(copy, local)) written = await download(target, bytes, false, check, ownPaths) || written;
+        if (!local || !same(copy, local)) written = await download(target, bytes, false, check, ownPaths, flush) || written;
       }
       return written;
     }
@@ -670,7 +754,27 @@ export function createDriveMirror(options: Options) {
         ? Date.parse(a.createdTime) - Date.parse(b.createdTime) || a.id.localeCompare(b.id)
         : Date.parse(b.modifiedTime) - Date.parse(a.modifiedTime) || Date.parse(b.createdTime) - Date.parse(a.createdTime) || a.id.localeCompare(b.id));
       let file = copies[0];
-      let headBytes: Buffer | undefined;
+      let selectedBytes: Buffer | undefined;
+      const local = localHash(path);
+      const avatar = syncAvatarHash(path);
+      const matchesName = (bytes: Buffer) => !avatar || createHash("sha256").update(bytes).digest("hex") === avatar;
+      if (avatar && copies.length > 1) {
+        const bytes = local && localBytes(path);
+        if (bytes && matchesName(bytes)) {
+          file = copies.find((copy) => matches(copy, bytes)) ?? file;
+        } else {
+          for (const copy of copies) {
+            if (local && same(copy, local)) continue;
+            const candidate = await client.downloadFile(copy.id, copy.size);
+            check();
+            if (!matches(copy, candidate) || !matchesName(candidate)) continue;
+            file = copy;
+            selectedBytes = candidate;
+            break;
+          }
+          if (!selectedBytes) { summary.conflicts.push(path); return; }
+        }
+      }
       const readable = new Map<ContentFile, Buffer>();
       if (peerHead && copies.length > 1) {
         const [, botSyncId, threadId, writer] = path.split("/");
@@ -701,11 +805,11 @@ export function createDriveMirror(options: Options) {
           if (candidate <= generation) continue;
           generation = candidate;
           file = copy;
-          headBytes = bytes;
+          selectedBytes = bytes;
         }
-        if (unavailable && !headBytes) throw unavailable;
+        if (unavailable && !selectedBytes) throw unavailable;
         if (unavailable) summary.failed.push(path);
-        if (headBytes) {
+        if (selectedBytes) {
           selectedHeads.set(path, file);
           const previous = handled?.[path];
           if (!previous || !same(file, previous)) options.listed?.(new Map([[path, [file]]]));
@@ -715,47 +819,51 @@ export function createDriveMirror(options: Options) {
         summary.duplicates.push({ path, selectedId: file.id, ids: copies.map((copy) => copy.id) });
         if (rule === "once" && copies.some((copy) => copy.md5Checksum !== file.md5Checksum || copy.size !== file.size) && !summary.conflicts.includes(path)) summary.conflicts.push(path);
       }
-      if (peerHead && file && (Number(file.size) > THREAD_SYNC_V2_HEAD_BYTES || (copies.length > 1 && !headBytes))) {
+      if (peerHead && file && (Number(file.size) > THREAD_SYNC_V2_HEAD_BYTES || (copies.length > 1 && !selectedBytes))) {
         summary.skipped.push(path);
         return;
       }
       const copiesWritten = peerHead && file && await cacheHeadCopies(path, file, copies, readable);
-      const local = localHash(path);
+      // Only a content-addressed picture can prove which of two different copies is whole.
+      const repair = avatar && local && file && !same(file, local) ? localBytes(path) : null;
       if (!file) {
         if (!local) { summary.skipped.push(path); return; }
         if (held()) return;
         const bytes = localBytes(path);
         if (!bytes) { summary.skipped.push(path); return; }
+        if (!matchesName(bytes)) { summary.conflicts.push(path); return; }
         const created = await client.createFile(rootId, encodeDrivePath(path), { ph: drivePathHash(path) }, bytes);
         check();
         if (!hasContent(created) || !matches(created, bytes) || created.name !== encodeDrivePath(path) || created.appProperties?.ph !== drivePathHash(path) || created.trashed) throw new DriveMirrorError("invalid-remote");
         summary.uploaded.push(path);
-        track(path, created);
+        await track(path, created, true);
       } else if (local && same(file, local)) {
         if (copiesWritten) summary.downloaded.push(path);
         else summary.skipped.push(path);
         track(path, file);
         if (copiesWritten) options.downloaded?.(path);
-      } else if (rule === "once" && local) {
+      } else if (rule === "once" && local && !avatar) {
         if (!summary.conflicts.includes(path)) summary.conflicts.push(path);
-      } else if (rule === "own") {
+      } else if (rule === "own" || (repair && matchesName(repair))) {
         if (!local) { summary.skipped.push(path); return; }
         if (held()) return;
-        const bytes = localBytes(path);
+        const bytes = repair ?? localBytes(path);
         if (!bytes) { summary.skipped.push(path); return; }
+        flush();
         const updated = await client.updateMedia(file.id, bytes);
         check();
         if (!hasContent(updated) || updated.id !== file.id || !matches(updated, bytes) || updated.trashed) throw new DriveMirrorError("invalid-remote");
         summary.uploaded.push(path);
         track(path, updated);
       } else {
-        const downloaded = headBytes ?? await client.downloadFile(file.id, file.size, peerHead ? THREAD_SYNC_V2_HEAD_BYTES : undefined).catch((error) => {
+        const downloaded = selectedBytes ?? await client.downloadFile(file.id, file.size, peerHead ? THREAD_SYNC_V2_HEAD_BYTES : undefined).catch((error) => {
           if (error instanceof DriveClientError && error.driveFull) summary.failed.push(path);
           throw error;
         });
         check();
         if (!matches(file, downloaded)) throw new DriveMirrorError("content-changed");
-        const written = await download(path, downloaded, rule === "once", check, ownPaths);
+        if (!matchesName(downloaded)) { summary.conflicts.push(path); return; }
+        const written = await download(path, downloaded, rule === "once" && !repair, check, ownPaths, flush);
         check();
         const current = localHash(path);
         if (current && same(file, current)) {
@@ -768,8 +876,11 @@ export function createDriveMirror(options: Options) {
     }
     const behind = new Set([...paths].filter((path) => {
       const rule = drivePathRule(path, ids);
+      if (rule !== "peer" && rule !== "once") return false;
       const copies = remote.get(path);
-      return (rule === "peer" || rule === "once") && !!copies?.length && !copies.some((copy) => copy.md5Checksum === table!.files[path]?.md5);
+      // A delta omits an unchanged head even when this PC lost its copy.
+      if (!stats.has(path) && table!.files[path] && chatPart(path)) return true;
+      return !!copies?.length && !copies.some((copy) => copy.md5Checksum === table!.files[path]?.md5);
     }));
     options.behind?.(behind);
     const landed = (path: string) => {
@@ -799,6 +910,7 @@ export function createDriveMirror(options: Options) {
         const changed = error instanceof DriveMirrorError && error.problem === "content-changed";
         if (!changed && (!(error instanceof DriveClientError) || (error.status >= 200 && error.status < 300))) throw error;
         summary.failed.push(path);
+        if (chatPart(path)) landed(path);
       }
     }
     // One priority tier at a time; a throw still waits for the rest in flight so no save lands after the pass.
@@ -820,9 +932,11 @@ export function createDriveMirror(options: Options) {
       };
       const tiers = new Map<number, string[]>();
       for (const path of list.sort((a, b) => rank(a) - rank(b) || byChat(a, b) || a.localeCompare(b))) {
-        const tier = tiers.get(rank(path));
+        // Keep the remembered chat first, but let a new click reach any chat still in the queue.
+        const key = options.chatFirst && options.preferred && chatPart(path) ? 4 : rank(path);
+        const tier = tiers.get(key);
         if (tier) tier.push(path);
-        else tiers.set(rank(path), [path]);
+        else tiers.set(key, [path]);
       }
       const thrown: unknown[] = [];
       for (const tier of tiers.values()) {
@@ -832,29 +946,32 @@ export function createDriveMirror(options: Options) {
           if (chat && !chat.head) segments.set(chat.thread, (segments.get(chat.thread) ?? 0) + 1);
         }
         const waiting: (() => void)[] = [];
+        const inFlight = new Map<string, number>();
         const ready = (path: string) => {
           const chat = chatPart(path);
           return !chat?.head || !segments.get(chat.thread);
         };
         const worker = async () => {
           while (tier.length > 0 && !stopped && thrown.length === 0) {
-            const index = tier.findIndex(ready);
+            const wanted = options.preferred?.();
+            const first = wanted ? tier.findIndex(path => wantsChat(path, wanted) && ready(path)) : -1;
+            const next = Math.min(rank(tier[0]!), ...inFlight.values());
+            const index = first >= 0 ? first : tier.findIndex(path => rank(path) === next && ready(path));
             if (index < 0) {
-              // Only heads are left and their segments are in flight; the next segment to land wakes this worker.
               await new Promise<void>((resolve) => waiting.push(resolve));
               continue;
             }
             const [path] = tier.splice(index, 1);
+            inFlight.set(path, rank(path));
             try {
               await one(path);
             } catch (error) {
               thrown.push(error);
             } finally {
+              inFlight.delete(path);
               const chat = chatPart(path);
-              if (chat && !chat.head) {
-                segments.set(chat.thread, segments.get(chat.thread)! - 1);
-                for (const wake of waiting.splice(0)) wake();
-              }
+              if (chat && !chat.head) segments.set(chat.thread, segments.get(chat.thread)! - 1);
+              for (const wake of waiting.splice(0)) wake();
             }
           }
         };
@@ -864,21 +981,33 @@ export function createDriveMirror(options: Options) {
       }
     }
     const wanted = (path: string) => options.bulk !== false || !BULK.test(path);
-    await each([...paths].filter(wanted));
-    if (stopped) return summary;
-    if (fullList && summary.failed.length === 0) {
-      const page = await drive(() => client.listChanges(cursor)).catch((error) => { options.listed?.(null); throw error; });
-      if (!page) { options.listed?.(null); return summary; }
-      const again: string[] = [];
-      const byId = tracked();
-      for (const change of page.changes) {
-        const path = ingestChange(change, byId);
-        if (path) again.push(path);
-      }
-      cursor = page.newStartPageToken;
-      notifyListed();
-      await each(new Set(again.filter(wanted)));
+    try {
+      await each([...paths].filter(wanted));
       if (stopped) return summary;
+      if (fullList && summary.failed.length === 0) {
+        const page = await drive(() => client.listChanges(cursor)).catch((error) => { options.listed?.(null); throw error; });
+        if (!page) { options.listed?.(null); return summary; }
+        const again: string[] = [];
+        const byId = tracked();
+        for (const change of page.changes) {
+          const path = ingestChange(change, byId);
+          if (path) again.push(path);
+        }
+        cursor = page.newStartPageToken;
+        notifyListed();
+        await each(new Set(again.filter(wanted)));
+        if (stopped) return summary;
+      }
+    } finally {
+      try {
+        flush();
+      } finally {
+        if (receipts) {
+          closeSync(receipts.fd);
+          if (!receipts.offset) unlinkSync(uploadPath);
+          receipts = undefined;
+        }
+      }
     }
     function remember(token: string): void {
       // A pass that left pictures and chats out keeps listing them until one takes them.

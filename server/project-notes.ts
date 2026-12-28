@@ -59,7 +59,7 @@ export interface ProjectNotesCheckDeps {
 export interface ProjectNotesCheck {
   refresh(botId: string): Promise<void>;
   /** The cached notice when due in this provider session, else "". No I/O. */
-  take(botId: string, threadId: string, cursor: unknown): string;
+  take(botId: string, threadId: string, cursor: unknown, marks?: Array<() => void>): string;
   settled(botId: string, threadId: string, cursor: unknown): Promise<void>;
 }
 
@@ -90,13 +90,14 @@ export function createProjectNotesCheck(deps: ProjectNotesCheckDeps): ProjectNot
   };
   return {
     refresh,
-    take(botId, threadId, cursor) {
+    take(botId, threadId, cursor, marks) {
       const notice = notices.get(botId);
       if (!notice) return "";
       const at = now();
       const session = cursorKey(cursor);
       if (!sessionNoticeDue(shown, session, key(threadId), at)) return "";
-      shown[key(threadId)] = { cursor: session, at };
+      if (marks) marks.push(() => { shown[key(threadId)] = { cursor: "", at }; });
+      else shown[key(threadId)] = { cursor: session, at };
       return notice;
     },
     settled(botId, threadId, cursor) {

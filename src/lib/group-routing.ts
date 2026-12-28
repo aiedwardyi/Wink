@@ -68,13 +68,14 @@ export function roomRespondersForComposer<T extends { id: string; name: string; 
   picked?: readonly string[],
   people?: readonly RoomPersonTag[],
   teamBots: readonly TeamBot[] = [],
+  mentionAt?: readonly number[],
 ): T[] {
   const rule = effectiveDefaultResponder(group, members.filter((member) => !member.hidden));
-  return roomResponders(text, [...members, ...teamBots], rule, replyTo, picked, people).filter((member): member is T => members.includes(member as T));
+  return roomResponders(text, [...members, ...teamBots], rule, replyTo, picked, people, mentionAt).filter((member): member is T => members.includes(member as T));
 }
 
 type GroupPresenceMember = { id: string; name: string; hidden?: boolean; busy?: boolean; workingThreadId?: string | null };
-type GroupPresenceSend = Pick<AcceptedSend, "sendId" | "text" | "replyToId" | "answersCard" | "mentionIds" | "waitForRoomSpeaker">;
+type GroupPresenceSend = Pick<AcceptedSend, "sendId" | "text" | "replyToId" | "answersCard" | "mentionIds" | "mentionAt" | "waitForRoomSpeaker">;
 
 export function groupQuestionAsker<T extends { id: string; hidden?: boolean }>(chat: OpenedChat, members: readonly T[]): T | undefined {
   const askerId = openQuestion(chat)?.from?.botId;
@@ -104,7 +105,7 @@ export function groupPresencePrediction<T extends GroupPresenceMember>(
   }
   const people = groupRoutingPeople(group);
   const teamBots = roomTeamBots(group);
-  if (group.dm) return { responder: groupLineResponders(send.text, members, teamBots, people, { kind: "mentions" }, null, send.mentionIds)[0] };
+  if (group.dm) return { responder: groupLineResponders(send.text, members, teamBots, people, { kind: "mentions" }, null, send.mentionIds, send.mentionAt)[0] };
 
   // An echoed send can close the question it is still waiting to dispatch to.
   const landed = group.messages.findIndex((row) => row.sendId === send.sendId);
@@ -114,7 +115,7 @@ export function groupPresencePrediction<T extends GroupPresenceMember>(
   // a reply outside the loaded page routes to its author on the server: only a tag can name the responder here
   const unresolved = Boolean(send.replyToId) && !replyTo;
   const rule = unresolved ? { kind: "mentions" as const } : asker ? { kind: "member" as const, botId: asker.id } : effectiveDefaultResponder(group, members);
-  const responders = groupLineResponders(send.text, members, teamBots, people, rule, replyTo, send.mentionIds);
+  const responders = groupLineResponders(send.text, members, teamBots, people, rule, replyTo, send.mentionIds, send.mentionAt);
   const first = responders.find((bot) => members.some((member) => member === bot)) ?? responders[0];
   // Capture the uncertainty at send time so a private turn ending cannot change the face mid-send.
   if (rooms && responders.length > 1 && first && (

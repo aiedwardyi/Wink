@@ -114,6 +114,7 @@ beforeAll(async () => {
   // fake-engine tracker. Sample only around an already warm conversation.
   const boot = `
     import { ChildProcess } from "node:child_process";
+    import { startupTiming } from "./server/startup-timing.ts";
     import { TurnWatchdog } from "./server/turn-watchdog.ts";
     const start = TurnWatchdog.prototype.start;
     TurnWatchdog.prototype.start = function () {
@@ -129,9 +130,13 @@ beforeAll(async () => {
       return spawn.call(this, options);
     };
     await import("./server/index.ts");
-    process.on("message", m => {
+    process.on("message", async m => {
       if (m === "done") process.emit("SIGTERM");
-      if (m === "spawns") process.send(starts.splice(0));
+      if (m === "spawns") {
+        startupTiming.paint();
+        await startupTiming.settled();
+        process.send(starts.splice(0));
+      }
     });
   `;
   child = spawnHarness(process.execPath, ["--input-type=module", "-e", boot], {

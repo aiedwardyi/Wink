@@ -171,6 +171,19 @@ describe("durable usage waits", () => {
     expect(h.dispatch).toHaveBeenCalledTimes(1);
   });
 
+  it("resumes Astra after restart without waiting for Spark's reset", async () => {
+    const h = harness();
+    const row = h.arm();
+    h.waits.store.set({ ...row, selection: { instanceId: "codex", model: "gpt-6.3-astra" }, requiredWindows: [...row.requiredWindows, "spark:five_hour"] });
+    h.reopen();
+    h.due();
+    const report = h.report();
+    report.windows.push({ id: "spark:five_hour", usedPercent: 100, resetsAt: h.state.now + 60 * MINUTE });
+    h.usage.mockResolvedValueOnce({ report, stored: report, retryAt: h.state.now });
+    await h.waits.tick();
+    expect(h.dispatch).toHaveBeenCalledOnce();
+  });
+
   it("retains discovered bucket requirements when a later read omits one", async () => {
     const h = harness(); h.arm(); h.due();
     const report = h.report();

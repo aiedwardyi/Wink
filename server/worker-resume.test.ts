@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
+import { CARD_NEXT } from "../electron/worker-selector.mjs";
 import { AccountService } from "./accounts.ts";
 import type { AccountContext } from "./account-policy.ts";
 import { DATA_DIR } from "./config.ts";
@@ -99,6 +100,20 @@ describe("resume argv", () => {
     await workerLaunchResponse(access, "t", { botId: "bot", command: "", environment: {}, resume: { ...resume, blocked: "FIX-B which key?" } },
       (async (input: unknown) => { seen = input; return null; }) as unknown as Parameters<typeof workerLaunchResponse>[3]);
     expect(seen).toMatchObject({ resume: { blocked: "FIX-B which key?" } });
+  });
+
+  it("tells a worker that waits for its card that it has none, never to go on with it", () => {
+    const first = `Fix the header. Only read for now. ${CARD_NEXT}`;
+    const none = `You have no card yet: only read, change nothing. ${CARD_NEXT}`;
+    const resume: WorkerResume = { engine: "claude", nativeId: ID, accountId: "claude", accountGeneration: 0, template: { executable: "claude", args: [first] } };
+    expect(resumeArgs(resume).at(-1)).toBe(RESUME_NUDGE.replace("Then continue the card.", none));
+    expect(resumeArgs({ ...resume, moved: "Claude 2" }).at(-1)).toMatch(/^Continuing with the Claude 2 account\. /);
+    const fresh = resumeArgs({ ...resume, moved: "Claude 2", fresh: true }).at(-1)!;
+    expect(fresh.startsWith(`${first} Continuing with the Claude 2 account. The earlier conversation did not carry over. `)).toBe(true);
+    for (const text of [resumeArgs({ ...resume, moved: "Claude 2" }).at(-1)!, fresh]) {
+      expect(text.endsWith(none)).toBe(true);
+      expect(text).not.toContain("the card");
+    }
   });
 
   it("hands a reopened worker the new message instead of its old card", async () => {

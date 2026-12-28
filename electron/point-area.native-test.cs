@@ -30,7 +30,9 @@ static partial class Trigger {
         return HookThread(3, pass, IntPtr.Zero, GetCurrentThreadId());
     }
 
-    public static void Mark(int x, int y, bool held) {
+    public static void Mark(int x, int y, bool held, IntPtr origin) {
+        previous = origin;
+        GetWindowThreadProcessId(previous, out previousOwner);
         Excluded(x, y);
         gesture.Handle(0x204, x, y, 1, true, 0);
         PostMessage(IntPtr.Zero, Down, IntPtr.Zero, IntPtr.Zero);
@@ -157,7 +159,7 @@ partial class PickerTest {
                 next.Exit();
             }
             first.Return();
-            Check(Affinity(mark) == Hidden, "A closed question stays in the next picture");
+            Check(!IsWindowVisible(mark), "A submitted mark stays in the next picture");
             first.Disconnect();
             first.Exit();
         }
@@ -199,6 +201,30 @@ partial class PickerTest {
         return passed.WaitOne(wait);
     }
 
+    static void CheckHandoff(Point point) {
+        using (var work = new Form())
+        using (var box = new Form()) {
+            ownWindow = work.Handle;
+            using (var picker = new Picker(point, mark: true)) {
+                ownWindow = IntPtr.Zero;
+                foreach (var step in new[] { "down", "click", "spot" }) picker.Line(step);
+                Photos(picker);
+                picker.Front(box);
+                Check(Take(5000), "Esc kept after the box took focus");
+                key.ReleaseMutex();
+                taken.Reset();
+                picker.Return();
+                Check(taken.WaitOne(0), "An Esc during the handoff could reach the work window");
+                Check(picker.Line("empty") == "empty" && picker.Line("focus") == work.Handle.ToString(), "Wrong return window");
+                Check(Take(5000), "Esc kept after focus returned");
+                key.ReleaseMutex();
+                picker.Return();
+                picker.Disconnect();
+                picker.Exit();
+            }
+        }
+    }
+
     static void CheckLeaves(Point point) {
         var area = new Rectangle(point, new Size(120, 60));
         List<byte[]> asked = null;
@@ -217,7 +243,12 @@ partial class PickerTest {
                 Thread.Sleep(200);
                 Check(IsWindowVisible(mark) && Affinity(mark) == 0, "Gone after a scroll in the box");
             }
-            if (end.StartsWith("enter")) picker.Write(new { type = "fade" });
+            if (end.StartsWith("enter")) {
+                picker.Return();
+                Check(!IsWindowVisible(mark), "The mark outlived the keyboard handoff");
+                int owner;
+                Until(() => GetWindowThreadProcessId(mark, out owner) == 0, "The helper kept the full-screen drawing surface after Enter");
+            }
             else Until(() => Wheel(picker, new Point(point.X + 20, point.Y + 20), 100), "Nothing sees the wheel");
             Until(() => !IsWindowVisible(mark), "The square stays: " + end);
             passed.Reset();
@@ -230,7 +261,7 @@ partial class PickerTest {
                     Check(Convert.ToBase64String(pictures[i]) == Convert.ToBase64String(asked[i]), "Another picture: " + end);
             }
             // Neither a second Enter nor a press that came to nothing brings it back.
-            foreach (var type in new[] { "fade", "cover", "uncover" }) picker.Write(new { type });
+            foreach (var type in new[] { "cover", "uncover" }) picker.Write(new { type });
             picker.Return();
             Check(!IsWindowVisible(mark) && !picker.process.HasExited, "Back on the screen: " + end);
             picker.Write(new { type = "clear" });

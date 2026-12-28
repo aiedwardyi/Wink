@@ -48,7 +48,7 @@ export function cardBounds({ spot, rect, area, scale, marked }, dip) {
   }
 }
 
-// The window takes the whole cap while it is still hidden, so a growing answer never resizes it on screen.
+// Reserve room for a multiline draft without moving the window.
 export function cardRoom({ x, y, width, height }, above, area) {
   const tall = Math.max(height, capOf(area.height));
   const low = Math.min(y, area.y);

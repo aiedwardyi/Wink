@@ -5,6 +5,7 @@ import { basename, dirname, join, relative, sep } from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { steadyNow } from "../shared/steady-time.ts";
 import * as atomic from "./atomic.ts";
 import { readAttachment, saveImage } from "./attachments.ts";
 import { ensureDirs, loadConfig, parseConfigPatch, saveConfig, type AppConfig } from "./config.ts";
@@ -860,7 +861,7 @@ describe("Google reader kind recovery", () => {
     await control.kick();
     await vi.advanceTimersByTimeAsync(30_000);
     await downloading.started;
-    try { expect(syncHold.until(scope.threadId)).toBeGreaterThan(Date.now()); }
+    try { expect(syncHold.until(scope.threadId)).toBeGreaterThan(steadyNow()); }
     finally { downloading.release(); }
     await control.idle();
     expect(pull).toHaveBeenCalledOnce();

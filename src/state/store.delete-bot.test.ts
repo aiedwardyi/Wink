@@ -73,6 +73,39 @@ async function mount(deleted: () => Response | Promise<Response>) {
 const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
 
 describe("deleting a bot", () => {
+  it("keeps the second fallback when another window deletes the first", async () => {
+    let finish!: (response: Response) => void;
+    await mount(() => new Promise((resolve) => { finish = resolve; }));
+    await act(async () => {
+      for (const id of ["b2", "b3", "b4"]) store.dispatch({ type: "botAdded", bot: { ...botOf(false), id, threadId: "t-" + id }, activate: false });
+      store.dispatch({ type: "reorderBots", botIds: ["b1", "b4", "b3", "b2"] });
+      store.dispatch({ type: "select", id: "b1" });
+    });
+    await act(async () => store.dispatch({ type: "deleteBot", botId: "b1" }));
+    expect(store.state.selectedId).toBe("b4");
+    await act(async () => FakeEventSource.last!.onmessage!({ data: JSON.stringify({ kind: "bot.deleted", botId: "b4" }), lastEventId: "" }));
+    expect(store.state.selectedId).toBe("b3");
+    await act(async () => store.dispatch({ type: "reorderBots", botIds: ["b2", "b3", "b1"] }));
+    await act(async () => finish(Response.json({ error: "refused" }, { status: 403 })));
+    expect(store.state.selectedId).toBe("b3");
+  });
+
+  it.each(["bot", "group"])("keeps the next chat through a reorder and refused %s deletion", async (kind) => {
+    let finish!: (response: Response) => void;
+    await mount(() => new Promise((resolve) => { finish = resolve; }));
+    await act(async () => {
+      for (const id of ["b2", "b3"]) store.dispatch({ type: "botAdded", bot: { ...botOf(false), id, threadId: "t-" + id }, activate: false });
+      store.dispatch({ type: "select", id: kind === "bot" ? "b1" : "g1" });
+    });
+    await act(async () => store.dispatch(kind === "bot" ? { type: "deleteBot", botId: "b1" } : { type: "deleteGroup", groupId: "g1" }));
+    const next = store.state.selectedId;
+    expect(next).toBe("b3");
+    await act(async () => store.dispatch({ type: "reorderBots", botIds: ["b2", "b3", "b1"] }));
+    expect(store.state.selectedId).toBe(next);
+    await act(async () => finish(Response.json({ error: "refused" }, { status: 403 })));
+    expect(store.state.selectedId).toBe(next);
+  });
+
   it.each(["bots", "groups"] as const)("hides %s during the request and restores on link failure", async (list) => {
     let fail!: (error: Error) => void;
     await mount(() => new Promise((_, reject) => { fail = reject; }));

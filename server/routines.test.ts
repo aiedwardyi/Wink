@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import * as atomic from "./atomic.ts";
 import type { Message } from "./store.ts";
 import { deferred } from "./testing/fragile.ts";
 
@@ -85,6 +86,20 @@ afterEach(() => {
 });
 
 describe("nextOccurrence", () => {
+  it("uses the repeated hour for a new daily alarm but never repeats one that rang", () => {
+    const zone = process.env.TZ;
+    process.env.TZ = "America/New_York";
+    try {
+      const daily: RoutineSchedule = { type: "daily", time: "01:45", weekdays: [0, 1, 2, 3, 4, 5, 6] };
+      const next = (after: string) => nextOccurrence(daily, Date.parse(after));
+      expect(next("2026-11-01T01:30:00-05:00")).toBe(Date.parse("2026-11-01T01:45:00-05:00"));
+      expect(next("2026-11-01T01:45:00-04:00")).toBe(Date.parse("2026-11-02T01:45:00-05:00"));
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
+  });
+
   it("reads an interval another version saved, and one an older version paused", async () => {
     const h = harness(1_000_000);
     const alarm = h.manager.create({ name: "Check", prompt: "Check now", botId: "b", schedule: { type: "once", at: 1_120_000 } });
@@ -157,6 +172,21 @@ describe("RoutineManager", () => {
     expect(h.manager.routineOf("b", "bot-chat")).toBeUndefined();
   });
 
+  it("keeps an interrupted run stopped while its file is held and reports it only after saving", async () => {
+    const h = harness(1_000_000);
+    const alarm = h.manager.create({ name: "Check", prompt: "Check", botId: "b", schedule: { type: "once", at: 1_120_000 } });
+    h.setNow(alarm.nextRunAt!);
+    await h.manager.tick();
+    const disk = readFileSync(h.options.file!, "utf8");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(atomic, "writeFileAtomic").mockImplementationOnce(() => { throw new Error("held"); });
+    expect(new RoutineManager(h.options).listRuns()[0]?.status).toBe("failed");
+    expect(readFileSync(h.options.file!, "utf8")).toBe(disk);
+    expect(h.failed).toHaveLength(0);
+    expect(new RoutineManager(h.options).listRuns()[0]?.status).toBe("failed");
+    expect(h.failed).toHaveLength(1);
+  });
+
   it("persists definitions separately from permanent run receipts", async () => {
     const h = harness();
     const routine = h.manager.create({
@@ -214,6 +244,23 @@ describe("RoutineManager", () => {
     expect(h.started).toMatchObject([{ botId: bot.id, threadId: h.manager.listRuns()[0]!.threadId }]);
     expect(store.taskByThread(bot.id, h.started[0]!.threadId)).toMatchObject({ title: "Morning brief" });
     expect(shared).toEqual([]);
+  });
+
+  it.each([true, false])("recovers the queued run with its claimed task saved (%s)", async saved => {
+    const h = harness();
+    const routine = h.manager.create({ name: "Check", prompt: "Look", botId: "bot", runOn: "cloud", schedule: { type: "once", at: new Date(2026, 7, 17, 8, 5).getTime() } });
+    h.setNow(routine.nextRunAt!);
+    const create = h.options.createTask;
+    const stop = new Error("interrupted");
+    h.options.createTask = (_bot, _title, _activate, claim) => {
+      claim("first");
+      throw stop;
+    };
+    await expect(h.manager.tick()).rejects.toBe(stop);
+    h.options.createTask = create;
+    h.options.hasTask = (_bot, thread) => saved && thread === "first";
+    await new RoutineManager(h.options).tick();
+    expect(h.started).toMatchObject([{ threadId: saved ? "first" : "thread-1" }]);
   });
 
   it("persists confirmation receipts with the scheduler mutation and removes them after settlement", () => {
@@ -449,6 +496,33 @@ describe("RoutineManager", () => {
     });
   });
 
+  it.each(["cancel", "seen", "disable"])("keeps a run as saved after a failed %s", async (action) => {
+    const h = harness();
+    h.setBot("busy");
+    const routine = h.manager.create({ name: "Morning", prompt: "News", botId: "maus-1", schedule: { type: "daily", time: "09:00", weekdays: [1] } });
+    const run = h.manager.runNow(routine.id)!;
+    await h.manager.tick();
+    const before = h.manager.listRuns();
+    vi.spyOn(atomic, "writeFileAtomic").mockImplementationOnce(() => { throw new Error("disk full"); });
+    if (action === "cancel") await expect(h.manager.cancelRun(run.id)).rejects.toThrow("disk full");
+    else if (action === "disable") expect(() => h.manager.disableForBot(run.botId)).toThrow("disk full");
+    else expect(() => h.manager.markSeen(run.id)).toThrow("disk full");
+    expect(h.manager.listRuns()).toEqual(before);
+  });
+
+  it("keeps the active turn with its run after a failed cancel", async () => {
+    const h = harness(0);
+    h.manager.create({ name: "Long audit", prompt: "Read", botId: "bot", schedule: { type: "once", at: 1_000 } });
+    h.setNow(1_000);
+    await h.manager.tick();
+    h.manager.handleRuntimeEvent({ type: "turn.started", eventId: "event", provider: "fake", threadId: "bot-chat", turnId: "first", createdAt: new Date(1_000).toISOString() }, "bot");
+    const run = h.manager.listRuns()[0]!;
+    vi.spyOn(atomic, "writeFileAtomic").mockImplementationOnce(() => { throw new Error("disk full"); });
+    await expect(h.manager.cancelRun(run.id)).rejects.toThrow("disk full");
+    await h.manager.cancelRun(run.id);
+    expect(h.options.interruptTurn).toHaveBeenCalledWith("bot", "bot-chat", "maus", "first");
+  });
+
   it("reuses an already queued or running run-now instead of stacking silent duplicates", () => {
     const h = harness();
     const routine = h.manager.create({
@@ -510,7 +584,13 @@ describe("RoutineManager", () => {
     const kept = [{ id: "card", text: h.started[0]!.prompt }];
     expect(h.manager.refusedIn(rows)).toEqual(kept);
     expect(new RoutineManager(h.options).refusedIn(rows)).toEqual(kept);
-    expect(h.manager.refusedIn([...rows, { id: "answer", role: "bot", kind: "text", text: "Counted.", at: 2_000 }] as Message[])).toEqual([]);
+    const answered = [{ id: "earlier", role: "user", kind: "text", at: 0 }, ...rows, { id: "answer", role: "bot", kind: "text", text: "Counted.", at: 2_000 }] as Message[];
+    Object.freeze(answered);
+    expect(h.manager.refusedIn(answered)).toEqual([]);
+    let reads = 0;
+    Object.defineProperty(answered[0]!, "id", { get: () => (reads++, "earlier") });
+    expect(h.manager.refusedIn(answered)).toEqual([]);
+    expect(reads).toBe(0);
   });
 
   it("queues behind a busy bot, then fires in its chat", async () => {
@@ -577,6 +657,153 @@ describe("RoutineManager", () => {
     await h.manager.tick();
     expect(h.options.interruptTurn).toHaveBeenCalledExactlyOnceWith("bot", "thread-1", "cloud", undefined);
     expect(h.manager.listRuns()[0]?.status).toBe("cancelled");
+  });
+
+  it.each(["chat", "cloud", "missing"])("does not advance a queued run on a failed %s save", async kind => {
+    const h = harness(0);
+    h.setBot("busy");
+    h.manager.create({ name: "Brief", prompt: "Read", botId: "bot", runOn: kind === "cloud" ? "cloud" : "maus", schedule: { type: "once", at: 1_000 } });
+    h.setNow(1_000);
+    await h.manager.tick();
+    const before = h.manager.listRuns();
+    h.setBot(kind === "missing" ? "missing" : "ready");
+    vi.spyOn(atomic, "writeFileAtomic").mockImplementationOnce(() => { throw new Error("disk full"); });
+    await expect(h.manager.tick()).rejects.toThrow("disk full");
+    expect(h.manager.listRuns()).toEqual(before);
+    expect(h.started).toEqual([]);
+  });
+
+  it("does not requeue a wake whose new status could not be saved", async () => {
+    const h = harness(0);
+    h.manager.create({ name: "Brief", prompt: "Read", botId: "bot", schedule: { type: "once", at: 1_000 } }, undefined, { threadId: "bot-chat" });
+    h.setNow(1_000);
+    h.options.startChatTurn = async () => {
+      vi.spyOn(atomic, "writeFileAtomic").mockImplementationOnce(() => { throw new Error("disk full"); });
+      throw new Error("provider unavailable");
+    };
+    await expect(h.manager.tick()).rejects.toThrow("disk full");
+    expect(h.manager.listRuns()[0]).toMatchObject({ status: "running", startedAt: 1_000 });
+  });
+
+  it.each(["wake", "question", "answer", "text", "error", "complete", "fail", "card"])("keeps the saved turn when its %s cannot be saved", async kind => {
+    const h = harness(0);
+    h.manager.create({ name: "Brief", prompt: "Read", botId: "bot", schedule: { type: "once", at: 1_000 } }, undefined, { threadId: "bot-chat" });
+    h.setNow(1_000);
+    await h.manager.tick();
+    const base = { eventId: "event", provider: "fake", threadId: "bot-chat", turnId: "first", createdAt: new Date(1_000).toISOString() };
+    h.manager.handleRuntimeEvent({ ...base, type: "turn.started" }, "bot");
+    const question = () => h.manager.requestWaiting({ ...base, type: "request.opened", requestType: "question", tool: "ask", summary: "Choose" }, "bot");
+    if (kind === "answer") question();
+    const before = h.manager.listRuns();
+    const full = () => { throw new Error("disk full"); };
+    if (kind === "card") h.options.onRunChanged = () => {
+      vi.spyOn(atomic, "writeFileAtomic").mockImplementationOnce(full);
+      return { threadId: "elsewhere", messageId: "moved" };
+    };
+    else vi.spyOn(atomic, "writeFileAtomic").mockImplementationOnce(full);
+    expect(() => {
+      if (kind === "wake") return h.manager.commitWakeChat(before[0]!.id, base.threadId);
+      if (kind === "question" || kind === "card") return question();
+      if (kind === "answer") return h.manager.handleRuntimeEvent({ ...base, type: "request.resolved", behavior: "answer", source: "user" }, "bot");
+      if (kind === "text") return h.manager.handleRuntimeEvent({ ...base, type: "item.completed", itemType: "assistant_text", text: "Done" }, "bot");
+      if (kind === "error") return h.manager.handleRuntimeEvent({ ...base, type: "runtime.error", message: "failed" }, "bot");
+      return h.manager.handleRuntimeEvent({ ...base, type: "turn.completed", ok: kind === "complete", cost: 1 }, "bot");
+    }).toThrow("disk full");
+    if (kind === "card") expect(h.manager.listRuns()[0]?.sourceThreadId).toBe(base.threadId);
+    else expect(h.manager.listRuns()).toEqual(before);
+    expect(h.manager.handleRuntimeEvent({ ...base, turnId: "other", type: "turn.completed", ok: true }, "bot")).toBeNull();
+  });
+
+  it("keeps a due alarm and its schedule together if the tick cannot be saved", async () => {
+    const h = harness(0);
+    h.setBot("busy");
+    h.manager.create({ name: "Brief", prompt: "Read", botId: "bot", schedule: { type: "once", at: 1_000 } });
+    const before = h.manager.listRoutines();
+    h.emitted.length = 0;
+    h.setNow(1_000);
+    vi.spyOn(atomic, "writeFileAtomic").mockImplementationOnce(() => { throw new Error("disk full"); });
+    await expect(h.manager.tick()).rejects.toThrow("disk full");
+    expect(h.manager.listRuns()).toEqual([]);
+    expect(h.manager.listRoutines()).toEqual(before);
+    expect(h.emitted).toEqual([]);
+  });
+
+  it.each([false, true])("reports the failure to stop a room wake and keeps it off the bot (both writes fail: %s)", async both => {
+    const h = harness();
+    h.setBot("busy");
+    const routine = h.manager.create({
+      name: "Team report", prompt: "Check the list", botId: "maus-1",
+      schedule: { type: "once", at: new Date(2026, 7, 17, 8, 1).getTime() },
+    }, {
+      requestId: "request", messageId: "message", botId: "maus-1", threadId: "room",
+      action: "create", fingerprintVersion: 1, fingerprint: "e".repeat(64),
+    });
+    h.setNow(routine.nextRunAt!);
+    await h.manager.tick();
+    const full = () => { throw new Error("disk full"); };
+    const save = vi.spyOn(atomic, "writeFileAtomic").mockImplementationOnce(full);
+    if (both) save.mockImplementation(full);
+    expect(() => h.manager.stopChatRuns("room")).toThrow("disk full");
+    save.mockRestore();
+    if (both) h.manager.stopChatRuns("room");
+    h.setBot("ready");
+    await h.manager.tick();
+    await new RoutineManager(h.options).tick();
+    expect(h.started).toEqual([]);
+  });
+
+  const waiting = async () => {
+    const h = harness();
+    h.options.inRoom = (threadId) => threadId === "room";
+    h.setBot("busy");
+    const at = new Date(2026, 7, 17, 8, 1).getTime();
+    for (const name of ["Team report", "Own report"]) h.manager.create({ name, prompt: "Check the list", botId: "maus-1", schedule: { type: "once", at } }, {
+      requestId: name, messageId: "message", botId: "maus-1", threadId: name === "Team report" ? "room" : "own-chat",
+      action: "create", fingerprintVersion: 1, fingerprint: "e".repeat(64),
+    });
+    h.manager.create({ name: "Bot's own", prompt: "Check the list", botId: "maus-1", schedule: { type: "once", at } });
+    h.setNow(at);
+    await h.manager.tick();
+    h.setBot("ready");
+    h.changed.length = 0;
+    return { ...h, stopList: h.options.file! + ".stopped", state: (manager: RoutineManager) => Object.fromEntries(manager.listRuns().map((run) => [run.routineName, run.status])) };
+  };
+
+  it.each(["not json{{{", "", '{"runs":[]}', "[1]"])("starts with a stop list it cannot read (%j) and rings only the alarms that cannot be on it", async (broken) => {
+    const h = await waiting();
+    writeFileSync(h.stopList, broken);
+    const reloaded = new RoutineManager(h.options);
+    expect(h.state(reloaded)).toEqual({ "Team report": "cancelled", "Own report": "queued", "Bot's own": "queued" });
+    expect(h.changed.map((run) => [run.routineName, run.status])).toEqual([["Team report", "cancelled"]]);
+    const aside = readdirSync(dirname(h.stopList)).filter((name) => name.includes("stopped"));
+    expect(aside).toEqual([expect.stringContaining(".bad-")]);
+    expect(readFileSync(join(dirname(h.stopList), aside[0]!), "utf8")).toBe(broken);
+    await reloaded.tick();
+    expect(h.started.map((turn) => turn.threadId).sort()).toEqual(["bot-chat", "own-chat"]);
+    expect(h.state(new RoutineManager(h.options))["Team report"]).toBe("cancelled");
+  });
+
+  it("starts while its stops still cannot be saved, and saves them at the next start", async () => {
+    const h = await waiting();
+    writeFileSync(h.stopList, JSON.stringify([h.manager.listRuns().find((run) => run.routineName === "Team report")!.id]));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const full = vi.spyOn(atomic, "writeFileAtomic").mockImplementation(() => { throw new Error("disk full"); });
+    expect(h.state(new RoutineManager(h.options))["Team report"]).toBe("cancelled");
+    full.mockRestore();
+    const reloaded = new RoutineManager(h.options);
+    expect(h.state(reloaded)).toEqual({ "Team report": "cancelled", "Own report": "queued", "Bot's own": "queued" });
+    expect(readdirSync(dirname(h.stopList)).filter((name) => name.includes("stopped"))).toEqual([]);
+  });
+
+  it("keeps the stop list for a start that has the alarms", async () => {
+    const h = await waiting();
+    const saved = readFileSync(h.options.file!, "utf8");
+    writeFileSync(h.stopList, "not json{{{");
+    writeFileSync(h.options.file!, "not json{{{");
+    new RoutineManager(h.options);
+    expect(readFileSync(h.options.file!, "utf8")).toBe("not json{{{");
+    writeFileSync(h.options.file!, saved);
+    expect(h.state(new RoutineManager(h.options))["Team report"]).toBe("cancelled");
   });
 
   it.each(["busy", "ready"] as const)("keeps a stopped room routine cancelled over a restart with its bot %s", async (state) => {
@@ -775,6 +1002,23 @@ describe("RoutineManager", () => {
     expect(h.manager.listRuns()[0]).toMatchObject({ status: "completed", output: "Report shipped." });
   });
 
+  it("ends a refused alarm once and keeps the engine's reason on its card", async () => {
+    const h = harness();
+    const routine = h.manager.create({
+      name: "Report", prompt: "Write the report", botId: "maus-failed",
+      schedule: { type: "once", at: new Date(2026, 7, 17, 8, 1).getTime() },
+    });
+    h.setNow(routine.nextRunAt!);
+    await h.manager.tick();
+    const base = { eventId: "failed", provider: "codex", threadId: "bot-chat", createdAt: new Date().toISOString() };
+    const hold = vi.fn(() => true);
+    h.manager.handleRuntimeEvent({ ...base, type: "runtime.error", message: "private", safetyRefusal: "ChatGPT" }, "maus-failed");
+    h.manager.handleRuntimeEvent({ ...base, type: "turn.completed", ok: false, stopReason: "refusal" }, "maus-failed", undefined, hold);
+    expect(hold).not.toHaveBeenCalled();
+    expect(h.failed).toHaveLength(1);
+    expect(routineRunCard(h.failed[0]!)).toMatchObject({ status: "failed", error: "private", safetyRefusal: "ChatGPT" });
+  });
+
   it("reports a failed run once with its chat thread", async () => {
     const h = harness();
     const routine = h.manager.create({
@@ -966,6 +1210,46 @@ describe("RoutineManager", () => {
     for (const minutes of [0, 1.5, -5, Number.NaN]) {
       expect(() => h.manager.create({ name: "Check", prompt: "Check it", botId: "b", schedule: { type: "interval", minutes, weekdays: [1] } })).toThrow("whole number of minutes");
     }
+  });
+
+  it.each(["before", "after", "on an older version after"])("keeps one missed card if interrupted %s writing it", async when => {
+    const at = Date.UTC(2026, 11, 20);
+    const h = harness(at - 120_000);
+    h.manager.create({ name: "Check", prompt: "Look", botId: "bot", schedule: { type: "once", at } });
+    const prior = h.manager.listRoutines();
+    const cards = new Set<string>();
+    let saved = "";
+    h.options.onRunChanged = (run) => {
+      if (when === "before" && !saved) saved = readFileSync(h.options.file!, "utf8");
+      cards.add(run.id);
+      return { threadId: "chat", messageId: run.id };
+    };
+    h.options.emit = (event) => {
+      if (event.kind === "routine.run" && !saved) saved = readFileSync(h.options.file!, "utf8");
+    };
+    h.setNow(at + 13 * 3_600_000);
+    await h.manager.tick();
+    if (when === "before") cards.clear();
+    if (when.startsWith("on an older")) saved = JSON.stringify({ ...JSON.parse(saved), routines: prior });
+    writeFileSync(h.options.file!, saved);
+    const recovered = new RoutineManager(h.options);
+    await recovered.tick();
+    expect([...cards]).toEqual([recovered.listRuns()[0]!.id]);
+    expect(recovered.listRuns()).toMatchObject([{ status: "missed", scheduledFor: at }]);
+  });
+
+  it("retains pending missed cards when a catch-up exceeds the run history", async () => {
+    const h = harness();
+    for (let n = 0; n < 10; n++) h.manager.create({ name: "Check", prompt: "Look", botId: "bot",
+      schedule: { type: "daily", time: "09:00", weekdays: [0, 1, 2, 3, 4, 5, 6] } });
+    h.setNow(new Date(2026, 7, 17 + 200, 23).getTime());
+    h.options.onRunChanged = () => null;
+    const stop = new Error("interrupted");
+    h.options.emit = event => { if (event.kind === "routine.run") throw stop; };
+    await expect(h.manager.tick()).rejects.toBe(stop);
+    const cards = new Set<string>();
+    new RoutineManager({ ...h.options, emit: undefined, onRunChanged: run => { cards.add(run.id); return null; } });
+    expect(cards.size).toBe(2010);
   });
 
   it("records a missed receipt instead of launching very stale work", async () => {

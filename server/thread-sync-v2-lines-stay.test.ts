@@ -55,6 +55,16 @@ const writesBetween = (...rows: string[]) => aroundMerge("") + `
         }
         work(...rest);
       });`;
+/** Two lines written on this PC while the other one names the joined end: before that lands here, and before the ends are compared. */
+const writesAround = (...texts: [string, string]) => aroundMerge("") + `
+      const real = setImmediate;
+      const left = ${JSON.stringify(texts)};
+      globalThis.setImmediate = (work, ...rest) => real(() => {
+        const due = left.length > 1 ? \`SELECT 1 FROM sync_v2_changes c JOIN sync_v2_store s ON s.threadId = c.thread JOIN messages m ON m.thread_id = c.thread
+          WHERE c.cursor > s.cursor AND c.kind = 'head' AND m.text = 'Alarm'\` : "SELECT 1 FROM sync_v2_held";
+        if (left.length && messageDatabase().prepare(due).get()) does("append", { text: left.shift() });
+        work(...rest);
+      });`;
 /** A first join worked out by hand: `line` goes below `below`, and the chat ends at `end`. */
 const puts = (line: string, below: string, end = line) => aroundMerge(`if (asked === 1) {
   const row = (text) => JSON.parse(messageDatabase().prepare("SELECT json FROM messages WHERE thread_id = 'thread' AND text = ?").get(text).json);
@@ -500,6 +510,21 @@ describe("a line that was on screen", { timeout: 90_000 }, () => {
     expect(await lines(home)).toEqual(["Start", "Mine", "Alarm"]);
     await meet(home, laptop, third);
     for (const pc of [home, laptop, third]) expect(await lines(pc)).toEqual(["Start", "Mine", "Alarm"]);
+  });
+
+  it("stays when the other PC names the joined end again while two more lines are written below it", async () => {
+    const home = twoPc("home", LOW, { preload: writesAround("Second", "Third") });
+    const laptop = twoPc("laptop", HIGH);
+    const t = await started(home, laptop);
+    await typed(home, "Mine", t + 10);
+    await alarm(laptop, "Alarm", t + 20);
+    const [mine, theirs] = [await home.call<LivePacketBatch>("packets", { after: 0 }), await laptop.call<LivePacketBatch>("packets", { after: 0 })];
+    await home.call("ingest", { batch: theirs });
+    await laptop.call("ingest", { batch: mine });
+    await home.call("ingest", { batch: await laptop.call<LivePacketBatch>("packets", { after: theirs.packets.at(-1)!.seq }) });
+    expect(await lines(home)).toEqual(["Start", "Mine", "Alarm", "Second", "Third"]);
+    await meet(home, laptop);
+    for (const pc of [home, laptop]) expect(await lines(pc)).toEqual(["Start", "Mine", "Alarm", "Second", "Third"]);
   });
 
   it.each([0, 400])("stays when another PC's join puts a shown line below another one, with %i newer lines", async (newer) => {

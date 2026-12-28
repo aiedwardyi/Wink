@@ -1,7 +1,7 @@
 import type { Message } from "@/state/store";
 import { isRoomImage, linkedFileSrc, mediaKey, messageRefs, sharedFileUrl, showKind, type MediaRef } from "./chat-media";
 import type { FileTap } from "./open-file";
-import { hostRoomBase, type RoomFile } from "./team-rooms";
+import { hostRoomBase, joinedRoomBase, joinedRoomIdOf, type RoomFile } from "./team-rooms";
 
 export interface MediaSource {
   threadId: string;
@@ -13,6 +13,7 @@ export interface MediaSource {
   hostedRoomId?: string;
   /** a group joined on another PC */
   joined?: true;
+  filesMark?: string;
 }
 
 export interface MediaFile {
@@ -21,6 +22,8 @@ export interface MediaFile {
   /** epoch ms of the message or upload that brought it */
   at: number;
   src?: string;
+  /** A joined file's small picture, or null for a clip that would download in full. */
+  thumb?: string | null;
   image?: boolean;
   retryPicture?: true;
   /** sits with the pictures, opened like a file */
@@ -79,9 +82,12 @@ function roomFile(threadId: string, src: string, file: { name: string; type: str
 }
 
 export function roomMedia(threadId: string, roomId: string, files: ReadonlyArray<RoomFile & { at: number; sender?: string }>): MediaFile[] {
-  const base = hostRoomBase(roomId);
+  const joined = joinedRoomIdOf(threadId);
+  const base = joined ? joinedRoomBase(roomId) : hostRoomBase(roomId);
   return files.map((file) => {
-    if (isRoomImage(file)) return { key: file.id, name: file.name, at: file.at, src: sharedFileUrl(base, file), image: true };
-    return { key: file.id, name: file.name, at: file.at, sender: file.sender, ...roomFile(threadId, sharedFileUrl(base, file), file) };
+    const src = sharedFileUrl(base, file);
+    const item = { key: file.id, name: file.name, at: file.at };
+    if (isRoomImage(file)) return { ...item, src, image: true, thumb: joined ? `${base}/files/${file.id}/thumb` : undefined };
+    return { ...item, sender: file.sender, ...roomFile(threadId, src, file), thumb: joined ? null : undefined };
   });
 }

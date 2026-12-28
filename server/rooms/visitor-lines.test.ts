@@ -11,13 +11,14 @@ import { fromMember } from "../../shared/room-routing.ts";
 import { isVisitor } from "../../shared/visitors.ts";
 import { closeAsksDb, configureRoomAsks, type HostedGroup } from "./asks.ts";
 import {
-  addPerson, closeRoomsDb, createRoom, lastRoomPersonLine, openLine, pinnedText, recentRoomEntries, recentTeamEntries, roomCallsAfter, roomEntriesAfter, roomEntriesById, roomEntry, roomStops, stopRoom, visitorLine, type RoomAuthor, type RoomEntryDraft,
+  addPerson, closeRoomsDb, createRoom, lastRoomPersonLine, openLine, pinnedText, recentRoomEntries, recentTeamEntries, roomCallsAfter, roomEntriesAfter, roomEntriesById, roomEntry, roomStops, roomsDatabase, stopRoom, visitorLine, type RoomAuthor, type RoomEntryDraft,
 } from "./db.ts";
 import { doorEntry, guestEntry } from "./door-streams.ts";
 import { addJoinedEntries, closeJoinedDb, joinedSpoken, saveJoined } from "./joined.ts";
 import { screenRow, writeRoomEntry } from "./mirror.ts";
 import { liveBotChain } from "./send.ts";
 import { sqlMember, sqlVisitor } from "./visitor-lines.ts";
+import { addVisitor, makeVisitorLink, markOldLine, visitorDeletions } from "./visitors.ts";
 
 const HOST: RoomAuthor = { kind: "host", id: "host", name: "Edward" };
 const KIM: RoomAuthor = { kind: "person", id: `visitor-${"k".repeat(22)}`, name: "Kim (guest)" };
@@ -66,6 +67,22 @@ describe("a guest's words", () => {
     return { asked, ...writeRoomEntry(store, group, draft) };
   }
 
+  it("catches up on deletions only for files this guest could see", () => {
+    const { roomId } = group.hosted;
+    const post = (id: string) => {
+      const { entry } = writeRoomEntry(store, group, { author: HOST, text: "Menu", files: [{ ...FILE, id }] });
+      roomsDatabase().prepare("INSERT INTO room_file_deletions VALUES (?, ?)").run(roomId, id);
+      return entry.seq;
+    };
+    post("a".repeat(24));
+    makeVisitorLink(roomId);
+    const { visitor } = addVisitor(roomId, "Kim");
+    markOldLine(roomId, post("b".repeat(24)));
+    const after = post(FILE.id);
+    post("c".repeat(24));
+    expect(visitorDeletions(visitor, after)).toEqual([FILE.id]);
+  });
+
   it("stand in the room's log and in no other file, row or answer", () => {
     const { roomId } = group.hosted;
     const { asked, entry, message } = line();
@@ -97,33 +114,49 @@ describe("a guest's words", () => {
     const { asked, entry } = line();
     const to = (headers: Record<string, string>) => guestEntry({ req: { headers } } as unknown as ServerResponse, doorEntry(entry));
     expect(to({ "x-orbit-room-visitors": "1" })).toEqual({ seq: 2, id: entry.id, at: entry.at, typed: "", ...whole(asked.id) });
-    expect(to({ "x-orbit-room-many-files": "1" })).toEqual({ seq: 2, id: entry.id, at: entry.at, typed: "", author: { ...KIM, name: "Guest" }, text: "A guest wrote here. Update Wink to read it." });
+    expect(to({ "x-orbit-room-many-files": "1" })).toEqual({ seq: 2, id: entry.id, at: entry.at, typed: "", author: { ...KIM, name: "Guest" }, text: "A guest wrote here. Update Wink to read it.", standIn: true });
     expect(guestEntry({ req: { headers: {} } } as unknown as ServerResponse, doorEntry(asked))).toEqual(doorEntry(asked));
   });
 
   it("are asked for by the screens and the doors alone", () => {
-    const opens = /\b(visitorLine|openLine|screenRow|roomEntriesWithFile|joinedVisitorLine|openJoined)\b/g;
+    const opens = /\b(visitorLine|openLine|screenRow|windowRow|roomEntriesWithFile|joinedVisitorLine|openJoined)\b/g;
     const asks = Object.fromEntries(sources().filter((path) => !["server/rooms/db.ts", "server/rooms/joined.ts"].includes(path)).flatMap((path) => {
       const names = [...readFileSync(join(ROOT, path), "utf8").replace(/^(?:import .*|\s*(?:\/\/|\/?\*).*|export (?:const|function) \w+)/gm, "").matchAll(opens)].map((match) => match[1]!);
       return names.length ? [[path, [...new Set(names)].sort()]] : [];
     }));
     expect(asks, "a prompt, a note or a search reads the line as it comes: who and when, no words").toEqual({
-      "server/index.ts": ["screenRow"],
+      "server/index.ts": ["windowRow"],
       "server/rooms/asks.ts": ["openLine"],
       "server/rooms/door-streams.ts": ["visitorLine"],
       "server/rooms/file-routes.ts": ["screenRow"],
       "server/rooms/guest-client.ts": ["openJoined"],
-      "server/rooms/mirror.ts": ["openLine", "visitorLine"],
+      "server/rooms/mirror.ts": ["openLine", "screenRow", "visitorLine"],
       "server/rooms/my-room-bots.ts": ["joinedVisitorLine"],
       "server/rooms/visitor-door.ts": ["openLine"],
       "server/rooms/visitor-files.ts": ["roomEntriesWithFile"],
       "server/rooms/visitor-prompt.ts": ["visitorLine"],
       "server/thread-routes.ts": ["screenRow"],
     });
-    const reads = sources().filter((path) => /\bFROM log\b/.test(readFileSync(join(ROOT, path), "utf8")));
+    const reads = sources().filter((path) => {
+      const source = readFileSync(join(ROOT, path), "utf8");
+      if (path !== "server/rooms/asks.ts") return /\bFROM log\b/.test(source);
+      const answered = "SELECT 1 FROM log draft JOIN log answer ON answer.room_id = draft.room_id AND answer.seq > draft.seq";
+      expect(source).toContain(answered);
+      return /\bFROM log\b/.test(source.replace(answered, ""));
+    });
     expect(reads, "the log's rows open in server/rooms/db.ts").toEqual(["server/rooms/db.ts", "server/rooms/files.ts", "server/rooms/visitors.ts"]);
     const copies = sources().filter((path) => /joined\.db|\bFROM entries\b/.test(readFileSync(join(ROOT, path), "utf8").replace(/^\s*(?:\/\/|\/?\*).*/gm, "")));
     expect(copies, "a teammate's copy opens in server/rooms/joined.ts").toEqual(["server/group-lines.ts", "server/rooms/joined.ts"]);
+  });
+
+  it("are reacted to for people alone: no prompt, wake or note knows of a guest's reaction", () => {
+    const readers = sources().filter((path) => /[vV]isitorMarks|visitor_marks|\bwindowRow\b/.test(readFileSync(join(ROOT, path), "utf8")));
+    expect(readers, "a guest's reaction goes to windows and guests' pages; a bot must never read one").toEqual([
+      "server/index.ts",
+      "server/rooms/door-streams.ts", "server/rooms/door.ts", "server/rooms/guest-client.ts", "server/rooms/joined-routes.ts", "server/rooms/joined.ts", "server/rooms/mirror.ts", "server/rooms/visitor-door.ts", "server/rooms/visitor-marks.ts",
+      "src/components/Reactions.tsx", "src/lib/team-rooms.ts", "src/state/store-types.ts",
+    ]);
+    expect(readFileSync(join(ROOT, "server/index.ts"), "utf8").match(/\bwindowRow\(/g), "clientMessage, a row on its way to a window").toHaveLength(1);
   });
 });
 

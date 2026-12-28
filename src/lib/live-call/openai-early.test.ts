@@ -33,6 +33,16 @@ async function rig() {
   return { early, hear, frames, played, ctx, sender, mic, line, port };
 }
 
+it("hands the next voice the caller's words once when startup fails", async () => {
+  const r = await rig();
+  r.hear(3, true);
+  const frames = r.early.handOver();
+  expect(frames.map(frame => new Int16Array(frame)[0])).toEqual([6_000, 6_000, 6_000]);
+  expect(r.early.handOver()).toEqual([]);
+  r.early.open();
+  expect(r.frames()).toBe(0);
+});
+
 it("plays what was said while connecting, whole and in order, then hands over to the microphone", async () => {
   const r = await rig();
   // Nine seconds of speech before the session starts.

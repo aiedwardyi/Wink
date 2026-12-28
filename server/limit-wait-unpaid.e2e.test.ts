@@ -20,6 +20,19 @@ it.each([
   expect((await h.signIns()).find(account => account.id === "deskClaude")?.signIn).toBe("payment-due");
 }, 60_000);
 
+it("tries the next Claude once each after two changed limit notices", async () => {
+  const h = await chat("claude", { alternatives: 2, errors: [
+    "Notice: You've hit your 5-hour limit. Try again in 2 hours.",
+    "Weekly limit reached. Resets tomorrow.",
+  ] });
+  await until(async () => expect(await h.wait()).toBe("finished"));
+  expect([h.claude, ...h.profiles.map(slot => slot.home)].map(asked)).toEqual([1, 1, 1]);
+  expect(h.turns()).toHaveLength(0);
+  const rows = await h.rows();
+  expect(rows.filter(row => row.role === "user")).toHaveLength(1);
+  expect(rows.filter(row => row.text === "hello from fake claude")).toHaveLength(1);
+}, 60_000);
+
 it("goes to Codex once every Claude is unpaid or spent", async () => {
   const h = await chat("claude", { alternatives: 2, errors: [pastDue, undefined, planEnded], refusal: "limit" });
   await until(async () => expect(await h.wait()).toBe("finished"));
@@ -95,10 +108,13 @@ it("sends nothing twice when a restart interrupts an unpaid chat's move", async 
   writeFileSync(join(next, "gate0"), "");
   await h.boot();
   expect(await h.wait()).toBeUndefined();
+  const requests = (home: string) => read(join(home, "prompts")).trim().split("\n");
+  for (const home of [h.claude, next]) expect(requests(home)).toHaveLength(1);
   await h.say("a new message");
   await until(async () => expect((await h.rows()).some(row => row.text === "hello from fake claude")).toBe(true));
-  expect(read(join(next, "prompts")).trim().split("\n")).toHaveLength(2);
-  expect(asked(h.claude)).toBe(1);
+  for (const home of [h.claude, next]) {
+    expect(requests(home)).toEqual([expect.stringContaining(marker), expect.stringContaining("a new message")]);
+  }
   expect(h.turns()).toHaveLength(0);
 }, 90_000);
 

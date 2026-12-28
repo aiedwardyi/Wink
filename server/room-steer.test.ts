@@ -1,11 +1,12 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { _resetCommsRoots, callerSnapshot } from "./comms-root.ts";
 import { scanQuestion } from "../shared/open-question.ts";
 import { replayUnits } from "./context-compaction.ts";
-import type { ProviderInstance } from "./contracts.ts";
+import { _resetPeerUserReplies, drainPeerUserReplies, peerUserRuntime, persistPeerUserReply, settlePeerUserReplies } from "./peer-user-reply.ts";
+import type { ProviderInstance, RuntimeEvent } from "./contracts.ts";
 import { createGroupRoutes } from "./group-routes.ts";
 import { steerRoomSend } from "./room-steer.ts";
 import { SendSequencer } from "./send-idempotency.ts";
@@ -44,6 +45,64 @@ function setup(opts: { queueing?: boolean; steered?: boolean; tells?: boolean; s
 }
 
 describe("steerRoomSend", () => {
+  afterEach(_resetPeerUserReplies);
+
+  it("owes the member's answer in the group when a peer started the turn and neither bot spoke", async () => {
+    const { deps, group } = setup({ tells: true });
+    const slot = "room-reply-scout";
+    const reply = vi.fn(async () => {});
+    const work = vi.fn(async () => {});
+    const store = { ...deps.store, taskByThread: () => undefined, activePath: () => [row!] };
+    const run = { slot, bot: { id: "scout" } };
+    const runEvent = { threadId: slot, turnId: "r1", provider: "fake", eventId: "start", createdAt: new Date().toISOString() };
+    peerUserRuntime({ ...runEvent, type: "turn.started" });
+    const row = await steerRoomSend({ ...deps, replies: { active: () => [run] } }, group, "And the duet?");
+    expect(row?.takenBy).toBe("scout");
+    peerUserRuntime({ ...runEvent, type: "turn.completed", ok: true });
+    settlePeerUserReplies(slot, "r1");
+    group.busyBotId = null;
+    drainPeerUserReplies(store, work, () => false, null, reply);
+    expect(work).not.toHaveBeenCalled();
+    expect(reply).toHaveBeenCalledExactlyOnceWith("scout", expect.stringContaining("And the duet?"), expect.objectContaining({
+      threadId: group.threadId, groupId: group.id, excludeMessageIds: [row!.id],
+    }));
+  });
+
+  it.each([true, false])("keeps an answer addressed only to another member separate, side speaker %s", async side => {
+    const { deps, group, rows } = setup({ tells: true });
+    const slot = side ? "room-reply-scout" : group.threadId;
+    const replies = { active: () => side ? [{ slot, bot: { id: "scout" } }] : [] };
+    const store = { ...deps.store, taskByThread: () => undefined, activePath: () => rows };
+    const reply = vi.fn(async () => {});
+    const row = await steerRoomSend({ ...deps, replies }, group, "And the duet?");
+    const item: RuntimeEvent = {
+      type: "item.completed", threadId: slot, itemType: "assistant_text", text: "@Pixel, the cover is ready.",
+      eventId: "reply", provider: "fake", createdAt: new Date().toISOString(),
+    };
+    persistPeerUserReply(store, item);
+    settlePeerUserReplies(slot);
+    group.busyBotId = null;
+    drainPeerUserReplies(store, vi.fn(), () => false, null, reply);
+    expect(reply).toHaveBeenCalledExactlyOnceWith("scout", expect.any(String), expect.objectContaining({ excludeMessageIds: [row!.id] }));
+  });
+
+  it.each([true, false])("takes a follow-up inside a group answer only once, side speaker %s", async side => {
+    const { deps, group, rows } = setup({ tells: true });
+    const slot = side ? "room-reply-scout" : group.threadId;
+    const replies = { active: () => side ? [{ slot, bot: { id: "scout" } }] : [] };
+    const store = { ...deps.store, taskByThread: () => undefined, activePath: () => rows };
+    const reply = vi.fn(async () => {});
+    const send = (text: string) => steerRoomSend({ ...deps, replies }, group, text);
+    await send("Which take?");
+    settlePeerUserReplies(slot);
+    drainPeerUserReplies(store, vi.fn(), () => false, null, reply);
+    expect(await send("???")).toMatchObject({ text: "???" });
+    expect(await send("Update the settings page.")).toBeNull();
+    settlePeerUserReplies(slot);
+    drainPeerUserReplies(store, vi.fn(), () => false, null, reply);
+    expect(reply).toHaveBeenCalledOnce();
+  });
+
   it("steers a plain line into the busy member's turn and records it as sent mid-turn", async () => {
     const { deps, group, rows, steer } = setup();
     const row = await steerRoomSend(deps, group, "also the tests", undefined, "send-1");
@@ -180,6 +239,21 @@ describe("typed answer in a busy room", () => {
 });
 
 describe("room send route", () => {
+  it.each([false, true])("keeps a bot's line separate from a person's (bot caller %s)", async caller => {
+    const { deps, group, steer } = setup();
+    const room = { ...group, dm: true };
+    const routes = createGroupRoutes({
+      ...deps, botCaller: () => caller,
+      store: { ...deps.store, group: () => room, messagesFor: () => [], loaded: () => true },
+      instanceForBot: () => ({ adapter: { provider: "codex", capabilities: { queueing: true }, steer } }),
+      sendSequencer: new SendSequencer(), resolveReplyTarget: () => undefined, groupIsWorking: () => true,
+    } as unknown as Parameters<typeof createGroupRoutes>[0]);
+    const res = { writeHead: vi.fn(), end: vi.fn() };
+    const body = JSON.stringify({ text: "also the tests", sendId: "send-0123456789abcdef" });
+    await routes.postMessage(Readable.from([body]) as unknown as IncomingMessage, res as unknown as ServerResponse, ["", group.id] as RegExpMatchArray);
+    expect(steer).toHaveBeenCalledWith("room-t", "also the tests", expect.any(Function), { fromUser: !caller, approval: "ask" });
+  });
+
   it("sends a line picked for the busy member's namesake to that member", async () => {
     const { deps, group, steer } = setup({ twin: true });
     const room = { ...group, dm: true };
@@ -231,6 +305,9 @@ describe("a line sent as the working bot's turn ends", () => {
 
   /** A group with Scout at work; `engine` answers each line it is handed. */
   function busyRoom(engine: (room: GroupRecord, read: Read) => boolean) {
+    const cancel = vi.fn();
+    const flush = vi.fn();
+    const interrupt = vi.fn(async () => {});
     const bots = [bot("scout", "Scout", true), bot("pixel", "Pixel", false)];
     const tasks = [{ threadId: "room-t" }, { threadId: "room-2" }];
     const room = { id: "g", threadId: "room-t", tasks, memberIds: bots.map((each) => each.id), busyBotId: "scout", defaultResponder: { kind: "everyone" } } as unknown as GroupRecord;
@@ -257,7 +334,7 @@ describe("a line sent as the working bot's turn ends", () => {
         messagesFor: (threadId: string) => threads[threadId],
         loaded: () => true,
       },
-      instanceForBot: () => ({ adapter: { capabilities: { queueing: true, steerConsumed: true }, interruptTurn: async () => {}, steer: async (_slot: string, text: string, consumed: Read) => {
+      instanceForBot: () => ({ adapter: { capabilities: { queueing: true, steerConsumed: true }, interruptTurn: interrupt, steer: async (_slot: string, text: string, consumed: Read) => {
         handed.push(`running turn: ${text}`);
         read = consumed;
         return engine(room, consumed);
@@ -269,10 +346,10 @@ describe("a line sent as the working bot's turn ends", () => {
         handed.push(`new turn: ${text}`);
         return append(room.threadId, { role: "user", kind: "text", text, sendId });
       },
-      cancelGroupTurnOperations: vi.fn(), taskResumes: { forgetThread: vi.fn() },
+      cancelGroupTurnOperations: cancel, taskResumes: { forgetThread: vi.fn() },
       startUnreadLine: (_group: string, threadId: string, botId: string, line: Message) => handed.push(`${botId}'s own turn in ${threadId}: ${line.text}`),
       groupIsWorking: () => Boolean(room.busyBotId),
-      broadcast: vi.fn(), closeOpenApprovals: vi.fn(), bumpTurnEpoch: () => 1, markThreadInterrupted: vi.fn(), flushInterruptedTask: vi.fn(), releaseInterruptedBot: vi.fn(),
+      broadcast: vi.fn(), closeOpenApprovals: vi.fn(), bumpTurnEpoch: () => 1, markThreadInterrupted: vi.fn(), flushInterruptedTask: flush, releaseInterruptedBot: vi.fn(),
     } as unknown as Parameters<typeof createGroupRoutes>[0]);
     const post = async (questionId?: string) => {
       const res = { writeHead: vi.fn(), end: vi.fn() };
@@ -285,8 +362,15 @@ describe("a line sent as the working bot's turn ends", () => {
       const { message } = JSON.parse(String(res.end.mock.calls[0]![0]));
       return { status: Number(res.writeHead.mock.calls[0]![0]), row: message?.id, takenBy: message?.takenBy };
     };
-    return { room, routes, handed, post, rows: () => threads["room-t"]!, read: (taken: boolean) => read?.(taken) };
+    return { room, routes, cancel, flush, interrupt, handed, post, rows: () => threads["room-t"]!, read: (taken: boolean) => read?.(taken) };
   }
+
+  it.each(["cancel", "flush"] as const)("interrupts the room before reporting a failed cancellation (%s)", async step => {
+    const app = busyRoom(() => true);
+    app[step].mockImplementationOnce(() => { throw new Error("disk full"); });
+    await expect(app.routes.stopGroup(app.room)).rejects.toThrow("disk full");
+    expect(app.interrupt).toHaveBeenCalledOnce();
+  });
 
   it.each([
     ["the turn ended", (room: GroupRecord) => { room.busyBotId = null; }],

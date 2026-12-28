@@ -3,7 +3,7 @@
 // outcome ranking (ported from feat/forum-peer-1213), auto-fix-post on error->recovery,
 // and read-only outcome summary script.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,6 +14,8 @@ import { createBoardCalls } from "./board-calls.ts";
 import { createBoardRecall, RECALL_MAX_CHARS, RECALL_MAX_POSTS } from "./board-recall.ts";
 import { forumRecallEnabled } from "./config.ts";
 import { createForumOutcomes, createForumTurnWatcher, FORUM_OUTCOMES_FILE, readForumOutcomeRows } from "./forum-use.ts";
+import { createForumVotes } from "./forum-vote.ts";
+import { dayOf } from "./note-use.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
 
 const temps = createTempDirs();
@@ -45,6 +47,756 @@ const addFix = (
     error_sig: overrides.error_sig ?? errorSig(overrides.title),
     source_ref: overrides.source_ref,
   });
+
+describe("a fix used from a Forum search", () => {
+  const setup = (history = "", trustedOrigin?: (id: string) => boolean, night = false) => {
+    const { root, board } = makeBoard();
+    const outcomes = createForumOutcomes({ dir: root, board });
+    const calls = createBoardCalls({ board, projectOf: () => "desk", room: () => false });
+    const recall = createBoardRecall({ on: () => true, board, projectOf: () => "desk", room: () => false, calls, outcomes });
+    const watcher = createForumTurnWatcher({ board, recall, outcomes, projectOf: () => "desk", room: () => false, forumHistory: () => history, trustedOrigin, night: night ? createForumVotes : undefined });
+    const tip = addFix(board, { title: "Export loses columns", fix: "Use --keep-columns for the export.", source_ref: "tool:t2:1" });
+    watcher.turnStarted("ada", "t1");
+    const run = async (input: string, ok = true, output = ok ? "passed" : "Error: missing columns", tool = "Bash") => {
+      watcher.toolStarted("t1", "item", tool, input);
+      await watcher.toolCompleted("ada", "t1", "item", ok, input, { input, output: [output] });
+    };
+    const show = (...posts: BoardPost[]) => watcher.forumShown("ada", "t1", posts.length ? posts : [tip]);
+    return { root, board, outcomes, watcher, tip, run, show };
+  };
+
+  it.each([
+    ["export april.csv with columns", "Use --keep-columns for the export.", "node export april.csv --keep-columns", "--keep-columns"],
+    ["cleanup scratch.txt", "Use apply_patch with *** Delete File: for one verified text file.", "*** Delete File: scratch.txt", "Delete File"],
+    ["remove empty directory", "For an empty directory use [IO.Directory]::Delete($dir,$false).", "[IO.Directory]::Delete('tmp',$false)", "Delete"],
+    ["cleanup scratch.txt", "Use Remove-Item -LiteralPath $file -ErrorAction Stop for each verified item.", "Remove-Item -LiteralPath scratch.txt -ErrorAction Stop", "Remove-Item"],
+    ["render chart.png in grayscale", "Use rasterize(source, grayscale=True) for the chart.", "rasterize('chart.png', grayscale=True)", "rasterize"],
+  ])("waits for the turn to confirm a first use for %s", async (query, fix, action, label) => {
+    const { board, watcher, outcomes, tip, run } = setup();
+    const post = board.post({ ...tip, body: fix, fix });
+    watcher.forumShown("ada", "t1", [post], query);
+    await run(action);
+    expect(outcomes.proofs(post)).toEqual([]);
+    watcher.turnCompleted("ada", "t1", true);
+    await outcomes.flush();
+    expect(outcomes.proofs(post)).toEqual([expect.objectContaining({ first: true, step: expect.stringContaining(label) })]);
+    expect(JSON.stringify(outcomes.proofs(post))).not.toContain("scratch.txt");
+  });
+
+  it.each(["known", "same shape", "another target", "two changes", "refusal returns", "failed", "no output success", "stopped", "same author", "only thanks"])("declines a first use for %s", async (reason) => {
+    const { board, watcher, outcomes, tip, run } = setup(reason === "known" ? "I should use --keep-columns." : "");
+    if (reason === "same shape") await run("node export march.csv --keep-columns");
+    const post = reason === "same author" ? board.post({ ...tip, author_bot_id: "ada", source_ref: "tool:t1:9" }) : tip;
+    await run("old export april.csv", false, "Access refused");
+    watcher.forumShown("ada", "t1", [post], "export april.csv with columns");
+    if (reason === "two changes") await run("npm install extra-plugin");
+    if (reason !== "only thanks") await run(reason === "another target" ? "node export march.csv --keep-columns" : "node export april.csv --keep-columns", reason !== "failed", reason === "no output success" ? "Permission denied" : "ok");
+    if (reason === "refusal returns") await run("old export april.csv", false, "Access refused");
+    watcher.turnCompleted("ada", "t1", reason !== "stopped", "Thanks, it worked.");
+    await outcomes.flush();
+    expect(outcomes.proofs(post)).toEqual([]);
+  });
+
+  it.each([
+    ["failed check", "15 records saved", "The check failed."],
+    ["contradiction", "Validation did not pass.", "The export could not be completed."],
+    ["empty result", "0 rows exported.", "The export did not work."],
+    ["preview", "Preview only. No files written.", "This was only a preview."],
+    ["identical tips", "15 records saved", "Export succeeded."],
+  ])("declines an unverified first use after %s", async (why, out, reply) => {
+    const { board, watcher, outcomes, tip, run } = setup("", undefined, true);
+    const posts = [tip];
+    if (why === "identical tips") posts.push(board.post({ ...tip, author_bot_id: "bee", source_ref: "tool:t3:2" }));
+    watcher.forumShown("ada", "t1", posts, "export april.csv with columns");
+    await run("node export april.csv --keep-columns", true, out);
+    if (why === "failed check") await run("node --check april.csv", false);
+    watcher.turnCompleted("ada", "t1", true, reply);
+    await watcher.night("ada", dayOf(Date.now()))?.read('{"votes":[]}');
+    await outcomes.flush();
+    expect(posts.flatMap(post => outcomes.proofs(post))).toEqual([]);
+  });
+
+  it.each(["follow-up", "shared summary"])("keeps a checked first use with a %s", async (why) => {
+    const { board, watcher, outcomes, tip, run } = setup("", undefined, true);
+    const action = "node export april.csv --keep-columns";
+    const match = board.post({ ...tip, body: "Run " + action + " for the report." });
+    const posts = [match];
+    if (why === "shared summary") posts.push(board.post({ ...tip, author_bot_id: "bee", source_ref: "tool:t3:2" }));
+    watcher.forumShown("ada", "t1", posts, "export april.csv with columns");
+    await run(action, true, "15 records saved");
+    watcher.turnCompleted("ada", "t1", true, why === "follow-up" ? "Saved 15 records. If you want me to, I can send them." : "Export succeeded.");
+    await outcomes.flush();
+    expect(outcomes.proofs(match)).toHaveLength(1);
+    expect(posts.flatMap(post => outcomes.proofs(post))).toHaveLength(1);
+  });
+
+  it("credits the opened tip for an alternative to a refused command", async () => {
+    const { board, watcher, outcomes, tip, run } = setup();
+    const other = board.post({ ...tip, author_bot_id: "bee", source_ref: "tool:t3:2" });
+    await run("old export april.csv", false, "Access refused");
+    watcher.forumShown("ada", "t1", [tip], "export april.csv with columns");
+    watcher.forumShown("ada", "t1", [other], "#2");
+    await run("node export april.csv --keep-columns");
+    watcher.turnCompleted("ada", "t1", true);
+    await outcomes.flush();
+    expect(outcomes.proofs(other)).toHaveLength(1);
+    expect(outcomes.proofs(tip)).toEqual([]);
+  });
+
+  it.each(["git diff fields.csv", "npm install river"])("does not reclassify a rejected remedy on retry after %s", async (action) => {
+    const { board, watcher, outcomes, tip, run } = setup();
+    const fix = "Run " + action + " before the check.";
+    const first = board.post({ ...tip, fix, body: fix });
+    const other = board.post({ ...first, source_ref: "tool:t3:7", author_bot_id: "bee" });
+    await run("npm test", false);
+    watcher.forumShown("ada", "t1", action.startsWith("git") ? [first] : [first, other], "fix export tests");
+    await run(action);
+    await run("npm test");
+    watcher.turnCompleted("ada", "t1", true);
+    await outcomes.flush();
+    expect(outcomes.proofs(first)).toEqual([]);
+    expect(outcomes.proofs(other)).toEqual([]);
+  });
+
+  it.each(["work", "unknown"])("uses the same recall trust for first use of a tip from %s", async (pc_id) => {
+    const { watcher, outcomes, tip, run } = setup("", (id) => id === "work");
+    watcher.forumShown("ada", "t1", [{ ...tip, pc_id }], "export april.csv with columns");
+    await run("node export april.csv --keep-columns");
+    watcher.turnCompleted("ada", "t1", true);
+    await outcomes.flush();
+    expect(outcomes.proofs(tip)).toHaveLength(pc_id === "work" ? 1 : 0);
+  });
+
+  it("can still use the original body after the fix field receives a reply", async () => {
+    const { board, watcher, outcomes, tip, run } = setup();
+    const first = board.post({ ...tip, body: "Use apply_patch with *** Delete File: for the verified text file.", fix: "Use a different command." });
+    watcher.forumShown("ada", "t1", [first], "cleanup scratch.txt");
+    await run("*** Delete File: scratch.txt");
+    watcher.turnCompleted("ada", "t1", true);
+    await outcomes.flush();
+    expect(outcomes.proofs(first)).toHaveLength(1);
+  });
+
+  it("prefers the tip with the matching follow-up option over a partial duplicate", async () => {
+    const { board, watcher, outcomes, tip, run } = setup();
+    const first = "Use *** Delete File: for a verified record.";
+    const full = first + " Remove the empty folder with Remove-Item -LiteralPath.";
+    const post = board.post({ ...tip, fix: first, body: first });
+    const other = board.post({ ...tip, author_bot_id: "bee", source_ref: "tool:t3:8", fix: full, body: full });
+    watcher.forumShown("ada", "t1", [post, other], "Remove-Item -LiteralPath cleanup");
+    await run("*** Delete File: cache/archive.txt");
+    await run("Remove-Item -LiteralPath cache");
+    watcher.turnCompleted("ada", "t1", true);
+    await outcomes.flush();
+    expect(outcomes.proofs(post)).toEqual([]);
+    expect(outcomes.proofs(other)).toHaveLength(1);
+  });
+
+  it("does not infer a file deletion from a partial diff alone", async () => {
+    const { board, watcher, outcomes, tip } = setup();
+    const fix = "In apply_patch use *** Delete File: for a verified file.";
+    const post = board.post({ ...tip, fix, body: fix });
+    watcher.forumShown("ada", "t1", [post], "cleanup archive.txt");
+    watcher.toolStarted("t1", "one", "edit");
+    await watcher.toolCompleted("ada", "t1", "one", true, "", { input: "archive.txt", diff: ["-line 1", "-line 2"], more: 7 });
+    watcher.turnCompleted("ada", "t1", true);
+    await outcomes.flush();
+    expect(outcomes.proofs(post)).toEqual([]);
+  });
+
+  it.each([
+    ["delete src/note.txt", "Use *** Delete File: for each verified file.", "*** Delete File: docs/note.txt"],
+    ["remove empty directory staging", "Use [IO.Directory]::Delete($dir,$false).", "[IO.Directory]::Delete('archive',$false)"],
+    ["delete note.txt", "Use Remove-Item -LiteralPath $file -ErrorAction Stop.", "Write-Output 'Remove-Item -LiteralPath note.txt -ErrorAction Stop'"],
+    ["delete note.txt", "Use Remove-Item -LiteralPath $file -ErrorAction Stop.", "npm install tool; Remove-Item -LiteralPath note.txt -ErrorAction Stop"],
+    ["delete note.txt", "Never use Remove-Item -LiteralPath $file -ErrorAction Stop.", "Remove-Item -LiteralPath note.txt -ErrorAction Stop"],
+    ["delete note.txt", "Use Remove-Item -LiteralPath $file -ErrorAction Stop.", "Remove-Item -LiteralPath note.txt -ErrorAction Stop", "rm note.txt"],
+    ["render chart.png", "Do not use rasterize(source, grayscale=True).", "rasterize('chart.png', grayscale=True)"],
+    ["render chart.png", "Use rasterize(source, grayscale=True).", "rasterize('chart.png', grayscale=True)", "", "Try rasterize('raw.png', grayscale = True)"],
+    ["export april.csv", "Run node export april.csv --keep-columns --verbose.", "node export april.csv --keep-columns --verbose", "", "node export march.csv --keep-columns --verbose"],
+    ["export april.csv", "Run node export --keep-columns april.csv.", "node export --keep-columns april.csv", "", "node export --keep-columns march.csv"],
+    ["remove empty directory 'staging'", "Use [IO.Directory]::Delete($dir,$false).", "[IO.Directory]::Delete('archive',$false)"],
+    ["remove empty staging folder", "Use [IO.Directory]::Delete($dir,$false).", "[IO.Directory]::Delete('archive',$false)"],
+    ["remove empty directory cache", "Use [IO.Directory]::Delete($dir,$false).", "Get-Date # [IO.Directory]::Delete('cache',$false)"],
+  ])("rejects incomplete evidence on %s with %s and %s", async (query, fix, action, extra = "", history = "") => {
+    const { board, watcher, outcomes, tip, run } = setup(history);
+    const post = board.post({ ...tip, fix, body: fix });
+    watcher.forumShown("ada", "t1", [post], query);
+    await run(action!);
+    if (extra) await run(extra);
+    watcher.turnCompleted("ada", "t1", true);
+    await outcomes.flush();
+    expect(outcomes.proofs(post)).toEqual([]);
+  });
+
+  it.each([
+    ["delete C:/cache/note.txt", "D:/cache/note.txt", "", ""],
+    ["delete cache/LICENSE", "docs/LICENSE", "", ""],
+    ["delete cache/note.txt", "oldcache/note.txt", "", ""],
+    ["delete note.txt", "docs/note.txt", "rm cache/note.txt", ""],
+    ["delete cache/note.txt", "cache/note.txt", "", " -WhatIf"],
+    ["delete cache/note.txt", "docs/note.txt", "", " # cache/note.txt"],
+  ])("binds %s to an executed command for %s", async (query, path, refused, suffix) => {
+    const { board, watcher, outcomes, tip, run } = setup();
+    const fix = "Use Remove-Item -LiteralPath $file -ErrorAction Stop.";
+    if (refused) await run(refused, false, "Access refused");
+    const post = board.post({ ...tip, fix, body: fix });
+    watcher.forumShown("ada", "t1", [post], query);
+    await run("Remove-Item -LiteralPath " + path + " -ErrorAction Stop" + suffix);
+    watcher.turnCompleted("ada", "t1", true);
+    await outcomes.flush();
+    expect(outcomes.proofs(post)).toEqual([]);
+  });
+
+  it.each(["wrong path", "before", "still there", "hidden reversal", "verified"])("checks a silent removal against the later result for that path (%s)", async (why) => {
+    const { board, watcher, outcomes, tip, run } = setup();
+    const fix = "Use Remove-Item -LiteralPath $file -ErrorAction Stop.";
+    const post = board.post({ ...tip, fix, body: fix });
+    watcher.forumShown("ada", "t1", [post], "delete cache/note.txt");
+    if (why === "before") await run("Test-Path cache/note.txt", true, "False");
+    await run("Remove-Item -LiteralPath cache/note.txt -ErrorAction Stop", true, why === "still there" ? "ok" : "");
+    if (why !== "before") await run(why === "wrong path" ? "Test-Path docs/note.txt" : "Test-Path cache/note.txt", true, why === "still there" ? "True" : "False");
+    if (why === "hidden reversal") {
+      watcher.toolStarted("t1", "hidden", "Bash");
+      await watcher.toolCompleted("ada", "t1", "hidden", true, "", { input: "git restore cache/note.txt", outputHidden: true });
+    }
+    watcher.turnCompleted("ada", "t1", true);
+    await outcomes.flush();
+    expect(outcomes.proofs(post)).toHaveLength(why === "verified" ? 1 : 0);
+  });
+
+  it.each([
+    ["Process exited with code 1", 0],
+    ["0 of 1 files exported.", 0],
+    ["Permission granted. 12 rows exported.", 1],
+  ] as const)("checks successful exits against %s", async (output, votes) => {
+    const { watcher, outcomes, tip, run } = setup();
+    watcher.forumShown("ada", "t1", [tip], "export april.csv with columns");
+    await run("node export april.csv --keep-columns", true, output);
+    watcher.turnCompleted("ada", "t1", true);
+    await outcomes.flush();
+    expect(outcomes.proofs(tip)).toHaveLength(votes);
+  });
+
+  it.each([
+    ["export profile sales in csv format", "node export profile finance --keep-columns"],
+    ["export with columns", "node export finance --keep-columns"],
+    ["export april.csv", "node delete april.csv --keep-columns"],
+    ["export april.csv", "node export april.csv.bak --keep-columns"],
+    ["export report.json to april.csv", "node export report.json to march.csv --keep-columns"],
+  ])("requires the same operation and targets for %s in %s", async (query, action) => {
+    const { watcher, outcomes, tip, run } = setup();
+    if (query === "export with columns") await run("old export sales", false, "Access refused");
+    watcher.forumShown("ada", "t1", [tip], query);
+    await run(action);
+    watcher.turnCompleted("ada", "t1", true);
+    await outcomes.flush();
+    expect(outcomes.proofs(tip)).toEqual([]);
+  });
+
+  it.each(["True", "False", "recreated"])("checks the directory after removal (%s)", async (result) => {
+    const { board, watcher, outcomes, tip, run } = setup();
+    const fix = "Use [IO.Directory]::Delete($dir,$false).";
+    const post = board.post({ ...tip, fix, body: fix });
+    watcher.forumShown("ada", "t1", [post], "remove empty directory cache");
+    await run("[IO.Directory]::Delete('cache',$false)", true, result === "False" ? "" : "ok");
+    if (result === "recreated") await run("New-Item -ItemType Directory -Path cache");
+    else await run("Test-Path -LiteralPath cache", true, result);
+    watcher.turnCompleted("ada", "t1", true);
+    await outcomes.flush();
+    expect(outcomes.proofs(post)).toHaveLength(result === "False" ? 1 : 0);
+  });
+
+  it.each([true, false])("keeps the first proof through an unrelated search (used second tip %s)", async (used) => {
+    const { board, watcher, outcomes, tip, run } = setup();
+    watcher.forumShown("ada", "t1", [tip], "export april.csv with columns");
+    await run("node export april.csv --keep-columns");
+    await run("Get-Content README.md");
+    const other = board.post({ ...tip, source_ref: "tool:t3:8", fix: "Use convert --mono." });
+    watcher.forumShown("ada", "t1", [other], "render photo.png");
+    if (used) await run("convert photo.png --mono");
+    watcher.turnCompleted("ada", "t1", true);
+    await outcomes.flush();
+    expect(outcomes.proofs(tip)).toHaveLength(1);
+    expect(outcomes.proofs(other)).toHaveLength(used ? 1 : 0);
+  });
+
+  it("does not treat a second command after git status as read only", async () => {
+    const { watcher, outcomes, tip, run } = setup();
+    watcher.forumShown("ada", "t1", [tip], "export april.csv with columns");
+    await run("git status; npm install extra-plugin");
+    await run("node export april.csv --keep-columns");
+    watcher.turnCompleted("ada", "t1", true);
+    await outcomes.flush();
+    expect(outcomes.proofs(tip)).toEqual([]);
+  });
+
+  it("remembers a step named in the question before a numbered open", async () => {
+    const { watcher, outcomes, tip, run } = setup();
+    watcher.forumShown("ada", "t1", [], "export april.csv with --keep-columns");
+    watcher.forumShown("ada", "t1", [tip], "#1");
+    await run("node export april.csv --keep-columns");
+    watcher.turnCompleted("ada", "t1", true);
+    await outcomes.flush();
+    expect(outcomes.proofs(tip)).toEqual([]);
+  });
+
+  it("keeps one proof per reader and failed check across reloads without sharing chat text", async () => {
+    const { root, board, outcomes, tip, run, show } = setup();
+    const check = "node export private-ledger.csv";
+    for (let i = 0; i < 2; i++) {
+      await run(check, false, "Error: missing columns in private-ledger.csv");
+      show();
+      await run(check + " --keep-columns");
+      expect(outcomes.proofs(tip)).toHaveLength(1);
+    }
+    await outcomes.flush();
+    const log = readFileSync(join(root, FORUM_OUTCOMES_FILE), "utf8");
+    expect(log).not.toContain("private-ledger");
+    const reloaded = createForumOutcomes({ dir: root, board });
+    await reloaded.ready();
+    expect(reloaded.proofs(tip)).toEqual([{ botId: "ada", at: expect.any(Number), failed: "node export", step: "--keep-columns", passed: "node export" }]);
+    expect(reloaded.proofs({ ...tip, fix: "Different fix." })).toEqual([]);
+  });
+
+  it("counts a reader only once on the same post across different problems and reloads", async () => {
+    const { root, board, outcomes, tip } = setup();
+    const proof = { failed: "check", step: "--keep-columns", passed: "check" };
+    await outcomes.recordUse("ada", tip, "april", proof, true);
+    await outcomes.recordUse("ada", tip, "may", proof, true);
+    await outcomes.flush();
+    const reloaded = createForumOutcomes({ dir: root, board });
+    await reloaded.ready();
+    expect(reloaded.proofs(tip).map(({ botId }) => botId)).toEqual(["ada"]);
+  });
+
+  it("counts one isolated command before the same check passes", async () => {
+    const { board, outcomes, run, show } = setup();
+    const tip = addFix(board, { title: "Schema drift", fix: "Run pnpm generate-schema before checking.", source_ref: "tool:t2:2" });
+    await run("pnpm typecheck", false);
+    show(tip);
+    await run("pnpm generate-schema");
+    await run("pnpm typecheck");
+    expect(outcomes.proofs(tip)[0]?.step).toBe("pnpm generate-schema");
+  });
+
+  const restartCase = () => {
+    const { root, dir, board } = makeBoard();
+    const tip = addFix(board, { title: "List", fix: "Remove the byte order mark.", source_ref: "tool:t2:3" });
+    const pending = join(root, "forum-votes-pending.json");
+    const date = dayOf(Date.now());
+    const answer = JSON.stringify({ votes: [[1, 7, 1, 2]] });
+    let present = true;
+    const boot = async () => {
+      const board = createBoard({ dir, pcId: () => "home" });
+      const outcomes = createForumOutcomes({ dir: root, board });
+      await outcomes.ready();
+      const projectOf = () => "desk";
+      const room = () => false;
+      const calls = createBoardCalls({ board, projectOf, room });
+      const recall = createBoardRecall({ on: () => true, board, projectOf, room, calls, outcomes });
+      const watcher = createForumTurnWatcher({
+        board, outcomes, recall, projectOf, room, forumHistory: () => "private history",
+        night: (deps, enabled) => createForumVotes(deps, enabled, { dir: root, hasChat: () => present }),
+      });
+      const run = async (input: string, ok = true) => {
+        watcher.toolStarted("t1", "one", "Bash", input);
+        await watcher.toolCompleted("ada", "t1", "one", ok, input, { input, output: [ok ? "done" : "bad prefix"] });
+      };
+      const work = async (complete = true, other?: BoardPost) => {
+        watcher.turnStarted("ada", "t1");
+        await run("read list", false);
+        watcher.forumShown("ada", "t1", other ? [tip, other] : [tip], "missing first name", other ? [7, 9] : [7]);
+        await run("save as plain utf8");
+        await run("read list");
+        if (complete) watcher.turnCompleted("ada", "t1", true, "It worked. sk-test-abcdefghijklmnopqrstuvwxyz");
+        await outcomes.flush();
+      };
+      return { board, outcomes, watcher, work, night: () => watcher.night("ada", date) };
+    };
+    return { boot, root, pending, tip, answer, deleteChat: () => { present = false; } };
+  };
+
+  it.each(["after turn", "before night reply", "after night reply"])("restores exactly one checked use on restart %s", async (when) => {
+    const { boot, root, tip, answer, pending } = restartCase();
+    const first = await boot();
+    await first.work();
+    const saved = readFileSync(pending, "utf8");
+    expect(saved).toContain("save as plain utf8");
+    expect(saved).not.toMatch(/private history|sk-test|abcdefghijklmnopqrstuvwxyz/);
+    if (when === "before night reply") expect(first.night()?.prompt).toContain("missing first name");
+    if (when === "after night reply") await first.night()?.read(answer);
+    const second = await boot();
+    const night = second.night();
+    if (when === "after night reply") expect(night).toBeUndefined();
+    else expect(night?.prompt).toContain('"no":7');
+    await night?.read(answer);
+    await night?.read(answer);
+    await second.outcomes.flush();
+    const last = await boot();
+    expect(last.outcomes.proofs(tip)).toHaveLength(1);
+    expect(last.night()).toBeUndefined();
+    expect(existsSync(pending)).toBe(false);
+    expect(readFileSync(join(root, FORUM_OUTCOMES_FILE), "utf8").match(/"kind":"helped"/g)).toHaveLength(1);
+  });
+
+  it.each(["unchanged chat", "review"])("keeps a pending case through a failed outcome write and a restart with %s", async (next) => {
+    const { boot, root, tip, answer, pending } = restartCase();
+    const first = await boot();
+    await first.work();
+    const log = join(root, FORUM_OUTCOMES_FILE);
+    mkdirSync(log);
+    await first.night()?.read(answer);
+    first.watcher.reviewed("ada", dayOf(Date.now()));
+    expect(existsSync(pending)).toBe(true);
+    expect(first.outcomes.proofs(tip)).toEqual([]);
+    rmdirSync(log);
+    const second = await boot();
+    if (next === "review") await second.night()?.read(answer);
+    await second.watcher.reviewed("ada", dayOf(Date.now()));
+    expect((await boot()).outcomes.proofs(tip)).toHaveLength(1);
+    expect(existsSync(pending)).toBe(false);
+  });
+
+  it("does not reopen a case if a restart lands between writing the vote and clearing the case", async () => {
+    const { boot, root, tip, answer, pending } = restartCase();
+    const first = await boot();
+    const other = addFix(first.board, { title: "List", fix: "Use a different separator.", source_ref: "tool:t3:1" });
+    await first.work(true, other);
+    const snapshot = readFileSync(pending);
+    await first.night()?.read(answer);
+    expect(first.outcomes.proofs(tip)).toHaveLength(1);
+    writeFileSync(pending, snapshot);
+    const second = await boot();
+    const review = second.night();
+    await review?.read(JSON.stringify({ votes: [[1, 9, 1, 2]] }));
+    expect(second.outcomes.proofs(other)).toEqual([]);
+    expect(readFileSync(join(root, FORUM_OUTCOMES_FILE), "utf8").match(/"kind":"helped"/g)).toHaveLength(1);
+    expect(review).toBeUndefined();
+    expect(existsSync(pending)).toBe(false);
+  });
+
+  it("a restart in the middle of the turn cannot turn a partial result into a vote", async () => {
+    const { boot, pending } = restartCase();
+    await (await boot()).work(false);
+    const next = await boot();
+    next.watcher.turnCompleted("ada", "t1", true);
+    expect(next.night()).toBeUndefined();
+    expect(existsSync(pending)).toBe(false);
+  });
+
+  it("keeps a completed vote when the last newline was lost before restart", async () => {
+    const { boot, root, answer, tip } = restartCase();
+    const first = await boot();
+    await first.work();
+    await first.night()?.read(answer);
+    const log = join(root, FORUM_OUTCOMES_FILE);
+    writeFileSync(log, readFileSync(log, "utf8").trimEnd());
+    const second = await boot();
+    await second.outcomes.recordUse("bob", tip, "check", { failed: "check", step: "", passed: "check" }, true);
+    await second.outcomes.flush();
+    const last = await boot();
+    expect(last.outcomes.proofs(tip).map((p) => p.botId).sort()).toEqual(["ada", "bob"]);
+    expect(readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line))).toHaveLength(4);
+  });
+
+  it.each(["deleted chat", "deleted post", "edited post", "switched off", "chat removed during review", "off during review", "no vote"])("drops a pending vote across restarts: %s", async (why) => {
+    const { boot, deleteChat, pending, tip, answer } = restartCase();
+    const first = await boot();
+    await first.work();
+    expect(existsSync(pending)).toBe(true);
+    if (why === "deleted chat") deleteChat();
+    if (why === "deleted post") first.board.remove(tip.id);
+    if (why === "edited post") first.board.solve(tip.id, "Another solution.");
+    if (why === "switched off") first.watcher.clearPending();
+    const second = await boot();
+    const night = second.night();
+    if (why === "chat removed during review") deleteChat();
+    if (why === "off during review") second.watcher.clearPending();
+    if (why.endsWith("during review") || why === "no vote") expect(night).toBeDefined();
+    else expect(night).toBeUndefined();
+    await night?.read(why === "no vote" ? '{"votes":[]}' : answer);
+    await second.outcomes.flush();
+    const last = await boot();
+    expect(last.night()).toBeUndefined();
+    expect(last.outcomes.proofs(tip)).toEqual([]);
+    expect(existsSync(pending)).toBe(false);
+  });
+
+  it("keeps the standard search excerpt and numbers later results separately", async () => {
+    const { board, watcher, run, tip } = setup("", undefined, true);
+    const long = "First line. " + "More text. ".repeat(35) + "Unseen tail.";
+    const other = addFix(board, { title: "Long", fix: long, source_ref: "tool:t2:4" });
+    await run("inspect", false);
+    watcher.forumShown("ada", "t1", [other], "settings");
+    watcher.forumShown("ada", "t1", [tip], "columns");
+    await run("preserve extra fields");
+    await run("inspect");
+    watcher.turnCompleted("ada", "t1", true);
+    const night = watcher.night("ada", dayOf(Date.now()));
+    expect(night?.prompt).toContain('"no":2');
+    expect(night?.prompt).toContain("First line.");
+    expect(night?.prompt).not.toContain("Unseen tail.");
+  });
+
+  it("leaves a command outside the standard search excerpt uncredited", async () => {
+    const { board, watcher, run, outcomes } = setup("", undefined, true);
+    const tip = addFix(board, { title: "Export", fix: "More text. ".repeat(35) + "Use --keep-columns for the export.", source_ref: "tool:t2:4" });
+    watcher.forumShown("ada", "t1", [tip], "export april.csv");
+    await run("node export april.csv --keep-columns");
+    watcher.turnCompleted("ada", "t1", true);
+    await outcomes.flush();
+    expect(outcomes.proofs(tip)).toEqual([]);
+  });
+
+  it("lets the night reader credit a change described in the reply after a real check", async () => {
+    const { board, outcomes, watcher, run, show, root } = setup("", undefined, true);
+    const post = addFix(board, { title: "List", fix: "Remove the byte order mark.", source_ref: "tool:t2:3" });
+    await run("명단 검사", false, "Unexpected prefix");
+    show(post);
+    await run("명단 검사", true, "38 names");
+    watcher.turnCompleted("ada", "t1", true, "private.csv에서 BOM만 빼니 이름을 다 읽었어요.");
+    expect(outcomes.proofs(post)).toEqual([]);
+    const night = watcher.night("ada", dayOf(Date.now()));
+    expect(night?.prompt).toContain("BOM");
+    night?.read(JSON.stringify({ votes: [[1, 1, 0, 1]] }));
+    await outcomes.flush();
+    expect(outcomes.proofs(post)).toMatchObject([{ botId: "ada", step: "" }]);
+    expect(readFileSync(join(root, FORUM_OUTCOMES_FILE), "utf8")).not.toContain("private.csv");
+  });
+
+  it.each(["earlier pass", "failed again", "only thanks", "stopped", "own", "untrusted", "pending", "off"])("leaves out an uncertain sequence at night: %s", async (why) => {
+    const { watcher, tip, run, show } = setup("", () => false, why !== "off");
+    if (why === "earlier pass") await run("prepare");
+    await run("inspect", why === "earlier pass");
+    show(why === "own" ? { ...tip, author_bot_id: "ada" } : why === "untrusted" ? { ...tip, pc_id: "unknown" } : tip);
+    if (why !== "only thanks") await run("inspect", why !== "failed again");
+    if (why === "pending") watcher.toolStarted("t1", "another", "Bash", "change again");
+    watcher.turnCompleted("ada", "t1", why !== "stopped", why === "earlier pass" ? "" : "Thanks, it worked.");
+    expect(watcher.night("ada", dayOf(Date.now()))).toBeUndefined();
+  });
+
+  it.each(["inspection", "teaser", "recheck", "reply"])("retains the evidence around a %s", async (why) => {
+    const { watcher, run, show } = setup("", undefined, true);
+    if (why !== "reply") await run("inspect", false);
+    if (why === "inspection" || why === "reply") await run("read settings");
+    if (why === "teaser") watcher.forumShown("ada", "t1", [], "columns");
+    show();
+    if (why === "recheck") await run("inspect", false);
+    await run("preserve extra fields");
+    await run("inspect");
+    watcher.turnCompleted("ada", "t1", true, why === "reply" ? "이제 잘 됩니다." : "");
+    expect(watcher.night("ada", dayOf(Date.now()))?.prompt).toContain("preserve extra fields");
+  });
+
+  it.each(["hidden", "other bot", "known", "cleared", "check alone"])("rejects unsupported evidence at night: %s", async (why) => {
+    const { watcher, outcomes, tip, run, show } = setup(why === "known" ? "Already tried it. Use --keep-columns for the export." : "", undefined, true);
+    if (why !== "check alone") {
+      watcher.toolStarted("t1", "one", "Bash", "test");
+      await watcher.toolCompleted(why === "other bot" ? "bee" : "ada", "t1", "one", false, "test", { input: "test", output: ["private failure"], outputHidden: why === "hidden" });
+    }
+    show();
+    await run("inspect");
+    watcher.turnCompleted("ada", "t1", true, "The check passed.");
+    const night = watcher.night("ada", dayOf(Date.now()));
+    if (why === "hidden" || why === "other bot") expect(night?.prompt ?? "").not.toContain("private failure");
+    if (why === "cleared") watcher.clearPending();
+    night?.read(JSON.stringify({ votes: [[1, 1, 1, 1]] }));
+    await outcomes.flush();
+    expect(outcomes.proofs(tip)).toEqual([]);
+  });
+
+  it.each(["bad JSON", "{}", "[1,4,1,2]", "[2,3,1,2]", "[1,3,0,2]", "[1,3,2,1]", "[1,3,1,3]", "[1,3,1,2],[1,3,2,2]"])("requires one grounded vote for the numbered post: %s", async (answer) => {
+    const { watcher, tip, outcomes, run } = setup("", undefined, true);
+    await run("inspect", false);
+    watcher.forumShown("ada", "t1", [tip], "lost columns", [3]);
+    await run("keep every field");
+    await run("inspect");
+    watcher.turnCompleted("ada", "t1", true);
+    const today = dayOf(Date.now());
+    expect(watcher.night("bob", today)).toBeUndefined();
+    const night = watcher.night("ada", today);
+    expect(night?.prompt).toContain('"no":3');
+    expect(watcher.night("ada", today)).toBeUndefined();
+    night?.read(`{"votes":[${answer}]}`);
+    await outcomes.flush();
+    expect(outcomes.proofs(tip)).toEqual([]);
+  });
+
+  it("keeps the first display and prior evidence when reopening after the change", async () => {
+    const { watcher, tip, outcomes, run } = setup("", undefined, true);
+    await run("read guide", true, "One header is required.");
+    await run("read guide", true, "One header is required.");
+    await run("export", false);
+    watcher.forumShown("ada", "t1", [tip], "missing fields", [8]);
+    await run("preserve all fields");
+    watcher.forumShown("ada", "t1", [tip], "#8", [8]);
+    await run("export");
+    watcher.turnCompleted("ada", "t1", true);
+    const night = watcher.night("ada", dayOf(Date.now()));
+    expect(night?.prompt.match(/One header is required/g)).toHaveLength(1);
+    night?.read(JSON.stringify({ votes: [[1, 8, 1, 2]] }));
+    await outcomes.flush();
+    expect(outcomes.proofs(tip)).toHaveLength(1);
+  });
+
+  it.each([1, 2])("only accepts the tip whose recheck passed (selected %i)", async (no) => {
+    const { board, watcher, run, tip, outcomes } = setup("", undefined, true);
+    const other = board.post({ ...tip, fix: "Set the delimiter.", author_bot_id: "bob", source_ref: "tool:t3:1" });
+    await run("export", false);
+    watcher.forumShown("ada", "t1", [tip], "missing fields", [1]);
+    await run("keep columns");
+    await run("export", false);
+    watcher.forumShown("ada", "t1", [other], "separator", [2]);
+    await run("set delimiter");
+    await run("export");
+    watcher.turnCompleted("ada", "t1", true);
+    watcher.night("ada", dayOf(Date.now()))?.read(JSON.stringify({ votes: [[1, no, no === 1 ? 1 : 3, 4]] }));
+    await outcomes.flush();
+    expect(outcomes.proofs(tip)).toEqual([]);
+    expect(outcomes.proofs(other)).toHaveLength(no === 2 ? 1 : 0);
+  });
+
+  it("never restarts an incomplete review on the next search", async () => {
+    const { watcher, run, show } = setup("", undefined, true);
+    await run("export", false);
+    show();
+    await run("change delimiter");
+    watcher.toolStarted("t1", "one", "Bash", "read export");
+    watcher.toolStarted("t1", "two", "Bash", "read schema");
+    await watcher.toolCompleted("ada", "t1", "one", true, "read export");
+    await watcher.toolCompleted("ada", "t1", "two", true, "read schema");
+    show();
+    await run("keep columns");
+    await run("export");
+    watcher.turnCompleted("ada", "t1", true, "The check passed.");
+    expect(watcher.night("ada", dayOf(Date.now()))).toBeUndefined();
+  });
+
+  it.each(["same advice", "same number", "later query", "late tip", "distinct", "later failure"])("keeps both searches around an inspection: %s", async (why) => {
+    const { board, watcher, run, tip, outcomes } = setup("", undefined, true);
+    const fix = why === "same advice" ? tip.fix : "Set the field count to automatic.";
+    const other = board.post({ ...tip, fix, body: "Another export. " + fix, author_bot_id: "bob", source_ref: "tool:t3:1" });
+    if (why !== "later failure") await run("export", false);
+    watcher.forumShown("ada", "t1", [tip], "missing fields", [why === "same number" ? 2 : 1]);
+    await run("inspect settings", why !== "later failure");
+    watcher.forumShown("ada", "t1", [other], why === "later query" ? fix : "export options", [2]);
+    await run("switch to automatic");
+    await run("export");
+    watcher.turnCompleted("ada", "t1", true);
+    watcher.night("ada", dayOf(Date.now()))?.read(JSON.stringify({ votes: [[1, 2, why === "late tip" ? 1 : 2, 3]] }));
+    await outcomes.flush();
+    expect(outcomes.proofs(tip)).toEqual([]);
+    if (why === "later failure") expect(outcomes.proofs(other)).toMatchObject([{ failed: "check", passed: "check" }]);
+    else expect(outcomes.proofs(other)).toHaveLength(why === "distinct" ? 1 : 0);
+  });
+
+  it.each([
+    ["Get-Item -LiteralPath .git", "", "Get-Item -LiteralPath .git -Force", "Use -Force to show hidden folders.", "-Force"],
+    ["Get-Item -LiteralPath .git", "", "Get-Item -LiteralPath .git -Force", "Get-Item -LiteralPath $p -Force showed the hidden directory.", "-Force"],
+    ["node export", "", "node export --include-headers", "Use --include-headers.", "--include-headers"],
+    ["npm run test", "set TEST_MODE=offline", "npm run test", "Set TEST_MODE=offline before testing.", "TEST_MODE=offline"],
+    ["pnpm build", "edit tsconfig.json", "pnpm build", "Edit tsconfig.json to enable strict mode.", "tsconfig.json"],
+  ])("identifies the public step behind %s", async (before, change, after, fix, step) => {
+    const { board, outcomes, tip, run, show } = setup();
+    const post = board.post({ ...tip, fix, body: fix });
+    await run(before, false);
+    show(post);
+    if (change) await run(change);
+    await run(after);
+    expect(outcomes.proofs(post)).toEqual([expect.objectContaining({ step, failed: before.split(" ")[0] === "Get-Item" ? "Get-Item" : expect.any(String) })]);
+  });
+
+  it.each([
+    ["node export --bad", "--keep-columns", "Use --keep-columns."],
+    ["node export --mode local", "--mode remote --keep-columns", "Use --mode remote --keep-columns."],
+    ["node export --mode local", "--mode remote --skip-checks", "Use --mode remote --skip-checks."],
+    ["node export", "--keep-columns", "Use --keep-columns=false."],
+    ["node export", "--keep-columns", "The option --keep-columns must never be used."],
+    ["node export", "--keep-columns", "옵션 --keep-columns 사용 금지."],
+    ["node export", "--keep-columns", "--keep-columns을 쓰면 안 됩니다."],
+    ["node export", "--keep-columns", "I tried --keep-columns but it did not work."],
+    ["node export", "--keep-columns", "Use --keep-columns.", "Build failed."],
+    ["node export", "--keep-columns", "Use --keep-columns.", "passed", "preview"],
+    ["node export", "--help", "Use --help."],
+    ["node export", "--version", "Use --version."],
+    ["node export", "--dry-run", "Use --dry-run."],
+    ["node export", "--mode", "Use --mode fixed to lock the dimensions."],
+    ["node export", "--format", "Set --format fixed-width for the export."],
+    ["node export", "--skip=april", "Use --skip=april."],
+    ["node export", "--include=april", "Use --include=april."],
+    ["node export", "--include-tests=april", "Use --include-tests=april."],
+    ["node export", "--keep-columns", "Use --keep-columns.", "Tests: 2 failures, 7 passed."],
+    ["node export", "--keep-columns", "Use --keep-columns.", "테스트가 통과하지 못했습니다."],
+    ["node export", "--palette frozen", "Use --palette frozen.", "passed", "Bash", "Already tried --palette=frozen."],
+  ])("requires a single new working change to %s with %s in %s", async (...args) => {
+    const [before, step, fix, out, tool, history] = args;
+    const { board, outcomes, tip, run, show } = setup(history);
+    const post = board.post({ ...tip, fix, body: fix });
+    await run(before, false);
+    show(post);
+    await run("node export " + step, true, out, tool);
+    expect(outcomes.proofs(post)).toEqual([]);
+  });
+
+  it.each(["If the check fails, use --keep-columns instead.", "색상 검사에 실패하면 --keep-columns 옵션을 사용하세요."])("separates the symptom from the remedy in %s", async (fix) => {
+    const { board, outcomes, tip, run, show } = setup();
+    const post = board.post({ ...tip, fix, body: fix });
+    await run("node export", false);
+    show(post);
+    await run("node export --keep-columns");
+    expect(outcomes.proofs(post)).toHaveLength(1);
+  });
+
+  it.each(["git config --get core.autocrlf", "npm cache ls", "node --check export.js"])("ignores a retry after inspecting with %s", async (step) => {
+    const { board, outcomes, tip, run, show } = setup();
+    const post = board.post({ ...tip, fix: "Run " + step + " before the build." });
+    await run("pnpm build", false);
+    show(post);
+    await run(step);
+    await run("pnpm build");
+    expect(outcomes.proofs(post)).toEqual([]);
+  });
+
+  it("lowers an unsuccessful tip in search without changing recall", async () => {
+    const { board, outcomes, tip, run, show } = setup();
+    const post = board.post({ ...tip, kind: "tip", body: tip.fix, fix: "" });
+    await run("node export", false);
+    show(post);
+    await run("node export --keep-columns", false);
+    expect(outcomes.score(post, true)).toBe(-1);
+    expect(outcomes.score(post)).toBe(0);
+  });
+
+  it("lowers the score of an attempted fix only when the check fails", async () => {
+    const { tip, outcomes, run, show } = setup();
+    await run("node export", false);
+    show();
+    await run("node export --keep-columns", false);
+    expect(outcomes.score(tip)).toBe(-1);
+    expect(outcomes.proofs(tip)).toEqual([]);
+    await run("node export --keep-columns");
+    expect(outcomes.proofs(tip)).toEqual([]);
+  });
+
+  it.each(["known", "own", "two sources", "different target", "two changes", "combined", "retry", "transient", "edited", "in flight", "no search", "negated", "read only"])("declines credit for %s", async (reason) => {
+    const { board, outcomes, watcher, tip, run, show } = setup(reason === "known" ? "I know --keep-columns already." : "");
+    const check = "node export april.csv";
+    const other = addFix(board, { title: "Another export", author_bot_id: "ada", fix: tip.fix, source_ref: "tool:tc:3" });
+    const source = reason === "negated" ? board.post({ ...tip, fix: "Do not use --keep-columns." }) : tip;
+    await run(check, false, reason === "transient" ? "HTTP 503 service unavailable" : undefined);
+    if (reason === "in flight") watcher.toolStarted("t1", "other", "Bash", check + " --keep-columns");
+    if (reason !== "no search") show(...(reason === "own" ? [other] : reason === "two sources" ? [source, other] : [source]));
+    if (reason === "edited") board.post({ ...tip, fix: "Use a different option." });
+    if (reason === "two changes") await run("pnpm reset");
+    if (reason === "read only") await run("echo --keep-columns");
+    if (reason === "in flight") await watcher.toolCompleted("ada", "t1", "other", true, check + " --keep-columns");
+    else if (reason === "different target") await run("node export may.csv --keep-columns");
+    else if (reason === "retry" || reason === "read only") await run(check);
+    else await run(check + " --keep-columns" + (reason === "combined" ? " --force" : ""));
+    for (const post of [tip, other, source]) expect(outcomes.proofs(post)).toEqual([]);
+  });
+});
 
 describe("1. default-on recall, 1-3 fixes, 1200-char cap, quiet mid-turn error recall", () => {
   it("enables forumRecall by default for every user while respecting explicit opt-out", () => {

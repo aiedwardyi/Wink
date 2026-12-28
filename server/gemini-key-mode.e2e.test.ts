@@ -311,7 +311,7 @@ describe("Gemini key-mode free-tier quota handling", () => {
     expect(rows.filter((m) => m.role === "user")).toHaveLength(1);
     expect(rows.find((m) => m.tool?.ok === false)?.tool?.usageWait?.account).toBe("fixture@example.test");
     expect(existsSync(s.codexTurns)).toBe(true);
-    expect(readFileSync(s.codexTurns, "utf8")).toContain("continue on codex please");
+    expect(readFileSync(s.codexTurns, "utf8").split("continue on codex please")).toHaveLength(2);
   });
 
   it("keeps a paid key that answers on Neon on Neon with no moved line", { timeout: 60_000 }, async () => {

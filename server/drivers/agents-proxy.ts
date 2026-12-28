@@ -55,7 +55,9 @@ import { DEFAULT_IMAGE_QUALITY, IMAGE_QUALITIES } from "../../shared/image-quali
 import { LIVE_VERIFY_V0, VERIFY_LIMITS, VERIFY_ROUTES, VERIFY_TOOL_ENV } from "../../shared/live-verify.ts";
 import { EXTENDED_REACTIONS } from "../../shared/reactions.ts";
 import { githubSchedule, githubText } from "../github-schedule.ts";
+import { FORUM_THREADS, FORUM_VOTES } from "../forum-search.ts";
 import { recordToolSchemas } from "../turn-timing.ts";
+import { checkToolList, listedTool, mayUseTool, toolList, toolRole } from "../tool-access.ts";
 import { createToolCatalog, deferOptional } from "./tool-catalog.ts";
 import { WEB_READ_TOOL, webRead } from "./web-read-tool.ts";
 
@@ -72,12 +74,15 @@ const TOOLS_ENABLED = Boolean(BOT_ID && THREAD_ID && TOKEN);
 const STARTS_BOT = new Set(["ask_bot", "delegate_bot", "create_bot", "create_channel"]);
 // What stays open when such a turn traces back to a guest, a webhook or a read-only ask.
 const LIMITED_PEER_TOOLS = new Set(["list_bots", "update_task_state", "check_delegation", "wait_delegation", "list_routines", "search_my_chats", "post_to_owner"]);
-// A room turn asked by someone the bot only answers: no saved keys, connected apps, bot asks, Board posts or Agentic Mode.
-export const READ_ONLY_TOOLS = new Set(["list_bots", "check_delegation", "wait_delegation", "react", "usage_status", "list_routines", "board_search", "no_reply_needed", "web_read", "search_my_chats", "save_lesson"]);
+// A private helper answers another chat on its own 1:1 thread, so its owner's 1:1 delegations and routines stay closed.
+const PRIVATE_HELPER = process.env.OMB_PRIVATE_HELPER === "1";
+const PRIVATE_HELPER_DENIED = new Set(["check_delegation", "wait_delegation", "list_routines"]);
 const READ_ONLY = process.env.OMB_READ_ONLY_TURN === "1";
+const role = toolRole(process.env.OMB_TOOL_ROLE, READ_ONLY);
 const LIMITED_PEER = DEPTH > 0 && (READ_ONLY || process.env.OMB_PEER_LIMITED === "1");
 const NO_BOT_STARTS = AT_DEPTH_LIMIT || LIMITED_PEER;
-const peerAllows = (name: string) => (!NO_BOT_STARTS || !STARTS_BOT.has(name)) && (!LIMITED_PEER || LIMITED_PEER_TOOLS.has(name));
+const CAN_MESSAGE_BOTS = !NO_BOT_STARTS && mayUseTool(role, "ask_bot");
+const peerAllows = (name: string) => (!NO_BOT_STARTS || !STARTS_BOT.has(name)) && (!LIMITED_PEER || LIMITED_PEER_TOOLS.has(name)) && (!PRIVATE_HELPER || !PRIVATE_HELPER_DENIED.has(name));
 // In-flight verify_site and post_to_group calls by JSON-RPC id, so notifications/cancelled can abort exactly one.
 const liveCalls = new Map<unknown, AbortController>();
 
@@ -283,11 +288,17 @@ export const BOARD_TOOLS = [
   },
   {
     name: "board_post",
-    description: `Post to the Board: stuck, fix, tip or handoff. parent_id replies (a fix solves it); helped: its fix worked for you. ${FORUM_STUCK_RULE}`,
+    description: FORUM_THREADS
+      ? `Board replies use parent_id. For fixes include 2-3 short questions other bots might ask in English and Korean. ${FORUM_STUCK_RULE}`
+      : `Post to the Board: stuck, fix, tip or handoff. parent_id replies (a fix solves it)${FORUM_VOTES ? "" : "; helped: its fix worked for you"}. ${FORUM_STUCK_RULE}`,
     inputSchema: {
       type: "object",
       additionalProperties: false,
-      properties: { kind: { type: "string", enum: ["stuck", "fix", "handoff", "tip"] }, title: { type: "string" }, body: { type: "string" }, parent_id: { type: "string" }, helped: { type: "boolean" } },
+      properties: {
+        kind: { type: "string", enum: ["stuck", "fix", "handoff", "tip"] }, title: { type: "string" }, body: { type: "string" }, parent_id: { type: "string" },
+        ...(FORUM_THREADS ? { questions: { type: "array", items: { type: "string" } } } : {}),
+        ...(FORUM_VOTES ? {} : { helped: { type: "boolean" } }),
+      },
       required: ["kind", "title", "body"],
     },
   },
@@ -309,7 +320,7 @@ const TOOLS = [
   ...BOARD_TOOLS,
   {
     name: "list_bots",
-    description: NO_BOT_STARTS
+    description: !CAN_MESSAGE_BOTS
       ? "Inspect the other bots in your Wink workspace, your own section first, with their section, model and whether they're busy."
       : "List the other bots (agents) in your Wink workspace you can message, your own section first, with their section, model and whether they're busy. Call it when you need a teammate's id or availability, not to survey the team before answering.",
     inputSchema: { type: "object", properties: {
@@ -507,6 +518,9 @@ const TOOLS = [
         question: { type: "string", description: "One short question (1-2 phone lines). Put background in chat. Repeat it exactly to close." },
         close: { type: "boolean", description: "Close a matching open question the user answered in chat. Sends no new card or alert." },
         answer: { type: "string", description: "Exact words" },
+        expect: { type: "string", description: "Mark one choice (Recommended). In up to 12 plain words, predict a result someone could prove wrong." },
+        came: { type: "string", description: "With close, quote the result from your later chat message or the user's." },
+        asExpected: { type: "boolean", description: "With came. Omit if unclear." },
         fact: { type: "boolean", description: "Missing information, not a decision, preference or sign-off: the Forum may answer first." },
         choices: {
           type: "array",
@@ -634,7 +648,7 @@ const TOOLS = [
   },
   {
     name: "pc_load",
-    description: "Owner chats only. Live CPU, memory and terminal_spawn host per PC. Check before a fan-out or heavy run.",
+    description: "Owner chats only. Check load and the hosts where you may start helpers before a fan-out or heavy run.",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -878,7 +892,7 @@ function confirmationResult(r: Json, fallback: string): { text: string } {
   };
 }
 
-async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: AbortSignal): Promise<{ text: string; isError?: boolean }> {
+async function callTool(name: string, args: Json & TaskStateToolArgs, id: unknown, signal?: AbortSignal): Promise<{ text: string; isError?: boolean }> {
   if (name === VERIFY_SITE_TOOL.name) {
     const r = await api(VERIFY_ROUTES.tool, { method: "POST", body: JSON.stringify({ entry: args.entry }), signal });
     return { text: String(r.text ?? ""), ...(r.status === "blocked" ? { isError: true } : {}) };
@@ -942,6 +956,7 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
     if (args.pause_automatic_wakes === true && r.automaticWakesPaused === true) {
       return { text: `Task record saved. Worker-report wake-ups are paused until the next user message. Reports remain saved. End this turn now with a brief reply; it is still running until you finish.${notice}` };
     }
+    if (args.next_action && args.next_action === r.nextAction) return { text: `Task record saved.${notice}` };
     return { text: `Task record saved. Next action: ${String(r.nextAction ?? "continue the current plan")}${notice}` };
   }
   if (name === "ask_bot") {
@@ -1004,10 +1019,10 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
       return { text: `Task ${taskId} sends to ${who} when your turn ends, so it cannot finish during this turn. Finish your turn and collect it in a later one.` };
     }
     if (r.status === "queued") {
-      return { text: `Task ${taskId} is still queued — ${who} hasn't picked it up yet${waitMs ? ` after ${timeout}s` : ""}. Keep working and check again later.` };
+      return { text: `Task ${taskId} is still queued for ${who}${waitMs ? ` after ${timeout}s` : ""}. Wink saves the reply.` };
     }
     if (r.status === "running") {
-      return { text: `Task ${taskId} is running with ${who}${waitMs ? ` (still going after ${timeout}s)` : ""}. Check again shortly.` };
+      return { text: `Task ${taskId} is running with ${who}${waitMs ? ` after ${timeout}s` : ""}. Wink saves the reply.` };
     }
     return { text: `Task ${taskId} ended without a reply — ${String(r.status ?? "unknown")}${r.result ? `: ${String(r.result)}` : ""}.`, isError: true };
   }
@@ -1083,7 +1098,10 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
     if (!question) return { text: "ask_user needs a question.", isError: true };
     if (!THREAD_ID) return { text: "Couldn't ask: no active thread.", isError: true };
     // the harness trims, dedupes and caps the choices
-    const body = JSON.stringify({ fromBotId: BOT_ID, fromThreadId: THREAD_ID, question, choices: args.choices, ...(args.close === true && { close: true, answer: args.answer }), fact: args.fact });
+    const body = JSON.stringify({
+      fromBotId: BOT_ID, fromThreadId: THREAD_ID, question, choices: args.choices, fact: args.fact,
+      ...(args.close === true ? { close: true, answer: args.answer, came: args.came, asExpected: args.came ? args.asExpected : undefined } : { expect: args.expect }),
+    });
     try {
       const result = await api("/api/internal/ask-user", { method: "POST", body });
       if (args.close === true) return { text: result.closed ? "Closed as answered in chat." : result.settled === "answered" ? "Already closed; the user answered it." : result.settled === "dismissed" ? "Already closed; the user dismissed it." : result.settled ? "Already closed." : "No matching open question." };
@@ -1202,7 +1220,7 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
     if (typeof args.routine_id === "string") {
       const routine = routines.find((row) => jsonRecord(row) && row.id === args.routine_id);
       return routine
-        ? { text: `Routine ${args.routine_id} (${clock}):\n${JSON.stringify(routine, null, 2)}` }
+        ? { text: `Routine ${args.routine_id} (${clock}):\n${JSON.stringify(routine)}` }
         : { text: `This bot has no routine ${args.routine_id}. Call list_routines without routine_id for the ids.`, isError: true };
     }
     return {
@@ -1263,7 +1281,8 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
       return { text: `Wake ${args.cancel.trim()} is cancelled.` };
     }
     if (typeof args.at !== "string" || typeof args.note !== "string") return { text: "wake_me needs at and note, or cancel with a wake id.", isError: true };
-    const r = await api("/api/internal/wake", { method: "POST", body: JSON.stringify({ fromBotId: BOT_ID, fromThreadId: THREAD_ID, at: args.at, note: args.note }) });
+    const requestId = JSON.stringify(id);
+    const r = await api("/api/internal/wake", { method: "POST", body: JSON.stringify({ fromBotId: BOT_ID, fromThreadId: THREAD_ID, at: args.at, note: args.note, requestId }) });
     return { text: `Wake ${String(r.id)} is set for ${String(r.local)}. You will get a [Wake] turn in this chat then.` };
   }
   if (name === "set_keep_going") {
@@ -1323,9 +1342,10 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
   return { text: `Unknown tool: ${name}`, isError: true };
 }
 
-const eligibleTools = TOOLS_ENABLED ? TOOLS.filter((tool) => peerAllows(tool.name) && (!READ_ONLY || READ_ONLY_TOOLS.has(tool.name))) : [];
+checkToolList(TOOLS);
+const eligibleTools = TOOLS_ENABLED ? TOOLS.filter((tool) => peerAllows(tool.name) && listedTool(role, tool.name, READ_ONLY)) : [];
 const catalog = process.env.OMB_WINK_TOOL_CATALOG === "1" ? createToolCatalog(eligibleTools) : undefined;
-const listedTools = catalog?.tools ?? (process.env.OMB_WINK_TOOL_DEFER === "1" ? deferOptional(eligibleTools) : eligibleTools);
+const listedTools = catalog ? toolList(catalog.tools, role) : (process.env.OMB_WINK_TOOL_DEFER === "1" ? deferOptional(eligibleTools) : eligibleTools);
 
 export async function handle(msg: Json) {
   const id = msg.id;
@@ -1371,12 +1391,12 @@ export async function handle(msg: Json) {
       }
       if (!TOOLS_ENABLED || !TOOLS.some((t) => t.name === name)) return rpcErr(id, -32602, `Unknown tool: ${name}`);
       if (!peerAllows(name)) return textResult(id, `${name} is unavailable in peer turns.`, true);
-      if (READ_ONLY && !READ_ONLY_TOOLS.has(name)) return textResult(id, readOnlyRefusal(name), true);
+      if (!listedTool(role, name, READ_ONLY)) return textResult(id, READ_ONLY ? readOnlyRefusal(name) : `Unknown tool: ${name}`, true);
       const live = name === VERIFY_SITE_TOOL.name || name === "post_to_group" ? new AbortController() : null;
       if (live) liveCalls.set(id, live);
       const deadline = live && name === VERIFY_SITE_TOOL.name ? setTimeout(() => live.abort("deadline"), VERIFY_LIMITS.toolMs) : undefined;
       try {
-        const { text, isError } = await callTool(name, args, live?.signal);
+        const { text, isError } = await callTool(name, args, id, live?.signal);
         if (gateway) ok(id, { content: [{ type: "text", text }], isError: isError ?? false, _meta: { winkTool: name } });
         else textResult(id, text, isError);
       } catch (e) {

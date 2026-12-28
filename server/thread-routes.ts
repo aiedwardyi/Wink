@@ -6,18 +6,18 @@ import { join } from "node:path";
 import { readAttachment } from "./attachments.ts";
 import { EVENTS_DIR, NATIVE_DIR, type AppConfig } from "./config.ts";
 import { cardQuestion, paneNoteText } from "./context-compaction.ts";
-import type { ProviderInstance, RequestOutcome } from "./contracts.ts";
+import type { ProviderInstance } from "./contracts.ts";
 import { json, readBody } from "./http-helpers.ts";
 import { coldLoad, coldMediaPath, coldMessagePage, coldPageBefore, coldRoomPage, findInChat, findInChats, hitKey } from "./cold-thread.ts";
 import { createMediaIndex } from "./media-index.ts";
 import { searchHaystack, searchSnippet, type SearchHit } from "./message-db.ts";
-import { resolvePeerComms, type ApprovalBus } from "./peer-approval.ts";
+import { resolvePeerComms, sendAnswer, type AnswerRequest, type ApprovalBus } from "./peer-approval.ts";
 import { serveRoomFile } from "./rooms/files.ts";
 import { screenRow } from "./rooms/mirror.ts";
-import type { BotRecord, Message, Store } from "./store.ts";
+import { usesRoomOrder, type BotRecord, type Message, type Store } from "./store.ts";
 import { readThreadEvents } from "./thread-events.ts";
 import type { createThreadSyncV2Gate } from "./thread-sync-v2-gate.ts";
-import { turnIndex } from "./turn-index.ts";
+import { turnIndex, turnIndexInPieces } from "./turn-index.ts";
 
 // PC-local; never a profile-sync.json field, which builds through 1.0.205 read strictly.
 const OPEN_THREAD_FILE = "open-thread.json";
@@ -33,9 +33,9 @@ type ThreadRouteDeps = {
   pageSize: (raw: string | null) => number | null | undefined;
   clientMessage: (message: Message) => Message;
   slimChatRow: (threadId: string) => (message: Message) => Message | Record<string, unknown>;
-  messagePage: (threadId: string, limit: number | undefined, before?: string | null, from?: string | null) => { messages: unknown[]; lines?: unknown[]; hasMore?: boolean };
+  messagePage: (threadId: string, limit: number, before?: string | null, from?: string | null) => { messages: unknown[]; lines?: unknown[]; hasMore?: boolean };
   messageWindow: (threadId: string, messageId: string, limit: number) => { messages: unknown[]; hasMore: boolean } | null;
-  answerRequest: (threadId: string, instanceId: string, requestId: string, behavior: "allow" | "deny" | "answer", message?: string, decidedFor?: { id: string; name: string }) => Promise<RequestOutcome>;
+  answerRequest: AnswerRequest;
   requestBehavior: (value: unknown) => "allow" | "deny" | "answer" | null;
   resolveAndSendRoutine: (res: ServerResponse, args: { botId: string; botName?: string; threadId: string; requestId: string; behavior: string }) => boolean;
   approvalBus: ApprovalBus;
@@ -64,12 +64,12 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
   let openTimer: ReturnType<typeof setTimeout> | undefined;
   let mediaIndex: ReturnType<typeof createMediaIndex> | undefined;
   const refreshing = new Map<string, Promise<void>>();
-  function refresh(threadId: string) {
+  function refresh(threadId: string, selected = false) {
     let pull = refreshing.get(threadId);
-    if (!pull) {
+    if (!pull || selected) {
       pull = Promise.resolve(pullSyncedThread(threadId))
         .catch(error => console.warn("chat sync v2: pull failed", error))
-        .finally(() => refreshing.delete(threadId));
+        .finally(() => { if (refreshing.get(threadId) === pull) refreshing.delete(threadId); });
       refreshing.set(threadId, pull);
     }
     return pull;
@@ -85,7 +85,8 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       }
       const limit = pageSize(url.searchParams.get("limit"));
       if (limit === null) return json(res, 400, { error: "limit must be a non-negative whole number" });
-      if (openThread !== threadId) {
+      const changed = openThread !== threadId;
+      if (changed) {
         openThread = threadId;
         clearTimeout(openTimer);
         openTimer = setTimeout(() => {
@@ -102,8 +103,9 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       const v2 = threadSyncGate.enabled;
       if (!v2) pullSyncedThread(threadId);
       else {
-        const pull = refresh(threadId);
+        const pull = refresh(threadId, changed && limit === 0);
         const head = store.loaded(threadId) ? store.activeLeaf(threadId) : store.findHead(threadId);
+        if (limit === 0 && !before && !around) return json(res, 200, { messages: [], hasMore: Boolean(head) });
         if (around || !head) await pull;
       }
       // an unloaded chat pages off disk: loading a 234k-row chat for one page held this answer 5-7 s
@@ -112,9 +114,9 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       const group = store.groupByThread(threadId);
       const from = group ? null : before ? missing : true;
       const cold = store.loaded(threadId) ? null
-        : group && !group.hosted ? await coldRoomPage(store, threadId, count, { before, around })
+        : usesRoomOrder(group, threadId) ? await coldRoomPage(store, threadId, count, { before, around })
         : around ? null
-        : v2 || !before ? await coldMessagePage(store, threadId, before, count, from)
+        : v2 || !before ? await coldMessagePage(store, threadId, before, count, from, () => openThread === threadId, chat)
         : await coldPageBefore(store, threadId, before, count, from);
       if (owner()?.id !== chat.id) return json(res, 404, { error: "no such conversation" });
       if (cold === "missing") return json(res, 404, { error: "no such message" });
@@ -134,12 +136,18 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
     },
     turns: async (res: ServerResponse, m: RegExpMatchArray) => {
       const threadId = m[1];
-      if (!store.botByThread(threadId)) return json(res, 404, { error: "no such conversation" });
+      const bot = store.botByThread(threadId);
+      if (!bot) return json(res, 404, { error: "no such conversation" });
       if (threadSyncGate.enabled) await pullSyncedThread(threadId);
       else pullSyncedThread(threadId);
       // the rail asks as the phone scrolls up; a whole-chat read here held every other request, the older page too
       if (!store.loaded(threadId)) await coldLoad(store, threadId);
-      return json(res, 200, turnIndex(store.activePath(threadId)));
+      const path = store.activePath(threadId);
+      const index = await turnIndexInPieces(path);
+      if (store.botByThread(threadId)?.id !== bot.id) return json(res, 404, { error: "no such conversation" });
+      const current = store.activePath(threadId);
+      if (current !== path) return json(res, 200, turnIndex(current));
+      return json(res, 200, index);
     },
     media: async (res: ServerResponse, m: RegExpMatchArray, url: URL) => {
       const threadId = m[1];
@@ -185,7 +193,7 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       const q = url.searchParams.get("q") ?? "";
       const rawLimit = url.searchParams.get("limit");
       const limit = rawLimit ? Math.min(Math.max(Number(rawLimit) || 0, 1), 100) : 40;
-      const threadId = url.searchParams.get("threadId")?.trim() || undefined;
+      let threadId = url.searchParams.get("threadId")?.trim() || undefined;
       // in-chat find: the page after `before`, matched against what the chat's skin draws; its `at` and `row` place it even once that row is gone
       const before = threadId ? url.searchParams.get("before") || undefined : undefined;
       const at = Number(url.searchParams.get("at") ?? NaN);
@@ -196,6 +204,15 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
         return json(res, 404, { error: "no such conversation" });
       }
       const needle = q.trim().toLowerCase();
+      if (threadId && needle && threadSyncGate?.enabled) {
+        const bot = store.botByThread(threadId);
+        const owner = bot ?? store.groupByThread(threadId);
+        await refresh(threadId, true);
+        if (bot) threadId = store.followedThread(bot, threadId);
+        if ((store.botByThread(threadId) ?? store.groupByThread(threadId)) !== owner) {
+          return json(res, 404, { error: "no such conversation" });
+        }
+      }
       const skip = new Set([...store.trash.threadIds(), ...hidden]);
       // the scan and the branch check are read off the server thread: a long chat scans for seconds.
       // `shown` tells whether a hit sits on its thread's visible branch - a click on
@@ -297,12 +314,14 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       const emoji = String(body.emoji ?? "").slice(0, 8);
       if (!emoji) return json(res, 400, { error: "emoji required" });
       const by = typeof body.by === "string" ? body.by : "user";
-      const patched = store.toggleReaction(m[1], m[2], emoji, by);
+      if (body.on !== undefined && typeof body.on !== "boolean") return json(res, 400, { error: "bad request" });
+      const prior = body.on === undefined ? undefined : store.row(m[1], m[2]);
+      const patched = store.toggleReaction(m[1], m[2], emoji, by, body.on);
       if (!patched) return json(res, 404, { error: "no such message" });
-      deps.reacted?.(m[1], patched, emoji, by);
+      if (patched !== prior) deps.reacted?.(m[1], patched, emoji, by);
       return json(res, 200, { message: clientMessage(patched) });
     },
-    respond: async (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray) => {
+    respond: async (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray, desktop = false) => {
       const threadId = m[1];
       const body = await readBody(req);
       const behavior = requestBehavior(body.behavior);
@@ -345,8 +364,8 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
         : store.botByThread(threadId);
       if (!owner && !pending) return json(res, 404, { error: "nothing is waiting on an answer in this conversation" });
       const instanceId = owner && deps.instanceForBot ? deps.instanceForBot(owner, threadId)?.instanceId ?? "" : owner?.modelSelection.instanceId ?? "";
-      const outcome = await answerRequest(threadId, instanceId, requestId, behavior, body.message, owner ? { id: owner.id, name: owner.name } : undefined);
-      return json(res, 200, { ok: true, outcome });
+      const outcome = await answerRequest(threadId, instanceId, requestId, behavior, body.message, owner ? { id: owner.id, name: owner.name } : undefined, desktop ? "desktop" : undefined);
+      return sendAnswer(res, outcome);
     },
     events: async (res: ServerResponse, m: RegExpMatchArray, url: URL) => {
       const threadId = m[1];

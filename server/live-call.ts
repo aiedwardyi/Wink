@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { z } from "zod";
 
 import { callStatus } from "../shared/call-status.ts";
+import { ringAsk } from "../shared/ring-ask.ts";
 import { isOpenCredentialRequest } from "../shared/credential-request.ts";
 import { CALL_ID, isVoiceLine, LIVE_COMPRESSION, LIVE_MODEL, LIVE_ACCENTS, LIVE_TOOLS, LIVE_URL, LIVE_VAD, LIVE_VOICE, LIVE_VOICES, liveGeneration, liveVoiceNames, spokenText, STYLE_LINES, VOICE_REFUSALS, type CallLine, type CallRoom, type CallStyle, type CallTag, type LiveVoice, type VoiceRefusal } from "../shared/live-call.ts";
 import { takenBack } from "../shared/open-question.ts";
@@ -14,7 +15,7 @@ import { callPrefsSchema } from "./bot-profile.ts";
 import { CALL_TASK_RULES, callTaskContext } from "./call-context.ts";
 import { memoryNotesEnabled, type AppConfig } from "./config.ts";
 import { aboutYouFacts, botImportFacts } from "./about-you.ts";
-import { estimateContextTokens, fittingHead, prepareModelContext } from "./context-compaction.ts";
+import { clipTextHead, estimateContextTokens, fittingHead, prepareModelContext } from "./context-compaction.ts";
 import { geminiKeyCard } from "./gemini-key-mode.ts";
 import { json, readBody } from "./http-helpers.ts";
 import type { OneCall } from "./one-call.ts";
@@ -30,6 +31,21 @@ import { loadMemory, picksPrompt, shownMemory } from "./workspace.ts";
 
 export const LIVE_CALL_FILE = join("diag", "live-call.jsonl");
 const LIVE_CALL_KEEP = 500;
+
+export function recordCall<T extends { callId: string; receivedAt: string; botId: string }>(dataDir: string, row: T) {
+  const path = join(dataDir, LIVE_CALL_FILE);
+  mkdirSync(join(dataDir, "diag"), { recursive: true });
+  let kept: string[] = [];
+  try {
+    kept = readFileSync(path, "utf8").split("\n").filter(Boolean);
+  } catch {
+    // First call.
+  }
+  // An End whose receipt was lost comes again.
+  if (!kept.some(line => line.includes(row.callId))) kept.push(JSON.stringify(row));
+  writeFileAtomic(path, `${kept.slice(-LIVE_CALL_KEEP).join("\n")}\n`);
+}
+
 export const NOTES_MAX_BYTES = 16 * 1024;
 // room for shownMemory's "[n older notes are not shown here.]" line, so the cap never cuts the newest notes
 const CUT_LINE_BYTES = 80;
@@ -60,6 +76,7 @@ const CALL_LINES_HEAD ="[Said on a voice call in this chat since your last turn.
 const CALL_ENDED = "[Wink note, automated, not from the person. That call just ended. Use what they said only if it changes your current work, and then say only what changes. Never answer again what the voice already answered.]";
 
 type LiveCallDeps = {
+  answered?: (botId: string, ringId?: string) => void;
   cfg: AppConfig;
   store: Pick<Store, "bot" | "botByThread" | "taskByThread" | "activePath" | "ensureSecretCard" | "appendMessage" | "patchMessage" | "patchRow">;
   dataDir: string;
@@ -77,7 +94,7 @@ type LiveCallDeps = {
 
 type ModelCatalogLookup = (instanceId: string) => { models: { options: readonly { id: string; label: string }[] } } | null | undefined;
 
-const requestSchema = z.looseObject({ callId: z.string().regex(CALL_ID).optional(), ended: z.string().regex(CALL_ID).optional(), threadId: z.string().optional() });
+const requestSchema = z.looseObject({ ringId: z.string().optional(), alreadyAsked: z.string().optional(), callId: z.string().regex(CALL_ID).optional(), ended: z.string().regex(CALL_ID).optional(), threadId: z.string().optional() });
 type CallRequest = z.infer<typeof requestSchema>;
 
 const lineSchema = z.object({ id: z.string().max(64).optional(), who: z.enum(["user", "voice", "notice"]), text: z.string(), at: z.number().finite().optional(), unheard: z.literal(true).optional(), quiet: z.literal(true).optional(), unsent: z.array(z.string()).optional(), spokenAt: z.number().finite().optional() });
@@ -154,7 +171,10 @@ export function chatTail(lines: Array<{ role: string; text: string; day?: string
     used += estimateContextTokens([{ text: line }]);
     if (used > budget) {
       // One long newest line is clipped, never dropped: RECENT CHAT would read "(none)".
-      if (!kept.length) kept.unshift(`${fittingHead(line, (head) => estimateContextTokens([{ text: head }]) <= budget)} ...`);
+      if (!kept.length && lines[i]!.role === "user") {
+        const label = `${lines[i]!.day ?? ""}${userName}: `;
+        kept.push(label + clipTextHead(line.slice(label.length), budget - estimateContextTokens([{ text: label }]), "... "));
+      } else if (!kept.length) kept.push(`${fittingHead(line, (head) => estimateContextTokens([{ text: head }]) <= budget)} ...`);
       break;
     }
     kept.unshift(line);
@@ -372,6 +392,8 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
     const picks = swap || body.callId === undefined ? callPrefsSchema.safeParse(body.call).data ?? bot.call : saved ?? bot.call;
     // A same-bot call sends no brief: the voice only hears him and reads the bot's replies.
     const sameBot = body.mode === "bot" && !room;
+    const asked = !room && body.alreadyAsked
+      ? `\nYou already asked them: "${ringAsk(body.alreadyAsked, body.locale === "ko" ? "ko" : "en")}" Wait for their answer. Do not greet or repeat it.` : "";
     const sameLocale = picks?.language ?? (body.locale === "ko" ? "ko" : "en");
     const { brief, locale, voice, style } = sameBot
       ? { brief: "", locale: sameLocale, voice: picks?.voice ?? cfg.liveCall?.voice ?? LIVE_VOICE, style: "normal" as CallStyle }
@@ -391,7 +413,7 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
           newSessionExpireTime: new Date(at + NEW_SESSION_MS).toISOString(),
           // REST takes the SDK's liveConnectConstraints as bidiGenerateContentSetup.
           // Loaded only here, so a Gemini voice call never loads same-bot code.
-          bidiGenerateContentSetup: sameBotSetup ? sameBotSetup(bot.name, locale, voice) : liveSetup(`${brief}\n\n${taskContext(bot)}`, locale, voice, style),
+          bidiGenerateContentSetup: sameBotSetup ? sameBotSetup(bot.name, locale, voice) : liveSetup(`${brief}\n\n${taskContext(bot)}${asked}`, locale, voice, style),
         }),
         signal: AbortSignal.timeout(15_000),
       });
@@ -432,7 +454,8 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
     const ids: string[] = [];
     let user = false;
     for (const line of fresh) {
-      const text = spokenText(line.text).slice(0, LINE_MAX_CHARS);
+      const words = spokenText(line.text);
+      const text = line.who === "user" ? words.slice(-LINE_MAX_CHARS).replace(/^[\uDC00-\uDFFF]/, "") : words.slice(0, LINE_MAX_CHARS);
       if (!text) continue;
       // Notice rows stay on the call card and out of every prompt.
       const call: CallTag = { id: callId, ...(line.id && { line: line.id }), ...(line.spokenAt !== undefined && { spokenAt: line.spokenAt }) };
@@ -444,7 +467,7 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
       const at = line.at !== undefined ? Math.min(line.at, now()) : undefined;
       const stamp = at ? { ...content, at } : content;
       const role = line.who === "user" ? "user" : "bot";
-      if (recordOnly && at && kept.some((row) => row.at === at && row.role === role && row.text === text)) continue;
+      if (recordOnly && at && kept.some((row) => (!line.id || !row.call?.line) && row.at === at && row.role === role && row.text === text)) continue;
       if (isCopy(callId, line.id)) continue;
       const row = store.appendMessage(threadId, line.who === "user"
         ? { ...stamp, role: "user" }
@@ -502,17 +525,7 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
     const voice = briefs.get(parsed.data.callId)?.voice;
     briefs.delete(parsed.data.callId);
     savePicks((kept) => { delete kept[parsed.data.callId]; });
-    const path = join(dataDir, LIVE_CALL_FILE);
-    mkdirSync(join(dataDir, "diag"), { recursive: true });
-    let kept: string[] = [];
-    try {
-      kept = readFileSync(path, "utf8").split("\n").filter(Boolean);
-    } catch {
-      // First call.
-    }
-    // An End whose receipt was lost comes again.
-    if (!kept.some((row) => row.includes(parsed.data.callId))) kept.push(JSON.stringify({ receivedAt: new Date(now()).toISOString(), callId: parsed.data.callId, botId: bot.id, model: recordOnly ? OPENAI_LIVE_MODEL : LIVE_MODEL, ...(voice ? { voice } : {}), ...parsed.data.stats }));
-    writeFileAtomic(path, `${kept.slice(-LIVE_CALL_KEEP).join("\n")}\n`);
+    recordCall(dataDir, { receivedAt: new Date(now()).toISOString(), callId: parsed.data.callId, botId: bot.id, model: recordOnly ? OPENAI_LIVE_MODEL : LIVE_MODEL, ...(voice && { voice }), ...parsed.data.stats });
     if (!recordOnly) {
       void recap(bot, parsed.data.callId, parsed.data.stats.ms);
       if (!ordered) void joinWork(bot, parsed.data.callId);
@@ -551,6 +564,7 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
     const recorded = (m[2] === "lines" || m[2] === "end") && body.recordOnly === true && body.threadId !== undefined && store.botByThread(body.threadId)?.id === bot.id;
     if (body.threadId !== undefined && body.threadId !== bot.threadId && !recorded) return stale(res);
     const key = cfg.gemini?.apiKey?.trim();
+    if (m[2] === "token") deps.answered?.(bot.id, body.ringId);
     if (m[2] === "token" && !key) return json(res, 409, { error: "Add a Gemini key to call.", cardId: keyCard(bot) });
     if (deps.allowed?.() === false) return json(res, 403, { error: "Voice calls unavailable." });
     const cached = body.callId && m[2] !== "token" ? briefs.get(body.callId) : undefined;

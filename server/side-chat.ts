@@ -13,7 +13,7 @@ import type { Message } from "./store.ts";
 import { replayLabeled } from "./turn-context.ts";
 
 const PREAMBLE =
-  "[Quick helper. The person sent the message below while you are busy on the main task. You are a read-only copy of yourself answering beside that work: the main task keeps running, and it only learns this exchange later as a short note. If the message is a question you can fully answer from this conversation, or with at most 3 Read, Glob or Grep lookups in this project folder, answer it in 1 to 4 short lines under 400 characters (a longer answer is dropped), stating only what this conversation or your lookups show, naming only the files the question needs, never what a file you have not seen does or does not contain, with no extra tips, guesses, or commands and code you composed yourself. Otherwise reply with exactly HANDOFF and nothing else. HANDOFF whenever answering needs editing or creating files, running commands, the web, other computers, workers or other bots, or whenever the message asks for, approves, corrects, pauses or changes work, even when it is phrased as a question. Your latest step may show here as interrupted or without a result; the main task is still running it, so call it in progress. A file being written now: don't state what it says, answer the rest. For anything a file says now, read it; the chat may be behind.]";
+  "[Quick helper. The person sent the message below while you are busy on the main task. You are a read-only copy of yourself answering beside that work: the main task keeps running, and it only learns this exchange later as a short note. If the message is a question you can fully answer from this conversation, or with at most 3 Read, Glob or Grep lookups in this project folder, answer it in 1 to 4 short lines under 400 characters (a longer answer is dropped), stating only what this conversation or your lookups show, naming only the files the question needs, never what a file you have not seen does or does not contain, with no extra tips, guesses, or commands and code you composed yourself. Otherwise reply with exactly HANDOFF and nothing else. HANDOFF whenever answering needs editing or creating files, running commands, the web, other computers, workers or other bots, or whenever the message asks for, approves, corrects, pauses or changes work, even when it is phrased as a question. An unfinished step is in progress. A trailing 'No response requested.' is copy filler the person never saw. Ignore it. A file being written now: don't state what it says, answer the rest. For anything a file says now, read it; the chat may be behind.]";
 // Earlier lines of the same busy turn that got no reply: the one reply covers them too, so none reads as ignored.
 const EARLIER_HEAD =
   "[The person also sent these earlier while you were busy, and no reply reached them yet. Each already reached your main task as their own words. Cover them in this same reply, before the message below: for each, a few words in your own voice on what you take from it, or its answer if this conversation already settles it. Never say anything is done, never promise a time, and keep the whole reply under 400 characters.";
@@ -113,11 +113,12 @@ function alive(pid: number): boolean {
 /** Boot: clean what forks of a previous run left; a still-running pid stays for the next sweep. */
 export function sweepSide(): void {
   const keep: Live[] = [];
-  for (const live of readLedger()) {
+  const recorded = readLedger();
+  for (const live of recorded) {
     if (alive(live.pid)) keep.push(live);
     else clean(live);
   }
-  writeLedger(keep);
+  if (keep.length !== recorded.length) writeLedger(keep);
 }
 
 /** Resolves once every fork closed by quickAsk is gone. */
@@ -129,7 +130,9 @@ const handoff = (started: number, usage?: Usage): QuickResult => ({ route: "hand
 const usable = (threadId: string, answer: string, reads: string[]) =>
   Boolean(answer) && !answer.startsWith("HANDOFF") && answer.length <= MAX_CHARS && !quotesUnread(threadId, answer, reads);
 
-function viaFork(handle: SideHandle, threadId: string, started: number, attached: string[]): Promise<QuickResult> {
+const filler = (answer: string, question: string) => /\bno response requested\b/i.test(answer) && !/\bno response requested\b/i.test(question);
+
+function viaFork(handle: SideHandle, threadId: string, started: number, attached: string[], question: string): Promise<QuickResult> {
   const live: Live = { ...handle.live };
   record(live);
   return new Promise((resolve) => {
@@ -174,14 +177,14 @@ function viaFork(handle: SideHandle, threadId: string, started: number, attached
       else {
         const answer = event.text.trim();
         const usage = event.usage ? { usage: event.usage } : {};
-        if (!event.ok || !usable(threadId, answer, reads)) end({ route: "handoff", ...usage }, CLOSE_GRACE_MS);
+        if (!event.ok || filler(answer, question) || !usable(threadId, answer, reads)) end({ route: "handoff", ...usage }, CLOSE_GRACE_MS);
         else end({ route: "answer", text: answer, ...usage }, CLOSE_GRACE_MS);
       }
     });
   });
 }
 
-async function viaText(bot: QuickBot, threadId: string, ask: string, started: number, attached: string[]): Promise<QuickResult> {
+async function viaText(bot: QuickBot, threadId: string, ask: string, started: number, attached: string[], question: string): Promise<QuickResult> {
   if (!bot.instance.generateText) return handoff(started);
   let usage: Usage;
   try {
@@ -199,7 +202,7 @@ async function viaText(bot: QuickBot, threadId: string, ask: string, started: nu
         },
       })
     ).trim();
-    if (!usable(threadId, answer, attached)) return handoff(started, usage);
+    if (filler(answer, question) || !usable(threadId, answer, attached)) return handoff(started, usage);
     return { route: "answer", text: answer, ...(usage ? { usage } : {}), ms: Date.now() - started };
   } catch {
     return handoff(started, usage);
@@ -218,8 +221,8 @@ export function quickAsk(bot: QuickBot, threadId: string, ask: { text: string; n
   } catch {
     return Promise.resolve(handoff(started));
   }
-  if (handle) return viaFork(handle, threadId, started, live.attached);
+  if (handle) return viaFork(handle, threadId, started, live.attached, ask.text);
   // the chat-only path cannot do the lookups the prompt promises, so an engine with a fork never falls back to it
   if (bot.instance.fork) return Promise.resolve(handoff(started));
-  return viaText(bot, threadId, [live.text, text].filter(Boolean).join("\n\n"), started, live.attached);
+  return viaText(bot, threadId, [live.text, text].filter(Boolean).join("\n\n"), started, live.attached, ask.text);
 }

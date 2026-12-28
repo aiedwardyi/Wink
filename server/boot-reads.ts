@@ -1,13 +1,15 @@
 // Boot finders that read most of messages.db run once in a worker after the first paint; main applies the ids by key.
+import { on } from "node:events";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 
-import { MAILBOX_RECEIPT_LIMIT, MAILBOX_RECEIPT_WINDOW_MS, type ReceiptRow } from "./mailbox-receipts.ts";
-import { activePathIdsOn, buildOptionalIndexes, fillWorkerSteps, missingIndexes, notesBackOn, quickAsksOn, readUnfilledSteps, saveJumps, storedHeadOn, unfilledStepChats, unreadJumpsOn, type ChatJumps } from "./message-db.ts";
-import { bootPaneWakes, endsNoteWindow, isWakeNote, type PaneWakeChat } from "./pane-wake.ts";
+import { mailboxReceiptsOn, type ReceiptRow } from "./mailbox-receipts.ts";
+import { activePathIdsOn, buildOptionalIndexes, chatJumpsOn, fillWorkerSteps, missingIndexes, quickAsksOn, readUnfilledSteps, saveJumps, storedHeadOn, unfilledStepChats, unreadJumpChats, type ChatJumps } from "./message-db.ts";
+import { bootPaneWakes, isWakeNote, type PaneWakeChat } from "./pane-wake.ts";
 import type { Message } from "./store.ts";
+import { redactToolMessage } from "./tool-detail.ts";
 import { reportNotes } from "./unlanded.ts";
 
 export interface BootReadInput {
@@ -43,6 +45,20 @@ const INDEX_READ_ROWS = 1_000;
 const isLocalWake = (message: Message, deviceId: string) =>
   !message.quiet && isWakeNote(message) && Boolean(message.text?.trim()) && message.origin === deviceId;
 
+// Ordinary notes between reports can cite a repository too. Decode them a page at a time.
+function* notesBack(page: StatementSync, threadId: string): Generator<Message> {
+  let before = Number.MAX_SAFE_INTEGER;
+  for (;;) {
+    const row = page.get(threadId, before, INDEX_READ_ROWS);
+    if (!row?.notes) return;
+    before = Number(row.first);
+    // SAFETY: Each stored row is a Message, in descending rowid order.
+    const messages = JSON.parse(`[${row.notes}]`) as Message[];
+    for (const message of messages) yield redactToolMessage(message);
+    if (messages.length < INDEX_READ_ROWS) return;
+  }
+}
+
 /** Replies in the hand of a turn of this PC, from their index. */
 export function handedOn(db: DatabaseSync): BootRows["handed"] {
   const synced = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('sync_v2_frontier', 'sync_v2_identity')").all().length === 2;
@@ -58,26 +74,26 @@ export function handedOn(db: DatabaseSync): BootRows["handed"] {
 }
 
 /** Runs in boot-reads-worker.ts on its own read-only handle; never call it on the thread that serves the app. */
-export function findBootRows(input: BootReadInput): BootRows {
+export function findBootRows(input: BootReadInput, ready?: (part: BootProgress) => void): BootRows {
   const file = join(input.dataDir, "messages.db");
   if (!existsSync(file)) return EMPTY;
   const db = new DatabaseSync(file, { readOnly: true });
   try {
-    db.exec("PRAGMA cache_size = -32768");
+    // New mail can arrive as soon as receipts go out. Recover only work from the same snapshot.
+    db.exec("PRAGMA cache_size = -32768; BEGIN");
     // SAFETY: sqlite_master's name column is text.
     const tables = new Set((db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((row) => row.name));
     if (!tables.has("messages")) return EMPTY;
 
-    // SAFETY: The query selects a text key and the message table's typed id and time.
-    // Partial index messages_note_at bounds this to keyed notes from the last window without walking every thread.
-    const receipts = db.prepare("SELECT json_extract(json, '$.mailbox.key') AS key, id, at FROM messages WHERE kind = 'note' AND at >= ? AND json_type(json, '$.mailbox.key') = 'text' ORDER BY at DESC LIMIT ?")
-      .all(input.now - MAILBOX_RECEIPT_WINDOW_MS, MAILBOX_RECEIPT_LIMIT) as ReceiptRow[];
+    const receipts = mailboxReceiptsOn(db, input.now);
+    // The first new mail can wake a bot, whose turn takes along what a dead turn had in hand.
+    const handed = handedOn(db);
+    ready?.({ receipts, handed });
 
     const asks = input.askThreads.flatMap((threadId) => quickAsksOn(db, threadId).map((row) => ({ threadId, ...row })));
     // SAFETY: Both queries select the message table's typed thread id and id.
     const peerCards = db.prepare(`SELECT thread_id AS threadId, id FROM messages WHERE kind = 'options'
       AND json_extract(json, '$.card.requestId') IS NOT NULL AND json_extract(json, '$.card.tool') IN ('ask_bot', 'delegate_bot')`).all() as BootRows["peerCards"];
-    const reports = input.reportThreads.map((threadId) => ({ threadId, notes: [...reportNotes(notesBackOn(db, threadId))] }));
 
     // SAFETY: Selects a bot id checked to be text and the message table's typed thread id.
     const roomWakes = db.prepare(`SELECT DISTINCT json_extract(json, '$.roomWorker.botId') AS botId, thread_id AS threadId FROM messages
@@ -85,117 +101,67 @@ export function findBootRows(input: BootReadInput): BootRows {
       AND json_type(json, '$.roomWorker.botId') = 'text' AND json_extract(json, '$.roomWorker.delivered') IS NULL`)
       .all(JSON.stringify(input.roomThreads)) as BootRows["roomWakes"];
 
-    const wakeNoteStmt = db.prepare("SELECT id, json FROM messages WHERE thread_id = ? AND kind = 'note'");
-    const wakeReplyStmt = db.prepare(
-      "SELECT id, json FROM messages WHERE thread_id = ? AND kind = 'activity' AND text IS NOT NULL " +
-        "AND json_extract(json, '$.comm.peer') = 'reply' AND json_extract(json, '$.comm.wake') = 1",
+    const reply = "kind = 'activity' AND text IS NOT NULL AND json_extract(m.json, '$.comm.peer') = 'reply' AND json_extract(m.json, '$.comm.wake') = 1";
+    const possible = db.prepare(`SELECT 1 WHERE EXISTS (SELECT 1 FROM messages WHERE thread_id = ?1 AND kind = 'note')
+      OR EXISTS (SELECT 1 FROM messages m WHERE thread_id = ?1 AND ${reply})`);
+    const eligible = `kind = 'note' OR (${reply})`;
+    const relevant = `(role = 'user' AND kind = 'text' AND text IS NOT NULL) OR ${eligible}`;
+    const held = db.prepare(`SELECT json FROM messages m WHERE thread_id = ? AND id IN (SELECT value FROM json_each(?)) AND (${eligible})`);
+    const tailStep = db.prepare(
+      "SELECT rowid AS position, json_extract(json, '$.parentId') AS parentId, json_type(json, '$.parentId') AS parentType, " +
+        `CASE WHEN ${relevant} THEN json END AS message FROM messages m WHERE thread_id = ? AND id = ?`,
     );
-    const wakeRowsByThread = new Map<string, Map<string, Message>>();
-    const wakeChats: PaneWakeChat[] = [];
-    for (const chat of input.paneWakes.chats) {
-      let rows = wakeRowsByThread.get(chat.threadId);
-      if (!rows) {
-        rows = new Map();
-        // SAFETY: Both queries select the message table's typed id and stored Message JSON.
-        for (const row of wakeNoteStmt.all(chat.threadId) as Array<{ id: string; json: string }>) {
-          const parsed = JSON.parse(row.json) as Message;
-          if (isLocalWake(parsed, input.paneWakes.deviceId)) rows.set(row.id, parsed);
-        }
-        for (const row of wakeReplyStmt.all(chat.threadId) as Array<{ id: string; json: string }>) {
-          const parsed = JSON.parse(row.json) as Message;
-          if (isLocalWake(parsed, input.paneWakes.deviceId)) rows.set(row.id, parsed);
-        }
-        wakeRowsByThread.set(chat.threadId, rows);
-      }
-      if (!rows.size) continue;
-      // Stale or off-branch pendingIds cannot trigger a wake; keeping them would walk the whole branch to root.
-      wakeChats.push({ ...chat, pendingIds: chat.pendingIds?.filter((id) => rows.has(id)) });
-    }
-    const tailStep = wakeChats.length
-      ? db.prepare(
-        "SELECT rowid AS position, json_extract(json, '$.parentId') AS parentId, json_type(json, '$.parentId') AS parentType, " +
-          "CASE WHEN role = 'user' AND kind = 'text' AND text IS NOT NULL THEN json END AS userJson " +
-          "FROM messages WHERE thread_id = ? AND id = ?",
-      )
-      : undefined;
     let priorRow: StatementSync | undefined;
-    let userRow: StatementSync | undefined;
-    const tailBack = (chat: PaneWakeChat): Iterable<Message> => {
-      const head = storedHeadOn(db, chat.threadId);
-      if (!head) return [];
-      const wakeRows = wakeRowsByThread.get(chat.threadId)!;
-      const pending = new Set(chat.pendingIds);
-      return (function* () {
-        const seen = new Set<string>();
-        let past = false;
-        let id: string | null | undefined = head;
-        for (let steps = 0; id && !seen.has(id) && steps < TAIL_STEP_LIMIT; steps++) {
-          if (id === chat.skippedId) return;
-          const wake = wakeRows.get(id);
-          if (id === chat.deliveredId) past = true;
-          const held = pending.delete(id);
-          if (wake && (!past || held)) {
-            yield wake;
-            return;
-          }
-          if (past && !pending.size) return;
-          // SAFETY: Selects rowid, parentId string/type, and user-text JSON only when applicable.
-          const found = tailStep!.get(chat.threadId, id) as { position: number; parentId: string | null; parentType: string | null; userJson: string | null } | undefined;
-          if (!found) return;
-          seen.add(id);
-          if (found.userJson) {
-            // SAFETY: Stored rows use the Message envelope.
-            const message = JSON.parse(found.userJson) as Message;
-            if (endsNoteWindow(message)) past = true;
-            yield message;
-          } else {
-            yield { id, at: 0, role: "bot", kind: "activity" };
-          }
-          if (past && !pending.size) return;
-          if (found.parentType === null) {
-            priorRow ??= db.prepare("SELECT id FROM messages WHERE thread_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT 1");
-            // SAFETY: The query selects the message table's typed id.
-            id = (priorRow.get(chat.threadId, found.position) as { id: string } | undefined)?.id ?? null;
-          } else {
-            id = found.parentId;
-          }
+    let deep: StatementSync | undefined;
+    function* tailBack(chat: PaneWakeChat): Generator<Message> {
+      const { threadId, deliveredId, skippedId } = chat;
+      const seen = new Set<string>();
+      let id = storedHeadOn(db, threadId);
+      while (id && !seen.has(id) && seen.size < TAIL_STEP_LIMIT) {
+        if (id === skippedId || (id === deliveredId && !chat.pendingIds?.length)) return;
+        // SAFETY: Rowid, parent and the stored message for rows that can open or close the window.
+        const found = tailStep.get(threadId, id) as { position: number; parentId: string | null; parentType: string | null; message: string | null } | undefined;
+        if (!found) return;
+        seen.add(id);
+        if (found.message) yield JSON.parse(found.message) as Message;
+        else if (id === deliveredId) yield { id, at: 0, role: "bot", kind: "activity" };
+        if (found.parentType === null) {
+          priorRow ??= db.prepare("SELECT id FROM messages WHERE thread_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT 1");
+          // SAFETY: The query selects the message table's typed id.
+          id = (priorRow.get(threadId, found.position) as { id: string } | undefined)?.id;
+        } else id = found.parentId;
+      }
+      if (!id || seen.has(id)) return;
+      // Long branches use the parent index. Keep the delivery boundary even when it isn't itself a note.
+      const rest: string[] = [];
+      for (const next of activePathIdsOn(db, threadId, id)) {
+        if (seen.has(next) || next === skippedId) break;
+        rest.push(next);
+      }
+      deep ??= db.prepare(`SELECT m.json FROM json_each(?) path CROSS JOIN messages m ON m.id = path.value
+        WHERE m.thread_id = ? AND (m.id = ? OR ${relevant}) ORDER BY path.key`);
+      for (const row of deep.iterate(JSON.stringify(rest), threadId, deliveredId)) yield JSON.parse(String(row.json)) as Message;
+    }
+    const paneWakes = input.paneWakes.chats.flatMap((chat) => {
+      if (!possible.get(chat.threadId)) return [];
+      let pendingIds = chat.pendingIds;
+      if (pendingIds?.length) {
+        pendingIds = [];
+        for (const row of held.iterate(chat.threadId, JSON.stringify(chat.pendingIds))) {
+          const message = JSON.parse(String(row.json)) as Message;
+          if (isLocalWake(message, input.paneWakes.deviceId)) pendingIds.push(message.id);
         }
-        if (!id || seen.has(id)) return;
-        const rest: string[] = [];
-        for (const nextId of activePathIdsOn(db, chat.threadId, id)) {
-          if (seen.has(nextId)) break;
-          seen.add(nextId);
-          rest.push(nextId);
-        }
-        const skipAt = chat.skippedId ? rest.indexOf(chat.skippedId) : -1;
-        const beforeSkip = skipAt >= 0 ? rest.slice(0, skipAt) : rest;
-        if (pending.size) {
-          const heldId = beforeSkip.find((rowId) => pending.has(rowId));
-          if (heldId) {
-            yield wakeRows.get(heldId)!;
-            return;
-          }
-        }
-        if (past) return;
-        const delAt = chat.deliveredId ? beforeSkip.indexOf(chat.deliveredId) : -1;
-        const windowIds = delAt >= 0 ? beforeSkip.slice(0, delAt) : beforeSkip;
-        const firstWake = windowIds.findIndex((rowId) => wakeRows.has(rowId));
-        if (firstWake < 0) return;
-        userRow ??= db.prepare("SELECT CASE WHEN role = 'user' AND kind = 'text' AND text IS NOT NULL THEN json END AS userJson FROM messages WHERE thread_id = ? AND id = ?");
-        for (let index = 0; index < firstWake; index++) {
-          // SAFETY: Selects stored user-text Message JSON or NULL.
-          const found = userRow.get(chat.threadId, windowIds[index]!) as { userJson: string | null } | undefined;
-          if (!found?.userJson) continue;
-          // SAFETY: Stored rows use the Message envelope.
-          const message = JSON.parse(found.userJson) as Message;
-          if (endsNoteWindow(message)) return;
-        }
-        yield wakeRows.get(windowIds[firstWake]!)!;
-      })();
-    };
-    const paneWakes = wakeChats.flatMap((chat) => bootPaneWakes([chat], () => tailBack(chat), input.paneWakes.deviceId));
-
-    return { receipts, asks, peerCards, handed: handedOn(db), reports, paneWakes, roomWakes };
+      }
+      const tracked = { ...chat, pendingIds };
+      return bootPaneWakes([tracked], () => tailBack(tracked), input.paneWakes.deviceId);
+    });
+    const recovery = { asks, peerCards, paneWakes, roomWakes };
+    ready?.({ recovery });
+    const page = db.prepare(`SELECT group_concat(json) AS notes, MIN(position) AS first FROM (
+      SELECT rowid AS position, json FROM messages WHERE thread_id = ? AND kind = 'note' AND rowid < ? ORDER BY rowid DESC LIMIT ?
+    )`);
+    const reports = input.reportThreads.map((threadId) => ({ threadId, notes: [...reportNotes(notesBack(page, threadId))] }));
+    return { receipts, handed, ...recovery, reports };
   } finally {
     db.close();
   }
@@ -221,56 +187,77 @@ export function readForMissingIndexes(dataDir: string): boolean {
   }
 }
 
-/** Where chats older than worker_steps branch, for saveJumps. */
-export function readUnreadJumps(dataDir: string): ChatJumps[] {
+/** Where chats older than worker_steps branch, one chat at a time for saveJumps. */
+export function* readUnreadJumps(dataDir: string): Generator<ChatJumps> {
   const file = join(dataDir, "messages.db");
-  if (!existsSync(file)) return [];
+  if (!existsSync(file)) return;
   const db = new DatabaseSync(file, { readOnly: true });
   try {
-    return unreadJumpsOn(db);
+    for (const threadId of unreadJumpChats(db)) yield chatJumpsOn(db, threadId);
   } finally {
     db.close();
   }
 }
 
-let settle!: (found: BootRows) => void;
-let started: Promise<void> | undefined;
-const rows = new Promise<BootRows>((resolve) => { settle = resolve; });
+type Recovery = Omit<BootRows, "receipts" | "handed" | "reports">;
+type BootProgress = Pick<BootRows, "receipts" | "handed"> | { recovery: Recovery };
+type Reply = BootProgress | { reports: BootRows["reports"] } | { error: string } | { jumps: ChatJumps } | { indexesRead?: boolean };
 
-/** What the boot finders found; it settles after startBootReads or skipBootReads, and to empty rows when the worker failed. */
-export function bootReads(): Promise<BootRows> {
-  return rows;
+let settleMail!: (found: { receipts: ReceiptRow[] | null; handed: BootRows["handed"] }) => void;
+let settleRecovery!: (found: Recovery) => void;
+let settleReports!: (found: BootRows["reports"]) => void;
+let started: Promise<void> | undefined;
+export const bootMail = new Promise<Parameters<typeof settleMail>[0]>((resolve) => { settleMail = resolve; });
+export const bootRecovery = new Promise<Recovery>((resolve) => { settleRecovery = resolve; });
+const reports = new Promise<BootRows["reports"]>((resolve) => { settleReports = resolve; });
+
+export async function bootReads() {
+  return { ...await bootRecovery, ...await bootMail, reports: await reports };
 }
 
 /** Spawns the worker once; call it from startupTiming.afterPaint so the read never competes with the first page. */
 export function startBootReads(input: BootReadInput): Promise<void> {
-  // inside then(): a Worker that throws while starting settles the rows too
   return started ??= Promise.resolve().then(() => runWorker(input)).catch((error: unknown) => {
     console.warn("boot reads failed", error);
-    settle(EMPTY);
+    skipBootReads();
   });
 }
 
-/** A shutdown before paint never starts the worker; the rows' waiters get empty rows instead of hanging. */
+/** A failed or skipped read cannot vouch for an empty mailbox. */
 export function skipBootReads(): void {
-  settle(EMPTY);
+  settleMail({ receipts: null, handed: [] });
+  settleRecovery(EMPTY);
+  settleReports([]);
 }
 
-function runWorker(input: BootReadInput): Promise<void> {
+async function runWorker(input: BootReadInput): Promise<void> {
   const source = new URL("./boot-reads-worker.ts", import.meta.url);
   const entry = existsSync(source) ? source : new URL("./boot-reads-worker.js", import.meta.url);
   const worker = new Worker(entry, { workerData: input, execArgv: entry.pathname.endsWith(".ts") ? ["--experimental-strip-types"] : [] });
   worker.unref();
-  return new Promise<void>((resolve, reject) => {
-    let answered = false;
-    worker.once("message", (reply: { rows?: BootRows; error?: string }) => {
-      answered = true;
-      if (!reply.rows) console.warn("boot reads failed; this run recovers no boot rows", reply.error);
-      settle(reply.rows ?? EMPTY);
-      // The worker sends a second message only when there is a fill to finish.
-      worker.once("message", ({ jumps }: { jumps: ChatJumps[] }) => resolve(buildOptionalIndexes().then(fillWorkerSteps).then(() => saveJumps(jumps))));
-    });
-    worker.once("error", reject);
-    worker.once("exit", () => answered ? resolve() : reject(new Error("the boot reads stopped before they finished")));
-  });
+  const messages = on(worker, "message", { close: ["exit"] });
+  // SAFETY: boot-reads-worker.ts posts nothing else.
+  const next = async () => (await messages.next()).value?.[0] as Reply | undefined;
+  for (;;) {
+    const reply = await next();
+    if (!reply) throw new Error("the boot reads stopped before they finished");
+    if ("receipts" in reply) settleMail(reply);
+    else if ("recovery" in reply) settleRecovery(reply.recovery);
+    else if ("error" in reply) {
+      console.warn("boot reads failed", reply.error);
+      skipBootReads();
+      break;
+    } else if ("reports" in reply) {
+      // A missing database returns no progress messages.
+      settleMail({ receipts: [], handed: [] });
+      settleRecovery(EMPTY);
+      settleReports(reply.reports);
+      break;
+    }
+  }
+  // a message without jumps ends the chats
+  await saveJumps((async function* () {
+    for (let part; (part = await next()) && "jumps" in part; ) yield part.jumps;
+  })());
+  for (let more; (more = await next()); ) if ("indexesRead" in more && more.indexesRead) await buildOptionalIndexes().then(fillWorkerSteps);
 }

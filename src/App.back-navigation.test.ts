@@ -17,7 +17,8 @@ vi.mock("@/state/store", async (importOriginal) => {
 
 import App from "./App";
 import { FORUM_SELECTION } from "@/lib/board";
-import { closeShow, showItem } from "@/lib/show-pane";
+import { forgetJoinedRoom, noteJoinedRoom } from "@/lib/joined-rooms";
+import { closeShow, openGroupPeople, showItem } from "@/lib/show-pane";
 import { SNAPSHOT_CACHE_KEY } from "@/state/snapshot-cache";
 
 describe("Back with no bots", () => {
@@ -68,11 +69,11 @@ describe("Back with no bots", () => {
 });
 
 describe("Back with the pane open on a phone", () => {
-  it("closes the sheet and stays on the chat", async () => {
+  it.each(["b2", "g1"])("keeps the sheet opened for %s until Back and stays on that chat", async (id) => {
     localStorage.setItem("omb-onboarding-done", "true");
     localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({
       bots: ["b1", "b2"].map((id, at) => ({ id, threadId: `t${at + 1}`, name: id, messages: [], modelSelection: { instanceId: "inst", model: "m" } })),
-      groups: [],
+      groups: [{ id: "g1", threadId: "gt1", name: "Crew", memberIds: ["b1"], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 1, messages: [] }],
       selectedId: "b2",
     }));
     vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: query.includes("max-width") || query.includes("reduce"), media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }) as unknown as MediaQueryList);
@@ -91,12 +92,18 @@ describe("Back with the pane open on a phone", () => {
     try {
       await act(async () => root.render(createElement(App)));
       expect(entries).toEqual([{ orbitBack: "chat:b2", depth: 1 }]);
-      await act(async () => showItem({ threadId: "t2", path: "C:\w\a.png", kind: "image" }));
+      if (id === "g1") {
+        await act(async () => {
+          store.dispatch!({ type: "select", id });
+          openGroupPeople("gt1");
+        });
+        await vi.waitFor(() => expect(sheet()?.getAttribute("data-tab")).toBe("people"));
+      } else await act(async () => showItem({ threadId: "t2", path: "C:\w\a.png", kind: "image" }));
       await vi.waitFor(() => expect(sheet()).toBeTruthy());
       await back();
-      expect(store.state!.selectedId).toBe("b2");
+      expect(store.state!.selectedId).toBe(id);
       expect(sheet()).toBeNull();
-      expect(entries).toEqual([{ orbitBack: "chat:b2", depth: 1 }]);
+      expect(entries.at(-1)).toMatchObject({ orbitBack: "chat:" + id });
     } finally {
       await act(async () => root.unmount());
       closeShow();
@@ -194,13 +201,13 @@ describe("Closing the Forum on desktop", () => {
   });
 });
 
-describe("Phone menu across a rotation", () => {
-  async function mountPhone() {
+describe("Phone navigation", () => {
+  async function mountPhone(selectedId = "b2") {
     localStorage.setItem("omb-onboarding-done", "true");
     localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({
       bots: ["b1", "b2"].map((id, at) => ({ id, threadId: `t${at + 1}`, name: id, messages: [], modelSelection: { instanceId: "inst", model: "m" } })),
       groups: [],
-      selectedId: "b2",
+      selectedId,
     }));
     const media = { phone: true, flips: new Set<() => void>() };
     vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
@@ -236,6 +243,24 @@ describe("Phone menu across a rotation", () => {
     };
     return { host, entries, go, rotate, openMenu, unmount };
   }
+
+  it.each([false, true])("goes back through a teammate's room unless forgotten (forgotten %s)", async (forgotten) => {
+    const view = await mountPhone("b1");
+    try {
+      await act(async () => noteJoinedRoom({
+        roomId: "r9", status: "joined", link: "live", me: { id: "p", name: "Mina" },
+        state: { roomName: "Design", host: "Sam", people: [] },
+      }));
+      await act(async () => store.dispatch!({ type: "select", id: "joined:r9" }));
+      await act(async () => store.dispatch!({ type: "select", id: "b2" }));
+      if (forgotten) await act(async () => forgetJoinedRoom("r9"));
+      await act(async () => window.history.go(-1));
+      expect(store.state!.selectedId).toBe(forgotten ? "b1" : "joined:r9");
+    } finally {
+      await view.unmount();
+      forgetJoinedRoom("r9");
+    }
+  });
 
   it("drops the menu's Back entry when the wide layout hides the menu", async () => {
     const view = await mountPhone();

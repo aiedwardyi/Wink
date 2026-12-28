@@ -12,6 +12,7 @@ const OWN: [string, string, string][] = [
   ["forbidden: cross-origin request", "This device can't do that. You can do it on the PC itself.", "이 기기에서는 할 수 없는 작업이에요. PC에서 직접 해 주세요."],
   ["unauthorized", "This device needs to connect to Wink again.", "이 기기를 Wink에 다시 연결해야 해요."],
   ["forbidden", "This device can't do that. You can do it on the PC itself.", "이 기기에서는 할 수 없는 작업이에요. PC에서 직접 해 주세요."],
+  ["Wink couldn't reach your PC. Check your connection.", "Wink couldn't reach your PC. Check your connection.", "Wink에서 PC에 연결하지 못했어요. 인터넷 연결을 확인해 주세요."],
   ["terminal bridge URL is invalid", "The terminal isn't answering right now. Wink is reconnecting.", "지금은 터미널이 응답하지 않아요. 다시 연결하고 있어요."],
   ["credential-rejected", "The service didn't accept this key. Check it and try again.", "서비스에서 이 키를 받지 않았어요. 확인한 뒤 다시 해 보세요."],
   ["Could not reach Google: fetch failed", "Couldn't reach Google. Check your internet and try again.", "Google에 연결하지 못했어요. 인터넷을 확인한 뒤 다시 해 보세요."],

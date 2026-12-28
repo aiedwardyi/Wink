@@ -39,8 +39,21 @@ const setup = (on = true) => {
 };
 
 describe("forum recall", () => {
+  it("looks up a solved problem by two-syllable Korean words", () => {
+    const { board, solved } = setup();
+    const post = solved("Correct the release permissions.", { title: "배포 권한 오류", body: "배포 권한 오류" });
+    expect(board.search({ projectId: "wink", query: "배포 권한" }).map((hit) => hit.id)).toContain(post.id);
+  });
+
   const rename = "Windows blocks a rename in node_modules with EPERM";
   const failure = "npm ci: npm error code EPERM npm error syscall rename npm error path C:\\demo\\node_modules\\widget";
+
+  it("recognizes two Korean words from the error on a retry", () => {
+    const { recall, solved } = setup();
+    const post = solved("Close the process holding the package folder.", { title: rename, body: rename });
+    recall.rememberUnresolvedError("ada", "t1", `배포 권한 ${failure}`);
+    expect(recall.take("ada", "t1", "배포 권한 다시 확인")).toEqual([expect.stringContaining(post.id)]);
+  });
 
   it("finds a plain Windows fix on retry from npm output or just the driver's code", () => {
     const { recall, solved } = setup();

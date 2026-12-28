@@ -181,7 +181,7 @@ export async function cliAbsent(err: (Error & Partial<ExecException>) | null, cl
   const [command = "", ...args] = cliWords(cli);
   const cwd = opts.cwd instanceof URL ? fileURLToPath(opts.cwd) : opts.cwd ?? process.cwd();
   const wsl = isWslCommand(cli);
-  if (wsl && !wslProbeAllowed()) return false;
+  if (wsl && !await wslProbeAllowed()) return false;
   if (code === "ENOENT") return !hasCliFile(command, cwd, opts.env);
   if (!Number.isInteger(code)) return false;
 
@@ -225,9 +225,15 @@ export function execCli(
   cb: (err: Error | null, stdout: string, stderr?: string) => void,
 ): void {
   const versionProbe = args.length === 1 && args[0] === "--version";
-  if (versionProbe && isWslCommand(cli) && !wslProbeAllowed()) {
-    return queueMicrotask(() => cb(new Error("WSL version probe is blocked"), "", ""));
+  if (versionProbe && isWslCommand(cli)) {
+    void wslProbeAllowed().then((ok) => ok ? runCli(cli, args, opts, cb) : cb(new Error("WSL version probe is blocked"), "", ""));
+    return;
   }
+  runCli(cli, args, opts, cb);
+}
+
+function runCli(...[cli, args, opts, cb]: Parameters<typeof execCli>): void {
+  const versionProbe = args.length === 1 && args[0] === "--version";
   const resolved = resolveCli(cli, args);
   if (versionProbe && resolved.missingTarget) return queueMicrotask(() => cb(new MissingCliTarget(resolved.missingTarget), "", ""));
   const { account, accountDriver, ...options } = opts;

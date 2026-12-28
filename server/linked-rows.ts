@@ -1,7 +1,8 @@
 // The rows a linked-file request checks: only a row with link syntax can link a file, and the 237k-row Wink chat has 521 (loading all of it took 952 ms and kept 146 MB).
 import { webhookWork } from "../shared/open-question.ts";
+import { coldLinkRows } from "./cold-thread.ts";
 import type { LinkedMessage } from "./linked-files.ts";
-import { LINK_MARKS, linkRows, storedHead } from "./message-db.ts";
+import { keepLinkPositions, LINK_MARKS, linkRows, messageDatabase, storedHead, unfilledRows } from "./message-db.ts";
 import type { Message, Store } from "./store.ts";
 
 /** Link-row text kept across chats; a chat with more is read again on each request instead. */
@@ -21,8 +22,8 @@ function* fromThread(messages: readonly Message[]): Iterable<LinkedMessage> {
 
 type Kept = { rows: LinkedMessage[]; chars: number };
 
-/** Messages that may link a file: the loaded thread's rows, else its stored link rows, kept and updated as rows arrive; one read answers every file in the chat. */
-export function linkedRows(store: Pick<Store, "loaded" | "messagesFor" | "onChange" | "group">): (threadId: string, target: string) => Iterable<LinkedMessage> {
+/** Messages that may link a file: stored link rows, kept and updated as rows arrive; one read answers every file in the chat. */
+export function linkedRows(store: Pick<Store, "messagesFor" | "onChange" | "group">) {
   const memo = new Map<string, Kept>();
   let total = 0;
   const drop = (threadId: string) => {
@@ -55,12 +56,8 @@ export function linkedRows(store: Pick<Store, "loaded" | "messagesFor" | "onChan
       if (room) drop(room.threadId);
     } else if ("threadId" in change && change.type !== "task.packet") drop(change.threadId);
   });
-  return (threadId) => {
-    const hit = memo.get(threadId);
-    if (hit) return hit.rows;
-    // no stored rows: the store imports a legacy file on read
-    if (store.loaded(threadId) || storedHead(threadId) === undefined) return fromThread(store.messagesFor(threadId));
-    const rows = linkRows(threadId).map((row) => ({ id: row.id, at: row.at, replyTurnId: row.replyTurnId ?? undefined, role: row.role, text: row.text, fromBotId: row.fromBotId ?? undefined, author: row.author, webhook: row.webhook }));
+  const keep = (threadId: string, found: ReturnType<typeof linkRows>) => {
+    const rows = found.map((row) => ({ id: row.id, at: row.at, replyTurnId: row.replyTurnId ?? undefined, role: row.role, text: row.text, fromBotId: row.fromBotId ?? undefined, author: row.author, webhook: row.webhook }));
     const chars = rows.reduce((sum, row) => sum + row.text.length, 0);
     if (chars > MEMO_CHARS) return rows;
     memo.set(threadId, { rows, chars });
@@ -68,4 +65,16 @@ export function linkedRows(store: Pick<Store, "loaded" | "messagesFor" | "onChan
     fit();
     return rows;
   };
+  const read = (threadId: string, _target: string): Iterable<LinkedMessage> => {
+    const hit = memo.get(threadId);
+    if (hit) return hit.rows;
+    // no stored rows: the store imports a legacy file on read
+    if (storedHead(threadId) === undefined) return fromThread(store.messagesFor(threadId));
+    return keep(threadId, linkRows(threadId));
+  };
+  const prepare = (threadId: string) => {
+    if (memo.has(threadId) || !unfilledRows(messageDatabase(), "lookup_rows")) return;
+    return coldLinkRows(threadId).then((positions) => keepLinkPositions(threadId, positions));
+  };
+  return Object.assign(read, { prepare });
 }

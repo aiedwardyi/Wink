@@ -19,6 +19,7 @@ export type FlowSpec = {
   backdrop?: (g: CanvasRenderingContext2D, w: number, h: number) => void;
   /** Built with the backdrop into uTex2 as raw RGBA, so all four channels carry data (a canvas would zero the colour wherever alpha is 0). */
   extra?: (w: number, h: number, dpr: number) => ImageData | null;
+  stretchWhileResizing?: boolean;
   /** Seconds a reply's bloom lasts. The shader gets uBloom: where it rises (the reply's bubble, in layer px) and its age in s, negative when none. */
   bloom?: number;
 };
@@ -120,12 +121,38 @@ export function flowScene(spec: FlowSpec): ChatSceneModule {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     };
 
+    let first = true;
+    let pending: number | undefined;
+    let target = "";
+    let stable = 0;
+    const cancelResize = () => {
+      if (pending !== undefined) cancelAnimationFrame(pending);
+      pending = undefined;
+      target = "";
+    };
     // Layout size: a theme tile shrinks its layer with a transform.
-    const resize = () => {
-      width = Math.max(1, api.layer.clientWidth);
-      height = Math.max(1, api.layer.clientHeight);
-      const dpr = spec.density?.(width, height) ?? (spec.sharp || spec.backdrop || spec.extra ? Math.min(2, devicePixelRatio || 1) : 1);
-      const key = `${width}x${height}@${dpr}`;
+    const resize = (frame = false): void => {
+      const { clientWidth, clientHeight } = api.layer;
+      const w = Math.max(1, clientWidth);
+      const h = Math.max(1, clientHeight);
+      const dpr = spec.density?.(w, h) ?? (spec.sharp || spec.backdrop || spec.extra ? Math.min(2, devicePixelRatio || 1) : 1);
+      const key = `${w}x${h}@${dpr}`;
+      if (frame) pending = undefined;
+      // CSS stretches the painted canvas. Changing its buffer size would erase the picture.
+      if (spec.stretchWhileResizing && !first && ready && shown && key !== shown) {
+        if (target !== key) {
+          target = key;
+          stable = 0;
+        } else if (frame) stable++;
+        if (stable < 2) {
+          pending ??= requestAnimationFrame(() => resize(true));
+          return;
+        }
+      }
+      cancelResize();
+      first = !clientWidth || !clientHeight;
+      width = w;
+      height = h;
       // The next chat is mostly the same size, so its pictures are on the graphics card already.
       if (ready && key === shown) return render();
       shown = key;
@@ -158,6 +185,7 @@ export function flowScene(spec: FlowSpec): ChatSceneModule {
     };
     const lost = (event: Event) => {
       event.preventDefault();
+      cancelResize();
       fallback();
     };
     const restored = () => {
@@ -171,7 +199,7 @@ export function flowScene(spec: FlowSpec): ChatSceneModule {
       canvas.addEventListener("webglcontextlost", lost);
       canvas.addEventListener("webglcontextrestored", restored);
     }
-    const sizes = gl && new ResizeObserver(resize);
+    const sizes = gl && new ResizeObserver(() => resize());
     sizes?.observe(api.layer);
 
     const roll = (settle: number) => {
@@ -225,7 +253,10 @@ export function flowScene(spec: FlowSpec): ChatSceneModule {
           if (spec.bloom) bloom = bloomFrom(event.at);
         }
       },
-      leave: () => sizes?.disconnect(),
+      leave() {
+        cancelResize();
+        sizes?.disconnect();
+      },
       enter(working) {
         if (!ready || gl?.isContextLost()) return false;
         main = api.layer.parentElement;
@@ -235,10 +266,12 @@ export function flowScene(spec: FlowSpec): ChatSceneModule {
         capAt = Infinity;
         bloom.age = -1;
         if (!working) flow = 0;
+        first = true;
         sizes?.observe(api.layer);
         return true;
       },
       dispose() {
+        cancelResize();
         canvas.removeEventListener("webglcontextlost", lost);
         canvas.removeEventListener("webglcontextrestored", restored);
         sizes?.disconnect();

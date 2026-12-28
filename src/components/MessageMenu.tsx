@@ -11,7 +11,9 @@ import { EXTENDED_REACTIONS } from "../../shared/reactions";
 import type { Message } from "@/state/store";
 import { useI18n } from "@/lib/i18n";
 import { isBottomFollowScroll } from "@/lib/bottom-follow";
+import { cancelListPress } from "@/lib/list-press";
 import { cn } from "@/lib/cn";
+import { useCopyText } from "@/lib/clipboard";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { selectedText } from "@/lib/selected-text";
 import { useBackLayer } from "@/lib/use-back-layer";
@@ -320,11 +322,23 @@ function useMenuPlacement(
   return box;
 }
 
+// The tap that closes a menu must not press Send or a link below it. Only its lift is taken:
+// a swipe from there still scrolls, a hold still opens the next menu.
+function pressNothing(under: EventTarget | null): void {
+  const lift = new AbortController();
+  for (const name of ["touchend", "touchcancel"]) under?.addEventListener(name, (e) => {
+    lift.abort();
+    if (e.cancelable) e.preventDefault();
+  }, { passive: false, signal: lift.signal });
+}
+
 function useMenuDismiss(ref: React.RefObject<HTMLDivElement | null>, opener: HTMLElement, onClose: () => void, closing: boolean): void {
   useLayoutEffect(() => {
     if (closing) return;
     const onDown = (e: Event) => {
       if (e.target instanceof Element && ref.current?.contains(e.target)) return;
+      if (e.type === "touchstart") pressNothing(e.target);
+      cancelListPress();
       onClose();
     };
     const onKey = (e: KeyboardEvent) => {
@@ -418,6 +432,7 @@ export function MessageMenu({
   closing?: boolean;
 }) {
   const { t } = useI18n();
+  const toClipboard = useCopyText();
   const { message, copyText, user, pinned, canPin } = target;
   const [expanded, setExpanded] = useState(false);
   useBackLayer(expanded && !closing, () => setExpanded(false));
@@ -484,7 +499,7 @@ export function MessageMenu({
       role="menuitem"
       data-menu-copy
       onClick={() => {
-        void navigator.clipboard?.writeText(copyText);
+        void toClipboard(copyText);
         closeMenu(opener, ref.current, onClose);
       }}
       className={cn(ROW_CLASS, touch && "min-h-10")}
@@ -543,9 +558,9 @@ export function MessageMenu({
       data-message-menu={!closing || undefined}
       data-closing={closing || undefined}
       inert={closing}
-      style={{ top: box.top, left: box.left }}
+      style={{ top: box.top, left: box.left, maxHeight: window.innerHeight - 2 * EDGE }}
       onKeyDown={(e) => menuKeyDown(ref, e)}
-      className={cn(MENU_CLASS, touch ? "w-[304px]" : "w-[248px]")}
+      className={cn(MENU_CLASS, "[@media(max-height:400px)]:overflow-y-auto", touch ? "w-[304px]" : "w-[248px]")}
     >
       {!user && onReact && !message.placeholder && (
         <>
@@ -678,6 +693,7 @@ export function SelectionMenu({
   closing?: boolean;
 }) {
   const { t } = useI18n();
+  const toClipboard = useCopyText();
   useBackLayer(!closing, onClose);
   const ref = useRef<HTMLDivElement>(null);
   const box = useMenuPlacement(ref, x, y);
@@ -703,7 +719,7 @@ export function SelectionMenu({
         role="menuitem"
         data-menu-copy
         onClick={() => {
-          void navigator.clipboard?.writeText(text);
+          void toClipboard(text);
           closeMenu(opener, ref.current, onClose);
         }}
         className={ROW_CLASS}
@@ -788,6 +804,7 @@ export function ContextActionMenu({
             role={checkable ? "menuitemcheckbox" : "menuitem"}
             aria-checked={checkable ? item.checked : undefined}
             data-menu-action={item.id}
+            data-list-press={item.id}
             onClick={() => {
               item.onSelect();
               closeMenu(opener, ref.current, onClose);

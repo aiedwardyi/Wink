@@ -5,7 +5,7 @@
 import { join } from "node:path";
 
 import { googleSubHash } from "../../shared/google-id-token.ts";
-import { FrameError, PERSON_NAME_MAX, PHONE_RELAY_OFF, PC_NAME_MAX, encodeFrame, hostFor, type PhoneRelayStatus, type TeamSnag } from "../../shared/relay-protocol.ts";
+import { FrameError, PERSON_NAME_MAX, PHONE_RELAY_OFF, PC_NAME_MAX, encodeFrame, hostFor, type GuestLinkName, type PhoneRelayStatus, type TeamSnag } from "../../shared/relay-protocol.ts";
 import { ACCOUNT_TOKEN_MAX_AGE_MS, idTokenClaims, registerAccount } from "./account.ts";
 import { CertManager, SECOND_ACME_DIRECTORY, type CertManagerOptions, type CertSnapshot } from "./acme.ts";
 import { RelayClient, defaultConnector, type RelayConnector } from "./client.ts";
@@ -67,6 +67,9 @@ export function createPhoneRelay(options: PhoneRelayOptions, deps: PhoneRelayDep
     sendActive: () => runtime.sendActive(),
     poke: () => runtime.poke(),
     mintRoomCode: (long) => runtime.mintRoomCode(long),
+    takesLinks: () => runtime.takesLinks(),
+    announceLinks: (links) => runtime.announceLinks(links),
+    linkLeads: (link) => runtime.linkLeads(link),
   };
 }
 
@@ -199,6 +202,7 @@ class RelayRuntime {
       account: () => this.authAccount(),
       onAccount: (next) => this.refreshAccount(next),
       onPoked: this.options.onPoked,
+      links: this.options.links,
       onChange: () => this.update(),
     });
     this.syncAccount();
@@ -239,6 +243,18 @@ class RelayRuntime {
 
   mintRoomCode(long = false): Promise<{ code: string; exp: number } | null> {
     return this.client?.mintRoomCode(long) ?? Promise.resolve(null);
+  }
+
+  takesLinks(): boolean {
+    return this.client?.takesLinks() ?? false;
+  }
+
+  announceLinks(links?: GuestLinkName[]): Promise<GuestLinkName[] | null> {
+    return this.client?.announceLinks(links) ?? Promise.resolve(null);
+  }
+
+  linkLeads(link: GuestLinkName): boolean {
+    return this.client?.linkLeads(link) ?? true;
   }
 
   sendActive(): void {

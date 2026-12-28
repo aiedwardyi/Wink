@@ -12,11 +12,13 @@ const draft = "bot:b1:t-bot";
 const roomDraft = "group:g1:t-group";
 type Post = { text: string; sendId: string; threadId: string; deliver?: string };
 type Asked<T> = { result: T; onsuccess: (() => void) | null };
+type FailedOpen = { onerror: (() => void) | null; error: DOMException };
 type Live = { source: Source | null };
 type Source = { onopen: (() => void) | null; onerror: (() => void) | null; onmessage: ((event: { data: string; lastEventId: string }) => void) | null };
 const closers = new Set<() => Promise<void>>();
 afterEach(async () => {
   for (const close of closers) await close();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   localStorage.clear();
@@ -63,7 +65,7 @@ function computer(answers: { lookup?: () => Promise<Response> } = {}) {
     takeBack: async () => Response.json({ cancelled: true }),
     interrupt: async () => Response.json({ ok: true, stopped: true, returned: [] }),
     patch: async () => Response.json({ error: "not in this test" }, { status: 404 }),
-    bots: [bot, other], groups: [group], reachable: true,
+    bots: [bot, other], groups: [group], reachable: true, images: true,
     post: async (post: Post, _init: RequestInit) => receipt(post),
     upload: async (_init: RequestInit) => picture("photo-" + uploads.length + ".png"),
     messages, lookup: answers.lookup,
@@ -79,8 +81,18 @@ function computer(answers: { lookup?: () => Promise<Response> } = {}) {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
     const path = String(url);
+    if (path === "/api/health") return pc.reachable ? Response.json({}) : lost();
+    if (path.startsWith("/api/uploads")) {
+      if (!pc.reachable) return lost();
+      if (path === "/api/uploads") return Response.json({ id: "clip", offset: 0 });
+      const offset = Number(new URL(path, "http://pc").searchParams.get("offset"));
+      if (!(init.body instanceof Blob)) throw new Error("expected a chunk");
+      const end = offset + init.body.size;
+      order.push("chunk " + offset);
+      return Response.json({ offset: end, done: end === 9 * 1024 ** 2, path: "C:/pc/clip.mp4" });
+    }
     if (path === "/api/bots?messages=200") return Response.json({ bots: pc.bots, groups: pc.groups, computerControl: {} });
-    if (path === "/api/instances") return Response.json({ instances: [{ instanceId: "inst", driverKind: "claude", displayName: "Engine", snapshot: { state: "available" }, capabilities: { images: true } }] });
+    if (path === "/api/instances") return Response.json({ instances: [{ instanceId: "inst", driverKind: "claude", displayName: "Engine", snapshot: { state: "available" }, capabilities: { images: pc.images } }] });
     if (path.endsWith("/messages") && init.method === "POST") {
       if (init.signal?.aborted) throw init.signal.reason;
       if (!pc.reachable) return lost();
@@ -250,6 +262,213 @@ const quoted: Message = { id: "asked", at: 1, role: "bot", kind: "text", text: "
 const silent = (_post: Post, init: RequestInit) => new Promise<Response>((_, reject) => init.signal?.addEventListener("abort", () => reject(init.signal!.reason)));
 const busyAnswer = () => Response.json({ error: "attachment service unavailable" }, { status: 503 });
 
+it.each(["pick", "paste", "drop"])("a %s during a 27 second restart finishes in the box without a tap", async (how) => {
+  const pc = computer();
+  const view = await page(pc);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await view.drop();
+  if (how === "pick") await view.pick();
+  else {
+    const files = [new File(["abc"], "shot.png", { type: "image/png" })];
+    const event = new Event(how, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, how === "paste" ? "clipboardData" : "dataTransfer", { value: { files, types: ["Files"], getData: () => "" } });
+    await view.act(async () => (how === "paste" ? view.box : window).dispatchEvent(event));
+  }
+  await view.act(async () => { await vi.advanceTimersByTimeAsync(27_000); });
+  const tray = () => view.host.querySelector("[data-attachment-tray]")?.textContent;
+  expect.soft(tray()).toContain("Sends next");
+  expect.soft(view.reload.reloadHeld()).toBe(true);
+  await view.back();
+  expect(pc.uploads).toHaveLength(1);
+  expect(view.drafts.getDraftAttachments(localStorage, draft)).toMatchObject([{ kind: "image", path: "C:/pc/photo-1.png" }]);
+  expect(tray()).not.toContain("Sends next");
+  expect(view.reload.reloadHeld()).toBe(false);
+});
+
+it("Try again asks the PC on every tap and forgets the old failure while it waits for the answer", async () => {
+  const pc = computer();
+  const view = await page(pc);
+  pc.upload = async () => busyAnswer();
+  await view.pick();
+  const retry = () => view.button("Didn't upload · Try again");
+  await retry();
+  expect(pc.uploads).toHaveLength(2);
+  const next = pending<Response>();
+  pc.upload = () => next.promise;
+  await retry();
+  expect(pc.uploads).toHaveLength(3);
+  expect(new Set(pc.uploads.map((upload) => upload.signal)).size).toBe(3);
+  expect.soft(view.host.querySelector<HTMLButtonElement>('button[title="Send after the upload finishes"]')?.disabled).toBe(true);
+  await view.act(async () => next.resolve(Response.json({ code: "disk_full" }, { status: 507 })));
+  expect.soft(view.host.textContent).toContain("There isn't enough space");
+  pc.upload = async () => picture("fresh.png");
+  await retry();
+  expect(pc.uploads).toHaveLength(4);
+  const ids = pc.uploads.map((upload) => new Headers(upload.headers).get("x-attachment-id"));
+  expect(ids[0]).toBeTruthy();
+  expect(new Set(ids).size).toBe(1);
+  expect(view.drafts.getDraftAttachments(localStorage, draft)).toMatchObject([{ path: "C:/pc/fresh.png" }]);
+});
+
+it("a lost picture reply before the stream notices goes again with the same id", async () => {
+  const pc = computer();
+  const view = await page(pc);
+  pc.upload = () => { pc.reachable = false; return lost(); };
+  await view.pick();
+  expect(view.host.querySelector("[data-attachment-tray]")?.textContent).toContain("Sends next");
+  pc.upload = async () => picture("first.png");
+  await view.back();
+  const ids = pc.uploads.map((upload) => new Headers(upload.headers).get("x-attachment-id"));
+  expect(ids[0]).toBeTruthy();
+  expect(ids).toEqual([ids[0], ids[0]]);
+  expect(view.drafts.getDraftAttachments(localStorage, draft)).toMatchObject([{ path: "C:/pc/first.png" }]);
+});
+
+it("a phone that lost the PC while hidden finishes the same picture on return", async () => {
+  const pc = computer();
+  const view = await page(pc);
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  pc.upload = () => { pc.reachable = false; return lost(); };
+  await view.pick();
+  visibility.mockReturnValue("visible");
+  pc.upload = async () => picture("back.png");
+  await view.act(async () => document.dispatchEvent(new Event("visibilitychange")));
+  await view.back();
+  expect(view.drafts.getDraftAttachments(localStorage, draft)).toMatchObject([{ path: "C:/pc/back.png" }]);
+});
+
+it("a picture opened from disk waits with the line while its copy cannot reach the PC", async () => {
+  const pc = computer();
+  pc.images = false;
+  vi.stubGlobal("ogb", { getPathForFile: () => "C:/pics/cat.png" });
+  const view = await page(pc);
+  await view.drop();
+  await view.pick("cat.png");
+  expect.soft(view.host.querySelector("[data-attachment-tray]")?.textContent).toContain("Sends next");
+  await view.send("look");
+  expect.soft(view.waiting()).toHaveLength(1);
+  await view.back();
+  expect(pc.uploads).toHaveLength(1);
+  expect(pc.posts.map((post) => post.text)).toEqual([expect.stringMatching(/look.*C:\/pics\/cat.png.*preview="C:\/pc\/photo-1.png"/s)]);
+});
+
+it("a big picture from disk keeps its place while the smaller copy waits", async () => {
+  const pc = computer();
+  vi.stubGlobal("ogb", { getPathForFile: () => "C:/pics/big.png" });
+  const view = await page(pc);
+  const small = pending<string>();
+  vi.spyOn(await import("@/lib/shrink-image"), "shrunkPicture").mockImplementation(() => small.promise);
+  await view.drop();
+  const input = view.host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const file = new File([new Uint8Array(6 * 1024 ** 2)], "big.png", { type: "image/png" });
+  Object.defineProperty(input, "files", { value: [file], configurable: true });
+  await view.act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+  expect.soft(view.host.querySelector("[data-attachment-tray]")?.textContent).toContain("Sends next");
+  await view.send("big");
+  expect.soft(view.waiting()).toHaveLength(1);
+  await view.back();
+  await view.act(async () => small.resolve("C:/pc/small.png"));
+  await view.settle();
+  expect(pc.posts.map((post) => post.text)).toEqual([expect.stringMatching(/big.*C:\/pc\/small.png.*C:\/pics\/big.png/s)]);
+});
+
+it("Retry of a refused pair skips the picture that made it, even with a new draft in the box", async () => {
+  const pc = computer();
+  const view = await page(pc);
+  await view.drop();
+  await view.pick("one.png");
+  await view.pick("two.png");
+  await view.send("both");
+  await view.type("next");
+  pc.upload = async () => pc.uploads.length === 1 ? picture("one.png") : Response.json({}, { status: 507 });
+  await view.back();
+  expect(view.notSent()).toEqual(["both"]);
+  expect(pc.uploads).toHaveLength(2);
+  pc.upload = async () => picture("two.png");
+  await view.button("Retry");
+  await view.settle();
+  expect.soft(pc.uploads).toHaveLength(3);
+  expect(pc.posts.map((post) => post.text)).toEqual([expect.stringMatching(/both.*one.png.*two.png/s)]);
+  expect(view.box.value).toBe("next");
+});
+
+it("a shared group sends a clip, a picture and a document once in pick order after a long disconnect", async () => {
+  const pc = computer();
+  pc.groups[0] = { ...group, hosted: { roomId: "people" } };
+  const view = await page(pc, { room: true });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await view.drop();
+  const files = [
+    new File([new Uint8Array(9 * 1024 ** 2)], "clip.mp4", { type: "video/mp4" }),
+    new File(["pic"], "photo.png", { type: "image/png" }),
+    new File(["pdf"], "plan.pdf", { type: "application/pdf" }),
+  ];
+  const input = view.host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  Object.defineProperty(input, "files", { value: files, configurable: true });
+  await view.act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+  await view.act(async () => { await vi.advanceTimersByTimeAsync(300_000); });
+  expect.soft(view.host.querySelector("[data-attachment-tray]")?.textContent?.match(/Sends next/g)).toHaveLength(3);
+  await view.send("all three");
+  await view.send("then this");
+  expect(view.waiting()).toHaveLength(2);
+  pc.upload = async (init) => new Headers(init.headers).has("x-attachment-name")
+    ? Response.json({ path: "C:/pc/plan.pdf", name: "plan.pdf", mime: "application/octet-stream", bytes: 3 }) : picture("one.png");
+  await view.back();
+  expect(pc.order.slice(0, 2)).toEqual(["chunk 0", "chunk 8388608"]);
+  expect(pc.uploads).toHaveLength(2);
+  expect(pc.posts.map((post) => post.text)).toEqual([expect.stringMatching(/all three.*clip.mp4.*one.png.*plan.pdf/s), "then this"]);
+  expect(pc.posts[0]).toMatchObject({ attached: [{ name: "clip.mp4" }, { name: "photo.png" }, { name: "plan.pdf" }] });
+});
+
+it.each([false, true])("Send keeps one picture already reaching the PC before the live link opens (group=%s)", async (room) => {
+  const pc = computer();
+  const view = await page(pc, { room });
+  await view.drop();
+  pc.reachable = true;
+  const first = pending<Response>();
+  pc.upload = async (init) => {
+    init.signal?.addEventListener("abort", () => first.resolve(picture("late.png")));
+    return pc.uploads.length === 1 ? first.promise : picture("duplicate.png");
+  };
+  await view.pick();
+  await view.send("look");
+  await view.send("after");
+  await view.back();
+  expect.soft(pc.uploads[0]?.signal?.aborted).toBe(false);
+  await view.act(async () => first.resolve(picture("first.png")));
+  await view.settle();
+  expect(pc.uploads).toHaveLength(1);
+  expect(pc.posts.map((post) => post.text)).toEqual(['look\n\n<attached-image path="C:/pc/first.png" />', "after"]);
+  expect(pc.files.size).toBe(0);
+});
+
+it("a removed picture stays gone across reconnects", async () => {
+  const pc = computer();
+  const view = await page(pc);
+  await view.drop();
+  await view.pick();
+  await view.button("Cancel upload");
+  await view.back();
+  expect(pc.uploads).toEqual([]);
+  expect(view.drafts.getDraftAttachments(localStorage, draft)).toEqual([]);
+  expect(view.jobs.uploadJobs().size).toBe(0);
+});
+
+it.each([[400, "file type"], [413, "too big"], [415, "file type"], [507, "enough space"]] as const)("a %i refusal stays with its chip even when the link drops", async (status, reason) => {
+  const pc = computer();
+  const view = await page(pc);
+  pc.upload = async () => Response.json({ error: "refused", code: status === 400 ? "unsupported_type" : undefined }, { status });
+  await view.pick();
+  expect.soft(view.host.textContent).toContain(reason);
+  await view.drop();
+  await view.send("keep this");
+  expect(view.box.value).toBe("keep this");
+  expect(view.waiting()).toEqual([]);
+  await view.back();
+  expect(pc.uploads).toHaveLength(1);
+  expect(pc.posts).toEqual([]);
+});
+
 for (const room of [false, true]) {
   const id = room ? roomDraft : draft;
   it((room ? "group" : "bot chat") + ": with no room left in the browser a line stays in the box with its file and quote", async () => {
@@ -339,8 +558,9 @@ it("a line cancelled while its picture uploads never goes out, and no other wind
   const b = await page(pc, { cold: true });
   await a.back();
   expect(pc.uploads).toHaveLength(1);
-  expect(b.waiting()).toEqual([]);
   await a.cancel(a.waiting()[0]!.sendId);
+  await storageChanged(a, b);
+  expect(b.waiting()).toEqual([]);
   expect(a.drafts.unconfirmedSends()).toEqual([]);
   await a.act(async () => uploading.resolve(picture("private.png")));
   await a.settle();
@@ -615,6 +835,28 @@ it("dismissing a Not sent line lets go of its stored picture", async () => {
   expect(pc.files.size).toBe(0);
 });
 
+it("Retry reads a stored picture again after the browser could not open its files", async () => {
+  const { pc, view } = await stoppedGroup();
+  await view.close();
+  pc.groups[0] = group;
+  const back = await page(pc, { room: true });
+  const open = vi.fn().mockImplementationOnce(() => {
+    const request: FailedOpen = { onerror: null, error: new DOMException("unavailable") };
+    queueMicrotask(() => request.onerror?.());
+    return request;
+  }).mockImplementation(indexedDB.open);
+  vi.stubGlobal("indexedDB", { open });
+  await back.button("Retry");
+  await back.settle();
+  expect(back.notSent()).toEqual(["second hold"]);
+  expect(pc.uploads).toHaveLength(0);
+  await back.button("Retry");
+  await back.settle();
+  expect.soft(open).toHaveBeenCalledTimes(2);
+  expect(pc.uploads).toHaveLength(1);
+  expect(pc.posts.map((post) => post.text)).toEqual(['second hold\n\n<attached-image path="C:/pc/photo-1.png" />']);
+});
+
 it("a Not sent line that had arrived lets go of its stored picture", async () => {
   const { pc, view } = await stoppedGroup();
   const [row] = view.drafts.failedComposerSends(roomDraft);
@@ -788,6 +1030,7 @@ for (const down of [false, true]) {
 }
 
 it("a short outage the stream did not notice does not hold up the chat", async () => {
+  vi.stubGlobal("location", new URL("https://phone.example/"));
   const pc = computer();
   const view = await page(pc);
   await view.drop();
@@ -816,7 +1059,7 @@ it("the picture of a line whose bot is in the trash stays with its Not sent line
   pc.bots = [other];
   const b = await page(pc);
   expect(b.waiting()).toEqual([]);
-  expect(b.notSent()).toEqual([]);
+  expect(b.notSent()).toEqual(["restore with picture"]);
   expect(pc.files.size).toBe(1);
   await a.close();
   await b.drop();
@@ -1031,7 +1274,8 @@ it("a refused picture leaves words alone that are in the box but did not fit in 
   quota.fill();
   const words = "my next line, longer than the room that is left ".repeat(8);
   await view.type(words);
-  expect(view.drafts.storedDraft(draft)).toBe("");
+  expect(JSON.parse(localStorage.getItem("omb-drafts") ?? "{}")[draft]).toBeUndefined();
+  expect(view.drafts.storedDraft(draft)).toBe(words);
   quota.free();
   await view.act(async () => answer.resolve(refusal()));
   await view.settle();
@@ -1054,13 +1298,14 @@ it("after a reload a waiting line is there before the link is back, and a later 
   expect(pc.posts.map((post) => post.text)).toEqual(["waiting", "later"]);
 });
 
-it("a window whose browser never answers about locks still shows its chat", async () => {
+it.each(["never answers", "refuses"] as const)("a window whose browser %s a lock request still sends a fresh line", async (outcome) => {
   const pc = computer();
   const a = await page(pc);
   await a.drop();
   await a.send("waiting");
   await a.close();
-  Object.defineProperty(navigator, "locks", { value: { request: () => new Promise(() => {}) }, configurable: true });
+  const request = () => outcome === "refuses" ? Promise.reject(new DOMException("blocked", "SecurityError")) : new Promise(() => {});
+  Object.defineProperty(navigator, "locks", { value: { request }, configurable: true });
   const b = await page(pc, { locks: false });
   expect(b.box).toBeTruthy();
   await b.send("typed now");
@@ -1142,14 +1387,15 @@ for (const offline of [false, true]) {
     const a = await page(pc);
     const b = await page(pc);
     pc.post = silent;
-    if (offline) await a.drop();
+    if (offline) { await a.drop(); await b.drop(); }
     await a.send("draw the chart first");
     await storageChanged(a, b);
     pc.reachable = true;
     pc.posts.length = 0;
     pc.post = async (post) => receipt(post);
     await a.close();
-    await b.settle();
+    if (offline) await b.back();
+    else await b.settle();
     expect(pc.posts.map((post) => post.text)).toEqual(["draw the chart first"]);
     await b.send("then print it");
     expect(pc.posts.map((post) => post.text)).toEqual(["draw the chart first", "then print it"]);
@@ -1180,12 +1426,13 @@ it("two lines of a window that closes go out from the one that stays open in the
   const a = await page(pc);
   const b = await page(pc);
   await a.drop();
+  await b.drop();
   await a.send("first");
   await a.send("second");
   await storageChanged(a, b);
   pc.reachable = true;
   await a.close();
-  await b.settle();
+  await b.back();
   expect(pc.posts.map((post) => post.text)).toEqual(["first", "second"]);
 });
 

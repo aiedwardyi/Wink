@@ -7,7 +7,7 @@ import { withAcceptedMessages } from "@/lib/send-accept";
 import { askUserStatus } from "@/lib/open-question";
 import { reloadHeld } from "@/lib/reload-hold";
 import { composeMessage } from "@/lib/composer-attachments";
-import { botDraftId, getDraftAttachments, rememberQueuedDraft, replyDraft, storedDraft, takeQueuedDraft } from "@/lib/drafts";
+import { botDraftId, draftPicks, getDraftAttachments, rememberQueuedDraft, replyDraft, storedDraft, takeQueuedDraft } from "@/lib/drafts";
 import { ConnectionError } from "@/lib/error-text";
 import { api, StoreProvider, useStore, type Bot, type Group, type Message, type OptionCardData } from "./store";
 
@@ -112,6 +112,27 @@ const messagesOf = (threadId: string) =>
 
 const liveFrame = (data: string) =>
   FakeEventSource.last!.onmessage!({ data, lastEventId: "e2" });
+
+it("requests the selected chat even when it has no rows yet", async () => {
+  const fetch = await mount(() => Response.json({ messages: [] }));
+  await act(async () => store.dispatch({ type: "select", id: group.id }));
+  await act(async () => store.dispatch({ type: "select", id: group.id }));
+  await act(async () => store.dispatch({ type: "select", id: bot.id }));
+  const pages = fetch.mock.calls.map(([url]) => url).filter(path => path.startsWith("/api/threads/"));
+  const room = `/api/threads/${group.threadId}/messages?limit=0`;
+  expect(pages).toEqual([room, room, `/api/threads/${bot.threadId}/messages?limit=0`]);
+});
+
+it("takes the completed page in place when a chat already has last week's lines", async () => {
+  const saved = accepted("saved"), last = accepted("last");
+  await mount(() => Response.json({ messages: [] }), undefined, [{ ...bot, messages: [saved] }]);
+  const another = { ...bot, id: "other", threadId: "different" };
+  await act(async () => liveFrame(JSON.stringify({ kind: "bot", bot: another })));
+  const order = store.state.bots.map(b => b.id);
+  await act(async () => liveFrame(JSON.stringify({ kind: "bot", history: true, bot: { ...bot, messages: [last], activeLeafId: last.id, hasMore: true } })));
+  expect(store.state.bots.map(b => b.id)).toEqual(order);
+  expect(messagesOf(bot.threadId)).toEqual([last]);
+});
 
 it("applies live chat and routine frames while the first routines request is pending", async () => {
   let release!: (response: Response) => void;
@@ -302,6 +323,21 @@ describe("send reject after the server accepted", () => {
     expect(replyDraft(threadId)).toBe("quote");
   });
 
+  it.each([true, false])("returns the waiting line's current helper picks on Stop, reloaded %s", async (reloaded) => {
+    const threadId = bot.threadId;
+    const draftId = botDraftId(bot.id, threadId);
+    const fetch = await mount(() => Response.json({ messages: [] }));
+    const picks = [{ id: "second", at: 0, name: "Mira" }];
+    const draft = { text: "@Mira book a room", requestText: "@Mira book a room", attachments: [], mentionIds: ["second"], mentionAt: [0], picks };
+    if (!reloaded) rememberQueuedDraft("waiting", draft);
+    const text = reloaded ? draft.text : "@April book a room";
+    const peerPicks = reloaded ? picks : [];
+    fetch.mockResolvedValueOnce(Response.json({ ok: true, returned: [{ threadId, queueId: "q1", sendId: "waiting", text, peerPicks }] }));
+    await act(async () => store.dispatch({ type: "interrupt", botId: bot.id }));
+    expect(storedDraft(draftId)).toBe(text);
+    expect(draftPicks(draftId) ?? []).toEqual(peerPicks);
+  });
+
   it("takes the waiting lines the PC tells, live and after a reconnect", async () => {
     const threadId = bot.threadId;
     const first = { queueId: "q1", sendId: "s1", text: "the red folder", sendSeq: 2 };
@@ -461,6 +497,20 @@ describe("a group line nobody answers", () => {
     Response.json({ ok: true, threadId: idle.threadId, message: line(JSON.parse(String(init?.body)).sendId), ...body });
   const sendHi = (sendId: string) =>
     act(async () => store.dispatch({ type: "sendGroup", groupId: idle.id, text: "hi", sendId, threadId: idle.threadId }));
+
+  it.each(["receipt", "history"])("confirms delivery exactly once from the %s", async via => {
+    const saved = via === "history";
+    await mount(() => Response.json({ messages: saved ? [line("s1")] : [], hasMore: false }),
+      saved ? undefined : receipt({ idle: true }), [bot], [idle]);
+    const onAccepted = vi.fn();
+    const onError = vi.fn();
+    await act(async () => store.dispatch({
+      type: "sendGroup", groupId: idle.id, threadId: idle.threadId, sendId: "s1", text: "hi", onAccepted, onError,
+    }));
+    await vi.waitFor(() => expect(messagesOf(idle.threadId)).toEqual([line("s1")]));
+    expect(onAccepted).toHaveBeenCalledOnce();
+    expect(onError).not.toHaveBeenCalled();
+  });
 
   it("keeps Thinking while a turn is coming", async () => {
     await mount(() => Response.json({ messages: [], hasMore: false }), receipt({ idle: false }), [bot], [idle]);

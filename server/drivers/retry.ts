@@ -4,6 +4,7 @@
 // (429/5xx/overloaded/reset) gets up to MAX_ATTEMPTS tries, an auth or
 // request-shape problem never does.
 import type { ProviderErrorCode, RuntimeEvent } from "../contracts.ts";
+import { agyFailure, providerErrors } from "./engine-errors.ts";
 
 export const RETRY_MAX_ATTEMPTS = 3;
 
@@ -68,14 +69,10 @@ export function isResumeCursorRejected(stderr: string): boolean {
   return RESUME_CURSOR_REJECTION_PATTERN.test(stderr);
 }
 
-// A CDN page in front of the provider (Cloudflare's challenge, its 5xx) is a
-// blip even when it comes back as a 403.
-const EDGE_PATTERN = /\bcloudflare\b|\battention required!|\bjust a moment\b|\bcf-ray\b/i;
-
 const TRANSIENT_PATTERNS: Array<{ pattern: RegExp; reason: TransientReason }> = [
-  { pattern: /\b(?:429|rate.?limit|too many requests)\b/i, reason: "rate_limited" },
-  { pattern: /\boverloaded\b|\bcapacity\b/i, reason: "overloaded" },
-  { pattern: /\b5\d{2}\b|\binternal server error\b|\bbad gateway\b|\bservice unavailable\b/i, reason: "server_error" },
+  { pattern: providerErrors.throttle, reason: "rate_limited" },
+  { pattern: providerErrors.overloaded, reason: "overloaded" },
+  { pattern: providerErrors.busy, reason: "server_error" },
   {
     pattern:
       /\b(?:econnreset|econnrefused|epipe|etimedout|eai_again|connection reset|connection refused|socket hang up|network error|fetch failed)\b/i,
@@ -132,7 +129,7 @@ export function classifyError(err: FailureInput): ErrorClassification {
   const text = messageOf(err);
   const exit = err && "exitCode" in err ? err.exitCode : undefined;
   if ((exit ?? 0) < 0) return { transient: false, reason: "interrupted" };
-  if (EDGE_PATTERN.test(text)) return { transient: true, reason: "edge_error" };
+  if (providerErrors.edge.test(text)) return { transient: true, reason: "edge_error" };
   if (exit !== undefined) {
     for (const { pattern, reason } of TRANSIENT_PATTERNS) {
       if (pattern.test(text)) return { transient: true, reason };
@@ -154,15 +151,9 @@ export function classifyError(err: FailureInput): ErrorClassification {
 /** Waits before resuming a turn the provider was too busy to finish: 30s / 1 min / 2 min. */
 export const BUSY_RESUME_DELAYS_MS = [30_000, 60_000, 120_000] as const;
 
-const PROVIDER_BUSY = /\b(?:resource[ _]exhausted|unavailable|overloaded|try again later|error-code-(?:429|503))\b|(?<![\w-])(?:429|503)(?![\w-])/i;
-const PLAN_LIMIT = /\b(?:quota|upgrade|billing)\b|\b(?:usage|weekly|daily|monthly|plan|spending)\s+limits?\b/i;
-
-/** The transient reason when a CLI already gave up on a busy provider and a
- * later resume is worth it; null for plan or quota limits, which won't clear. */
-export function busyResumeReason(text: string): string | null {
-  if (!PROVIDER_BUSY.test(text) || PLAN_LIMIT.test(text)) return null;
-  const verdict = classifyError({ text });
-  return verdict.transient ? verdict.reason : null;
+export function busyResumeReason(line: string): string | null {
+  const kind = agyFailure(line);
+  return kind === "rate_limited" || kind === "server_error" ? kind : null;
 }
 
 /** Capped exponential delay with jitter, in milliseconds. Attempt 0 (the

@@ -24,6 +24,7 @@ import { stoppedReplies } from "../../stopped-reply.ts";
 import { Store, type BotRecord } from "../../store.ts";
 import { createTempDirs, removeTempDir } from "../../testing/cleanup.ts";
 import { recordEvents, type EventRecorder } from "../../testing/events.ts";
+import { expectFailedLaunch } from "../../testing/failed-launch.ts";
 import { fakeMuseInstall, museUpdate } from "../../testing/fake-muse-install.ts";
 import { createThreadSyncV2Gate } from "../../thread-sync-v2-gate.ts";
 import { createWarmPool, type WarmPool } from "../warm-pool.ts";
@@ -166,6 +167,16 @@ describe("MSP turns (fake host)", () => {
     await instance.adapter.sendTurn({ threadId: "t-serve-args", text: "hi" });
     expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
     expect(JSON.parse(readFileSync(dump, "utf8")).argv).toEqual([...argv, "--contributor-mode", "off"]);
+  });
+
+  it("keeps the App maker turn out of the session log", async () => {
+    const dump = join(scratch, "app-maker.json");
+    process.env.FAKE_MSP_DUMP = dump;
+    await create();
+    await instance.adapter.sendTurn({ threadId: "t-maker", text: "Three ideas", ephemeral: true });
+    await recorder.until((e) => e.type === "turn.completed");
+    const seen = JSON.parse(readFileSync(dump, "utf8"));
+    expect(seen.argv).toContain("--no-session-log");
   });
 
   it("switches an unpinned Spark resume to Ember before sending", async () => {
@@ -814,6 +825,11 @@ describe("MSP turns (fake host)", () => {
     expect(recorder.events.some((e) => e.type === "item.completed")).toBe(true);
   });
 
+  it("releases the chat when the launcher throws before returning a child", async () => {
+    await create();
+    await expectFailedLaunch(instance.adapter, recorder);
+  });
+
   it("rejects a second turn while one is in flight", async () => {
     await create("hang");
     await instance.adapter.sendTurn({ threadId: "t-busy", text: "first" });
@@ -1020,7 +1036,7 @@ describe("MSP turns (fake host)", () => {
     expect(JSON.parse(readFileSync(dump, "utf8")).argv).not.toContain("--disable-write");
   });
 
-  it("answers a userInput question", async () => {
+  it.each(["A", "한".repeat(499) + "🙂 use Linux"])("answers a userInput question in full", async (message) => {
     const dump = join(scratch, "muse-ui.json");
     process.env.FAKE_MSP_DUMP = dump;
     await create("userinput");
@@ -1028,14 +1044,49 @@ describe("MSP turns (fake host)", () => {
     const opened = await recorder.until((e) => e.type === "request.opened");
     expect(opened).toMatchObject({ requestType: "question" });
     expect(
-      await instance.adapter.respondToRequest("t-ui", opened.requestId!, { behavior: "answer", message: "A" }),
+      await instance.adapter.respondToRequest("t-ui", opened.requestId!, { behavior: "answer", message }),
     ).toBe("answered");
     await recorder.until((e) => e.type === "turn.completed");
     const [answer] = JSON.parse(readFileSync(`${dump}.decide.json`, "utf8"));
     expect(answer).toMatchObject({
       method: "userInput/answer",
-      params: { userInputId: "fake-ui-1", answers: [{ questionId: "q1", freeText: "A" }] },
+      params: { userInputId: "fake-ui-1", answers: [{ questionId: "q1", freeText: message }] },
     });
+  });
+
+  it("answers only the question shown on the card", async () => {
+    const dump = join(scratch, "muse-questions.json");
+    process.env.FAKE_MSP_DUMP = dump;
+    await create("questions");
+    await instance.adapter.sendTurn({ threadId: "t-many", text: "hi" });
+    const opened = await recorder.until((e) => e.type === "request.opened");
+    expect(opened).toMatchObject({ summary: "Which one?" });
+    await instance.adapter.respondToRequest("t-many", opened.requestId!, { behavior: "answer", message: "B" });
+    await recorder.until((e) => e.type === "turn.completed");
+    const [answer] = JSON.parse(readFileSync(`${dump}.decide.json`, "utf8"));
+    expect(answer.params.answers).toEqual([{ questionId: "q1", freeText: "B" }]);
+  });
+
+  it("includes the whole question before taking an answer", async () => {
+    await create("long-question");
+    await instance.adapter.sendTurn({ threadId: "t-long", text: "hi" });
+    const opened = await recorder.until((e) => e.type === "request.opened");
+    await instance.adapter.respondToRequest("t-long", opened.requestId!, { behavior: "deny" });
+    await recorder.until((e) => e.type === "turn.completed");
+    expect(opened).toMatchObject({ summary: "가".repeat(199) + "🙂 Send the email?" });
+  });
+
+  it.each(["blank-id", "blank-question", "hidden-question", "same-id"])("rejects an answer without one visible target (%s)", async (mode) => {
+    const dump = join(scratch, "muse-invalid.json");
+    process.env.FAKE_MSP_DUMP = dump;
+    await create(mode);
+    await instance.adapter.sendTurn({ threadId: "t-invalid", text: "hi" });
+    const opened = await recorder.until((e) => e.type === "request.opened");
+    const outcome = await instance.adapter.respondToRequest("t-invalid", opened.requestId!, { behavior: "answer", message: "B" });
+    await recorder.until((e) => e.type === "turn.completed");
+    const [cancel] = JSON.parse(readFileSync(`${dump}.decide.json`, "utf8"));
+    expect(cancel).toMatchObject({ method: "userInput/cancel", params: { userInputId: "fake-ui-1" } });
+    expect(outcome).toBe("rejected");
   });
 
   it("cancels a userInput question on deny", async () => {
@@ -1186,11 +1237,11 @@ describe("MSP turns (fake host)", () => {
     expect(calls.map((c) => c.method)).not.toContain("session/setModel");
   });
 
-  it("maps an authRequired mid-turn failure to setup", async () => {
-    await create("auth-failure");
+  it.each([["auth-failure", "login expired"], ["auth-localized", "로그인 만료"]])("maps %s mid-turn to setup", async (mode, message) => {
+    await create(mode);
     await instance.adapter.sendTurn({ threadId: "t-authfail", text: "hi" });
     const error = await recorder.until((e) => e.type === "runtime.error");
-    expect(error).toMatchObject({ message: "login expired", signIn: true });
+    expect(error).toMatchObject({ message, signIn: true, signedOut: true });
     expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({
       ok: false,
       stopReason: "auth_required",

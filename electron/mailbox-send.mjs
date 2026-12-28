@@ -1,5 +1,6 @@
 export const MAILBOX_ID_PS1 = String.raw`$messageId = [Guid]::NewGuid().ToString('D')
 $sentAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+$sentUptime = [long]([Diagnostics.Stopwatch]::GetTimestamp() * 1000.0 / [Diagnostics.Stopwatch]::Frequency)
 `;
 
 export const MAILBOX_DELIVERY_PS1 = String.raw`$orbitProfile = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__ORBIT_PROFILE__'))
@@ -8,26 +9,28 @@ function Save-OrbitReport {
   [void][IO.Directory]::CreateDirectory($dir)
   $lockPath = [IO.Path]::Combine($orbitProfile, 'mailbox-outbox.lock')
   $lock = $null
-  $until = [DateTime]::UtcNow.AddSeconds(5)
+  $waited = [Diagnostics.Stopwatch]::StartNew()
   while (-not $lock) {
     try { $lock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
     catch {
-      if ([DateTime]::UtcNow -ge $until) { throw 'outbox is busy' }
+      if ($waited.ElapsedMilliseconds -ge 5000) { throw 'outbox is busy' }
       Start-Sleep -Milliseconds 50
     }
   }
   $tmp = $null
   try {
     foreach ($file in @(Get-ChildItem -LiteralPath $dir -Filter '*.tmp' -File)) { [IO.File]::Delete($file.FullName) }
-    $cutoff = [DateTimeOffset]::UtcNow.AddDays(-7).ToUnixTimeMilliseconds()
     $files = @(Get-ChildItem -LiteralPath $dir -Filter '*.json' -File | Sort-Object Name)
+    $count = $files.Count
     foreach ($file in $files) {
-      $at = [long]0
-      if (-not [long]::TryParse(($file.Name -split '-')[0], [ref]$at) -or $at -lt $cutoff) { [IO.File]::Delete($file.FullName) }
+      if ($count -lt 500) { break }
+      try { $old = [IO.File]::ReadAllText($file.FullName) | ConvertFrom-Json -ErrorAction Stop } catch { continue }
+      if ($old.payload) { continue }
+      [IO.File]::Delete($file.FullName)
+      $count--
     }
-    $files = @(Get-ChildItem -LiteralPath $dir -Filter '*.json' -File | Sort-Object Name)
-    for ($i = 0; $i -le $files.Count - 500; $i++) { [IO.File]::Delete($files[$i].FullName) }
     $payload.queued = $true
+    $payload.sentUptime = $sentUptime
     $entry = @{ url = $env:ORBIT_URL; headers = $headers; payload = $payload } | ConvertTo-Json -Depth 5 -Compress
     $target = [IO.Path]::Combine($dir, "$sentAt-$messageId.json")
     $tmp = "$target.tmp"

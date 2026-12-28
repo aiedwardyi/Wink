@@ -28,6 +28,7 @@ import {
   LIVE_SYNC_REPLAY_LIMIT,
   parseLiveSyncCursor,
   parseLiveSyncFrame,
+  type LiveCardDecision,
   type LiveCardFrame,
   type LiveMissingFrame,
   type LiveSyncDeltaFrame,
@@ -102,6 +103,7 @@ export interface LiveSyncReceiverOptions {
   hostWriterId(): string | null;
   onDelta?(frame: LiveSyncDeltaFrame): void;
   onCard?(frame: LiveCardFrame): void;
+  onDecision?(frame: LiveCardDecision): Promise<void>;
   onMissing?(frame: LiveMissingFrame): void;
   onPreviewClear?(frame: LiveSyncPreviewClearFrame): void;
   /** Typing that ended while its rows wait or a turn runs here: it stays on screen. */
@@ -500,6 +502,9 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
     }
 
     switch (frame.kind) {
+      case "card.decision":
+        if (activeWriterId && frame.source === peerClient.hostDeviceId) await options.onDecision?.(frame);
+        return;
       case "card.claim":
       case "card.reply":
         if (activeWriterId && frame.source === peerClient.hostDeviceId) options.onCard?.(frame);
@@ -706,6 +711,7 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
       [LIVE_SYNC_AUTH_HEADER]: completed.header,
     };
     if (options.onCard) headers["x-wink-card-claims"] = "1";
+    if (options.onDecision) headers["x-wink-card-decisions"] = "1";
     if (options.onMissing) headers["x-wink-live-missing"] = "1";
     if (peerClient.ownerProof) {
       const proof = await peerClient.ownerProof({
@@ -809,7 +815,7 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
         if (!frame) return;
         if (frame.kind === "packets" && id) diskFull?.();
         // Keep reading control frames during a save, with bounded read-ahead for ordered rows.
-        if (frame.kind === "card.claim" || frame.kind === "card.reply" || frame.kind === "missing.ask" || frame.kind === "missing.none" || (frame.kind === "hello" && !activeWriterId)) {
+        if (frame.kind === "card.claim" || frame.kind === "card.reply" || frame.kind === "card.decision" || frame.kind === "missing.ask" || frame.kind === "missing.none" || (frame.kind === "hello" && !activeWriterId)) {
           void processFrame(frame, id, runGen).catch(failFrame);
           return;
         }

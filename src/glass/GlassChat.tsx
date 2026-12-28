@@ -10,7 +10,8 @@ import { useOlderMessages } from "@/lib/message-pages";
 import { pinnedQuestion } from "@/lib/open-question";
 import { catalogModelLabel, chipPhoneName, modelChipText } from "@/lib/model-chip";
 import { isShownMessage } from "@/lib/shown-message";
-import { leftOf } from "@/lib/usage-pace";
+import { usageAccount } from "@/lib/accounts";
+import { percentLeft } from "../../shared/usage-limits.ts";
 import { useUsageBoard } from "@/lib/use-usage-board";
 import { useVisibleClock } from "@/lib/use-visible-clock";
 import { missingRow } from "@/state/row-places";
@@ -48,7 +49,7 @@ export function replies(bot: Bot, stream: string, t: Translate): Reply[] {
     if (!isShownMessage(message)) continue;
     const error = message.kind === "activity" ? message.tool?.name : undefined;
     if (you !== undefined && error?.startsWith("error:")) {
-      const shown = chatErrorText(error.slice(6).trim(), bot.name, t);
+      const shown = chatErrorText(error.slice(6).trim(), bot.name, t, false, message.tool?.safetyRefusal);
       failed = shown ? { id: message.id, text: shown.text, at: message.at } : undefined;
     }
     if (message.kind !== "text" || !message.text) continue;
@@ -90,10 +91,10 @@ function useUsageLeft(instanceId: string | undefined) {
   const board = useUsageBoard();
   const now = useVisibleClock();
   if (!instanceId) return null;
-  const target = meterTarget(board.board, state.instances, instanceId);
-  const engine = state.instances.find((instance) => instance.instanceId === instanceId);
+  const target = meterTarget(board.board, state.instances, instanceId, board.status);
+  const engine = usageAccount(state.instances, instanceId);
   const binding = lineFacts(meterWindows(target, engine?.rateLimits?.windows, now), target?.account.coverage ?? "unknown", t).binding;
-  return binding ? shortLabel(binding, t) + " · " + t("usage.desk.windowLeft", { percent: Math.round(leftOf(binding)) }) : null;
+  return binding ? shortLabel(binding, t) + " · " + t("usage.desk.windowLeft", { percent: percentLeft(binding) }) : null;
 }
 
 export function MicIcon() {

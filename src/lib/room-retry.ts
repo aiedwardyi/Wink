@@ -6,6 +6,8 @@ export interface RoomRetryPayload {
   messageId: string;
   text: string;
   replyToId?: string;
+  mentionIds?: string[];
+  retryOf?: string;
   threadId: string;
 }
 
@@ -36,8 +38,11 @@ export function roomRetry<T extends { id: string; name: string; hidden?: boolean
   if (post && (!request.from || request.from.botId === last.from.botId || request.turnEnd || request.turnLineId)) return null;
   if (!post && last.turnLineId && last.turnLineId !== request.id) return null;
 
-  let responders = roomRespondersForComposer(request.text, members, post ? { defaultResponder: { kind: "mentions" } } : group);
-  if (!responders.length && group.dm && !post) {
+  const saved = request.responderIds;
+  if (saved && saved.length !== 1) return null;
+  let responders = saved ? members.filter((member) => !member.hidden && saved.includes(member.id))
+    : roomRespondersForComposer(request.text, members, post ? { defaultResponder: { kind: "mentions" } } : group, null, request.mentionIds);
+  if (!saved && !responders.length && group.dm && !post) {
     const availableMembers = members.filter((member) => !member.hidden);
     const lastSpeakerId = [...messages]
       .reverse()
@@ -51,6 +56,8 @@ export function roomRetry<T extends { id: string; name: string; hidden?: boolean
     messageId: last.id,
     text: request.text,
     replyToId: request.replyToId,
+    ...(saved ? { retryOf: request.id } : {}),
+    ...(request.mentionIds ? { mentionIds: request.mentionIds } : {}),
     threadId,
   };
 }

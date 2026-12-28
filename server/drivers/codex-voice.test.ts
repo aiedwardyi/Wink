@@ -1,10 +1,14 @@
-import { chmodSync } from "node:fs";
+import { chmodSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 
+import { CODEX_ASTRA, PREVIOUS_CODEX_ASTRA } from "../../shared/replaced-models.ts";
 import type { ProviderInstance, SendTurnInput } from "../contracts.ts";
 import * as procs from "../procs.ts";
 import { recordEvents } from "../testing/events.ts";
+import { astraRefusal } from "../testing/plan-failures.ts";
+import { testHome } from "../testing/test-home.ts";
 import { bindVoiceTurn, voiceTurn } from "../voice-answer.ts";
 import { CodexDriver } from "./codex.ts";
 import { awaitDyingAppServers } from "./codex-catalog.ts";
@@ -28,14 +32,17 @@ afterEach(async () => {
   await awaitDyingAppServers();
 });
 
-async function ask({ start, steer }: {
+async function ask({ start, steer, refused }: {
   start?: (reply: { id: number; result: { turn: typeof turn } }) => object[];
   steer?: (id: number, clientId: string) => object[];
+  refused?: boolean;
 } = {}) {
   chmodSync(cli, 0o755);
+  const refusal = join(testHome(), "refusal");
+  if (refused) writeFileSync(refusal, astraRefusal);
   instance = await CodexDriver.create({
-    instanceId: "codex-test", displayName: "Codex", enabled: true,
-    environment: { FAKE_CODEX_MODE: "steer-reject" }, config: { cli, fullAuto: false },
+    instanceId: "codex-test", displayName: "Codex", enabled: true, config: { cli, fullAuto: false },
+    environment: { FAKE_CODEX_MODE: "steer-reject", ...(refused && { FAKE_CODEX_ASTRA_REJECTION: refusal, FAKE_CODEX_VERSION: "0.180.0" }) },
   });
   const { adapter } = instance;
   const recorder = recordEvents(adapter);
@@ -55,7 +62,7 @@ async function ask({ start, steer }: {
     });
     return child;
   });
-  const input: SendTurnInput = { threadId, text: "How many passed?" };
+  const input: SendTurnInput = { threadId, text: "How many passed?", ...(refused && { model: CODEX_ASTRA.id }) };
   bindVoiceTurn(input, "bot", {
     id: "ask", at: 1, role: "user", kind: "text", text: input.text,
     sendId: "openai-1234567890", call: { id: "c-0123456789ab", order: true },
@@ -83,6 +90,12 @@ it.each(["invalid params", "method not found"])("keeps the answer after a separa
   await finish(true);
 });
 
+it("speaks the answer of GPT-6.2 Astra when the account has no GPT-6.3 yet", async () => {
+  const { finish, recorder } = await ask({ refused: true });
+  await finish(true);
+  expect(recorder.events.find(e => e.type === "turn.completed")).toMatchObject({ model: PREVIOUS_CODEX_ASTRA.id });
+});
+
 it.each(["before", "after"])("keeps the voice answer when matching commentary arrives %s the start reply", async order => {
   const { finish } = await ask({ start: reply => order === "before" ? [started, progress, reply] : [started, reply, progress] });
   await finish(true);
@@ -93,11 +106,17 @@ it.each([
   ["another thread", [{ ...started, params: { threadId: "other", turn } }, progress]],
   ["another turn", [{ ...started, params: { ...started.params, turn: { id: "other" } } },
     { ...progress, params: { ...progress.params, turnId: "other" } }]],
-  ["foreign commentary", [started, { ...progress, params: { ...progress.params, turnId: "other" } }]],
   ["an early final", [started, message("final_answer", "Earlier answer")]],
 ] as const)("withholds voice after %s before the start reply", async (_reason, frames) => {
   const { finish } = await ask({ start: reply => [...frames, reply] });
   await finish(false);
+});
+
+it("withholds voice and ignores another turn's commentary before the start reply", async () => {
+  const foreign = { ...progress, params: { ...progress.params, turnId: "other" } };
+  const { finish, recorder } = await ask({ start: reply => [started, foreign, progress, reply] });
+  await finish(false);
+  expect(recorder.events.filter(e => e.type === "content.delta" && e.delta === "Checking")).toHaveLength(1);
 });
 
 const rejected = { code: -32602, message: "turn mismatch" };

@@ -4,9 +4,11 @@ import type { Message } from "@/state/store";
 import { prefersReducedMotion } from "./arrival-glow";
 import { elsewhereOf, linkedFileSrc, localLinks, showKind, type ShowKind } from "./chat-media";
 import { SHORTCUTS } from "./shortcuts";
-import { joinedRoomIdOf } from "./team-rooms";
 import { trackScreen } from "./usage-stats";
 import { isVoiceLine } from "../../shared/live-call";
+import { fileTarget } from "../../shared/markdown-file-target";
+import { markdownPictureTargets } from "../../shared/markdown-pictures";
+import { isAppMakerSend } from "../../shared/start-cards";
 
 export { elsewhereOf, elsewhereSrc, linkedFileSrc, localLinks, rowOf, showKind, showName, type ShowKind } from "./chat-media";
 
@@ -103,6 +105,7 @@ const paneTab = z.union([z.enum(["media", "map", "workers", "timeline"]), fileTa
 type PaneTab = z.infer<typeof paneTab>;
 const openedTab = z.union([z.enum(["workers", "media", "check", "map", "timeline"]), fileTab]);
 export type PaneEntry = z.infer<typeof openedTab> | "terminal" | "folders";
+export type KeptTab = boolean | -1 | 1;
 export type PaneTool = Exclude<PaneEntry, ShowItem>;
 export const PANE_TOOLS: readonly PaneTool[] = ["workers", "media", "check", "map", "folders", "timeline", "terminal"];
 // Alt plus the letter opens or shuts the tool. Alt+M, R, T, I and U are taken app-wide and V by Muse's voice input; Terminal keeps Ctrl+`.
@@ -332,8 +335,8 @@ export function watchFile(item: ShowItem, refresh: () => void) {
 export function showItem(next: ShowItem, explicit = true) {
   pick(next.threadId, next);
   if (explicit) fileViews.get(viewKey(next))?.();
-  if (openItem(next) || !explicit || prefersReducedMotion()) return;
-  pulses++;
+  if (openItem(next)) return;
+  if (explicit && !prefersReducedMotion()) pulses++;
   emit();
 }
 
@@ -504,18 +507,10 @@ function nextTab(threadId: string, map?: "idle" | "live", workers?: PaneWorkers,
   const usable = (entry: PaneEntry) => typeof entry !== "string" ? !farTab(entry) : entry === "media" || entry !== "terminal" && (entry === "workers" ? Boolean(workers) : entry === "check" ? check : Boolean(map));
   const tabs = paneTabs(threadId);
   const tab = picked.get(threadId) ?? picks()[threadId];
-  const next = (tab && tabs.find((entry) => tabKey(entry) === tabKey(tab) && usable(entry))) ?? tabs.find(usable);
-  if (next || !joinedRoomIdOf(threadId)) return next ?? "tools";
-  activityPicks.add(threadId);
-  return "workers";
+  return (tab && tabs.find((entry) => tabKey(entry) === tabKey(tab) && usable(entry))) ?? tabs.find(usable) ?? "tools";
 }
 
 function openTools(threadId: string) {
-  // a joined group has no tool list of its own: its pane rests on Activity
-  if (joinedRoomIdOf(threadId)) {
-    activityPicks.add(threadId);
-    return openWorkers(threadId, true);
-  }
   const lifted = clearGroupTab(threadId);
   if (tools === threadId) { if (lifted) emit(); return; }
   tools = threadId;
@@ -715,8 +710,23 @@ export interface AutoShowStep {
 
 const turnOf = (messages: readonly Message[]) => messages.findLast(message => message.role === "user" && !isVoiceLine(message))?.id ?? "";
 
-/** Which file opens on its own: the newest PDF a bot hands over in this chat while it is open, unless closed this turn. Pages and pictures open on a click. */
-export function autoShowStep(state: AutoShow, threadId: string, messages: readonly Message[], closed: boolean): AutoShowStep {
+function firstAppPage(messages: readonly Message[], index: number, folder?: string | null) {
+  const start = messages.findLastIndex((m) => m.role === "user" && !m.answersCard && !isVoiceLine(m));
+  if (start < 0 || start >= index || !isAppMakerSend(messages[start]!)) return;
+  for (let i = start + 1; i <= index; i++) {
+    const reply = messages[i]!;
+    if (reply.role !== "bot" || reply.kind !== "text" || !reply.text || reply.stopped) continue;
+    if (reply.replySource && reply.replySource !== "answer" && reply.replySource !== "final_answer") continue;
+    for (const { href, image } of markdownPictureTargets(reply.text)) {
+      if (image) continue;
+      const target = fileTarget(href, folder, true);
+      if (target !== "web" && target.path && showKind(target.path) === "page") return i === index ? target.path : undefined;
+    }
+  }
+}
+
+/** Only the newest PDF or App maker's first finished page opens on arrival. */
+export function autoShowStep(state: AutoShow, threadId: string, messages: readonly Message[], closed: boolean, folder?: string | null): AutoShowStep {
   if (state.threadId !== threadId) state = { threadId, seen: null };
   if (closed) state = { ...state, closedTurn: turnOf(messages) };
   if (!state.seen) return { state: messages.length ? { ...state, seen: new Set(messages.map(message => message.id)) } : state, item: null };
@@ -726,45 +736,45 @@ export function autoShowStep(state: AutoShow, threadId: string, messages: readon
   for (let i = messages.length - 1; i >= 0 && !state.seen.has(messages[i]!.id); i--) {
     const message = messages[i]!;
     seen.add(message.id);
-    if (!path && message.role === "bot" && message.kind === "text" && message.text) path = showableLinks(message.text).findLast((link) => showKind(link) === "pdf");
+    if (path || message.role !== "bot" || message.kind !== "text" || !message.text) continue;
+    if (message.text.includes("]")) path = firstAppPage(messages, i, folder);
+    path ??= showableLinks(message.text).findLast((link) => showKind(link) === "pdf");
   }
   const next = { ...state, seen };
   return { state: next, item: path && state.closedTurn !== turnOf(messages) ? { threadId, path, kind: showKind(path)! } : null };
 }
 
 /** `free`: nothing else holds the right slot, so opening on its own never closes what the user is looking at. */
-export function useAutoShow(threadId: string | undefined, messages: readonly Message[], free: boolean) {
+export function useAutoShow(threadId: string | undefined, messages: readonly Message[], free: boolean, { folder, narrow }: { folder?: string | null; narrow?: boolean } = {}) {
   const shown = useShowItem();
-  const onMedia = useMediaThread() !== null;
-  const onMap = useMapThread() !== null;
-  const onWorkers = useWorkersThread() !== null;
-  const onTimeline = useTimelineThread() !== null;
-  const onTerminal = useTerminalThread() !== null;
-  const onFolders = useFoldersThread() !== null;
+  const automatic = useRef<number>(undefined);
+  const available = () => Boolean(threadId && (showing?.threadId === threadId && automatic.current === turn || !paneOpen(threadId) && checking !== threadId));
+  const ready = useSyncExternalStore(subscribe, available, () => false);
   const state = useRef<AutoShow>({ seen: null });
   const was = useRef(shown);
   const probe = useRef<AbortController>(undefined);
   // A probe still out when the user picks another tab or file, or a newer file arrives, is stale.
-  useEffect(() => () => probe.current?.abort(), [threadId, shown, free, onMedia, onMap, onWorkers, onTimeline, onTerminal, onFolders]);
+  useEffect(() => () => probe.current?.abort(), [threadId, shown, free, ready, narrow]);
   useEffect(() => {
     const closed = Boolean(was.current && !shown && was.current.threadId === threadId);
     was.current = shown;
     if (!threadId) return;
-    const step = autoShowStep(state.current, threadId, messages, closed);
+    const step = autoShowStep(state.current, threadId, messages, closed, folder);
     state.current = step.state;
     const item = step.item;
     // A file this PC can't serve would open a dead pane; its link still opens it in the browser.
-    if (item && free && !onMedia && !onMap && !onWorkers && !onTimeline && !onTerminal && !onFolders) {
+    if (item && free && ready && (item.kind === "page" ? !shown : !narrow)) {
       probe.current?.abort();
       const { signal } = probe.current = new AbortController();
       fetch(linkedFileSrc(item.threadId, item.path), { headers: { Range: "bytes=0-0" }, signal })
         .then((res) => {
-          if (signal.aborted || !(res.ok || res.status === 416)) return;
+          if (signal.aborted || !available() || !(res.ok || res.status === 416)) return;
           // Nobody tapped, so a tap still waiting for its answer keeps its turn.
           const kept = turn;
           openItem(item);
           turn = kept;
+          automatic.current = kept;
         }, () => {});
     }
-  }, [threadId, messages, shown, free, onMedia, onMap, onWorkers, onTimeline, onTerminal, onFolders]);
+  }, [threadId, messages, shown, free, ready, folder, narrow]);
 }

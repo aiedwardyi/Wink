@@ -12,6 +12,7 @@
 // harness omits resumeCursor and injects the bounded transcript instead.
 // A cleanly finished turn leaves its app-server in the warm pool, so the
 // thread's next turn with the same spawn shape skips straight to turn/start.
+import { readCliText } from "./cli-output.ts";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { z } from "zod";
@@ -20,6 +21,7 @@ import { applyCredentialAllowlist } from "../config.ts";
 import { computerProxyEnv } from "../container-computer.ts";
 import { guardInput, wholeAsk } from "../auto-approve.ts";
 import { inputDigest } from "../repeat-detector.ts";
+import { ANSWER_NOW } from "../send-deliver.ts";
 import { cliRevision, describeSpawnFailure, execCli, spawnCli } from "../procs.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { captureToolDetail } from "../tool-detail.ts";
@@ -41,7 +43,6 @@ import type {
 import { checkCliVersion } from "./cli-version.ts";
 import { newEventId, newId } from "../contracts.ts";
 import { voiceTurn } from "../voice-answer.ts";
-import type { JsonValue } from "../schema.ts";
 import {
   awaitDyingAppServers,
   codexHome,
@@ -54,16 +55,18 @@ import {
 import { CODEX_ASTRA, PREVIOUS_CODEX_ASTRA } from "../../shared/replaced-models.ts";
 import { codexNeedsAstraUpdate, codexRejectedAstra } from "../../shared/codex-astra.ts";
 import { CODEX_ASTRA_EFFORTS, currentModelEffort } from "../../shared/model-effort.ts";
+import { steadyNow } from "../../shared/steady-time.ts";
 import { codexLocalProviderArgs } from "./local-inject.ts";
 import { codexDirect } from "./codex-direct.ts";
+import { codexMessage, CodexMessageStream } from "./codex-message.ts";
 import { forkCodex } from "./codex-fork.ts";
 import { acceptDuringInterrupt } from "./codex-interrupt.ts";
 import { augmentedPath } from "../env-path.ts";
 import { classifyError, computeBackoff, RETRY_MAX_ATTEMPTS } from "./retry.ts";
 import { appendNative, finishNative } from "./native.ts";
-import { chatUsageLimit, codexRateLimitWindows, codexSingleWindow } from "./rate-limits.ts";
+import { chatUsageLimit, codexPlanType, codexRateLimitWindows, codexSingleWindow } from "./rate-limits.ts";
 import { cachedSignIn } from "./auth-status.ts";
-import { isPaymentDue, isSignOut } from "./signout.ts";
+import { codexErrorInfo, engineFailure, type FailureReason } from "./engine-errors.ts";
 import { accountLaunch } from "../account-policy.ts";
 import { baseAccount } from "../worker-resume.ts";
 import { codexAccount, codexLoginKey, codexTurnAuth, parseCodexAccount, readCodexAccount, type CodexAccount } from "./codex-account.ts";
@@ -278,13 +281,16 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     let astraAccount: string | undefined;
     let astraCliRevision: string | null | undefined;
     let cliVersion: string | undefined;
-    let advertisedModels: string | undefined;
-    let astraRejection: { updateVersion?: string; recheckAt: number } | undefined;
+    let advertisedModels: ReadonlySet<string> | undefined;
+    /** GPT-6.3 was refused here: turns use GPT-6.2 until this time. */
+    let astraRecheckAt = 0;
     let astraUpdateShown = false;
+    let astraFallbackShown = false;
     const resetAstraAvailability = () => {
       astraScope++;
-      astraRejection = undefined;
+      astraRecheckAt = 0;
       astraConfirmed = false;
+      astraFallbackShown = false;
     };
     const observeVersion = (value: string | undefined) => {
       const version = codexVersion(value);
@@ -339,39 +345,45 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     const modelForTurn = (requested: string) => {
       if (!requestsAstra(requested)) return requested;
       observeAstraIdentity();
-      return astraRejection && Date.now() < astraRejection.recheckAt ? PREVIOUS_CODEX_ASTRA.id : CODEX_ASTRA.id;
+      const previous = decodeSavedCodexSelection(requested).model === PREVIOUS_CODEX_ASTRA.id &&
+        advertisedModels?.has(PREVIOUS_CODEX_ASTRA.id) !== false;
+      return previous || steadyNow() < astraRecheckAt ? PREVIOUS_CODEX_ASTRA.id : CODEX_ASTRA.id;
     };
-    const beginAstra = () => {
-      const model = modelForTurn(CODEX_ASTRA.id);
+    const beginAstra = (requested: string = CODEX_ASTRA.id, exact?: string) => {
+      const available = modelForTurn(requested);
+      const model = exact ?? available;
       const scope = astraScope;
-      if (model === CODEX_ASTRA.id && astraRejection) {
-        // Only the first chat or helper after the cooldown checks rollout.
-        astraRejection.recheckAt = Date.now() + ASTRA_ROLLOUT_RECHECK_MS;
-      }
+      // Only the first chat or helper after the cooldown checks rollout.
+      if (!exact && model === CODEX_ASTRA.id && astraRecheckAt) astraRecheckAt = steadyNow() + ASTRA_ROLLOUT_RECHECK_MS;
       return {
         model,
         scope,
-        updateVersion: astraRejection?.updateVersion,
+        updateVersion: model === PREVIOUS_CODEX_ASTRA.id && codexNeedsAstraUpdate(cliVersion) ? cliVersion : undefined,
         rejected(userAgent?: string) {
           const version = codexVersion(userAgent) ?? cliVersion;
           const updateVersion = codexNeedsAstraUpdate(version) ? version : undefined;
           if (scope === astraScope) {
             cliVersion ??= version;
             astraConfirmed = false;
-            astraRejection = { updateVersion, recheckAt: updateVersion ? Infinity : Date.now() + ASTRA_ROLLOUT_RECHECK_MS };
+            astraRecheckAt = updateVersion ? Infinity : steadyNow() + ASTRA_ROLLOUT_RECHECK_MS;
           }
           return updateVersion;
+        },
+        // GPT-6.2 refused too is the plan, not the rollout. A renewed plan gets GPT-6.3 at once.
+        unavailable() {
+          if (scope === astraScope) astraRecheckAt = 0;
         },
         succeeded(actualModel: string | undefined) {
           if (scope !== astraScope || actualModel !== CODEX_ASTRA.id) return;
           astraConfirmed = true;
-          astraRejection = undefined;
+          astraRecheckAt = 0;
         },
       };
     };
     let models = STATIC_CODEX_MODELS;
     const refreshModels = async () => {
       try {
+        let listed = false;
         const resolved = await readCodexModelCatalog(childEnv(), fetch, config.cli, {
           account: input.account,
           baseHome,
@@ -383,14 +395,14 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             observeAstraIdentity();
             observeVersion(userAgent);
             if (!catalog) return;
-            // The picker injects Astra even when the CLI's own list omits it.
-            const ids = JSON.stringify(catalog.options.map((option) => option.id).sort());
-            if (ids === advertisedModels) return;
-            advertisedModels = ids;
-            resetAstraAvailability();
+            listed = true;
+            // Only a changed catalog invalidates a confirmed model.
+            const prior = advertisedModels;
+            advertisedModels = new Set(catalog.options.map(option => option.id));
+            if (prior?.size !== advertisedModels.size || catalog.options.some(option => !prior.has(option.id))) resetAstraAvailability();
           },
         });
-        if (resolved.options.length) models = resolved;
+        if (resolved.options.length && (listed || !advertisedModels)) models = resolved;
       } catch {
         // Keep the last usable catalog when a local provider is down.
       }
@@ -400,9 +412,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     const incarnation = input.incarnation ?? newId();
     const text = createCodexText(config.cli, childEnv, () => models.default, input.account, beginAstra, { engine: DRIVER_KIND, instanceId, incarnation });
     const listeners = new Set<RuntimeEventListener>();
+    type SteerOptions = Parameters<NonNullable<ProviderInstance["adapter"]["steer"]>>[3];
     interface Turn {
       stop: (reason?: "sendNow") => void;
-      steer: (text: string, consumed?: (taken: boolean, afterReply?: boolean, unproven?: boolean) => void, approval?: "ask" | "auto") => Promise<boolean>;
+      steer: (text: string, consumed?: (taken: boolean, afterReply?: boolean, unproven?: boolean) => void, opts?: SteerOptions) => Promise<boolean>;
       /** settle as a clean finish; settle's own stop retires the app-server */
       end?: () => void;
       turnId: string;
@@ -422,10 +435,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       const child = spawnCli(config.cli, args, { ...turnPolicy, cwd, env, stdio: ["pipe", "pipe", "pipe"], direct: codexDirect });
       const server: AppServer = { child, nextId: 1, stderr: "", revision, exited: new Promise((resolve) => child.once("close", () => resolve())) };
       let buf = "";
-      // decode as UTF-8 across chunk boundaries — a raw `buf += chunk` splits
-      // multibyte characters that straddle two reads and corrupts the text
-      child.stdout.setEncoding("utf8");
-      child.stdout.on("data", (chunk) => {
+      readCliText(child.stdout, (chunk) => {
         buf += chunk;
         let nl;
         while ((nl = buf.indexOf("\n")) !== -1) {
@@ -438,11 +448,11 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           } catch {
             continue;
           }
-          appendNative(threadId, { dir: "in", source: "codex.app-server", msg });
-          server.turn?.line(msg);
+          if (server.turn) server.turn.line(msg);
+          else appendNative(threadId, { dir: "in", source: "codex.app-server", msg });
         }
       });
-      child.stderr.on("data", (c) => {
+      readCliText(child.stderr, (c) => {
         server.stderr += c;
         if (server.stderr.length > 8192) server.stderr = server.stderr.slice(-8192);
       });
@@ -499,7 +509,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       const { threadId } = turn;
       if (active.has(threadId)) throw new Error("a turn is already running on this thread");
       const requested = turn.model ?? models.default;
-      const astra = requestsAstra(requested) ? beginAstra() : undefined;
+      const astra = requestsAstra(requested) ? beginAstra(requested, turn.exactModel) : undefined;
       let usingPreviousAstra = astra?.model === PREVIOUS_CODEX_ASTRA.id;
       let updateVersion = astra?.updateVersion;
       const last = lastThread.get(threadId);
@@ -583,13 +593,24 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       // a retry relaunches the whole app-server; the backoff is scaled down in
       // tests so a fake's transient failures don't stall real seconds
       const retryScale = Number(process.env.FAKE_CODEX_RETRY_SCALE ?? "1");
-      const authRequired = (message: unknown) => [null, "openai"].includes(decodeCodexSelection(turn.model).modelProvider) && isSignOut(message);
+      const ownAccount = [null, "openai"].includes(decodeCodexSelection(turn.model).modelProvider);
 
-      const launchAttempt = async (attempt: number, initial = false): Promise<void> => {
+      const launchAttempt = async (attempt: number, initial = false, spoken = initial ? turn[voiceTurn] : undefined): Promise<void> => {
         const { env, appServerArgs, cwd, fingerprint, model } = initial ? first : launchSpec();
         const warm = initial ? firstWarm : undefined;
         const endSpawn = trace?.span("spawn", warm ? "warm" : "cold", attempt);
-        const server = warm ?? spawnAppServer(threadId, appServerArgs, cwd, env);
+        let server: AppServer;
+        try {
+          server = warm ?? spawnAppServer(threadId, appServerArgs, cwd, env);
+        } catch (error) {
+          endSpawn?.("error");
+          if (active.get(threadId)?.turnId !== turnId) return;
+          if (initial) emit({ ...base(threadId, turnId), type: "turn.started" });
+          active.delete(threadId);
+          emit({ ...base(threadId, turnId), type: "runtime.error", ...describeSpawnFailure(error instanceof Error ? error : new Error(String(error)), config.cli, cwd) });
+          emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "spawn_error", cost: null });
+          return;
+        }
         const child = server.child;
 
       if (warm) endSpawn?.("reused");
@@ -599,6 +620,14 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       }
       let abandoned = false;
       let showedWork = false;
+      /** The first sign of an answer. From here no other model takes this turn over. */
+      const atWork = () => {
+        showedWork = true;
+        if (!usingPreviousAstra || updateVersion || astraFallbackShown) return;
+        astraFallbackShown = true;
+        emit({ ...base(threadId, turnId), type: "turn.notice", notice: "codex-astra-fallback" });
+      };
+      const messages = ownAccount ? new Map<string, CodexMessageStream>() : undefined;
       // no_reply_needed ended the turn; frames still in flight belong to nobody
       let ending = false;
       let initialized = false;
@@ -644,17 +673,21 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       };
       const apiKeyAccount = input.account ? account.type === "apiKey" : auth?.auth_mode === "apikey";
       const subscription = [null, "openai"].includes(decodeCodexSelection(turn.model).modelProvider) && !apiKeyAccount;
-      const usageFailure = (failure: JsonValue, message: unknown) => {
+      const usageFailure = (failure: unknown, message: unknown, reason: FailureReason | null) => {
         const loginKey = input.account ? account.identity : codexLoginKey(auth);
-        if (subscription && isPaymentDue(String(message))) return { message: String(message).slice(0, 400), paymentDue: true, loginKey };
-        const limit = chatUsageLimit("codex", failure, usageWindows, subscription);
+        if (reason === "plan-model" && astra && codexNeedsAstraUpdate(cliVersion)) return null;
+        if (reason === "plan-model" && usingPreviousAstra) astra?.unavailable();
+        if (subscription && reason === "payment") {
+          return { message: String(message).slice(0, 400), paymentDue: true, loginKey };
+        }
+        const limit = chatUsageLimit("codex", failure, usageWindows, subscription, Date.now(), reason);
         return limit && { ...limit, loginKey, ...(astra && { effectiveModel: actualModel }) };
       };
 
       const asks = new Map<string, (behavior: "allow" | "deny" | "answer", message?: string, source?: "user" | "timeout" | "system") => void>();
       let nativeThreadId: string | null = null;
       let nativeTurnId: string | null = null;
-      let voice = initial ? turn[voiceTurn] : undefined;
+      let voice = spoken;
       let voiceTurnId: string | undefined;
       // Undefined until the first steer. After that even the first named read could be a follow-up.
       let voiceSteers: number | undefined;
@@ -688,6 +721,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
                 voiceTurnId = v?.turn?.id;
                 if (!voiceTurnId || (nativeTurnId && nativeTurnId !== voiceTurnId)) voice = undefined;
               }
+              if (method === "turn/start") nativeTurnId = v?.turn?.id ?? nativeTurnId;
               clearTimeout(timer);
               endRequest?.("reply");
               resolve(v);
@@ -747,11 +781,12 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           // A missing reminder must leave the running turn alone.
         }
       };
-      const steer = async (text: string, consumed?: (taken: boolean, afterReply?: boolean, unproven?: boolean) => void, approval?: "ask" | "auto"): Promise<boolean> => {
-        if (approval === "ask" && turn.approval === "auto") return false;
+      const steer: Turn["steer"] = async (text, consumed, opts) => {
+        if (opts?.approval === "ask" && turn.approval === "auto") return false;
         if (state.settled || abandoned || stopRequested || interrupting || asks.size || !nativeThreadId || !nativeTurnId) return false;
         pendingLine = undefined;
         if (voice) voiceSteers = (voiceSteers ?? 0) + 1;
+        if (ownAccount && opts?.fromUser && !text.includes(ANSWER_NOW)) text = `${ANSWER_NOW}\n\n${text}`;
         const sent = {
           id: newId(),
           text: state.lastText ? `${STEER_NOTE}\n\n${text}` : text,
@@ -821,13 +856,16 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         if (!kept) stop(); // the app-server never exits on its own
       };
 
+      const refused = (message: unknown) => {
+        emit({ ...base(threadId, turnId), type: "runtime.error", safetyRefusal: "ChatGPT", message: typeof message === "string" ? message : "" });
+        settle(false, "refusal");
+      };
+
       const tryPreviousAstra = (message: unknown) => {
-        if (turn.exactModel || !astra || usingPreviousAstra || abandoned || showedWork || state.settled || stopRequested || interrupting ||
+        if (!astra || usingPreviousAstra || abandoned || showedWork || state.settled || stopRequested || interrupting ||
             !codexRejectedAstra(message)) return false;
         updateVersion = astra.rejected(server.userAgent);
-        if (!updateVersion) {
-          emit({ ...base(threadId, turnId), type: "turn.notice", notice: "codex-astra-fallback" });
-        }
+        if (turn.exactModel) return false;
         usingPreviousAstra = true;
         abandoned = true;
         dropSteers();
@@ -837,7 +875,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         retireAppServer(child, retirementHome);
         void awaitDyingAppServers(2_000, retirementHome).then(() => {
           if (stopRequested) settle(false, "interrupted");
-          else return launchAttempt(attempt);
+          else return launchAttempt(attempt, false, spoken); // nothing was said yet, so a call still hears this answer
         }).catch(() => settle(false, "spawn_error"));
         return true;
       };
@@ -860,7 +898,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       /** What each edit of this turn changes: its approval ask names only the item. */
       const edits = new Map<string, string>();
       const handleServerRequest = (msg: any) => {
-        showedWork = true;
+        atWork();
         announceSession?.();
         const method = msg.method as string;
         const params = msg.params ?? {};
@@ -945,9 +983,19 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         });
       };
 
-      const handleNotification = (msg: any) => {
+      let untypedFailure: (() => void) | undefined;
+      const currentFailure = (thread: unknown, id: unknown) => state.turnRequested &&
+        (!thread || thread === nativeThreadId) && (!id || id === nativeTurnId);
+      const handleNotification = (msg: any, tail?: string) => {
         const p = msg.params ?? {};
+        if (nativeTurnId && p.turnId && p.turnId !== nativeTurnId && msg.method?.startsWith("item/")) {
+          if (msg.method === "item/completed" && p.item?.type === "agentMessage" && p.item.text?.trim()) voice = undefined;
+          return;
+        }
         if (state.turnRequested && p.turnId === nativeTurnId && nativeTurnId) trace?.mark("first_event");
+        // Tools without a timeline renderer still count as work.
+        if ((msg.method === "item/started" || msg.method === "item/completed") &&
+            (/ToolCall$/.test(p.item?.type) || ["commandExecution", "fileChange", "webSearch", "imageGeneration", "imageView"].includes(p.item?.type))) atWork();
         switch (msg.method) {
           case "model/rerouted":
             if (p.turnId === nativeTurnId && typeof p.toModel === "string") actualModel = p.toModel;
@@ -955,17 +1003,16 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           case "turn/started": {
             const expected = voiceTurnId ?? nativeTurnId;
             if (voice && (!state.turnRequested || !p.turn?.id || p.threadId !== nativeThreadId || (expected && p.turn.id !== expected))) voice = undefined;
+            if (!state.turnRequested || (p.threadId && p.threadId !== nativeThreadId) || (nativeTurnId && p.turn?.id !== nativeTurnId)) break;
             nativeTurnId = p.turn?.id ?? null;
             trace?.identify({ nativeTurnId: nativeTurnId ?? undefined });
             if (state.turnRequested) trace?.mark("first_event");
             break;
           }
-          // token-level chat text; the item/completed frame follows with the
-          // whole message, so its delta is only a fallback when none streamed
           case "item/agentMessage/delta": {
             const delta = typeof p.delta === "string" ? p.delta : "";
             if (delta) {
-              showedWork = true;
+              atWork();
               announceSession?.();
               state.sawStreamDelta = true;
               emit({ ...base(threadId, turnId), type: "content.delta", streamKind: "assistant_text", delta });
@@ -1020,7 +1067,6 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
               : item.type === "webSearch" ? "WebSearch"
               : undefined;
             if (title) {
-              showedWork = true;
               announceSession?.();
               const started: Extract<RuntimeEvent, { type: "item.started" }> = {
                 ...base(threadId, turnId), type: "item.started", itemType: "tool", itemId: item.id, title,
@@ -1054,12 +1100,13 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
                   if (voiceSteers || !item.id || voice.items.has(item.id)) voice = undefined;
                   else voice.items.add(item.id);
                 }
-                showedWork = true;
+                atWork();
                 announceSession?.();
                 if (item.phase !== "commentary") state.lastText = item.text;
                 else if (ownChat() && p.turnId === nativeTurnId && p.threadId === nativeThreadId) current.push({ role: "assistant", text: item.text });
-                if (!state.sawStreamDelta) {
-                  emit({ ...base(threadId, turnId), type: "content.delta", streamKind: "assistant_text", delta: item.text });
+                const delta = tail ?? (state.sawStreamDelta ? "" : item.text);
+                if (delta) {
+                  emit({ ...base(threadId, turnId), type: "content.delta", streamKind: "assistant_text", delta });
                 }
                 state.sawStreamDelta = false;
                 emit({
@@ -1070,7 +1117,6 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
                 });
               }
             } else if (["commandExecution", "fileChange", "mcpToolCall", "webSearch"].includes(item.type)) {
-              showedWork = true;
               announceSession?.();
               const parsed = toolItemSchema.safeParse(item);
               const ok = item.status !== "failed" && item.status !== "declined"
@@ -1139,32 +1185,39 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           case "account/rateLimits/updated": {
             // the ChatGPT plan's 5-hour and weekly windows; API-key accounts
             // never send this, and the Usage screen says so instead of guessing
-            const windows = codexRateLimitWindows(p.rateLimits ?? p);
+            const snapshot = p.rateLimits ?? p.rate_limits ?? p;
+            const planType = codexPlanType(snapshot);
+            const windows = codexRateLimitWindows(snapshot);
             usageWindows = windows;
             if (windows.length > 0) emit({ ...base(threadId, turnId), type: "account.rate-limits.updated", windows,
-              ...(codexSingleWindow(p.rateLimits ?? p, windows) && { singleWindow: true }) });
+              ...(planType && { planType }), ...(codexSingleWindow(snapshot, windows) && { singleWindow: true }) });
             break;
           }
           case "turn/completed": {
-            trace?.mark("native_completion");
             const t = p.turn ?? {};
+            const reason = stopRequested ? null : engineFailure("codex", { source: "turn", status: t.status, error: t.error }, cliVersion);
+            if ((reason === "safety" || reason === "plan-model") && !currentFailure(p.threadId, t.id ?? p.turnId)) break;
+            trace?.mark("native_completion");
             if (interrupting && t.status === "completed") {
               settle(false, interruptReason());
               break;
             }
             if (!voiceTurnId || t.id !== voiceTurnId || p.threadId !== nativeThreadId) voice = undefined;
             nativeDone = t.status === "completed";
+            if (reason === "safety") return refused(t.error?.message);
+            if (reason !== "plan-model" && reason !== "limit" && reason !== "model-limit" && reason !== "signed-out" && reason !== "payment") untypedFailure?.();
+            if (state.settled || abandoned) break;
             if (t.status === "failed" && tryPreviousAstra(t.error?.message)) break;
             if ((t.status === "failed" && !stopRequested && promoFailure(t.error)) || promoReported) {
               settle(false, "api_credit_promo");
               break;
             }
-            const limit = t.status === "failed" && !stopRequested ? usageFailure(t.error, t.error?.message) : null;
+            const limit = reason && usageFailure(t.error, t.error?.message, reason);
             if (limit && !usageLimitReported) {
               emit({ ...base(threadId, turnId), type: "runtime.error", ...limit });
               usageLimitReported = true;
-            } else if (t.status === "failed" && !stopRequested && !usageLimitReported && isSignOut(t.error?.message)) {
-              if (authRequired(t.error?.message)) signedOut();
+            } else if (!usageLimitReported && reason === "signed-out") {
+              if (ownAccount) signedOut();
               else emit({ ...base(threadId, turnId), type: "runtime.error", message: String(t.error.message).slice(0, 400) });
             }
             settle(t.status === "completed" && !usageLimitReported, usageLimitReported ? "usage_limit" : t.status === "completed" ? null : (t.error?.message ?? t.status ?? "failed"));
@@ -1175,11 +1228,12 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             // shape drift: 0.144 sends {message}, 0.139 nests it under
             // {error:{message}} — surface either (agentcal armor)
             {
-              if (!stopRequested && promoFailure(p)) {
-                if (interrupting) retire();
-                else settle(false, "api_credit_promo");
+              const reason = !stopRequested && p.willRetry !== true ? engineFailure("codex", { source: "rpc", error: p.error ?? p }, cliVersion) : null;
+              if (reason === "safety") {
+                if (currentFailure(p.threadId, p.turnId)) refused(p.message ?? p.error?.message);
                 break;
               }
+              if (reason === "plan-model" && !currentFailure(p.threadId, p.turnId)) break;
               const message = p.message ?? p.error?.message;
               if (p.willRetry === true) {
                 // the CLI reconnects the dropped stream itself ("Reconnecting... 2/5")
@@ -1193,14 +1247,23 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
                   maxAttempts: tries ? Number(tries[2]) + 1 : undefined,
                 });
               } else if (!stopRequested) {
-                if (tryPreviousAstra(message)) break;
-                if (promoReported) break;
-                const limit = usageFailure(p, message);
-                if (limit && !usageLimitReported) {
-                  emit({ ...base(threadId, turnId), type: "runtime.error", ...limit });
-                  usageLimitReported = true;
-                } else if (!usageLimitReported && authRequired(message)) signedOut();
-                else if (message && !usageLimitReported) emit({ ...base(threadId, turnId), type: "runtime.error", message: String(message).slice(0, 400) });
+                const report = () => {
+                  if (promoFailure(p)) {
+                    if (interrupting) retire();
+                    else settle(false, "api_credit_promo");
+                    return;
+                  }
+                  if (tryPreviousAstra(message) || promoReported) return;
+                  const limit = usageFailure(p, message, reason);
+                  if (limit && !usageLimitReported) {
+                    emit({ ...base(threadId, turnId), type: "runtime.error", ...limit });
+                    usageLimitReported = true;
+                  } else if (!usageLimitReported && ownAccount && reason === "signed-out") signedOut();
+                  else if (message && !usageLimitReported) emit({ ...base(threadId, turnId), type: "runtime.error", message: String(message).slice(0, 400) });
+                };
+                // The code on turn/completed can supersede an earlier message-only error.
+                if (state.turnRequested && !interrupting && codexErrorInfo(p.error ?? p) == null) untypedFailure = report;
+                else report();
               }
             }
             break;
@@ -1208,12 +1271,36 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       };
 
       const line = (msg: any) => {
+        // Inspector reads the native frames too.
+        let tail: string | undefined;
+        const p = msg.params;
+        if (messages && msg.method === "item/agentMessage/delta" && typeof p?.delta === "string") {
+          const id = p.itemId ?? "";
+          const stream = messages.get(id) ?? new CodexMessageStream();
+          messages.set(id, stream);
+          p.delta = stream.push(p.delta);
+          if (!p.delta) return;
+        } else if (messages && msg.method === "item/completed" && p?.item?.type === "agentMessage") {
+          const id = messages.has(p.item.id) ? p.item.id : "";
+          const { text, delta } = (messages.get(id) ?? new CodexMessageStream()).finish(p.item.text ?? "");
+          messages.delete(id);
+          if (!text.trim()) return;
+          p.item.text = text;
+          tail = delta;
+        } else if (messages && msg.payload?.type === "task_complete" && typeof msg.payload.last_agent_message === "string") {
+          msg.payload.last_agent_message = codexMessage(msg.payload.last_agent_message);
+        } else if (messages && msg.method === "turn/completed" && Array.isArray(p?.turn?.items)) {
+          for (const item of p.turn.items) {
+            if (item?.type === "agentMessage" && typeof item.text === "string") item.text = codexMessage(item.text);
+          }
+        }
+        appendNative(threadId, { dir: "in", source: "codex.app-server", msg });
         if (msg.id !== undefined && (msg.result !== undefined || msg.error !== undefined)) {
           const pend = rpcPending.get(msg.id);
           if (pend) {
             rpcPending.delete(msg.id);
             if (voice && msg.error && msg.result !== undefined) voice = undefined;
-            msg.error ? pend.reject(Object.assign(new Error(msg.error.message ?? JSON.stringify(msg.error)), { code: msg.error.code })) : pend.resolve(msg.result);
+            msg.error ? pend.reject(Object.assign(new Error(msg.error.message ?? JSON.stringify(msg.error)), { rejection: msg.error, code: msg.error.code, codexErrorInfo: msg.error.data?.codexErrorInfo })) : pend.resolve(msg.result);
           }
         } else if (abandoned || ending || state.settled || stopRequested) {
           // a retired attempt's late turn/completed would settle its replacement
@@ -1222,8 +1309,15 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           return;
         } else if (msg.id !== undefined && msg.method) {
           handleServerRequest(msg);
+        } else if (msg.type === "event_msg" && state.turnRequested && msg.payload?.type === "task_complete") {
+          const end = msg.payload;
+          if (end.last_agent_message === null && currentFailure(end.thread_id, end.turn_id)) {
+            const reason = engineFailure("codex", { source: "turn", status: "failed", error: end.error }, cliVersion);
+            if (reason === "safety") refused(end.error.message);
+            else if (reason === "plan-model") handleNotification({ method: "turn/completed", params: { turn: { ...end, status: "failed" } } }, tail);
+          }
         } else if (msg.method) {
-          handleNotification(msg);
+          handleNotification(msg, tail);
         }
       };
       const error = (e: Error) => {
@@ -1270,7 +1364,16 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           return;
         }
         if (!state.settled) {
+          untypedFailure?.();
+          if (state.settled || abandoned) return;
+          if (usageLimitReported) return settle(false, "usage_limit");
           if (tryPreviousAstra(stderr)) return;
+          const reason = engineFailure("codex", { source: "exit", code, stderr }, cliVersion);
+          if (reason === "plan-model") {
+            const limit = usageFailure(stderr, stderr, reason);
+            if (limit && !usageLimitReported) emit({ ...base(threadId, turnId), type: "runtime.error", ...limit });
+            if (limit) return settle(false, "usage_limit");
+          }
           if (promoFailure(stderr) || promoReported) {
             settle(false, "api_credit_promo");
             return;
@@ -1352,7 +1455,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             });
             codexThreadId = resumed?.thread?.id ?? cursor;
             if (astra && typeof resumed?.model === "string") actualModel = resumed.model;
-          } catch {
+          } catch (error) {
+            if (error instanceof Error && "rejection" in error && engineFailure("codex", { source: "rpc", error: error.rejection }, cliVersion) === "plan-model") throw error;
             resumeFailed = true;
             trace?.mark("resume_fallback");
           }
@@ -1369,7 +1473,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             approvalPolicy,
             approvalsReviewer,
             ...(system ? { developerInstructions: system } : {}),
-            ephemeral: false,
+            ephemeral: turn.ephemeral === true,
             config: { web_search: "live", ...mcpOff },
           });
           trace?.delivered("thread/start", () => ({ system: system ?? "" }));
@@ -1391,16 +1495,23 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         };
         if (!astra) announceSession();
         let prompt = resumeFailed ? (turn.resumeFallback?.text ?? turn.text) : turn.text;
-        if (turn.canContinue && (turn.nativeReplayPrefix || turn.systemUpdate) && !turn.canContinue()) return settle(false, "interrupted");
-        const replay = turn.nativeReplayPrefix;
-        if (!cursor && replay && prompt.startsWith(replay)) {
+        if (turn.canContinue && (turn.nativeHistory || turn.systemUpdate) && !turn.canContinue()) return settle(false, "interrupted");
+        const replay = (!cursor || resumeFailed) && turn.nativeHistory;
+        if (replay && replay.lines.length) {
+          const { before, lines } = replay;
+          const history = lines.map((line) => line.text).join("\n");
+          const prefix = before ? before + "\n\n" + history : history;
+          if (!prompt.startsWith(prefix)) throw new Error("The conversation changed during handoff");
           try {
             await request("thread/inject_items", {
               threadId: codexThreadId,
-              items: [{ type: "message", role: "user", content: [{ type: "input_text", text: replay.trimEnd() }] }],
+              items: lines.map(({ role, text }) => ({
+                type: "message", role, content: [{ type: role === "user" ? "input_text" : "output_text", text }],
+              })),
             });
-            trace?.delivered("native-history", () => ({ history: replay.trimEnd() }));
-            prompt = prompt.slice(replay.length);
+            trace?.delivered("native-history", () => ({ history: lines.map((line) => line.text).join("") }));
+            const tail = prompt.slice(prefix.length);
+            prompt = before + (before ? tail : tail.replace(/^\n\n/, ""));
           } catch (error) {
             // A transport failure leaves the injection outcome unknown.
             if (typeof (error as { code?: number }).code !== "number") throw error;
@@ -1438,7 +1549,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           // thread rather than the current one.
           ...(effort ? { effort } : {}),
         });
-        turn.onPromptSent?.();
+        turn.onPromptSent?.(replay ? replay.before : prompt);
         const startedTurn = await pendingTurn;
         nativeTurnId = startedTurn?.turn?.id ?? nativeTurnId;
         trace?.identify({ nativeTurnId: nativeTurnId ?? undefined });
@@ -1448,14 +1559,24 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         if (stopRequested) return settle(false, "interrupted");
         const failure = e instanceof Error ? e : { text: String(e) };
         const message = e instanceof Error ? e.message : String(e);
+        const rejection = e instanceof Error && "rejection" in e ? e.rejection : undefined;
+        const reason = engineFailure("codex", { source: "rpc", error: rejection }, cliVersion);
+        if (reason === "safety") return refused(message);
         if (tryPreviousAstra(message)) return;
         if (!state.settled && (promoFailure(e) || promoReported)) {
           settle(false, "api_credit_promo");
           return;
         }
-        const needsAuth = authRequired(message);
+        const limit = reason && usageFailure(rejection, message, reason);
+        if (limit && !usageLimitReported) {
+          emit({ ...base(threadId, turnId), type: "runtime.error", ...limit });
+          usageLimitReported = true;
+          settle(false, "usage_limit");
+          return;
+        }
+        const needsAuth = ownAccount && reason === "signed-out";
         const verdict = classifyError(failure);
-        if (!state.settled && !interrupting && !needsAuth && verdict.transient && attempt < RETRY_MAX_ATTEMPTS - 1 && state.sawStreamDelta === false) {
+        if (!state.settled && !interrupting && !needsAuth && !showedWork && verdict.transient && attempt < RETRY_MAX_ATTEMPTS - 1) {
           const delayMs = computeBackoff(attempt);
           attempt++;
           emit({
@@ -1522,7 +1643,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     if (input.account) admitted = authenticated === true;
     const metadata = input.account ? engineAccount : { label: authenticated ? codexAccount(env) : undefined };
     // childEnv drops OPENAI_API_KEY on purpose — turns run on the ChatGPT login
-    return { state: "available", version, authenticated, account: authenticated ? metadata.label : undefined, ...(input.account ? { accountIdentity: metadata.identity, accountAuthenticated: metadata.authenticated } : {}), billing: "subscription" };
+    return { state: "available", version, authenticated, account: authenticated ? metadata.label : undefined, ...(input.account ? { accountIdentity: metadata.identity, accountAuthenticated: metadata.authenticated, ...(engineAccount.planType && { planType: engineAccount.planType }) } : {}), billing: "subscription" };
   };
 
   return {
@@ -1539,6 +1660,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     },
     modelsReady,
     refreshModels,
+    get subscriptionModels() { return advertisedModels; },
     confirmedModel: (model) => {
       if (model !== CODEX_ASTRA.id) return false;
       observeAstraIdentity();
@@ -1586,7 +1708,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         if (approvalPolicy === "never") return FREE_ACCESS;
         return approvalPolicy || turn.readOnly ? routedAccess(turn) : { edits: "own", commands: "own" };
       },
-      steer: async (threadId, text, consumed, opts) => active.get(threadId)?.steer(text, consumed, opts?.approval) ?? false,
+      steer: async (threadId, text, consumed, opts) => active.get(threadId)?.steer(text, consumed, opts) ?? false,
       interruptTurn: async (threadId, _turnId, reason) => active.get(threadId)?.stop(reason),
       endTurn: async (threadId, turnId) => {
         const turn = active.get(threadId);

@@ -1,12 +1,23 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import * as atomic from "./atomic.ts";
 import { cloudSyncRoots, createUploads, safeUploadName, UPLOAD_CHUNK_BYTES, uploadTargetDir, type UploadsOptions } from "./uploads.ts";
+
+vi.mock("node:fs", async importOriginal => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, linkSync: vi.fn(fs.linkSync) };
+});
+vi.mock("node:child_process", async importOriginal => {
+  const child = await importOriginal<typeof import("node:child_process")>();
+  return { ...child, execFileSync: vi.fn(child.execFileSync) };
+});
 
 const roots: string[] = [];
 const servers: Server[] = [];
@@ -76,6 +87,59 @@ async function until(check: () => Promise<boolean>): Promise<void> {
 }
 
 describe("big-file uploads", () => {
+  it("keeps a file that appeared during the last move on volumes without hard links", async () => {
+    const { dir, create, base } = await serve();
+    const { body: { id } } = await create({ name: "notes.txt", size: 3 });
+    const file = join(dir, "notes.txt");
+    const child = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    vi.mocked(linkSync).mockImplementationOnce(() => { throw Object.assign(new Error("no links"), { code: "ENOTSUP" }); });
+    vi.mocked(execFileSync).mockImplementationOnce((command, args, options) => {
+      writeFileSync(file, "old", { flag: "wx" });
+      return child.execFileSync(command, args, options);
+    });
+    await fetch(`${base}/${id}/chunk?offset=0`, { method: "POST", body: "abc" });
+    expect(readFileSync(file, "utf8")).toBe("old");
+    expect(readFileSync(join(dir, "notes (2).txt"), "utf8")).toBe("abc");
+  });
+
+  it.each([true, false])("resumes after losing the last receipt (hard links %s)", async links => {
+    const { base, dir, create } = await serve();
+    const { body: { id } } = await create({ name: "notes.txt", size: 3 });
+    const file = join(dir, "notes.txt");
+    if (!links) vi.mocked(linkSync).mockImplementationOnce(() => { throw Object.assign(new Error("no links"), { code: "ENOTSUP" }); });
+    const save = atomic.writeFileAtomic;
+    const cut = vi.spyOn(atomic, "writeFileAtomic").mockImplementation((path, data) => {
+      if (existsSync(file) && readFileSync(file, "utf8") === "abc") throw new Error("cut");
+      save(path, data);
+    });
+    try {
+      await fetch(`${base}/${id}/chunk?offset=0`, { method: "POST", body: "abc" });
+    } finally {
+      cut.mockRestore();
+    }
+    const again = await serve({ dir: () => dir });
+    expect(await again.status(id)).toMatchObject({ offset: 3, done: true, path: file });
+    expect(await again.chunk(id, 0, Buffer.from("abc"))).toMatchObject({ status: 409, body: { offset: 3 } });
+    expect(readdirSync(dir).filter(name => name !== ".uploading")).toEqual(["notes.txt"]);
+    expect(readFileSync(file, "utf8")).toBe("abc");
+  });
+
+  it("keeps the partial file and its receipt through a wall clock jump", async () => {
+    const { dir, create, chunk, uploads, status } = await serve();
+    const { body: { id } } = await create({ name: "notes.txt", size: 3 });
+    await chunk(id, 0, Buffer.from("ab"));
+    const jump = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 8 * DAY);
+    try {
+      (await serve({ dir: () => dir })).uploads.sweep();
+      expect(await status(id)).toMatchObject({ offset: 2 });
+      await chunk(id, 2, Buffer.from("c"));
+    } finally {
+      jump.mockRestore();
+    }
+    uploads.sweep();
+    expect(await status(id)).toMatchObject({ offset: 3, done: true });
+  });
+
   it("starts a file over 10 GiB when the disk has room", async () => {
     const { create } = await serve();
     expect(await create({ name: "huge.mkv", size: 10 * 1024 ** 3 + 1 })).toMatchObject({ status: 201, body: { offset: 0 } });

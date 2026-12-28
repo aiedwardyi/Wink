@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AnimationEvent as ReactAnimationEvent } from "react";
 
-import { isShownMessage } from "@/lib/shown-message";
+import { isLiveArrival, isReply } from "@/lib/shown-message";
 
 /** Keyframes name in styles.css; the end handler ignores other animations. */
 export const ARRIVAL_GLOW_ANIMATION = "arrival-glow-once";
@@ -79,6 +79,8 @@ export interface ArrivalFrame {
     id?: string;
     role?: string;
     kind?: string;
+    text?: string;
+    roomFiles?: readonly unknown[];
     summarized?: boolean;
     routineRun?: { runId: string; status: string; wake?: boolean };
   } | null;
@@ -99,10 +101,9 @@ const ROUTINE_ARRIVAL_STATUSES = new Set(["completed", "waiting", "failed", "mis
  * thread lookup, so the glow tracks transcripts that actually update. */
 export function arrivalChatForFrame(frame: ArrivalFrame, chats: ArrivalChats): string | null {
   if (!chats.hydrated) return null;
-  if (!frame || frame.replayed || frame.imported) return null;
+  if (!frame || !isLiveArrival(frame)) return null;
   const message = frame.message;
-  if (!message || message.role !== "bot" || message.kind !== "text") return null;
-  if (!isShownMessage(message)) return null;
+  if (message?.role !== "bot" || !isReply(message)) return null;
   return arrivalOwner(frame.threadId, chats)?.id ?? null;
 }
 
@@ -110,7 +111,7 @@ export function arrivalChatForFrame(frame: ArrivalFrame, chats: ArrivalChats): s
  * or null. Rows outside the loaded window stay quiet; one run glows once. */
 export function arrivalChatForRoutinePatch(frame: ArrivalFrame, chats: ArrivalChats): string | null {
   if (!chats.hydrated) return null;
-  if (!frame || frame.replayed || frame.imported) return null;
+  if (!frame || !isLiveArrival(frame)) return null;
   const message = frame.message;
   const run = message?.kind === "routine.run" ? message.routineRun : undefined;
   if (!run || run.wake || !ROUTINE_ARRIVAL_STATUSES.has(run.status) || glowedRuns.has(run.runId)) return null;

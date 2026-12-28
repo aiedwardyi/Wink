@@ -11,7 +11,7 @@ import { useStore } from "@/state/store";
 
 import { DETAILS_BOX } from "./BotDetailsRows";
 import { AddBotPicker } from "./BotPickerList";
-import { useBotsDraft, type BotsDraft } from "./RoomDetailsBots";
+import { ADD_BOT_BUTTON, useBotsDraft, type BotsDraft } from "./RoomDetailsBots";
 
 /** Only shown for a joined room whose host accepts teammates' bots (`state.teamBots` present). */
 export function JoinedAddBot({ room, draft, className }: { room: JoinedView; draft?: BotsDraft; className?: string }) {
@@ -61,7 +61,7 @@ export function JoinedAddBot({ room, draft, className }: { room: JoinedView; dra
         data-add-my-bot
         aria-expanded={picking}
         onClick={() => setPicking(!picking)}
-        className="flex min-h-[36px] w-full items-center gap-2 px-3 py-1 text-left text-[13.5px] font-medium text-accent-text hover:bg-raised/50"
+        className={ADD_BOT_BUTTON}
       >
         <Plus size={15} aria-hidden className="shrink-0" />
         <span>{t("groupWizard.addBot")}</span>

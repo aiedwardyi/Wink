@@ -1,7 +1,7 @@
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { readThreadEvents } from "./thread-events.ts";
 import { appendRotatingLog } from "./rotating-log.ts";
@@ -169,6 +169,30 @@ describe("readThreadEvents", () => {
     const page = readThreadEvents({ eventsDir, nativeDir, threadId: "t1", limit: 3 });
     expect(page.entries.map((e) => (e.data as { eventId: string }).eventId)).toEqual(["e17", "e18", "e19"]);
     expect(page.total.runtime).toBe(21);
+  });
+
+  it("parses broken records only once and stops at the newest complete page", () => {
+    const eventsDir = tmp();
+    const nativeDir = tmp();
+    const event = (id: string) => line(runtime({ eventId: id, createdAt: id, type: "turn.started" }));
+    const large = event("한글🐭".repeat(24_000));
+    const torn = Array.from({ length: 100 }, (_, i) => `{"cut":${i},${"x".repeat(2048)}\n`).join("");
+    writeFileSync(join(eventsDir, "t1.ndjson"), event("old") + large + event("recent") + torn);
+    const parse = vi.spyOn(JSON, "parse");
+    const joinBytes = vi.spyOn(Buffer, "concat");
+    try {
+      const page = readThreadEvents({ eventsDir, nativeDir, threadId: "t1", limit: 2 });
+      const calls = parse.mock.calls.map(([raw]) => raw);
+      const joined = joinBytes.mock.results.reduce((sum, call) => sum + call.value.length, 0);
+      expect(page.total.runtime).toBe(103);
+      expect(page.entries.map(entry => entry.at)).toEqual(["recent", "한글🐭".repeat(24_000)]);
+      expect(calls).toHaveLength(102);
+      expect(calls).not.toContain(event("old").trim());
+      expect(joined).toBeLessThanOrEqual(Buffer.byteLength(large + event("recent") + torn));
+    } finally {
+      parse.mockRestore();
+      joinBytes.mockRestore();
+    }
   });
 
   it("normalizes non-finite and fractional limits at the helper boundary", () => {

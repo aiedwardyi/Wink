@@ -62,7 +62,10 @@ function bubbleHooks(host: Element): Map<string, unknown> {
 async function mount() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("EventSource", FakeEventSource);
-  vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (init?.method === "POST" && url === "/api/threads/thread-memo/messages/b1/reactions") return Response.json({ ok: true });
+    return new Response("{}", { status: 404 });
+  }));
   vi.stubGlobal("ResizeObserver", class {
     observe() {}
     unobserve() {}

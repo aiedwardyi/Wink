@@ -1,6 +1,8 @@
 import { ChevronDown, Plus, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { saveField } from "../../shared/saved-field";
+import { useSavedField } from "@/lib/saved-field";
 import { cn } from "@/lib/cn";
 import { localeTag, useI18n, type Translate } from "@/lib/i18n";
 import { readTime } from "@/lib/read-time";
@@ -8,6 +10,7 @@ import { revealOnOpen } from "@/lib/reveal-on-open";
 import { dayNames, intervalText, type Routine } from "@/lib/routines";
 import { triggers } from "@/lib/webhook-message";
 import { formatTime } from "@/state/store";
+import { AlarmTimePicker } from "./AlarmTimePicker";
 import { DETAILS_BOX, DETAILS_INPUT, DETAILS_ROW } from "./BotDetailsRows";
 import { Fold } from "./Fold";
 import { isTouchPrimary } from "./MessageMenu";
@@ -27,41 +30,51 @@ function clock(time: string, tag: string) {
   return formatTime(new Date(2026, 0, 4, hour, minute).getTime(), tag);
 }
 
-function TimeField({ label }: { label: string }) {
+function TimeField({ label, time, onChange }: { label: string; time: string; onChange: (time: string) => void }) {
   const { locale } = useI18n();
   const tag = localeTag(locale);
-  const [time, setTime] = useState("09:00");
-  if (isTouchPrimary()) return (
-    <div className={cn(LIST_FIELD, "relative flex items-center justify-between focus-within:border-hairline")}>
-      {/* the phone's own wheel can clear the time */}
-      <span aria-hidden="true">{time ? clock(time, tag) : "--:--"}</span>
-      <ChevronDown size={12} aria-hidden="true" className="shrink-0 text-ink-secondary" />
-      <input name="time" type="time" required value={time} onChange={e => setTime(e.target.value)} aria-label={label} className="absolute inset-0 size-full opacity-0" />
-    </div>
-  );
+  if (isTouchPrimary()) {
+    const twelve = new Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions().hour12;
+    return <AlarmTimePicker label={label} time={time} onChange={onChange} className={LIST_FIELD}
+      twelve={!!twelve} display={twelve ? clock(time, `${tag}-u-hc-h12`) : time} />;
+  }
   return (
-    <AccountPicker field="combobox" name="time" label={label} viewedId={time} select={setTime} read={readTime}
+    <AccountPicker field="combobox" name="time" label={label} viewedId={time} select={onChange} read={readTime}
       accounts={[...new Set([...quarters, time])].sort().map(id => ({ id, name: clock(id, tag) }))} triggerClassName={LIST_FIELD} />
   );
 }
 
-function RoutineForm({ create, close }: { create: Create; close: () => void }) {
+function RoutineForm({ botId, create, close }: { botId?: string; create: Create; close: () => void }) {
   const { t } = useI18n();
-  const [start, setStart] = useState<(typeof starts)[number]>("daily");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
+  const draft = useSavedField(botId && `alarm:${botId}`);
+  const { saving, error, setError } = draft;
+  const held = new URLSearchParams(draft.draft ?? "");
+  const opened = useRef(held).current;
+  const start = starts.find(each => each === held.get("start")) ?? "daily";
+  const time = held.get("time") || "09:00";
   const form = useRef<HTMLFormElement>(null);
+  // a time counts once it is picked: taking half-typed text would move the list under it
+  const keep = (picked: Record<string, string> = { start, time }) => {
+    const values = new URLSearchParams(held);
+    new FormData(form.current!).forEach((value, key) => values.set(key, String(value)));
+    for (const [key, value] of Object.entries(picked)) values.set(key, value);
+    draft.change(values.toString());
+  };
   useEffect(() => {
     // while the fold around it still opens there is no room to scroll to; that fold shows it at the end
     if (!form.current?.closest('[data-fold="opening"]')) revealOnOpen(form.current);
   }, [start]);
   return (
-    <form ref={form} className="mt-3 scroll-mb-8 scroll-mt-3 space-y-2 border-t border-hairline/40 pt-3 text-[13px]" onSubmit={async e => {
+    <form ref={form} onInput={() => keep()} className="mt-3 scroll-mb-8 scroll-mt-3 space-y-2 border-t border-hairline/40 pt-3 text-[13px]" onSubmit={async e => {
       e.preventDefault();
-      if (saving) return;
-      const fields = new FormData(e.currentTarget);
+      const done = draft.begin();
+      if (!done) return;
+      const element = e.currentTarget;
+      const fields = new FormData(element);
       const field = (name: string) => String(fields.get(name) ?? "").trim();
-      setSaving(true);
+      keep({ start, time: field("time") || time });
+      const complete = draft.receipt();
+      const submitted = saveField(() => JSON.stringify([...new FormData(element)]));
       try {
         await create({
           name: field("name"), prompt: field("prompt"),
@@ -69,30 +82,31 @@ function RoutineForm({ create, close }: { create: Create; close: () => void }) {
             ? { type: "daily", time: field("time"), weekdays: [0, 1, 2, 3, 4, 5, 6] }
             : { type: "github", repo: field("repo"), event: start },
         });
-        close();
+        submitted.settle(() => complete(close));
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : String(cause));
-        setSaving(false);
+      } finally {
+        done();
       }
     }}>
-      <input name="name" required maxLength={80} className={DETAILS_INPUT} aria-label={t("bot.name")} placeholder={t("bot.name")} />
-      <textarea name="prompt" required maxLength={20000} className={DETAILS_INPUT} aria-label={t("bot.description")} placeholder={t("bot.description")} />
+      <input name="name" defaultValue={opened.get("name") ?? ""} required maxLength={80} className={DETAILS_INPUT} aria-label={t("bot.name")} placeholder={t("bot.name")} />
+      <textarea name="prompt" defaultValue={opened.get("prompt") ?? ""} required maxLength={20000} className={DETAILS_INPUT} aria-label={t("bot.description")} placeholder={t("bot.description")} />
       <div className="text-ink-secondary">
         {t("bot.routineStart")}
-        <AccountPicker field="combobox" label={t("bot.routineStart")} viewedId={start} select={id => setStart(starts.find(each => each === id) ?? "daily")}
+        <AccountPicker field="combobox" label={t("bot.routineStart")} viewedId={start} select={id => keep({ start: id, time })}
           accounts={starts.map(id => ({ id, name: t(id === "daily" ? "bot.alarmsEveryDay" : triggers[id]) }))}
           className="mt-1" triggerClassName={LIST_FIELD} />
       </div>
       {start === "daily"
-        ? <TimeField label={t("bot.alarmsEveryDay")} />
+        ? <TimeField label={t("bot.alarmsEveryDay")} time={time} onChange={time => keep({ start, time })} />
         : <label className="block text-ink-secondary">
             {t("bot.routineRepo")}
-            <input name="repo" required maxLength={140} autoCapitalize="none" spellCheck={false} pattern="[a-zA-Z0-9_\-]+/[a-zA-Z0-9_.\-]+" className={cn(DETAILS_INPUT, "mt-1")} placeholder="owner/repository" />
+            <input name="repo" defaultValue={held.get("repo") ?? ""} required maxLength={140} autoCapitalize="none" spellCheck={false} pattern="[a-zA-Z0-9_\-]+/[a-zA-Z0-9_.\-]+" className={cn(DETAILS_INPUT, "mt-1")} placeholder="owner/repository" />
           </label>}
       {(start === "checks" || start === "comment") && <div className="text-ink-secondary">{t("bot.githubOwn")}</div>}
       {error && <div role="alert" className="break-words text-danger">{error}</div>}
       <div className="flex justify-end gap-2">
-        <button type="button" disabled={saving} className="rounded-lg px-3 py-2 text-ink-secondary hover:bg-control" onClick={close}>{t("rename.cancel")}</button>
+        <button type="button" disabled={saving} className="rounded-lg px-3 py-2 text-ink-secondary hover:bg-control" onClick={() => { draft.change(null); close(); }}>{t("rename.cancel")}</button>
         <button type="submit" disabled={saving} className="rounded-lg bg-control px-4 py-2 font-medium text-ink hover:bg-raised">{t("settings.profile.save")}</button>
       </div>
     </form>
@@ -107,7 +121,7 @@ function when(schedule: Routine["schedule"], tag: string, t: Translate) {
 }
 
 /** A bot's routines, behind one Alarms line. Its own wake_me wakes are not alarms. */
-export function BotAlarms({ routines: all, onDelete, onCreate }: { routines: Routine[]; onDelete: (routineId: string) => Promise<unknown> | void; onCreate?: Create }) {
+export function BotAlarms({ botId, routines: all, onDelete, onCreate }: { botId?: string; routines: Routine[]; onDelete: (routineId: string) => Promise<void> | void; onCreate?: Create }) {
   const { t, locale } = useI18n();
   const [open, setOpen] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -140,6 +154,7 @@ export function BotAlarms({ routines: all, onDelete, onCreate }: { routines: Rou
                 {/* focus reveals it as hover does; touch has no hover, so it always shows there */}
                 <button
                   type="button"
+                  data-list-press={routine.id}
                   aria-label={`${t("chrome.delete")} ${routine.name}`}
                   onClick={() => {
                     if (deleting.current.has(routine.id)) return;
@@ -154,7 +169,7 @@ export function BotAlarms({ routines: all, onDelete, onCreate }: { routines: Rou
             ))}
           </ul>
           {onCreate && (adding
-            ? <RoutineForm create={onCreate} close={() => setAdding(false)} />
+            ? <RoutineForm botId={botId} create={onCreate} close={() => setAdding(false)} />
             : <button type="button" className="mt-2 flex items-center gap-1 py-2 text-[13px] font-medium text-ink" onClick={() => setAdding(true)}>
                 <Plus size={15} /> {t("bot.addRoutine")}
               </button>)}

@@ -34,6 +34,23 @@ export function spacedLinks(text: string): string {
   });
 }
 
+/** The pictures plain markdown shows, in order. Every one starts with "![", so only such a text is parsed. */
+export function markdownImages(text: string, spaced = false): Array<[url: string, alt: string]> {
+  if (!text.includes("![")) return [];
+  const tree = fromMarkdown(spaced ? spacedLinks(text) : text);
+  const definitions = new Map<string, string>();
+  const found: Array<[string, string]> = [];
+  const visit = (node: typeof tree | (typeof tree.children)[number], images: boolean) => {
+    if (!images && node.type === "definition") definitions.set(node.identifier, node.url);
+    if (images && node.type === "image") found.push([node.url, node.alt ?? ""]);
+    if (images && node.type === "imageReference") found.push([definitions.get(node.identifier) ?? "", node.alt ?? ""]);
+    if ("children" in node) node.children.forEach((child) => visit(child, images));
+  };
+  visit(tree, false);
+  visit(tree, true);
+  return found;
+}
+
 /** Uses the same Markdown extensions and URL normalization as the transcript. */
 export function markdownPictureTargets(text: string): Array<{ href: string; image: boolean; alt?: string }> {
   const tree = fromMarkdown(spacedLinks(unwrapUserTags(text)), { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown(), windowsPathLinks] });

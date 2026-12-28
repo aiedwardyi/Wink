@@ -34,9 +34,10 @@ export type UsageBoardAccount = {
   nickname: string | null;
   name: string;
   main: boolean;
-  signIn: "ready" | "signing-in" | "signed-out" | "payment-due" | "verify" | "cli-missing" | "draining" | "unknown";
+  signIn: "ready" | "signing-in" | "signed-out" | "payment-due" | "free" | "verify" | "cli-missing" | "draining" | "unknown";
   // "verify": Google holds the account until it is verified at this link, Google's own.
   verifyUrl?: string;
+  paymentUrl?: string;
   // "complete": the report lists every window the plan enforces, so a missing session window means the plan has none.
   coverage: "complete" | "unknown";
   windows: UsageBoardWindow[];

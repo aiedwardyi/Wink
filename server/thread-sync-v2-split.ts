@@ -11,6 +11,7 @@ import { readMessage, rowToMessage } from "./message-db.ts";
 import type { Message } from "./store.ts";
 import { isBotInitiated } from "./thread-sync.ts";
 import { PATH_ROWS, pathHolds } from "./thread-sync-path.ts";
+import { visibleVersion } from "./thread-sync-v2-choices.ts";
 import type { createSyncEngine } from "./thread-sync-v2-engine.ts";
 import { loopFinder } from "./thread-sync-v2-loops.ts";
 import type { SyncHiddenEnd, SyncLeftLines, SyncMerge, SyncMergeRow, SyncScope, SyncSplit, SyncUnseen, SyncVariant, SyncVersion } from "./thread-sync-v2.ts";
@@ -443,11 +444,15 @@ export function findLeftLines(db: DatabaseSync, engine: ReturnType<typeof create
   // an earlier summary is not read again; the rows a later one covers stay covered
   const last = order.findLast((id) => byId.get(id)!.summary);
   // a prompt nobody answered stays out: an old "do this" must not start work today
-  const open = (rows: readonly string[]) => {
+  const unread = last ? lines.flatMap(({ rows }) => {
     const asked = rows.findLastIndex((id) => byId.get(id)!.user && !isBotInitiated(messageOf(id)));
-    return asked >= 0 && !rows.slice(asked + 1).map(messageOf).some((row) => row.role === "bot" && row.kind === "text");
-  };
-  const unread = last ? lines.filter(({ rows }) => !open(rows) && !rows.some((id) => byId.get(id)!.summary)).flatMap(({ rows }) => rows) : [];
+    const answered = asked < 0 ? -1 : rows.findLastIndex((id) => {
+      const row = messageOf(id);
+      return row.role === "bot" && row.kind === "text" && !woken(row) && !independent(row) && replies(row);
+    });
+    if (asked > answered) return rows.slice(0, Math.max(0, answered)).filter(prompt);
+    return rows.some((id) => byId.get(id)!.summary) ? rows.filter(prompt) : rows;
+  }) : [];
   if (last && (unread.length || [...back].some((id) => byId.get(id)!.summary))) {
     const sizes = new Map(db.prepare("SELECT id, length(text) AS size FROM messages WHERE thread_id = ? AND text != '' AND kind != 'activity'").all(task.threadId).map((row) => [String(row.id), Number(row.size)]));
     const below: number[] = [];
@@ -461,7 +466,9 @@ export function findLeftLines(db: DatabaseSync, engine: ReturnType<typeof create
       const kept = firstKeptId === null ? undefined : places.get(firstKeptId) ?? -1;
       if (kept !== undefined && (kept <= cut || kept >= at)) return undefined;
       const line = back.has(id) ? lines.find(({ rows }) => rows.includes(id)) : undefined;
-      const missed = [...new Set([...uncoveredIds, ...line ? order.slice(places.get(line.fork)! + 1, cut).filter((row) => !back.has(row)) : [], ...unread.filter((row) => places.get(row)! < cut)])];
+      // Only the selected summary covers its branch's requests. The other summaries won't be replayed.
+      const own = new Set(line?.rows);
+      const missed = [...new Set([...uncoveredIds, ...line ? order.slice(places.get(line.fork)! + 1, cut).filter((row) => !back.has(row)) : [], ...unread.filter((row) => places.get(row)! < cut && !own.has(row))])];
       return { id, more: missed.length > uncoveredIds.length, value: missed.length ? { ...read.value, uncoveredIds: missed } : read.value, left: missed.reduce((sum, row) => sum + (sizes.get(row) ?? 0), below[cut]!) };
     };
     // the last one is what the next turn starts from: it carries the summary that leaves the least to read
@@ -761,7 +768,7 @@ function readStoredVersion(db: DatabaseSync, threadId: string, writer: string, s
   if (!row) return undefined;
   // SAFETY: Stored packets are validated before insert into sync_v2_packets.
   const parsed = JSON.parse(row.json) as SyncVersion | { kind: "fragment"; value: { firstSeq: number; index: number; count: number; data: string } };
-  if (parsed.kind !== "fragment") return parsed;
+  if (parsed.kind !== "fragment") return visibleVersion(parsed);
   const part = fragmentPartSchema.parse(parsed).value;
   // SAFETY: Selects the NOT NULL json TEXT column for each fragment in sequence order.
   const rows = db.prepare("SELECT json FROM sync_v2_packets WHERE thread = ? AND writer = ? AND seq BETWEEN ? AND ? ORDER BY seq")
@@ -769,7 +776,7 @@ function readStoredVersion(db: DatabaseSync, threadId: string, writer: string, s
   if (rows.length !== part.count) return undefined;
   const bytes = Buffer.concat(rows.map((entry) => Buffer.from(fragmentPartSchema.parse(JSON.parse(entry.json)).value.data, "base64")));
   // SAFETY: Fragment payloads encode a validated SyncVersion JSON object.
-  return JSON.parse(bytes.toString("utf8")) as SyncVersion;
+  return visibleVersion(JSON.parse(bytes.toString("utf8")) as SyncVersion);
 }
 
 function mergedCompaction(row: Message, merged: ReadonlyArray<{ id: string }>, positions: ReadonlyMap<string, number>, branch: ReadonlySet<string>) {
@@ -925,6 +932,17 @@ function endedRun(native: readonly SyncVariant[]): SyncVariant | undefined {
   return ended.every(({ message }) => isDeepStrictEqual(withoutParent(message), withoutParent(end.message))) ? end.item : undefined;
 }
 
+// Older PCs wrote a failed delivery on the same card the asking PC answered.
+function deliveredAnswer(native: readonly SyncVariant[]) {
+  // SAFETY: Frontier row values are validated Message envelopes.
+  const rows = native.map(({ version }) => ({ message: version.value as Message, origin: version.origin }));
+  const answer = rows.find(({ message: { card } }) => card?.answered === "allow" || card?.answered === "deny");
+  const card = answer?.message.card;
+  if (!answer || !card?.requestId || !card.tool || card.routineRequest) return;
+  const failed = { ...answer.message, card: { ...card, answered: "unavailable", dismissed: true } };
+  if (rows.every(row => row === answer || isDeepStrictEqual(row.message, failed))) return answer;
+}
+
 /** Whether a row is kept in versions that differ in more than their place. */
 export function hasTwoVersions(engine: ReturnType<typeof createSyncEngine>, task: SyncScope, id: string): boolean {
   // SAFETY: Frontier row values are validated Message envelopes.
@@ -961,6 +979,11 @@ export function findReparentConflictResolutions(
   for (const id of rowIds) {
     const native = engine.variants(task, "row", id).filter((item) => !item.version.legacy);
     if (native.length < 2) continue;
+    const answer = deliveredAnswer(native);
+    if (answer) {
+      resolved.set(id, answer);
+      continue;
+    }
     const end = endedRun(native);
     const bare = end ? besideRun : withoutParent;
     const parentOnly: Array<{ item: SyncVariant; baseWriter: string; baseSeq: number; baseParent: string | null; targetParent: string | null }> = [];

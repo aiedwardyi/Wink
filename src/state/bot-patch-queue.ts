@@ -48,6 +48,15 @@ export type GroupUpdatePatch = Extract<Action, { type: "patchGroup" }>["patch"] 
 /** The fields the queue itself reads. */
 export type QueuedEdit = Pick<BotUpdatePatch, "description" | "acknowledgeLocalAuto"> & Pick<GroupUpdatePatch, "bulletin" | "removeMemberId">;
 
+export interface LanePlace {
+  id: string;
+  behind: string[];
+  messageId?: string;
+  waiting: () => boolean;
+  doneElsewhere?: () => boolean;
+  ended?: () => void;
+}
+
 /** An edit, or with `go` a line or another save that keeps its place between the edits. */
 interface LaneStep<Patch> {
   patch: Partial<Patch>;
@@ -55,12 +64,8 @@ interface LaneStep<Patch> {
   ended: Array<() => void>;
   go?: (signal: AbortSignal) => Promise<unknown>;
   line?: string;
-  joins?: boolean;
-  rewrites?: boolean;
-  /** The PC's answer, or that it never leaves. */
-  answered?: Promise<unknown>;
-  /** The answers it waits for before it leaves. */
-  first?: Promise<unknown>;
+  release?: () => void;
+  place?: LanePlace;
   dropped?: () => void;
 }
 
@@ -94,15 +99,18 @@ export interface BotPatchQueueOptions<Row = BotAnnouncement, Patch = BotUpdatePa
 }
 
 export interface BotPatchQueue<Row = BotAnnouncement, Patch = BotUpdatePatch> {
-  /** `onError` runs after the queue's own onError if the request carrying this patch fails, `onEnd` once the PC has taken or refused it. */
-  enqueue: (botId: string, patch: Patch, fallback: Row, onError?: () => void, onEnd?: () => void) => void;
+  enqueue: (botId: string, patch: Patch, fallback: Row, onError?: () => void, place?: LanePlace) => void;
   /** Whether an edit made now leaves together with the one before it. */
   merges: (botId: string) => boolean;
   flush: (botId: string) => Promise<void>;
-  /** Runs `go` once everything made before it has ended; what is made after it waits for its end, or only for its leaving when it `joins` a running turn. A save goes alone, lines (named by their id) side by side. One that `rewrites` the chat takes lines out of it, so it waits for the answer of each line before it that starts a turn, and a line typed while it waits goes after its answer. */
-  inTurn: <T>(botId: string, go: (signal: AbortSignal) => Promise<T>, line?: string, joins?: boolean, rewrites?: boolean) => Promise<T | { cancelled: true }>;
+  /** A save goes alone, lines side by side. A line joining a running turn lets the next save go as soon as it leaves. */
+  inTurn: <T>(botId: string, go: (signal: AbortSignal) => Promise<T>, line?: string, place?: LanePlace) => Promise<T | { cancelled: true }>;
+  resume: () => void;
   /** A line that has not left yet never does. */
   drop: (botId: string, line: string) => void;
+  dropCorrections: (botId?: string, messageId?: string) => void;
+  /** The line joined a running turn or Stop was confirmed. Later work can leave before the receipt. */
+  release: (botId: string, line: string) => void;
   overlayFor: (botId: string) => Partial<Patch>;
   /** What is on its way now; aborting it with an Error fails a save like any other and lets what waits behind a line go. */
   requests: () => AbortController[];
@@ -145,7 +153,7 @@ export function createBotPatchQueue<Row extends { id: string } = BotAnnouncement
   const delayMs = options.delayMs ?? 400;
   let disposed = false;
 
-  const laterEdits = (entry: Entry): Partial<Patch> => stateOverlay(Object.assign({}, ...entry.pending.map(({ patch }) => patch)));
+  const laterEdits = (entry: Entry): Partial<Patch> => stateOverlay(Object.assign({}, ...entry.pending.map(({ patch, place }) => place?.doneElsewhere?.() ? undefined : patch)));
   const openEdits = (entry: Entry): Partial<Patch> => ({ ...stateOverlay(entry.inFlight), ...laterEdits(entry) });
 
   const settleIfIdle = (entry: Entry) => {
@@ -157,13 +165,25 @@ export function createBotPatchQueue<Row extends { id: string } = BotAnnouncement
   const drain = (entry: Entry): void => {
     const [next] = entry.pending;
     if (entry.cancelled || entry.running || !next || (entry.lines.size && !next.line) || (entry.timer !== null && !next.go && entry.pending.length === 1)) return;
+    const done = next.place?.doneElsewhere?.();
+    if (!done && next.place?.waiting()) return;
     entry.pending.shift();
+    if (done) {
+      next.dropped?.();
+      for (const end of next.ended) end();
+      drain(entry);
+      settleIfIdle(entry);
+      return;
+    }
     if (next.line) entry.lines.add(next);
     else entry.running = true;
     const controller = new AbortController();
     sending.add(controller);
     // a running turn may answer a line only once its engine has read it
-    const gone = next.joins ? Promise.resolve(next.first) : new Promise<void>((resolve) => controller.signal.addEventListener("abort", () => resolve()));
+    const gone = new Promise<void>((resolve) => {
+      if (next.line) next.release = resolve;
+      controller.signal.addEventListener("abort", () => resolve());
+    });
     void (next.go ? Promise.race([next.go(controller.signal), gone]).catch(() => {}) : save(entry, next, controller)).finally(() => {
       sending.delete(controller);
       if (next.line) entry.lines.delete(next);
@@ -194,7 +214,9 @@ export function createBotPatchQueue<Row extends { id: string } = BotAnnouncement
         // A rejected patch is no longer optimistic. Re-read before rolling back
         // because a lost HTTP response may still have committed and broadcast.
         entry.inFlight = {};
+        sending.delete(controller);
         entry.controller = new AbortController();
+        sending.add(entry.controller);
         let bot: Row | null = entry.fallback ?? null;
         try {
           bot = await options.reconcile(entry.botId, entry.controller.signal);
@@ -212,10 +234,19 @@ export function createBotPatchQueue<Row extends { id: string } = BotAnnouncement
         setDescriptionSaveStatus(entry.botId, patch, "idle", laterEdits(entry));
       }
     } finally {
+      if (entry.controller) sending.delete(entry.controller);
       entry.controller = null;
       entry.inFlight = {};
       for (const onEnd of ended) onEnd();
     }
+  };
+
+  // A line waiting for a file, the link or another window can reach the lane after the change behind it.
+  const insert = (entry: Entry, step: LaneStep<Patch>) => {
+    const id = step.line ?? step.place?.id;
+    const at = id ? entry.pending.findIndex((later) => later.place?.behind.includes(id)) : -1;
+    entry.pending.splice(at < 0 ? entry.pending.length : at, 0, step);
+    return step;
   };
 
   const merges = (entry: Entry | undefined): boolean => {
@@ -230,7 +261,10 @@ export function createBotPatchQueue<Row extends { id: string } = BotAnnouncement
   };
 
   const letGo = (entry: Entry) => {
-    for (const step of entry.pending) step.dropped?.();
+    for (const step of entry.pending) {
+      step.dropped?.();
+      if (!disposed) for (const end of step.ended) end();
+    }
     for (const resolve of entry.idleWaiters.splice(0)) resolve();
   };
 
@@ -249,15 +283,16 @@ export function createBotPatchQueue<Row extends { id: string } = BotAnnouncement
   };
 
   return {
-    enqueue(botId, patch, fallback, onError, onEnd) {
+    enqueue(botId, patch, fallback, onError, place) {
       if (disposed || !Object.keys(patch).length) return;
       const entry = entryOf(botId);
       entry.fallback ??= fallback;
-      if (!merges(entry)) entry.pending.push({ patch: {}, failed: [], ended: [] });
-      const last = entry.pending.at(-1)!;
+      const previous = entry.pending.at(-1);
+      const last = previous && merges(entry) && !previous.place?.doneElsewhere?.() && JSON.stringify(previous.place?.behind) === JSON.stringify(place?.behind)
+        ? previous : insert(entry, { patch: {}, failed: [], ended: [], place });
       last.patch = { ...last.patch, ...patch };
       if (onError) last.failed.push(onError);
-      if (onEnd) last.ended.push(onEnd);
+      if (place?.ended) last.ended.push(place.ended);
       schedule(entry);
       setDescriptionSaveStatus(botId, patch, "saving");
     },
@@ -273,21 +308,22 @@ export function createBotPatchQueue<Row extends { id: string } = BotAnnouncement
       return idle;
     },
 
-    inTurn: <T>(botId: string, go: (signal: AbortSignal) => Promise<T>, line?: string, joins?: boolean, rewrites?: boolean) => {
+    resume() {
+      for (const entry of entries.values()) drain(entry);
+    },
+
+    inTurn: <T>(botId: string, go: (signal: AbortSignal) => Promise<T>, line?: string, place?: LanePlace) => {
       const entry = entryOf(botId);
-      const beside = [...entry.lines, ...entry.pending].filter((step) => step.rewrites || (rewrites && step.line && !step.joins)).map(({ answered }) => answered);
-      const step: LaneStep<Patch> = { patch: {}, failed: [], ended: [], line, joins, rewrites, first: beside.length ? Promise.all(beside) : undefined };
+      const step: LaneStep<Patch> = { patch: {}, failed: [], ended: [], line, place };
       const answer = new Promise<T | { cancelled: true }>((resolve, reject) => {
         step.go = (signal) => {
-          const later = async (): Promise<T | { cancelled: true }> => (entry.cancelled ? { cancelled: true } : go(signal));
-          const going = step.first ? step.first.then(later) : go(signal);
+          const going = go(signal);
           going.then(resolve, reject);
           return going;
         };
         step.dropped = () => resolve({ cancelled: true });
       });
-      step.answered = answer.catch(() => {});
-      entry.pending.push(step);
+      insert(entry, step);
       sendNow(entry);
       return answer;
     },
@@ -296,6 +332,23 @@ export function createBotPatchQueue<Row extends { id: string } = BotAnnouncement
       const entry = entries.get(botId);
       const at = entry?.pending.findIndex((step) => step.line === line) ?? -1;
       if (at >= 0) entry!.pending.splice(at, 1)[0]!.dropped!();
+    },
+
+    dropCorrections(botId, messageId) {
+      for (const entry of entries.values()) {
+        if (botId && entry.botId !== botId) continue;
+        entry.pending = entry.pending.filter((step) => {
+          if (!step.place?.messageId || (messageId && step.place.messageId !== messageId)) return true;
+          step.dropped?.();
+          return false;
+        });
+        drain(entry);
+        settleIfIdle(entry);
+      }
+    },
+
+    release(botId, line) {
+      for (const step of entries.get(botId)?.lines ?? []) if (step.line === line) step.release?.();
     },
 
     overlayFor(botId) {

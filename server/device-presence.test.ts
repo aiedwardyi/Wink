@@ -520,6 +520,26 @@ it("keeps a PC with a fresh record out of Offline when its probe times out", asy
   }
 });
 
+it.each(["before", "during"])("drops an old refusal when a slow PC checks in %s the probe", async when => {
+  vi.useFakeTimers();
+  const { request, timeout } = hangingProbe();
+  try {
+    request.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+    const presence = createDevicePresence(request);
+    const work = pc("work", { offline: true });
+    const fresh = { ...work, offline: false, lastSeen: Date.now() };
+    presence([work], local);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(presence([when === "before" ? fresh : work], local)[0].offline).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(presence([fresh], local)[0]).toMatchObject({ checking: true, offline: false, unreachable: true });
+    expect(presence.answered(fresh)).toBe(false);
+    expect(request).toHaveBeenCalledTimes(2);
+  } finally {
+    timeout.mockRestore();
+  }
+});
+
 it("settles a timed out probe for a stale PC in 1500 ms", async () => {
   vi.useFakeTimers();
   const { request, timeout } = hangingProbe();

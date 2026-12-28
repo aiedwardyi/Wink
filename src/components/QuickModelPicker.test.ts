@@ -1,4 +1,4 @@
-import "./ProfileFields.test-dom.ts";
+import { setTestViewport } from "./ProfileFields.test-dom.ts";
 import { act, createElement, createRef, useState, type Ref } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -467,6 +467,22 @@ describe("Quick picker style", () => {
       expect(quickCard()!.textContent).not.toContain("2.77");
     }
     expect([...quickCard()!.querySelectorAll("*")].filter((el) => !el.children.length && el.textContent?.trim() === "-")).toEqual([]);
+  });
+
+  it.each([[360, 4, false], [360, 5, true], [360, 6, true], [412, 5, false], [1440, 6, false], [1440, 7, true], [1440, 8, true]])("at %i px keeps %i names beside their icons only while they fit", async (width, count, icons) => {
+    const kinds = ["codex", "grokAgent", "antigravityAgent", "museAgent", "glimmerAgent", "claudeAgent", "codex"];
+    setTestViewport(width, 780);
+    try {
+      await mountPicker(atHigh, [claude, ...kinds.slice(0, count - 1).map((kind, i) => makeInstance(`lab-${i}`, kind, [{ id: `model-${i}`, label: `Model ${i}` }]))]);
+      await act(async () => triggerBtn().click());
+      const labs = [...quickCard()!.querySelectorAll<HTMLElement>("[data-quick-lab]")];
+      expect(quickCard()!.querySelector(".quick-labs")!.hasAttribute("data-icons")).toBe(icons);
+      expect(labs.map((lab) => lab.textContent)).not.toContain("");
+      await act(async () => labs[2]!.click());
+      expect(labs.map((lab) => lab.style.getPropertyValue("--lab-past"))).toEqual(labs.map((_, at) => at > 2 ? "1" : "0"));
+    } finally {
+      setTestViewport(1024, 768);
+    }
   });
 
   it("keeps six names whole by moving a lock out of their line", async () => {

@@ -19,6 +19,10 @@ export function guestTurnInput(turn: SendTurnInput): SendTurnInput {
     text: inertMentions(turn.text),
     ...(turn.resumeFallback && { resumeFallback: { text: inertMentions(turn.resumeFallback.text) } }),
     ...(turn.transcript && { transcript: turn.transcript.map((line) => ({ ...line, text: inertMentions(line.text) })) }),
+    ...(turn.nativeHistory && { nativeHistory: {
+      before: inertMentions(turn.nativeHistory.before),
+      lines: turn.nativeHistory.lines.map((line) => ({ ...line, text: inertMentions(line.text) })),
+    } }),
     ...(turn.nativeReplayPrefix !== undefined && { nativeReplayPrefix: inertMentions(turn.nativeReplayPrefix) }),
   };
 }

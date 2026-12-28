@@ -19,10 +19,10 @@ export function maybeAsking(threadIds: Iterable<string>): string[] | undefined {
     .all(JSON.stringify([...threadIds])).map((row) => String(row.id));
 }
 
-/** The chat's open cards on the path up from `leaf`, oldest first, or undefined while its jumps are still being read. */
-export function openAskCards(threadId: string, leaf: string): Message[] | undefined {
+/** A null leaf reads a hosted room in insertion order, including replies on other branches. */
+export function openAskCards(threadId: string, leaf: string | null): Message[] | undefined {
   const db = messageDatabase();
-  if (db.prepare("SELECT 1 FROM jumps_unread WHERE thread_id = ?1 UNION ALL SELECT 1 FROM worker_steps_unfilled WHERE thread_id = ?1").get(threadId)) return undefined;
+  if (leaf !== null && db.prepare("SELECT 1 FROM jumps_unread WHERE thread_id = ?1 UNION ALL SELECT 1 FROM worker_steps_unfilled WHERE thread_id = ?1").get(threadId)) return undefined;
   const found = (row: Record<string, unknown>): Found => ({ place: Number(row.place), message: rowToMessage({ json: String(row.json) }) });
   const maybe = db.prepare(waiting(open)).all(threadId).map(found);
   const olders = db.prepare(`${waiting(older)} AND a.position < ? ORDER BY a.position DESC LIMIT 1`);
@@ -39,7 +39,7 @@ export function openAskCards(threadId: string, leaf: string): Message[] | undefi
   // a synced row can be stored before its parent, so the path may come back up
   let rising: boolean;
   const readPath = () => {
-    path = [...stretchesUp(threadId, leaf, from)];
+    path = leaf === null ? [{ bottom: 0, top: Number.MAX_SAFE_INTEGER }] : [...stretchesUp(threadId, leaf, from)];
     rising = path.every(({ top }, i) => !i || top < path[i - 1]!.bottom);
   };
   readPath();

@@ -60,7 +60,7 @@ describe("package room imports", () => {
       store,
       routines: {} as RoutineManager,
       defaultSelection: async () => selection(),
-      publicBot: (bot) => ({ ...bot }),
+      publicBotRecord: (bot) => ({ ...bot }),
       publicGroupState: (group) => ({ ...group, messages: [], working: false }),
       broadcast,
     });

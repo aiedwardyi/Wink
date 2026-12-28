@@ -374,6 +374,20 @@ describe("composer reply focus", () => {
     expect(api).toHaveBeenCalledWith("/api/bots/mobile/prewarm", { method: "POST" });
   });
 
+  it.each(["find", "editor", "button"])("leaves the cursor in the %s when a refused reply returns", async (where) => {
+    await mount(null);
+    const holder = document.body.appendChild(document.createElement("div"));
+    if (where === "find") holder.dataset.chatFind = "";
+    const other = holder.appendChild(document.createElement(where === "find" ? "input" : where === "editor" ? "textarea" : "button"));
+    try {
+      other.focus();
+      await act(async () => root!.render(createElement(Composer, { replyTo: replyMessage })));
+      expect(document.activeElement).toBe(other);
+    } finally {
+      holder.remove();
+    }
+  });
+
   // a failed send restores replyTo, which re-fires this long after the click
   it("leaves focus alone while a modal or the palette holds it", async () => {
     const textarea = await mount(null);

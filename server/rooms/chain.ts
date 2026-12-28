@@ -4,6 +4,10 @@ import type { PeerForumContext } from "./guards.ts";
 export interface RoomChain {
   /** Someone other than this PC's owner started it. */
   guest: boolean;
+  forGuests?: true;
+  answersGuest?: true;
+  /** A member pressed the card it goes on from: it stays the team's job while guests read. */
+  memberBegan?: true;
   /** Forum scope of the chat it came from; missing when it started in this group. */
   forum?: PeerForumContext;
 }

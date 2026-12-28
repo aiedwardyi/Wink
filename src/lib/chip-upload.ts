@@ -12,16 +12,19 @@ export function uploadedFile(id: string, result: UploadDone, uploadId?: string, 
   return file;
 }
 
-export async function uploadPicture(file: File, signal?: AbortSignal) {
-  const [saved] = await Promise.all([uploadAttachmentFile(file, false, signal), measurePicture(file)]);
+export async function uploadPicture(file: File, signal?: AbortSignal, id?: string) {
+  const [saved] = await Promise.all([uploadAttachmentFile(file, false, signal, id), measurePicture(file)]);
   rememberFile(attachmentImageUrl(saved.path), file);
   return saved;
 }
 
 export const sendPicture = (file: File, chip: UploadAttachment): UploadJob["send"] => chip.document ? async (signal) => {
-  const saved = await uploadAttachmentFile(file, true, signal);
+  const saved = await uploadAttachmentFile(file, true, signal, chip.id);
   return { path: saved.path, name: saved.name ?? attachmentBasename(file.name), size: saved.bytes, type: file.type };
+} : chip.localPath ? async (signal) => {
+  const preview = chip.shrink ? undefined : (await uploadPicture(file, signal, chip.id)).path;
+  return { path: chip.localPath!, name: file.name, size: file.size, type: file.type, preview };
 } : chip.picture && !chip.shrink ? async (signal) => {
-  const saved = await uploadPicture(file, signal);
+  const saved = await uploadPicture(file, signal, chip.id);
   return { path: saved.path, name: file.name || "pasted image", size: saved.bytes, type: saved.mime };
 } : undefined;

@@ -4,11 +4,13 @@ import { FolderOpen, Loader2 } from "lucide-react";
 import { nextWinkAvatar } from "../../shared/bot-avatar";
 import { BOT_PROFILE_LIMITS } from "../../shared/bot-profile";
 import { api, useStore, type Bot } from "@/state/store";
+import { isImeKey } from "@/lib/composer-enter";
 import { defaultModelSelection } from "@/lib/default-engine";
 import { providerModelChoices } from "@/lib/custom-models";
 import type { ProviderKind } from "../../shared/local-models";
 import { isEmptyEngineLaunch } from "@/lib/engine-rail";
 import { BotAvatar } from "./Avatar";
+import { useSubmittedField } from "@/lib/saved-field";
 import { useI18n } from "@/lib/i18n";
 import { Presence } from "@/lib/use-presence";
 import { trackFeature } from "@/lib/usage-stats";
@@ -32,9 +34,11 @@ export function CreateBotSheet({
 }) {
   const { t } = useI18n();
   const { state, dispatch } = useStore();
-  const [name, setName] = useState("");
+  const botName = useSubmittedField(`create:${initialSection ?? ""}:name`);
+  const name = botName.draft ?? "";
   const [providerModel, setProviderModel] = useState("");
-  const [folder, setFolder] = useState("");
+  const folderName = useSubmittedField(`create:${initialSection ?? ""}:folder`);
+  const folder = folderName.draft ?? "";
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [trash, setTrash] = useState<TrashedBot[]>([]);
@@ -63,6 +67,8 @@ export function CreateBotSheet({
 
   const close = () => {
     if (!required && !saving) {
+      botName.change(null);
+      folderName.change(null);
       dispatch({ type: "closeCreateBot" });
       onClose?.();
     }
@@ -99,18 +105,23 @@ export function CreateBotSheet({
   }, [closing, required, saving]);
 
   const pick = async () => {
+    const edited = folderName.capture();
     let chosen: string | null | undefined;
     try {
       chosen = await window.ogb?.pickFolder?.(folder.trim() || undefined);
     } catch {
       return;
     }
-    if (chosen) setFolder(chosen);
+    if (chosen && edited.current()) folderName.change(chosen);
   };
 
   const submit = async () => {
     const normalized = name.trim() || t("createBot.namePlaceholder");
     if (saving || needsChoice) return;
+    const done = botName.begin();
+    if (!done) return;
+    const nameSaved = botName.receipt();
+    const folderSaved = folderName.receipt();
     setSaving(true);
     setError(null);
     try {
@@ -131,12 +142,16 @@ export function CreateBotSheet({
         method: "POST",
         body: JSON.stringify(payload),
       });
+      nameSaved();
+      folderSaved();
       trackFeature("bot.create");
       dispatch({ type: "botAdded", bot: result.bot, focusComposer: !onCreated, activate: !onCreated });
       onCreated?.(result.bot);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
       setSaving(false);
+    } finally {
+      done();
     }
   };
 
@@ -194,10 +209,10 @@ export function CreateBotSheet({
               id="create-bot-name"
               value={name}
               maxLength={BOT_PROFILE_LIMITS.name}
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => botName.change(event.target.value)}
               onKeyDown={(event) => {
                 // An IME confirm-Enter must not submit the half-composed edit.
-                if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                if (event.key === "Enter" && !isImeKey(event.nativeEvent)) {
                   event.preventDefault();
                   void submit();
                 }
@@ -221,7 +236,7 @@ export function CreateBotSheet({
                 <input
                   id="create-bot-folder"
                   value={folder}
-                  onChange={(event) => setFolder(event.target.value)}
+                  onChange={(event) => folderName.change(event.target.value)}
                   placeholder={t(canPick ? "createBot.folderPlaceholder" : "createBot.folderTypePlaceholder")}
                   className="min-w-0 flex-1 rounded-xl border border-hairline/50 bg-inset px-4 py-2.5 font-mono text-[13px] text-ink placeholder:font-sans placeholder:text-[15px] placeholder:text-ink-secondary focus:border-accent/70 focus:outline-none"
                 />
@@ -238,7 +253,7 @@ export function CreateBotSheet({
                 {folder.trim() && (
                   <button
                     type="button"
-                    onClick={() => setFolder("")}
+                    onClick={() => folderName.change("")}
                     disabled={saving}
                     className="shrink-0 rounded-xl px-2 py-2.5 text-[13px] text-ink-secondary hover:text-ink disabled:opacity-50"
                   >

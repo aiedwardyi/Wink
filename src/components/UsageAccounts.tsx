@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, Pencil } from "lucide-react";
+import { isImeKey } from "@/lib/composer-enter";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import type { UsageBoardAccount } from "@/lib/usage-board";
@@ -202,7 +203,7 @@ export function AccountPicker({ accounts, viewedId, select, read, name, label, f
         trigger.current?.select();
       } else if (combobox) items[typedLine(event, index)]?.focus();
     }}>
-    {accounts.map((item) => <button key={item.id} type="button" role={combobox ? "option" : "menuitemradio"} tabIndex={-1}
+    {accounts.map((item) => <button key={item.id} data-list-press={item.id} type="button" role={combobox ? "option" : "menuitemradio"} tabIndex={-1}
       aria-label={item.main ? `${item.name} ${t("accounts.main")}` : undefined}
       aria-disabled={!select || undefined} aria-checked={combobox ? undefined : item.id === marked} aria-selected={combobox ? item.id === marked : undefined} onClick={() => {
         if (field && !open) return;
@@ -233,7 +234,7 @@ export function AccountPicker({ accounts, viewedId, select, read, name, label, f
         onClick={(event) => { if (!open) event.currentTarget.select(); setOpen(!open); }}
         onBlur={(event) => { take(); if (!menu.current?.contains(event.relatedTarget)) setOpen(false); }}
         onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) return;
+          if (isImeKey(event.nativeEvent)) return;
           // With the list closed this Enter goes on to the form, which says why it stops.
           if (event.key === "Enter" && !open && unreadable) return;
           const down = event.key === "ArrowDown";

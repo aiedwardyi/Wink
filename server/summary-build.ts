@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { applicableCompaction, buildCompaction, nativeCycleMoved, planCompaction, planSummaryGrace, repairTarget, replayUnits, summarizesOnEstimate, type CompactionNeeded, type NativePromptSize } from "./context-compaction.ts";
+import { applicableCompaction, buildCompaction, nativeCycleMoved, planCompaction, planCompactionInPieces, planSummaryGrace, repairTarget, replayUnits, summarizesOnEstimate, type CompactionNeeded, type NativePromptSize } from "./context-compaction.ts";
 import type { ProviderInstance } from "./contracts.ts";
 import type { Message, Store } from "./store.ts";
 import { abortable, logSummaryCall, type SummaryCallContext, type SummaryRepair } from "./summary-repair.ts";
+import { finish, inPieces, SUMMARY_BATCH_ROWS } from "./context-steps.ts";
 import type { NativePrompt } from "./turn-context.ts";
 import { withoutTypedValues } from "./typed-values.ts";
 import { goalsOf } from "./workspace.ts";
@@ -23,6 +24,35 @@ const previousKey = (value: ContextCompactionV1 | null, replay?: boolean) =>
   digest(value && replay ? { ...value, summary: withoutTypedValues(value.summary) } : value);
 const prefixKey = (messages: Message[], previousId?: string | null) => digest(messages.map((message) =>
   message.kind === "screen" ? { ...message, png: undefined } : message.id === previousId ? { ...message, compaction: undefined } : message));
+
+interface PathKey {
+  path?: WeakRef<Message[]>;
+  blocks: string[];
+}
+
+function* pathKeySteps(path: Message[], from: number, end: number, previousId: string | null, whole?: PathKey): Generator<void, PathKey> {
+  const blocks = whole?.blocks.slice(0, Math.floor((end - from) / SUMMARY_BATCH_ROWS)) ?? [];
+  for (let at = from + blocks.length * SUMMARY_BATCH_ROWS; at < end; at += SUMMARY_BATCH_ROWS) {
+    const next = Math.min(at + SUMMARY_BATCH_ROWS, end);
+    blocks.push(prefixKey(path.slice(at, next), previousId));
+    if (next < end) yield;
+  }
+  return { path: Object.isFrozen(path) ? new WeakRef(path) : undefined, blocks };
+}
+
+function pathMatches(path: Message[], from: number, end: number, previousId: string | null, key: PathKey): boolean {
+  if (path.length < end) return false;
+  const source = key.path?.deref();
+  if (source === path) return true;
+  for (let at = from, i = 0; at < end; at += SUMMARY_BATCH_ROWS, i++) {
+    const next = Math.min(at + SUMMARY_BATCH_ROWS, end);
+    // A store write replaces rows. Appends keep the earlier blocks intact.
+    let row = at;
+    if (source) while (row < next && path[row] === source[row]) row++;
+    if (row < next && prefixKey(path.slice(at, next), previousId) !== key.blocks[i]) return false;
+  }
+  return true;
+}
 
 interface CoveredQuotes {
   indices: number[];
@@ -123,7 +153,7 @@ interface BuildSource {
   leafIndex: number;
   previousId: string | null;
   previousValue: string;
-  prefix: string;
+  prefix: PathKey;
   quotes?: CoveredQuotes;
   coveredIndex: number;
   trigger?: { index: number; id: string };
@@ -148,7 +178,7 @@ interface PlannedBuild {
 
 interface ReplayJob {
   replay: Built;
-  tailKey: string;
+  tailKey: PathKey;
   instanceId?: string;
   nativeAt: number;
   nativeLast?: number;
@@ -298,7 +328,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       drop(built, "compaction-changed");
       return false;
     }
-    if (prefixKey(path.slice(0, built.coveredIndex + 1), built.previousId) !== built.prefix ||
+    if (!pathMatches(path, 0, built.coveredIndex + 1, built.previousId, built.prefix) ||
       !quotesMatch(built.threadId, path, built.quotes)) {
       drop(built, "prefix-changed");
       return false;
@@ -386,7 +416,8 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
     const pending = held.get(threadId);
     const lookup = deps.sendInputs(botId, threadId, messages);
     const inputs = await (pending?.holdForReplay ? abortable(lookup, controller.signal) : lookup);
-    if (disposed || controller.signal.aborted || !inputs?.instance.generateText || held.get(threadId) !== pending) return null;
+    const stale = () => disposed || controller.signal.aborted || held.get(threadId) !== pending;
+    if (stale() || !inputs?.instance.generateText) return null;
     const nativePrompt = inputs.nativeAt && settledPrompt?.cursor === inputs.cursor ? settledPrompt : undefined;
     const planning = {
       messages,
@@ -399,7 +430,8 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       userName: deps.userName(),
       referenceMessages: deps.store.messagesFor(threadId),
     };
-    const initial = pending?.holdForReplay && !inputs.holdForReplay ? planCompaction(planning) : undefined;
+    const initial = pending?.holdForReplay && !inputs.holdForReplay ? await planCompactionInPieces(planning, controller.signal) : undefined;
+    if (stale()) return null;
     if (pending?.holdForReplay) {
       if (!deps.store.taskByThread(botId, threadId)) {
         discardReplay(threadId);
@@ -411,15 +443,20 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       }
       if ((!initial || summarizesOnEstimate(initial)) && matches(pending, messages, false)) {
         if (initial?.needed && inputs.nativeAt) {
-          if (inputs.cursor === undefined && !planCompaction({ ...planning, messages: replayPath(messages, pending) }).needed) return null;
-          const tailKey = prefixKey(messages.slice(pending.coveredIndex + 1), pending.previousId);
+          if (inputs.cursor === undefined) {
+            const replay = await planCompactionInPieces({ ...planning, messages: replayPath(messages, pending) }, controller.signal);
+            if (stale() || !replay.needed) return null;
+          }
+          const tailKey = await inPieces(pathKeySteps(messages, pending.coveredIndex + 1, messages.length, pending.previousId), controller.signal);
+          if (stale()) return null;
           return { replay: pending, tailKey, instanceId: inputs.instanceId, nativeAt: inputs.nativeAt, nativeLast: nativePrompt?.last };
         }
-        const replay = planCompaction({ ...planning, messages: replayPath(messages, pending) });
-        if (!replay.needed && replay.status === "fits") return null;
+        const replay = await planCompactionInPieces({ ...planning, messages: replayPath(messages, pending) }, controller.signal);
+        if (stale() || (!replay.needed && replay.status === "fits")) return null;
       }
     }
-    const plan = initial ?? planCompaction(planning);
+    const plan = initial ?? await planCompactionInPieces(planning, controller.signal);
+    if (stale()) return null;
     if (pending?.holdForReplay) discardReplay(threadId, plan.needed);
     return plan.needed ? {
       instance: inputs.instance, taskRecordText: inputs.taskRecordText, plan,
@@ -507,7 +544,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
         discardReplay(threadId);
         return false;
       }
-      if (prefixKey(path.slice(replay.coveredIndex + 1, end), replay.previousId) !== ready.tailKey) return false;
+      if (!pathMatches(path, replay.coveredIndex + 1, end, replay.previousId, ready.tailKey)) return false;
       if (Object.isFrozen(path)) checked = path;
       return true;
     };
@@ -526,11 +563,16 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
     };
     // Plan the same replay a fresh send would see after placing the validated prefix.
     const planning = { ...inputs, userName: deps.userName(), referenceMessages: deps.store.messagesFor(threadId) };
-    if (inputs.nativeAt !== ready.nativeAt && !planCompaction({ ...planning, messages }).needed) {
-      discardReplay(threadId);
-      return;
+    if (inputs.nativeAt !== ready.nativeAt) {
+      const original = await planCompactionInPieces({ ...planning, messages }, current.controller.signal);
+      if (!valid() || inputs.current?.() === false) return;
+      if (!original.needed) {
+        discardReplay(threadId);
+        return;
+      }
     }
-    const plan = planCompaction({ ...planning, messages: replayPath(messages, replay) });
+    const plan = await planCompactionInPieces({ ...planning, messages: replayPath(messages, replay) }, current.controller.signal);
+    if (!valid() || inputs.current?.() === false) return;
     if ((!plan.needed && plan.status !== "fits") || plan.previous?.pathIndex !== messages.length) return;
     if (!plan.needed) {
       place(replay, false, replay.compaction, nativeLast());
@@ -621,10 +663,11 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
     const previousId = plan.previous?.messageId ?? null;
     const source = {
       botId, threadId, leafId, leafIndex: messages.length - 1, holdForReplay, nativeLast, coveredIndex, previousId,
-      prefix: prefixKey(messages.slice(0, coveredIndex + 1), previousId),
+      prefix: await inPieces(pathKeySteps(messages, 0, coveredIndex + 1, previousId), current.controller.signal),
       quotes: ready.quotes,
       previousValue: previousKey(plan.previous?.value ?? null, holdForReplay),
     };
+    if (current.controller.signal.aborted) return;
     if (job.ready && !matches(source, deps.store.activePath(threadId), false)) {
       delete current.thread.grace;
       return;
@@ -633,7 +676,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       current.partial = {
         ...source,
         coveredIndex: partialCoveredIndex,
-        prefix: prefixKey(messages.slice(0, partialCoveredIndex + 1), previousId),
+        prefix: finish(pathKeySteps(messages, 0, partialCoveredIndex + 1, previousId, source.prefix)),
         quotes: coveredQuotes(plan, messages, ready.excludeIds, partialCoveredIndex),
         nativeLast: undefined,
         compaction: partial,

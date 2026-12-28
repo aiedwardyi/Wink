@@ -46,6 +46,7 @@ const ENTRY_POINTS = [
   "boot-reads-worker.ts",
   "history-worker.ts",
   "cold-thread-worker.ts",
+  "folder-check-worker.ts",
   "web-read-pdf-worker.ts",
   "shared-files-worker.ts",
   "computer-proxy.ts",
@@ -95,6 +96,7 @@ await build({
 });
 
 const dist = join(root, "dist-server");
+copyFileSync(join(server, "star-hop.html"), join(dist, "star-hop.html"));
 // Keep the encoder replaceable and reuse the speech gate's WebAssembly binary.
 const reading = join(dist, "tts", "local");
 await build({

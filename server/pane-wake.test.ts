@@ -11,6 +11,7 @@ import { endsNoteWindow, hasLocalUndeliveredPaneNote, owedNotes, PANE_WAKE_DEBOU
 import { Store, type Message } from "./store.ts";
 import { createPaneOwners, paneStopped } from "./pane-owners.ts";
 import { roomWorkerDelivery, roomWorkerWake, stopRoomWorkers } from "./room-worker.ts";
+import { _resetSteerQueue, initializeSteerQueue } from "./steer-queue.ts";
 import { bootRowsNow } from "./testing/boot-rows.ts";
 
 const PANE_ONLY: WakeAdmission = { rootId: null };
@@ -222,21 +223,23 @@ describe("PaneWakeScheduler", () => {
     expect(wake).toHaveBeenCalledTimes(2);
   });
 
-  it("retires helper reports and peer handoffs on the executing room PC", async () => {
+  it.each(["none", "handoff", "worker"])("retires helper reports and peer handoffs on the executing room PC (failed save: %s)", async failure => {
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     const first = source.indexOf("onStopThread: (threadId) =>", source.indexOf("new MyRoomBotTurns("));
     const handler = source.slice(first, source.indexOf("  interrupt:", first));
     const stopHandoffs = vi.fn();
     const stopRoomWorkers = vi.fn();
-    const heldSpawns = { stop: vi.fn() };
     const store = { bot: () => undefined };
     const stop = new Function("scope", `with (scope) { return ({ ${handler} }).onStopThread; }`)({
-      store, stopHandoffs, stopRoomWorkers, heldSpawns, closeOpenApprovals: vi.fn(),
+      store, stopHandoffs, stopRoomWorkers, closeOpenApprovals: vi.fn(),
     });
-    stop("joined");
+    const full = () => { throw new Error("disk full"); };
+    if (failure === "handoff") stopHandoffs.mockImplementationOnce(full);
+    if (failure === "worker") stopRoomWorkers.mockImplementationOnce(full);
+    if (failure === "none") stop("joined");
+    else expect(() => stop("joined")).toThrow("disk full");
     expect(stopHandoffs).toHaveBeenCalledExactlyOnceWith("joined");
     expect(stopRoomWorkers).toHaveBeenCalledExactlyOnceWith(store, "joined");
-    expect(heldSpawns.stop).toHaveBeenCalledExactlyOnceWith("joined");
   });
 
   it("retries a rejected joined group wake on its room task", async () => {
@@ -338,6 +341,22 @@ describe("PaneWakeScheduler", () => {
     expect(task.paneNotesPendingIds).toBeUndefined();
     await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
     expect(wake).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops every helper report when marking the first one fails", () => {
+    const selection = () => ({ instanceId: "fixture", model: "m" });
+    const store = new Store(selection);
+    const { id } = store.createBot();
+    const { threadId } = store.createGroup("Group", [id, store.createBot().id]);
+    for (const text of ["one", "two"]) store.appendMessage(threadId, { role: "bot", kind: "note", text, roomWorker: { botId: id } });
+    const patch = vi.spyOn(store, "patchRow").mockImplementationOnce(() => { throw new Error("disk full"); });
+    expect(() => stopRoomWorkers(store, threadId)).toThrow("disk full");
+    expect.soft(patch).toHaveBeenCalledTimes(2);
+    expect.soft(roomWorkerWake(store, id, threadId)).toBeUndefined();
+    const reopened = new Store(selection);
+    _resetSteerQueue();
+    initializeSteerQueue(reopened);
+    expect(roomWorkerWake(reopened, id, threadId)).toBeUndefined();
   });
 
   it("keeps stopped helper reports visible without waking the group on restart", async () => {

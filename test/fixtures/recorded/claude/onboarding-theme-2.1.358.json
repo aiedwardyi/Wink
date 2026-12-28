@@ -1,0 +1,40 @@
+{
+  "stamp": {
+    "engine": "claude",
+    "cliVersion": "2.1.358 (Claude Code)",
+    "recordedAt": "2026-12-26T07:32:13.855Z",
+    "sourcePc": "5090",
+    "source": "Isolated unsigned-in node-pty first run with Bedrock provider and no credentials, 120x30"
+  },
+  "reply": {
+    "cols": 120,
+    "rows": 30,
+    "chunks": [
+      {
+        "t": 15,
+        "data": "\u001b[?9001h\u001b[?1004h"
+      },
+      {
+        "t": 103,
+        "data": "\u001b[?25l\u001b[2J\u001b[m\u001b[H\u001b]0;claude\u0007\u001b[?25h"
+      },
+      {
+        "t": 253,
+        "data": "\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+      },
+      {
+        "t": 256,
+        "data": "\u001b[?25l\u001b[38;2;215;119;87mWelcome\u001b[1Cto\u001b[1CClaude\u001b[1CCode\u001b[38;2;168;168;168m\u001b[1Cv2.1.358\u001b[m\r\n..........................................................\u001b[4;6H*\u001b[39C█████▓▓░\u001b[5;34H*\u001b[9C███▓░\u001b[5C░░\u001b[6;13H░░░░░░\u001b[24C███▓░\u001b[7;5H░░░\u001b[3C░░░░░░░░░░\u001b[22C███▓░\u001b[8;4H░░░░░░░░░░░░░░░░░░░\u001b[1m\u001b[4C*\u001b[22m\u001b[16C██▓░░\u001b[6C▓\u001b[9;46H░▓▓███▓▓░\u001b[38;2;168;168;168m\r\n *\u001b[33C░░░░\r\n \u001b[32C░░░░░░░░\r\n \u001b[30C░░░░░░░░░░░░░░░░\u001b[38;2;215;119;87m\u001b[13;7H █████████\u001b[38;2;168;168;168m\u001b[40C*\u001b[38;2;215;119;87m\u001b[14;7H██▄█████▄██\u001b[m\u001b[1m\u001b[24C*\u001b[38;2;215;119;87m\u001b[22m\u001b[15;7H █████████\u001b[m\u001b[6C*\r\n.......\u001b[38;2;215;119;87m█\u001b[1C█\u001b[3C█\u001b[1C█\u001b[m..........................................\u001b[18;2HLet's\u001b[1Cget\u001b[1Cstarted.\u001b[1m\u001b[20;2HChoose\u001b[1Cthe\u001b[1Ctext\u001b[1Cstyle\u001b[1Cthat\u001b[1Clooks\u001b[1Cbest\u001b[1Cwith\u001b[1Cyour\u001b[1Cterminal\u001b[38;2;168;168;168m\u001b[22m\u001b[21;2HTo\u001b[1Cchange\u001b[1Cthis\u001b[1Clater,\u001b[1Crun\u001b[1C/theme\u001b[38;2;177;185;249m\u001b[23;2H>\u001b[38;2;78;186;101m\u001b[1C√\u001b[38;2;177;185;249m\u001b[3CAuto\u001b[1C(match\u001b[1Cterminal)\u001b[m\u001b[24;8HDark\u001b[1Cmode\u001b[25;8HLight\u001b[1Cmode\u001b[26;8HDark\u001b[1Cmode\u001b[1C(colorblind-friendly)\u001b[27;8HLight\u001b[1Cmode\u001b[1C(colorblind-friendly)\u001b[28;8HDark\u001b[1Cmode\u001b[1C(ANSI\u001b[1Ccolors\u001b[1Conly)\u001b[29;8HLight\u001b[1Cmode\u001b[1C(ANSI\u001b[1Ccolors\u001b[1Conly)\r\n\n \u001b[38;2;80;80;80m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌ \u001b[m\r\n \u001b[2m 1\u001b[22m  \u001b[38;2;102;217;239mfunction \u001b[38;2;166;226;46mgreet\u001b[m() {\u001b[K\u001b[97C\r\n \u001b[38;2;225;115;115m\u001b[48;2;61;1;0m 2 -  \u001b[38;2;248;248;242mconsole.log(\"Hello, \u001b[48;2;92;2;0mWorld\u001b[48;2;61;1;0m!\");\u001b[81X\u001b[m\u001b[81C   \r\n \u001b[38;2;120;225;120m\u001b[48;2;2;40;0m 2 +  \u001b[38;2;248;248;242mconsole.\u001b[38;2;166;226;46mlog\u001b[38;2;248;248;242m(\u001b[38;2;230;219;116m\"Hello, \u001b[48;2;4;71;0mClaude\u001b[48;2;2;40;0m!\"\u001b[38;2;248;248;242m);\u001b[80X\u001b[m\u001b[80C   \r\n \u001b[2m 3\u001b[22m  }\u001b[K\u001b[114C\r\n \u001b[38;2;80;80;80m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌ \u001b[m\r\n\u001b[120C\r\n \u001b[38;2;168;168;168m↑/↓ to navigate · enter to continue · ctrl+t to disable highlighting\u001b[K\u001b[51C"
+      },
+      {
+        "t": 257,
+        "data": "\u001b[>0q\u001b[?u\u001b]7501;?\u0007"
+      },
+      {
+        "t": 262,
+        "data": "\u001b[m\r\n\u001b[120C"
+      }
+    ],
+    "screen": " *                                 ░░░░\n                                 ░░░░░░░░\n                               ░░░░░░░░░░░░░░░░\n       █████████                                        *\n      ██▄█████▄██                        *\n       █████████      *\n.......█ █   █ █..........................................\n\n Let's get started.\n\n Choose the text style that looks best with your terminal\n To change this later, run /theme\n\n > √   Auto (match terminal)\n       Dark mode\n       Light mode\n       Dark mode (colorblind-friendly)\n       Light mode (colorblind-friendly)\n       Dark mode (ANSI colors only)\n       Light mode (ANSI colors only)\n\n ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n  1  function greet() {\n  2 -  console.log(\"Hello, World!\");\n  2 +  console.log(\"Hello, Claude!\");\n  3  }\n ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n\n ↑/↓ to navigate · enter to continue · ctrl+t to disable highlighting\n"
+  }
+}

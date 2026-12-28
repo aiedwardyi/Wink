@@ -165,6 +165,8 @@ export function importTrashMarks(host: TrashSyncHost, state: ProfileSyncState): 
     const here: HereState = localId && store.bot(localId) ? "live" : entry ? "trashed" : note ? "emptied" : "absent";
     const unsent = entry?.told === false || file.pending.some((mark) => mark.syncId === syncId);
     const mark: FolderMark = tombstoned.includes(syncId) ? "deleted" : state.bots[syncId]!.trashed ? "trashed" : "restored";
+    // The bot can be back before its last chat was written.
+    if (mark === "restored" && here === "live" && !unsent && note?.botId === localId) revive.push(syncId);
     switch (trashSyncAction(mark, here, unsent)) {
       case "trash": {
         const trashed = host.trash.trash(localId!, { syncId, deletedAt: version!.recordedAt });
@@ -197,11 +199,15 @@ export function importTrashMarks(host: TrashSyncHost, state: ProfileSyncState): 
 }
 
 /** Runs chat sync's rebuild for bots the import brought back, then drops their notes. */
-export function finishRevive(host: TrashSyncHost, revive: readonly string[], rebuild: (botId: string) => void): void {
+export async function finishRevive(host: TrashSyncHost, revive: readonly string[], rebuild: (botId: string) => Promise<void> | undefined): Promise<void> {
   const list = host.store.trash;
   const notes = list.emptied.filter((note) => note.syncId && revive.includes(note.syncId) && host.store.bot(note.botId));
   if (!notes.length) return;
-  for (const note of notes) rebuild(note.botId);
+  for (const note of notes) {
+    const pending = rebuild(note.botId);
+    if (!pending) return;
+    await pending;
+  }
   list.emptied = list.emptied.filter((note) => !notes.includes(note));
   list.save();
 }

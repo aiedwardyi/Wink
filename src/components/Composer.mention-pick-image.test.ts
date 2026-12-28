@@ -93,12 +93,20 @@ async function mount(members: Bot[]) {
   const send = () => act(async () =>
     box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true })));
   const alert = () => host.querySelector("[role='alert']")?.textContent ?? null;
-  return { posts, pickRow, send, alert };
+  return { posts, pickRow, send, alert, type };
 }
 
 const refused = "This AI can't take pictures directly. You can switch this bot to an AI that can.";
 
 describe("picture to one of two bots with one name", () => {
+  it("checks the image against the pick on the first of two tags", async () => {
+    const ui = await mount([vision, { ...textOnly, name: "Mira Lee" }]);
+    await ui.pickRow(0);
+    await ui.type("@Mira Lee has it, @Mira agrees");
+    await ui.send();
+    expect(ui.posts).toMatchObject([{ mentionIds: [vision.id], mentionAt: [0] }]);
+  });
+
   it.each([
     ["text-only first, picture-capable picked", [textOnly, vision], 1, true],
     ["text-only first, text-only picked", [textOnly, vision], 0, false],

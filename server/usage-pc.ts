@@ -15,8 +15,9 @@ export function usageAccountName(nickname?: string | null, account?: string) {
 }
 
 export function workerUsageAccount(text: string, lookup: (engine: string, label: string) => string | undefined) {
-  const match = /^LIMIT: Grok hit its usage limit and started again on ((Grok) \d+) in the same pane\./.exec(text)
-    ?? /^LIMIT: \S+ hit its usage limit\. Its work so far stays in .+ Next in the Usage order with room: ((Claude|Codex|Grok) \d+)\.$/.exec(text);
+  const match = /^LIMIT: \S+’s plan does not include this model\. Switched to ((Claude|Codex|Grok|Gemini|Muse) \d+) in the same pane\./.exec(text)
+    ?? /^LIMIT: Grok hit its usage limit and started again on ((Grok) \d+) in the same pane\./.exec(text)
+    ?? /^LIMIT: \S+(?: hit its usage limit|’s plan does not include this model)\. Its work so far stays in .+ Next in the Usage order with room: ((Claude|Codex|Grok|Gemini|Muse) \d+)\.$/.exec(text);
   if (!match) return;
   const name = lookup(match[2], match[1]);
   if (name) return { label: match[1], name };
@@ -27,7 +28,7 @@ export function clientUsageNote(message: Message & { workerUsage?: ReturnType<ty
   if (!message.workerUsage) return message;
   const { workerUsage, ...row } = message;
   if (!row.text || row.roomWorker) return row;
-  const prefix = row.text.includes("started again on ") ? "started again on " : "Next in the Usage order with room: ";
+  const prefix = row.text.includes("Switched to ") ? "Switched to " : row.text.includes("started again on ") ? "started again on " : "Next in the Usage order with room: ";
   return { ...row, text: row.text.replace(prefix + workerUsage.label, () => prefix + workerUsage.name) };
 }
 

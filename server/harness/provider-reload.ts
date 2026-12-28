@@ -1,4 +1,5 @@
 import type { InstanceConfigMap, ProviderInstance } from "../contracts.ts";
+import { turnRegistry } from "../turn-registry.ts";
 import { EventBus } from "./bus.ts";
 import { ProviderRegistry } from "./registry.ts";
 
@@ -22,7 +23,10 @@ export class ProviderReload {
   started(threadId: string, instanceId: string, owner?: object): ProviderInstance | null {
     if (this.registry.accountBlocked(instanceId)) return null;
     const live = this.registry.get(instanceId);
-    if (live) this.active.set(threadId, { instance: live, owner });
+    if (live) {
+      this.active.set(threadId, { instance: live, owner });
+      turnRegistry.bindAdapter(threadId, live.adapter);
+    }
     return live;
   }
 
@@ -51,8 +55,17 @@ export class ProviderReload {
       this.pending.set(id, { promise, resolve });
     }
     const next = this.queue.then(() => this.apply());
-    this.queue = next.catch(() => {});
+    const queue: Promise<void> = next.catch(() => {
+      // No reload behind this one: sends go on with what is loaded, and the next one tries again.
+      if (this.queue === queue) for (const id of this.pending.keys()) if (!this.inUse(id)) this.release(id);
+    });
+    this.queue = queue;
     return next;
+  }
+
+  private release(id: string) {
+    this.pending.get(id)?.resolve();
+    this.pending.delete(id);
   }
 
   private async apply() {
@@ -65,13 +78,16 @@ export class ProviderReload {
       if (configs[id] && this.loaded.get(id) !== JSON.stringify(configs[id])) replacements[id] = configs[id];
       return live ? [live] : [];
     });
-    if (Object.keys(replacements).length) await this.registry.load(replacements);
+    const load = Object.keys(replacements).length ? this.registry.load(replacements) : Promise.resolve();
+    const failed = await load.then(() => false, () => true);
     for (const id of changed) {
-      if (!configs[id]) this.registry.remove(id);
+      // It may have put some in place, so the next reload loads them all again.
+      if (failed) this.loaded.set(id, "");
+      else if (!configs[id]) this.registry.remove(id);
     }
     const replaced = changed.filter((id) => this.loaded.get(id) !== (configs[id] ? JSON.stringify(configs[id]) : undefined));
     const retiring = this.registry.retiring;
-    for (const instance of previous) if (replaced.includes(instance.instanceId)) retiring.add(instance);
+    for (const instance of previous) if (this.registry.get(instance.instanceId) !== instance) retiring.add(instance);
     const held = new Set([...this.active.values()].map((entry) => entry.instance));
     const done = [...retiring].filter((instance) => !held.has(instance));
     if (replaced.length || done.length) {
@@ -80,13 +96,13 @@ export class ProviderReload {
       this.bus.attach([...this.registry.instances(), ...retiring]);
       await Promise.allSettled(done.map((instance) => instance.dispose()));
     }
+    await load;
     for (const id of changed) {
       const config = configs[id];
       if (config) this.loaded.set(id, JSON.stringify(config));
       else this.loaded.delete(id);
       if (this.loaded.get(id) !== (this.desired[id] ? JSON.stringify(this.desired[id]) : undefined)) continue;
-      this.pending.get(id)?.resolve();
-      this.pending.delete(id);
+      this.release(id);
     }
   }
 }

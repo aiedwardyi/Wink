@@ -60,11 +60,10 @@ async function savedTime(form: HTMLFormElement, onCreate: ReturnType<typeof vi.f
   return schedule.time;
 }
 
-function openForm(onCreate: Parameters<typeof BotAlarms>[0]["onCreate"], locale: "en" | "ko" = "en") {
-  vi.stubGlobal("FormData", window.FormData);
+function openForm(onCreate: Parameters<typeof BotAlarms>[0]["onCreate"], locale: "en" | "ko" = "en", botId?: string) {
   persistPreference(locale);
   applyLocale(locale);
-  act(() => root!.render(createElement(I18nProvider, null, createElement(BotAlarms, { routines: [], onDelete: vi.fn(), onCreate }))));
+  act(() => root!.render(createElement(I18nProvider, null, createElement(BotAlarms, { botId, routines: [], onDelete: vi.fn(), onCreate }))));
   act(() => toggle()!.click());
   act(() => host.querySelector<HTMLButtonElement>("button:not([aria-expanded])")!.click());
   return host.querySelector("form")!;
@@ -72,6 +71,7 @@ function openForm(onCreate: Parameters<typeof BotAlarms>[0]["onCreate"], locale:
 
 beforeEach(() => {
   vi.stubGlobal("localStorage", window.localStorage);
+  vi.stubGlobal("FormData", window.FormData);
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -152,6 +152,52 @@ describe("Alarms line in Bot details", () => {
     form.querySelector<HTMLInputElement>('[name="repo"]')!.value = "org/app";
     await act(async () => form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })));
     expect(onCreate).toHaveBeenCalledWith({ name: "Check", prompt: "Explain failures", schedule: { type: "github", event: "checks", repo: "org/app" } });
+  });
+
+  it.each([["refused", "a time"], ["refused", "a pull request"], ["left", "a time"], ["left", "a pull request"]])("opens a %s alarm again with %s as its start", async (how, what) => {
+    const daily = what === "a time";
+    const onCreate = vi.fn().mockRejectedValue(new Error("Try again"));
+    const open = () => openForm(onCreate, "en", `${how} ${what}`);
+    const form = open();
+    const send = () => act(async () => host.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+    write(form.querySelector("input")!, "Check");
+    if (daily) {
+      act(() => time().focus());
+      write(time(), "17:45");
+      act(() => time().blur());
+    } else {
+      act(() => start().click());
+      act(() => lines().find((line) => line.textContent === "Pull request checks finished")!.click());
+      write(form.querySelector<HTMLInputElement>('[name="repo"]')!, "org/app");
+    }
+    form.querySelector("textarea")!.value = "Read it";
+    act(() => void form.querySelector("textarea")!.dispatchEvent(new window.Event("input", { bubbles: true })));
+    if (how === "refused") await send();
+    act(() => root!.unmount());
+    root = createRoot(host);
+    open();
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(how === "refused" ? "Try again" : undefined);
+    await send();
+    expect(onCreate).toHaveBeenCalledTimes(how === "refused" ? 2 : 1);
+    for (const [sent] of onCreate.mock.calls) expect(sent).toEqual({ name: "Check", prompt: "Read it",
+      schedule: daily ? { type: "daily", time: "17:45", weekdays: [0, 1, 2, 3, 4, 5, 6] } : { type: "github", event: "checks", repo: "org/app" } });
+  });
+
+  it("keeps the time and the repository while the start goes back and forth", () => {
+    const form = openForm(vi.fn());
+    const pick = (name: string) => {
+      act(() => start().click());
+      act(() => lines().find((line) => line.textContent === name)!.click());
+    };
+    act(() => time().focus());
+    write(time(), "17:45");
+    act(() => time().blur());
+    pick("Pull request opened");
+    write(form.querySelector<HTMLInputElement>('[name="repo"]')!, "org/app");
+    pick("Every day");
+    expect(new window.FormData(form).get("time")).toBe("17:45");
+    pick("Pull request comment or review");
+    expect(new window.FormData(form).get("repo")).toBe("org/app");
   });
 
   it.each([["en", "Start"], ["ko", "시작 조건"]] as const)("saves the start picked by keyboard in %s", async (locale, label) => {
@@ -395,26 +441,189 @@ describe("Alarms line in Bot details", () => {
     }
   });
 
-  it("keeps the phone's own time wheel behind the same closed field", async () => {
-    const touch = vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: query.includes("coarse"), media: query }) as never);
-    try {
+  describe("alarm time on a touch screen", () => {
+    const field = () => host.querySelector<HTMLButtonElement>('form button[aria-haspopup="dialog"]')!;
+    const sheet = () => document.querySelector<HTMLElement>('[role="dialog"]');
+    const open = () => {
+      expect(field()).toBeTruthy();
+      act(() => field().click());
+      return [...sheet()!.querySelectorAll<HTMLElement>('[role="spinbutton"]')];
+    };
+    const done = () => act(() => [...sheet()!.querySelectorAll("button")].at(-1)!.click());
+    const values = () => [...sheet()!.querySelectorAll('[role="spinbutton"]')].map(wheel => wheel.getAttribute("aria-valuetext"));
+    const finger = (target: Element, type: string, y: number, x = 0) => act(() => void target.dispatchEvent(new window.PointerEvent(type, {
+      bubbles: true, pointerType: "touch", isPrimary: true, pointerId: 1, clientY: y, clientX: x,
+    })));
+    const phone = (region = "en-US") => {
+      const media = window.matchMedia.bind(window);
+      vi.spyOn(window, "matchMedia").mockImplementation(query => media(query.includes("coarse") ? "all" : query));
+      const clock = new Intl.DateTimeFormat(region, { hour: "numeric" });
+      vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockReturnValue(clock.resolvedOptions());
+    };
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it("opens Wink's time wheels without a native time field", () => {
+      phone();
+      const form = openForm(vi.fn());
+      expect(form.querySelector('input[type="time"]')).toBeNull();
+      expect(field().getAttribute("aria-label")).toMatch(/Every day.*9:00\sAM/);
+      const wheels = open();
+      expect(wheels.map(wheel => wheel.getAttribute("aria-label"))).toEqual(["Hour", "Minute", "AM/PM"]);
+      expect(values()).toEqual(["9", "00", "AM"]);
+      expect(document.activeElement).toBe(wheels[0]);
+    });
+
+    it("takes an exact minute only on Done, then saves the same daily schedule", async () => {
+      phone();
       const onCreate = vi.fn();
       const form = openForm(onCreate);
-      const wheel = form.querySelector<HTMLInputElement>('input[type="time"]')!;
-      expect(wheel.getAttribute("aria-label")).toBe("Every day");
-      expect(wheel.parentElement!.textContent).toMatch(/^9:00\sAM$/);
-      write(wheel, "19:40");
-      expect(wheel.parentElement!.textContent).toMatch(/^7:40\sPM$/);
-      write(wheel, "");
-      expect(wheel.parentElement!.textContent).toBe("--:--");
-      await save(form);
+      const [hour, minute, period] = open();
+      hour.focus();
+      press("ArrowDown");
+      press("ArrowDown");
+      minute.focus();
+      press("PageUp");
+      period.focus();
+      press("ArrowUp");
+      expect(values()).toEqual(["7", "05", "PM"]);
+      expect(new window.FormData(form).get("time")).toBe("09:00");
+      done();
+      expect(document.activeElement).toBe(field());
+      expect(field().textContent).toMatch(/^7:05\sPM$/);
       expect(onCreate).not.toHaveBeenCalled();
-      write(wheel, "19:05");
-      expect(wheel.parentElement!.textContent).toMatch(/^7:05\sPM$/);
+      open();
+      expect(values()).toEqual(["7", "05", "PM"]);
+      press("ArrowUp");
+      press("Escape");
+      expect(sheet()).toBeNull();
       expect(await savedTime(form, onCreate)).toBe("19:05");
-    } finally {
-      touch.mockRestore();
-    }
+    });
+
+    it("uses the phone's 24-hour clock with Korean labels, including midnight", async () => {
+      phone("en-GB");
+      const onCreate = vi.fn();
+      const form = openForm(onCreate, "ko");
+      expect(field()?.textContent).toBe("09:00");
+      const wheels = open();
+      expect(wheels.map(wheel => wheel.getAttribute("aria-label"))).toEqual(["시", "분"]);
+      press("End");
+      wheels[1].focus();
+      press("End");
+      expect(values()).toEqual(["23", "59"]);
+      done();
+      expect(field().textContent).toBe("23:59");
+      const [hour, minute] = open();
+      hour.focus();
+      press("ArrowUp");
+      minute.focus();
+      press("ArrowUp");
+      done();
+      expect(await savedTime(form, onCreate)).toBe("00:00");
+    });
+
+    it("stops at the nearest minute when the finger lifts and ignores later moves", async () => {
+      phone();
+      const onCreate = vi.fn();
+      const form = openForm(onCreate);
+      const [, minute] = open();
+      finger(minute, "pointerdown", 500);
+      finger(minute, "pointermove", 417);
+      expect(values()[1]).toBe("02");
+      finger(minute, "pointerup", 372);
+      finger(minute, "pointermove", 100);
+      expect(values()[1]).toBe("03");
+      done();
+      expect(await savedTime(form, onCreate)).toBe("09:03");
+    });
+
+    it("ignores a tap on empty space past PM and takes a tap on PM", () => {
+      phone();
+      openForm(vi.fn());
+      const [, , period] = open();
+      const tap = (row: Element) => {
+        finger(row, "pointerdown", 500);
+        finger(period, "pointerup", 500);
+      };
+      tap(period.lastElementChild!);
+      expect(values()[2]).toBe("AM");
+      tap([...period.children].find(row => row.textContent === "PM")!);
+      expect(values()[2]).toBe("PM");
+    });
+
+    it("does not take a sideways swipe for a tap or a turn", () => {
+      phone();
+      openForm(vi.fn());
+      const [, minute] = open();
+      const next = [...minute.children].find(row => row.textContent === "01")!;
+      for (const y of [500, 470]) {
+        finger(next, "pointerdown", 500);
+        finger(minute, "pointermove", y, 60);
+        finger(minute, "pointerup", y, 120);
+        expect(values()[1]).toBe("00");
+      }
+    });
+
+    it.each([false, true])("ends an active drag when dismissed, immediate reopen %s", (reopen) => {
+      phone();
+      openForm(vi.fn());
+      const [, minute] = open();
+      finger(minute, "pointerdown", 500);
+      finger(minute, "pointermove", 412);
+      expect(values()[1]).toBe("02");
+      press("Escape");
+      if (reopen) open();
+      finger(minute, "pointermove", 368);
+      finger(minute, "pointerup", 368);
+      if (reopen) expect(values()[1]).toBe("00");
+      else expect(sheet()).toBeNull();
+    });
+
+    it("keeps the browser from swallowing the tap after a fast swipe", () => {
+      phone();
+      openForm(vi.fn());
+      const [, minute] = open();
+      const move = new window.Event("touchmove", { bubbles: true, cancelable: true });
+      minute.dispatchEvent(move);
+      expect(move.defaultPrevented).toBe(true);
+    });
+
+    it.each([["Home", "오전", "00:00"], ["End", "오후", "12:00"]])("names the Korean period at %s and saves twelve correctly", async (key, name, time) => {
+      phone();
+      const onCreate = vi.fn();
+      const form = openForm(onCreate, "ko");
+      const [period, hour] = open();
+      period.focus();
+      press(key);
+      hour.focus();
+      press("End");
+      expect(values()).toEqual([name, "12", "00"]);
+      expect(period.getAttribute("aria-description")).toBe(name);
+      done();
+      expect(await savedTime(form, onCreate)).toBe(time);
+    });
+
+    it("drops each draft on Back, an outside tap or Close, even on a quick reopen", () => {
+      phone();
+      openForm(vi.fn());
+      let back: (() => void) | undefined;
+      const record = (event: WindowEventMap["orbit:back-layer"]) => { back = event.detail.close; };
+      window.addEventListener("orbit:back-layer", record);
+      try {
+        for (const dismiss of [() => back!(), () => sheet()!.parentElement!.click(), () => sheet()!.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click()]) {
+          open();
+          expect(values()).toEqual(["9", "00", "AM"]);
+          press("End");
+          expect(values()[0]).toBe("12");
+          act(dismiss);
+          expect(sheet()).toBeNull();
+          expect(back).toBeUndefined();
+          expect(document.activeElement).toBe(field());
+          expect(field().textContent).toMatch(/^9:00\sAM$/);
+        }
+      } finally {
+        window.removeEventListener("orbit:back-layer", record);
+      }
+    });
   });
 
   it.each([

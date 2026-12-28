@@ -111,6 +111,12 @@ describe("remote access", () => {
     expect(apiRequestAuthorized(false, undefined, key)).toBe(false);
   });
 
+  it("keeps phone link setup on the desktop", () => {
+    const { key } = loadOrCreateRemoteKeys(freshDir());
+    expect(apiRequestAuthorized(true, undefined, key, "/api/remote-link")).toBe(true);
+    expect(apiRequestAuthorized(false, `orbit_remote=${key}`, key, "/api/remote-link")).toBe(false);
+  });
+
   it("refuses the cookie alone on the terminal bridge route", () => {
     const { key } = loadOrCreateRemoteKeys(freshDir());
     expect(apiRequestAuthorized(false, `orbit_remote=${key}`, key, "/api/internal/terminal-bridge")).toBe(false);
@@ -425,7 +431,7 @@ describe("remote access", () => {
       const calls: string[] = [];
       const exec = async (file: string, args: string[]) => {
         calls.push([file, ...args].join(" "));
-        const out = outputs[args.join(" ")] ?? new Error("ENOENT");
+        const out = outputs[args.join(" ")] ?? Object.assign(new Error("찾을 수 없음"), { code: "ENOENT" });
         if (out instanceof Error) throw out;
         return out;
       };
@@ -481,7 +487,7 @@ describe("remote access", () => {
       const setups: RemoteSetup[] = [];
       const exec = async (file: string, args: string[]) => {
         calls.push([file, ...args].join(" "));
-        if (file !== app) throw new Error("spawn tailscale ENOENT");
+        if (file !== app) throw Object.assign(new Error("spawn tailscale ENOENT"), { code: "ENOENT" });
         return outputs[args.join(" ")] ?? "";
       };
       expect(await autoRemoteHost({}, PORT, exec, () => {}, "darwin", (setup) => setups.push(setup))).toBe(HOST);
@@ -556,7 +562,8 @@ describe("Phone Link setup", () => {
   });
 
   it.each([
-    [new Error("ENOENT"), "missing"],
+    [Object.assign(new Error("찾을 수 없음"), { code: "ENOENT" }), "missing"],
+    [new Error("Cannot read ENOENT.txt"), "not-running"],
     [new Error("failed to connect to local tailscaled"), "not-running"],
   ])("reports unavailable Tailscale: %s", async (error, state) => {
     let setup: RemoteSetup | undefined;
@@ -577,7 +584,7 @@ describe("Phone Link setup", () => {
     let calls = 0;
     const exec = async (file: string, args: string[]) => {
       calls++;
-      if (!available && initial === "missing") throw new Error("ENOENT");
+      if (!available && initial === "missing") throw Object.assign(new Error("찾을 수 없음"), { code: "ENOENT" });
       if (!available && initial === "not-running") return JSON.stringify({ BackendState: "Stopped" });
       return fake(!available ? new Error(`Serve is not enabled on your tailnet. ${enableUrl}`) : undefined)(file, args);
     };

@@ -3,13 +3,13 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { sameModelSelection } from "../shared/model-selection.ts";
+import { modelRequirements, sameModelSelection } from "../shared/model-selection.ts";
 import { currentModel, replacedModelLine, savedModel } from "../shared/replaced-models.ts";
 import { hasExplicitProvider, resolveAutomaticSelection, supportsAutomaticBot } from "./automatic-selection.ts";
 import { SIGN_IN_UNCONFIRMED } from "./bot-accounts.ts";
 import * as compaction from "./context-compaction.ts";
 import type { ModelSelection } from "./contracts.ts";
-import { closeMessageDb } from "./message-db.ts";
+import { closeMessageDb, threadVersion } from "./message-db.ts";
 import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
 import { PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
 import { applyPendingModel, automaticContinuity } from "./pending-model.ts";
@@ -25,7 +25,16 @@ import { asksNudge, isStatusTurn } from "./task-asks.ts";
 import * as turnContext from "./turn-context.ts";
 import type { NativePrompt, ResumeSeed } from "./turn-context.ts";
 import type { ContextCompactionV1 } from "../shared/context-compaction.ts";
+import { deferred } from "./testing/fragile.ts";
 import { wholeChat } from "./testing/whole-chat.ts";
+
+// Setup loads the planner before the fake model clock takes over.
+vi.hoisted(() => { vi.resetModules(); });
+vi.mock("node:timers/promises", async (original) => ({
+  ...await original<typeof import("node:timers/promises")>(),
+  setImmediate: () => Promise.resolve(),
+}));
+
 
 // Execute the production send path without booting the server.
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -49,10 +58,10 @@ const javascript = ts.transpileModule(`async function run(scope) { with (scope) 
 const runSend = new Function(`${javascript}\nreturn run;`)() as (scope: object) => Promise<any>;
 const buildStart = source.indexOf("const summaryBuild = createSummaryBuild(");
 const runBuild = new Function("scope", `with (scope) { ${source.slice(buildStart, source.indexOf("\n});", buildStart) + 4)} return summaryBuild; }`);
-const selectionSource = source.slice(source.indexOf("function automaticRequirements("), source.indexOf("// New bots prefer"));
+const selectionSource = source.slice(source.indexOf("const automaticSaves ="), source.indexOf("// New bots prefer"));
 const runSelector = new Function("scope", "with (scope) { " + ts.transpile(selectionSource, { target: ts.ScriptTarget.ESNext }) + " return resolvedBotSelection; }");
 const selectionDeps = {
-  sameModelSelection, currentModel, savedModel, replacedModelLine, resolveAutomaticSelection, automaticContinuity,
+  automaticRequirements: modelRequirements, sameModelSelection, currentModel, savedModel, replacedModelLine, resolveAutomaticSelection, automaticContinuity,
   accounts: { get: () => undefined, snapshot: [] },
   botAccounts: {
     resolve: (bot: { modelSelection: ModelSelection }) => bot.modelSelection,
@@ -146,11 +155,11 @@ function setup({ messages, nativePrompt, driverKind = "claudeAgent", model = MOD
     const userMessage = store.appendMessage(THREAD, { role: "user", kind: "text", text });
     const skipTranscript = new Set([userMessage.id]);
     const result = await runSend({
-      webhook: false, lane: false, joinedRoomThreads: new Set(),
+      webhook: false, taskOnly: false, lane: false, joinedRoomThreads: new Set(), afterRefusal: false,
       ...compaction, ...turnContext, composeUserTurnPrompt, inlineDeadlineMs, inlineSummarizer, summaryInstance, asksNudge, isStatusTurn, goalsOf: () => [],
       codexModel: instance.driverKind === "codex" ? decodeCodexSelection(model) : undefined, OFFICIAL_CODEX_PROVIDER, heldQuestions: new Map(),
-      handoffContext, handoffReferences, ownerSearchOpen: () => true, notOwnerChats: () => new Set(), turnStartedByUser: () => true,
-      store, chat: wholeChat(store, THREAD), paneDeliveries, planPaneDelivery, task, instance, model, instanceId, threadId: THREAD, bot, summaryBuild: build,
+      handoffContext, handoffReferences, ownerSearchOpen: () => true, notOwnerChats: () => new Set(), turnStartedByUser: () => true, guestRoster: undefined, hiddenIds: undefined,
+      store, threadVersion, chat: wholeChat(store, THREAD), paneDeliveries, planPaneDelivery, task, instance, model, instanceId, threadId: THREAD, bot, summaryBuild: build,
       cfg: {}, accounts: { snapshot: [] }, process: { env: {} }, instanceConfigs: () => ({ [instanceId]: { environment: env } }),
       limitWaits: { continuation: () => undefined }, registry: { get: () => undefined }, text, userMessage, skipTranscript, opts: {}, holdNotes: undefined, routineTurn: false, recovering, priorTaskPacket: undefined, commsDepth: 0,
       botId: bot.id, ownsSend: () => current() && store.taskByThread() === task,
@@ -304,6 +313,7 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const build of builds.splice(0)) build.dispose();
+  closeMessageDb();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -350,7 +360,8 @@ describe("native send path", () => {
     const held = writes.mock.calls.find(([key, value]) => key === THREAD && value?.holdForReplay)?.[1];
     writes.mockRestore();
     expect(held).toBeDefined();
-    expect(held.prefix.length).toBeLessThanOrEqual(64);
+    expect(held.prefix.blocks).toHaveLength(1);
+    expect(held.prefix.blocks[0].length).toBeLessThanOrEqual(64);
     expect(held.previousValue.length).toBeLessThanOrEqual(64);
     expect(JSON.stringify(held)).not.toContain("covered harbor record");
     expect(JSON.stringify(held).match(/The harbor plan is approved/g)).toHaveLength(1);
@@ -943,7 +954,7 @@ describe("native send path", () => {
     const sending = claim({
       currentTurnEpoch: () => 0, epoch: 0, isSendCancelled: () => false, commsDepth: 0, lane: false, turnKey: id,
       ...scope, bot, threadId, botId: id, text: "New instruction", opts: { threadId }, switched: false, resolvedBotSelection: runSelector(scope),
-      markChatLatency: vi.fn(), broadcast: vi.fn(), providerReload: { wait }, startingHolds: new Map(),
+      markChatLatency: vi.fn(), broadcast: vi.fn(), providerReload: { wait }, startingHolds: new Map(), hostShutdownStarted: false,
       accountRuntime: { holdStarting: vi.fn() }, startedTurn, turnStartedByUser: () => true, OFFICIAL_CODEX_PROVIDER,
       // the send reads the task record before its line is saved
       taskPacketForWrite: (thread: string) => store.taskPacket(thread),
@@ -1286,10 +1297,15 @@ describe("native send path", () => {
   it.each([true, false])("keeps typed values on late Codex overflow and uses only a finished build (finished: %s)", async (finished) => {
     const h = codexReplay(110_000, 142_000, 50_000);
     h.rows[2] = message("t0-u", "Send it to crew@example.test");
-    let finish!: (text: string) => void;
-    if (!finished) h.generateText.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const started = deferred<void>();
+    const summary = deferred<string>();
+    if (!finished) h.generateText.mockImplementationOnce(() => {
+      started.resolve();
+      return summary.promise;
+    });
     h.build.onSettled("bot", THREAD);
     if (finished) await h.build.idle();
+    else await started.promise;
     const { prepared, codexHistory, replayRoom, overflow, summarySkipped } = await h.send();
     expect(codexHistory).toBe(true);
     expect(summarySkipped).toBe(false);
@@ -1302,7 +1318,7 @@ describe("native send path", () => {
     else {
       expect(compacted.compaction).toBeUndefined();
       expect(compacted.compactionId).toBe("saved");
-      finish("SUMMARY\nlate decisions");
+      summary.resolve("SUMMARY\nlate decisions");
       await h.build.idle();
       expect(h.appended).toHaveLength(0);
     }
@@ -1359,12 +1375,17 @@ describe("native send path", () => {
     vi.spyOn(h.store, "appendMessage").mockImplementation((_id, row) => store.appendMessage(threadId, row));
     vi.spyOn(h.store, "messagesFor").mockImplementation(() => store.messagesFor(threadId));
     const paths = vi.spyOn(h.store, "activePath").mockImplementation(() => store.activePath(threadId));
-    let settle!: (waitedMs: number) => void;
-    vi.spyOn(h.build, "settle").mockImplementationOnce(() => new Promise((resolve) => { settle = resolve; }));
+    const waiting = deferred<void>();
+    const settled = deferred<number>();
+    vi.spyOn(h.build, "settle").mockImplementationOnce(() => {
+      waiting.resolve();
+      return settled.promise;
+    });
 
     const sending = h.send();
+    await waiting.promise;
     if (edit) store.patchMessage(threadId, previous.id, { text: "updated reply" });
-    settle(0);
+    settled.resolve(0);
     const { prepared } = await sending;
 
     expect(prepared.transcript.map((row: Message) => row.text)).toEqual([edit ? "updated reply" : "previous reply"]);
@@ -1453,7 +1474,14 @@ describe("native send path", () => {
     h.task.resumeSeed = undefined;
     h.bot.busy = true;
     let current = true;
+    const waiting = deferred<void>();
+    const settle = h.build.settle;
+    vi.spyOn(h.build, "settle").mockImplementationOnce((...args) => {
+      waiting.resolve();
+      return settle(...args);
+    });
     const stopped = h.send("next request", false, () => current);
+    await waiting.promise;
     current = false;
     finish("SUMMARY\nthe harbor decisions");
     expect(await stopped).toMatchObject({ cancelled: true });

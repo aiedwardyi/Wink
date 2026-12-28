@@ -6,6 +6,7 @@ import { createReadStream } from "node:fs";
 import { answerParts, CHAIN_LINES } from "../../shared/bot-chain.ts";
 import { isRelativeHref, localFilePath } from "../../shared/markdown-file-target.ts";
 import { asIs, inert, type PromptText } from "../replies.ts";
+import { oneLineName } from "../../shared/room-routing.ts";
 import { linksIn, mayLink, type StagedLinks } from "../shared-files.ts";
 import type { Message, Store } from "../store.ts";
 import type { HostedGroup } from "./asks.ts";
@@ -105,7 +106,7 @@ export async function missingFiles(text: string, links: Record<string, unknown>)
     if (Object.hasOwn(links, href)) return [];
     const path = localFilePath(href) ?? (isRelativeHref(href) && !/^[#?]/.test(href) ? href : "");
     const name = path.split(/[\\/]/).filter(Boolean).at(-1)?.replace(/\s+/g, " ").slice(0, 200);
-    return name ? [inert`${name}: (could not download)`] : [];
+    return name ? [inert`${oneLineName(name)}: (could not download)`] : [];
   });
 }
 
@@ -120,7 +121,7 @@ export async function teamLinkedFiles(store: Rows, group: HostedGroup, lineIds: 
   for (const entry of lines.values()) {
     await linksLanded(entry.id);
     const links = store.messagesFor(group.threadId).find((row) => holdsRoomLine(row, entry.id))?.roomLinks ?? {};
-    out.push(...Object.values(links).map((file) => inert`${file.name}: ${asIs(roomFilePath(roomId, file.id))}`), ...await missingFiles(entry.text, links));
+    out.push(...Object.values(links).map((file) => inert`${oneLineName(file.name)}: ${asIs(roomFilePath(roomId, file.id))}`), ...await missingFiles(entry.text, links));
   }
   return out.length ? [FILES_LINE, ...out.map((line) => line.text)].join("\n") : "";
 }

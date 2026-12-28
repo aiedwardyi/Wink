@@ -1,6 +1,6 @@
 import type { TLSSocket } from "node:tls";
 import { EventEmitter } from "node:events";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   BACKOFF_CAP_MS,
@@ -13,6 +13,8 @@ import {
   type RelayClientOptions,
   type RelayConnector,
 } from "./client.ts";
+import type { GuestLinkName } from "../../shared/relay-protocol.ts";
+import { announceGuestLinks } from "./announce-guest-links.ts";
 import { FakeClock } from "./testing/fake-clock.ts";
 import { rig, type Rig } from "./testing/harness.ts";
 
@@ -43,7 +45,7 @@ describe("relay client", () => {
     r = null;
   });
 
-  function start(options: { connector?: RelayConnector; clock?: FakeClock; random?: () => number; onGo?: (socket: TLSSocket, head: Buffer, peer: string) => void; onPoked?: () => void } = {}) {
+  function start(options: { connector?: RelayConnector; clock?: FakeClock; random?: () => number; onGo?: (socket: TLSSocket, head: Buffer, peer: string) => void; onPoked?: () => void; links?: () => GuestLinkName[] } = {}) {
     if (!r) throw new Error("rig first");
     const clock = options.clock ?? new FakeClock();
     let changes = 0;
@@ -74,6 +76,7 @@ describe("relay client", () => {
       onPoked();
       bus.emit("event");
     };
+    if (options.links) clientOptions.links = options.links;
     const c = new RelayClient(clientOptions);
     client = c;
     c.start();
@@ -190,6 +193,56 @@ describe("relay client", () => {
     await waitFor(() => poked === 3);
     expect(c.snapshot()).toMatchObject({ state: "connected", lastError: null });
     expect(relay.count("control:open")).toBe(1);
+  });
+
+  it("tells the relay its guest links after every ready, and hears which lead here", async () => {
+    r = await rig();
+    const relay = r.relay;
+    relay.on("event", () => bus.emit("event"));
+    relay.offerLinks = true;
+    const cafe = { name: "harbor-cafe", tag: "k7" };
+    const menu = { name: "menu", tag: "m2" };
+    let open = [cafe];
+    const { c, clock } = start({ links: () => open });
+    expect(c.takesLinks()).toBe(false);
+    await waitFor(() => relay.links.length === 1 && c.takesLinks());
+    expect(relay.auths[0]!.links).toBe(true);
+    relay.leads = (links) => links.filter(({ name }) => name !== "menu");
+    open = [cafe, menu];
+    expect(await c.announceLinks()).toEqual([cafe]);
+    expect([c.linkLeads(cafe), c.linkLeads(menu)]).toEqual([true, false]);
+    relay.dropControl(r.identity.label);
+    await waitFor(() => c.snapshot().state !== "connected");
+    expect(await c.announceLinks()).toBeNull();
+    clock.advance(BACKOFF_CAP_MS);
+    await waitFor(() => relay.links.length === 3);
+    expect(relay.links.at(-1)).toEqual([cafe, menu]);
+  });
+
+  it("reports a failed guest link announcement once and still sends the next one", async () => {
+    const cause = new Error("connection closed");
+    const relay = { announceLinks: vi.fn().mockRejectedValue(cause) };
+    const report = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await announceGuestLinks(relay);
+      await announceGuestLinks(relay);
+      expect(relay.announceLinks).toHaveBeenCalledTimes(2);
+      expect(report).toHaveBeenCalledExactlyOnceWith("tell the relay which guest links are open failed:", cause);
+    } finally {
+      report.mockRestore();
+    }
+  });
+
+  it("sends no guest links to a relay that did not offer them", async () => {
+    r = await rig();
+    const relay = r.relay;
+    relay.on("event", () => bus.emit("event"));
+    const cafe = { name: "harbor-cafe", tag: "k7" };
+    const { c } = start({ links: () => [cafe] });
+    await waitFor(() => c.snapshot().state === "connected");
+    expect([c.takesLinks(), await c.announceLinks(), c.linkLeads(cafe)]).toEqual([false, null, false]);
+    expect(relay.count("links")).toBe(0);
+    expect(c.snapshot().state).toBe("connected");
   });
 
   it("holds activity from before ready and sends it once the relay offers active", async () => {

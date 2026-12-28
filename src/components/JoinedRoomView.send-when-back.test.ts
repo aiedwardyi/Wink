@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { openWindowLocks, removeWindowLocks } from "@/lib/testing/window-locks";
+import type { TeamRoom } from "@/lib/team-rooms";
 
 type Source = { onopen: (() => void) | null; onerror: (() => void) | null; onmessage: ((event: { data: string; lastEventId: string }) => void) | null };
 type Live = { source: Source | null };
@@ -11,6 +12,7 @@ type Asked<T> = { result: T; onsuccess: (() => void) | null };
 type Body = { text: string; sendId: string; fileIds?: string[]; replyToId?: string };
 const closers = new Set<() => Promise<void>>();
 let wink: ReturnType<typeof computer>;
+const group: TeamRoom = { id: "g1", threadId: "t1", name: "Harbor team", memberIds: [], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 1, setupCompletedAt: 1, messages: [], hosted: { roomId: "r1" } };
 
 function fileStore() {
   const files = new Map<string, File>();
@@ -34,6 +36,7 @@ function computer() {
   const posts: string[] = [];
   const uploads: string[] = [];
   const pc = {
+    link: "live", removed: false, outbox: [] as Array<Body & { at: number; failed?: true; full?: true }>,
     kept, posts, uploads, owner: false, working: false, asker: undefined as string | undefined, stops: [] as number[], stored: fileStore(), reachable: true,
     answer: async (_body: Body, _signal?: AbortSignal | null): Promise<Response | void> => {},
   };
@@ -42,26 +45,36 @@ function computer() {
     if (!pc.reachable) throw new TypeError("Failed to fetch");
     const url = new URL(String(input), "http://wink");
     if (url.pathname === "/api/bots") return Response.json({ bots: [], groups: [], computerControl: {} });
-    if (url.pathname === "/api/joined/rooms/r1/files") {
+    if (url.pathname === "/api/joined/rooms/r1/files" || url.pathname === "/api/rooms/r1/files") {
       uploads.push(url.searchParams.get("name")!);
       return Response.json({ file: { id: `file-${uploads.length}` } });
     }
-    if (url.pathname === "/api/joined/rooms/r1/send") {
+    if (url.pathname === "/api/joined/rooms/r1/send" || url.pathname === "/api/rooms/r1/send") {
       const body: Body = JSON.parse(String(init.body));
       posts.push(body.text);
       const refused = await pc.answer(body, init.signal);
       if (refused) return refused;
+      if (pc.link === "offline") {
+        pc.outbox.push({ ...body, at: Date.now() });
+        return Response.json({ sendId: body.sendId }, { status: 202 });
+      }
       const first = kept.get(body.sendId);
       if (first !== undefined && first !== String(init.body)) return Response.json({ error: "another line" }, { status: 409 });
       kept.set(body.sendId, String(init.body));
       return Response.json({ entry: { id: body.sendId, text: body.text } });
+    }
+    if (url.pathname.startsWith("/api/joined/rooms/r1/outbox/")) {
+      const line = pc.outbox.find((line) => line.sendId === url.pathname.split("/").at(-1))!;
+      if (init.method === "DELETE") pc.outbox = pc.outbox.filter((each) => each !== line);
+      if (init.method === "PATCH") line.text = JSON.parse(String(init.body)).text;
+      return Response.json({ ok: true });
     }
     if (url.pathname === "/api/joined/rooms/r1/stop") {
       pc.stops.push(JSON.parse(String(init.body)).seq);
       return Response.json({ ok: true });
     }
     if (url.pathname === "/api/joined/rooms/r1") return Response.json({ room: {
-      roomId: "r1", status: "joined", link: "live", me: { id: "me", name: "Mina", host: pc.owner }, working: pc.working ? [{ id: "remote", since: 1, asker: pc.asker }] : [], state: { roomName: "Harbor team", host: "Ada", people: [] },
+      roomId: "r1", status: pc.removed ? "removed" : "joined", link: pc.link, outbox: pc.outbox, me: { id: "me", name: "Mina", host: pc.owner }, working: pc.working ? [{ id: "remote", since: 1, asker: pc.asker }] : [], state: { roomName: "Harbor team", host: "Ada", people: [] },
       entries: [{ seq: 1, id: "e1", at: 1, author: { kind: "host", id: "host", name: "Ada" }, text: "hello" }], hasMore: false,
     } });
     return Response.json({}, { status: 404 });
@@ -70,7 +83,7 @@ function computer() {
 }
 const sentLines = () => [...wink.kept.values()].map((body): Body => JSON.parse(body));
 
-async function page({ cold = false } = {}) {
+async function page({ cold = false, hosted = false } = {}) {
   const closeLocks = openWindowLocks();
   vi.resetModules();
   const [{ act, createElement }, { createRoot }, { StoreProvider, useStore }, { JoinedRoomView }] = await Promise.all([
@@ -83,7 +96,11 @@ async function page({ cold = false } = {}) {
     constructor() { live.source = this; }
   });
   let store!: ReturnType<typeof useStore>;
-  const Probe = () => { store = useStore(); return createElement(JoinedRoomView, { roomId: "r1" }); };
+  const { TeamRoomView } = await import("./TeamRoomView");
+  const Probe = () => {
+    store = useStore();
+    return hosted ? createElement(TeamRoomView, { group }) : createElement(JoinedRoomView, { roomId: "r1" });
+  };
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   await act(async () => root.render(createElement(StoreProvider, null, createElement(Probe))));
@@ -107,7 +124,7 @@ async function page({ cold = false } = {}) {
   closers.add(close);
   if (!cold) await back();
   const box = () => host.querySelector("textarea")!;
-  if (!cold) await vi.waitFor(() => expect(box()).toBeTruthy());
+  if (!cold) await vi.waitFor(() => expect(wink.removed ? host.querySelector('[data-team-room-phase="removed"]') : box()).toBeTruthy());
   const send = async (text: string) => {
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box(), text);
@@ -125,7 +142,8 @@ async function page({ cold = false } = {}) {
     await settle();
   };
   /** The lines that wait, as the chat draws them. */
-  const waiting = () => (store.state.acceptedSends["/api/joined/rooms/r1"] ?? []).filter((entry) => entry.waiting).map((entry) => entry.text);
+  const base = hosted ? "/api/rooms/r1" : "/api/joined/rooms/r1";
+  const waiting = () => (store.state.acceptedSends[base] ?? []).filter((entry) => entry.waiting).map((entry) => entry.text);
   return { act, host, box, send, pick, back, drop, settle, close, waiting, store: () => store };
 }
 
@@ -173,6 +191,51 @@ it("says Reconnecting while this Wink is out of reach, and no more once it is ba
   expect(view.host.textContent).not.toContain("Reconnecting");
 });
 
+it("shows the PC's waiting lines on a fresh page and lets their writer edit or cancel", async () => {
+  wink.link = "offline";
+  const view = await page();
+  await view.send("first");
+  await view.send("second");
+  expect(view.box().value).toBe("");
+  expect(view.host.querySelector('[role="log"]')!.textContent).toMatch(/hello.*first.*Sends next.*second/s);
+  await view.close();
+  const next = await page();
+  const row = (id: string) => next.host.querySelector<HTMLElement>(`[data-mid="${id}"]`)!;
+  const [first, second] = wink.outbox;
+  await next.act(async () => row(first!.sendId).querySelector<HTMLButtonElement>('[aria-label="Edit message"]')!.click());
+  const editor = row(first!.sendId).querySelector("textarea")!;
+  await next.act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, "edited");
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await next.act(async () => { editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  expect(row(first!.sendId).textContent).toContain("edited");
+  await next.act(async () => { row(second!.sendId).querySelector("[data-orbit-message]")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
+  await next.act(async () => document.querySelector<HTMLButtonElement>("[data-menu-cancel-queued]")!.click());
+  expect(wink.outbox.map((line) => line.text)).toEqual(["edited"]);
+  expect(row(second!.sendId)).toBeNull();
+  expect(wink.posts).toEqual(["first", "second"]);
+});
+
+it("uses the waiting line's status when the group is full", async () => {
+  wink.link = "offline";
+  wink.outbox.push({ sendId: "mine", text: "the plan", at: Date.now(), full: true });
+  const view = await page();
+  expect(view.host.querySelector('[role="log"]')!.textContent).toContain("the plan");
+  expect(view.host.textContent).toContain("This group has hit its limit for now. Try again later.");
+  expect(view.host.textContent).not.toContain("Sends next");
+});
+
+it("keeps a removed person's words visible as Not sent", async () => {
+  wink.removed = true;
+  wink.outbox.push({ sendId: "mine", text: "the plan", at: Date.now(), failed: true });
+  const view = await page();
+  expect(view.host.querySelector('[role="log"]')!.textContent).toContain("Not sent: “the plan”");
+  expect(view.host.textContent).toContain("You're no longer in this group.");
+  expect(view.box()).toBeNull();
+  expect(wink.posts).toEqual([]);
+});
+
 it("lines sent meanwhile wait in the chat, then go out once and in order", async () => {
   const view = await page();
   await view.drop();
@@ -202,15 +265,16 @@ it("a waiting line taken back in the chat is never sent", async () => {
   await vi.waitFor(() => expect(wink.posts).toEqual(["two"]));
 });
 
-it("a line and its file wait through a reload, and go out as one message", async () => {
-  const view = await page();
+it.each([false, true])("a line and its file wait through a reload, and go out as one message (hosted=%s)", async (hosted) => {
+  const view = await page({ hosted });
   await view.drop();
   await view.pick("plan.txt");
+  expect(view.host.querySelector("[data-attachment-tray]")?.textContent).toContain("Sends next");
   await view.send("the plan");
   await view.send("after it");
   expect(view.host.querySelector('[role="log"]')!.textContent).toContain("plan.txt");
   await view.close();
-  const next = await page({ cold: true });
+  const next = await page({ cold: true, hosted });
   expect(next.waiting()).toHaveLength(2);
   expect(wink.uploads).toEqual([]);
   await next.back();
@@ -220,7 +284,7 @@ it("a line and its file wait through a reload, and go out as one message", async
   expect(sentLines()[0]).toMatchObject({ text: "the plan", fileIds: ["file-1"] });
   expect(wink.stored.size).toBe(0);
   await next.close();
-  await page();
+  await page({ hosted });
   expect(wink.posts).toHaveLength(2);
 });
 

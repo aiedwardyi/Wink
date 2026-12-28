@@ -6,11 +6,12 @@ import { Readable } from "node:stream";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { auditPrompt } from "../shared/github-prompt.ts";
+import { createBotChatRoutes } from "./bot-chat-routes.ts";
 import { estimateContextTokens, paneNotesForTurn, prepareModelContext } from "./context-compaction.ts";
 import type { RuntimeEvent } from "./contracts.ts";
-import { recallInChat } from "./cold-thread.ts";
+import { recallInChat, roomTextHits } from "./cold-thread.ts";
 import { DATA_DIR } from "./config.ts";
-import { messageDatabase, recallHitsOn } from "./message-db.ts";
+import { insertMessage, messageDatabase, recallHitsOn, withMessageTransaction } from "./message-db.ts";
 import { activeOwnerTopics, answerTaken, myChatsRoute, ownerChats, ownerSearchListed, ownerSearchOpen, ownerTopics, roomEchoesSinceLastUserTurn, roomEchoesTaken, roomEchoRow, searchOwnerChats, searchOwnerChatsFromRoom, type SearchGrant, writeOwnerPost, writeRoomEcho } from "./one-mind.ts";
 import { guestShutLine } from "./owner-search.ts";
 import type { HostedGroup } from "./rooms/asks.ts";
@@ -18,6 +19,9 @@ import { closeRoomsDb, createRoom, type RoomAuthor, type RoomEntryDraft } from "
 import { finishBotAnswer, keepBotAnswer, saveJoined, saveMyRoomBot, takenEchoes } from "./rooms/joined.ts";
 import { writeRoomEntry } from "./rooms/mirror.ts";
 import { Store, type Message } from "./store.ts";
+import { typedValueLines, typedValuesBlock } from "./typed-values.ts";
+import { rowCompaction } from "../shared/context-compaction.ts";
+import { removeRows } from "./testing/remove-rows.ts";
 
 vi.mock("./message-db.ts", async (actual) => ({
   ...await actual<typeof import("./message-db.ts")>(),
@@ -26,7 +30,7 @@ vi.mock("./message-db.ts", async (actual) => ({
 
 vi.mock("./cold-thread.ts", async (actual) => {
   const real = await actual<typeof import("./cold-thread.ts")>();
-  return { ...real, recallInChat: vi.fn(real.recallInChat) };
+  return { ...real, recallInChat: vi.fn(real.recallInChat), roomTextHits: vi.fn(real.roomTextHits) };
 });
 
 const CANARY = "canary-7f3e1b9d";
@@ -54,6 +58,16 @@ function myChats(store: Store, grant: () => SearchGrant | undefined = () => ({})
   };
 }
 
+async function edit(store: Store, botId: string, id: string, text: string) {
+  const startTurn = vi.fn();
+  const routes = createBotChatRoutes({ store, noteTalked() {}, instanceForBot: () => ({}), botHasActiveTurn: () => false, startTurn } as never);
+  const req = Readable.from([JSON.stringify({ text })]) as unknown as IncomingMessage;
+  const res = { writeHead: vi.fn(), end: vi.fn() };
+  await routes.edit(req, res as unknown as ServerResponse, ["", botId, id] as unknown as RegExpMatchArray);
+  expect(res.writeHead).toHaveBeenCalledWith(202, expect.anything());
+  expect(startTurn).toHaveBeenCalledWith(botId, text, expect.objectContaining({ userMessage: expect.objectContaining({ text }) }));
+}
+
 function starzum() {
   const w = world();
   w.say(w.rando.threadId, "user", `Plan for starzum.com: a landing page with a waitlist, launch Friday. ${CANARY}`);
@@ -68,6 +82,344 @@ function starzum() {
 const event = (threadId: string, type: string) => ({ type, threadId, eventId: "e", provider: "claude", createdAt: "" }) as unknown as RuntimeEvent;
 
 describe("search_my_chats", () => {
+  it.each([
+    ["chat", "zarnix report", "Do not, under any circumstances and whatever the client says in the Monday call, send the zarnix report to Harbor before Mina has signed off on the numbers, because the last one went out with the wrong totals and we had to apologise twice to their finance team for it.", "Do not"],
+    ["chat", "zarnix pdf", `About zarnix: ${"The team met for a long while. ".repeat(10)}So the zarnix report goes out as PDF only if Mina approves.`, "only if Mina approves"],
+  ])("finds %s words after an edit: %s", async (from, query, text, found) => {
+    const { store, rando, say } = world();
+    const { id, threadId } = rando;
+    const old = say(threadId, "user", "Draft");
+    await edit(store, id, old.id, text);
+    const caller = { botId: id, threadId: from === "room" ? store.createGroup("Team", [id]).threadId : threadId };
+    expect((await myChats(store)(caller, query)).body.text).toContain(found);
+  });
+
+  it("keeps a condition that starts on a new line", async () => {
+    const { store, rando, say } = world();
+    const { id, threadId } = rando;
+    const draft = say(threadId, "user", "Draft");
+    const line = "Do not send the following until Mina signs off on the new schedule and confirms the cost of the zarnix shipment.";
+    await edit(store, id, draft.id, `${"Earlier notes ".repeat(25)}\n${line}`);
+    expect((await myChats(store)({ botId: id, threadId }, "zarnix shipment")).body.text).toContain(line);
+  });
+
+  it("shows the sentence with the most different words even when the first repeats", async () => {
+    const { store, rando, say } = world();
+    say(rando.threadId, "user", `Report. ${"Report. ".repeat(40)}Only if Mina agrees, release the report in PDF. ${"Later. ".repeat(36)}`);
+    const text = await searchOwnerChats(store, [rando.threadId], "report release pdf", "Edward");
+    expect(text).toContain("Only if Mina agrees, release the report in PDF.");
+    expect(estimateContextTokens([{ text }])).toBeLessThanOrEqual(400);
+  });
+
+  it.each([
+    ["room", "배포 일정", "배포 날짜는 금요일로 하고 일정은 팀에 공유해줘", "금요일로"],
+    ["chat", "내 보고서", "보고서는 둘째 서랍에 있어", "둘째 서랍"],
+    ["room", "그 보고서", "보고서를 둘째 서랍에 넣었어", "둘째 서랍"],
+  ])("finds %s words after an edit: %s", async (from, query, text, found) => {
+    const { store, rando, say } = world();
+    const { id, threadId } = rando;
+    const old = say(threadId, "user", "Draft");
+    await edit(store, id, old.id, text);
+    const caller = { botId: id, threadId: from === "room" ? store.createGroup("Team", [id]).threadId : threadId };
+    expect((await myChats(store)(caller, query)).body.text).toContain(found);
+  });
+
+  it("puts a Korean noun before a longer word that holds the whole phrase", async () => {
+    const { store, rando, say } = world();
+    say(rando.threadId, "user", "보고서를 둘째 서랍에 넣었어");
+    say(rando.threadId, "user", "그 보고서함은 빈 상자야");
+    expect(await searchOwnerChats(store, [rando.threadId], "그 보고서", "Edward")).toMatch(/둘째 서랍[^]*빈 상자/);
+    expect(await searchOwnerChatsFromRoom(store, [rando.threadId], "그 보고서", "Edward")).toContain("둘째 서랍");
+  });
+
+  it.each([
+    ["결제", "어제 결제했어요"], ["예약", "제주 호텔 예약했습니다"], ["배포", "새 버전 배포됐어요"], ["환불", "지난주에 환불받았어요"], ["부산", "우리 집은 부산이에요"],
+    ["계약", "계약서를 보냈습니다"], ["서버", "서버비는 오만 원이에요"], ["병원", "병원비 영수증 챙겨 줘"], ["운동", "아침운동은 매일"], ["invoice", "The invoices are in the drive"],
+    ["계약은", "계약서를 보냈습니다"], ["서버가", "서버비는 오만 원이에요"], ["병원에서", "병원비 영수증 챙겨 줘"],
+  ])("finds %s where the person wrote it as part of a word", async (query, line) => {
+    const { store, rando, say } = world();
+    say(rando.threadId, "user", line);
+    for (const search of [searchOwnerChats, searchOwnerChatsFromRoom]) {
+      expect.soft(await search(store, [rando.threadId], query, "Edward")).toContain(line);
+      expect.soft(await search(store, [rando.threadId], query, "Edward", undefined)).not.toMatch(/no match/i);
+    }
+    expect(await searchOwnerChatsFromRoom(store, [rando.threadId], query, "Edward", () => "Asking")).toBe("Asking");
+  });
+
+  it("ranks a noun used as a verb with the noun, by time", async () => {
+    const { store, rando, say } = world();
+    say(rando.threadId, "user", "결제는 카드로 해");
+    say(rando.threadId, "user", "어제 결제했어요");
+    say(rando.threadId, "user", "결제창이 안 떠요");
+    expect(await searchOwnerChats(store, [rando.threadId], "결제", "Edward")).toMatch(/어제 결제했어요[^]*카드로[^]*결제창/);
+  });
+
+  it("counts a noun with its ending only once when choosing the sentence", async () => {
+    const { store, rando, say } = world();
+    say(rando.threadId, "user", "보고서의 표지는 흰색입니다. " + "오래된 문장입니다. ".repeat(25) + "변경 사항은 마지막 장에 있습니다.");
+    expect(await searchOwnerChats(store, [rando.threadId], "보고서의 변경 사항", "Edward")).toContain("변경 사항");
+  });
+
+  it("keeps both syllables of 결과 with and without a particle", async () => {
+    const { store, rando, say } = world();
+    say(rando.threadId, "user", "결제 방식은 카드입니다. " + "오래된 문장입니다. ".repeat(25) + "최종 결과는 금요일에 발표해요.");
+    for (const search of [searchOwnerChats, searchOwnerChatsFromRoom]) {
+      expect(await search(store, [rando.threadId], "결과", "Edward")).toContain("최종 결과는 금요일");
+    }
+  });
+
+  it.each(["보고서", "보고서를"])("puts Korean endings before compounds for %s", async (query) => {
+    const { store, rando, say } = world();
+    say(rando.threadId, "user", "보고서엔 금요일 일정이 있어요");
+    say(rando.threadId, "user", "이것이 최종 보고서입니다");
+    say(rando.threadId, "user", "보고서는 서랍에 있어요");
+    say(rando.threadId, "user", "보고서함은 빈 상자야");
+    for (const search of [searchOwnerChats, searchOwnerChatsFromRoom]) {
+      const text = await search(store, [rando.threadId], query, "Edward");
+      expect.soft(text).toContain("서랍");
+      expect.soft(text).toContain("최종");
+      expect.soft(text).toContain("금요일");
+      if (search === searchOwnerChats) expect.soft(text).not.toMatch(/빈 상자[^]*(?:서랍|최종|금요일)/);
+    }
+  });
+
+  it("keeps a lone noun apart from a longer word", async () => {
+    const { store, rando, say } = world();
+    say(rando.threadId, "user", "보고서함 말고 비밀보고서");
+    say(rando.threadId, "user", "보고서를 둘째 서랍에 넣었어");
+    say(rando.threadId, "user", "vacation starts on Friday");
+    for (const search of [searchOwnerChats, searchOwnerChatsFromRoom]) {
+      const text = await search(store, [rando.threadId], "내 보고서", "Edward");
+      expect(text).toContain("둘째 서랍");
+      expect(text).not.toContain("말고");
+      expect(await search(store, [rando.threadId], "my cat", "Edward")).not.toContain("vacation");
+    }
+  });
+
+  it("leaves a hidden room reply out of the next automatic note", () => {
+    const { store, rando, say } = world();
+    const group = store.createGroup("Team", [rando.id]);
+    const ask = say(group.threadId, "user", "Who gets the report?");
+    const since = store.messagesFor(group.threadId).length;
+    say(group.threadId, "bot", "Dana");
+    say(group.threadId, "bot", "Mina", { parentId: ask.id });
+    const note = writeRoomEcho(store, rando, group, group.threadId, since, "Edward");
+    expect(note?.text).toContain("Mina");
+    expect(note?.text).not.toContain("Dana");
+  });
+
+  it.each(["clear", "flat"])("uses the branch the chat holds after sync (%s)", async (change) => {
+    const { store, rando, say } = world();
+    const { id, threadId } = rando;
+    say(threadId, "user", "zarnix Dana");
+    const note = say(threadId, "bot", "Dana", { kind: "note" });
+    const before = say(threadId, "user", "Check that.").id;
+    store.activePath(threadId);
+    const flat: Message = { id: "flat", role: "user", kind: "text", text: "zarnix Mina", at: Date.now() };
+    store.applySyncChanges(id, threadId, [
+      ...(change === "flat" ? [{ cursor: 1, kind: "row" as const, rowId: flat.id, value: flat, conflict: false }] : []),
+      { cursor: 2, kind: "head", rowId: "", value: change === "flat" ? flat.id : null, conflict: false },
+    ]);
+    expect(store.activePath(threadId).map((row) => row.id)).toEqual(change === "flat" ? [flat.id] : []);
+    for (const search of [searchOwnerChats, searchOwnerChatsFromRoom]) {
+      const text = await search(store, [threadId], "zarnix", "Edward");
+      expect.soft(text).not.toContain("Dana");
+      if (change === "flat") expect.soft(text).toContain("Mina");
+    }
+    const call = myChats(store, () => ({ before, workerNotes: [note.id] }));
+    expect((await call({ botId: id, threadId }, `worker-note:${note.id}`)).body.text).not.toContain("Dana");
+  });
+
+  it("stops at a deleted parent and follows it again when a sync restores it after its child", async () => {
+    const { store, rando, say } = world();
+    const { threadId } = rando;
+    const ask = say(threadId, "user", "zarnix Dana");
+    const answer = say(threadId, "bot", "Ask Mina.");
+    say(threadId, "user", "zarnix follow-up");
+    const find = () => searchOwnerChats(new Store(selection), [threadId], "zarnix", "Edward");
+    messageDatabase().prepare("DELETE FROM messages WHERE thread_id = ? AND id = ?").run(threadId, answer.id);
+    expect.soft(await find()).not.toContain("Dana");
+    store.applySyncChanges(rando.id, threadId, [{ cursor: 1, kind: "row", rowId: answer.id, value: answer, conflict: false }]);
+    expect.soft(await find()).toContain("You replied: Ask Mina.");
+    store.applySyncChanges(rando.id, threadId, [{ cursor: 2, kind: "row", rowId: answer.id, value: { ...answer, parentId: null }, conflict: false }], true);
+    expect.soft(await find()).not.toContain(ask.text!);
+  });
+
+  it("follows a reply moved after the next line by a replacement write", async () => {
+    const { store, rando, say } = world();
+    const { threadId } = rando;
+    say(threadId, "user", "zarnix report");
+    const reply = say(threadId, "bot", "Ask Mina.");
+    say(threadId, "user", "Next topic");
+    insertMessage(threadId, reply);
+    expect(await searchOwnerChats(store, [threadId], "zarnix", "Edward")).toContain("You replied: Ask Mina.");
+  });
+
+  it.each(["chat", "room"])("finds only the version on screen after an edit from a %s", async (from) => {
+    const { store, rando, say } = world();
+    const { id, threadId } = rando;
+    const caller = { botId: id, threadId: from === "room" ? store.createGroup("Team", [id]).threadId : threadId };
+    const old = say(threadId, "user", "Send the zarnix report to Dana");
+    say(threadId, "bot", "OK, zarnix goes to Dana.");
+    await edit(store, id, old.id, "Send the zarnix report to Mina");
+    const reply = say(threadId, "bot", "OK, zarnix goes to Mina.");
+    const find = async () => (await myChats(store)(caller, "zarnix")).body.text;
+    expect.soft(await find()).toContain("You replied: OK, zarnix goes to Mina.");
+    expect.soft(await find()).not.toContain("Dana");
+    store.setActiveLeaf(threadId, old.id);
+    expect.soft(await find()).toContain("You replied: OK, zarnix goes to Dana.");
+    expect.soft(await find()).not.toContain("Mina");
+    store.setActiveLeaf(threadId, reply.id);
+    removeRows(store, threadId, [reply.id]);
+    expect.soft(await find()).not.toContain("You replied:");
+  });
+
+  it("counts only visible matches when reading on past an edit", async () => {
+    const { store, rando, say } = world();
+    const { id, threadId } = rando;
+    const old = say(threadId, "user", "zarnix old");
+    for (let i = 0; i < 75; i++) say(threadId, "bot", "zarnix old");
+    await edit(store, id, old.id, "zarnix new");
+    say(threadId, "bot", "zarnix agreed");
+    const { body } = await myChats(store)({ botId: id, threadId }, "more:1 zarnix");
+    expect(body.text).toContain("zarnix new");
+    expect(body.text).not.toMatch(/old|more:/);
+  });
+
+  it.each(["chat", "room"])("pairs an ask with its visible reply when searching from a %s", async (from) => {
+    const { store, rando, say } = world();
+    const { id, threadId } = rando;
+    const ask = say(threadId, "user", "Where is the zarnix report?");
+    say(threadId, "bot", "With Dana.");
+    say(threadId, "bot", "With Mina.", { parentId: ask.id });
+    const caller = { botId: id, threadId: from === "room" ? store.createGroup("Team", [id]).threadId : threadId };
+    const { body } = await myChats(store)(caller, "zarnix");
+    expect.soft(body.text).not.toContain("Dana");
+    expect(body.text).toContain("You replied: With Mina.");
+  });
+
+  it.each(["said next", "answered", "recorded"])("leaves an edited answer out of a question's %s line", async (how) => {
+    const { store, rando, say } = world();
+    const { id, threadId } = rando;
+    const card = store.appendMessage(threadId, question("Who gets the zarnix report?"));
+    const old = say(threadId, "user", "Dana", how === "answered" ? { answersCard: card.id } : {});
+    if (how === "recorded") store.patchMessage(threadId, card.id, { card: { ...card.card!, answered: "Dana", answeredBy: old.id } });
+    say(threadId, "bot", "Sending it to Dana.");
+    await edit(store, id, old.id, "Mina");
+    say(threadId, "bot", "Sending it to Mina.");
+    const { body } = await myChats(store)({ botId: id, threadId }, "zarnix");
+    expect.soft(body.text).toContain("Who gets the zarnix report?");
+    expect.soft(body.text).not.toContain("Dana");
+    if (how !== "recorded") expect(body.text).toContain(`Edward ${how}: Mina`);
+  });
+
+  it("replaces the roots of a copied chat when its links change", async () => {
+    const { store, rando } = world();
+    const copy = store.createTask(rando.id, "Copy", false)!;
+    const row = (id: string): Message => ({ id, at: 1, role: "user", kind: "text", text: `zarnix ${id}` });
+    const find = () => searchOwnerChats(store, [copy.threadId], "zarnix", "Edward");
+    store.adoptSyncedTask(rando.id, copy, [row("Dana"), row("Mina")], "Mina");
+    expect(await find()).toContain("Mina");
+    expect(await find()).not.toContain("Dana");
+    store.adoptSyncedTask(rando.id, copy, [row("Dana"), { ...row("Mina"), parentId: "Dana" }], "Mina");
+    expect(await find()).toContain("Dana");
+  });
+
+  it("keeps the visible side of a copied chat with the same message ids", async () => {
+    const { store, rando, say } = world();
+    const { id, threadId } = rando;
+    const old = say(threadId, "user", "zarnix Dana");
+    await edit(store, id, old.id, "zarnix Mina");
+    const copy = store.createTask(id, "Copy", false)!;
+    store.adoptSyncedTask(id, copy, [...store.messagesFor(threadId)], old.id);
+    const text = await searchOwnerChats(store, [copy.threadId], "zarnix", "Edward");
+    expect(text).toContain("zarnix Dana");
+    expect(text).not.toContain("Mina");
+  });
+
+  it("offers the next readable report past a withdrawn one", async () => {
+    const { store, rando, say } = world();
+    const { id, threadId } = rando;
+    const first = say(threadId, "bot", "First", { kind: "note" });
+    const gone = say(threadId, "bot", "Second", { kind: "note", takenBack: true });
+    const last = say(threadId, "bot", "Third", { kind: "note" });
+    const before = say(threadId, "user", "What did the review say?").id;
+    const call = myChats(store, () => ({ before, workerNotes: [first.id, gone.id, last.id] }));
+    const { body } = await call({ botId: id, threadId }, `worker-note:${first.id}`);
+    expect(body.text).toContain(`worker-note:${last.id}`);
+    expect(body.text).not.toContain(gone.id);
+  });
+
+  it("does not offer a worker note that the person took back", async () => {
+    const { store, rando, say } = world();
+    const { id, threadId } = rando;
+    const note = say(threadId, "bot", "[pane review] Dana", { kind: "note", takenBack: true });
+    const before = say(threadId, "user", "What did the review say?").id;
+    const call = myChats(store, () => ({ before, workerNotes: [note.id] }));
+    expect((await call({ botId: id, threadId }, `worker-note:${note.id}`)).body.text).not.toContain("Dana");
+  });
+
+  it("keeps concurrent searches as each adds its activity to the chat", async () => {
+    const { store, rando, say } = world();
+    const { id, threadId } = rando;
+    say(threadId, "user", "Osprey goes to Mina.");
+    say(threadId, "user", "Swallow goes to Lee.");
+    say(threadId, "user", "Pelican goes to Jun.");
+    const before = say(threadId, "user", "Who gets each delivery?").id;
+    const call = myChats(store, () => ({ before }));
+    const [one, two, three] = await Promise.all(["osprey", "swallow", "pelican"].map((q) => call({ botId: id, threadId }, q)));
+    expect(one.body.text).toContain("Mina");
+    expect(two.body.text).toContain("Lee");
+    expect(three.body.text).toContain("Jun");
+  });
+
+  it("keeps the prior message when the other computer's clock is ahead", async () => {
+    const { store, rando, say } = world();
+    const { id, threadId } = rando;
+    say(threadId, "user", "Osprey goes to Mina.", { at: Date.now() + 60_000 });
+    const before = say(threadId, "user", "Who gets the delivery?").id;
+    const { body } = await myChats(store, () => ({ before }))({ botId: id, threadId }, "osprey");
+    expect(body.text).toContain("Mina");
+  });
+
+  it("takes the sync head after its cache changes at commit", async () => {
+    const { store, rando, say } = world();
+    const { id, threadId } = rando;
+    const before = say(threadId, "user", "zarnix Dana");
+    const next = say(threadId, "user", "zarnix Mina", { parentId: null });
+    store.setActiveLeaf(threadId, before.id);
+    const result = withMessageTransaction(() => {
+      store.applySyncChanges(id, threadId, [{ cursor: 1, kind: "head", rowId: "", value: next.id, conflict: false }]);
+      return searchOwnerChats(store, [threadId], "zarnix", "Edward");
+    });
+    expect(await result).not.toContain("Dana");
+    expect(await result).toContain("Mina");
+  });
+
+  it("keeps a search started in a write on the branch that commits", async () => {
+    const { store, rando, say } = world();
+    const { threadId } = rando;
+    const old = say(threadId, "user", "zarnix Dana");
+    const result = withMessageTransaction(() => {
+      store.branchMessage(threadId, old.id, "zarnix Mina");
+      return searchOwnerChats(store, [threadId], "zarnix", "Edward");
+    });
+    expect(await result).toContain("Mina");
+    expect(await result).not.toContain("Dana");
+  });
+
+  it("drops the old hit if the user switches versions during the scan", async () => {
+    const { store, rando, say } = world();
+    const { threadId } = rando;
+    const old = say(threadId, "user", "zarnix Dana");
+    const scan = recallHitsOn(messageDatabase(), threadId, { phrase: "zarnix", terms: ["zarnix"], until: Infinity, limit: 3 });
+    vi.mocked(recallInChat).mockImplementationOnce(async () => {
+      store.branchMessage(threadId, old.id, "zarnix Mina");
+      return scan;
+    });
+    expect(await searchOwnerChats(store, [threadId], "zarnix", "Edward")).not.toContain("Dana");
+  });
+
   it("expands only granted worker rows on the receiving owner's active branch", async () => {
     const { store, rando, say } = world();
     const { threadId } = rando;
@@ -283,6 +635,23 @@ describe("search_my_chats", () => {
     expect(await searchOwnerChats(store, [rando.threadId], "heron nest", "Edward")).toContain("replied: By the north lake.");
   });
 
+  it.each(["edit", "delete", "withdraw"])("leaves a cached tap off a question after %s", async (change) => {
+    const { store, rando, say } = world();
+    const { id, threadId } = rando;
+    const card = store.appendMessage(threadId, question("Who gets the zarnix report?", { staysOpen: true }));
+    const earlier = say(threadId, "user", "One moment.");
+    const reply = say(threadId, "user", "Dana", { answersCard: card.id });
+    store.patchMessage(threadId, card.id, { card: { ...card.card!, answered: "Dana" } });
+    const find = async () => (await myChats(store)({ botId: id, threadId }, "zarnix")).body.text;
+    expect(await find()).toContain("Dana");
+    if (change === "edit") await edit(store, id, earlier.id, "Hold that.");
+    else if (change === "delete") removeRows(store, threadId, [reply.id]);
+    else store.patchMessage(threadId, reply.id, { takenBack: true });
+    const found = await find();
+    expect(found).toContain("Who gets the zarnix report?");
+    expect(found).not.toContain("Dana");
+  });
+
   it("shows a card's recorded answer, never what was said later", async () => {
     const { store, rando, say } = world();
     store.appendMessage(rando.threadId, question("Use dark blue for the quarterly chart?", { answered: "Dark blue" }));
@@ -456,6 +825,43 @@ describe("search_my_chats from a room", () => {
     if (!asks) expect(text).toBe(`[Private: from your 1:1 with Edward. Share only what this task needs.]\nNo match for ${JSON.stringify(query)}.`);
   });
 
+  for (const stage of ["reading", "asking"]) {
+    it.each(["reply", "switch", "edit", "withdraw"])("checks a room hit when the chat changes while " + stage + ": %s", async (change) => {
+      const { store, rando, say } = world();
+      const { threadId } = rando;
+      const old = say(threadId, "user", "zarnix Dana");
+      const write = () => {
+        if (change === "reply") say(threadId, "bot", "Got it.");
+        if (change === "switch") store.branchMessage(threadId, old.id, "Mina");
+        if (change === "edit") store.patchMessage(threadId, old.id, { text: "Mina" });
+        if (change === "withdraw") store.patchMessage(threadId, old.id, { takenBack: true });
+      };
+      const ask = stage === "asking" ? vi.fn(() => "asked") : undefined;
+      if (ask) {
+        const scan = recallHitsOn(messageDatabase(), threadId, { phrase: "zarnix", terms: ["zarnix"], until: Infinity, limit: 1 });
+        vi.mocked(recallInChat).mockImplementationOnce(async () => {
+          write();
+          return scan;
+        });
+      } else {
+        const read = vi.mocked(roomTextHits).getMockImplementation()!;
+        vi.mocked(roomTextHits).mockImplementationOnce(async (...args) => {
+          const hits = await read(...args);
+          expect(hits.map((hit) => hit.messageId)).toEqual([old.id]);
+          write();
+          return hits;
+        });
+      }
+      const result = await searchOwnerChatsFromRoom(store, [threadId], "zarnix", "Edward", ask);
+      if (change === "reply") expect(result).toContain(ask ? "asked" : "Edward: zarnix Dana");
+      else expect(result).toContain('No match for "zarnix".');
+      if (ask) {
+        expect(ask).toHaveBeenCalledTimes(change === "reply" ? 1 : 0);
+        expect(result).not.toContain("Dana");
+      }
+    });
+  }
+
   it("still finds a line for the owner by one ordinary word of it", async () => {
     const { store, rando, say } = world();
     say(rando.threadId, "user", "The file is in the shared folder.");
@@ -489,6 +895,153 @@ describe("search_my_chats outside a room", () => {
 });
 
 describe("1:1 topics", () => {
+  it("restores a replayed contact for rooms and other PCs on returning to its branch", () => {
+    const { store, rando, say } = world();
+    const { threadId } = rando;
+    const covered = say(threadId, "user", "Contact jane@example.test.");
+    const saved = store.appendCompaction(threadId, {
+      v: 1, summary: "Project Mercury.", coveredThroughId: covered.id, firstKeptId: null,
+      contextWindow: 128_000, estimatedTokensBefore: 1_000, sourceMessageCount: 1,
+    });
+    const later = say(threadId, "user", "Pay bob@example.test.");
+    const read = rowCompaction(saved);
+    if (read.status !== "valid") throw new Error("expected a summary");
+    const block = typedValuesBlock(typedValueLines([covered, later]), Infinity);
+    store.patchRow(threadId, saved.id, { compaction: { ...read.value, summary: `Project Mercury.\n\n${block}` } });
+    expect(activeOwnerTopics(store, rando, "Ed")).toContain("bob@example.test");
+    store.branchMessage(threadId, later.id, "Hold payment.");
+    expect(activeOwnerTopics(store, rando, "Ed")).not.toContain("bob@example.test");
+    const cold = new Store(selection);
+    cold.setActiveLeaf(threadId, later.id);
+    expect.soft(activeOwnerTopics(cold, rando, "Ed")).toContain("bob@example.test");
+    expect(JSON.stringify(new Store(selection).row(threadId, saved.id)?.compaction)).toContain("bob@example.test");
+  });
+
+  it.each([20, 45])("restores the replayed contacts on returning through row %i of a long branch", (at) => {
+    const { store, rando, say } = world();
+    const { threadId } = rando;
+    const covered = say(threadId, "user", "Introduction.");
+    const saved = store.appendCompaction(threadId, {
+      v: 1, summary: "Project Mercury.", coveredThroughId: covered.id, firstKeptId: null,
+      contextWindow: 128_000, estimatedTokensBefore: 1_000, sourceMessageCount: 1,
+    });
+    const rows = Array.from({ length: 70 }, (_, i) => {
+      const text = Array.from({ length: 3 }, (_, j) => `Send proposal to contact${i}-${j}@example.test for final review.`).join(" ");
+      return say(threadId, "user", text);
+    });
+    const read = rowCompaction(saved);
+    if (read.status !== "valid") throw new Error("expected a summary");
+    const block = typedValuesBlock(typedValueLines(rows.slice(0, 46)), Infinity);
+    store.patchRow(threadId, saved.id, { compaction: { ...read.value, summary: `Project Mercury.\n\n${block}` } });
+    store.branchMessage(threadId, rows[at]!.id, "Hold.");
+    const cold = new Store(selection);
+    cold.setActiveLeaf(threadId, rows[at]!.id);
+    expect(activeOwnerTopics(cold, rando, "Ed")).toContain("contact45-0@example.test");
+    expect(JSON.stringify(cold.row(threadId, saved.id)?.compaction)).toContain("contact0-0@example.test");
+  });
+
+  it("keeps a stand-in the same size on switching back to a branch with values", () => {
+    const { store, rando, say } = world();
+    const { threadId } = rando;
+    const covered = say(threadId, "user", "Email jane@example.test.");
+    const summary = "Model summary unavailable; full transcript retained by Wink.\nReview the project.";
+    const saved = store.appendCompaction(threadId, {
+      v: 1, summary, coveredThroughId: covered.id, firstKeptId: null,
+      contextWindow: 2_048, estimatedTokensBefore: 1_000, sourceMessageCount: 1,
+    });
+    const source = say(threadId, "user", "Email bob@example.test.");
+    store.branchMessage(threadId, source.id, "Hold off.");
+    store.setActiveLeaf(threadId, source.id);
+    expect(new Store(selection).row(threadId, saved.id)?.compaction).toEqual(saved.compaction);
+  });
+
+  it.each(["row", "lastCompaction"])("repairs a stale saved contact on the first %s read after restart", (read) => {
+    const { store, rando, say } = world();
+    const { threadId } = rando;
+    const covered = say(threadId, "user", "Ready.");
+    const later = { ...covered, text: "Pay bob@example.test." };
+    const saved = store.appendCompaction(threadId, {
+      v: 1, summary: `Project Mercury.\n\n${typedValuesBlock(typedValueLines([later]), Infinity)}`, coveredThroughId: covered.id, firstKeptId: null,
+      contextWindow: 128_000, estimatedTokensBefore: 1_000, sourceMessageCount: 1,
+    });
+    const cold = new Store(selection);
+    const row = read === "row" ? cold.row(threadId, saved.id) : cold.lastCompaction(threadId);
+    expect(row?.id).toBe(saved.id);
+    expect(JSON.stringify(row?.compaction)).not.toContain("bob@example.test");
+  });
+
+  it("keeps a cleaned summary readable while its repair cannot be written", () => {
+    const { store, rando, say } = world();
+    const { threadId } = rando;
+    const covered = say(threadId, "user", "Ready.");
+    const stale = { ...covered, text: "Pay bob@example.test." };
+    const saved = store.appendCompaction(threadId, {
+      v: 1, summary: "Project Mercury.\n\n" + typedValuesBlock(typedValueLines([stale]), Infinity), coveredThroughId: covered.id, firstKeptId: null,
+      contextWindow: 128_000, estimatedTokensBefore: 1_000, sourceMessageCount: 1,
+    });
+    const cold = new Store(selection);
+    const db = messageDatabase();
+    db.exec("CREATE TEMP TRIGGER full BEFORE UPDATE ON messages BEGIN SELECT RAISE(ABORT, 'full'); END");
+    try {
+      for (const view of [cold.activePath(threadId), cold.messagesFor(threadId), cold.row(threadId, saved.id), cold.lastCompaction(threadId)]) {
+        expect(JSON.stringify(view)).toContain("Project Mercury.");
+        expect(JSON.stringify(view)).not.toContain("bob@example.test");
+      }
+    } finally {
+      db.exec("DROP TRIGGER full");
+    }
+    expect(JSON.stringify(cold.lastCompaction(threadId))).not.toContain("bob@example.test");
+    expect(db.prepare("SELECT json FROM messages WHERE id = ?").get(saved.id)?.json).not.toContain("bob@example.test");
+  });
+
+  it("cleans every shared summary that copied a line below it", () => {
+    const { store, rando, say } = world();
+    const { threadId } = rando;
+    const covered = say(threadId, "user", "Kickoff.");
+    const later = { id: "invoice", role: "user" as const, kind: "text" as const, at: Date.now(), text: "Email old-payee@example.test." };
+    const summary = `Ready.\n\n${typedValuesBlock(typedValueLines([later]), Infinity)}`;
+    for (let i = 0; i < 2; i++) store.appendCompaction(threadId, {
+      v: 1, summary, coveredThroughId: covered.id, firstKeptId: null,
+      contextWindow: 128_000, estimatedTokensBefore: 1_000, sourceMessageCount: 1,
+    });
+    say(threadId, "user", later.text, { id: later.id, at: later.at });
+    expect(activeOwnerTopics(store, rando, "Ed")).toContain("old-payee@example.test");
+    store.branchMessage(threadId, later.id, "Hold the invoice.");
+    for (const row of store.activePath(threadId).filter((item) => item.kind === "compaction")) {
+      expect(JSON.stringify(row.compaction)).not.toContain("old-payee@example.test");
+    }
+  });
+
+  it.each(["edit", "switch", "withdraw"])("repairs a saved list of values on the first room read after %s", (change) => {
+    const { store, rando, say } = world();
+    const { threadId } = rando;
+    const covered = say(threadId, "user", "Contact kept@example.test.");
+    const saved = store.appendCompaction(threadId, {
+      v: 1, summary: "Ready for review.", coveredThroughId: covered.id, firstKeptId: null,
+      contextWindow: 128_000, estimatedTokensBefore: 1_000, sourceMessageCount: 1,
+    });
+    const alternate = say(threadId, "user", "Do not send.");
+    const later = say(threadId, "user", "Send to obsolete@example.test.", { parentId: saved.id });
+    const read = rowCompaction(saved);
+    if (read.status !== "valid") throw new Error("expected a summary");
+    const block = typedValuesBlock(typedValueLines([covered, later]), Infinity);
+    const legacy = { ...read.value, summary: `${read.value.summary}\n\n${block}` };
+    store.patchRow(threadId, saved.id, { compaction: legacy });
+    expect(activeOwnerTopics(store, rando, "Ed")).toContain("obsolete@example.test");
+    if (change === "edit") store.branchMessage(threadId, later.id, "Hold the invoice.");
+    if (change === "switch") store.setActiveLeaf(threadId, alternate.id);
+    if (change === "withdraw") store.patchRow(threadId, later.id, { takenBack: true });
+    const exported = store.messagesFor(threadId).find((row) => row.id === saved.id);
+    expect.soft(JSON.stringify(exported?.compaction)).not.toContain("obsolete@example.test");
+    const cold = new Store(selection);
+    const topics = activeOwnerTopics(cold, rando, "Ed");
+    expect(topics).toContain("kept@example.test");
+    expect.soft(topics).not.toContain("obsolete@example.test");
+    const disk = new Store(selection).row(threadId, saved.id)!;
+    expect(JSON.stringify(disk.compaction)).toContain("kept@example.test");
+    expect(JSON.stringify(disk.compaction)).not.toContain("obsolete@example.test");
+  });
+
   it("masks topic secrets and the owner header with the search redactor", () => {
     const { store, rando, say } = world();
     const row = say(rando.threadId, "user", "network");

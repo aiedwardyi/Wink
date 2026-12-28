@@ -1,14 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { CommsCallers } from "./comms-caller.ts";
+import type { ToolCaller, ToolScope } from "./tool-access.ts";
 import type { ProviderAdapter, ProviderInstance, RuntimeEvent, SendTurnInput } from "./contracts.ts";
 import { EventBus } from "./harness/bus.ts";
 import { turnRegistry } from "./turn-registry.ts";
 
 /** `threadId` is where the turn runs. Beside another bot in a group that isn't the chat `room`, so the tools that act on the chat get a token of their own. */
-export function webhookSession(botId: string, threadId: string, room = threadId) {
+export function webhookSession(botId: string, threadId: string, room: string, scope: ToolScope) {
   const key = "webhook-" + randomUUID();
   const callers = new CommsCallers();
-  return { key, botId, threadId, room, token: callers.token(botId, key), roomToken: callers.token(botId, room === threadId ? key : key + "-room") };
+  return { key, botId, threadId, room, scope, token: callers.token(botId, key), roomToken: callers.token(botId, room === threadId ? key : key + "-room") };
 }
 
 type Session = ReturnType<typeof webhookSession> & {
@@ -19,9 +20,7 @@ type Session = ReturnType<typeof webhookSession> & {
   background: boolean;
 };
 
-export interface CommsSource {
-  botId: string;
-  threadId: string;
+export interface CommsSource extends ToolCaller {
   webhook?: true;
   backgroundKey?: string;
   readOnly?: true;
@@ -36,7 +35,7 @@ class SessionCallers extends CommsCallers {
   override resolve(header: string | string[] | undefined): CommsSource | undefined {
     const session = header && !Array.isArray(header) && this.helpers.get(header);
     if (!session) return super.resolve(header);
-    return { botId: session.botId, threadId: header === "Bearer " + session.roomToken ? session.room : placeOf(session), webhook: true, readOnly: session.readOnly, backgroundKey: session.background ? session.key : undefined };
+    return { botId: session.botId, threadId: header === "Bearer " + session.roomToken ? session.room : placeOf(session), webhook: true, readOnly: session.readOnly, backgroundKey: session.background ? session.key : undefined, scope: session.scope };
   }
 }
 

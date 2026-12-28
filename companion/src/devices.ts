@@ -15,6 +15,8 @@ import { join } from "node:path";
 
 import { DATA_DIR, ensureDataDir, writeFileAtomic } from "./state.ts";
 
+export const pairingNow = () => Math.floor(performance.timeOrigin + performance.now());
+
 /** One paired phone, as it is written to disk. */
 export interface DeviceRecord {
   id: string;
@@ -176,7 +178,7 @@ export class DeviceRegistry {
   /** The live pairing window, or null. Expiry is evaluated on read so a
    * stale window can never be redeemed by a caller that skipped a tick. */
   pairing(): PairingWindow | null {
-    if (this.window && this.window.expiresAt <= Date.now()) this.window = null;
+    if (this.window && this.window.expiresAt <= pairingNow()) this.window = null;
     return this.window;
   }
 
@@ -187,7 +189,7 @@ export class DeviceRegistry {
     this.window = {
       code: String(randomInt(0, 1_000_000)).padStart(6, "0"),
       token: `omb_pair_${randomBytes(32).toString("base64url")}`,
-      expiresAt: Date.now() + PAIRING_TTL_MS,
+      expiresAt: pairingNow() + PAIRING_TTL_MS,
       attemptsLeft: MAX_PAIRING_ATTEMPTS,
     };
     return this.window;
@@ -231,7 +233,7 @@ export class DeviceRegistry {
     // phone received the response. Retrying the same logical request through
     // another advertised address must return the same device, not burn a
     // second slot or turn a successful pairing into a misleading 401.
-    if (this.replay && this.replay.expiresAt <= Date.now()) this.clearReplay();
+    if (this.replay && this.replay.expiresAt <= pairingNow()) this.clearReplay();
     if (
       requestId &&
       this.replay &&
@@ -295,7 +297,7 @@ export class DeviceRegistry {
       };
       this.replayExpiryTimer = setTimeout(
         () => this.clearReplay(),
-        Math.max(0, window.expiresAt - Date.now()),
+        Math.max(0, window.expiresAt - pairingNow()),
       );
       // A two-minute recovery window is not a reason for a deliberately
       // stopped companion process to stay alive.

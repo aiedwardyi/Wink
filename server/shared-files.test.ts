@@ -168,7 +168,7 @@ const packed = (words: string) => {
 it("keeps an ordinary file that holds a key here, whatever its name and whichever key", async () => {
   const files = {
     "config.json": JSON.stringify({ port: 80, apiKey: KEY }, null, 2), "setup.sh": `export GITHUB_TOKEN=ghp_${RUN.slice(0, 36)}\n`, "notes.md": `# Notes\n\nsk-estimator-doc-link, then the key: ${KEY}`,
-    "settings.py": `AWS_ID = "AKIA${"QRSTUVWMNBVC3KLP"}"\n`, "plan.html": `<!doctype html><script>const key = "AIza${RUN.slice(0, 35)}"</script>`,
+    "settings.py": `AWS_ID = "AKIA${"QRSTUVWMNBVC3KLP"}"\n`, "nine.py": `AWS_ID = "AKIA${"ZYQPONMLKJIHGFE9"}"\n`, "aws.ini": `[default]\naws_access_key_id = AKIA${"QWERTYUIOPLKJH08"}\n`, "plan.html": `<!doctype html><script>const key = "AIza${RUN.slice(0, 35)}"</script>`,
     "windows.txt": Buffer.from(`\ufeffkey ${KEY}`, "utf16le"), "book.ipynb": JSON.stringify({ source: [`KEY:\n${KEY}\n`] }), "chat.log": `hf_${RUN.replace(/\d/g, "x").slice(0, 34)}`,
     "slack.yml": `token: xoxb-${"248113905512"}-${RUN.slice(0, 24)}`, "full.csv": `key\n${KEY}\n`.padEnd(1024 * 1024, "word,"),
     "big-endian.txt": Buffer.from(`\ufeffkey ${KEY}`, "utf16le").swap16(), "shot.png": Buffer.concat([PNG.subarray(0, 33), Buffer.from(`\0\0\0\x7ftEXtComment\0made with ${KEY} `), PNG.subarray(33)]), "packed.png": packed(`made with ${KEY}`),
@@ -222,7 +222,7 @@ it("shares a file whose words only look like a key", async () => {
     "model.html": '<!doctype html><div class="sk-top-container"><a class="sk-estimator-doc-link" id="sk-container-id-12">SVC</a><i class="sk-toggleable__label-arrow"></i></div>',
     "spin.css": ".sk-bounce-dot-animation,.sk-circle-fade-dot-12{animation:sk-fading-circle-delay-1200ms}", "guide.md": "Use sk-xxxxxxxxxxxxxxxxxxxxxxxx, sk-1234567890abcdef1234567890abcdef or AKIAIOSFODNN7EXAMPLE, or your own YOUR_API_KEY.",
     "terms.md": "Private-Lines: how many lines of the secret part follow.\nPuTTY-User-Key-File-3: the first line of the file, with its version.\n",
-    "app.js": "const key = process.env.API_KEY; const ak_primary_button_2026 = 1", "setup.sh": 'export OPENAI_API_KEY="sk-your-openai-api-key-here"\n', "rows.json": '{"id":"sk-0f8fad5b-d9cb-469f-a165-70867728950e","card":"sk-card-3f9a8b7c-2026-12-24"}',
+    "app.js": "const key = process.env.API_KEY; const ak_primary_button_2026 = 1", "setup.sh": 'export OPENAI_API_KEY="sk-your-openai-api-key-here"\n', "aws.md": `aws_access_key_id = AKIA${"REPLACEWITHYOURS"}\n`, "rows.json": '{"id":"sk-0f8fad5b-d9cb-469f-a165-70867728950e","card":"sk-card-3f9a8b7c-2026-12-24"}',
     "jwt.md": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U", "logo.svg": `<svg><image href="${data("image/png", PNG)}"/></svg>`,
   };
   expect(await names(...Object.entries(files).map(([name, body]) => put(name, body)))).toEqual(Object.keys(files));

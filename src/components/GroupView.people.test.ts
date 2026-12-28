@@ -99,13 +99,22 @@ describe("people in a shared group's chat", () => {
   it("puts each first join where it happened, in the divider style", async () => {
     const host = await show([mine, theirs], [{ personId: "p1", name: "Seo-yeon Park", at: day + 30_000 }, { personId: "p2", name: "Mina", at: day + 120_000 }]);
     const lines = [...host.querySelectorAll<HTMLElement>("[data-room-join]")];
-    expect(lines.map((line) => line.textContent)).toEqual([
-      "Seo-yeon Park joined. Everyone here can see the whole chat.",
-      "Mina joined. Everyone here can see the whole chat.",
-    ]);
-    expect(lines[0]!.className).toBe("py-2 text-center text-[12px] text-ink-secondary");
+    expect(lines.map((line) => line.querySelector("[data-join-text]")?.textContent)).toEqual(["Seo-yeon Park joined", "Mina joined"]);
+    expect(lines[0]!.querySelector("strong")?.textContent).toBe("Seo-yeon Park");
+    expect(lines[0]!.querySelector("[aria-hidden]")?.textContent).toBe("SP");
     expect(lines[0]!.closest("[data-mid]")?.getAttribute("data-mid")).toBe("u2");
     expect(lines[1]!.closest("[data-mid]")).toBeNull();
+  });
+
+  it("keeps the pill between the same two messages when their times tie", async () => {
+    const host = await show([mine, { ...theirs, at: day }], ["Mina", "Kim", "Lee", "Park"].map((name) => ({ personId: name, name, at: day, afterId: "e1" })));
+    expect(host.querySelectorAll("[data-room-join]")).toHaveLength(1);
+    expect(host.querySelector('[data-mid="u2"] [data-join-text]')?.textContent).toBe("Mina, Kim and 2 others joined");
+  });
+
+  it("keeps last night's join above the next day's heading", async () => {
+    const host = await show([mine, { ...theirs, at: day + 86_400_000 }], [{ personId: "p1", name: "Mina", at: day + 1, afterId: "e1" }]);
+    expect([...host.querySelectorAll("[data-day-separator], [data-room-join]")].map((row) => row.hasAttribute("data-room-join"))).toEqual([false, true, false]);
   });
 
   it("translates a teammate's line for the host, never the host's own, and links web addresses", async () => {
@@ -125,7 +134,7 @@ describe("people in a shared group's chat", () => {
   it("says the join line in Korean", async () => {
     localStorage.setItem("omb-locale", "ko");
     const host = await show([mine], [{ personId: "p1", name: "서연", at: day + 1 }]);
-    expect(host.querySelector("[data-room-join]")?.textContent).toBe("서연 님이 참여했어요. 여기 있는 모두가 채팅 전체를 볼 수 있어요.");
+    expect(host.querySelector("[data-join-text]")?.textContent).toBe("서연 님이 참여했어요");
   });
 
   it.each([undefined, "p1"])("translates a bot line with owner %s and keeps its Markdown", async (owner) => {

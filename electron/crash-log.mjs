@@ -1,5 +1,7 @@
+import { redactSecretsInLine } from "./diagnostics.mjs";
+
 export function crashLogLine(kind, detail) {
-  return `crash ${kind}: ${detail}`;
+  return `crash ${kind}: ${redactSecretsInLine(detail)}`;
 }
 
 export function formatCrashError(error) {
@@ -13,7 +15,7 @@ function describeRenderGone(webContents, details) {
   const reason = details?.reason ?? "unknown";
   const exitCode = details?.exitCode ?? "";
   let url = "";
-  try { url = webContents?.getURL?.() ?? ""; } catch {}
+  try { url = webContents?.getURL?.()?.split(/[?#]/, 1)[0] ?? ""; } catch {}
   return `reason=${reason} exitCode=${exitCode}${url ? ` url=${url}` : ""}`;
 }
 

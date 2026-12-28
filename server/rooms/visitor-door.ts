@@ -4,27 +4,36 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 import {
   isVisitor, VISITOR_DOOR, VISITOR_FILES_MAX, VISITOR_LINK_RE, VISITOR_MARK, VISITOR_PAGE_LINES, VISITOR_TEXT_MAX, visitorName,
-  VISITOR_PICTURES, type VisitorAuthor, type VisitorEnd, type VisitorError, type VisitorFrame, type VisitorLine, type VisitorsHere, type VisitorState,
+  VISITOR_PICTURES, VISITOR_SHORT_RE, type VisitorAuthor, type VisitorEnd, type VisitorError, type VisitorFile, type VisitorFrame, type VisitorLine, type VisitorLineMarks, type VisitorsHere, type VisitorState,
 } from "../../shared/visitors.ts";
+import { EXTENDED_REACTIONS } from "../../shared/reactions.ts";
+import { HOST_LABELS } from "../../shared/room-routing.ts";
 import { RateLimiter, rateKey } from "../phone-auth.ts";
 import { sha256 } from "../phone-devices.ts";
 import { keepRelayPlace } from "../phone-relay/via.ts";
 import type { Store } from "../store.ts";
 import type { HostedGroup } from "./asks.ts";
-import { committedAs, openLine, recentRoomEntries, roomEntriesAfter, roomEntry, RoomError, roomPeople, type RoomAuthor, type RoomEntry } from "./db.ts";
+import { committedAs, openLine, recentRoomEntries, roomEntriesAfter, roomEntriesById, roomEntry, RoomError, roomPeople, type RoomAuthor, type RoomEntry } from "./db.ts";
 import { bearerOf, readJson, record } from "./door-body.ts";
-import { endLive, HEARTBEAT_MS, onRoomLine, writeLive, type DoorState, type LineLinks } from "./door-streams.ts";
+import { endLive, HEARTBEAT_MS, onRoomLine, writeLive, type DoorState, type LineLinks, type LineReactions } from "./door-streams.ts";
 import { fileIdsOf, reply, sameFiles } from "./file-routes.ts";
 import { ownRoomFiles, serveRoomFile } from "./files.ts";
-import { writeRoomEntry } from "./mirror.ts";
-import { checkedRoomName, plainName } from "./names.ts";
+import { LinkTries } from "./link-tries.ts";
+import { restoreVisitorPost, writeRoomEntry } from "./mirror.ts";
+import { checkedRoomName, guestNameTaken, plainName } from "./names.ts";
 import { portraitBytes, portraitVersion } from "./portrait.ts";
 import { markPersonLine } from "./send.ts";
+import { copyTurn, forgetCopies, previewsFor, projectPage } from "./visitor-copies.ts";
 import { addressed, carriedFile, fileAddress, mayOpen, takeVisitorFile, visitorFile } from "./visitor-files.ts";
+import { guestReactions, roomVisitorMarks, setVisitorMark, visitorMarks } from "./visitor-marks.ts";
+import { hasMedia, visitorMedia, visitorThumb, type VisitorBridge } from "./visitor-media.ts";
 import { shownPictures } from "./visitor-pictures.ts";
+import { pageAddress, pageGuest, serveVisitorPage } from "./visitor-pages.ts";
+import { visitorPlans } from "./visitor-plans.ts";
+import { hideFolders } from "./visitor-paths.ts";
 import { visitorText } from "./visitor-text.ts";
 import {
-  addVisitor, endVisitorLink, makeVisitorLink, mayRead, rekeyVisitor, removeVisitor, roomVisitors, visitorByJoin, visitorByKey, visitorLeft, visitorLinkRoom, visitorRooms, visitorSeen, visitorsSince, type Visitor,
+  addVisitor, endVisitorLink, makeVisitorLink, mayRead, namedLinkRoom, rekeyVisitor, removeVisitor, roomVisitors, visitorByJoin, visitorByKey, visitorDeletions, visitorJoins, visitorLeft, visitorLinkRoom, visitorRooms, visitorSeen, visitorsSince, type EndedLinks, type Visitor,
 } from "./visitors.ts";
 
 const MINUTE = 60_000;
@@ -50,17 +59,24 @@ const REQUEST_ID = /^[A-Za-z0-9_-]{16,80}$/;
 const UNSEEN = /^[\s\p{Cc}\p{Default_Ignorable_Code_Point}\u2800]*$/u;
 
 export interface VisitorDoorDeps {
+  bridge?: VisitorBridge;
   store: Pick<Store, "appendMessage" | "messagesFor" | "bot">;
   group(roomId: string): HostedGroup | null;
   /** The names of the host and every bot. */
   taken(group: HostedGroup): string[];
   faces(group: HostedGroup): Pick<DoorState, "roomName" | "host" | "hostPhoto" | "people" | "bots" | "teamBots">;
   working(group: HostedGroup): string[];
+  /** The team's own marks, by line. */
+  marks(group: HostedGroup): Map<string, LineReactions["marks"]>;
+  /** A guest's marks on a line changed: the team's windows show it. */
+  marked(group: HostedGroup, line: string): void;
   portrait(group: HostedGroup, id: string): string | null | undefined;
   /** A guest's page is open: the group's changes go to this door too. */
   opened(group: HostedGroup): void;
   /** Who is in or here is not what it was. */
   changed(group: HostedGroup): void;
+  /** A link ended, so the relay must not lead to it. */
+  linkEnded?(): void;
 }
 
 interface Seat {
@@ -74,6 +90,7 @@ interface Open {
   address: string;
   res: ServerResponse;
   state?: string;
+  marks?: boolean;
 }
 
 const open = new Set<Open>();
@@ -84,12 +101,15 @@ let door: {
   deps: VisitorDoorDeps;
   knocks: RateLimiter;
   links: RateLimiter;
+  tries: LinkTries;
   strangers: RateLimiter;
   connects: RateLimiter;
   reads: RateLimiter;
   pages: RateLimiter;
   addressPages: RateLimiter;
-  allPages: RateLimiter;
+  roomPages: RateLimiter;
+  reacts: RateLimiter;
+  roomReacts: RateLimiter;
   sends: RateLimiter;
   addressSends: RateLimiter;
   roomSends: RateLimiter;
@@ -98,25 +118,29 @@ let door: {
 } | null = null;
 
 export function configureVisitorDoor(deps: VisitorDoorDeps | null): void {
+  forgetCopies();
   door = null;
   onRoomLine(null);
   if (!deps) return;
-  const perMinute = (count: number, keys?: number) => new RateLimiter(count, MINUTE, () => Date.now(), keys);
+  const perMinute = (count: number) => new RateLimiter(count, MINUTE);
   door = {
     deps,
     knocks: perMinute(60),
     links: perMinute(600),
+    tries: new LinkTries(),
     strangers: perMinute(120),
     connects: perMinute(30),
     reads: perMinute(600),
     pages: perMinute(120),
     addressPages: perMinute(600),
-    allPages: perMinute(1_200, 1),
+    roomPages: perMinute(1_200),
+    reacts: perMinute(60),
+    roomReacts: perMinute(240),
     sends: perMinute(20),
     addressSends: perMinute(120),
     roomSends: perMinute(240),
-    uploads: new RateLimiter(30, 10 * MINUTE, () => Date.now()),
-    addressUploads: new RateLimiter(200, 10 * MINUTE, () => Date.now()),
+    uploads: new RateLimiter(30, 10 * MINUTE),
+    addressUploads: new RateLimiter(200, 10 * MINUTE),
   };
   onRoomLine({ line: lineWritten, links: picturesLanded, deleted: filesDeleted });
 }
@@ -125,7 +149,7 @@ const frameText = (frame: VisitorFrame) => `data: ${JSON.stringify(frame)}\n\n`;
 const refuse = (res: ServerResponse, status: number, error: VisitorError, unread?: IncomingMessage) => reply(res, status, { error }, unread && !unread.readableEnded ? unread : undefined);
 
 const authorOf = (author: RoomAuthor): VisitorAuthor =>
-  isVisitor(author) ? { kind: "visitor", id: author.id, name: visitorName(author) } : { kind: author.kind, id: author.id, name: author.name };
+  isVisitor(author) ? { kind: "visitor", id: author.id, name: visitorName(author) } : { kind: author.kind, id: author.id, name: hideFolders(author.name) };
 
 /** Masked words by line: the log never changes, and every page opens the same lines. */
 const read = new Map<string, string>();
@@ -146,15 +170,17 @@ function lineOf(roomId: string, id: string): RoomEntry | null {
 
 const quoted = (roomId: string, entry: RoomEntry) => (entry.replyToId ? lineOf(roomId, entry.replyToId) : null);
 
+const filesFor = (roomId: string, entry: RoomEntry) => [...(entry.files ?? []), ...shownPictures(roomId, entry)].map(visitorFile);
+
 function lineFor(visitor: Visitor, entry: RoomEntry, quote = quoted(visitor.roomId, entry)): VisitorLine {
-  const files = [...(entry.files ?? []), ...shownPictures(visitor.roomId, entry)];
+  const files = filesFor(visitor.roomId, entry);
   return {
     seq: entry.seq,
     id: entry.id,
     at: entry.at,
     author: authorOf(entry.author),
     text: wordsFor(visitor, entry),
-    ...(files.length ? { files: files.map(visitorFile) } : {}),
+    ...(files.length ? { files } : {}),
     ...(quote && mayRead(visitor, quote) ? { quote: { id: quote.id, name: authorOf(quote.author).name, text: [...wordsFor(visitor, quote)].slice(0, QUOTE_CHARS).join("") } } : {}),
   };
 }
@@ -178,21 +204,39 @@ function linesBefore(visitor: Visitor, before?: number): { lines: VisitorLine[];
   }
 }
 
+/** The marks on the lines from `from` up to `before` that this guest may read. */
+function marksBetween(visitor: Visitor, group: HostedGroup, from: number, before = Infinity): VisitorLineMarks[] {
+  const team = door!.deps.marks(group);
+  const guests = roomVisitorMarks(visitor.roomId);
+  const ids = [...new Set([...team.keys(), ...guests.keys()])];
+  if (!ids.length) return [];
+  const faces = door!.deps.faces(group);
+  return [...roomEntriesById(visitor.roomId, ids).values()]
+    .filter((entry) => entry.seq >= from && entry.seq < before && mayRead(visitor, entry))
+    .map(({ id }) => ({ id, marks: guestReactions(team.get(id), guests.get(id), faces) }));
+}
+
 /** What an opening stream brings: the lines missed since `after`, or the newest ones for a page that holds none or is too far behind. */
-function opening(visitor: Visitor, after?: number): Pick<Extract<VisitorFrame, { kind: "open" }>, "lines" | "more" | "reset"> {
+function opening(visitor: Visitor, after?: number): Pick<Extract<VisitorFrame, { kind: "open" }>, "lines" | "more" | "reset" | "pictures"> {
   const head = recentRoomEntries(visitor.roomId, 1)[0]?.seq ?? 0;
   if (after !== undefined && after <= head && head - after <= CATCH_UP) {
-    // A picture lands after its line, maybe while the page was away.
-    const shown = recentRoomEntries(visitor.roomId, VISITOR_PAGE_LINES, after + 1).filter((entry) => shownPictures(visitor.roomId, entry).length);
-    const lines = [...shown, ...roomEntriesAfter(visitor.roomId, after, CATCH_UP)].filter((entry) => mayRead(visitor, entry)).map((entry) => lineFor(visitor, openLine(entry)));
-    if (Buffer.byteLength(JSON.stringify(lines)) <= LINES_BYTES) return { lines, more: after >= visitor.since, reset: false };
+    const lines = roomEntriesAfter(visitor.roomId, after, CATCH_UP).filter((entry) => mayRead(visitor, entry)).map((entry) => lineFor(visitor, openLine(entry)));
+    // Only the files on a bot's line can change while the page is away.
+    const pictures: Record<number, VisitorFile[]> = {};
+    for (const entry of recentRoomEntries(visitor.roomId, VISITOR_PAGE_LINES, after + 1)) {
+      if (entry.author.kind !== "bot" || !mayRead(visitor, entry)) continue;
+      const files = filesFor(visitor.roomId, entry);
+      if (files.length) pictures[entry.seq] = files;
+    }
+    if (Buffer.byteLength(JSON.stringify({ lines, pictures })) <= LINES_BYTES) return { lines, pictures, more: after >= visitor.since, reset: false };
   }
   return { ...linesBefore(visitor), reset: true };
 }
 
-function stateOf(group: HostedGroup): Omit<VisitorState, "me"> {
+function stateOf(group: HostedGroup): Omit<VisitorState, "me" | "plans"> {
   const { deps } = door!;
-  const { roomName, host, hostPhoto, people, bots, teamBots } = deps.faces(group);
+  const { roomName, host: hostName, hostPhoto, people, bots, teamBots } = deps.faces(group);
+  const host = hideFolders(hostName);
   const shown = [
     ...bots.map(({ id, name, color, mascotStyle, photo }) => ({ id, name, color, mascotStyle, photo })),
     ...teamBots.map(({ id, name, color, mascotStyle, portrait }) => ({ id, name, color, mascotStyle, photo: portrait && portraitVersion(portrait) })),
@@ -200,26 +244,40 @@ function stateOf(group: HostedGroup): Omit<VisitorState, "me"> {
   const busy = deps.working(group);
   working.set(group.hosted.roomId, busy.join());
   return {
-    group: roomName,
+    group: hideFolders(roomName),
     host,
-    people: [{ id: "host", name: host, photo: hostPhoto }, ...people.map(({ id, name, photo }) => ({ id, name, photo })), ...roomVisitors(group.hosted.roomId).map(({ id, name }) => ({ id, name }))],
-    bots: shown,
+    people: [{ id: "host", name: host, photo: hostPhoto }, ...people.map(({ id, name, photo }) => ({ id, name: hideFolders(name), photo })), ...roomVisitors(group.hosted.roomId).map(meOf)],
+    bots: shown.map((bot) => ({ ...bot, name: hideFolders(bot.name) })),
     working: shown.flatMap(({ id }) => (busy.includes(id) ? [id] : [])),
   };
 }
 
 const meOf = ({ id, name }: Visitor) => ({ id, name });
 
-/** Names, faces or the working bots changed; a page that knows it already hears nothing. */
+/** The group as each guest may see it. */
+function statesOf(group: HostedGroup): (visitor: Visitor) => VisitorState {
+  const state = stateOf(group);
+  const plansFor = visitorPlans(group.threadId, state.bots.map(({ id }) => id));
+  const media = new Map<number, boolean>();
+  return (visitor) => {
+    if (!media.has(visitor.since)) media.set(visitor.since, hasMedia(visitor));
+    const previews = previewsFor(visitor);
+    const joins = visitorJoins(visitor).map((join) => ({ ...join, name: hideFolders(join.name) }));
+    return { ...state, ...plansFor(visitor), ...(media.get(visitor.since) && { media: true }), ...(previews.length && { previews }), me: meOf(visitor), ...(joins.length ? { joins } : {}) };
+  };
+}
+
+/** Names, faces, plans or the working bots changed; a page that knows it already hears nothing. */
 export function tellVisitors(group: HostedGroup): void {
   const streams = door ? roomStreams(group.hosted.roomId) : [];
   if (!streams.length) return;
-  const state = stateOf(group);
-  const text = JSON.stringify(state);
+  const stateFor = statesOf(group);
   for (const stream of streams) {
+    const state = stateFor(stream.visitor);
+    const text = JSON.stringify(state);
     if (stream.state === text) continue;
     stream.state = text;
-    writeLive(stream.res, frameText({ kind: "state", state: { ...state, me: meOf(stream.visitor) } }));
+    writeLive(stream.res, frameText({ kind: "state", state }));
   }
 }
 
@@ -234,6 +292,26 @@ function lineWritten(roomId: string, entry: RoomEntry): void {
   const line = openLine(entry);
   const quote = quoted(roomId, line);
   for (const { visitor, res } of streams) if (mayRead(visitor, line)) writeLive(res, frameText({ kind: "line", line: lineFor(visitor, line, quote) }));
+  if (line.files?.length) mediaChanged(roomId);
+}
+
+export function visitorTurn(roomId: string, botId: string, cwd: string, lines: string[], changed: boolean, draw = projectPage(door?.deps.bridge)) {
+  return copyTurn(roomId, botId, cwd, lines, changed, draw, () => mediaChanged(roomId));
+}
+
+function mediaChanged(roomId: string) {
+  const group = door?.deps.group(roomId);
+  if (group) tellVisitors(group);
+}
+
+/** A line's marks changed. */
+export function tellVisitorMarks(group: HostedGroup, id: string, team: LineReactions["marks"] | undefined): void {
+  const { roomId } = group.hosted;
+  const streams = door ? roomStreams(roomId).filter((each) => each.marks) : [];
+  const entry = streams.length ? roomEntry(roomId, id) : null;
+  if (!entry) return;
+  const text = frameText({ kind: "marks", lines: [{ id, marks: guestReactions(team, visitorMarks([id]).get(id), door!.deps.faces(group)) }] });
+  for (const { visitor, res } of streams) if (mayRead(visitor, entry)) writeLive(res, text);
 }
 
 function picturesLanded(roomId: string, lines: LineLinks[]): void {
@@ -242,6 +320,7 @@ function picturesLanded(roomId: string, lines: LineLinks[]): void {
     const entry = roomEntry(roomId, id);
     if (entry) lineWritten(roomId, entry);
   }
+  mediaChanged(roomId);
 }
 
 function filesDeleted(roomId: string, ids: string[]): void {
@@ -249,6 +328,7 @@ function filesDeleted(roomId: string, ids: string[]): void {
     const files = ids.filter((id) => carriedFile(visitor, id));
     if (files.length) writeLive(res, frameText({ kind: "deleted", files }));
   }
+  mediaChanged(roomId);
 }
 
 export const anyVisitorStreams = () => open.size > 0;
@@ -278,20 +358,29 @@ const changed = (roomId: string) => {
 export const visitorsOn = (roomId: string): Set<string> => new Set(roomStreams(roomId).map(({ visitor }) => visitor.id));
 
 /** The group's link; one that takes guests stays the one it is. */
-export function openVisitorLink(roomId: string): void {
-  makeVisitorLink(roomId);
+export function openVisitorLink(roomId: string, personId?: string): void {
+  makeVisitorLink(roomId, personId);
   changed(roomId);
 }
 
 /** End: the link and everyone who came in by it. */
 export function endVisitors(roomId: string): void {
   endVisitorLink(roomId);
+  forgetCopies(roomId);
   cut((visitor) => visitor.roomId === roomId, "link");
   changed(roomId);
+  door?.deps.linkEnded?.();
+}
+
+export function cutVisitors(roomId: string, { ids, link, named }: EndedLinks): void {
+  if (link) forgetCopies(roomId);
+  if (ids.length) cut((visitor) => ids.includes(visitor.id), "link");
+  if (named) door?.deps.linkEnded?.();
 }
 
 export function putVisitorOut(roomId: string, id: string): boolean {
   if (!removeVisitor(roomId, id)) return false;
+  forgetCopies(roomId);
   cut((visitor) => visitor.id === id, "removed");
   changed(roomId);
   return true;
@@ -308,56 +397,91 @@ const seatOf = (req: IncomingMessage): Seat | null => {
   return visitor && group ? { visitor, group } : null;
 };
 
-const linkOf = (id: unknown, secret: unknown) => (VISITOR_LINK_RE.test(`${id}.${secret}`) ? visitorLinkRoom(String(id), String(secret)) : null);
+/** "busy" for an address with too many wrong codes of this link behind it. */
+function linkOf({ id, secret, link }: Record<string, unknown>, address: string): { roomId: string; open: boolean } | "busy" | null {
+  if (link === undefined) return VISITOR_LINK_RE.test(`${id}.${secret}`) ? visitorLinkRoom(String(id), String(secret)) : null;
+  const [, name, code] = VISITOR_SHORT_RE.exec(String(link)) ?? [];
+  if (!name || !code) return null;
+  if (!door!.tries.may(name, address)) return "busy";
+  const found = namedLinkRoom(name, code);
+  if (!found.known && found.live) door!.tries.wrong(name, address);
+  return found.link;
+}
+const atAddress = (roomId: string, address: string) => `${roomId}\n${address}`;
 /** All wrong links share one budget: a flood of them takes nothing from a group's own guests. */
-const linkMay = (roomId = "wrong") => door!.links.take(roomId);
+const linkMay = (address: string, roomId = "wrong") => door!.knocks.take(atAddress(roomId, address)) && door!.links.take(roomId);
 
-async function look(req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function look(req: IncomingMessage, res: ServerResponse, address: string): Promise<void> {
   const body = await readJson(req, JOIN_BYTES);
-  const { id, secret } = (body.ok && record(body.value)) || {};
-  const link = linkOf(id, secret);
+  const link = linkOf((body.ok && record(body.value)) || {}, address);
+  if (link === "busy") return refuse(res, 429, "busy", req);
   const group = link?.open ? door!.deps.group(link.roomId) : null;
-  if (!linkMay(group?.hosted.roomId)) return refuse(res, 429, "busy", req);
+  if (!linkMay(address, group?.hosted.roomId)) return refuse(res, 429, "busy", req);
   if (!group) return refuse(res, 410, "link-ended", req);
-  reply(res, 200, { group: group.name, host: door!.deps.faces(group).host });
+  reply(res, 200, { group: hideFolders(group.name), host: hideFolders(door!.deps.faces(group).host) });
 }
 
-async function join(req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function join(req: IncomingMessage, res: ServerResponse, address: string): Promise<void> {
   const body = await readJson(req, JOIN_BYTES);
-  const { id, secret, name, joinId } = (body.ok && record(body.value)) || {};
+  const fields = (body.ok && record(body.value)) || {};
+  const { name, joinId } = fields;
   if (typeof name !== "string" || (joinId !== undefined && !(typeof joinId === "string" && REQUEST_ID.test(joinId)))) return refuse(res, 400, "bad request", req);
-  const link = linkOf(id, secret);
+  const link = linkOf(fields, address);
+  if (link === "busy") return refuse(res, 429, "busy", req);
   const group = link && door!.deps.group(link.roomId);
   const held = group && joinId !== undefined ? visitorByJoin(link.roomId, joinId) : null;
   const opens = group && (link.open || held);
-  if (!linkMay(opens ? link.roomId : undefined)) return refuse(res, 429, "busy");
+  if (!linkMay(address, opens ? link.roomId : undefined)) return refuse(res, 429, "busy");
   if (!opens) return refuse(res, 410, "link-ended");
   const { roomId } = link;
   const plain = plainName(name);
   if (!plain || !checkedRoomName(plain, []).ok) return refuse(res, 400, "bad-name");
   const guests = roomVisitors(roomId).filter((visitor) => visitor.id !== held?.id);
-  const checked = checkedRoomName(plain, [...door!.deps.taken(group), ...roomPeople(roomId).map((person) => person.name), ...guests.map((visitor) => visitor.name)]);
-  if (!checked.ok) return refuse(res, 409, "name-taken");
+  const team = [...HOST_LABELS, ...door!.deps.taken(group), ...roomPeople(roomId).map((person) => person.name)];
+  const checked = checkedRoomName(plain, guests.map((visitor) => visitor.name));
+  if (!checked.ok || guestNameTaken(plain, team)) return refuse(res, 409, "name-taken");
   if (guests.length >= ROOM_GUESTS) return refuse(res, 429, "busy");
   const { visitor, key } = held ? rekeyVisitor(held.id, checked.name) : addVisitor(roomId, checked.name, joinId);
   if (held) cut((each) => each.id === held.id, "left");
   changed(roomId);
-  reply(res, 200, { group: group.name, host: door!.deps.faces(group).host, key, me: meOf(visitor) });
+  reply(res, 200, { group: hideFolders(group.name), host: hideFolders(door!.deps.faces(group).host), key, me: meOf(visitor) });
+}
+
+/** At the relay ceiling, give a smaller group the oldest connection of the largest. */
+function makeSpace(streams: Open[], roomId: string): boolean {
+  const counts = new Map<string, number>();
+  for (const { visitor } of streams) counts.set(visitor.roomId, (counts.get(visitor.roomId) ?? 0) + 1);
+  const most = Math.max(...counts.values());
+  if ((counts.get(roomId) ?? 0) >= most) return false;
+  streams.find((each) => counts.get(each.visitor.roomId) === most)!.res.destroy();
+  return true;
 }
 
 function stream(res: ServerResponse, url: URL, { visitor, group }: Seat, address: string): void {
   const after = url.searchParams.get("after");
-  if (after !== null && !/^\d{1,15}$/.test(after)) return refuse(res, 400, "bad request");
-  const streams = [...open].filter((each) => each.state !== undefined);
-  if (!door!.connects.take(visitor.id) || streams.length >= ALL_STREAMS || streams.filter((each) => each.address === address).length >= ADDRESS_STREAMS) return refuse(res, 429, "busy");
+  const marks = url.searchParams.get("marks");
+  if ([after, marks].some((seq) => seq !== null && !/^\d{1,15}$/.test(seq))) return refuse(res, 400, "bad request");
+  if (!door!.connects.take(visitor.id)) return refuse(res, 429, "busy");
+  const streams = [...open].filter((each) => each.state !== undefined && !each.res.destroyed);
   const own = streams.filter((each) => each.visitor.id === visitor.id);
-  for (const { res: old } of own.slice(0, Math.max(0, own.length + 1 - OWN_STREAMS))) old.destroy();
+  const same = streams.filter((each) => each.address === address);
+  const old = own.length >= OWN_STREAMS ? own[0] : undefined;
+  const full = same.length >= ADDRESS_STREAMS && old?.address !== address ? same : !old && streams.length >= ALL_STREAMS ? streams : null;
+  if (full && !makeSpace(full, visitor.roomId)) return refuse(res, 429, "busy");
+  old?.res.destroy();
   door!.deps.opened(group);
-  const state = stateOf(group);
+  const state = statesOf(group)(visitor);
   keepRelayPlace(res);
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-  writeLive(res, frameText({ kind: "open", state: { ...state, me: meOf(visitor) }, ...opening(visitor, after === null ? undefined : Number(after)) }));
-  const live: Open = { visitor, address, res, state: JSON.stringify(state) };
+  const page = opening(visitor, after === null ? undefined : Number(after));
+  writeLive(res, frameText({ kind: "open", state, ...page }));
+  // Also when there are none: one can have been taken back while the page was away.
+  if (marks !== null) writeLive(res, frameText({ kind: "marks", reset: true, lines: marksBetween(visitor, group, page.reset ? page.lines[0]?.seq ?? Infinity : Number(marks)) }));
+  if (after !== null) {
+    const files = visitorDeletions(visitor, Number(after));
+    if (files.length) writeLive(res, frameText({ kind: "deleted", files }));
+  }
+  const live: Open = { visitor, address, res, state: JSON.stringify(state), marks: marks !== null };
   open.add(live);
   const heartbeat = setInterval(() => writeLive(res, ": ping\n\n"), HEARTBEAT_MS);
   res.once("close", () => {
@@ -385,11 +509,12 @@ async function send(req: IncomingMessage, res: ServerResponse, address: string):
   const earlier = lineOf(roomId, id);
   if (earlier) {
     if (!committedAs(earlier.text, text) || earlier.replyToId !== replyToId || !sameFiles((earlier.files ?? []).map((file) => file.id), ids)) return refuse(res, 400, "bad request");
+    if (restoreVisitorPost(store, roomId, group.threadId, earlier)) markPersonLine(group, earlier);
     return reply(res, 200, { line: lineFor(visitor, earlier) });
   }
   const quote = replyToId === undefined ? null : lineOf(roomId, replyToId);
   if (replyToId !== undefined && !(quote && mayRead(visitor, quote))) return refuse(res, 404, "not found");
-  if (!door!.sends.take(visitor.id) || !door!.addressSends.take(address) || !door!.roomSends.take(roomId)) return refuse(res, 429, "busy");
+  if (!door!.sends.take(visitor.id) || !door!.addressSends.take(atAddress(roomId, address)) || !door!.roomSends.take(roomId)) return refuse(res, 429, "busy");
   const files = ids.length ? ownRoomFiles(roomId, visitor.id, ids) : [];
   const line = openLine(writeRoomEntry(store, group, {
     id,
@@ -399,9 +524,26 @@ async function send(req: IncomingMessage, res: ServerResponse, address: string):
     ...(quote ? { replyToId: quote.id } : {}),
     ...(files.length ? { files } : {}),
   }).entry);
-  markPersonLine(group, line, visitor.name);
+  markPersonLine(group, line);
   visitorSeen(visitor);
   reply(res, 200, { line: lineFor(visitor, line, quote) });
+}
+
+async function react(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const body = await readJson(req, JOIN_BYTES);
+  const seat = seatOf(req);
+  if (!seat) return refuse(res, 401, "ended", req);
+  const { visitor, group } = seat;
+  const { lineId, emoji, on } = (body.ok && record(body.value)) || {};
+  if (typeof lineId !== "string" || typeof on !== "boolean" || !(EXTENDED_REACTIONS as readonly unknown[]).includes(emoji)) return refuse(res, 400, "bad request", req);
+  if (!door!.reacts.take(visitor.id) || !door!.roomReacts.take(visitor.roomId)) return refuse(res, 429, "busy");
+  const entry = roomEntry(visitor.roomId, lineId);
+  if (!entry || !mayRead(visitor, entry)) return refuse(res, 404, "not found");
+  if (setVisitorMark(visitor, lineId, emoji as string, on)) {
+    door!.deps.marked(group, lineId);
+    tellVisitorMarks(group, lineId, door!.deps.marks(group).get(lineId));
+  }
+  reply(res, 200, { ok: true });
 }
 
 /** Only a face the state names now, in the version it names. */
@@ -414,7 +556,8 @@ function photo(res: ServerResponse, { group }: Seat, id: string, version: string
 }
 
 async function upload(req: IncomingMessage, res: ServerResponse, url: URL, { visitor }: Seat, address: string): Promise<void> {
-  if (!door!.uploads.take(visitor.id) || !door!.addressUploads.take(address)) return refuse(res, 429, "busy", req);
+  if (!door!.uploads.take(visitor.id) || !door!.addressUploads.take(atAddress(visitor.roomId, address))) return refuse(res, 429, "busy", req);
+  stoppable({ visitor, address, res });
   try {
     const file = await takeVisitorFile(req, visitor, url.searchParams.get("name") ?? "", () => seatOf(req)?.visitor.id === visitor.id);
     return file ? reply(res, 200, { file }) : refuse(res, 429, "busy", req);
@@ -430,50 +573,89 @@ async function upload(req: IncomingMessage, res: ServerResponse, url: URL, { vis
 }
 
 /** Among the open answers while it runs, so End and Remove stop it halfway. */
+function stoppable(running: Open): void {
+  open.add(running);
+  running.res.once("close", () => open.delete(running));
+}
+
 async function download(req: IncomingMessage, res: ServerResponse, visitor: Visitor, address: string, id: string, picture: boolean): Promise<void> {
   if ([...open].filter((each) => each.state === undefined && each.visitor.id === visitor.id).length >= OWN_FILES) return refuse(res, 429, "busy");
-  const running: Open = { visitor, address, res };
-  open.add(running);
-  res.once("close", () => open.delete(running));
+  stoppable({ visitor, address, res });
   if (!(await serveRoomFile(req, res, visitor.roomId, id, picture, false))) refuse(res, 404, "not found");
 }
 
-const ROUTES = new Set(["GET stream", "GET lines", "POST send", "POST leave", "GET photo/id/version", "POST files", "GET files/id", "POST files/id/open"]);
+const ROUTES = new Set(["GET stream", "GET lines", "GET media", "GET thumb/id", "POST send", "POST react", "POST leave", "GET photo/id/version", "POST files", "GET files/id", "POST files/id/open", "POST files/id/play", "POST files/id/page"]);
 
 async function route(req: IncomingMessage, res: ServerResponse, url: URL, address: string): Promise<void> {
   const [action = "", id = "", last = "", ...more] = url.pathname.slice(VISITOR_DOOR.length).split("/");
   const call = more.length ? "" : `${req.method} ${action}${id && "/id"}${last && (action === "photo" ? "/version" : `/${last}`)}`;
   if (call === "POST look" || call === "POST join") {
-    if (!door!.knocks.take(address)) return refuse(res, 429, "busy", req);
-    return call === "POST look" ? look(req, res) : join(req, res);
+    return call === "POST look" ? look(req, res, address) : join(req, res, address);
   }
   if (call === "GET get/id") {
     const found = addressed(id);
     if (found && door!.deps.group(found.visitor.roomId)) return door!.reads.take(found.visitor.id) ? download(req, res, found.visitor, address, found.file.id, false) : refuse(res, 429, "busy");
     return door!.strangers.take(address) ? refuse(res, 404, "not found") : refuse(res, 429, "busy");
   }
+  if (call === "GET page/id" && url.pathname === `${VISITOR_DOOR}page/${id}/` && !url.search) {
+    const visitor = pageGuest(id);
+    if (!visitor || !door!.deps.group(visitor.roomId) || (req.headers.authorization && seatOf(req)?.visitor.id !== visitor.id)) {
+      return door!.strangers.take(address) ? refuse(res, 404, "not found") : refuse(res, 429, "busy");
+    }
+    if (!door!.reads.take(visitor.id)) return refuse(res, 429, "busy");
+    const running: Open = { visitor, address, res };
+    open.add(running);
+    res.once("close", () => open.delete(running));
+    if (!(await serveVisitorPage(req, res, id))) refuse(res, 404, "not found");
+    return;
+  }
   if (!ROUTES.has(call)) return refuse(res, 404, "not found", req);
   const seat = seatOf(req);
   if (!seat) return door!.strangers.take(address) ? refuse(res, 401, "ended", req) : refuse(res, 429, "busy", req);
   if (!door!.reads.take(seat.visitor.id)) return refuse(res, 429, "busy", req);
-  if ((call === "GET stream" || call === "GET lines") && !(door!.pages.take(seat.visitor.id) && door!.addressPages.take(address) && door!.allPages.take("door"))) return refuse(res, 429, "busy");
+  if (call === "GET stream" || call === "GET lines" || call === "GET media") {
+    const { id, roomId } = seat.visitor;
+    if (!door!.pages.take(id) || !door!.addressPages.take(atAddress(roomId, address)) || !door!.roomPages.take(roomId)) return refuse(res, 429, "busy");
+  }
   switch (call) {
     case "GET stream":
       return stream(res, url, seat, address);
+    case "GET media": {
+      const kind = url.searchParams.get("kind");
+      const before = url.searchParams.get("before");
+      if ((kind !== "photos" && kind !== "files") || (before !== null && !/^\d{1,15}$/.test(before))) return refuse(res, 400, "bad request");
+      return reply(res, 200, visitorMedia(seat.visitor, kind, before ? Number(before) : undefined));
+    }
+    case "GET thumb/id": {
+      const thumb = await visitorThumb(seat.visitor, id, door!.deps.bridge?.());
+      if (!thumb || seatOf(req)?.visitor.id !== seat.visitor.id || !mayOpen(seat.visitor, id)) return refuse(res, 404, "not found");
+      res.writeHead(200, { "content-type": "image/webp", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+      res.end(thumb);
+      return;
+    }
     case "GET lines": {
       const before = url.searchParams.get("before") ?? "";
-      return /^\d{1,15}$/.test(before) ? reply(res, 200, linesBefore(seat.visitor, Number(before))) : refuse(res, 400, "bad request");
+      if (!/^\d{1,15}$/.test(before)) return refuse(res, 400, "bad request");
+      const page = linesBefore(seat.visitor, Number(before));
+      return reply(res, 200, { ...page, marks: page.lines.length ? marksBetween(seat.visitor, seat.group, page.lines[0]!.seq, Number(before)) : [] });
     }
     case "POST send":
       return send(req, res, address);
+    case "POST react":
+      return react(req, res);
     case "POST files":
       return upload(req, res, url, seat, address);
     case "GET files/id": {
       const file = mayOpen(seat.visitor, id);
       return file && (VISITOR_PICTURES as readonly string[]).includes(file.type) ? download(req, res, seat.visitor, address, file.id, true) : refuse(res, 404, "not found");
     }
-    case "POST files/id/open": {
-      const path = fileAddress(seat.visitor, id);
+    case "POST files/id/open":
+    case "POST files/id/play": {
+      const path = fileAddress(seat.visitor, id, last === "play");
+      return path ? reply(res, 200, { url: path }) : refuse(res, 404, "not found", req);
+    }
+    case "POST files/id/page": {
+      const path = pageAddress(seat.visitor, id);
       return path ? reply(res, 200, { url: path }) : refuse(res, 404, "not found", req);
     }
     case "POST leave":

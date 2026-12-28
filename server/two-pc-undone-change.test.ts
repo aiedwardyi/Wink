@@ -81,14 +81,17 @@ describe.each([["A before C", LOW, MIDDLE], ["C before A", MIDDLE, LOW]])("a rea
       arrives(pc, b);
     }
     await b.call("pull");
-    // B still shows the thumb, and the person takes it off there.
-    expect((await b.snapshot()).rows.find((row) => row.id === id)?.reactions?.[0]?.emoji).toBe("👍");
+    const reactions = async (pc: TwoPc) => (await pc.snapshot()).rows.find((row) => row.id === id)?.reactions;
+    expect(await reactions(b)).toEqual([{ emoji: "👀", by: "user" }]);
     await react(b);
     await react(a, "🎉");
     for (let round = 0; round < 3; round++) {
       for (const from of [a, b, c]) for (const to of [a, b, c]) if (from !== to) await deliver(from, to);
     }
-    for (const pc of [a, b, c]) expect(marks(pc)).toEqual(["none", "🎉"].sort());
+    for (const pc of [a, b, c]) {
+      expect(marks(pc)).toEqual(["none", "🎉"].sort());
+      expect(await reactions(pc)).toEqual([{ emoji: "🎉", by: "user" }]);
+    }
   });
 });
 

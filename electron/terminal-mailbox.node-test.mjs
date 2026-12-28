@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { installOrbitMsg, mailboxGrant, maskMailboxGrants, ORBIT_WEB_HINT, paneWebGrant } from "./terminal-mailbox.mjs";
+import { CARD_NEXT } from "./worker-selector.mjs";
 
 test("masks only complete mailbox grant shapes", () => {
   const grant = mailboxGrant("test-token", "pane", "bot", "bot");
@@ -328,7 +329,8 @@ test("powershell notify posts only turn-complete events with text", { skip: !WIN
       { type: "agent-turn-complete", "last-assistant-message": "  " },
       { type: "agent-turn-complete" },
       { type: "agent-turn-complete", "last-assistant-message": "{\"title\":\"Complete WINK audit\"}" },
-      { type: "agent-turn-complete", "last-assistant-message": "real report" },
+      { type: "agent-turn-complete", "input-messages": [`Read NOTES.md and do it. Only read for now. ${CARD_NEXT}`], "last-assistant-message": "Ready to begin." },
+      { type: "agent-turn-complete", "input-messages": [`Explain "${CARD_NEXT}" in the docs.`], "last-assistant-message": "real report" },
       { type: "agent-turn-complete", "last-assistant-message": "Renamed to {\"title\":\"x\"} as asked" },
     ]) {
       await runPs1Direct({ ps1, env, args: ["--notify", "last-assistant-message", JSON.stringify(event)] });
@@ -555,6 +557,30 @@ test("compact hook leads the card note with the orbit-web line, and sends it alo
   writeFileSync(f.transcript, "\n");
   assert.equal((await runCompact(f.bin, "card", f.hook, "grant")).out, ORBIT_WEB_HINT);
   assert.equal((await runCompact(f.bin, "card", f.hook)).out, "");
+});
+
+test("compact hook finds the card that came after a helper's first words, typed at rest or while it read", { skip: !WIN32, timeout: LIVE_TIMEOUT }, async (t) => {
+  const f = await compactFixture(t, { progress: "p" });
+  const notes = path.join(f.cards, "NOTES.md");
+  writeFileSync(notes, "never");
+  const ahead = userLine(`The user asks: fix the header. Read ${notes} and src/header.ts. Only read for now. ${CARD_NEXT}`);
+  for (const line of [userLine, queuedLine]) {
+    writeFileSync(f.transcript, `${[ahead, line(`Read ${f.cardPath} and do it.`)].join("\n")}\n`);
+    assert.match((await runCompact(f.bin, "card", f.hook)).out, /\nCard: .*TASK\.md\n# TASK\nDo the thing\.\n$/);
+    assert.match((await runCompact(f.bin, "progress", f.hook)).out, /\nProgress: .*TASK\.progress\.md\np$/);
+  }
+});
+
+test("compact ignores a card named in the copied request even when that file has gone", { skip: !WIN32, timeout: LIVE_TIMEOUT }, async (t) => {
+  const f = await compactFixture(t, { progress: "p" });
+  const notes = path.join(f.cards, "NOTES.md");
+  const first = userLine(`Read ${notes} and do it. Only read for now. ${CARD_NEXT}`);
+  for (const line of [userLine, queuedLine]) {
+    if (line === queuedLine) writeFileSync(notes, "Old notes.");
+    writeFileSync(f.transcript, `${first}\n${line(`Read ${f.cardPath} and do it.`)}\n`);
+    assert.match((await runCompact(f.bin, "card", f.hook)).out, /\nCard: .*TASK\.md\n# TASK\n/);
+    assert.match((await runCompact(f.bin, "progress", f.hook)).out, /\nProgress: .*TASK\.progress\.md\np$/);
+  }
 });
 
 test("compact hook lists follow-ups in order and skips quoted prompts", { skip: !WIN32, timeout: LIVE_TIMEOUT }, async (t) => {

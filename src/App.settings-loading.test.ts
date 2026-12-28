@@ -75,6 +75,7 @@ describe.each([
   it(`covers the chat it hides, and ${by === "tap" ? "a tap on the cover" : "Escape"} closes it`, async () => {
     if ("room" in rest) {
       await act(async () => root.unmount());
+      sessionStorage.clear();
       localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({
         ...JSON.parse(localStorage.getItem(SNAPSHOT_CACHE_KEY)!),
         groups: [{ id: "g1", threadId: "gt1", name: "Crew", memberIds: ["b1"], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 1, messages: [] }],

@@ -85,7 +85,7 @@ async function mount(members: Bot[], group: Group) {
   };
   const sent = () => posts.filter((post) => post.path === `/api/groups/${group.id}/messages`).map((post) => post.body.text);
   const holds = () => getRoomHolds(localStorage, `group:${group.id}:${group.threadId}`).length;
-  return { box, host, type, send, sent, holds };
+  return { box, host, type, send, sent, holds, posts };
 }
 
 const scout = member("scout", "Scout", "steers", true);
@@ -99,14 +99,17 @@ describe("busy room Enter", () => {
     expect(ui.host.querySelector("button[aria-label='Send now. Ctrl+Enter sends after this turn']")).not.toBeNull();
     await ui.send("also check the tests");
     expect(ui.sent()).toEqual(["also check the tests"]);
+    expect(ui.posts.at(-1)?.body.responder).toEqual({ kind: "member", botId: scout.id });
     expect(ui.holds()).toBe(0);
   });
 
   it("holds Ctrl+Enter for after the turn", async () => {
-    const ui = await mount([scout, pixel], room(scout.id, [scout.id, pixel.id]));
+    const group = room(scout.id, [scout.id, pixel.id]);
+    const ui = await mount([scout, pixel], group);
     await ui.send("after this", { ctrlKey: true });
     expect(ui.sent()).toEqual([]);
     expect(ui.holds()).toBe(1);
+    expect(getRoomHolds(localStorage, `group:${group.id}:${group.threadId}`)[0]).toMatchObject({ responder: group.defaultResponder });
   });
 
   it("posts a line for another bot at once, without a hold", async () => {

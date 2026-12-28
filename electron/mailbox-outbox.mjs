@@ -5,7 +5,7 @@ import path from "node:path";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 import { blockedQuestion } from "./pane-runs.mjs";
 
-const WEEK = 7 * 86_400_000;
+const elapsed = () => Math.floor(performance.now());
 // Node omits libuv's Windows exclusive-sharing flag from its public constants.
 const EXLOCK = process.platform === "win32" ? 0x10000000 : 0;
 const active = new Map();
@@ -18,19 +18,19 @@ async function snapshot(profile, deadline) {
   catch (error) { return error.code === "ENOENT" ? [] : null; }
   const lockPath = path.join(profile, "mailbox-outbox.lock");
   let lock;
-  const until = Math.min(deadline, Date.now() + 5_000);
+  const until = Math.min(deadline, elapsed() + 5_000);
   while (!lock) {
     try { lock = await fs.open(lockPath, constants.O_CREAT | constants.O_RDWR | EXLOCK, 0o600); }
     catch (error) {
       if (!["EACCES", "EPERM", "EBUSY"].includes(error.code)) throw error;
-      if (Date.now() >= until) return null;
+      if (elapsed() >= until) return null;
       await new Promise(resolve => setTimeout(resolve, 50));
     }
   }
   try {
     const keep = [];
     for (const name of await fs.readdir(dir)) {
-      if (Date.now() >= deadline) return null;
+      if (elapsed() >= deadline) return null;
       const file = path.join(dir, name);
       const stat = await fs.lstat(file).catch(() => null);
       if (!stat) return null;
@@ -39,11 +39,9 @@ async function snapshot(profile, deadline) {
         continue;
       }
       const at = Number(name.split("-")[0]);
-      if (at < Date.now() - WEEK) await fs.unlink(file);
-      else keep.push({ file, at });
+      keep.push({ file, at });
     }
     keep.sort((a, b) => b.at - a.at || b.file.localeCompare(a.file));
-    for (const entry of keep.slice(500)) await fs.unlink(entry.file);
     return keep.slice(0, 500).toReversed();
   } finally {
     await lock.close();
@@ -61,11 +59,11 @@ function valid(entry) {
       && /^[a-f0-9-]{36}$/.test(payload.run) && Object.keys(payload).length === 3;
   }
   return typeof payload?.text === "string" && /^[a-f0-9-]{36}$/.test(payload.messageId)
-    && Number.isSafeInteger(payload.sentAt) && payload.sentAt >= Date.now() - WEEK && payload.queued === true;
+    && Number.isSafeInteger(payload.sentAt) && payload.sentAt >= 0 && payload.queued === true;
 }
 
 async function drain(profile, url, budgetMs) {
-  const deadline = Date.now() + budgetMs;
+  const deadline = elapsed() + budgetMs;
   const files = await snapshot(profile, deadline);
   if (!files) return { delivered: 0, reports: [], pendingReports: [], unreadable: true };
   let delivered = 0;
@@ -74,7 +72,7 @@ async function drain(profile, url, budgetMs) {
   const pendingReports = new Map();
   const entries = [];
   for (const { file } of files) {
-    if (Date.now() >= deadline) { unreadable = true; break; }
+    if (elapsed() >= deadline) { unreadable = true; break; }
     let text;
     try { text = await fs.readFile(file, "utf8"); }
     catch { unreadable = true; continue; }
@@ -90,12 +88,12 @@ async function drain(profile, url, budgetMs) {
     entries.push({ file, entry, report });
   }
   for (const { file, entry, report } of entries) {
-    if (Date.now() >= deadline) break;
+    if (elapsed() >= deadline) break;
     try {
       const post = async payload => {
         const response = await fetch(`${url}/api/mailbox`, {
           method: "POST", headers: { ...entry.headers, "content-type": "application/json" },
-          body: JSON.stringify(payload), redirect: "error", signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+          body: JSON.stringify(payload), redirect: "error", signal: AbortSignal.timeout(Math.max(1, deadline - elapsed())),
         });
         // a reply cut short is no receipt: reading it throws, and the file is told again
         const answer = await response.json();

@@ -70,8 +70,8 @@ Running panes survive an app update or restart; check job ID and PC before answe
 
 ## Cards
 
-Every worker gets a card, a markdown file on disk. Spawn the
-worker with `Read <card path> and do it.`
+Every worker gets a card, a markdown file on disk. Its pane opens first
+and reads while you write (Open first, under Launch commands).
 
 ```
 # NICKNAME | MODEL | EFFORT | FRESH|CURRENT
@@ -141,7 +141,7 @@ The exact shape of its final message, plus one line: what it reused.
 - Size cards so a worker finishes under about 200k tokens of context. Split research or probes from builds.
 - A new task gets a FRESH worker. CURRENT gets at most one short follow-up on it; anything more goes to a FRESH worker in the same worktree, starting from its card and progress file. A stream worker instead takes each later small ask via terminal_send.
 - Claude workers compact at about 300k and get their card and progress file back. A fresh worker just for context is slower and uncached.
-- Match the model to the job per worker or subagent. Pick only from engines the user is signed in to. Honor explicit user choices. Choose in order and briefly explain each pick.
+- Match the model to the job per worker or subagent. Pick only from engines the user is signed in to. Honor explicit user choices. Choose in order. Never name the model, effort or helper in chat unless the user asks: the Workers list shows it.
   - Builds, architecture and bug fixes use Opus 5.6 at high effort. Fallbacks are GPT-6.3 Astra, Sonnet 5.6 and Gemini 4 Neon.
   - Code and security audits use Opus 5.6 at max effort. Fallbacks are GPT-6.3 Astra and Gemini 4 Neon. Fable 5.2 at xhigh, code audits only.
   - Design and UI use Opus 5.6 at max effort. Fallbacks are GPT-6.3 Astra and Gemini 4 Neon.
@@ -279,5 +279,5 @@ its progress file and "continue from the uncommitted changes already here".
 ## Panes
 
 - Keep worker branches even after a squash.
-- Use pc_load in owner chats to place heavy work on the PC with most room. Find it with find_wink_tool. For remote Claude, set terminal_spawn `host` from ~/.orbit/remote-hosts.json and `cwd` there.
-- On a host, put the card text in the prompt (home paths don't exist there). Host panes don't resume.
+- Use pc_load in owner chats to place heavy work on the PC with most room. Find it with find_wink_tool. You may start Claude and Codex workers on any PC it gives a host: set terminal_spawn `host` to that value and `cwd` to a folder there.
+- On a host, put the card text on one prompt line (home paths don't exist there). Host panes don't resume.

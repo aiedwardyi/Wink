@@ -11,6 +11,7 @@ import {
   type TeamSnag,
 } from "../shared/relay-protocol.ts";
 import { scrubText, type ScrubContext } from "../shared/scrub-text.mjs";
+import { steadyNow } from "../shared/steady-time.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { redactSecretsInText } from "./redact.ts";
 
@@ -102,7 +103,7 @@ export class TeamSnags {
     this.options = options;
     this.dir = join(options.userData, SNAG_SPOOL_DIR);
     this.sentFile = join(options.userData, SENT_FILE);
-    this.now = options.now ?? Date.now;
+    this.now = options.now ?? steadyNow;
   }
 
   /** Opens or deletes the queue to match Phone Access, the relay and the switch, then sends. */

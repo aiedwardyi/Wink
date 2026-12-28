@@ -4,7 +4,7 @@
 // starts a timer or creates a key.
 
 import type { HarnessHandler } from "../early-listen.ts";
-import type { PhoneRelayStatus, TeamSnag } from "../../shared/relay-protocol.ts";
+import type { GuestLinkName, PhoneRelayStatus, TeamSnag } from "../../shared/relay-protocol.ts";
 import type { AcmeAccountConfig } from "./acme.ts";
 import { enrollWith } from "./enroll.ts";
 import { enrollWithGoogle, type GoogleEnrollOptions, type GoogleJoinResult } from "./google-enroll.ts";
@@ -51,6 +51,8 @@ export interface PhoneRelayOptions {
   frontDoor?: string | null;
   /** Another PC of this Google account uploaded a change. */
   onPoked?(): void;
+  /** The short guest links open on this PC. */
+  links?(): GuestLinkName[];
 }
 
 export interface PhoneRelay {
@@ -70,6 +72,11 @@ export interface PhoneRelay {
   poke?(): void;
   /** A short room code pointing at this PC, or null. `long` asks for 8 characters. */
   mintRoomCode?(long?: boolean): Promise<{ code: string; exp: number } | null>;
+  /** The relay takes short guest links now. */
+  takesLinks?(): boolean;
+  /** Tells the relay the open ones, or `links` instead. The ones that lead here, or null. */
+  announceLinks?(links?: GuestLinkName[]): Promise<GuestLinkName[] | null>;
+  linkLeads?(link: GuestLinkName): boolean;
 }
 
 export interface PhoneRelayEnrollOptions {

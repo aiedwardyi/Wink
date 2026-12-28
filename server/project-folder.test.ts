@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { auditPrompt } from "../shared/github-prompt.ts";
 
 import { WORKSPACES_DIR } from "./workspace.ts";
+import { Store } from "./store.ts";
 import {
   applyResolvedProjectFolder,
   pathContainedBy,
@@ -15,7 +16,6 @@ import {
   projectSearchRoots,
   resolveProjectFolder,
   userProjectTexts,
-  visibleSearchChildNames,
 } from "./project-folder.ts";
 
 let dirs: string[] = [];
@@ -179,12 +179,6 @@ describe("resolveProjectFolder", () => {
       expect.arrayContaining([home, join(home, "Projects"), join(home, "Desktop"), join(home, "Documents")]),
     );
     expect(dirs.every((dir) => dir.includes("omb-proj-"))).toBe(true);
-  });
-
-  it("keeps visible children when hidden names would exhaust the walk budget", () => {
-    const hidden = Array.from({ length: 400 }, (_, i) => `.dot-${i}`);
-    expect(visibleSearchChildNames([...hidden, "orbit"])).toEqual(["orbit"]);
-    expect(visibleSearchChildNames([...hidden, "orbit", "billing"])).toEqual(["orbit", "billing"]);
   });
 
   it.each([["사진모음", "사진모음에서 이어서 작업해줘"], ["Café Réserve", "add tests in Café Réserve please"]])("finds %s when the disk or the chat holds its name in decomposed form", (name, text) => {
@@ -685,6 +679,58 @@ describe("1:1 dispatch wiring", () => {
 });
 
 describe("Working folder Clear", () => {
+  it.each(["empty", "used"])("keeps a late folder request from before Clear out of the %s chat", (chat) => {
+    const store = new Store(() => ({ instanceId: "fake", model: "fake" }));
+    const bot = store.createBot({ name: "Cook" }, { seedMessages: false });
+    const { threadId } = bot;
+    const say = (text: string, at: number, actedAt?: number) => store.appendMessage(threadId, { role: "user", kind: "text", text, at, actedAt });
+    if (chat === "used") say("Hello", Date.now());
+    store.patchBot(bot.id, { cwd: undefined });
+    const clear = bot.projectFolderClearedAt!;
+    say("Work in Garden", clear - 1);
+    say("Work in Attic", clear + 1, clear - 1);
+    say("Work in Recipes", clear + 2);
+    const opts = { bot, threadId, otherWriter: () => "other" };
+    expect(userProjectTexts(store.activePath(threadId), opts)).toEqual(["Work in Recipes"]);
+  });
+
+  it("honors a newer Clear that saved only its time across a restart", () => {
+    const store = new Store(() => ({ instanceId: "fake", model: "fake" }));
+    const bot = store.createBot({ name: "Cook" }, { seedMessages: false });
+    const { threadId } = bot;
+    const say = (text: string, at: number) => store.appendMessage(threadId, { role: "user", kind: "text", text, at });
+    say("Work in Recipes", Date.now());
+    store.patchBot(bot.id, { cwd: undefined });
+    const later = bot.projectFolderClearedAt! + 2;
+    say("Work in Attic", later - 1);
+    store.patchBot(bot.id, { projectFolderClearedAt: later });
+    say("Work in Garden", later + 1);
+    const reopened = new Store(() => ({ instanceId: "fake", model: "fake" }));
+    const opts = { bot: reopened.bot(bot.id)!, threadId, otherWriter: () => null };
+    expect(userProjectTexts(reopened.activePath(threadId), opts)).toEqual(["Work in Garden"]);
+  });
+
+  it("spends the lines already here in each task through a restart and an edit", () => {
+    const open = () => new Store(() => ({ instanceId: "fake", model: "fake" }));
+    const store = open();
+    const bot = store.createBot({ name: "Cook" }, { seedMessages: false });
+    const first = bot.threadId;
+    const fast = { role: "user", kind: "text", at: Date.now() + 300_000 } as const;
+    store.appendMessage(first, { ...fast, text: "Recipes" });
+    const last = store.appendMessage(first, { ...fast, text: "Use Recipes" });
+    const second = store.createTask(bot.id)!.threadId;
+    store.appendMessage(second, { ...fast, text: "Shopping" });
+    store.patchBot(bot.id, { cwd: undefined });
+    const reopened = open();
+    const cues = (threadId: string) => userProjectTexts(reopened.activePath(threadId), { bot: reopened.bot(bot.id)!, threadId, otherWriter: () => null });
+    expect(cues(first)).toEqual([]);
+    expect(cues(second)).toEqual([]);
+    reopened.branchMessage(first, last.id, "Desserts");
+    reopened.appendMessage(second, { ...fast, at: 1, text: "Groceries" });
+    expect(cues(first)).toEqual(["Desserts"]);
+    expect(cues(second)).toEqual(["Groceries"]);
+  });
+
   it("does not re-remember a folder from chat history on an ordinary turn after Clear", () => {
     const orbit = folder("orbit");
     let remembered: string | undefined;

@@ -32,8 +32,9 @@ function denyPermissions(ses, contents, listen) {
   contents.setAudioMuted(true);
 }
 
-export async function isolatePage(ses, contents, { origin, fontUrls = [], logLookup = () => {}, fonts: sharedFonts }) {
-  if (installed.has(ses) || !/^http:\/\/127\.0\.0\.1:\d+$/.test(origin) || ses.getPreloadScripts().length) throw new Error("Invalid verify session");
+export async function isolatePage(ses, contents, { origin, fontUrls = [], logLookup = () => {}, fonts: sharedFonts, preview }) {
+  const local = preview ? /^http:\/\/(?:localhost|127\.0\.0\.1|192\.168\.\d+\.\d+)(?::\d+)?$/ : /^http:\/\/127\.0\.0\.1:\d+$/;
+  if (installed.has(ses) || !local.test(origin) || ses.getPreloadScripts().length) throw new Error("Invalid verify session");
   installed.add(ses);
   const listeners = [];
   const listen = (target, name, handler) => { target.on(name, handler); listeners.push(() => target.off(name, handler)); };
@@ -54,15 +55,23 @@ export async function isolatePage(ses, contents, { origin, fontUrls = [], logLoo
   try {
     denyPermissions(ses, contents, listen);
     for (const name of ["will-navigate", "will-frame-navigate", "will-redirect"]) listen(contents, name, (event, target) => {
-      if (!localUrl(typeof target === "string" ? target : target?.url ?? event.url, origin)) event.preventDefault();
+      if (preview || !localUrl(typeof target === "string" ? target : target?.url ?? event.url, origin)) event.preventDefault();
     });
     ses.webRequest.onBeforeRequest({ urls: ["<all_urls>"] }, (details, callback) => {
-      const allow = localUrl(details.url, origin) && ["GET", "HEAD"].includes(details.method) || details.method === "GET" && fonts.allowed(details.url);
+      const allow = preview ? preview(details) : localUrl(details.url, origin) && ["GET", "HEAD"].includes(details.method) || details.method === "GET" && fonts.allowed(details.url);
       if (!allow && blocked.size < 2000) blocked.add(details.url.slice(0, 4096));
       callback({ cancel: !allow });
     });
     ses.webRequest.onBeforeSendHeaders({ urls: ["<all_urls>"] }, (details, callback) => callback({ requestHeaders: Object.fromEntries(Object.entries(details.requestHeaders).filter(([key]) => !["cookie", "authorization", "proxy-authorization", "referer"].includes(key.toLowerCase()))) }));
     ses.webRequest.onHeadersReceived({ urls: ["<all_urls>"] }, (details, callback) => {
+      if (preview) {
+        const type = Object.entries(details.responseHeaders ?? {}).find(([key]) => key.toLowerCase() === "content-type")?.[1];
+        if (details.statusCode !== 200 || (details.resourceType === "mainFrame" && !/^text\/html\b/i.test(type?.[0] ?? ""))) return callback({ cancel: true });
+        return callback({ responseHeaders: {
+          ...(type && { "Content-Type": type }), "Cache-Control": ["no-store"], "X-DNS-Prefetch-Control": ["off"],
+          "Content-Security-Policy": ["default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; base-uri 'none'; form-action 'none'"],
+        } });
+      }
       const allowEval = localUrl(details.url, origin) && Object.entries(details.responseHeaders ?? {}).some(([key, value]) => key.toLowerCase() === "x-orbit-verify-loopback" && value.length === 1 && value[0] === "1");
       if (allowEval && Object.entries(details.responseHeaders ?? {}).some(([key, value]) => key.toLowerCase() === "x-orbit-verify-blocked" && value[0] === "1")) {
         if (blocked.size < 2000) blocked.add(details.url.slice(0, 4096));

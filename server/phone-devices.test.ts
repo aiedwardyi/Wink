@@ -38,6 +38,26 @@ function pairOne(phones: PhoneDevices, name = "Pixel") {
 }
 
 describe("phone devices", () => {
+  it("keeps the pairing window and an active device across PC clock changes", () => {
+    const phones = new PhoneDevices(freshDir());
+    const { token } = pairOne(phones);
+    const clock = vi.spyOn(Date, "now");
+    const start = Date.now();
+    for (const minutes of [-1, 1, -60, 60, -525_600, 525_600]) {
+      const pairing = phones.openPairing();
+      clock.mockReturnValue(start + minutes * 60_000);
+      expect(phones.redeem(pairing.code, "Phone", undefined).ok).toBe(true);
+      expect(phones.authenticate(token)).not.toBeNull();
+    }
+  });
+
+  it("does not sign out an idle phone again", () => {
+    const { phones, clock } = registry();
+    const { token } = pairOne(phones);
+    clock.advance(PHONE_IDLE_MS);
+    expect(phones.signOut(token)).toBeNull();
+  });
+
   it("pairs once with the QR token and keeps only its digest", () => {
     const { dir, phones } = registry();
     const window = phones.openPairing();

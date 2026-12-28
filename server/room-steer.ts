@@ -5,6 +5,8 @@ import { closedAskNotes } from "./ask-user.ts";
 import { adoptHumanRoot } from "./comms-root.ts";
 import type { ProviderInstance } from "./contracts.ts";
 import { groupResponders } from "./group-responders.ts";
+import { answering } from "./owed-reply.ts";
+import { beginPeerUserReply } from "./peer-user-reply.ts";
 import { linkedAnswerText, promptWithReply, rowsFor } from "./replies.ts";
 import { turnRegistry } from "./turn-registry.ts";
 import type { HostedGroup } from "./rooms/asks.ts";
@@ -14,11 +16,14 @@ import type { BotRecord, GroupRecord, Message, Store } from "./store.ts";
 
 export type RoomSteerDeps = {
   store: Pick<Store, "bot" | "group" | "groupTaskByThread" | "appendMessage" | "activePath">;
+  responder?: GroupRecord["defaultResponder"];
   instanceForBot?: (bot: BotRecord, threadId?: string) => ProviderInstance | null;
   userName: () => string;
+  human?: boolean;
   /** Bots answering beside the main speaker; one in a tagged question to several (a snapshot) takes no lines. */
   replies?: { active(threadId: string): readonly { bot: { id: string }; slot: string; snapshot?: unknown; end?: unknown }[] };
   taken?: (botId: string, slot: string) => void;
+  drain?: () => void;
   /** Whose turn the line was for, when it did not take it. */
   missed?: (botId: string) => void;
   /** The engine dropped a recorded line that its model never read. */
@@ -27,7 +32,7 @@ export type RoomSteerDeps = {
 
 /** The steered row, or null when the line should start the room's next turn as before. */
 export async function steerRoomSend(
-  { store, instanceForBot, userName, replies, taken, missed, unread }: RoomSteerDeps,
+  { store, responder, instanceForBot, userName, human = true, replies, taken, drain, missed, unread }: RoomSteerDeps,
   group: GroupRecord,
   text: string,
   replyTo?: Message,
@@ -41,6 +46,8 @@ export async function steerRoomSend(
   mentionIds?: string[],
   choiceAskerId?: string,
   pasted?: Message["pasted"],
+  mentionAt?: number[],
+  retry?: string[],
 ): Promise<Message | null> {
   const busy = group.busyBotId ? store.bot(group.busyBotId) : null;
   // the guest's words reach a bot only with a turn of its own
@@ -57,18 +64,23 @@ export async function steerRoomSend(
   // a typed line answers the open question, so its asker takes it; a mention still wins
   const askerId = choiceAskerId ?? scanQuestion(path)?.from?.botId;
   const asker = members.find((member) => !member.hidden && member.id === askerId);
-  const [only, ...others] = choiceAskerId
+  const responderIds = retry ?? (choiceAskerId ? [choiceAskerId] : []);
+  const [only, ...others] = retry ? members.filter((bot) => !bot.hidden && retry.includes(bot.id)) : choiceAskerId
     ? (asker ? [asker] : [])
-    : groupResponders(group, text, members, { kind: "member", botId: (asker ?? busy).id }, replyTo, mentionIds);
+    : groupResponders(group, text, members, asker ? { kind: "member", botId: asker.id } : responder ?? { kind: "member", botId: busy.id }, replyTo, mentionIds, undefined, responderIds, mentionAt);
   const slot = only && !others.length ? slotOf(only.id, group.busyBotId) : undefined;
   if (!only || !slot) return null;
+  if (answering(threadId, undefined, only.id) && !answering(threadId, text, only.id)) return null;
   const adapter = instanceForBot?.(only, slot)?.adapter;
   if (!steersSend(adapter, true, false)) return null;
   const said = answersCard ? linkedAnswerText(path, path.length, answersCard, text) : text;
-  const notes = closedAskNotes(path, said, undefined, only.id);
-  const prompt = [...notes, promptWithReply(said, replyTo && rowsFor(only.id, [replyTo], path)[0], userName(), true)].join("\n\n");
+  const notes = closedAskNotes(path, said, undefined, only.id, [], adapter.capabilities.ownToolsOnly);
+  const prompt = [...notes, promptWithReply(said, replyTo && rowsFor(only.id, [replyTo], path)[0], userName(), true, adapter.capabilities.ownToolsOnly)].join("\n\n");
   let dropped = false;
   let took = adapter?.capabilities.steerConsumed !== true;
+  const input = beginPeerUserReply(only.id, slot, prompt, took ? "taken" : "pending", {
+    id: group.id, threadId, toPeer: text => groupResponders(group, text, members, { kind: "mentions" }).some(bot => bot.id !== only.id),
+  });
   let row: Message | undefined;
   const run = turnRegistry.run(slot);
   // only the turn that read the line works on the owner's request, never the next one in its place
@@ -82,10 +94,11 @@ export async function steerRoomSend(
   };
   const record = (current: GroupRecord) => {
     taken?.(only.id, slot);
-    const marks = { steered: true, pasted, answersCard, actedAt, waited, sendSeq, sentAfterId, mentionIds, askedBy: choiceAskerId } as const;
+    const marks = { steered: true, pasted, answersCard, actedAt, waited, sendSeq, sentAfterId, mentionIds, responderIds, askedBy: choiceAskerId } as const;
     row = current.hosted
       ? hostSend(current as HostedGroup, text, replyTo, sendId, roomFiles, marks).message
       : store.appendMessage(threadId, { role: "user", kind: "text", text, replyToId: replyTo?.id, sendId, ...marks, takenBy: only.id });
+    if (input?.accept(row)) drain?.();
     adopt();
     return row;
   };
@@ -97,15 +110,16 @@ export async function steerRoomSend(
     if (row) adopt();
     // recorded at the read: the turn can answer and end before steer() resolves
     const current = read && !row && home();
-    if (!current) return;
-    try {
+    if (current) try {
       record(current);
     } catch (error) {
       console.warn(`[send] could not record a taken line yet: ${error instanceof Error ? error.message : String(error)}`);
     }
-  }, { fromUser: true, approval: only.autoApprove ? "auto" : "ask" }).catch(() => false);
+    if (input?.consumed(read)) drain?.();
+  }, { fromUser: human || adapter.provider !== "codex", approval: only.autoApprove ? "auto" : "ask" }).catch(() => false);
   if (row) return row;
   if (!steered || dropped) {
+    input?.cancel();
     missed?.(only.id);
     return null;
   }

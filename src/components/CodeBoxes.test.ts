@@ -88,6 +88,9 @@ describe("8-box code input", () => {
   it("waits on a typed 6-character code until Enter", async () => {
     const { boxes, onDone } = await mount();
     for (const [i, ch] of [..."GHJKLM"].entries()) await type(boxes[i]!, ch);
+    await act(async () => {
+      boxes[6]!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }));
+    });
     expect(onDone).not.toHaveBeenCalled();
     await key(boxes[6]!, "Enter");
     expect(onDone).toHaveBeenCalledExactlyOnceWith("GHJKLM");

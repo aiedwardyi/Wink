@@ -530,10 +530,32 @@ describe("LiveCall a bot rang for", () => {
     await flush();
   }
 
+  it.each([true, false])("carries a ring across voices without repeating the request (heard %s)", async spoken => {
+    vi.useFakeTimers();
+    const engine = new FakeEngine();
+    const send = vi.spyOn(engine, "sendAudio");
+    const line = "Hey, can you come sign in real quick for me?";
+    const post = vi.fn(async () => ({ status: 200, data: { callId: "c-0123456789ab", url: "wss://x", token: "t", model: "m" } }));
+    const pcm = new Int16Array(640).fill(1400).buffer;
+    const call = new LiveCall({
+      botId: "b1", botName: "Nova", device: "phone", engine: () => engine, audio: fakeAudio(), post,
+      opener: NOTE, ring: { line, spoken, early: [pcm] }, tookOver: "credit",
+    });
+    await call.start();
+    engine.events.ready();
+    expect(send).toHaveBeenCalledWith(pcm);
+    if (spoken) {
+      expect(engine.texts).toEqual([]);
+      expect(post).toHaveBeenCalledWith("/api/bots/b1/call/token", expect.objectContaining({ alreadyAsked: line }));
+    } else expect(engine.texts).toEqual([expect.stringContaining(line)]);
+    call.end();
+  });
+
   it("opens with the blocker instead of a greeting", async () => {
     const { engine } = await rang();
     expect(engine().texts).toHaveLength(1);
-    expect(engine().texts[0]).toContain(`"${NOTE}"`);
+    expect(engine().texts[0]).toContain("sign in to Claude on Home");
+    expect(engine().texts[0]).not.toContain(NOTE);
     expect(engine().texts[0]).toMatch(/^\[Wink\] You are the caller/);
   });
 
@@ -541,7 +563,7 @@ describe("LiveCall a bot rang for", () => {
     const { engine } = await rang();
     const line = engine().texts[0]!;
     expect(line).toContain("in first person");
-    expect(line).toContain(`"I need you to`);
+    expect(line).toContain(`"Hey, can you come sign in`);
     expect(line).not.toMatch(/Nova (?:is|needs)/);
     expect(engine().texts[0]).not.toContain("The call just started");
   });
@@ -1557,6 +1579,7 @@ describe("LiveCall", () => {
   it.each([
     ["a dropped link", async () => { throw new TypeError("offline"); }],
     ["a server that is down", async () => ({ status: 502, data: {} })],
+    ["a refused body", async () => ({ status: 413, data: {} })],
   ])("sends a line lost to %s again, as the same line, ahead of the next one", async (_name, how) => {
     const { engine, posts } = await started(lost(1, how));
     engine().events.heard("My notebook is blue.");

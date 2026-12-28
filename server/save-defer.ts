@@ -2,30 +2,63 @@
 // the bookkeeping saves behind it share one write per tick.
 import type { ServerResponse } from "node:http";
 
+function saveFailed(error: Error) {
+  console.error("store: save failed, the next one retries", error);
+}
+
+export function saveOnStartup(save: () => void): boolean {
+  try {
+    save();
+    return true;
+  } catch (error) {
+    saveFailed(error instanceof Error ? error : new Error(String(error)));
+    return false;
+  }
+}
+
 /** `soon` owes one write this tick, `now` writes at once and throws, `flush` writes what `soon` still owes. */
-export function coalescedSave(write: () => void) {
+export function coalescedSave(write: (background: boolean | "publish") => void | Promise<void>) {
   let due: NodeJS.Immediate | null = null;
   let owed = false;
-  const now = () => {
+  let saving: Promise<void> | undefined;
+  const failed = (error: unknown) => {
+    owed = true;
+    saveFailed(error instanceof Error ? error : new Error(String(error)));
+  };
+  const save = (background: boolean | "publish") => {
     if (due) clearImmediate(due);
     due = null;
-    write();
+    owed ||= !!saving || background === "publish";
+    saving = undefined;
+    const work = write(background);
     owed = false;
+    saving = work || undefined;
+    if (work) void work.then(() => {
+      if (saving === work) saving = undefined;
+    }, (error) => {
+      if (saving !== work) return;
+      saving = undefined;
+      failed(error instanceof Error ? error : new Error(String(error)));
+    });
   };
-  const flush = () => {
-    if (!owed) return;
+  const flush = (background = false) => {
+    if (!owed && !saving) return;
     try {
-      now();
+      save(background);
     } catch (error) {
-      console.error("store: save failed, the next one retries", error);
+      failed(error instanceof Error ? error : new Error(String(error)));
     }
   };
   return {
+    failed,
+    get pending() { return owed || !!saving; },
     soon() {
       owed = true;
-      due ??= setImmediate(flush);
+      due ??= setImmediate(flush, true);
     },
-    now,
+    now: () => save(false),
+    start: () => save(true),
+    publish: () => save("publish"),
     flush,
   };
 }

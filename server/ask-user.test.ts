@@ -79,6 +79,187 @@ describe("the asking turn's text", () => {
 });
 
 describe("ask-user endpoint", () => {
+  it("saves only a short forecast on the posted card and leaves the alert alone", () => {
+    const { deps, alerts, appended } = harness();
+    const request = { fromBotId: "bot-a", fromThreadId: "thread-a", question: "Which look?", choices: ["Tiles (my pick)", "List"] };
+    const words = "A B C D E F G H I J K L";
+    ask(deps, { ...request, expect: words });
+    expect(appended[0]!.message.card?.expect).toBe(words);
+    expect(JSON.stringify(alerts)).not.toContain(words);
+    for (const guess of [words + " M", " ", "0 issues", "run_tests", "home.tsx"]) {
+      ask(deps, { ...request, expect: guess });
+      expect(appended.at(-1)!.message.card).not.toHaveProperty("expect");
+    }
+    expect(askUserCardPatchSchema.parse({ expect: "afterwards" })).toEqual({});
+  });
+
+  it("uses the linked revised answer even when the card only saved its label", () => {
+    const { deps } = harness();
+    const request = { fromBotId: "bot-a", fromThreadId: "thread-a", question: "Which look?", close: true, answer: "List", came: "The menu fits" };
+    const card: Message = { id: "q", at: 10, role: "bot", kind: "options", card: { title: "", subtitle: request.question, askUser: true, options: ["Tiles", "List"], answered: "List" } };
+    deps.activePath = () => [
+      card,
+      { id: "a", role: "user", kind: "text", at: 12, answersCard: "q", text: "Tiles" },
+      { id: "b", role: "user", kind: "text", at: 14, answersCard: "q", text: "List" },
+      { id: "r", role: "bot", kind: "text", at: 15, text: request.came },
+    ];
+    deps.patchMessage = (_thread, _id, patch) => Object.assign(card, patch);
+    ask(deps, request);
+    expect(card.card?.came).toEqual({ messageId: "r", text: request.came, answerId: "b", at: expect.any(Number) });
+  });
+
+  const answeredCard = (...rows: Message[]) => {
+    const { deps } = harness();
+    const request = { fromBotId: "bot-a", fromThreadId: "thread-a", question: "Which look?", close: true };
+    const card: Message = { id: "q", at: 10, role: "bot", kind: "options", card: { title: "", subtitle: request.question, askUser: true, options: ["Tiles (Recommended)", "List"], answered: "Tiles" } };
+    deps.activePath = () => [card, { id: "a", role: "user", kind: "text", at: 12, answersCard: "q", text: "Tiles" }, ...rows];
+    deps.patchMessage = (_thread, _id, patch) => Object.assign(card, patch);
+    return (came?: string, answer?: string, asExpected?: boolean) => {
+      ask(deps, { ...request, came, answer, asExpected });
+      return card.card?.came;
+    };
+  };
+
+  it("keeps the verdict only with the report the card accepts", () => {
+    const report = answeredCard(
+      { id: "done", role: "bot", kind: "text", at: 13, text: "The menu is clipped" },
+      { id: "said", role: "user", kind: "text", at: 14, text: "I can see the whole menu" },
+    );
+    expect(report(undefined, "Tiles", true)).toBeUndefined();
+    expect(report("Never said", "Tiles", true)).toBeUndefined();
+    expect(report("The menu is clipped", "Tiles", false)).toMatchObject({ messageId: "done", asExpected: false });
+    expect(report("Never said", "Tiles", true)?.asExpected).toBe(false);
+    expect(report("I can see the whole menu", "Tiles", true)).toMatchObject({ messageId: "said", asExpected: true });
+    expect(report("The menu is clipped", "Tiles", false)?.asExpected).toBe(true);
+  });
+
+  it("drops an earlier verdict when the replacement leaves it out", () => {
+    const first: Message = { id: "done", role: "bot", kind: "text", at: 13, text: "All rows fit" };
+    const report = answeredCard(first, { id: "later", role: "bot", kind: "text", at: 14, text: "The preview opened" });
+    expect(report(first.text, "Tiles", true)?.asExpected).toBe(true);
+    first.takenBack = true;
+    expect(report("The preview opened", "Tiles")).not.toHaveProperty("asExpected");
+    expect(askUserRequestSchema.parse({ asExpected: "false" }).asExpected).toBeUndefined();
+  });
+
+  it("keeps the first answer's id when the same choice is tapped again under a newer question", () => {
+    const report = answeredCard(
+      { id: "q2", at: 13, role: "bot", kind: "options", card: { title: "", subtitle: "Which font?", askUser: true, staysOpen: true, options: ["Serif", "Sans"] } },
+      { id: "b", role: "user", kind: "text", at: 14, answersCard: "q", text: "Re: “Which look?”\nTiles" },
+      { id: "r", role: "bot", kind: "text", at: 15, text: "The menu fits" },
+    );
+    expect(report("The menu fits")).toEqual({ messageId: "r", text: "The menu fits", answerId: "a", at: expect.any(Number) });
+  });
+
+  it("lets the person's own words replace the bot's report, never the other way round", () => {
+    const report = answeredCard(
+      { id: "done", role: "bot", kind: "text", at: 13, text: "Built it. The menu fits." },
+      { id: "said", role: "user", kind: "text", at: 14, text: "it got sloppy, its faded. can you fix it" },
+      { id: "fixed", role: "bot", kind: "text", at: 15, text: "Fixed. The menu is sharp again." },
+    );
+    expect(report("The menu fits")?.messageId).toBe("done");
+    expect(report("it got sloppy, its faded")).toEqual({ messageId: "said", text: "it got sloppy, its faded", answerId: "a", at: expect.any(Number) });
+    expect(report("The menu is sharp again")?.messageId).toBe("said");
+  });
+
+  it("credits the person when the bot repeats their words", () => {
+    const report = answeredCard(
+      { id: "done", role: "bot", kind: "text", at: 13, text: "The menu fits." },
+      { id: "said", role: "user", kind: "text", at: 14, text: "The menu is broken" },
+      { id: "echo", role: "bot", kind: "text", at: 15, text: "The menu is broken, I will check." },
+    );
+    const first = report("The menu fits")!;
+    expect(first.messageId).toBe("done");
+    const next = report("The menu is broken")!;
+    expect(next.messageId).toBe("said");
+    expect(next.at).toBeGreaterThan(first.at!);
+    expect(next.gone).toBeUndefined();
+  });
+
+  it("names the reports whose words left the chat", () => {
+    const said: Message = { id: "said", role: "user", kind: "text", at: 13, text: "The menu is broken" };
+    const done: Message = { id: "done", role: "bot", kind: "text", at: 14, text: "The menu fits." };
+    const report = answeredCard(said, done, { id: "last", role: "user", kind: "text", at: 15, text: "The menu jumps" });
+    const first = report("The menu is broken")!;
+    said.takenBack = true;
+    const second = report("The menu fits")!;
+    expect(second).toMatchObject({ messageId: "done", gone: [first.at] });
+    expect(report("The menu jumps")).toMatchObject({ messageId: "last", gone: [first.at] });
+  });
+
+  it("files no result of a choice the person has changed since", () => {
+    const report = answeredCard(
+      { id: "b", role: "user", kind: "text", at: 13, answersCard: "q", text: "List" },
+      { id: "r", role: "user", kind: "text", at: 14, text: "Tiles is broken" },
+      { id: "l", role: "user", kind: "text", at: 15, text: "The rows are neat" },
+    );
+    expect(report("Tiles is broken", "Tiles (Recommended)")).toBeUndefined();
+    expect(report("Tiles is broken", "tiles")).toBeUndefined();
+    expect(report("The rows are neat", "List")).toMatchObject({ messageId: "l", answerId: "b" });
+  });
+
+  it.each([
+    { id: "p", role: "user", kind: "text", at: 14, text: "The menu jumps", author: { kind: "person", id: "p", name: "Mina" } },
+    { id: "b", role: "user", kind: "text", at: 14, text: "The menu jumps", from: { botId: "bot-b", name: "Other", color: "teal" } },
+    { id: "w", role: "user", kind: "text", at: 14, text: "The menu jumps", takenBack: true },
+    { id: "e", role: "user", kind: "text", at: 11, text: "The menu jumps" },
+    { id: "k", role: "user", kind: "text", at: 14, text: "Re: “The menu jumps, fix it?”\nYes", answersCard: "q3" },
+    { id: "g", role: "user", kind: "text", at: 14, text: "> The menu jumps\nis that so" },
+    { id: "u", role: "user", kind: "text", at: 14, text: "The menu jumps?" },
+  ] as Message[])("takes no words the person did not type after the answer: $id", (row) => {
+    expect(answeredCard(row)("The menu jumps")).toBeUndefined();
+  });
+
+  it("keeps the same first valid report whether the answer was filed yet or not", () => {
+    const { deps } = harness();
+    const request = { fromBotId: "bot-a", fromThreadId: "thread-a", question: "Which look?", close: true };
+    const card: Message = { id: "q", at: 10, role: "bot", kind: "options", card: { title: "", subtitle: request.question, askUser: true, options: ["Tiles"], answered: "Tiles" } };
+    const rows: Message[] = [card, { id: "a", role: "user", kind: "text", at: 12, answersCard: "q", text: "Tiles" }];
+    deps.activePath = () => rows;
+    deps.patchMessage = (_thread, _id, patch) => Object.assign(card, patch);
+    for (const text of ["0 issues", "The menu fits", "home.tsx", "The menu scrolls"]) {
+      rows.push({ id: "r" + rows.length, at: 13 + rows.length, role: "bot", kind: "text", text });
+      ask(deps, { ...request, came: text });
+    }
+    expect(card.card?.came).toEqual({ messageId: "r3", text: "The menu fits", answerId: "a", at: expect.any(Number) });
+  });
+
+  it.each([{ takenBack: true }, { text: "I was mistaken" }, {}])("allows a new report when its predecessor is no longer supported: %o", (edit) => {
+    const { deps } = harness();
+    const request = { fromBotId: "bot-a", fromThreadId: "thread-a", question: "Which look?", close: true };
+    const card: Message = { id: "q", at: 10, role: "bot", kind: "options", card: { title: "", subtitle: request.question, askUser: true, options: ["Tiles"], answered: "Tiles" } };
+    const prior: Message = { id: "prior", role: "bot", kind: "text", at: 13, text: "The menu fits" };
+    const rows: Message[] = [card, { id: "a", role: "user", kind: "text", at: 12, answersCard: "q", text: "Tiles" }, prior];
+    deps.activePath = () => rows;
+    deps.patchMessage = (_thread, _id, patch) => Object.assign(card, patch);
+    ask(deps, { ...request, came: prior.text });
+    expect(card.card?.came?.messageId).toBe(prior.id);
+    Object.assign(prior, edit);
+    if (!Object.keys(edit).length) rows.push({ id: "again", role: "user", kind: "text", at: 14, answersCard: "q", text: "Tiles" });
+    rows.push({ id: "new", role: "bot", kind: "text", at: 15, text: "The menu jumps" });
+    ask(deps, { ...request, came: "The menu jumps" });
+    expect(card.card?.came?.messageId).toBe("new");
+  });
+
+  it.each([false, true])("reports only from a later chat message with a prior dismissal=%s", (dismissed) => {
+    const { deps, appended } = harness();
+    const request = { fromBotId: "bot-a", fromThreadId: "thread-a", question: "Which look?", close: true };
+    const card: Message = { id: "q", at: 10, role: "bot", kind: "options", card: { title: "", subtitle: request.question, askUser: true, options: ["Tiles"], answered: "Tiles" } };
+    const text = "The menu fits";
+    const rows: Message[] = [card, { id: "old", role: "bot", kind: "text", at: 11, text }, { id: "a", role: "user", kind: "text", at: 12, answersCard: "q", text: "Tiles" }];
+    if (dismissed) rows.unshift({ ...card, id: "old-q", at: 1, card: { ...card.card!, answered: undefined, dismissed: true } });
+    deps.activePath = () => rows;
+    const patch = vi.fn(() => card);
+    deps.patchMessage = patch;
+    ask(deps, { ...request, came: text });
+    rows.push({ id: "new", at: 13, role: "bot", kind: "text", text: text + " now." });
+    rows.push({ id: "other", at: 14, role: "bot", kind: "text", text: "Not as expected, the page is unresponsive." });
+    for (const came of ["The menu worked", "responsive", "The page is"]) ask(deps, { ...request, came });
+    expect(patch).not.toHaveBeenCalled();
+    ask(deps, { ...request, came: text, expect: "too late" });
+    expect(patch).toHaveBeenCalledExactlyOnceWith("thread-a", "q", { card: { ...card.card, came: { messageId: "new", text, answerId: "a", at: expect.any(Number) } } });
+    expect(appended).toHaveLength(0);
+  });
   it("posts a marked question card into the sender's own thread and alerts once", () => {
     const h = harness();
     const res = ask(h.deps, { fromBotId: "bot-a", fromThreadId: "thread-a", question: "  Prod or staging?  ", choices: ["Prod", "Staging"] });
@@ -135,14 +316,13 @@ describe("ask-user endpoint", () => {
     expect(h.alerts).toEqual([]);
   });
 
-  it("replays a room question only while the posted card is still waiting", () => {
+  it.each(["room-1", "thread-a"])("replays a question in %s only while the posted card is still waiting", (threadId) => {
     const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     const routes = readFileSync(new URL("./internal-routes.ts", import.meta.url), "utf8");
     const producer = sliceBetween(routes, "notifyQuestion: ", "whenSettled:", "question alert");
     const slot = sliceBetween(index, "function replaySlot(", "function writeBroadcastFrame(", "question replay");
-    const replay = sliceBetween(index, "const missed = replayBuffer.filter(", "client.replayedThrough = lastSeq", "question replay");
     const rows: Message[] = [];
-    const h = harness(new Map([["bot-a:room-1", { group: {} }]]));
+    const h = harness(new Map([[`bot-a:${threadId}`, threadId === "room-1" ? { group: {} } : {}]]));
     const alerts: Notification[] = [];
     const source = `
       ${slot}
@@ -150,16 +330,18 @@ describe("ask-user endpoint", () => {
       const notify = notification => replayBuffer.push(replaySlot(1, "notify", { notification }, JSON.stringify(notification)));
       const since = 0, wants = () => true, client = {}, res = { write: frame => alerts.push(JSON.parse(frame)) };
       const hooks = { ${producer} };
-      const resume = () => { ${replay} };
+      const resume = () => { for (const slot of replayFor(client, since)) res.write(replayFrame(slot, since)); };
     `;
     const run = evalSlice<{ hooks: Pick<AskUserDeps<Bot>, "notifyQuestion">; resume(): void }>({
-      buildNotification, alerts, settledReplayQuestions, store: { messagesFor: () => rows, rowsFrom: () => rows },
+      buildNotification, alerts, settledReplayQuestions, store: {
+        groupByThread: () => threadId === "room-1" ? {} : undefined, activeLeaf: () => rows.at(-1)?.id, rowsFrom: () => rows,
+      },
     }, ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText + "\nreturn { hooks, resume };", "question replay");
-    ask({ ...h.deps, ...run.hooks }, { fromBotId: "bot-a", fromThreadId: "room-1", question: "Which?", choices: ["One", "Two"] });
+    ask({ ...h.deps, ...run.hooks }, { fromBotId: "bot-a", fromThreadId: threadId, question: "Which?", choices: ["One", "Two"] });
     rows.push({ ...h.appended[0]!.message, id: "m-1", at: 1 });
     run.resume();
     expect(alerts).toHaveLength(1);
-    expect(alerts[0]).toMatchObject({ kind: "question", threadId: "room-1" });
+    expect(alerts[0]).toMatchObject({ kind: "question", threadId });
     rows.push(said("choice", "One", { answersCard: "m-1" }));
     run.resume();
     expect(alerts).toHaveLength(1);
@@ -209,7 +391,7 @@ describe("ask-user endpoint", () => {
     const route = routes.slice(routes.indexOf("askUser: async ("));
     const handler = route.slice(0, route.indexOf("return json(res, result.status, result.body);"));
     expect(handler).toContain("conversation: connectorThread");
-    expect(handler).toContain('buildNotification("question", bot, target, question)');
+    expect(handler).toContain('buildNotification("question", bot, target, question, { cardId })');
     expect(handler).toContain("routineSourceThread(run)");
     expect(handler).toContain("askHold.whenSettled(botId, threadId, post, question, forum)");
     expect(source).toContain("askHold.flush();");
@@ -251,8 +433,8 @@ describe("closed ask_user card note", () => {
     compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None },
   }).outputText}\nreturn run;`, "turnPrompt scope in server/ask-user.test.ts");
   const turnPrompt = (activeMessages: Message[], userMessage: Message) => run({
-    opts: undefined, ownWords: false, activeMessages, userMessage, text: userMessage.text, closedAskNotes, currentPrompt: userMessage.text,
-    recallNotes: [], threadSyncV2: null, webhook: false,
+    opts: undefined, ownWords: false, ownTools: false, activeMessages, userMessage, text: userMessage.text, closedAskNotes, currentPrompt: userMessage.text,
+    recallNotes: [], threadSyncV2: null, webhook: false, privateHelper: false, taskOnly: false, guestRoster: undefined,
     ownChat: true, commsDepth: 0, memoryPass: { mainOrder: () => "" }, orderPrompt,
     mailForTurn: () => [], store: {}, threadId: "t1", paneNoteIds: [], modelContextWindow: 200_000, paneTokens: 0,
     accountNotices: { forTurn: () => ({ text: "" }) }, paneNotes: [], refused: [], routineCards: [], quickAnswers: [], roomEchoes: [], callLines: [], stoppedNotes: [], bot: { id: "bot-a" }, askNotes: [] });
@@ -356,7 +538,7 @@ describe("skipped ask_user questions", () => {
       onChange: (listener: (change: StoreChange) => void) => (listeners.push(listener), () => {}),
       activePath: () => [...path],
       activeLeaf: () => null,
-      findLastOnPath: () => undefined,
+      findLastOnPath: (_threadId: string, test: (message: Message) => boolean) => path.findLast(test),
       openCards: () => undefined,
     };
     watchSkippedQuestions(store, (threadId, change) => {

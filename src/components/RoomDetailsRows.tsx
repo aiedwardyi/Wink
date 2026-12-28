@@ -1,11 +1,11 @@
 // Room details' folder and who answers, the settings the setup page asked for, and a phone's way into find.
-import { useState } from "react";
 import { AtSign, FolderOpen, Search, Users } from "lucide-react";
 
 import { requestFind } from "@/lib/chat-find";
 import { cn } from "@/lib/cn";
 import { effectiveDefaultResponder, groupResponseHint } from "@/lib/group-routing";
 import { useI18n } from "@/lib/i18n";
+import { useSavedField } from "@/lib/saved-field";
 import { folderProblem } from "@/lib/folder-error";
 import { shortPath } from "@/lib/short-path";
 import { api, useStoreDispatch, type Group, type GroupDefaultResponder } from "@/state/store";
@@ -20,9 +20,8 @@ import { AccountPicker } from "./UsageAccounts";
 export function RoomFolderRow({ group }: { group: Group }) {
   const { t } = useI18n();
   const home = useDesktopCapabilities().capabilities.host.homeDir;
-  const [draft, setDraft] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const dispatch = useStoreDispatch();
+  const { draft, change: setDraft, saving, save: submit, error, setError } = useSavedField(`group:${group.id}:folder`);
   const canPick = Boolean(window.ogb?.pickFolder);
   // undefined = not pinned yet
   const folder = group.pinnedCwd === undefined ? group.cwd : group.pinnedCwd ?? undefined;
@@ -30,24 +29,16 @@ export function RoomFolderRow({ group }: { group: Group }) {
   const moved = (group.working || group.busyBotId) && group.tasks?.find((task) => task.threadId === group.threadId)?.leftFolders?.at(-1)?.until;
   const switching = moved && !group.messages.some((message) => message.role === "user" && message.at > moved);
 
-  const save = async (cwd: string | null) => {
-    setSaving(true);
-    setError(null);
-    try {
-      await api(`/api/groups/${group.id}`, { method: "PATCH", body: JSON.stringify({ cwd }) });
-      setDraft(null);
-    } catch (cause) {
-      setError(folderProblem(cause, t));
-    } finally {
-      setSaving(false);
-    }
-  };
+  const save = (cwd: string | null) => submit(async () => {
+    const result = await api(`/api/groups/${group.id}`, { method: "PATCH", body: JSON.stringify({ cwd }) });
+    if (result?.group) dispatch({ type: "groupPatched", group: result.group });
+  }).catch((cause) => setError(folderProblem(cause, t)));
   const pick = async () => {
     const chosen = await window.ogb?.pickFolder?.(folder);
     if (chosen) void save(chosen);
   };
 
-  if (!folder && !canPick) return null;
+  if (!folder && !canPick && draft === null) return null;
   return (
     <div data-room-folder className={DETAILS_ROW}>
       <div className="flex items-center justify-between gap-3">
@@ -99,7 +90,7 @@ export function RoomFolderRow({ group }: { group: Group }) {
 
 const responderValue = (responder: GroupDefaultResponder) => (responder.kind === "member" ? `member:${responder.botId}` : responder.kind);
 
-export function WhoAnswersRow({ group, bots }: { group: Pick<Group, "defaultResponder" | "dm"> & { id?: string }; bots: (RoomBotLook & { id: string })[] }) {
+export function WhoAnswersRow({ group, bots, onPick }: { group: Pick<Group, "defaultResponder" | "dm"> & { id?: string }; bots: (RoomBotLook & { id: string })[]; onPick?: (responder: GroupDefaultResponder) => void }) {
   const { t } = useI18n();
   const dispatch = useStoreDispatch();
   const groupId = group.id;
@@ -113,7 +104,7 @@ export function WhoAnswersRow({ group, bots }: { group: Pick<Group, "defaultResp
           <AccountPicker field label={t("room.whoAnswersTitle")}
             triggerClassName="text-left [@media(pointer:coarse)]:h-auto [@media(pointer:coarse)]:min-h-11 [&_.truncate]:whitespace-normal [&_.truncate]:break-words"
             viewedId={responderValue(effectiveDefaultResponder(group, bots))}
-            select={groupId ? (value) => dispatch({ type: "patchGroup", groupId, patch: { defaultResponder: pick(value) } }) : undefined}
+            select={onPick ? (value) => onPick(pick(value)) : groupId ? (value) => dispatch({ type: "patchGroup", groupId, patch: { defaultResponder: pick(value) } }) : undefined}
             accounts={[
               { id: "everyone", name: t("room.everyoneResponds"), icon: <Users size={16} /> },
               ...bots.map((bot) => ({ id: `member:${bot.id}`, name: bot.name, icon: <RoomBotAvatar bot={bot} size={20} /> })),

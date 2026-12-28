@@ -10,10 +10,13 @@ import { basename, isAbsolute, join, relative } from "node:path";
 
 import { saidWords } from "../shared/github-prompt.ts";
 import { takenBack } from "../shared/open-question.ts";
-import { pathRows, rowKind } from "../shared/path-rows.ts";
+import { pathPlaces, rowKind } from "../shared/path-rows.ts";
 import { validateBotCwd, validateBotCwdAsync } from "./bot-cwd.ts";
+import { finish, inPieces } from "./context-steps.ts";
+import { rowCursor } from "./message-db.ts";
 import { scoutProject } from "./project-scout.ts";
 import { typedByHost } from "./replies.ts";
+import type { BotRecord } from "./store.ts";
 import { WORKSPACES_DIR } from "./workspace.ts";
 
 type ProjectFolderSource = "pin" | "named" | "remembered";
@@ -40,12 +43,15 @@ export type ProjectFolderInput = {
   history?: object;
 };
 
+type FolderChoice = ProjectFolderResolution & { excluded?: string[] };
+
 export type FolderChecks = {
   /** By the path as written. */
   folders: ReadonlyMap<string, string | null>;
   /** Folders whose kept name, and whose kept children, still hold. */
   names: Set<string>;
   children: Set<string>;
+  choice?: { texts: string[]; pin?: string | null; remembered?: string | null; resolved: FolderChoice };
 };
 
 /** What a chat's lines gave, and everything on this PC the answer rests on. */
@@ -196,9 +202,9 @@ function existingFolder(input: string): string | null {
 }
 
 /** Runs `resolve` with each folder checked once, starting from the checks already made. */
-function checkingFoldersOnce<T>(resolve: () => T, checked?: FolderChecks): T {
+function checkingFoldersOnce<T>(resolve: () => T, checked?: FolderChecks, probes?: Map<string, string | null>): T {
   if (checkedFolders) return resolve();
-  checkedFolders = new Map(checked?.folders);
+  checkedFolders = probes ?? new Map(checked?.folders);
   foldersInText = new Map();
   mentionPatterns = new Map();
   try {
@@ -279,8 +285,7 @@ const stampOf = (times: Array<{ mtimeMs: number; size: number } | undefined>) =>
   times.map((time) => time ? `${time.mtimeMs}:${time.size}` : "").join();
 
 const projectNames = new KeptReads(["README.md", "readme.md", "README", "package.json"], defaultScoutName);
-const childFolders = new KeptReads([], (root) =>
-  listSearchChildren(root).map((child) => validateBotCwd(child)).flatMap((child) => child.ok && child.cwd ? [child.cwd] : []));
+const childFolders = new KeptReads([], listSearchChildren);
 
 function scoutFor(input: ProjectFolderInput): (cwd: string) => string | null {
   const names = input.checked?.names;
@@ -305,11 +310,8 @@ function isContainedPath(root: string, folder: string): boolean {
   return pathContainedBy(root, folder);
 }
 
-function defaultPrivateWorkspace(cwd: string): boolean {
-  const folder = existingFolder(cwd);
-  const root = existingFolder(WORKSPACES_DIR);
-  if (!folder || !root) return isContainedPath(WORKSPACES_DIR, cwd);
-  return isContainedPath(root, folder);
+function defaultPrivateWorkspace(folder: string): boolean {
+  return isContainedPath(existingFolder(WORKSPACES_DIR) ?? WORKSPACES_DIR, folder);
 }
 
 function defaultSearchRoots(home = homedir()): string[] {
@@ -512,44 +514,39 @@ function usableFolder(
   return folder;
 }
 
-/** Hidden names are dropped before the walk budget so a root full of
- *  dotfiles cannot crowd out real project folders. */
-export function visibleSearchChildNames(entries: string[]): string[] {
-  return entries.filter((name) => !name.startsWith(".")).slice(0, MAX_SEARCH_CHILDREN);
-}
+/** `opened` are the folders whose readme may give another name: a dozen reads each, so only those among a root's first names. */
+type SearchFolders = { all: string[]; opened: string[] };
 
-function listSearchChildren(root: string): string[] {
+/** The listing tells folders from files, so only a link costs a look at the disk. */
+function listSearchChildren(root: string): SearchFolders {
+  const all: string[] = [], opened: string[] = [];
   try {
-    return visibleSearchChildNames(readdirSync(root)).map((name) => join(root, name));
-  } catch {
-    return [];
-  }
+    readdirSync(root, { withFileTypes: true }).filter(({ name }) => !name.startsWith(".")).forEach((entry, i) => {
+      const path = join(root, entry.name);
+      if (!entry.isDirectory() && !(entry.isSymbolicLink() && existingFolder(path))) return;
+      all.push(path);
+      if (i < MAX_SEARCH_CHILDREN) opened.push(path);
+    });
+  } catch {}
+  return { all, opened };
 }
 
 function searchProjectDirs(
   roots: string[],
   isPrivateWorkspace: (cwd: string) => boolean,
   children?: Set<string>,
-): string[] {
-  const paths: string[] = [];
-  const seen = new Set<string>();
-  for (const root of roots) {
-    const folder = existingFolder(root);
-    if (!folder) continue;
-    for (const child of children ? childFolders.get(folder, children) : listSearchChildren(folder)) {
-      const usable = children ? (isPrivateWorkspace(child) ? null : child) : usableFolder(child, isPrivateWorkspace);
-      if (!usable || seen.has(usable)) continue;
-      seen.add(usable);
-      paths.push(usable);
-    }
-  }
-  return paths;
+): SearchFolders {
+  const found = roots.flatMap((root) => existingFolder(root) ?? [])
+    .map((root) => children ? childFolders.get(root, children) : listSearchChildren(root));
+  const usable = (folders: string[]) => [...new Set(folders)].filter((folder) => !isPrivateWorkspace(folder));
+  return { all: usable(found.flatMap(({ all }) => all)), opened: usable(found.flatMap(({ opened }) => opened)) };
 }
 
-function excludedNamesFromTexts(texts: string[]): string[] {
+function* excludedNamesFromTexts(texts: string[]): Generator<void, string[]> {
   const excluded: string[] = [];
-  for (const text of [...texts].reverse()) {
-    for (const name of negatedProjectNames(text)) {
+  for (let i = texts.length - 1; i >= 0; i--) {
+    if (i % 256 === 0) yield;
+    for (const name of negatedProjectNames(texts[i]!)) {
       if (!nameExcluded(name, excluded)) excluded.push(name);
     }
   }
@@ -564,7 +561,7 @@ function rememberedRuledOut(
 ): boolean {
   const remembered = usableFolder(input.remembered, isPrivateWorkspace);
   if (!remembered) return false;
-  return folderExcluded(remembered, excluded ?? excludedNamesFromTexts(cueTexts(input)), scoutName);
+  return folderExcluded(remembered, excluded ?? finish(excludedNamesFromTexts(cueTexts(input))), scoutName);
 }
 
 // A continuation re-sends the same thread, so its history still holds the
@@ -600,29 +597,57 @@ export function projectPathsFromRecords(input: {
   return paths;
 }
 
-type TypedRow = { role?: string; kind?: string; text?: string; at?: number; origin?: string };
+type TypedRow = { id?: string; role?: string; kind?: string; text?: string; at?: number; actedAt?: number; origin?: string };
 const saidByRow = new WeakMap<TypedRow, string>();
 
-/** What the person says in a row, or "" for one they did not type or with no words. */
 function saidIn(row: TypedRow): string {
   let said = saidByRow.get(row);
   if (said === undefined) saidByRow.set(row, (said = typedByHost(row) && !row.origin && !takenBack(row) && row.text?.trim() ? saidWords(row.text) : ""));
   return said;
 }
 
-const isTypedRow = rowKind((row: TypedRow) => row.role === "user" && row.kind === "text", saidIn);
+const isTypedRow = rowKind((row: TypedRow) => row.role === "user" && row.kind === "text");
 
-/** User chat lines that may name a folder, oldest first.
- *  Lines at or before `since` (Settings Clear) are spent and never re-read. */
-export function userProjectTexts(
-  messages: Array<{ role?: string; kind?: string; text?: string; at?: number }>,
-  opts: { since?: number } = {},
-): string[] {
-  const spent = (at?: number) => opts.since !== undefined && at !== undefined && at <= opts.since;
+/** User chat lines that may name a folder, oldest first. Only older Clears have just a time. */
+export function userProjectTexts(...args: Parameters<typeof projectTexts>): string[] {
+  return finish(projectTexts(...args));
+}
+
+export const userProjectTextsInPieces = (...args: Parameters<typeof projectTexts>) => inPieces(projectTexts(...args));
+
+function* projectTexts(
+  messages: TypedRow[],
+  opts: { since?: number } | { bot: BotRecord; threadId: string; otherWriter(threadId: string, id: string): string | null } = {},
+): Generator<void, string[]> {
+  const places = pathPlaces(messages, isTypedRow);
+  let start = 0;
+  let spent: ((row: TypedRow) => boolean) | undefined;
+  const since = "bot" in opts ? opts.bot.projectFolderClearedAt : opts.since;
+  const task = "bot" in opts ? opts : undefined;
+  const mark = task?.bot.projectFolderClearedThrough?.[task.threadId];
+  const through = typeof mark === "string" ? mark : mark?.id;
+  if (through && task) {
+    const { threadId } = task;
+    start = places.findLastIndex(i => messages[i]!.id === through) + 1;
+    if (!start) {
+      // An edit can leave the last pre-Clear line on a sibling branch.
+      const boundary = rowCursor(threadId, through) ?? 0;
+      spent = row => !row.id || (rowCursor(threadId, row.id) ?? 0) <= boundary;
+    }
+  }
   const texts: string[] = [];
-  for (const message of pathRows(messages, isTypedRow)) {
+  for (let i = start; i < places.length; i++) {
+    if (i && i % 256 === 0) yield;
+    const message = messages[places[i]!]!;
+    if (spent?.(message)) continue;
+    const at = message.actedAt ?? message.at;
+    if (since !== undefined && at !== undefined && at <= since) {
+      // An older build advances the Clear time but leaves the last line of the previous Clear in place.
+      if (typeof mark === "string" || mark?.at !== since || message.actedAt !== undefined) continue;
+      if (!task || !message.id || task.otherWriter(task.threadId, message.id)) continue;
+    }
     const said = saidIn(message);
-    if (said && !spent(message.at)) texts.push(said);
+    if (said) texts.push(said);
   }
   return texts;
 }
@@ -646,8 +671,15 @@ export function projectNotesPrompt(path: string | undefined): string {
 
 /** Checks the folders a resolve reads, off the server thread: a long chat names ~1,700 paths, and stat'ing them on it held the server ~150 ms per send. */
 export async function checkProjectFolders(input: ProjectFolderInput): Promise<FolderChecks> {
+  const texts = cueTexts(input);
+  if (input.pin?.trim()) {
+    const excluded = input.remembered ? await inPieces(excludedNamesFromTexts(texts)) : [];
+    const resolved: FolderChoice = { cwd: input.pin, source: "pin", excluded };
+    return { folders: new Map(), names: new Set(), children: new Set(), choice: { texts, pin: input.pin, remembered: input.remembered, resolved } };
+  }
   const known = knownScan(input);
-  const paths = new Set([...(input.recentPaths ?? []), ...pathsInLines(input, known), ...(known?.probes ?? []).map(([path]) => path)]);
+  const named = await inPieces(pathsInLines(texts, known));
+  const paths = new Set([...(input.recentPaths ?? []), ...named, ...(known?.probes ?? []).map(([path]) => path)]);
   if (input.remembered) paths.add(input.remembered);
   const folders = new Map<string, string | null>();
   await Promise.all([...paths].map(async (path) => {
@@ -656,29 +688,55 @@ export async function checkProjectFolders(input: ProjectFolderInput): Promise<Fo
     if (result.ok && result.cwd) folders.set(result.cwd, result.cwd);
   }));
   const children = await childFolders.refresh(input.searchRoots ?? defaultSearchRoots());
-  const walked = [...children].flatMap((root) => childFolders.get(root, children));
+  const walked = [...children].flatMap((root) => childFolders.get(root, children).opened);
   const names = await projectNames.refresh([...folders.values(), ...walked].filter((folder) => folder !== null));
-  return { folders, names, children };
+  const checked: FolderChecks = { folders, names, children };
+  if (input.history && texts.length) {
+    const next = { ...input, checked };
+    const steps = resolveFolder(next, scoutFor(next), named);
+    const probes = new Map(folders);
+    // Share the folder checks between pieces, leaving other chats their own while this one waits.
+    function* read() {
+      for (;;) {
+        const step = checkingFoldersOnce(() => steps.next(), checked, probes);
+        if (step.done) return step.value;
+        yield;
+      }
+    }
+    checked.choice = { texts, pin: input.pin, remembered: input.remembered, resolved: await inPieces(read()) };
+  }
+  return checked;
 }
 
 /** Every path the chat's lines name, once each; only lines added since the last send are read for them. */
-function pathsInLines(input: ProjectFolderInput, known: ChatScan | undefined): string[] {
-  return [...new Set([...(known?.paths ?? []), ...cueTexts(input).slice(known?.texts.length ?? 0).flatMap(pathsInText)])];
+function* pathsInLines(texts: string[], known: ChatScan | undefined): Generator<void, string[]> {
+  const paths = new Set(known?.paths);
+  for (let i = known?.texts.length ?? 0; i < texts.length; i++) {
+    if (i && i % 256 === 0) yield;
+    for (const path of pathsInText(texts[i]!)) paths.add(path);
+  }
+  return [...paths];
 }
 
 export function resolveProjectFolder(input: ProjectFolderInput): ProjectFolderResolution {
-  const { cwd, source } = checkingFoldersOnce(() => resolveFolder(input, scoutFor(input)), input.checked);
+  const { cwd, source } = folderChoice(input, scoutFor(input));
   return { cwd, source };
 }
 
+function folderChoice(input: ProjectFolderInput, scoutName: (cwd: string) => string | null): FolderChoice {
+  const choice = input.checked?.choice;
+  if (choice && choice.pin === input.pin && choice.texts === cueTexts(input) && choice.remembered === input.remembered) return choice.resolved;
+  return checkingFoldersOnce(() => finish(resolveFolder(input, scoutName)), input.checked);
+}
+
 /** `excluded` is every name the lines ruled out, given when none of them named a folder. */
-function resolveFolder(input: ProjectFolderInput, scoutName: (cwd: string) => string | null): ProjectFolderResolution & { excluded?: string[] } {
+function* resolveFolder(input: ProjectFolderInput, scoutName: (cwd: string) => string | null, checkedPaths?: string[]): Generator<void, FolderChoice> {
   const isPrivateWorkspace = input.isPrivateWorkspace ?? defaultPrivateWorkspace;
   if (input.pin?.trim()) return { cwd: input.pin, source: "pin" };
 
   const userTexts = cueTexts(input);
   const known = input.checked && knownScan(input);
-  const paths = pathsInLines(input, known);
+  const paths = checkedPaths ?? (yield* pathsInLines(userTexts, known));
   const candidates = [
     ...new Set(
       [...(input.recentPaths ?? []), ...paths.map(existingFolder)]
@@ -688,14 +746,14 @@ function resolveFolder(input: ProjectFolderInput, scoutName: (cwd: string) => st
   ];
 
   let excluded: string[] = [];
-  let searchCache: string[] | null = null;
+  let searchCache = null as SearchFolders | null;
   const searchDirs = () => {
     searchCache ??= searchProjectDirs(input.searchRoots ?? defaultSearchRoots(), isPrivateWorkspace, input.checked?.children);
     return searchCache;
   };
   const stillHolds = (scan: ChatScan) =>
     scan.renames === projectNames.changes && sameList(scan.candidates, candidates) &&
-    scan.probes.every(([path, folder]) => existingFolder(path) === folder) && (!scan.walked || sameList(scan.walked, searchDirs()));
+    scan.probes.every(([path, folder]) => existingFolder(path) === folder) && (!scan.walked || sameList(scan.walked, searchDirs().all));
 
   const lineFolder = (text: string): string | null => {
     for (const name of negatedProjectNames(text)) {
@@ -713,13 +771,13 @@ function resolveFolder(input: ProjectFolderInput, scoutName: (cwd: string) => st
     if (recentMatches.length > 1) return null;
     if (!shouldWalk(text)) return null;
 
-    const searchHits = searchDirs();
-    const byBasename = namedMatchesInText(text, searchHits, () => null, excluded, true);
+    const { all, opened } = searchDirs();
+    const byBasename = namedMatchesInText(text, all, () => null, excluded, true);
     if (byBasename.length === 1) return byBasename[0]!;
     if (byBasename.length > 1) return null;
     if (!shouldScoutWalk(text)) return null;
 
-    return namedFolderInText(text, searchHits, scoutName, excluded, true);
+    return namedFolderInText(text, opened, scoutName, excluded, true);
   };
 
   let named: string | null = null;
@@ -730,10 +788,11 @@ function resolveFolder(input: ProjectFolderInput, scoutName: (cwd: string) => st
       break;
     }
     named = lineFolder(userTexts[i]!);
+    if (i % 256 === 0) yield;
   }
   if (input.history && input.checked && !input.continuation) {
     chatScans.set(input.history, {
-      texts: userTexts, paths, candidates, walked: searchCache ?? known?.walked ?? null, renames: projectNames.changes, named, excluded,
+      texts: userTexts, paths, candidates, walked: searchCache?.all ?? known?.walked ?? null, renames: projectNames.changes, named, excluded,
       before: known && { ...known, before: undefined },
       probes: [...checkedFolders ?? []].filter(([path]) => !input.checked!.folders.has(path) && /^(?:[~\\/]|[a-z]:)/i.test(path))
         .concat((known?.probes ?? []).map(([path]) => [path, existingFolder(path)])),
@@ -755,7 +814,7 @@ export function applyResolvedProjectFolder(input: ProjectFolderInput & {
 }): string | undefined {
   const scoutName = scoutFor(input);
   const isPrivateWorkspace = input.isPrivateWorkspace ?? defaultPrivateWorkspace;
-  const resolved = checkingFoldersOnce(() => resolveFolder(input, scoutName), input.checked);
+  const resolved = folderChoice(input, scoutName);
   if (resolved.source === "named" && resolved.cwd) input.remember(resolved.cwd);
   else if (input.forget && checkingFoldersOnce(() => rememberedRuledOut(input, resolved.excluded, scoutName, isPrivateWorkspace), input.checked)) {
     input.forget();

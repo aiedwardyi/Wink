@@ -3,7 +3,7 @@ import { DEVICE_STALE_MS, pickerDevices, type DeviceListItem } from "./device-sy
 
 const CACHE_MS = 15_000;
 const CHECK_MS = 4_000;
-type Status = { at: number; pending: boolean; online?: boolean };
+type Status = { at: number; pending: boolean; answer?: { online: boolean; at: number } };
 
 export function createDevicePicker(request: typeof fetch = fetch, clock = () => performance.now()) {
   const status = new Map<string, Status>();
@@ -18,9 +18,10 @@ export function createDevicePicker(request: typeof fetch = fetch, clock = () => 
         redirect: "error", credentials: "omit", signal: AbortSignal.timeout(CHECK_MS),
       });
       const body = response.ok ? await response.json() : null;
-      state.online = body && typeof body === "object" && "online" in body && typeof body.online === "boolean" ? body.online : undefined;
+      state.answer = body && typeof body === "object" && "online" in body && typeof body.online === "boolean"
+        ? { online: body.online, at: state.at } : undefined;
     } catch {
-      state.online = undefined;
+      state.answer = undefined;
     } finally {
       state.pending = false;
       active--;
@@ -28,7 +29,7 @@ export function createDevicePicker(request: typeof fetch = fetch, clock = () => 
   }
 
   return (items: DeviceListItem[], relayBase: string | null, teamBase: string | null, now: number,
-    localDesktop: boolean, direct?: (index: number) => boolean, poll = true) => {
+    localDesktop: boolean, direct?: (index: number) => boolean, poll = true, onlineAt?: (host: string) => number | undefined) => {
     const base = relayBase ?? teamBase;
     const time = clock();
     while (starts.length && time - starts[0] >= 60_000) starts.shift();
@@ -49,7 +50,7 @@ export function createDevicePicker(request: typeof fetch = fetch, clock = () => 
         if (!poll || active >= 4 || starts.length >= 60) break;
         const previous = status.get(host);
         if (previous?.pending || time - last(host) < CACHE_MS) continue;
-        const state = { at: time, pending: true, online: time - last(host) < CACHE_MS + CHECK_MS ? previous?.online : undefined };
+        const state = { at: time, pending: true, answer: previous?.answer };
         starts.push(time);
         status.set(host, state);
         void check(base, links.get(host)!, state);
@@ -58,10 +59,13 @@ export function createDevicePicker(request: typeof fetch = fetch, clock = () => 
     const rows = items.map((item, index) => {
       if (item.current) return item;
       const host = item.relayHost;
-      const state = host && links.has(host) ? status.get(host) : undefined;
-      // Only a successful direct probe can overrule the link, never a fresh file.
-      if (host && state?.online !== undefined && time - state.at < CACHE_MS + CHECK_MS && !direct?.(index)) {
-        return { ...item, host, checking: false, offline: !state.online };
+      if (host && links.has(host)) {
+        const statusAnswer = status.get(host)?.answer;
+        const seen = onlineAt?.(host);
+        const answer = seen !== undefined && (!statusAnswer || seen > statusAnswer.at) ? { online: true, at: seen } : statusAnswer;
+        if (answer && time - answer.at < CACHE_MS + CHECK_MS && !direct?.(index)) {
+          return { ...item, host, checking: false, offline: !answer.online };
+        }
       }
       if (item.checking) {
         const since = checking.get(item.deviceId) ?? time;

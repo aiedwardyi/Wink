@@ -1,15 +1,19 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
+import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { File as FileIcon, FileArchive, FileAudio, FileCode, FileSpreadsheet, FileText, Play, Presentation, type LucideIcon } from "lucide-react";
 
 import { formatSize } from "@/lib/composer-attachments";
 import { localeTag, useI18n, type MessageKey } from "@/lib/i18n";
-import { FILE_ROW, GAP, HEAD, PAD, monthAt, useMediaGrid, type GridLayout, type GridMonth } from "@/lib/media-grid";
+import { followJoinedFiles, heldJoinedFiles, useJoinedFileMark } from "@/lib/joined-rooms";
+import { FILE_ROW, GAP, HEAD, useMediaGrid, type GridLayout, type GridMonth } from "@/lib/media-grid";
 import { heldMedia, loadMedia, mediaMonths, pickKind, pickedKind, withLive, type MediaKind } from "@/lib/media-index";
 import { usePictureRetry } from "@/lib/use-picture-retry";
 import { useThumb } from "@/lib/media-thumbs";
 import { openFile } from "@/lib/open-file";
-import { chatMedia, type MediaFile, type MediaSource } from "@/lib/show-media";
+import { chatMedia, roomMedia, type MediaFile, type MediaSource } from "@/lib/show-media";
+import type { KeptTab } from "@/lib/show-pane";
+import { joinedRoomIdOf } from "@/lib/team-rooms";
 import { InlineAudio } from "./InlineAudio";
+import { MediaScrollThumb } from "./MediaScrollThumb";
 import { MediaClip } from "./MediaClip";
 import { MediaMenu } from "./MediaMenu";
 import { MediaViewer } from "./MediaViewer";
@@ -17,9 +21,6 @@ import { RoomFilesNotice, RoomMedia, useRoomFilesRemoved, type RoomFiles } from 
 import { isRealTime } from "../../shared/real-time";
 
 const ROW = "flex w-full min-w-0 items-center gap-3 rounded-lg px-2 text-left text-[13.5px] text-ink hover:bg-raised/60 focus-visible:outline-2 focus-visible:outline-accent";
-const BUBBLE_MS = 600;
-// the shortest thumb a fingertip can catch
-const GRAB = 44;
 const KINDS: MediaKind[] = ["photos", "files"];
 const ICONS: Array<[RegExp, LucideIcon]> = [
   [/\.(pdf|docx?|txt|md|rtf|odt)$/i, FileText],
@@ -43,31 +44,43 @@ function roomFilesMark(messages: MediaSource["messages"]): string | undefined {
 }
 
 /** Mounts only while the Media tab is open, so nothing here loads on a keystroke. */
-function useMediaFiles({ threadId, messages, roomId, hostedRoomId }: MediaSource) {
-  const [index, setIndex] = useState(() => heldMedia(threadId, roomId));
-  const latest = useMemo(() => roomId || hostedRoomId ? roomFilesMark(messages) : undefined, [roomId, hostedRoomId, messages]);
-  const removed = useRoomFilesRemoved();
+function useMediaFiles({ threadId, messages, roomId, hostedRoomId, joined, filesMark }: MediaSource) {
+  const away = joined && joinedRoomIdOf(threadId);
+  const [index, setIndex] = useState(() => away ? { files: roomMedia(threadId, away, heldJoinedFiles(away)) } : heldMedia(threadId, roomId));
+  const joinedFile = useJoinedFileMark(away && roomId ? roomId : undefined);
+  const latest = useMemo(() => joinedFile ?? (roomId || hostedRoomId ? roomFilesMark(messages) : undefined), [roomId, hostedRoomId, messages, joinedFile]);
+  const removed = useRoomFilesRemoved(roomId ?? hostedRoomId);
 
   // A room, or a hosted group's chat, lists again when a new message brings files or the room deletes one.
   useEffect(() => {
+    const local = (id: string) => followJoinedFiles(id, files => setIndex({
+      files: roomMedia(threadId, id, files), list: roomId ? { files: [], error: "offline" } : undefined,
+    }));
+    if (away && !roomId) return local(away);
+    let stop: (() => void) | undefined;
     let alive = true;
-    loadMedia(threadId, roomId).then((got) => { if (alive) setIndex(got); }, () => { if (alive) setIndex((was) => was ?? { files: [], list: roomId ? { files: [], error: "unreachable" } : undefined }); });
-    return () => { alive = false; };
-  }, [threadId, roomId, latest, removed]);
+    const mark = roomId ? `${latest}:${removed}:${filesMark}` : undefined;
+    loadMedia(threadId, roomId, mark).then((got) => { if (alive) setIndex(got); }, () => {
+      if (!alive) return;
+      if (away) stop = local(away);
+      setIndex((was) => filesMark ? { files: was?.files ?? [], list: { files: [], error: "offline" } } : was ?? { files: [], list: roomId ? { files: [], error: "unreachable" } : undefined });
+    });
+    return () => { alive = false; stop?.(); };
+  }, [threadId, roomId, away, latest, removed, filesMark]);
 
   const files = useMemo(() => {
-    if (roomId) return index?.files ?? null;
+    if (roomId || away) return index?.files ?? null;
     const recent = chatMedia(threadId, messages, hostedRoomId);
     return index ? withLive(index.files, recent) : recent.length ? recent : null;
-  }, [threadId, roomId, hostedRoomId, index, messages]);
+  }, [threadId, roomId, away, hostedRoomId, index, messages]);
   return { files, room: index?.list ?? null };
 }
 
-export const ShowMedia = memo(function ShowMedia({ source, maximized, kept }: { source: MediaSource; maximized: boolean; kept?: boolean }) {
+export const ShowMedia = memo(function ShowMedia({ source, maximized, kept }: { source: MediaSource; maximized: boolean; kept?: KeptTab }) {
   const { t } = useI18n();
   const { files, room } = useMediaFiles(source);
   return (
-    <div className="verify-watch-frame show-media" data-show-media data-maximized={maximized || undefined} data-kept={kept} aria-busy={!files || undefined}>
+    <div className="verify-watch-frame show-media" data-show-media data-maximized={maximized || undefined} data-kept={kept} inert={kept ? true : undefined} aria-busy={!files || undefined}>
       {files ? <MediaFiles files={files} room={room} pickFor={source.threadId} roomId={source.roomId} /> : <p role="status" className="show-media-empty">{t("show.loading")}</p>}
     </div>
   );
@@ -124,13 +137,13 @@ export function MediaFiles({ files, room = null, pickFor, roomId, empty = "show.
         <MediaViewer image={{ src: open.src!, name: open.name, video: open.video, retryPicture: open.retryPicture }} onClose={() => setOpenKey(null)} previous={at > 0} next={at < images.length - 1}
           onNavigate={(step) => setOpenKey(images[at + step]?.key ?? open.key)} />
       )}
-      <MediaMenu frame={scroller} files={files} roomId={roomId} readOnly={Boolean(room?.error)} />
+      <MediaMenu frame={scroller} files={files} roomId={roomId} joined={joinedRoomIdOf(pickFor) === roomId} readOnly={Boolean(room?.error)} />
       {roomId && room && <RoomMedia list={room} />}
     </>
   );
 }
 
-const MediaMonthRows = memo(function MediaMonthRows({ month, layout, from, to, day, onOpen, onPlay }: { month: GridMonth; layout: GridLayout; from: number; to: number; day: Intl.DateTimeFormat; onOpen: (file: MediaFile) => void; onPlay: () => void }) {
+const MediaMonthRows = memo(function MediaMonthRows({ month, layout, from, to, day, onOpen, onPlay }: { month: GridMonth<MediaFile>; layout: GridLayout; from: number; to: number; day: Intl.DateTimeFormat; onOpen: (file: MediaFile) => void; onPlay: () => void }) {
   const { columns, cell } = layout;
   const pitch = cell + GAP;
   const rows = Math.ceil(month.images.length / columns);
@@ -158,9 +171,18 @@ function MediaCell({ file, top, left, size, onOpen }: { file: MediaFile; top: nu
   return (
     <button type="button" data-media-key={file.key} title={file.name} aria-label={t("viewer.open", { name: file.name })} onClick={() => onOpen(file)} style={{ top, left, width: size, height: size }}
       className="absolute overflow-hidden rounded-lg bg-raised focus-visible:outline-2 focus-visible:outline-accent">
-      {file.retryPicture ? <AttachmentMediaThumb key={src} src={src} /> : <MediaThumb key={src} src={src} />}
+      {file.thumb ? <JoinedThumb key={file.thumb} src={file.thumb} name={file.name} />
+        : file.retryPicture ? <AttachmentMediaThumb key={src} src={src} /> : <MediaThumb key={src} src={src} />}
     </button>
   );
+}
+
+/** Already small on the group's PC. An older PC has only the original, for the tap. */
+function JoinedThumb({ src, name }: { src: string; name: string }) {
+  const [loaded, setLoaded] = useState<boolean>();
+  if (loaded === false) return <span className="block truncate px-2 text-[11px] text-ink-secondary">{name}</span>;
+  return <img src={src} alt="" decoding="async" data-loaded={loaded} className="size-full object-cover"
+    onLoad={() => setLoaded(true)} onError={() => setLoaded(false)} />;
 }
 
 /** For a picture that may still be on its way to disk. */
@@ -182,74 +204,12 @@ export function MediaThumb({ src, clip, lost, onError }: { src: string; clip?: b
   </>;
 }
 
-/** Stands in for the hidden scrollbar: a drag shows the month it is passing in a bubble beside it. */
-function MediaScrollThumb({ scroller, layout, viewport }: { scroller: RefObject<HTMLDivElement | null>; layout: GridLayout; viewport: number }) {
-  const thumb = useRef<HTMLDivElement>(null);
-  const bubble = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ y: number; top: number } | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const [label, setLabel] = useState("");
-  const [shown, setShown] = useState(false);
-  const content = layout.height + PAD * 2;
-  const size = viewport > 0 && content > viewport ? Math.max(GRAB, viewport * viewport / content) : 0;
-  const track = viewport - size;
-  const range = content - viewport;
-
-  // follows every scroll frame without a render
-  useLayoutEffect(() => {
-    const el = scroller.current;
-    if (!el || !size) return;
-    const place = () => {
-      const top = track * Math.min(1, el.scrollTop / range);
-      thumb.current!.style.transform = `translateY(${top}px)`;
-      bubble.current!.style.transform = `translateY(${top + size / 2}px)`;
-    };
-    place();
-    el.addEventListener("scroll", place, { passive: true });
-    return () => el.removeEventListener("scroll", place);
-  }, [scroller, size, track, range]);
-
-  useEffect(() => () => clearTimeout(timer.current), []);
-
-  if (!size) return null;
-  const name = (y: number) => setLabel(monthAt(layout, y - PAD)?.label ?? "");
-  const down = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const el = scroller.current!;
-    event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    drag.current = { y: event.clientY, top: track * Math.min(1, el.scrollTop / range) };
-    clearTimeout(timer.current);
-    name(el.scrollTop);
-    setShown(true);
-  };
-  const move = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!drag.current) return;
-    const y = Math.max(0, Math.min(track, drag.current.top + event.clientY - drag.current.y)) / track * range;
-    scroller.current!.scrollTop = y;
-    name(y);
-  };
-  const up = () => {
-    if (!drag.current) return;
-    drag.current = null;
-    timer.current = setTimeout(() => setShown(false), BUBBLE_MS);
-  };
-  return (
-    <>
-      <div className="show-media-rail" aria-hidden="true">
-        <div ref={thumb} data-media-thumb data-no-swipe className="show-media-thumb" style={{ height: size }}
-          onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} />
-      </div>
-      <div ref={bubble} data-media-bubble data-shown={shown || undefined} className="show-media-bubble" aria-hidden="true">{label}</div>
-    </>
-  );
-}
-
 function MediaVideo({ file, top, left, size, onOpen }: { file: MediaFile; top: number; left: number; size: number; onOpen: (file: MediaFile) => void }) {
   const tile = <><Play size={22} aria-hidden="true" /><span className="w-full truncate text-center text-[11px]">{file.name}</span></>;
   return (
     <MediaOpen file={file} style={{ top, left, width: size, height: size }} view={file.src ? () => onOpen(file) : undefined}
       className="absolute flex flex-col items-center justify-center gap-1.5 overflow-hidden rounded-lg bg-raised px-2 text-ink-secondary focus-visible:outline-2 focus-visible:outline-accent">
-      {file.src ? <MediaClip src={file.src} name={file.name}>{tile}</MediaClip> : tile}
+      {file.src && file.thumb !== null ? <MediaClip src={file.src} name={file.name}>{tile}</MediaClip> : tile}
     </MediaOpen>
   );
 }

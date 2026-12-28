@@ -23,6 +23,7 @@ export type AcceptedSend = {
   replyToId?: string;
   answersCard?: string;
   mentionIds?: string[];
+  mentionAt?: number[];
   waitForRoomSpeaker?: boolean;
   /** The POST has not answered: an idle snapshot cannot say whether the server has this send yet. */
   posting?: true;
@@ -151,12 +152,24 @@ export function inSendOrder(messages: Message[], queued?: ReadonlySet<string>): 
     if (id != null) positions.set(id, undefined);
   }
   const anchors = new Map<Message, number>();
+  const sent = new Map<string | null, number>();
+  let reply = -1;
   for (let index = 0; index < messages.length; index++) {
     const row = messages[index]!;
     const stream = streamAnchor(row.sentAfterId);
     const id = stream ? stream.tail : row.sentAfterId;
-    const anchor = id === null ? -1 : id === undefined ? undefined : positions.get(id);
-    if (anchor !== undefined && !queued?.has(row.id) && isOrderedSend(row)) anchors.set(row, anchor);
+    if (row.role === "bot" && row.kind === "text") reply = index;
+    if (id !== undefined && !queued?.has(row.id) && isOrderedSend(row)) {
+      const anchor = id === null ? -1 : positions.get(id);
+      const previous = sent.get(id);
+      // Two PCs can send from the same line. Keep a joined turn below the preceding answer.
+      const joined = previous !== undefined && previous < reply;
+      const answer = messages[reply];
+      const acrossPages = answer && row.parentId === answer.id && (id === null || anchor === undefined || row.at < answer.at);
+      if (!stream && !row.placeholder && (joined || acrossPages)) anchors.set(row, index - 1);
+      else if (anchor !== undefined) anchors.set(row, anchor);
+      if (!stream && !row.placeholder) sent.set(id, index);
+    }
     if (!row.placeholder && positions.has(row.id)) positions.set(row.id, index);
   }
   if (!anchors.size) return bySentTime(messages, queued);

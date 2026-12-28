@@ -49,6 +49,28 @@ async function start(...pcs: TwoPc[]): Promise<void> {
 const two = () => [twoPc("home", LOW), twoPc("laptop", HIGH)] as const;
 
 describe("a question typed beside another one on a second PC", { timeout: 90_000 }, () => {
+  it.each(["here", "on an earlier version", "before a reaction"])("keeps the send position with a question moved %s", async (where) => {
+    const [home, laptop] = two();
+    await start(home, laptop);
+    const sentAfterId = (await home.snapshot()).leaf;
+    const send = { sentAfterId, sendSeq: 1 };
+    await types(home, "Color?", T + 10, { ...send, sendId: "color" });
+    const blue = await says(home, "Blue", T + 30);
+    const other = where === "here" ? laptop : home;
+    if (other === home) await home.call("import", { leaf: sentAfterId });
+    const number = await types(other, "Number?", T + 20, { ...send, sendId: "number" });
+    await says(other, "Seven", T + 40);
+    if (other === home) await home.call("patch", { id: number.id, patch: { parentId: blue.id } });
+    if (where === "before a reaction") await home.call("patch", { id: number.id, patch: { reactions: [{ emoji: "ok", by: "user" }] } });
+    await meet([home, laptop]);
+    for (const pc of [home, laptop]) {
+      const snapshot = await pc.snapshot();
+      expect(texts(snapshot)).toEqual(["Start", "Color?", "Blue", "Number?", "Seven"]);
+      expect(snapshot.rows.find(row => row.id === number.id)).toMatchObject({ parentId: blue.id, sentAfterId: blue.id });
+      if (where === "before a reaction") expect(snapshot.rows.find(row => row.id === number.id)?.reactions).toEqual([{ emoji: "ok", by: "user" }]);
+    }
+  });
+
   it.each(["home", "laptop"] as const)("stays when the other one is edited or sent again on %s, also while that PC is alone", async (writer) => {
     for (const which of ["color", "number"] as const) for (const text of ["Edited?", undefined]) {
       const [home, laptop] = two();
@@ -83,6 +105,42 @@ describe("a question typed beside another one on a second PC", { timeout: 90_000
     await says(home, "Blue", T + 40);
     await meet([home, laptop]);
     await show([home, laptop], ["Start", "Color?", ...(partial ? ["Checking"] : []), "Blue", "Number?", "Seven"]);
+  });
+
+  it.each(["on arrival", "on reopening", "before the delete reaches home"])("joins both later turns after a reply outlives a delete, %s", async (when) => {
+    const [home, laptop] = two();
+    await start(home, laptop);
+    await laptop.call("create");
+    await laptop.call("delete");
+    await says(home, "Reply", T + 10);
+    if (when === "before the delete reaches home") {
+      await home.call("flush");
+      arrives(home, laptop);
+      await laptop.call("poll");
+    } else await meet([home, laptop]);
+    for (const pc of [home, laptop]) expect(texts(await pc.snapshot())).toEqual(["Start", "Reply"]);
+    await types(laptop, "Color?", T + 20);
+    await types(home, "Number?", T + 30);
+    await says(laptop, "Blue", T + 40);
+    await says(home, "Seven", T + 50);
+    const want = ["Start", "Reply", "Color?", "Blue", "Number?", "Seven"];
+    if (when === "on reopening") {
+      await home.call("flush");
+      arrives(home, laptop);
+      await laptop.call("consumeForkByWriter");
+      const split = await laptop.snapshot();
+      expect(split.rows).toHaveLength(6);
+      expect(texts(split)).toHaveLength(4);
+      await laptop.call("restart");
+      await laptop.call("pull");
+      expect(texts(await laptop.snapshot())).toEqual(want);
+    }
+    await meet([home, laptop]);
+    await show([home, laptop], want);
+    await home.call("create");
+    await home.call("delete");
+    await meet([home, laptop]);
+    for (const pc of [home, laptop]) expect((await pc.snapshot()).disk).toEqual([]);
   });
 
   it("keeps three late answers with their questions on three PCs", async () => {

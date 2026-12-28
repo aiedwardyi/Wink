@@ -73,21 +73,27 @@ export function request(path: string, init?: RequestInit, onResponse?: () => voi
   return repeatRead(init, (each) => requestOnce(path, each, onResponse));
 }
 
-interface Press { going: Promise<any>; lost?: true; again?: Promise<any> }
+interface Press { going: Promise<any>; lost?: true; again?: Promise<any>; body?: string; cancelled?: true }
 const presses = new Map<string, Press>();
+
+export function cancelPress(press: string): void {
+  const before = presses.get(press);
+  if (before) before.cancelled = true;
+}
 
 /** For a button that starts something on the PC: pressed again before the answer, it gets the first press's answer.
  * One made again over a new link stands for the lost one, whose late failure then says nothing. */
-export function once<T>(press: string, start: () => Promise<T>): Promise<T> {
+export function once<T>(press: string, start: () => Promise<T>, body?: string): Promise<T> {
   const before = presses.get(press);
-  if (before && !before.lost) return before.going;
+  if (before && !before.lost && (!before.cancelled || before.body === body)) return before.going;
   const mine: Press = {
+    body,
     going: start().catch((error) => {
       if (!mine.again) throw error;
       return mine.again;
     }).finally(() => { if (presses.get(press) === mine) presses.delete(press); }),
   };
-  if (before) before.again = mine.going;
+  if (before?.lost) before.again = mine.going;
   presses.set(press, mine);
   return mine.going;
 }

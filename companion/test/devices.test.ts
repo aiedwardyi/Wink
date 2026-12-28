@@ -241,12 +241,19 @@ describe("DeviceRegistry", () => {
     expect(registry.count()).toBe(1);
   });
 
+  it("keeps a pairing code through a clock correction", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const registry = new DeviceRegistry();
+      const { code } = registry.openPairing();
+      vi.setSystemTime(Date.now() + 365 * 86_400_000);
+      expect(registry.pairing()?.code).toBe(code);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("refuses an expired window without a timer", () => {
-    // Move the clock, not the object. Ageing the window returned by
-    // openPairing() only works while that object is the registry's own — the
-    // day it hands back a copy, the test would be asserting against something
-    // the registry never reads. The contract is "expiry is evaluated on read
-    // against the wall clock", so the clock is the thing to control.
     vi.useFakeTimers();
     try {
       const registry = new DeviceRegistry();

@@ -175,7 +175,7 @@ partial class PickerTest {
     public static void Trigger() {
         VerifyDesktop();
         Connect();
-        if (marking || holding || broken) { global::Trigger.Mark(location.X, location.Y, !marking); return; }
+        if (marking || holding || broken) { global::Trigger.Mark(location.X, location.Y, !marking, ownWindow); return; }
         if (excluded) {
             Check(global::Trigger.IsCard(ownWindow), "Target should be excluded");
             global::Trigger.Line("excluded");
@@ -527,6 +527,7 @@ partial class PickerTest {
             Check(IsWindowVisible(own.Handle), "No window to point at");
             CheckArea(new Point(own.Left + 30, own.Top + 60));
             CheckEscape(new Point(own.Left + 30, own.Top + 60));
+            CheckHandoff(new Point(own.Left + 30, own.Top + 60));
             CheckLeaves(new Point(own.Left + 30, own.Top + 60));
             CheckReturned(new Point(own.Left + 30, own.Top + 60));
             CheckNext(new Point(own.Left + 30, own.Top + 60));

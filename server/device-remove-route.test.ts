@@ -9,6 +9,7 @@ import { z } from "zod";
 
 import { createDevicePresence } from "./device-presence.ts";
 import { listDevices, writeDeviceRecord } from "./device-sync.ts";
+import { ownerMark } from "./live-sync/owner.ts";
 import { createPcLoadPeerAuth, PC_LOAD_PROOF_HEADER } from "./pc-load.ts";
 import { githubStartKey } from "./routine-github.ts";
 import { seatKey } from "./rooms/seat-key.ts";
@@ -163,9 +164,12 @@ it("tells the other PCs what it starts on GitHub and waits with what one of them
   writeFileSync(setup, `
     import childProcess from "node:child_process";
     import { syncBuiltinESMExports } from "node:module";
-    childProcess.execFile = new Proxy(childProcess.execFile, { apply: (run, self, args) => args[0] === "gh"
-      ? setImmediate(args.at(-1), null, "HTTP/2.0 200 OK\\r\\ndate: " + new Date().toUTCString() + "\\r\\n\\r\\n" + JSON.stringify({ login: "me" }))
-      : Reflect.apply(run, self, args) });
+    childProcess.execFile = new Proxy(childProcess.execFile, { apply(run, self, args) {
+      if (args[0] !== "gh") return Reflect.apply(run, self, args);
+      const path = args[1].at(-1);
+      const body = path === "user" ? { login: "me" } : path === "repos/org/app" ? { private: false } : [];
+      return setImmediate(args.at(-1), null, "HTTP/2.0 200 OK\\r\\ndate: " + new Date().toUTCString() + "\\r\\n\\r\\n" + JSON.stringify(body));
+    } });
     syncBuiltinESMExports();
   `);
   const token = await start(home, port, { ORBIT_REMOTE_HOST: "home.tail1234.ts.net" }, setup);
@@ -259,7 +263,7 @@ describe("DELETE /api/devices/:id", () => {
   }, 120_000);
 });
 
-it("returns an online peer's load on the first pc_load call with an empty cache", async () => {
+it("returns an online peer's load on the first pc_load call with an empty cache, and then the host of each PC its own name leads to while this one is signed in", async () => {
   const { home, sync } = makeHome();
   const port = await freePort();
   const dump = join(home, "claude.json");
@@ -271,7 +275,41 @@ it("returns an online peer's load on the first pc_load call with an empty cache"
   }));
   const peer = { deviceId: "studio", name: "Studio", host: "studio.tail1234.ts.net" };
   const setup = join(home, "peer-load.mjs");
+  const asks = join(home, "ssh.txt");
+  // Den's name leads to another PC, and nobody lets this one in at Attic's.
+  const ids = join(home, "ids.json");
+  writeFileSync(ids, JSON.stringify({ studio: "studio", den: "stranger" }));
   writeFileSync(setup, `
+    import { appendFileSync } from "node:fs";
+    import { ServerResponse } from "node:http";
+    import { syncBuiltinESMExports } from "node:module";
+    import threads from "node:worker_threads";
+    const end = ServerResponse.prototype.end;
+    ServerResponse.prototype.end = function (...args) {
+      if (this.req.url.startsWith("/api/internal/pc-load")) appendFileSync(${JSON.stringify(asks)}, "answer\\n");
+      return end.apply(this, args);
+    };
+    // The question runs in a thread of its own, and no preload runs there.
+    const standIn = () => {
+      const child = require("node:child_process");
+      const { appendFileSync, readFileSync } = require("node:fs");
+      const exec = child.execFile;
+      child.execFile = (file, args, options, done) => {
+        if (file !== "ssh") return exec(file, args, options, done);
+        appendFileSync(${JSON.stringify(asks)}, args.at(-2) + "\\n");
+        const id = JSON.parse(readFileSync(${JSON.stringify(ids)}, "utf8"))[args.at(-2)];
+        const script = Buffer.from(/FromBase64String\\('([^']+)'/.exec(args.at(-1))[1], "base64").toString();
+        const asksFor = (kept) => script.includes("-cne '" + kept + "'");
+        const no = !id ? "connect: refused" : !asksFor(id) ? "Wink: another PC answers to this name" : asksFor("${ownerMark("first")}") ? "" : "Wink: Wink there is not signed in as the same person as here";
+        setImmediate(done, no ? new Error("Command failed: ssh\\n" + no + "\\r\\n") : null, "", "");
+        return { stdin: { end() {} } };
+      };
+    };
+    const { Worker } = threads;
+    threads.Worker = class extends Worker {
+      constructor(code, options) { super(options?.eval ? "(" + standIn + ")();" + code : code, options); }
+    };
+    syncBuiltinESMExports();
     const fetch = globalThis.fetch;
     globalThis.fetch = (input, options) => {
       if (input === "https://${peer.host}/api/health") {
@@ -282,24 +320,85 @@ it("returns an online peer's load on the first pc_load call with an empty cache"
         return Promise.resolve(Response.json({ app: "openmausbot", session, sampleSeq: 101, sampleAgeMs: 0, load }));
       }
       if (typeof input === "string" && input.endsWith(".tail1234.ts.net/api/health")) {
-        return Promise.resolve(Response.json({}, { status: 503 }));
+        return Promise.resolve(/\\/(den|attic)\\./.test(input) ? Response.json({ app: "openmausbot" }) : Response.json({}, { status: 503 }));
       }
-      return fetch(input, options);
+      return String(input).startsWith("http://127.0.0.1") ? fetch(input, options) : Promise.reject(new TypeError("fetch failed"));
     };
   `);
   const token = await start(home, port, {
-    ORBIT_REMOTE_HOST: "home.tail1234.ts.net", FAKE_CLAUDE_DUMP: dump, FAKE_CLAUDE_MODE: "hang",
+    ORBIT_REMOTE_HOST: "home.tail1234.ts.net", FAKE_CLAUDE_DUMP: dump, FAKE_CLAUDE_MODE: "hang", WINK_GOOGLE_CLIENT_ID: "client", WINK_GOOGLE_CLIENT_SECRET: "secret",
   }, setup);
+  const auth = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+  const signIn = async (sub: string | null) => {
+    const session = sub ? { sub, email: "test@example.invalid", refreshToken: "unused" } : undefined;
+    expect((await call(port, sub ? "PUT" : "DELETE", "/api/internal/google-account", auth, session)).status).toBe(200);
+    expect(JSON.parse(readFileSync(join(home, "data/signed-in.json"), "utf8"))).toEqual({ owner: ownerMark(sub) });
+  };
+  await signIn("first");
   const headers = await agentsHeaders(async (method, path, body) => {
     const response = await call(port, method, path, { authorization: `Bearer ${token}`, "content-type": "application/json" }, body);
     return { status: response.status, body: JSON.parse(response.body) };
   }, dump, "fixture", "fixture-thread");
 
   writeDeviceRecord(sync, { ...peer, loadKey: seatKey(home) }, Date.now());
-  const response = await call(port, "GET", "/api/internal/pc-load?self=fixture", headers);
-  expect(response.status).toBe(200);
-  expect(JSON.parse(response.body).text).toContain("Studio: CPU 37%, memory 25% (4.0 of 16.0 GB)");
-}, 30_000);
+  for (const name of ["Den", "Attic"]) writeDeviceRecord(sync, { deviceId: name.toLowerCase(), name, host: `${name.toLowerCase()}.tail1234.ts.net` }, Date.now());
+  const read = async () => {
+    const response = await call(port, "GET", "/api/internal/pc-load?self=fixture", headers);
+    expect(response.status).toBe(200);
+    return z.object({ text: z.string() }).parse(JSON.parse(response.body)).text;
+  };
+  const text = await read();
+  expect(readFileSync(asks, "utf8")).toMatch(/^answer\n/);
+  expect(text).toContain("Studio: CPU 37%, memory 25% (4.0 of 16.0 GB)");
+  expect(text.endsWith("\nPanes run on this PC.")).toBe(true);
+  if (process.platform !== "win32") return expect(text).not.toContain("takes panes");
+  expect(text.match(/; checking whether it takes panes$/gm)).toHaveLength(3);
+  await expect.poll(read, { timeout: 20_000 }).toMatch(/^- Studio: .*; terminal_spawn host "studio"$/m);
+  expect((await read()).match(/^- (Den|Attic): .*$/gm)?.sort()).toEqual(["- Attic: online, no recent load sample", "- Den: online, no recent load sample"]);
+  const hosts = async (name = "") => JSON.parse((await call(port, "GET", `/api/devices?hosts=1${name && `&name=${name}`}`, { authorization: `Bearer ${token}` })).body).hosts;
+  const studio = { studio: { enabled: true, device: "studio" } };
+  expect(await hosts()).toEqual(studio);
+  expect(await hosts("den")).toEqual({ ...studio, den: { no: "No pane on den: another PC answers to this name." } });
+  writeFileSync(ids, JSON.stringify({ studio: "studio", den: "den" }));
+  expect(await hosts("den")).toEqual({ ...studio, den: { enabled: true, device: "den" } });
+  expect(await read()).toMatch(/^- Den: .*; terminal_spawn host "den"$/m);
+  const asked = () => readFileSync(asks, "utf8").replace(/^answer\n/gm, "").trim().split("\n").sort();
+  expect(asked()).toEqual(["attic", "den", "den", "den", "studio"]);
+
+  await signIn(null);
+  expect(await hosts("studio")).toEqual({});
+  const signedOut = await read();
+  expect(signedOut.endsWith("\nPanes run on this PC.")).toBe(true);
+  expect(signedOut).not.toMatch(/takes panes|host "/);
+  expect(asked()).toHaveLength(5);
+  await signIn("second");
+  expect(await hosts("studio")).toEqual({ studio: { no: "No pane on studio: Wink there is not signed in as the same person as here." } });
+  expect(asked()).toHaveLength(6);
+}, 60_000);
+
+it("hands a pane's start to its ticket alone, with the card's letters whole", async () => {
+  const { home } = makeHome();
+  const kept = { files: [], script: "카드를 읽어 é" };
+  const bridge = createServer((req, res) => {
+    const own = req.url === "/v1/terminal/host-start" && req.headers.authorization === "Bearer ticket";
+    res.writeHead(own ? 200 : 404, { "content-type": "application/json; charset=utf-8" }).end(JSON.stringify(own ? kept : { error: "Unknown terminal start" }));
+  });
+  await new Promise<void>((resolve) => bridge.listen(0, "127.0.0.1", resolve));
+  try {
+    const port = await freePort();
+    const token = await start(home, port, { OMB_TERMINAL_URL: `http://127.0.0.1:${z.object({ port: z.number() }).parse(bridge.address()).port}`, OMB_TERMINAL_TOKEN: "bridge" });
+    const get = (key?: string) => fetch(`http://127.0.0.1:${port}/api/mailbox`, { headers: key ? { authorization: `Bearer ${key}` } : {} });
+    for (const key of [undefined, `0123abcd.${"A".repeat(43)}`, token]) {
+      const none = await get(key);
+      expect({ status: none.status, body: await none.json() }).toEqual({ status: 404, body: { error: "Unknown terminal start" } });
+    }
+    const own = await get("ticket");
+    // PowerShell 5.1 reads JSON without a charset as Latin-1.
+    expect({ status: own.status, type: own.headers.get("content-type"), body: await own.json() }).toEqual({ status: 200, type: "application/json; charset=utf-8", body: kept });
+  } finally {
+    await new Promise((resolve) => bridge.close(resolve));
+  }
+}, 60_000);
 
 describe("GET /api/devices", () => {
   it.each([false, true])("includes a newly listed peer in the first signed load snapshot (local route renamed: %s)", async (renamed) => {

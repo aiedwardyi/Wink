@@ -5,7 +5,7 @@ import { flushSync } from "react-dom";
 import { api, MESSAGE_PAGE, visibleMessages, type Action, type AppState, type Bot, type Message } from "@/state/store";
 import { missingRow, withOlderRows } from "@/state/row-places";
 import { captureTranscriptAnchor, distanceFromTranscriptEdge, restoreTranscriptAnchor, restoreTranscriptScroll, type TranscriptAnchor } from "./bottom-follow";
-import { TRANSCRIPT_WINDOW_SIZE, advanceWindow, shouldAdvanceWindow } from "./transcript-window";
+import { TRANSCRIPT_TAIL_SIZE, TRANSCRIPT_WINDOW_SIZE, advanceWindow, focusWindow, shiftForPrepend, shouldAdvanceWindow, tailWindowStart } from "./transcript-window";
 import { groupActivityRuns } from "./activity-runs";
 import { withoutNotices } from "./shown-message";
 import { workerAnchors, type WorkerRun } from "./worker-runs";
@@ -294,7 +294,16 @@ export function useJumpWindow(
     fetchAround(threadId, current.targetId)
       .then(({ rows, hasMore }) => {
         if (generation !== refetched.current) return;
-        setHeld((w) => (w && w.key === key && w.targetId === current.targetId ? { ...w, messages: rows, hasMore, snapshot } : w));
+        setHeld((w) => {
+          if (!w || w.key !== key || w.targetId !== current.targetId) return w;
+          // The reader can page past either end of the refreshed page while it loads.
+          const ids = new Set(rows.map((message) => message.id));
+          const first = w.messages.findIndex((message) => ids.has(message.id));
+          const last = w.messages.findLastIndex((message) => ids.has(message.id));
+          const prefix = first > 0 ? w.messages.slice(0, first) : [];
+          const suffix = last >= 0 ? w.messages.slice(last + 1) : [];
+          return { ...w, messages: [...prefix, ...rows, ...suffix], hasMore: first > 0 ? w.hasMore : hasMore, snapshot };
+        });
       })
       .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -369,7 +378,80 @@ export function useJumpWindow(
     setHeld(null);
     setForwardFailed(null);
   }, []);
-  return { messages, hasMore: Boolean(current?.hasMore), pending: pending?.key === key && pending.nonce === focusNonce, forwardFailed: forwardFailed === forwardKey && forwardKey !== null, open, older, newer, close };
+  // A reconnect can leave the reader outside the live page. Keep the old rows until the refetch above lands.
+  const hold = (targetId: string, hasMore: boolean) => {
+    const before = committed.current;
+    if (!current && before.key === key && before.snapshot !== snapshot && focusNonce === null) {
+      setHeld({ key, targetId, messages: before.loaded, hasMore, snapshot: before.snapshot });
+      return true;
+    }
+    return false;
+  };
+  return { messages, hold, snapshot: current?.snapshot ?? snapshot, hasMore: Boolean(current?.hasMore), pending: pending?.key === key && pending.nonce === focusNonce, forwardFailed: forwardFailed === forwardKey && forwardKey !== null, open, older, newer, close };
+}
+
+type ReadingWindow = { key: string; start: number; end: number | null; expanded?: boolean; size?: number };
+
+export function useTranscriptHead({
+  key, shown, window, setWindow, startIndex, earlier, jump, follow, hasMore, scrollRef, previousScrollTop, revealOlder,
+}: {
+  key: string;
+  shown: Message[];
+  window: ReadingWindow;
+  setWindow: React.Dispatch<React.SetStateAction<ReadingWindow>>;
+  startIndex: number;
+  earlier: ReturnType<typeof createEarlierWindow>;
+  jump: Pick<ReturnType<typeof useJumpWindow>, "snapshot" | "hold">;
+  follow: boolean;
+  hasMore: boolean;
+  scrollRef: React.RefObject<HTMLElement | null>;
+  previousScrollTop: React.RefObject<number>;
+  revealOlder: React.RefObject<boolean>;
+}) {
+  const head = shown[0]?.id;
+  const [page, setPage] = useState({ key, head, snapshot: jump.snapshot });
+  const first = useRef<{ id?: string; index: number; hasMore: boolean }>({ index: 0, hasMore });
+  const place = useRef<TranscriptAnchor | null>(null);
+  useLayoutEffect(() => {
+    first.current = { id: shown[startIndex]?.id, index: startIndex, hasMore };
+    const el = scrollRef.current;
+    if (place.current && el && !follow) {
+      restoreTranscriptAnchor(el, place.current);
+      previousScrollTop.current = el.scrollTop;
+    }
+    place.current = null;
+  });
+  if (page.head === head && page.key === key && page.snapshot === jump.snapshot) return;
+  const nextPage = { key, head, snapshot: jump.snapshot };
+  if (page.key !== key || window.key !== key || page.head === head) return setPage(nextPage);
+  if (!page.head) {
+    setWindow({ key, start: tailWindowStart(shown.length, window.size ?? TRANSCRIPT_TAIL_SIZE, earlier.renders), end: null, size: window.size });
+    return setPage(nextPage);
+  }
+  const prepended = shown.findIndex((message) => message.id === page.head);
+  if (prepended > 0) {
+    const reveal = revealOlder.current;
+    revealOlder.current = false;
+    setWindow((w) => shiftForPrepend(w, prepended, reveal, reveal ? prepended - earlier.start(prepended, scrollRef.current) : undefined));
+    return setPage(nextPage);
+  }
+  const { id, index } = first.current;
+  const at = id ? shown.findIndex((message) => message.id === id) : -1;
+  if (at >= 0) {
+    setWindow((w) => shiftForPrepend(w, at - index, false));
+  } else if (!follow && page.snapshot !== jump.snapshot) {
+    const reading = captureTranscriptAnchor(scrollRef.current);
+    const target = reading ? shown.findIndex((message) => reading.id === message.id || reading.id.endsWith(`:${message.id}`)) : -1;
+    if (target >= 0) {
+      place.current = reading;
+      const plain = { start: tailWindowStart(shown.length, TRANSCRIPT_TAIL_SIZE, earlier.renders), end: null };
+      const next = focusWindow(plain, shown.length, target, TRANSCRIPT_WINDOW_SIZE, earlier.renders);
+      setWindow({ key, ...next, expanded: next !== plain && next.end === null });
+    } else if (hasMore && (reading || (id && (window.expanded || window.end !== null)))) {
+      if (jump.hold(reading?.id.split(":").at(-1) ?? id!, first.current.hasMore)) return;
+    }
+  }
+  setPage(nextPage);
 }
 
 export function useForwardWindow<W extends { key: string; start: number; end: number | null; expanded?: boolean }>({

@@ -4,14 +4,15 @@ import { createRequire } from "node:module";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { previewPane } from "./guest-project.mjs";
 import { maskMailboxGrants, postPaneNote, terminalPaneEnv } from "./terminal-mailbox.mjs";
 import { spawnTerminalPty } from "./terminal-pty.mjs";
-import { remoteSlot, startingPanes } from "./terminal-remote.mjs";
-import { BRACKETED_PASTE_MODE, claudeState, typeLine, wholeQuestion } from "./terminal-line.mjs";
+import { hostRefusal, remoteSlot, startingPanes } from "./terminal-remote.mjs";
+import { answers, BRACKETED_PASTE_MODE, claudeState, lineReceipt, standing, typeLine } from "./terminal-line.mjs";
 import { createTerminalScreen } from "./terminal-screen.mjs";
 import { managedWorkerCommand, unroutedWorkerCommand } from "./terminal-worker.mjs";
 import { createWorkerSession, captureWorkerSession, engineStatusLine } from "./worker-session.mjs";
-import { CODEX_REFERENCE, hasAccountSelectorAssignment, readWorkerCommand, workerEngine } from "./worker-selector.mjs";
+import { CARD_NEXT, CODEX_REFERENCE, hasAccountSelectorAssignment, readWorkerCommand, workerEngine } from "./worker-selector.mjs";
 import { activityUnchanged, firstToolCall, turnOpen, workerActivity, workerModelEvent } from "./worker-activity.mjs";
 import { workerHookLaunch } from "./worker-hook-peer.mjs";
 import { blockedQuestion } from "./pane-runs.mjs";
@@ -246,12 +247,26 @@ function inputEchoText(data) {
   return parsed.text.replace(/[\r\n\t]/g, "").slice(0, INPUT_ECHO_LIMIT);
 }
 
-function isSubmitInput(data) {
+// A newline that somebody pastes into one of the programs only opens a row in its box. A long paste comes in pieces.
+const PASTED_RE = /\x1b\[200~[^]*?(?:\x1b\[201~|$)|^[^\x1b]*\x1b\[201~/g;
+
+function isSubmitInput({ shellExecuting, engine }, input) {
+  const data = shellExecuting && engine ? input.replace(PASTED_RE, "") : input;
   return /[\r\n]/.test(data) || data === "\x1bOM" || data === "\x1b[27;13~" || /^\x1b\[13(?:;\d+)?u$/.test(data);
 }
 
 function normalizeTerminalText(text) {
   return text.replace(/\r\n/g, "\r").replace(/\n/g, "\r");
+}
+
+function draftLine(session, data) {
+  let line = session.draft ?? "";
+  for (const key of data.replace(/\x1b(?:\[[0-9;?]*[~A-Za-z]|OM)/g, "")) {
+    if (key === "\x15" || key === "\x03") line = "";
+    else if (key === "\x7f" || key === "\b") line = line.slice(0, -1);
+    else if (isPrintable(key)) line += key;
+  }
+  return line;
 }
 
 // Real limit screens only: Claude's line sits at the start of its gutter row, Codex's starts the "■" error block. Quoted sentences in diffs, greps and logs carry a prefix.
@@ -263,7 +278,7 @@ const CLAUDE_MODEL_LIMIT_RE = /^\s*(?:⎿\s+)?You['’]ve (?:hit|reached) your (
 // Grok, Gemini and Muse print the limit as a line of its own, in their CLIs' own words; Grok's sits in its "│" box, Muse's wraps onto its reset.
 const GROK_LIMIT_RE = /^\s*(?:│\s*)?(?:You hit your (?:weekly|free usage) limit\.|You['’]ve reached your free Grok Build usage limit for now\. .*|You['’]ve hit the credit limit for your plan\.)$/u;
 const AGY_LIMIT_RE = /^\s*(?:You['’]ve reached your quota limit\.(?: Resets (.+)\.)?|You have exhausted your quota on this model\.|(?:5-hour (?:third-party )?)?[Uu]sage limit reached)$/u;
-const MUSE_LIMIT_RE = /^\s*♦ Usage limit reached · \/upgrade \(.*\) for increased limits, or wait\s*for usage to reset at (.+)$/u;
+const MUSE_LIMIT_RE = /^\s*subscription_quota_exceeded$|^\s*♦ Usage limit reached · \/upgrade \(.*\) for increased limits, or wait\s*for usage to reset at (.+)$/u;
 const LIMIT_READERS = { claude: CLAUDE_LIMIT_RE, codex: CODEX_LIMIT_RE, grok: GROK_LIMIT_RE, agy: AGY_LIMIT_RE, muse: MUSE_LIMIT_RE };
 const LIMIT_ENGINES = { claude: "Claude", codex: "Codex", grok: "Grok", agy: "Gemini", muse: "Muse" };
 // What these CLIs draw under their limit line: Codex's own count, Grok's boxed menu and footer, Gemini's model pick, Muse's notices, input box and footer.
@@ -274,7 +289,25 @@ const LIMIT_CHROME = {
   muse: /^(?:This turn stopped because your usage limit was reached\.|Check \/usage for details\.|Send a message to continue when usage is available\.|! Usage exhausted \(last reported\) · .+|This task may stop before it finishes\.|── Voice input \(Alt\+V to start\) .*|>|muse-[\w.-]+ · .+)$/u,
 };
 
-const LIMIT_START = { claude: /^\s*(?:⎿\s+)?You['’]ve (?:hit|reached) your /i, codex: /^\s*■\s+You['’]ve hit your usage limit\./i, grok: GROK_LIMIT_RE, agy: AGY_LIMIT_RE, muse: /^\s*♦ Usage limit reached · /u };
+const PLAN_START = {
+  claude: /^\s*⎿\s+(?:This model|Your (?:current )?plan|Model |Your Pro trial|Payment required|Claude Code can't use your Claude subscription)/u,
+  codex: /^\s*■\s+(?:The '[\w.-]+'|This model|Model |The model |Usage not included|Your subscription |To use Codex )/u,
+  grok: /^\s*(?:│\s*|Error: )(?:This model|Model )/u,
+  agy: /^\s*(?:PERMISSION_DENIED \(code 403\): (?:This model|Model |Permission )|Permission 'aiplatform\.endpoints\.predict')/u,
+  muse: /^\s*(?:(?:♦\s*|run ended with Failed: )(?:This model|Model )|model_not_found$)/u,
+};
+function planModelLine(text, engine) {
+  if (!PLAN_START[engine]?.test(text)) return false;
+  const line = text.replace(/\s+/g, "");
+  if (engine === "codex" && /^■The'[\w.-]+'modelisnotsupportedwhenusingCodexwithaChatGPTaccount\.?$/u.test(line)) return true;
+  if (engine === "codex" && /^■(?:Usagenotincluded|Modelnotfound|Themodeldoesnotexistoryoudonothaveaccesstoit\.|Yoursubscriptionispaused\.|TouseCodexwithyourChatGPTplan,upgradetoPlus:https:\/\/chatgpt\.com\/explore\/plus\.)$/u.test(line)) return true;
+  if (engine === "muse" && line === "model_not_found") return true;
+  if (engine === "agy" && /^(?:PERMISSION_DENIED\(code403\):)?Permission'aiplatform\.endpoints\.predict'deniedonresource'\/publishers\/google\/models\/gemini-[\w.-]+'\(oritmaynotexist\)\.$/u.test(line)) return true;
+  if (engine === "claude" && /^⎿(?:Paymentrequired|YourProtrialhasexpired\.|ClaudeCodecan'tuseyourClaudesubscription,usuallybecause.+·(?:Payorrenewathttps:\/\/claude\.ai\/settings\/billing|Askanownerofyourorganizationtochecktheplanathttps:\/\/claude\.ai\/admin-settings\/billing).+)$/u.test(line)) return true;
+  if (engine === "claude" && /^⎿Your(?:current)?plandoesnotincludeaccessto[\w.-]+\.$/u.test(line)) return true;
+  return /^(?:⎿|■|│|Error:|PERMISSION_DENIED\(code403\):|♦|runendedwithFailed:)(?:Thismodel|Model['"]?[\w.-]+['"]?)(?:isnot(?:available|included|supported)(?:on|in|for|with)your(?:current)?(?:plan|subscription)|requires(?:a)?(?:paid|higher)?subscription)\.?$/iu.test(line);
+}
+const LIMIT_START = { claude: /^\s*(?:⎿\s+)?You['’]ve (?:hit|reached) your /i, codex: /^\s*■\s+You['’]ve hit your usage limit\./i, grok: GROK_LIMIT_RE, agy: AGY_LIMIT_RE, muse: /^\s*(?:♦ Usage limit reached · |subscription_quota_exceeded$)/u };
 const LIMIT_IDLE_RE = /^(?:What do you want to do\?|[❯›]?\s*\d+\. .+|Approaching rate limits|Switch to .+|Fast and affordable .+|enter select · esc back|› .*|\d+ background terminals? running · \/ps to view.*|\? for shortcuts.*|(?:gpt|GPT)-.+|\d+(?:\.\d+)?% context left.*|⏵.*|[❯›?]|[─━]+|● Usage limit reached · .+|\/usage-credits .+|✻ \S+ for \d.+)$/u;
 const CLAUDE_RESUME_RE = /^● Usage limit reached · continuing automatically at (.+?)(?: · |$)/u;
 
@@ -288,7 +321,7 @@ function usageLimit(screenText, engine, cols = 80) {
     else tail.push(line);
     wrapped = line.length === cols && !/^[─━]+$/u.test(line);
   }
-  const start = tail.findLastIndex((line) => LIMIT_START[engine]?.test(line));
+  const start = tail.findLastIndex((line) => LIMIT_START[engine]?.test(line) || PLAN_START[engine]?.test(line));
   if (start < 0) return null;
   const reader = LIMIT_READERS[engine];
   let end = start;
@@ -296,7 +329,8 @@ function usageLimit(screenText, engine, cols = 80) {
   let read = reader.exec(text);
   let reset = read?.[1];
   const model = () => engine === "claude" && !reset ? CLAUDE_MODEL_LIMIT_RE.exec(text)?.[1] : undefined;
-  while ((!read || (reset?.includes("(") && !reset.includes(")"))) && !model() && end + 1 < tail.length) {
+  const planModel = () => planModelLine(text, engine);
+  while (!planModel() && (!read || (reset?.includes("(") && !reset.includes(")"))) && !model() && end + 1 < tail.length) {
     const next = tail[end + 1];
     if (!next.trim() || LIMIT_IDLE_RE.test(next.trim())) break;
     text += next;
@@ -309,6 +343,7 @@ function usageLimit(screenText, engine, cols = 80) {
   const box = (engine === "claude" || engine === "codex") && borders.at(-2) > end ? borders.at(-2) : -1;
   const after = tail.slice(end + 1, box < 0 ? undefined : box);
   if (after.some((line) => line.trim() && !LIMIT_IDLE_RE.test(line.trim()) && !LIMIT_CHROME[engine]?.test(line.trim()))) return null;
+  if (planModel()) return { engine: LIMIT_ENGINES[engine], planModel: true };
   reset = reset?.trim();
   const resumes = after.map((line) => CLAUDE_RESUME_RE.exec(line.trim())?.[1]).find(Boolean);
   return reset || (read && !read[1]) || model() ? { engine: LIMIT_ENGINES[engine], reset, resumes, model: model() } : null;
@@ -318,13 +353,14 @@ function usageLimit(screenText, engine, cols = 80) {
 const limitNoticeKey = (limit, armedAt) => JSON.stringify([limit.engine, limit.reset?.replace(/\s+/g, "") ?? [limit.model, armedAt]]);
 
 // A turn that dies on a usage limit or a menu runs no engine hook, so the screen is the only signal.
-function stallNoteText(screenText, stallMs, cwd, engine, cols, next) {
+function stallNoteText(screenText, stallMs, cwd, engine, cols, next, waits) {
   const lines = maskMailboxGrants(screenText).split("\n").map((line) => line.trimEnd()).filter(Boolean).slice(-STALL_TAIL_LINES);
   const limit = usageLimit(screenText, engine, cols);
+  if (limit?.planModel) return `LIMIT: ${limit.engine}’s plan does not include this model. Its work so far stays in ${cwd}. ${next ? `Next in the Usage order with room: ${next}.` : "Switch models or move the job to another account."}`;
   if (limit?.model) return `LIMIT: ${limit.engine} hit its ${limit.model} limit. Its work so far stays in ${cwd}. Switch it to another model, or move the job to another engine.`;
   if (limit) return `LIMIT: ${limit.engine} hit its usage limit${limit.reset ? ` (resets ${limit.reset})` : ""}. Its work so far stays in ${cwd}. ${limit.resumes ? `It resumes by itself at ${limit.resumes}.` : 'Send "continue" after the reset, or move the job to another engine.'}${next ? ` Next in the Usage order with room: ${next}.` : ""}`;
   const tail = lines.join("\n");
-  return `STALLED: no screen change for ${Math.max(1, Math.round(stallMs / 60_000))} min and no report. It may be stuck on a usage limit, a menu or an error. terminal_read its pane, then act or tell the user. Last lines:\n${tail}`;
+  return `STALLED: no screen change for ${Math.max(1, Math.round(stallMs / 60_000))} min and no report. ${waits ? "It waits for its card: the turn that opened it ended without sending one. Send `Read <card> and do it.` to this pane, or close it." : "It may be stuck on a usage limit, a menu or an error. terminal_read its pane, then act or tell the user."} Last lines:\n${tail}`;
 }
 
 // What each engine's own footer shows; Claude's appears only near its compact threshold.
@@ -433,7 +469,7 @@ function claudeOnboardingScreen(screenText) {
       else return null;
     }
     if (selected !== 1) return null;
-    return /^╌+\n1 function greet\(\) \{\n2 - console\.log\("Hello, World!"\);\n2 \+ console\.log\("Hello, Claude!"\);\n3 \}\n╌+\nSyntax theme: (?:Monokai Extended|GitHub|ansi) \(ctrl\+t to disable\)$/u.test(tail.slice(10).join("\n")) ? "theme" : null;
+    return /^╌+\n1 function greet\(\) \{\n2 - console\.log\("Hello, World!"\);\n2 \+ console\.log\("Hello, Claude!"\);\n3 \}\n╌+\n(?:Syntax theme: (?:Monokai Extended|GitHub|ansi) \(ctrl\+t to disable\)|↑\/↓ to navigate · enter to continue · ctrl\+t to disable highlighting)$/u.test(tail.slice(10).join("\n")) ? "theme" : null;
   }
   return /^Security notes:\n1\. Claude can make mistakes\.\nYou're responsible for Claude's actions and should always\nreview them, especially when running code\.\n2\. Due to prompt injection risks, only use it with code you trust\nLearn more: https:\/\/code\.claude\.com\/docs\/en\/security\nPress Enter to continue…?$/u.test(tail.join("\n")) ? "notes" : null;
 }
@@ -452,14 +488,15 @@ function folderTrustKeys(screenText, engine) {
   }
   if (engine !== "claude") return null;
   const text = lines.join(" ");
-  if (!lines.includes("Accessing workspace:")
-    || !text.includes("Quick safety check: Is this a project you created or one you trust?")
-    || !text.includes("Claude Code'll be able to read, edit, and execute files here.")) return null;
+  const asked = lines.includes("Accessing workspace:")
+    ? text.includes("Quick safety check: Is this a project you created or one you trust?") && text.includes("Claude Code'll be able to read, edit, and execute files here.")
+    : lines.some((line) => /^Trust this (?:folder|repository)\?$/u.test(line)) && text.includes("Files here can run code without asking.");
+  if (!asked) return null;
   const [no, yes, footer] = lines.slice(-3);
   if (!/^[Ee]nter to confirm · [Ee]sc to cancel$/u.test(footer ?? "")) return null;
   // No is the default; Enter alone would exit.
-  if (/^[>❯] No, exit$/u.test(no) && /^Yes, I trust this folder(?: and its repository)?$/u.test(yes)) return "\x1b[B";
-  if (no === "No, exit" && /^[>❯] Yes, I trust this folder(?: and its repository)?$/u.test(yes)) return "\r";
+  if (/^[>❯] No, exit$/u.test(no) && /^Yes, I trust this (?:folder(?: and its repository)?|repository)$/u.test(yes)) return "\x1b[B";
+  if (no === "No, exit" && /^[>❯] Yes, I trust this (?:folder(?: and its repository)?|repository)$/u.test(yes)) return "\r";
   return null;
 }
 
@@ -713,8 +750,12 @@ async function listProcesses(platform = process.platform, env = process.env) {
 }
 
 async function stopProcess(pid, created) {
-  if (process.platform !== "win32") return process.kill(pid);
-  if (!Number.isSafeInteger(pid) || !Number.isSafeInteger(created)) return;
+  if (!Number.isSafeInteger(pid) || pid <= 0 || !Number.isSafeInteger(created)) return;
+  if (process.platform !== "win32") {
+    const start = await execText("ps", ["-p", String(pid), "-o", "lstart="], { env: { ...process.env, LC_ALL: "C" } });
+    if (Date.parse(start.trim()) === created) process.kill(pid);
+    return;
+  }
   const shell = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   // Keep the process handle open across the identity check and stop.
   const script = `$p = [Diagnostics.Process]::GetProcessById(${pid})
@@ -984,6 +1025,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     emit(session, "terminal:error", { id: session.id, message: errorValue(cause).message });
   };
   const typeIntoPane = (session, data) => {
+    if (standing(session)) return;
     void Promise.resolve().then(() => session.pty.write(lineInput(session, data))).catch((cause) => inputFailed(session, cause));
   };
   const submitSaveLine = (session, note) => {
@@ -999,7 +1041,10 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       note.save = "sent";
       note.idleSent = !busy;
       return session.pty.write(lineInput(session, "\r"));
-    }).catch((cause) => inputFailed(session, cause));
+    }).catch((cause) => {
+      if (session.contextNote === note) { note.save = "failed"; paneRuns?.nudged?.(session.id, { context: false }); }
+      inputFailed(session, cause);
+    });
   };
   const postAuto = (session, auto) => postNote(session, auto, auto.text, (delivered) => {
     if (delivered) session.noteAt = now();
@@ -1108,6 +1153,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       }
       // The hook can be lost or remain open. Keep watching for a stall
       // without ever typing into a pending approval.
+      if (!waiting && workerActivity(session)?.safetyRefusal) continue;
       const text = session.screen.text();
       const context = waiting ? null : paneContext(text, session.engine);
       // The compact hook can run before Claude clears its old low-context footer.
@@ -1191,6 +1237,8 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       // Its report on this task, or a hook note on this task as the screen settled, already reached the teacher.
       if (session.reportAt >= session.stallArmedAt) continue;
       if (session.noteAt >= session.stallArmedAt && session.noteAt >= session.stallChangedAt - STALL_NOTE_SLACK_MS) continue;
+      const reminder = session.waits && !limit && !waiting;
+      if (reminder && session.reminded) continue;
       if (session.stallFired) session.stallTries = 0;
       session.stallFired = true;
       session.stallRepeatAt = Infinity;
@@ -1198,10 +1246,10 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       if (limitKey) session.limitsNoted.add(limitKey);
       const scope = { pane: session.id, bot: session.botId, teacher: session.teacher };
       const stall = session.stallChangedAt;
-      session.stallTries += 1;
       const elapsed = session.stallPosts ? at - stall : threshold;
       const sentAt = now();
       const delivered = () => {
+        if (reminder && session.waits) { session.reminded = true; recordRun(session); }
         if (session.stallChangedAt !== stall) return;
         if (limit) paneRuns?.nudged?.(session.id, { limit });
         session.stallPosts += 1;
@@ -1216,7 +1264,12 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         ? session.permissionNote.identity : { messageId: randomUUID() };
       void moves.settle(session, limit, limitKey).then(async (next) => {
         if (next === null) return;
-        await sendNote(session, scope, stallNoteText(text, elapsed, session.cwd, session.engine, session.cols, next), receipt);
+        if (reminder) {
+          const writer = await workerLaunch?.({ mode: "pane", botId: session.botId, paneId: session.id, probe: true });
+          if (writer?.threadId || !session.waits || session.stallChangedAt !== stall || session.retired) { session.stallFired = false; return; }
+        }
+        session.stallTries += 1;
+        await sendNote(session, scope, stallNoteText(text, elapsed, session.cwd, session.engine, session.cols, next, reminder), receipt);
         delivered();
       }).catch(() => {
         // The mailbox can store the note and send its receipt even when the response is lost.
@@ -1560,6 +1613,10 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       try {
         session.screen.consume(data);
       } catch {}
+      if (session.hostStart && hostRefusal(session.remote.host, session.screen.text())) session.hostStart = null;
+      session.stood = null;
+      if (session.line) standing(session);
+      session.accept?.();
       session.wake?.();
       let shown = data;
       if (handshake && !session.adopting) {
@@ -1823,7 +1880,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       outputParser: createTerminalOutputParser(), screen: createTerminalScreen({ cols: input.cols, rows: input.rows }), cols: input.cols ?? 80, rows: input.rows ?? 24, desktopSize: null, pendingInputEcho: "", truncated: false,
       workerReady: false, mail, compactSignal: paneEnv.ORBIT_COMPACT_SIGNAL ?? null, reportSignal: paneEnv.ORBIT_REPORT_SIGNAL ?? null, reportLost: null, teacher: folder.teacher ?? input.botId, worker: false, engine: null, stallArmedAt: 0, stallChangedAt: 0, stallScreenAt: 0, stallText: null,
       stallDirty: false, stallFired: false, stallTries: 0, stallRetryAt: 0, stallPosts: 0, stallRepeatAt: Infinity, stallNotes: [], stallSnagAt: Infinity, stallReceiptAt: -Infinity, capacityContinuedAt: -Infinity, commandEngine: null, blipNudge: null, userInputAt: -Infinity, limitsNoted: new Set(), resizedAt: -Infinity, reportAt: 0, done: false, personTyped: false, finishedScreen: null, finishedAt: 0, viewedAt: -Infinity, noteAt: 0, prestartedAt: null, prestartTimer: null,
-      turn: 0, line: null, wake: null, entered: { at: 0 }, program: {}, commandInputs: [], commandInput: "", commandUserInput: false, typed: false, closing: false, runningCommand: null, shellExecuting: false, promptHash: null, historyId: null, finished: [], exitNote: null, autoNote: null, autoDelivered: false, autoReported: false, agentBusy: false, idleCompacting: false, agentSeen: false, contextNote: null, contextCompactPending: false,
+      turn: 0, line: null, wake: null, answering: null, question: null, stood: null, entered: { at: 0 }, program: {}, commandInputs: [], commandInput: "", commandUserInput: false, typed: false, closing: false, runningCommand: null, shellExecuting: false, promptHash: null, historyId: null, finished: [], exitNote: null, autoNote: null, autoDelivered: false, autoReported: false, agentBusy: false, idleCompacting: false, agentSeen: false, contextNote: null, contextCompactPending: false,
       claudeTrust: false, claudeTrustMoved: false, claudeTrustAnswered: false, claudeTrustTimer: null,
     };
     session.outputParser = createTerminalOutputParser((osc) => {
@@ -1857,6 +1914,8 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       }
       if (kind !== "D" || !/^\d+$/.test(value)) return;
       session.marked = true;
+      // A shell without PSReadLine gives a first prompt and a returning prompt, but no start mark.
+      if (session.hostStart && (session.shellExecuting || session.historyId !== null)) session.hostStart = null;
       if (session.shellExecuting) {
         session.program = {};
         session.worker = false;
@@ -1892,6 +1951,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     sessions.set(session.id, session);
     if (moved) {
       takeOver(session, moved);
+      session.reminded = moved.reminded;
       // Open views still show the old program's screen.
       const reset = { data: "\x1bc", seq: ++session.seq };
       emit(session, "terminal:data", { id: session.id, ...reset });
@@ -1930,9 +1990,9 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       throw errorValue(cause);
     }
   };
-  const recordRun = (session) => {
-    paneRuns?.started?.({ id: session.id, botId: session.botId, teacher: session.teacher, label: session.label, cwd: session.cwd, baseHead: session.baseHead, spawnedAt: session.spawnedAt, session: session.workerFinished || session.registeredHelper ? undefined : session.workerSession?.run,
-      worker: { operation: session.operation, generation: session.generation, engine: session.engine, executable: session.workerEngine, account: session.workerAccount, shell: session.shell, remote: session.remote, local: session.pty.hosted?.() ? null : true } });
+  const recordRun = (session, card) => {
+    paneRuns?.started?.({ id: session.id, botId: session.botId, teacher: session.teacher, label: session.label, cwd: session.cwd, baseHead: session.baseHead, spawnedAt: session.spawnedAt, card, session: session.workerFinished || session.registeredHelper ? undefined : session.workerSession?.run,
+      worker: { operation: session.operation, generation: session.generation, engine: session.engine, executable: session.workerEngine, account: session.workerAccount, shell: session.shell, remote: session.remote, waits: session.waits, reminded: session.reminded, cardAt: session.cardAt, local: session.pty.hosted?.() ? null : true } });
   };
   // A pane runs what its prompt started; a line to a running program can begin with any words.
   const promptStarts = (session, command, typed, worker) => {
@@ -1941,6 +2001,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     if (launched) {
       session.script = false;
       session.engine = launched.engine;
+      session.waits = command.includes(CARD_NEXT) || undefined;
       session.commandEngine = session.engine;
       const args = worker ? worker.args : command.slice(launched.argsStart).match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
       session.claudeTrust = (session.engine === "claude" || session.engine === "agy") && args.includes("--dangerously-skip-permissions");
@@ -1973,7 +2034,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       paneRuns?.written?.(session.id);
     }
     const echo = inputEchoText(text);
-    const submit = isSubmitInput(text);
+    const submit = isSubmitInput(session, text);
     const commands = `${session.commandInput}${text}`.split("\r");
     if (submit && !text.includes("\r")) commands.push("");
     session.commandInput = commands.pop().slice(-INPUT_ECHO_LIMIT);
@@ -1984,7 +2045,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     }
     // only a command the user typed arms their alert
     if (submit) {
-      session.entered = { at: now() };
+      session.entered = session.entered.next = { at: now() };
       session.typed = true;
       session.autoNote = null;
       session.autoDelivered = false;
@@ -2009,7 +2070,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     publish?.();
     if (echo) session.pendingInputEcho = `${session.pendingInputEcho}${echo}`.slice(-INPUT_ECHO_LIMIT);
     if (opening) return session.pty.write(text);
-    return writePane(session, lineInput(session, text));
+    return writePane(session, lineInput(session, text), !publish);
   };
   const typeCommand = (session, worker, plain = "", launch = null, helper = false) => {
     const rendered = worker?.kind === "managed" || (worker?.kind === "unrouted" && worker.executable) ? worker : null;
@@ -2141,7 +2202,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     const userInput = !mouse && !isTerminalReply(data);
     if (userInput) cancelClaudeStartup(session);
     const echo = mouse ? "" : inputEchoText(data);
-    const submit = mouse ? false : isSubmitInput(data);
+    const submit = mouse ? false : isSubmitInput(session, data);
     // Mouse and focus reports from a TUI are not the user taking over.
     if (echo || submit) {
       if (session.botPane && !session.runningCommand) session.commandUserInput = true;
@@ -2161,7 +2222,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     if (echo) session.pendingInputEcho = `${session.pendingInputEcho}${echo}`.slice(-INPUT_ECHO_LIMIT);
     // A shell can emit a bell more than once; arm the next command after Enter.
     if (submit) {
-      session.entered = { at: now() };
+      session.entered = session.entered.next = { at: now() };
       if (session.doneReported) {
         session.doneReported = false;
         session.stallArmedAt = session.stallChangedAt = now();
@@ -2182,11 +2243,29 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       // The typer reclaims its dimensions on the same ordered channel as input.
       try { void Promise.resolve(resizePane(session, size.cols, size.rows)).catch(() => {}); } catch {}
     }
-    return writePane(session, payload);
+    return writePane(session, payload, userInput);
   };
-  const questionOn = (session) => wholeQuestion(session.screen.text(), session.shellExecuting && session.engine);
-  const writePane = (session, data) => {
-    if (session.respawn) return enqueue(session, current => current.pty.write(data));
+  const waitsForCard = (session) => session.waits && !session.workerFinished && !standing(session);
+  const writeCard = async (session, data) => {
+    session.accept = null;
+    const { entered, screen } = session;
+    const before = isSubmitInput(session, data) && !data.endsWith("\x1b[201~") ? screen.text() : null;
+    const ack = session.pty.write(data);
+    if (ack?.then) await ack;
+    const line = session.draft = draftLine(session, data);
+    if (before === null || !line.trim()) return;
+    const taken = lineReceipt(screen, before, line);
+    session.accept = () => {
+      if (standing(session) || !taken()) return;
+      Object.assign(session, { accept: null, draft: null, waits: false, cardAt: entered.at });
+      recordRun(session, line);
+      session.wake?.();
+    };
+    session.accept();
+  };
+  const writePane = (session, data, input, queued = false) => {
+    if (session.respawn && !queued) return enqueue(session, current => writePane(current, data, input, true));
+    if (input && waitsForCard(session)) return writeCard(session, data);
     if (session.botPane) return session.pty.write(data);
     try {
       const result = session.pty.write(data);
@@ -2200,10 +2279,12 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     dimensions(cols, rows);
     if (session.exitCode !== null) return undefined;
     if (session.respawn) return enqueue(session, current => applySize(current, cols, rows));
+    if (session.answering) return session.answering.then(() => resizePane(session, cols, rows));
     return applySize(session, cols, rows);
   };
   const applySize = (session, cols, rows) => {
     session.resizedAt = now();
+    session.stood = standing(session);
     const result = session.pty.resize(cols, rows);
     session.screen.resize(cols, rows);
     session.cols = cols;
@@ -2221,6 +2302,18 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     return session;
   };
   return {
+    async previewProcess({ botId, cwd, pid }) {
+      if (!processes || disposed || !Number.isInteger(pid)) return;
+      const panes = botSessions(botId).filter((pane) => previewPane(pane, cwd, windows));
+      if (!panes.length) return;
+      const table = await processes.list();
+      for (const pane of panes) {
+        const root = pane.pty.pid;
+        if (!livePane(pane) || !previewPane(pane, cwd, windows) || !table.some((row) => row.pid === root)) continue;
+        const born = paneDescendants(table, root, pane.startedAt, now(), windows ? 0 : 999).get(pid);
+        if (Number.isFinite(born)) return pane.id + ":" + born;
+      }
+    },
     async open(event, input) {
       authorize(event);
       if (disposed) throw new Error("Terminal host is shutting down");
@@ -2483,7 +2576,9 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       if (session.exitCode !== null) throw new Error("Terminal has exited");
       if (input.text.includes("\x03")) throw new Error("Ctrl+C is not allowed in a confirmed terminal send");
       // Its sender can have seen what stands there now, nothing that opens while the send waits.
-      const seen = { at: now(), question: questionOn(session), entered: session.entered, program: session.shellExecuting && session.engine && session.program };
+      const seen = { at: now(), question: standing(session), entered: session.entered, program: session.shellExecuting && session.engine && session.program };
+      let letters, card, check;
+      const pendingCard = () => !typed && waitsForCard(session) ? draftLine(session, input.text) : undefined;
       const allowed = (threadId) => {
         // Only a bot's own send is held to terminal_spawn; a person types here as at the host.
         if (person || session.worker || session.shellExecuting) return null;
@@ -2497,27 +2592,42 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       const type = () => {
         // A worker that moved to another sign-in keeps its pane.
         session = sessions.get(session.id) ?? session;
-        if (seen.program && session.program !== seen.program) throw new Error("Terminal session is stale; take a fresh snapshot");
+        if (check?.hold) return check;
+        if (card !== pendingCard() || (seen.program && session.program !== seen.program)) throw new Error("Terminal session is stale; take a fresh snapshot");
         if (line && session.respawn) return enqueue(session, () => {}).then(type);
         if (gone()) throw new Error("The sender of this terminal input is gone");
-        const question = questionOn(session);
-        if (question && (String(question) !== String(seen.question) || session.entered !== seen.entered)) throw new Error("A question opened in the terminal first");
+        const question = session.respawn ? null : standing(session);
+        // A key belongs to its question. Words can wait for the box, but in the program that asked they can hold a key.
+        const { lone, picks } = answers(seen.question ?? [], input.text);
+        if (seen.question && !question && (!line || lone || (seen.program && picks))) throw new Error("Terminal session is stale; take a fresh snapshot");
+        if (question && (question !== seen.question || session.entered !== seen.entered)) throw new Error("A question opened in the terminal first");
         if (!typed && input.text === "\x1b" && claudeState(session.screen.text()) === "busy") throw new Error("esc would interrupt the running Claude turn; refused while the pane shows Claude: busy");
         if (!typed && input.enter !== undefined && PANE_MENU_FOOTER_RE.test(session.screen.text())) throw new Error("Text would select a menu option; refused. Use key (up, down, enter, esc)");
         if (typed) personWrote(session);
-        const write = (data) => botWrite(session, data);
-        return line ? typeLine(session, { ...input, person }, write, () => questionOn(session)) : { ack: write(input.text) };
+        const write = (data) => {
+          if (card && letters && session.draft !== card) throw new Error("Terminal session is stale; take a fresh snapshot");
+          const ack = botWrite(session, data);
+          letters ??= now();
+          return ack;
+        };
+        if (line) return typeLine(session, { ...input, person }, write);
+        const ack = write(input.text);
+        return card && ack?.then ? ack.then(() => ({})) : { ack };
       };
       const run = () => {
-        const ready = !person && input.caller && workerLaunch
-          ? workerLaunch({ mode: "pane", paneId: session.id, botId, caller: input.caller }).then(({ threadId }) => allowed(threadId))
+        card = pendingCard();
+        const ready = !person && (input.caller || card) && workerLaunch
+          ? workerLaunch({ mode: "pane", paneId: session.id, botId, caller: input.caller, ...(card && { card, cwd: session.cwd, probe: !input.caller || undefined }) })
+            .then((reply) => { check = reply; return allowed(reply.threadId); })
           : allowed(input.threadId);
         return ready ? ready.then(type) : type();
       };
-      const answer = ({ ack, undrawn }) => {
+      const answer = ({ ack, undrawn, at: submittedAt = letters }) => {
+        if (check?.hold) return { sessionId: session.id, generation: session.generation, hold: check.hold };
         // oxlint-disable-next-line anti-slop/no-runtime-typeof -- PTY adapters may acknowledge writes synchronously or asynchronously.
         if (ack && typeof ack.then === "function") return ack.then(() => snapshot(session));
-        return { ...snapshot(session), undrawn, untilEnter: Math.max(0, session.entered.at - seen.at) };
+        // The tools of a helper from 1.0.357 still count with untilEnter.
+        return { ...snapshot(session), note: check?.note, undrawn, submittedAt, untilEnter: submittedAt - seen.at };
       };
       // One queue for each pane, whoever sends: a line leaves it when it is done, a single write as soon as it is out.
       const turn = session.line ? session.line.then(run) : run();
@@ -2547,6 +2657,8 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Bot ids cross the local proxy boundary.
       if (typeof botId !== "string" || !BOT_ID_RE.test(botId)) throw new Error("Invalid bot");
       const session = botSessions(botId).find((candidate) => candidate.id === sessionId);
+      const started = session?.workerSession?.activity?.started;
+      if (kind === "auto" && (session?.waits || session?.cardAt && (started < session.cardAt || identity?.sentAt < started))) return true;
       if (session && kind === "report") {
         session.reportAt = now();
         session.doneReported = /^\s*(?:DONE|FAIL)\b/.test(text ?? "");
@@ -2680,7 +2792,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       let worker;
       let command;
       let rendered;
-      let remoteLine;
+      let hostStart;
       let claimed = false;
       try {
         if (recovery) {
@@ -2688,6 +2800,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
           if (!claimed) throw new Error("Worker recovery already claimed or unavailable");
         }
         const id = randomUUID();
+        const openedBy = slot && (await remote.owner() ?? null);
         const owner = (input.caller || recovery) && workerLaunch
           ? await workerLaunch({ mode: "pane", paneId: id, botId, caller: input.caller, recoveredFrom: recovery?.id, opening: true })
           : null;
@@ -2695,7 +2808,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         if (recovery) launchInput.resume = recovery.blocked ? { ...recovery.session, blocked: recovery.blocked } : recovery.session;
         else if (!workerAccountsEnabled && workerLaunch && input.command) launchInput.unrouted = true;
         let launch;
-        if (slot) remoteLine = await remote.open({ name: input.host, command: input.command, cwd: input.cwd, slot, ...(input.helperRun ? { run: input.helperRun } : {}) });
+        if (slot) hostStart = await remote.open({ name: input.host, command: input.command, cwd: input.cwd, slot, openedBy, ...(input.helperRun ? { run: input.helperRun } : {}) });
         else if (launchInput.unrouted) {
           const selector = hasAccountSelectorAssignment(input.command);
           launch = await Promise.resolve(launchInput).then(workerLaunch).catch(error => {
@@ -2735,7 +2848,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
             command = helperLine(input.helperRun, rendered, mail?.profile, environment, mail?.binDir) + "\r";
             return;
           }
-          const line = normalizeTerminalText(slot ? remoteLine : rendered ? managedWorkerCommand(rendered, environment, platform, mail?.binDir)
+          const line = normalizeTerminalText(slot ? hostStart.line : rendered ? managedWorkerCommand(rendered, environment, platform, mail?.binDir)
             : worker?.kind === "unrouted" ? unroutedWorkerCommand(worker, commandText, mail?.binDir) : commandText);
           command = input.helperRun && !slot ? helperLine(input.helperRun, line, mail?.profile, environment) + "\r" : line.endsWith("\r") ? line : `${line}\r`;
         };
@@ -2755,9 +2868,10 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         session.botPane = true;
         session.operation = operation;
         session.personTyped = recovery?.personTyped === true;
+        session.reminded = recovery?.reminded;
         session.label = label;
         session.script = !(loading.engine || worker?.executable || worker?.session);
-        if (slot) session.remote = slot;
+        if (slot) Object.assign(session, { remote: slot, hostStart });
         paneCleanup?.opened(session);
         session.spawnedAt = now();
         if (!input.command && session.pty.hosted?.()) {
@@ -2800,6 +2914,17 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         }
       } else publish();
       return { sessionId: session.id, generation: session.generation, ...(worker?.line ? { line: worker.line } : {}) };
+    },
+    /** What a pane on another PC runs. Only its ticket gets it, and only once. */
+    async takeHostStart(ticket) {
+      const session = [...sessions.values()].find((one) => one.hostStart?.ticket === ticket);
+      const pending = session?.hostStart;
+      if (!pending || pending.claimed) return null;
+      pending.claimed = true;
+      const allowed = await pending.sameOwner().catch(() => false);
+      if (session.hostStart !== pending || session.workerFinished || session.retired || session.exitCode !== null) return null;
+      session.hostStart = null;
+      return allowed ? pending.start(session.workerEnvironment) : { error: "Owner changed" };
     },
     /** Starts the bot's main shell for a remote viewer: the same session the host's panel attaches to. */
     async openMainForBot(botId) {
@@ -2845,6 +2970,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         session.doneReported = reported && run.doneReported !== false;
         session.autoReported = reported;
         session.personTyped = run.personTyped === true;
+        Object.assign(session, { waits: run.waits, reminded: run.reminded, cardAt: run.cardAt });
         if (run.nudges?.context) session.contextNote = { save: "sent", typedAt: at };
         if (run.nudges?.continuedAt) session.capacityContinuedAt = run.nudges.continuedAt;
         if (run.nudges?.limit) session.limitsNoted.add(limitNoticeKey(run.nudges.limit, at));

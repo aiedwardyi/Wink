@@ -10,7 +10,9 @@
 import { createHash, createPublicKey, sign, verify, randomBytes, type KeyObject } from "node:crypto";
 import { z } from "zod";
 
+import { LINK_CODE_ALPHABET, LINK_NAME_MAX, LINK_TAG_RE } from "./link-name.ts";
 import { RELAY_BASE_RE } from "./relay-host.mjs";
+import { relayCodes, roomAlphabet, roomCode, roomLengths, setupCode } from "./wink-codes.mjs";
 
 // ---------------------------------------------------------------------------
 // ALPN ids
@@ -45,6 +47,8 @@ export const authMessageSchema = z.object({
   person: z.string().max(PERSON_NAME_MAX).optional(),
   /** The PC takes `poked` frames. Older relays strip this field. */
   pokes: z.literal(true).optional(),
+  /** The PC can answer a short guest link. Without it the relay drops the ones it had. Older relays strip this field. */
+  links: z.literal(true).optional(),
 });
 /** Relay to PC: session accepted. `ticket` and `account` are refreshes past half life. */
 export const readyMessageSchema = z.object({
@@ -63,6 +67,8 @@ export const readyMessageSchema = z.object({
   roomCodes: z.literal(true).optional(),
   /** The relay takes `poke` frames. Older PCs strip this field. */
   pokes: z.literal(true).optional(),
+  /** The relay takes `links` frames, and the site has the page for them. Older PCs strip this field. */
+  links: z.literal(true).optional(),
 });
 /** Relay to PC: a phone waits on an empty pool. */
 const wantMessageSchema = z.object({ type: z.literal("want"), n: count });
@@ -86,15 +92,31 @@ const pokeMessageSchema = z.object({ type: z.literal("poke") });
 const pokedMessageSchema = z.object({ type: z.literal("poked") });
 
 /** A short room join code: 8 characters with no 0, O, 1 or I. 6-character codes minted earlier stay valid until they expire. */
-export const ROOM_CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
-export const ROOM_CODE_LENGTH = 8;
-export const ROOM_CODE_RE = /^[2-9A-HJ-NP-Z]{6}(?:[2-9A-HJ-NP-Z]{2})?$/;
+export const ROOM_CODE_ALPHABET = roomAlphabet;
+export const [SHORT_ROOM_CODE_LENGTH, ROOM_CODE_LENGTH] = roomLengths;
+export const ROOM_CODE_RE = roomCode;
 export const ROOM_CODE_TTL_MS = 7 * 24 * 60 * 60_000;
 /** PC to relay, only after a ready with `roomCodes`: a new short code that points at this PC.
  * `long` asks for 8 characters; an older relay drops it and mints 6, and an older PC never sends it because it can't read 8. */
 const roomCodeMessageSchema = z.object({ type: z.literal("roomcode"), id: z.string().max(64), long: z.literal(true).optional() });
 /** Relay to PC: the code and when it expires, or neither when the relay refused. */
 const roomCodedMessageSchema = z.object({ type: z.literal("roomcoded"), id: z.string(), code: z.string().regex(ROOM_CODE_RE).optional(), exp: count.optional() });
+
+export const GUEST_LINKS_PER_PC = 64;
+/** A PC tries the next tag when another PC holds this one under the same name. */
+export const LINK_TAG_TRIES = 8;
+const guestLinkSchema = z.object({ name: z.string().max(LINK_NAME_MAX), tag: z.string().regex(LINK_TAG_RE) });
+export type GuestLinkName = z.infer<typeof guestLinkSchema>;
+/** PC to relay, only after a ready with `links`: every short guest link open on this PC. */
+const linksMessageSchema = z.object({ type: z.literal("links"), id: z.string().max(64), links: z.array(guestLinkSchema).max(GUEST_LINKS_PER_PC) });
+/** Relay to PC: the ones that lead here now. */
+const linkedMessageSchema = z.object({ type: z.literal("linked"), id: z.string(), links: z.array(guestLinkSchema) });
+
+/** The first two characters of a link's code. They follow from the PC, so nobody picks the ones of somebody else's link. */
+export function linkTag(name: string, label: string, turn: number): string {
+  const [a, b] = createHash("sha256").update(JSON.stringify(["wink-link/1", name, label, turn])).digest();
+  return LINK_CODE_ALPHABET[a! % 32]! + LINK_CODE_ALPHABET[b! % 32]!;
+}
 
 export const relayMessageSchema = z.discriminatedUnion("type", [
   helloMessageSchema,
@@ -113,6 +135,8 @@ export const relayMessageSchema = z.discriminatedUnion("type", [
   roomCodedMessageSchema,
   pokeMessageSchema,
   pokedMessageSchema,
+  linksMessageSchema,
+  linkedMessageSchema,
 ]);
 
 type HelloMessage = z.infer<typeof helloMessageSchema>;
@@ -132,6 +156,8 @@ type RoomCodeMessage = z.infer<typeof roomCodeMessageSchema>;
 type RoomCodedMessage = z.infer<typeof roomCodedMessageSchema>;
 type PokeMessage = z.infer<typeof pokeMessageSchema>;
 type PokedMessage = z.infer<typeof pokedMessageSchema>;
+type LinksMessage = z.infer<typeof linksMessageSchema>;
+type LinkedMessage = z.infer<typeof linkedMessageSchema>;
 
 export type ControlMessage =
   | HelloMessage
@@ -147,7 +173,9 @@ export type ControlMessage =
   | RoomCodeMessage
   | RoomCodedMessage
   | PokeMessage
-  | PokedMessage;
+  | PokedMessage
+  | LinksMessage
+  | LinkedMessage;
 export type DataMessage = JoinMessage | GoMessage;
 export type RelayMessage = ControlMessage | DataMessage;
 
@@ -280,6 +308,12 @@ export class FrameDecoder {
 const LABEL_LENGTH = 16;
 export const LABEL_RE = /^[a-z2-7]{16}$/;
 
+export function relayPcName(label: string, name?: string): string {
+  const value = name?.trim();
+  if (value && value !== label && !value.startsWith(`${label}.`)) return value;
+  return LABEL_RE.test(label) ? "Wink" : label;
+}
+
 const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
 
 /** RFC 4648 base32, lowercase, no padding. */
@@ -333,11 +367,11 @@ const NONCE_BYTES = 32;
 /** Allowed clock difference between signer and verifier, in seconds. */
 export const CLOCK_SKEW_SEC = 300;
 
-export const TICKET_PREFIX = "wkt1";
-export const ACCOUNT_TICKET_PREFIX = "wka1";
+export const TICKET_PREFIX = relayCodes.pc;
+export const ACCOUNT_TICKET_PREFIX = relayCodes.account;
 /** base64url(sha256(utf8 Google sub)), no padding. */
 const SUB_HASH_RE = /^[A-Za-z0-9_-]{43}$/;
-export const INVITE_PREFIX = "wki1";
+export const INVITE_PREFIX = relayCodes.invite;
 const AUTH_CONTEXT = "wink-relay-auth/1";
 const MEMBER_CONTEXT = "wink-room-member/1";
 
@@ -514,7 +548,7 @@ export function verifyInvite(
  * What an operator sends a teammate: `wks1:<base>:<invite>`. It carries the
  * relay's base domain so no build has to name one. Neither part contains ":".
  */
-export const SETUP_PREFIX = "wks1";
+export const SETUP_PREFIX = setupCode;
 export { RELAY_BASE_RE };
 const SETUP_INVITE_RE = new RegExp(`^${INVITE_PREFIX}\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$`);
 

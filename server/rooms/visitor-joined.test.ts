@@ -9,7 +9,7 @@ import { evalSlice, sliceBetween } from "../testing/source-slice.ts";
 import { removeTestData } from "../testing/test-home.ts";
 import {
   addJoinedEntries, closeJoinedDb, holdMyBotAsk, joinedBotReplies, joinedEntries, joinedEntry, joinedRoom, joinedSummary, joinedTeamEntries, joinedVisitorLine, keepMyBotJob, keepSentLine,
-  myBotAsks, myBotJobLines, myBotJobs, openJoined, personLineKey, resetJoined, saveJoined, saveMyRoomBot, setJoinedState, type JoinedEntry, type JoinedState,
+  myBotAsks, myBotJobLines, myBotJobs, openJoined, personLineKey, resetJoined, saveJoined, saveMyRoomBot, setJoinedState, setJoinedVisitorMarks, withVisitorMarks, type JoinedEntry, type JoinedState,
 } from "./joined.ts";
 import { MyRoomBotTurns, type MyRoomBotDeps } from "./my-room-bots.ts";
 import { FILES_LINE } from "./shared-links.ts";
@@ -69,6 +69,22 @@ it("gives a guest's line to nobody with its words but to who opens it", () => {
   expect(myBotAsks(joinedRoom(ROOM)!).map(({ text }) => text)).toEqual(["@Pete-Coder can you?\n“@Pete-Coder qorvex\nthen this”"]);
 });
 
+it("gives a guest's reaction to the window and to no bot", () => {
+  const read = () => JSON.stringify([joinedEntries(ROOM, 9), joinedEntry(ROOM, guest.id), joinedTeamEntries(ROOM, 9), joinedSummary(joinedRoom(ROOM)!), joinedVisitorLine(ROOM, guest.id), myBotJobLines(ROOM, PETE.id, "e2")]);
+  const reply = line(MINA, "Shall we?");
+  const before = read();
+  const mark = { emoji: "👍", id: ZYNDRA.id, name: "Zyndra" };
+  setJoinedVisitorMarks(ROOM, [{ id: reply.id, marks: [mark] }], true);
+  expect(read()).toBe(before);
+  const shown = () => withVisitorMarks(ROOM, joinedEntries(ROOM, 9)).map((entry) => entry.visitorMarks);
+  expect(shown()).toEqual([undefined, [mark]]);
+  setJoinedVisitorMarks(ROOM, [{ id: reply.id, marks: [] }]);
+  expect(shown()).toEqual([undefined, undefined]);
+  setJoinedVisitorMarks(ROOM, [{ id: reply.id, marks: [mark] }]);
+  setJoinedVisitorMarks(ROOM, [], true);
+  expect(shown()).toEqual([undefined, undefined]);
+});
+
 it("tells the bot's private chat that a guest's line was answered and not one word of it, also after a hand-off", () => {
   const index = readFileSync(new URL("../index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   const { echo } = evalSlice<{ echo(turn: { botId: string; roomId: string; entry: JoinedEntry }, answers: Partial<Message>[]): string }>(
@@ -124,6 +140,19 @@ describe("this PC's bot", () => {
     expect(prompts).toEqual([]);
   });
 
+  it("drops a bot's waiting tag when its owner has left the room", async () => {
+    const lunch = line(PETER, "Lunch?");
+    const tag = (owner?: string) => line({ kind: "bot", id: "b1", name: "Wink", owner }, "@Pete-Coder and you?", { replyToId: lunch.id, requestIds: [lunch.id] });
+    const waiting = tag(MINA.id);
+    setJoinedState(ROOM, { ...STATE, version: 2, people: [ME] });
+    turns.heard(ROOM, waiting);
+    await settle();
+    expect(prompts).toEqual([]);
+    turns.heard(ROOM, tag());
+    await settle();
+    expect(prompts).toHaveLength(1);
+  });
+
   it("reads that guests wrote and read along, and nothing where none is", async () => {
     turns.sent(ROOM, line(PETER, "@Pete-Coder lunch?"));
     await settle();
@@ -138,6 +167,16 @@ describe("this PC's bot", () => {
     expect(prompts.map((prompt) => [prompt.includes(GUESTS_WROTE), prompt.includes(GUESTS_READ)])).toEqual([[true, false], [false, true], [false, false]]);
     expect(prompts.join()).not.toMatch(MARKS);
     expect(guestTurns).toEqual([false, false, false]);
+  });
+
+  it("keeps labels and a file from an older PC on one line each", async () => {
+    setJoinedState(ROOM, { ...STATE, version: 2, roomName: "Food\u2028Menu", host: "Ed\u0085ward" });
+    const old = line(ZYNDRA, "one\u2029two", { typed: "", files: [{ ...FILE, name: "old\u2028plan.pdf" }] });
+    turns.sent(ROOM, line(PETER, "@Pete-Coder check", { replyToId: old.id }));
+    await settle();
+    expect(prompts[0]).toContain('"FoodMenu" on "Edward"');
+    expect(prompts[0]).toContain("> one\n> two\n" + FILES_LINE + "\n> oldplan.pdf: C:/kept/a.pdf");
+    expect(prompts[0]).not.toMatch(/[\u0085\u2028\u2029]/);
   });
 
   it("gets the one line a member tags it on, as a marked quote with its files and no name", async () => {
@@ -180,18 +219,19 @@ describe("this PC's bot", () => {
     };
     const lunch = line(PETER, "@Pete-Coder lunch?");
     const offer = line({ kind: "bot", id: PETE.id, name: PETE.name, owner: ME.id }, "1. Soup\n2. Fish");
-    // a member's line, a choice a member pressed, another bot's line, a worker's report, and a wake, which has no line here
+    // a member's line, a choice a member pressed, another bot's line, a worker's report, this PC's answer to its bot's question, and a wake, which has no line here
     const all = async () => [
       await reads(() => turns.heard(ROOM, line(MINA, "@Pete-Coder lunch?"))),
       await reads(() => turns.heard(ROOM, line(MINA, "Soup", { replyToId: offer.id, typed: "" }))),
       await reads(() => turns.heard(ROOM, line({ kind: "bot", id: "b1", name: "Wink" }, "@Pete-Coder and you?", { replyToId: lunch.id, requestIds: [lunch.id] }))),
       await reads(() => turns.wake("local-pete", "task-1", lunch.id, () => true)),
+      await reads(() => turns.answer(ROOM, PETE.id, lunch.id, "Soup")),
       turns.forGuests("task-1"),
     ];
-    expect(await all()).toEqual([false, false, false, false, false]);
+    expect(await all()).toEqual([false, false, false, false, false, false]);
     setJoinedState(ROOM, { ...STATE, version: 2, visitors: { since: 1, here: 0 } });
-    expect(await all()).toEqual([false, true, true, true, true]);
-    expect(prompts).toHaveLength(8);
+    expect(await all()).toEqual([false, true, true, true, true, true]);
+    expect(prompts).toHaveLength(10);
   });
 
   it("gets it too from a request it missed, though the rows are not held here", async () => {

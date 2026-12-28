@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { createPeerPreviewState, reconcilePeerPreviewRow } from "@/lib/live-sync-preview";
+import { withTypedRows } from "@/lib/peer-typed";
 import { liveReply, threadTurn, type TurnStreamState } from "@/lib/turn-stage";
 import { applyPeerPreviewFrame, withPeerPreviews, withTurnsHere, type PeerPreviewFrame } from "./peer-preview";
 
@@ -21,6 +22,44 @@ describe("another PC's answer in this PC's live row", () => {
     // The live row draws when the turn is replying and, with nothing running here, already ended.
     expect(threadTurn(shown, "t1", "q1")).toMatchObject({ replying: true, ended: true });
     expect(empty.streaming).toEqual({});
+  });
+
+  it("shows both PCs typing in their own rows on an idle third PC until each lands", () => {
+    const fromB = { ...delta(0, "First").delta!, source: "pc-b", turnId: "turn-2", at: 1 };
+    let peers = applyPeerPreviewFrame(createPeerPreviewState(), { kind: "peer.preview", threadId: "t1", delta: fromB }, "q1");
+    peers = withTurnsHere(applyPeerPreviewFrame(peers, delta(0, "Second"), "q1"), empty);
+    const rows = () => {
+      const shown = withPeerPreviews(empty, peers, tail);
+      expect(liveReply(shown, "t1", "q1")).toBeNull();
+      return withTypedRows([], shown.beside?.t1, [], false, false).map((row) => row.text);
+    };
+    expect(rows()).toEqual(["First", "Second"]);
+    peers = applyPeerPreviewFrame(peers, delta(6, " answer"), "q1");
+    expect(rows()).toEqual(["First", "Second answer"]);
+    peers = applyPeerPreviewFrame(peers, { kind: "peer.preview", threadId: "t1", clear: { source: "pc-b", threadId: "t1", reason: "completed" } }, "q1");
+    expect(rows()).toEqual(["Second answer"]);
+  });
+
+  it("keeps both replies after their question when this PC's clock trails the open page", () => {
+    let peers = createPeerPreviewState();
+    for (const source of ["a", "b"]) {
+      const line = { ...delta(0, source).delta!, source, at: 5 };
+      peers = applyPeerPreviewFrame(peers, { kind: "peer.preview", threadId: "t1", delta: line }, "q1");
+    }
+    const shown = withPeerPreviews(empty, withTurnsHere(peers, empty), tail);
+    const page = [{ id: "q1", role: "user" as const, kind: "text" as const, text: "Question", at: 10 }];
+    expect(withTypedRows(page, shown.beside?.t1, page, true, false).map((row) => row.text)).toEqual(["Question", "a", "b"]);
+  });
+
+  it.each([5, 50])("keeps the preview above a follow-up with the other clock at %i", (at) => {
+    const line = { ...delta(0, "Reply").delta!, at };
+    const peers = applyPeerPreviewFrame(createPeerPreviewState(), { kind: "peer.preview", threadId: "t1", delta: line }, "q2");
+    const shown = withPeerPreviews(empty, withTurnsHere(peers, { ...empty, signal: { t1: "started" } }), tail);
+    const page = [
+      { id: "q1", role: "user" as const, kind: "text" as const, text: "Question", at: 10 },
+      { id: "q2", role: "user" as const, kind: "text" as const, text: "More", at: 20, sentAfterId: "stream:turn-2,turn-1:q1" },
+    ];
+    expect(withTypedRows(page, shown.beside?.t1, page, false, false).map((row) => row.text)).toEqual(["Question", "Reply", "More"]);
   });
 
   it.each<TurnStreamState["signal"]>([{ t1: "started" }, {}])("shows beside this PC's own answer and leaves that one alone", (signal) => {

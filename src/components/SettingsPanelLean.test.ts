@@ -76,6 +76,7 @@ vi.mock("./LocalComputerAutoWarning", () => ({
   LocalComputerAutoWarning: ({ open }: { open: boolean }) => (open ? createElement("div", { "data-local-warning": "" }) : null),
 }));
 
+import { savingBotFields } from "@/lib/saved-field";
 import { SettingsPanel } from "./SettingsPanel";
 
 const mapLoadsAtImport = mapLoads.count;
@@ -284,6 +285,8 @@ describe("SettingsPanel bot name", () => {
   afterEach(() => {
     root.unmount();
     host.remove();
+    const saved = names().at(-1);
+    if (saved !== undefined) savingBotFields(claudeBot.id, { name: saved })();
   });
 
   it("shows Save and Cancel only while the name is focused", async () => {

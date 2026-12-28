@@ -52,12 +52,14 @@ export function groupMemberWorkers(roster: PeopleRoster, workers: MemberWorkersD
 
 export function MemberWorkerRows({
   items,
+  botName,
   stray = false,
   livePanes,
   onOpenTerminalPane,
   onClose,
 }: {
   items: readonly MemberWorkerItem[] | undefined;
+  botName?: string;
   stray?: boolean;
   livePanes: Set<string> | null;
   onOpenTerminalPane?: (sessionId: string) => void;
@@ -65,12 +67,13 @@ export function MemberWorkerRows({
 }) {
   const { t } = useI18n();
   if (!items?.length) return null;
-  const indent = stray ? "pl-9 pr-3" : "pl-[60px] pr-3";
+  const indent = stray ? "pl-9 pr-3" : "px-3";
   return (
     <>
       {items.map((item) => {
         if (item.kind === "helper") {
           const { job } = item;
+          const owner = stray ? job.bot : botName;
           const label = job.nick ?? (job.id.startsWith("helper:") ? job.id.slice(7) : job.id);
           const title = job.since ? `${job.pc ? `${job.pc} · ` : ""}${new Date(job.since).toLocaleString()}` : job.pc ?? undefined;
           return (
@@ -83,7 +86,7 @@ export function MemberWorkerRows({
                 className={cn("flex min-h-[32px] items-center gap-2 py-1 text-[12.5px] hover:bg-raised/50", indent)}
               >
                 <WorkerMark provider={null} small />
-                <WorkerName nick={stray && job.bot ? `${job.bot} · ${label}` : label} pc={job.pc} className="gap-1.5" />
+                <WorkerName nick={owner ? `${owner} · ${label}` : label} pc={job.pc} className="gap-1.5" />
                 <WorkerStatus
                   state={job.state === "unreachable" ? "ended" : JOB_MARK[job.state]}
                   label={t(job.state === "unreachable" ? "groupJobs.unknown" : JOB_LABEL[job.state])}
@@ -100,7 +103,7 @@ export function MemberWorkerRows({
         const content = (
           <>
             <WorkerMark provider={run.provider} small />
-            <WorkerName nick={run.nick} pc={run.pc} model={model} className="gap-1.5">
+            <WorkerName nick={botName ? `${botName} · ${run.nick}` : run.nick} pc={run.pc} model={model} className="gap-1.5">
               {model && <span className="min-w-0 shrink truncate text-[12px] text-ink-secondary">{model}</span>}
             </WorkerName>
             <WorkerStatus state={state} />

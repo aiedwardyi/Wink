@@ -1,9 +1,10 @@
-import { alias, modelWindows, successors, type Rotation } from "./limit-rotation.ts";
+import { alias, astraBackups, isAstra, modelWindows, successors, type Rotation } from "./limit-rotation.ts";
 import { hasCapacity } from "./limit-wait.ts";
 import type { EffortLevel, ModelSelection, RateLimitWindow } from "./contracts.ts";
 import { defaultModelEffort, isEffortOffered } from "../shared/model-effort.ts";
 import { providerDestination, type ModelDestinations } from "../shared/local-models.ts";
 import { hasEngineAccess, isHandPickedEngineKind, isRetiredEngineKind } from "../shared/model-selection.ts";
+import { modelLimitReached } from "../shared/usage-limits.ts";
 
 export type AutomaticCapability =
   | "agentsMcp"
@@ -44,23 +45,18 @@ export function supportsAutomaticBot(candidate: AutomaticCandidate, required: re
     required.every((capability) => candidate.capabilities[capability] === true);
 }
 
-function exhausted(windows: readonly RateLimitWindow[] | undefined, model: string, now: number) {
-  return windows?.some(window =>
-    (!window.id.startsWith("seven_day_") || model.includes(window.id.slice(10))) &&
-    Number.isFinite(window.usedPercent) && window.usedPercent >= 100 &&
-    !(window.resetsAt !== null && Number.isFinite(window.resetsAt) && window.resetsAt <= now));
-}
-
-export type AutomaticRotation = Pick<Rotation, "snapshot" | "stored" | "allowed">;
+export type AutomaticRotation = Pick<Rotation, "snapshot" | "login" | "stored" | "allowed" | "offers" | "hasModelList" | "planCatalog" | "pastDue">;
 
 export function automaticSiblings(id: string, model: string, rotation: AutomaticRotation) {
   const now = Date.now();
-  if (!exhausted(modelWindows(rotation.stored?.(id), model), model, now)) return [];
+  if (!modelLimitReached(modelWindows(rotation.stored?.(id), model), model, now)) return [];
   const slots = rotation.snapshot();
   const source = slots.find(slot => slot.id === id);
   if (!source) return [];
-  return successors(slots, source, new Set([alias(source)])).filter(slot =>
-    rotation.allowed(slot) && hasCapacity({ report: rotation.stored?.(slot.id), retryAt: 0 }, model, now));
+  const backups = successors(slots, source, new Set([alias(source)])).filter(slot =>
+    rotation.allowed(slot) && ((slot.engine === "codex" && isAstra(model)) || rotation.offers?.(slot.id, model) !== false) &&
+    hasCapacity({ report: rotation.stored?.(slot.id), retryAt: 0 }, model, now, rotation.planCatalog?.(slot.id)));
+  return astraBackups(backups, model, rotation);
 }
 
 export function resolveAutomaticSelection(input: {
@@ -87,13 +83,13 @@ export function resolveAutomaticSelection(input: {
       supportsAutomaticBot(candidate, required) &&
       (!input.requireAccess || connected(candidate) || providerDestination(candidate.driverKind, model(candidate), candidate)?.kind),
   );
-  const preferredIds = [input.continuity?.instanceId, input.current?.instanceId];
+  const preferred = (id?: string) => id ? eligible.find(entry => entry.instanceId === id) : undefined;
   const signedIn = eligible.filter((candidate) => input.requireAccess ? connected(candidate) : candidate.authenticated !== false);
   const pool = signedIn.length ? signedIn : eligible;
   const now = Date.now();
-  const open = (entry: AutomaticCandidate) => !exhausted(entry.rateLimits, model(entry), now);
+  const open = (entry: AutomaticCandidate) => !modelLimitReached(entry.rateLimits, model(entry), now);
   const candidate =
-    preferredIds.flatMap((id) => (id ? eligible.filter((entry) => entry.instanceId === id) : []))[0] ??
+    preferred(input.continuity?.instanceId) ?? preferred(input.current?.instanceId) ??
     pool.find((entry) => entry.driverKind === AUTO_FIRST.driverKind && open(entry)) ??
     pool.find(open) ??
     pool[0];

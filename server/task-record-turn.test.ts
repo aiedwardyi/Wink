@@ -35,7 +35,7 @@ const compile = (result: string, body = source.slice(start, end)) => new Functio
 const prepareTurn = compile("{ turnText, resume }");
 const prepareInputs = compile("{ turnText, resumeFallback, recycled: systemRecycleText() }");
 const stamp = compile('stampShownAsks(threadId, sent, "turn")', source.slice(source.indexOf("function stampShownAsks("), source.indexOf("function saveLandedCloses(")));
-const room = compile("roomContext", source.slice(source.indexOf("  const roomRecord ="), source.indexOf("  const riders = authority")));
+const room = compile("roomContext", source.slice(source.indexOf("  const roomRecord ="), source.indexOf("  // keyed on who asked:")));
 
 const RECORD = "[Wink task record]\nGoal: ship the trim";
 
@@ -83,13 +83,13 @@ function summarizedChat(driverKind = "fake", taskRecord?: Pick<TaskResumePacket,
       supportsWorkspaceFiles: () => false, supportsPrivateForumRecall: () => false,
       store, chat: wholeChat(store, threadId), bot, threadId, task: store.taskByThread(bot.id, threadId)!, instanceId, model, instance,
       text, userMessage, activeMessages, skipTranscript, refused: [], prepared,
-      latestCompactionId: ready.compactionId ?? null, sessionPrompt: undefined, nativeAt, ownChat: false, chatLost: false, shortened: undefined,
+      latestCompactionId: ready.compactionId ?? null, sessionPrompt: undefined, nativeAt, ownChat: false, ownTools: false, chatLost: false, shortened: undefined,
       currentTurnEpoch: () => 1, epoch: 1, ownsSend: () => true, claimMark: 0, foldPeerQueuedSends: () => [],
       ownerHandoff: false, handoffFallback: false,
       inlineNotes: planPaneDelivery(activeMessages, skipTranscript, store.taskByThread(bot.id, threadId)!, 200_000),
       rewound: false, recovering: false, unsettled: "", recoveryLatestUserText: text,
       continuation: undefined, opts: {}, cfg: {}, reactions: {}, guestSessions: new GuestSessions(), joinedRoomThreads: new Set(), threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null }) }, modelContextWindow: 200_000,
-      webhook: false, reportTurn: false, taskRecord, durableTaskRecordText: RECORD, commsDepth: 0, codexHistory: false,
+      webhook: false, taskOnly: false, privateHelper: false, guestRoster: undefined, reportTurn: false, taskRecord, durableTaskRecordText: RECORD, commsDepth: 0, codexHistory: false,
       closes: { notes: () => [] }, lane: false, myRoomBotTurns: { workerAsk: () => undefined }, crossChatPause: { orderOf: () => undefined, pauseFor: () => null },
     });
     store.appendMessage(threadId, { role: "bot", kind: "text", text: "ok" });
@@ -108,7 +108,7 @@ it.each([...turns.ENGINE_NAMES])("sends quiet asks alongside the sprint on %s (%
   const { send, threadId } = summarizedChat(driver, taskRecord, true);
   const inRoom = () => room({
     asksNudge: taskAsks.asksNudge, taskRecord, typed: false, latestUser: undefined, prepared: { transcript: [] },
-    roomMail: [], workers: { text: [] }, vote: true, history: [], bot: { id: "bot" }, instance: { driverKind: driver },
+    roomMail: [], workers: { text: [] }, vote: true, history: [], bot: { id: "bot" }, instance: { driverKind: driver }, ownTools: false,
     memberClosedAskNotes: () => [], closes: { notes: () => [] },
   });
   const dispatched = (sent: string) => stamp({

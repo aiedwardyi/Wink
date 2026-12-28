@@ -148,6 +148,79 @@ describe.each(["Retry", "Sign in"])("chat notice for %s", (name) => {
 });
 
 describe("right slot", () => {
+  it("swipes through both Bot Details pages before reaching the first open phone tab", async () => {
+    vi.stubGlobal("innerWidth", 390);
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("max-width") || query.includes("reduced-motion"), addEventListener() {}, removeEventListener() {} }));
+    showItem({ threadId: "t1", path: "notes.txt", kind: "text" });
+    closeShow();
+    await act(async () => root.render(createElement(App)));
+    await openDetails();
+    const swipe = async (target: Element, from: number, to: number) => {
+      for (const [type, x] of [["touchstart", from], ["touchmove", to], ["touchend", to]] as const) {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(event, "touches", { value: type === "touchend" ? [] : [{ clientX: x, clientY: 300 }] });
+        await act(async () => { target.dispatchEvent(event); });
+      }
+    };
+    const inner = () => detailsPanel()?.querySelector('[role="tab"][aria-selected="true"]')?.textContent;
+    await swipe(detailsPanel()!, 310, 80);
+    expect(inner()).toBe("Memory");
+    expect(watchPanel()?.querySelector(".show-frame[data-kept]")?.getAttribute("data-kept")).toBe("1");
+    await swipe(detailsPanel()!, 310, 80);
+    expect(watchPanel()?.querySelector('.show-pane-tabs [aria-selected="true"]')?.textContent).toBe("notes.txt");
+    await swipe(watchPanel()!.querySelector(".show-frame")!, 80, 310);
+    expect(inner()).toBe("Memory");
+    await swipe(detailsPanel()!, 80, 310);
+    expect(inner()).toBe("Settings");
+    await swipe(detailsPanel()!, 80, 310);
+    expect(detailsPanel()).toBeNull();
+    expect(watchPanel()).toBeNull();
+    expect(paneTabs("t1")).toHaveLength(1);
+  });
+
+  it.each([false, true])("keeps the unsaved project folder while turning the phone, earlier save pending %s", async (saving) => {
+    const screen = Object.assign(new EventTarget(), { matches: true });
+    vi.stubGlobal("innerWidth", 390);
+    vi.stubGlobal("matchMedia", (query: string) => query.includes("max-width") ? screen : { matches: query.includes("reduced-motion"), addEventListener() {}, removeEventListener() {} });
+    showItem({ threadId: "t1", path: "notes.txt", kind: "text" });
+    closeShow();
+    await act(async () => root.render(createElement(App)));
+    await openDetails();
+    const folder = () => detailsPanel()?.querySelector<HTMLInputElement>('input[aria-label="Project Folder"]');
+    const type = async (value: string) => {
+      const input = folder()!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(folder()?.value).toBe(value);
+    };
+    const turn = async (phone: boolean) => {
+      vi.stubGlobal("innerWidth", phone ? 390 : 844);
+      screen.matches = phone;
+      await act(async () => { screen.dispatchEvent(new Event("change")); });
+      await until(folder);
+      expect(Boolean(watchPanel())).toBe(phone);
+    };
+    await until(folder);
+    await type("C:/draft");
+    let finish!: (response: Response) => void;
+    if (saving) {
+      vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      await act(async () => { folder()!.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    }
+    await turn(false);
+    expect(folder()?.value).toBe("C:/draft");
+    await type("C:/draft/edit");
+    await turn(true);
+    expect(folder()?.value).toBe("C:/draft/edit");
+    expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(saving ? 1 : 0);
+    if (saving) {
+      await act(async () => finish(Response.json({})));
+      expect(folder()?.value).toBe("C:/draft/edit");
+    }
+  });
+
   it("opening one panel closes whichever is open", async () => {
     await act(async () => root.render(createElement(App)));
     await openWatch();

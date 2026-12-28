@@ -7,6 +7,8 @@ export interface GroupArchive {
   groupId: string;
   threadId: string;
   messages: Message[];
+  hasMore?: boolean;
+  pageHead?: string;
 }
 
 let archive: GroupArchive | null = null;
@@ -29,9 +31,21 @@ export const groupTaskTicket = () => ++ticket;
 
 /** A task the server opened: a shared group's goes here, any other group switches to it. */
 export function showGroupTask(view: Group, dispatch: (action: Action) => void, asked: number): void {
-  if (view.hosted) {
-    if (asked === ticket) set({ groupId: view.id, threadId: view.threadId, messages: view.messages ?? [] });
-  } else dispatch({ type: "groupPatched", group: view });
+  if (asked !== ticket) return;
+  if (view.hosted) set({ groupId: view.id, threadId: view.threadId, messages: view.messages ?? [], hasMore: view.hasMore });
+  else dispatch({ type: "groupPatched", group: view, taskResponse: true });
+}
+
+export const groupArchiveThread = (groupId: string) => archive?.groupId === groupId ? archive.threadId : undefined;
+
+export function prependGroupArchive(page: Extract<Action, { type: "olderMessages" }>) {
+  if (!archive || archive.threadId !== page.threadId) return false;
+  if (archive.messages[0]?.id === page.before) {
+    const held = new Set(archive.messages.map(message => message.id));
+    const earlier = page.messages.filter(message => !held.has(message.id));
+    set({ ...archive, messages: [...earlier, ...archive.messages], hasMore: page.hasMore, pageHead: archive.pageHead ?? page.before });
+  }
+  return true;
 }
 
 export function closeGroupArchive() {

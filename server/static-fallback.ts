@@ -19,10 +19,10 @@ if (reload) {
 throw new Error("this page's UI build is gone; reload to update");
 `;
 
-/** The built file a path asks for. The guests' page goes out by the front check alone, with its policy, and Windows opens it by many names. */
+/** Windows opens the guest and pair pages by many names. Only the front check supplies their policies. */
 export function staticName(pathname: string): string {
   const name = pathname.replace(/\.\./g, "");
-  return pathname === "/" || /^guest[.~]/i.test(basename(name)) ? "/index.html" : name;
+  return pathname === "/" || /^(?:guest|pair)[.~]/i.test(basename(name)) ? "/index.html" : name;
 }
 
 /** What a missing static file answers. Null keeps the SPA fallback (the app shell). */

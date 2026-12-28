@@ -3,6 +3,24 @@ import path from "node:path";
 
 import { imageBytes, imageFetchFor, resolveOpenTarget, saveImageCopy } from "./open-file.mjs";
 
+export function registerRoomThumbs(proc, nativeImage) {
+  proc.on("message", async (message) => {
+    if (message?.type !== "room-thumb") return;
+    const { id, path, size } = message;
+    let png;
+    try {
+      const image = nativeImage.createFromBuffer(await fs.readFile(path));
+      const { width, height } = image.getSize();
+      const side = Math.min(width, height);
+      if (side) {
+        const square = image.crop({ x: Math.floor((width - side) / 2), y: Math.floor((height - side) / 2), width: side, height: side });
+        png = (size < side ? square.resize({ width: size, height: size }) : square).toPNG();
+      }
+    } catch {}
+    if (proc.pid) proc.postMessage({ type: "room-thumb", id, png });
+  });
+}
+
 export function registerMediaImageIpc(ipcMain, { trusted, optionsFor }) {
   const source = (event, raw) => {
     if (!trusted(event)) throw new Error("Untrusted image caller");

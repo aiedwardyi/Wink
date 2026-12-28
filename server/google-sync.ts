@@ -167,6 +167,7 @@ export function createGoogleSync(options: Options) {
   let joinInfo: { sub: string; value: GoogleSyncStatus["join"]; problem?: string } | null = null;
   let lastSyncAt: number | null = null;
   let catching = false;
+  let done = 0;
   let total = 0;
   let problem: "offline" | "error" | null = null;
   // Uploads wait for Drive space until uploadAt; downloads keep the normal pace.
@@ -182,8 +183,22 @@ export function createGoogleSync(options: Options) {
   let chatFirst = true;
   // Peer files the open-or-wake catch-up still lacks; null until its first listing.
   let behind: ReadonlySet<string> | null = null;
+  const missing = new Map<string, number>();
+  const missingByBot = new Map<string, number>();
   const pulling = new Map<string, number>();
-  const lacks = (threadId: string) => behind !== null && [...behind].some((path) => path.startsWith("threads-v2") && path.split("/")[2] === threadId);
+  const requested = new Set<{ threadId: string; botSyncId?: string; background: boolean; done(): void }>();
+  function readyChats(finished = false): void {
+    for (const chat of requested) {
+      if (!finished) {
+        if (!behind) continue;
+        if (chat.botSyncId && lacks(chat.threadId)) delete chat.botSyncId;
+        if (chat.botSyncId ? missingByBot.get(chat.botSyncId) : lacks(chat.threadId)) continue;
+      }
+      requested.delete(chat);
+      chat.done();
+    }
+  }
+  const lacks = (threadId: string) => Boolean(behind && missing.get(threadId));
   // Chats this pass brought handed-on updates for; one pull reads those and the head, once the pass lacks no file of the chat.
   const handedOn = new Set<string>();
   const rateLimit = { strikes: 0 };
@@ -229,7 +244,6 @@ export function createGoogleSync(options: Options) {
   function progress(): GoogleSyncStatus["progress"] {
     // No total before a pass lists Drive; "0 of 0" would read as an empty account.
     if (!total) return null;
-    const done = Object.keys(readTable()?.files ?? {}).length;
     return { done, total: Math.max(total, done) };
   }
 
@@ -414,8 +428,18 @@ export function createGoogleSync(options: Options) {
         owner, mirrorPath: bound.mirrorPath, statePath, ownIds: ids, client, now, uploads, hashes, rateLimit, chatFirst, bulk: bound.phase === "ready",
         kindsPath: join(dataDir, GOOGLE_KINDS_FILE), allowKindRescan: quiet && bound.phase === "ready" && !busy,
         openThread: chatFirst ? options.openThread?.() : null,
+        progress: catching ? count => { done = count; } : undefined,
+        preferred: chatFirst ? () => [...requested].findLast(chat => !chat.background) : undefined,
         behind: (paths, landed) => {
           behind = paths;
+          if (!landed) { missing.clear(); missingByBot.clear(); }
+          for (const path of landed ? [landed] : paths) {
+            if (!path.startsWith("threads-v2")) continue;
+            const [, bot, thread] = path.split("/");
+            missing.set(thread, (missing.get(thread) ?? 0) + (landed ? -1 : 1));
+            missingByBot.set(bot, (missingByBot.get(bot) ?? 0) + (landed ? -1 : 1));
+          }
+          if (bound.phase === "ready") readyChats();
           const threadId = landed?.split("/")[2];
           if (threadId && handedOn.has(threadId) && !lacks(threadId)) pull(threadId);
         },
@@ -496,6 +520,7 @@ export function createGoogleSync(options: Options) {
         problem = "error";
         log(`[google-sync] pass failed: ${error instanceof Error ? error.message : String(error)}`);
       }
+      if (bound.phase === "ready") readyChats(true);
       running = null;
       schedule(again && !rateLimited ? 0 : delay);
       again = false;
@@ -564,6 +589,14 @@ export function createGoogleSync(options: Options) {
     },
     start,
     kick,
+    fetchChat(threadId: string, botSyncId?: string, background = false): Promise<void> | undefined {
+      if (!catchUp() || !(running || soon)) return;
+      if (behind && !botSyncId && !lacks(threadId)) return;
+      return new Promise<void>((done) => {
+        requested.add({ threadId, botSyncId, background, done });
+        readyChats();
+      });
+    },
     /** Another PC uploaded: one pass now, or one more after the running one. A rate-limit wait stands. */
     poked(): void {
       if (rateLimited) return;
@@ -595,6 +628,7 @@ export function createGoogleSync(options: Options) {
       void kick();
     },
     stop(): void {
+      readyChats(true);
       syncHold.google(mirrorPath());
       stopped = true;
       soon = false;

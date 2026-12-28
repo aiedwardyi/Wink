@@ -7,7 +7,7 @@ import { z } from "zod";
 import { writeFileAtomic } from "./atomic.ts";
 import type { RateLimitWindow } from "./contracts.ts";
 
-export type RateLimitsReport = { windows: RateLimitWindow[]; poolWindows?: RateLimitWindow[]; observedAt: string; singleWindow?: boolean; noteLimit?: { resetsAt: number | null } };
+export type RateLimitsReport = { windows: RateLimitWindow[]; poolWindows?: RateLimitWindow[]; observedAt: string; singleWindow?: boolean; planType?: string; noteLimit?: { resetsAt: number | null } };
 export type RateLimitsMap = Map<string, RateLimitsReport>;
 
 // A refresh can be timestamped at completion, after a live hit replaced the report it started with.
@@ -17,11 +17,12 @@ export function supersededByHit(initial: RateLimitsReport | undefined, current: 
 }
 
 // Claude live events can omit a window. Only a full reading can establish a one-window plan.
-export function liveRateLimits(event: Pick<RateLimitsReport, "windows" | "singleWindow"> & { provider: string },
+export function liveRateLimits(event: Pick<RateLimitsReport, "windows" | "singleWindow" | "planType"> & { provider: string },
   observedAt: string, current?: RateLimitsReport): RateLimitsReport {
   const singleWindow = event.singleWindow || (event.provider === "claudeAgent" && current?.singleWindow &&
     event.windows.every(w => (w.id !== "five_hour" && w.id !== "seven_day") || current.windows.some(old => old.id === w.id)));
-  return { windows: event.windows, observedAt, ...(singleWindow && { singleWindow }) };
+  const planType = event.planType ?? current?.planType;
+  return { windows: event.windows, observedAt, ...(planType && { planType }), ...(singleWindow && { singleWindow }) };
 }
 
 export function observedRateLimits(report: RateLimitsReport | undefined): RateLimitsReport | undefined {
@@ -39,6 +40,7 @@ const reportSchema = z.object({
   windows: z.array(windowSchema),
   poolWindows: z.array(windowSchema).optional(),
   singleWindow: z.boolean().optional(),
+  planType: z.string().optional(),
   observedAt: z.string().refine((value) => !Number.isNaN(Date.parse(value))),
   noteLimit: z.object({ resetsAt: z.number().finite().nullable() }).optional(),
 });

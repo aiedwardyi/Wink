@@ -7,7 +7,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { latestPaneRun, workerRuns } from "../src/lib/worker-runs.ts";
 import { DATA_DIR } from "./config.ts";
 import { commitLaunchNote } from "./launch-note.ts";
-import { appendMessage, messageDatabase, updateMessage, withMessageTransaction } from "./message-db.ts";
+import { appendMessage, insertMessage, messageDatabase, updateMessage, withMessageTransaction } from "./message-db.ts";
 import { createPaneOwners } from "./pane-owners.ts";
 import { requestCredentials } from "./phone-auth.ts";
 import { Store, type Message } from "./store.ts";
@@ -73,6 +73,51 @@ function busyChat(threadId: string, pane: string) {
   rows.forEach((row, i) => { row.parentId = rows[i - 1]?.id ?? null; });
   save(threadId, rows);
 }
+
+it.each([true, false])("finds a session with padding on its launch line (index filling %s)", (filling) => {
+  const pane = randomUUID();
+  const { threadId } = newStore().createBot({}, { seedMessages: false });
+  save(threadId, [{ ...launchRow("launch", pane), text: `Resumed Job\nSession:  ${pane}  \nSubmitted: 42`, parentId: null }]);
+  if (filling) {
+    const db = messageDatabase();
+    db.prepare("DELETE FROM worker_step_rows WHERE thread_id = ?").run(threadId);
+    db.prepare("INSERT INTO worker_steps_unfilled VALUES (?)").run(threadId);
+  }
+  countReads();
+  expect(latestPaneRun(workerRuns(paneRows(threadId, "launch", pane)), pane)?.sessionId).toBe(pane);
+  expect(read.rows).toBeLessThan(20);
+});
+
+it("skips a launch above a replaced parent while the step index fills", () => {
+  const pane = randomUUID();
+  const { threadId } = newStore().createBot({}, { seedMessages: false });
+  const parent = { id: "parent", role: "bot" as const, kind: "text" as const, text: "ok" };
+  save(threadId, [{ ...launchRow("launch", pane), parentId: null }, { ...parent, parentId: "launch" }, { ...parent, id: "tip", parentId: "parent" }]);
+  const db = messageDatabase();
+  db.prepare("DELETE FROM worker_step_rows WHERE thread_id = ?").run(threadId);
+  db.prepare("INSERT INTO worker_steps_unfilled VALUES (?)").run(threadId);
+  insertMessage(threadId, { ...parent, at: 2, parentId: null });
+  expect(paneRows(threadId, "tip", pane).filter(row => row.kind === "launch")).toEqual([]);
+});
+
+it("reads just the pane on the selected branch while its step index is still filling", () => {
+  const pane = randomUUID();
+  const { threadId } = newStore().createBot({}, { seedMessages: false });
+  const rows: Array<Omit<Message, "at">> = [launchRow("launch", pane), noteRow("report", pane, DONE)];
+  for (let i = 0; i < 500; i++) rows.push({ id: `r${i}`, role: "bot", kind: "text", text: "older" });
+  rows.push(noteRow("other", pane, DONE));
+  rows.forEach((row, i) => { row.parentId = rows[i - 1]?.id ?? null; });
+  rows.push({ ...noteRow("latest", pane, DONE), parentId: "r499" });
+  save(threadId, rows);
+  const db = messageDatabase();
+  db.prepare("DELETE FROM worker_step_rows WHERE thread_id = ?").run(threadId);
+  db.prepare("INSERT INTO worker_steps_unfilled VALUES (?)").run(threadId);
+  countReads();
+  const found = paneRows(threadId, "latest", pane);
+  // one count a stretch besides the pane's own rows
+  expect(read.rows).toBeLessThan(40);
+  expect(found.map(row => row.id)).toEqual(["launch", "report", "latest"]);
+});
 
 it("reads only one helper's rows for a line sent to it, in a chat of 10,000 rows of other helpers", async () => {
   const pane = randomUUID();

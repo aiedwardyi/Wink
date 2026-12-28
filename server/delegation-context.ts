@@ -1,4 +1,5 @@
 import { pathRows, rowKind } from "../shared/path-rows.ts";
+import { finish } from "./context-steps.ts";
 import { findDelegationReceipt, toldReceipts } from "./delegation-ledger.ts";
 import { terminalMailState, type MailState } from "./mail-types.ts";
 import { redactSecretsInText } from "./redact.ts";
@@ -16,18 +17,56 @@ function taskContext(id: string, peer?: string, reply?: Message, state?: MailSta
 
 export const isTaskReply = rowKind((row: Message) => Boolean(row.comm?.taskId && row.comm.peer === "reply"));
 
+const taskId = (row: Message) => /Task id:\s*([\w-]{8,64})/.exec(row.tool?.detail?.output?.join("\n") ?? "")?.[1];
+
+const ROUTINE_TOOLS = new Set(["list_routines", "propose_routine", "propose_routine_action"]);
+
+/** Adds what guests may not hear of to `skip`, and gives those rows back for the choice of a saved summary. */
+export function skipOtherBots(rows: readonly Message[], roster: ReadonlySet<string>, skip: Set<string>): Set<string> {
+  const hidden = new Set<string>();
+  for (const row of rows) {
+    if (row.kind === "routine.run") {
+      hidden.add(row.id);
+      continue;
+    }
+    if (row.kind === "options" && (row.card?.tool === "ask_bot" || row.card?.tool === "delegate_bot")) {
+      const prefix = `${row.card.tool}:`;
+      const target = row.card.allowKey?.startsWith(prefix) ? row.card.allowKey.slice(prefix.length) : "";
+      if (!target || !roster.has(target)) hidden.add(row.id);
+      continue;
+    }
+    const call = row.tool?.name.replace(/^mcp__.+?__/, "");
+    if (call && ROUTINE_TOOLS.has(call)) {
+      hidden.add(row.id);
+      continue;
+    }
+    const id = call === "ask_bot" || call === "delegate_bot" ? taskId(row) : undefined;
+    const peer = row.comm?.withBotId ?? (id && findDelegationReceipt(id)?.toBotId);
+    if (peer ? !roster.has(peer) : call === "ask_bot" || call === "delegate_bot") hidden.add(row.id);
+  }
+  for (const id of hidden) skip.add(id);
+  return hidden;
+}
+
 export function delegationContext(messages: Message[], referenceMessages: Message[]): Map<string, string> {
+  return finish(delegationSteps(messages, referenceMessages));
+}
+
+export function* delegationSteps(messages: Message[], referenceMessages: Message[], exclude?: ReadonlySet<string>): Generator<void, Map<string, string>> {
   const details = new Map<string, string>();
   const calls = new Map<string, Message[]>();
   const replies = new Map(pathRows(referenceMessages, isTaskReply).map((row) => [row.comm!.taskId!, row]));
   const seen = new Set<string>();
-  for (const row of messages) {
+  for (let i = 0; i < messages.length; i++) {
+    if (i && i % 256 === 0) yield;
+    const row = messages[i]!;
+    if (exclude?.has(row.id)) continue;
     const speaker = row.from?.botId ?? "Bot";
     if (row.kind === "text" && row.role === "user") calls.clear();
     else if (row.kind === "text") calls.delete(speaker);
     const name = row.tool?.name.replace(/^mcp__.+?__/, "");
     if (name === "delegate_bot" || name === "ask_bot") {
-      const id = /Task id:\s*([\w-]{8,64})/.exec(row.tool?.detail?.output?.join("\n") ?? "")?.[1];
+      const id = taskId(row);
       if (id) {
         const receipt = findDelegationReceipt(id);
         details.set(row.id, taskContext(id, receipt?.toBotName, replies.get(id)));

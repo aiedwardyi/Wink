@@ -2,14 +2,17 @@
 // server. Only a webhook run, and the asks, delegations and helpers it starts, skip
 // the deletes outside their folder and the reads of keys; each held turn answers once the test opens it.
 import type { ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { WEBHOOK_DENY_NOTE } from "./auto-approve.ts";
-import { harnessFetch as fetch, spawnHarness as spawn, stopHarness } from "./testing/harness-auth.ts";
+import { RoutineManager } from "./routines.ts";
+import { harnessFetch as fetch, spawnHarness as spawn, spawnTestNode, stopHarness } from "./testing/harness-auth.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
@@ -61,7 +64,7 @@ const settled = (botId: string) => poll(async () => (await api("GET", "/api/bots
 
 async function boot() {
   port = await freePortBlock([0]);
-  child = spawn(process.execPath, ["--import", new URL("./testing/single-turn-hook.ts", import.meta.url).href, join(SERVER_DIR, "index.ts")], {
+  child = spawn(process.execPath, ["--import", new URL("./testing/github-web-hook.ts", import.meta.url).href, "--import", new URL("./testing/single-turn-hook.ts", import.meta.url).href, join(SERVER_DIR, "index.ts")], {
     cwd: ROOT,
     env: {
       ...Object.fromEntries(["PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "ComSpec", "TEMP", "TMP"].flatMap((key) => (process.env[key] ? [[key, process.env[key]]] : []))),
@@ -71,6 +74,8 @@ async function boot() {
       LOCALAPPDATA: join(home, "AppData", "Local"),
       OMB_PORT: String(port),
       OMB_USER_DATA: join(home, "user-data"),
+      OMB_TERMINAL_URL: "http://127.0.0.1:1",
+      OMB_TERMINAL_TOKEN: "fixture",
       SINGLE_TURN_DIR: home,
     },
   });
@@ -206,6 +211,7 @@ it("skips outside deletes in a webhook run and in what it starts, while a wake k
     const prompt = prompts.find(text => name.test(text));
     expect(prompt).toBeDefined();
     expect(prompt).not.toContain("main order of");
+    expect(prompt).not.toContain(quote);
   }
 }, 120_000);
 
@@ -302,4 +308,96 @@ it("skips outside deletes in the wake a webhook run set, after a restart, also w
   open("guard-latewake");
   await settled(hook2.id);
   await settled(member.id);
+  const turn = lines("guard-tools.ndjson").map(line => JSON.parse(line)).find(turn => turn.guard === "roomwake");
+  expect(turn).toMatchObject({ search: false, terminal: true });
 }, 120_000);
+
+it.each(["opened", "checks"] as const)("delivers a GitHub %s event to the bot and its report to the group", async event => {
+  const bot = await newBot("watch-" + event);
+  const group = "Reviews-" + event;
+  const room = (await api("POST", "/api/groups", { name: group, memberIds: [bot.id] })).body.group;
+  const now = Date.now();
+  const when = new Date(now - 1000).toISOString();
+  const sha = "b".repeat(40);
+  const repo = "org/shop";
+  const base = "repos/" + repo;
+  const pages = new Map<string, unknown>([
+    ["user", { login: "owner" }], [base, { private: false }],
+    [base + "/pulls", [{ number: 7, title: "Average price", user: { login: "writer" }, author_association: "MEMBER", created_at: when, updated_at: when, state: "open", head: { sha } }]],
+    [base + "/events", []], [base + "/actions/runs", { workflow_runs: [] }],
+    [base + "/commits/" + sha, { author: { login: "writer" } }],
+    [base + "/commits/" + sha + "/check-runs", { check_runs: [{ status: "completed", completed_at: when, conclusion: "success" }] }],
+    [base + "/commits/" + sha + "/status", { statuses: [] }],
+  ]);
+  const clock = vi.fn(() => now - 60_000);
+  const scheduler = new RoutineManager({
+    file: join(home, event + ".json"), now: clock, botState: () => "busy",
+    createTask: vi.fn(), startChatTurn: vi.fn(), startTurn: vi.fn(),
+    github: { gh: async (_cwd, args) => {
+      const page = pages.get(args.at(-1)!.split("?")[0]!);
+      return "HTTP/2.0 200\r\ndate: " + new Date(now).toUTCString() + "\r\n\r\n" + JSON.stringify(page);
+    } },
+  });
+  const hold = "review-" + event;
+  scheduler.create({ name: group, botId: bot.id, prompt: "Review the change and report to " + group + " hold:" + hold, schedule: { type: "github", repo, event } });
+  clock.mockReturnValue(now);
+  await scheduler.pollGithub();
+  const [run] = scheduler.listRuns();
+  expect(run).toMatchObject({ status: "queued", triggerSource: "webhook", github: { pull: "org/shop/7" } });
+  // Hand the durable queue to the real server without giving it a live GitHub watch.
+  await stopHarness(child);
+  const file = join(home, ".orbit", "routines.json");
+  const data = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { version: 1, routines: [], runs: [] };
+  data.runs.push(run);
+  writeFileSync(file, JSON.stringify(data));
+  await boot();
+  try {
+    const args = join(holds, hold + ".argv");
+    await poll(() => existsSync(args)).toBe(true);
+    const { argv } = JSON.parse(readFileSync(args, "utf8"));
+    const { mcpServers } = JSON.parse(readFileSync(argv[argv.indexOf("--mcp-config") + 1], "utf8"));
+    const prompt = lines("prompts.ndjson").map(line => JSON.parse(line).text).find(text => text.includes("hold:" + hold));
+    expect(prompt).toContain("Event: " + event);
+    const activity = JSON.parse(prompt.match(/\{"event":.+\}/)![0]);
+    expect(activity.url).toBe("https://github.com/org/shop/pull/7");
+    const proxy = spawnTestNode(process.execPath, [join(SERVER_DIR, "drivers", "agents-proxy.ts")], {
+      env: { ...process.env, HOME: home, USERPROFILE: home, ...mcpServers.agents.env, OMB_WINK_TOOL_CATALOG: "0" },
+      stdio: ["pipe", "pipe", "inherit"], windowsHide: true,
+    });
+    const answers = createInterface({ input: proxy.stdout })[Symbol.asyncIterator]();
+    const call = async (id: number, method: string, params = {}) => {
+      proxy.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+      return JSON.parse((await answers.next()).value!).result;
+    };
+    try {
+      const names = (await call(1, "tools/list")).tools.map((tool: { name: string }) => tool.name);
+      expect(names).toEqual(expect.arrayContaining(["board_search", "web_read", "post_to_group"]));
+      const search = await call(2, "tools/call", { name: "board_search", arguments: { query: "average price" } });
+      expect(search.isError, search.content[0].text).toBeFalsy();
+      let report = "PR 7 passed its checks";
+      if (activity.event === "opened") {
+        const read = await call(3, "tools/call", { name: "web_read", arguments: { url: activity.url + ".diff" } });
+        const patch = JSON.parse(read.content[0].text).text;
+        expect(patch).toContain("-  return items.length ?");
+        expect(patch).toContain("+  return total / items.length");
+        report = "PR 7 needs an empty cart check";
+      } else expect(activity.conclusions).toEqual(["success"]);
+      const result = await call(4, "tools/call", { name: "post_to_group", arguments: { group, text: report } });
+      expect(result.content[0].text).toContain("Posted");
+      const rows = (await api("GET", "/api/threads/" + room.threadId + "/messages")).body.messages;
+      expect(rows.filter((row: { text: string }) => row.text === report)).toHaveLength(1);
+      expect(names).toEqual(expect.arrayContaining(["call_api", "generate_image", "create_channel", "request_credential"]));
+      expect(names.filter((name: string) => ["search_my_chats", "create_bot"].includes(name))).toEqual([]);
+      const fetched = await call(5, "tools/call", { name: "call_api", arguments: { credential_id: "custom:api.example.com", method: "GET", url: "https://api.example.com/" } });
+      expect(fetched.content[0].text).not.toMatch(/Unknown tool|not open to this turn|unauthorized/i);
+      expect(mcpServers.terminal.env.OMB_TOOL_ROLE).toBe("webhookTask");
+    } finally {
+      const done = once(proxy, "close");
+      proxy.stdin.end();
+      await done;
+    }
+  } finally {
+    open(hold);
+  }
+  await poll(async () => (await api("GET", "/api/routines")).body.runs.find((each: { id: string }) => each.id === run!.id)?.status).toBe("completed");
+}, 60_000);

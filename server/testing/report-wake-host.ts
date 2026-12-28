@@ -50,7 +50,22 @@ async function boot() {
     const { hostedSend, teamBotSend } = await import(${url("../rooms/send.ts")}), { roomAskDeps } = await import(${url("../rooms/asks.ts")});
     const group = roomAskDeps().store.group(m.group);
     let result;
-    if (m.joinedWorks) (await import(${url("../rooms/joined.ts")})).setJoinedWorks(m.joinedWorks, m.person, true);
+    if (m.chat) {
+      const { store } = roomAskDeps();
+      const { threadId, append, patch, id } = m.chat;
+      if (m.chat.settle) {
+        const { watchPeerTurn } = await import(${url("../peer-takeover.ts")});
+        const { beginPeerUserReply } = await import(${url("../peer-user-reply.ts")});
+        const release = watchPeerTurn(threadId);
+        const row = store.row(threadId, id);
+        const input = beginPeerUserReply(m.chat.settle, threadId, row.text, "pending");
+        input.accept(row);
+        input.consumed(true);
+        release();
+      } else if (append) result = store.appendMessage(threadId, append).id;
+      else if (patch) store.patchMessage(threadId, id, patch);
+      else store.deleteThreadRecord(threadId);
+    } else if (m.joinedWorks) (await import(${url("../rooms/joined.ts")})).setJoinedWorks(m.joinedWorks, m.person, true);
     else if (m.bot) {
       const { roomPeople } = await import(${url("../rooms/db.ts")}), { addTeamBot, teamBots } = await import(${url("../rooms/team-bots.ts")});
       const room = group.hosted.roomId, owner = roomPeople(room, true).find((person) => person.id === m.person);
@@ -86,7 +101,8 @@ export const newGroup = async (name: string, hosted = true, bots = [lead, mate])
   return group;
 };
 type InApp = { group: string; person: string; text?: string; bot?: string; replyToId?: string; joinedWorks?: string };
-export const inApp = (request: InApp) => new Promise<string>((resolve, reject) => {
+type ChatChange = { threadId: string; settle?: string; append?: Partial<import("../store.ts").Message>; id?: string; patch?: Partial<import("../store.ts").Message> };
+export const inApp = (request: InApp | { chat: ChatChange }) => new Promise<string>((resolve, reject) => {
   const call = ++calls;
   const on = (reply: any) => {
     if (reply?.call !== call) return;

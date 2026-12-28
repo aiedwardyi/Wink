@@ -8,6 +8,7 @@ import { EventEmitter } from "node:events";
 import { runInNewContext } from "node:vm";
 import { spawnSync } from "node:child_process";
 import { runtimeErrorTool, writeChatError } from "../server/chat-error.ts";
+import { registerRoomThumbs } from "./media-file.mjs";
 
 const scratch = path.join(os.tmpdir(), "wink-REPORTS-FIX");
 fs.mkdirSync(scratch, { recursive: true });
@@ -76,6 +77,17 @@ test("session-end invokes marker cleanup as well as the close guard", () => {
   runInNewContext(wiring, { win, closeGuard: { leave: () => calls.push("leave") }, errorReports: { stop: () => calls.push("stop") } });
   win.emit("session-end");
   assert.deepEqual(calls, ["leave", "stop"]);
+});
+
+test("keeps a queued report when the clock skips a week", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const f = await fixture(t, { now: undefined });
+  f.reporter.setConsent(true);
+  f.reporter.capture(failure);
+  now += 8 * 86_400_000;
+  await f.reporter.flush();
+  assert.equal(f.received.length, 1);
 });
 
 test("captures coalesce in memory and a flush writes each state file at most once", async (t) => {
@@ -210,7 +222,7 @@ test("own startup kills skip SERVER_GONE but child crashes still report", async 
     proc.kill = () => proc.emit("exit", 1);
     proc.pid = 123;
     const serverToken = "token";
-    const context = { path, startupWindowMs: 0, process: { resourcesPath: "test", env: {}, uptime: () => 0 }, managedComposioChildEnvironment: () => ({}), composioBrokerUrl: () => "", childEnvCredentials: {}, app: { getPath: () => "test", getVersion: () => "0.0.0" }, workspaceCredentialEnv: () => ({}), googleServerEnv: () => ({}), GOOGLE_CLIENT: null, crashReportsEnv: () => ({}), ERROR_REPORT_DSN: "", BRAND: null, terminalBridgeAccess: null, credentialStoreUnavailable: false, slog() {}, utilityProcess: { fork: () => proc }, keepAwake: { setPhoneServer() {} }, waitForAppToken: async () => serverToken, SERVER_BOOT_TIMEOUT_MS: 1, errorReports: { capture: (value) => captures.push(value) }, STATS_URL: "", screen: { getPrimaryDisplay: () => ({ scaleFactor: 1 }), getAllDisplays: () => [{}] }, crashStats: { capture: (...value) => crashes.push(value) }, ERROR_SITES: { serverGone: 4, startupTimeout: 5 }, serverProc: null, pollServerIdentity: async () => { if (outcome === "exited") proc.emit("exit", 1); return { outcome }; } };
+    const context = { path, startupWindowMs: 0, process: { resourcesPath: "test", env: {}, uptime: () => 0 }, managedComposioChildEnvironment: () => ({}), composioBrokerUrl: () => "", childEnvCredentials: {}, app: { getPath: () => "test", getVersion: () => "0.0.0" }, workspaceCredentialEnv: () => ({}), googleServerEnv: () => ({}), GOOGLE_CLIENT: null, crashReportsEnv: () => ({}), ERROR_REPORT_DSN: "", BRAND: null, terminalBridgeAccess: null, credentialStoreUnavailable: false, slog() {}, utilityProcess: { fork: () => proc }, registerRoomThumbs, nativeImage: {}, keepAwake: { setPhoneServer() {} }, waitForAppToken: async () => serverToken, SERVER_BOOT_TIMEOUT_MS: 1, errorReports: { capture: (value) => captures.push(value) }, STATS_URL: "", screen: { getPrimaryDisplay: () => ({ scaleFactor: 1 }), getAllDisplays: () => [{}] }, crashStats: { capture: (...value) => crashes.push(value) }, ERROR_SITES: { serverGone: 4, startupTimeout: 5 }, serverProc: null, pollServerIdentity: async () => { if (outcome === "exited") proc.emit("exit", 1); return { outcome }; } };
     const start = runInNewContext(`${body}\nstartServerOn`, context);
     await start(9311);
     if (outcome === "ready") proc.emit("exit", 1);

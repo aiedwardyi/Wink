@@ -94,6 +94,20 @@ type Life = Awaited<ReturnType<typeof boot>>;
 const settle = (life: Life, threadId: string, text: string, state: "handoff" | "answer") =>
   vi.waitFor(() => (state === "handoff" ? expect(life.row(threadId, text)?.quick?.state).toBe("handoff") : expect(life.store.activePath(threadId).findLast((m) => m.quick?.state === "answer")).toBeTruthy()));
 
+it("stops every pending question even if marking the first one fails", async () => {
+  const before = await boot();
+  const { cancelQuickAsks } = await import("./quick-ask.ts");
+  const { id, threadId } = before.store.createBot({ name: "restart-stop" }, { seedMessages: false });
+  const asks = [QUESTION, HANDOFF].map(text => before.store.appendMessage(threadId, { role: "user", kind: "text", text, quick: { state: "asked" } }));
+  const patch = vi.spyOn(before.store, "patchMessage").mockImplementationOnce(() => { throw new Error("disk full"); });
+  expect(() => cancelQuickAsks(before.store, id, [threadId])).toThrow("disk full");
+  expect.soft(patch).toHaveBeenCalledTimes(2);
+  await before.end();
+  const after = await boot();
+  await after.recoverQuickAsks(after.store, Promise.resolve(asks.map(({ id, at }) => ({ id, at, threadId }))));
+  expect(after.queue.waitingSends()[threadId]).toBeUndefined();
+});
+
 it("keeps a dropped line whose app closed between saving it to wait and marking its row", async () => {
   const before = await boot();
   const bot = before.store.createBot({ name: "restart-dropped" }, { seedMessages: false });

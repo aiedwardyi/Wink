@@ -8,7 +8,7 @@ import { closedAskNotes } from "./ask-user.ts";
 import { estimateContextTokens, holdWorkerNotes, paneNotesForTurn, planCompaction, planSummaryGrace, prepareModelContext, routineCardsSinceLastUserTurn, summarizesOnEstimate, withoutTurnNotes } from "./context-compaction.ts";
 import { joinRunningTurn } from "./continuation-turn.ts";
 import { guestTurnInput } from "./drivers/turn-access.ts";
-import { fitRoom } from "./fit-room.ts";
+import { fitRoom, replayItemTokens } from "./fit-room.ts";
 import { composeUserTurnPrompt, userTurnReactionKeys } from "./replies.ts";
 import { adoptHumanRoot } from "./comms-root.ts";
 import { KEEP_GOING_RULES, keepGoingTurnOptions } from "./keep-going.ts";
@@ -22,6 +22,7 @@ import type { Message } from "./store.ts";
 import { createSummaryBuild, type SummaryWait } from "./summary-build.ts";
 import { asksNudge } from "./task-asks.ts";
 import { untaken } from "./task-recovery-flush.ts";
+import { mayUseTool } from "./tool-access.ts";
 import { nativeReplayBudget } from "./context-compaction.ts";
 import { buildResumeFallback, buildTurnContext, replayLine, resumeSessionUnseeded, systemTurnInput, withoutRolledNotes, withRolledNotes, withSystemChanges, withTaskRecord } from "./turn-context.ts";
 import { currentTurnTrace, tracePart } from "./turn-timing.ts";
@@ -29,6 +30,13 @@ import type { ContextCompactionV1 } from "../shared/context-compaction.ts";
 import { VoiceRequests } from "./voice-outcome.ts";
 import { voiceTurn } from "./voice-answer.ts";
 import { wholeChat } from "./testing/whole-chat.ts";
+
+// Setup imports context-steps through message-db before the fake model clock takes over.
+vi.hoisted(() => { vi.resetModules(); });
+vi.mock("node:timers/promises", async (original) => ({
+  ...await original<typeof import("node:timers/promises")>(),
+  setImmediate: () => Promise.resolve(),
+}));
 
 // Execute the production folds and dispatch without booting the server.
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -39,19 +47,20 @@ function section(from: string, to: string, after = 0) {
   return source.slice(start, end);
 }
 const messaging = section("      const canMessage =", "\n      // @mentions");
-const preparation = section("  const folded = !webhook && ownsSend()", "\n  const persona = [");
+const preparation = section("  const taken: TakenLine[] = [];", "\n  const persona = [");
 const guard = section("    const checkPreparation =", "\n    try {");
 const marker = "const started = await dispatchAdapterTurn(threadId, async () => {";
 const dispatch = section(marker, "\n      });\n      bindInterruptedTurn").slice(marker.length);
-const delivery = section("      // a deferred recycle", "      store.markReactionsDelivered", source.indexOf(marker));
+const delivery = section("      // a deferred recycle", "      if (shortened", source.indexOf(marker));
 const javascript = ts.transpileModule(`async function run(scope) { with (scope) {
   ${messaging}
   const ownsSend = () => currentTurnEpoch(bot.id) === epoch && !isSendCancelled(latencySendId);
   ${preparation}
   ${guard}
   const started = await (async () => {${dispatch}})();
-  paneDeliveries.complete(threadId, started.turnId, true);
+  const botId = bot.id;
   ${delivery}
+  paneDeliveries.complete(threadId, started.turnId, true);
   return started;
 } }`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText;
 const runDispatch = new Function(`${javascript}\nreturn run;`)() as (scope: object) => Promise<unknown>;
@@ -125,6 +134,7 @@ describe("summary grace dispatch", () => {
     const generateText = vi.fn(() => new Promise<string>((resolve) => setTimeout(() => resolve("SUMMARY\nretained decisions"), 80_000)));
     const instance = { driverKind: "claude", generateText, textTimeoutMs: 90_000, adapter: { capabilities: { queueing: true } } };
     const store = {
+      markReactionsDelivered: vi.fn(),
       taskByThread: () => undefined,
       otherChatAsks: () => [],
       activePath: () => [...messages],
@@ -220,7 +230,7 @@ describe("summary grace dispatch", () => {
         ownerHandoff: false, handoffFallback: false, turnStartedByUser: () => false, userMessageId: undefined, foldPeerQueuedSends: (store: Parameters<typeof foldQueuedSends>[0], botId: string, threadId: string, since: number) => foldQueuedSends(store, botId, threadId, since), adoptHumanRoot, rootId: null, composeUserTurnPrompt, userTurnReactionKeys, paneNotesForTurn, routineCardsSinceLastUserTurn, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, untaken, priorTaskPacket: null, routineTurn: false, doneForTurn, stoppedRepliesSinceLastUserTurn, closedAskNotes, withoutTurnNotes,
         buildTurnContext, buildResumeFallback, resumeSessionUnseeded, systemTurnInput, withoutRolledNotes, withRolledNotes, withSystemChanges, withTaskRecord, planSummaryGrace, summarizesOnEstimate, asksNudge, stampShownAsks: () => {}, freshSessionMemory: () => "", memoryShareOf: () => undefined,
         clearUnattended: () => {}, resumePaneWakes: () => {}, paneNoteTurnThreads: new Set(),
-        ownerChats: () => [], myRoomBotTurns: { workerAsk: () => undefined }, turnMessageOrder: undefined,
+        mayUseTool, role: "owner", taskOnly: false, privateHelper: false, guestRoster: undefined, ownerChats: () => [], myRoomBotTurns: { workerAsk: () => undefined }, turnMessageOrder: undefined,
         crossChatPause: { orderOf: () => undefined, pauseFor: () => null, noteFor: () => null, noteTurnDispatched: () => {} },
         mailForTurn: () => event === "mail" || event === "held mail" ? [{ id: "reply", text: "folded peer reply", upto: 17 }] : [], handFoldedMail: vi.fn(), holdNotes,
         opensHostFiles: () => false, aboutYouPrompt: () => "", roomTaskThreads: () => new Set(), notOwnerChats: () => new Set(), privateWorkspace: false, task: { resumeCursors: { claude: "session" } },
@@ -237,13 +247,13 @@ describe("summary grace dispatch", () => {
         recovering: false, unsettled: "", recoveryLatestUserText: "next request", latestCompactionId: null, sessionCompactionId: null, seed,
         seedInputs: { instanceId: "claude", cursor: "session", seed: summaryGrace.native.seed, latestCompactionId: null },
         summarySkipped: true, codexHistory: false, summaryGrace, graceInputs, planBeforeSummary, summaryBuild: build, prepareContext,
-        finalPaneDelivery, fitRoom, ownTools: false, sessionPrompt: undefined, replayLine, paneDeliveries: new PaneDeliveries(store),
+        finalPaneDelivery, fitRoom, replayItemTokens, askPrs: { closing: () => {} }, ownTools: false, sessionPrompt: undefined, replayLine, paneDeliveries: new PaneDeliveries(store),
         planNotes: (rows: Message[]) => planPaneDelivery(rows, skipTranscript, {}, 200_000),
         inlineNotes: planPaneDelivery(activeMessages, skipTranscript, {}, 200_000), threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, askNotes: [], closes: { notes: () => [] },
         onSummaryWait, logSummaryWait, latencySendId: "send", isSendCancelled: () => false,
         systemSeeds: { set: () => ({}) }, systemSeed: undefined, lastTurnToolRounds: 0, sessionToolRounds: 0,
         pendingInterruptThreads: { started: () => {} }, model, requestedModel: model, astra: false, effort: undefined,
-        leanStartup: false, webhook: false, reportTurn: false, session: undefined, registration: undefined, isUnattended: () => false, turnCwdByThread: new Map(), joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, voiceRequests: new VoiceRequests(() => {}), voiceTurn, readOnly: false, keyModelMoves: new Map(), runsOnGeminiKey: () => false,
+        leanStartup: false, appMaker: false, webhook: false, reportTurn: false, session: undefined, registration: undefined, isUnattended: () => false, turnCwdByThread: new Map(), joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, voiceRequests: new VoiceRequests(() => {}), voiceTurn, readOnly: false, keyModelMoves: new Map(), runsOnGeminiKey: () => false,
       };
       const dispatched = runDispatch(scope);
       await vi.advanceTimersByTimeAsync(0);
@@ -325,6 +335,7 @@ describe("summary grace dispatch", () => {
     ] as Message[]).flat();
     const taskRecordText = "Goal: preserve context";
     const store = {
+      markReactionsDelivered: vi.fn(),
       taskByThread: () => undefined,
       otherChatAsks: () => [],
       activePath: () => [...messages],
@@ -390,7 +401,7 @@ describe("summary grace dispatch", () => {
       buildTurnContext, buildResumeFallback, resumeSessionUnseeded, systemTurnInput, withoutRolledNotes, withRolledNotes, withSystemChanges, withTaskRecord, planSummaryGrace, summarizesOnEstimate, asksNudge, stampShownAsks: () => {}, freshSessionMemory: () => "", memoryShareOf: () => undefined,
       estimateContextTokens, nativeReplayBudget, replayRoom: 0, limitWaits: { track() {}, bind() {} }, selection: {},
       clearUnattended: () => {}, resumePaneWakes: () => {}, paneNoteTurnThreads: new Set(),
-      ownerChats: () => [], myRoomBotTurns: { workerAsk: () => undefined }, turnMessageOrder: undefined,
+      mayUseTool, role: "owner", taskOnly: false, privateHelper: false, guestRoster: undefined, ownerChats: () => [], myRoomBotTurns: { workerAsk: () => undefined }, turnMessageOrder: undefined,
       crossChatPause: { orderOf: () => undefined, pauseFor: () => null, noteFor: () => null, noteTurnDispatched: () => {} },
       mailForTurn: () => [], handFoldedMail: vi.fn(), markMailRead: vi.fn(), markPaneMailRead: vi.fn(), holdNotes: undefined,
       opensHostFiles: () => false, aboutYouPrompt: () => "", roomTaskThreads: () => new Set(), notOwnerChats: () => new Set(), privateWorkspace: false, task: { resumeCursors: {} },
@@ -407,13 +418,13 @@ describe("summary grace dispatch", () => {
       recovering: false, unsettled: "", recoveryLatestUserText: "next request", latestCompactionId: null, sessionCompactionId: null, seed,
       seedInputs: { instanceId: "codex", cursor: undefined, seed: undefined, latestCompactionId: null },
       summarySkipped: false, codexHistory: true, summaryGrace, graceInputs, planBeforeSummary, summaryBuild, prepareContext,
-      finalPaneDelivery, fitRoom, sessionPrompt: undefined, replayLine, paneDeliveries: new PaneDeliveries(store),
+      finalPaneDelivery, fitRoom, replayItemTokens, askPrs: { closing: () => {} }, sessionPrompt: undefined, replayLine, paneDeliveries: new PaneDeliveries(store),
       planNotes: (rows: Message[]) => planPaneDelivery(rows, skipTranscript, {}, 200_000),
       inlineNotes, threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, askNotes: [], closes: { notes: () => [] },
       onSummaryWait: () => {}, logSummaryWait: () => {}, latencySendId: "send", isSendCancelled: (id: string) => id === "send" && cancelled,
       systemSeeds: { set: () => ({}) }, systemSeed: undefined, lastTurnToolRounds: 0, sessionToolRounds: 0,
       pendingInterruptThreads: { started: () => {} }, model, requestedModel: model, astra: false, effort: undefined,
-      leanStartup: false, webhook: false, reportTurn: false, session: undefined, registration: undefined, isUnattended: () => false, turnCwdByThread: new Map(), joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, voiceRequests: new VoiceRequests(() => {}), voiceTurn, readOnly: false, keyModelMoves: new Map(), runsOnGeminiKey: () => false,
+      leanStartup: false, appMaker: false, webhook: false, reportTurn: false, session: undefined, registration: undefined, isUnattended: () => false, turnCwdByThread: new Map(), joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, voiceRequests: new VoiceRequests(() => {}), voiceTurn, readOnly: false, keyModelMoves: new Map(), runsOnGeminiKey: () => false,
     };
     return { scope, messages, store, live, sendTurn, payload, summaryBuild, prepareContext, summarize, seed, cancel: () => { cancelled = true; } };
   }

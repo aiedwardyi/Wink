@@ -40,7 +40,7 @@ function call(text = ask.text) {
   return { frames, requests, input, ask: { ...ask, text }, told: () => frames.map(frame => frame.outcome) };
 }
 
-function settle(c: ReturnType<typeof call>, events: RuntimeEvent[], turnId: string | undefined, extra: Message[] = []) {
+function settle(c: ReturnType<typeof call>, events: RuntimeEvent[], turnId: string | undefined, extra: Message[] = [], turnLineId?: string) {
   const rows: Message[] = [...extra];
   let proof: ReturnType<typeof voiceAnswer>;
   let named = false;
@@ -51,7 +51,7 @@ function settle(c: ReturnType<typeof call>, events: RuntimeEvent[], turnId: stri
     }
     const event = c.requests.stamp({ ...raw }, () => false);
     if (event.type === "item.completed" && event.itemType === "assistant_text") {
-      rows.push({ id: event.eventId, at: 2, role: "bot", kind: "text", text: event.text, summarized: event.summarized, replyTurnId: event.turnId, replySource: event.summarized ? "summary" : "answer" });
+      rows.push({ id: event.eventId, at: 2, turnLineId, role: "bot", kind: "text", text: event.text, summarized: event.summarized, replyTurnId: event.turnId, replySource: event.summarized ? "summary" : "answer" });
       event[voiceTurn]?.finals.set(event.eventId, event.text);
     }
     if (event.type !== "turn.completed") continue;
@@ -162,11 +162,11 @@ describe("the answer every engine's turn proves", () => {
     expect(c.told()).toEqual(["chat"]);
   });
 
-  it.each([[null, true], ["max_tokens", false], ["refusal", false]] as const)("a Claude reply that ended with %s is read: %s", async (reason, read) => {
+  it.each([[null, "read"], ["max_tokens", "chat"], ["refusal", "failed"]] as const)("a Claude reply that ended with %s has outcome %s", async (reason, outcome) => {
     stop = reason;
     const { c, proof } = await play(await claude([text(final)]));
-    expect(Boolean(proof)).toBe(read);
-    expect(c.told()).toEqual(read ? [] : ["chat"]);
+    expect(Boolean(proof)).toBe(outcome === "read");
+    expect(c.told()).toEqual(outcome === "read" ? [] : [outcome]);
   });
 
   it("adds nothing to a typed Gemini turn", async () => {
@@ -257,6 +257,24 @@ describe("one outcome for every spoken request", () => {
     expect(settle(c, turn("next"), "next").proof).toMatchObject({ turnId: "next" });
     c.requests.stayed(threadId, "limit");
     expect(c.told()).toEqual(["moving"]);
+  });
+
+  it.each([ask.id, "another"])("checks the resumed answer belongs to the moving question %s", id => {
+    const c = call();
+    c.requests.ended(threadId, "turn", false, true);
+    c.requests.dispatched(threadId, c.input[voiceTurn]);
+    expect(Boolean(settle(c, turn("next"), "next", [], id).proof)).toBe(id === ask.id);
+  });
+
+  it("carries only the original direct question while the call is moving", () => {
+    const c = call();
+    expect(c.requests.movingQuestion(threadId, ask)).toBeUndefined();
+    c.requests.ended(threadId, "turn", false, true);
+    expect(c.requests.movingQuestion(threadId, ask)).toBe(ask.text);
+    expect(c.requests.movingQuestion(threadId, { ...ask, id: "other" })).toBeUndefined();
+    expect(c.requests.movingQuestion(threadId, { ...ask, sendId: "other" })).toBeUndefined();
+    c.requests.landed("bot", threadId, { ...ask, id: "next", sendId: "openai-next" });
+    expect(c.requests.movingQuestion(threadId, ask)).toBeUndefined();
   });
 
   it("a question the next AI puts on the screen after a move is told as a question", () => {

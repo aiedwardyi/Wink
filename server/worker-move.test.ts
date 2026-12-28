@@ -14,7 +14,7 @@ const NOW = Date.UTC(2026, 9, 4);
 const MINUTE = 60_000;
 let serial = 0;
 
-function fixture() {
+function fixture(offers?: (id: string, model: string) => boolean) {
   const root = join(DATA_DIR, `move-${++serial}`);
   const slots: Login[] = [1, 2, 3, 4].map((n) => ({ id: `claude${n}`, base: "claude1", engine: "claude", generation: 0, identity: `login${n}`, loginKey: `key${n}` }));
   const file = (id: string) => join(root, id, "projects", "work", `${ID}.jsonl`);
@@ -28,14 +28,16 @@ function fixture() {
   const usage = vi.fn(async ({ selection }: { selection: { instanceId: string } }) => ({ retryAt: 0, report: { observedAt: new Date(NOW).toISOString(),
     windows: ["five_hour", "seven_day"].map((id) => ({ id, usedPercent: full.has(selection.instanceId) ? 100 : 10, resetsAt: null })) } }));
   const models = vi.fn((_id: string) => ({ default: "opus", options: [] }));
+  const unpaid = new Set<string>();
   // SAFETY: a move passes the launch on and reads only an account's id, home and generation.
   const run = createWorkerMove(launch as never, { usage, models, now: () => NOW, account: (id) => ({ id, home: join(root, id), generation: 0 }) as never, rotation: {
-    snapshot: () => structuredClone(slots), login: (id) => slots.find((slot) => slot.id === id), allowed: () => true, verify: async () => true, main: (base) => base, label: (slot) => slot.id } });
+    offers, snapshot: refused => structuredClone(slots.filter(slot => slot.id === refused || !unpaid.has(slot.id))),
+    login: (id, refused) => slots.find(slot => slot.id === id && (refused || !unpaid.has(id))), allowed: () => true, verify: async () => true, main: (base) => base, label: (slot) => slot.id } });
   const move = async (worker: Partial<WorkerMove> = {}) => {
     await run({ botId: "bot", command: "claude", environment: {}, move: { engine: "claude", accountId: "claude1", accountGeneration: 0, nativeId: ID, model: "opus", template: { executable: "claude", args: [] }, ...worker } });
     return launch.mock.lastCall![0].resume;
   };
-  return { file, put, launch, usage, models, move, run, full };
+  return { file, put, launch, usage, models, move, run, full, unpaid };
 }
 
 it("goes past a sign-in that cannot be checked or started", async () => {
@@ -44,6 +46,13 @@ it("goes past a sign-in that cannot be checked or started", async () => {
   f.launch.mockRejectedValueOnce(new Error("Conflicting worker account selector"));
   expect((await f.move()).accountId).toBe("claude4");
   expect(f.launch.mock.calls.map(([{ resume }]) => resume.accountId)).toEqual(["claude3", "claude4"]);
+});
+
+it("moves a spent pane by its short name, skipping an unpaid account", async () => {
+  const f = fixture(() => false);
+  f.unpaid.add("claude2");
+  f.models.mockReturnValue({ default: "claude-opus-5-6", options: [] });
+  expect((await f.move()).accountId).toBe("claude3");
 });
 
 it("goes past a sign-in without the worker's model", async () => {
@@ -71,8 +80,9 @@ it("starts nothing for a worker whose own sign-in changed", async () => {
   expect(f.launch).not.toHaveBeenCalled();
 });
 
-it("gives a launch whose Main has no usage left the next sign-in with room, in the order a move takes", async () => {
+it.each([false, true])("finds the next sign-in for a helper when Main is spent or unpaid (past due %s)", async pastDue => {
   const f = fixture();
+  if (pastDue) f.unpaid.add("claude1");
   f.full.add("claude2");
   await f.run({ botId: "bot", command: "claude 'go'", environment: {} });
   const spare = f.launch.mock.lastCall![1]!;

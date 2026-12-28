@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useLayoutEffect, useRef } from "react";
+import { cancelListPress } from "./list-press";
 
 declare global {
   interface WindowEventMap {
@@ -7,6 +8,7 @@ declare global {
 }
 
 export function useBackLayer(open: boolean, close: () => void) {
+  useLayoutEffect(() => open ? cancelListPress : undefined, [open]);
   const id = useId();
   const key = `popup:${id}`;
   const closeRef = useRef(close);

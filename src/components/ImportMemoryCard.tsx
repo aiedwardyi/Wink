@@ -4,7 +4,7 @@ import { aboutYouNote, UNNAMED_SOURCE } from "../../shared/about-you-note";
 import { PRIMARY_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { isImportPrompt } from "@/lib/import-links";
-import { useI18n } from "@/lib/i18n";
+import { t as translate, useI18n } from "@/lib/i18n";
 import { ServerError } from "@/lib/server-error-text";
 import { trackButton, trackFeature } from "@/lib/usage-stats";
 import { api, useStoreDispatch } from "@/state/store";
@@ -15,6 +15,12 @@ import { ImportProviderButtons } from "./ImportProviderButtons";
 import { LocalNotesRow, type LocalNotesSaved } from "./LocalNotesRow";
 import { SegmentedRow } from "./Segmented";
 import { NO_LONE_WORD, ROW_BUTTON } from "./SettingsPrimitives";
+
+declare global {
+  interface WindowEventMap {
+    "orbit:start-card-closed": CustomEvent<string>;
+  }
+}
 
 type Scope = "all" | "bot";
 type Added = { source: string; added: number; found: number; hidden: number; flagged?: string[]; sources?: LocalNotesSaved["sources"] };
@@ -31,8 +37,8 @@ type ImportSettings = {
   sources: LocalNotesSaved["sources"] | null;
 };
 type ImportMemoryProps =
-  | { botId: string; onClose: () => void; settings?: never }
-  | { botId?: never; onClose?: never; settings: ImportSettings };
+  | { botId: string; onClose: () => void; onFold?: () => void; settings?: never }
+  | { botId?: never; onClose?: never; onFold?: never; settings: ImportSettings };
 
 // phone hit areas reach 40 px; the look at rest stays the mock's
 const LINK = "relative text-accent-text hover:underline focus-visible:underline focus-visible:outline-none [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:-inset-y-2.5 [@media(pointer:coarse)]:after:inset-x-0";
@@ -47,28 +53,74 @@ const ownImport = new Set<string>();
 // each dismissal, so a lookup that was already out when the row was dismissed cannot bring it back
 let dismissals = 0;
 
-export type ImportOffer = { offer: boolean | null; close: () => void };
+type StartOffer = "show" | "closed" | "here";
+let startOffered: boolean | null = null;
+const closedThreads = new Set<string>();
+
+export type ImportOffer = { offer: boolean | null; start: boolean; close: () => void; dismiss: () => void };
 
 /** A chat with nothing in it yet offers the import while Import Memory is empty, this bot holds no import of its own and it was never dismissed; null until known. */
-export function useImportOffer(botId: string, fresh: boolean): ImportOffer {
+export function useImportOffer(botId: string, threadId: string, fresh: boolean): ImportOffer {
+  const dispatch = useStoreDispatch();
+  const [start, setStart] = useState(startOffered && !closedThreads.has(threadId));
+  const [closed, setClosed] = useState(closedThreads.has(threadId));
   const [offer, setOffer] = useState(offered && !ownImport.has(botId));
   useEffect(() => {
     if (!fresh) return;
     let gone = false;
+    let dismissed = false;
+    const closedElsewhere = ({ detail: id }: CustomEvent<string>) => {
+      if (id) closedThreads.add(id);
+      dismissed = true;
+      startOffered = false;
+      setStart(false);
+      if (threadId === id) setClosed(true);
+    };
     const asked = dismissals;
-    void api(`/api/about-you?bot=${encodeURIComponent(botId)}`).then((body) => {
-      if (dismissals !== asked) return;
-      offered = Array.isArray(body?.sources) && !body.sources.length && body.declined !== true;
-      if (body?.imported === true) ownImport.add(botId);
-      if (!gone) setOffer(offered && !ownImport.has(botId));
-    }).catch(() => {
-      if (!gone) setOffer(false);
-    });
+    window.addEventListener("orbit:start-card-closed", closedElsewhere);
+    const refresh = () => {
+      if (document.hidden) return;
+      void api(`/api/about-you?bot=${encodeURIComponent(botId)}`).then((body) => {
+        if (gone || dismissals !== asked) return;
+        const card: StartOffer | undefined = body?.startCard;
+        startOffered = !dismissed && card === "show";
+        if (card === "here") closedThreads.add(threadId);
+        setStart(startOffered);
+        setClosed(closedThreads.has(threadId));
+        offered = Array.isArray(body?.sources) && !body.sources.length && body.declined !== true;
+        if (body?.imported === true) ownImport.add(botId);
+        setOffer(offered && !ownImport.has(botId));
+      }).catch(() => {
+        if (!gone) setOffer((current) => current ?? false);
+      });
+    };
+    refresh();
+    document.addEventListener("visibilitychange", refresh);
     return () => {
       gone = true;
+      window.removeEventListener("orbit:start-card-closed", closedElsewhere);
+      document.removeEventListener("visibilitychange", refresh);
     };
-  }, [botId, fresh]);
-  return { offer: fresh ? offer : false, close: () => setOffer(false) };
+  }, [botId, threadId, fresh]);
+  const dismiss = () => {
+    dismissals++;
+    startOffered = false;
+    setClosed(true);
+    void api(`/api/about-you/start-card?bot=${encodeURIComponent(botId)}&thread=${encodeURIComponent(threadId)}`, { method: "POST" }).then(() => {
+      closedThreads.add(threadId);
+    }).catch(() => {
+      if (closedThreads.has(threadId)) return;
+      startOffered = true;
+      setClosed(false);
+      dispatch({ type: "error", message: translate("errors.request") });
+    });
+  };
+  return {
+    offer: fresh ? closed ? null : offer : false,
+    start: fresh && !closed && !!start,
+    close: () => { setOffer(false); setClosed(true); },
+    dismiss,
+  };
 }
 
 function ImportBody({ open, children }: { open?: boolean; children: ReactNode }) {
@@ -178,10 +230,10 @@ function SkippedLines({ lines, keep, className }: { lines: string[]; keep: (line
 /** Settings > About You: what the user's other AI knew about them, read by every bot. */
 
 /** Bring what another AI knows about the user: before a chat's first message, for every bot or only this one, and in Settings, for every bot. */
-export function ImportMemoryCard({ botId, onClose, settings }: ImportMemoryProps) {
+export function ImportMemoryCard({ botId, onClose, onFold, settings }: ImportMemoryProps) {
   const { t } = useI18n();
   const dispatch = useStoreDispatch();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(!!onFold);
   const [prompt, setPrompt] = useState(false);
   const [chatDraft, setChatDraft] = useState<ImportDraft>({ text: "", pending: null });
   const [scope, setScope] = useState<Scope>("all");
@@ -329,11 +381,11 @@ export function ImportMemoryCard({ botId, onClose, settings }: ImportMemoryProps
   );
 
   return (
-    <section data-import-card className={cn(NO_LONE_WORD, "w-full overflow-hidden rounded-xl border border-hairline bg-card text-ink", settings ? "shrink-0" : "max-w-[560px]")}>
+    <section data-import-card className={cn(NO_LONE_WORD, "w-full text-ink", onFold ? "start-memory" : "overflow-hidden rounded-xl border border-hairline bg-card", settings ? "shrink-0" : "max-w-[560px]")}>
       <div className="flex items-center gap-1 py-[11px] pl-[14px] pr-2">
         {settings ? <div className="flex min-w-0 flex-1 items-center gap-3">{heading}</div> : (
           <>
-            <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus">
+            <button type="button" onClick={onFold ?? (() => setOpen(!open))} aria-expanded={open} className="flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus">
               {heading}
               <span aria-hidden className="flex size-8 shrink-0 items-center justify-center text-ink-secondary">
                 {open ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
@@ -345,7 +397,7 @@ export function ImportMemoryCard({ botId, onClose, settings }: ImportMemoryProps
           </>
         )}
       </div>
-      <ImportBody open={settings ? undefined : open}>
+      <ImportBody open={settings || onFold ? undefined : open}>
         <div className="flex flex-col gap-[22px] border-t border-hairline/60 px-[18px] pb-[18px] pt-4">
           {settings && <LocalNotesRow onSaved={settings.onSaved} />}
           <Step step={1} title={t("importCard.step1")}>
@@ -361,7 +413,7 @@ export function ImportMemoryCard({ botId, onClose, settings }: ImportMemoryProps
           </Step>
           <Step step={2} title={t("importCard.step2")}>
             <FitTextarea
-              className={cn(DETAILS_INPUT, "max-h-[240px] min-h-[76px] overflow-y-auto")}
+              className={cn(DETAILS_INPUT, "max-h-[240px] min-h-[76px] overflow-y-auto", onFold && "flex-auto")}
               value={text}
               placeholder={t("importCard.placeholder")}
               aria-label={t("importCard.step2")}

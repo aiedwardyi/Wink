@@ -4,13 +4,14 @@ import { Copy, Download, ExternalLink, FolderOpen, Trash2, type LucideIcon } fro
 
 import { request } from "@/lib/api-request";
 import { isBottomFollowScroll } from "@/lib/bottom-follow";
+import { useCopyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import type { MediaFile } from "@/lib/show-media";
 import { saveFile } from "@/lib/open-file";
 import { showName } from "@/lib/show-pane";
-import { hostRoomBase } from "@/lib/team-rooms";
+import { hostRoomBase, ownerAction, ownerProblem } from "@/lib/team-rooms";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { Presence, usePresence } from "@/lib/use-presence";
@@ -68,14 +69,14 @@ function fileAt(frame: HTMLElement, files: readonly MediaFile[], target: EventTa
   return tile && frame.contains(tile) ? files.find((file) => file.key === tile.dataset.mediaKey) : undefined;
 }
 
-export function MediaMenu({ frame, files, roomId, readOnly }: { frame: RefObject<HTMLDivElement | null>; files: readonly MediaFile[] | null; roomId?: string; readOnly: boolean }) {
+export function MediaMenu({ frame, files, roomId, joined, readOnly }: { frame: RefObject<HTMLDivElement | null>; files: readonly MediaFile[] | null; roomId?: string; joined?: boolean; readOnly: boolean }) {
   const { t } = useI18n();
   const phone = useIsPhone();
   const [menu, setMenu] = useState<{ file: MediaFile; x: number; y: number } | null>(null);
   const [place, setPlace] = useState({ top: 0, left: 0 });
   const [deleting, setDeleting] = useState<MediaFile | null>(null);
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<MessageKey | null>(null);
   const [localPath, setLocalPath] = useState<string | null>(null);
   const [readable, setReadable] = useState<MediaFile | null>(null);
   const [imageFailed, setImageFailed] = useState<{ file: MediaFile; action: "copy" | "save" } | null>(null);
@@ -211,7 +212,7 @@ export function MediaMenu({ frame, files, roomId, readOnly }: { frame: RefObject
     if (action === "save") saveFile(file.src ?? "", file.name, file.path ? localPath ?? undefined : undefined);
     else if (action === "show") void window.ogb?.showInFolder?.(localPath!).catch(() => {});
     else {
-      setFailed(false);
+      setFailed(null);
       setDeleting(file);
     }
   };
@@ -219,12 +220,13 @@ export function MediaMenu({ frame, files, roomId, readOnly }: { frame: RefObject
   const remove = async () => {
     if (!deleting || busy || !roomId) return;
     setBusy(true);
-    setFailed(false);
+    setFailed(null);
     try {
-      await request(`${hostRoomBase(roomId)}/files/${deleting.key}`, { method: "DELETE" });
+      if (joined) await ownerAction(roomId, { deleteFile: deleting.key });
+      else await request(`${hostRoomBase(roomId)}/files/${deleting.key}`, { method: "DELETE" });
       setDeleting(null);
-      roomFileRemoved();
-    } catch { setFailed(true); }
+      roomFileRemoved(roomId);
+    } catch (cause) { setFailed(joined ? ownerProblem(cause) : "teamRoom.folderError"); }
     finally { setBusy(false); }
   };
 
@@ -247,7 +249,7 @@ export function MediaMenu({ frame, files, roomId, readOnly }: { frame: RefObject
       </div>, document.body)}
     <Presence open={deleting !== null}>
       {(leaving) => <ConfirmDialog closing={leaving} title={t("teamRoom.deleteFileTitle")} body={deleting?.name} confirmLabel={t("teamRoom.deleteFile")} confirmDisabled={busy} onConfirm={() => void remove()} onCancel={() => setDeleting(null)}>
-        {failed && <div role="alert" className="mt-2 text-[12.5px] text-danger">{t("teamRoom.folderError")}</div>}
+        {failed && <div role="alert" className="mt-2 text-[12.5px] text-danger">{t(failed)}</div>}
       </ConfirmDialog>}
     </Presence>
   </>;
@@ -272,6 +274,7 @@ function insideBase(base: string, file: string) {
 /** A chat file link's right-click menu, the Show pane's look with the native file menu's actions. `src` is a picture captured when the reply was posted; Save as saves it, not the workspace file. */
 export function FileMenu({ at, path, base, src, onOpen, onError, onClose }: { at: FileMenuAt | null; path: string; base?: string; src?: string; onOpen: () => void; onError?: (reason: string) => void; onClose: () => void }) {
   const { t } = useI18n();
+  const copyText = useCopyText();
   const box = useRef<HTMLDivElement>(null);
   const [place, setPlace] = useState({ top: 0, left: 0 });
   const [localPath, setLocalPath] = useState<string | null>(null);
@@ -332,7 +335,7 @@ export function FileMenu({ at, path, base, src, onOpen, onError, onClose }: { at
       if (src) saveFile(src, showName(path));
       else saveFile("", showName(resolved!), resolved!);
     }
-    else void navigator.clipboard?.writeText(resolved ?? path).catch(() => {});
+    else void copyText(resolved ?? path);
   };
   return createPortal(
     <div key={`${shown.x},${shown.y}`} ref={box} role="menu" aria-label={showName(path)} data-file-menu="" data-closing={closing || undefined} inert={closing} style={place} className={cn(MENU_CLASS, "z-[60] min-w-44")} onKeyDown={(event) => menuKeyDown(box, event)}>

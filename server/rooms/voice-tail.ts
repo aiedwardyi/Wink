@@ -1,4 +1,5 @@
 import type { CallRoom } from "../../shared/live-call.ts";
+import { oneLineName } from "../../shared/room-routing.ts";
 import { isVisitor } from "../../shared/visitors.ts";
 import { estimateContextTokens } from "../context-compaction.ts";
 import { recentRoomEntries, recentTeamEntries, roomById, roomPeople } from "./db.ts";
@@ -20,8 +21,8 @@ export function roomTail(room: CallRoom, host: string): RoomVoiceTail | undefine
   const lines: string[] = [];
   let used = 0;
   for (const entry of entries.toReversed()) {
-    const text = [entry.text, ...(entry.files ?? []).map((file) => file.name)].filter(Boolean).join(" ");
-    const line = `${entry.author.name}: ${text}`;
+    const text = [entry.text, ...(entry.files ?? []).map((file) => oneLineName(file.name))].filter(Boolean).join(" ");
+    const line = `${oneLineName(entry.author.name)}: ${text}`;
     const tokens = estimateContextTokens([{ text: line }]);
     if (used + tokens > ROOM_TOKENS) {
       const points = Array.from(line);
@@ -39,9 +40,9 @@ export function roomTail(room: CallRoom, host: string): RoomVoiceTail | undefine
     lines.push(line);
   }
   return {
-    name: hosted?.name ?? joined!.state!.roomName,
-    caller: hosted ? host : joined!.me.name,
-    people: hosted ? [host, ...roomPeople(room.id).map((person) => person.name)] : [joined!.state!.host, ...joined!.state!.people.map((person) => person.name)],
+    name: oneLineName(hosted?.name ?? joined!.state!.roomName),
+    caller: oneLineName(hosted ? host : joined!.me.name),
+    people: (hosted ? [host, ...roomPeople(room.id).map((person) => person.name)] : [joined!.state!.host, ...joined!.state!.people.map((person) => person.name)]).map(oneLineName),
     tail: [guests, ...lines].filter(Boolean).join("\n"),
   };
 }

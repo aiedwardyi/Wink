@@ -7,6 +7,7 @@ import { I18nProvider } from "@/lib/i18n";
 import type { RoomLine } from "@/lib/team-rooms";
 import { closeShow, lastShown } from "@/lib/show-pane";
 import { TRANSCRIPT_TAIL_SIZE } from "@/lib/transcript-window";
+import { StoreProvider } from "@/state/store";
 import { TeamRoomTranscript } from "./TeamRoomRow";
 
 vi.mock("@/lib/room-translate", async (importOriginal) => ({
@@ -16,6 +17,35 @@ vi.mock("@/lib/room-translate", async (importOriginal) => ({
 
 let root: Root | null = null;
 let resize: () => void;
+
+it.each(["/api/rooms/r1", "/api/joined/rooms/r1"])("puts joins beside the right entry in %s", async (base) => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  const lines: RoomLine[] = ["before", "after"].map((id) => ({ id, at: 1, author: { kind: "host", id: "host", name: "Eddie" }, text: id, files: [] }));
+  const joins = [{ personId: "visitor-1", name: "Kim", at: 1, afterId: "before" }, { personId: "p", name: "Mina", at: 1, afterId: "after" }];
+  const people = [{ id: "p", name: "Mina", photo: "v1" }];
+  await act(async () => root!.render(createElement(I18nProvider, null, createElement(TeamRoomTranscript, {
+    lines, joins, people, photoBase: "/api/room-photos/r1", mine: () => false, base, label: "Room", onReply: () => {},
+  }))));
+  expect([...host.querySelectorAll("[data-mid], [data-join-text]")].map((row) => row.getAttribute("data-mid") ?? row.textContent)).toEqual(["before", "Kim joined as a guest", "after", "Mina joined"]);
+  expect(host.querySelector("[data-room-join] img")?.getAttribute("src")).toBe("/api/room-photos/r1/p?v=v1");
+});
+
+it("leaves the join after the last message when an answer folds into a question above it", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.stubGlobal("EventSource", class { close() {} });
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ bots: [], groups: [] })));
+  const host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  const lines: RoomLine[] = ["question", "before", "reply", "after"].map((id) => ({ id, at: 1, author: { kind: "host", id: "host", name: "Eddie" }, text: id, files: [] }));
+  lines[0]!.card = { id: "question", council: { seats: [{ botId: "b", name: "Atlas" }] }, answers: [{ id: "reply", botId: "b", vote: { pick: "train" } }] };
+  const joins = [{ personId: "p", name: "Mina", at: 1, afterId: "reply" }];
+  await act(async () => root!.render(createElement(I18nProvider, null, createElement(StoreProvider, null, createElement(TeamRoomTranscript, {
+    lines, joins, people: [], mine: () => false, base: "/api/joined/rooms/r1", label: "Room", onReply: () => {},
+  })))));
+  expect([...host.querySelectorAll("[data-mid], [data-join-text]")].map((row) => row.getAttribute("data-mid") ?? row.textContent)).toEqual(["question", "before", "Mina joined", "after"]);
+});
 
 afterEach(async () => {
   if (root) await act(async () => root!.unmount());
@@ -82,6 +112,18 @@ it.each(["wheel", "keydown"])("keeps following after an upward %s in a room too 
   await act(async () => resize());
   expect(pane.scrollHeight - pane.scrollTop - pane.clientHeight).toBe(0);
   expect(document.querySelector("[data-jump-latest]")).toBeNull();
+});
+
+it("PageUp on a message link holds the row while a picture grows", async () => {
+  const { pane, grow } = await mount();
+  await act(async () => resize());
+  const link = pane.appendChild(document.createElement("a"));
+  await act(async () => link.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true })));
+  grow();
+  pane.scrollTop = 300;
+  await act(async () => pane.dispatchEvent(new Event("scroll", { bubbles: true })));
+  await act(async () => resize());
+  expect(pane.scrollTop).toBe(300);
 });
 
 it("a finger that scrolls up while a picture grows stops following and shows Jump", async () => {
@@ -254,6 +296,33 @@ it("renders a bot line's markdown and makes web links clickable on every line", 
   const person = host.querySelector<HTMLElement>('[data-mid="person"]')!;
   expect(person.textContent).toContain("**not bold**");
   expect([...person.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual(["https://example.com/b"]);
+});
+
+it("asks the group's PC for its bot's running page only from the owner's other PC", async () => {
+  const fetch = vi.fn(async () => new Response('{"why":"pc"}\n'));
+  vi.stubGlobal("fetch", fetch);
+  const popup = vi.spyOn(window, "open").mockReturnValue(null);
+  const host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  const href = "http://localhost:5173";
+  const tap = async (owner: boolean, other?: string) => {
+    await act(async () => root!.render(createElement(I18nProvider, null, createElement(TeamRoomTranscript, {
+      ownerSeat: owner, paneId: "joined:r1", mine: () => false, base: "/api/joined/rooms/r1", label: "Crew", onReply: () => {},
+      lines: [{ id: "line", at: 1, author: { kind: "bot", id: "bot", name: "Harbor", owner: other }, text: `[Site](${href}) and [notes](C:/work/notes.md)`, files: [] }],
+    }))));
+    const links = host.querySelectorAll("[data-mid=line] a");
+    expect(links).toHaveLength(1);
+    expect(links[0]!.getAttribute("href")).toBe(href);
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    await act(async () => { links[0]!.dispatchEvent(click); });
+    return click.defaultPrevented;
+  };
+  expect(await tap(false)).toBe(false);
+  expect(await tap(true, "teammate")).toBe(false);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(await tap(true)).toBe(true);
+  popup.mockRestore();
+  expect(fetch).toHaveBeenCalledWith("/api/threads/joined%3Ar1/local-page", expect.objectContaining({ body: JSON.stringify({ row: "line", href }) }));
 });
 
 it("opens a file a bot linked from the group's copy, in the pane of this chat", async () => {

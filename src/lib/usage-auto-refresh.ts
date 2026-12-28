@@ -28,10 +28,11 @@ const refreshable = (instance: InstanceInfo, board?: UsageBoard | null) => canRe
 const eligible = (instance: InstanceInfo, board?: UsageBoard | null) => refreshable(instance, board) && refreshReady(instance)
   && (instance.snapshot.state === "available" || Boolean(instance.rateLimits));
 
+const refreshKey = ({ instanceId, snapshot }: InstanceInfo) => JSON.stringify([instanceId, usageIdentity(snapshot)]);
 const pending = new Map<string, Promise<any>>();
 const manual = new Map<string, Promise<any>>();
 const retryAfter = new Map<string, { identity: ReturnType<typeof usageIdentity>; at: number }>();
-let manualIds: ReadonlySet<string> = new Set();
+let manualKeys: ReadonlySet<string> = new Set();
 const listeners = new Set<() => void>();
 const announce = () => listeners.forEach((listener) => listener());
 const subscribe = (listener: () => void) => {
@@ -39,10 +40,22 @@ const subscribe = (listener: () => void) => {
   return () => void listeners.delete(listener);
 };
 
-export const useRefreshPending = () => useSyncExternalStore(subscribe, () => manualIds, () => manualIds);
+export function useManualRefresh() {
+  const { state, dispatch } = useStore(["instances"]);
+  const latest = useRef({ instances: state.instances, dispatch, active: true });
+  latest.current = { instances: state.instances, dispatch, active: true };
+  useEffect(() => {
+    latest.current.active = true;
+    return () => { latest.current.active = false; };
+  }, []);
+  const keys = useSyncExternalStore(subscribe, () => manualKeys, () => manualKeys);
+  const pending = keys.size ? new Set(state.instances.filter(each => keys.has(refreshKey(each))).map(each => each.instanceId)) : keys;
+  return { pending, refresh: (board: UsageBoard, only?: ReadonlySet<string>) => refreshUsage(() => latest.current, board, only) };
+}
 
-function joinRefresh(instanceId: string, start: (signal: AbortSignal) => Promise<any>): Promise<any> {
-  const running = pending.get(instanceId);
+function joinRefresh(instance: InstanceInfo, start: (signal: AbortSignal) => Promise<any>): Promise<any> {
+  const key = refreshKey(instance);
+  const running = pending.get(key);
   if (running) return running;
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -58,27 +71,30 @@ function joinRefresh(instanceId: string, start: (signal: AbortSignal) => Promise
   // Keep the slot until the request settles, even if a caller times out first.
   const settle = () => {
     clearTimeout(timer);
-    pending.delete(instanceId);
+    pending.delete(key);
     announce();
   };
   void work.then(settle, settle);
-  pending.set(instanceId, call);
+  pending.set(key, call);
   return call;
 }
 
-function joinManualRefresh(instanceId: string, start: () => Promise<any>): Promise<any> {
-  const running = manual.get(instanceId);
+function joinManualRefresh(instance: InstanceInfo, start: () => Promise<any>): Promise<any> {
+  const key = refreshKey(instance);
+  const running = manual.get(key);
   if (running) return running;
-  const changed = () => { manualIds = new Set(manual.keys()); announce(); };
-  const call = start().finally(() => { manual.delete(instanceId); changed(); });
-  manual.set(instanceId, call);
+  const changed = () => { manualKeys = new Set(manual.keys()); announce(); };
+  const call = start().finally(() => { manual.delete(key); changed(); });
+  manual.set(key, call);
   changed();
   return call;
 }
 
-/** The Refresh button: forces every listed account (default all), ignoring reading age. */
-export async function refreshUsage(instances: InstanceInfo[], board: UsageBoard, dispatch: ReturnType<typeof useStore>["dispatch"],
+type UsageSource = { instances: InstanceInfo[]; active: boolean; dispatch: ReturnType<typeof useStore>["dispatch"] };
+
+async function refreshUsage(current: () => UsageSource, board: UsageBoard,
   only?: ReadonlySet<string>): Promise<{ failed: boolean; museAuthFailed: boolean }> {
+  const { instances, dispatch } = current();
   let museAuthFailed = false;
   const results = await Promise.allSettled(instances.filter((each) => each.canRefreshUsage !== false && refreshReady(each)
     && (!only || only.has(each.instanceId))
@@ -89,11 +105,15 @@ export async function refreshUsage(instances: InstanceInfo[], board: UsageBoard,
       && (account.windows.length > 0 || account.signIn === "verify")))))
     .map(async (each) => {
       const { instanceId } = each;
-      const result = await joinManualRefresh(instanceId, async () => {
-        let outcome = await joinRefresh(instanceId, (signal) => api(`/api/usage/refresh/${instanceId}?fresh=1`, { method: "POST", signal }));
+      const result = await joinManualRefresh(each, async () => {
+        const sameLogin = () => current().instances.some(instance => instance.instanceId === instanceId &&
+          usageIdentity(instance.snapshot) === usageIdentity(each.snapshot));
+        let outcome = await joinRefresh(each, (signal) => api(`/api/usage/refresh/${instanceId}?fresh=1`, { method: "POST", signal }));
         if (each.driverKind === "museAgent" && outcome.status === "no_observation" && !outcome.error) {
-          outcome = await joinRefresh(instanceId, (signal) => api(`/api/usage/check/${instanceId}`, { method: "POST", signal }));
+          if (!current().active || !sameLogin()) return { status: "no_observation" };
+          outcome = await joinRefresh(each, (signal) => api(`/api/usage/check/${instanceId}`, { method: "POST", signal }));
         }
+        if (!sameLogin()) return { status: "no_observation" };
         if (outcome.report) dispatch({ type: "rateLimits", instanceId, report: outcome.report, identity: usageIdentity(each.snapshot) });
         return outcome;
       });
@@ -137,7 +157,7 @@ export function useAutoRefresh(board?: UsageBoard | null, surface?: "desk" | "qu
     const live = (instance: InstanceInfo) => instance.driverKind !== "museAgent";
     const maxAge = (instance: InstanceInfo) => live(instance) ? OPEN_REFRESH_MS : AUTO_REFRESH_MS;
     const candidates = () => latest.current.instances.filter((instance) => (surface === "quick" || live(instance))
-      && eligible(instance, board) && !pending.has(instance.instanceId) && !manual.has(instance.instanceId));
+      && eligible(instance, board) && !(pending.size && pending.has(refreshKey(instance))) && !(manual.size && manual.has(refreshKey(instance))));
     const schedule = () => {
       clearTimeout(timer);
       if (document.visibilityState === "hidden") return;
@@ -154,7 +174,7 @@ export function useAutoRefresh(board?: UsageBoard | null, surface?: "desk" | "qu
         const current = () => latest.current.instances.some((each) => each.instanceId === instanceId && usageIdentity(each.snapshot) === identity);
         const defer = (at: number) => retryAfter.set(instanceId, { identity, at });
         const cooldown = (retryInMs = 0) => defer(performance.now() + Math.max(retryInMs, AUTO_RETRY_MS));
-        joinRefresh(instanceId, (signal) => api(`/api/usage/refresh/${instanceId}`, { method: "POST", signal }).then((result) => {
+        joinRefresh(instance, (signal) => api(`/api/usage/refresh/${instanceId}`, { method: "POST", signal }).then((result) => {
           if (!current()) return result;
           const received = performance.now();
           const age = maxAge(instance);

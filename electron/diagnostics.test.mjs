@@ -97,6 +97,15 @@ describe("buildDiagnosticsReport", () => {
     expect(redactSecretsInLine(line)).toBe(`spawn env ${name}=«redacted ${value.length} chars» ready`);
   });
 
+  it.each(["wkt_", "wkt1.", "wka1.", "wki1.", "wks1:", "/remote?key="])("hides %s in the log tail", (prefix) => {
+    const code = "b".repeat(64);
+    expect(redactSecretsInLine("visit " + prefix + code)).not.toContain(code);
+  });
+
+  it.each(["pairing code: 012345", "room code: Z34DH234", "room code: ABCDEF"])("hides a short sign-in code in %s", (line) => {
+    expect(redactSecretsInLine(line)).not.toContain(line.split(": ")[1]);
+  });
+
   it("masks generic key=value secrets and content-shaped tokens in the log tail", () => {
     const report = buildDiagnosticsReport({
       appInfo,

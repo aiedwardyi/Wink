@@ -112,6 +112,76 @@ async function notify(at: number | undefined, lastEventId: string) {
 }
 
 describe("notify toast age gate", () => {
+  it("uses the final bot switch and room for all alerts in a replay batch", async () => {
+    await mount();
+    const done = { kind: "notify", at: Date.now(), notification };
+    const bot = botOf("b1", []);
+    await resume("s:8");
+    await act(async () => {
+      frame(done, 3);
+      frame({ kind: "bot", bot: { ...bot, notifications: false } }, 4);
+    });
+    expect(showNotification).not.toHaveBeenCalled();
+    await act(async () => {
+      frame({ kind: "bot", bot: { ...bot, notifications: true } }, 5);
+      frame(done, 6);
+      frame({ kind: "group", group: room }, 7);
+      frame({ ...done, notification: { ...notification, threadId: room.threadId } }, 8);
+    });
+    expect(vi.mocked(showNotification).mock.calls.map(call => call[3])).toEqual([undefined, room.id]);
+  });
+
+  it("drops a delayed alert when its bot is deleted", async () => {
+    await mount();
+    await notify(Date.now(), "s:3");
+    const stillCurrent = vi.mocked(showNotification).mock.calls[0]?.[4];
+    await act(async () => frame({ kind: "bot.deleted", botId: "b1" }, 4));
+    expect(stillCurrent?.()).toBe(false);
+  });
+
+  it("only glows when a live message actually adds a row", async () => {
+    await mount([room]);
+    await act(async () => store.dispatch({ type: "select", id: "b1" }));
+    const row = { kind: "message", threadId: room.threadId, message: text("b1", 2) };
+    const initial = arrivalNonce(room.id);
+    await act(async () => {
+      frame({ ...row, imported: true }, 3);
+      frame(row, 4);
+    });
+    expect(arrivalNonce(room.id)).toBe(initial);
+    const next = { ...row, message: text("b1", 3) };
+    await act(async () => {
+      frame(next, 5);
+      frame(next, 6);
+    });
+    expect(arrivalNonce(room.id)).toBeGreaterThan(initial);
+  });
+
+  it("rechecks the read time and the bot switch while a desktop alert is being made", async () => {
+    await mount();
+    const at = Date.now() - 10;
+    await notify(at, "s:3");
+    const stillCurrent = vi.mocked(showNotification).mock.calls[0]?.[4];
+    expect(stillCurrent?.()).toBe(true);
+    const bot = botOf("b1", []);
+    await act(async () => frame({ kind: "bot", bot: { ...bot, readAt: at + 1 } }, 4));
+    expect(stillCurrent?.()).toBe(false);
+    await notify(at + 2, "s:5");
+    const newer = vi.mocked(showNotification).mock.calls[1]?.[4];
+    expect(newer?.()).toBe(true);
+    await act(async () => frame({ kind: "bot", bot: { ...bot, notifications: false } }, 6));
+    expect(newer?.()).toBe(false);
+  });
+
+  it.each([300_000, -300_000])("ages alerts by the sending PC's clock when it is %i ms ahead", async (skew) => {
+    await mount();
+    const now = Date.now() + skew;
+    await act(async () => frame({ kind: "hello", resumed: true, cursor: "s:4", now }, 2));
+    await notify(now - 180_000, "s:3");
+    await notify(now, "s:4");
+    expect(showNotification).toHaveBeenCalledOnce();
+  });
+
   it("stays quiet for a frame older than two minutes", async () => {
     await mount();
     await notify(Date.now() - 3 * 60_000, "s:3");
@@ -159,6 +229,31 @@ const frame = <T extends { kind: string }>(data: T, seq: number) => FakeEventSou
 });
 
 describe("group question alerts", () => {
+  it.each(["approval", "question"])("stays quiet for a resolved %s on wake", async (kind) => {
+    const request = { ...ask, card: { title: "Allow?", subtitle: "Run it?", requestId: "r", options: ["Allow", "Deny"] } };
+    await mount([{ ...room, messages: [request] }]);
+    await resume("s:4");
+    await act(async () => {
+      frame({ ...alert(ask.id), notification: { ...alert(ask.id).notification, kind } }, 3);
+      frame({ kind: "message.patch", message: { ...request, card: { ...request.card, answered: "Allow" } } }, 4);
+    });
+    expect(showNotification).not.toHaveBeenCalled();
+  });
+
+  it("keeps a direct question quiet when the answer and alert reach the window together", async () => {
+    await mount();
+    await resume("s:6");
+    const threadId = notification.threadId;
+    const direct = { ...ask, from: undefined };
+    await act(async () => {
+      frame({ kind: "message", threadId, message: direct }, 3);
+      frame({ ...alert(ask.id), notification: { ...alert(ask.id).notification, threadId } }, 4);
+      frame({ kind: "message.patch", threadId, message: { ...direct, card: answered.card } }, 5);
+    });
+    expect(store.state.bots[0]?.messages.at(-1)?.card?.answered).toBe("One");
+    expect(showNotification).not.toHaveBeenCalled();
+  });
+
   it("replays questions in order without rescanning loaded pages for each alert", async () => {
     const live = Array.from({ length: 12 }, (_, i) => ({
       ...ask, id: `live-${i}`, parentId: undefined, card: { ...ask.card!, subtitle: `Question ${i}` },

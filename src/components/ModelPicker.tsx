@@ -2,9 +2,11 @@ import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef
 import { createPortal } from "react-dom";
 import { Atom, BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Hexagon, Leaf, MoonStar, Mountain, Orbit, Sparkle, Sparkles, Sun, X } from "lucide-react";
 import { shownModelSelection, useStore, type Bot, type InstanceInfo, type ModelSelection } from "@/state/store";
-import { usageAccount } from "@/lib/accounts";
-import { sameModelSelection } from "../../shared/model-selection";
-import { modelLimitReached } from "../../shared/usage-limits.ts";
+import { isImeKey } from "@/lib/composer-enter";
+import { accountReady, usageAccount } from "@/lib/accounts";
+import { safetyEngines, type RefusedReply, type SafetyEngine } from "../../shared/chat-error";
+import { modelRequirements, sameModelSelection } from "../../shared/model-selection";
+import { modelLimitReached, modelWindows } from "../../shared/usage-limits.ts";
 import { observeUsageBoard, usageBoardState } from "@/lib/usage-board-client";
 import { useVisibleClock } from "@/lib/use-visible-clock";
 import { meterTarget } from "./ChatPlanMeters";
@@ -20,6 +22,7 @@ import { noReplySource, switchFromNoReply } from "@/lib/no-reply-switch";
 import type { AcceptedSend } from "@/lib/send-accept";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { EngineSetup, engineBadge, engineOffline, needsSignIn } from "./EngineSetup";
+import { ENGINE_GUIDE_BUTTON } from "./EngineGuide";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { modelDialEnabled } from "@/lib/feature-flags";
@@ -42,6 +45,7 @@ const SCREENS = { dial: "model-dial", chart: "model-chart", quick: "model-quick"
 
 type ModelPickerProps = {
   bot: Bot;
+  continueRefusal?: RefusedReply;
   className?: string;
   contained?: boolean;
   label?: ReactNode;
@@ -66,10 +70,8 @@ function EngineBadge({ instances, instance, model, custom }: {
   // Tick with the usage bar, but also honor a reset earlier in the minute we open.
   useVisibleClock();
   const main = usageAccount(instances, instance.instanceId);
-  const account = meterTarget(board, instances, instance.instanceId)?.account;
-  // A saved board can still name the previous Main until the first live read.
-  const windows = account && (status === "ready" || account.id === main?.instanceId)
-    ? account.windows : main?.rateLimits?.windows;
+  const account = meterTarget(board, instances, instance.instanceId, status)?.account;
+  const windows = account ? modelWindows(account, model) : modelWindows(main?.rateLimits, model);
   const badge = engineBadge(instance);
   const kind = badge === "ready" && !custom && modelLimitReached(windows, model, Date.now()) ? "limit" : badge;
   const color = kind === "checking" ? "bg-control text-ink-secondary" : kind === "limit" ? "bg-danger/10 text-danger"
@@ -77,13 +79,20 @@ function EngineBadge({ instances, instance, model, custom }: {
   return <span className={cn("rounded-full px-2 py-0.5", color)}>{engineBadgeText(instance.snapshot, kind, t)}</span>;
 }
 
-export function ModelPicker(props: ModelPickerProps) {
+export function ModelPicker({ safetyRefusal, ...props }: ModelPickerProps & { safetyRefusal?: SafetyEngine }) {
   const store = useStore(["instances", "selectedId", "pendingQueued", "config", "acceptedSends"]);
+  if (safetyRefusal) {
+    const { bot, continueRefusal } = props;
+    const { instances, acceptedSends, pendingQueued } = store.state;
+    const current = instances.find(instance => instance.instanceId === bot.modelSelection.instanceId);
+    if (!continueRefusal || !current || safetyEngines[current.driverKind] !== safetyRefusal || bot.busy || bot.pendingModelSelection ||
+        acceptedSends[continueRefusal.threadId]?.length || pendingQueued[continueRefusal.threadId]?.length) return null;
+  }
   return <ModelPickerControl {...props} store={store} accepted={store.state.acceptedSends[props.bot.threadId]} dial={modelDialEnabled(store.state.config)} />;
 }
 
 export function ModelPickerControl({
-  bot, className, contained = false, label, defaultOpen = false, store, accepted, switchControl, onSwitching, onRerunSettled, dial: configuredDial = false,
+  bot, className, contained = false, label, defaultOpen = false, store, accepted, switchControl, onSwitching, onRerunSettled, dial: configuredDial = false, continueRefusal,
 }: ModelPickerProps & { store: PickerStore; accepted?: readonly AcceptedSend[] }) {
   const { t } = useI18n();
   const skin = useSkin();
@@ -93,7 +102,7 @@ export function ModelPickerControl({
   const { state, dispatch, refreshInstances } = store;
   // Use the server default for the first open, but wait for config before warming the dial.
   const dial = configuredDial || state.config === null;
-  const shortcutEnabled = !contained && state.selectedId === bot.id;
+  const shortcutEnabled = !contained && !continueRefusal && state.selectedId === bot.id;
   const selection = shownModelSelection(bot);
   const active = state.instances.find((instance) => instance.instanceId === selection.instanceId);
   const [open, setOpen] = useState(defaultOpen);
@@ -162,7 +171,17 @@ export function ModelPickerControl({
   const [stageWidth, setStageWidth] = useState(0);
   const bindingsId = useId();
   const quickDialogId = useId();
-  const rows = useMemo(() => pickerRows(state.instances, selection, draft), [state.instances, selection, draft]);
+  const rows = useMemo(() => {
+    const choices = pickerRows(state.instances, selection, draft);
+    if (!continueRefusal) return choices;
+    const required = modelRequirements(bot);
+    return choices.filter(({ instance, cells }) => {
+      const target = usageAccount(state.instances, instance.instanceId);
+      if (!required.every(tool => instance.capabilities?.[tool])) return false;
+      return safetyEngines[instance.driverKind] !== safetyEngines[active?.driverKind ?? ""] && target && accountReady(target) &&
+        engineBadge(instance) === "ready" && cells.some(cell => !cell.offList);
+    });
+  }, [state.instances, selection, draft, continueRefusal, active?.driverKind, bot]);
   const resolvedSelection = withPickerEffort(active, selection);
   const closedFlowTier = selectionFlowTier(rows, resolvedSelection);
   const maxStillGlow = dial && !contained && !open && closedFlowTier === "max";
@@ -177,6 +196,7 @@ export function ModelPickerControl({
   const badge = instance && engineBadge(instance);
   const canCommit = (candidate: ModelSelection) => {
     const target = rows.find((item) => item.instance.instanceId === candidate.instanceId)?.instance;
+    if (continueRefusal && !target) return false;
     if (candidate.instanceId === selection.instanceId && candidate.model === selection.model) return !engineOffline(target ?? active);
     if (!target || engineOffline(target)) return false;
     const customOption = target.models.options.some((option) => option.id === candidate.model && option.custom);
@@ -212,7 +232,8 @@ export function ModelPickerControl({
     setTriedView(tryView);
     trackButton("model-picker-open", bot.id, "ok");
     trackScreen(SCREENS[drawn(next)]);
-    setDraft(selection);
+    const first = continueRefusal && rows[0];
+    setDraft(first ? selectPickerModel(first.instance, first.cells[0]!.options[0]!.id, selection) : selection);
     setCustomOpen(false);
     setStyleOpen(false);
     setQuery("");
@@ -251,7 +272,7 @@ export function ModelPickerControl({
       switchFromNoReply(bot, candidate, switchSourceRef.current, state.instances, () => followUpRef.current, dispatch, onSwitching, onRerunSettled);
       close();
     } else {
-      dispatch({ type: "setModel", botId: bot.id, selection: candidate });
+      dispatch({ type: "setModel", botId: bot.id, selection: candidate, continueRefusal });
     }
   };
   useEffect(() => () => clearTimeout(saveTimerRef.current), []);
@@ -284,7 +305,7 @@ export function ModelPickerControl({
     if (switchingRef.current) switchFromNoReply(bot, candidate, switchSourceRef.current, state.instances, () => followUpRef.current, dispatch, onSwitching, onRerunSettled);
     else {
       if (dialView) switchVia("dial");
-      dispatch({ type: "setModel", botId: bot.id, selection: candidate });
+      dispatch({ type: "setModel", botId: bot.id, selection: candidate, continueRefusal });
     }
     if (closeDelay) saveTimerRef.current = window.setTimeout(finishSave, closeDelay);
     else finishSave();
@@ -312,6 +333,7 @@ export function ModelPickerControl({
     setStyleOpen(false);
     if (document.activeElement?.closest("[data-picker-style-strip]")) refocus();
   };
+  useBackLayer(open && styleOpen && !quickView, closeStrip);
   const toggleStrip = () => (styleOpen ? closeStrip() : openStrip());
   // The view sits inert under the strip, so its focus can only come back once the strip is closed.
   useLayoutEffect(() => {
@@ -338,10 +360,14 @@ export function ModelPickerControl({
   // What's New opens the picker Alt+M would open.
   useEffect(() => {
     if (!shortcutEnabled || open) return;
-    const onOpen = (event: Event) => show(false, (event as CustomEvent<{ view?: string } | null>).detail?.view === "quick" ? "quick" : null);
+    const onOpen = (event: Event) => {
+      const view = (event as CustomEvent<{ view?: string } | null>).detail?.view;
+      show(false, view === "quick" ? "quick" : null);
+      if (view === "styles" && dial) openStrip();
+    };
     window.addEventListener("orbit:open-model-picker", onOpen);
     return () => window.removeEventListener("orbit:open-model-picker", onOpen);
-  }, [open, shortcutEnabled, selection]);
+  }, [open, shortcutEnabled, selection, dial]);
 
   useEffect(() => {
     if (!open || quickView) return;
@@ -428,7 +454,10 @@ export function ModelPickerControl({
   const phoneName = chipPhoneName(active?.driverKind, chipName);
   const glowStyle: (CSSProperties & { "--quick-accent": string }) | undefined = maxStillGlow ? { "--quick-accent": modelFamilyAccent(active?.driverKind) } : undefined;
   const stripHostStyle: CSSProperties & { "--picker-accent": string } = { "--picker-accent": modelFamilyAccent(active?.driverKind) };
-  const trigger = (
+  if (continueRefusal && !rows.length) return null;
+  const trigger = continueRefusal ? (
+    <button ref={triggerRef} type="button" className={ENGINE_GUIDE_BUTTON} aria-haspopup="dialog" aria-expanded={open} onClick={() => show()}>{t("model.choose")}</button>
+  ) : (
     <button
       ref={triggerRef}
       type="button"
@@ -476,7 +505,7 @@ export function ModelPickerControl({
     {custom.length > 0 && <button type="button" className="text-xs text-ink-secondary hover:text-ink" aria-expanded={customOpen} onClick={() => setCustomOpen(!customOpen)}>{t("model.useLocalCount", { count: custom.length })}</button>}
     {customOpen && instance && <div className="model-cross-custom">
       <input value={query} onChange={(event) => setQuery(event.target.value)} aria-label={t("model.searchLocal")} placeholder={t("model.searchLocal")} className="w-full rounded-lg bg-inset px-3 py-2 text-base sm:text-sm text-ink" />
-      {filteredCustom.map((option) => <button key={option.id} type="button" data-custom-option={option.id} className="block w-full rounded-lg px-3 py-2 text-left text-sm text-ink hover:bg-control" onClick={() => { if (option.id === draft.model) save(); else pick(selectPickerModel(instance, option.id, draft)); }}>{option.label}</button>)}
+      {filteredCustom.map((option) => <button key={option.id} data-list-press={option.id} type="button" data-custom-option={option.id} className="block w-full rounded-lg px-3 py-2 text-left text-sm text-ink hover:bg-control" onClick={() => { if (option.id === draft.model) save(); else pick(selectPickerModel(instance, option.id, draft)); }}>{option.label}</button>)}
       {filteredCustom.length === 0 && <p className="text-xs text-ink-secondary">{t("palette.noMatch", { query })}</p>}
     </div>}
   </>;
@@ -510,7 +539,7 @@ export function ModelPickerControl({
           // focus lingers in the fading dialog for a frame; let Alt+M through to reopen it
           if (presence.closing) return;
           event.stopPropagation();
-          if (event.nativeEvent.isComposing || optionTypes(event)) return;
+          if (isImeKey(event.nativeEvent) || optionTypes(event)) return;
           if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === shortcutCode("pickerStyle")) {
             event.preventDefault();
             if (event.repeat) return;

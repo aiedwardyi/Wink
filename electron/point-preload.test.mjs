@@ -48,10 +48,10 @@ it("leaves at once with reduced motion", () => {
   expect(sent.slice(1)).toEqual([["point:left"]]);
 });
 
-it("keeps the box where it was placed in a window with room to grow, also after a drag", () => {
-  const { ipc } = place({ x: 100, shift: 407, height: 428 });
+it("keeps the draft anchored when the window moves", () => {
+  const { ipc } = place({ x: 100, shift: 407 });
   const { style } = document.documentElement;
-  expect([style.getPropertyValue("--point-shift"), style.getPropertyValue("--point-window")]).toEqual(["407px", "428px"]);
+  expect(style.getPropertyValue("--point-shift")).toBe("407px");
   ipc.emit("point:shift", {}, 343);
   expect(style.getPropertyValue("--point-shift")).toBe("343px");
 });

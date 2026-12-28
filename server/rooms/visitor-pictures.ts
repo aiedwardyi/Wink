@@ -1,6 +1,5 @@
-// The pictures a bot's words show. The team sees them drawn in the line, so a guest gets the room's copies with it;
-// any other file a bot links stays a name to them.
-import { VISITOR_PICTURES } from "../../shared/visitors.ts";
+// The room's copies of pictures and HTML pages. All other bot links stay names.
+import { VISITOR_PICTURES, visitorPageFile } from "../../shared/visitors.ts";
 import { mayLink } from "../shared-files.ts";
 import type { Message } from "../store.ts";
 import { roomAskDeps } from "./asks.ts";
@@ -16,11 +15,15 @@ function rowsOf(roomId: string): Message[] {
   return group ? store.messagesFor(group.threadId) : [];
 }
 
+export function pictureLines(roomId: string): string[] {
+  return rowsOf(roomId).flatMap((row) => row.roomLinks && row.roomEntryId ? [row.roomEntryId, ...(row.roomParts ?? [])] : []);
+}
+
 export function shownPictures(roomId: string, entry: RoomEntry): RoomFile[] {
   if (entry.author.kind !== "bot" || !mayLink(entry.text)) return [];
   const row = rowsOf(roomId).findLast((each) => holdsRoomLine(each, entry.id));
   // The lines of a long answer share one set of links.
-  const here = Object.entries(row?.roomLinks ?? {}).filter(([href, file]) => isPicture(file) && (!row!.roomParts?.length || entry.text.includes(href)));
+  const here = Object.entries(row?.roomLinks ?? {}).filter(([href, file]) => (isPicture(file) || visitorPageFile(file)) && (!row!.roomParts?.length || entry.text.includes(href)));
   return [...new Map(here.map(([, file]) => [file.id, file])).values()];
 }
 

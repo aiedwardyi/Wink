@@ -58,6 +58,7 @@ export function BotPickerList({
         <button
           key={b.id}
           type="button"
+          data-list-press={b.id}
           onClick={() => onToggle(b.id)}
           disabled={disabled || locked?.has(b.id)}
           role="checkbox"

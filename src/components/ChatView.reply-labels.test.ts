@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { StoreProvider, useStore, type Bot, type Message } from "@/state/store";
+import { StoreProvider, useStore, type Bot, type Group, type Message } from "@/state/store";
 import { I18nProvider } from "@/lib/i18n";
 import { applySkin } from "@/lib/skins";
 import { TRANSCRIPT_TAIL_SIZE, TRANSCRIPT_WINDOW_SIZE } from "@/lib/transcript-window";
@@ -24,6 +24,7 @@ class FakeEventSource {
 }
 
 const comm: NonNullable<Message["comm"]> = { groupId: "pair", withBotId: "atlas", withName: "Atlas", withColor: "pink" };
+const pair: Group = { id: "pair", threadId: "thread-pair", name: "Helper and Atlas", dm: true, memberIds: ["helper", "atlas"], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 0, messages: [] };
 const inbound: Message = {
   id: "inbound", at: 1, role: "user", kind: "text", text: "Check the release.",
   from: { botId: "atlas", name: "Atlas", color: "pink" }, comm,
@@ -54,13 +55,14 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   localStorage.clear();
+  sessionStorage.clear();
   applySkin("precision");
 });
 
 async function mount(current: Bot, others: Bot[] = []) {
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal("fetch", vi.fn(async (url: string) => url === "/api/bots?messages=200"
-    ? Response.json({ bots: [current, ...others], groups: [], computerControl: {} })
+    ? Response.json({ bots: [current, ...others], groups: [pair], computerControl: {} })
     : new Response("{}", { status: 404 })));
   vi.stubGlobal("ResizeObserver", class {
     observe() {}
@@ -192,6 +194,7 @@ describe("ChatView peer reply labels", () => {
   it("opens the pair channel when the reply chip is clicked", async () => {
     const { host } = await mount(bot(exchange()));
     expect(chips(host)).toHaveLength(1);
+    expect(selected).toBe("helper");
     await act(async () => { chips(host)[0].click(); });
     expect(selected).toBe("pair");
   });
@@ -339,11 +342,13 @@ describe("ChatView asker-side peer rows", () => {
     expect(body(host, "sent")?.textContent).toBe("Check the release.");
     expect(body(host, "reply")?.textContent).toBe("Release is green.");
     expect(chips(host)).toHaveLength(0);
-    for (const id of ["sent", "reply"]) {
-      selected = "";
-      await act(async () => { host.querySelector<HTMLButtonElement>(`[data-mid="${id}"] button`)?.click(); });
-      expect(selected).toBe("pair");
-    }
+  });
+
+  it.each(["sent", "reply"])("opens the pair channel from the %s row", async (id) => {
+    const { host } = await mount(bot([sent, reply, text("My take")]));
+    expect(selected).toBe("helper");
+    await act(async () => { host.querySelector<HTMLButtonElement>(`[data-mid="${id}"] button`)?.click(); });
+    expect(selected).toBe("pair");
   });
 
   it("clips a long sent message and reply at 3 lines, and shows a short one whole", async () => {

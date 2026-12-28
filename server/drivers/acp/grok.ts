@@ -3,7 +3,7 @@
 // (~/.grok/auth.json), NOT the xAI API key (that driver is drivers/grok.ts).
 // The generic protocol runtime lives in acp/core.ts; this file is only the
 // per-harness quirks. Verified against grok 1.0.0.
-import { lstatSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync, type Stats } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, rmSync, statSync, type Stats } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -18,6 +18,7 @@ import { createAcpDriver, type AcpSupport } from "./core.ts";
 import { FREE_ACCESS, guestText, routedAccess } from "../turn-access.ts";
 import { accountLabel, storedAccount, storedSignIn } from "../auth-status.ts";
 import { createCliText, type CliTextRun } from "../cli-text.ts";
+import { engineFailure } from "../engine-errors.ts";
 import { originalCatalogCall } from "../tool-catalog.ts";
 import { currentModel } from "../../../shared/replaced-models.ts";
 
@@ -169,8 +170,8 @@ export function ensureGrokInjectSlug(
   let text = "";
   try {
     text = readFileSync(path, "utf8");
-  } catch {
-    text = "";
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
   }
 
   const taken = new Set<string>(STATIC_GROK_MODELS.options.map((option) => option.id));
@@ -219,7 +220,7 @@ export function ensureGrokInjectSlug(
     "",
   ].join("\n");
   const next = text && !text.endsWith("\n") ? `${text}\n\n${block}` : `${text}${text ? "\n" : ""}${block}`;
-  writeFileSync(path, next, { mode: 0o600 });
+  writeFileAtomic(path, next, { mode: 0o600, followSymlinks: true });
   return slug;
 }
 
@@ -686,6 +687,7 @@ export const grokSupport: AcpSupport = {
       try {
         await request("session/set_model", { sessionId, modelId: turn.model });
       } catch (e) {
+        if (e instanceof Error && "rejection" in e && engineFailure("grok", { source: "rpc", error: e.rejection }) === "plan-model") throw e;
         throw new Error(
           `Grok rejected model "${turn.model}" via session/set_model: ${(e as Error).message}. ` +
             `Check that grok is current (1.0.6+ supports it) and that this slug exists in ~/.grok/config.toml.`,
@@ -772,7 +774,8 @@ export const grokSupport: AcpSupport = {
       ...(Number.isSafeInteger(window) && window > 0 ? { contextWindow: window } : {}),
     };
   },
-  text: ({ cli, env }) => createCliText({
+  text: ({ cli, env, version }) => createCliText({
+    version,
     name: "Grok",
     model: GROK_TEXT_MODEL,
     timeoutMs: GROK_TEXT_TIMEOUT_MS,

@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { HelperActivity, HelperStatus } from "../shared/helper-job.ts";
+import { steadyNow } from "../shared/steady-time.ts";
 
 /** Derived from the authenticated connection, never the request body. */
 export interface RoomSeat {
@@ -18,7 +19,7 @@ type Job = HelperStatus & { personId: string; claimed: number };
 const key = /^[a-zA-Z0-9_-]{1,128}$/;
 const fields = "id, personId, botId, pc, state, at, predecessor AS afterId, claimed, pane, nick";
 
-export function helperJobs(db: DatabaseSync, access: JobAccess, now = Date.now, onExit?: (bot: string, pane: string, activity: HelperActivity) => void) {
+export function helperJobs(db: DatabaseSync, access: JobAccess, now = steadyNow, onExit?: (bot: string, pane: string, activity: HelperActivity) => void) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS helper_jobs (
       roomId TEXT NOT NULL, id TEXT NOT NULL, personId TEXT NOT NULL, botId TEXT NOT NULL,

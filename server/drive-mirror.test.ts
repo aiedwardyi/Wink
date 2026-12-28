@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -59,7 +59,7 @@ const table = (pc: PC) => z.object({
 }).parse(JSON.parse(readFileSync(pc.statePath, "utf8")));
 
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "orbit-drive-mirror-"));
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), "orbit-drive-mirror-")));
   drive = new FakeDrive();
   pcs = ["home", "work", "laptop"].map((name, index) => {
     const folder = join(root, name, "mirror");
@@ -163,6 +163,36 @@ describe("Drive mirror", () => {
     expect(drive.records.get(file.file.id)!.bytes.toString()).toBe("local-0");
   });
 
+  it.each(["local", "remote"])("replaces a %s picture fragment only with the bytes named by the asset", async (broken) => {
+    const picture = "a complete photo";
+    const path = `assets/${createHash("sha256").update(picture).digest("hex")}.png`;
+    const remote = seed(path, broken === "remote" ? "piece" : picture);
+    write(pcs[0], path, broken === "local" ? "piece" : picture);
+    await pcs[0].mirror.syncOnce();
+    expect(read(pcs[0], path)).toBe(picture);
+    expect(drive.records.get(remote.id)!.bytes.toString()).toBe(picture);
+    await pcs[1].mirror.syncOnce();
+    expect(read(pcs[1], path)).toBe(picture);
+  });
+
+  it.each([true, false])("uses the complete copy when the first picture is broken (fragment here %s)", async (here) => {
+    const picture = "a complete photo";
+    const path = `assets/${createHash("sha256").update(picture).digest("hex")}.png`;
+    seed(path, "piece");
+    seed(path, picture);
+    if (here) write(pcs[0], path, "piece");
+    await pcs[0].mirror.syncOnce();
+    expect(read(pcs[0], path)).toBe(picture);
+  });
+
+  it("does not pass on a broken picture in either direction", async () => {
+    const path = `assets/${"a".repeat(64)}.png`;
+    write(pcs[0], path, "piece");
+    expect((await pcs[0].mirror.syncOnce()).uploaded).toEqual([]);
+    seed(path, "another piece");
+    expect((await pcs[1].mirror.syncOnce()).downloaded).toEqual([]);
+  });
+
   it.each(["assets/a.png", "pictures/a.png", "workspace.json", "threads-v2/bot/thread/writer-home/seg-1-2.json.gz", "threads/bot/thread.json", "memory/bot/MEMORY.md", "changes/000000000001-device-work-op.json"])("never overwrites either differing copy of %s", async (path) => {
     const remote = seed(path, "remote");
     write(pcs[0], path, "local");
@@ -249,6 +279,58 @@ describe("Drive mirror", () => {
     expect(paths.indexOf(`${dir(9)}/head.json`)).toBeLessThan(paths.indexOf(segments(0)[0]));
   });
 
+  it("finishes the other chats after the open chat's last file is its head", async () => {
+    const paths = [
+      "threads-v2/bot/open/writer-home/seg-1-1.json.gz",
+      "threads-v2/bot/open/writer-home/head.json",
+      ...Array.from({ length: 5 }, (_, i) => `threads-v2/bot/chat-${i}/writer-home/head.json`),
+    ];
+    for (const path of paths) seed(path, path);
+    const result = await mirrorFor(pcs[1], { chatFirst: true, openThread: "open", preferred: () => undefined }).syncOnce();
+    expect(result.downloaded).toHaveLength(paths.length);
+    expect(new Set(result.downloaded)).toEqual(new Set(paths));
+  });
+
+  it("takes the requested chat next even after the first downloads have started", async () => {
+    for (let i = 0; i < 30; i++) seed(`threads-v2/bot/chat-${i}/writer-home/head.json`, "head");
+    const down: string[] = [];
+    let wanted: string | undefined;
+    drive.onDownload = (file) => {
+      down.push(decodeDrivePath(file.name)!.split("/")[2]!);
+      wanted = "chat-0";
+    };
+    await mirrorFor(pcs[1], { chatFirst: true, preferred: () => wanted ? { threadId: wanted } : undefined }).syncOnce();
+    expect(down[0]).toBe("chat-29");
+    expect(down.indexOf("chat-0")).toBeLessThan(10);
+    expect(new Set(down).size).toBe(30);
+  });
+
+  it("keeps a lost head in the catch-up until its local copy is back", async () => {
+    const head = "threads-v2/bot/thread/writer-home/head.json";
+    seed(head, "head");
+    const here = pcs[1];
+    await here.mirror.syncOnce();
+    rmSync(join(here.folder, head));
+    const missing: boolean[] = [];
+    await mirrorFor(here, { chatFirst: true, behind: paths => missing.push(paths.has(head)) }).syncOnce();
+    expect(missing[0]).toBe(true);
+    expect(missing.at(-1)).toBe(false);
+    expect(readFileSync(join(here.folder, head), "utf8")).toBe("head");
+  });
+
+  it("changes course while the previously open chat still has files to fetch", async () => {
+    for (let i = 1; i <= 30; i++) seed(`threads-v2/bot/old/writer-home/seg-${i}-${i}.json.gz`, "part");
+    seed("threads-v2/bot/new/writer-home/head.json", "head");
+    const down: string[] = [];
+    drive.onDownload = file => { down.push(decodeDrivePath(file.name)!.split("/")[2]!); };
+    await mirrorFor(pcs[1], {
+      chatFirst: true, openThread: "old", preferred: () => down.length ? { threadId: "new" } : undefined,
+    }).syncOnce();
+    expect(down[0]).toBe("old");
+    expect(down.indexOf("new")).toBeLessThan(10);
+    expect(down).toHaveLength(31);
+  });
+
   it("sends this PC's presence before a chat-first catch-up and takes peer presence after it", async () => {
     for (let chat = 0; chat < 5; chat++) seed(`threads-v2/bot/chat-${chat}/writer-home/seg-1-1.json.gz`, `chat ${chat}`);
     seed("devices/device-home.json", "home");
@@ -273,6 +355,7 @@ describe("Drive mirror", () => {
     const summary = await mirrorFor(pcs[1], { client }).syncOnce();
     expect(summary.retryAfterMs).toBe(3_000);
     expect(summary.downloaded).toEqual(landed);
+    expect(Object.keys(table(pcs[1]).files)).toEqual(landed);
     expect(existsSync(join(pcs[1].folder, "devices/device-home.json"))).toBe(false);
   });
 
@@ -1575,5 +1658,189 @@ describe("Drive engine identities", () => {
     writeFileSync(join(dataDir, name), "broken");
     expect(() => readDriveOwnIds(dataDir)).toThrow(DriveIdentityError);
     expect(readFileSync(join(dataDir, name), "utf8")).toBe("broken");
+  });
+});
+
+describe("checkpoints during catch-up", () => {
+  const picture = (i: number) => `pictures/사진-${String(i).padStart(4, "0")}.png`;
+
+  it("remembers finished uploads when the table save is cut and Drive still hides the files", async () => {
+    const pc = pcs[0];
+    for (let i = 0; i < 199; i++) write(pc, picture(i), `bytes-${i}`);
+    const save = atomic.writeFileAtomic;
+    const spy = vi.spyOn(atomic, "writeFileAtomic").mockImplementation((file, text, options) => {
+      if (file === pc.statePath && String(text).includes(picture(0))) throw new Error("cut");
+      save(file, text, options);
+    });
+    try {
+      await expect(pc.mirror.syncOnce()).rejects.toThrow("cut");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(table(pc).files).toEqual({});
+    expect(drive.uploads).toHaveLength(199);
+    for (const { id } of drive.uploads) drive.hiddenFromSearch.add(id);
+    const journal = `${pc.statePath}.uploads`;
+    writeFileSync(journal, '["pictures/partial', { flag: "a" });
+    const resumed = await mirrorFor(pc).syncOnce();
+    expect(resumed.uploaded).toEqual([]);
+    expect(resumed.failed).toEqual([]);
+    expect(Object.keys(table(pc).files)).toHaveLength(199);
+    expect(existsSync(journal)).toBe(false);
+    drive.hiddenFromSearch.clear();
+    expect((await mirrorFor(pc).syncOnce()).duplicates).toEqual([]);
+    expect(drive.uploads).toHaveLength(199);
+  });
+
+  it.each([["the first line", () => "\0".repeat(180)], ["one receipt", (kept: string) => kept.replace(/\n[^\n]+\n/, `\n${"\0".repeat(90)}\n`)]] as const)("syncs on after a power cut left %s of the receipts empty", async (_, cut) => {
+    const pc = pcs[0];
+    for (let i = 0; i < 3; i++) write(pc, picture(i), `bytes-${i}`);
+    const save = atomic.writeFileAtomic;
+    const spy = vi.spyOn(atomic, "writeFileAtomic").mockImplementation((file, text, options) => {
+      if (file === pc.statePath && String(text).includes("pictures/")) throw new Error("cut");
+      save(file, text, options);
+    });
+    try {
+      await expect(pc.mirror.syncOnce()).rejects.toThrow("cut");
+    } finally {
+      spy.mockRestore();
+    }
+    const journal = `${pc.statePath}.uploads`;
+    const kept = readFileSync(journal, "utf8");
+    expect(kept.split("\n")).toHaveLength(5);
+    writeFileSync(journal, cut(kept));
+    write(pc, picture(3), "bytes-3");
+    const next = await mirrorFor(pc).syncOnce();
+    expect(next.failed).toEqual([]);
+    expect(next.uploaded).toEqual([picture(3)]);
+    expect(Object.keys(table(pc).files).toSorted()).toEqual([0, 1, 2, 3].map(picture));
+    expect(existsSync(journal)).toBe(false);
+    expect((await mirrorFor(pc).syncOnce()).duplicates).toEqual([]);
+  });
+
+  it("never replays or clears another account's uploads", async () => {
+    const pc = pcs[0];
+    await pc.mirror.syncOnce();
+    const journal = `${pc.statePath}.uploads`;
+    const other = JSON.stringify(["account-b", drive.root().id, 1]) + "\n";
+    writeFileSync(journal, other);
+    const calls = drive.calls.length;
+    await expect(mirrorFor(pc).syncOnce()).rejects.toMatchObject({ problem: "binding" });
+    expect(drive.calls).toHaveLength(calls);
+    expect(readFileSync(journal, "utf8")).toBe(other);
+  });
+
+  it("records each batch of 200 files and the remainder before advancing the cursor", async () => {
+    const pc = pcs[0];
+    drive.pageSize = 500;
+    for (let i = 0; i < 401; i++) seed(picture(i), `bytes-${i}`);
+    const save = vi.spyOn(atomic, "writeFileAtomic");
+    try {
+      expect((await pc.mirror.syncOnce()).downloaded).toHaveLength(401);
+      const writes = save.mock.calls.filter(([file]) => file === pc.statePath).map(([, text]) => {
+        const snapshot = JSON.parse(String(text));
+        return [Object.keys(snapshot.files).length, !!snapshot.changeToken];
+      });
+      expect(writes.filter(([count]) => count)).toEqual([[200, false], [400, false], [401, false], [401, true]]);
+    } finally {
+      save.mockRestore();
+    }
+  });
+
+  it.each([1, 199, 200, 201, 207])("reopens the last durable table after Drive received file %i", async cut => {
+    const pc = pcs[0];
+    drive.pageSize = 500;
+    drive.root();
+    for (let i = 0; i < 207; i++) write(pc, picture(i), `bytes-${i}`);
+    let snapshot: Buffer | undefined;
+    const received = new FakeDrive();
+    const root = received.root();
+    drive.onCreate = () => {
+      if (drive.records.size !== cut + 1) return;
+      snapshot = readFileSync(pc.statePath);
+      for (const { file, bytes } of drive.records.values()) {
+        if (file.id !== root.id) received.add(file.name, file.appProperties ?? {}, Buffer.from(bytes), [root.id]);
+      }
+    };
+    await pc.mirror.syncOnce();
+    drive = received;
+    drive.pageSize = 500;
+    expect(drive.records.size).toBe(cut + 1);
+    writeFileSync(pc.statePath, snapshot!);
+    const resumed = await mirrorFor(pc).syncOnce();
+    expect(resumed.failed).toEqual([]);
+    expect(resumed.duplicates).toEqual([]);
+    const { files } = table(pc);
+    expect(drive.records.size).toBe(208);
+    for (let i = 0; i < 207; i++) {
+      const name = picture(i);
+      const remote = drive.records.get(files[name].driveId)!;
+      expect(remote.file.name).toBe(encodeDrivePath(name));
+      expect(remote.bytes.toString()).toBe(`bytes-${i}`);
+      expect(read(pc, name)).toBe(`bytes-${i}`);
+    }
+  });
+
+  it("saves landed files even when the last listing throws", async () => {
+    const pc = pcs[0];
+    seed(picture(1), "bytes");
+    const client = createDriveClient({ getAccessToken: async () => "test-access", fetch: withParents });
+    vi.spyOn(client, "listChanges").mockRejectedValue(new Error("cut"));
+    await expect(mirrorFor(pc, { client }).syncOnce()).rejects.toThrow("cut");
+    expect(Object.keys(table(pc).files)).toEqual([picture(1)]);
+  });
+
+  it("saves earlier arrivals before deleting a superseded chat copy", async () => {
+    const pc = pcs[0];
+    const folder = "threads-v2/bot/thread/writer-work/";
+    const stale = folder + "head.drive-" + "a".repeat(32) + ".json";
+    write(pc, stale, "old");
+    seed(picture(1), "first");
+    seed(folder + "head.json", "new");
+    const save = atomic.writeFileAtomic;
+    const copies: boolean[] = [];
+    const spy = vi.spyOn(atomic, "writeFileAtomic").mockImplementation((file, text, options) => {
+      if (file === pc.statePath && String(text).includes(picture(1))) copies.push(existsSync(join(pc.folder, stale)));
+      save(file, text, options);
+    });
+    try {
+      await pc.mirror.syncOnce();
+      expect(copies[0]).toBe(true);
+      expect(existsSync(join(pc.folder, stale))).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("saves earlier arrivals before replacing a local file or a Drive copy", async () => {
+    const pc = pcs[0];
+    const mine = "threads-v2/bot/thread/writer-home/head.json";
+    const peer = "memory-v2/bot/bbbbbbbbbbbb.json";
+    const earlier = seed(picture(1), "first");
+    seed(peer, "new peer");
+    seed(mine, "old home");
+    write(pc, peer, "old peer");
+    write(pc, mine, "new home");
+    const client = createDriveClient({ getAccessToken: async () => "test-access", fetch: withParents });
+    const update = client.updateMedia;
+    vi.spyOn(client, "updateMedia").mockImplementation((id, bytes) => {
+      expect(table(pc).files[peer]).toBeDefined();
+      return update(id, bytes);
+    });
+    const save = atomic.writeFileAtomic;
+    const snapshots: string[] = [];
+    const spy = vi.spyOn(atomic, "writeFileAtomic").mockImplementation((file, ...rest) => {
+      if (file === pc.statePath) snapshots.push(read(pc, peer));
+      save(file, ...rest);
+    });
+    try {
+      await mirrorFor(pc, { client }).syncOnce();
+      const checkpoint = spy.mock.calls.findIndex(([, text]) => String(text).includes(earlier.id));
+      expect(snapshots[checkpoint]).toBe("old peer");
+      expect(read(pc, peer)).toBe("new peer");
+      expect(drive.records.get(table(pc).files[mine].driveId)?.bytes.toString()).toBe("new home");
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

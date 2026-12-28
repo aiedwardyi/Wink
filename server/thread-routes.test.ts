@@ -16,9 +16,9 @@ import { applySyncedRows, closeMessageDb, deleteThread, messageDbFile, replaceTh
 import { RoutineManager } from "./routines.ts";
 import { closeRoomsDb, createRoom } from "./rooms/db.ts";
 import { closeJoinedDb, myRoomBotThreads, saveMyRoomBot, setMyRoomBotTurn } from "./rooms/joined.ts";
-import { screenRow, writeRoomEntry } from "./rooms/mirror.ts";
+import { windowRow, writeRoomEntry } from "./rooms/mirror.ts";
 import { searchIndexFile } from "./search-index.ts";
-import { redactBotAuthored, Store, type GroupRecord, type Message } from "./store.ts";
+import { redactBotAuthored, Store, usesRoomOrder, type GroupRecord, type Message } from "./store.ts";
 import { evalSlice, sliceBetween } from "./testing/source-slice.ts";
 import { createThreadRoutes } from "./thread-routes.ts";
 import { removeTestData } from "./testing/test-home.ts";
@@ -93,8 +93,8 @@ describe("pages of an unloaded chat", () => {
     const threadSyncGate = createThreadSyncV2Gate(DATA_DIR, v2 ? "1" : "0");
     const pages = evalSlice<Partial<Parameters<typeof createThreadRoutes>[0]>>({
       store, threadSyncGate, DATA_DIR, profileSyncSettings: { deviceId: "here" }, threadSyncV2: undefined,
-      clientUsageNote, usagePc, withoutTaker, redactBotAuthored, screenRow, workerRows, workerPage, openedOn, syncedDevices: () => [{ deviceId: "there", name: "Home PC" }],
-    }, js + "return { DEFAULT_PAGE, pageSize, messagePage, messageWindow, slimChatRow: id => chatRow(id, slimMessage) };", "message pages");
+      clientUsageNote, usagePc, withoutTaker, redactBotAuthored, windowRow, workerRows, workerPage, openedOn, syncedDevices: () => [{ deviceId: "there", name: "Home PC" }],
+    }, js + "return { DEFAULT_PAGE, pageSize, messagePage, messageWindow, clientMessage, slimChatRow: id => chatRow(id, slimMessage) };", "message pages");
     // SAFETY: The slice supplies the page handlers and projection used by listMessages.
     const route = createThreadRoutes({ ...pages, store, dataDir: DATA_DIR, threadSyncGate, pullSyncedThread } as Parameters<typeof createThreadRoutes>[0]);
     const ended: string[] = [];
@@ -107,12 +107,75 @@ describe("pages of an unloaded chat", () => {
       return { status: res.statusCode, ...page, ids: page.messages?.map(row => row.id) };
     }
     const list = sliceBetween(source, "const open = req.headers[OPEN_CHAT_HEADER]", 'if (typeof open === "string")', "server/index.ts");
-    const openChat = (open?: string) => evalSlice<Promise<{ messages: Message[]; hasMore: boolean }>>({
-      store, threadId, limit: 50, req: { headers: { open } }, OPEN_CHAT_HEADER: "open", chatListPage, lateWorkerStatus, clientMessage: undefined, messagePage: pages.messagePage,
-      chatRow: pages.slimChatRow, slimMessage: undefined, permissionSnapshot: () => ({}),
-    }, ts.transpileModule(list, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText + 'return page({ id: "chat", threadId });', "chat list");
+    const openChat = (open?: string, limit = 50) => evalSlice<Promise<{ messages: Message[]; hasMore: boolean }>>({
+      store, threadId, limit, req: { headers: { open } }, OPEN_CHAT_HEADER: "open", chatListPage, lateWorkerStatus, clientMessage: undefined, messagePage: pages.messagePage,
+      chatRow: pages.slimChatRow, slimMessage: undefined, permissionSnapshot: () => ({}), usesRoomOrder,
+    }, ts.transpileModule(list, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText + 'return page({ id: "chat", threadId }, store.activeLeaf(threadId));', "chat list");
     return { store, threadId, rows, request, ended, route, pullSyncedThread, openChat };
   }
+
+  it("answers a list refresh with messages=0 without requesting a saved chat's page", async () => {
+    const { store, threadId, openChat } = savedChat();
+    const reads = vi.spyOn(Worker.prototype, "postMessage");
+    try {
+      expect(await openChat(undefined, 0)).toEqual({ messages: [], hasMore: true });
+      expect(store.loaded(threadId)).toBe(false);
+      expect(reads.mock.calls.filter(([request]) => request.threadId === threadId)).toHaveLength(0);
+    } finally {
+      reads.mockRestore();
+    }
+  });
+
+  it("puts the first chat back on top when the person returns before its fetch finishes", async () => {
+    const { store, threadId, request, pullSyncedThread } = savedChat();
+    const other = store.createBot({}, { seedMessages: false });
+    let release!: () => void;
+    const pending = new Promise<void>(done => { release = done; });
+    pullSyncedThread.mockImplementation(() => pending);
+    try {
+      for (const id of [threadId, other.threadId, threadId]) await request("limit=0", id);
+      expect(pullSyncedThread.mock.calls.map(([id]) => id)).toEqual([threadId, other.threadId, threadId]);
+    } finally { release(); }
+  });
+
+  it("waits for the latest pull when opening a line after switching away and back", async () => {
+    const { store, threadId, request, pullSyncedThread } = savedChat();
+    const other = store.createBot({}, { seedMessages: false });
+    let finish!: () => void, receive!: () => void;
+    const first = new Promise<void>(done => { finish = done; });
+    const latest = new Promise<void>(done => { receive = done; });
+    pullSyncedThread.mockImplementationOnce(() => first).mockResolvedValueOnce(undefined).mockImplementationOnce(async () => {
+      await latest;
+      store.applySyncChanges(store.botByThread(threadId)!.id, threadId, [
+        { cursor: 1, kind: "row", rowId: "incoming", value: { id: "incoming", parentId: "r400", role: "bot", kind: "text", text: "from home", at: 401 }, conflict: false },
+        { cursor: 2, kind: "head", rowId: "", value: "incoming", conflict: false },
+      ]);
+    });
+    const earlier = request("around=r399");
+    await request("limit=0", other.threadId);
+    await request("limit=0");
+    finish();
+    await earlier;
+    const link = store.appendMessage(other.threadId, { role: "user", kind: "text", text: "look here" });
+    const page = request("around=incoming");
+    await request(`around=${link.id}`, other.threadId);
+    receive();
+    expect(await page).toMatchObject({ status: 200, ids: expect.arrayContaining(["incoming"]) });
+  });
+
+  it("searches the chat after its incoming lines land, leaving global search alone", async () => {
+    const { store, threadId, route, pullSyncedThread } = savedChat();
+    pullSyncedThread.mockImplementation(async (id) => {
+      store.appendMessage(id, { role: "bot", kind: "text", text: "blueberry" });
+    });
+    const res = new ServerResponse(new IncomingMessage(new Socket()));
+    const end = vi.spyOn(res, "end");
+    await route.search(res, new URL(`http://localhost/search?q=blueberry&threadId=${threadId}`));
+    expect(pullSyncedThread).toHaveBeenCalledExactlyOnceWith(threadId);
+    expect(JSON.parse(String(end.mock.calls[0]![0])).hits).toHaveLength(1);
+    await route.search(new ServerResponse(new IncomingMessage(new Socket())), new URL("http://localhost/search?q=blueberry"));
+    expect(pullSyncedThread).toHaveBeenCalledTimes(1);
+  });
 
   it("looks for an older page's first line from the newest line back", async () => {
     const { store, threadId, request } = savedChat();
@@ -253,8 +316,8 @@ describe("pages of an unloaded chat", () => {
       for (const loaded of [false, true]) {
         if (loaded) store.messagesFor(threadId);
         expect(store.loaded(threadId)).toBe(loaded);
-        // SAFETY: The page only asks whether the chat is a group, and whether a host writes it.
-        group.mockReturnValue({ hosted: { roomId: "r1" } } as ReturnType<Store["groupByThread"]>);
+        // SAFETY: The page only checks the host and its active thread.
+        group.mockReturnValue({ threadId, hosted: { roomId: "r1" } } as ReturnType<Store["groupByThread"]>);
         expect(await sent("limit=150")).toEqual({ ids: ids(251, 401) });
         expect(await sent("limit=150&before=r251&from=r200")).toEqual({ ids: ids(101, 251) });
         group.mockReturnValue(undefined);
@@ -335,6 +398,16 @@ describe("pages of an unloaded chat", () => {
     expect(store.loaded(threadId)).toBe(false);
   });
 
+  it("includes a new active branch in the tail of the chat still open", async () => {
+    const { store, threadId, request } = savedChat();
+    duringPage(() => setActiveLeaf(threadId, "r10"));
+    const tail = await request("limit=200");
+    expect(tail.ids).toHaveLength(211);
+    expect(tail.ids).toContain("r10");
+    expect(tail.ids?.at(-1)).toBe("r400");
+    expect(store.loaded(threadId)).toBe(false);
+  });
+
   it("keeps a late physical tail separate from the selected chat and its active path", async () => {
     const { store, threadId, request, route } = savedChat();
     const next = store.createBot({ name: "Next" }, { seedMessages: false });
@@ -395,12 +468,58 @@ describe("turn index of an unloaded chat", () => {
   async function turnsOf(store: Store, threadId: string) {
     const route = createThreadRoutes({ dataDir: DATA_DIR, store, threadSyncGate: { enabled: false }, pullSyncedThread: vi.fn() } as unknown as Parameters<typeof createThreadRoutes>[0]);
     let body = "";
-    const res = { writeHead: () => {}, end: (text: string) => { body = text; } } as unknown as ServerResponse;
+    let status = 0;
+    const res = { writeHead: (code: number) => { status = code; }, end: (text: string) => { body = text; } } as unknown as ServerResponse;
     const answered = route.turns(res, ["", threadId] as RegExpMatchArray);
     const loadedAtOnce = store.loaded(threadId);
     await answered;
-    return { loadedAtOnce, turns: JSON.parse(body) };
+    return { loadedAtOnce, status, turns: JSON.parse(body) };
   }
+
+  it.each(["edit", "branch", "delete"])("answers from the current chat after a mid-rail %s", async (change) => {
+    const fresh = () => new Store(() => ({ instanceId: "claude", model: "opus" }));
+    const { id, threadId } = fresh().createBot({}, { seedMessages: false });
+    const rows = Array.from({ length: 600 }, (_, i): Message => ({
+      id: `r${i}`, parentId: i ? `r${i - 1}` : null, role: "user", kind: "text", text: `Order ${i}`, at: i * 1000,
+    }));
+    applySyncedRows(threadId, rows, "r599");
+    const store = fresh();
+    store.activePath(threadId);
+    let tick = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => tick += 10);
+    try {
+      setImmediate(() => {
+        if (change === "delete") store.deleteBot(id);
+        else if (change === "branch") store.branchMessage(threadId, "r11", "Other order");
+        else store.patchMessage(threadId, "r3", { text: "Revised order" });
+      });
+      const { status, turns } = await turnsOf(store, threadId);
+      if (change === "delete") {
+        expect(status).toBe(404);
+        expect(turns.ids).toBeUndefined();
+      } else {
+        expect(turns.ids).toHaveLength(change === "branch" ? 12 : 600);
+        expect(turns.words[change === "branch" ? 11 : 3]).toBe(change === "branch" ? "Other order" : "Revised order");
+      }
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("lets other requests through while building the rail of a loaded chat", async () => {
+    const fresh = () => new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));
+    const { threadId } = fresh().createBot({}, { seedMessages: false });
+    const messages = Array.from({ length: 40_000 }, (_, i): Message => ({
+      id: `m${i}`, parentId: i ? `m${i - 1}` : null, at: i * 1000, role: "user", kind: "text", text: `Order ${i}`,
+    }));
+    const store = fresh();
+    store.adopt(threadId, { messages, activeLeafId: messages.at(-1)!.id, chars: 4_000_000 });
+    let answered = false;
+    setImmediate(() => { answered = true; });
+    const { turns } = await turnsOf(store, threadId);
+    expect(turns.ids).toHaveLength(messages.length);
+    expect(answered).toBe(true);
+  });
 
   it("loads the chat without holding other requests", async () => {
     const writer = new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));

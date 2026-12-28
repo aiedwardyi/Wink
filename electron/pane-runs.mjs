@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { CARD_NEXT } from "./worker-selector.mjs";
 import { capturedSession, resumeSessionReason, workerSessionAuthorized } from "./worker-session.mjs";
 
 const RETRY_MS = 15_000;
@@ -126,7 +127,7 @@ export function createPaneRuns(file) {
       run.recovery = claim;
       return false;
     },
-    started({ id, botId, teacher, label, cwd, baseHead, spawnedAt, session, worker }) {
+    started({ id, botId, teacher, label, cwd, baseHead, spawnedAt, session, worker, card }) {
       if (!load()) throw new Error("Could not save the worker pane");
       const run = { id, botId, teacher, label: label ?? null, cwd, spawnedAt, state: "running", ...(session ? { session: { ...session } } : {}) };
       if (baseHead) run.baseHead = baseHead;
@@ -135,6 +136,8 @@ export function createPaneRuns(file) {
       const stored = runs.get(id);
       if (stored?.personTyped) run.personTyped = true;
       if (stored?.session && session?.launchGeneration === stored.session.launchGeneration) run.session = { ...stored.session, lifecycle: "running" };
+      const template = run.session?.template;
+      if (card && template) run.session.template = { ...template, args: template.args.map((arg) => arg.includes(CARD_NEXT) ? card : arg) };
       if (stored?.helperSession && !session && stored.state !== "ended") run.helperSession = { ...stored.helperSession, lifecycle: "running" };
       // A send after a BLOCKED report is the answer, so it clears the question.
       if (stored && !stored.blocked && !stored.nudges?.limit && Object.keys(run).every((key) => stored[key] === run[key])) return;

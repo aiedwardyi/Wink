@@ -30,6 +30,14 @@ describe("the lines a guest holds", () => {
     expect([feed.seen, seqs(feed)]).toEqual([6, [1, 2, 3, 4, 5, 6]]);
   });
 
+  it("keeps the start of the page when a picture changes on a line still further back", () => {
+    const first = takeFrame(NO_FEED, { kind: "open", state, lines: lines(15, 25), more: true, reset: true });
+    const back = takeFrame(first, { kind: "open", state, lines: [line(2), line(26)], more: true, reset: false });
+    expect(seqs(back)).toEqual(seqs({ lines: lines(15, 26) }));
+    expect(seqs(takeFrame(back, { kind: "line", line: line(3) }))).toEqual(seqs(back));
+    expect(seqs(takeOlder(back, { lines: lines(1, 14), more: false }))).toEqual(seqs({ lines: lines(1, 26) }));
+  });
+
   it("puts a late line where it belongs", () => {
     const feed = takeFrame(takeFrame(NO_FEED, { kind: "open", state, lines: [line(1), line(4)], more: false, reset: false }), { kind: "line", line: line(3) });
     expect(seqs(feed)).toEqual([1, 3, 4]);
@@ -60,10 +68,27 @@ describe("the lines a guest holds", () => {
     const withFiles = { ...line(1), files: [{ id: "a", name: "a.png", type: "image/png", bytes: 1 }, { id: "b", name: "b.png", type: "image/png", bytes: 1 }] };
     const feed = takeFrame(takeFrame(NO_FEED, { kind: "open", state, lines: [withFiles], more: false, reset: false }), { kind: "deleted", files: ["a"] });
     expect(feed.lines[0]!.files!.map((file) => Boolean(file.deleted))).toEqual([true, false]);
+    expect(takeOwn(feed, withFiles).lines[0]!.files![0]!.deleted).toBe(true);
   });
 });
 
 describe("what stands under each other", () => {
+  it("keeps the time above a join when the same person speaks again", () => {
+    const joined = { ...state, joins: [{ personId: "p1", name: "Mina", at: 1, afterId: "l1" }] };
+    const rows = rowsOf({ state: joined, more: false, lines: [line(1), line(2)] }, [], new Map());
+    expect(rows.map((row) => row.kind)).toEqual(["day", "line", "join", "line"]);
+    expect(rows[1]).toMatchObject({ last: true });
+    expect(rows[3]).toMatchObject({ named: true });
+  });
+
+  it("brings each join in with the page holding the line above it", () => {
+    const joins = [null, "l1", "l2"].map((afterId, i) => ({ personId: `p${i}`, name: "Lee", at: 1, afterId }));
+    const feed = { state: { ...state, joins }, more: true, lines: [line(2)] };
+    const placed = (view: typeof feed) => rowsOf(view, [], new Map()).map((row) => row.key);
+    expect(placed(feed)).toEqual(["day-2", "l2", "join-p2"]);
+    expect(placed({ ...feed, more: false, lines: [line(1), line(2)] })).toEqual(["join-p0", "day-1", "l1", "join-p1", "l2", "join-p2"]);
+  });
+
   it("names a speaker where they start, and the time where they stop", () => {
     const feed = { state, more: false, lines: [line(1, "eddie"), line(2, "eddie"), line(3), line(4, "eddie")] };
     const rows = rowsOf(feed, [], new Map());

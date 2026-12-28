@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync } from "node:fs";
 import { createServer } from "node:https";
 import { join } from "node:path";
 import ts from "typescript";
@@ -10,6 +10,7 @@ import { DATA_DIR } from "../config.ts";
 import { loopbackLookup } from "../phone-relay/testing/fake-relay.ts";
 import { listenLocal } from "../phone-relay/testing/net.ts";
 import { TestCa } from "../phone-relay/testing/pki.ts";
+import { modelPickPatch } from "../pending-model.ts";
 import * as profile from "../profile-sync.ts";
 import { createRoomFixes } from "../room-fixes.ts";
 import { createStartupTiming } from "../startup-timing.ts";
@@ -25,8 +26,13 @@ import { closeJoinedDb } from "./joined.ts";
 import { writeRoomEntry } from "./mirror.ts";
 
 interface BotFields {
+  statSync(): unknown;
+  join: typeof join;
+  ATTACHMENTS_DIR: string;
+  STORED_AVATAR: RegExp;
   portableSyncChanges(bot: BotRecord): Partial<BotRecord> | Record<"memoryNotes", boolean | null>;
   applySyncedBotFields(bot: BotRecord, synced: profile.SyncedBot, apply: Partial<BotRecord>): boolean;
+  ensureProfileSyncWorkspace(folder: string): void;
 }
 
 // Exercise profile sync without starting index.ts or any providers.
@@ -50,7 +56,7 @@ function profileSync(store: Store, settings: profile.ProfileSyncSettings, guestC
     pruneProfileSyncSectionAliases: vi.fn(), publishRoomsSafely: () => 0, scheduleBotThreadUploads: vi.fn(),
     localSectionChanges: () => [], localOrderChanges: () => ({}), portableSyncChanges: (bot: { name: string }) => ({ name: bot.name }),
     guestClient, botAvatarChoiceSchema, DEFAULT_MASCOT_STYLE, applySyncedBotFields: () => true, updateCreatedSections: vi.fn(),
-    cfg: {}, restoreLostBotAvatars: vi.fn(), publishProfilePhoto: vi.fn(), syncAvatarAsset: vi.fn(), importProfilePhoto: vi.fn(), importSyncAvatar: vi.fn(),
+    cfg: {}, restoreLostBotAvatars: vi.fn(), publishProfilePhoto: vi.fn(), syncAvatarAsset: vi.fn(), syncAvatarAssets: new Map(), importProfilePhoto: vi.fn(), importSyncAvatar: vi.fn(),
     memorySyncLedger: {}, memoryJobDevice: {}, ensureMemorySyncDevice: vi.fn(), pinMemoryJobOwner: vi.fn(), saveMemoryLedger: vi.fn(),
     roomSyncHost: vi.fn(), importRooms: () => ({ deferred: false }), liveSyncOn: () => false, liveSync: { recheck: vi.fn() }, syncAllThreadsNow: vi.fn(),
     PROFILE_SYNC_DELAY_MS: 10_000, syncBoard: vi.fn(), botWorking: () => true, emptyExpiredTrash: vi.fn(), ...fields,
@@ -103,6 +109,58 @@ describe("bot edits between PCs whose clocks differ", () => {
     };
   }
 
+  it("holds the unpin until the whole log is readable and sends it once", async () => {
+    const a = pc();
+    const b = pc();
+    a.store.createBot({ name: "Atlas" }, { seedMessages: false });
+    for (const each of [a, b]) await each.pass();
+    a.edit({ pinned: true });
+    for (const each of [a, b]) await each.pass();
+    expect(b.bot().pinned).toBe(true);
+    a.edit({ color: "red" });
+    await a.pass();
+    b.edit({ pinned: false });
+    const operations = () => profile.readSyncOperations(folder).operations;
+    const before = operations();
+    const pin = before.find((op) => op.changes?.pinned === true)!;
+    const path = join(folder, "changes", profile.syncOperationFileName(pin));
+    renameSync(path, `${path}.held`);
+    mkdirSync(path);
+    try {
+      await b.pass();
+      b.publishSoon();
+      expect(operations()).toHaveLength(before.length - 1);
+    } finally {
+      rmdirSync(path);
+      renameSync(`${path}.held`, path);
+    }
+    for (const each of [b, a, b]) await each.pass();
+    expect([a.bot().pinned, b.bot().pinned, b.bot().color]).toEqual([false, false, "red"]);
+    expect(operations()).toHaveLength(before.length + 1);
+  });
+
+  it("holds local edits when the workspace is busy on the first read after a restart", async () => {
+    const a = pc();
+    const b = pc();
+    a.store.createBot({ name: "Atlas" }, { seedMessages: false });
+    await a.pass();
+    vi.setSystemTime(NOON + HOUR);
+    a.edit({ pinned: true });
+    await a.pass();
+    vi.setSystemTime(NOON + 500);
+    await b.pass();
+    b.edit({ pinned: false });
+    const sync = profileSync(b.store, profile.loadProfileSyncSettings(DATA_DIR), undefined, {
+      ensureProfileSyncWorkspace: vi.fn().mockImplementationOnce(() => { throw Object.assign(new Error("busy"), { code: "EBUSY" }); }),
+      portableSyncChanges: bot => ({ pinned: Boolean(bot.pinned) }),
+    });
+    await sync.syncProfiles();
+    expect(profile.readSyncOperations(folder).operations.some(op => op.changes?.pinned === false && op.recordedAt > NOON)).toBe(false);
+    await sync.syncProfiles();
+    await a.pass();
+    expect(a.bot().pinned).toBe(false);
+  });
+
   it.each([["a second", 1_000], ["an hour", HOUR], ["a day", 24 * HOUR]])("keeps the later edit when the first PC's clock is %s ahead", async (_name, ahead) => {
     const a = pc();
     const b = pc();
@@ -124,6 +182,36 @@ describe("bot edits between PCs whose clocks differ", () => {
     a.edit({ description: "A, clock right again" });
     for (const each of [a, b, a]) await each.pass();
     expect([a.bot().description, b.bot().description]).toEqual(["A, clock right again", "A, clock right again"]);
+  });
+
+  it("keeps a new local picture when its first read fails while another picture arrives", async () => {
+    const store = new Store(() => ({ instanceId: "one", model: "x" }));
+    const bot = store.createBot({ name: "Atlas" }, { seedMessages: false });
+    const settings = { ...profile.loadProfileSyncSettings(join(folder, "none")), folder, syncChats: true };
+    let busy = false;
+    const sync = profileSync(store, settings, undefined, {
+      statSync: () => ({ size: 74 }), join, ATTACHMENTS_DIR: folder,
+      STORED_AVATAR: /^\/api\/attachments\/(.+)$/,
+      portableSyncChanges: bot => busy ? { name: bot.name } : { name: bot.name, avatarAsset: bot.avatarUrl ?? null },
+      applySyncedBotFields: (bot, _remote, apply) => {
+        if ("avatarAsset" in apply) store.patchBot(bot.id, { avatarUrl: String(apply.avatarAsset) });
+        return true;
+      },
+    });
+    await sync.syncProfiles();
+    const first = profile.readSyncOperations(folder).operations[0]!;
+    profile.writeSyncOperation(folder, profile.createSyncOperation({
+      entity: "bot", entityId: first.entityId, changes: { avatarAsset: "assets/other.png" },
+      operationId: "other", deviceId: "other", sequence: 1, recordedAt: NOON + 1,
+    }));
+    const avatarUrl = "/api/attachments/new.png";
+    store.patchBot(bot.id, { avatarUrl });
+    busy = true;
+    await sync.syncProfiles();
+    busy = false;
+    await sync.syncProfiles();
+    expect(store.bot(bot.id)?.avatarUrl).toBe(avatarUrl);
+    expect(profile.readSyncOperations(folder).operations.some(op => op.changes?.avatarAsset === avatarUrl)).toBe(true);
   });
 
   it("gives a later time only to the field a fast clock touched, so an older PC's next edit of the others counts", async () => {
@@ -150,6 +238,64 @@ describe("bot edits between PCs whose clocks differ", () => {
     for (const each of [a, b]) await each.pass();
     const last = { name: "B", description: "Second", pinned: true };
     expect([a.bot(), b.bot()]).toEqual([expect.objectContaining(last), expect.objectContaining(last)]);
+  });
+
+  it.each([false, true])("completes an old pick at its original place only if offered here (%s)", async (offered) => {
+    const store = new Store(() => ({ instanceId: "one", model: "x" }));
+    const bot = store.createBot({ name: "Atlas" }, { seedMessages: false });
+    const modelPickId = "b".repeat(32);
+    Object.assign(bot, { modelPickId });
+    const portable = (bot: BotRecord) => ({ name: bot.name, ...profile.syncedModelFields(bot, () => undefined) });
+    const settings = { ...profile.loadProfileSyncSettings(join(folder, "none")), folder, syncChats: true, botMap: { [bot.id]: "atlas" } };
+    profile.markSynced(settings.syncedHashes, { entity: "bot", entityId: "atlas", changes: portable(bot) });
+    const write = (deviceId: string, at: number, changes: Record<string, unknown>) => profile.writeSyncOperation(folder, profile.createSyncOperation({
+      entity: "bot", entityId: "atlas", deviceId, sequence: 1, operationId: deviceId, recordedAt: NOON + at, changes,
+      ...(at && { baseCheckpoint: "seed" }),
+    }));
+    write("seed", 0, { name: "Atlas", instanceId: "one", model: "x" });
+    write("first", 1, { instanceId: "two", model: "y", modelPickId: "a".repeat(32) });
+    write("last", 2, { model: "z", modelPickId });
+    const sync = profileSync(store, settings, undefined, {
+      portableSyncChanges: portable,
+      applySyncedBotFields: (bot, _remote, apply) => Boolean(store.patchBot(bot.id, profile.syncedModelPatch(bot, apply, () => offered, () => undefined))),
+    });
+    vi.setSystemTime(NOON + 400);
+    await sync.syncProfiles();
+    const operations = profile.readSyncOperations(folder).operations;
+    expect(operations).toHaveLength(offered ? 4 : 3);
+    expect(bot.modelSelection.model).toBe(offered ? "z" : "x");
+    if (!offered) return;
+    expect(operations.find((op) => op.deviceId === settings.deviceId)?.recordedAt).toBe(NOON + 3);
+    write("third", 100, { instanceId: "one", model: "x", effort: "medium", modelMode: "pinned", modelPickId: "c".repeat(32) });
+    await sync.syncProfiles();
+    expect(bot.modelSelection).toMatchObject({ model: "x", effort: "medium" });
+  });
+
+  it("keeps the later model choice even if the earlier one goes out last", async () => {
+    const make = () => {
+      const store = new Store(() => ({ instanceId: "one", model: "x" }));
+      const settings = { ...profile.loadProfileSyncSettings(join(folder, "none")), folder, syncChats: true };
+      const sync = profileSync(store, settings, { botSyncIdsChanged: vi.fn() }, {
+        portableSyncChanges: (bot) => ({ name: bot.name, ...profile.syncedModelFields(bot, () => undefined) }),
+        applySyncedBotFields: (bot, _synced, apply) => Boolean(store.patchBot(bot.id, profile.syncedModelPatch(bot, apply, () => true, () => undefined))),
+      });
+      return { store, sync, pick: (instanceId: string, model: string) => {
+        const bot = store.bots[0]!;
+        store.patchBot(bot.id, modelPickPatch(bot, { instanceId, model, mode: "pinned" }));
+      } };
+    };
+    const a = make();
+    const b = make();
+    a.store.createBot({ name: "Atlas" }, { seedMessages: false });
+    for (const each of [a, b]) await each.sync.syncProfiles();
+    vi.setSystemTime(NOON + 100);
+    a.pick("two", "y");
+    vi.setSystemTime(NOON + 200);
+    b.pick("one", "z");
+    b.sync.publishProfileChanges();
+    vi.setSystemTime(NOON + 300);
+    for (const each of [a, b, a, b]) await each.sync.syncProfiles();
+    expect([a, b].map((pc) => pc.store.bots[0]!.modelSelection.model)).toEqual(["z", "z"]);
   });
 
   it("keeps an edit made after a start, before the first pass of that run", async () => {

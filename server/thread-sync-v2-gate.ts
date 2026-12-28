@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { writeFileAtomic } from "./atomic.ts";
 import { scanDevices } from "./device-sync.ts";
+import { saveOnStartup } from "./save-defer.ts";
 
 export const THREAD_SYNC_V2_CUTOVER_FILE = "thread-sync-v2-cutover.json";
 const journalSchema = z.object({ version: z.literal(2), cutoverAt: z.number() });
@@ -53,7 +54,7 @@ export function createThreadSyncV2Gate(dataDir: string, override = process.env.O
         }
       }
       if (!cutover && folder && !blocked && (override === "1" || !waitingFor.length)) {
-        writeFileAtomic(path, `${JSON.stringify({ version: 2, cutoverAt: now })}\n`, { mode: 0o600 });
+        if (!saveOnStartup(() => writeFileAtomic(path, `${JSON.stringify({ version: 2, cutoverAt: now })}\n`, { mode: 0o600 }))) return false;
         cutover = true;
         started = true;
       }

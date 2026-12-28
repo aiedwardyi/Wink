@@ -1,21 +1,31 @@
 // A normal bot on Glimmer over the real server: a small start, and a chat as long as its own server allows.
 import type { ChildProcess } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 
 import { modelChipText } from "../src/lib/model-chip.ts";
 import { estimateContextTokens } from "./context-compaction.ts";
+import { PLAYBOOK_HOLD } from "./harness-playbook.ts";
+import { heldSpawnNote } from "./held-spawns.ts";
 import { applyPicks } from "./picks.ts";
+import { sessionSystemFile } from "./session-system.ts";
 import type { Message } from "./store.ts";
+import { readTaskResumePacket, writeTaskResumePacket } from "./task-state.ts";
+import { seedTaskResumePacket } from "./task-state-fold.ts";
+import { deferred } from "./testing/fragile.ts";
 import { harnessFetch, spawnHarness, stopHarness } from "./testing/harness-auth.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
+import { winkToolNames, winkToolsIn } from "./testing/wink-tools.ts";
 
 const CLI = join(import.meta.dirname, "testing", "fake-claude-cli.ts");
 const BASE = `http://127.0.0.1:${18_800 + Math.floor(Math.random() * 10_000)}`;
 const LONG = "The harbor crew counted every crate twice. ".repeat(230);
+const REPORT = "Please send me the harbor report exactly as written.";
+const TASK = "words";
+const savedAsks = () => readTaskResumePacket(TASK, { dir: join(home, ".orbit", "task-state") })!.asks;
 let room = 16_384;
 let served = (): string | Promise<string> => "muse-15";
 const glimmer = createServer(async (request, response) => {
@@ -45,11 +55,13 @@ const newBot = async () => {
 const turns = () => readFileSync(join(home, "prompts.ndjson"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
 const send = async (id: string, text: string) => {
   await api("POST", `/api/bots/${id}/messages`, { text });
-  await vi.waitFor(async () => {
+  const last = await vi.waitFor(async () => {
     const bot = (await api("GET", "/api/bots?messages=200")).bots.find((row: { id: string }) => row.id === id);
     expect(bot.busy).toBe(false);
     expect(bot.messages.at(-1).role).toBe("bot");
+    return bot.messages.at(-1);
   }, { timeout: 20_000, interval: 50 });
+  expect(last.tool?.name ?? "").not.toMatch(/^error:/);
   return turns().at(-1);
 };
 const aloneAndInAGroup = async () => {
@@ -106,9 +118,37 @@ beforeAll(async () => {
     id: "saved", threadId: "saved", name: "Pearl", title: "", description: "", notifications: false, color: "blue", unread: false,
     modelSelection: { instanceId: "glimmer", model: "glimmer-1.5" }, resumeCursors: {},
   }, {
+    id: TASK, threadId: TASK, name: "Port", title: "", description: "", notifications: false, color: "blue", unread: false,
+    modelSelection: { instanceId: "glimmer", model: "glimmer-1.5" }, resumeCursors: {},
+  }, {
     id: "old", threadId: "old", name: "Harbor", title: "", description: "", notifications: false, color: "blue", unread: false,
     modelSelection: { instanceId: "other", model: "claude-opus-5-6" }, resumeCursors: {},
   }]));
+  const now = Date.now();
+  const earlier = now - 4 * 86_400_000;
+  writeTaskResumePacket({
+    ...seedTaskResumePacket({ botId: TASK, threadId: TASK, text: "Count the boats", messageId: "q", now, turnsAtWrite: 1 }),
+    evidence: [{ kind: "tool", ref: "a", note: "mcp__agents__board_search" }],
+    flushReason: "turn-end", lastAskId: 6, asks: [
+      { id: "A3", ask: REPORT, status: "open", key: "a".repeat(64), at: now, changedAt: now },
+      { id: "A4", ask: "Check the blue boat.", status: "building", ref: "Pier 9", at: earlier, changedAt: earlier },
+      { id: "A5", ask: "Find the missing oar.", status: "open", at: earlier, changedAt: earlier },
+      { id: "A6", ask: "Wait for my chart.", status: "waiting-for-user", at: now, changedAt: now },
+    ],
+  }, { dir: join(home, ".orbit", "task-state") });
+  writeFileSync(join(home, ".orbit", `messages-${TASK}.json`), JSON.stringify({ activeLeafId: "c", messages: [
+    { id: "q", at: now - 3, parentId: null, role: "user", kind: "text", text: "Count the boats", doneBefore: ["post_to_group (Garden)"] },
+    { id: "s", at: now - 2, parentId: "q", role: "bot", kind: "compaction", compaction: {
+      v: 1, summary: ["Three boats counted.", "Earlier tools included " + winkToolNames.join(", ") + ".", "The boat is ready."].join("\n"),
+      coveredThroughId: "q", firstKeptId: null, contextWindow: 200_000, estimatedTokensBefore: 30, sourceMessageCount: 1,
+    } },
+    { id: "h", at: now - 2, parentId: "s", role: "bot", kind: "note", noteType: "held-spawn", text: heldSpawnNote(PLAYBOOK_HOLD) },
+    { id: "a", at: now - 1, parentId: "h", role: "bot", kind: "activity", tool: { name: "mcp__agents__board_search", ok: true } },
+    { id: "c", at: now - 1, parentId: "a", role: "bot", kind: "options", card: { title: "Your bot has a question", subtitle: "Which pier?", options: ["East", "West"], askUser: true, staysOpen: true } },
+  ] }));
+  const memory = join(home, ".orbit", "workspaces", TASK, "memory");
+  mkdirSync(memory, { recursive: true });
+  writeFileSync(join(memory, "decisions.md"), applyPicks("", [{ kind: "goal", at: now, key: "Dock", goal: "Keep the east pier free." }])!.text);
   writeFileSync(join(home, ".orbit", "messages-saved.json"), JSON.stringify({ activeLeafId: "a", messages: [
     { id: "q", at: 1, parentId: null, role: "user", kind: "text", text: "Which boat is ours?" },
     { id: "a", at: 2, parentId: "q", role: "bot", kind: "text", text: "The blue one." },
@@ -134,6 +174,15 @@ beforeAll(async () => {
     expect((await api("GET", "/api/instances")).instances.find((row: { instanceId: string }) => row.instanceId === "glimmer")?.snapshot.state).toBe("available");
   }, { timeout: 30_000, interval: 150 });
 }, 40_000);
+let checked = 0;
+afterEach(() => {
+  if (!existsSync(join(home, "prompts.ndjson"))) return;
+  const logged = turns();
+  for (const { argv, systemPrompt, text } of logged.slice(checked)) {
+    if (argv.includes("Bash,Read,Edit,Write")) expect.soft(winkToolsIn(systemPrompt + "\n" + text)).toEqual([]);
+  }
+  checked = logged.length;
+});
 afterAll(async () => {
   await stopHarness(child);
   await new Promise((resolve) => glimmer.close(resolve));
@@ -161,6 +210,41 @@ it("starts with its four tools and no word about others", async () => {
   const { tasks } = (await api("GET", "/api/bots?messages=200")).bots.find((row: { id: string }) => row.id === id);
   expect(tasks[0].usage).toMatchObject({ costUsd: 0, turns: 1, input: expect.any(Number), output: 5 });
   expect(systemPrompt).not.toMatch(/harness_playbook|mcp__|\b(?:close the card|ask_user|ask_bot|board_\w+|request_credential|web_read|no_reply_needed|Match the model)\b/);
+}, 60_000);
+
+it("detects tool calls even when a name is also an ordinary word", () => {
+  for (const name of ["update_task_state", "board_search", "ask_user", "terminal_spawn", "mcp__phone__status line by line"]) {
+    expect(winkToolsIn(name)).toHaveLength(1);
+  }
+});
+
+it("does not announce tool instructions removed from an older session", async () => {
+  const id = await newBot();
+  const { argv } = await send(id, "Hello");
+  const cursor = argv[argv.indexOf("--session-id") + 1];
+  const file = join(home, ".orbit", "session-system", sessionSystemFile("glimmer", cursor));
+  writeFileSync(file, readFileSync(file, "utf8") + "\nOpen goals the user set, in their words: build toward each until they finish or drop it, then call pin_goal with done.");
+  const { systemPrompt, text } = await send(id, "What about today?");
+  expect(winkToolsIn(systemPrompt + "\n" + text)).toEqual([]);
+});
+
+it("keeps open asks after a summary and on a quiet check without asking her to close them", async () => {
+  const before = savedAsks();
+  const first = await send(TASK, "you can spawn agents?");
+  const next = await send(TASK, "the harbor report please");
+  const status = await send(TASK, "what's left?");
+  expect(first.systemPrompt).toContain("Keep the east pier free.");
+  expect(first.text).toContain("The boat is ready.");
+  for (const words of ["Three boats counted.", "[Wink task record", "Which pier?", "worker request was not sent"]) expect(first.text).toContain(words);
+  expect(next.text).toContain("[Wink quiet check");
+  expect(next.text).toContain("Check the blue boat. (Pier 9)");
+  expect(status.text).not.toContain("[Wink quiet check");
+  expect(savedAsks()).toEqual(before);
+  for (const { systemPrompt, text } of [first, next, status]) {
+    expect(text).toContain(REPORT);
+    expect.soft(winkToolsIn(systemPrompt + "\n" + text)).toEqual([]);
+    expect.soft(text).not.toMatch(/close .*?by ID|update it by ID|build, park or close|needs verdict|Record each outcome/);
+  }
 }, 60_000);
 
 it("answers a tagged group as on any line, without a card, a vote or a second question, and never starts a new bot", async () => {
@@ -192,19 +276,23 @@ it("says so where a person asked and it ended without a word, alone and in a gro
 
 it("never hears a message stopped while its server is still being asked, alone and in a group", async () => {
   for (const { say, stop, answered } of await aloneAndInAGroup()) {
-    let questions = 0;
-    served = () => { questions += 1; return "muse-15"; };
     await say("hello");
     await answered();
+    await api("GET", "/api/instances?refresh=1");
     const heard = turns().length;
-    // the last question before its turn starts is where a Stop could get lost
-    const reply = await new Promise<(id: string) => void>((last) => {
-      served = () => (--questions ? "muse-15" : new Promise(last));
-      void say("Count the red crates");
-    });
-    await stop();
-    served = () => "muse-15";
-    reply("muse-15");
+    // Background model refreshes also ask this server, so the previous turn's count can differ.
+    const asked = deferred<void>();
+    const reply = deferred<string>();
+    served = () => { asked.resolve(); return reply.promise; };
+    const pending = say("Count the red crates");
+    try {
+      await asked.promise;
+      await stop();
+    } finally {
+      served = () => "muse-15";
+      reply.resolve("muse-15");
+    }
+    await pending;
     await say("And the blue ones?");
     await answered();
     expect(turns()).toHaveLength(heard + 1);

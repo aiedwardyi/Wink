@@ -53,4 +53,53 @@ describe("page kit", () => {
     expect(hover.length).toBeGreaterThan(0);
     for (const [selector, body] of hover) expect(body, `${selector.trim()}: a percent is a whole flex row or timeline there; min-width: max-content opens only a cut-off label`).not.toMatch(/%|(^|[\s;])(width|height)\s*:/);
   });
+
+  it("drops only the kit body frame when a page zeroes body margin or resets every element without its own width or padding", () => {
+    const kits = (html: string, readStyle?: (href: string) => string | null) => {
+      const out = withPageKit(Buffer.from(html), new URLSearchParams(), readStyle)?.toString() ?? "";
+      const kit = out.slice(out.indexOf("<style data-wink-kit>"), out.indexOf("</style>"));
+      return { framed: kit.includes("body { max-width: 1120px;") && kit.includes("body { padding-inline: 14px; }"), noFrame: !kit.includes("max-width: 1120px") && !kit.includes("body { padding-inline: 14px; }"), keepsRest: kit.includes("table { width: 100%;") && kit.includes(".card { padding: 12px 14px; }") };
+    };
+
+    for (const css of [
+      "body { margin: 0; }",
+      "body { margin: 0px 0; }",
+      "html, body { margin: 0; padding: 0; }",
+      "html, body { margin: 0; padding: 0; width: 100%; }",
+      "* { margin: 0; padding: 0; box-sizing: border-box; }",
+      "*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }",
+      "body { /* note: reset */ margin: 0 !important; .hero { max-width: 1000px; padding: 24px; } }",
+      '.a::after { content: "\\"}"; } .b::after { content: "\\\\"; } body { margin: 0; }',
+      "@layer reset { body { margin: 0; } }",
+      "body { margin-inline: 0; margin-block: 0; }",
+    ]) {
+      const res = kits(`<!doctype html><html class="wink"><style>${css}</style><body><main></main></body></html>`);
+      expect(res.noFrame, css).toBe(true);
+      expect(res.keepsRest, css).toBe(true);
+    }
+
+    expect(kits('<!doctype html><html class="wink"><body style="margin: 0"></body></html>').noFrame).toBe(true);
+    expect(kits('<!doctype html><html class="wink"><link rel="stylesheet" href="site.css"><body></body></html>', (href) => href === "site.css" ? "body { margin: 0; }" : null).noFrame).toBe(true);
+    const dataCss = `data:text/css;charset=utf-8;base64,${Buffer.from("body { margin: 0; }").toString("base64")}`;
+    expect(kits(`<!doctype html><html class="wink"><link rel="stylesheet" href="${dataCss}"><body></body></html>`).noFrame).toBe(true);
+
+    for (const css of [
+      "",
+      "* { box-sizing: border-box; }",
+      "body { max-width: 1000px; margin: auto; padding: 12px; }",
+      "body { margin: 0; max-width: 860px; padding: 20px; }",
+      "body { margin: 0; max-width: 860px; }",
+      "body { margin: 0; padding: 20px; }",
+      "body { margin: 0 auto; }",
+      "@media print { body { margin: 0; } }",
+      "@media (max-width: 600px) { body { margin: 0; } }",
+      ".card-body { margin: 0; } tbody { margin: 0; } body > div { margin: 0; } body.modal-open { margin: 0; }",
+      "body { max-width: 1000px; margin: auto; padding: 12px; } * { margin: 0; padding: 0; }",
+    ]) {
+      const res = kits(`<!doctype html><html class="wink"><style>${css}</style><body><main></main></body></html>`);
+      expect(res.framed, css || "(empty)").toBe(true);
+    }
+
+    expect(kits('<!doctype html><html class="wink"><!-- <style>body{margin:0}</style> --><script>const s = "<style>body{margin:0}</style>";</script><style media="print">body{margin:0}</style><body></body></html>').framed).toBe(true);
+  });
 });

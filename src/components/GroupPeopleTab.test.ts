@@ -229,7 +229,7 @@ async function boot({
     if (path.endsWith("/bots") && init?.method === "POST") {
       return Promise.resolve(reply({ bot: { id: "tb-added" } }));
     }
-    if (path.endsWith("/works") && init?.method === "POST") {
+    if ((path.endsWith("/works") || path.endsWith("/guest-link")) && init?.method === "POST") {
       return Promise.resolve(reply({ ok: true }));
     }
     return new Promise<Response>(() => {});
@@ -261,15 +261,21 @@ async function boot({
   });
 }
 
-async function openPeopleTab() {
+async function openGroupPane() {
   await click(await found(() => $("main [data-show-pane-button]")));
+  await act(async () => { await vi.dynamicImportSettled(); });
   await found(() => $("[data-side-panel]"));
+}
+
+async function openPeopleTab() {
+  await openGroupPane();
   await click(await found(() => $("[data-pane-people] > [role=tab]")));
   return found(() => $("[data-people-list]"));
 }
 
 async function openGroupDetails() {
   await click(await found(() => $("main [data-room-title]")));
+  await act(async () => { await vi.dynamicImportSettled(); });
   return found(() => $("aside[data-room-details]"));
 }
 
@@ -286,24 +292,25 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-describe("Acceptance 1 + compact layout: People tab in all three group kinds and phone", () => {
-  it("lists each person with their bots indented directly under them, no dark bots box or Bots(n) header, hover-only Remove, + Add bot, and Invite in GroupView", async () => {
+describe("Members in all three group kinds and on a phone", () => {
+  it("puts Add bot and Invite by the group and each bot in its owner's card in GroupView", async () => {
     await boot({ groups: [sharedGroup()] });
     await act(async () => store.dispatch!({ type: "select", id: "g-shared" }));
     const list = await openPeopleTab();
     const members = [...list.querySelectorAll<HTMLElement>("[data-member]")];
     expect(members.map((row) => row.dataset.member)).toEqual(["person", "bot", "bot", "person", "bot"]);
     expect(members.map((row) => row.querySelector(".truncate.font-medium")?.textContent)).toEqual(["Edward", "Scout", "Juno", "Mina", "Atlas"]);
-    expect(list.querySelector("[data-roster-tray], [data-roster-fold]")).toBeNull();
+    const header = list.querySelector(".verify-watch-bar")!;
+    expect(header.textContent).toContain("Launch Crew5 here");
+    expect(header.querySelector("[data-room-add-bot]")).not.toBeNull();
+    expect(header.querySelector("[data-group-invite]")).not.toBeNull();
+    const cards = [...list.querySelectorAll("[data-member-card]")];
+    expect(cards.map((card) => [...card.querySelectorAll("[data-room-bot]")].map((bot) => bot.getAttribute("data-room-bot")))).toEqual([["scout", "juno"], ["tb-atlas"]]);
     expect(list.textContent).not.toMatch(/Bots \(\d+\)/);
     expect(list.textContent).not.toContain("private instruction");
     expect(list.textContent).not.toContain("private secret");
     for (const row of members) {
       expect(row.querySelector("img, svg, [aria-hidden]")).not.toBeNull();
-      expect(row.firstElementChild?.className).toContain("min-h-[36px]");
-    }
-    for (const botRow of list.querySelectorAll<HTMLElement>('[data-member="bot"]')) {
-      expect(botRow.firstElementChild?.className).toMatch(/\bpl-(?:8|9|10)\b/);
     }
     const desktopRemoves = [...list.querySelectorAll<HTMLButtonElement>('[data-member] button')].filter((b) => b.textContent?.trim() === "Remove");
     expect(desktopRemoves).toHaveLength(0);
@@ -324,7 +331,7 @@ describe("Acceptance 1 + compact layout: People tab in all three group kinds and
     expect(calls.some((c) => c.method === "PATCH" && c.path === "/api/groups/g-shared")).toBe(true);
   });
 
-  it("shows compact People tab with people, indented teammate bots, Add bot and Invite in TeamRoomView", async () => {
+  it("keeps a person without bots and the header actions in TeamRoomView", async () => {
     await boot({ groups: [hostedTeamRoom()] });
     await act(async () => store.dispatch!({ type: "select", id: "g-team" }));
     await found(() => $('[data-team-room="host"]'));
@@ -332,11 +339,12 @@ describe("Acceptance 1 + compact layout: People tab in all three group kinds and
     const members = [...list.querySelectorAll<HTMLElement>("[data-member]")];
     expect(members.map((row) => row.dataset.member)).toEqual(["person", "person", "bot"]);
     expect(members.map((row) => row.querySelector(".truncate.font-medium")?.textContent)).toEqual(["Edward", "Mina", "Mochi"]);
-    expect(list.querySelector("[data-room-add-bot]")).not.toBeNull();
-    expect(list.querySelector("[data-group-invite]")).not.toBeNull();
+    expect(members[0]!.closest("[data-member-card]")!.querySelector("[data-member-toggle]")).toBeNull();
+    expect(list.querySelector(".verify-watch-bar [data-room-add-bot]")).not.toBeNull();
+    expect(list.querySelector(".verify-watch-bar [data-group-invite]")).not.toBeNull();
   });
 
-  it("shows compact People tab with Host label, indented bots, and Add bot in JoinedRoomView, and also works with an older host", async () => {
+  it("keeps the Host label and Add bot in JoinedRoomView, and also works with an older host", async () => {
     await boot({ joinedRooms: [joinedRoomView(false)] });
     await act(async () => store.dispatch!({ type: "select", id: "joined:r-joined" }));
     await found(() => $('[data-team-room="joined"][data-team-room-phase="live"]'));
@@ -345,7 +353,8 @@ describe("Acceptance 1 + compact layout: People tab in all three group kinds and
     expect(members.map((row) => row.dataset.member)).toEqual(["person", "person", "bot", "person", "bot"]);
     expect(members.map((row) => row.querySelector(".truncate.font-medium")?.textContent)).toEqual(["Ben", "Edward", "Pixel", "Mina", "Mochi"]);
     expect(members[1]!.textContent).toContain("Host");
-    const addBtn = list.querySelector<HTMLButtonElement>("[data-add-my-bot]");
+    const addBtn = list.querySelector<HTMLButtonElement>(".verify-watch-bar [data-add-my-bot]");
+    expect(list.querySelector("[data-group-invite]")).toBeNull();
     expect(addBtn).not.toBeNull();
     await click(addBtn);
     const scoutPick = [...list.querySelectorAll<HTMLButtonElement>('[role="checkbox"]')].find((b) => b.textContent?.includes("Scout"));
@@ -392,7 +401,7 @@ describe("Group details and Activity in older groups", () => {
     if (kind === "mixed") Reflect.deleteProperty(group, "defaultResponder");
     await boot({ reducedMotion: true, groups: joined ? [] : [group], joinedRooms: joined ? [joinedRoomView(kind === "older host")] : [] });
     await act(async () => store.dispatch!({ type: "select", id: joined ? "joined:r-joined" : group.id }));
-    await click(await found(() => $("main [data-show-pane-button]")));
+    await openGroupPane();
     await click(await found(() => $("[data-pane-activity] [role=tab]")));
     const tabs = [...document.querySelectorAll('[data-tab="activity"] [role=radio]')];
     expect(tabs.map(tab => tab.textContent)).toEqual(["Plan", "History"]);
@@ -667,8 +676,12 @@ describe("People tab ⋯ menus: Share with everyone and actions", () => {
     const openMenu = () => found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])'));
     const labels = (menu: HTMLElement) => menuEntries(menu).map((el) => el.textContent?.trim());
     await click(more);
-    expect(labels(await openMenu())).toEqual(["Message", "Can make bots work", "Remove"]);
-    await click(more);
+    const person = await openMenu();
+    expect(labels(person)).toEqual(["Message", "Can make bots work", "Manage guest link", "Remove"]);
+    const links = person.querySelector('[data-menu-action="guest-link"]');
+    expect(links?.getAttribute("aria-checked")).toBe("false");
+    await click(links);
+    expect(calls.filter((c) => c.path.endsWith("/guest-link"))).toEqual([{ method: "POST", path: "/api/rooms/r-shared/people/p-mina/guest-link", body: { on: true } }]);
 
     await rightClick(row("bot", "Atlas"));
     expect(labels(await openMenu())).toEqual(["Message", "Remove"]);
@@ -710,8 +723,8 @@ describe("People tab ⋯ menus: Share with everyone and actions", () => {
 
     await click(more);
     const tapMenu = await found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])'));
-    expect(menuEntries(tapMenu).map((el) => el.textContent?.trim())).toEqual(["Message", "Can make bots work", "Remove"]);
-    await click(menuEntries(tapMenu)[2]);
+    expect(menuEntries(tapMenu).map((el) => el.textContent?.trim())).toEqual(["Message", "Can make bots work", "Manage guest link", "Remove"]);
+    await click(tapMenu.querySelector('[data-menu-action="remove"]'));
     const removeDialog = await found(() => document.querySelector<HTMLElement>('[role="dialog"]'));
     expect(removeDialog.textContent).toContain("Remove Mina?");
     await click([...removeDialog.querySelectorAll("button")].find((b) => b.textContent === "Cancel"));
@@ -726,7 +739,7 @@ describe("People tab ⋯ menus: Share with everyone and actions", () => {
     vi.useRealTimers();
 
     const holdMenu = await found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])'));
-    expect(menuEntries(holdMenu).map((el) => el.textContent?.trim())).toEqual(["Message", "Can make bots work", "Remove"]);
+    expect(menuEntries(holdMenu).map((el) => el.textContent?.trim())).toEqual(["Message", "Can make bots work", "Manage guest link", "Remove"]);
     await click(menuEntries(holdMenu)[0]);
     const box = $("textarea[data-orbit-composer]") as HTMLTextAreaElement;
     expect(box.value).toBe("@Mina ");
@@ -764,7 +777,7 @@ describe("People tab ⋯ menus: Share with everyone and actions", () => {
     await click(minaRow.querySelector<HTMLButtonElement>("[data-member-more]")!);
     const menu = await found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])'));
     const items = menuEntries(menu);
-    expect(items.map((el) => el.textContent?.trim())).toEqual(["메시지 보내기", "봇에게 일 시키기", "내보내기"]);
+    expect(items.map((el) => el.textContent?.trim())).toEqual(["메시지 보내기", "봇에게 일 시키기", "손님 링크 관리", "내보내기"]);
   });
 
   /** Opens the ⋯ menu of a person and gives its rows. */
@@ -781,16 +794,16 @@ describe("People tab ⋯ menus: Share with everyone and actions", () => {
     await boot({ groups: [sharedGroup({ room })] });
     await act(async () => store.dispatch!({ type: "select", id: "g-shared" }));
     const list = await openPeopleTab();
-    expect(words(await personMenu(list, "Ivy"))).toEqual(["Message", "Remove"]);
+    expect(words(await personMenu(list, "Ivy"))).toEqual(["Message", "Manage guest link", "Remove"]);
     const items = await personMenu(list, "Mina");
-    expect(words(items)).toEqual(["Message", "Can make bots work", "Remove"]);
+    expect(words(items)).toEqual(["Message", "Can make bots work", "Manage guest link", "Remove"]);
     expect([items[1]!.getAttribute("role"), items[1]!.getAttribute("aria-checked")]).toEqual(["menuitemcheckbox", "true"]);
     await click(items[1]);
     expect(calls.filter((c) => c.path.endsWith("/works"))).toEqual([{ method: "POST", path: "/api/rooms/r-shared/people/p-mina/works", body: { on: false } }]);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
 
     await act(async () => store.dispatch!({ type: "groupPatched", group: { id: "g-shared", room: { ...room, people: people.map((person) => ({ ...person, works: false })) } as Group["room"] } }));
-    expect(words(await personMenu(list, "Mina"))).toEqual(["Message", "Remove"]);
+    expect(words(await personMenu(list, "Mina"))).toEqual(["Message", "Manage guest link", "Remove"]);
   });
 
   it("takes it away for a member's own bots too, the host included, and never by what the host allows", async () => {
@@ -839,6 +852,52 @@ describe("People tab: shared, working and online at a glance", () => {
   };
   const share = (ids: string[], more = {}) => ({ ...sharedGroup().room!, shared: ids, ...more }) as Group["room"];
 
+  it.each([["en", "2 bots shared", "Can't reach Mina's PC"], ["ko", "봇 2개 공유됨", "Mina 님 PC 연결 안 됨"]] as const)("summarizes a whole card once in %s, even when both notes apply", async (locale, count, away) => {
+    const teamBots = ["Atlas", "Milo"].map((name) => ({ id: name, name, owner: "p-mina", color: "teal" }));
+    await boot({ groups: [sharedGroup({ room: share(["Atlas", "Milo"], { teamBots, online: [] }) })], locale });
+    const list = await open("g-shared");
+    const card = botRow(list, "Milo").closest("[data-member-card]")!;
+    const header = card.querySelector('[data-member="person"]')!;
+    expect(header.textContent).toContain(count);
+    expect(header.textContent).toContain(away);
+    expect(list.textContent!.split(away)).toHaveLength(2);
+    expect(card.querySelectorAll("[data-bot-shared]")).toHaveLength(1);
+    expect(card.querySelector("[data-room-bot] [data-bot-shared]")).toBeNull();
+    await act(async () => store.dispatch!({ type: "groupPatched", group: { id: "g-shared", room: share(["Atlas"], { teamBots }) } }));
+    expect(header.textContent).not.toContain(count);
+    expect(list.textContent).not.toContain(away);
+    expect(tag(list, "Atlas")).toBeTruthy();
+    expect(tag(list, "Milo")).toBeNull();
+  });
+
+  it("marks only an unreachable host seat when the host's other bots are here", async () => {
+    const teamBots = [{ id: "other", name: "Other", owner: "seat", color: "teal" }];
+    await boot({ groups: [sharedGroup({ room: share(["juno"], { teamBots, hostSeats: ["seat"], online: [] }) })] });
+    const list = await open("g-shared");
+    const away = "Can't reach Edward's PC";
+    expect(botRow(list, "Other").textContent).toContain(away);
+    expect(botRow(list, "Scout").textContent).not.toContain(away);
+    expect(list.querySelector('[data-member="person"]')!.textContent).not.toContain(away);
+    expect(tag(list, "Juno")).toEqual(shared);
+  });
+
+  it("keeps each person's bots together when the other card folds and reopens", async () => {
+    await boot({ groups: [sharedGroup({ room: share(["scout", "juno"], { working: [{ id: "scout", since: 1 }] }) })] });
+    const list = await open("g-shared");
+    const toggle = list.querySelector("[data-member-toggle]")!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    await click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(botRow(list, "Scout").closest("[hidden]")?.id).toBe(toggle.getAttribute("aria-controls"));
+    const header = toggle.closest("[data-member]")!;
+    expect(header.querySelector("[data-worker-state]")?.textContent).toBe("Working");
+    expect(header.querySelector("[data-bot-shared]")?.textContent).toBe("2 bots shared");
+    expect(botRow(list, "Atlas")).toBeTruthy();
+    await click(toggle);
+    expect(botRow(list, "Scout").closest("[hidden]")).toBeNull();
+    expect(list.querySelector("[data-bot-shared]")!.textContent).toBe("2 bots shared");
+  });
+
   it.each([["desktop", {}], ["phone", { phone: true }], ["touch screen", { touch: true }]] as const)("tags every shared bot the same on a %s, mine or a teammate's, and shows nothing on a private one", async (_, device) => {
     await boot({ groups: [sharedGroup()], ...device });
     const list = await open("g-shared");
@@ -872,24 +931,28 @@ describe("People tab: shared, working and online at a glance", () => {
     expect([...menu.querySelectorAll("button")].map((item) => item.textContent?.trim())).toEqual(["Message", "Share with everyone", "Remove"]);
   });
 
-  it.each([false, true])("rings the face of a working bot without a word, less motion = %s, and says nothing on an idle one", async (reducedMotion) => {
-    await boot({ groups: [sharedGroup({ room: share(["tb-atlas"], { working: [{ id: "tb-atlas", since: 1 }] }) })], reducedMotion });
+  it.each([false, true])("shows the working ring and start time, less motion = %s, and says nothing on an idle bot", async (reducedMotion) => {
+    const since = new Date(2026, 11, 27, 20, 41).getTime();
+    await boot({ groups: [sharedGroup({ room: share(["tb-atlas"], { working: [{ id: "tb-atlas", since }] }) })], reducedMotion });
     const list = await open("g-shared");
-    expect(["Scout", "Atlas"].map((name) => signs(botRow(list, name)))).toEqual([quiet, { ...working, words: ["Shared"] }]);
+    expect(["Scout", "Atlas"].map((name) => signs(botRow(list, name)))).toEqual([quiet, { ...working, words: ["Working", "Shared"] }]);
+    expect(botRow(list, "Atlas").querySelector("time")?.textContent).toBe("since 20:41");
     const name = botRow(list, "Atlas").querySelector(".truncate.font-medium");
     await act(async () => store.dispatch!({ type: "groupPatched", group: { id: "g-shared", room: share(["tb-atlas"], { working: [] }) } }));
     expect(signs(botRow(list, "Atlas"))).toEqual({ ...quiet, words: ["Shared"] });
     expect(botRow(list, "Atlas").querySelector(".truncate.font-medium") === name).toBe(true);
   });
 
-  it("keeps the words that ask for something, left of the tag", async () => {
+  it("keeps requests and queue states on bots while shared and away notes move to the right person", async () => {
     const room = share(["scout", "juno", "tb-atlas"], { online: [], working: [{ id: "tb-atlas", since: 1 }] });
     const asks = { id: "ask", role: "bot", kind: "options", at: 1, from: { botId: "scout", name: "Scout", color: "blue" }, card: { requestId: "req", tool: "Read", title: "Approval", subtitle: "Review", options: ["Allow", "Deny"] } };
     await boot({ groups: [sharedGroup({ room, messages: [asks], waitingBotIds: ["juno"] } as Partial<Group>)] });
     const list = await open("g-shared");
     expect(["Scout", "Juno", "Atlas"].map((name) => signs(botRow(list, name)))).toEqual([
-      { ...quiet, words: ["Needs someone", "Shared"] }, { ...quiet, words: ["Queued", "Shared"] }, { ...quiet, words: ["Can't reach Mina's PC", "Shared"] },
+      { ...quiet, words: ["Needs someone"] }, { ...quiet, words: ["Queued"] }, { ...quiet, words: ["Shared"] },
     ]);
+    expect(people(list).Edward?.words).toEqual(["2 bots shared"]);
+    expect(people(list).Mina?.words).toEqual(["Can't reach Mina's PC"]);
   });
 
   it("marks who is online with a dot on the face, and nobody who is away", async () => {
@@ -920,7 +983,7 @@ describe("People tab: each person's Settings photo", () => {
   const V = "AbCdEfGhIjKlMnOp";
   const W = "QrStUvWxYz012345";
   const photoOf = (list: Element, name: string) =>
-    [...list.querySelectorAll<HTMLElement>("li")].find((row) => row.querySelector(".truncate.font-medium, .truncate")?.textContent === name)?.querySelector("img")?.getAttribute("src") ?? null;
+    [...list.querySelectorAll<HTMLElement>('[data-member="person"]')].find((row) => row.querySelector(".truncate.font-medium, .truncate")?.textContent === name)?.querySelector("img")?.getAttribute("src") ?? null;
   const setAvatar = (avatarUrl?: string) => act(async () => {
     store.dispatch!({ type: "configStatus", config: { features: {}, profile: { name: "Edward", ...(avatarUrl ? { avatarUrl } : {}) } } as never });
   });

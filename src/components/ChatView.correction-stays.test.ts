@@ -42,6 +42,7 @@ afterEach(async () => {
   await close?.();
   document.body.innerHTML = "";
   localStorage.clear();
+  sessionStorage.clear();
   vi.resetModules();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -81,6 +82,7 @@ async function open(first: Bot, phone = false) {
   };
   await show(first);
   await act(async () => {
+    FakeEventSource.last?.onopen?.();
     FakeEventSource.last?.onmessage?.({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "e:1" }), lastEventId: "e:1" });
   });
   const source = FakeEventSource.last;
@@ -252,15 +254,16 @@ describe("a correction in progress", () => {
     expect(ui.words()).toEqual(left);
   });
 
-  it("goes out beside another line's that is still on its way, once per line", async () => {
+  it("goes out after the previous correction is answered, once per line", async () => {
     const ui = await open(nova);
     await ui.correct("q1", "first, better");
     await ui.correct("q2", "second, better");
     await press(ui.button("q1", "Send"));
     await press(ui.button("q1", "Send"));
     await press(ui.button("q2", "Send"));
-    expect(ui.edits).toEqual(["q1: first, better", "q2: second, better"]);
+    expect(ui.edits).toEqual(["q1: first, better"]);
     await ui.settle(409);
+    expect(ui.edits).toEqual(["q1: first, better", "q2: second, better"]);
     expect(ui.words()).toEqual(["first, better", "second, better"]);
     await ui.settle();
     expect(ui.words()).toEqual(["first, better"]);
@@ -285,9 +288,21 @@ describe("a correction in progress", () => {
     const ui = await open(nova);
     await ui.correct("q2", "a better question");
     await press(ui.button("q2", "Send"));
-    await ui.relink();
+    await act(async () => FakeEventSource.last!.onerror!());
     await ui.settle();
     expect(ui.words()).toEqual([]);
+  });
+
+  it("keeps an interrupted correction until the new link shows it was taken", async () => {
+    const ui = await open(nova);
+    await ui.correct("q2", "a better question");
+    await press(ui.button("q2", "Send"));
+    await ui.relink();
+    await ui.settle();
+    expect(ui.words()).toEqual(["a better question"]);
+    await ui.show(taken);
+    expect(ui.words()).toEqual([]);
+    expect(ui.edits).toEqual(["q2: a better question"]);
   });
 
   it("of a waiting line leaves the newer words of another window when its own answer is late", async () => {
@@ -309,8 +324,9 @@ describe("a correction in progress", () => {
     await press(ui.button("q2", "Cancel"));
     await ui.correct("q2", "better still");
     await press(ui.button("q2", "Send"));
-    expect(ui.edits).toEqual(["q2: a better question", "q2: better still"]);
+    expect(ui.edits).toEqual(["q2: a better question"]);
     await ui.settle();
+    expect(ui.edits).toEqual(["q2: a better question", "q2: better still"]);
     await ui.show(taken);
     await ui.settle(409);
     expect((await reload(taken)).words()).toEqual(["better still"]);

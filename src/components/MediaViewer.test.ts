@@ -122,8 +122,8 @@ describe("media reader regressions", () => {
     expect(preloaded).toEqual([src]);
   });
 
-  it("does no media parsing for 30 patches of 300 messages while closed, then parses on open", async () => {
-    let messages = Array.from({ length: 300 }, (_, i) => ({ id: `m${i}`, role: i % 2 ? "bot" : "user", kind: "text", text: "A reply." }));
+  it("does no media parsing for 30 patches of 300 messages while closed, then parses only the replies with a picture on open", async () => {
+    let messages = Array.from({ length: 300 }, (_, i) => ({ id: `m${i}`, role: i % 2 ? "bot" : "user", kind: "text", text: i % 100 === 99 ? `![Shot](/api/attachments/${i}.png)` : "A reply." }));
     const child = createElement(ReadableImage, image);
     const element = () => createElement(MediaViewerProvider, { threadId: "chat", messages, children: child });
     const { root, host } = await render(element());
@@ -134,7 +134,7 @@ describe("media reader regressions", () => {
     }
     expect(vi.mocked(fromMarkdown).mock.calls.length).toBe(0);
     await act(async () => host.querySelector("button")!.click());
-    expect(fromMarkdown).toHaveBeenCalledTimes(150);
+    expect(fromMarkdown).toHaveBeenCalledTimes(2);
     expect(document.querySelector("[data-media-viewer]")).not.toBeNull();
   });
 

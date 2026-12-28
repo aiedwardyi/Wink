@@ -8,7 +8,7 @@ import * as context from "./context-compaction.ts";
 import { joinRunningTurn } from "./continuation-turn.ts";
 import { _resetPending, drainDelegations, finishDelegatedTurn, queueDelegation, type DelegatedTurn } from "./delegations.ts";
 import { guestTurnInput } from "./drivers/turn-access.ts";
-import { fitRoom } from "./fit-room.ts";
+import { fitRoom, replayItemTokens } from "./fit-room.ts";
 import * as mail from "./mail.ts";
 import { callLinesSinceLastUserTurn } from "./live-call.ts";
 import { orderPrompt } from "./main-order.ts";
@@ -23,6 +23,7 @@ import { doneForTurn, stoppedRepliesSinceLastUserTurn } from "./stopped-reply.ts
 import { Store } from "./store.ts";
 import { asksNudge } from "./task-asks.ts";
 import { untaken } from "./task-recovery-flush.ts";
+import { mayUseTool } from "./tool-access.ts";
 import * as turns from "./turn-context.ts";
 import { currentTurnTrace, tracePart } from "./turn-timing.ts";
 import { removeTestData } from "./testing/test-home.ts";
@@ -43,13 +44,14 @@ const messaging = section("      const canMessage =", "\n      // @mentions");
 const preparation = section("  const hasPriorUserTurn =", "\n  const persona = [");
 const marker = "const started = await dispatchAdapterTurn(threadId, async () => {";
 const dispatch = section(marker, "\n      });\n      bindInterruptedTurn").slice(marker.length);
-const delivery = section("      // a deferred recycle's live session", "\n      store.markReactionsDelivered");
+const delivery = section("      // a deferred recycle's live session", "\n      if (shortened");
 const javascript = ts.transpileModule(`async function run(scope) { with (scope) {
   const ownsSend = () => currentTurnEpoch(bot.id) === epoch && !isSendCancelled(opts?.sendId);
   ${messaging}
   ${preparation}
   ${section("    const checkPreparation =", "\n    try {")}
   const started = await (async () => { ${dispatch} })();
+  const botId = bot.id;
   ${delivery}
   paneDeliveries.complete(threadId, started.turnId, true);
   return { started, recycled, resume };
@@ -70,7 +72,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it.each([false, true])("delivers a full reply once after session recycle (arrives mid-turn: %s)", async (midTurn) => {
+it.each([[false, false], [true, false], [false, true]])("delivers a full reply once after session recycle (arrives mid-turn: %s, private helper: %s)", async (midTurn, helper) => {
   const instanceId = "claude";
   const model = "fake-model";
   const store = new Store(() => ({ instanceId, model }));
@@ -95,7 +97,7 @@ it.each([false, true])("delivers a full reply once after session recycle (arrive
   const sendTurn = vi.fn(async (_input: { text: string; transcript: Array<{ text: string }>; resumeCursor?: unknown }) => ({ turnId: `turn-${++turnNumber}` }));
   const instance = { driverKind: "fake", adapter: { capabilities: { sessionModelSwitch: "in-session" }, sendTurn, access: () => ({}) } };
 
-  const send = async (text: string) => {
+  const send = async (text: string, privateHelper = false) => {
     const userMessage = store.appendMessage(threadId, { role: "user", kind: "text", text });
     const activeMessages = store.activePath(threadId);
     const skipTranscript = new Set([userMessage.id]);
@@ -107,12 +109,12 @@ it.each([false, true])("delivers a full reply once after session recycle (arrive
     const capture = vi.fn();
     const result = await runDispatch({
       ...context, ...turns, ...mail, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, untaken, priorTaskPacket: null, routineTurn: false, doneForTurn, stoppedRepliesSinceLastUserTurn, closedAskNotes, orderPrompt, ownerHandoff: false, handoffFallback: false, turnStartedByUser: () => false, composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys, asksNudge, stampShownAsks: () => {}, freshSessionMemory: () => "", foldPeerQueuedSends: (store: Parameters<typeof foldQueuedSends>[0], botId: string, threadId: string, since: number) => foldQueuedSends(store, botId, threadId, since), tracePart, trace: currentTurnTrace(),
-      inlineNotes, holdNotes: undefined, finalPaneDelivery, fitRoom, ownTools: false, paneDeliveries: new PaneDeliveries(store),
+      inlineNotes, holdNotes: undefined, finalPaneDelivery, fitRoom, replayItemTokens, askPrs: { closing: () => {} }, ownTools: false, paneDeliveries: new PaneDeliveries(store),
       store, chat: wholeChat(store, threadId), bot: sender, threadId, task, instanceId, model, instance,
-      requestedModel: model, astra: false,
+      requestedModel: model, astra: false, mayUseTool, role: privateHelper ? "member" : "owner", taskOnly: privateHelper, privateHelper, guestRoster: undefined,
       text, userMessage, activeMessages, skipTranscript, refused: [], transcript: prepared.transcript, prepared,
       finishedNotice: "", compactedThisTurn: false, latestCompactionId: null, sessionPrompt: undefined, nativeAt: null, ownChat: false, chatLost: false, shortened: undefined, memoryShareOf: () => undefined,
-      currentTurnEpoch: () => 1, epoch: 1, lane: false, beside: false, turnKey: sender.id, claimMark: queueMark(), isSendCancelled: () => false,
+      currentTurnEpoch: () => 1, epoch: 1, lane: false, beside: false, waitClaim: undefined, turnKey: sender.id, claimMark: queueMark(), isSendCancelled: () => false,
       clearUnattended: () => {}, resumePaneWakes: () => {}, ownerChats: () => [], myRoomBotTurns: { workerAsk: () => undefined },
       crossChatPause: { orderOf: () => undefined, pauseFor: () => null, noteFor: () => null, noteTurnDispatched: () => {} },
       rewound: false, recovering: false, unsettled: "", recoveryLatestUserText: text,
@@ -129,7 +131,7 @@ it.each([false, true])("delivers a full reply once after session recycle (arrive
       skillInstructions: "", packagePlaybooks: "", harnessPlaybookPrompt: () => "", pcGit: { hint: () => false }, joinedLessons: () => "", tagged: [],
       graceInputs: {}, summaryGrace: {}, summarySkipped: false, codexHistory: false, logSummaryWait: () => {},
       seed: {}, systemSeed: undefined, systemSeeds: { set: () => ({}) },
-      pendingInterruptThreads: { started: () => {} }, effort: undefined, leanStartup: false, webhook: false, reportTurn: false, session: undefined, isUnattended: () => false, turnCwdByThread: new Map(),
+      pendingInterruptThreads: { started: () => {} }, effort: undefined, leanStartup: false, appMaker: false, webhook: false, reportTurn: false, session: undefined, isUnattended: () => false, turnCwdByThread: new Map(),
       joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, voiceRequests: new VoiceRequests(() => {}), voiceTurn, readOnly: false, keyModelMoves: new Map(),
     });
     store.markTaskDispatched(sender.id, threadId, instanceId, model);
@@ -160,6 +162,11 @@ it.each([false, true])("delivers a full reply once after session recycle (arrive
     expect(mail.unreadMail(store, threadId).map((row) => row.id)).toEqual([rows[0].id]);
     store.setActivity(sender.id, "idle");
   }
+  if (helper) {
+    await send("Answer the teammate's question", true);
+    expect(sendTurn.mock.calls.at(-1)![0].text).not.toContain("BEGIN-REPLY");
+    expect(mail.unreadMail(store, threadId)).toHaveLength(1);
+  }
   for (let i = 0; i < turns.PRE_COMPACT_TOOL_ROUND_LIMIT; i++) {
     store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `Read: result-${i}`, ok: true } });
   }
@@ -179,5 +186,5 @@ it.each([false, true])("delivers a full reply once after session recycle (arrive
   expect(following.text).not.toContain(reply);
   expect(following.text).not.toContain("BEGIN-REPLY");
   expect(mail.mailForTurn(store, threadId)).toEqual([]);
-  expect(sendTurn).toHaveBeenCalledTimes(midTurn ? 3 : 2);
+  expect(sendTurn).toHaveBeenCalledTimes(midTurn || helper ? 3 : 2);
 });

@@ -36,6 +36,20 @@ const click = (target: Element) => target.dispatchEvent(new MouseEvent("click", 
 const button = (host: Element, name: string) => [...host.querySelectorAll("button")].find((candidate) => candidate.textContent === name)!;
 
 describe("PhonePairing", () => {
+  it.each([0, -3_600_000])("keeps the code through a clock change, with a server offset of %i ms", async (offset) => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    serve({
+      "GET /api/phone/devices": () => ({ phones: [] }),
+      "POST /api/phone/pairing": () => ({ id: "pair-1", url: `https://${HOST}/pair#k=x`, code: "123456", expiresAt: Date.now() + offset + 120_000, remainingMs: 120_000 }),
+    });
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    const { host, root } = await renderView();
+    vi.setSystemTime(Date.now() + 365 * 86_400_000);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(host.querySelector("[data-pairing-code]")?.textContent).toBe("123456");
+    await act(async () => root.unmount());
+  });
+
   it("opens on a QR and a 6 digit code, and cancels it", async () => {
     const url = `https://${HOST}/pair#k=wkp_${"x".repeat(43)}`;
     const cancel = vi.fn((_init?: RequestInit) => ({ ok: true }));

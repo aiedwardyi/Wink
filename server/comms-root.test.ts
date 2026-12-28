@@ -207,6 +207,19 @@ it("mints one root per scheduled fire, reused by its retry", () => {
   expect(rootForStart(from.threadId, { kind: "human", messageKey: "run-1" })).not.toBe(fire);
 });
 
+it.each([{ kind: "scheduled", fireKey: "pane:note" }, { kind: "human", messageKey: "earlier" }] as const)("does not attribute a refused Agentic step to its inherited %o", previous => {
+  const threadId = from.threadId;
+  rootForStart(threadId, previous);
+  const rootId = rootForStart(threadId, { kind: "inherit-thread" });
+  turnRegistry.prepare({ botId: from.id, threadId, owner: "user", depth: 0, rootId, keepGoingWake: true });
+  turnRegistry.started("step", threadId);
+  expect(startOf(threadId, "step")).toEqual(previous);
+  expect(startOf(threadId, "step", true)).toBeUndefined();
+  turnRegistry.attend(from.id, threadId);
+  adoptHumanRoot(threadId, "joined");
+  expect(startOf(threadId, "step", true)).toEqual({ kind: "human", messageKey: "joined" });
+});
+
 it("names the line or fire behind a turn, its steers and its follow-ups, until a restart", () => {
   const typed = start();
   expect(startOf(from.threadId, "caller")).toEqual({ kind: "human", messageKey: "first" });

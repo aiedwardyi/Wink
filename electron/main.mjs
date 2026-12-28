@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Notification, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session, shell, systemPreferences, utilityProcess } from "electron";
+import { app, BrowserWindow, Notification, clipboard, desktopCapturer, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session, shell, systemPreferences, utilityProcess } from "electron";
 import { pointDevicePreferences, watchPointDevice } from "./point-device.mjs";
 import { installPointAsk } from "./point-ask.mjs";
 import { createPointCard } from "./point-card.mjs";
@@ -9,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { localMediaFile, registerMediaImageIpc } from "./media-file.mjs";
+import { localMediaFile, registerMediaImageIpc, registerRoomThumbs } from "./media-file.mjs";
 import { startCua, stopCua, registerCuaIpc, setCuaStateListener } from "./cua.mjs";
 import { assemblyAICredential, mintAssemblyAIStreamingToken } from "./assemblyai.mjs";
 import { finishSpeech, startSpeech, stopSpeech } from "./speech.mjs";
@@ -60,7 +60,7 @@ import {
 import { pollServerIdentity, startOnPorts } from "./server-boot-probe.mjs";
 import { createServerRevival } from "./server-revival.mjs";
 import { brandForRenderer, brandTaskbar, brandWindowOptions, holdBrandTitle, readBrandOverride } from "./brand-override.mjs";
-import { crashReportsEnv, createErrorReports, errorReportDsn } from "./error-reports.mjs";
+import { crashReportsEnv, createErrorReports, errorReportDsn, writeReportFile } from "./error-reports.mjs";
 import { installErrorReportCapture, registerErrorReportIpc, shippedChunks } from "./error-report-capture.mjs";
 import { installCrashStats, statsLaunchSource, statsUrl } from "./usage-stats.mjs";
 import { spoolTeamSnag } from "./team-snags.mjs";
@@ -389,7 +389,11 @@ const terminalHost = createTerminalHost({
   workerLaunch: (input) => resolveWorkerLaunch({ url: `http://127.0.0.1:${app.isPackaged ? SERVER_PORT : Number(process.env.OMB_PORT || process.env.OGB_PORT || SERVER_PORT)}`, token: serverToken }, terminalBridgeAccess, input),
   paneRuns,
   sessionBridge: () => terminalBridgeAccess?.url,
-  remote: createRemoteHosts({ hosts: async () => JSON.parse(await fs.promises.readFile(path.join(app.getPath("home"), ".orbit", "remote-hosts.json"), "utf8").catch(() => "{}")) }),
+  remote: createRemoteHosts({
+    hosts: async () => JSON.parse(await fs.promises.readFile(path.join(app.getPath("home"), ".orbit", "remote-hosts.json"), "utf8").catch(() => "{}")),
+    own: async (name, ms) => (await deviceData(`/api/devices?hosts=1&name=${encodeURIComponent(name)}`, undefined, ms))?.hosts,
+    owner: async () => JSON.parse(await fs.promises.readFile(path.join(process.env.OMB_DATA_DIR || path.join(app.getPath("home"), ".orbit"), "signed-in.json"), "utf8").catch(() => "{}")).owner,
+  }),
   scratchRoot,
   processes: paneProcesses,
   paneCleanup: createPaneCleanupWorker({ home: app.getPath("home"), tempRoot: scratchRoot, worktreeRoot: process.env.ORBIT_WORKTREE_ROOT || path.join(app.getPath("home"), "orbit-wt"), dataDir: process.env.OMB_DATA_DIR || path.join(app.getPath("home"), ".orbit"), warn: slog }),
@@ -989,6 +993,10 @@ let serverKeptStopping = false;
 let quitting = false;
 
 async function startServerOn(port) {
+  let desktop = "";
+  try { desktop = app.getPath("desktop"); } catch {}
+  let downloads;
+  try { downloads = app.getPath("downloads"); } catch {}
   const entry = path.join(process.resourcesPath, "server", "packaged-boot.js");
   const childEnv = managedComposioChildEnvironment(composioBrokerUrl(), childEnvCredentials, {
     ...process.env,
@@ -998,7 +1006,8 @@ async function startServerOn(port) {
     OMB_PORT: String(port),
     OMB_USER_DATA: app.getPath("userData"),
     OMB_APP_VERSION: app.getVersion(),
-    OMB_DOWNLOADS_DIR: app.getPath("downloads"),
+    OMB_DOWNLOADS_DIR: downloads,
+    OMB_DESKTOP_DIR: desktop,
     OMB_PACKAGED: "1",
     ...(BRAND?.leadBot && { OMB_BRAND_LEAD_BOT: JSON.stringify(BRAND.leadBot) }),
     ...(startupWindowMs && { OMB_STARTUP_WINDOW_MS: String(startupWindowMs) }),
@@ -1030,9 +1039,10 @@ async function startServerOn(port) {
     stdio: ["ignore", "pipe", "pipe"],
   });
   keepAwake.setPhoneServer(proc);
+  registerRoomThumbs(proc, nativeImage);
   const tokenReady = waitForAppToken(proc, SERVER_BOOT_TIMEOUT_MS);
-  proc.stdout?.on("data", (d) => slog(`[out] ${String(d).trimEnd()}`));
-  proc.stderr?.on("data", (d) => slog(`[err] ${String(d).trimEnd()}`));
+  proc.stdout?.setEncoding("utf8").on("data", (d) => slog(`[out] ${String(d).trimEnd()}`));
+  proc.stderr?.setEncoding("utf8").on("data", (d) => slog(`[err] ${String(d).trimEnd()}`));
   proc.once("spawn", () => slog(`spawned pid=${proc.pid}`));
   let exited = false;
   let killed = false;
@@ -1269,9 +1279,9 @@ async function localTailnet(fresh = false) {
 }
 
 // Only loopback gets the app token. A PC window reads its own picker with its session cookie.
-async function deviceData(path, origin) {
+async function deviceData(path, origin, ms = 2000) {
   try {
-    const options = { redirect: "error", signal: AbortSignal.timeout(2000) };
+    const options = { redirect: "error", signal: AbortSignal.timeout(ms) };
     const port = app.isPackaged ? SERVER_PORT : Number(process.env.OMB_PORT || process.env.OGB_PORT || SERVER_PORT);
     const response = origin
       ? await session.fromPartition(DEVICE_WINDOW_PARTITION).fetch(origin + path, options)
@@ -1323,10 +1333,15 @@ async function openDeviceWindow(rawHost, rawName, relayHost, pickerOrigin) {
   const url = relayPc ? new URL(`https://${relayPc}/`) : deviceWindowUrl(rawHost, tailnet);
   // A jump inside a PC window carries only the address. Its picker may already know a PC missing here.
   const hosts = [url.hostname, normalizedHost(rawHost), relayDeviceUrl(relayHost, base) && relayHost].filter(Boolean);
-  let picked = deviceWindowName(rawName);
+  const label = relayPc.split(".")[0];
+  const pcName = (value) => {
+    const name = deviceWindowName(value);
+    return relayPc && (name === "Wink" || name === label || name.startsWith(`${label}.`)) ? "" : name;
+  };
+  let picked = pcName(rawName);
   if (!picked || hosts.some((host) => host === picked || host.split(".")[0] === picked)) {
-    picked = await listedDeviceName(null, ...hosts);
-    if (!picked && pickerOrigin) picked = await listedDeviceName(pickerOrigin, ...hosts);
+    picked = pcName(await listedDeviceName(null, ...hosts));
+    if (!picked && pickerOrigin) picked = pcName(await listedDeviceName(pickerOrigin, ...hosts));
   }
   // A window with no session for that host signs in with Google through the browser once; a PC whose Wink can't hand that over opens in the browser.
   const signedOut = Boolean(relayPc) && !deviceWindows.has(url.origin)
@@ -1354,8 +1369,8 @@ async function openDeviceWindow(rawHost, rawName, relayHost, pickerOrigin) {
   }
   slog(`device window ${url.hostname}: ${handOff === null ? "unreachable" : "window"}`);
   openOrFocus(deviceWindows, url.origin, () => {
-    let name = picked || url.hostname.split(".")[0];
-    let title = deviceWindowTitle(name, url.hostname);
+    let name = picked || (relayPc ? "Wink" : url.hostname.split(".")[0]);
+    let title = relayPc && name === "Wink" ? name : deviceWindowTitle(name, url.hostname);
     const look = nativeLook();
     const win = new BrowserWindow({
       ...desktopViewerWindowOptions(),
@@ -1392,7 +1407,8 @@ async function openDeviceWindow(rawHost, rawName, relayHost, pickerOrigin) {
       look,
     });
     if (!relayPc) deviceLinkPages.set(win, linkPage());
-    const rename = (next) => {
+    const rename = (value) => {
+      const next = pcName(value);
       if (!next || next === name || win.isDestroyed()) return;
       const page = win.webContents.getURL();
       const linking = page.startsWith(deviceLinkPages.get(win));
@@ -1708,7 +1724,7 @@ function createWindow() {
   mainWindow = win;
   retargetUpdater(win);
   if (process.platform === "win32" && !verifyProbe) {
-    installPointAsk(win, ipcMain, globalShortcut, event => trustedTerminalSender(event, win.webContents, rendererOrigin()), createPointCard);
+    installPointAsk(win, ipcMain, screen, event => trustedTerminalSender(event, win.webContents, rendererOrigin()), createPointCard);
   }
   holdBrandTitle(win, BRAND);
   brandTaskbar(win, BRAND, { appId: windowsAppUserModelId({ packaged: app.isPackaged }), packaged: app.isPackaged });
@@ -1829,6 +1845,7 @@ function connectingPageHref(backgroundColor, key = "packaged.connecting", skin) 
     backgroundColor: backgroundColor ?? look.color,
     color: look.symbolColor,
     message: nativeText(key),
+    mark: key === "packaged.connecting",
     captionInset: process.platform === "win32" ? WINDOWS_CAPTION_HEIGHT : 0,
   });
 }
@@ -2037,18 +2054,14 @@ ipcMain.handle("desktop:export-diagnostics", async (event) => {
     filters: [{ name: "Text", extensions: ["txt"] }],
   });
   if (result.canceled || !result.filePath) return null;
-  if (process.platform === "win32") {
-    fs.writeFileSync(result.filePath, report, { mode: 0o600 });
-  } else {
-    const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW;
-    const handle = fs.openSync(result.filePath, flags, 0o600);
+  if (process.platform !== "win32") {
     try {
-      fs.fchmodSync(handle, 0o600);
-      fs.writeFileSync(handle, report, "utf8");
-    } finally {
-      fs.closeSync(handle);
+      fs.closeSync(fs.openSync(result.filePath, fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW));
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
     }
   }
+  writeReportFile(result.filePath, report);
   return result.filePath;
 });
 

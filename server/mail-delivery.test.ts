@@ -3,9 +3,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { paneNoteText } from "./context-compaction.ts";
 import * as mail from "./mail.ts";
 import { NoteSteerer, steerUntilTaken } from "./note-steer.ts";
-import { PaneDeliveries } from "./pane-delivery.ts";
+import { PaneDeliveries, promptDelivered } from "./pane-delivery.ts";
 import { fitRoom } from "./fit-room.ts";
 import { PANE_WAKE_DEBOUNCE_MS, PaneWakeScheduler } from "./pane-wake.ts";
+import { modelPickPatch, switchHeld } from "./pending-model.ts";
 import { Store, type Message } from "./store.ts";
 import { evalSlice, sliceBetween } from "./testing/source-slice.ts";
 import { VoiceRequests } from "./voice-outcome.ts";
@@ -51,9 +52,9 @@ it.each(["reply", "question", "room"].flatMap(kind => ["next message", "account 
     const mailParts = mail.mailForTurn(store, threadId, paneNoteIds);
     const scope = {
       ...mail, store, bot, threadId, roomThreadId: threadId, mailParts, roomMail: mailParts, paneNoteIds, deliveryIds: paneNoteIds,
-      paneDeliveries, lane: false, voiceRequests: new VoiceRequests(() => {}), voiceTurn, captureWorkerTurn: vi.fn(), pauseTarget: undefined, session: undefined, live: { adapter: { capabilities: {}, sendTurn: async () => ({ turnId }) } },
-      wordlessReply: { dispatched: vi.fn() }, typed: false, ownWords: false, restNote: undefined, guests: { here: "", quote: "" }, guestTurnInput: () => ({}), fitRoom, catalogWindow: 200_000, roomLines: [], roomRecord: null, roomContext: "", sentContext: "", roomLimit: undefined, topics: "", text: "", finishedNotice: "", roomPauseNotice: () => "",
-      detailedRepliesEnabled: () => true, cfg: {}, member: undefined, vote: undefined, sharing: [], atWork: "", roomSystem: "", access: {}, webhook: false, reportTurn: false, attended: true,
+      paneDeliveries, names: undefined, lane: false, voiceRequests: new VoiceRequests(() => {}), voiceTurn, captureWorkerTurn: vi.fn(), pauseTarget: undefined, session: undefined, live: { adapter: { capabilities: {}, sendTurn: async () => ({ turnId }) } },
+      wordlessReply: { dispatched: vi.fn() }, typed: false, ownWords: false, restNote: undefined, guests: { here: "", quote: "" }, guestTurnInput: () => ({}), fitRoom, catalogWindow: 200_000, roomLines: [], roomRecord: null, roomContext: "", sentContext: "", roomLimit: undefined, topics: "", forGuests: false, group: store.groupByThread(threadId), latestUser: undefined, duoNote: () => "", text: "", finishedNotice: "", roomPauseNotice: () => "",
+      detailedRepliesEnabled: () => true, cfg: {}, member: undefined, vote: undefined, sharing: [], atWork: "", roomSystem: "", access: {}, webhook: false, privateHelper: false, guestRoster: undefined, reportTurn: false, attended: true,
       cwd: undefined, integrations: {}, memberTurnSelection: () => ({}), selection: {},
       accountNote: { commit: vi.fn() }, recycleDeferred: false, seed: {}, systemSeed: undefined, slot: threadId, askPrs: { closing: vi.fn() }, closes: { ids: [] },
     };
@@ -62,17 +63,17 @@ it.each(["reply", "question", "room"].flatMap(kind => ["next message", "account 
       : "const input = {};\n" + section("        return paneDeliveries.dispatch(", "\n      });\n      bindInterruptedTurn");
     const started = await evalSlice<Promise<{ turnId: string }>>(scope, send, "send");
     const bind = room
-      ? section("          askPrs.closing(roomThreadId,", "          if (!deliverWake")
-      : section("      // a deferred recycle's live session", "      const told = memoryNotes.length");
+      ? section("            askPrs.closing(roomThreadId,", "            markDelivered(started);")
+      : section("      // a deferred recycle's live session", "      function markDelivered(");
     evalSlice({ ...scope, started }, bind, "fold");
     expect(mail.unreadMail(store, threadId)).toEqual([]);
     expect.soft(store.row(threadId, row.id)?.comm?.read).toMatchObject({ state: "handed", turnId });
     const event = { threadId, turnId, ok: false, stopReason: "auth_required", promptAccepted };
     const finish = room
       ? section("        const { superseded, interrupted } = verifyDisposition;", "        markTurnSettled(")
-      : section("        paneDeliveries.complete(", "        saveLandedCloses(");
+      : section("        const delivered = !superseded && !disowned", "        if (delivered) heldQuestions.delete");
     const disposition = { superseded: false, interrupted: false, disowned: false };
-    evalSlice({ ...scope, event, saveLandedCloses: vi.fn(), ...(room ? { verifyDisposition: disposition } : disposition) }, finish, "complete");
+    evalSlice({ ...scope, event, reply: "", settledReply: undefined, silent: false, promptDelivered, saveLandedCloses: vi.fn(), ...(room ? { verifyDisposition: disposition } : disposition) }, finish, "complete");
     paneWake.completed(bot.id, threadId, event);
     await vi.advanceTimersByTimeAsync(60_000);
     expect({ unread: mail.unreadMail(store, threadId).map(r => r.id), wakes: wake.mock.calls.length })
@@ -94,11 +95,32 @@ function liveChat() {
   const steerer = evalSlice<NoteSteerer>({
     ...mail, store, NoteSteerer, steerUntilTaken, webhookWork: (row: Message) => "webhook" in row && row.webhook === true,
     hasPeerWatch: () => false, turnStartClaims: new Set(), liveTurnIdByThread: new Map([[threadId, "owner"]]), reportTurnThreads: new Set(),
-    botAccounts: { instance: () => ({ adapter }) }, peerInputJoined: vi.fn(), botWorking: () => true, ownerNotes: () => true,
+    switchHeld, paneWake: { noteArrived: vi.fn() },
+    botAccounts: { instance: () => ({ adapter }) }, peerInputJoined: vi.fn(), botWorking: () => bot.busy, ownerNotes: () => true,
   }, section("const noteSteer = new NoteSteerer(", "\n});") + "\n}); return noteSteer;", "steer");
   const report = (text: string, webhook = false) => store.appendMessage(threadId, { role: "bot", kind: "note", text, ...(webhook && { webhook }) });
   return { store, bot, threadId, reply, report, steer, arrive: () => steerer.noteArrived(bot.id, threadId) };
 }
+
+it.each(["pending", "applied", "after receipt"])("keeps a report for the next model when the old one takes it during a switch (%s)", async when => {
+  const { store, bot, threadId, report, steer, arrive } = liveChat();
+  const row = report("Worker finished");
+  const pick = () => {
+    store.patchBot(bot.id, modelPickPatch(bot, { instanceId: "other", model: "next" }));
+    if (when !== "pending") store.setActivity(bot.id, "idle");
+  };
+  steer.mockImplementationOnce(async (_thread, _text, taken) => {
+    if (when === "after receipt") queueMicrotask(() => { taken(true); queueMicrotask(pick); });
+    else {
+      pick();
+      taken(true);
+    }
+    return true;
+  });
+  await arrive();
+  expect(steer).toHaveBeenCalledOnce();
+  expect(store.taskByThread(bot.id, threadId)?.paneNotesDeliveredId).not.toBe(row.id);
+});
 
 it("leaves an excluded webhook question eligible for its own wake after steering a report", async () => {
   const { store, bot, threadId, reply, report, steer, arrive } = liveChat();

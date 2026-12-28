@@ -3,9 +3,11 @@ import { ChevronDown, Globe, Smartphone, Tablet } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 
 import { localeTag, useI18n, type MessageKey } from "@/lib/i18n";
+import { FRONT_DOOR } from "@/lib/devices-setup";
 import { googleSignInError } from "@/lib/google-signin-error";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { cn } from "@/lib/cn";
+import { useSavedField } from "@/lib/saved-field";
 import { needsGoogleSignIn, phoneAccessSignInAccount, type GoogleAccountStatus } from "@/lib/phone-access-sign-in";
 import { serverWords } from "@/lib/server-error-text";
 import { isDriveFull } from "@/lib/error-text";
@@ -73,8 +75,6 @@ function OlderSignIns({ phones, row }: { phones: Phone[]; row: (phone: Phone) =>
 }
 
 const STATUS_POLL_MS = 3_000;
-// The sign-in page lists only PCs on its own relay base.
-export const FRONT_DOOR = "app.getwink.dev";
 
 const PROBLEM = {
   superseded: "settings.phoneAccess.problem.superseded",
@@ -198,6 +198,7 @@ function MobileGoogle({ name, site, qr, code, copy, copied }: {
 }
 
 type PhoneAccessProps = {
+  starter?: { kind: "friend" | "phone"; ready: () => void; close: (error?: string) => void };
   request?: typeof api;
   refresh?: number;
   onPairable?: (ready: boolean) => void;
@@ -211,21 +212,21 @@ type PhoneAccessProps = {
 };
 
 /** Only this PC can change relay settings. A phone waits for fresh access before showing any saved details. */
-export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, onNoRelay, onSignIn, onOpenCode, onPc = null, mobilePc, codeRow, pcs }: PhoneAccessProps) {
+export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, onNoRelay, onSignIn, onOpenCode, onPc = null, mobilePc, codeRow, pcs, starter }: PhoneAccessProps) {
   const { t, locale } = useI18n();
   const mac = window.ogb?.platform === "darwin";
   const unavailableKey = mac ? "settings.devices.reachUnavailableMac" : "settings.devices.reachUnavailable";
   const reach = t(mac ? "settings.devices.reachMac" : "settings.devices.reach");
   const mobile = mobilePc !== undefined;
-  const [status, setStatus] = useState<RelayStatus | null>(() => mobile ? null : saved().status);
+  const [status, setStatus] = useState<RelayStatus | null>(() => mobile || starter ? null : saved().status);
   const [refused, setRefused] = useState<"denied" | "error" | null>(null);
-  const [google, setGoogle] = useState<GoogleAccountStatus | null>(() => mobile ? null : saved().google);
+  const [google, setGoogle] = useState<GoogleAccountStatus | null>(() => mobile || starter ? null : saved().google);
   const [phones, setPhones] = useState<Phone[] | null>(() => mobile ? null : saved().phones);
   const [removing, setRemoving] = useState<Phone | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [asking, setAsking] = useState<boolean | "code">(false);
-  const [invite, setInvite] = useState("");
-  const [code, setCode] = useState("");
+  const invite = useSavedField();
+  const code = useSavedField();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ text: string; detail?: string } | "driveFull" | null>(null);
   const [copied, setCopied] = useState(false);
@@ -374,16 +375,18 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
   const join = () =>
     run(
       async () => {
-        setStatus(await request("/api/phone-relay/enroll", { method: "POST", body: JSON.stringify({ invite: invite.trim() }) }));
-        setInvite("");
+        const submitted = invite.receipt();
+        setStatus(await request("/api/phone-relay/enroll", { method: "POST", body: JSON.stringify({ invite: invite.draft?.trim() }) }));
+        submitted();
       },
       setupError,
     );
   const setUp = () =>
     run(
       async () => {
-        setStatus(await request("/api/phone-relay/setup", { method: "POST", body: JSON.stringify({ code: code.trim() }) }));
-        setCode("");
+        const submitted = code.receipt();
+        setStatus(await request("/api/phone-relay/setup", { method: "POST", body: JSON.stringify({ code: code.draft?.trim() }) }));
+        submitted();
       },
       setupError,
     );
@@ -392,7 +395,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
       async () => switched(await request("/api/phone-relay/google-enroll", { method: "POST" })),
       (cause) => {
         onNoRelay();
-        return { text: t(serverWords(cause) === "relay-full" ? "settings.devices.reachFull" : unavailableKey) };
+        return { text: t(serverWords(cause) === "relay-full" ? "settings.devices.reachFull" : starter ? "settings.phoneAccess.state.rejected" : unavailableKey) };
       },
     );
   const remove = (phone: Phone) =>
@@ -422,6 +425,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
     }
     const failure = googleSignInError(result.error);
     if (failure) setError({ text: t(failure) });
+    if (starter) starter.close(failure ? t(failure) : undefined);
     return false;
   };
   const configured = status?.configured === true;
@@ -538,7 +542,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
   const openCode = lookup && lookup.host === codeHost ? lookup.code : null;
   useEffect(() => onOpenCode?.(openCode), [openCode, onOpenCode]);
   useEffect(() => {
-    if (!codeHost) return;
+    if (!codeHost || starter) return;
     let live = true;
     void request("/api/phone-relay/code").then((body: { code: string | null }) => {
       if (live) setLookup({ host: codeHost, code: body.code });
@@ -551,6 +555,18 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
   const needsInvite = enabled && (state === "enrolling" || status?.problem === "revoked" || status?.problem === "ticket-expired");
   // Off with an error: the relay client failed to load or start.
   const failed = enabled && state === "off" && status?.lastError !== null;
+  const started = useRef(false);
+  useEffect(() => {
+    if (!starter || !known || busy || signingIn) return;
+    if (error) starter.close(error === "driveFull" ? t("errors.request") : error.text);
+    else if (refused) starter.close(t("errors.request"));
+    else if (blocked || failed) {
+      onNoRelay();
+      starter.close(t("settings.phoneAccess.state.rejected"));
+    } else if (retrying || needsInvite || status?.problem || state === "cert-error" || state === "rejected") starter.close(stateText);
+    else if (pairable) starter.ready();
+    else if (!enabled && !started.current) setAsking(true);
+  }, [starter, known, busy, signingIn, error, refused, blocked, failed, retrying, needsInvite, status, state, pairable, enabled, stateText, onNoRelay, t]);
   const qr = link && (
     <div data-relay-qr data-url={link} className={cn("shrink-0 rounded-lg bg-white p-3", !mobile && "ring-1 ring-hairline/70")} aria-label={t("settings.devices.openAnywhere")}>
       <QRCodeSVG value={link} size={mobile ? 168 : 144} level="M" bgColor="#ffffff" fgColor="#111111" />
@@ -588,8 +604,8 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
         {t(PROBLEM[status.problem])}
       </div>
     ) : null}
-    {!mobile && failed ? codeForm(code, setCode, () => void setUp()) : null}
-    {!mobile && needsInvite ? codeForm(invite, setInvite, () => void join()) : null}
+    {!mobile && failed ? codeForm(code.draft ?? "", code.change, () => void setUp()) : null}
+    {!mobile && needsInvite ? codeForm(invite.draft ?? "", invite.change, () => void join()) : null}
     {error && error !== "driveFull" && !asking ? (
       <div role="alert" className="mt-2 text-[12.5px] text-danger">
         <p>{error.text}</p>
@@ -627,6 +643,20 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
       />
     );
   };
+
+  if (starter) {
+    const friend = starter.kind === "friend";
+    return asking ? (
+      <ConfirmDialog
+        title={t(friend ? "teamRoom.turnOnTitle" : "settings.devices.reachConfirm")}
+        body={friend ? t("guestLink.turnOnBody") : onFrontDoor(status) ? t("settings.devices.reachConfirmBody", { door: FRONT_DOOR }) : t("settings.devices.reachConfirmBodyOther")}
+        confirmLabel={t(friend ? "guestLink.turnOn" : "settings.devices.turnOn")}
+        danger={false}
+        onConfirm={() => { started.current = true; void confirm(); }}
+        onCancel={() => starter.close()}
+      />
+    ) : null;
+  }
 
   return (
     <>

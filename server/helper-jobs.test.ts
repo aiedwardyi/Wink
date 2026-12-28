@@ -3,11 +3,30 @@ import { randomUUID } from "node:crypto";
 import { unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { helperJobs } from "./helper-jobs.ts";
 
 const host = { roomId: "work", personId: "host", botId: "pixel" };
 const guest = { roomId: "work", personId: "ben", botId: "mochi" };
+
+it("keeps the connected helper through a jump on the host", () => {
+  const db = new DatabaseSync(":memory:");
+  const at = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(at);
+  try {
+    const jobs = helperJobs(db, { member: () => true, owns: () => true });
+    jobs.reserve(host, "r1", "Home");
+    jobs.take(host, "r1");
+    jobs.started(host, "r1");
+    expect(jobs.active()).toBe(1);
+    clock.mockReturnValue(at + 8 * 86_400_000);
+    expect(jobs.expire().size).toBe(0);
+    expect(jobs.active()).toBe(1);
+  } finally {
+    clock.mockRestore();
+    db.close();
+  }
+});
 
 it("reopens without replaying a claim and measures initialization and ordinary reads", () => {
   const file = join(tmpdir(), randomUUID() + ".db");

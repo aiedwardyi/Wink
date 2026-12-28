@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { botDraftId, setDraft, storedDraft } from "@/lib/drafts";
 import { StoreProvider, useStore, type Action } from "./store";
 
 class FakeEventSource {
@@ -61,6 +62,7 @@ const openTask: Record<keyof typeof kinds, Action> = {
 
 async function mount(kind: keyof typeof kinds, answer: Answer, take: Answer = (taken) => taken(), pc = freshPC()) {
   vi.useRealTimers();
+  vi.stubGlobal("location", new URL("https://phone.example/"));
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("EventSource", FakeEventSource);
   const sent: (object | string)[] = [];
@@ -75,7 +77,12 @@ async function mount(kind: keyof typeof kinds, answer: Answer, take: Answer = (t
       sent.push({ edit: JSON.parse(String(init!.body)).text });
       return take(() => Response.json({ ok: true }), init!.signal!);
     }
-    if (String(url) === `${kinds[kind].path}/interrupt` || init?.method === "DELETE") return Response.json({ ok: true, stopped: true });
+    if (String(url) === "/api/bots/b1/queue/q1") {
+      sent.push("take back");
+      return take(() => Response.json({ cancelled: true }), init!.signal!);
+    }
+    if (init?.method === "DELETE") return Response.json({ ok: true, cancelled: true });
+    if (String(url) === `${kinds[kind].path}/interrupt`) return Response.json(kind === "group" ? { ok: true } : { ok: true, stopped: true });
     if (String(url) !== kinds[kind].path || init?.method !== "PATCH") return Response.json({ error: "not in this test" }, { status: 404 });
     const body = JSON.parse(String(init.body));
     sent.push(body);
@@ -185,6 +192,14 @@ describe("a save the lost link left without an answer", () => {
     await soon(() => expect(ui.row()).toMatchObject({ name: "After", [words]: "Old" }));
   });
 
+  it("keeps the model the PC reported when the reply to the pick is cut", async () => {
+    const ui = await mount("bot", (_saved, signal) => never(signal));
+    await ui.dispatch(pick("first"));
+    await ui.frame({ kind: "bot", bot: { ...ui.pc.bot, ...picked("first") } });
+    await ui.streamBack();
+    expect(ui.row()).toMatchObject(picked("first"));
+  });
+
   it("lets a bot's next line and model go", async () => {
     const ui = await mount("bot", (saved, signal) => (ui.sent.length > 1 ? saved() : never(signal)));
     await ui.dispatch(pick("first"));
@@ -217,6 +232,13 @@ describe("the late answer of a change", () => {
 });
 
 describe("a line sent while a change made before it is on its way", () => {
+  it.each(["bot", "group"] as const)("starts a kept %s line's POST within dispatch on a free lane", async (kind) => {
+    const ui = await mount(kind, (saved) => saved());
+    const sent = ui.dispatch({ ...kinds[kind].say("Hello"), sendId: "first", keep: { draftId: kinds[kind].draftId, text: "Hello" } } as Action);
+    expect(ui.sent).toEqual(["Hello"]);
+    await sent;
+  });
+
   it.each(["bot", "group"] as const)("reaches a %s after that change and before a later one", async (kind) => {
     const { write, rename, say, words } = kinds[kind];
     const answers: (() => void)[] = [];
@@ -266,6 +288,17 @@ describe("a line sent while a change made before it is on its way", () => {
 describe("what a person makes one after the other", () => {
   const bot = kinds.bot;
   const group = kinds.group;
+  it("keeps the last words when the earlier line finishes in the middle of typing", async () => {
+    const lines = held();
+    const ui = await mount("bot", (saved) => saved(), lines.hold);
+    await ui.dispatch({ ...bot.say("First"), sendId: "s1", keep: { draftId: bot.draftId, text: "First" } } as Action);
+    await ui.dispatch(bot.write("Half"));
+    await lines.next();
+    await ui.dispatch(bot.write("Whole"));
+    await ui.dispatch(pick("next"));
+    expect(ui.sent).toEqual(["First", { description: "Whole" }, picked("next")]);
+  });
+
   it.each<[string, "bot" | "group", [Action, object | string][]]>([
     ["group's changes and lines", "group", [[group.write("One"), { bulletin: "One" }], [group.write("Two"), { bulletin: "Two" }], [group.say("Hello"), "Hello"], [group.write("Three"), { bulletin: "Three" }]]],
     ["bot's settings and lines", "bot", [[bot.write("One"), { description: "One" }], [bot.say("Hello"), "Hello"], [bot.write("Two"), { description: "Two" }], [bot.say("Again"), "Again"]]],
@@ -311,6 +344,42 @@ describe("what a person makes one after the other", () => {
     await soon(() => expect(ui.sent).toEqual(["Hello", picked("one")]));
   });
 
+  it.each([["bot", true], ["bot", false], ["group", true], ["group", false]] as const)("checks whether the %s is still working when the line behind a save leaves (running: %s)", async (kind, running) => {
+    const saves = held();
+    const lines = held();
+    const { rename, say, draftId } = kinds[kind];
+    const ui = await mount(kind, saves.hold, lines.hold);
+    const working = (busy: boolean) => ui.frame({ kind, [kind]: { ...ui.row(), busy, busyBotId: busy ? "b1" : null } });
+    await working(true);
+    await ui.dispatch(rename("First"));
+    await ui.dispatch({ ...say("Hello"), joiningBotId: "b1", sendId: "s1", keep: { draftId, text: "Hello" } } as Action);
+    await ui.dispatch(rename("After"));
+    if (!running) await working(false);
+    await saves.next();
+    await act(async () => vi.advanceTimersByTime(1000));
+    if (!running) {
+      expect(ui.sent).toEqual([{ name: "First" }, "Hello"]);
+      await lines.next();
+    }
+    expect(ui.sent).toEqual([{ name: "First" }, "Hello", { name: "After" }]);
+  });
+
+  it("a different member starting a reply while the line waits does not let a change pass it", async () => {
+    const saves = held();
+    const lines = held();
+    const ui = await mount("group", saves.hold, lines.hold);
+    const working = (busyBotId: string) => ui.frame({ kind: "group", group: { ...ui.row(), busyBotId } });
+    await working("b1");
+    await ui.dispatch(group.rename("First"));
+    await ui.dispatch({ type: "sendGroup", groupId: "g1", text: "Hello", joiningBotId: "b1" });
+    await ui.dispatch(group.rename("After"));
+    await working("b2");
+    await saves.next();
+    expect(ui.sent).toEqual([{ name: "First" }, "Hello"]);
+    await lines.next();
+    expect(ui.sent).toEqual([{ name: "First" }, "Hello", { name: "After" }]);
+  });
+
   it.each(["bot", "group"] as const)("keeps its order when the link to a %s is lost in the middle", async (kind) => {
     const { write, say, words, draftId } = kinds[kind];
     const ui = await mount(kind, (saved, signal) => (ui.sent.length > 1 ? saved() : never(signal)));
@@ -333,6 +402,30 @@ describe("what a person makes one after the other", () => {
 });
 
 describe("a change that waits behind a line without an answer", () => {
+  it.each(["bot", "group"] as const)("lets a change of a %s go on a confirmed Stop even if Send never answers", async (kind) => {
+    const { say, rename, stop, draftId } = kinds[kind];
+    const ui = await mount(kind, (saved) => saved(), (taken, signal) => ui.sent.length === 1 ? never(signal) : taken());
+    await ui.dispatch({ ...say("First"), sendId: "s1", keep: { draftId, text: "First" } } as Action);
+    if (kind === "bot") await ui.dispatch({ type: "editMessage", botId: "b1", messageId: "m1", text: "Corrected" });
+    await ui.dispatch(rename("After"));
+    await act(async () => vi.advanceTimersByTime(1000));
+    expect(ui.sent).toEqual(["First"]);
+    await ui.dispatch(stop);
+    await act(async () => vi.advanceTimersByTime(1000));
+    expect(ui.sent).toEqual(["First", { name: "After" }]);
+  });
+
+  it("takes a line back immediately, past a slow pick", async () => {
+    const saves = held();
+    const ui = await mount("bot", saves.hold, held().hold);
+    await ui.dispatch(pick("one"));
+    await ui.dispatch({ type: "cancelQueued", botId: "b1", threadId: "b1-thread", queueId: "q1" });
+    await ui.dispatch(kinds.bot.say("Later"));
+    expect(ui.sent).toEqual([picked("one"), "take back"]);
+    await saves.next();
+    expect(ui.sent).toEqual([picked("one"), "take back", "Later"]);
+  });
+
   const shown = (row: { name: string; modelSelection?: { model: string }; pendingModelSelection?: { model: string } | null }) => [row.name, (row.pendingModelSelection ?? row.modelSelection)?.model];
   it.each(["bot", "group"] as const)("stays on the screen when a %s opens another chat, tells something else or is read again", async (kind) => {
     const ui = await mount(kind, (saved) => saved(), (_taken, signal) => never(signal));
@@ -353,6 +446,43 @@ describe("a change that waits behind a line without an answer", () => {
 });
 
 describe("a line that still waits behind a change", () => {
+  it.each(["offline", "freeze"])("refuses an edit before the reconnecting notice appears on %s", async (event) => {
+    const ui = await mount("bot", (saved) => saved());
+    const settled = vi.fn();
+    await act(async () => void (event === "freeze" ? document : window).dispatchEvent(new Event(event)));
+    await ui.dispatch({ type: "editMessage", botId: "b1", messageId: "m1", text: "Correction", onSettled: settled });
+    await ui.wake();
+    await ui.linkBack();
+    expect(ui.sent).toEqual([]);
+    expect(settled).toHaveBeenCalledWith(expect.any(Error));
+  });
+
+  it.each(["Stop", "Cancel", "disconnect", "answer"])("holds one correction behind a rename until %s", async (end) => {
+    const saves = held();
+    const ui = await mount("bot", saves.hold);
+    await ui.dispatch(kinds.bot.rename("Slow"));
+    await soon(() => expect(ui.sent).toHaveLength(1));
+    const settled = vi.fn();
+    for (const text of ["First", "Changed", "Changed"]) await ui.dispatch({ type: "editMessage", botId: "b1", messageId: "m1", text, onSettled: settled });
+    expect(ui.sent).toEqual([{ name: "Slow" }]);
+    if (end === "Stop") await ui.dispatch(kinds.bot.stop);
+    if (end === "Cancel") await ui.dispatch({ type: "cancelEdit", botId: "b1", messageId: "m1" });
+    if (end === "disconnect") await ui.streamBack();
+    await saves.next();
+    expect(ui.sent).toEqual(end === "answer" ? [{ name: "Slow" }, { edit: "First" }] : [{ name: "Slow" }]);
+    expect(settled).toHaveBeenCalled();
+  });
+
+  it("releases the next save and line when the link dies during a message edit", async () => {
+    const ui = await mount("bot", (saved) => saved(), (taken, signal) => ui.sent.length === 1 ? never(signal) : taken());
+    await ui.dispatch({ type: "editMessage", botId: "b1", messageId: "m1", text: "Corrected" });
+    await ui.dispatch(pick("two"));
+    await ui.dispatch(kinds.bot.say("After"));
+    expect(ui.sent).toEqual([{ edit: "Corrected" }]);
+    await ui.streamBack();
+    await soon(() => expect(ui.sent).toEqual([{ edit: "Corrected" }, picked("two"), "After"]));
+  });
+
   it("goes out before the edit of an older line made after it", async () => {
     const { hold, next } = held();
     const ui = await mount("bot", hold);
@@ -395,6 +525,7 @@ describe("a line that still waits behind a change", () => {
     expect(ui.sent).toEqual(["Yes"]);
     await lines.next();
     await soon(() => expect(ui.sent).toEqual(["Yes", { edit: "Open the warehouse door" }]));
+    await lines.next();
   });
 
   it("does not hold an edit back while the running turn has not read it yet", async () => {
@@ -407,6 +538,20 @@ describe("a line that still waits behind a change", () => {
     await ui.dispatch({ type: "editMessage", botId: "b1", messageId: "m1", text: "Open the south door" });
     await saves.next();
     await soon(() => expect(ui.sent).toEqual([{ description: "One" }, "Yes", { edit: "Open the south door" }]));
+  });
+
+  it("returns a stopped screenshot only to its box, preserving the separate composer", async () => {
+    const { hold, next } = held();
+    const ui = await mount("bot", saved => saved(), (_saved, signal) => hold(() => Response.json({ cancelled: true }), signal));
+    const draft = botDraftId("b1", "b1-thread");
+    setDraft(localStorage, draft, "mine");
+    const onRejected = vi.fn();
+    await ui.dispatch({ type: "send", botId: "b1", threadId: "b1-thread", text: "question with picture", sendId: "shot", point: true, onRejected });
+    await soon(() => expect(ui.sent).toEqual(["question with picture"]));
+    await ui.dispatch(kinds.bot.stop);
+    await next();
+    expect(onRejected).toHaveBeenCalledExactlyOnceWith(true);
+    expect(storedDraft(draft)).toBe("mine");
   });
 
   it.each(["bot", "group"] as const)("never reaches a %s that was stopped, and its words come back at once", async (kind) => {
@@ -444,6 +589,65 @@ describe("what still waits when the page is reloaded", () => {
   const line = (kind: keyof typeof kinds): Action => ({ ...kinds[kind].say("Hello"), sendId: "s1", keep: { draftId: kinds[kind].draftId, text: "Hello" } } as Action);
   /** The page is gone with its open requests; the next one finds the PC and what is stored. */
   const reload = (kind: keyof typeof kinds, dead: Awaited<ReturnType<typeof mount>>) => mount(kind, (saved) => saved(), undefined, dead.pc);
+
+  it.each(["bot", "group"] as const)("keeps the newer words of a %s if the save before them failed before reload", async (kind) => {
+    const { write, rename, words } = kinds[kind];
+    let refuse!: () => void;
+    const dead = await mount(kind, (_saved, signal) => dead.sent.length === 1
+      ? new Promise((resolve) => { refuse = () => resolve(Response.json({ error: "Not saved" }, { status: 400 })); })
+      : never(signal));
+    await dead.dispatch(write("First"));
+    await soon(() => expect(dead.sent).toHaveLength(1));
+    await dead.dispatch(rename("After"));
+    await dead.dispatch(write("Second"));
+    await act(async () => refuse());
+    await act(async () => vi.advanceTimersByTime(1000));
+    expect(dead.sent).toHaveLength(2);
+    const ui = await reload(kind, dead);
+    await soon(() => expect(ui.pc[kind]).toMatchObject({ name: "After", [words]: "Second" }));
+  });
+
+  it.each(["bot", "group"] as const)("keeps the line for a %s if an earlier save answers after disconnect", async (kind) => {
+    const saves = held();
+    const ui = await mount(kind, saves.hold);
+    await ui.dispatch(kinds[kind].rename("Before line"));
+    await ui.dispatch(line(kind));
+    expect(ui.sent).toEqual([{ name: "Before line" }]);
+    await act(async () => FakeEventSource.last!.onerror!());
+    await saves.next();
+    expect(ui.sent).toEqual([{ name: "Before line" }]);
+    await ui.wake();
+    await ui.linkBack();
+    await soon(() => expect(ui.sent).toEqual([{ name: "Before line" }, "Hello"]));
+  });
+
+  it("a group line still joining a running reply after reload releases the next change at departure", async () => {
+    const pc = freshPC();
+    Object.assign(pc.group, { memberIds: ["b1"], busyBotId: "b1" });
+    const dead = await mount("group", held().hold, undefined, pc);
+    await dead.dispatch(group.rename("First"));
+    await dead.dispatch({ ...line("group"), joiningBotId: "b1" } as Action);
+    await dead.dispatch(group.rename("After"));
+    const ui = await mount("group", (saved) => saved(), held().hold, pc);
+    await soon(() => expect(ui.sent).toContain("Hello"));
+    expect(ui.sent).toEqual([{ name: "First" }, "Hello", { name: "After" }]);
+  });
+
+  it.each([false, true])("sends with the choice shown before another window changed it (reload: %s)", async (again) => {
+    const pc = freshPC();
+    const responder = { kind: "member", botId: "b1" };
+    Object.assign(pc.group, { memberIds: ["b1"], defaultResponder: responder });
+    const first = held();
+    const ui = await mount("group", first.hold, undefined, pc);
+    await ui.dispatch(group.rename("Working"));
+    await ui.dispatch(line("group"));
+    Object.assign(pc.group, { defaultResponder: { kind: "mentions" } });
+    if (again) await reload("group", ui);
+    else await first.next();
+    const body = () => vi.mocked(fetch).mock.calls.find(([path]) => path === "/api/groups/g1/messages")?.[1]?.body;
+    await soon(() => expect(body()).toBeDefined());
+    expect(JSON.parse(String(body()))).toMatchObject({ text: "Hello", responder });
+  });
 
   it.each(["bot", "group"] as const)("is saved by the next page: changes of a %s", async (kind) => {
     const { write, rename, words } = kinds[kind];

@@ -89,7 +89,9 @@ it.each([false, true])("the part after a limit names the last line that joined t
   for (const folder of [h.claude, h.profiles[0]!.home]) for (const gate of ["gate0", "color"]) writeFileSync(join(folder, gate), "");
   await until(async () => expect(await h.wait()).toBe("finished"));
   const rows = await h.rows();
-  expect(rows.at(-1)).toMatchObject({ text: "hello from fake claude", turnLineId: rows.find(row => row.text === "Pick a dark one")!.id });
+  const joined = rows.find(row => row.text === "Pick a dark one")!;
+  expect(rows.at(-1)).toMatchObject({ text: "hello from fake claude", turnLineId: joined.id });
+  expect(rows.slice(rows.indexOf(joined) + 1).filter(row => row.role === "bot" && row.text)).toHaveLength(1);
 }, 60_000);
 
 it.each([false, true])("preserves the original wait with exhausted Codex (pinned: %s)", async pinned => {

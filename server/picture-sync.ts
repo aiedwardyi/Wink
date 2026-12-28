@@ -10,10 +10,12 @@ import { z } from "zod";
 
 import { safeImageMetadata } from "../shared/image-metadata.ts";
 import { attachmentPictureName, markdownPictureTargets, PICTURE_NAME, savedPictureName } from "../shared/markdown-pictures.ts";
+import { steadyNow } from "../shared/steady-time.ts";
 import { isSentByPerson } from "../shared/open-question.ts";
 import { isShownMessage } from "../src/lib/shown-message.ts";
 import { IMAGE_MAX_BYTES, sniffImageMime } from "./attachments.ts";
 import { writeFileAtomic } from "./atomic.ts";
+import { readMessage } from "./message-db.ts";
 import { PROFILE_SYNC_ASSETS_DIR, validateSyncFolder } from "./profile-sync.ts";
 
 export const PICTURES_DIR = "pictures";
@@ -274,7 +276,7 @@ async function copyAside(source: string, dest: string, wanted: () => boolean): P
 }
 
 /** Deletes this PC's pictures once they are 30 days old. Other PCs' files are not in the ledger. */
-export function pruneSyncedPictures(folder: string, dataDir: string, now = Date.now()): void {
+export function pruneSyncedPictures(folder: string, dataDir: string, now = steadyNow()): void {
   const ledger = loadLedger(dataDir);
   if (!ledger.pictures.size) return;
   const root = syncRoot(folder);
@@ -336,9 +338,8 @@ function noteCopy(ledger: PictureLedger, mirror: string, name: string, result: C
 
 function publishRows(
   root: string, mirror: string, attachmentsRoot: string, ledger: PictureLedger,
-  threadId: string, messages: readonly PictureMessage[], now: number,
+  threadId: string, messages: readonly PictureMessage[], now: number, copied = new Set<string>(),
 ): void {
-  const copied = new Set<string>();
   for (const message of messages) {
     if (now - message.at >= PICTURE_MAX_AGE_MS) continue;
     for (const [name, source] of localPictures(message, attachmentsRoot)) {
@@ -360,7 +361,7 @@ export function publishThreadPictures(input: {
   messages: readonly PictureMessage[];
   now?: number;
 }): boolean {
-  const now = input.now ?? Date.now();
+  const now = input.now ?? steadyNow();
   const root = syncRoot(input.folder);
   if (!root) return false;
   if (!input.messages.some(hasThreadPictures)) return true;
@@ -410,7 +411,7 @@ interface UnsyncedPictures {
   folder: string;
   dataDir: string;
   threadIds: readonly string[];
-  messagesFor(threadId: string): readonly PictureMessage[];
+  messagesFor(threadId: string, since: number): readonly PictureMessage[] | AsyncIterable<readonly PictureMessage[]>;
   /** The ids of the person's lines with files, newer than `since`. */
   sentFiles(threadId: string, since: number): Promise<readonly string[]>;
   rowFor(threadId: string, rowId: string): PictureMessage | null | undefined;
@@ -477,16 +478,54 @@ async function lookBack(input: UnsyncedPictures, root: string, attachmentsRoot: 
   saveLedger(input.dataDir, ledger);
 }
 
+/** A send or a deletion can change the ledger between pages. Never keep it across a read. */
+async function publishPages(dataDir: string, root: string, attachmentsRoot: string, threadId: string, pages: AsyncIterable<readonly PictureMessage[]>, now: number, syncs: () => boolean, rowFor: UnsyncedPictures["rowFor"], prune?: () => void) {
+  const copied = new Set<string>();
+  const mirror = mirrorKey(root);
+  for await (const rows of pages) {
+    if (!syncs()) return false;
+    let ledger: PictureLedger | undefined;
+    let since = performance.now();
+    for (const row of rows) {
+      if (performance.now() - since >= 6) {
+        if (ledger) saveLedger(dataDir, ledger);
+        await setImmediate();
+        if (!syncs()) return false;
+        ledger = undefined;
+        since = performance.now();
+      }
+      // A sync edit can land at the page yield itself, even before the first slice.
+      const current = row.id ? rowFor(threadId, row.id) : row;
+      if (!current || !hasThreadPictures(current)) continue;
+      prune?.();
+      prune = undefined;
+      ledger ??= loadLedger(dataDir);
+      publishRows(root, mirror, attachmentsRoot, ledger, threadId, [current], now, copied);
+    }
+    if (ledger) saveLedger(dataDir, ledger);
+  }
+  return syncs();
+}
+
+export async function republishPictures(folder: string, dataDir: string, threadId: string, pages: (threadId: string, since: number) => AsyncIterable<readonly PictureMessage[]>, syncs: () => boolean) {
+  const root = syncRoot(folder);
+  const attachmentsRoot = attachmentRoot(dataDir);
+  if (!root || !attachmentsRoot || !syncs()) return;
+  const now = steadyNow();
+  await publishPages(dataDir, root, attachmentsRoot, threadId, pages(threadId, now - PICTURE_MAX_AGE_MS), now, syncs, readMessage,
+    () => pruneSyncedPictures(folder, dataDir, now));
+}
+
 const lookingBack = new Set<string>();
 
 /** Backfills fresh immutable references and retries rows that still need a picture. */
 export async function publishUnsyncedPictures(input: UnsyncedPictures): Promise<void> {
-  const now = input.now ?? Date.now();
+  const now = input.now ?? steadyNow();
   const root = syncRoot(input.folder);
   const attachmentsRoot = attachmentRoot(input.dataDir);
   if (!root || !attachmentsRoot) return;
   const mirror = mirrorKey(root);
-  const ledger = loadLedger(input.dataDir);
+  let ledger = loadLedger(input.dataDir);
   const threads = new Set(input.threadIds);
   let changed = mendShortPictures(root, mirror, attachmentsRoot, ledger, now);
   for (const [key, pending] of ledger.pending) {
@@ -509,7 +548,20 @@ export async function publishUnsyncedPictures(input: UnsyncedPictures): Promise<
     const key = `${mirror}:files:${threadId}`;
     if (!THREAD_KEY.test(threadId) || ledger.scanned.has(key)) continue;
     try {
-      publishRows(root, mirror, attachmentsRoot, ledger, threadId, input.messagesFor(threadId), now);
+      const rows = input.messagesFor(threadId, now - PICTURE_MAX_AGE_MS);
+      if (Symbol.asyncIterator in rows) {
+        const place = `${key}:${attachmentsRoot}`;
+        if (lookingBack.has(place)) continue;
+        if (changed) saveLedger(input.dataDir, ledger);
+        changed = false;
+        lookingBack.add(place);
+        try {
+          if (!await publishPages(input.dataDir, root, attachmentsRoot, threadId, rows, now, () => input.syncs(threadId), input.rowFor)) continue;
+        } finally {
+          lookingBack.delete(place);
+          ledger = loadLedger(input.dataDir);
+        }
+      } else publishRows(root, mirror, attachmentsRoot, ledger, threadId, rows, now);
       ledger.scanned.add(key);
       changed = true;
     } catch (error) {

@@ -14,6 +14,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 class FakeEventSource {
   static last: FakeEventSource | null = null;
+  onopen: (() => void) | null = null;
   onmessage: ((event: { data: string; lastEventId: string }) => void) | null = null;
   close = vi.fn();
   constructor() {
@@ -74,6 +75,7 @@ async function mount({ phone = false, inGroup = false } = {}) {
   const root = createRoot(host);
   await act(async () => root.render(createElement(I18nProvider, null, createElement(StoreProvider, null, inGroup ? createElement(GroupView, { group }) : createElement(ChatView, { bot })))));
   await act(async () => {
+    FakeEventSource.last!.onopen!();
     FakeEventSource.last?.onmessage?.({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "e:1" }), lastEventId: "e:1" });
   });
   unmount = async () => {
@@ -284,6 +286,8 @@ describe("typing goes on after a send", () => {
     expect(ui.posts).toEqual(["hello", "better wording"]);
     expect(ui.box.value).toBe("own draft");
     await enter(ui.box);
+    expect(ui.posts).toEqual(["hello", "better wording"]);
+    await ui.settle();
     expect(ui.posts).toEqual(["hello", "better wording", "own draft"]);
   });
 

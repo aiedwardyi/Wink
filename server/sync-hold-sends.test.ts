@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 
+import { steadyNow } from "../shared/steady-time.ts";
 import type { Message } from "./store.ts";
 import { boot, conflicts, expectHeld, googlePC, root } from "./testing/sync-hold.ts";
 import type { SyncHead, ThreadSyncV2 } from "./thread-sync-v2.ts";
@@ -46,7 +47,7 @@ describe("sends while a chat catches up", () => {
     const h = await googlePC({ ...early, dataDir, folder: realpathSync(early.folder) });
     const pending = await h.listed();
     const { syncHold } = await import("./sync-hold.ts");
-    expect(syncHold.until("thread")).toBeGreaterThan(Date.now());
+    expect(syncHold.until("thread")).toBeGreaterThan(steadyNow());
     h.google.stop();
     expect((await h.send("after stop", "sync-hold-junction-stop-0001")).body.queued).not.toBe(true);
     pending.release();
@@ -71,9 +72,22 @@ describe("sends while a chat catches up", () => {
     expect(h.run.mock.calls[0]![3]?.parentId).toBe("peer-tip");
   });
 
+  it("keeps a send on hold through a jump in the PC clock", async () => {
+    const h = await boot();
+    h.deliverHead();
+    expectHeld(await h.send());
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 8 * 86_400_000);
+    try {
+      h.drain();
+      expect(h.run).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("sends on the local leaf at ten seconds even if the peer is still behind", async () => {
     const h = await boot();
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     h.deliverHead();
     expectHeld(await h.send());
     await vi.advanceTimersByTimeAsync(9_999);
@@ -86,7 +100,7 @@ describe("sends while a chat catches up", () => {
   it("keeps the later deadline when the earlier chat's bot is busy", async () => {
     const h = await boot();
     const { syncHold } = await import("./sync-hold.ts");
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     h.deliverHead();
     expectHeld(await h.send());
     h.store.patchBot(h.bot.id, { busy: true });
@@ -115,12 +129,12 @@ describe("sends while a chat catches up", () => {
     expect(h.run.mock.calls[1]![1]).toBe("thread");
   });
 
-  it("re-arms when the timeout fires one millisecond before the wall clock deadline", async () => {
+  it("re-arms when the timeout fires one millisecond before the send deadline", async () => {
     const h = await boot();
-    let now = Date.now();
+    let now = performance.now();
     const deadline = now + 10_000;
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    vi.spyOn(Date, "now").mockImplementation(() => now);
+    vi.spyOn(performance, "now").mockImplementation(() => now);
     h.deliverHead();
     expectHeld(await h.send());
     now = deadline - 1;
@@ -245,7 +259,7 @@ describe("sends while a chat catches up", () => {
       pending.release();
       await pending.pass;
     } else h.deliverHead();
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     expectHeld(await h.send());
     await vi.advanceTimersByTimeAsync(9_999);
     expect(h.run).not.toHaveBeenCalled();
@@ -278,7 +292,7 @@ describe("sends while a chat catches up", () => {
   it.each(["timeout", "Send now"])("does not re-arm a listed head on its first pull after %s", async (release) => {
     const h = await googlePC();
     const pending = await h.listed();
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     const held = await h.send();
     expectHeld(held);
     if (release === "timeout") {

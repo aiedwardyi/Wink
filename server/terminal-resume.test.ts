@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
+import { steadyNow } from "../shared/steady-time.ts";
 import { latestPaneRun, listedRuns, workerRuns } from "../src/lib/worker-runs.ts";
 import { sidebarWorkerStatus } from "../src/lib/worker-status.ts";
 import { commitLaunchNote } from "./launch-note.ts";
@@ -21,12 +22,12 @@ function fixture(state: SettledState = "done") {
   const store = new Store(() => ({ instanceId: "claude", model: "fixture" }));
   const bot = store.createBot({ name: "Teacher" });
   const report = (text: string, sessionId = PANE) => store.appendMessage(bot.threadId, {
-    role: "bot", kind: "note",
+    role: "bot", kind: "note", at: steadyNow(),
     text: `[pane ${sessionId.slice(0, 8)}] [${LABEL}] from Teacher (${bot.id}): ${text}`,
   });
   if (state !== "none") {
     store.appendMessage(bot.threadId, {
-      role: "bot", kind: "launch",
+      role: "bot", kind: "launch", at: steadyNow(),
       text: `Launched ${LABEL}\nLabel: ${LABEL}\nWorking folder: C:\\repo\nSession: ${PANE}`,
     });
     if (state === "waiting") report("WAITING: this worker is stuck on an on-screen prompt");
@@ -63,7 +64,7 @@ describe("terminal resume route", () => {
     const f = fixture("working");
     const { id, threadId } = f.bot;
     const ask = f.store.appendMessage(threadId, {
-      role: "bot", kind: "note", workerPermission: "open", workerSessionId: PANE,
+      role: "bot", kind: "note", at: steadyNow(), workerPermission: "open", workerSessionId: PANE,
       text: "[pane 0f3c9a1e] PERMISSION: Review",
     });
     f.fetchImpl.mockImplementation(async () => new Response(body));
@@ -135,7 +136,7 @@ describe("terminal resume route", () => {
   it.each([8, 12])("resumes the full session behind a unique %i-character prefix", async length => {
     const f = fixture("working");
     const ask = f.store.appendMessage(f.bot.threadId, {
-      role: "bot", kind: "note", workerPermission: "open", workerSessionId: PANE,
+      role: "bot", kind: "note", at: steadyNow(), workerPermission: "open", workerSessionId: PANE,
       text: "[pane 0f3c9a1e] PERMISSION: Review",
     });
     const input = { sessionId: PANE.slice(0, length), afterMessageId: ask.id };
@@ -148,7 +149,7 @@ describe("terminal resume route", () => {
     const f = fixture();
     f.fetchImpl.mockImplementationOnce(async () => {
       f.store.appendMessage(f.bot.threadId, {
-        role: "bot", kind: "note", workerPermission: "open", workerSessionId: PANE,
+        role: "bot", kind: "note", at: steadyNow(), workerPermission: "open", workerSessionId: PANE,
         text: "[pane 0f3c9a1e] PERMISSION: Review",
       });
       return Response.json(f.snapshot);
@@ -221,10 +222,15 @@ describe("terminal resume route", () => {
 
   it("uses the latest run for the pane rather than an older settled job", async () => {
     const f = fixture();
-    f.store.appendMessage(f.bot.threadId, {
-      role: "bot", kind: "launch",
-      text: `Launched NEXT\nLabel: NEXT\nWorking folder: C:\\repo\nSession: ${PANE}`,
-    });
+    const wall = vi.spyOn(Date, "now").mockReturnValue(Date.now() - 86_400_000);
+    try {
+      await commitLaunchNote({
+        access: ACCESS, botId: f.bot.id, threadId: f.bot.threadId, activeLeaf: (id) => f.store.activeLeaf(id),
+        appendMessage: (id, text, workerActivity, fields) => f.store.appendMessage(id, { role: "bot", kind: "launch", text, ...fields, workerActivity }),
+      }, PANE, false, async () => new Response(JSON.stringify({ ...f.snapshot, label: "NEXT" })));
+    } finally {
+      wall.mockRestore();
+    }
     expect(f.stateNow()).toBe("working");
     expect(await f.post()).toEqual({ status: 200, body: { resumed: false } });
     expect(f.rows()).toEqual([]);

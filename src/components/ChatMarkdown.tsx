@@ -21,6 +21,7 @@ import { BADGE, ShowCard } from "./ShowCard";
 import { z } from "zod";
 
 import { sharedFileUrl } from "@/lib/chat-media";
+import { useCopyText } from "@/lib/clipboard";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { importOfferFence, isImportPrompt } from "@/lib/import-links";
 import { EASE_STANDARD, MOTION_LARGE_MS } from "@/lib/motion";
@@ -364,6 +365,7 @@ const MarkdownBlock = memo(function MarkdownBlock({ text, closed, components }: 
 });
 
 function CodeBlock({ code, lang, importOffer = false }: { code: string; lang: string; importOffer?: boolean }) {
+  const copyText = useCopyText();
   const streaming = useContext(StreamingContext);
   const [html, setHtml] = useState<string | null>(() => (streaming ? null : highlightCache.get(highlightKey(code, lang)) ?? null));
   const highlighted = useMemo(() => ({ __html: html ?? "" }), [html]);
@@ -411,8 +413,8 @@ function CodeBlock({ code, lang, importOffer = false }: { code: string; lang: st
     };
   }, [code, lang, streaming]);
 
-  const copy = () => {
-    void navigator.clipboard?.writeText(code);
+  const copy = async () => {
+    if (!await copyText(code)) return;
     setCopied(true);
     setTimeout(() => setCopied(false), 1200);
   };
@@ -424,7 +426,7 @@ function CodeBlock({ code, lang, importOffer = false }: { code: string; lang: st
       <div className="flex items-center justify-between border-b border-hairline/30 px-3 py-1">
         <span className="text-[11px] uppercase tracking-wide text-ink-secondary">{lang || "code"}</span>
         <button
-          onClick={copy}
+          onClick={() => void copy()}
           className="rounded p-1 text-ink-secondary hover:bg-raised hover:text-ink"
           title="Copy code"
         >
@@ -442,7 +444,7 @@ function CodeBlock({ code, lang, importOffer = false }: { code: string; lang: st
       {tall && (
         <div className="flex justify-end border-t border-hairline/30 px-3 py-1">
           <button
-            onClick={copy}
+            onClick={() => void copy()}
             className="rounded p-1 text-ink-secondary hover:bg-raised hover:text-ink"
             title="Copy code"
           >
@@ -901,6 +903,7 @@ function ChatMarkdownComponent({
   baseDir,
   threadId,
   localLinks = true,
+  localPages = localLinks,
   roomLinks,
   roomBase,
   pictured = false,
@@ -916,6 +919,7 @@ function ChatMarkdownComponent({
   threadId?: string;
   /** False for text written on another PC: its file paths mean nothing here. */
   localLinks?: boolean;
+  localPages?: boolean;
   /** The group's copies of files the text links, by href, and the room's address. */
   roomLinks?: Message["roomLinks"];
   roomBase?: string;
@@ -1038,7 +1042,7 @@ function ChatMarkdownComponent({
         return local.path ? <LocalFileLink filePath={local.path} base={local.base} threadId={threadId} note={note} inline={inline !== undefined} pictured={pictured}>{children}</LocalFileLink> : <>{children}</>;
       }
       const look = "break-words text-accent underline decoration-accent/40 hover:decoration-accent";
-      if (localLinks && threadId && localPage(href)) return <PageLink href={href} threadId={threadId} className={look}>{children}</PageLink>;
+      if (localPages && threadId && localPage(href)) return <PageLink href={href} threadId={threadId} className={look}>{children}</PageLink>;
       return (
         <a
           href={href}
@@ -1107,7 +1111,7 @@ function ChatMarkdownComponent({
     hr() {
       return <hr className="border-hairline/40" />;
     },
-  }), [baseDir, threadId, localLinks, roomLinks, roomBase, pictured, savedPictures, marked, roomy, twins]);
+  }), [baseDir, threadId, localLinks, localPages, roomLinks, roomBase, pictured, savedPictures, marked, roomy, twins]);
   return (
     <StreamingContext.Provider value={streaming}><RowContext.Provider value={row}>
       <PictureContext.Provider value={picture}>

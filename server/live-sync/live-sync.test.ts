@@ -890,6 +890,24 @@ function feedPair(feedOptions: Partial<LiveSyncFeedOptions> = {}) {
   return { feed, client };
 }
 
+it("only sends a permission to a PC that understands it and never replays it", async () => {
+  const { feed, client } = feedPair();
+  const frame = { v: 1, source: "pc-a", kind: "card.decision", threadId: "chat", cardId: "ask", behavior: "allow" } as const;
+  for (const extra of [{ behavior: "answer" }, { message: "yes" }, { requestId: "another" }]) {
+    expect(parseLiveSyncFrame(JSON.stringify({ ...frame, ...extra }))).toBeNull();
+  }
+  const old = await connectPeer(feed, client, { "x-wink-card-claims": "1" });
+  expect(feed.sendDecision("pc-b", frame)).toBe("forbidden");
+  expect(parseSseFrames(old.chunks).map(item => item.frame.kind)).toEqual(["hello"]);
+  const headers = { "x-wink-card-claims": "1", "x-wink-card-decisions": "1" };
+  const now = await connectPeer(feed, client, headers);
+  expect(feed.sendDecision("pc-b", frame)).toBe("forwarded");
+  const [hello, sent] = parseSseFrames(now.chunks);
+  expect(sent?.frame).toEqual(frame);
+  const again = await connectPeer(feed, client, { ...headers, "last-event-id": hello?.frame.kind === "hello" ? hello.frame.cursor : "" });
+  expect(parseSseFrames(again.chunks).map(item => item.frame)).toEqual([expect.objectContaining({ kind: "hello", resumed: true })]);
+});
+
 it("keeps a held card reply for the replacement feed when the old socket closes", async () => {
   const closed: string[] = [];
   const { feed, client } = feedPair({ cardPeerClosed: peer => closed.push(peer) });
@@ -1008,6 +1026,16 @@ function previewTextFrom(chunks: readonly string[]): string {
 
 describe("live-sync peer previews keep up after a missed update", () => {
   const say = (feed: LiveSyncFeed, text: string) => feed.publishDelta({ threadId: "thread-1", turnId: "t1", itemId: "a1", text });
+
+  it("withholds a long answer from a peer that joined after its opening left the buffer", async () => {
+    const { feed, client } = feedPair();
+    const steady = await connectPeer(feed, client);
+    say(feed, "Do not " + "x".repeat(LIVE_SYNC_MAX_DELTA_CHARS) + "\n");
+    const late = await connectPeer(feed, client);
+    say(feed, "publish.\n");
+    expect(previewTextFrom(steady.chunks)).toMatch(/^Do not /);
+    expect(previewTextFrom(late.chunks)).toBe("");
+  });
 
   it("catches a slow peer up after one of its updates was dropped under backpressure", async () => {
     const { feed, client } = feedPair({ maxPendingFrames: 1 });

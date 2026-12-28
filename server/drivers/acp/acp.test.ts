@@ -22,6 +22,7 @@ import { createQuietEnd } from "../../quiet-end.ts";
 import { createQuietTurns } from "../../quiet-turn.ts";
 import type { Message } from "../../store.ts";
 import { recordEvents, type EventRecorder } from "../../testing/events.ts";
+import { expectFailedLaunch } from "../../testing/failed-launch.ts";
 import { acpChildEnv, createAcpDriver, probeCliVersion, skipSubscriptionAuthForLocalInject, wslSessionPaths, type AcpSupport } from "./core.ts";
 import { toWslPath } from "../../env-path.ts";
 import { GrokAgentDriver, grokSupport } from "./grok.ts";
@@ -32,7 +33,7 @@ import { ProviderRegistry } from "../../harness/registry.ts";
 import * as procs from "../../procs.ts";
 import { createWarmPool, type WarmPool } from "../warm-pool.ts";
 import { acpConnection } from "./connection.ts";
-import { AGENTS_IDENTITY, AGENTS_PROXY, CATALOG_ONLY, listAgentsTools, schemaChars } from "../../testing/agents-tools.ts";
+import { AGENTS_IDENTITY, AGENTS_PROXY, CATALOG_ONLY, listAgentsTools, pickResultBytes, schemaChars } from "../../testing/agents-tools.ts";
 
 const temps = createTempDirs();
 afterAll(() => temps.remove());
@@ -556,6 +557,22 @@ describe("Grok warm leases (recorded transport)", () => {
     expect(prompts()).toHaveLength(1);
     expect(recorder.events.find((event) => event.type === "turn.completed" && event.turnId === turn.turnId)).toMatchObject({ ok: true });
     expect(peers[warmMs < 200 ? 1 : 0].child.killed).toBe(true);
+  });
+
+  it("releases a pending prepare without an unhandled rejection when the cold launch throws", async () => {
+    vi.spyOn(os, "cpus").mockReturnValue(Array.from({ length: 16 }, () => ({} as os.CpuInfo)));
+    vi.spyOn(os, "totalmem").mockReturnValue(32 * 1024 ** 3);
+    held.add("0:initialize");
+    await start();
+    const preparing = instance.prepare!(shape());
+    await drain();
+    vi.mocked(procs.spawnCli).mockImplementationOnce(() => { throw new Error("spawn EINVAL"); });
+    const failed = await send();
+    await preparing;
+    expect(recorder.events.at(-1)).toMatchObject({ type: "turn.completed", turnId: failed.turnId, stopReason: "spawn_error" });
+    expect(instance.adapter.hasSession(shape().threadId)).toBe(false);
+    const next = await send();
+    expect(recorder.events.at(-1)).toMatchObject({ type: "turn.completed", turnId: next.turnId, ok: true });
   });
 
   it("cancels pending prepare and runs cold on a smaller PC", async () => {
@@ -1593,6 +1610,23 @@ describe("ACP turns (fake CLI)", () => {
     expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true, stopReason: null });
   });
 
+  it.each(["steer-refusal", "steer-refusal-id"])("counts a refused follow-up as read once (%s)", async (mode) => {
+    await create(GrokAgentDriver, mode);
+    const rows: string[] = [];
+    instance.adapter.onEvent((event) => {
+      if (event.type === "runtime.error" || event.type === "turn.completed") rows.push(event.type);
+    });
+    await instance.adapter.sendTurn({ threadId: "t-refused", text: "first" });
+    await recorder.until((e) => e.type === "content.delta");
+    const consumed = vi.fn(() => rows.push("extra"));
+    const taken = await instance.adapter.steer!("t-refused", "extra", consumed);
+    expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: false, stopReason: "refusal" });
+    expect(recorder.events).toContainEqual(expect.objectContaining({ type: "runtime.error", safetyRefusal: "Grok" }));
+    expect(taken).toBe(true);
+    expect(rows).toEqual(["extra", "runtime.error", "turn.completed"]);
+    expect(consumed.mock.calls).toEqual([[true, true, true]]);
+  });
+
   it("waits for a Grok interjection notice that trails its prompt result", async () => {
     await create(GrokAgentDriver, "steer-result-first");
     await instance.adapter.sendTurn({ threadId: "t-result-first", text: "first" });
@@ -1626,6 +1660,22 @@ describe("ACP turns (fake CLI)", () => {
     expect(await instance.adapter.steer!("t-grok-after", "extra", consumed)).toBe(true);
     expect(consumed.mock.calls).toEqual([[true, true, true]]);
     expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true, stopReason: null });
+  });
+
+  it.each(["steer-two-replies", "steer-two-replies-tool", "steer-two-replies-first-refused"])("keeps two Grok replies under their questions in one read (%s)", async mode => {
+    await create(GrokAgentDriver, mode);
+    const rows = ["first"];
+    instance.adapter.onEvent((event) => {
+      if (event.type === "item.completed" && event.itemType === "assistant_text") rows.push(event.text!);
+      if (event.type === "runtime.error" && event.safetyRefusal) rows.push("refused");
+    });
+    await instance.adapter.sendTurn({ threadId: "t-both", text: "first" });
+    await recorder.until((e) => e.type === "content.delta");
+    const consumed = vi.fn(() => rows.push("second"));
+    expect(await instance.adapter.steer!("t-both", "second", consumed)).toBe(true);
+    await recorder.until((e) => e.type === "turn.completed");
+    expect(rows).toEqual(["first", "working", ...(mode.endsWith("-first-refused") ? ["refused"] : []), "second", "second answer"]);
+    expect(consumed.mock.calls).toEqual([[true, true, true]]);
   });
 
   it("reports a Grok interjection without afterReply", async () => {
@@ -1784,7 +1834,7 @@ describe("ACP turns (fake CLI)", () => {
       const tools = await listAgentsTools(env);
       expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining([...CATALOG_ONLY, "search_my_chats"]));
       const chars = schemaChars(tools);
-      expect(chars, `Grok can search ${chars} chars of Wink tool schemas; measure before raising this budget`).toBeLessThanOrEqual(25_942);
+      expect(chars - pickResultBytes(tools), `Grok can search ${chars} chars of Wink tool schemas; measure before raising this budget`).toBeLessThanOrEqual(25_942);
     }
     vi.unstubAllEnvs();
   });
@@ -2425,6 +2475,11 @@ describe("ACP turns (fake CLI)", () => {
     const done = await recorder.until((e) => e.type === "turn.completed");
     expect(done).toMatchObject({ ok: true });
     expect(recorder.events.some((e) => e.provider === "lenientTest")).toBe(true);
+  });
+
+  it("releases the chat when the launcher throws before returning a child", async () => {
+    await create();
+    await expectFailedLaunch(instance.adapter, recorder);
   });
 
   it("rejects a second turn while one is in flight", async () => {

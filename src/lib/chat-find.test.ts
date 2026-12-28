@@ -29,6 +29,10 @@ describe("highlightParts", () => {
     expect(highlightParts("İabc", "abc")).toEqual([{ text: "İ", match: false }, { text: "abc", match: true }]);
   });
 
+  it.each(["ẞ", "İ", "K", "𐐀"])("marks the original spelling of a lowercase hit on %s", (word) => {
+    expect(highlightParts(word, word.toLowerCase())).toEqual([{ text: word, match: true }]);
+  });
+
   it("leaves a snippet unmarked when the words are absent", () => {
     expect(highlightParts("targets-by-id", "최세훈")).toEqual([{ text: "targets-by-id", match: false }]);
   });
@@ -132,6 +136,14 @@ describe("current find match", () => {
     paintChatFindHighlight(root, "post");
     expect(marked("orbit-find-current")).toEqual(["b:6"]);
     expect(marked("orbit-find")).toEqual(["a:4", "b:19"]);
+  });
+
+  it("skips a join even when the message below mentions the same name", () => {
+    const root = mount('<div data-mid="a"><div data-room-join><strong id="name">Mina</strong> joined</div><p id="line">Hi Mina</p></div>');
+    setFindCurrent({ messageId: "a", query: "Mina" });
+    paintChatFindHighlight(root, "Mina");
+    expect(marked("orbit-find-current")).toEqual(["line:3"]);
+    expect(marked("orbit-find")).toEqual([]);
   });
 
   it("moves the strong mark between copies in one row", () => {

@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -17,7 +19,9 @@ import {
   VPS_IMAGE,
   VPS_MANAGED_LABEL,
   VPS_VIEWER_LABEL,
+  closeAllVpsDesktopTunnels,
   vpsComputerAction,
+  vpsComputerJoin,
   vpsComputerScreenshot,
   vpsComputerStatus,
   vpsComputerMcp,
@@ -30,6 +34,28 @@ import {
   reuseVps,
   type VpsCommandRunner,
 } from "./vps-computer.ts";
+
+const stopViewer = vi.hoisted(() => vi.fn());
+vi.mock("node:child_process", async (original) => ({
+  ...await original<typeof import("node:child_process")>(),
+  spawn: vi.fn(() => Object.assign(new EventEmitter(), { exitCode: null, killed: false, kill: stopViewer })),
+}));
+vi.mock("node:net", async (original) => {
+  let port = 45678;
+  return {
+    ...await original<typeof import("node:net")>(),
+    createServer: () => Object.assign(new EventEmitter(), {
+      listen: (_port: number, _host: string, ready: () => void) => ready(),
+      address: () => ({ port: port++ }),
+      close: (closed: () => void) => closed(),
+    }),
+    createConnection: () => {
+      const socket = Object.assign(new EventEmitter(), { destroy: vi.fn(), setTimeout: vi.fn() });
+      queueMicrotask(() => socket.emit("connect"));
+      return socket;
+    },
+  };
+});
 
 const BOT_ID = "bot-1234-abcd";
 const CONFIG: AppConfig = { vps: { sshAlias: "production-vps" } };
@@ -251,6 +277,37 @@ describe("VPS computer", () => {
     expect(args).toContain("ExitOnForwardFailure=yes");
     expect(() => vpsSshTunnelArgs("production-vps", 80, "172.17.0.5")).toThrow(/port/);
     expect(() => vpsSshTunnelArgs("production-vps", 45678, "203.0.113.8")).toThrow(/private/);
+  });
+
+  it("shares one forward between simultaneous viewers and closes it once", async () => {
+    const { runner } = fixture();
+    try {
+      await expect(vpsComputerJoin(CONFIG, BOT_ID, fixture({ container: false }).runner)).rejects.toMatchObject({ status: 409 });
+      const [first, second] = await Promise.all([
+        vpsComputerJoin(CONFIG, BOT_ID, runner),
+        vpsComputerJoin(CONFIG, BOT_ID, runner),
+      ]);
+      expect(spawn).toHaveBeenCalledTimes(1);
+      expect(second).toEqual(first);
+    } finally {
+      closeAllVpsDesktopTunnels();
+    }
+    expect(stopViewer).toHaveBeenCalledExactlyOnceWith("SIGTERM");
+  });
+
+  it("opens the desktop for the waiting viewers when the first one's try fails", async () => {
+    vi.mocked(spawn).mockClear();
+    const { runner } = fixture();
+    const joins = [fixture({ container: false }).runner, runner, runner].map((run) => vpsComputerJoin(CONFIG, BOT_ID, run));
+    try {
+      const [first, second, third] = await Promise.allSettled(joins);
+      expect(first).toMatchObject({ status: "rejected", reason: { status: 409 } });
+      expect(second).toMatchObject({ status: "fulfilled", value: { state: "running" } });
+      expect(third).toEqual(second);
+      expect(spawn).toHaveBeenCalledTimes(1);
+    } finally {
+      closeAllVpsDesktopTunnels();
+    }
   });
 
   it("reports a ready container only when image, labels, limits, mounts, network, and Cua pass", async () => {

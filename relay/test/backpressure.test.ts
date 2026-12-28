@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
+import { once } from "node:events";
 import type { Socket } from "node:net";
 import type { TLSSocket } from "node:tls";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { captureClientHello, event, makePc, openControl, openData, rawConnect, startRelay, type Harness } from "./fixtures.ts";
 import { awaitGo } from "./pc-side.ts";
 
@@ -109,6 +110,109 @@ async function splicePair(h: Harness, session: string, token: string, hello: Buf
   return { data, phone };
 }
 let pairs = 0;
+
+async function onePair() {
+  pairs = 0;
+  h = await startRelay();
+  const pc = makePc();
+  const ctl = await openControl(h, pc);
+  open.push(ctl.socket);
+  const hello = await captureClientHello(`${pc.label}.${h.base}`);
+  const { hub } = h.relay;
+  const dispatch = vi.spyOn(hub, "dispatchPhone");
+  const join = vi.spyOn(hub, "join");
+  const pair = await splicePair(h, ctl.ready.session, ctl.ready.poolToken, hello);
+  const toPhone = dispatch.mock.calls[0]![1];
+  const toPc = join.mock.calls[0]![2];
+  dispatch.mockRestore();
+  join.mockRestore();
+  return { ...pair, hub, toPhone, toPc };
+}
+
+// Hold the last write on the relay itself, regardless of kernel buffer size.
+function holdWrite(socket: Socket) {
+  const held = Promise.withResolvers<() => void>();
+  const write = socket._write;
+  socket._write = (chunk, encoding, done) => {
+    socket._write = write;
+    held.resolve(() => write.call(socket, chunk, encoding, done));
+  };
+  return held.promise;
+}
+
+it("frees the place after the PC's last byte even if the browser never hangs up", async () => {
+  const { data, phone, hub } = await onePair();
+  phone.allowHalfOpen = true;
+  const reply = randomBytes(3_000_000);
+  const end = once(phone, "end");
+  const received = digestExactly(phone, reply.length);
+  data.end(reply);
+  await end;
+  expect(await received).toBe(createHash("sha256").update(reply).digest("hex"));
+  expect(phone.writableEnded).toBe(false);
+  await hub.whenSplicesDone(2_000);
+  expect(hub.splicedCount).toBe(0);
+});
+
+it("carries the rest of an upload after an early reply", async () => {
+  const { data, phone, toPhone, toPc } = await onePair();
+  phone.allowHalfOpen = true;
+  const held = holdWrite(toPc);
+  const paused = once(toPhone, "pause");
+  const upload = randomBytes(toPc.writableHighWaterMark + 4);
+  phone.write(upload.subarray(0, -4));
+  const release = await held;
+  await paused;
+  const end = once(phone, "end");
+  const answer = readExactly(phone, 2);
+  data.end("ok");
+  await end;
+  expect((await answer).toString()).toBe("ok");
+  const received = digestExactly(data, upload.length);
+  phone.end(upload.subarray(-4));
+  release();
+  expect(await received).toBe(createHash("sha256").update(upload).digest("hex"));
+});
+
+it("delivers the whole reply when the phone ends its upload first", async () => {
+  const { data, phone, hub, toPhone, toPc } = await onePair();
+  data.allowHalfOpen = true;
+  const uploaded = once(data, "end");
+  phone.end("done");
+  await uploaded;
+  expect(hub.splicedCount).toBe(1);
+  const reply = randomBytes(3_000_000);
+  const received = digestExactly(phone, reply.length);
+  data.write(reply);
+  expect(await received).toBe(createHash("sha256").update(reply).digest("hex"));
+  const held = holdWrite(toPhone);
+  const closed = once(toPc, "close");
+  const tail = readExactly(phone, 4);
+  data.end("tail");
+  const release = await held;
+  await closed;
+  expect(hub.splicedCount).toBe(1);
+  release();
+  expect((await tail).toString()).toBe("tail");
+});
+
+it("frees the place once the last queued upload write gets through", async () => {
+  const { data, phone, hub, toPc } = await onePair();
+  phone.allowHalfOpen = true;
+  const held = holdWrite(toPc);
+  const received = readExactly(data, 4);
+  phone.write("last");
+  const release = await held;
+  const end = once(phone, "end");
+  phone.resume();
+  data.end();
+  await end;
+  expect(hub.splicedCount).toBe(1);
+  release();
+  expect((await received).toString()).toBe("last");
+  await hub.whenSplicesDone(2_000);
+  expect(hub.splicedCount).toBe(0);
+});
 
 it("a paused reader on one splice does not delay another, and bytes arrive exactly", async () => {
   pairs = 0;

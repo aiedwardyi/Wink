@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 import { canonicalAccountHome, type AccountContext } from "./account-policy.ts";
+import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 
 const SETTLE_MS = 2000; // coarsest timestamp tick (FAT): a change in the scan's own tick leaves mtime equal
@@ -35,7 +36,7 @@ export function shareUserSetup(driver: string, account: AccountContext, baseHome
       const defaultBase = canonicalAccountHome(baseHome) === canonicalAccountHome(join(homedir(), ".claude"));
       const path = resolve(baseHome).replace(/\\/g, "/");
       if (!defaultBase && /#|[^\S ]/u.test(path)) { console.warn("Cannot include user setup:", "CLAUDE.md"); return; }
-      writeFileSync(destination, defaultBase ? "@~/.claude/CLAUDE.md\n" : `@${path.replace(/ /g, "\\ ")}/CLAUDE.md\n`, { encoding: "utf8", flag: "wx" });
+      writeFileAtomic(destination, defaultBase ? "@~/.claude/CLAUDE.md\n" : `@${path.replace(/ /g, "\\ ")}/CLAUDE.md\n`, { exclusive: true });
     });
     for (const name of ["rules", "agents", "commands", "output-styles"]) attempt(name, () => link(join(baseHome, name), join(account.home, name)));
   }

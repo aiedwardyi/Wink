@@ -1,6 +1,8 @@
 // The user's picks, one timeline per bot in memory/decisions.md: plain markdown, oldest first.
 import { createHash } from "node:crypto";
 import { entryTime, pickStamp } from "../shared/timeline-time.ts";
+import { saveQuestion, saveReport } from "./pick-results.ts";
+import type { Message } from "./store.ts";
 import { holdSources, sharedSources, type PickBinding } from "./pick-sources.ts";
 import { skipped, withNouns, withoutParticle, words } from "./recall-row.ts";
 
@@ -394,7 +396,7 @@ function timelineHead(head: string): string {
 }
 
 /** Lands changes in the order the user said them, in one text: a pick on a question with a current pick replaces it, a tweak appends to the current pick. A one-time yes lands only to end an earlier answer, else it goes to `unsaved`. Null when nothing changed. */
-export function applyPicks(text: string, changes: readonly PickChange[], unsaved = new Set<PickChange>()): { text: string; picks: number; tweaks: number; replaced: number } | null {
+export function applyPicks(text: string, changes: readonly PickChange[], unsaved = new Set<PickChange>(), messages?: ReadonlyMap<string, Message>): { text: string; picks: number; tweaks: number; replaced: number } | null {
   const { head, entries } = parseTimeline(text);
   const ids = new Set(entries.map((entry) => entry.id));
   const fresh = (base: string) => {
@@ -402,6 +404,16 @@ export function applyPicks(text: string, changes: readonly PickChange[], unsaved
     for (let n = 2; ids.has(id); n += 1) id = `${base} (${n})`;
     ids.add(id);
     return id;
+  };
+  const addPick = (entry: PickEntry) => {
+    const question = entry.questionId && messages?.get(entry.questionId);
+    const answer = entry.messageId && messages?.get(entry.messageId);
+    if (question && answer && entry.binding === "verified") {
+      saveQuestion(entry, question, answer);
+      const report = question.card?.came;
+      if (report) saveReport(entry, question, messages?.get(report.messageId));
+    }
+    entries.push(entry);
   };
   let picks = 0;
   let tweaks = 0;
@@ -437,7 +449,7 @@ export function applyPicks(text: string, changes: readonly PickChange[], unsaved
         yes.key = settled.at(-1)?.key ?? asked;
         for (const entry of settled) entry.replacedBy = yes.id;
         if (change.legacy) entries.push({ id: fresh(change.legacy.day), key: yes.key, replacedBy: yes.id, picked: clip(change.legacy.line, PICKED_MAX), over: [], overPictures: [], files: [], tweaks: [], extra: [] });
-        entries.push(yes);
+        addPick(yes);
         picks += 1;
         replaced += settled.length + (change.legacy ? 1 : 0);
         continue;
@@ -500,7 +512,7 @@ export function applyPicks(text: string, changes: readonly PickChange[], unsaved
       else entry.tapped = true;
       if (change.asked) entry.asked = flat(change.asked);
       if (card.picture) entry.picture = card.picture;
-      entries.push(entry);
+      addPick(entry);
       follow(key);
       picks += 1;
       continue;
@@ -597,7 +609,7 @@ export function applyPicks(text: string, changes: readonly PickChange[], unsaved
     if (change.asked) entry.asked = flat(change.asked);
     if (binding) entry.binding = binding;
     if (binding !== "unbound" && (evidence.messageId || change.at % 60_000)) entry.at = change.at;
-    entries.push(entry);
+    addPick(entry);
     picks += 1;
   }
   for (const entry of sharedSources(entries)) {
@@ -649,11 +661,13 @@ export function timelineEntries(entries: PickEntry[]): PickEntry[] {
 
 /** Concurrent PCs can reuse a minute id; content breaks ties and gives each pick a stable slot. */
 export function mergeTimelines(a: string, b: string): string | null {
-  const timelines = [a, b].sort().map(parseTimeline);
+  // Result comments must not change the tie break for same-minute wishes in a prompt.
+  const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+  const visible = (text: string) => text.replace(/^<!-- (?:Expected|Actual) .* -->\r?\n/gm, "");
+  const timelines = [a, b].sort((x, y) => compare(visible(x), visible(y)) || compare(x, y)).map(parseTimeline);
   if (timelines.every(({ entries }) => !entries.length)) return null;
   const merged = new Map<string, PickEntry>();
   const parents = new Map<string, Set<string>>();
-  const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
   const unique = <T>(x: T[], y: T[]) => [...new Map([...x, ...y].map((item) => [JSON.stringify(item), item])).values()];
   const union = <T>(x: T[], y: T[]) => unique(x, y).sort((x, y) => compare(JSON.stringify(x), JSON.stringify(y)));
   // same-minute tweaks keep the order they were said in; the sort is stable

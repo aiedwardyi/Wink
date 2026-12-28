@@ -63,6 +63,15 @@ describe("usage refresh route result", () => {
       .toEqual({ windows: claudeWindows, observedAt: reset, ageMs: expect.any(Number) });
   });
 
+  it.each([
+    { account: { type: "chatgpt", planType: "free" }, rateLimits: { primary: { usedPercent: 0, windowDurationMins: 43_200 }, secondary: null } },
+    { rateLimits: { plan_type: "free", primary: { used_percent: 0, window_minutes: 43_200 }, secondary: null } },
+  ])("keeps the free monthly window with its plan in %j", async (payload) => {
+    const refresh = createUsageRefresh({ rpc: async () => z.json().parse(payload) });
+    const result = await refresh("codex", { instanceId: "codex" });
+    expect(result.report).toMatchObject({ planType: "free", singleWindow: true, windows: [{ usedPercent: 0, windowMinutes: 43_200 }] });
+  });
+
   it("preserves every Codex bucket in a read instead of using only the compatibility bucket", async () => {
     const refresh = createUsageRefresh({ rpc: async () => ({ ...fixtures.codex,
       rateLimitsByLimitId: { spark: { primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: Date.parse(reset) / 1000 } } } }) });
@@ -593,6 +602,16 @@ describe("usage refresh route result", () => {
     }
   });
 
+  it("keeps the reset time when Muse changes the quota sentence", async () => {
+    const message = `Current window: subscription quota exhausted. Usage resets at ${reset}.`;
+    const frames = [{ method: "turn/completed", params: { terminal: "failed", error: { kind: "modelError", message } } }];
+    const check = createMuseCheck({
+      muse: (_cli, env) => readMuseUsage(FAKE_MSP_CLI, { ...env, FAKE_MSP_ITEMS: JSON.stringify(frames) }, { platform: "linux", check: true }),
+    });
+    const result = await check({ instanceId: "muse" });
+    expect(result).toMatchObject({ status: "limit_reached", resetsAt: Date.parse(reset) });
+  });
+
   it("says Muse's limit is reached without a reset time when the quota error has none", async () => {
     const check = createMuseCheck({
       muse: (_cli, env) => readMuseUsage(FAKE_MSP_CLI, { ...env, FAKE_MSP_MODE: "quota-no-reset" }, { platform: "linux", check: true }),
@@ -833,6 +852,12 @@ describe("antigravity /usage as agy 1.5 prints it", () => {
     }
   });
 
+  it("keeps both quota pools in the report sent before the usage board arrives", async () => {
+    const refresh = createUsageRefresh({ antigravity: async () => quotaOf(live) });
+    const result = await refresh("antigravityAgent", { instanceId: "gemini" });
+    expect(usageRefreshResponse("gemini", result).report?.poolWindows).toHaveLength(4);
+  });
+
   it("never falls through to a different Gemini home's quota server", async () => {
     const rpc = vi.fn(async () => fixtures.antigravityAgent);
     await expect(readAntigravityQuota("agy", { HOME: "isolated", AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "true" },
@@ -945,6 +970,7 @@ describe("antigravity /usage: not a plan versus transient failure", () => {
     expect(agyNotAPlan(failed(2))).toBe(true);
     const captured = "Error: authentication required. Run 'agy.exe' to log in.\nerror: authentication failed or timed out\n";
     expect(agyNotAPlan(failed(1), captured)).toBe(true);
+    expect(agyNotAPlan(failed(1), "Cannot open authentication required.txt")).toBe(false);
     // Everything else stays transient: other exits, a plain exit 1, a timeout or a spawn failure.
     expect(agyNotAPlan(failed(1))).toBe(false);
     expect(agyNotAPlan(failed(1), "usage failed\n")).toBe(false);

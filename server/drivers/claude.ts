@@ -15,6 +15,7 @@
 //   - Composio Sessions (connected apps → tools) over streamable HTTP
 //   - the bot's cloud computer (box.ascii.dev) via server/computer-proxy.ts
 //     — screenshot/exec/open_url, the CUA-on-the-box bridge
+import { readCliText } from "./cli-output.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer as createNetServer } from "node:net";
@@ -29,9 +30,10 @@ import { BACKGROUND_DENY_NOTE, guardInput, wholeAsk } from "../auto-approve.ts";
 import { applyCredentialAllowlist, DATA_DIR } from "../config.ts";
 import { augmentedPath } from "../env-path.ts";
 import { isAllowedOrigin } from "../http-helpers.ts";
+import { applicable as appliesToModel } from "../limit-wait.ts";
 import { brokerSocketPath, describeSpawnFailure, execCli, killCliTree, spawnCli } from "../procs.ts";
 import { inputDigest } from "../repeat-detector.ts";
-import { CHAT_PARTS } from "../tidy-note.ts";
+import { CHAT_PARTS, tidyQuarter } from "../tidy-note.ts";
 import { REPLY_MARKER } from "../turn-context.ts";
 import { startTurnTimer, startTurnTrace, traceHelperCall, traceRuntimeEvent, type TurnTrace, type UsageObserver } from "../turn-timing.ts";
 import { experimentalAgents, originalCatalogCall } from "./tool-catalog.ts";
@@ -71,7 +73,7 @@ import {
   resolveInjectId,
 } from "./local-inject.ts";
 import { appendNative, finishNative } from "./native.ts";
-import { chatUsageLimit, claudeRateLimitWindows } from "./rate-limits.ts";
+import { chatUsageLimit, claudeLimitResult, claudeRateLimitWindows, textUsageError } from "./rate-limits.ts";
 import { switchEffort, switchIdle, type SwitchRequest } from "./claude-effort.ts";
 import { forkClaude, type ClaudeSpawn } from "./claude-fork.ts";
 import { createKeptText } from "./kept-text.ts";
@@ -80,12 +82,16 @@ import { awakeInterval, networkAddresses } from "../pc-wake.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { redactSecretsInText } from "../redact.ts";
 import { accountLabel, cachedSignIn, stableLoginFile } from "./auth-status.ts";
-import { isPaymentDue, isSignOut } from "./signout.ts";
+import { engineFailure, PaymentRequired, PlanModelError, SignInRequired, unsupportedClaudeOption, type FailureReason } from "./engine-errors.ts";
 import { accountLaunch, claudeAccountAdmission, claudeSkillDescriptionCap, type AccountContext } from "../account-policy.ts";
 import { baseAccount } from "../worker-resume.ts";
 import { FREE_ACCESS, guestText, type AccessTurn, type TurnAccess } from "./turn-access.ts";
 
-const helperReplySchema = z.object({ result: z.string().optional().catch(undefined), is_error: z.boolean().optional().catch(undefined), usage: z.any().optional() });
+const helperReplySchema = z.object({
+  api_error: z.unknown().optional(), api_error_status: z.unknown().optional(), api_error_type: z.unknown().optional(),
+  stop_reason: z.unknown().optional(), terminal_reason: z.unknown().optional(),
+  result: z.string().optional().catch(undefined), is_error: z.boolean().optional().catch(undefined), usage: z.any().optional(),
+});
 const claudeAuthSchema = z.object({ loggedIn: z.boolean(), email: z.unknown().optional(), orgName: z.unknown().optional(), authMethod: z.string().optional(), configDirectory: z.string().optional() });
 // One line per login folder: its checks and its logout run one after another, never side by side, and a check asked
 // once a logout is queued starts after it. A check is never killed: it can be renewing the OAuth token, and a renewal cut short signs the account out.
@@ -525,7 +531,7 @@ function createPermissionBroker(opts: {
   const server = createNetServer((conn) => {
     conn.on("error", () => {});
     let buf = "";
-    conn.on("data", (chunk) => {
+    conn.setEncoding("utf8").on("data", (chunk: string) => {
       buf += chunk;
       let nl;
       while ((nl = buf.indexOf("\n")) !== -1) {
@@ -917,6 +923,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
   async create(input: DriverCreateInput<ClaudeConfig>): Promise<ProviderInstance> {
     const { instanceId, config } = input;
     const launchPolicy = input.account ? { account: input.account, accountDriver: DRIVER_KIND } : {};
+    let cliVersion: string | undefined;
+    const probeVersion = (rescan?: boolean) => {
+      const env = claudeEnvironment(undefined, { ...process.env, ...input.environment }, input.account);
+      return checkCliVersion(config.cli, { timeout: 8000, env, ...launchPolicy }, rescan, "all");
+    };
+    const errorVersion = async () => cliVersion ??= (await probeVersion()).version;
     const baseEnvironment = { ...process.env, ...input.environment };
     const baseHome = input.account ? baseAccount(input.account.of, DRIVER_KIND, baseEnvironment).home : undefined;
     const turnPolicy = input.account ? { ...launchPolicy, accountBaseHome: baseHome } : launchPolicy;
@@ -966,6 +978,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         settled: boolean;
         sawStreamDelta: boolean;
         usageFailure?: unknown;
+        refusal?: boolean;
+        usageReason?: FailureReason | null;
         usageStderr?: string;
         usageWindows?: ReturnType<typeof claudeRateLimitWindows>;
         /** what a retry relaunches; absent on a continuation */
@@ -990,6 +1004,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         prompt?: { first: number; last: number };
         /** the shortening under way: the chat's parts, and which of them each ask still holds */
         shortening?: { parts: string[]; answered: Map<string, number> };
+        compactSize?: { id: string; point?: number; pending?: Map<string, () => void> };
         model?: string;
         /** that model's window, from the CLI's `result.modelUsage` */
         contextWindow?: number;
@@ -1007,7 +1022,6 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         hookResults?: Set<string>;
         /** one deadline from the interrupt to the steer's next request */
         mergeGuard?: ReturnType<typeof setTimeout>;
-        restartSteers?: string[];
         timer: ReturnType<typeof startTurnTimer>;
         trace?: TurnTrace;
       } | null;
@@ -1031,7 +1045,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       /** `consumed` of steers no model request has carried yet; an error
        * `result` keeps them, since the CLI then runs them as their own query.
        * `afterReply` marks ones a finished reply overtook. */
-      steerAcks: Array<{ ack: (taken: boolean, afterReply?: boolean) => void; afterReply?: boolean }>;
+      steerAcks: Array<{ ack?: (taken: boolean, afterReply?: boolean) => void; afterReply?: boolean; text?: string; restartText?: string; transferred?: boolean }>;
       /** control requests waiting on their control_response, by request_id */
       replies: Map<string, (ok: boolean) => void>;
       stderr: string;
@@ -1091,10 +1105,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     };
     const backgroundWebhook = (s: Session) => liveBackground(s).some((task) => task.webhook);
 
+    const pendingUserLines = (s: Session) => s.steerAcks.flatMap((line) => line.text === undefined ? [] : [line.text]);
+
     const ackSteers = (s: Pick<Session, "steerAcks">, taken: boolean) => {
       for (const pending of s.steerAcks.splice(0)) {
-        if (taken && pending.afterReply) pending.ack(true, true);
-        else pending.ack(taken);
+        if (taken && pending.afterReply) pending.ack?.(true, true);
+        else pending.ack?.(taken);
       }
     };
 
@@ -1183,7 +1199,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       s: Session,
       threadId: string,
       msg:
-        | { type: "control_request"; request_id: string; request: { subtype: "interrupt" } | { subtype: "background_tasks"; tool_use_id: string } | { subtype: "initialize"; appendSystemPrompt?: string; hooks?: typeof SESSION_HOOKS } }
+        | { type: "control_request"; request_id: string; request: { subtype: "interrupt" } | { subtype: "get_context_usage"; detail: "summary" } | { subtype: "background_tasks"; tool_use_id: string } | { subtype: "initialize"; appendSystemPrompt?: string; hooks?: typeof SESSION_HOOKS } }
         | { type: "control_response"; response: { subtype: "success"; request_id: string; response: object } }
         | SwitchRequest,
     ): Promise<boolean> => {
@@ -1365,6 +1381,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const injected = input.account ? { model: turnModel, injected: false } : applyClaudeInject({ ...turnEnvironment }, turnModel);
       const exact = turn.exactModel && official ? currentPinnedModel(DRIVER_KIND, turn.exactModel) : turn.exactModel;
       if (turn.canContinue && (injected.injected || (exact && turnModel !== exact))) throw new Error("Subscription model changed");
+      if (turn.ephemeral) args.push("--no-session-persistence");
       if (injected.model) args.push("--model", injected.model);
       if (turn.effort) args.push("--effort", turn.effort);
       // read-only: no user, project or local settings, so none of their hooks or enabled plugins run; --settings still applies
@@ -1496,7 +1513,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // threads) or --resumes after a contract change.
       // Callbacks below take a block's own `held`: one that used `live` would keep each replaced process in memory for as long as its successor.
       const live = sessions.get(threadId);
-      const idle = !prepare && live && !live.turn && !live.closing && live.child.exitCode === null &&
+      const idle = !prepare && !turn.ephemeral && live && !live.turn && !live.closing && live.child.exitCode === null &&
         (sessionId === null ? live.systemDeferred === "new" : sessionId === live.sessionId) &&
         (hasLiveBackgroundWork(live) || (live.revision === warmPool.revision(DRIVER_KIND) && (wakeDue(live) || !connectionLost(live))));
       let switched = false;
@@ -1666,6 +1683,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       else args.push("--session-id", newSessionId!);
 
       let child: ReturnType<typeof spawnCli>;
+      let launching = false;
       let mcpConfigPath: string | null = null;
       const revision = warmPool.revision(DRIVER_KIND);
       try {
@@ -1682,6 +1700,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           args.splice(args.indexOf("--append-system-prompt"), 2, "--append-system-prompt-file", systemPromptPath);
         }
         const endSpawn = trace?.span("spawn", "cold", retry.attempt);
+        launching = true;
         child = spawnCli(config.cli, args, {
           ...(turn.leanStartup === true ? launchPolicy : turnPolicy),
           cwd,
@@ -1701,7 +1720,16 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             rmSync(dirname(mcpConfigPath), { recursive: true, force: true });
           } catch {}
         }
-        throw error;
+        if (!launching || prepare) throw error;
+        if (restart) ackSteers(restart, false);
+        retryState.delete(threadId);
+        active.delete(threadId);
+        if (!relaunchOf) emit({ ...base(threadId, turnId), type: "turn.started" });
+        emit({ ...base(threadId, turnId), type: "runtime.error", ...describeSpawnFailure(error instanceof Error ? error : new Error(String(error)), config.cli, cwd) });
+        turnTimer.mark("turnDone");
+        turnTimer.finish();
+        emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "spawn_error", cost: null });
+        return { turnId };
       }
       turnTimer.mark("cliReady");
       const session: Session = {
@@ -1719,8 +1747,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           ...restart?.turn,
           merging: undefined,
           mergeGuard: undefined,
-          restartSteers: undefined,
+          unsentSteers: 0,
           shortening: undefined,
+          compactSize: undefined,
           requested: false,
           turnId,
           settled: false,
@@ -1757,8 +1786,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         t = session.turn,
       ) => {
         if (!t || t.settled) return;
-        const limit = !ok && !session.closing && !t.launch?.retry.cancelled && stopReason !== "interrupted"
-          ? chatUsageLimit("claude", t.usageFailure, t.usageWindows, !injected.injected) : null;
+        const limit = !ok && !session.closing && !t.launch?.retry.cancelled && stopReason !== "interrupted" && stopReason !== "refusal"
+          ? chatUsageLimit("claude", t.usageFailure, t.usageWindows, !injected.injected, Date.now(), t.usageReason) : null;
         if (limit) {
           emit({ ...base(threadId, t.turnId), type: "runtime.error", ...limit });
           stopReason = "usage_limit";
@@ -1875,14 +1904,15 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       };
       session.restartTurn = () => {
         const t = session.turn;
-        if (!t || t.settled || session.closing || !t.restartSteers) return;
+        if (!t || t.settled || session.closing || !t.mergeGuard) return;
         const request = session.request;
-        const text = t.restartSteers.join("\n\n");
         const steerAcks = session.steerAcks.splice(0);
+        for (const line of steerAcks) line.transferred = true;
+        const text = steerAcks.flatMap((line) => line.restartText === undefined ? [] : [line.restartText]).join("\n\n");
         closeSession(threadId, "steer restart timed out");
         killCliTree(session.child);
         clearTimeout(t.mergeGuard);
-        if (!t.restartSteers.length) {
+        if (!text) {
           ackSteers({ ...session, steerAcks }, false);
           settle(false, "interrupted");
           return;
@@ -2042,6 +2072,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         switch (o.type) {
           case "system":
             if (o.subtype === "init") {
+              if (typeof o.claude_code_version === "string") cliVersion = o.claude_code_version;
               if (o.parent_tool_use_id) break;
               if (typeof o.session_id === "string") session.sessionId = o.session_id;
               emit({ ...base(threadId, currentTurnId()), type: "session.started", sessionId: o.session_id, model: o.model });
@@ -2050,18 +2081,33 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               const { prompt, shortening } = session.turn ?? {};
               const chatBack = shortening?.answered.size ? shortening.answered.size === shortening.parts.length : undefined;
               emit({ ...base(threadId, currentTurnId()), type: "session.compacted", sessionId: session.sessionId, prompt, point: o.compact_metadata?.pre_tokens, chatBack });
-              if (session.turn) session.turn.shortening = undefined;
+              if (session.turn) {
+                session.turn.shortening = undefined;
+                session.turn.compactSize = undefined;
+              }
               session.callsSinceShortened = new Set();
             } else if (o.subtype === "thinking_tokens") {
               emit({ ...base(threadId, currentTurnId()), type: "item.updated", itemType: "reasoning", tokens: o.estimated_tokens });
             } else if (o.subtype === "status" && o.status === "requesting") {
+              if (o.parent_tool_use_id) break;
               if (session.turn) {
+                const launch = session.turn.launch;
+                const taken = pendingUserLines(session);
+                if (taken.length) {
+                  const request = launch?.request ?? session.request;
+                  const { text, resumeFallback } = request;
+                  session.request = {
+                    ...request,
+                    text: [text, ...taken].filter(Boolean).join("\n\n"),
+                    resumeFallback: { ...resumeFallback, text: [resumeFallback?.text ?? text, ...taken].filter(Boolean).join("\n\n") },
+                  };
+                  if (launch) launch.request = session.request;
+                }
                 session.turn.unsentSteers = 0;
                 session.turn.lineWaits = false;
                 session.turn.requested = true;
                 clearTimeout(session.turn.mergeGuard);
                 session.turn.mergeGuard = undefined;
-                session.turn.restartSteers = undefined;
                 // a Stop hook sent it back to work, and no token says so yet
                 if (session.turn.saidLast) emit({ ...base(threadId, currentTurnId()), type: "turn.stage", stage: "prompt-sent" });
                 session.turn.saidLast = false;
@@ -2109,6 +2155,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             if (o.parent_tool_use_id) break;
             session.turn?.trace?.mark("first_event");
             const ev = o.event ?? {};
+            if (session.turn && ev.type === "message_start") session.turn.refusal = false;
+            if (session.turn && ev.type === "message_delta" && ev.delta?.stop_reason === "refusal") session.turn.refusal = true;
             if (ev.type === "message_start") session.turn?.trace?.mark("claude_message_start");
             if (ev.type === "message_start") streaming = true;
             if (ev.type === "message_stop") {
@@ -2142,6 +2190,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             if (session.turn && o.error !== "authentication_failed") session.turn.promptAccepted = true;
             if (!o.parent_tool_use_id) session.turn?.trace?.mark("first_event");
             const msg = o.message ?? {};
+            if (session.turn && !o.parent_tool_use_id && msg.stop_reason) session.turn.refusal = msg.stop_reason === "refusal";
             // a subagent's final report is the main agent's input, not a reply
             if (!o.parent_tool_use_id && !o.error) {
               const turn = session.turn;
@@ -2199,7 +2248,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               }
             }
             for (const b of Array.isArray(msg.content) ? msg.content : []) {
-              if (b.type === "tool_use") {
+              if (b?.type === "tool_use") {
                 const call = originalCatalogCall(b.name, b.input);
                 const summary = claudeToolSummary(call.name, call.input, cwd);
                 const messageId = o.parent_tool_use_id ? undefined : msg.id;
@@ -2223,6 +2272,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               if (!o.parent_tool_use_id) session.callsSinceShortened?.add(msg.id ?? o.request_id ?? o.uuid);
               if (session.turn && !o.parent_tool_use_id) {
                 session.turn.shortening = undefined;
+                if (!session.turn.compactSize?.pending) session.turn.compactSize = undefined;
                 session.turn.prompt = { first: session.turn.prompt?.first ?? prompt, last: prompt };
                 if (msg.model) session.turn.model = msg.model;
               }
@@ -2238,9 +2288,13 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             }
             break;
           }
-          case "control_cancel_request":
-            session.turn?.shortening?.answered.delete(o.request_id);
+          case "control_cancel_request": {
+            const t = session.turn;
+            const pending = t?.compactSize?.pending;
+            if (t && pending?.delete(o.request_id) && !pending.size) t.compactSize = undefined;
+            t?.shortening?.answered.delete(o.request_id);
             break;
+          }
           case "control_request": {
             const request = o.request;
             if (request?.subtype !== "hook_callback") break;
@@ -2252,7 +2306,20 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               const t = session.turn;
               let text: string | undefined;
               if (t && !hook?.agent_id && hook?.hook_event_name === "SessionStart" && hook.source === "compact" && (hook.session_id ?? session.sessionId) === session.sessionId) {
-                const { parts, answered } = t.shortening ??= { parts: refilled ? [] : session.request.chatBack?.(t.prompt) ?? [], answered: new Map() };
+                // SessionStart precedes compact_boundary and can arrive without a compacting status.
+                if (!refilled && !t.shortening && !t.compactSize && session.request.chatBack && tidyQuarter()) {
+                  const id = newId();
+                  t.compactSize = { id, pending: new Map() };
+                  void writeControl(session, threadId, { type: "control_request", request_id: id, request: { subtype: "get_context_usage", detail: "summary" } })
+                    .then((written) => {
+                      if (!written && t.compactSize?.id === id && session.turn === t) dispatch({ type: "control_response", response: { request_id: id, subtype: "error" } });
+                    });
+                }
+                if (t.compactSize?.pending) {
+                  t.compactSize.pending.set(o.request_id, () => dispatch(o));
+                  break;
+                }
+                const { parts, answered } = t.shortening ??= { parts: refilled ? [] : session.request.chatBack?.(t.prompt, t.compactSize?.point) ?? [], answered: new Map() };
                 if (![...answered.values()].includes(part)) text = parts[part];
                 if (text) answered.set(o.request_id, part);
               }
@@ -2325,13 +2392,26 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             // API's rate-limit headers. Per account, so the harness keeps
             // the newest per instance rather than banking it on the task
             const windows = claudeRateLimitWindows(o.rate_limit_info);
-            if (session.turn && windows.length > 0) session.turn.usageWindows = [...new Map([...(session.turn.usageWindows ?? []), ...windows].map((w) => [w.id, w])).values()];
+            if (session.turn && windows.length > 0) {
+              const relevant = windows.filter((w) => appliesToModel(w.id, session.request.model ?? ""));
+              session.turn.usageWindows = [...new Map([...(session.turn.usageWindows ?? []), ...relevant].map((w) => [w.id, w])).values()];
+            }
             if (windows.length > 0) emit({ ...base(threadId, currentTurnId()), type: "account.rate-limits.updated", windows });
             break;
           }
-          case "control_response":
+          case "control_response": {
+            const size = session.turn?.compactSize;
+            if (size?.pending && size.id === o.response?.request_id) {
+              const usage = o.response.subtype === "success" ? o.response.response : undefined;
+              if (usage?.isAutoCompactEnabled === true && Number.isSafeInteger(usage.autoCompactThreshold) && usage.autoCompactThreshold > 0) size.point = usage.autoCompactThreshold;
+              const hooks = size.pending;
+              size.pending = undefined;
+              for (const answer of hooks.values()) answer();
+              break;
+            }
             session.replies.get(o.response?.request_id)?.(o.response?.subtype === "success");
             break;
+          }
           case "result": {
             const total = typeof o.total_cost_usd === "number" && Number.isFinite(o.total_cost_usd) && o.total_cost_usd >= 0
               ? o.total_cost_usd : null;
@@ -2340,7 +2420,17 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             previousTotalCost = total;
             const usage = claudeUsage(o.usage);
             session.turn?.trace?.mark("native_completion");
-            if (o.is_error === true && session.turn && (!session.turn.usageFailure || chatUsageLimit("claude", o, session.turn.usageWindows, !injected.injected))) session.turn.usageFailure = o;
+            const assistant = session.turn?.usageFailure;
+            const reason = engineFailure("claude", { source: "result", result: o, assistant }, cliVersion ?? errorVersion);
+            if (session.turn && (reason === "safety" || (session.turn.refusal && !o.stop_reason && !o.parent_tool_use_id))) {
+              emit({ ...base(threadId, currentTurnId()), type: "runtime.error", safetyRefusal: "Claude", message: typeof o.result === "string" ? o.result : "" });
+              settle(false, "refusal", cost, usage);
+              break;
+            }
+            if (o.is_error === true && session.turn) {
+              session.turn.usageReason = reason;
+              session.turn.usageFailure = reason === "limit" || reason === "model-limit" ? claudeLimitResult(o, assistant) : o;
+            }
             const interrupted = Boolean(session.turn?.merging);
             if (session.turn?.merging) {
               const t = session.turn;
@@ -2402,13 +2492,13 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
                 killCliTree(child);
                 break;
               }
-              if (!injected.injected && isSignOut(text)) {
+              if (!injected.injected && reason === "signed-out") {
                 emit({ ...base(threadId, currentTurnId()), type: "runtime.error", message: "Claude is not signed in.", setup: true, signIn: true, signedOut: true });
                 if (!hasLiveBackgroundWork(session)) closeSession(threadId, "authentication failed");
               } else if (text.trim() && session.turn && !interrupted && !session.closing
-                && !chatUsageLimit("claude", session.turn.usageFailure, session.turn.usageWindows, !injected.injected)) {
+                && !chatUsageLimit("claude", session.turn.usageFailure, session.turn.usageWindows, !injected.injected, Date.now(), reason)) {
                 const t = session.turn;
-                const verdict = classifyError({ text });
+                const verdict = classifyError({ text: typeof o.result === "string" ? o.result : "" });
                 // the CLI retries 5xx and 529 itself but not an edge page (a
                 // Cloudflare 403): resend on this live process, unless the
                 // turn already showed or did work
@@ -2422,7 +2512,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
                 }
                 // the CLI already retried; a limit gets its own row from settle, and a size its code, however it is worded
                 const code = [o.stop_reason, o.terminal_reason].find((reason) => typeof reason === "string" && saysTooLong(reason));
-                emit({ ...base(threadId, currentTurnId()), type: "runtime.error", message: code ?? text.trim(), ...(!injected.injected && isPaymentDue(text) ? { paymentDue: true } : {}) });
+                const denied = !injected.injected && !t.promptAccepted && !t.sawStreamDelta && !t.shown && !t.toolStarted &&
+                  o.api_error_status === 403 && o.api_error === "permission_error" && o.result === "Your organization does not allow Claude Code for this account.";
+                emit({ ...base(threadId, currentTurnId()), type: "runtime.error", message: code ?? text.trim(),
+                  ...(denied && { permissionDenied: true as const }), ...(!injected.injected && reason === "payment" ? { paymentDue: true } : {}) });
               }
             }
             if (session.turn && session.moved.size && o.is_error !== true) {
@@ -2443,10 +2536,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       };
 
       let buf = "";
-      // decode as UTF-8 across chunk boundaries — a raw `buf += chunk` splits
-      // multibyte characters that straddle two reads and corrupts the text
-      child.stdout.setEncoding("utf8");
-      child.stdout.on("data", (chunk) => {
+      readCliText(child.stdout, (chunk) => {
         buf += chunk;
         let nl;
         while ((nl = buf.indexOf("\n")) !== -1) {
@@ -2456,7 +2546,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         }
       });
 
-      child.stderr.on("data", (c) => {
+      readCliText(child.stderr, (c) => {
         if (session.turn) session.turn.usageStderr = ((session.turn.usageStderr ?? "") + c).slice(-8192);
         session.stderr += c;
         if (session.stderr.length > 8192) session.stderr = session.stderr.slice(-8192);
@@ -2480,8 +2570,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         const launch = t?.launch;
         if (t && !t.settled) {
           const message = `claude exited ${code} before result${session.stderr ? `: ${session.stderr.trim().slice(-300)}` : ""}`;
-          t.usageFailure ??= t.usageStderr;
-          const limit = chatUsageLimit("claude", t.usageFailure, t.usageWindows, !injected.injected);
+          if (code !== 0 && !t.usageFailure) {
+            t.usageFailure = t.usageStderr?.trim();
+            t.usageReason = engineFailure("claude", { source: "exit", code, stderr: t.usageStderr ?? "" }, cliVersion ?? errorVersion);
+          }
+          const limit = chatUsageLimit("claude", t.usageFailure, t.usageWindows, !injected.injected, Date.now(), t.usageReason);
           if (resumeRejected(t, session.stderr)) {
             startFresh(t);
             return;
@@ -2517,6 +2610,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             ...base(threadId, currentTurnId()),
             type: "runtime.error",
             message,
+            ...(!injected.injected && t.usageReason === "signed-out" && { setup: true, signIn: true, signedOut: true }),
+            ...(!injected.injected && t.usageReason === "payment" && { paymentDue: true }),
           });
           settle(false, "exit_before_result");
         }
@@ -2592,14 +2687,17 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       text: string,
       attachImages = true,
       consumed?: (taken: boolean, afterReply?: boolean) => void,
+      userText?: string,
     ): Promise<boolean> => {
       const turn = s.turn;
       if (!turn || turn.settled || s.closing || s.child.exitCode !== null) return Promise.resolve(false);
       turn.unsentSteers = (turn.unsentSteers ?? 0) + 1;
-      if (consumed) s.steerAcks.push({ ack: consumed });
+      const pending: Session["steerAcks"][number] = { ack: consumed, text: userText, restartText: turn.mergeGuard ? text : userText };
+      if (consumed || pending.restartText !== undefined) s.steerAcks.push(pending);
       return writeUser(s, threadId, text, attachImages).then((written) => {
+        if (pending.transferred) return true;
         if (!written && turn.unsentSteers) turn.unsentSteers -= 1;
-        if (!written && consumed) s.steerAcks = s.steerAcks.filter((pending) => pending.ack !== consumed);
+        if (!written) s.steerAcks = s.steerAcks.filter((line) => line !== pending);
         return written;
       });
     };
@@ -2615,6 +2713,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const s = sessions.get(threadId);
       if (!s || (opts?.approval && (opts.approval === "auto") !== s.auto && (s.auto || s.moved.size))) return Promise.resolve(false);
       const turn = s.turn;
+      const userText = opts?.fromUser || opts?.typed ? text : undefined;
       if (turn) turn.narrationNoticeSent = false;
       if (opts?.fromUser && turn && !turn.settled && !s.closing && s.child.exitCode === null) {
         if (opts.typed && !s.request.hosted) turn.lineWaits = true;
@@ -2622,7 +2721,6 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         if (turn.requested && !turn.shown && !turn.toolStarted && !turn.merging && !opts?.peerTurn) {
           // A running reply never sees a line written after its request; the CLI reads the interrupt first.
           turn.merging = { held: [] };
-          turn.restartSteers = [];
           void writeControl(s, threadId, { type: "control_request", request_id: newId(), request: { subtype: "interrupt" } }).then((written) => {
             if (!written) console.warn(`claude steer interrupt for ${threadId} failed to send; keeping the steer as a follow-up`);
           });
@@ -2630,16 +2728,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           turn.mergeGuard.unref?.();
         } else if (turn.shown) text = `${SHOWN_STEER_NOTE}\n\n${text}`;
       }
-      const restartSteers = turn?.restartSteers;
-      if (restartSteers) {
-        restartSteers.push(text);
-        return deliverSteer(s, threadId, text, true, consumed).then((written) => {
-          if (!written) restartSteers.splice(restartSteers.lastIndexOf(text), 1);
-          return written;
-        });
-      }
-      const sent = deliverSteer(s, threadId, text, true, consumed);
-      s.moveCommands?.();
+      const sent = deliverSteer(s, threadId, text, true, consumed, userText);
+      if (!turn?.mergeGuard) s.moveCommands?.();
       return sent;
     };
 
@@ -2656,8 +2746,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         return work({ authenticated: status.signedIn, account: status.account, accountIdentity: status.identity, ...(input.account && { accountAuthenticated: status.engineSignedIn }) });
       }, opts);
     const snapshot = async (opts?: { rescan?: boolean; refresh?: boolean }): Promise<ProviderSnapshot> => {
-      const env = claudeEnvironment(undefined, { ...process.env, ...input.environment }, input.account);
-      const { version, failure } = await checkCliVersion(config.cli, { timeout: 8000, env, ...launchPolicy }, opts?.rescan, "all");
+      const { version, failure } = await probeVersion(opts?.rescan);
+      cliVersion = version;
       if (failure) return failure;
       const { signedIn: authenticated, account, identity, engineSignedIn } = await authStatus(opts?.rescan || opts?.refresh);
       if (input.account) admitted = authenticated === true;
@@ -2710,7 +2800,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       quick?: QuickText,
     ): Promise<string> =>
       new Promise((resolve, reject) => {
-        if (!admitted || accountBlocked) return reject(new Error("Sign in to this Claude account before using helpers"));
+        if (!admitted || accountBlocked) return reject(new SignInRequired("Sign in to this Claude account before using helpers"));
         const kept = quick && keptText.take(quickKey(quick, system));
         const child = kept?.helper.child ?? spawnHelper({ effort, ephemeral, lean, system, quick });
         helpers += 1;
@@ -2757,6 +2847,15 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           }
         };
         const usageOf = (usage: any) => usage ? { ...claudeUsage(usage)!, cacheCreation: usage.cache_creation_input_tokens } : undefined;
+        const deliver = (reply: z.infer<typeof helperReplySchema>, closed: boolean) => {
+          const usage = usageOf(reply.usage);
+          if (reply.result === undefined) return finish(new Error("Claude review returned no result"));
+          if ((reply.stop_reason === "max_tokens" || reply.terminal_reason === "max_tokens") && reply.result.trimStart().startsWith("SUMMARY")) {
+            return finish(new Error("Summary reached its output limit"), "", usage);
+          }
+          if (closed) finish(undefined, reply.result, usage);
+          else answer(reply.result, usage);
+        };
         child.stdout.on("data", (chunk: string) => {
           stdout += chunk;
           if (stdout.length > 1_000_000) {
@@ -2765,7 +2864,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           } else if (!settled && chunk.endsWith("\n")) {
             // The CLI needs most of a second to exit after its answer; only that answer is waited for.
             const reply = readReply();
-            if (reply?.is_error === false && reply.result !== undefined) answer(reply.result, usageOf(reply.usage));
+            if (reply?.is_error === false && reply.result !== undefined) deliver(reply, false);
           }
         });
         child.stderr.on("data", (chunk: string) => {
@@ -2773,11 +2872,20 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         });
         child.on("error", (error) => finish(error));
         child.on("close", (code) => {
-          if (code !== 0) return finish(new Error(stderr.trim() || `Claude review exited ${code}`));
           const reply = readReply();
+          if (code !== 0 || reply?.is_error) {
+            const message = stderr.trim() || `Claude review exited ${code}`;
+            const reason = reply?.is_error !== undefined ? engineFailure("claude", { source: "result", result: reply }, cliVersion ?? errorVersion)
+              : engineFailure("claude", { source: "exit", code, stderr }, cliVersion ?? errorVersion);
+            if (reason === "option") return finish(Object.assign(new Error(message), { unsupportedOption: unsupportedClaudeOption(stderr) }));
+            if (reason === "signed-out") return finish(new SignInRequired(message));
+            if (reason === "plan-model") return finish(new PlanModelError(message));
+            if (reason === "payment") return finish(new PaymentRequired(message));
+            const limit = chatUsageLimit("claude", reply ?? stderr, [], true, Date.now(), reason);
+            return finish(limit ? textUsageError(limit.usageLimit) : new Error(message));
+          }
           if (!reply) return finish(new Error("Claude review returned no JSON"));
-          if (reply.result === undefined) return finish(new Error("Claude review returned no result"));
-          finish(undefined, reply.result, usageOf(reply.usage));
+          deliver(reply, true);
         });
         if (signal?.aborted) onAbort();
         else {
@@ -2803,7 +2911,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       if (!lean || leanRejected) return runHelper(prompt, signal, timeoutMs, effort, ephemeral, false, onUsage, system, quick);
       const deadline = Date.now() + timeoutMs;
       return runHelper(prompt, signal, timeoutMs, effort, ephemeral, true, onUsage, system, quick).catch((error: unknown) => {
-        const flag = error instanceof Error ? /unknown option '(--safe-mode|--tools|--strict-mcp-config)'/.exec(error.message)?.[1] : undefined;
+        const flag = error instanceof Error && "unsupportedOption" in error ? error.unsupportedOption : undefined;
         if (!flag) throw error;
         if (!leanRejected) console.warn(`${config.cli} rejects ${flag}; running notes and approval reviews without lean flags`);
         leanRejected = true;

@@ -7,15 +7,16 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { watchSkippedQuestions } from "./ask-user.ts";
 import { createBotChatRoutes } from "./bot-chat-routes.ts";
-import { coldLoad, noteOlderRows } from "./cold-thread.ts";
+import { chatListPage, coldLoad, coldMessagePage, coldRoomPage, noteOlderRows } from "./cold-thread.ts";
 import { DATA_DIR } from "./config.ts";
+import { createGroupRoutes } from "./group-routes.ts";
 import { applySyncedRows, ASK_BATCH, messageDatabase } from "./message-db.ts";
 import { stopReplyWakes } from "./mail.ts";
 import { cancelQuickAsks } from "./quick-ask.ts";
 import { createReactionWake } from "./reaction-wake.ts";
 import * as roomWorker from "./room-worker.ts";
 import { _resetSteerQueue, drainSteeredMessages, initializeSteerQueue, queueSteeredMessage } from "./steer-queue.ts";
-import { Store, type BotRecord, type Message } from "./store.ts";
+import { Store, usesRoomOrder, type BotRecord, type Message } from "./store.ts";
 import type { TaskAsk } from "./task-asks.ts";
 import { bootRowsNow } from "./testing/boot-rows.ts";
 import { countRows } from "./testing/count-rows.ts";
@@ -39,6 +40,20 @@ function longChat(count: number) {
   store.setActiveLeaf(bot.threadId, "m10");
   return { store: fresh(), botId: bot.id, threadId: bot.threadId };
 }
+
+it("opens a room through the line committed while the page was being read", async () => {
+  const maker = fresh();
+  const { threadId } = maker.createGroup("Garden", [maker.createBot().id]);
+  const first: Message = { id: "m1", at: 1, role: "bot", kind: "text", text: "a", parentId: null };
+  applySyncedRows(threadId, [first], first.id);
+  const store = fresh();
+  const loaded = store.loaded.bind(store);
+  vi.spyOn(store, "loaded").mockReturnValueOnce(false).mockImplementationOnce(() => {
+    applySyncedRows(threadId, [{ ...first, id: "m2", at: 2, parentId: first.id }], "m2");
+    return loaded(threadId);
+  });
+  expect(await coldRoomPage(store, threadId, 200, {})).toMatchObject({ messages: [{ id: "m1" }, { id: "m2" }] });
+});
 
 function response() {
   const answer = { status: 0, body: undefined as unknown };
@@ -120,14 +135,11 @@ it("opens a picture by its own row", async () => {
 });
 
 type Click = (routes: ReturnType<typeof botRoutes>, res: ServerResponse, botId: string, store: Store) => unknown;
-const withChat = (store: Store) => (bot: BotRecord) => ({ ...bot, messages: store.messagesFor(bot.threadId) });
 
 it.each<[string, Click, number?]>([
   ["a version", (routes, res, botId) => routes.activeBranch(post({ messageId: "old" }), res, ["", botId] as RegExpMatchArray)],
   ["a card", (routes, res, botId) => routes.patchCard(post({ dismissed: true }), res, ["", botId, "m6"] as RegExpMatchArray)],
   ["an edited line", (routes, res, botId) => routes.edit(post({ text: "again" }), res, ["", botId, "m7"] as RegExpMatchArray), 202],
-  ["a new chat", (routes, res, botId, store) => routes.createTask(res, ["", botId] as RegExpMatchArray, withChat(store))],
-  ["the chat", (routes, res, botId, store) => routes.switchTask(res, ["", botId, store.bot(botId)!.threadId] as RegExpMatchArray, new URL("http://localhost/"), withChat(store))],
 ])("a click on %s reads a long chat off the serving thread", async (_, click, status = 200) => {
   const { store, botId, threadId } = longChat(3_000);
   const { answer, res } = response();
@@ -136,6 +148,81 @@ it.each<[string, Click, number?]>([
   expect(answer.status).toBe(status);
   expect(count.rows).toBeLessThan(50);
   expect(store.loaded(threadId)).toBe(true);
+});
+
+it.each(["open", "switch", "rename"])("%s reads only the opening page and leaves the chat cold", async (action) => {
+  const { store, botId, threadId } = longChat(3_000);
+  const { answer, res } = response();
+  const count = countRows();
+  const routes = botRoutes(store);
+  const match = ["", botId, threadId] as RegExpMatchArray;
+  const page = async (bot: BotRecord) => ({ ...bot, ...await chatListPage(store, bot.threadId, 200) });
+  if (action === "open") await routes.createTask(res, match, page);
+  else if (action === "rename") await routes.patchTask(post({ title: "Here" }), res, match, page);
+  else await routes.switchTask(res, match, new URL("http://localhost/"), page);
+  expect(answer.status).toBe(200);
+  expect(count.rows).toBeLessThan(50);
+  expect(store.loaded(threadId)).toBe(false);
+  expect(Buffer.byteLength(String(answer.body))).toBeLessThan(50_000);
+  if (action !== "rename") expect(JSON.parse(String(answer.body))).toMatchObject({ bot: { hasMore: true } });
+});
+
+it("includes an append committed while the alarm reads a cold page", async () => {
+  const { store, threadId } = longChat(3_000);
+  const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+  const code = sliceBetween(source, "async function newestChatPage(", "function messagePage(", "server/index.ts");
+  const newest = evalSlice<(id: string) => Promise<{ messages: Message[] }>>({
+    store, chatListPage, coldMessagePage, MESSAGE_PAGE_MAX: 200,
+    chatRow: () => (row: Message) => row, slimMessage: vi.fn(), permissionSnapshot: () => ({}), lateWorkerStatus: vi.fn(),
+  }, `${ts.transpile(code, { target: ts.ScriptTarget.ESNext })}; return newestChatPage;`, "opening page");
+  const loaded = store.loaded.bind(store);
+  vi.spyOn(store, "loaded").mockReturnValueOnce(false).mockImplementationOnce(() => {
+    applySyncedRows(threadId, [{ id: "new", parentId: "m10", role: "bot", kind: "text", text: "Here", at: 4000 }], "new");
+    return loaded(threadId);
+  });
+  const page = await newest(threadId);
+  expect(page.messages.at(-1)?.id).toBe("new");
+  expect(loaded(threadId)).toBe(false);
+});
+
+it.each(["bot", "room"])("publishes the %s leaf that includes a line arriving during a read", async kind => {
+  const store = fresh();
+  const bot = store.createBot();
+  const chat = kind === "bot" ? bot : store.createGroup("Garden", [bot.id]);
+  const { threadId } = chat;
+  store.appendMessage(threadId, { role: "user", kind: "text", text: "First" });
+  const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+  const name = kind === "bot" ? "publicBot" : "groupWithThread";
+  const code = sliceBetween(source, `const ${name} =`, kind === "bot" ? "let profileSyncLastSyncAt" : "const voiceRequests =", "server/index.ts");
+  const read = evalSlice<(record: typeof chat) => Promise<{ activeLeafId: string; messages: Message[] }>>({
+    store, usesRoomOrder,
+    newestChatPage: async (id: string) => ({ messages: store.messagesFor(id) }),
+    publicBotRecord: (record: BotRecord) => ({ activeLeafId: store.activeLeaf(record.threadId) }),
+    publicGroupState: () => ({}),
+  }, `${ts.transpile(code, { target: ts.ScriptTarget.ESNext })}; return ${name};`, name);
+  const pending = read({ ...chat });
+  const last = store.appendMessage(threadId, { role: "bot", kind: "text", text: "Last" });
+  const frame = await pending;
+  expect(frame.messages.at(-1)?.id).toBe(last.id);
+  expect(frame.activeLeafId).toBe(last.id);
+});
+
+it("answers the requested room but never announces it over a newer switch", async () => {
+  const store = fresh();
+  const { id, threadId } = store.createGroup("Garden", [store.createBot().id]);
+  const other = store.createGroupTask(id)!.threadId;
+  const broadcast = vi.fn();
+  const routes = createGroupRoutes({
+    store, broadcast, groupIsWorking: () => false,
+    groupWithThread: async (group: { threadId: string }) => {
+      store.switchGroupTask(id, other);
+      return { ...group, messages: [{ id: "last" }], hasMore: true };
+    },
+  } as unknown as Parameters<typeof createGroupRoutes>[0]);
+  const { answer, res } = response();
+  await routes.switchTask(res, ["", id, threadId] as RegExpMatchArray, new URL("http://localhost/"));
+  expect(JSON.parse(String(answer.body))).toMatchObject({ group: { threadId, messages: [{ id: "last" }], hasMore: true } });
+  expect(broadcast).not.toHaveBeenCalled();
 });
 
 it.each([["before the click", [true]], ["while the click reads the chat", [false, true]]])("keeps the shown version for a saved send that gets ready %s", async (_, answers) => {
@@ -161,16 +248,28 @@ it("finds the newest line under a version in a few passes over the chat", () => 
   expect(reads).toBeLessThan(20_000);
 });
 
-const stop = (store: Store, threadId: string) => {
+const stop = (store: Store, threadId: string, otherWriter = (_thread: string, _id: string): string | null => null) => {
   const source = sliceBetween(readFileSync(new URL("./index.ts", import.meta.url), "utf8"), "function closeOpenApprovals(", "function clearRoomCard(", "server/index.ts");
-  evalSlice<(threadId: string) => void>({ store, cancelPeerApprovalsForThread: () => {}, askMessageByRequest: new Map() }, `${ts.transpile(source, { target: ts.ScriptTarget.ESNext })}; return closeOpenApprovals;`, "stop")(threadId);
+  evalSlice<(threadId: string) => void>({ store, cancelPeerApprovalsForThread: () => {}, askMessageByRequest: new Map(), otherWriter }, `${ts.transpile(source, { target: ts.ScriptTarget.ESNext })}; return closeOpenApprovals;`, "stop")(threadId);
 };
+
+it("Stop leaves the other PC's approval open in the same chat", () => {
+  const store = fresh();
+  const { threadId } = store.createBot({}, { seedMessages: false });
+  const ask = (requestId: string) => store.appendMessage(threadId, {
+    role: "bot", kind: "options", card: { requestId, title: "Run?", subtitle: "", options: ["Allow", "Deny"], tool: "Bash" },
+  });
+  const here = ask("here"), there = ask("there");
+  stop(store, threadId, (_, id) => id === there.id ? "laptop" : null);
+  expect(store.row(threadId, here.id)?.card?.dismissed).toBe(true);
+  expect(store.row(threadId, there.id)?.card?.answered).toBeUndefined();
+});
 
 it.each<[string, (store: Store, threadId: string, botId: string) => unknown, string, object]>([
   ["a reaction", (store, threadId) => store.toggleReaction(threadId, "m5", "👍", "user"), "m5", { reactions: [{ emoji: "👍", by: "user" }] }],
   ["a thumbs down", (store, threadId) => createReactionWake({ store, sideThreads: () => new Set(), busy: () => false, wake: (_, thread, id) => store.patchRow(thread, id, { text: "woken" }) })(threadId, store.toggleReaction(threadId, "m2990", "👎", "user")!, "👎", "user"), "m2990", { text: "woken" }],
   ["a picked answer", (store, threadId) => store.recordCardAnswer(threadId, "m6", "Now"), "m6", { card: { answerText: "Now" } }],
-  ["Stop with an approval open", stop, "approval", { card: { answered: "unavailable", dismissed: true } }],
+  ["Stop with an approval open", (store, threadId) => stop(store, threadId), "approval", { card: { answered: "unavailable", dismissed: true } }],
   ["Stop with a quick ask open", (store, threadId, botId) => cancelQuickAsks(store, botId, [threadId]), "ask", { quick: { state: "handoff" } }],
   ["Stop with a reply waiting", stopReplyWakes, "reply", { comm: expect.not.objectContaining({ wake: true }) }],
 ])("%s reads only its own rows of a long chat", (_, click, id, saved) => {
@@ -236,7 +335,7 @@ it("wakes a room's bot after a start and asks the quiet rooms nothing", async ()
   // room 3 waits for a handoff of its own that hangs
   const settleOrphans = (_bus: unknown, _look: unknown, threadId: string) => threadId === rooms[3] ? new Promise(() => {}) : Promise.resolve();
   const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
-  evalSlice({ ...roomWorker, coldLoad, store: next, bootReads: async () => found, settleOrphans, commsBus: {}, noteOlderRows, paneWake: { noteArrived } }, source, "room wakes");
+  evalSlice({ ...roomWorker, coldLoad, store: next, bootReads: async () => found, bootRecovery: Promise.resolve(found), settleOrphans, commsBus: {}, noteOlderRows, paneWake: { noteArrived } }, source, "room wakes");
   await vi.waitFor(() => expect(noteArrived).toHaveBeenCalledExactlyOnceWith(bot.id, rooms[7]));
   expect(prepare.mock.calls.filter(([sql]) => sql.includes("roomWorker"))).toEqual([]);
 });

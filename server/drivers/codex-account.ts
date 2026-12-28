@@ -8,10 +8,11 @@ import type { AccountContext } from "../account-policy.ts";
 import { spawnCli } from "../procs.ts";
 import { codexDirect } from "./codex-direct.ts";
 import { awaitDyingAppServers, codexHome, retireAppServer } from "./codex-catalog.ts";
+import { codexPlanType } from "./rate-limits.ts";
 import { accountLabel, storedAccount } from "./auth-status.ts";
 
-export interface CodexAccount { type?: string; authenticated?: boolean; label?: string; identity?: string }
-const responseSchema = z.object({ account: z.object({ type: z.string(), email: z.string().nullish() }).nullable() });
+export interface CodexAccount { type?: string; authenticated?: boolean; label?: string; identity?: string; planType?: string }
+const responseSchema = z.object({ account: z.object({ type: z.string(), email: z.string().nullish(), planType: z.unknown().optional(), plan_type: z.unknown().optional() }).nullable() });
 const authSchema = z.object({ auth_mode: z.string().nullish(), tokens: z.object({ id_token: z.string() }) });
 const turnAuthSchema = authSchema.extend({
   tokens: z.object({ id_token: z.string(), account_id: z.string().nullish() }).nullish().catch(undefined),
@@ -66,7 +67,9 @@ export function parseCodexAccount(value: unknown): CodexAccount {
   const account = parsed.data.account;
   if (!account) return { authenticated: false };
   const label = account.type === "chatgpt" ? account.email?.trim() || undefined : undefined;
+  const planType = account.type === "chatgpt" && codexPlanType(account);
   return { type: account.type, authenticated: true, label,
+    ...(planType && { planType }),
     ...(label ? { identity: createHash("sha256").update(label.toLowerCase()).digest("hex") } : {}),
   };
 }

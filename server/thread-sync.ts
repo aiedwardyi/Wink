@@ -297,8 +297,12 @@ function readRows(host: { dataDir: string }, threadId: string): SyncedRows | nul
 }
 
 /** Device that holds this row's files. Older rows fall back to the last editor. */
-export function messageWriter(dataDir: string, threadId: string, messageId: string): string | null {
-  return rowWriter(THREAD_ID.safeParse(threadId).success ? readRows({ dataDir }, threadId) : null, messageId);
+export function messageWriter(dataDir: string, threadId: string): (messageId: string) => string | null {
+  let rows: SyncedRows | null | undefined;
+  return (messageId) => {
+    if (rows === undefined) rows = THREAD_ID.safeParse(threadId).success ? readRows({ dataDir }, threadId) : null;
+    return rowWriter(rows, messageId);
+  };
 }
 
 function rowWriter(rows: SyncedRows | null, messageId: string) {
@@ -311,14 +315,11 @@ function rowWriter(rows: SyncedRows | null, messageId: string) {
 
 /** Older launches have no origin on the row. Read the legacy ledger at most once per page. */
 export function workerRows<T>(threadId: string, project: (row: Message) => T, deviceId: string, dataDir: string, writer?: (id: string) => string | null, pcName?: (deviceId: string) => string | undefined) {
-  let rows: SyncedRows | null | undefined;
+  const originFor = writer ?? messageWriter(dataDir, threadId);
   return (message: Message) => {
     if (message.kind !== "launch" && !(message.kind === "note" && message.workerSessionId)) return project(message);
     let origin = message.origin;
-    if (!origin && THREAD_ID.safeParse(threadId).success) {
-      if (!writer && rows === undefined) rows = readRows({ dataDir }, threadId);
-      origin = (writer ? writer(message.id) : rowWriter(rows ?? null, message.id)) ?? undefined;
-    }
+    if (!origin && THREAD_ID.safeParse(threadId).success) origin = originFor(message.id) ?? undefined;
     const shown = project(message);
     if (!origin) return shown;
     const remoteWorker = origin !== deviceId;

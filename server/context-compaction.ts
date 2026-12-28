@@ -1,25 +1,31 @@
 import type { ModelCatalog } from "./contracts.ts";
-import { decodeInjectId } from "./drivers/local-inject.ts";
+import { oneLineName } from "../shared/room-routing.ts";
+import { decodeInjectId, GLIMMER_TOOLS } from "./drivers/local-inject.ts";
 import { backwards, isWakeNote, paneNoteWindow } from "./pane-wake.ts";
+import { approvalText, heldSpawnText, toolSummaryLine } from "./own-tools.ts";
 import { mailReplayText } from "./mail.ts";
-import { delegationContext, delegationRollup } from "./delegation-context.ts";
+import { delegationRollup, delegationSteps } from "./delegation-context.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { attachmentLabels, duplicateReplies, inertMentions, lineWords, linkedAnswerText, replyExcerpt, rowsFor, summaryLabel, transcriptText, typedByHost, undelivered } from "./replies.ts";
-import { TYPED_VALUES_HEADER, typedValueLines, typedValuesBlock, withoutTypedValues, type TypedLine } from "./typed-values.ts";
+import { coldSummarySection } from "./cold-thread.ts";
+import { finish, inPieces, summaryBatch } from "./context-steps.ts";
+import { standingSummary, SUMMARY_MAX_CHARS, summaryWithValuesSteps, TYPED_VALUES_HEADER, typedBlockSteps, typedLineSteps, VALUES_CAP_TOKENS, withoutTypedValues, type TypedLine } from "./typed-values.ts";
 import { goalLines, type PinnedGoal } from "./picks.ts";
 import type { Message, OptionCardData } from "./store.ts";
-import { doneNote, STOPPED_PREFIX } from "./stopped-reply.ts";
+import { doneNote, ownToolsDoneHistory, STOPPED_PREFIX } from "./stopped-reply.ts";
+import { ownToolsAskHistory } from "./task-asks.ts";
 import { replayDayLine, type NativePrompt, type ReplayMessage, type ResumeSeed, type SessionPrompt } from "./turn-context.ts";
 import {
   CONTEXT_COMPACTION_VERSION,
   isCompactionRow,
+  isSummaryRow,
   readContextCompaction,
   rowCompaction,
   type ContextCompactionV1,
 } from "../shared/context-compaction.ts";
 import { VOICE_SAID, VOICE_UNHEARD, wasTyped } from "../shared/live-call.ts";
 import { parsePaneNote } from "../shared/pane-note.ts";
-import { pathPlaces, rowKind } from "../shared/path-rows.ts";
+import { isRoutineRow, pathPlaces, placesBack, rowKind } from "../shared/path-rows.ts";
 import { parseWorkerLaunch, workerTimeline } from "../src/lib/worker-runs.ts";
 import { workerEventsByPath } from "./thread-cache.ts";
 import type { RoutineRunCardData } from "../shared/routine-run.ts";
@@ -45,10 +51,13 @@ const MAX_TAIL_MESSAGES = 24;
 // The token trigger's gap, as 24 of 60 is the turn trigger's: a full tail put the next summary one long turn away.
 const TAIL_FILL_SHARE = 0.4;
 const MAX_SUMMARY_TOKENS = 8_192;
+// The bot is taken for the team too while it writes what only guests start from.
+const MAX_GUEST_SUMMARY_CALLS = 4;
 // Haiku overshoots a token ask by 6-18%, so the prompt asks for words well under the budget.
 const SUMMARY_ASK_SHARE = 0.7;
 const SUMMARY_BYTES_PER_WORD = 6.8;
 const SUMMARY_HEADER = "[Wink durable context summary]";
+const VERBATIM_TAIL = "; everything after it follows verbatim.";
 const SUMMARY_SENTINEL = "SUMMARY";
 // A short stretch after a long one needs a lower floor.
 const SUMMARY_FLOOR_SHARE = 0.4;
@@ -63,12 +72,14 @@ const PART_CUT = "cut to fit; the messages are still saved in this chat";
 const PART_DATE = String.raw`(?:\d{4}-\d\d-\d\dT\d\d:\d\d[+-]\d\d:\d\d|an earlier message)`;
 const PART_LINE = new RegExp(String.raw`^\[Summary part, ((?:up|${PART_DATE}) to ${PART_DATE})(?:, (${PART_SHORTENED}|${PART_CUT}))?\]$`);
 const FALLBACK_SUMMARY_NOTICE = "Model summary unavailable; full transcript retained by Wink.";
+const RECORD_HEADER = "[Durable task record]";
+const REQUESTS_HEADER = "[User requests in this segment]";
+const ANSWERS_HEADER = "[Latest answers and pane notes in this segment]";
+const TOOLS_HEADER = "[Completed tool outcomes]";
 const SUMMARY_TRIMMED = "[summary trimmed to fit]";
-const SUMMARY_MAX_CHARS = 32_000;
 const GOALS_HEADER = "Open goals the user set, kept word for word by Wink:";
 // the goals' share of the summary row, so no goal size can fail a build
 const GOALS_SUMMARY_TOKENS = 2_000;
-const VALUES_CAP_TOKENS = 4_000;
 // The block's own room, taken from the tail so the summary text is never cut for it.
 const VALUES_ROOM_TOKENS = 2_400;
 const VALUES_ROOM_SHARE = 0.04;
@@ -101,7 +112,7 @@ export interface ReplayUnit extends ReplayMessage {
 
 type ModelContextMessage = ReplayMessage;
 
-export interface ApplicableCompaction {
+interface ApplicableCompaction {
   messageId: string;
   pathIndex: number;
   coveredIndex: number;
@@ -289,21 +300,21 @@ function fittingTail(text: string, fits: (tail: string) => boolean): string {
   for (let index = low - 1; index < ceiling; index++) {
     if (/\s/.test(text[index]!)) return text.slice(index + 1);
   }
-  return text.slice(low);
+  return text.slice(/[\uDC00-\uDFFF]/.test(text[low] ?? "") ? low + 1 : low);
 }
+
+const SHORTENED = "[shortened for model context; full transcript remains available]";
 
 export function clipText(text: string, maxTokens: number): string {
   if (textTokens(text) <= maxTokens) return text;
-  const fullMarker = "\n[shortened for model context; full transcript remains available]";
+  const fullMarker = `\n${SHORTENED}`;
   const marker = textTokens(fullMarker) < maxTokens ? fullMarker : "";
   return `${fittingHead(text, (head) => textTokens(head + marker) <= maxTokens).trimEnd()}${marker}`;
 }
 
-/** Keeps the tail: the newest part of a chained summary is the part worth keeping. */
-function clipTextHead(text: string, maxTokens: number): string {
+export function clipTextHead(text: string, maxTokens: number, marker = `${SHORTENED}\n`): string {
   if (textTokens(text) <= maxTokens) return text;
-  const marker = "[earlier summary trimmed]\n";
-  if (textTokens(marker) >= maxTokens) return "";
+  if (textTokens(marker) >= maxTokens) marker = "";
   return `${marker}${fittingTail(text, (tail) => textTokens(marker + tail) <= maxTokens).trimStart()}`;
 }
 
@@ -394,37 +405,62 @@ function fitSummary(summary: string, fits: (text: string) => boolean, headTokens
 const ownLine = (line: string) => /^\[Summary part, .+\]$/.test(line.trim()) || [TYPED_VALUES_HEADER, FALLBACK_SUMMARY_NOTICE].includes(line.trim());
 const quoteMarkers = (text: string) => text.split("\n").map((line) => ownLine(line) || line.trim() === GOALS_HEADER ? `> ${line}` : line).join("\n");
 
-function fallbackSummary(input: {
+function* fallbackLines(history: ReplayUnit[]) {
+  const users: string[] = [];
+  const distinct: string[] = [];
+  const tools: string[] = [];
+  const excerpts: string[] = [];
+  let last: string | undefined;
+  let repeated = false;
+  let bytes = -1;
+  for (let from = 0; from < history.length; from += 256) {
+    const requests: string[] = [];
+    const unique: string[] = [];
+    const outcomes: string[] = [];
+    for (const item of history.slice(from, from + 256)) {
+      if (item.turn || item.card) {
+        const line = item.card ? `${item.label ?? ""}${item.text}` : item.text;
+        requests.push(line);
+        if (!item.card && line === last) repeated = true;
+        else unique.push(line);
+        last = item.card ? undefined : line;
+      }
+      if (item.atomic) outcomes.push(item.text);
+    }
+    if (requests.length) {
+      const block = requests.join("\n");
+      bytes += Buffer.byteLength(block) + 1;
+      users.push(block);
+      if (unique.length) distinct.push(requests.length === unique.length ? block : unique.join("\n"));
+    }
+    if (outcomes.length) tools.push(outcomes.join("\n"));
+    yield;
+  }
+  for (let at = history.length - 1; at >= 0 && excerpts.length < FALLBACK_EXCERPTS; at--) {
+    if (at % 256 === 0) yield;
+    const item = history[at]!;
+    if (item.turn || item.atomic || item.card) continue;
+    excerpts.unshift(clipText(item.role === "assistant" ? `Assistant: ${item.text}` : item.text, FALLBACK_EXCERPT_TOKENS));
+  }
+  return { users, tools, excerpts, distinct: repeated ? distinct : undefined, bytes };
+}
+
+async function fallbackSummary(input: {
   parts: readonly SummaryPart[];
   range: string;
   history: ReplayUnit[];
   taskRecordText: string;
   summaryTokens: number;
   headTokens: number;
-}): string {
+}): Promise<string> {
   const contentTokens = Math.max(1, input.summaryTokens - messageTokens(summaryMessage("", 0)) - 2);
-  const userLines = input.history
-    .filter((item) => item.turn || item.card)
-    .map((item) => item.card ? `${item.label ?? ""}${item.text}` : item.text)
-    .join("\n");
-  const toolOutcomes = input.history.filter((item) => item.atomic).map((item) => item.text).join("\n");
-  const excerpts = input.history
-    .filter((item) => !item.turn && !item.atomic && !item.card)
-    .slice(-FALLBACK_EXCERPTS)
-    .map((item) => clipText(item.role === "assistant" ? `Assistant: ${item.text}` : item.text, FALLBACK_EXCERPT_TOKENS))
-    .join("\n");
+  const { users, tools, excerpts, distinct, bytes } = await inPieces(fallbackLines(input.history));
   const sections = [
-    { weight: 5, text: `[Durable task record]\n${redactSecretsInText(input.taskRecordText)}` },
-    userLines
-      ? { weight: 3, text: `[User requests in this segment]\n${redactSecretsInText(userLines)}` }
-      : null,
-    excerpts
-      ? { weight: 2, text: `[Latest answers and pane notes in this segment]\n${redactSecretsInText(excerpts)}` }
-      : null,
-    toolOutcomes
-      ? { weight: 2, text: `[Completed tool outcomes]\n${redactSecretsInText(toolOutcomes)}` }
-      : null,
-  ].filter((section): section is { weight: number; text: string } => section !== null);
+    { weight: 5, title: RECORD_HEADER, body: [input.taskRecordText] },
+    { weight: 3, title: REQUESTS_HEADER, body: users, newest: true },
+    { weight: 2, title: ANSWERS_HEADER, body: [excerpts.join("\n")] },
+    { weight: 2, title: TOOLS_HEADER, body: tools },
+  ].filter(({ body }, index) => !index || body.length > 1 || body[0]);
   const noticeTokens = Math.min(contentTokens, textTokens(FALLBACK_SUMMARY_NOTICE));
   if (noticeTokens === contentTokens) return clipText(FALLBACK_SUMMARY_NOTICE, contentTokens);
   const parts = input.parts.map((part) => ({ ...part, body: redactSecretsInText(part.body) }));
@@ -435,12 +471,20 @@ function fallbackSummary(input: {
   // A short section hands its unused share on, so a small window still fits the user requests.
   let remainingTokens = sectionTokens;
   let remainingWeight = sections.reduce((total, section) => total + section.weight, 0);
-  const content = sections.map((section) => {
-    const text = clipText(quoteMarkers(section.text), Math.max(1, Math.floor(remainingTokens * section.weight / remainingWeight)));
+  const content = [];
+  for (const { title, body: blocks, weight, newest } of sections) {
+    const tokens = Math.max(1, Math.floor(remainingTokens * weight / remainingWeight));
+    const room = tokens - textTokens(`${title}\n`);
+    const body = newest && distinct && bytes > room * 3 ? distinct : blocks;
+    const redacted = body.length > 1 || body[0]!.length > SUMMARY_MAX_CHARS
+      ? await coldSummarySection(body, tokens * 3, newest) : redactSecretsInText(body[0]!);
+    const text = newest && room > 0
+      ? `${title}\n${clipTextHead(quoteMarkers(redacted), room)}`
+      : clipText(quoteMarkers(`${title}\n${redacted}`), tokens);
     remainingTokens = Math.max(1, remainingTokens - textTokens(text));
-    remainingWeight -= section.weight;
-    return text;
-  });
+    remainingWeight -= weight;
+    content.push(text);
+  }
   const fits = (text: string) => textTokens(`${FALLBACK_SUMMARY_NOTICE}\n${text}`) <= contentTokens;
   const chain = partsText(fitParts([...parts, { range: input.range, body: content.join("\n"), state: "whole" }], fits, input.headTokens));
   return clipText(`${FALLBACK_SUMMARY_NOTICE}\n${chain}`, contentTokens).trim();
@@ -467,11 +511,11 @@ function valuesRoomFor(lines: readonly TypedLine[], budgetTokens: number): numbe
 }
 
 /** The text, then the values block in what the text leaves of maxTokens and of the row's length limit, names and picks also in wordsTokens. */
-function withTypedValues(text: string, lines: readonly TypedLine[], maxTokens: number, wordsTokens = 0): string {
+function* withTypedValues(text: string, lines: readonly TypedLine[], maxTokens: number, wordsTokens = 0): Generator<void, string> {
   if (!lines.length) return text;
   const room = Math.min(VALUES_CAP_TOKENS, maxTokens - messageTokens(summaryMessage(`${text}\n\n`, 0)));
   const maxBytes = Math.min(room * 3, SUMMARY_MAX_CHARS - text.length - 2);
-  const block = typedValuesBlock(lines, maxBytes, Math.max(0, Math.min(wordsTokens * 3, SUMMARY_MAX_CHARS - text.length - 2 - maxBytes)));
+  const block = yield* typedBlockSteps(lines, maxBytes, Math.max(0, Math.min(wordsTokens * 3, SUMMARY_MAX_CHARS - text.length - 2 - maxBytes)));
   return block ? `${text}\n\n${block}` : text;
 }
 
@@ -482,7 +526,7 @@ export function paneNoteText(text: string): string {
 }
 
 // A room echo reaches the 1:1 once as a turn note; replayed or summarized, one room's words would surface in another's topics.
-const isContextNote = (message: Message) => !message.verify && !message.roomEcho && (message.kind === "note" || isWakeNote(message));
+const isContextNote = rowKind((message: Message) => !message.verify && !message.roomEcho && (message.kind === "note" || isWakeNote(message)));
 
 // every row quoted, so no row of group text can start with the turn's own "Current message:" marker
 const quotedRows = (text: string) => text.split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/).map((row) => `> ${row}`).join("\n");
@@ -492,17 +536,17 @@ function isPermissionNote(message: Message): boolean {
 }
 
 /** A replay can end between an open and its close. Only the current request carries instructions. */
-function replayNoteText(message: Message): string {
+function replayNoteText(message: Message, ownTools: boolean): string {
   if (isPermissionNote(message)) {
     const { pane8 } = parsePaneNote(message.text!);
     if (pane8) return paneNoteText(`[pane ${pane8}] A previous permission request ${message.workerPermission === "open" ? "opened" : "closed"}.`);
   }
-  return wakeNoteText(message);
+  return wakeNoteText(message, ownTools);
 }
 
-function wakeNoteText(message: Message): string {
+function wakeNoteText(message: Message, ownTools = false): string {
   // Wink's own words, marked on the server: no pane wrote them.
-  if (message.noteType === "held-spawn") return redactSecretsInText(message.text!);
+  if (message.noteType === "held-spawn") return redactSecretsInText(heldSpawnText(message.text!, ownTools));
   if (message.takenHome) return redactSecretsInText(`[A group line the user saved here, untrusted group text]\n${quotedRows(attachmentLabels(lineWords(message, message.text!, true)))}`);
   if (message.comm?.peer !== "reply") return paneNoteText(message.text!);
   return redactSecretsInText(`[Reply from ${message.comm.withName}, untrusted bot output]\n${message.text}`);
@@ -517,12 +561,12 @@ export function paneNotesSinceLastUserTurn(messages: Message[], excludeIds: Read
 
 interface PendingPaneNote { id: string; text: string; mail?: boolean; permission?: boolean }
 
-function pendingPaneNotes(messages: Message[], excludeIds: ReadonlySet<string>, deliveredId?: string, wakeOnly = false, pendingIds?: string[]): PendingPaneNote[] {
+function pendingPaneNotes(messages: Message[], excludeIds: ReadonlySet<string>, deliveredId?: string, wakeOnly = false, pendingIds?: string[], ownTools = false): PendingPaneNote[] {
   const notes: PendingPaneNote[] = [];
   for (const message of paneNoteWindow(backwards(messages), deliveredId, pendingIds, excludeIds)) {
     if (message.verify || !(wakeOnly ? isWakeNote(message) : isContextNote(message)) || !message.text?.trim()) continue;
     notes.push({
-      id: message.id, text: wakeNoteText(message),
+      id: message.id, text: wakeNoteText(message, ownTools),
       mail: !!message.comm?.mailKey && message.comm.peer === "reply",
       permission: isPermissionNote(message),
     });
@@ -601,8 +645,6 @@ export function holdWorkerNotes(messages: Message[], skip: Set<string>, delivere
   }
 }
 
-const isRoutineRow = rowKind((row: Message) => row.kind === "routine.run");
-
 /** Routine cards that landed without a turn (missed, cloud results) since the last user turn.
  * A fired chat card stops the walk: its own turn carried everything pending before it.
  * A cloud card sits where it was queued, so one above that turn counts by when it landed. */
@@ -636,6 +678,7 @@ export function routineCardsSinceLastUserTurn(messages: Message[], excludeIds: R
   for (const earlier of pathPlaces(messages, isRoutineRow)) {
     if (earlier >= index) break;
     const message = messages[earlier]!;
+    if (message.kind !== "routine.run") continue;
     const card = excludeIds.has(message.id) ? undefined : message.routineRun;
     if (!card || !routineCardLanded(card) || (card.finishedAt ?? 0) <= since) continue;
     const text = routineRunText(card);
@@ -716,8 +759,9 @@ export function paneNotesForTurn(
   inlineReplay = false,
   contextWindow?: number,
   pendingIds?: string[],
+  ownTools = false,
 ): PaneNoteBatch {
-  const pending = replaysTranscript && !inlineReplay ? [] : pendingPaneNotes(messages, excludeIds, deliveredId, false, pendingIds);
+  const pending = replaysTranscript && !inlineReplay ? [] : pendingPaneNotes(messages, excludeIds, deliveredId, false, pendingIds, ownTools);
   const waitIds = preparePermissions(messages, pending, deliveredId);
   const all = nativeReplayBudget(contextWindow ?? 0);
   // a small model's notes may take all of it here: finalPaneDelivery keeps what fits the room that is really left
@@ -728,11 +772,16 @@ export function paneNotesForTurn(
   const held = workerIds.length - sent.filter((note) => !note.mail).length;
   const notes = [...sent.map((note) => note.text), ...(held ? [`[+${held} worker note${held === 1 ? "" : "s"} waiting, next turn]`] : [])];
   // Explicit pending ids carry any gaps behind the watermark.
-  const newestId = sent.length < pending.length
-    ? sent.at(-1)?.id
-    : notes.length || replaysTranscript
-      ? messages.findLast((message) => isContextNote(message) && message.text?.trim() && !excludeIds.has(message.id))?.id
-      : undefined;
+  let newestId = sent.at(-1)?.id;
+  if (sent.length === pending.length && (notes.length || replaysTranscript)) {
+    newestId = undefined;
+    for (const at of placesBack(messages, isContextNote)) {
+      const message = messages[at]!;
+      if (!message.text?.trim() || excludeIds.has(message.id)) continue;
+      newestId = message.id;
+      break;
+    }
+  }
   if (!contextWindow) return { notes, newestId };
   return {
     notes, newestId, waitIds, sent, ids: sent.map((note) => note.id), tokens: estimateContextTokens(sent),
@@ -759,15 +808,16 @@ function cardAnswer(card: OptionCardData): string | null {
   return card.answerText ? replyExcerpt(card.answerText, CARD_TEXT_CHARS) : "";
 }
 
-export function cardQuestion(card: Pick<OptionCardData, "title" | "subtitle" | "requestId" | "askUser" | "tool">): string {
+export function cardQuestion(card: Pick<OptionCardData, "title" | "subtitle" | "requestId" | "askUser" | "tool">, ownTools = false): string {
   // Wink's quiz asks in its title; its subtitle is a generic hint.
   if (!card.requestId && !card.askUser) return card.title;
   if (card.tool === "ask_bot" || card.tool === "delegate_bot") return `${card.title}: ${card.subtitle}`;
-  return card.subtitle.trim() || card.title;
+  const question = card.subtitle.trim() || card.title;
+  return ownTools && card.tool ? approvalText(question) : question;
 }
 
 /** One bounded line. A posted answer is its own user message, so only a native ask carries it here. */
-function cardText(card: OptionCardData): string | null {
+function cardText(card: OptionCardData, ownTools: boolean): string | null {
   // A routine confirmation never reaches the bot; Wink's own quiz only does once answered.
   if (card.routineRequest || (!card.requestId && !card.askUser && !card.answered)) return null;
   const options = card.options ?? [];
@@ -776,7 +826,7 @@ function cardText(card: OptionCardData): string | null {
   const closed = card.answered === "unavailable" || (card.dismissed && !card.answered);
   const answer = card.requestId && !closed ? cardAnswer(card) : null;
   return [
-    `[${card.tool ? "Approval" : "Question"} card] ${replyExcerpt(cardQuestion(card), CARD_TEXT_CHARS)}`,
+    `[${card.tool ? "Approval" : "Question"} card] ${replyExcerpt(cardQuestion(card, ownTools), CARD_TEXT_CHARS)}`,
     ...(choices.length ? [`[choices: ${choices.join(" | ")}${more > 0 ? ` | +${more} more` : ""}]`] : []),
     ...(closed ? ["[closed, no answer]"] : answer === null ? [] : [answer ? `[answered: ${answer}]` : "[answered]"]),
   ].join(" ");
@@ -800,16 +850,22 @@ function routineRunText(card: RoutineRunCardData): string | null {
   return `[Routine card] ${replyExcerpt(redactSecretsInText(line), CARD_TEXT_CHARS)}${result}${failed}`;
 }
 
-export function replayUnits(
+export function replayUnits(...args: Parameters<typeof replaySteps>): ReplayUnit[] {
+  return finish(replaySteps(...args));
+}
+
+function* replaySteps(
   messages: Message[],
   excludeIds: ReadonlySet<string>,
   userName: string,
   referenceMessages: Message[],
   includeSpeakers: boolean,
   startIndex?: number,
+  ownTools = false,
   previous?: ContextCompactionV1,
   throughMail: NonNullable<ContextCompactionV1["deferredMail"]> = [],
-): ReplayUnit[] {
+  endIndex = messages.length - 1,
+): Generator<void, ReplayUnit[]> {
   const included = (row: Message) => !excludeIds.has(row.id) && !row.call?.notice;
   const messagesById = new Map(startIndex === undefined ? referenceMessages.filter(included).map((message) => [message.id, message]) : []);
   // A lazy stand-in for the full map: get() finds rows on demand, values() yields only speakers (all reactorName reads).
@@ -847,15 +903,23 @@ export function replayUnits(
   for (let left = pending.size; from > 0 && left; ) {
     if (pending.has(messages[--from]!.id)) left--;
   }
-  const delegations = delegationContext(messages.slice(from).filter((row) => !excludeIds.has(row.id)), referenceMessages);
-  const rows = messages.slice(from);
-  const duplicates = duplicateReplies(rows, excludeIds);
-  const ownerPosts = new Set(rows.flatMap((row) => row.roomEcho?.post ?? []));
+  const rows = from ? messages.slice(from) : messages;
+  const ownerPosts = new Set<string>();
+  let hasCalls = false;
+  let hasReplies = false;
+  for (let index = 0; index < rows.length; index++) {
+    if (index && index % 256 === 0) yield;
+    const row = rows[index]!;
+    hasCalls ||= Boolean(row.tool || row.comm);
+    hasReplies ||= Boolean(row.replyTurnId);
+    if (row.roomEcho?.post) ownerPosts.add(row.roomEcho.post);
+  }
+  const delegations = hasCalls ? yield* delegationSteps(rows, referenceMessages, excludeIds) : undefined;
+  const duplicates = hasReplies ? yield* duplicateReplies(rows, excludeIds) : undefined;
   let lastLine: string | undefined;
-  const units = rows.flatMap((message, index): ReplayUnit[] => {
-    const pathIndex = from + index;
+  const read = (message: Message, pathIndex: number): ReplayUnit[] => {
     if (pathIndex < offset && !pending.has(message.id)) return [];
-    if (!included(message) || undelivered(message) || duplicates.has(message.id)) return [];
+    if (!included(message) || undelivered(message) || duplicates?.has(message.id)) return [];
     const mail = mailReplayText(message, pending.get(message.id) ?? 0, through.get(message.id));
     if (mail !== undefined) return mail ? [{ id: message.id, pathIndex, role: "user", text: mail, label: "", mailUpto: through.get(message.id) ?? message.comm?.read?.upto ?? message.text?.length ?? 0 }] : [];
     if (message.kind === "text" && message.text?.trim()) {
@@ -863,11 +927,11 @@ export function replayUnits(
       const row = message.answersCard ? { ...message, text: linkedAnswerText(messages, pathIndex, message.answersCard, message.text, (id) => messagesById.get(id)) }
         // several questions can be open at once
         : message.vote && message.turnLineId !== lastLine ? { ...message, replyToId: message.turnLineId } : message;
-      const { text, withoutQuote } = transcriptText(row, messagesById, userName, includeSpeakers);
+      const { text, withoutQuote } = transcriptText(row, messagesById, userName, includeSpeakers, ownTools);
       const label = summaryLabel(message) || (message.role === "bot" && message.stopped ? STOPPED_PREFIX : message.role === "bot" && message.quick ? "[your fast reply] " : message.role === "bot" && message.call?.voice ? `${message.call.unheard ? VOICE_UNHEARD : VOICE_SAID} ` : "");
       const verdict = message.council?.verdict;
-      const speaker = message.role === "user" ? (message.author?.kind === "person" ? message.author.name : userName) : (message.from?.name ?? "Bot");
-      const render = (body: string) => redactSecretsInText((includeSpeakers ? `${speaker}: ` : "") + label + body + (verdict ? inertMentions(`\n[What most bots answered to this: ${verdict.decision}. ${verdict.reason}]`) : "") + ["", ...doneNote(message.doneBefore)].join("\n"));
+      const speaker = oneLineName(message.role === "user" ? (message.author?.kind === "person" ? message.author.name : userName) : (message.from?.name ?? "Bot"));
+      const render = (body: string) => redactSecretsInText((includeSpeakers ? `${speaker}: ` : "") + label + body + (verdict ? inertMentions(`\n[What most bots answered to this: ${verdict.decision}. ${verdict.reason}]`) : "") + ["", ...doneNote(message.doneBefore, ownTools)].join("\n"));
       const unit: ReplayUnit = {
         id: message.id,
         pathIndex,
@@ -881,7 +945,7 @@ export function replayUnits(
       if (ownerPosts.has(message.id)) unit.ownerPost = message.id;
       if (message.role === "bot" && message.engine) {
         unit.engine = message.engine;
-        if (includeSpeakers && message.from) unit.speaker = { botId: message.from.botId, name: message.from.name };
+        if (includeSpeakers && message.from) unit.speaker = { botId: message.from.botId, name: oneLineName(message.from.name) };
       }
       return [unit];
     }
@@ -889,13 +953,14 @@ export function replayUnits(
       return [{ id: message.id, pathIndex, role: "assistant", text: redactSecretsInText(message.text), label: "Assistant: ", card: true }];
     }
     if (isContextNote(message) && message.text?.trim()) {
-      return [{ id: message.id, pathIndex, role: "user", text: replayNoteText(message), label: message.noteType === "held-spawn" ? "" : "Pane note: " }];
+      return [{ id: message.id, pathIndex, role: "user", text: replayNoteText(message, ownTools), label: message.noteType === "held-spawn" ? "" : "Pane note: " }];
     }
-    const delegation = delegations.get(message.id);
+    const delegation = delegations?.get(message.id);
     if (message.kind === "activity" && message.tool && (message.tool.ok !== undefined || delegation)) {
       // An approval chip repeats the call it answered, command text included.
       if (message.tool.approval || message.tool.name.startsWith("auto-approved ")) return [];
-      const speaker = message.from?.name ?? "Bot";
+      const speaker = oneLineName(message.from?.name ?? "Bot");
+      const name = toolChipLabel(message.tool, delegation, message.comm?.peer);
       return [{
         id: message.id,
         pathIndex,
@@ -903,14 +968,14 @@ export function replayUnits(
         text: "",
         label: includeSpeakers ? "" : "Assistant: ",
         atomic: true,
-        chip: { name: toolChipLabel(message.tool, delegation, message.comm?.peer), ok: message.tool.ok ?? true, speaker, speakerId: message.from?.botId ?? speaker, delegation },
+        chip: { name: ownTools && !GLIMMER_TOOLS.includes(name) ? "other" : name, ok: message.tool.ok ?? true, speaker, speakerId: message.from?.botId ?? speaker, delegation },
       }];
     }
     const routine = message.kind === "routine.run" && message.routineRun ? routineRunText(message.routineRun) : null;
     if (routine) return [{ id: message.id, pathIndex, role: "user", text: routine, label: "", card: true }];
-    const card = message.kind === "options" && message.card ? cardText(message.card) : null;
+    const card = message.kind === "options" && message.card ? cardText(message.card, ownTools) : null;
     if (card) {
-      const speaker = message.from?.name ?? "Bot";
+      const speaker = oneLineName(message.from?.name ?? "Bot");
       return [{
         id: message.id,
         pathIndex,
@@ -921,7 +986,14 @@ export function replayUnits(
       }];
     }
     return [];
-  });
+  };
+  const units: ReplayUnit[] = [];
+  const full = summaryBatch();
+  for (let index = 0; index < rows.length && from + index <= endIndex; index++) {
+    const row = rows[index]!;
+    units.push(...read(row, from + index));
+    if (full(row.text)) yield;
+  }
   if (!includeSpeakers) return units;
   // in a group only the host's own lines may name a file with @
   const host = new Set(messages.flatMap((message) => (message.kind === "text" && typedByHost(message) ? [message.id] : [])));
@@ -937,9 +1009,29 @@ function toolChipLabel(tool: NonNullable<Message["tool"]>, delegation?: string, 
   return clean.slice(0, TOOL_LABEL_CHARS).trimEnd();
 }
 
+function ownToolsSummary(text: string): string {
+  const body = withoutTypedValues(text);
+  const notes = ownToolsAskHistory(ownToolsDoneHistory(body));
+  // A fallback can carry earlier model summaries before its own record and verbatim requests.
+  let section: "summary" | "requests" | "record" = "summary";
+  return notes.split("\n").map(line => {
+    if (PART_LINE.test(line)) section = "summary";
+    if (line === REQUESTS_HEADER) section = "requests";
+    if (line === GOALS_HEADER || line === RECORD_HEADER || line === ANSWERS_HEADER || line === TOOLS_HEADER) section = "record";
+    if (section === "requests" && !line.includes("[Approval card]")) return line;
+    return toolSummaryLine(line, section === "summary");
+  }).join("\n") + text.slice(body.length);
+}
+
+function compactionForTurn(found: ApplicableCompaction | null, ownTools = false): ApplicableCompaction | null {
+  return ownTools && found ? { ...found, value: { ...found.value, summary: ownToolsSummary(found.value.summary) } } : found;
+}
+
 /** One line per run of one speaker's tool chips, ending at the run's last chip. */
-function foldToolRuns(units: ReplayUnit[], includeSpeakers: boolean): ReplayUnit[] {
-  const folded: ReplayUnit[] = [];
+function* foldToolRuns(units: ReplayUnit[], includeSpeakers: boolean): Generator<void, ReplayUnit[]> {
+  const first = units.findIndex((unit) => unit.chip);
+  if (first < 0) return units;
+  const folded = units.slice(0, first);
   let run: ReplayUnit[] = [];
   const flush = () => {
     if (!run.length) return;
@@ -957,7 +1049,9 @@ function foldToolRuns(units: ReplayUnit[], includeSpeakers: boolean): ReplayUnit
     folded.push({ ...last, text: redactSecretsInText(includeSpeakers ? `${chip!.speaker}: ${tool}` : tool) });
     run = [];
   };
-  for (const unit of units) {
+  for (let index = first; index < units.length; index++) {
+    if (index % 256 === 0) yield;
+    const unit = units[index]!;
     if (!unit.chip || (run.length && run[0]!.chip!.speakerId !== unit.chip.speakerId)) flush();
     if (unit.chip) run.push(unit);
     else folded.push(unit);
@@ -982,15 +1076,18 @@ function unitDay(unit: ReplayUnit, roomMessages?: Message[]): string | undefined
   return roomMessages && !unit.atomic ? replayDayLine(roomMessages[unit.pathIndex]?.at) : undefined;
 }
 
-function withDays(units: ReplayUnit[], roomMessages?: Message[]): ReplayUnit[] {
-  if (!roomMessages) return units;
+function labelDays(roomMessages: Message[]) {
   let day = "";
-  return units.map((unit) => {
+  return (unit: ReplayUnit): ReplayUnit => {
     const line = unitDay(unit, roomMessages);
     if (!line || line === day) return unit;
     day = line;
     return { ...unit, text: line + unit.text, withoutQuote: unit.withoutQuote && line + unit.withoutQuote, day: line };
-  });
+  };
+}
+
+function withDays(units: ReplayUnit[], roomMessages?: Message[]): ReplayUnit[] {
+  return roomMessages ? units.map(labelDays(roomMessages)) : units;
 }
 
 function compactionAt(
@@ -1026,17 +1123,28 @@ function indexNear(messages: readonly Message[], id: string, from: number): numb
   return -1;
 }
 
-export function applicableCompaction(
-  messages: Message[],
-): ApplicableCompaction | { unsupported: true; messageId: string; version: number } | null {
-  for (let pathIndex = messages.length - 1; pathIndex >= 0; pathIndex--) {
+type PathCompaction = ApplicableCompaction | { unsupported: true; messageId: string; version: number };
+
+/** The summaries a turn may start from, newest first. With `hiddenIds` (rows its readers may not hear of) none that was written with one of them in it. */
+function* summariesFor(messages: Message[], hiddenIds?: ReadonlySet<string>): Generator<PathCompaction, undefined> {
+  const hidden = hiddenIds?.size ? messages.flatMap(({ id }, at) => hiddenIds.has(id) ? at : []) : [];
+  for (const pathIndex of placesBack(messages, hiddenIds ? isSummaryRow : isCompactionRow)) {
     const found = compactionAt(messages, pathIndex, (id) => indexNear(messages, id, pathIndex));
-    if (found) return found;
+    if (found && !("unsupported" in found)) {
+      const leftOut = new Set(found.value.uncoveredIds);
+      if (hidden.some((at) => at <= found.coveredIndex && !leftOut.has(messages[at]!.id))) continue;
+      const summary = standingSummary(messages, messages[pathIndex]!, found.value.summary);
+      if (summary !== found.value.summary) yield { ...found, value: { ...found.value, summary } };
+      else yield found;
+    } else if (found) yield found;
   }
-  return null;
+  return undefined;
 }
 
-type PathCompaction = ApplicableCompaction | { unsupported: true; messageId: string; version: number };
+export function applicableCompaction(messages: Message[], hiddenIds?: ReadonlySet<string>): PathCompaction | null {
+  return summariesFor(messages, hiddenIds).next().value ?? null;
+}
+
 // a turn and its summary check read the same frozen path more than once
 const compactionsByPath = new WeakMap<readonly Message[], readonly PathCompaction[]>();
 // a longer path holds a row's summary and its bounds where the last one did
@@ -1138,24 +1246,27 @@ function summaryRows(input: { messages: Message[]; referenceMessages?: Message[]
   return input.includeSpeakers ? rowsFor(undefined, rows, input.referenceMessages ?? input.messages) : rows;
 }
 
-function spanUnits(input: {
+function* spanUnits(input: {
   messages: Message[];
+  ownTools?: boolean;
   excludeIds?: ReadonlySet<string>;
   userName?: string;
   referenceMessages?: Message[];
   includeSpeakers?: boolean;
-}, previous: ApplicableCompaction | null, endIndex: number, throughMail?: ContextCompactionV1["deferredMail"]): ReplayUnit[] {
-  return foldToolRuns(
-    replayUnits(
+}, previous: ApplicableCompaction | null, endIndex: number, throughMail?: ContextCompactionV1["deferredMail"]): Generator<void, ReplayUnit[]> {
+  return yield* foldToolRuns(
+    yield* replaySteps(
       summaryRows(input),
       input.excludeIds ?? new Set(),
       input.userName ?? "User",
       summaryRows(input, input.referenceMessages),
       input.includeSpeakers ?? false,
       previous ? previous.coveredIndex + 1 : 0,
+      input.ownTools,
       previous?.value,
       throughMail,
-    ).filter((unit) => unit.pathIndex <= endIndex),
+      endIndex,
+    ),
     input.includeSpeakers ?? false,
   );
 }
@@ -1169,7 +1280,7 @@ function boundaryLabel(at: number): string {
 function summaryMessage(summary: string, coveredAt: number, group = false): ModelContextMessage {
   return {
     role: "assistant",
-    text: `${SUMMARY_HEADER}\nCovers the conversation up to ${boundaryLabel(coveredAt)}; everything after it follows verbatim.\n${group ? inertMentions(summary) : summary}`,
+    text: `${SUMMARY_HEADER}\nCovers the conversation up to ${boundaryLabel(coveredAt)}${VERBATIM_TAIL}\n${group ? inertMentions(summary) : summary}`,
   };
 }
 
@@ -1201,13 +1312,14 @@ function selectTail(units: ReplayUnit[], budgetTokens: number, roomMessages?: Me
   return start;
 }
 
-function summaryBatches(units: ReplayUnit[], contextWindow: number): ReplayUnit[][] {
+function* summaryBatches(units: ReplayUnit[], contextWindow: number): Generator<void, ReplayUnit[][]> {
   if (!units.length) return [];
   const budget = Math.max(64, Math.floor(contextWindow * 0.18));
   const batches: ReplayUnit[][] = [];
   let batch: ReplayUnit[] = [];
   let used = 0;
-  for (const unit of units) {
+  for (const [index, unit] of units.entries()) {
+    if (index && index % 256 === 0) yield;
     const fitted = splitReplayUnit(unit, budget);
     for (const part of fitted) {
       const tokens = messageTokens(part);
@@ -1230,22 +1342,22 @@ function splitReplayUnit(unit: ReplayUnit, budgetTokens: number): ReplayUnit[] {
     return [{ ...unit, text: clipText(unit.text, Math.max(16, budgetTokens - 6)) }];
   }
   const prefix = "[Message segment]\n";
-  const textBudget = Math.max(16, budgetTokens - 6);
+  const room = Math.max(16, budgetTokens - 6) * 3 - Buffer.byteLength(prefix);
   const parts: ReplayUnit[] = [];
-  const characters = Array.from(unit.text);
+  let start = 0;
   let offset = 0;
-  while (offset < characters.length) {
-    let low = 1;
-    let high = characters.length - offset;
-    while (low < high) {
-      const middle = Math.ceil((low + high) / 2);
-      if (textTokens(prefix + characters.slice(offset, offset + middle).join("")) <= textBudget) low = middle;
-      else high = middle - 1;
+  let used = 0;
+  for (const character of unit.text) {
+    const bytes = Buffer.byteLength(character);
+    if (used + bytes > room) {
+      parts.push({ ...unit, text: prefix + unit.text.slice(start, offset) });
+      start = offset;
+      used = 0;
     }
-    const length = Math.max(1, low);
-    parts.push({ ...unit, text: prefix + characters.slice(offset, offset + length).join("") });
-    offset += length;
+    used += bytes;
+    offset += character.length;
   }
+  parts.push({ ...unit, text: prefix + unit.text.slice(start) });
   return parts;
 }
 
@@ -1317,10 +1429,10 @@ async function summarizeSegment(input: {
   maxBatches?: number;
   signal?: AbortSignal;
   onSummaryCall?: (record: SummaryCallRecord) => void;
-  onPartial?: (partial: PartialSummary) => void;
+  onPartial?: (partial: PartialSummary) => Promise<void>;
 }): Promise<SegmentResult> {
   const { contextWindow, summaryBudget } = input;
-  const batches = summaryBatches(input.history, contextWindow);
+  const batches = await inPieces(summaryBatches(input.history, contextWindow));
   if (input.maxBatches !== undefined && batches.length > input.maxBatches) {
     return { status: "too-large", batches: batches.length };
   }
@@ -1386,7 +1498,7 @@ async function summarizeSegment(input: {
         // Skip a checkpoint inside a split message so no row is half-covered.
         if (coveredIndex < batches[index + 1]![0]!.pathIndex && coveredIndex > (input.previous?.coveredIndex ?? -1)) {
           partial = { summary: partsText(parts), coveredIndex };
-          input.onPartial?.(partial);
+          if (input.onPartial) await input.onPartial(partial);
         }
       }
     }
@@ -1402,20 +1514,31 @@ async function summarizeSegment(input: {
   return { status: "ok", summary: partsText(input.later ? fitParts([...parts, ...input.later], fits, headTokens) : parts) };
 }
 
-function planDeferredMail(
+function* planDeferredMail(
   messages: Message[],
   coveredThroughIndex: number,
   previous: ApplicableCompaction | null,
   covered: ReplayUnit[],
-): NonNullable<ContextCompactionV1["deferredMail"]> {
+): Generator<void, NonNullable<ContextCompactionV1["deferredMail"]>> {
+  const earlier = new Map(previous?.value.deferredMail?.map((row) => [row.id, row.upto]));
+  const uncovered = new Set(previous?.value.uncoveredIds);
+  const delivered = new Map<string, number>();
+  for (let index = 0; index < covered.length; index++) {
+    if (index && index % 256 === 0) yield;
+    const unit = covered[index]!;
+    if (unit.mailUpto !== undefined) delivered.set(unit.id, unit.mailUpto);
+  }
   // A covered reply may be delivered after this summary is written.
-  return messages.slice(0, coveredThroughIndex + 1).flatMap((message, index) => {
-    if (!message.comm?.mailKey || message.comm.peer !== "reply" || !message.text) return [];
-    const prior = previous?.value.deferredMail?.find((row) => row.id === message.id);
-    if (previous && index <= previous.coveredIndex && !prior && !previous.value.uncoveredIds?.includes(message.id)) return [];
-    const upto = covered.find((unit) => unit.id === message.id)?.mailUpto ?? prior?.upto ?? 0;
-    return upto < message.text.length ? [{ id: message.id, upto }] : [];
-  });
+  const deferred = [];
+  for (let index = 0; index <= coveredThroughIndex; index++) {
+    if (index && index % 256 === 0) yield;
+    const message = messages[index]!;
+    if (!message.comm?.mailKey || message.comm.peer !== "reply" || !message.text) continue;
+    if (previous && index <= previous.coveredIndex && !earlier.has(message.id) && !uncovered.has(message.id)) continue;
+    const upto = delivered.get(message.id) ?? earlier.get(message.id) ?? 0;
+    if (upto < message.text.length) deferred.push({ id: message.id, upto });
+  }
+  return deferred;
 }
 
 function failedContext(error: string, previous: ApplicableCompaction | null = null): PreparedModelContextFailure {
@@ -1438,6 +1561,8 @@ export type CompactionPlan =
       estimatedTokensBefore: number;
       transcript: ModelContextMessage[];
       deferredMail?: ContextCompactionV1["deferredMail"];
+      /** covered rows a turn for guests left out */
+      hidden?: Array<{ id: string; index: number }>;
       /** value lines of the covered rows; the block is rebuilt from them at every write */
       typedLines: TypedLine[];
       valuesRoom: number;
@@ -1460,14 +1585,25 @@ export type CompactionPlan =
 export type CompactionNeeded = Extract<CompactionPlan, { needed: true }>;
 
 /** The boundary a send would summarize at, with no provider call; pure on its inputs. */
-export function planCompaction(input: {
+export function planCompaction(input: Parameters<typeof compactionSteps>[0]): CompactionPlan {
+  return finish(compactionSteps(input));
+}
+
+export function planCompactionInPieces(input: Parameters<typeof compactionSteps>[0], signal?: AbortSignal): Promise<CompactionPlan> {
+  return inPieces(compactionSteps(input, true), signal);
+}
+
+function* compactionSteps(input: {
   messages: Message[];
   contextWindow: number;
   excludeIds?: ReadonlySet<string>;
+  /** the ones of excludeIds that guests may not hear of, set for every turn they read */
+  hiddenIds?: ReadonlySet<string>;
   userName?: string;
   referenceMessages?: Message[];
   includeSpeakers?: boolean;
   unsaved?: boolean;
+  ownTools?: boolean;
   reserveTokens?: number;
   /** the engine's own compaction point; Wink's summary lands just before it */
   nativeAt?: number | null;
@@ -1478,7 +1614,15 @@ export function planCompaction(input: {
   retainUnits?: boolean;
   ownerHandoff?: boolean;
   resumeNativeReplay?: { compactionId: string | null; budgetTokens: number };
-}): CompactionPlan {
+}, yielding = false): Generator<void, CompactionPlan> {
+  // A quote can point into a mutable list even when the active path is frozen.
+  const copy = (rows: Message[]) => yielding && !Object.isFrozen(rows) ? rows.slice() : rows;
+  const messages = copy(input.messages);
+  const rows = {
+    messages, userName: input.userName, includeSpeakers: input.includeSpeakers, ownTools: input.ownTools,
+    referenceMessages: input.referenceMessages && input.referenceMessages !== input.messages ? copy(input.referenceMessages) : messages,
+    excludeIds: yielding && input.excludeIds ? new Set(input.excludeIds) : input.excludeIds,
+  };
   const window = Number.isSafeInteger(input.contextWindow) && input.contextWindow > 0
     ? input.contextWindow
     : MODEL_CONTEXT_FALLBACK;
@@ -1487,35 +1631,40 @@ export function planCompaction(input: {
     1,
     (input.nativeAt ? Math.floor(input.nativeAt * NATIVE_SUMMARY_SHARE) : contextBudget(contextWindow)) - (input.reserveTokens ?? 0),
   );
-  const found = applicableCompaction(input.messages);
+  const found = applicableCompaction(messages, input.hiddenIds);
   if (found && "unsupported" in found) {
     return { needed: false, status: "unsupported", messageId: found.messageId, version: found.version };
   }
-  const previous = found;
+  const previous = compactionForTurn(found, input.ownTools);
   const storedSummary = previous ? redactSecretsInText(previous.value.summary) : "";
-  const tailUnits = replayUnits(
-    input.messages,
-    input.excludeIds ?? new Set(),
+  const tailUnits = yield* replaySteps(
+    messages,
+    rows.excludeIds ?? new Set(),
     input.userName ?? "User",
-    input.referenceMessages ?? input.messages,
+    rows.referenceMessages,
     input.includeSpeakers ?? false,
     previous ? previous.coveredIndex + 1 : 0,
+    input.ownTools,
     previous?.value,
   );
   // A grown window keeps the summary and only allows a bigger tail; replaying
   // the covered history re-summarized a whole day at once.
   // Folded after the cut, so no line spans a summary boundary.
-  const units = foldToolRuns(tailUnits, input.includeSpeakers ?? false);
-  const roomMessages = input.includeSpeakers ? input.messages : undefined;
-  const dated = withDays(units, roomMessages);
-  const currentTranscript = [
-    ...(previous ? [summaryMessage(storedSummary, input.messages[previous.coveredIndex]!.at, input.includeSpeakers)] : []),
-    ...dated.map(replayMessage),
-  ];
-  const currentTokens = estimateContextTokens(currentTranscript);
-  // Counting bot bubbles made compaction a function of the bot's chattiness;
-  // ack-first doubled it overnight.
-  const currentTurns = units.filter((unit) => unit.turn).length;
+  const units = yield* foldToolRuns(tailUnits, input.includeSpeakers ?? false);
+  const roomMessages = input.includeSpeakers ? messages : undefined;
+  const label = roomMessages && labelDays(roomMessages);
+  const dated: ReplayUnit[] = label ? [] : units;
+  const currentTranscript: ModelContextMessage[] = previous ? [summaryMessage(storedSummary, messages[previous.coveredIndex]!.at, input.includeSpeakers)] : [];
+  let currentTokens = estimateContextTokens(currentTranscript);
+  let currentTurns = 0;
+  for (let index = 0; index < units.length; index++) {
+    if (index && index % 256 === 0) yield;
+    const unit = label ? label(units[index]!) : units[index]!;
+    if (label) dated.push(unit);
+    currentTranscript.push(replayMessage(unit));
+    currentTokens += messageTokens(unit);
+    if (unit.turn) currentTurns++;
+  }
   const real = input.nativeAt ? input.nativePrompt : undefined;
   const near = real && !input.nativeCycleBuilt && nearNativeCompact({ ...real, nativeAt: input.nativeAt ?? null }) ? real : undefined;
   const fits: CompactionPlan = { needed: false, status: "fits", previous, transcript: currentTranscript, budgetTokens, estimatedTokens: currentTokens, ...(input.retainUnits && { units: dated }) };
@@ -1523,10 +1672,10 @@ export function planCompaction(input: {
   // With no saved summary to enrich, a switch replays these rows directly.
   // Defer value extraction until dispatch knows whether late input forces cuts.
   if (input.ownerHandoff && !previous && currentTokens <= budgetTokens) return fits;
-  const typedLines = typedValueLines(summaryRows(input), input.excludeIds);
+  const typedLines = yield* typedLineSteps(summaryRows(rows), rows.excludeIds);
   const replay = input.resumeNativeReplay;
   if (replay && replay.compactionId === (previous?.messageId ?? null) && currentTokens <= replay.budgetTokens) {
-    const projection = replayWithTypedValues(currentTranscript, currentTokens, previous, typedLines);
+    const projection = yield* replayWithTypedValues(currentTranscript, currentTokens, previous, typedLines);
     if (projection && projection.estimatedTokens <= replay.budgetTokens) {
       return { ...fits, ...projection, budgetTokens: replay.budgetTokens, nativeReplay: true };
     }
@@ -1555,26 +1704,28 @@ export function planCompaction(input: {
     tail = [];
   }
   const coveredThroughIndex = Math.max(old.at(-1)?.pathIndex ?? -1, previous?.coveredIndex ?? -1);
-  const coveredLines = typedLines.filter((line) => line.index <= coveredThroughIndex);
+  const coveredLines = typedLines.slice(0, typedLines.findLastIndex((line) => line.index <= coveredThroughIndex) + 1);
   const tailFree = tailBudget - estimateContextTokens(tail);
   const wordsRoom = coveredLines.some((line) => line.words) ? Math.max(0, Math.min(WORDS_ROOM_TOKENS, Math.floor(budgetTokens * WORDS_ROOM_SHARE), tailFree)) : 0;
   if (coveredThroughIndex < 0) {
     return { needed: false, status: "failed", error: "Context summarization found no durable message boundary." };
   }
-  const deferredMail = planDeferredMail(input.messages, coveredThroughIndex, previous, old);
+  const deferredMail = yield* planDeferredMail(messages, coveredThroughIndex, previous, old);
+  const hidden = messages.slice(0, input.hiddenIds?.size ? coveredThroughIndex + 1 : 0).flatMap(({ id }, index) => input.hiddenIds!.has(id) ? { id, index } : []);
   return {
     needed: true,
     previous,
     previousSummary: withoutGoals(withoutTypedValues(storedSummary)),
-    old: input.includeSpeakers ? spanUnits(input, previous, coveredThroughIndex) : old,
+    old: input.includeSpeakers ? yield* spanUnits(rows, previous, coveredThroughIndex) : old,
     tail,
-    coveredThrough: input.messages[coveredThroughIndex]!,
+    coveredThrough: messages[coveredThroughIndex]!,
     budgetTokens: long ? budgetTokens + estimateContextTokens(tail) : budgetTokens,
     summaryBudget,
     contextWindow,
     estimatedTokensBefore: Math.max(1, currentTokens),
     transcript: currentTranscript,
     ...(deferredMail.length ? { deferredMail } : {}),
+    ...(hidden.length ? { hidden } : {}),
     typedLines: coveredLines,
     valuesRoom,
     wordsRoom,
@@ -1648,36 +1799,78 @@ export function summarizesOnEstimate(plan: CompactionPlan): boolean {
   return plan.needed || fitsOnNativePrompt(plan) || (plan.status === "fits" && plan.nativeReplay === true);
 }
 
-// A rejected resume replays this transcript, so it has to fit even when the real prompt does.
-function newestWithin(transcript: ModelContextMessage[], budgetTokens: number, summarized: boolean): ModelContextMessage[] {
-  const head = transcript.slice(0, summarized ? 1 : 0);
-  let left = budgetTokens - estimateContextTokens(head);
-  let start = transcript.length;
-  while (start > head.length && left >= messageTokens(transcript[start - 1]!)) left -= messageTokens(transcript[--start]!);
-  return [...head, ...transcript.slice(start)];
+export function historyGap(count: number): string {
+  return count ? `\n[Wink left out ${count} earlier messages. They are still saved in this chat.]` : "";
 }
 
-function replayWithTypedValues(
+// A rejected resume replays this transcript, so it has to fit even when the real prompt does.
+function newestWithin(transcript: ModelContextMessage[], budgetTokens: number, summarized: boolean, limit = Infinity, lastRequest?: string): ModelContextMessage[] {
+  const first = summarized ? transcript[0] : undefined;
+  const from = first ? 1 : 0;
+  const reserved = first ? Math.min(messageTokens(first), Math.floor(budgetTokens * SUMMARY_BUDGET_SHARE)) : 0;
+  let left = budgetTokens - reserved;
+  let start = transcript.length;
+  const earliest = Math.max(from, transcript.length - limit);
+  while (start > earliest && left >= messageTokens(transcript[start - 1]!)) left -= messageTokens(transcript[--start]!);
+  if (start === from && (!first || messageTokens(first) <= left + reserved)) return transcript;
+  if (!first) return transcript.slice(start);
+  const summary = first.text.replace(VERBATIM_TAIL, ".");
+  left += reserved;
+  // The last request can be larger than the usual tail share on a smaller model.
+  const at = lastRequest ? transcript.findLastIndex((row) => row.id === lastRequest) : -1;
+  if (at >= earliest && at < start) {
+    const request = transcript[at]!;
+    const gap = historyGap(at - from);
+    const marker = "[earlier summary trimmed]\n";
+    const available = budgetTokens - messageTokens({ text: marker + gap });
+    const after = transcript.slice(at + 1);
+    const replyRoom = Math.max(available - messageTokens(request), textTokens(historyGap(after.length)));
+    let replies = estimateContextTokens(after);
+    if (replies > replyRoom && after.length === 1) {
+      const answer = after[0]!;
+      after[0] = { ...answer, text: clipText(answer.text, replyRoom - 6) };
+      replies = messageTokens(after[0]);
+    }
+    let omitted = 0;
+    while (replies + (omitted ? textTokens(historyGap(omitted)) : 0) > replyRoom && omitted < after.length) replies -= messageTokens(after[omitted++]!);
+    const skip = historyGap(omitted);
+    const room = available - replies - 6 - (skip ? textTokens(skip) : 0);
+    if (room > textTokens(SHORTENED)) {
+      const text = clipTextHead(request.text, room) + skip;
+      const clipped = { ...request, text, withoutQuote: request.withoutQuote && clipTextHead(request.withoutQuote, room) };
+      const summaryRoom = budgetTokens - replies - messageTokens(clipped) - 6 - (gap ? textTokens(gap) : 0);
+      const kept = summaryRoom <= textTokens(marker) ? marker.trimEnd() : clipTextHead(summary, summaryRoom, marker);
+      return [{ ...first, text: kept + gap }, clipped, ...after.slice(omitted)];
+    }
+  }
+  for (;;) {
+    const gap = historyGap(start - from);
+    const text = summary + gap;
+    if (messageTokens({ text }) <= left) return [{ ...first, text }, ...transcript.slice(start)];
+    if (messageTokens(first) > reserved || start === transcript.length) {
+      const room = Math.max(0, left - 6 - textTokens(gap));
+      return [{ ...first, text: clipTextHead(summary, room, "[earlier summary trimmed]\n") + gap }, ...transcript.slice(start)];
+    }
+    left += messageTokens(transcript[start++]!);
+  }
+}
+
+export function lastMessages(prepared: Extract<PreparedModelContext, { status: "ready" }>, limit: number): ModelContextMessage[] {
+  if (!prepared.compacted) return prepared.transcript.slice(-limit);
+  if (prepared.transcript.length <= limit + 1) return prepared.transcript;
+  return newestWithin(prepared.untrimmed ?? prepared.transcript, prepared.budgetTokens, true, limit);
+}
+
+function* replayWithTypedValues(
   transcript: ModelContextMessage[], estimatedTokens: number, previous: ApplicableCompaction | null, lines: readonly TypedLine[],
-): { transcript: ModelContextMessage[]; estimatedTokens: number; replaySummary?: ReplaySummaryPatch } | undefined {
+): Generator<void, { transcript: ModelContextMessage[]; estimatedTokens: number; replaySummary?: ReplaySummaryPatch } | undefined> {
   // Rooms skip fallback rows and older Wink reads only the summary field, so skipping the summarizer needs a model summary that holds the values.
   if (!previous || isFallbackSummary(previous.value.summary)) return undefined;
   const summary = transcript[0];
   const stored = redactSecretsInText(previous.value.summary);
-  const text = withoutTypedValues(stored);
-  const room = Math.min(VALUES_CAP_TOKENS * 3, SUMMARY_MAX_CHARS - text.length - 2);
-  const covered = typedValuesBlock(lines.filter(({ index }) => index <= previous.coveredIndex), VALUES_CAP_TOKENS * 3);
-  if (covered && Buffer.byteLength(covered, "utf8") > room) return undefined;
-  const head = covered || TYPED_VALUES_HEADER;
-  const kept = new Set(head.split("\n"));
-  const newer = lines.filter(({ index }) => index > previous.coveredIndex);
-  const fitted = typedValuesBlock(newer, room - Buffer.byteLength(head, "utf8") + Buffer.byteLength(TYPED_VALUES_HEADER, "utf8"));
-  // Rooms read only this field, so a newer value with no room sends the turn down the summarizer path.
-  if (fitted !== typedValuesBlock(newer, Infinity)) return undefined;
-  const later = fitted.split("\n").filter((line) => line.startsWith("- ") && !kept.has(line));
-  const block = later.length ? [head, ...later].join("\n") : covered;
-  const next = `${text}\n\n${block}`;
-  if (!summary || !block || next === stored) return { transcript, estimatedTokens };
+  const next = yield* summaryWithValuesSteps(stored, previous.coveredIndex, lines);
+  if (next === undefined) return undefined;
+  if (!summary || next === stored) return { transcript, estimatedTokens };
   const enriched = { ...summary, text: summary.text.slice(0, summary.text.length - stored.length) + next };
   return {
     transcript: [enriched, ...transcript.slice(1)],
@@ -1689,7 +1882,7 @@ function replayWithTypedValues(
 export function prepareNativeReplay(plan: CompactionNeeded, budgetTokens: number): Extract<PreparedModelContext, { status: "ready" }> | undefined {
   if (plan.estimatedTokensBefore > budgetTokens) return undefined;
   const previous = plan.previous;
-  const projection = replayWithTypedValues(plan.transcript, plan.estimatedTokensBefore, previous, plan.typedLines);
+  const projection = finish(replayWithTypedValues(plan.transcript, plan.estimatedTokensBefore, previous, plan.typedLines));
   if (!projection || projection.estimatedTokens > budgetTokens) return undefined;
   const prepared: Extract<PreparedModelContext, { status: "ready" }> = {
     status: "ready",
@@ -1713,6 +1906,10 @@ function withoutGoals(summary: string): string {
   return lines.length === summary.split("\n").length ? summary : lines.join("\n").trimEnd();
 }
 
+function goalBlock(goals: readonly PinnedGoal[], budget: number): string {
+  return [GOALS_HEADER, ...goalLines(goals, Math.min(GOALS_SUMMARY_TOKENS, Math.floor(budget / 4)))].join("\n");
+}
+
 /** The summarizer is asked to keep goals but can drop them, so code puts back each one it lost, inside the summary's budget and the row's length limit. */
 function withGoals(summary: string, goals: readonly PinnedGoal[], summaryBudget: number): string {
   const text = withoutGoals(summary);
@@ -1722,7 +1919,7 @@ function withGoals(summary: string, goals: readonly PinnedGoal[], summaryBudget:
   };
   let lost = missing(text);
   while (lost.length) {
-    const block = [GOALS_HEADER, ...goalLines(lost, Math.min(GOALS_SUMMARY_TOKENS, Math.floor(summaryBudget / 4)))].join("\n");
+    const block = goalBlock(lost, summaryBudget);
     const fits = (head: string) => head.length + block.length + 2 <= SUMMARY_MAX_CHARS && messageTokens(summaryMessage(`${head}\n\n${block}`, 0)) <= summaryBudget;
     const head = fitSummary(text, fits, partHeadTokens(summaryBudget));
     // Making room for one goal can cut the part that held another.
@@ -1733,35 +1930,41 @@ function withGoals(summary: string, goals: readonly PinnedGoal[], summaryBudget:
   return text;
 }
 
-function summaryHoldsCoveredValues(previous: ApplicableCompaction, lines: readonly TypedLine[]): boolean {
+async function summaryHoldsCoveredValues(previous: ApplicableCompaction, lines: readonly TypedLine[]): Promise<boolean> {
   const stored = redactSecretsInText(previous.value.summary);
   const text = withoutTypedValues(stored);
   const room = Math.min(VALUES_CAP_TOKENS * 3, SUMMARY_MAX_CHARS - text.length - 2);
-  const covered = typedValuesBlock(lines.filter(({ index }) => index <= previous.coveredIndex), VALUES_CAP_TOKENS * 3);
+  const covered = await inPieces(typedBlockSteps(lines.filter(({ index }) => index <= previous.coveredIndex), VALUES_CAP_TOKENS * 3));
   return !covered || Buffer.byteLength(covered, "utf8") <= room;
 }
 
-function partialCompactionRecord(
+function leftOut({ hidden }: CompactionNeeded, coveredIndex = Infinity): Pick<ContextCompactionV1, "uncoveredIds" | "forGuests"> {
+  const uncoveredIds = hidden?.flatMap(({ id, index }) => index <= coveredIndex ? id : []);
+  return uncoveredIds?.length ? { uncoveredIds, forGuests: true } : {};
+}
+
+async function partialCompactionRecord(
   plan: CompactionNeeded,
   messages: Message[],
   partial: PartialSummary,
   goals?: () => readonly PinnedGoal[],
   previousId = plan.previous?.messageId ?? null,
-): ContextCompactionV1 | undefined {
+): Promise<ContextCompactionV1 | undefined> {
   const coveredThrough = messages[partial.coveredIndex];
   if (!coveredThrough) return undefined;
-  const covered = plan.old.filter((unit) => unit.pathIndex <= partial.coveredIndex);
-  const remaining = plan.old.filter((unit) => unit.pathIndex > partial.coveredIndex);
-  const deferredMail = planDeferredMail(messages, partial.coveredIndex, plan.previous, covered);
-  const typedLines = plan.typedLines.filter((line) => line.index <= partial.coveredIndex);
+  const covered = plan.old.slice(0, plan.old.findLastIndex((unit) => unit.pathIndex <= partial.coveredIndex) + 1);
+  const deferredMail = await inPieces(planDeferredMail(messages, partial.coveredIndex, plan.previous, covered));
+  const typedLines = plan.typedLines.slice(0, plan.typedLines.findLastIndex((line) => line.index <= partial.coveredIndex) + 1);
+  const kept = (unit: ReplayUnit) => !deferredMail.some((row) => row.id === unit.id);
   const compaction: ContextCompactionV1 = {
     v: CONTEXT_COMPACTION_VERSION,
-    summary: withTypedValues(withGoals(partial.summary, goals?.() ?? [], plan.summaryBudget), typedLines, plan.summaryBudget + plan.valuesRoom, plan.wordsRoom),
+    summary: await inPieces(withTypedValues(withGoals(partial.summary, goals?.() ?? [], plan.summaryBudget), typedLines, plan.summaryBudget + plan.valuesRoom, plan.wordsRoom)),
     coveredThroughId: coveredThrough.id,
-    firstKeptId: [...remaining, ...plan.tail].find((unit) => !deferredMail.some((row) => row.id === unit.id))?.id ?? null,
+    firstKeptId: plan.old.slice(covered.length).find(kept)?.id ?? plan.tail.find(kept)?.id ?? null,
     contextWindow: plan.contextWindow,
     estimatedTokensBefore: plan.estimatedTokensBefore,
     sourceMessageCount: (plan.previous?.value.sourceMessageCount ?? 0) + covered.length,
+    ...leftOut(plan, partial.coveredIndex),
   };
   if (previousId !== null) compaction.previousCompactionId = previousId;
   if (deferredMail.length) compaction.deferredMail = deferredMail;
@@ -1770,15 +1973,16 @@ function partialCompactionRecord(
 }
 
 /** `goals` is read once the summary is back, so a goal finished during the build is not written as open. */
-function compactionRecord(plan: CompactionNeeded, summary: string, goals?: () => readonly PinnedGoal[], previousId = plan.previous?.messageId ?? null): ContextCompactionV1 {
+async function compactionRecord(plan: CompactionNeeded, summary: string, goals?: () => readonly PinnedGoal[], previousId = plan.previous?.messageId ?? null): Promise<ContextCompactionV1> {
   const compaction: ContextCompactionV1 = {
     v: CONTEXT_COMPACTION_VERSION,
-    summary: withTypedValues(withGoals(summary, goals?.() ?? [], plan.summaryBudget), plan.typedLines, plan.summaryBudget + plan.valuesRoom, plan.wordsRoom),
+    summary: await inPieces(withTypedValues(withGoals(summary, goals?.() ?? [], plan.summaryBudget), plan.typedLines, plan.summaryBudget + plan.valuesRoom, plan.wordsRoom)),
     coveredThroughId: plan.coveredThrough.id,
     firstKeptId: plan.tail.find((unit) => !plan.deferredMail?.some((row) => row.id === unit.id))?.id ?? null,
     contextWindow: plan.contextWindow,
     estimatedTokensBefore: plan.estimatedTokensBefore,
     sourceMessageCount: (plan.previous?.value.sourceMessageCount ?? 0) + plan.old.length,
+    ...leftOut(plan),
   };
   if (previousId !== null) compaction.previousCompactionId = previousId;
   if (plan.deferredMail?.length) compaction.deferredMail = plan.deferredMail;
@@ -1794,7 +1998,9 @@ export async function prepareModelContext(input: {
   preserveSummary?: boolean;
   /** the model writes no summaries: what is cut for its small room stays this one text, never the chat's next summary */
   unsaved?: boolean;
+  ownTools?: boolean;
   excludeIds?: ReadonlySet<string>;
+  hiddenIds?: ReadonlySet<string>;
   userName?: string;
   referenceMessages?: Message[];
   includeSpeakers?: boolean;
@@ -1809,12 +2015,13 @@ export async function prepareModelContext(input: {
   goals?: () => readonly PinnedGoal[];
   onSummaryCall?: (record: SummaryCallRecord) => void;
 }): Promise<PreparedModelContext> {
-  const plan = input.plan ?? planCompaction(input);
+  const plan = input.plan ?? await planCompactionInPieces(input);
+  const lastRequest = plan.needed ? (plan.tail.findLast((row) => row.turn) ?? plan.old.findLast((row) => row.turn))?.id : undefined;
   const grace = input.summaryGrace ? planSummaryGrace({ ...input, plan, grace: input.summaryGrace }) : null;
   if (grace?.safe && (plan.needed || plan.status === "fits")) {
     return {
       status: "ready",
-      transcript: newestWithin(plan.transcript, grace.budgetTokens, Boolean(plan.previous)),
+      transcript: newestWithin(plan.transcript, grace.budgetTokens, Boolean(plan.previous), Infinity, lastRequest),
       untrimmed: plan.transcript,
       budgetTokens: grace.budgetTokens,
       estimatedTokens: plan.needed ? plan.estimatedTokensBefore : plan.estimatedTokens,
@@ -1838,7 +2045,7 @@ export async function prepareModelContext(input: {
   }
   const { previous, previousSummary, old, tail, coveredThrough, budgetTokens, summaryBudget, contextWindow, typedLines, valuesRoom } = plan;
   const preserve = Boolean(
-    input.preserveSummary && previous && !isFallbackSummary(previous.value.summary) && summaryHoldsCoveredValues(previous, typedLines),
+    input.preserveSummary && previous && !isFallbackSummary(previous.value.summary) && await summaryHoldsCoveredValues(previous, typedLines),
   );
   const keepPrevious = (partial?: { record: ContextCompactionV1; coveredIndex: number }): PreparedModelContext => {
     const raw = partial
@@ -1848,10 +2055,7 @@ export async function prepareModelContext(input: {
           ...tail.map(replayMessage),
         ]
       : plan.transcript;
-    const head = raw[0] && messageTokens(raw[0]) > budgetTokens
-      ? [{ ...raw[0], text: clipTextHead(raw[0].text, Math.max(1, budgetTokens - 6)) }, ...raw.slice(1)]
-      : raw;
-    const transcript = newestWithin(head, budgetTokens, true);
+    const transcript = newestWithin(raw, budgetTokens, true, Infinity, lastRequest);
     return {
       status: "ready",
       transcript,
@@ -1873,22 +2077,29 @@ export async function prepareModelContext(input: {
     );
   }
   // A fallback on a fallback restarts from the last model summary, so notices never nest.
-  const fallbackFrom = (reason: "no-summarizer" | SummaryCallResult, landed?: { parts: SummaryPart[]; rest: ReplayUnit[] }) => {
+  const fallbackFrom = async (reason: "no-summarizer" | "too-large" | SummaryCallResult, landed?: { parts: SummaryPart[]; rest: ReplayUnit[] }) => {
     let parts = landed?.parts ?? readParts(previousSummary, previous ? input.messages[previous.coveredIndex]?.at : undefined);
     let history = landed?.rest ?? old;
     if (!landed && isFallbackSummary(previousSummary)) {
-      const good = repairTarget(input.messages)?.good ?? null;
+      const found = input.hiddenIds
+        ? [...summariesFor(input.messages, input.hiddenIds)].find((row): row is ApplicableCompaction => !("unsupported" in row) && !isFallbackSummary(row.value.summary)) ?? null
+        : repairTarget(input.messages)?.good ?? null;
+      const good = compactionForTurn(found, input.ownTools);
       parts = good ? readParts(withoutGoals(withoutTypedValues(redactSecretsInText(good.value.summary))), input.messages[good.coveredIndex]?.at) : [];
-      history = spanUnits(input, good, Math.max(old.at(-1)?.pathIndex ?? -1, previous?.coveredIndex ?? -1), plan.deferredMail);
+      history = await inPieces(spanUnits(input, good, Math.max(old.at(-1)?.pathIndex ?? -1, previous?.coveredIndex ?? -1), plan.deferredMail));
     }
     // Sizes the text only: compactionRecord rebuilds the block in what the text leaves of summaryBudget + valuesRoom, so the two never overflow it.
-    const block = typedValuesBlock(typedLines, Math.min(VALUES_CAP_TOKENS, Math.floor((summaryBudget + valuesRoom) * VALUES_FALLBACK_SHARE)) * 3);
-    const text = fallbackSummary({
+    const block = await inPieces(typedBlockSteps(typedLines, Math.min(VALUES_CAP_TOKENS, Math.floor((summaryBudget + valuesRoom) * VALUES_FALLBACK_SHARE)) * 3));
+    // Leave room before selecting requests. Fitting goals afterwards cuts off the last correction.
+    const goals = input.goals?.() ?? [];
+    const goalTokens = goals.length ? textTokens(`\n\n${goalBlock(goals, summaryBudget)}`) : 0;
+    const valueTokens = block ? Math.max(0, textTokens(block) + 1 - valuesRoom) : 0;
+    const text = await fallbackSummary({
       parts,
       range: partRange(input.messages, history, coveredThrough.at),
       history,
       taskRecordText: input.taskRecordText,
-      summaryTokens: block ? summaryBudget - Math.max(0, textTokens(block) + 1 - valuesRoom) : summaryBudget,
+      summaryTokens: summaryBudget - goalTokens - valueTokens,
       headTokens: partHeadTokens(summaryBudget),
     });
     console.info(`[summary-stand-in] ${JSON.stringify({ reason, contextWindow, coveredThroughId: coveredThrough.id })}`);
@@ -1896,7 +2107,7 @@ export async function prepareModelContext(input: {
   };
   if (!input.summarize) {
     try {
-      summary = fallbackFrom("no-summarizer");
+      summary = await fallbackFrom("no-summarizer");
     } catch (error) {
       return failedContext(
         `Context summarization failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -1913,19 +2124,21 @@ export async function prepareModelContext(input: {
       contextWindow,
       summaryBudget,
       summarize: input.summarize,
+      ...(plan.hidden && { maxBatches: MAX_GUEST_SUMMARY_CALLS }),
       onSummaryCall: input.onSummaryCall,
     });
     if (segment.status === "ok") summary = segment.summary;
-    else if (segment.status === "error") {
-      const partialRecord = segment.partial ? partialCompactionRecord(plan, input.messages, segment.partial, input.goals) : undefined;
+    else {
+      const failed = segment.status === "error" ? segment : undefined;
+      const partialRecord = failed?.partial ? await partialCompactionRecord(plan, input.messages, failed.partial, input.goals) : undefined;
       if (preserve || (input.preserveSummary && !previous && partialRecord)) {
-        return keepPrevious(partialRecord && segment.partial ? { record: partialRecord, coveredIndex: segment.partial.coveredIndex } : undefined);
+        return keepPrevious(partialRecord && failed?.partial ? { record: partialRecord, coveredIndex: failed.partial.coveredIndex } : undefined);
       }
-      console.warn(
-        `context compaction: summarizer failed (${redactSecretsInText(segment.error instanceof Error ? segment.error.message : String(segment.error))}); using deterministic fallback`,
+      if (failed) console.warn(
+        `context compaction: summarizer failed (${redactSecretsInText(failed.error instanceof Error ? failed.error.message : String(failed.error))}); using deterministic fallback`,
       );
       try {
-        summary = fallbackFrom(segment.result, segment.landed);
+        summary = await fallbackFrom(failed?.result ?? "too-large", failed?.landed);
       } catch (error) {
         return failedContext(
           `Context summarization failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -1935,7 +2148,7 @@ export async function prepareModelContext(input: {
     }
   }
 
-  const record = compactionRecord(plan, summary, input.goals);
+  const record = await compactionRecord(plan, summary, input.goals);
   const transcript = [summaryMessage(record.summary, coveredThrough.at, input.includeSpeakers), ...tail.map(replayMessage)];
   const estimatedTokens = estimateContextTokens(transcript);
   if (estimatedTokens > budgetTokens) {
@@ -1985,15 +2198,15 @@ export async function buildCompaction(input: {
     signal: input.signal,
     onSummaryCall: input.onSummaryCall,
     onPartial: input.onBatch
-      ? (partial) => {
-          const record = partialCompactionRecord(plan, input.messages, partial, input.goals, input.previousCompactionId);
+      ? async (partial) => {
+          const record = await partialCompactionRecord(plan, input.messages, partial, input.goals, input.previousCompactionId);
           if (record) input.onBatch!(record, partial.coveredIndex);
         }
       : undefined,
   });
   if (segment.status === "too-large") return { status: "failed", result: "error" };
   if (segment.status === "error") return { status: "failed", result: segment.result };
-  const record = compactionRecord(plan, segment.summary, input.goals, input.previousCompactionId);
+  const record = await compactionRecord(plan, segment.summary, input.goals, input.previousCompactionId);
   const transcript = [summaryMessage(record.summary, plan.coveredThrough.at), ...plan.tail.map(replayMessage)];
   if (estimateContextTokens(transcript) > plan.budgetTokens) return { status: "failed", result: "over-budget" };
   const validated = readContextCompaction({ value: record });
@@ -2030,7 +2243,7 @@ export async function repairModelContext(input: {
   const without = ({ value }: ApplicableCompaction) => value.uncoveredIds ? new Set([...(input.excludeIds ?? []), ...value.uncoveredIds]) : input.excludeIds;
   const excludeIds = without(target);
   const through = later ? fallback : target;
-  const history = spanUnits({ ...input, excludeIds: without(through) }, good, through.coveredIndex, through.value.deferredMail);
+  const history = await inPieces(spanUnits({ ...input, excludeIds: without(through) }, good, through.coveredIndex, through.value.deferredMail));
   const segment = await summarizeSegment({
     messages: input.messages,
     previous: good,
@@ -2047,10 +2260,10 @@ export async function repairModelContext(input: {
   });
   if (segment.status === "too-large") return segment;
   if (segment.status === "error") return { status: "failed", result: segment.result };
-  const typedLines = typedValueLines(summaryRows(input).slice(0, target.coveredIndex + 1), excludeIds);
+  const typedLines = await inPieces(typedLineSteps(summaryRows(input).slice(0, target.coveredIndex + 1), excludeIds));
   const compaction: ContextCompactionV1 = {
     v: CONTEXT_COMPACTION_VERSION,
-    summary: withTypedValues(segment.summary, typedLines, summaryBudget + valuesRoomFor(typedLines, budgetTokens)),
+    summary: await inPieces(withTypedValues(segment.summary, typedLines, summaryBudget + valuesRoomFor(typedLines, budgetTokens))),
     coveredThroughId: target.value.coveredThroughId,
     firstKeptId: target.value.firstKeptId,
     contextWindow,

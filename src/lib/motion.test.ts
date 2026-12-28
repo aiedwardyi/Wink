@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -20,6 +20,8 @@ describe("shared motion tokens", () => {
     expect(token("motion-fast")).toBe("110ms");
     expect(token("motion-moderate")).toBe("150ms");
     expect(token("motion-large")).toBe("240ms");
+    expect(["fold", "opacity", "color", "progress", "slide", "fade", "caption-delay"].map(name => token(`motion-start-${name}`)))
+      .toEqual([".4s", ".28s", ".25s", ".42s", ".46s", ".34s", ".03s"]);
     expect(token("ease-standard")).toBe("cubic-bezier(0.2, 0, 0.38, 0.9)");
     expect(token("ease-exit")).toBe("cubic-bezier(0.2, 0, 1, 0.9)");
     expect(token("default-transition-duration")).toBe("var(--motion-fast)");
@@ -47,8 +49,13 @@ describe("shared motion tokens", () => {
     expect(PRESENCE_EXIT_MS).toBe(motion.MOTION_FAST_MS);
   });
 
-  it("keeps two easings, the retired names standing in for standard", async () => {
-    expect(theme.match(/cubic-bezier\(/g)).toHaveLength(2);
+  it("keeps the two shared curves and the original start card curves", async () => {
+    expect(theme.match(/cubic-bezier\([^)]*\)/g)).toEqual([
+      token("ease-standard"), token("ease-exit"), token("ease-start-slide"), token("ease-start-progress"),
+    ]);
+    expect(token("ease-start-slide")).toBe("cubic-bezier(.22,.8,.24,1)");
+    expect(token("ease-start-progress")).toBe("cubic-bezier(.4,0,.2,1)");
+    expect(token("ease-start-fade")).toBe("ease");
     expect(token("ease-entrance")).toBe("var(--ease-standard)");
     expect(token("ease-soft")).toBe("var(--ease-standard)");
     const motion = await import("./motion");
@@ -114,8 +121,21 @@ describe("collapse and expand", () => {
     expect(motionCss).toMatch(/@keyframes panel-out \{\s*to \{ transform: translateX\(var\(--panel-dx, 28px\)\); opacity: 0; \}/);
     expect(rule("[data-closing]")).toContain("fade-out var(--motion-fast) var(--ease-exit) forwards");
     expect(styles).not.toMatch(/\[data-settings-panel\]\[data-closing\] \{\s*display: none/);
-    expect(read("components/SettingsPanel.tsx")).toMatch(/<aside [^>]*data-side-panel=""[^>]*md:data-closing:-ml-\[400px\]/);
+    const settings = read("components/SettingsPanel.tsx").match(/<aside [^>]*data-settings-panel=""[^>]*>/)?.[0] ?? "";
+    expect(settings).toContain('data-side-panel={inPane ? undefined : ""}');
+    expect(settings).toContain("data-closing={closing || undefined}");
+    expect(settings).toMatch(/className=\{inPane \? "[^"]*" : cn\(slideIn && "[^"]*", "[^"]*md:data-closing:-ml-\[400px\]/);
     expect(read("components/InspectorPanel.tsx")).toMatch(/<aside [^>]*data-side-panel=""[^>]*data-closing:-ml-\[460px\]/);
+  });
+
+  it("lets every side panel of a fixed width cover a phone, also while it closes", () => {
+    const panels = readdirSync(join(src, "components")).filter((name) => name.endsWith(".tsx"))
+      .flatMap((name) => read(`components/${name}`).match(/<aside [^>]*data-side-panel=[^>]* w-\[\d+px\][^>]*>/g)?.map((tag) => ({ name, tag })) ?? []);
+    expect(panels.length).toBeGreaterThanOrEqual(3);
+    for (const { name, tag } of panels) {
+      expect(tag, `${name} is wider than a phone: give it the max-md: classes of SettingsPanel`).toContain(" max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-30 max-md:w-full");
+      expect(tag, `${name}: data-closing: beats max-md: on a phone, write md:data-closing:`).not.toMatch(/[\s"]data-closing:/);
+    }
   });
 
   it("folds by the grid track on the tokens, clipping only while it moves", () => {

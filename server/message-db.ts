@@ -18,20 +18,44 @@ import { setImmediate as endOfTurn } from "node:timers";
 import { setImmediate } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 
-import { shownAnswer, takenBack, webhookWork } from "../shared/open-question.ts";
+import { askStates, isOpenRequest, shownAnswer, takenBack, webhookWork } from "../shared/open-question.ts";
+import { linkOldLines, roomOrder, type RoomLine } from "../shared/room-order.ts";
 import { termVerb } from "../shared/tool-verb.ts";
 
+import { canWait } from "./chat-tail.ts";
 import { DATA_DIR } from "./config.ts";
+import { hasNoun, loneNoun } from "./recall-row.ts";
 import { drawnWords } from "./replies.ts";
-import { BLOCK_ROWS, dropSearchBlock, searchIndexFile, type BlockRow, type FoundRow, type SearchIndex } from "./search-index.ts";
-import type { Message } from "./store.ts";
+import { BLOCK_ROWS, searchIndexFile, type BlockRow, type FoundRow, type SearchIndex } from "./search-index.ts";
+import type { Message, TaskRecord } from "./store.ts";
 import { redactToolMessage } from "./tool-detail.ts";
 
 const DB_FILE = () => join(DATA_DIR, "messages.db");
 
+let clearing: Promise<void> | undefined;
+
+/** Lets tests inspect the index and its log after the background sweep. */
+export function searchWiped(): Promise<void> | undefined {
+  return clearing;
+}
+
 class MessageDatabase extends DatabaseSync {
   private pending: Array<Array<() => void>> = [];
+  private commit?: Promise<void>;
+  private committed?: () => void;
   readonly version = this.prepare("PRAGMA data_version");
+  pageState?: StatementSync;
+  workerPosition?: StatementSync;
+
+  /** An import can span several turns under the caller's own BEGIN. */
+  written() {
+    if (this.isOpen && this.isTransaction) return this.commit ??= new Promise<void>((resolve) => { this.committed = resolve; });
+  }
+
+  override close(): void {
+    super.close();
+    this.committed?.();
+  }
 
   // When the caller owns BEGIN, a temp row survives exactly the savepoints that keep the import.
   deferImport(effects: Array<() => void>) {
@@ -41,7 +65,11 @@ class MessageDatabase extends DatabaseSync {
 
   override exec(sql: string): void {
     super.exec(sql);
-    if (!this.pending.length || this.isTransaction) return;
+    if (this.isTransaction) return;
+    this.committed?.();
+    this.committed = undefined;
+    this.commit = undefined;
+    if (!this.pending.length) return;
     const pending = this.pending;
     this.pending = [];
     const kept = this.prepare("SELECT id FROM pending_imports ORDER BY id").all();
@@ -95,22 +123,39 @@ const askKeys = (row: string) => `CASE WHEN ${row}kind = 'options' THEN json_arr
 /** A typed line is noted with the rest of its 64 rows: one more page per saved line made each save half as slow again. */
 export const ASK_BATCH = 64;
 
+const quickAskFilter = "role = 'user' AND kind = 'text' AND json_extract(json, '$.quick.state') = 'asked'";
+const MARKDOWN_LINK_MARKS = ["](", "]:"] as const;
+const FILE_TAG_MARKS = ["<file:", "<attached-file"] as const;
+export const LINK_MARKS = [...MARKDOWN_LINK_MARKS, ...FILE_TAG_MARKS] as const;
+const linkFilter = (text: string) => `(${MARKDOWN_LINK_MARKS.map((mark) => `instr(${text}, '${mark}')`).join(" OR ")} OR (instr(${text}, '<') AND (${FILE_TAG_MARKS.map((mark) => `instr(lower(${text}), '${mark}')`).join(" OR ")})))`;
+const replySlot = (row: string) => `'slot:' || coalesce(json_extract(${row}.json, '$.roomReplyId'), '')`;
+const lookups = (row: string) => `json_array(${replySlot(row)}, CASE WHEN ${linkFilter(row + ".text")} THEN 'link' END,
+  CASE WHEN json_extract(${row}.json, '$.roomEntryId') IS NOT NULL THEN 'entry' END)`;
+
 // A new index on messages belongs here: in open() it would read a big file whole before anything answers. Queries must work without it.
 const OPTIONAL_INDEXES = [
   { name: "messages_turn_end", on: "thread_id", where: workerTurnEndFilter },
   { name: "messages_compaction", on: "thread_id", where: "kind = 'compaction'" },
   { name: "messages_note", on: "thread_id", where: "kind = 'note'" },
   { name: "messages_note_at", on: "at", where: "kind = 'note' AND json_type(json, '$.mailbox.key') = 'text'" },
-  { name: "messages_quick_ask", on: "thread_id", where: "role = 'user' AND kind = 'text' AND json_extract(json, '$.quick.state') = 'asked'" },
+  { name: "messages_quick_ask", on: "thread_id", where: quickAskFilter },
   { name: "messages_quick_answer", on: "thread_id, json_extract(json, '$.quick.askId')", where: "role = 'bot' AND kind = 'text' AND json_extract(json, '$.quick.askId') IS NOT NULL" },
   { name: "messages_wake_reply", on: "thread_id", where: "kind = 'activity' AND text IS NOT NULL AND json_extract(json, '$.comm.peer') = 'reply' AND json_extract(json, '$.comm.wake') = 1" },
 ];
 /** 16 MB: up to here even a cold disk reads the file in a moment, so open() builds its indexes at once. */
 const SMALL_FILE_PAGES = 4_096;
 
+const checkedIndexes = new WeakMap<DatabaseSync, { schema: number; missing: typeof OPTIONAL_INDEXES }>();
+
 export function missingIndexes(handle: DatabaseSync) {
+  // A rolled-back schema change can reuse its version number.
+  const schema = handle.isTransaction ? undefined : Number(handle.prepare("PRAGMA schema_version").get()!.schema_version);
+  const checked = checkedIndexes.get(handle);
+  if (checked && checked.schema === schema) return checked.missing;
   const built = new Set(handle.prepare("SELECT name FROM sqlite_schema WHERE type = 'index'").all().map((row) => row.name));
-  return OPTIONAL_INDEXES.filter(({ name }) => !built.has(name));
+  const missing = OPTIONAL_INDEXES.filter(({ name }) => !built.has(name));
+  if (schema !== undefined) checkedIndexes.set(handle, { schema, missing });
+  return missing;
 }
 
 const createIndex = ({ name, on, where }: (typeof OPTIONAL_INDEXES)[number]) => `CREATE INDEX IF NOT EXISTS ${name} ON messages(${on}) WHERE ${where}`;
@@ -135,10 +180,14 @@ const STEP_ROWS = `SELECT s.thread_id, s.position, ${stepRow("m")} FROM worker_s
 const STEP_FILL_ROWS = 32;
 /** A user row that carries the key of its send; sent_lines names each. */
 export const sentLine = (row: string) => `${row}role = 'user' AND json_extract(${row}json, '$.sendId') IS NOT NULL`;
+const wakeRow = (row: string) => `(${row}kind = 'note' OR (${row}role = 'user' AND ${row}kind = 'text') OR
+  (${row}kind = 'activity' AND json_extract(${row}json, '$.comm.peer') = 'reply' AND json_extract(${row}json, '$.comm.wake') = 1))`;
 /** Tables that name rows of messages by a key. Triggers keep them; rows from before a table are noted after the first paint. */
 const ROW_LISTS = {
   sent_lines: { column: "send_id", key: "json_extract(json, '$.sendId')", from: "messages NOT INDEXED", where: sentLine("") },
   ask_rows: { column: "key", key: "value", from: `messages NOT INDEXED CROSS JOIN json_each(${askKeys("messages.")})`, where: askRow("messages.") },
+  lookup_rows: { column: "key", key: "value", from: `messages NOT INDEXED CROSS JOIN json_each(${lookups("messages")})`, where: "value IS NOT NULL" },
+  wake_rows: { column: "id", key: "messages.id", from: "messages NOT INDEXED", where: wakeRow("") },
 };
 /** What row_keys finds a row by: a helper's note by its pane, a handoff's line by its mail key. */
 const rowKey = (row: string) => `CASE WHEN ${row}kind <> 'note' THEN json_extract(${row}json, '$.comm.mailKey') WHEN ${row}text GLOB '[[]pane *]*' THEN substr(${row}text, 1, instr(${row}text, ']')) END`;
@@ -182,20 +231,26 @@ function* fillSteps(handle: DatabaseSync): Generator<void> {
 
 export type ChatJumps = { threadId: string; positions: number[] };
 
-/** The rows that do not follow the row stored before them, in each chat older than worker_steps. It reads those chats' whole parent and id indexes, so only a worker calls it. */
-export function unreadJumpsOn(handle: DatabaseSync): ChatJumps[] {
-  return handle.prepare("SELECT thread_id FROM jumps_unread").all().map((chat) => {
-    const threadId = String(chat.thread_id);
-    // SAFETY: These projections select SQLite's rowid with the message's parentId or id TEXT, both covered by an index.
-    const parents = handle.prepare("SELECT rowid AS position, json_extract(json, '$.parentId') AS parent FROM messages WHERE thread_id = ?").all(threadId) as Array<{ position: number; parent: string | null }>;
-    const parentAt = new Map(parents.map((row) => [row.position, row.parent]));
-    // SAFETY: as above.
-    const rows = handle.prepare("SELECT rowid AS position, id FROM messages WHERE thread_id = ?").all(threadId) as Array<{ position: number; id: string }>;
-    const flat = new Set(handle.prepare("SELECT rowid AS position FROM messages WHERE thread_id = ? AND json_extract(json, '$.parentId') IS NULL AND json_type(json, '$.parentId') IS NULL").all(threadId).map((row) => row.position));
-    rows.sort((a, b) => a.position - b.position);
-    return { threadId, positions: rows.flatMap(({ position }, i) => (flat.has(position) || parentAt.get(position) === rows[i - 1]?.id ? [] : [position])) };
-  });
+/** The chats jumps_unread still names, the one with the newest message first. */
+export function unreadJumpChats(handle: DatabaseSync): string[] {
+  const newest = (column: string) => `(SELECT MAX(${column}) FROM messages WHERE thread_id = jumps_unread.thread_id)`;
+  return handle.prepare(`SELECT thread_id FROM jumps_unread ORDER BY ${newest("at")} DESC, ${newest("rowid")} DESC`).all().map((row) => String(row.thread_id));
 }
+
+/** The rows that do not follow the row stored before them. It reads the chat's whole parent and id indexes, so only a worker calls it. */
+export function chatJumpsOn(handle: DatabaseSync, threadId: string): ChatJumps {
+  // SAFETY: These projections select SQLite's rowid with the message's parentId or id TEXT, both covered by an index.
+  const parents = handle.prepare("SELECT rowid AS position, json_extract(json, '$.parentId') AS parent FROM messages WHERE thread_id = ?").all(threadId) as Array<{ position: number; parent: string | null }>;
+  const parentAt = new Map(parents.map((row) => [row.position, row.parent]));
+  // SAFETY: as above.
+  const rows = handle.prepare("SELECT rowid AS position, id FROM messages WHERE thread_id = ?").all(threadId) as Array<{ position: number; id: string }>;
+  const flat = new Set(handle.prepare("SELECT rowid AS position FROM messages WHERE thread_id = ? AND json_extract(json, '$.parentId') IS NULL AND json_type(json, '$.parentId') IS NULL").all(threadId).map((row) => row.position));
+  rows.sort((a, b) => a.position - b.position);
+  return { threadId, positions: rows.flatMap(({ position }, i) => (flat.has(position) || parentAt.get(position) === rows[i - 1]?.id ? [] : [position])) };
+}
+
+/** The same for every chat still unread. */
+export const unreadJumpsOn = (handle: DatabaseSync): ChatJumps[] => unreadJumpChats(handle).map((threadId) => chatJumpsOn(handle, threadId));
 
 function* fillJumps(handle: DatabaseSync, chats: readonly ChatJumps[]): Generator<void> {
   const save = handle.prepare("INSERT INTO worker_steps SELECT thread_id, rowid FROM messages WHERE thread_id = ? AND rowid IN (SELECT value FROM json_each(?)) ON CONFLICT DO NOTHING");
@@ -208,13 +263,13 @@ function* fillJumps(handle: DatabaseSync, chats: readonly ChatJumps[]): Generato
   }
 }
 
-/** Saves what unreadJumpsOn found, a few a turn. A failure leaves the rest to the next start. */
-export async function saveJumps(chats: readonly ChatJumps[]): Promise<void> {
-  if (!chats.length) return;
+/** Saves each chat as it comes, a few rows a turn, so it is whole before the next is read. A failure leaves the rest to the next start. */
+export async function saveJumps(chats: Iterable<ChatJumps> | AsyncIterable<ChatJumps>): Promise<void> {
   const database = db();
   try {
+    if (!database.prepare("SELECT 1 FROM jumps_unread").get()) return;
     await withLogKept(async () => {
-      for (const _ of fillJumps(database, chats)) await setImmediate();
+      for await (const chat of chats) for (const _ of fillJumps(database, [chat])) await setImmediate();
     });
   } catch (error) {
     console.warn("messages db: could not save where older chats branch; will retry on next start", error);
@@ -252,7 +307,9 @@ export function listRowsOn(handle: DatabaseSync, { fill, last }: ListStep): List
 }
 
 function saveListRows(handle: DatabaseSync, { fill }: ListStep, { rows, from }: ListRows): void {
-  handle.prepare(`INSERT INTO ${fill} SELECT value ->> 0, value ->> 1, value ->> 2 FROM json_each(?) WHERE true ON CONFLICT DO NOTHING`).run(rows);
+  // An edit can overtake the worker. Its trigger has already put the right key in place.
+  const current = fill === "wake_rows" ? "(value ->> 2) NOT IN (SELECT position FROM wake_edits)" : "true";
+  handle.prepare(`INSERT INTO ${fill} SELECT value ->> 0, value ->> 1, value ->> 2 FROM json_each(?) WHERE ${current} ON CONFLICT DO NOTHING`).run(rows);
   handle.prepare(from ? `UPDATE ${fill}_unfilled SET last = ?1` : `DELETE FROM ${fill}_unfilled WHERE last > ?1`).run(from);
 }
 
@@ -333,7 +390,7 @@ export async function fillWorkerSteps(): Promise<void> {
   }
 }
 
-/** Fills sent_lines and ask_rows: `read` goes through the rows on a worker, this thread only saves the keys it found. A failure leaves the rest to the next start. */
+/** A worker reads the messages. This thread only saves the keys it found. */
 export async function fillRowLists(read: (step: ListStep) => Promise<ListRows>): Promise<void> {
   const database = db();
   try {
@@ -347,6 +404,7 @@ export async function fillRowLists(read: (step: ListStep) => Promise<ListRows>):
 }
 
 function open(): MessageDatabase {
+  roomAsks.clear();
   const file = DB_FILE();
   // Transcripts can contain private conversations and tool output. Create
   // the database with owner-only permissions and also repair an existing
@@ -509,12 +567,22 @@ function open(): MessageDatabase {
       COMMIT;
     `);
   }
-  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'jumps_unread'").get()) {
-    // a chat stored before worker_steps can lack rows there; each step of the list is one index seek
+  if (!db.prepare("SELECT count(*) FROM sqlite_schema WHERE name IN ('jumps_unread', 'worker_child_move') OR (name = 'worker_child_delete' AND instr(sql, 'active_leaf_id')) HAVING count(*) = 3").get()) {
+    // A delete or REPLACE could move a parent without recording a jump for its child. Recheck older chats too.
     db.exec(`
       BEGIN IMMEDIATE;
-      CREATE TABLE jumps_unread (thread_id TEXT PRIMARY KEY) WITHOUT ROWID;
-      INSERT INTO jumps_unread WITH RECURSIVE chats(id) AS (
+      DROP TRIGGER IF EXISTS worker_child_delete;
+      CREATE TRIGGER worker_child_delete AFTER DELETE ON messages
+        WHEN NOT EXISTS (SELECT 1 FROM thread_state WHERE thread_id = old.thread_id AND active_leaf_id = '') BEGIN
+        INSERT INTO worker_steps SELECT thread_id, rowid FROM messages
+          WHERE thread_id = old.thread_id AND json_extract(json, '$.parentId') = old.id ON CONFLICT DO NOTHING;
+      END;
+      CREATE TRIGGER IF NOT EXISTS worker_child_move AFTER INSERT ON messages BEGIN
+        INSERT INTO worker_steps SELECT thread_id, rowid FROM messages
+          WHERE thread_id = new.thread_id AND json_extract(json, '$.parentId') = new.id AND rowid < new.rowid ON CONFLICT DO NOTHING;
+      END;
+      CREATE TABLE IF NOT EXISTS jumps_unread (thread_id TEXT PRIMARY KEY) WITHOUT ROWID;
+      INSERT OR IGNORE INTO jumps_unread WITH RECURSIVE chats(id) AS (
         SELECT MIN(thread_id) FROM messages
         UNION ALL SELECT (SELECT MIN(thread_id) FROM messages WHERE thread_id > chats.id) FROM chats WHERE id IS NOT NULL
       ) SELECT id FROM chats WHERE id IS NOT NULL;
@@ -532,6 +600,61 @@ function open(): MessageDatabase {
       CREATE TRIGGER open_launch_delete AFTER DELETE ON worker_step_rows WHEN ${openLaunch("old.json")} BEGIN
         DELETE FROM open_launches WHERE thread_id = old.thread_id AND position = old.position;
       END;
+      COMMIT;
+    `);
+  }
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'lookup_replies'").get()) {
+    const existing = db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'lookup_rows'").get();
+    const add = `INSERT INTO lookup_rows SELECT new.thread_id, value, new.rowid FROM json_each(${lookups("new")}) WHERE value IS NOT NULL ON CONFLICT DO NOTHING`;
+    const drop = `DELETE FROM lookup_rows WHERE thread_id = old.thread_id AND key IN (SELECT value FROM json_each(${lookups("old")})) AND position = old.rowid`;
+    db.exec(`
+      BEGIN IMMEDIATE;
+      CREATE TABLE lookup_replies (position INTEGER PRIMARY KEY);
+      ${existing ? "DROP TRIGGER lookup_insert; DROP TRIGGER lookup_batch; DROP TRIGGER lookup_update; DROP TRIGGER lookup_delete;" : `
+        CREATE TABLE lookup_rows (thread_id TEXT NOT NULL, key TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY (thread_id, key, position)) WITHOUT ROWID;
+        CREATE TABLE lookup_rows_unfilled (last INTEGER NOT NULL);
+        INSERT INTO lookup_rows_unfilled SELECT rowid FROM messages ORDER BY rowid DESC LIMIT 1;
+      `}
+      CREATE TRIGGER lookup_insert AFTER INSERT ON messages
+        WHEN ${replySlot("new")} <> 'slot:' OR json_extract(new.json, '$.roomEntryId') IS NOT NULL OR ${linkFilter("new.text")}
+        BEGIN
+          ${add};
+          INSERT INTO lookup_replies SELECT new.rowid WHERE ${replySlot("new")} <> 'slot:' ON CONFLICT DO NOTHING;
+        END;
+      CREATE TRIGGER lookup_batch AFTER INSERT ON messages WHEN new.rowid % ${ASK_BATCH} = 0 BEGIN
+        INSERT INTO lookup_rows SELECT thread_id, 'slot:', rowid FROM messages NOT INDEXED
+          WHERE rowid > new.rowid - ${ASK_BATCH} AND rowid <= new.rowid AND ${replySlot("messages")} = 'slot:' ON CONFLICT DO NOTHING;
+        DELETE FROM lookup_replies;
+      END;
+      CREATE TRIGGER lookup_update AFTER UPDATE ON messages WHEN old.thread_id IS NOT new.thread_id OR old.role IS NOT new.role OR old.kind IS NOT new.kind OR ${lookups("old")} IS NOT ${lookups("new")} BEGIN
+        DELETE FROM lookup_replies WHERE position = old.rowid;
+        ${drop}; ${add};
+      END;
+      CREATE TRIGGER lookup_delete AFTER DELETE ON messages BEGIN DELETE FROM lookup_replies; ${drop}; END;
+      COMMIT;
+    `);
+  }
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'wake_rows'").get()) {
+    const add = `INSERT INTO wake_rows SELECT new.thread_id, new.id, new.rowid WHERE ${wakeRow("new.")} ON CONFLICT DO NOTHING`;
+    const drop = `DELETE FROM wake_rows WHERE thread_id = old.thread_id AND position = old.rowid;
+      INSERT INTO wake_edits SELECT old.rowid WHERE old.rowid <= (SELECT last FROM wake_rows_unfilled) ON CONFLICT DO NOTHING`;
+    db.exec(`
+      BEGIN IMMEDIATE;
+      CREATE TABLE wake_rows (thread_id TEXT NOT NULL, id TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY (thread_id, position)) WITHOUT ROWID;
+      CREATE TABLE wake_rows_unfilled (last INTEGER NOT NULL);
+      INSERT INTO wake_rows_unfilled SELECT rowid FROM messages ORDER BY rowid DESC LIMIT 1;
+      CREATE TABLE wake_edits (position INTEGER PRIMARY KEY);
+      CREATE TRIGGER wake_filled AFTER DELETE ON wake_rows_unfilled BEGIN DELETE FROM wake_edits; END;
+      CREATE TRIGGER wake_move BEFORE INSERT ON messages BEGIN
+        INSERT INTO wake_edits SELECT rowid FROM messages WHERE thread_id = new.thread_id AND id = new.id
+          AND rowid <= (SELECT last FROM wake_rows_unfilled) ON CONFLICT DO NOTHING;
+        DELETE FROM wake_rows WHERE thread_id = new.thread_id AND position = (SELECT rowid FROM messages WHERE thread_id = new.thread_id AND id = new.id);
+      END;
+      CREATE TRIGGER wake_insert AFTER INSERT ON messages WHEN new.rowid % ${ASK_BATCH} = 0 BEGIN
+        INSERT INTO wake_rows ${listRows("wake_rows", `new.rowid - ${ASK_BATCH}`, "new.rowid")} ON CONFLICT DO NOTHING;
+      END;
+      CREATE TRIGGER wake_update AFTER UPDATE ON messages WHEN ${wakeRow("old.")} OR ${wakeRow("new.")} BEGIN ${drop}; ${add}; END;
+      CREATE TRIGGER wake_delete AFTER DELETE ON messages WHEN ${wakeRow("old.")} BEGIN ${drop}; END;
       COMMIT;
     `);
   }
@@ -618,6 +741,7 @@ function open(): MessageDatabase {
   }
   lastTimes.clear();
   db.function("message_changed", (threadId, id, deleted) => {
+    if (deleted === 1 && clearing) changedBlocks();
     lastTimes.delete(String(threadId));
     const notify = () => {
       changes.set(String(threadId), (changes.get(String(threadId)) ?? 0) + 1);
@@ -628,32 +752,45 @@ function open(): MessageDatabase {
     else notify();
     return null;
   });
+  db.function("room_entry_added", (thread, id) => {
+    if (roomAsks.get(String(thread))?.quoted.has(String(id))) roomAsks.delete(String(thread));
+    return null;
+  });
+  db.function("room_asks_changed", (thread) => {
+    roomAsks.delete(String(thread));
+    return null;
+  });
   db.function("open_launches_changed", () => {
     openChats = undefined;
     return null;
   });
   // An insert raises its thread's newest rowid; an insert trigger would slow a 237k-row import from 1.6 to 4.5 s.
-  const changedBlocks = new Set<number>();
-  // at once after the write; a chat spread over many blocks lets others be answered in between
-  const dropChanged = async () => {
-    let sweep = false;
-    for (const block of changedBlocks) {
-      if (!dropSearchBlock(searchIndexFile(file), block)) sweep = true;
-      changedBlocks.delete(block);
-      if (changedBlocks.size) await setImmediate();
+  let scheduled = false;
+  const changedBlocks = () => {
+    if (!scheduled) {
+      scheduled = true;
+      // A worker sees only committed stamps. One sweep covers every block in the write.
+      const done = Promise.resolve().then(async () => {
+        const { sweepChangedBlocks } = await import("./cold-thread.ts");
+        await db.written();
+        scheduled = false;
+        await sweepChangedBlocks(file);
+      });
+      clearing = done;
+      void done.then(() => {
+        if (clearing === done) clearing = undefined;
+      }, (error) => {
+        // An unstamped block can still contain words after a failed write. The next delete must sweep it too.
+        console.warn("search index: could not clear changed blocks", error);
+      });
     }
-    if (sweep) {
-      const { sweepChangedBlocks } = await import("./cold-thread.ts");
-      await sweepChangedBlocks(file);
-    }
-  };
-  db.function("search_block_changed", (block) => {
-    changedBlocks.add(Number(block));
-    if (changedBlocks.size === 1) queueMicrotask(() => void dropChanged().catch((error) => console.warn("search index: could not clear changed blocks", error)));
     return null;
-  });
+  };
+  db.function("search_block_changed", changedBlocks);
+  // A crash after a commit can leave an unstamped block that no later delete would touch.
+  if (existsSync(searchIndexFile(file))) changedBlocks();
   db.exec(`
-    CREATE TEMP TRIGGER search_block_deleted AFTER DELETE ON main.search_blocks BEGIN SELECT search_block_changed(old.block); END;
+    CREATE TEMP TRIGGER search_block_deleted AFTER DELETE ON main.search_blocks BEGIN SELECT search_block_changed(); END;
     CREATE TEMP TABLE pending_imports (id INTEGER PRIMARY KEY);
     CREATE TEMP TRIGGER message_updated AFTER UPDATE ON main.messages BEGIN
       SELECT message_changed(old.thread_id, old.id, 0);
@@ -675,12 +812,9 @@ export function onMessageChange(listener: (threadId: string, id: string, deleted
   return () => changeListeners.delete(listener);
 }
 
-/** The live handle — reopened when the file was removed out from under us
- * (tests wipe DATA_DIR between cases; a fresh Store must get a fresh DB,
- * not a handle onto an unlinked inode). The drive is asked once a turn:
- * a chat list reads a thousand times in one. */
+// Windows keeps the file in place while SQLite has it open. Elsewhere an unlinked file needs a fresh handle.
 function db(): MessageDatabase {
-  if (handle && handlePath === DB_FILE() && (fileSeen || existsSync(DB_FILE()))) {
+  if (handle?.isOpen && handlePath === DB_FILE() && (fileSeen || process.platform === "win32" || existsSync(DB_FILE()))) {
     if (!fileSeen) endOfTurn(() => {
       fileSeen = false;
       moveLongLog();
@@ -765,6 +899,35 @@ export function storedHeadOn(handle: DatabaseSync, threadId: string, kept?: stri
   return row.last === null ? undefined : row.leaf || row.kept || row.last;
 }
 
+/** A caller can hold an import open across turns. The page worker can only see committed rows. */
+export function committedRead<T>(read: (handle: MessageDatabase) => T): T {
+  const database = db();
+  if (!database.isTransaction) return read(database);
+  const reader = new MessageDatabase(DB_FILE(), { readOnly: true });
+  try {
+    return read(reader);
+  } finally {
+    reader.close();
+  }
+}
+
+/** Check the branch and the last physical row in one snapshot, even when a different connection commits. */
+export function pageVersion(threadId: string) {
+  return committedRead(database => pageState(database, threadId));
+}
+
+function pageState(database: MessageDatabase, threadId: string) {
+  const state = database.pageState ??= database.prepare(`
+    SELECT (SELECT rowid FROM messages WHERE thread_id = ?1 ORDER BY rowid DESC LIMIT 1) AS cursor,
+           (SELECT active_leaf_id FROM thread_state WHERE thread_id = ?1) AS leaf,
+           (SELECT data_version FROM pragma_data_version) AS other`);
+  // SAFETY: The two scalar subqueries can have no match. The pragma always returns an integer.
+  const { cursor, leaf, other } = state.get(threadId) as { cursor: number | null; leaf: string | null; other: number };
+  if (cursor === null) return;
+  const rows = database !== handle ? `open:${++transactionKeys}` : `${opened}:${cursor}:${changes.get(threadId) ?? 0}`;
+  return { cursor, leaf, rows, file: `${rows}:${other}` };
+}
+
 /** A key that moves with every committed change to a thread's rows, or undefined when it has no rows here; key cached reads of a thread on it. */
 export function threadVersion(threadId: string): string | undefined {
   // SAFETY: MAX(rowid) returns one integer row, NULL for no rows.
@@ -784,20 +947,33 @@ function databaseVersion(database = db()): string | undefined {
   return `${opened}:${other.data_version}`;
 }
 
-/** Moves when the file is opened again or a withMessageTransaction is undone; undefined inside any other transaction, whose end is not seen here.
- * It holds through this handle's own writes, saved or still open: with onMessageChange telling each update and delete, what was read under it stays true.
- * Other connections never write message rows, so their commits leave it alone. */
-export function rowsVersion(): string | undefined {
-  if (db().isTransaction && (!transaction || transaction.effects.length)) return undefined;
-  return `${opened}:${undone}`;
+/** Local edits notify the reader. A rollback or another connection's write invalidates its history. */
+export function rowsVersion(other?: number): string | undefined {
+  const database = db();
+  if (database.isTransaction && (!transaction || transaction.effects.length)) return undefined;
+  return `${opened}:${undone}:${other ?? database.version.get()!.data_version}`;
+}
+
+/** An append keeps older rows intact. Edits, removals and writes through other connections do not. */
+export function threadEdits(threadId: string): string | undefined {
+  const version = rowsVersion();
+  return version && `${version}:${changes.get(threadId) ?? 0}`;
+}
+
+export function workerPosition(threadId: string, leaf: string, database = db()) {
+  const state = database.workerPosition ??= database.prepare(`SELECT
+    (SELECT rowid FROM messages WHERE thread_id = ? AND id = ?) AS cursor,
+    (SELECT data_version FROM pragma_data_version) AS other`);
+  // SAFETY: A missing leaf has no rowid. The file version is always an integer.
+  const { cursor, other } = state.get(threadId, leaf) as { cursor: number | null; other: number };
+  return { database, cursor: cursor ?? undefined, version: database === handle ? rowsVersion(other) : undefined };
 }
 
 let openChats: { version: string; threads: ReadonlySet<string> } | undefined;
 
 /** Chats with a pane still open, read once for all of them until a launch opens or closes. */
-export function openLaunchChats(): ReadonlySet<string> {
+export function openLaunchChats(version = rowsVersion()): ReadonlySet<string> {
   const database = db();
-  const version = rowsVersion();
   if (version && openChats?.version === version) return openChats.threads;
   const threads = new Set(database.prepare("SELECT DISTINCT thread_id FROM open_launches").all().map((row) => String(row.thread_id)));
   openChats = version ? { version, threads } : undefined;
@@ -811,8 +987,8 @@ export function threadOverOn(handle: DatabaseSync, threadId: string, cap: number
   return row.n > cap;
 }
 
-/** The newest `count` rows in insertion order, the options rows before them when one of them is a card those could settle, and the stored head; cold-thread-worker.ts runs it on its own handle. */
-export function threadTailOn(handle: DatabaseSync, threadId: string, count: number): ThreadRows & { options: Message[] } {
+/** Only an offscreen preview needs older options to decide how many rows to keep. */
+export function threadTailOn(handle: DatabaseSync, threadId: string, count: number, offscreen = false): ThreadRows & { options: Message[] } {
   // SAFETY: This projection selects SQLite's rowid and the stored message JSON.
   const rows = handle
     .prepare("SELECT rowid AS cursor, json FROM messages WHERE thread_id = ? ORDER BY rowid DESC LIMIT ?")
@@ -820,7 +996,7 @@ export function threadTailOn(handle: DatabaseSync, threadId: string, count: numb
   const oldest = rows.at(-1)?.cursor ?? 0;
   const messages = rows.reverse().map(rowToMessage);
   // SAFETY: This projection selects the stored message JSON.
-  const options = messages.some((message) => message.kind === "options") ? handle
+  const options = offscreen && messages.some(canWait) ? handle
     .prepare("SELECT json FROM messages WHERE thread_id = ? AND kind = 'options' AND rowid < ? ORDER BY rowid")
     .all(threadId, oldest) as Array<{ json: string }> : [];
   // SAFETY: thread_state.active_leaf_id is a nullable TEXT column.
@@ -851,9 +1027,9 @@ export function lastTypedId(threadId: string, dm = false): string | undefined {
 }
 
 /** A stored row's rowid, or undefined when the row is not stored here. */
-export function rowCursor(threadId: string, id: string): number | undefined {
+export function rowCursor(threadId: string, id: string, database: DatabaseSync = db()): number | undefined {
   // SAFETY: This projection selects SQLite's rowid.
-  const row = db().prepare("SELECT rowid AS cursor FROM messages WHERE thread_id = ? AND id = ?").get(threadId, id) as { cursor: number } | undefined;
+  const row = database.prepare("SELECT rowid AS cursor FROM messages WHERE thread_id = ? AND id = ?").get(threadId, id) as { cursor: number } | undefined;
   return row?.cursor;
 }
 
@@ -957,12 +1133,30 @@ export function setActiveLeaf(threadId: string, leafId: string | null): void {
     .run(threadId, leafId);
 }
 
+/** After Share the host reads in saved order, including on the first page after a restart. */
+export function saveRoomOrder(threadId: string, messages: Message[], head: string | null): void {
+  const saved = db().prepare("SELECT id FROM messages WHERE thread_id = ? ORDER BY rowid").iterate(threadId);
+  let index = 0;
+  for (const row of saved) {
+    if (messages[index++]?.id !== row.id) {
+      replaceThread(threadId, messages, head);
+      return;
+    }
+  }
+}
+
+/** Deletes every row of a chat, inside the caller's transaction. The empty head tells worker_child_delete that the children go too, so it notes no step for each. */
+function deleteRows(database: DatabaseSync, threadId: string) {
+  setActiveLeaf(threadId, "");
+  return database.prepare("DELETE FROM messages WHERE thread_id = ?").run(threadId).changes;
+}
+
 /** Swap a thread's whole transcript and branch head in one transaction. */
 export function replaceThread(threadId: string, messages: Message[], activeLeafId: string | null): void {
   const database = db();
   database.exec("BEGIN IMMEDIATE");
   try {
-    database.prepare("DELETE FROM messages WHERE thread_id = ?").run(threadId);
+    deleteRows(database, threadId);
     for (const message of messages) insertMessage(threadId, message);
     setActiveLeaf(threadId, activeLeafId);
     database.exec("COMMIT");
@@ -1114,9 +1308,14 @@ export function applySyncedRows(
   return touched;
 }
 
-const MARKDOWN_LINK_MARKS = ["](", "]:"] as const;
-const FILE_TAG_MARKS = ["<file:", "<attached-file"] as const;
-export const LINK_MARKS = [...MARKDOWN_LINK_MARKS, ...FILE_TAG_MARKS] as const;
+export function linkPositionsOn(handle: DatabaseSync, threadId: string): number[] {
+  return handle.prepare(`SELECT rowid FROM messages WHERE thread_id = ? AND ${linkFilter("text")}`).all(threadId).map((row) => Number(row.rowid));
+}
+
+/** During the first fill the worker supplies candidates. A link changed meanwhile must pass the same check as a new one. */
+export function keepLinkPositions(threadId: string, positions: number[]): void {
+  if (positions.length) db().prepare("INSERT INTO lookup_rows SELECT ?, 'link', value FROM json_each(?) WHERE true ON CONFLICT DO NOTHING").run(threadId, JSON.stringify(positions));
+}
 
 /** Rows with link syntax, oldest first. */
 export function linkRows(threadId: string): Array<{ id: string; at: number; replyTurnId: string | null; role: string; text: string; fromBotId: string | null; author?: Message["author"]; webhook?: true }> {
@@ -1124,10 +1323,45 @@ export function linkRows(threadId: string): Array<{ id: string; at: number; repl
   // SAFETY: id, role and textJson are TEXT, at is an INTEGER, replyTurnId, fromBotId and authorJson are nullable TEXT, webhook is a nullable JSON boolean.
   const rows = db().prepare(
     "SELECT id, at, json_extract(json, '$.replyTurnId') AS replyTurnId, role, json_quote(text) AS textJson, json_extract(json, '$.from.botId') AS fromBotId, json_extract(json, '$.author') AS authorJson, json_extract(json, '$.webhook') AS webhook " +
-      "FROM messages WHERE thread_id = ? AND (instr(text, ?) OR instr(text, ?) " +
-      "OR (instr(text, '<') AND (instr(lower(text), ?) OR instr(lower(text), ?)))) ORDER BY rowid",
-  ).all(threadId, ...MARKDOWN_LINK_MARKS, ...FILE_TAG_MARKS) as Array<{ id: string; at: number; replyTurnId: string | null; role: string; textJson: string; fromBotId: string | null; authorJson: string | null; webhook: number | null }>;
+      "FROM lookup_rows l CROSS JOIN messages ON messages.rowid = l.position AND messages.thread_id = l.thread_id " +
+      `WHERE l.thread_id = ? AND l.key = 'link' AND ${linkFilter("text")} ORDER BY l.position`,
+  ).all(threadId) as Array<{ id: string; at: number; replyTurnId: string | null; role: string; textJson: string; fromBotId: string | null; authorJson: string | null; webhook: number | null }>;
   return rows.map(({ textJson, authorJson, webhook, ...row }) => ({ ...row, text: JSON.parse(textJson), author: authorJson ? JSON.parse(authorJson) : undefined, webhook: webhook ? true : undefined }));
+}
+
+export function firstUserText(threadId: string): string | undefined {
+  const rows = db().prepare("SELECT json FROM messages WHERE thread_id = ? AND role = 'user' AND kind = 'text' ORDER BY rowid").iterate(threadId);
+  for (const row of rows) {
+    const { text } = rowToMessage({ json: String(row.json) });
+    if (text?.trim()) return text;
+  }
+}
+
+/** A missing parent, a second root or a cycle can put other lines ahead of this root. */
+export function startsRoomOn(handle: DatabaseSync, threadId: string, root: string): boolean {
+  return !handle.prepare(`SELECT 1 FROM messages m INDEXED BY messages_parent
+    WHERE m.thread_id = ?1 AND m.rowid <> (SELECT rowid FROM messages WHERE thread_id = ?1 AND id = ?2)
+      AND NOT EXISTS (SELECT 1 FROM messages p WHERE p.thread_id = ?1
+        AND p.id = json_extract(m.json, '$.parentId') AND p.rowid < m.rowid) LIMIT 1`).get(threadId, root);
+}
+
+export function firstRoomQuestion(threadId: string): string | undefined {
+  const handle = db();
+  const first = handle.prepare("SELECT json FROM messages WHERE thread_id = ? ORDER BY rowid LIMIT 1").get(threadId);
+  if (!first) return;
+  const row = rowToMessage({ json: String(first.json) });
+  if (row.parentId === null && row.role === "user" && row.kind === "text" && row.text?.trim() && startsRoomOn(handle, threadId, row.id)) return row.text;
+}
+
+/** Candidates for localPictures, including pictures on branches other than the one on screen. */
+export function pictureIdsOn(handle: DatabaseSync, threadId: string, since: number, after: number) {
+  const page = 128;
+  const rows = handle.prepare(
+    `SELECT rowid AS cursor, id FROM messages INDEXED BY messages_thread WHERE thread_id = ? AND rowid > ? AND at > ?
+     AND (instr(json, '"image"') OR instr(json, '"pictures"') OR instr(text, '<attached-') OR instr(text, '/api/attachments/'))
+     ORDER BY rowid LIMIT ?`,
+  ).all(threadId, after, since, page);
+  return { ids: rows.map((row) => String(row.id)), next: rows.length === page ? Number(rows.at(-1)!.cursor) : undefined };
 }
 
 /** The ids of the lines a person sent with a file after `since`. */
@@ -1193,11 +1427,6 @@ export function noteKeys(threadId: string, key: string, places: readonly number[
   db().prepare("INSERT INTO row_keys SELECT ?, ?, value FROM json_each(?) WHERE true ON CONFLICT DO NOTHING").run(threadId, key, JSON.stringify([0, ...places]));
 }
 
-/** Whether some row names no parent, so the row stored before it is its parent. */
-export function hasFlatRow(threadId: string): boolean {
-  return Boolean(db().prepare("SELECT 1 FROM messages WHERE thread_id = ? AND json_extract(json, '$.parentId') IS NULL AND json_type(json, '$.parentId') IS NULL LIMIT 1").get(threadId));
-}
-
 export function hasCompaction(threadId: string): boolean {
   return Boolean(db().prepare("SELECT 1 FROM messages WHERE thread_id = ? AND kind = 'compaction' LIMIT 1").get(threadId));
 }
@@ -1206,18 +1435,58 @@ export function hasCompaction(threadId: string): boolean {
 export function lastStoredCompaction(threadId: string, kept?: string | null): Message | undefined {
   const head = storedHead(threadId, kept);
   if (!head) return undefined;
-  // SAFETY: This projection selects the message id TEXT.
-  const ids = new Set((db().prepare("SELECT id FROM messages WHERE thread_id = ? AND kind = 'compaction'").all(threadId) as Array<{ id: string }>).map((row) => row.id));
-  for (const id of storedPathBack(threadId, head)) if (ids.has(id)) return readMessage(threadId, id);
+  for (const id of idsUp(threadId, head, db().prepare("SELECT id, rowid AS position FROM messages WHERE thread_id = ? AND kind = 'compaction'").all(threadId))) return readMessage(threadId, id);
   return undefined;
 }
 
-/** The active path newest first, one row at a time, or null when there are no stored rows; `kept` as storedHead takes it. */
-export function activePathBack(threadId: string, kept?: string | null): Iterable<Message> | null {
-  return activePathBackOn(db(), threadId, kept);
+export type NoteMarkers = Pick<TaskRecord, "paneNotesDeliveredId" | "paneNotesSkippedId"> & { textOnly?: boolean };
+
+function pathStretches(threadId: string, leaf: string) {
+  const missing = db().prepare("SELECT 1 FROM jumps_unread WHERE thread_id = ?1 UNION ALL SELECT 1 FROM worker_steps_unfilled WHERE thread_id = ?1").get(threadId);
+  return stretchesUp(threadId, leaf, 0, Boolean(missing));
 }
 
-function activePathBackOn(database: DatabaseSync, threadId: string, kept?: string | null): Iterable<Message> | null {
+/** A delivery or skip marker can be any row, even a step that could never wake the bot. */
+function* noteRowsBack(threadId: string, leaf: string, markers: NoteMarkers): Generator<Message> {
+  const database = db();
+  const place = (id?: string | null) => id ? rowCursor(threadId, id) ?? null : null;
+  const delivered = place(markers.paneNotesDeliveredId);
+  const skipped = place(markers.paneNotesSkippedId);
+  // The last batch still lives in messages alone.
+  const last = unfilledRows(database, "wake_rows") ?? 0;
+  const positions = database.prepare(`SELECT position FROM wake_rows WHERE thread_id = ?1 AND position BETWEEN ?2 AND ?3
+    UNION SELECT rowid FROM messages WHERE thread_id = ?1 AND rowid BETWEEN
+      max(?2, (SELECT MAX(rowid) FROM messages) / ${ASK_BATCH} * ${ASK_BATCH} + 1) AND ?3 AND ${wakeRow("")}
+    UNION SELECT ?4 WHERE ?4 BETWEEN ?2 AND ?3
+    UNION SELECT ?5 WHERE ?5 BETWEEN ?2 AND ?3 ORDER BY 1 DESC`);
+  const older = last && database.prepare(`SELECT rowid AS position FROM messages WHERE thread_id = ? AND rowid BETWEEN ? AND ?
+    AND (rowid IN (?, ?) OR ${markers.textOnly ? "text IS NOT NULL AND " : ""}${wakeRow("")}) ORDER BY rowid DESC`);
+  function* places(bottom: number, top: number) {
+    if (top > last) yield* positions.iterate(threadId, Math.max(bottom, last + 1), top, delivered, skipped);
+    if (older && bottom <= last) yield* older.iterate(threadId, bottom, Math.min(top, last), delivered, skipped);
+  }
+  // A row can change during a fill or reuse the place of a replaced note.
+  const read = database.prepare(`SELECT json FROM messages WHERE thread_id = ? AND rowid = ? AND (rowid IN (?, ?) OR ${wakeRow("")})`);
+  const seen = new Set<number>();
+  for (const { top, bottom } of pathStretches(threadId, leaf)) {
+    for (const row of places(bottom, top)) {
+      const at = Number(row.position);
+      if (seen.has(at)) return;
+      seen.add(at);
+      const found = read.get(threadId, at, delivered, skipped);
+      if (found) yield rowToMessage({ json: String(found.json) });
+    }
+  }
+}
+
+/** The active path newest first, or just rows that can affect a note window when given its markers. */
+export function activePathBack(threadId: string, kept?: string | null, notes?: NoteMarkers): Iterable<Message> | null {
+  if (!notes) return activePathBackOn(db(), threadId, kept);
+  const leaf = storedHead(threadId, kept);
+  return leaf ? noteRowsBack(threadId, leaf, notes) : null;
+}
+
+export function activePathBackOn(database: DatabaseSync, threadId: string, kept?: string | null): Iterable<Message> | null {
   const leaf = storedHeadOn(database, threadId, kept);
   if (!leaf) return null;
   const read = linkedRowOn(database, threadId);
@@ -1274,11 +1543,15 @@ function linkedRowOn(database: DatabaseSync, threadId: string): (id: string) => 
 
 /** Of the next `count` shown lines from `from` up (true: from the shown end), those `page` lacks, oldest first: a join can put a line far from where it is saved. */
 export function linesUpOn(handle: DatabaseSync, threadId: string, from: string | true, count: number, page: readonly Message[]): Message[] {
+  const head = from === true ? storedHeadOn(handle, threadId) : from;
+  // In a flat legacy page each unnamed parent is the row just above it.
+  if (head === page.at(-1)?.id && (page.length === count || page[0]?.parentId === null)
+    && page.every((row, i) => !i || row.parentId === undefined || row.parentId === page[i - 1]!.id)) return [];
   const saved = new Map(page.map((message) => [message.id, message]));
   const read = linkedRowOn(handle, threadId);
   const lines: Message[] = [];
   const passed = new Set<string>();
-  for (let id = from === true ? storedHeadOn(handle, threadId) : from; id && !passed.has(id) && passed.size < count; ) {
+  for (let id = head; id && !passed.has(id) && passed.size < count; ) {
     passed.add(id);
     const held = saved.get(id);
     const message = held?.parentId === undefined ? read(id) : held;
@@ -1289,15 +1562,33 @@ export function linesUpOn(handle: DatabaseSync, threadId: string, from: string |
   return lines.reverse();
 }
 
-/** The last thread whose stored active path was walked, keyed on its head and version so a search per keystroke walks it once. */
-let storedPath: { threadId: string; key: string; ids: Set<string> } | undefined;
+/** Which of `rows` the path up from `leaf` holds, newest first. The walk ends with the last one it finds. */
+function* idsUp(threadId: string, leaf: string, rows: ReadonlyArray<Record<string, unknown>>): Generator<string> {
+  const places = rows.map((row) => ({ at: Number(row.position), id: String(row.id) })).sort((a, b) => a.at - b.at);
+  const found = new Set<number>();
+  for (const { top, bottom } of pathStretches(threadId, leaf)) {
+    let i = 0;
+    for (let end = places.length; i < end;) {
+      const middle = (i + end) >> 1;
+      if (places[middle]!.at <= top) i = middle + 1;
+      else end = middle;
+    }
+    for (let place = places[--i]; place && place.at >= bottom; place = places[--i]) {
+      if (!found.has(place.at)) yield place.id;
+      found.add(place.at);
+    }
+    if (found.size === places.length) return;
+  }
+}
 
-/** Which of `ids` sit on the stored active path, read from the parent and id indexes alone: the rows themselves (pictures and all) are never read. `kept` as storedHead takes it. */
+/** A synced branch can double back in stored order, so the ids come back in the order asked. */
 export function onStoredPath(threadId: string, ids: readonly string[], kept?: string | null): Set<string> {
   const head = storedHead(threadId, kept);
-  if (!head) return new Set();
-  const path = storedPathBack(threadId, head);
-  return new Set(ids.filter((id) => path.has(id)));
+  if (!head || !ids.length) return new Set();
+  const rows = db().prepare("SELECT m.id, m.rowid AS position FROM json_each(?) k CROSS JOIN messages m ON m.thread_id = ? AND m.id = k.value").all(JSON.stringify(ids), threadId);
+  if (rows.every((row) => row.id === head)) return new Set(rows.length ? [head] : []);
+  const found = new Set(idsUp(threadId, head, rows));
+  return new Set(ids.filter((id) => found.has(id)));
 }
 
 /** onStoredPath as the rows kept for a turn's start tell it: the parents are read only from `head` up to the cut. Undefined with none kept, or on a branch that does not meet them. */
@@ -1319,12 +1610,6 @@ export function onKeptPath(threadId: string, ids: readonly string[], head?: stri
   return new Set(ids.filter((id) => tail.has(id) || above(id)));
 }
 
-function storedPathBack(threadId: string, head: string): ReadonlySet<string> {
-  const key = `${head}:${threadVersion(threadId)}`;
-  if (storedPath?.threadId !== threadId || storedPath.key !== key) storedPath = { threadId, key, ids: indexedPath(db(), threadId, head, true) };
-  return storedPath.ids;
-}
-
 /** The stored rows from `head` up as their parentId alone names them: a flat legacy row ends the path, and a parent not stored yet is its last id. Workers run it on their own handle. */
 export function storedPathOn(handle: DatabaseSync, threadId: string, head: string | null): ReadonlySet<string> {
   return indexedPath(handle, threadId, head, false);
@@ -1335,7 +1620,7 @@ export function activePathIdsOn(handle: DatabaseSync, threadId: string, head: st
   return indexedPath(handle, threadId, head, true);
 }
 
-function indexedPath(database: DatabaseSync, threadId: string, head: string | null, chainFlat: boolean): Set<string> {
+function indexedPath(database: DatabaseSync, threadId: string, head: string | null, chainFlat: boolean, parentsById?: ReadonlyMap<string, string | null>): Set<string> {
   // SAFETY: These projections select SQLite's rowid with the message's parentId or id TEXT, both covered by an index.
   const parents = database.prepare("SELECT rowid AS position, json_extract(json, '$.parentId') AS parent FROM messages WHERE thread_id = ?").all(threadId) as Array<{ position: number; parent: string | null }>;
   const rows = database.prepare("SELECT rowid AS position, id FROM messages WHERE thread_id = ?").all(threadId) as Array<{ position: number; id: string }>;
@@ -1354,7 +1639,7 @@ function indexedPath(database: DatabaseSync, threadId: string, head: string | nu
       break;
     }
     path.add(id);
-    id = flat.has(position) ? stored[indexAt!.get(position)! - 1]?.id : parentAt.get(position);
+    id = parentsById?.has(id) ? parentsById.get(id) : flat.has(position) ? stored[indexAt!.get(position)! - 1]?.id : parentAt.get(position);
   }
   return path;
 }
@@ -1362,12 +1647,12 @@ function indexedPath(database: DatabaseSync, threadId: string, head: string | nu
 export function firstSecretOnPath(threadId: string, head: string | null, matches: (row: Message) => boolean): Message | undefined {
   if (!head) return;
   // SAFETY: This projection selects the stored message JSON.
-  const rows = db().prepare("SELECT json FROM messages WHERE thread_id = ? AND kind = 'secret'").all(threadId) as Array<{ json: string }>;
+  const rows = db().prepare("SELECT id, rowid AS position, json FROM messages WHERE thread_id = ? AND kind = 'secret'").all(threadId) as Array<{ id: string; position: number; json: string }>;
   const cards = new Map(rows.map(rowToMessage).filter(matches).map((row) => [row.id, row]));
   if (!cards.size) return;
   if (cards.size === 1 && cards.has(head)) return cards.get(head);
   let first: Message | undefined;
-  for (const id of storedPathBack(threadId, head)) first = cards.get(id) ?? first;
+  for (const id of idsUp(threadId, head, rows.filter((row) => cards.has(row.id)))) first = cards.get(id);
   return first;
 }
 
@@ -1460,24 +1745,169 @@ export function notesSinceOn(handle: DatabaseSync, threadId: string, at: number)
   })();
 }
 
-/** The path up from `leaf` as stretches of rows each stored right after its parent, newest first. It reads only the rows from `from` on that do not follow the row before them, and ends below it. */
-export function* stretchesUp(threadId: string, leaf: string, from: number): Generator<{ top: number; bottom: number }> {
-  // SAFETY: Step positions are rowids; a missing or empty parent's is NULL.
-  const jumps = db().prepare("SELECT position, parent_position AS parent FROM worker_step_rows s WHERE thread_id = ?1 AND position >= ?2 AND parent IS NOT NULL AND " +
-    "parent_position IS NOT (SELECT MAX(rowid) FROM messages INDEXED BY messages_thread WHERE thread_id = ?1 AND rowid < s.position) ORDER BY position DESC")
-    .all(threadId, from) as Array<{ position: number; parent: number | null }>;
+/** From here on a walk may read the chat's other branch points at once, a tenth of the cost each, if it came far enough up the chat to be worth it. */
+const DEEP_WALK = 1_024;
+
+/** The path up from `leaf` as stretches of rows each stored right after its parent, newest first, down to `from`. A long run comes in several pieces: a walk that ends early never looks at the branch points above it. */
+export function* stretchesUp(threadId: string, leaf: string, from: number, unfilled = false, handle: DatabaseSync = db()): Generator<{ top: number; bottom: number }> {
+  const before = (place: string) => `(SELECT MAX(rowid) FROM messages INDEXED BY messages_thread WHERE thread_id = ?1 AND rowid < ${place})`;
+  // A replaced parent can move past a child that never needed its own step.
+  const steps = (range: string) => `SELECT position, parent_position AS parent FROM worker_step_rows s WHERE thread_id = ?1 AND position ${range}
+    AND parent IS NOT NULL AND parent_position IS NOT ${before("s.position")} ORDER BY position DESC`;
+  const nearest = handle.prepare(unfilled
+    // The parent index tells which rows follow the one before them, so a long step's output stays unread. +id: compared as TEXT the index would not serve.
+    ? `SELECT m.rowid AS position, (SELECT rowid FROM messages WHERE thread_id = ?1 AND id = json_extract(m.json, '$.parentId')) AS parent
+       FROM messages m INDEXED BY messages_thread WHERE m.thread_id = ?1 AND m.rowid BETWEEN ?2 AND ?3
+         AND CASE WHEN EXISTS (SELECT 1 FROM messages c INDEXED BY messages_parent WHERE c.thread_id = ?1 AND c.rowid = m.rowid
+           AND json_extract(c.json, '$.parentId') = (SELECT +id FROM messages WHERE rowid = ${before("m.rowid")}))
+         THEN 0 ELSE json_type(m.json, '$.parentId') IS NOT NULL END ORDER BY m.rowid DESC LIMIT 1`
+    : steps("BETWEEN ?2 AND ?3") + " LIMIT 1");
+  const linesIn = unfilled ? handle.prepare("SELECT count(*) AS n FROM messages INDEXED BY messages_thread WHERE thread_id = ? AND rowid BETWEEN ? AND ?") : undefined;
+  const readRest = () => handle.prepare(unfilled
+    ? `SELECT position, parent FROM (SELECT m.rowid AS position, p.rowid AS parent FROM messages m INDEXED BY messages_parent
+         LEFT JOIN messages p ON p.thread_id = m.thread_id AND p.id = json_extract(m.json, '$.parentId')
+         WHERE m.thread_id = ?1 AND m.rowid >= ?2 AND p.rowid IS NOT m.rowid - 1
+           AND (json_extract(m.json, '$.parentId') IS NOT NULL OR json_type(m.json, '$.parentId') IS NOT NULL)) s
+       WHERE parent IS NOT ${before("s.position")} ORDER BY position DESC`
+    : steps(">= ?2")).all(threadId, from);
+  let rest: ReturnType<typeof readRest> | undefined;
+  /** A sync can store every parent after its child, so the next one may be anywhere in the list. */
+  const inRest = (top: number) => {
+    let next = 0;
+    for (let end = rest!.length; next < end;) {
+      const middle = (next + end) >> 1;
+      if (Number(rest![middle]!.position) > top) next = middle + 1;
+      else end = middle;
+    }
+    return rest![next];
+  };
   const seen = new Set<number>();
-  let next = 0;
-  for (let cursor = rowCursor(threadId, leaf); cursor !== undefined;) {
-    const top = cursor;
-    if (next && jumps[next - 1]!.position <= top) next = 0;
-    while (next < jumps.length && jumps[next]!.position > top) next++;
-    const jump = jumps[next];
-    yield { top, bottom: jump?.position ?? from };
-    if (!jump || seen.has(jump.position)) return;
-    seen.add(jump.position);
-    cursor = jump.parent ?? undefined;
+  let span = ASK_BATCH;
+  let spent = 0;
+  let check = DEEP_WALK;
+  for (let top = rowCursor(threadId, leaf, handle) ?? 0; top && top >= from;) {
+    if (!rest && spent >= check) {
+      const { size } = handle.prepare(`SELECT count(*) AS size FROM ${unfilled ? "messages INDEXED BY messages_thread" : "worker_step_rows"} WHERE thread_id = ?`).get(threadId)!;
+      // read at once, a row costs far less than a step in the list does
+      if (Number(size) <= spent * ASK_BATCH * (unfilled ? 4 : 1)) rest = readRest();
+      check = spent * 2;
+    }
+    const low = rest ? from : Math.max(from, top - span + 1);
+    const jump = rest ? inRest(top) : nearest.get(threadId, low, top);
+    const bottom = Number(jump?.position ?? low);
+    yield { top, bottom };
+    if (jump ? seen.has(bottom) : low === from) return;
+    if (jump) seen.add(bottom);
+    // without the list of steps, four of this chat's rows looked at cost about as much as one question
+    spent += linesIn && !jump ? Math.max(1, Number(linesIn.get(threadId, low, top)!.n) / 4) : 1;
+    span = jump ? ASK_BATCH : span * 2;
+    // with no branch point in it, a piece's lowest row follows the row stored before it
+    top = jump ? Number(jump.parent) : low - 1;
   }
+}
+
+const roomAsks = new Map<string, { version: string; rows: Message[]; quoted: Set<string> }>();
+
+/** Imports before the first room opens have no cached questions to invalidate. */
+function watchRoomAsks(database: DatabaseSync) {
+  database.exec(`
+    CREATE TEMP TRIGGER IF NOT EXISTS room_ask_insert BEFORE INSERT ON main.messages
+      WHEN new.kind = 'options' OR new.role = 'user' OR EXISTS (
+        SELECT 1 FROM messages WHERE thread_id = new.thread_id AND id = new.id)
+      BEGIN SELECT room_asks_changed(new.thread_id); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS room_entry_insert AFTER INSERT ON main.messages WHEN json_extract(new.json, '$.roomEntryId') IS NOT NULL
+      BEGIN SELECT room_entry_added(new.thread_id, new.id); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS room_ask_update AFTER UPDATE ON main.messages
+      WHEN old.kind = 'options' OR new.kind = 'options' OR old.role = 'user' OR new.role = 'user'
+        OR json_extract(old.json, '$.roomEntryId') IS NOT json_extract(new.json, '$.roomEntryId')
+      BEGIN SELECT room_asks_changed(old.thread_id); SELECT room_asks_changed(new.thread_id); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS room_ask_delete AFTER DELETE ON main.messages
+      BEGIN SELECT room_asks_changed(old.thread_id); END;
+  `);
+}
+
+/** A tool update changes the step but cannot settle a question. */
+export function roomAskRows<T extends Message[] | undefined>(threadId: string, read: () => T): Message[] | T {
+  const version = databaseVersion();
+  const held = roomAsks.get(threadId);
+  if (version && held?.version === version) return held.rows;
+  const rows = read();
+  if (version && rows) {
+    if (!roomAsks.size) watchRoomAsks(db());
+    const quoted = new Set<string>();
+    for (const row of rows) {
+      if (row.turnLineId) quoted.add(row.turnLineId);
+      if (row.card?.replyId) quoted.add(row.card.replyId);
+    }
+    roomAsks.set(threadId, { version, rows, quoted });
+  }
+  return rows;
+}
+
+/** Before the first fill, one walk on the reader finds both the open cards and the entries above them. */
+export function oldRoomAsksOn(handle: DatabaseSync, threadId: string) {
+  const rows: Message[] = [];
+  const above = new Map<Message, string | undefined>();
+  let entry: string | undefined;
+  const read = handle.prepare(`SELECT json FROM messages WHERE thread_id = ? AND
+    (kind = 'options' OR (role = 'user' AND kind = 'text') OR json_extract(json, '$.roomEntryId') IS NOT NULL) ORDER BY rowid`);
+  for (const { json } of read.iterate(threadId)) {
+    const row = rowToMessage({ json: String(json) });
+    if (row.kind === "options") above.set(row, entry);
+    if (row.roomEntryId) entry = row.roomEntryId;
+    if (row.kind === "options" || row.role === "user") rows.push(row);
+  }
+  const open = [...askStates(rows)].flatMap(([card, ask]) => ask.state === "waiting" ? [card] : []);
+  return open.concat(rows.filter(isOpenRequest)).map((card) => ({ card, entry: above.get(card) }));
+}
+
+/** A synced parent can be stored after its child. Walk the stretches in branch order for replies too. */
+export function recallPathOn(handle: DatabaseSync, threadId: string, branch?: RecallBranch) {
+  let head = branch?.head === undefined ? storedHeadOn(handle, threadId) : branch.head;
+  const parents = new Map<string, string | null>();
+  if (head && branch?.roomOrder) {
+    const flat = handle.prepare("SELECT id, at FROM messages WHERE thread_id = ? AND json_extract(json, '$.parentId') IS NULL AND json_type(json, '$.parentId') IS NULL").all(threadId);
+    const old = flat.map((row): RoomLine => ({ id: String(row.id), at: Number(row.at) }));
+    for (const row of linkOldLines(old)) parents.set(row.id, row.parentId ?? null);
+    if (branch.head === undefined && !handle.prepare("SELECT active_leaf_id FROM thread_state WHERE thread_id = ?").get(threadId)?.active_leaf_id) {
+      const rows = handle.prepare("SELECT id, at, json_extract(json, '$.parentId') AS parent FROM messages WHERE thread_id = ? ORDER BY rowid").all(threadId);
+      const lines = rows.map(({ id, at, parent }) => ({ id: String(id), at: Number(at), parentId: parent ? String(parent) : parents.get(String(id)) ?? null }));
+      head = roomOrder(lines, null).at(-1)?.id;
+    }
+  }
+  for (const id of branch?.roots ?? []) parents.set(id, null);
+  const path: Array<{ bottom: number; top: number }> = [];
+  if (head && (parents.size || handle.prepare("SELECT 1 FROM jumps_unread WHERE thread_id = ?1 UNION ALL SELECT 1 FROM worker_steps_unfilled WHERE thread_id = ?1").get(threadId))) {
+    const rows = handle.prepare("SELECT id, rowid AS place FROM messages WHERE thread_id = ?").all(threadId);
+    const positions = new Map(rows.map((row) => [String(row.id), Number(row.place)]));
+    for (const id of indexedPath(handle, threadId, head, true, parents)) {
+      const place = positions.get(id)!;
+      const last = path.at(-1);
+      if (last && last.bottom === place + 1) last.bottom = place;
+      else path.push({ bottom: place, top: place });
+    }
+  } else if (head) {
+    for (const stretch of stretchesUp(threadId, head, 0, false, handle)) path.push(stretch);
+  }
+  const index = (row: number) => path.findIndex(({ bottom, top }) => row >= bottom && row <= top);
+  const has = (row: number, before?: number) => {
+    const at = index(row);
+    if (before === undefined) return at >= 0;
+    const cut = index(before);
+    return cut >= 0 && (at > cut || (at === cut && row < before));
+  };
+  const holds = (id: string) => has(rowCursor(threadId, id, handle) ?? -1);
+  const next = (statement: StatementSync, row: number, before?: number) => {
+    for (let i = index(row); i >= 0; i--) {
+      const { top, bottom } = path[i]!;
+      const end = before !== undefined && before >= bottom && before <= top;
+      const found = statement.get(threadId, row, end ? before - 1 : top);
+      if (found || end) return found;
+      if (i) row = path[i - 1]!.bottom - 1;
+    }
+    return undefined;
+  };
+  return { has, holds, next };
 }
 
 /** A thread's options rows, oldest first, from their index. */
@@ -1487,10 +1917,50 @@ export function optionRows(threadId: string): Message[] {
   return rows.map(rowToMessage);
 }
 
+const slotKey = (slot: string) => "slot:" + (slot.startsWith("room-reply-") ? slot.slice("room-reply-".length) : "");
+
+export function roomSlotOn(handle: DatabaseSync, threadId: string, slot: string): Message[] {
+  const row = handle.prepare(`SELECT m.json FROM messages m WHERE m.thread_id = ? AND ${replySlot("m")} = ? ORDER BY m.rowid DESC LIMIT 1`).get(threadId, slotKey(slot));
+  return row ? [rowToMessage({ json: String(row.json) })] : [];
+}
+
+/** Undefined while the first fill still lacks this slot's newest row. */
+export function roomSlotTail(threadId: string, slot: string): Message[] | undefined {
+  const key = slotKey(slot);
+  let row = db().prepare(`SELECT l.position, m.json FROM lookup_rows l CROSS JOIN messages m ON m.rowid = l.position AND m.thread_id = l.thread_id
+    WHERE l.thread_id = ?1 AND l.key = ?2 AND ${replySlot("m")} = ?2 ORDER BY l.position DESC LIMIT 1`).get(threadId, key);
+  const last = unfilledRows(db(), "lookup_rows");
+  const after = Math.max(Number(row?.position ?? 0), last ?? 0);
+  // The unfinished page remembers its side replies until a deletion can reuse their positions.
+  if (key === "slot:") row = db().prepare(`SELECT m.rowid AS position, m.json FROM messages m NOT INDEXED
+    WHERE m.rowid > max(?2, (SELECT max(rowid) FROM messages) / ${ASK_BATCH} * ${ASK_BATCH}) AND m.thread_id = ?1
+      AND m.rowid NOT IN lookup_replies AND ${replySlot("m")} = 'slot:' ORDER BY m.rowid DESC LIMIT 1`).get(threadId, after) ?? row;
+  if (last && Number(row?.position ?? 0) < last) return undefined;
+  return row ? [rowToMessage({ json: String(row.json) })] : [];
+}
+
+export function roomEntries(threadId: string, ids: string[]): Message[] {
+  const handle = db();
+  const source = unfilledRows(handle, "lookup_rows")
+    ? "FROM messages m WHERE m.thread_id = ?"
+    : "FROM lookup_rows l CROSS JOIN messages m ON m.rowid = l.position AND m.thread_id = l.thread_id WHERE l.thread_id = ? AND l.key = 'entry'";
+  const rows = handle.prepare(`SELECT m.json ${source} AND json_extract(m.json, '$.roomEntryId') IN (SELECT value FROM json_each(?)) ORDER BY m.rowid`)
+    .all(threadId, JSON.stringify(ids));
+  return rows.map(row => rowToMessage({ json: String(row.json) }));
+}
+
+export function roomEntryAbove(threadId: string, id: string): string | undefined {
+  const row = db().prepare(`SELECT json_extract(m.json, '$.roomEntryId') AS entry FROM lookup_rows l
+    CROSS JOIN messages m ON m.rowid = l.position AND m.thread_id = l.thread_id WHERE l.thread_id = ?1 AND l.key = 'entry'
+    AND l.position < (SELECT rowid FROM messages WHERE thread_id = ?1 AND id = ?2)
+    AND json_extract(m.json, '$.roomEntryId') <> '' ORDER BY l.position DESC LIMIT 1`).get(threadId, id);
+  return row && String(row.entry);
+}
+
 /** A thread's options rows but the questions ask_rows notes, oldest first: a long chat holds thousands of those. */
 export function otherOptionRows(threadId: string): Message[] {
   // SAFETY: This projection selects the stored message JSON.
-  const rows = db().prepare(`SELECT json FROM messages WHERE thread_id = ?1 AND kind = 'options' AND rowid NOT IN (SELECT position FROM ask_rows WHERE thread_id = ?1 AND key = ${ASK_KEYS.card}) ORDER BY rowid`).all(threadId) as Array<{ json: string }>;
+  const rows = db().prepare(`SELECT json FROM messages WHERE thread_id = ?1 AND kind = 'options' AND (${askCard("")}) IS NOT TRUE ORDER BY rowid`).all(threadId) as Array<{ json: string }>;
   return rows.map(rowToMessage);
 }
 
@@ -1546,11 +2016,16 @@ export function newestStampOn(handle: DatabaseSync, threadId: string): number {
   return Math.max(0, row?.at ?? 0, row?.acted ?? 0);
 }
 
+export function noQuickAsks(threadId: string): boolean {
+  const handle = db();
+  return !missingIndexes(handle).some(({ name }) => name === "messages_quick_ask")
+    && !handle.prepare(`SELECT 1 FROM messages INDEXED BY messages_quick_ask WHERE thread_id = ? AND ${quickAskFilter}`).get(threadId);
+}
+
 /** A chat's unanswered quick asks on any of its branches, from their indexes. */
 export function unansweredAsksOn(handle: DatabaseSync, threadId: string): Array<{ id: string; at: number }> {
   // SAFETY: The query selects the message table's typed ids and time.
-  return handle.prepare(`SELECT id, at FROM messages WHERE thread_id = ? AND role = 'user' AND kind = 'text'
-    AND json_extract(json, '$.quick.state') = 'asked'
+  return handle.prepare(`SELECT id, at FROM messages WHERE thread_id = ? AND ${quickAskFilter}
     AND id NOT IN (SELECT json_extract(json, '$.quick.askId') FROM messages WHERE thread_id = ? AND role = 'bot' AND kind = 'text'
       AND json_extract(json, '$.quick.askId') IS NOT NULL)`).all(threadId, threadId) as Array<{ id: string; at: number }>;
 }
@@ -1633,8 +2108,13 @@ export function firstBotReplyAt(): number | null {
 }
 
 export function deleteThread(threadId: string): void {
-  db().prepare("DELETE FROM messages WHERE thread_id = ?").run(threadId);
-  db().prepare("DELETE FROM thread_state WHERE thread_id = ?").run(threadId);
+  const deleted = withMessageTransaction((database) => {
+    const rows = deleteRows(database, threadId);
+    database.prepare("DELETE FROM thread_state WHERE thread_id = ?").run(threadId);
+    return rows;
+  });
+  // An empty chat fires no row trigger to finish a previous failed sweep.
+  if (!deleted && clearing) db().prepare("SELECT search_block_changed()").get();
 }
 
 /** A hit's at and rowid: an in-chat find page past it starts there even once its row is gone. */
@@ -1766,7 +2246,7 @@ export function searchMessagesOn(
   query: string,
   limit = 40,
   threadId?: string,
-  { before, place, chips = false, skip, ids, dropped, index }: { before?: string; place?: FindPlace; chips?: boolean; skip?: ReadonlySet<string>; ids?: readonly string[]; dropped?: () => boolean; index?: SearchIndex } = {},
+  { before, place, chips = false, skip, ids, dropped, index, forBot }: { before?: string; place?: FindPlace; chips?: boolean; skip?: ReadonlySet<string>; ids?: readonly string[]; dropped?: () => boolean; index?: SearchIndex; forBot?: { phrase?: string; branch?: RecallBranch } } = {},
 ): SearchHit[] {
   const needle = query.trim().toLowerCase();
   if (!needle) return [];
@@ -1776,21 +2256,36 @@ export function searchMessagesOn(
   };
   // the ordered scan runs whole inside its first step, so only a function it calls can end it
   if (dropped) handle.function("search_goes_on", go);
-  // escape LIKE wildcards so a literal % or _ in the query stays literal
+  // LIKE handles ASCII case. Use a literal run for the scan and check the full Unicode phrase on the visible row.
+  const longest = (runs: string[]) => runs.reduce((best, run) => run.length > best.length ? run : best, "");
   const like = (text: string) => `%${text.replace(/([\\%_])/g, "\\$1")}%`;
-  const pattern = like(needle);
   // The gate reads the shown fields as JSON without keys, so it can only match a run JSON never escapes.
   // oxlint-disable-next-line no-control-regex -- JSON escapes control characters
-  const fragment = needle.split(/[\s"\\\x00-\x1f\x7f]+/).reduce((longest, run) => (run.length > longest.length ? run : longest), "");
+  const fragment = longest(needle.split(/[\s"\\\x00-\x1f\x7f]+/));
+  // İ lowers to two characters and K lowers to ASCII k.
+  const variable = /[ik\u0307]|(?![a-z])\p{Lowercase}/u;
+  const literal = (text: string) => longest(text.split(variable));
+  const part = literal(fragment);
+  const letter = part ? "" : needle.match(variable)?.[0] ?? "";
+  // Capitals and titlecase forms that do not round-trip through lower then upper.
+  const extra = letter && [..."İǅǈǋǲϴẞᾈᾉᾊᾋᾌᾍᾎᾏᾘᾙᾚᾛᾜᾝᾞᾟᾨᾩᾪᾫᾬᾭᾮᾯᾼῌῼΩKÅ"].find((c) => c.toLowerCase().includes(letter));
+  const upper = letter.toUpperCase();
+  const pair = extra && upper.length === 1 && !/[ik]/.test(letter);
+  const patterns = letter
+    ? [like(letter), pair ? `*[${upper}${extra}]*` : like(extra || upper)]
+    : [like(literal(needle)), like(part)];
+  const match = (field: string, slot = 1) => letter
+    ? `(${field} LIKE ?1 OR ${field} ${pair ? "GLOB" : "LIKE"} ?2)`
+    : `${field} LIKE ?${slot} ESCAPE '\\'`;
   // A fragment that can match JSON syntax also needs the decoded check, or every row reaches the visible check.
   const decoded = !fragment || /[[\],]/.test(fragment) || "null".includes(fragment)
-    ? " AND (lower(ifnull(json_extract(json, '$.tool.name'), '')) LIKE ?1 ESCAPE '\\' " +
-      "   OR lower(ifnull(json_extract(json, '$.tool.summary'), '')) LIKE ?1 ESCAPE '\\' " +
-      "   OR lower(ifnull(json_extract(json, '$.tool.detail.input'), '')) LIKE ?1 ESCAPE '\\' " +
-      "   OR EXISTS (SELECT 1 FROM json_each(messages.json, '$.tool.detail.output') WHERE lower(value) LIKE ?1 ESCAPE '\\') " +
+    ? ` AND (${match("ifnull(json_extract(json, '$.tool.name'), '')")} ` +
+      `   OR ${match("ifnull(json_extract(json, '$.tool.summary'), '')")} ` +
+      `   OR ${match("ifnull(json_extract(json, '$.tool.detail.input'), '')")} ` +
+      `   OR EXISTS (SELECT 1 FROM json_each(messages.json, '$.tool.detail.output') WHERE ${match("value")}) ` +
       // diff lines draw as "+ line", so match them the way they show
       "   OR EXISTS (SELECT 1 FROM json_each(messages.json, '$.tool.detail.diff') " +
-      "     WHERE lower(CASE WHEN substr(value, 1, 1) IN ('+', '-') THEN substr(value, 1, 1) || ' ' || substr(value, 2) ELSE value END) LIKE ?1 ESCAPE '\\'))"
+      `     WHERE ${match("CASE WHEN substr(value, 1, 1) IN ('+', '-') THEN substr(value, 1, 1) || ' ' || substr(value, 2) ELSE value END")}))`
     : "";
   // SAFETY: This projection selects at and SQLite's rowid.
   const cursor = !threadId || !before ? undefined
@@ -1806,19 +2301,19 @@ export function searchMessagesOn(
   // the visible detail only; a default-skin chip draws its name and summary. Engine
   // summaries never match. The raw json check first spares most rows a parse.
   const gate = chips
-    ? "(lower(ifnull(json_extract(json, '$.tool.name'), '')) LIKE ?1 ESCAPE '\\' OR lower(ifnull(json_extract(json, '$.tool.summary'), '')) LIKE ?1 ESCAPE '\\')"
-    : `lower(json_extract(json, '$.tool.name', '$.tool.summary', '$.tool.detail.input', '$.tool.detail.output', '$.tool.detail.diff')) LIKE ?2 ESCAPE '\\'${decoded}`;
-  // SQLite folds A to Z only and a tag escapes its name, so the visible check in the hit loop reads such a name itself.
-  const named = /["<>&]|(?![a-z])\p{Ll}/u.test(needle) ? " OR (role = 'user' AND instr(text, '<attached-file') > 0)" : "";
+    ? `(${match("ifnull(json_extract(json, '$.tool.name'), '')")} OR ${match("ifnull(json_extract(json, '$.tool.summary'), '')")})`
+    : `${match("json_extract(json, '$.tool.name', '$.tool.summary', '$.tool.detail.input', '$.tool.detail.output', '$.tool.detail.diff')", 2)}${decoded}`;
+  // A tag escapes its name, so the visible check reads it after decoding.
+  const named = /["<>&]/.test(needle) ? " OR (role = 'user' AND instr(text, '<attached-file') > 0)" : "";
   // Sorts row ids only; the hit loop reads each row once it needs it.
   const matching = (scope: string) => handle.prepare(
     "SELECT rowid AS row, thread_id, at, kind = 'text' AS text FROM messages " +
-      `WHERE ${scope}((kind = 'text' AND ((text IS NOT NULL AND (lower(text) LIKE ?1 ESCAPE '\\'${named}) AND json_extract(json, '$.summarized') IS NOT 1) ` +
+      `WHERE ${scope}((kind = 'text' AND ((text IS NOT NULL AND (${match("text")}${named}) AND json_extract(json, '$.summarized') IS NOT 1) ` +
       // the card under a question draws its written verdict; only a line with a tag gets one, so other rows' JSON stays unread
       "   OR (role = 'user' AND instr(text, '@') > 0 AND instr(json, '\"council\":') > 0 " +
-      "     AND lower(json_extract(json, '$.council.verdict.decision') || char(10) || json_extract(json, '$.council.verdict.reason')) LIKE ?1 ESCAPE '\\'))) " +
-      "   OR (kind = 'activity' AND ((text IS NOT NULL AND json_extract(json, '$.comm') IS NOT NULL AND lower(text) LIKE ?1 ESCAPE '\\') " +
-      `     OR (lower(json) LIKE ?2 ESCAPE '\\' AND ${gate})))) ORDER BY ${order}at DESC, rowid DESC`,
+      `     AND ${match("(json_extract(json, '$.council.verdict.decision') || char(10) || json_extract(json, '$.council.verdict.reason'))")}))) ` +
+      `   OR (kind = 'activity' AND ((text IS NOT NULL AND json_extract(json, '$.comm') IS NOT NULL AND ${match("text")}) ` +
+      `     OR (${match("json", 2)} AND ${gate})))) ORDER BY ${order}at DESC, rowid DESC`,
   );
   const fetch = handle.prepare(
     "SELECT thread_id, id, at, kind, CASE WHEN kind != 'activity' OR json_extract(json, '$.comm') IS NOT NULL THEN text END AS text, " +
@@ -1834,7 +2329,7 @@ export function searchMessagesOn(
     from_name: string | null;
   };
   const hits: SearchHit[] = [];
-  const args = [pattern, like(fragment), ...(threadId ? [threadId] : []), ...(cursor ? [cursor.at, cursor.row] : []), ...(threadId && ids ? [JSON.stringify(ids)] : [])];
+  const args = [...patterns, ...(threadId ? [threadId] : []), ...(cursor ? [cursor.at, cursor.row] : []), ...(threadId && ids ? [JSON.stringify(ids)] : [])];
   const one = matching("rowid = ?3 AND ");
   const check = (row: number) => go() && one.get(...args, row);
   // SAFETY: matching selects a FoundRow.
@@ -1842,14 +2337,18 @@ export function searchMessagesOn(
   const rows = index && !threadId && !/\p{Cs}/u.test(needle) && !needle.includes("\0")
     ? index.hits(needle, (from, to) => matching(`rowid >= ?3 AND rowid < ?4 AND ${scope}`).iterate(...args, from, to) as unknown as Iterator<FoundRow>, check as (row: number) => FoundRow | undefined)
     : matching(scope).iterate(...args);
+  const path = forBot && threadId ? recallPathOn(handle, threadId, forBot.branch) : undefined;
+  const hidden = path && handle.prepare("SELECT 1 FROM messages WHERE rowid = ? AND (kind <> 'text' OR json_extract(json, '$.takenBack') IS 1 OR json_extract(json, '$.summarized') IS 1)");
   for (const { row: rowid, thread_id } of rows) {
     go();
     if (skip?.has(String(thread_id))) continue;
+    if (path && (!path.has(Number(rowid)) || hidden?.get(rowid))) continue;
     // SAFETY: fetch selects the stored row and the fields used for visible text.
     const row = fetch.get(rowid) as Row;
     const haystack = row.kind === "activity" ? activityHaystack(row.tool_json, row.text, chips)
       : textHaystack(row);
-    if (!haystack.toLowerCase().includes(needle)) continue;
+    const lower = haystack.toLowerCase();
+    if (!lower.includes(needle) || (forBot?.phrase && !lower.includes(forBot.phrase) && !hasNoun(lower, needle))) continue;
     const hit: SearchHit = {
       threadId: row.thread_id,
       messageId: row.id,
@@ -1887,9 +2386,10 @@ export function stampSearchBlock(block: number, stamp: string): void {
 }
 
 /** search_my_chats' read of one chat: `phrase` and `terms` lowercased, `before` the row it stops short of, `until` the clock time its scan stops at. */
-export type RecallRead = { phrase: string; terms: string[]; limit: number; before?: string; until: number };
-/** A text row or question card scored by how many `terms` it holds, one more than all of them when it holds the phrase; `replyId` is the bot's answer to an ask. A card and its answers are one hit: `cardId` the card, `messageId` its newest answer, else what the person said next to a card that holds no answer of its own, else the card. */
-export type RecallHit = { messageId: string; at: number; score: number; replyId?: string; cardId?: string };
+export type RecallBranch = { head?: string | null; roots?: string[]; roomOrder?: boolean };
+export type RecallRead = { phrase: string; terms: string[]; limit: number; before?: string; until: number; branch?: RecallBranch };
+/** A text row or question card scored by how many `terms` it holds, one more than all of them when it holds the phrase, half a point for a noun it holds only inside a longer word; `replyId` is the bot's answer to an ask. A card and its answers are one hit: `cardId` the card, `messageId` its newest answer, else what the person said next to a card that holds no answer of its own, else the card. */
+export type RecallHit = { messageId: string; at: number; score: number; replyId?: string; cardId?: string; linked?: true };
 
 /** `total` counts the rows that matched, shown or not; `open` when rows were left unread, so there can be more. */
 export type RecallHits = { hits: RecallHit[]; total: number; open: boolean; through?: number };
@@ -1903,6 +2403,9 @@ export function bestRows<Row>(
   idOf: (row: Row) => Pick<RecallHit, "messageId" | "cardId"> | undefined,
 ): BestRows<Row> {
   const whole = terms.length + 1;
+  const noun = loneNoun(terms);
+  // 계약은 finds 계약서 as 계약 does; 내 계약 needs the word itself
+  const inside = phrase.includes(" ") && terms.length === 1 ? phrase : noun;
   // a lone term must stand as a word: "my cat" is not the cat in "vacation"
   const word = terms.length === 1 ? new RegExp(`(?<![\\p{L}\\p{N}])${terms[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "u") : undefined;
   const best: BestRows<Row>["best"] = [];
@@ -1922,7 +2425,8 @@ export function bestRows<Row>(
       break;
     }
     const lower = text.toLowerCase();
-    const score = lower.includes(phrase) ? whole : word ? Number(word.test(lower)) : terms.filter((term) => lower.includes(term)).length;
+    const typed = lower.includes(phrase);
+    const score = noun && !hasNoun(lower, noun) ? Number(lower.includes(inside!)) / 2 : typed ? whole : noun ? 1 : word ? Number(word.test(lower)) : terms.filter((term) => lower.includes(term)).length;
     if (!score) continue;
     const found = idOf(row);
     if (!found) continue;
@@ -1940,15 +2444,14 @@ export function bestRows<Row>(
 
 /** One chat's best text rows and question cards for search_my_chats, newest first among equals, reading each row's text once: a scan per word took a 352k-row chat past 18 s. `through` is the stamp of the first row left unread when `until` came first. */
 export function recallHitsOn(handle: DatabaseSync, threadId: string, { before, ...search }: RecallRead): RecallHits {
-  // SAFETY: This projection selects at and SQLite's rowid.
-  const cursor = before === undefined ? undefined
-    : handle.prepare("SELECT at, rowid AS row FROM messages WHERE thread_id = ? AND id = ?").get(threadId, before) as { at: number; row: number } | undefined;
+  const path = recallPathOn(handle, threadId, search.branch);
+  const cursor = before === undefined ? undefined : rowCursor(threadId, before, handle);
   // the last column is the card a person's row answers; GLOB skips to each "C", so JSON is read only where a card is named
   const rows = handle.prepare(
     "SELECT rowid, at, role, ifnull(text, json_extract(json, '$.card.subtitle')), " +
       "CASE WHEN role = 'user' AND json GLOB '*Card\":\"*' THEN json_extract(json, '$.answersCard') END FROM messages " +
       "WHERE thread_id = ? AND ((kind = 'text' AND text IS NOT NULL) OR (kind = 'options' AND json_extract(json, '$.card.askUser') = 1 AND json_extract(json, '$.card.subtitle') IS NOT NULL))" +
-      `${cursor ? " AND (at < ? OR (at = ? AND rowid < ?))" : ""} ORDER BY at DESC, rowid DESC`,
+      " ORDER BY at DESC, rowid DESC",
   );
   // arrays, not objects: a long chat is hundreds of thousands of rows
   rows.setReturnArrays(true);
@@ -1959,13 +2462,15 @@ export function recallHitsOn(handle: DatabaseSync, threadId: string, { before, .
   // SAFETY: These are the names and types of the SELECT list above.
   const rowAt = (row: number) => read.get(row) as { id: string; hidden: number; sent: number; cardId: string | null; closed: number; answeredBy: string | null };
   // SAFETY: This SELECT list is rowid, at, role, a non-null text and the card column, read as arrays.
-  const found = rows.iterate(threadId, ...(cursor ? [cursor.at, cursor.at, cursor.row] : [])) as unknown as Iterable<[number, number, string, string, string | null]>;
+  const found = rows.iterate(threadId) as unknown as Iterable<[number, number, string, string, string | null]>;
   // newest first, so a card's newest answer is read before the card
   const answers = new Map<string, number>();
+  const linked = new Set<string>();
   function* withAnswers() {
     for (const each of found) {
       const [row, , , , answersCard] = each;
-      if (answersCard && !answers.has(answersCard)) {
+      if (answersCard) linked.add(answersCard);
+      if (answersCard && !answers.has(answersCard) && path.has(row, cursor)) {
         const { sent, hidden } = rowAt(row);
         if (!sent && !hidden) answers.set(answersCard, row);
       }
@@ -1973,36 +2478,42 @@ export function recallHitsOn(handle: DatabaseSync, threadId: string, { before, .
     }
   }
   const { best, total, open, through } = bestRows(withAnswers(), search, (row) => {
+    if (!path.has(row, cursor)) return;
     const { id, hidden, cardId } = rowAt(row);
-    return hidden ? undefined : { messageId: id, ...(cardId ? { cardId } : {}) };
+    if (hidden) return;
+    return { messageId: id, ...(cardId && (cardId === id || path.holds(cardId)) ? { cardId } : {}) };
   });
   // a reply typed in the chat names no card: what the person said next stands in, unless the card holds its own answer
-  const next = handle.prepare("SELECT rowid AS row, json_extract(json, '$.answersCard') AS cardId FROM messages WHERE thread_id = ? AND role = 'user' AND kind = 'text' AND rowid > ? AND rowid < ? " +
+  const next = handle.prepare("SELECT rowid AS row, json_extract(json, '$.answersCard') AS cardId FROM messages WHERE thread_id = ? AND role = 'user' AND kind = 'text' AND rowid > ? AND rowid <= ? " +
     "AND json_extract(json, '$.from') IS NULL AND json_extract(json, '$.summarized') IS NOT 1 AND json_extract(json, '$.takenBack') IS NOT 1 ORDER BY rowid LIMIT 1");
-  const byId = handle.prepare("SELECT rowid AS row FROM messages WHERE thread_id = ? AND id = ? AND rowid < ? AND json_extract(json, '$.takenBack') IS NOT 1");
+  const byId = handle.prepare("SELECT rowid AS row FROM messages WHERE thread_id = ? AND id = ? AND json_extract(json, '$.takenBack') IS NOT 1 AND json_extract(json, '$.summarized') IS NOT 1");
   const hits = best.map(({ row, ask, ...hit }) => {
     let newest = hit.cardId ? answers.get(hit.cardId) : undefined;
     if (newest === undefined && hit.cardId === hit.messageId) {
       const card = rowAt(row);
-      // SAFETY: Both SELECT lists hold SQLite's rowid; only the second one holds a card's id or null.
-      const said = (card.answeredBy ? byId.get(threadId, card.answeredBy, cursor?.row ?? Number.MAX_SAFE_INTEGER) : card.closed ? undefined : next.get(threadId, row, cursor?.row ?? Number.MAX_SAFE_INTEGER)) as { row: number; cardId?: string | null } | undefined;
-      if (said && !said.cardId) newest = said.row;
+      const by = card.answeredBy && byId.get(threadId, card.answeredBy);
+      if (by && path.has(Number(by.row), cursor)) newest = Number(by.row);
+      else if (card.answeredBy || !card.closed) {
+        const said = path.next(next, row, cursor);
+        if (said && !said.cardId) newest = Number(said.row);
+      }
     }
     if (newest !== undefined) [hit.messageId, row, ask] = [rowAt(newest).id, newest, true];
-    const replyId = ask ? replyIdOn(handle, threadId, row) : undefined;
+    const replyId = ask ? replyIdOn(handle, threadId, row, path, cursor) : undefined;
+    if (hit.cardId === hit.messageId && linked.has(hit.cardId)) hit.linked = true;
     return replyId ? { ...hit, replyId } : hit;
   });
   return through === undefined ? { hits, total, open } : { hits, total, open, through };
 }
 
 /** The bot's answer to the ask at `row`: its next turn past any tool rows, unless someone spoke first. Read by rowid, so a reply a page of tool rows away is found in a chat no store holds. */
-export function replyIdOn(handle: DatabaseSync, threadId: string, row: number): string | undefined {
+export function replyIdOn(handle: DatabaseSync, threadId: string, row: number, path = recallPathOn(handle, threadId), before?: number): string | undefined {
   const next = handle.prepare(
-    "SELECT id, role FROM messages WHERE thread_id = ? AND rowid > ? AND ((role = 'user' AND json_extract(json, '$.takenBack') IS NOT 1) OR (role = 'bot' AND kind = 'text' AND trim(ifnull(text, '')) != '' " +
+    "SELECT id, role FROM messages WHERE thread_id = ? AND rowid > ? AND rowid <= ? AND json_extract(json, '$.takenBack') IS NOT 1 AND (role = 'user' OR (role = 'bot' AND kind = 'text' AND trim(ifnull(text, '')) != '' " +
       "AND json_extract(json, '$.summarized') IS NOT 1)) ORDER BY rowid LIMIT 1",
   );
   // SAFETY: This SELECT list is id and role.
-  const reply = next.get(threadId, row) as { id: string; role: string } | undefined;
+  const reply = path.next(next, row, before) as { id: string; role: string } | undefined;
   return reply?.role === "bot" ? reply.id : undefined;
 }
 

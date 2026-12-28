@@ -6,13 +6,13 @@ import { safeImageMetadata } from "../shared/image-metadata.ts";
 import { isVoiceLine } from "../shared/live-call.ts";
 import { takenBack } from "../shared/open-question.ts";
 import { sniffImageMime } from "./attachments.ts";
-import { redactSecretsInText } from "./redact.ts";
+import { redactLogText } from "./redact.ts";
 import type { Message } from "./store.ts";
 
 export const REPORT_CHECKLIST = "Use the original excerpts below, in order. Select the mistaken answer and include its preceding user request and relevant earlier instructions/corrections with earlier_message_ids (at most 8). Call collect again for those references if needed. Summarize the issue separately from originals; label diagnosis as inference and leave causes unknown without proof. Existing selected incident images travel as bytes. Inspect their existing pixels where available; omit credentials or unrelated content with exclude_image_message_ids and explain missing evidence. Text/metadata secret checks do not OCR pixels. Do not restart anything, modify the project, capture the desktop or read complete native logs. Send now under the user's explicit request; ask only if the incident is unidentified. Draft/show-first never sends. Receipts distinguish service acceptance and local filing; reading is unverified.";
 
 export function reportText(raw: string): string {
-  return redactSecretsInText(raw).replace(/\b(?:wkt1|wka1|wki1)\.[A-Za-z0-9_.-]+/g, "[redacted relay credential]")
+  return redactLogText(raw)
     .replace(/([a-z]+:\/\/)[^\s/@]+:[^\s/@]+@/gi, "$1[redacted]@")
     .replace(/([?&](?:key|token|secret|password|auth|code)=)[^&#\s]+/gi, "$1[redacted]");
 }

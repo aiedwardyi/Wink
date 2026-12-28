@@ -10,7 +10,7 @@ import { BotAccounts, SIGN_IN_UNCONFIRMED } from "./bot-accounts.ts";
 import { modelWindows } from "./limit-rotation.ts";
 import { automaticContinuity, usageMovePatch } from "./pending-model.ts";
 import { mergeSyncedModelSelection } from "./profile-sync.ts";
-import { sameModelSelection } from "../shared/model-selection.ts";
+import { modelRequirements, sameModelSelection } from "../shared/model-selection.ts";
 import { currentModel, offeredModel, REPLACED_MODELS, replacedModelLine, savedModel } from "../shared/replaced-models.ts";
 import { GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED, geminiChatAuth, geminiKeyRuns, recordGeminiKeyModelUnavailable } from "./gemini-key-mode.ts";
 import type { ModelSelection, ProviderInstance } from "./contracts.ts";
@@ -18,7 +18,7 @@ import type { ProviderRegistry } from "./harness/registry.ts";
 import type { BotRecord, Store } from "./store.ts";
 
 const source = ts.createSourceFile("index.ts", readFileSync(fileURLToPath(new URL("./index.ts", import.meta.url)), "utf8"), ts.ScriptTarget.Latest, true);
-const names = ["automaticCandidate", "liveAutomaticCandidate", "automaticRequirements", "automaticSaves", "resolvedBotSelection", "automaticBotSelection", "defaultSelection", "instanceOffersModel", "instanceOffersSyncedModel"];
+const names = ["automaticCandidate", "liveAutomaticCandidate", "automaticSaves", "resolvedBotSelection", "automaticBotSelection", "defaultSelection", "instanceOffersModel", "instanceOffersSyncedModel"];
 const OLDER_AGY = { default: "gemini-4-carbon-high", options: [{ id: "gemini-4-carbon-high" }, { id: "gemini-4-hydrogen-high" }] };
 const RETIRED_AGY = ["claude-opus-4-6-thinking", "claude-sonnet-4-6", "gpt-oss-120b-medium"];
 const extracted = source.statements.flatMap((node) => {
@@ -54,7 +54,7 @@ function fixture(useDefault = true) {
   interface FixtureCfg { gemini?: { apiKey?: string; chatAuth?: "login" | "key" } }
   const cfg: FixtureCfg = {};
   const globals = { accounts, botAccounts, registry, cfg, geminiChatAuth, geminiKeyRuns, GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED,
-    automaticAvailability: availability, rateLimitsByInstance: rates, modelWindows, resolveAutomaticSelection, automaticContinuity,
+    automaticRequirements: modelRequirements, automaticAvailability: availability, rateLimitsByInstance: rates, modelWindows, resolveAutomaticSelection, automaticContinuity,
     hasExplicitProvider, supportsAutomaticBot, SIGN_IN_UNCONFIRMED,
     providerSnapshots: { get: (id: string) => ({ state: "available", authenticated: !signedOut.has(id) }) },
     store: { bot: () => bot, patchBot: patch, appendMessage: append }, currentModel, offeredModel, replacedModelLine, savedModel, sameModelSelection, rememberAutomaticAvailability: () => {},

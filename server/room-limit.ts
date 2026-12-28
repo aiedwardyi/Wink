@@ -1,3 +1,4 @@
+import type { AskLimit } from "../shared/ask-end.ts";
 import type { LimitWaits, ReleaseDetail, WaitScope } from "./limit-wait.ts";
 import type { LimitWait } from "./limit-wait-store.ts";
 import type { BotRecord } from "./store.ts";
@@ -18,7 +19,7 @@ export interface RoomLimitEntry {
 interface ActiveRoomLimit extends RoomLimitEntry {
   pending?: RoomLimitNext;
   waiter?: (next: RoomLimitNext | null) => void;
-  exhausted?: { resetsAt: number | null };
+  exhausted?: AskLimit;
 }
 
 interface RoomLimitDeps {
@@ -86,7 +87,7 @@ export function createRoomLimits(deps: RoomLimitDeps) {
       return false;
     },
 
-    exhausted(id: string): { resetsAt: number | null } | undefined {
+    exhausted(id: string): AskLimit | undefined {
       return entries.get(id)?.exhausted;
     },
 
@@ -113,7 +114,7 @@ export function createRoomLimits(deps: RoomLimitDeps) {
       if (!id) return;
       const entry = entries.get(id);
       if (!entry) return;
-      if (detail?.exhausted) entry.exhausted = { resetsAt: detail.resetsAt ?? null };
+      if (detail?.exhausted) entry.exhausted = { resetsAt: detail.resetsAt ?? null, ...(row.planModel && { planModel: true }) };
       if (entry.pending || deps.limitWaits().holdingRoom(id)) return;
       const waiter = entry.waiter;
       entry.waiter = undefined;

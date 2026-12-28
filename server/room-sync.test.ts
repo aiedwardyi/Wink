@@ -6,11 +6,12 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { answerText } from "../shared/open-question.ts";
 import { DATA_DIR } from "./config.ts";
 import { drivePathRule } from "./drive-mirror.ts";
 import { createGroupRoutes, roomSetupPending } from "./group-routes.ts";
 import {
-  applySyncOperations, createSyncOperation, emptyProfileSyncState, loadProfileSyncSettings, readSyncOperations, syncOperationFileName,
+  applySyncOperations, createSyncOperation, emptyProfileSyncState, loadProfileSyncSettings, readSyncOperations, syncOperationFileName, syncValueHash,
   writeSyncOperation, type ProfileSyncSettings,
 } from "./profile-sync.ts";
 import { importRooms, joinTeamRooms, publishRooms, roomEdited, roomRemoved, type RoomSyncHost } from "./room-sync.ts";
@@ -18,6 +19,7 @@ import { closeJoinedDb, endJoined, joinedRoom, leftByHand, removeJoined, saveJoi
 import { openSeat } from "./rooms/seat-key.ts";
 import { Store, type GroupRecord } from "./store.ts";
 import { drivePathRule as oldDrivePathRule } from "./testing/drive-mirror-1.0.213.ts";
+import { removeTestData } from "./testing/test-home.ts";
 
 const IDS = { profileDeviceId: "device-reader", writerId: "writer-reader", memoryDeviceId: "aaaaaaaaaaaa" };
 const T0 = 1_800_000_000_000;
@@ -70,6 +72,186 @@ afterEach(() => {
 });
 
 describe("room records over profile sync", () => {
+  it.each(["cleared", "wrong task"])("never sends a saved %s pin as an edit on update", (what) => {
+    const group = store.createGroup("Plans", [bot("Atlas", "sync-atlas").id]);
+    const first = group.threadId;
+    const line = store.appendMessage(first, { role: "bot", kind: "text", text: "First" });
+    remote(group.id, created(group.id, { threadId: first }), T0);
+    remote(group.id, { pinnedMessageId: what === "cleared" ? null : line.id }, clock);
+    importRooms(host(), state(), folder);
+    if (what === "wrong task") store.createGroupTask(group.id, "Second");
+    store.patchGroup(group.id, { pinnedMessageId: line.id });
+    if (what === "cleared") store.createGroupTask(group.id, "Second");
+    expect(publishRooms(host(), folder)).toBe(0);
+    expect(sync()).toBe(0);
+    expect(store.groupTaskByThread(group.id, first)?.pinnedMessageId).toBe(line.id);
+  });
+
+  it("sends new pins and clears in the field older PCs read", () => {
+    const group = store.createGroup("Plans", [bot("Atlas", "sync-atlas").id]);
+    const pin = (pinnedMessageId?: string) => {
+      roomEdited(host(), group, { pinnedMessageId });
+      store.patchGroup(group.id, { pinnedMessageId });
+      publishRooms(host(), folder);
+      return state().rooms[group.id]?.pinnedMessageId;
+    };
+    store.patchGroup(group.id, { pinnedMessageId: "first" });
+    publishRooms(host(), folder);
+    expect.soft(state().rooms[group.id]?.pinnedMessageId).toBe("first");
+    expect.soft(pin("second")).toBe("second");
+    expect(pin()).toBeNull();
+  });
+
+  it("takes a pin and a clear from an older PC before the chat arrives", () => {
+    remote("plans", created("plans", { pinnedMessageId: "detail" }), T0);
+    sync();
+    expect.soft(store.group("plans")?.pinnedMessageId).toBe("detail");
+    expect.soft(store.activeGroupTask("plans")?.pinnedMessageId).toBe("detail");
+    remote("plans", { pinnedMessageId: null }, clock);
+    sync();
+    expect(store.group("plans")?.pinnedMessageId).toBeUndefined();
+    expect(store.activeGroupTask("plans")?.pinnedMessageId).toBeUndefined();
+  });
+
+  it.each([true, false])("keeps pins and clears with their chats through a switch and a restart (published %s)", (published) => {
+    const group = store.createGroup("Plans", []);
+    const red = group.threadId;
+    const blue = store.createGroupTask(group.id, "Blue")!.threadId;
+    const other = new Store(() => ({ instanceId: "fake", model: "m" }));
+    const here = { ...settings, deviceId: "pc-b" };
+    const b = { ...host(), dataDir: folder, settings: () => here, store: other };
+    const copy = other.group(group.id) ?? other.addSyncedGroup(structuredClone(group));
+    other.switchGroupTask(copy.id, red);
+    const pin = (threadId: string, pinnedMessageId?: string) => {
+      store.switchGroupTask(group.id, threadId);
+      roomEdited(host(), group, { pinnedMessageId });
+      store.patchGroup(group.id, { pinnedMessageId });
+    };
+    if (published) {
+      publishRooms(host(), folder);
+      importRooms(b, state(), folder);
+    }
+    pin(red, "apple");
+    pin(blue, "berry");
+    publishRooms(host(), folder);
+    importRooms(b, state(), folder);
+    expect.soft(copy.pinnedMessageId).toBe("apple");
+    expect.soft(other.groupTaskByThread(group.id, blue)?.pinnedMessageId).toBe("berry");
+    pin(blue);
+    publishRooms(host(), folder);
+    importRooms(b, state(), folder);
+    expect.soft(copy.pinnedMessageId).toBe("apple");
+    expect(other.switchGroupTask(group.id, blue)?.pinnedMessageId).toBeUndefined();
+    other.flushSaves();
+    const reopened = new Store(() => ({ instanceId: "fake", model: "m" }));
+    expect(reopened.switchGroupTask(group.id, red)?.pinnedMessageId).toBe("apple");
+  });
+
+  it("finds an older PC's pin in a chat that is already here", () => {
+    const group = store.createGroup("Plans", []);
+    const red = group.threadId;
+    const row = store.appendMessage(red, { role: "user", kind: "text", text: "Apple" });
+    store.createGroupTask(group.id, "Blue");
+    remote(group.id, created(group.id, { threadId: red, pinnedMessageId: row.id }), clock);
+    sync();
+    expect(group.pinnedMessageId).toBeUndefined();
+    expect(store.switchGroupTask(group.id, red)?.pinnedMessageId).toBe(row.id);
+  });
+
+  it.each(["pin", "clear"])("keeps a later legacy %s when the full room history lands together", (edit) => {
+    const group = store.createGroup("Plans", []);
+    const first = group.threadId;
+    const line = store.appendMessage(first, { role: "user", kind: "text", text: "Apple" });
+    const second = store.createGroupTask(group.id, "Blue")!;
+    const sender = new Store(() => ({ instanceId: "fake", model: "m" }));
+    const copy = sender.group(group.id) ?? sender.addSyncedGroup(structuredClone(group));
+    sender.switchGroupTask(group.id, first);
+    if (edit === "clear") sender.patchGroup(copy.id, { pinnedMessageId: line.id });
+    publishRooms({ ...host(), dataDir: folder, store: sender }, folder);
+    remote(group.id, { pinnedMessageId: edit === "clear" ? null : line.id }, Date.now() + 1_000);
+    sync();
+    sync();
+    expect(group.threadId).toBe(second.threadId);
+    expect(group.pinnedMessageId).toBeUndefined();
+    expect(store.switchGroupTask(group.id, first)?.pinnedMessageId).toBe(edit === "clear" ? undefined : line.id);
+  });
+
+  it.each([true, false])("clears the older PC's last pin in its own chat (incremental %s)", (incremental) => {
+    const group = store.createGroup("Plans", []);
+    const red = group.threadId;
+    const apple = store.appendMessage(red, { role: "user", kind: "text", text: "Apple" });
+    const plum = store.appendMessage(red, { role: "user", kind: "text", text: "Plum" });
+    const blue = store.createGroupTask(group.id, "Blue")!.threadId;
+    const berry = store.appendMessage(blue, { role: "user", kind: "text", text: "Berry" });
+    remote(group.id, { pinnedMessageId: apple.id, ["pin." + syncValueHash(red)]: apple.id }, clock);
+    remote(group.id, { pinnedMessageId: berry.id, ["pin." + syncValueHash(blue)]: berry.id }, clock + 1);
+    if (incremental) importRooms(host(), state(), folder);
+    remote(group.id, { pinnedMessageId: plum.id }, clock + 2, "older");
+    if (incremental) importRooms(host(), state(), folder);
+    remote(group.id, { pinnedMessageId: null }, clock + 3, "older");
+    importRooms(host(), state(), folder);
+    expect(store.groupTaskByThread(group.id, red)?.pinnedMessageId).toBeUndefined();
+    expect(store.groupTaskByThread(group.id, blue)?.pinnedMessageId).toBe(berry.id);
+  });
+
+  it("moves a pin applied to the wrong task by an older reader on upgrade", () => {
+    const group = store.createGroup("Plans", []);
+    const red = group.threadId;
+    const blue = store.createGroupTask(group.id, "Blue")!.threadId;
+    store.patchGroup(group.id, { pinnedMessageId: "berry" });
+    publishRooms({ ...host(), dataDir: folder }, folder);
+    store.patchGroup(group.id, { pinnedMessageId: undefined });
+    store.switchGroupTask(group.id, red);
+    store.patchGroup(group.id, { pinnedMessageId: "berry" });
+    const applied = Object.fromEntries(Object.entries(state().fieldVersions).map(([key, version]) => [key.slice(5), version.operationId]));
+    writeFileSync(join(DATA_DIR, "room-sync.json"), JSON.stringify({ scope: `${settings.workspaceId}:${folder}`, applied }));
+    sync();
+    expect(group.pinnedMessageId).toBeUndefined();
+    expect(store.switchGroupTask(group.id, blue)?.pinnedMessageId).toBe("berry");
+  });
+
+  it("keeps a newer pin the older PC sent itself when it upgrades", () => {
+    const group = store.createGroup("Plans", []);
+    const row = store.appendMessage(group.threadId, { role: "user", kind: "text", text: "Apple" });
+    publishRooms({ ...host(), dataDir: folder }, folder);
+    remote(group.id, { pinnedMessageId: row.id }, group.createdAt + 1, settings.deviceId);
+    store.patchGroup(group.id, { pinnedMessageId: row.id });
+    const applied = Object.fromEntries(Object.entries(state().fieldVersions).map(([key, version]) => [key.slice(5), version.operationId]));
+    writeFileSync(join(DATA_DIR, "room-sync.json"), JSON.stringify({ scope: `${settings.workspaceId}:${folder}`, applied }));
+    sync();
+    expect(group.pinnedMessageId).toBe(row.id);
+  });
+
+  it("keeps an older build's pending pin on another task before the room's first publish", () => {
+    const group = store.createGroup("Plans", []);
+    const red = group.threadId;
+    store.createGroupTask(group.id, "Blue");
+    store.patchGroup(group.id, { pinnedMessageId: "berry" });
+    store.switchGroupTask(group.id, red);
+    const pending = [{ groupId: group.id, at: group.createdAt + 100, changes: { pinnedMessageId: "berry" } }];
+    writeFileSync(join(DATA_DIR, "room-sync.json"), JSON.stringify({ pending }));
+    publishRooms(host(), folder);
+    expect(state().rooms[group.id]?.pinnedMessageId).toBe("berry");
+  });
+
+  it("takes a pin sent before its task without touching the open chat", () => {
+    const group = store.createGroup("Plans", []);
+    const red = group.threadId;
+    const other = new Store(() => ({ instanceId: "fake", model: "m" }));
+    const there = { ...settings, deviceId: "pc-b" };
+    const b = { ...host(), dataDir: folder, settings: () => there, store: other };
+    publishRooms(host(), folder);
+    importRooms(b, state(), folder);
+    const blue = store.createGroupTask(group.id, "Blue")!;
+    roomEdited(host(), group, { pinnedMessageId: "berry" });
+    publishRooms(host(), folder);
+    importRooms(b, state(), folder);
+    expect.soft(other.groupTaskByThread(group.id, red)?.pinnedMessageId).toBeUndefined();
+    other.group(group.id)!.tasks!.push({ ...blue });
+    importRooms(b, state(), folder);
+    expect(other.switchGroupTask(group.id, blue.threadId)?.pinnedMessageId).toBe("berry");
+  });
+
   it("writes every room op as .room, which the old reader never takes", () => {
     const atlas = bot("Atlas", "sync-atlas");
     const group = store.createGroup("Plans", [atlas.id]);
@@ -96,6 +278,23 @@ describe("room records over profile sync", () => {
     sync();
     expect(store.groups.map(({ id, threadId, name }) => ({ id, threadId, name }))).toEqual([{ id: "room-1", threadId: "thread-room-1", name: "Plans" }]);
     expect(files().length).toBe(2);
+  });
+
+  it("keeps the same duo when the lead has a different id or arrives after the room", () => {
+    const atlas = bot("Atlas", "sync-atlas");
+    const scout = bot("Scout", "sync-scout");
+    const duo = store.createGroup("Bot duo", [atlas.id, scout.id], false, undefined, {
+      bulletin: "", completed: true, defaultResponder: { kind: "everyone" },
+      duo: { id: randomUUID(), lead: atlas.id, cwd: DATA_DIR },
+    });
+    sync();
+    expect(state().rooms[duo.id]?.duoLead).toBe("sync-atlas");
+    remote("room-1", created("room-1", { "member.sync-nova": true, duoLead: "sync-nova" }), T0);
+    sync();
+    expect(store.group("room-1")?.duo).toBeUndefined();
+    const nova = bot("Nova", "sync-nova");
+    sync();
+    expect(store.group("room-1")?.duo).toEqual({ lead: nova.id, threadId: "thread-room-1" });
   });
 
   it("maps members through the bot map, keeps the unresolved and resolves them once bound", () => {
@@ -186,6 +385,32 @@ describe("room records over profile sync", () => {
     expect(state().tombstones[`room:${group.id}`]).toBeTruthy();
   });
 
+  it("does not declare a room new or discard its edit on an incomplete read", () => {
+    const group = store.createGroup("Plans", []);
+    const path = remote(group.id, created(group.id, { threadId: group.threadId }), T0);
+    roomEdited(host(), group, { name: "New" });
+    store.patchGroup(group.id, { name: "New" });
+    renameSync(path, `${path}.held`);
+    mkdirSync(path);
+    expect.soft(publishRooms(host(), folder)).toBe(0);
+    rmSync(path, { recursive: true });
+    renameSync(`${path}.held`, path);
+    expect(publishRooms(host(), folder)).toBe(1);
+    expect(state().rooms[group.id]?.name).toBe("New");
+  });
+
+  it("leaves room changes alone when the local list of pending edits cannot be read", () => {
+    store.createGroup("Plans", []);
+    const path = join(DATA_DIR, "room-sync.json");
+    mkdirSync(path);
+    try {
+      expect(() => publishRooms(host(), folder)).toThrow();
+      expect(readSyncOperations(folder).operations).toEqual([]);
+    } finally {
+      removeTestData(path);
+    }
+  });
+
   it("holds a responder until its bot joins the room", () => {
     const atlas = bot("Atlas", "sync-atlas");
     const nova = bot("Nova", "sync-nova");
@@ -262,6 +487,25 @@ describe("room records over profile sync", () => {
     await new Promise((resolve) => setImmediate(resolve));
     expect(carry).toHaveBeenLastCalledWith("hosted-1", id, thread, [line, later]);
     expect(store.group(id)).toBeFalsy();
+  });
+
+  it("carries just the answer to a shared group and keeps the question on the owner's PC", () => {
+    const id = "room-at-share";
+    remote(id, created(id), T0);
+    sync();
+    const thread = store.group(id)!.threadId;
+    const ask = (subtitle: string) => store.appendMessage(thread, {
+      role: "bot", kind: "options", card: { title: "Pick", subtitle, options: ["North", "South"], askUser: true, staysOpen: true },
+    });
+    const hall = ask("Which hall?");
+    const parking = ask("Which parking lot?");
+    const text = answerText([hall, parking], hall, "North");
+    const line = store.appendMessage(thread, { role: "user", kind: "text", text, answersCard: hall.id });
+    remote(id, { hosted: true, room: "hosted-1" }, T0 + 1_000);
+    const carry = vi.fn(async () => false);
+    importRooms({ ...host(), joined: () => true, carry }, state(), folder);
+    expect(carry).toHaveBeenCalledWith("hosted-1", id, thread, [{ ...line, text: "North" }]);
+    expect(store.row(thread, line.id)?.text).toBe("Re: “Which hall?”\nNorth");
   });
 
   it("drops the other PC's copy as before once no line can reach the shared group", () => {

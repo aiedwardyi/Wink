@@ -34,14 +34,18 @@ const group: Group = {
   defaultResponder: { kind: "mentions" }, bulletin: "", unread: false, createdAt: 0,
 };
 
+const render = (props: Parameters<typeof Composer>[0]) => act(async () => {
+  root!.render(createElement("div", null,
+    createElement("p", { "data-chat": "" }, "transcript"),
+    createElement(Composer, props),
+  ));
+});
+
 const mount = async (props: Parameters<typeof Composer>[0]) => {
   h.bots = [active, scout, bot("Sage")];
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
-  await act(async () => root!.render(createElement("div", null,
-    createElement("p", { "data-chat": "" }, "transcript"),
-    createElement(Composer, props),
-  )));
+  await render(props);
 };
 
 afterEach(async () => {
@@ -71,6 +75,22 @@ describe("mention picker dismiss", () => {
     await type("hi @S");
     expect(picker()).not.toBeNull();
     await press(where === "chat" ? host!.querySelector("[data-chat]")! : box());
+    expect(picker()).toBeNull();
+  });
+
+  it.each([
+    { key: "Enter", next: [scout], name: "Scout" },
+    { key: "Tab", next: [bot("Sage"), scout], name: "Sage" },
+  ])("$key picks the marked name after the list changes", async ({ key, next, name }) => {
+    const marked = () => picker()?.querySelector('[aria-selected="true"]')?.textContent;
+    await type("@S");
+    await act(async () => box().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+    expect(marked()).toContain("Sage");
+    h.bots = [active, ...next];
+    await render({ bot: active });
+    expect(marked()).toContain(name);
+    await act(async () => box().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
+    expect(box().value).toBe(`@${name} `);
     expect(picker()).toBeNull();
   });
 
@@ -120,7 +140,11 @@ it("gets a group's bots ready once when a tag is typed, and not for plain words"
   expect(api).not.toHaveBeenCalled();
   await type("hello @S");
   await type("hello @Sc");
-  expect(vi.mocked(api).mock.calls).toEqual([["/api/groups/room/prewarm", { method: "POST" }]]);
+  const once = ["/api/groups/room/prewarm", { method: "POST" }];
+  expect(vi.mocked(api).mock.calls).toEqual([once]);
+  await type("hello @Scout please read the whole report");
+  await type("hello @Scout please read the whole report first, then @");
+  expect(vi.mocked(api).mock.calls).toEqual([once, once]);
 });
 
 describe("@ then a space", () => {

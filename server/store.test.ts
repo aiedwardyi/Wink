@@ -537,6 +537,61 @@ describe("Store", () => {
     expect(reloaded.group(group.id)?.defaultResponder).toEqual({ kind: "everyone" });
   });
 
+  it("shares a flush across unread changes and keeps the last one on restart", () => {
+    const store = new Store(selection);
+    const bot = store.createBot();
+    const group = store.createGroup("Team", [bot.id]);
+    const flush = vi.spyOn(fs, "fsyncSync");
+    syncBuiltinESMExports();
+    try {
+      for (let i = 0; i < 9; i++) {
+        store.patchBot(bot.id, { unread: !(i % 2) });
+        store.patchGroup(group.id, { unread: !(i % 2) });
+      }
+      store.flushSaves();
+      expect(flush.mock.calls.length).toBeLessThanOrEqual(2);
+      const fresh = new Store(selection);
+      expect(fresh.bot(bot.id)?.unread).toBe(true);
+      expect(fresh.group(group.id)?.unread).toBe(true);
+    } finally {
+      flush.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
+  it("keeps a newer rename when an older unread save cannot be opened", () => {
+    const store = new Store(selection);
+    const bot = store.createBot({ name: "First" });
+    const group = store.createGroup("Team", [bot.id]);
+    store.patchBot(bot.id, { unread: true });
+    store.patchGroup(group.id, { unread: true });
+    const open = fs.openSync;
+    const missing = vi.spyOn(fs, "openSync").mockImplementation((path, flags, mode) => {
+      if (String(path).endsWith(".json.next") && flags === "r+") throw Object.assign(new Error("missing"), { code: "ENOENT" });
+      return open(path, flags, mode);
+    });
+    syncBuiltinESMExports();
+    try {
+      store.patchBot(bot.id, { name: "New" });
+      store.patchGroup(group.id, { name: "Updated" });
+    } finally {
+      missing.mockRestore();
+      syncBuiltinESMExports();
+    }
+    const fresh = new Store(selection);
+    expect([fresh.bot(bot.id)?.name, fresh.group(group.id)?.name]).toEqual(["New", "Updated"]);
+  });
+
+  it("keeps the manually marked reply through a restart and forgets it on a read", () => {
+    const store = new Store(selection);
+    const bot = store.createBot();
+    store.patchBot(bot.id, { unread: true, readAt: 19, unreadFromId: "second" });
+    const reloaded = new Store(selection);
+    expect(reloaded.bot(bot.id)?.unreadFromId).toBe("second");
+    reloaded.patchBot(bot.id, { unread: false });
+    expect(reloaded.bot(bot.id)?.unreadFromId).toBeUndefined();
+  });
+
   it("stamps readAt when unread clears, not when it is set, and keeps it across a restart", () => {
     const store = new Store(selection);
     const bot = store.createBot();
@@ -556,6 +611,19 @@ describe("Store", () => {
     const reloaded = new Store(selection);
     expect(reloaded.bot(bot.id)).toMatchObject({ unread: true, readAt: 1_000 });
     expect(reloaded.group(group.id)).toMatchObject({ unread: true, readAt: 1_000 });
+  });
+
+  it("keeps the last line read here until an explicit mark replaces it", () => {
+    const store = new Store(selection);
+    const bot = store.createBot();
+    const row = store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "answer" });
+    store.patchBot(bot.id, { unread: false });
+    store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "late", at: 1 });
+    store.patchBot(bot.id, { unread: true });
+    const reloaded = new Store(selection);
+    expect(reloaded.bot(bot.id)?.readThrough).toBe(row.id);
+    reloaded.patchBot(bot.id, { unread: true, readAt: 1 });
+    expect(reloaded.bot(bot.id)?.readThrough).toBeUndefined();
   });
 
   it.each(["bot", "group"] as const)("keeps an explicit %s readAt when clearing unread", (kind) => {
@@ -841,6 +909,44 @@ describe("Store", () => {
     copy.goal = "mutated outside the store";
     expect(store.taskPacket(bot.threadId)?.goal).toBe("Prepare the weekly report");
     expect(new Store(selection).taskPacket(bot.threadId)).toEqual(saved);
+  });
+
+  it.each(["Stop", "take back"])("reports an unsaved recovery record on %s and clears it on the next Stop", action => {
+    const store = new Store(selection);
+    const { id, threadId } = store.createBot();
+    const line = store.appendMessage(threadId, { role: "user", kind: "text", text: "report", sendId: "report" });
+    store.oweTurn(threadId, line.id, id);
+    store.writeTaskPacket(taskPacket(id, threadId, { instructionId: line.id }));
+    expect(readTaskResumePacket(threadId)?.flushReason).toBe("crash");
+    const write = vi.spyOn(taskState, "writeTaskResumePacket").mockImplementationOnce(() => { throw new Error("disk full"); });
+    try {
+      expect.soft(() => action === "Stop" ? store.endOwedTurn(threadId) : store.withdrawOwedTurn(id, "report")).toThrow("disk full");
+      expect(store.owedTurns()).toEqual([]);
+      expect.soft(store.taskPacket(threadId)?.settledInstructionId).toBeUndefined();
+      store.endOwedTurn(threadId);
+      expect(readTaskResumePacket(threadId)?.flushReason).toBe("progress");
+      if (action === "take back") expect(readTaskResumePacket(threadId)?.settledInstructionId).toBe(line.id);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it("keeps the room's saved speaker when passing the next line fails", () => {
+    const store = new Store(selection);
+    const first = store.createBot(), next = store.createBot();
+    const { threadId } = store.createGroup("Team", [first.id, next.id]);
+    store.oweTurn(threadId, "line", first.id);
+    store.writeTaskPacket(taskPacket(first.id, threadId, { instructionId: "line" }));
+    const write = vi.spyOn(taskState, "stageTaskResumePacket").mockImplementationOnce(() => { throw new Error("disk full"); });
+    try {
+      expect(() => store.passOwedTurn(threadId, "line", next.id)).toThrow("disk full");
+      expect(store.owedTurns()).toEqual([{ threadId, lineId: "line", botId: first.id }]);
+      expect(readTaskResumePacket(threadId)?.botId).toBe(first.id);
+      store.passOwedTurn(threadId, "line", next.id);
+      expect(readTaskResumePacket(threadId)?.botId).toBe(next.id);
+    } finally {
+      write.mockRestore();
+    }
   });
 
   it("gives a new chat the open asks from the bot's other chats", () => {
@@ -1744,6 +1850,131 @@ describe("Store", () => {
     expect(up()).toEqual(order.map((i) => `r${i}`));
   });
 
+  it.each(["bot", "room", "new room", "new task", "switch", "rename", "delete"])("leaves the saved conversation in place after a failed %s change", (change) => {
+    const store = new Store(selection);
+    const bot = store.createBot();
+    const group = store.createGroup("Room", [bot.id]);
+    const first = group.threadId;
+    store.createGroupTask(group.id, "Next");
+    store.flushSaves();
+    const before = structuredClone({ bot, groups: store.groups });
+    const write = vi.spyOn(atomic, "writeFileAtomic").mockImplementation(() => { throw new Error("disk full"); });
+    try {
+      expect(() => {
+        switch (change) {
+          case "bot": return store.patchBot(bot.id, { name: "New", unread: false });
+          case "room": return store.patchGroup(group.id, { name: "New", busyBotId: bot.id, pinnedMessageId: "row" });
+          case "new room": return store.createGroup("Another", [bot.id]);
+          case "new task": return store.createGroupTask(group.id);
+          case "switch": return store.switchGroupTask(group.id, first);
+          case "rename": return store.renameGroupTask(group.id, first, "New");
+          case "delete": return store.deleteGroupTask(group.id, first);
+        }
+      }).toThrow("disk full");
+    } finally {
+      write.mockRestore();
+    }
+    expect({ bot, groups: store.groups }).toEqual(before);
+    expect(store.group(group.id)).toBe(group);
+  });
+
+  it.each(["add", "switch", "rename", "delete", "sync delete", "new bot", "remove bot", "reorder"])("keeps both private chats after a failed %s", (change) => {
+    const store = new Store(selection);
+    const bot = store.createBot();
+    const other = store.createBot();
+    const first = bot.threadId;
+    const row = store.appendMessage(first, { role: "user", kind: "text", text: "Keep" });
+    store.createTask(bot.id);
+    store.flushSaves();
+    const before = structuredClone(store.bots);
+    const write = vi.spyOn(atomic, "writeFileAtomic").mockImplementation(() => { throw new Error("disk full"); });
+    try {
+      expect(() => {
+        switch (change) {
+          case "add": return store.createTask(bot.id);
+          case "switch": return store.switchTask(bot.id, first);
+          case "rename": return store.renameTask(bot.id, first, "New");
+          case "delete": return store.deleteTask(bot.id, first);
+          case "sync delete": return store.removeSyncedTask(bot.id, first);
+          case "new bot": return store.createBot();
+          case "remove bot": return store.deleteBot(bot.id);
+          case "reorder": return store.reorderBots([bot.id, other.id]);
+        }
+      }).toThrow("disk full");
+    } finally {
+      write.mockRestore();
+    }
+    expect(store.bots).toEqual(before);
+    expect(new Store(selection).row(first, row.id)?.text).toBe("Keep");
+  });
+
+  it.each([
+    "main", "pin", "reset", "note", "skip", "deliver", "reaction", "model", "dispatch", "follow", "import",
+    "cursor", "clear", "bound", "prompt", "shorten", "undo shorten", "tell", "forget", "usage", "project", "unpin", "repos",
+  ])("keeps saved bot and task records after a failed %s change", change => {
+    const store = new Store(selection);
+    const bot = store.createBot();
+    const first = bot.threadId;
+    store.appendMessage(first, { role: "user", kind: "text", text: "first" });
+    const task = store.createTask(bot.id)!;
+    if (change === "reset") store.pinTaskCwd(bot.id, task.threadId, "work");
+    if (change === "clear" || change === "prompt") store.setResumeCursor(bot.id, "test", "session");
+    if (change === "unpin") store.rememberProjectCwd(bot.id, "work");
+    if (change === "undo shorten") store.markShortened(bot.id, task.threadId, "test", "session");
+    if (change === "forget") store.markTold(bot.id, task.threadId, "test", "session", ["x"]);
+    store.flushSaves();
+    const before = structuredClone(bot);
+    const write = vi.spyOn(atomic, "writeFileAtomic").mockImplementation(() => { throw new Error("disk full"); });
+    try {
+      expect(() => {
+        switch (change) {
+          case "main": return store.setChiefOfStaff(bot.id);
+          case "pin": return store.pinTaskCwd(bot.id, task.threadId, "work");
+          case "reset": return store.resetTasksForCwdChange(bot.id);
+          case "note": return store.holdPaneNotes(bot.id, task.threadId, ["line"]);
+          case "skip": return store.markPaneNotesSkipped(bot.id, task.threadId, "line");
+          case "deliver": return store.markPaneNotesDelivered(bot.id, task.threadId, "line");
+          case "reaction": return store.markReactionsDelivered(bot.id, task.threadId, ["line"]);
+          case "model": return store.renameModel(["claude"], selection().model, "new");
+          case "dispatch": return store.markTaskDispatched(bot.id, task.threadId, "test", "new");
+          case "cursor": return store.setResumeCursor(bot.id, "test", "new");
+          case "clear": return store.clearResumeCursors(bot.id);
+          case "bound": return store.markProviderSessionBound(bot.id, task.threadId, "row");
+          case "prompt": return store.recordNativePrompt(bot.id, task.threadId, "test", { first: 5, last: 10 });
+          case "shorten": return store.markShortened(bot.id, task.threadId, "test", "session");
+          case "undo shorten": return store.clearShortened(bot.id, task.threadId, "test", "session");
+          case "tell": return store.markTold(bot.id, task.threadId, "test", "session", ["x"]);
+          case "forget": return store.clearTold(bot.id, task.threadId, "test", "session");
+          case "usage": return store.addTaskUsage(bot.id, task.threadId, { input: 3, output: 2, costUsd: null });
+          case "project": return store.rememberProjectCwd(bot.id, "work");
+          case "unpin": return store.forgetProjectCwd(bot.id);
+          case "repos": return store.rememberRepos(bot.id, ["work"]);
+          case "follow": return store.followNewestTask(bot.id);
+          case "import": return store.adoptSyncedTask(bot.id, { ...task, title: "changed" }, [], null);
+        }
+      }).toThrow("disk full");
+    } finally {
+      write.mockRestore();
+    }
+    expect(bot).toEqual(before);
+    expect(store.taskByThread(bot.id, task.threadId)).toBe(task);
+  });
+
+  it("can clear a room's busy flag even when its file cannot be written", () => {
+    const store = new Store(selection);
+    const bot = store.createBot();
+    const group = store.createGroup("Room", [bot.id]);
+    store.patchGroup(group.id, { busyBotId: bot.id });
+    const write = vi.spyOn(atomic, "writeFileAtomic").mockImplementation(() => { throw new Error("disk full"); });
+    try {
+      store.patchGroup(group.id, { busyBotId: null });
+      expect(group.busyBotId).toBeNull();
+      expect(write).not.toHaveBeenCalled();
+    } finally {
+      write.mockRestore();
+    }
+  });
+
   it("keeps the durable path after an append write fails", async () => {
     const { closeMessageDb } = await import("./message-db.ts");
     const store = new Store(selection);
@@ -1758,6 +1989,42 @@ describe("Store", () => {
     expect(reloaded.activePath(bot.threadId).map((row) => row.id)).toEqual([first.id, last.id]);
     expect(store.messagesFor(bot.threadId).map((row) => row.text)).toEqual(["first", "last"]);
     expect(reloaded.messagesFor(bot.threadId).map((row) => row.text)).toEqual(["first", "last"]);
+  });
+
+  it.each(["edit", "switch"])("keeps the saved branch and the next line's parent after a failed %s", async (action) => {
+    const { closeMessageDb, readMessage } = await import("./message-db.ts");
+    const store = new Store(selection);
+    const { threadId } = store.createBot({}, { seedMessages: false });
+    const line = store.appendMessage(threadId, { role: "user", kind: "text", text: "first" });
+    if (action === "switch") store.branchMessage(threadId, line.id, "second");
+    const reply = store.appendMessage(threadId, { role: "bot", kind: "text", text: "reply" });
+    const path = store.activePath(threadId).map((row) => row.id);
+    const rows = store.messagesFor(threadId).map((row) => row.id);
+    store.setSyncWriter(() => { throw new Error("disk full"); });
+    expect(() => action === "edit" ? store.branchMessage(threadId, line.id, "changed") : store.setActiveLeaf(threadId, line.id)).toThrow("disk full");
+    store.setSyncWriter(undefined);
+    expect(store.activePath(threadId).map((row) => row.id)).toEqual(path);
+    expect(store.messagesFor(threadId).map((row) => row.id)).toEqual(rows);
+    const last = store.appendMessage(threadId, { role: "user", kind: "text", text: "next" });
+    expect(readMessage(threadId, last.parentId!)?.id).toBe(reply.id);
+    closeMessageDb();
+    expect(new Store(selection).activePath(threadId).map((row) => row.id)).toEqual([...path, last.id]);
+  });
+
+  it("keeps the saved picture when dropping its pixels fails", () => {
+    const store = new Store(selection);
+    const { threadId } = store.createBot({}, { seedMessages: false });
+    const picture = () => store.appendMessage(threadId, { role: "bot", kind: "screen", png: "frame" });
+    const first = picture();
+    store.messagesFor(threadId);
+    for (let i = 0; i < 3; i++) picture();
+    store.setSyncWriter((_thread, changes, write) => {
+      if (changes.length === 1) throw new Error("disk full");
+      write();
+    });
+    expect(picture).toThrow("disk full");
+    expect(store.row(threadId, first.id)?.png).toBe("frame");
+    expect(store.messagesFor(threadId)).toEqual(new Store(selection).messagesFor(threadId));
   });
 
   it("branchMessage forks at the edited message and hides the old tail", () => {

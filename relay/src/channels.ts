@@ -18,6 +18,7 @@ import {
   SNAG_MAX_BYTES,
   teamSnagSchema,
   type AuthMessage,
+  type GuestLinkName,
   type NoticeCode,
   type ReadyMessage,
   type RelayMessage,
@@ -28,7 +29,7 @@ import type { RelayLimits } from "./limits.ts";
 import type { Logger } from "./log.ts";
 import { peerPrefix } from "./net-util.ts";
 import type { RevocationList } from "./revocation.ts";
-import type { RoomCodeStore } from "./room-codes.ts";
+import type { GuestLinkStore, RoomCodeStore } from "./room-codes.ts";
 import type { SnagStore } from "./snags.ts";
 
 const POOL = Object.freeze({ min: 3, max: 8 });
@@ -46,6 +47,8 @@ export interface ChannelContext {
   snags?: SnagStore;
   reportOwner?: string;
   roomCodes?: RoomCodeStore;
+  /** Set only when the site has the page for guest links. */
+  guestLinks?: GuestLinkStore;
 }
 
 type AccountSet = { subHash: string; name: string; person: string; refreshed?: string };
@@ -202,6 +205,10 @@ export function handleControl(ctx: ChannelContext, socket: TLSSocket): void {
       if (hub.recordsTeam(result.label)) ready.active = true;
       if (ctx.reportOwner) ready.reportOwner = ctx.reportOwner;
       if (ctx.roomCodes) ready.roomCodes = true;
+      if (ctx.guestLinks) {
+        ready.links = true;
+        if (!msg.links) ctx.guestLinks.set(result.label, []);
+      }
       ready.pokes = true;
       send(socket, ready);
       const waiting = hub.waitingCount(result.label);
@@ -220,6 +227,7 @@ export function handleControl(ctx: ChannelContext, socket: TLSSocket): void {
     else if (msg.type === "snag") onSnag(session.label, msg);
     else if (msg.type === "active") hub.active(session);
     else if (msg.type === "roomcode") onRoomCode(session.label, msg.id, msg.long === true);
+    else if (msg.type === "links") onLinks(session.label, msg.id, msg.links);
     else if (msg.type === "poke") hub.poke(session);
     else if (msg.type !== "pong") return false;
     hub.seen(session);
@@ -244,6 +252,12 @@ export function handleControl(ctx: ChannelContext, socket: TLSSocket): void {
     const minted = ctx.roomCodes?.mint(label, long);
     send(socket, minted ? { type: "roomcoded", id, ...minted } : { type: "roomcoded", id });
     log.log("room-code", { label, reason: minted ? "minted" : "refused" });
+  };
+
+  const onLinks = (label: string, id: string, links: GuestLinkName[]) => {
+    const taken = ctx.guestLinks?.set(label, links) ?? [];
+    send(socket, { type: "linked", id, links: taken });
+    log.log("guest-links", { label, count: taken.length });
   };
 
   socket.on("data", (chunk: Buffer) => {

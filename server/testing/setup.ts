@@ -45,6 +45,7 @@ afterEach(() => {
   closeJoinedDb();
   // the next test's page would save a change this one left without an answer
   Reflect.get(globalThis, "window")?.localStorage?.removeItem?.("omb-waiting-changes");
+  Reflect.get(globalThis, "window")?.sessionStorage?.removeItem?.("omb-window-chat");
 });
 
 afterAll(() => {

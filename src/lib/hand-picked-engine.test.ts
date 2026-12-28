@@ -134,7 +134,7 @@ it("knows every place that looks through all AIs", () => {
     "src/lib/ai-updates.ts": 1,
     "src/lib/custom-models.ts": 1,
     "src/lib/engine-rail.ts": 1,
-    "src/lib/usage-auto-refresh.ts": 1,
+    "src/lib/usage-auto-refresh.ts": 2,
     "src/lib/use-claude-install.ts": 1,
     "src/lib/use-engine-install.ts": 2,
   });

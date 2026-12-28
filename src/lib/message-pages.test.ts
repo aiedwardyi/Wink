@@ -64,6 +64,57 @@ describe("useJumpWindow forward paging", () => {
     } finally { await act(async () => root.unmount()); }
   });
 
+  it("does not ask for a page before the first message while reconnecting", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    let jump!: ReturnType<typeof useJumpWindow>;
+    function Probe({ snapshot }: { snapshot: number }) {
+      const loaded = snapshot ? rows(400, 600) : rows(0, 30);
+      jump = useJumpWindow(vi.fn(), "a", "thread-a", loaded, null, undefined, snapshot, null);
+      if (snapshot && !jump.messages) jump.hold("m0", false);
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () => root.render(createElement(Probe, { snapshot: 0 })));
+      await act(async () => root.render(createElement(Probe, { snapshot: 1 })));
+      expect(jump.messages).toEqual(rows(0, 30));
+      expect(jump.hasMore).toBe(false);
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it.each(["chat", "room"])("refreshes the jump page without dropping either neighbouring page in a %s", async (view) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    let release!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(Response.json({ messages: rows(10, 30), hasMore: true }))
+      .mockResolvedValueOnce(Response.json({ messages: rows(20, 40), hasMore: true }))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { release = resolve; }))
+      .mockResolvedValueOnce(Response.json({ messages: rows(0, 10), hasMore: false })));
+    let jump!: ReturnType<typeof useJumpWindow>;
+    function Probe({ snapshot }: { snapshot: number }) {
+      jump = useJumpWindow(vi.fn(), "a", "thread-a", rows(300, 500), view === "chat" ? "m499" : null, undefined, snapshot, focus);
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () => root.render(createElement(Probe, { snapshot: 0 })));
+      await act(async () => jump.open(focus.messageId, focus.nonce));
+      await act(async () => jump.newer(vi.fn()));
+      await act(async () => root.render(createElement(Probe, { snapshot: 1 })));
+      await act(async () => jump.older());
+      const fresh = rows(10, 30);
+      fresh[10]!.text = "edited";
+      if (view === "room") {
+        fresh.unshift({ ...row(10), id: "inserted-before" });
+        fresh.push({ ...row(29), id: "inserted-after" });
+      }
+      await act(async () => release(Response.json({ messages: fresh, hasMore: true })));
+      expect(jump.messages).toEqual([...rows(0, 10), ...fresh, ...rows(30, 40)]);
+      expect(jump.hasMore).toBe(false);
+    } finally { await act(async () => root.unmount()); }
+  });
+
   it("joins the live head once after a single forward request with a deduped prefix", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     let release!: (response: Response) => void;

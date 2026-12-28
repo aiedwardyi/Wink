@@ -4,7 +4,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 
-import { botChain, CHAIN_LINES, handoffTargets, republishWhenLapsed, type ChainLapses } from "../../shared/bot-chain.ts";
+import { botChain, CHAIN_LINES, handoffTargets, republishWhenLapsed, tagsAgain, tookHandoff, type ChainLapses } from "../../shared/bot-chain.ts";
 import type { AskEnd, AskWhy } from "../../shared/ask-end.ts";
 import { pickedList } from "../../shared/chat-options.ts";
 import { isAskUserCard, plainAnswer, scanQuestion } from "../../shared/open-question.ts";
@@ -13,14 +13,14 @@ import { isVisitor } from "../../shared/visitors.ts";
 import { settledAsk } from "../ask-user.ts";
 import { pickedLocalFile, sharableLocalFile } from "../attachments.ts";
 import { groupResponders } from "../group-responders.ts";
-import type { BotRecord, Message, Store } from "../store.ts";
-import { alertWhenUnread, roomLineText, type RoomAlert } from "./alerts.ts";
-import { broadcastDoorEntry, broadcastDoorStop, teamBotsWorking } from "./door-streams.ts";
-import { appendRoomEntry, checkRoomText, committedRoomText, ownerRequest, recentRoomEntries, recentTeamEntries, roomById, roomEntry, RoomError, roomHostSeats, roomPeople, roomStops, stopRoom, type RoomAuthor, type RoomEntry, type RoomPerson } from "./db.ts";
+import type { BotRecord, GroupRecord, Message, Store } from "../store.ts";
+import { alertAuthor, alertWhenUnread, roomLineText, type RoomAlert } from "./alerts.ts";
+import { broadcastDoorEntry, broadcastDoorStop, endTeamTurns, teamBotTurns, teamBotsWorking } from "./door-streams.ts";
+import { appendRoomEntry, checkRoomText, committedRoomText, ownerRequest, recentRoomEntries, recentTeamEntries, roomBotEntries, roomById, roomEntry, RoomError, roomHostSeats, roomPeople, roomsDatabase, roomStops, stopRoom, type RoomAuthor, type RoomEntry, type RoomPerson } from "./db.ts";
 import { copyRoomFile, discardUnpostedRoomFile, ownRoomFiles, roomFile } from "./files.ts";
-import { writeRoomEntry, type LocalRow } from "./mirror.ts";
+import { mirrorRoomEntry, writeRoomEntry, type LocalRow } from "./mirror.ts";
 import { peopleOnlyRoom } from "./people-only.ts";
-import { askById, createAsk, roomAskDeps, roomAsks, runAsk, type HostedGroup } from "./asks.ts";
+import { askById, askedOn, beginEnd, createAsk, keepClaim, roomAskDeps, roomAsks, runAsk, type HostedGroup } from "./asks.ts";
 import { teamBots, type TeamBot } from "./team-bots.ts";
 import { chainHalted } from "./turn-root.ts";
 
@@ -30,7 +30,7 @@ export type RoomSender = { kind: "host" } | { kind: "person"; id: string };
 const BOOT = Date.now();
 const lapses: ChainLapses = new Map();
 /** Tags in lines teammates' bots posted while they work: each waits for its writer's answer, which gets first claim. */
-const early = new Set<{ roomId: string; entry: RoomEntry; from: string; to: string; run: () => void }>();
+const early = new Map<string, { roomId: string; entry: RoomEntry }>();
 const alerts = new Map<string, RoomAlert>();
 
 const groupBots = (group: HostedGroup) => group.memberIds.flatMap((id) => {
@@ -38,7 +38,7 @@ const groupBots = (group: HostedGroup) => group.memberIds.flatMap((id) => {
   return bot && !bot.hidden ? [bot] : [];
 });
 
-export function hostedSend(group: HostedGroup, sender: RoomSender, text: string, replyToId?: string, sendId?: string, fileIds: readonly string[] = [], local?: LocalRow, typed?: string, picked: readonly string[] = [], questionId?: string) {
+export function hostedSend(group: HostedGroup, sender: RoomSender, text: string, replyToId?: string, sendId?: string, fileIds: readonly string[] = [], local?: LocalRow, typed?: string, picked: readonly string[] = [], questionId?: string, delivery?: { id: string; claimed: string[]; recover?: RoomEntry | null }, mentionAt?: number[]) {
   const { store, hostName } = roomAskDeps();
   const roomId = group.hosted.roomId;
   const people = roomPeople(roomId, true);
@@ -48,7 +48,7 @@ export function hostedSend(group: HostedGroup, sender: RoomSender, text: string,
   const quoted = replyToId === undefined ? null : roomEntry(roomId, replyToId);
   if (replyToId !== undefined && !quoted) throw new RoomError(404, "no such message in this room");
   const files = fileIds.length ? ownRoomFiles(roomId, person?.id ?? "host", fileIds) : [];
-  const members = group.memberIds.flatMap((id) => roomAskDeps().store.bot(id) ?? []);
+  const members = peopleOnlyRoom(roomId) ? [] : group.memberIds.flatMap((id) => store.bot(id) ?? []);
   // the owner's words for one question, named by the PC they typed them on
   const rows = person?.host && questionId !== undefined ? store.messagesFor(group.threadId) : undefined;
   const asked = rows?.find((row) => row.id === questionId && isAskUserCard(row));
@@ -65,37 +65,100 @@ export function hostedSend(group: HostedGroup, sender: RoomSender, text: string,
   // the owner's typed line answers the open question, as it does on the host
   const asker = person?.host ? scanQuestion(store.messagesFor(group.threadId))?.from?.botId : undefined;
   const openAsker = members.some((bot) => bot.id === asker && !bot.hidden) ? asker : undefined;
-  // the host's rule for the host's own line: a teammate's line wakes the same bots
-  const bots = !person || peopleOnlyRoom(roomId) ? []
-    : answerer ? [answerer]
-    : offerer ? members.filter((bot) => !offerer.owner && bot.id === offerer.id && !bot.hidden)
-    : groupResponders(group, committedRoomText("person", text), members, openAsker ? { kind: "member", botId: openAsker } : group.defaultResponder, quote ? { author: quote.author } : undefined, picked, hostName());
+  let saved = delivery?.recover?.responderIds ?? local?.responderIds;
+  if (person && saved && !delivery?.recover) {
+    const active = new Set([...members.filter((bot) => !bot.hidden), ...teamBots(roomId)].map((bot) => bot.id));
+    saved = [...new Set(saved)].filter((id) => active.has(id));
+  }
+  const responderIds = saved ?? [];
+  if (!saved) {
+    if (answerer || offerer) responderIds.push((answerer ?? offerer)!.id);
+    else groupResponders(group, person ? committedRoomText("person", text) : typed ?? text, members,
+      openAsker ? { kind: "member", botId: openAsker } : group.defaultResponder, quote ?? undefined, local?.mentionIds ?? picked, hostName(), responderIds, mentionAt);
+  }
+  const bots = person ? responderIds.filter((id) => members.some((bot) => bot.id === id && !bot.hidden)) : [];
+  if (person && picked.length && !asked && !offerer) local = { ...local, mentionIds: [...picked] };
   const ended = author.kind === "host" && liveBotChain(group) > 0;
   if (person && !bots.length && isVisitor(quoted?.author)) local = { ...local, toVisitor: true };
-  const { entry, message } = writeRoomEntry(store, group, { author, text, ...(person?.host ? { seat: person.id } : {}), ...(quote ? { replyToId: quote.id } : {}), ...(files.length ? { files } : {}), ...(typed === undefined ? {} : { typed }) }, sendId, asked ? { ...local, answersCard: asked.id } : local);
+  const prior = delivery?.recover && store.findLast(group.threadId, (row) => row.roomEntryId === delivery.id);
+  const botIds = bots.filter((id) => !delivery || !delivery.claimed.includes(id) && (!prior || !askedOn(roomId, id, delivery.id)));
+  const { entry, message } = delivery?.recover
+    ? { entry: delivery.recover, message: prior ?? mirrorRoomEntry(store, roomId, group.threadId, delivery.recover, sendId) }
+    : writeRoomEntry(store, group, { id: delivery?.id, author, text, responderIds, ...(person?.host ? { seat: person.id } : {}), ...(quote ? { replyToId: quote.id } : {}), ...(files.length ? { files } : {}), ...(typed === undefined ? {} : { typed }) }, sendId, asked ? { ...local, answersCard: asked.id } : local, person ? botIds : undefined);
   // the host's line ends a handoff; republish the group so its strip clears
   if (ended) store.patchGroup(group.id, {});
-  if (person && !person.host) markPersonLine(group, entry, person.name);
+  if (person && !person.host) markPersonLine(group, entry);
   if (!person) return { entry, message, ask: null, asks: [] };
-  const asks = bots.map((bot) => createAsk({
+  const asks = askForPost(group, person.id, entry, quote, botIds);
+  roomsDatabase().prepare("DELETE FROM unfinished_posts WHERE entry_id = ?").run(entry.id);
+  const live = asks.flatMap((ask) => askById(ask.id) ?? []);
+  return { entry, message, ask: live[0] ?? null, asks: live };
+}
+
+function askForPost(group: HostedGroup, personId: string, entry: RoomEntry, quote: RoomEntry | null, botIds: string[], dispatch = true) {
+  const { roomId } = group.hosted;
+  const asks = botIds.map((botId) => createAsk({
     roomId,
     threadId: group.threadId,
-    botId: bot.id,
-    asker: { kind: "person", id: person.id },
+    botId,
+    asker: { kind: "person", id: personId },
     entryId: entry.id,
     ...(quote ? { quoteId: quote.id } : {}),
     grant: "work",
     clean: cleanQuote(quote),
   }));
-  for (const ask of asks) runAsk(ask);
-  const live = asks.flatMap((ask) => askById(ask.id) ?? []);
-  return { entry, message, ask: live[0] ?? null, asks: live };
+  if (dispatch) for (const ask of asks) runAsk(ask);
+  return asks;
 }
 
-export function markPersonLine(group: HostedGroup, entry: RoomEntry, name: string, ping = true): void {
+// The boot sweep dispatches every queued ask, including ones already saved before the cut.
+export function restorePostAsks(group: GroupRecord, entry: RoomEntry, bots: string[]) {
+  if (!group.hosted) return [];
+  const { roomId } = group.hosted;
+  const personId = entry.seat ?? entry.author.owner ?? entry.author.id;
+  const present = roomPeople(roomId, true).some((p) => p.id === personId);
+  const waiting = entry.author.kind === "bot" && entry.author.owner && !entry.replyToId;
+  if ((!present && !waiting) || peopleOnlyRoom(roomId) || chainStopped(roomId, entry)) return [];
+  let missing = bots.filter((id) => (waiting || group.memberIds.includes(id)) && !askedOn(roomId, id, entry.id));
+  const quote = entry.replyToId ? roomEntry(roomId, entry.replyToId) : null;
+  if (entry.author.kind === "bot" && quote) {
+    const lines = roomBotEntries(roomId, entry.author.id, quote.seq);
+    const roster = [...groupBots({ ...group, hosted: group.hosted }), ...teamBots(roomId)];
+    const people = [roomAskDeps().hostName(), ...roomPeople(roomId).map(p => p.name)];
+    missing = missing.filter(id => !tookHandoff(entry, lines, id, roster, people, line => askedOn(roomId, id, line.id)));
+  }
+  const asks = askForPost({ ...group, hosted: group.hosted }, personId, entry, quote, missing, false);
+  return asks.filter((ask) => {
+    if (present && group.memberIds.includes(ask.botId)) return true;
+    beginEnd(ask.id, "cancelled");
+    return false;
+  });
+}
+
+export function unfinishedPost(group: HostedGroup, person: RoomPerson, sendId: string) {
+  const { roomId } = group.hosted;
+  const db = roomsDatabase();
+  const row = db.prepare("SELECT entry_id, body FROM unfinished_posts WHERE room_id = ? AND person_id = ? AND send_id = ?").get(roomId, person.id, sendId);
+  const entry = row && roomEntry(roomId, String(row.entry_id));
+  if (!row || !entry) return;
+  return { entry, finish(mirrored: boolean) {
+    const { bots, local } = JSON.parse(String(row.body)) as { bots: string[]; local?: LocalRow };
+    if (!mirrored) {
+      mirrorRoomEntry(roomAskDeps().store, roomId, group.threadId, entry, sendId, local);
+      if (!person.host) markPersonLine(group, entry);
+    }
+    const quote = entry.replyToId ? roomEntry(roomId, entry.replyToId) : null;
+    if (!peopleOnlyRoom(roomId) && !chainStopped(roomId, entry)) {
+      askForPost(group, person.id, entry, quote, bots.filter((id) => group.memberIds.includes(id) && !askedOn(roomId, id, entry.id)));
+    }
+    db.prepare("DELETE FROM unfinished_posts WHERE entry_id = ?").run(entry.id);
+  } };
+}
+
+export function markPersonLine(group: HostedGroup, entry: RoomEntry, ping = true): void {
   const { store, alert } = roomAskDeps();
   store.patchGroup(group.id, { unread: true });
-  const line = { chat: group.id, threadId: group.threadId, room: group.name, name, text: roomLineText(entry.text, entry.files) };
+  const line = { chat: group.id, threadId: group.threadId, room: group.name, ...alertAuthor(entry.author), text: roomLineText(entry.text, entry.files) };
   if (ping) alertWhenUnread(line, () => store.group(group.id)?.unread === true, alert, undefined, alerts);
 }
 
@@ -106,21 +169,34 @@ function hostMentioned(group: HostedGroup, entry: RoomEntry): boolean {
 }
 
 export function alertHostMention(group: HostedGroup, entry: RoomEntry): void {
-  if (hostMentioned(group, entry)) markPersonLine(group, entry, entry.author.name);
+  if (hostMentioned(group, entry)) markPersonLine(group, entry);
+}
+
+function waitingBots(entryId: string): string[] {
+  const row = roomsDatabase().prepare("SELECT body FROM unfinished_posts WHERE entry_id = ?").get(entryId);
+  return row ? JSON.parse(String(row.body)).bots : [];
+}
+
+function finishPost(entryId: string): void {
+  roomsDatabase().prepare("DELETE FROM unfinished_posts WHERE entry_id = ?").run(entryId);
+  early.delete(entryId);
 }
 
 /** Room Stop ends a bot chain here and on every joined PC. */
 export function stopBotChain(roomId: string, by?: string): void {
   const seq = recentRoomEntries(roomId, 1)[0]?.seq ?? 0;
-  for (const tag of early) {
-    if (tag.roomId === roomId && chainHalted(tag.entry, { seq, by }, id => roomEntry(roomId, id))) early.delete(tag);
-  }
   try {
     stopRoom(roomId, seq, by);
-  } catch (error) {
-    console.warn("[rooms] the Stop could not be saved", error);
+    for (const tag of early.values()) {
+      if (tag.roomId === roomId && chainHalted(tag.entry, { seq, by }, id => roomEntry(roomId, id))) finishPost(tag.entry.id);
+    }
+  } finally {
+    broadcastDoorStop(roomId, seq, by);
+    endTeamTurns(roomId, (_, askId) => {
+      const ask = askId && roomEntry(roomId, askId);
+      return Boolean(ask && chainHalted(ask, { seq, by }, id => roomEntry(roomId, id)));
+    });
   }
-  broadcastDoorStop(roomId, seq, by);
 }
 
 export const chainStopped = (roomId: string, line: RoomEntry) => roomStops(roomId).some(stop => chainHalted(line, stop, (id) => roomEntry(roomId, id)));
@@ -153,11 +229,21 @@ export function liveBotChain(group: HostedGroup): number {
 
 /** Runs the early tags of bots that work no more, or of the one that answered now. */
 export function runEarlyTags(roomId: string, answered?: string): void {
+  if (!early.size) return;
   const working = teamBotsWorking(roomId);
-  for (const tag of early) {
-    if (tag.roomId !== roomId || (tag.from !== answered && working.some((bot) => bot.id === tag.from))) continue;
-    early.delete(tag);
-    if (!peopleOnlyRoom(roomId)) tag.run();
+  const turns = teamBotTurns(roomId);
+  for (const tag of early.values()) {
+    const { entry } = tag;
+    const from = entry.author.id;
+    if (tag.roomId !== roomId || (from !== answered && (turns.has(from) || working.some((bot) => bot.id === from)))) continue;
+    const group = roomAskDeps().store.groups.find(candidate => candidate.hosted?.roomId === roomId);
+    const bots = waitingBots(entry.id);
+    const asks = group && bots.length ? restorePostAsks(group, entry, bots) : [];
+    finishPost(entry.id);
+    for (const ask of asks) {
+      if (from !== answered && entry.turnRootId) keepClaim(ask.id);
+      runAsk(ask);
+    }
   }
 }
 
@@ -174,16 +260,33 @@ export function teamBotSend(group: HostedGroup, owner: RoomPerson, bot: TeamBot 
   // A mid-turn post names its origin for Stop without granting that line's access.
   const own = asOwner && !quote ? ownerRequest(roomId, author.owner) : undefined;
   const requestIds = end ? [] : own ?? (starterLimited === undefined && !turnRootId ? undefined : starterLimited || !quote ? [] : [quote.id]);
-  const { entry } = writeRoomEntry(roomAskDeps().store, group, { author, text, typed, turnRootId, requestIds, unshared: unshared || quote?.unshared, ...(quote ? { replyToId: quote.id } : {}), ...(files.length ? { files } : {}), ...end }, sendId);
-  const people = roomPeople(roomId);
+  const draft = { author, text, typed, turnRootId, requestIds, unshared: unshared || quote?.unshared, ...(quote ? { replyToId: quote.id } : {}), ...(files.length ? { files } : {}), ...end };
+  const people = [roomAskDeps().hostName(), ...roomPeople(roomId).map((person) => person.name)];
   const bots = groupBots(group);
-  const tagged = handoffTargets(entry, [...bots, ...teamBots(roomId)], [roomAskDeps().hostName(), ...people.map((person) => person.name)]);
+  const roster = [...bots, ...teamBots(roomId)];
+  const tagged = handoffTargets({ ...draft, text: committedRoomText("bot", text) }, roster, people);
+  const hosted = tagged.filter((hit) => bots.some((bot) => bot.id === hit.id));
+  // Move repeated tags in the same transaction as the new line, before either reaches the chat.
+  const { entry } = writeRoomEntry(roomAskDeps().store, group, draft, sendId, undefined, hosted.map(hit => hit.id), (next) => {
+    if (!hosted.length) return;
+    for (const tag of early.values()) {
+      if (tag.roomId !== roomId || tag.entry.author.id !== bot.id) continue;
+      const waiting = waitingBots(tag.entry.id);
+      const keep = waiting.filter(id => !tagsAgain(tag.entry, [next], id, roster, people, key => roomEntry(roomId, key), true));
+      if (keep.length === waiting.length) continue;
+      if (keep.length) roomsDatabase().prepare("UPDATE unfinished_posts SET body = json_set(body, '$.bots', json(?)) WHERE entry_id = ?").run(JSON.stringify(keep), tag.entry.id);
+      else roomsDatabase().prepare("DELETE FROM unfinished_posts WHERE entry_id = ?").run(tag.entry.id);
+    }
+  });
+  const finish = () => {
+    if (hosted.length) finishPost(entry.id);
+    return entry;
+  };
   // a handoff pings no one; the line that closes it does
-  markPersonLine(group, entry, bot.name, !tagged.length || hostMentioned(group, entry));
-  for (const tag of early) if (tag.roomId === roomId && tag.from === bot.id && tagged.some((hit) => hit.id === tag.to)) early.delete(tag);
+  markPersonLine(group, entry, !tagged.length || hostMentioned(group, entry));
   // a picture quotes too, but comes in the middle of the turn
   if (quote && !files.length && typed !== "") runEarlyTags(roomId, bot.id);
-  if (!tagged.length || chainStopped(roomId, entry) || peopleOnlyRoom(roomId)) return entry;
+  if (!tagged.length || chainStopped(roomId, entry) || peopleOnlyRoom(roomId)) return finish();
   const ask = (botId: string) => createAsk({
     roomId,
     threadId: group.threadId,
@@ -194,13 +297,14 @@ export function teamBotSend(group: HostedGroup, owner: RoomPerson, bot: TeamBot 
     grant: "work",
     clean: cleanQuote(quote),
   });
-  const hosted = tagged.filter((hit) => bots.some((bot) => bot.id === hit.id));
-  if (working) {
-    for (const { id } of hosted) early.add({ roomId, entry, from: bot.id, to: id, run: () => runAsk(ask(id)) });
+  if (working || (!quote && teamBotTurns(roomId).has(bot.id))) {
+    if (hosted.length) early.set(entry.id, { roomId, entry });
     return entry;
   }
-  for (const made of hosted.map((hit) => ask(hit.id))) runAsk(made);
-  return entry;
+  const lines = quote && hosted.length ? roomBotEntries(roomId, bot.id, quote.seq) : [];
+  const fresh = hosted.filter((hit) => !quote || !tookHandoff(entry, lines, hit.id, roster, people, (line) => askedOn(roomId, hit.id, line.id)));
+  for (const made of fresh.filter(hit => !askedOn(roomId, hit.id, entry.id)).map(hit => ask(hit.id))) runAsk(made);
+  return finish();
 }
 
 /** The host's local file tags as words teammates can read. */
@@ -323,13 +427,13 @@ export function captureHostBotPicture(store: Pick<Store, "groupByThread" | "mess
 }
 
 /** The host's line from the group box. In a bot group the thread row keeps the full text for the bots; the room gets a tag-free copy, with `files` from hostRoomFiles in place of the tags. */
-export function hostSend(group: HostedGroup, text: string, replyTo?: Pick<Message, "id" | "roomEntryId">, sendId?: string, files?: HostFiles, marks: Omit<LocalRow, "text" | "replyToId"> = {}) {
+export function hostSend(group: HostedGroup, text: string, replyTo?: Pick<Message, "id" | "roomEntryId">, sendId?: string, files?: HostFiles, marks: Omit<LocalRow, "text" | "replyToId"> = {}, mentionAt?: number[]) {
   const full = !peopleOnlyRoom(group.hosted.roomId);
   const said = marks.answersCard ? plainAnswer(text, roomAskDeps().store.row(group.threadId, marks.answersCard)) : text;
   const room = full ? (said === text ? files?.text : undefined) ?? hostRoomText(said) : unwrapPastes(text);
   // A choice goes to the host's asker. Other PCs route on typed words, excluding the choice and file labels.
   const typed = marks.answersCard ? "" : room === text ? undefined : typedText(text);
-  return hostedSend(group, { kind: "host" }, room, replyTo?.roomEntryId, sendId, files?.ids, { ...marks, ...(full || room !== text ? { text } : {}), ...(replyTo ? { replyToId: replyTo.id } : {}) }, typed);
+  return hostedSend(group, { kind: "host" }, room, replyTo?.roomEntryId, sendId, files?.ids, { ...marks, ...(full || room !== text ? { text } : {}), ...(replyTo ? { replyToId: replyTo.id } : {}) }, typed, [], undefined, undefined, mentionAt);
 }
 
 /** Every member's line counts like the host's, a guest's never; a bot's quote is clean when its answer was. */

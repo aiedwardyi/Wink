@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 import { EVENTS_DIR, NATIVE_DIR } from "../config.ts";
 import { appendRotatingLog, holdLog, releaseLog } from "../rotating-log.ts";
-import { endsContentStream, flushEndedMaskers, redactSecrets, StreamSecretMasker } from "../redact.ts";
+import { endsContentStream, flushEndedMaskers, redactLog, StreamSecretMasker } from "../redact.ts";
 import { newId, type ProviderInstance, type RuntimeEvent, type RuntimeEventListener } from "../contracts.ts";
 
 // Reasoning and assistant text interleave on one thread, so a shared masker
@@ -25,17 +25,17 @@ function persistCopies(event: RuntimeEvent): RuntimeEvent[] {
     }
     let masker = byKind.get(event.streamKind);
     if (!masker) {
-      masker = new StreamSecretMasker();
+      masker = new StreamSecretMasker("log");
       byKind.set(event.streamKind, masker);
     }
-    return [redactSecrets({ ...event, delta: masker.push(event.delta) }) as RuntimeEvent];
+    return [redactLog({ ...event, delta: masker.push(event.delta) }) as RuntimeEvent];
   }
   const byKind = persistDeltaMaskers.get(event.threadId);
-  if (!byKind) return [redactSecrets(event) as RuntimeEvent];
+  if (!byKind) return [redactLog(event) as RuntimeEvent];
   const tails = flushEndedMaskers(byKind, event.type, event.type === "item.completed" ? event.itemType : undefined);
   if (byKind.size === 0) persistDeltaMaskers.delete(event.threadId);
-  if (tails.length === 0) return [redactSecrets(event) as RuntimeEvent];
-  const flushed = tails.map(({ streamKind, tail }) => redactSecrets({
+  if (tails.length === 0) return [redactLog(event) as RuntimeEvent];
+  const flushed = tails.map(({ streamKind, tail }) => redactLog({
     eventId: `${event.eventId}-delta-flush-${streamKind}`,
     provider: event.provider,
     providerInstanceId: event.providerInstanceId,
@@ -46,7 +46,7 @@ function persistCopies(event: RuntimeEvent): RuntimeEvent[] {
     streamKind,
     delta: tail,
   }) as RuntimeEvent);
-  return [...flushed, redactSecrets(event) as RuntimeEvent];
+  return [...flushed, redactLog(event) as RuntimeEvent];
 }
 
 export const INCOMPLETE_LOG_MESSAGE =

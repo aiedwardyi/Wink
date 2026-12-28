@@ -91,7 +91,7 @@ describe("board handoff eval", () => {
   it("Bot B finishes on Bot A's fix without calling", async () => {
     // Bot A is blocked on X and calls; an older build on another PC left the stuck post
     await blockers(BOTS.astra!, [X("14:05")]);
-    expect(sent.map((payload) => payload.title)).toEqual(["📞 Astra is calling"]);
+    expect(sent.map((payload) => payload.title)).toEqual(["Astra is calling"]);
     const stuck = olderCall(board, "astra", "ta", X("14:05"));
 
     // the user answers in chat; Bot A clears the blocker and the note it writes then is the fix
@@ -121,7 +121,7 @@ describe("board handoff eval", () => {
     await blockers(BOTS.carbon!, [X("09:30")]);
     expect(sent.length).toBe(callsBefore);
     await blockers(BOTS.carbon!, [X("09:30")]);
-    expect(sent.slice(callsBefore).map((payload) => payload.title)).toEqual(["📞 Carbon is calling"]);
+    expect(sent.slice(callsBefore).map((payload) => payload.title)).toEqual(["Carbon is calling"]);
     boardCalls.turnEnded("tc");
     expect(board.list().find((post) => post.kind === "stuck")!.helped_bot_ids).toEqual([]);
   });
@@ -137,7 +137,7 @@ describe("board handoff eval", () => {
     // the old fix is offered once, fails, and the same blocker written again calls
     expect(await blockers(BOTS.astra!, [X("14:05")])).toContain(ANSWER);
     await blockers(BOTS.astra!, [X("14:05")]);
-    expect(sent.slice(callsBefore).map((payload) => payload.title)).toEqual(["📞 Astra is calling"]);
+    expect(sent.slice(callsBefore).map((payload) => payload.title)).toEqual(["Astra is calling"]);
     expect(board.list().filter((post) => post.kind === "stuck")).toEqual([board.get(first.id)]);
     expect(board.get(first.id)).toMatchObject({ status: "solved", fix: ANSWER });
   });
@@ -149,7 +149,7 @@ describe("board handoff eval", () => {
       board.solve(stuck.id, `fix ${n}`);
     }
     const notice = await blockers(BOTS.carbon!, [X("14:05"), Y]);
-    expect(sent.map((payload) => payload.title)).toEqual(["📞 Carbon is calling"]);
+    expect(sent.map((payload) => payload.title)).toEqual(["Carbon is calling"]);
     expect(packets.get("tc")!.blockers).toEqual([Y]);
     expect(notice).toContain("fix 0");
     expect(notice).toContain("fix 1");
@@ -183,7 +183,7 @@ describe("board handoff eval", () => {
     });
     await blockers(BOTS.astra!, [], ANSWER);
     await vi.advanceTimersByTimeAsync(10 * 60_000);
-    expect(sent.map((payload) => payload.title)).toEqual(["📞 Astra is calling"]);
+    expect(sent.map((payload) => payload.title)).toEqual(["Astra is calling"]);
   });
 
   it("a call posted under the old full-note ref is still solved", async () => {
@@ -206,7 +206,7 @@ describe("board handoff eval", () => {
     const open = board.post({ author_bot_id: "astra", kind: "stuck", title: X("08:00").note, body: X("08:00").note, project_id: "wink", source_ref: "seed:open" });
     board.post({ author_bot_id: BOARD_USER, kind: "tip", parent_id: open.id, title: open.title, body: "Thanks!", project_id: "wink", source_ref: "reply:r1" });
     expect(await blockers(BOTS.carbon!, [X("09:30")])).toBe("");
-    expect(sent.map((payload) => payload.title)).toEqual(["📞 Carbon is calling"]);
+    expect(sent.map((payload) => payload.title)).toEqual(["Carbon is calling"]);
   });
 
   it("a login blocker always rings, even with a matching fix", async () => {
@@ -214,7 +214,7 @@ describe("board handoff eval", () => {
     const stuck = board.post({ author_bot_id: "astra", kind: "stuck", title: LOGIN.note, body: LOGIN.note, project_id: "wink", source_ref: "seed:login" });
     board.solve(stuck.id, "Ran claude login on the work PC.");
     expect(await blockers(BOTS.carbon!, [LOGIN])).toBe("");
-    expect(sent.map((payload) => payload.title)).toEqual(["📞 Carbon is calling"]);
+    expect(sent.map((payload) => payload.title)).toEqual(["Carbon is calling"]);
   });
 
   it("a login or engine call rings once and leaves the Forum alone", async () => {
@@ -222,7 +222,7 @@ describe("board handoff eval", () => {
     await blockers(BOTS.carbon!, [X("09:30")]);
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     const calls = new Map(sent.filter((payload) => payload.call).map((payload) => [payload.call, payload.title]));
-    expect([...calls.values()]).toEqual(["📞 Astra is calling", "📞 Carbon is calling"]);
+    expect([...calls.values()]).toEqual(["Astra is calling", "Carbon is calling"]);
     expect(board.list()).toEqual([]);
   });
 
@@ -236,7 +236,7 @@ describe("board handoff eval", () => {
   it("an open post with no answer yet holds nothing back", async () => {
     await blockers(BOTS.astra!, [X("14:05")]);
     await blockers(BOTS.carbon!, [X("09:30")]);
-    expect(sent.map((payload) => payload.title)).toEqual(["📞 Astra is calling", "📞 Carbon is calling"]);
+    expect(sent.map((payload) => payload.title)).toEqual(["Astra is calling", "Carbon is calling"]);
   });
 });
 

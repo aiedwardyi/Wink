@@ -2,15 +2,17 @@
 // GET /v1/healthz, GET /v1/status/<label>, POST /v1/enroll,
 // and, when config.google is set, POST /v1/enroll/google, POST /v1/account and GET /v1/pcs,
 // plus GET /v1/team and POST /v1/team/snags/{claim,ack} when teamOwnerEmail is set too,
-// GET /v1/room-codes/<code> (CORS for the sign-in page), POST /v1/acme/eab when config.gts is set,
+// GET /v1/room-codes/<code> (CORS for the sign-in page), with config.guestSite GET /v1/links/<name>/<tag> (CORS for that site), POST /v1/acme/eab when config.gts is set,
 // and, when config.stats is set, POST /v1/stats and GET /v1/stats/day/<date>.
 
+import type { KeyObject } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { gunzip } from "node:zlib";
 import { z } from "zod";
-import { LABEL_RE, ROOM_CODE_RE, SNAG_ID_RE, hostFor } from "../../shared/relay-protocol.ts";
+import { LABEL_RE, ROOM_CODE_RE, SNAG_ID_RE, hostFor, labelForPublicKey, verifyTicket } from "../../shared/relay-protocol.ts";
+import { BOX_BYTES, BOX_PATH, type BoxRequest } from "../../shared/room-box.ts";
 import { STATS_SCHEMA_ID } from "../../shared/stats-schema-id.ts";
 import { STATS_MAX_BYTES, STATS_MAX_INFLATED } from "../../shared/usage-stats.ts";
 import { BAD_ACCOUNT_REQUEST, accountRequestSchema, type Accounts } from "./accounts.ts";
@@ -26,7 +28,9 @@ import { SNAG_CLAIM_MAX, type SnagStore } from "./snags.ts";
 import type { TeamLog } from "./team.ts";
 import type { ReportStore } from "./reports.ts";
 import { reportHttp } from "./reports-http.ts";
-import type { RoomCodeStore } from "./room-codes.ts";
+import type { RevocationList } from "./revocation.ts";
+import type { RoomBoxStore } from "./room-box.ts";
+import type { GuestLinkStore, RoomCodeStore } from "./room-codes.ts";
 import type { StatsStore } from "./stats.ts";
 
 export interface ApiOptions {
@@ -47,6 +51,12 @@ export interface ApiOptions {
   snags?: SnagStore;
   reports?: ReportStore;
   roomCodes?: RoomCodeStore;
+  /** Set together: the open guest links, the site that may read them, and the ones switched off by hand. */
+  guestLinks?: GuestLinkStore;
+  guestSite?: string;
+  linkOff?: (name: string, tag: string) => boolean;
+  isRevoked?: (label: string) => boolean;
+  roomBoxes?: { store: RoomBoxStore; operatorPublicKey: KeyObject; revoked: RevocationList };
   /** Without it, /v1/stats is 404. */
   stats?: StatsStore;
   /** Without it, /v1/acme/eab is 404. */
@@ -60,6 +70,7 @@ const ACCOUNT_MAX_BODY = 16 * 1024;
 
 const STATUS_RE = /^\/v1\/status\/([^/?#]{1,64})$/;
 const ROOM_CODE_URL_RE = /^\/v1\/room-codes\/([^/?#]{1,16})$/;
+const LINK_URL_RE = /^\/v1\/links\/([a-z0-9-]{1,32})\/([a-z0-9]{2})$/;
 /** tz: the viewer's UTC offset in minutes, east positive. */
 const TEAM_RE = /^\/v1\/team(?:\?tz=(-?[0-9]{1,4}))?$/;
 const SNAGS_RE = /^\/v1\/team\/snags\/(claim|ack)$/;
@@ -101,7 +112,7 @@ function bearer(value: string | undefined): string | null {
   return match?.[1] ?? null;
 }
 
-function readBody(req: IncomingMessage, max: number): Promise<Buffer | null> {
+function readBody(req: IncomingMessage, max: number, drainExcess = false): Promise<Buffer | null> {
   return new Promise((resolve) => {
     const declared = Number(req.headers["content-length"] ?? NaN);
     if (Number.isFinite(declared) && declared > max) {
@@ -114,12 +125,12 @@ function readBody(req: IncomingMessage, max: number): Promise<Buffer | null> {
       size += chunk.length;
       if (size > max) {
         resolve(null);
-        req.destroy();
+        if (!drainExcess) req.destroy();
         return;
       }
       chunks.push(chunk);
     });
-    req.on("end", () => resolve(Buffer.concat(chunks, size)));
+    req.on("end", () => resolve(size > max ? null : Buffer.concat(chunks, size)));
     req.on("error", () => resolve(null));
   });
 }
@@ -143,6 +154,7 @@ export function createApiServer(opts: ApiOptions): Server {
   const roomCodeMinute = RateLimiter.perMinute(limits.roomCodeLookupsPerIpPerMin, opts.now);
   const roomCodeHour = RateLimiter.perHour(limits.roomCodeLookupsPerIpPerHour, opts.now);
   const roomCodeAll = RateLimiter.perHour(limits.roomCodeLookupsPerHour, opts.now);
+  const linkMisses = RateLimiter.perHour(limits.linkMissesPerIpPerHour, opts.now);
   const statsLimit = RateLimiter.perHour(limits.statsPerIpPerHour, opts.now);
   const statsReadLimit = RateLimiter.perMinute(limits.statsReadsPerIpPerMin, opts.now);
   const { accounts, googleEnroller, signinOrigin, team, teamOwnerEmail, snags, stats } = opts;
@@ -201,6 +213,34 @@ export function createApiServer(opts: ApiOptions): Server {
       return reply(res, 200, { online, since }, cors);
     }
 
+    if (opts.roomBoxes && url === BOX_PATH) {
+      if (req.method !== "POST") return reply(res, 405, { error: "method" });
+      if (!/^application\/json(;|$)/i.test(req.headers["content-type"] ?? "")) return reply(res, 415, { error: "content-type" });
+      const body = await readBody(req, BOX_BYTES, true);
+      if (!body) {
+        req.resume();
+        return reply(res, 507, {});
+      }
+      let request: BoxRequest;
+      let ticket: string | undefined;
+      try {
+        ({ request, ticket } = JSON.parse(body.toString("utf8")));
+      } catch {
+        return reply(res, 400, { error: "bad-request" });
+      }
+      const { store, operatorPublicKey, revoked } = opts.roomBoxes;
+      if (typeof request?.pk !== "string" || request.pk.length !== 43) return reply(res, 403, {});
+      const raw = Buffer.from(request.pk, "base64url");
+      if (raw.length !== 32 || revoked.has(labelForPublicKey(raw))) return reply(res, 403, {});
+      if (request.action?.kind === "roster" && request.action.version === 1) {
+        const proof = typeof ticket === "string" && verifyTicket(ticket, operatorPublicKey, { now: opts.now() });
+        if (!proof || !proof.ok || proof.value.pk !== request.pk) return reply(res, 403, {});
+      }
+      const result = store.apply(request);
+      if (result.status === 200 && request.action.kind === "watch") return store.watch(request, res);
+      return sendJson(res, result.status, JSON.stringify(result.body));
+    }
+
     const roomCode = opts.roomCodes && ROOM_CODE_URL_RE.exec(url);
     if (roomCode) {
       if (req.method !== "GET") return reply(res, 405, { error: "method" });
@@ -208,6 +248,18 @@ export function createApiServer(opts: ApiOptions): Server {
       if (!roomCodeMinute.take(ip) || !roomCodeHour.take(ip) || !roomCodeAll.take("all")) return reply(res, 429, { error: "rate-limited" }, cors);
       const label = ROOM_CODE_RE.test(roomCode[1]) ? opts.roomCodes!.lookup(roomCode[1]) : null;
       return label ? reply(res, 200, { label }, cors) : reply(res, 404, { error: "not-found" }, cors);
+    }
+
+    const link = opts.guestLinks && LINK_URL_RE.exec(url);
+    if (link) {
+      if (req.method !== "GET") return reply(res, 405, { error: "method" });
+      const cors: Record<string, string> = { vary: "Origin", "access-control-allow-origin": opts.guestSite! };
+      if (!linkMisses.has(ip)) return reply(res, 429, { error: "rate-limited" }, cors);
+      if (opts.linkOff?.(link[1], link[2])) return reply(res, 410, { error: "off" }, cors);
+      const label = opts.guestLinks!.lookup(link[1], link[2]);
+      if (label && !opts.isRevoked?.(label)) return reply(res, 200, { label, online: hub.status(label).online }, cors);
+      linkMisses.take(ip);
+      return reply(res, 404, { error: "not-found" }, cors);
     }
 
     if (url === "/v1/enroll") {

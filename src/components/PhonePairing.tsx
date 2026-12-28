@@ -3,6 +3,7 @@ import { QRCodeSVG } from "qrcode.react";
 import { Check, Copy } from "lucide-react";
 
 import { useI18n } from "@/lib/i18n";
+import { steadyNow } from "../../shared/steady-time";
 import { api } from "@/state/store";
 import { trackFeature } from "@/lib/usage-stats";
 import { cn } from "@/lib/cn";
@@ -13,6 +14,7 @@ interface Pairing {
   url: string;
   code: string;
   expiresAt: number;
+  remainingMs?: number;
 }
 
 interface DevicesBody {
@@ -77,11 +79,11 @@ function countdown(ms: number): string {
 }
 
 /** A 6-digit code and QR for a phone without Google. Each mount is a new opening under `owner` and makes its first code. */
-export function PhonePairing({ owner, request = api, onPaired, onClose }: { owner: PairingOwner; request?: typeof api; onPaired: () => void; onClose: () => void }) {
+export function PhonePairing({ owner, request = api, onPaired, onClose, chat }: { chat?: boolean; owner: PairingOwner; request?: typeof api; onPaired: () => void; onClose: () => void }) {
   const { t } = useI18n();
   const [pairing, setPairing] = useState<Pairing | null>(null);
   const [paired, setPaired] = useState<string | null>(null);
-  const [now, setNow] = useState(() => Date.now());
+  const [now, setNow] = useState(steadyNow);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -103,7 +105,7 @@ export function PhonePairing({ owner, request = api, onPaired, onClose }: { owne
       const body = await mine.mint(async () => {
         if (!mine.current) return null;
         const minted: Pairing = await request("/api/phone/pairing", { method: "POST" });
-        if (mine.current) return minted;
+        if (mine.current) return minted.remainingMs === undefined ? minted : { ...minted, expiresAt: steadyNow() + minted.remainingMs };
         // Nobody will see this code: close it before a newer opening mints.
         await close(minted.id).catch(() => {});
         return null;
@@ -112,7 +114,7 @@ export function PhonePairing({ owner, request = api, onPaired, onClose }: { owne
       knownRef.current = known;
       setPaired(null);
       setCancelFailed(false);
-      setNow(Date.now());
+      setNow(steadyNow());
       pairingRef.current = body;
       setPairing(body);
     } catch {
@@ -133,7 +135,7 @@ export function PhonePairing({ owner, request = api, onPaired, onClose }: { owne
   useEffect(() => {
     const mine = opening.current;
     if (!pairing || !mine) return;
-    const tick = window.setInterval(() => setNow(Date.now()), 1_000);
+    const tick = window.setInterval(() => setNow(steadyNow()), 1_000);
     const poll = window.setInterval(() => {
       void loadDevices(mine.signal)
         .then(({ phones, paired: receipt }) => {
@@ -200,7 +202,7 @@ export function PhonePairing({ owner, request = api, onPaired, onClose }: { owne
   return (
     <div data-phone-pairing ref={qrRef} className="flex flex-col items-center rounded-xl bg-inset px-4 py-4 text-center">
       {paired ? (
-        <p className="text-[12.5px] text-success">{t("settings.phoneAccess.paired", { name: paired })}</p>
+        <p className="text-[12.5px] text-success">{chat ? t("connector.connected") : t("settings.phoneAccess.paired", { name: paired })}</p>
       ) : error ? (
         <p role="alert" className="text-[12.5px] text-danger">{t("settings.phoneAccess.pairError")}</p>
       ) : pairing && left > 0 ? (
@@ -211,14 +213,14 @@ export function PhonePairing({ owner, request = api, onPaired, onClose }: { owne
           <div data-pairing-code className="mt-3 font-mono text-[22px] tracking-[0.25em] text-ink">
             {pairing.code}
           </div>
-          <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{t("settings.phoneAccess.scan")}</p>
-          <div className="mt-1.5 flex max-w-full min-w-0 items-center gap-2">
+          <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{t(chat ? "startCard.once" : "settings.phoneAccess.scan")}</p>
+          {!chat && <div className="mt-1.5 flex max-w-full min-w-0 items-center gap-2">
             <span data-pairing-address title={page!.href} className="min-w-0 truncate text-[12px] text-ink">{page!.host}{page!.pathname}</span>
             <button type="button" onClick={() => void copyPage()} className={cn(ROW_BUTTON, "gap-1.5")}>
               {copied ? <Check size={13} className="text-success" /> : <Copy size={13} />}
               {copied ? t("settings.phoneLink.copied") : t("settings.phoneLink.copy")}
             </button>
-          </div>
+          </div>}
           <p className="mt-1 text-[11.5px] text-ink-secondary">{t("settings.phoneAccess.expiresIn", { time: countdown(left) })}</p>
         </>
       ) : pairing ? (
@@ -226,7 +228,7 @@ export function PhonePairing({ owner, request = api, onPaired, onClose }: { owne
       ) : null}
       {cancelFailed && <p role="alert" className="mt-2 text-[12.5px] text-danger">{t("settings.phoneAccess.cancelError")}</p>}
       <div className="mt-3 flex gap-2">
-        {(error || (pairing && left <= 0) || paired) && (
+        {(error || (pairing && left <= 0) || (!chat && paired)) && (
           <button type="button" disabled={busy || cancelling} onClick={() => void make(opening.current!)} className={button}>
             {t("settings.phoneAccess.newCode")}
           </button>

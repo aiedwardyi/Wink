@@ -7,6 +7,31 @@ const find = "const row = store.messagesFor(threadId).find((message) => message.
 
 describe("whole chat gate", () => {
   it.each([
+    "json(res, 200, { bot: { messages: store.messagesFor(id).map(clientMessage) } });",
+    "const rows = store.activePath(id); broadcast({ kind: 'group', group: { messages: [...rows] } });",
+    "function chat(id) { const messages = store.messagesFor(id).map(screenRow); return { messages }; }",
+    "const bot = { ...record, ...wholeChat(id) };",
+    "json(res, 200, { ...messagePage(id, undefined) });",
+    "deps.broadcast({ kind: 'group', group: { messages: store.messagesFor(id).map(clientMessage) } });",
+    "json(res, 200, { messages: store.messagesFor(id).slice(0).map(clientMessage) });",
+    "json(res, 200, { messages: Array.from(store.activePath(id)) });",
+    "json(res, 200, messagePage(id, Infinity));",
+    "json(res, 200, { messages: store.messagesFor(id).slice(-Infinity) });",
+    "const bot = { messages: [] }; bot.messages = store.messagesFor(id).map(clientMessage); broadcast({ kind: 'bot', bot });",
+    "const read = id => store.messagesFor(id).map(clientMessage); json(res, 200, { messages: read(id) });",
+    "function chatRows(id) { return store.messagesFor(id).map(clientMessage); } json(res, 200, { messages: chatRows(id) });",
+    "const rows = store.messagesFor(id); broadcast({ messages: rows.slice(0, rows.length) });",
+    "json(res, 200, { messages: await Promise.all(store.messagesFor(id).map(clientMessage)) });",
+  ])("names the bounded page for an unbounded chat on the wire: %s", (source) => {
+    expect(checkWholeChat([file], () => source, {})).toEqual([expect.stringContaining("newestChatPage")]);
+  });
+
+  it("allows a page and a bounded in-memory slice", () => {
+    const source = "const all = store.messagesFor(id); json(res, 200, { messages: all.slice(start, stop).map(screenRow) }); broadcast({ ...await newestChatPage(id) });";
+    expect(checkWholeChat([file], () => source, {})).toEqual([]);
+  });
+
+  it.each([
     find,
     "const last = store.messagesFor(threadId).at(-1);",
     "const typed = this.activePath(threadId).filter(isTyped).findLast((row) => row.at < at);",

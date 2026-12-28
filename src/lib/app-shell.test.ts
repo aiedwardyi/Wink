@@ -204,6 +204,25 @@ describe("home-screen app shell", () => {
     for (const file of Object.values(preloads)) expect(existsSync(join(root, `public/fonts/${file}-Variable.woff2`))).toBe(true);
   });
 
+  it("keeps an iPhone from zooming into a small field and leaves the zoom of every other device alone", () => {
+    const viewport = (userAgent: string) => {
+      const { document } = new Window({ settings: { disableCSSFileLoading: true } });
+      document.head.innerHTML = html.match(/<meta name="viewport"[^>]*>/)![0];
+      for (const [, script] of html.split("</head>")[0].matchAll(/<script>([\s\S]*?)<\/script>/g)) {
+        runInNewContext(script, { document, navigator: { userAgent }, localStorage: { getItem: () => "snow" }, matchMedia: () => ({ matches: false }) });
+      }
+      return document.querySelector("meta")!.content.split(", ");
+    };
+    for (const agent of ["Version/26.0 Mobile/15E148 Safari/604.1", "CriOS/150.0 Mobile/15E148 Safari/604.1", "Mobile/15E148"]) {
+      expect(viewport(`Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) ${agent}`)).toContain("maximum-scale=1");
+    }
+    for (const agent of [
+      "Mozilla/5.0 (Linux; Android 16; Pixel 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Mobile Safari/537.36",
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
+    ]) expect(viewport(agent)).toEqual(["width=device-width", "initial-scale=1.0", "interactive-widget=resizes-content"]);
+  });
+
   it("opts out of browser page translation, which rewrites text under React and blanks the app", () => {
     expect(html).toContain('<html lang="en" translate="no">');
     expect(html).toContain('<meta name="google" content="notranslate" />');

@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { _resetCommsRoots, rootForStart } from "./comms-root.ts";
 import { getOrCreateChannel, settleDelegationChip, type CommsBus } from "./comms-visibility.ts";
 import { DATA_DIR } from "./config.ts";
+import * as atomic from "./atomic.ts";
 import { prepareModelContext } from "./context-compaction.ts";
 import type { ModelSelection } from "./contracts.ts";
 import {
@@ -746,6 +747,14 @@ describe("delegations survive a restart", () => {
     expect([marked("delegated from the hook"), marked("asked from the hook"), marked("from the owner"), marked("from an older build")]).toEqual([true, true, false, true]);
   });
 
+  it("writes no empty queue at startup before the first delegation", () => {
+    _loadPending();
+    expect(discardOrphanedDelegations(buses.commsBus)).toBe(0);
+    expect(existsSync(file())).toBe(false);
+    queueDelegation(buses.commsBus, from, { toBotId: target.id, message: "first", depth: 0 }, 1);
+    expect(Object.keys(JSON.parse(readFileSync(file(), "utf8")))).toEqual([from.threadId]);
+  });
+
   it("drops what a dead process left queued instead of running it with nobody present", async () => {
     const queued = queueDelegation(buses.commsBus, from, { toBotId: target.id, message: "left over", depth: 0 }, 1);
     _resetPending();
@@ -1374,6 +1383,54 @@ describe("user messages during a delegated turn", () => {
     expect(dispatched).toHaveLength(1);
     expect(findDelegationReceipt(queued.id!)).toMatchObject({ status: "done", result: "Two bullets were reworded." });
     expect(store.messagesFor(career.threadId).filter((m) => m.card?.requestId)).toHaveLength(1);
+  });
+
+  it.each(["delegation-receipts.json", "delegations.json"])("reports an unsaved Stop for %s without starting the question", file => {
+    store.patchBot(wink.id, { busy: true });
+    const task = queueDelegation(commsBus, career, { toBotId: wink.id, message: "Question", depth: 0, root }, 1);
+    drain();
+    const write = atomic.writeFileAtomic;
+    const fail = vi.spyOn(atomic, "writeFileAtomic").mockImplementation((path, ...args) => {
+      if (path.endsWith(file)) throw new Error("disk full");
+      write(path, ...args);
+    });
+    try {
+      expect(() => stopPeerTasks(commsBus, wink.threadId, vi.fn())).toThrow("disk full");
+    } finally {
+      fail.mockRestore();
+    }
+    _loadPending();
+    discardOrphanedDelegations(commsBus);
+    store.patchBot(wink.id, { busy: false });
+    drain();
+    expect(dispatched).toEqual([]);
+    expect(pendingDelegationInfo(task.id!)).toBeNull();
+  });
+
+  it("drops every question before reporting a failed status update", () => {
+    store.patchBot(wink.id, { busy: true });
+    const tasks = ["First", "Second"].map(message => queueDelegation(commsBus, career, { toBotId: wink.id, message, depth: 0, root }, 1));
+    drain();
+    expect(tasks.map(task => findDelegationReceipt(task.id!)?.state)).toEqual(["ready", "ready"]);
+    const patch = vi.spyOn(store, "patchRow").mockImplementationOnce(() => { throw new Error("disk full"); });
+    expect(() => stopPeerTasks(commsBus, wink.threadId, vi.fn())).toThrow("disk full");
+    patch.mockRestore();
+    store.patchBot(wink.id, { busy: false });
+    drain();
+    expect(dispatched).toEqual([]);
+    expect(tasks.map(task => findDelegationReceipt(task.id!)?.state)).toEqual(["dropped", "dropped"]);
+  });
+
+  it("drops a question waiting on the receiving chat when that reply is stopped", () => {
+    store.patchBot(wink.id, { busy: true });
+    const waiting = queueDelegation(commsBus, career, { toBotId: wink.id, message: "First", depth: 0, root }, 1);
+    drain();
+    expect(findDelegationReceipt(waiting.id!)?.state).toBe("ready");
+    stopPeerTasks(commsBus, wink.threadId, vi.fn());
+    store.patchBot(wink.id, { busy: false });
+    drain();
+    expect(dispatched).toEqual([]);
+    expect(findDelegationReceipt(waiting.id!)?.state).toBe("dropped");
   });
 
   it("stops ready and running handoffs without taking over the receiving chat", () => {

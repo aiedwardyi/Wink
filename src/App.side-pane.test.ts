@@ -379,7 +379,7 @@ describe("side pane", () => {
     ]);
   });
 
-  it("adds People to a group's rail: you, then its bots with the Lead first, each a flat row with its status; another tab takes over, and a 1:1 chat has none", async () => {
+  it("shows your Members card with the Lead first and each bot's status until another tab takes over, and no Members tab in a 1:1 chat", async () => {
     localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({ ...chats, groups: [{ ...chats.groups[0], memberIds: ["b1", "b2"], defaultResponder: { kind: "member", botId: "b2" }, busyBotId: "b1" }], selectedId: "g1" }));
     await act(async () => root.render(createElement(App)));
     await toggle();
@@ -391,8 +391,13 @@ describe("side pane", () => {
     const rows = [...list!.querySelectorAll<HTMLElement>("[data-member]")];
     expect(rows.map((row) => [row.dataset.member, row.querySelector(".truncate.font-medium")?.textContent, row.querySelector<HTMLElement>('[role="img"][title]')?.title])).toEqual([["person", "Host", "Online"], ["bot", "Juno", undefined], ["bot", "Scout", "Working"]]);
     expect(rows.map((row) => row.textContent!.includes("Lead"))).toEqual([false, true, false]);
-    // PaneTray draws the list's dividers on each row's only child, as in the worker list.
-    expect(rows.map((row) => row.children.length)).toEqual([1, 1, 1]);
+    const card = rows[0]!.closest("[data-member-card]")!;
+    const toggleBots = rows[0]!.querySelector("[data-member-toggle]")!;
+    const bots = card.querySelector("ul")!;
+    expect(toggleBots.getAttribute("aria-controls")).toBe(bots.id);
+    expect(toggleBots.getAttribute("aria-expanded")).toBe("true");
+    expect([...bots.children]).toEqual(rows.slice(1));
+    expect(rows.map((row) => row.children.length)).toEqual([2, 1, 1]);
     expect(rows.filter((row) => /(^|\s)(bg-|rounded|shadow)/.test(row.firstElementChild!.className))).toEqual([]);
     expect(people.getAttribute("aria-selected")).toBe("true");
     expect(watchPanel()!.querySelector(".pane-rail-title")?.textContent).toBe("Members");

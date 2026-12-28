@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import { runtimeErrorTool } from "./chat-error.ts";
 import { showToolCallsEnabled, type AppConfig } from "./config.ts";
+import { createHeldSpawns } from "./held-spawns.ts";
+import { isWakeNote } from "./pane-wake.ts";
 import { turnEndStamp } from "./stopped-reply.ts";
 import type { Message } from "./store.ts";
 import * as turnReply from "./turn-reply.ts";
@@ -32,6 +34,141 @@ it.each([
   expect(compile(`return ${screen.expression.getText(parsed)};`, {
     screenPollers: new Map([["bot-1", { threadId: "chat-b" }]]), bot: { id: "bot-1" }, event: { threadId }, disowned,
   })).toBe(settles);
+});
+
+it.each(["recent", "in flight", "current"])("saves the last screen action with a %s preview", async (preview) => {
+  const poller = source.slice(source.indexOf("type Frame = { png:"), source.indexOf("// ── turn dispatch"));
+  const { startScreenPoller, pokeScreenPoller, finalScreenFrame } = compile(
+    poller + "\nreturn { startScreenPoller, pokeScreenPoller, finalScreenFrame };",
+    { broadcast: vi.fn(), Date: { now: () => 10000 }, setInterval: vi.fn(), clearInterval: vi.fn() },
+  );
+  let state = "first";
+  const capture = vi.fn(async () => ({ png: state, format: "png" }));
+  startScreenPoller("bot", "thread", capture);
+  pokeScreenPoller("bot");
+  if (preview !== "in flight") await Promise.resolve();
+  if (preview !== "current") {
+    state = "last";
+    pokeScreenPoller("bot");
+  }
+  expect(capture).toHaveBeenCalledTimes(1);
+  expect(await finalScreenFrame("bot")).toMatchObject({ png: state });
+  expect(capture).toHaveBeenCalledTimes(preview === "current" ? 1 : 2);
+  expect(await finalScreenFrame("bot")).toBeNull();
+});
+
+it.each(["before", "during"])("settles the last action when the preview fails %s the final capture", async when => {
+  let now = 10_000;
+  const poller = source.slice(source.indexOf("type Frame = { png:"), source.indexOf("// ── turn dispatch"));
+  const { startScreenPoller, pokeScreenPoller, screenPollers, finalScreenFrame } = compile(
+    poller + "\nreturn { startScreenPoller, pokeScreenPoller, screenPollers, finalScreenFrame };",
+    { broadcast: vi.fn(), Date: { now: () => now }, setInterval: vi.fn(), clearInterval: vi.fn() },
+  );
+  const capture = vi.fn(async () => ({ png: "last", format: "png" }))
+    .mockResolvedValueOnce({ png: "first", format: "png" }).mockRejectedValueOnce(new Error("asleep"));
+  startScreenPoller("bot", "thread", capture);
+  for (let i = 0; i < 2; i++) {
+    pokeScreenPoller("bot");
+    if (i === 0 || when === "before") await screenPollers.get("bot").capture();
+    now += i === 0 ? 10_000 : 0;
+  }
+  expect(capture).toHaveBeenCalledTimes(2);
+  expect(await finalScreenFrame("bot")).toMatchObject({ png: "last" });
+});
+
+it("releases the preview when the screen fails before returning a promise", async () => {
+  let now = 10_000;
+  const poller = source.slice(source.indexOf("type Frame = { png:"), source.indexOf("// ── turn dispatch"));
+  const { startScreenPoller, pokeScreenPoller } = compile(
+    poller + "\nreturn { startScreenPoller, pokeScreenPoller };",
+    { broadcast: vi.fn(), Date: { now: () => now }, setInterval: vi.fn(), clearInterval: vi.fn() },
+  );
+  const capture = vi.fn(async () => ({ png: "last", format: "png" })).mockImplementationOnce(() => { throw new Error("asleep"); });
+  startScreenPoller("bot", "thread", capture);
+  pokeScreenPoller("bot");
+  await Promise.resolve();
+  now += 10_000;
+  pokeScreenPoller("bot");
+  expect(capture).toHaveBeenCalledTimes(2);
+});
+
+it("keeps a held helper from waking a stopped private chat on completion", () => {
+  const note = vi.fn();
+  const heldSpawns = createHeldSpawns({ live: () => true, messages: () => [], note });
+  const stop = source.slice(source.indexOf("function stopHandoffs("), source.indexOf("/** A wake counts"));
+  const cancel = compile(stop + "\nreturn stopHandoffs;", {
+    store: {}, replyQueues: [], heldSpawns, stopReplyWakes: vi.fn(), paneWake: { forgetThread: vi.fn() },
+    commsBus: {}, stopPeerTasks: vi.fn(), verifyDoc: { stop: vi.fn() },
+  });
+  for (const chat of ["stopped", "other"]) heldSpawns.held("bot", chat, "task", "waiting");
+  cancel("stopped", "private");
+  for (const chat of ["stopped", "other"]) heldSpawns.settled(chat);
+  expect(note.mock.calls.map(([, row, chat]) => [chat, isWakeNote(row)])).toEqual([["stopped", false], ["other", true]]);
+});
+
+it("still clears the other replies when saving a stopped wake fails", () => {
+  const stop = source.slice(source.indexOf("function stopHandoffs("), source.indexOf("/** A wake counts"));
+  const stopPeerTasks = vi.fn(), forgetThread = vi.fn(), stopDoc = vi.fn();
+  const cancel = compile(stop + "\nreturn stopHandoffs;", {
+    store: {}, replyQueues: [], heldSpawns: { stop: vi.fn() }, stopReplyWakes: () => { throw new Error("disk full"); },
+    paneWake: { forgetThread }, commsBus: {}, stopPeerTasks, verifyDoc: { stop: stopDoc },
+  });
+  expect(() => cancel("chat")).toThrow("disk full");
+  expect(forgetThread).toHaveBeenCalledWith("chat");
+  expect(stopPeerTasks).toHaveBeenCalledOnce();
+  expect(stopDoc).toHaveBeenCalledWith("chat");
+});
+
+it("reports a failed task record write to Stop", () => {
+  const persist = source.slice(source.indexOf("function persistTaskPacket("), source.indexOf("const sentVerdicts"));
+  const flush = source.slice(source.indexOf("function flushInterruptedTask("), source.indexOf("function releaseInterruptedBot("));
+  const stop = compile(persist + flush + "\nreturn flushInterruptedTask;", {
+    store: { taskByThread: vi.fn(), writeTaskPacket: () => { throw new Error("disk full"); } },
+    pendingTaskPackets: new Map(), seedFromLastUser: vi.fn(), taskPacketForWrite: vi.fn(),
+    packetAfterInterruption: () => ({ threadId: "chat", flushReason: "stop" }),
+  });
+  expect(() => stop("chat", "bot", "stop")).toThrow("disk full");
+});
+
+it("drops waiting replies even when the stopped turn cannot be saved", () => {
+  const start = source.indexOf("  onStop: (botId, threadId) => {");
+  const stopHandoffs = vi.fn();
+  const { onStop } = compile("return { " + source.slice(start, source.indexOf("  preparing:", start)) + " };", {
+    stopHandoffs, voiceRequests: { stopped: vi.fn() }, preparingSends: new Map(),
+    store: { endOwedTurn: () => { throw new Error("disk full"); } },
+  });
+  expect(() => onStop("bot", "chat")).toThrow("disk full");
+  expect(stopHandoffs).toHaveBeenCalledWith("chat", "private");
+});
+
+it.each(["busy", "busy rejection"])("drops only the stopped chat's pending card replies (%s)", async (when) => {
+  let busy = when === "busy";
+  let completed!: (event: { type: string }) => void;
+  const startTurn = vi.fn(async (_id: string) => { if (when === "busy rejection" && !busy) throw new Error("busy"); });
+  const cards = source.slice(source.indexOf("const CONNECTOR_SLUG ="), source.indexOf("async function existingPerBotLocalVmCount"));
+  const stop = source.slice(source.indexOf("function stopHandoffs("), source.indexOf("/** A wake counts"));
+  const stopPeerTasks = vi.fn();
+  const { dispatchConnectorResume, dispatchSecretResume, stopHandoffs } = compile(
+    cards + stop + "\nreturn { dispatchConnectorResume, dispatchSecretResume, stopHandoffs };",
+    {
+      bus: { subscribe: (fn: typeof completed) => { completed = fn; } },
+      store: { conversationForBot: () => ({ bot: { busy } }), groupByThread: vi.fn() },
+      botHasActiveTurn: () => busy, isBusyRejection: () => true, startTurn,
+      stopPeerTasks, stopReplyWakes: vi.fn(), paneWake: { forgetThread: vi.fn() }, commsBus: {}, verifyDoc: { stop: vi.fn() }, heldSpawns: { stop: vi.fn() },
+    },
+  );
+  for (const threadId of ["stopped", "other"]) {
+    dispatchConnectorResume({ threadId, botId: threadId, resumeKey: "mail", labels: ["Mail"] });
+    dispatchSecretResume({ threadId, botId: threadId, target: "key", label: "Key", outcome: "dismissed" });
+  }
+  stopHandoffs("stopped");
+  await Promise.resolve();
+  startTurn.mockClear();
+  startTurn.mockResolvedValue(undefined);
+  busy = false;
+  completed({ type: "turn.completed" });
+  expect(stopPeerTasks).toHaveBeenCalledWith({}, "stopped", expect.any(Function));
+  expect(startTurn.mock.calls.map(([id]) => id)).toEqual(["other", "other"]);
 });
 
 function rig(target: "bot" | "group") {
@@ -157,6 +294,7 @@ const visible: Array<[string, Omit<Message, "id" | "at">]> = [
   ["final reply", { role: "bot", kind: "text", text: "Done." }],
   ["mid-turn line with an empty final", { role: "bot", kind: "text", text: "The check passed." }],
   ["file attachment", { role: "bot", kind: "text", text: '<attached-file path="/tmp/report.txt" />' }],
+  ["file without a caption", { role: "bot", kind: "text", text: "", roomFiles: [{ id: "file", name: "draft.pdf", type: "application/pdf", bytes: 2, sha256: "a".repeat(64) }] }],
   ["image attachment", { role: "bot", kind: "screen", image: "result.png", shown: true }],
   ["question card", { role: "bot", kind: "options", card: { title: "Choose", subtitle: "Continue?", options: ["Yes", "No"] } }],
   ["connector card", { role: "bot", kind: "connector", connector: { slug: "github", label: "GitHub", description: "Connect", status: "required", resumeKey: "request-1" } }],

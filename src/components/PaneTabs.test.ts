@@ -225,6 +225,20 @@ it("Esc cancels an edge resize, the arrow keys step the width and a double-click
   expect([width(), localStorage.getItem(PANE_WIDTH_KEY)]).toEqual(["", null]);
 });
 
+it.each(["click", "ArrowLeft"])("a %s that cannot move the edge keeps the width for a wider window", async (action) => {
+  vi.stubGlobal("innerWidth", 1010);
+  localStorage.setItem(PANE_WIDTH_KEY, "840");
+  await act(async () => root.render(createElement(Edge)));
+  const aside = host.querySelector("aside")!;
+  aside.getBoundingClientRect = () => ({ width: 590 }) as DOMRect;
+  const edge = host.querySelector<HTMLElement>("[data-pane-edge]")!;
+  if (action === "click") {
+    await point(edge, "pointerdown", 420);
+    await point(edge, "pointerup", 420);
+  } else await press(edge, action);
+  expect(localStorage.getItem(PANE_WIDTH_KEY)).toBe("840");
+});
+
 it("shows one resize on every pane that shares the width", async () => {
   vi.stubGlobal("innerWidth", 1440);
   localStorage.setItem(PANE_WIDTH_KEY, "520");

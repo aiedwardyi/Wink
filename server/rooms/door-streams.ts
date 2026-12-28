@@ -9,17 +9,19 @@ import type { AskEnd, AskWhy } from "../../shared/ask-end.ts";
 import type { RoomRule } from "../../shared/room-routing.ts";
 import type { ToolStep } from "../../shared/tool-step.ts";
 import type { RoomModel } from "../../shared/room-model.ts";
-import { isVisitor, type VisitorsHere } from "../../shared/visitors.ts";
+import { isVisitor, type RoomJoin, type VisitorMark, type VisitorsHere } from "../../shared/visitors.ts";
 import type { OwnerAsk } from "../owner-search.ts";
 import type { RoomNotice } from "../store.ts";
 import { visitorLine, type RoomAuthor, type RoomEntry, type RoomFile } from "./db.ts";
 import { RoomSteps } from "./steps.ts";
+import { VISITOR_STAND_IN } from "./visitor-lines.ts";
 
 /** The relay cuts a socket idle for 10 minutes. */
 export const HEARTBEAT_MS = 15_000;
 export const MAX_BACKLOG_BYTES = 1024 * 1024;
 /** A reader that stops reading can hold the `ended` flush open forever. */
 export const ENDED_FLUSH_MS = 5_000;
+export const ROOM_LINE_BATCH = 10;
 
 export interface DoorEntry {
   seq: number;
@@ -28,9 +30,12 @@ export interface DoorEntry {
   author: RoomAuthor;
   seat?: string;
   text: string;
+  /** A PC that keeps this in place of a line asks for the original after an update. */
+  standIn?: true;
   replyToId?: string;
   turnRootId?: string;
   requestIds?: string[];
+  responderIds?: string[];
   files?: RoomFile[];
   typed?: string;
   askEnd?: AskEnd;
@@ -46,8 +51,12 @@ export interface DoorState {
   /** Who answers a plain line; a joined PC shows from it what a line will wake. */
   answers?: RoomRule;
   host: string;
-  me: { id: string; name: string; host?: true; pinned?: boolean };
+  /** `guestLinks`: this host takes the guest link from the owner's other PCs; an older one never says so. */
+  me: { id: string; name: string; host?: true; pinned?: boolean; guestLinks?: true };
+  /** Only hosts that take owner actions send this list, even when empty, to the owner's PCs. */
+  removed?: Array<{ id: string; name: string }>;
   hostSeats?: string[];
+  joins?: RoomJoin[];
   /** While people outside the team can read along. */
   visitors?: VisitorsHere;
   botSyncIds?: Record<string, string>;
@@ -56,7 +65,7 @@ export interface DoorState {
   /** Versions of Settings photos, and of the host's bots' photos; each PC fetches a picture once per version. */
   hostPhoto?: string;
   /** `works`: some bot of the host's works for them, the one thing an older PC reads. */
-  people: Array<{ id: string; name: string; works: boolean; photo?: string }>;
+  people: Array<{ id: string; name: string; works: boolean; guestLinks?: true; photo?: string }>;
   /** People the older per-person switch is on for. */
   workers: string[];
   /** `model` is each bot's engine and model name, as the PC that runs it sent them; `shared` its owner's Share with everyone, absent until used. */
@@ -70,6 +79,11 @@ export interface DoorState {
 export interface LineReactions {
   id: string;
   marks: Array<{ emoji: string; by: string }>;
+}
+
+export interface LineVisitorMarks {
+  id: string;
+  marks: VisitorMark[];
 }
 
 /** The room's copies of files a line links, by the href as written; an empty set takes them back. */
@@ -101,6 +115,8 @@ export type DoorFrame =
   /** A part of the owner's waiting questions as JSON text, only on the owner's own PCs. */
   | { kind: "ownerAsks" | "questions"; part: string; offset: number; more: boolean }
   | { kind: "reactions"; reset?: true; lines: LineReactions[] }
+  /** Apart from the reactions, which a teammate's bots read. */
+  | { kind: "visitorMarks"; reset?: true; lines: LineVisitorMarks[] }
   /** `coming` is every line whose linked files are still on their way. */
   | { kind: "links"; reset?: true; lines: LineLinks[]; coming?: string[] }
   | { kind: "councils"; reset?: true; lines: RoomCouncil[] }
@@ -122,12 +138,13 @@ export interface DoorStream {
   /** Live frames held until replay is done; null once live. */
   buffer: DoorFrame[] | null;
   heldBytes?: number;
+  turns: Map<string, { askId: string; more: boolean }>;
 }
 
 const streams = new Set<DoorStream>();
 let streamsChanged: ((roomId: string, personId: string) => void) | null = null;
 
-/** Called when a person's stream opens or closes, for the online list. */
+/** Called when a person's stream opens, closes or carries a turn the working list missed. */
 export function onDoorStreamsChanged(listener: typeof streamsChanged): void {
   streamsChanged = listener;
 }
@@ -189,6 +206,7 @@ export const doorEntry = (entry: RoomEntry, bots = true): DoorEntry => ({
   ...(entry.replyToId ? { replyToId: entry.replyToId } : {}),
   ...(bots && entry.turnRootId ? { turnRootId: entry.turnRootId } : {}),
   ...(bots && entry.requestIds ? { requestIds: entry.requestIds } : {}),
+  ...(bots && entry.responderIds ? { responderIds: entry.responderIds } : {}),
   ...(entry.files ? { files: entry.files } : {}),
   ...(entry.typed === undefined ? {} : { typed: entry.typed }),
   ...(entry.askEnd ? { askEnd: entry.askEnd } : {}),
@@ -204,18 +222,18 @@ export function compatibleDoorEntry(entry: DoorEntry, largeFiles: boolean, media
   const fits = (file: RoomFile) => (media || OLDER_FILE_TYPES.has(file.type)) && (largeFiles || (!file.deleted && file.bytes <= 25 * 1024 ** 2));
   const files = entry.files.filter(fits).slice(0, largeFiles ? undefined : 10);
   const omitted = entry.files.filter((file) => !file.deleted && !files.includes(file));
-  return { ...entry, files, text: [entry.text, ...omitted.map((file) => file.name)].filter(Boolean).join("\n").slice(0, 20_000) };
+  return { ...entry, files, ...(omitted.length ? { standIn: true } : {}), text: [entry.text, ...omitted.map((file) => file.name)].filter(Boolean).join("\n").slice(0, 20_000) };
 }
 
 /** The words of somebody outside the team go only to a PC that keeps them from its bots. */
 function visitorEntry(res: ServerResponse, entry: DoorEntry): DoorEntry {
   const line = res.req?.headers["x-orbit-room-visitors"] === "1" ? visitorLine(entry.id) : null;
-  return line ? doorEntry(line) : { ...entry, text: "A guest wrote here. Update Wink to read it." };
+  return line ? doorEntry(line) : { ...entry, text: VISITOR_STAND_IN, standIn: true };
 }
 
 export function guestEntry(res: ServerResponse, entry: DoorEntry, largeFiles = true, media = true): DoorEntry {
   const line = compatibleDoorEntry(isVisitor(entry.author) ? visitorEntry(res, entry) : entry, largeFiles, media);
-  return line.files && line.files.length > 50 && res.req?.headers["x-orbit-room-many-files"] !== "1" ? { ...line, files: line.files.slice(0, 50) } : line;
+  return line.files && line.files.length > 50 && res.req?.headers["x-orbit-room-many-files"] !== "1" ? { ...line, files: line.files.slice(0, 50), standIn: true } : line;
 }
 
 /** Remembers which sockets a person used, so Remove can cut keep-alive ones too. */
@@ -276,7 +294,7 @@ export async function writeCatchUp(stream: DoorStream, frames: Iterable<DoorFram
 
 /** Registered and buffering: live frames wait until goLive. */
 export function openDoorStream(roomId: string, personId: string, res: ServerResponse, bots = false, largeFiles = true, media = true): DoorStream {
-  const stream: DoorStream = { roomId, personId, res, bots, buffer: [], largeFiles, media };
+  const stream: DoorStream = { roomId, personId, res, bots, buffer: [], largeFiles, media, turns: new Map() };
   streams.add(stream);
   streamsChanged?.(roomId, personId);
   const heartbeat = setInterval(() => writeLive(res, ": ping\n\n"), HEARTBEAT_MS);
@@ -324,6 +342,7 @@ export function broadcastDoorEntry(roomId: string, entry: RoomEntry): void {
   const waits = waitsForLinks(roomId, entry);
   guests?.line(roomId, entry);
   if (!streams.size) return;
+  noteTeamTurn(roomId, entry);
   const frame: DoorFrame = { kind: "entry", entry: doorEntry(entry), ...(waits ? { coming: true } : {}) };
   for (const stream of roomStreams(roomId)) deliver(stream, frame);
 }
@@ -334,6 +353,10 @@ export function broadcastDoorStop(roomId: string, seq: number, by?: string): voi
 
 export function broadcastDoorReactions(roomId: string, lines: LineReactions[]): void {
   for (const stream of roomStreams(roomId)) deliver(stream, { kind: "reactions", lines });
+}
+
+export function broadcastDoorVisitorMarks(roomId: string, lines: LineVisitorMarks[]): void {
+  for (const stream of roomStreams(roomId)) deliver(stream, { kind: "visitorMarks", lines });
 }
 
 export function broadcastDoorCouncils(roomId: string, lines: RoomCouncil[]): void {
@@ -405,8 +428,45 @@ export const hostSteps = new RoomSteps((roomId, id, at) => {
 
 const teamWorking = new Map<string, Map<string, { owner: string; since: number; askId?: string }>>();
 
+function noteTeamTurn(roomId: string, { author, turnRootId, replyToId, typed, files, askEnd }: RoomEntry): void {
+  const askId = turnRootId ?? replyToId;
+  if (!author.owner || !askId || files?.length) return;
+  const sending = roomStreams(roomId).filter((stream) => stream.personId === author.owner);
+  for (const { turns } of sending) {
+    if (turnRootId || (typed === "" && !askEnd)) turns.set(author.id, { askId, more: typed === "" });
+    else if (turns.get(author.id)?.askId === askId) turns.delete(author.id);
+  }
+  // Older PCs need the turn before the post, even when the working update was lost.
+  if (sending.length && turnRootId && !teamWorking.get(roomId)?.has(author.id)) streamsChanged?.(roomId, author.owner);
+}
+
+export function endTeamTurns(roomId: string, ends: (id: string, askId?: string) => boolean): void {
+  const owners = new Set<string>();
+  for (const stream of roomStreams(roomId)) {
+    for (const [id, turn] of stream.turns) {
+      if (ends(id, turn.askId) && stream.turns.delete(id)) owners.add(stream.personId);
+    }
+  }
+  const working = teamWorking.get(roomId);
+  for (const [id, bot] of working ?? []) {
+    if (!ends(id, bot.askId)) continue;
+    working!.delete(id);
+    hostSteps.clear(roomId, id);
+    owners.add(bot.owner);
+  }
+  if (!working?.size) teamWorking.delete(roomId);
+  for (const owner of owners) streamsChanged?.(roomId, owner);
+}
+
 /** An owner's PC says which of its bots answer now, and which line; a bot keeps the time it was first seen. */
 export function setTeamBotsWorking(roomId: string, owner: string, ids: readonly string[], askOf: (id: string) => string | undefined = () => undefined): void {
+  for (const stream of roomStreams(roomId)) {
+    if (stream.personId !== owner) continue;
+    for (const [id, turn] of stream.turns) {
+      const ask = askOf(id);
+      if (ids.includes(id) ? ask && ask !== turn.askId : !turn.more) stream.turns.delete(id);
+    }
+  }
   const room = teamWorking.get(roomId) ?? new Map<string, { owner: string; since: number; askId?: string }>();
   for (const [id, bot] of room) {
     if (bot.owner !== owner || ids.includes(id)) continue;
@@ -419,6 +479,8 @@ export function setTeamBotsWorking(roomId: string, owner: string, ids: readonly 
 }
 
 export const teamBotsWorking = (roomId: string): RoomWorking[] => [...(teamWorking.get(roomId) ?? [])].map(([id, { since, askId }]) => ({ id, since, askId }));
+
+export const teamBotTurns = (roomId: string) => new Set(roomStreams(roomId).flatMap((stream) => [...stream.turns.keys()]));
 
 /** People with a live stream: their PC is on and in the room now. */
 export const onlinePeople = (roomId: string) => [...new Set(roomStreams(roomId).map((stream) => stream.personId))];

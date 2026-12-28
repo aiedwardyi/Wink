@@ -48,7 +48,7 @@ describe("thread log caps", () => {
     const parsed = ts.createSourceFile("deletion.ts", source, ts.ScriptTarget.Latest, true);
     const find = (node: ts.Node): ts.Node | undefined => {
       if (kind === "bot" && ts.isFunctionDeclaration(node) && node.name?.text === "deleteBotFully") return node;
-      if (kind === "room" && ts.isPropertyAssignment(node) && node.name.getText(parsed) === "remove") return node.initializer;
+      if (kind === "room" && ts.isPropertyAssignment(node) && node.name.getText(parsed) === "removeGroup") return node.initializer;
       return ts.forEachChild(node, find);
     };
     const declaration = find(parsed)!;
@@ -66,7 +66,7 @@ describe("thread log caps", () => {
     };
     const invoke = evalSlice<(...args: unknown[]) => Promise<void>>(deps, `${javascript}\nreturn invoke;`, `delete ${kind} deps in server/log-caps.test.ts`);
     if (kind === "bot") await invoke(record);
-    else await invoke({}, ["", record.id]);
+    else await invoke(record.id);
     for (const dir of [EVENTS_DIR, NATIVE_DIR]) {
       for (const threadId of threads) {
         expect(existsSync(join(dir, `${threadId}.ndjson`))).toBe(false);

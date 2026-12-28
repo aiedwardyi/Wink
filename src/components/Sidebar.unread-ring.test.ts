@@ -302,9 +302,10 @@ describe("Sidebar unread count", () => {
       await act(async () => view.dispatch()({ type: "select", id }));
       await sendFrame(replyFrame(threadId, botText("seen-a", 10)));
       await sendFrame(replyFrame(threadId, { ...botText("seen-b", 11), parentId: "seen-a" }));
+      await sendFrame(replyFrame(threadId, { ...botText("empty", 40), text: "", parentId: "seen-b" }));
       expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(0);
       await act(async () => view.dispatch()({ type: "select", id: "other" }));
-      await sendFrame(replyFrame(threadId, { ...botText("unseen-a", 12), parentId: "seen-b" }));
+      await sendFrame(replyFrame(threadId, { ...botText("unseen-a", 12), parentId: "empty" }));
       await sendFrame(replyFrame(threadId, { ...botText("unseen-b", 13), parentId: "unseen-a" }));
       await sendFrame({ kind, [kind]: { ...owner, messages: undefined, unread: true } });
       expect(unreadBadge(view.host, id)).toBe("2");
@@ -391,9 +392,25 @@ describe("Sidebar unread count", () => {
       await act(async () => dispatch()({ type: "markUnread", botId: "marked" }));
       expect(unreadBadge(host, "marked")).toBe("1");
       const patch = vi.mocked(fetch).mock.calls.find(([path, init]) => path === "/api/bots/marked" && init?.method === "PATCH");
-      expect(JSON.parse(String(patch?.[1]?.body))).toEqual({ unread: true, readAt: 11 });
+      expect(JSON.parse(String(patch?.[1]?.body))).toEqual({ unread: true, readAt: 11, unreadFromId: "c" });
       await act(async () => dispatch()({ type: "select", id: "later" }));
       expect(unreadBadge(host, "later")).toBeNull();
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("marks the last of two replies that arrived together and keeps counting", async () => {
+    const { host, dispatch, unmount } = await mountSidebar({
+      bots: [bot("open"), bot("marked", { messages: [botText("a", 20), { ...botText("b", 20), parentId: "a" }] })],
+      groups: [],
+    });
+    try {
+      await vi.waitFor(() => expect(host.querySelector('[data-sidebar-row-id="marked"]')).not.toBeNull());
+      await act(async () => dispatch()({ type: "markUnread", botId: "marked" }));
+      expect(unreadBadge(host, "marked")).toBe("1");
+      await sendFrame(replyFrame("marked-thread", { ...botText("new", 25), parentId: "b" }));
+      expect(unreadBadge(host, "marked")).toBe("2");
     } finally {
       await unmount();
     }

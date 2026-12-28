@@ -135,9 +135,13 @@ writeFileSync(
   [
     'import { Worker } from "node:worker_threads";',
     'const worker = new Worker(new URL("./boot-reads-worker.js", import.meta.url), {',
-    `  workerData: { dataDir: ${JSON.stringify(home)}, now: Date.now(), askThreads: [], reportThreads: [], cutoverAt: null, notices: { migration: "", conflict: [] } },`,
+    `  workerData: { dataDir: ${JSON.stringify(join(home, ".orbit"))}, now: Date.now(), askThreads: [], reportThreads: [], roomThreads: [], paneWakes: { chats: [], deviceId: "smoke" } },`,
     "});",
-    'worker.once("message", (reply) => { console.log(JSON.stringify(reply)); process.exit(0); });',
+    'const rows = {};',
+    'worker.on("message", (reply) => {',
+    '  Object.assign(rows, reply);',
+    '  if ("reports" in reply || "error" in reply) { console.log(JSON.stringify(rows)); process.exit(0); }',
+    '});',
     'worker.once("error", (error) => { console.log(JSON.stringify({ error: String(error) })); process.exit(0); });',
   ].join("\n"),
 );
@@ -254,7 +258,7 @@ if (!proxyReport || proxyReport.error || proxyReport.missing.length > 0) {
   process.exit(1);
 }
 
-if (!bootReport || bootReport.error || !Array.isArray(bootReport.rows?.receipts)) {
+if (!bootReport || bootReport.error || !Array.isArray(bootReport.receipts) || !Array.isArray(bootReport.recovery?.asks) || !Array.isArray(bootReport.reports)) {
   console.error("the packaged boot-reads-worker.js did not load and reply inside the packaged server dir:");
   console.error(JSON.stringify(bootReport, null, 2));
   process.exit(1);

@@ -1093,6 +1093,32 @@ test("a tailnet menu pick uses the listed name on the link page", async () => {
   assert.match(decodeURIComponent(device.pages.at(-1)), />Wink - Studio<\/h2>/);
 });
 
+test("a relay window without a name keeps its code out of the title and connecting page", async () => {
+  const device = openDevice({ ...handOffPc() });
+  await device.open(RELAY_PC, LABEL);
+  await settle(() => device.pages.at(-1) === `https://${RELAY_PC}/`);
+  assert.equal(device.title(), "Wink");
+  assert.doesNotMatch(decodeURIComponent(device.pages[0]), new RegExp(LABEL));
+});
+
+for (const fallback of [LABEL, RELAY_PC, "Wink"]) {
+  test(`a known PC name survives a relay sign-in that answers with ${fallback}`, async () => {
+    const device = openDevice({ ...handOffPc(), remote: [{ name: fallback, current: true }] });
+    await device.open(RELAY_PC, "Studio");
+    await settle(() => device.pages.at(-1) === `https://${RELAY_PC}/`);
+    device.pageTitle();
+    assert.equal(device.title(), "Wink - Studio");
+  });
+
+  test(`a relay roster answering with ${fallback} keeps the address out of the connecting page`, async () => {
+    const device = openDevice({ ...handOffPc(), roster: [{ host: RELAY_PC, name: fallback }] });
+    await device.open(RELAY_PC, LABEL);
+    await settle(() => device.pages.at(-1) === `https://${RELAY_PC}/`);
+    assert.doesNotMatch(decodeURIComponent(device.pages[0]), new RegExp(LABEL));
+    assert.equal(device.title(), "Wink");
+  });
+}
+
 test("a PC missing from the list supplies its own name after sign-in", async () => {
   const device = openDevice({ ...handOffPc(), remote: [{ name: "Other", current: false }, { name: "Studio", current: true }] });
   await device.open(RELAY_PC, LABEL);

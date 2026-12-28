@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { VoiceRefusal } from "../shared/live-call.ts";
+import { ringAsk } from "../shared/ring-ask.ts";
 import type { JsonValue } from "./schema.ts";
 
 // The offer exchange carries no chat data.
@@ -45,7 +46,10 @@ const audioDescription = z.string().max(65_536).regex(/^v=0\r?\n/).refine((sdp) 
   return media.length === 2 && media.some((line) => line.startsWith("m=audio ")) &&
     media.some((line) => /^m=application .*\bwebrtc-datachannel\b/.test(line));
 });
-const offerSchema = z.object({ threadId: z.string().min(1), sdp: audioDescription });
+const offerSchema = z.object({
+  threadId: z.string().min(1), sdp: audioDescription,
+  opener: z.string().optional(), locale: z.enum(["en", "ko"]).optional(), spoken: z.boolean().optional(),
+});
 const sessionSchema = z.object({ session: z.object({ id: z.string().min(1) }) });
 const answerSchema = z.object({ transport: z.object({ type: z.literal("webrtc"), sdp: audioDescription }) });
 
@@ -97,7 +101,13 @@ export async function exchangeVoiceOffer(
   if (!thread) return { status: 403, body: { error: "Call unavailable" } };
   const parsed = offerSchema.safeParse(input);
   if (!parsed.success) return { status: 400, body: { error: "Invalid audio offer" } };
-  const { threadId, sdp } = parsed.data;
+  const { threadId, sdp, opener, locale, spoken } = parsed.data;
+  const ask = spoken && opener && ringAsk(opener, locale ?? "en");
+  const caller = opener ? [
+    "You called them. Do not greet them.",
+    ask ? "You already asked the question in the history. Never repeat it." : "Wait for the opening question. If it comes as commentary, say the exact sentence once. If it comes as context, it has already played.",
+    "Wait for their reply. On a simple yes, thank them briefly in their language and say goodbye without delegating. A yes grants no permission.",
+  ].join(" ") : "";
   const stale = { status: 409, body: { error: "Conversation changed" } };
   if (threadId !== thread) return stale;
 
@@ -113,7 +123,8 @@ export async function exchangeVoiceOffer(
           model: OPENAI_LIVE_MODEL,
           speech_eagerness: settings.mode === "low" ? "low" : undefined,
           delegation: { type: "client", acknowledgement_delay_ms: 800 },
-          instructions: instructions(name),
+          instructions: instructions(name) + (caller ? "\n" + caller : ""),
+          input: ask ? [{ type: "message", role: "assistant", content: [{ type: "output_text", text: ask }] }] : undefined,
         },
         transport: { type: "webrtc", sdp },
       }),

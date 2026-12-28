@@ -14,6 +14,15 @@ describe("offscreen chat tail", () => {
     expect(offscreenLimit(thread(300, 290), 200, read)).toBe(30);
   });
 
+  it("reads no old answers when the only waiting question is already in the short tail", () => {
+    const messages = thread(5_000, 4_990);
+    let reads = 0;
+    for (let i = 0; i < 4_800; i++) messages[i] = { ...prompt(i), get role() { reads++; return "user" as const; } };
+    messages[4_970] = { ...reply(4_970), kind: "options", card: { title: "Question", subtitle: "Which pier?", askUser: true, staysOpen: true, options: ["North"] } };
+    expect(offscreenLimit(messages, 200, read)).toBe(30);
+    expect(reads).toBe(0);
+  });
+
   it("reaches back to the last prompt", () => {
     expect(offscreenLimit(thread(300, 220), 200, read)).toBe(80);
   });
@@ -42,6 +51,15 @@ describe("offscreen chat tail", () => {
     expect(reads).toBe(0);
   });
 
+  it("reads only the page when none of its questions can still wait", () => {
+    let reads = 0;
+    const messages = thread(1000, 990);
+    for (let i = 0; i < 799; i++) messages[i] = { ...reply(i), get kind() { reads++; return "text" as const; } };
+    messages[850] = { ...reply(850), kind: "options", card: { askUser: true, answered: "Yes" } as Message["card"] };
+    expect(offscreenLimit(messages, 200, read)).toBe(30);
+    expect(reads).toBe(0);
+  });
+
   it("reaches back to a question still waiting past a later prompt", () => {
     const messages = thread(300, 290);
     messages[150] = { ...reply(150), kind: "options", card: { askUser: true, staysOpen: true, options: ["Yes"] } as Message["card"] };
@@ -56,10 +74,23 @@ describe("offscreen chat tail", () => {
     expect(offscreenLimit(messages, 200, read)).toBe(180);
   });
 
+  it("keeps an unread reply before an older row from another PC", () => {
+    const messages = thread(300, 290);
+    messages[160] = { ...reply(160), at: 305 };
+    expect(offscreenLimit(messages, 200, { unread: true, readAt: 239 })).toBe(140);
+  });
+
   it("keeps every unread reply", () => {
     expect(offscreenLimit(thread(300, 290), 200, { unread: true, readAt: 239 })).toBe(60);
     expect(offscreenLimit(thread(300, 290), 200, { unread: true, readAt: 10 })).toBe(200);
     expect(offscreenLimit(thread(300, 220), 200, { unread: true })).toBe(80);
+  });
+
+  it("includes unread replies above a late turn from a slower PC", () => {
+    const messages = thread(300, 290);
+    messages[290]!.at = 12;
+    messages[291]!.at = 13;
+    expect(offscreenLimit(messages, 200, { unread: true, readAt: 239 })).toBe(60);
   });
 
   it("reaches back to the newest previewable row", () => {

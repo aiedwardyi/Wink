@@ -16,6 +16,7 @@ import { fromTeammate } from "../shared/room-routing.ts";
 import { windowsPathLinks } from "../shared/windows-path-links.ts";
 import { remarkWebLinks } from "../src/lib/web-links.ts";
 import { byteRange } from "./byte-range.ts";
+import { steadyNow } from "../shared/steady-time.ts";
 import { afterDoctype, PAGE_KIT_MAX, withPageKit } from "./page-kit.ts";
 import { openSite, sitePage } from "./page-site.ts";
 import { apiRequestAuthorized } from "./remote-access.ts";
@@ -103,6 +104,7 @@ export interface ServeLinkedFileOptions {
   threadId: string;
   /** Every message that may link `target`; more is fine, the text is checked here. */
   messages(target: string): Iterable<LinkedMessage>;
+  duoGame?: string;
   deviceId: string;
   writerDeviceId(messageId: string): string | null;
   rootsFor(message: LinkedMessage): readonly string[];
@@ -341,29 +343,51 @@ interface LinkingRow {
   link: string;
 }
 
-function linkingMessages(options: ServeLinkedFileOptions, target: string, folder = false): LinkingRow[] {
+const parsedLinks = new WeakMap<LinkedMessage, { text: string; urls: string[] }>();
+
+function messageLinks(message: LinkedMessage, text: string): string[] {
+  const saved = parsedLinks.get(message);
+  if (saved?.text === text) return saved.urls;
+  const urls = linkUrls(text);
+  parsedLinks.set(message, { text, urls });
+  return urls;
+}
+
+interface LinkCandidate {
+  id: string;
+  match(): LinkingRow | undefined;
+}
+
+function linkCandidates(options: ServeLinkedFileOptions, target: string, folder = false): LinkCandidate[] {
   const forms = nameForms(target);
-  const hits: LinkingRow[] = [];
+  const rows: LinkCandidate[] = [];
   const peer = peerAsk(options);
+  // Wink opens the game before the first bot can link it.
+  if (options.own && !peer && !folder && options.duoGame === target) {
+    rows.push({ id: options.threadId, match: () => ({ id: options.threadId, roots: [dirname(target)], link: target }) });
+  }
   const attached = !folder && (options.own || mediaType(target)?.startsWith("image/"));
   for (const message of options.messages(target)) {
     if (fromTeammate(message.author) || (peer && message.id !== peer.row)) continue;
     // A picture the user attached by path shows on its own file chip.
     if (attached && message.role === "user" && !webhookWork(message) && attachedFiles(message.text ?? "").some((path) => samePath(path, target))) {
-      hits.push({ id: message.id, roots: [], link: "" });
+      rows.push({ id: message.id, match: () => ({ id: message.id, roots: [], link: "" }) });
       continue;
     }
     if (message.role !== undefined && message.role !== "bot") continue;
     const text = message.text ?? "";
     // Parsing every message of a long chat took seconds; only a message naming the file can link it.
     if (!forms.some((form) => text.includes(form)) && !(forms[0] && decodedRuns(text).includes(forms[0]))) continue;
-    const roots = options.rootsFor(message);
-    const link = linkUrls(text).find((dest) => destPaths(dest, roots).some((path) => samePath(folder ? path.replace(/[\\/]+$/, "") : path, target)));
-    if (link === undefined) continue;
-    hits.push({ id: message.id, by: message.fromBotId, roots, link });
+    rows.push({ id: message.id, match: () => {
+      const roots = options.rootsFor(message);
+      const link = messageLinks(message, text).find((dest) => destPaths(dest, roots).some((path) => samePath(folder ? path.replace(/[\\/]+$/, "") : path, target)));
+      return link === undefined ? undefined : { id: message.id, by: message.fromBotId, roots, link };
+    } });
   }
-  return hits;
+  return rows;
 }
+
+const matches = (rows: LinkCandidate[]) => rows.flatMap((row) => row.match() ?? []);
 
 /** Where a page another PC has was opened here, by its grant: its parts come from there too. */
 const away = new Map<string, { deviceId: string; row: string | null }>();
@@ -386,7 +410,7 @@ function sendElsewhere(res: ServerResponse, options: ServeLinkedFileOptions, hit
   if (!hit) return missing();
   const mine = key || grant(options.threadId, asked, PC_HOLDER);
   if (!key && /\.html?$/i.test(asked)) {
-    for (const old of away.keys()) if (!(Number.parseInt(old, 36) > Date.now())) away.delete(old);
+    for (const old of away.keys()) if (!(Number.parseInt(old, 36) > steadyNow())) away.delete(old);
     away.set(mine, { deviceId, row });
   }
   const page = `/api/threads/${encodeURIComponent(options.threadId)}/linked-file/${encodeURIComponent(asked)}/${mine}/`;
@@ -466,14 +490,14 @@ function sendFile(req: IncomingMessage, res: ServerResponse, filePath: string, s
 /** Who a page's grant was minted for: this PC, or the id of the phone that opened it. */
 export const PC_HOLDER = "pc";
 
-function grant(threadId: string, filePath: string, holder: string, expires = Date.now() + GRANT_MS): string {
+function grant(threadId: string, filePath: string, holder: string, expires = steadyNow() + GRANT_MS): string {
   return `${expires.toString(36)}.${holder}.${createHmac("sha256", GRANT_KEY).update(`${threadId}\n${filePath}\n${holder}\n${expires}`).digest("base64url")}`;
 }
 
 function grantValid(threadId: string, filePath: string, value: string): boolean {
   const [stamp = "", holder = ""] = value.split(".");
   const expires = Number.parseInt(stamp, 36);
-  if (!(expires > Date.now()) || ended.has(value) || !/^[\w-]{1,64}$/.test(holder)) return false;
+  if (!(expires > steadyNow()) || ended.has(value) || !/^[\w-]{1,64}$/.test(holder)) return false;
   const got = Buffer.from(value);
   const want = Buffer.from(grant(threadId, filePath, holder, expires));
   return got.length === want.length && timingSafeEqual(got, want);
@@ -481,7 +505,7 @@ function grantValid(threadId: string, filePath: string, value: string): boolean 
 
 const ended = new Set<string>();
 function endGrant(value: string): void {
-  for (const old of ended) if (!(Number.parseInt(old, 36) > Date.now())) ended.delete(old);
+  for (const old of ended) if (!(Number.parseInt(old, 36) > steadyNow())) ended.delete(old);
   ended.add(value);
 }
 
@@ -605,18 +629,22 @@ export function serveLinkedFile(req: IncomingMessage, res: ServerResponse, optio
   }
   const asked = requested;
   requested = ownPath(options, asked);
-  let hits = linkingMessages(options, requested);
+  let rows = linkCandidates(options, requested);
+  let linked = rows.some((row) => row.match());
   // A file directly inside a linked folder counts as linked.
-  const folder = hits.length || !listable(basename(requested)) ? "" : dirname(requested);
-  if (folder) hits = linkingMessages(options, folder, true);
-  if (!hits.length) {
+  const folder = linked || !listable(basename(requested)) ? "" : dirname(requested);
+  if (folder) {
+    rows = linkCandidates(options, folder, true);
+    linked = rows.some((row) => row.match());
+  }
+  if (!linked) {
     sendJson(res, 404, { error: "not found" });
     return;
   }
   const from = otherPc(req, options, url, key);
   if (from) {
     if (scoped && url.searchParams.has("wink-end") && pageErrand(req, res, url, key, "", () => "")) return;
-    return sendElsewhere(res, options, hits, from, url, asked, key);
+    return sendElsewhere(res, options, matches(rows), from, url, asked, key);
   }
   let real: string | null = null;
   try {
@@ -629,9 +657,12 @@ export function serveLinkedFile(req: IncomingMessage, res: ServerResponse, optio
   }
   if (!real) {
     const row = url.searchParams.get("row");
-    const far = hits.flatMap((hit) => {
-      const writer = options.writerDeviceId(hit.id);
-      return writer && writer !== options.deviceId && DEVICE_ID.test(writer) ? [{ ...hit, writer }] : [];
+    // A missing file can come only from another PC. Check its links before naming it.
+    const far = rows.flatMap((candidate) => {
+      const writer = options.writerDeviceId(candidate.id);
+      if (!writer || writer === options.deviceId || !DEVICE_ID.test(writer)) return [];
+      const hit = candidate.match();
+      return hit ? [{ ...hit, writer }] : [];
     });
     const hit = far.find(({ id }) => id === row) ?? far[0];
     // Named only when that PC would take another bot's file for it, so one file keeps one tab.
@@ -640,7 +671,7 @@ export function serveLinkedFile(req: IncomingMessage, res: ServerResponse, optio
     sendJson(res, 404, { error: "not found", deviceId: hit?.writer, row: line });
     return;
   }
-  const roots = hits.flatMap((hit) => hit.roots);
+  const roots = matches(rows).flatMap((hit) => hit.roots);
   if (folder) {
     const parent = folderGrant(folder, roots);
     if (!parent || !samePath(dirname(real), parent) || !listable(basename(real))) {
@@ -656,6 +687,7 @@ export function serveLinkedFile(req: IncomingMessage, res: ServerResponse, optio
     return;
   }
   const html = /\.html?$/i.test(requested) && /\.html?$/i.test(real);
+  let scopedBase = "";
   if (scoped) {
     let file = false;
     try { file = statSync(real).isFile(); } catch { /* file disappeared */ }
@@ -664,19 +696,15 @@ export function serveLinkedFile(req: IncomingMessage, res: ServerResponse, optio
       return;
     }
     const { base, at } = pageBase(real);
+    scopedBase = base;
     if (asset === at) asset = "";
     if (asset) {
-      try {
-        real = realpathSync.native(join(base, asset));
-      } catch {
+      const resolved = safeScopedAsset(join(base, asset), base, inRoot, roots);
+      if (!resolved) {
         sendJson(res, 404, { error: "not found" });
         return;
       }
-      if (!insideRoot(real, [base]) || (inRoot && !insideRoot(real, roots)) || secretName(relative(base, real)) ||
-          relative(base, real).split(/[\\/]/).some((part) => (part.startsWith(".") && part !== ".pnpm") || (!inRoot && part.toLowerCase() === "appdata")) || (!inRoot && systemFolder(real))) {
-        sendJson(res, 404, { error: "not found" });
-        return;
-      }
+      real = resolved;
     }
   }
   let size = 0;
@@ -703,7 +731,9 @@ export function serveLinkedFile(req: IncomingMessage, res: ServerResponse, optio
   if (scoped && !asset && pageErrand(req, res, url, key, basename(requested), () => size <= SHARED_PAGE_MAX ? readFileSync(real, "utf8") : "")) return;
   try {
     // The linked page itself, never a file beside it, may ask for the page kit.
-    if (scoped && !asset && size <= PAGE_KIT_MAX) kit = withPageKit(readFileSync(real), url.searchParams);
+    if (scoped && !asset && size <= PAGE_KIT_MAX) {
+      kit = withPageKit(readFileSync(real), url.searchParams, siblingStyle(real, scopedBase, inRoot, roots, PAGE_KIT_MAX - size));
+    }
     if (scoped && framed(req) && /\.html?$/i.test(real) && size <= SHARED_PAGE_MAX) kit = afterDoctype(kit ?? readFileSync(real), pageLinks(`${prefix}${encodeURIComponent(asked)}/${key}/`, pageWord(key)));
   } catch { /* file disappeared */ }
   sendFile(req, res, real, kit?.length ?? size, mime ?? "application/octet-stream", mime === null, scoped ? `${prefix}${encodeURIComponent(asked)}/${key}/` : undefined, kit ?? undefined);
@@ -718,7 +748,7 @@ export function serveLinkedFolder(req: IncomingMessage, res: ServerResponse, opt
   const asked = (url.searchParams.get("path") ?? "").replace(/(?<=.)[\\/]+$/, "");
   const requested = ownPath(options, asked).replace(/(?<=.)[\\/]+$/, "");
   // UNC and device paths can block realpath on a network share.
-  const hits = /^[\\/]{2}/.test(requested) ? [] : linkingMessages(options, requested, true);
+  const hits = /^[\\/]{2}/.test(requested) ? [] : matches(linkCandidates(options, requested, true));
   // The list has names and no contents: a phone opens a file of it on that PC, with its sign-in there.
   const from = otherPc(req, options.who.from === "phone" ? { ...options, who: { from: "app" } } : options, url);
   if (from) return sendElsewhere(res, options, hits, from, url, asked);
@@ -744,6 +774,47 @@ export function serveLinkedFolder(req: IncomingMessage, res: ServerResponse, opt
   sendJson(res, 200, { files: files.slice(0, FOLDER_FILES), more: Math.max(0, files.length - FOLDER_FILES) });
 }
 
+/** Resolves a file under a linked page's base with the same folder, dotfile and secret checks as asset serving. */
+function safeScopedAsset(target: string, base: string, inRoot: boolean, roots: readonly string[]): string | null {
+  let resolved: string;
+  try {
+    resolved = realpathSync.native(target);
+  } catch {
+    return null;
+  }
+  if (!insideRoot(resolved, [base]) || (inRoot && !insideRoot(resolved, roots)) || secretName(relative(base, resolved)) ||
+      relative(base, resolved).split(/[\\/]/).some((part) => (part.startsWith(".") && part !== ".pnpm") || (!inRoot && part.toLowerCase() === "appdata")) || (!inRoot && systemFolder(resolved))) {
+    return null;
+  }
+  return resolved;
+}
+
+/** Reads local sibling `.css` files referenced by a linked page, bounded in count and bytes. */
+function siblingStyle(page: string, base: string, inRoot: boolean, roots: readonly string[], budget: number): (href: string) => string | null {
+  let left = Math.min(budget, 512 * 1024);
+  let files = 8;
+  const folder = dirname(page);
+  return (href: string) => {
+    if (files <= 0 || left <= 0) return null;
+    const clean = href.trim().replace(/[#?].*$/, "");
+    if (!clean || SCHEME.test(clean) || /^[\\/]|[\0:]/.test(clean)) return null;
+    let decoded: string;
+    try { decoded = decodeURIComponent(clean); } catch { return null; }
+    if (!/\.css$/i.test(decoded) || decoded.split(/[\\/]/).some((part) => part.startsWith(".") && part !== "." && part !== "..")) return null;
+    const resolved = safeScopedAsset(join(folder, decoded), base, inRoot, roots);
+    if (!resolved) return null;
+    try {
+      const stat = statSync(resolved);
+      if (!stat.isFile() || stat.size > left) return null;
+      files--;
+      left -= stat.size;
+      return readFileSync(resolved, "latin1");
+    } catch {
+      return null;
+    }
+  };
+}
+
 /** A page sits at its path under its nearest repo root, so `../shared/logo.svg` reaches up to that root and no further. */
 export function pageBase(page: string): { base: string; at: string } {
   const folder = dirname(page);
@@ -757,7 +828,7 @@ export function pageBase(page: string): { base: string; at: string } {
   return { base: folder, at: "" };
 }
 
-function htmlPolicy(req: IncomingMessage, scope: string): string {
+export function htmlPolicy(req: IncomingMessage, scope: string): string {
   const host = new URL(`http://${header(req.headers.host) || "127.0.0.1"}`).host;
   // A shared page's files are inside it, so it loads none of Wink's.
   const sources = scope === "data:" ? scope : `http://${host}${scope} https://${host}${scope}`;

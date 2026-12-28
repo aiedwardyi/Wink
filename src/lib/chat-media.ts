@@ -1,7 +1,6 @@
 // What a chat's messages hand over as pictures and files: the Media tab's live tail and the server's index of a whole chat.
-import { fromMarkdown } from "mdast-util-from-markdown";
 import { decodeHref, localFilePath } from "../../shared/markdown-file-target.ts";
-import { markdownPictureTargets, savedPictureName, spacedLinks } from "../../shared/markdown-pictures.ts";
+import { markdownImages, markdownPictureTargets, savedPictureName, spacedLinks } from "../../shared/markdown-pictures.ts";
 import { fromTeammate } from "../../shared/room-routing.ts";
 
 import { attachmentBasename, attachmentImageUrl, savedPictureUrl, splitAttachedImages } from "./composer-attachments.ts";
@@ -107,21 +106,6 @@ function safeImageUrl(url: string): boolean {
   return !/^[a-z][a-z\d+.-]*:/i.test(url) || /^https?:\/\//i.test(url);
 }
 
-function markdownImages(text: string): Array<[url: string, alt: string]> {
-  const tree = fromMarkdown(spacedLinks(text));
-  const definitions = new Map<string, string>();
-  const found: Array<[string, string]> = [];
-  const visit = (node: typeof tree | (typeof tree.children)[number], images: boolean) => {
-    if (!images && node.type === "definition") definitions.set(node.identifier, node.url);
-    if (images && node.type === "image") found.push([node.url, node.alt ?? ""]);
-    if (images && node.type === "imageReference") found.push([definitions.get(node.identifier) ?? "", node.alt ?? ""]);
-    if ("children" in node) node.children.forEach((child) => visit(child, images));
-  };
-  visit(tree, false);
-  visit(tree, true);
-  return found;
-}
-
 /** One message's pictures, then its files, in the order the chat shows them. `roomId`: the room a hosted group's messages keep their files in. */
 export function messageRefs(message: MediaMessage, roomId?: string): MediaRef[] {
   if (!isShownMessage(message)) return [];
@@ -171,10 +155,7 @@ function ownRefs(message: MediaMessage): MediaRef[] {
     }
     return refs;
   }
-  // Only a picture needs the markdown parse, and every picture starts with "![".
-  if (text.includes("![")) {
-    for (const [url, alt] of markdownImages(text)) addImage(refs, url, alt);
-  }
+  for (const [url, alt] of markdownImages(text, true)) addImage(refs, url, alt);
   for (const path of localLinks(text)) addLocalLink(refs, path);
   return refs;
 }

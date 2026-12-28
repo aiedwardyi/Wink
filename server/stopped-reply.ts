@@ -3,6 +3,7 @@ import { clip } from "../shared/call-status.ts";
 import { askedBy } from "./comm-pairs.ts";
 import type { RuntimeEvent } from "./contracts.ts";
 import { onlyReads } from "./drivers/builtin-ops.ts";
+import { GLIMMER_TOOLS } from "./drivers/local-inject.ts";
 import { hasSeat } from "../shared/council.ts";
 import { MEMORY_SAVE_TOOL } from "./memory-save.ts";
 import { addedByWink } from "./message-marks.ts";
@@ -35,12 +36,13 @@ export function stoppedReplies(save: (threadId: string, row: StoppedRow, turnId?
         else open.set(event.threadId, { turnId: event.turnId, text: event.delta, engine: event.provider, turn: speaker(event.threadId) });
       } else if (event.type === "item.completed" && event.itemType === "assistant_text") {
         open.delete(event.threadId);
-      } else if (event.type === "turn.completed") {
+      } else if (event.type === "turn.completed" || (event.type === "runtime.error" && event.safetyRefusal)) {
         const block = open.get(event.threadId);
         // a stopped turn finishing after its replacement began must not take the new block
         if (!block || (event.turnId && block.turnId && block.turnId !== event.turnId)) return;
         open.delete(event.threadId);
-        const end = block.text.trim() ? cut() : undefined;
+        if (!block.text.trim()) return;
+        const end = event.type === "runtime.error" ? "failed" : cut();
         if (!end) return;
         const row: StoppedRow = { text: block.text, engine: block.engine };
         const turn = block.turn;
@@ -108,12 +110,27 @@ export function doneSteps(gone: readonly Message[]): string[] {
   return steps.filter((step) => kept.has(step)).map(({ line }) => line);
 }
 
-export const doneNote = (lines: readonly string[] = []): string[] => (lines.length
-  ? [`[Wink note, automated: your reply to the earlier wording was stopped. Already done, and it stands:\n${lines.map((line) => `- ${line}`).join("\n")}\nDo not do these again, except to read or check something. If the new words make one of them wrong, correct or undo it.]`]
-  : []);
+const DONE_HEADING = "[Wink note, automated: your reply to the earlier wording was stopped. Already done, and it stands:\n";
+const completed = new Map([
+  ["ask_bot", "question"], ["propose_routine", "routine"], ["post_to_group", "group post"],
+  ["click", "clicked"], ["browser_click", "clicked"], ["tap", "tapped"], ["tap_text", "tapped"],
+  ["press", "pressed"], ["press_key", "pressed"], ["swipe", "swiped"], ["scroll", "scrolled"],
+]);
+
+export function ownToolsDoneHistory(text: string): string {
+  return text.split(DONE_HEADING).map((section, i) => i === 0 ? section : section.replace(/^- [^\n]*(?:\n- [^\n]*)*/, steps =>
+    steps.replace(/^- ([\w.-]+)(?= \(|$)/gm, (line, name) =>
+      GLIMMER_TOOLS.includes(name) ? line : `- ${completed.get(name.replace(/^mcp__.+?__/, "")) ?? "action"}`))).join(DONE_HEADING);
+}
+
+export function doneNote(lines: readonly string[] = [], ownTools = false): string[] {
+  if (!lines.length) return [];
+  const note = `${DONE_HEADING}${lines.map((line) => `- ${line}`).join("\n")}\nDo not do these again, except to read or check something. If the new words make one of them wrong, correct or undo it.]`;
+  return [ownTools ? ownToolsDoneHistory(note) : note];
+}
 
 /** For the corrected line's own turn, and again for a line asked again behind it: that one can go out in a prompt of its own. */
-export function doneForTurn(path: readonly Message[], line: Message, askedBefore: (row: Message) => boolean): string[] {
+export function doneForTurn(path: readonly Message[], line: Message, askedBefore: (row: Message) => boolean, ownTools = false): string[] {
   const above = () => path.slice(0, path.findLastIndex(({ id }) => id === line.id)).findLast((row) => wasTyped(row) && !askedBefore(row));
-  return doneNote((line.doneBefore || !askedBefore(line) ? line : above())?.doneBefore);
+  return doneNote((line.doneBefore || !askedBefore(line) ? line : above())?.doneBefore, ownTools);
 }

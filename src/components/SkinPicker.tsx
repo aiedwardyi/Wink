@@ -4,7 +4,7 @@
 // `[data-skin]` rather than `:root[data-skin]` — any element can open a skin
 // context for its own subtree, so the miniature styles itself and can never
 // drift from what picking it actually does.
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { LIGHT_SKIN_IDS, OFFERED_SKINS, SKINS, SKIN_CHANGE_EVENT, applySkin, readSkin, readTriedSkins, type SkinId } from "@/lib/skins";
 import astraDarkTall from "@/assets/astra-dark-tall.webp";
@@ -129,8 +129,11 @@ function MiniScene({ scene }: { scene: SceneId }) {
  */
 function Miniature({ skin, twin }: { skin: SkinId; twin: boolean }) {
   const scene = sceneOf(skin);
+  const tile = useRef<HTMLDivElement>(null);
+  const seen = useSeen(tile, !scene && !twin);
   const thread = useRef<HTMLDivElement>(null);
   const lit = useSeen(thread, twin);
+  if (!scene && !twin && !seen) return <div ref={tile} aria-hidden className="h-[78px] w-full" />;
   return (
     <div
       data-skin={skin}
@@ -182,6 +185,11 @@ function Miniature({ skin, twin }: { skin: SkinId; twin: boolean }) {
       </div>
     </div>
   );
+}
+
+// The fold mounts its content through the close, when the selected theme changes groups.
+function MoreThemes({ children }: { children: () => ReactNode }) {
+  return children();
 }
 
 /** `reveal`: scroll to the first of these tiles, once per request. */
@@ -268,6 +276,7 @@ export function SkinPicker({ reveal }: { reveal?: readonly SkinId[] | null }) {
               key={skin.id}
               type="button"
               data-skin-tile={skin.id}
+              data-list-press={skin.id}
               // The keyboard meets each theme once, in its own section.
               tabIndex={twin ? -1 : undefined}
               onClick={() => {
@@ -320,7 +329,7 @@ export function SkinPicker({ reveal }: { reveal?: readonly SkinId[] | null }) {
         <ChevronDown size={16} className={cn("shrink-0 transition-transform", expanded && "rotate-180")} />
       </button>
       <Fold open={expanded} id={moreId} className="-mt-4" onOpened={onOpened}>
-        <div ref={more} className="flex flex-col gap-4 pt-4">{renderGroups(extra)}</div>
+        <div ref={more} className="flex flex-col gap-4 pt-4"><MoreThemes>{() => renderGroups(extra)}</MoreThemes></div>
       </Fold>
     </div>
   );

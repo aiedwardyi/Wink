@@ -1,3 +1,5 @@
+import { steadyNow } from "../shared/steady-time.ts";
+
 export interface LocalVmLeaseRecord {
   threadId: string;
   botId: string;
@@ -17,7 +19,7 @@ export class LocalVmLease {
     this.ttlMs = ttlMs;
   }
 
-  current(isBotBusy: (botId: string) => boolean, now = Date.now()): LocalVmLeaseRecord | null {
+  current(isBotBusy: (botId: string) => boolean, now = steadyNow()): LocalVmLeaseRecord | null {
     if (this.record && (this.record.expiresAt <= now || !isBotBusy(this.record.botId))) this.record = null;
     return this.record ? { ...this.record } : null;
   }
@@ -26,7 +28,7 @@ export class LocalVmLease {
     threadId: string,
     botId: string,
     isBotBusy: (ownerBotId: string) => boolean,
-    now = Date.now(),
+    now = steadyNow(),
   ): boolean {
     const current = this.current(isBotBusy, now);
     if (current && current.threadId !== threadId) return false;
@@ -34,7 +36,7 @@ export class LocalVmLease {
     return true;
   }
 
-  touch(threadId: string, now = Date.now()): void {
+  touch(threadId: string, now = steadyNow()): void {
     if (this.record && this.record.expiresAt <= now) {
       this.record = null;
       return;

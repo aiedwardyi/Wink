@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 
 import { DEVICE_DIR, listDevices, recordDeviceLoad, writeDeviceRecord } from "./device-sync.ts";
-import { createPcLoadReceipts, createPcLoadSampler, loadRemoteHosts, PC_LOAD_STALE_MS, pcLoadText, spawnHostFor, type PcLoad } from "./pc-load.ts";
+import { checkedHosts, createOwnHosts, createPcLoadReceipts, createPcLoadSampler, loadRemoteHosts, PC_LOAD_STALE_MS, pcLoadText, spawnHostFor, type PcLoad } from "./pc-load.ts";
 import { soonAfterWake, wakeClock } from "./pc-wake.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
 
@@ -170,37 +170,144 @@ describe("pc load in the presence record", () => {
 
 describe("pc_load text", () => {
   const hosts = { work: { enabled: true, ssh: "me@work-box" }, den: { enabled: false } };
+  const pc = (name: string, more = {}) => ({ deviceId: name, name, host: `${hostOf(name)}.tail1234.ts.net`, current: false, offline: false, lastSeen: NOW - 60_000, ...more });
+  const hostOf = (name: string) => name.toLowerCase().replaceAll(" ", "-");
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-  it("puts this PC first, names each other PC's terminal_spawn host, and says where heavy work goes", () => {
-    const text = pcLoadText([
-      { name: "Work", host: "work-box.tail1234.ts.net", current: false, offline: false, load: received(64, NOW - 40_000, NOW + 600_000) },
-      { name: "Laptop", host: "laptop.tail1234.ts.net", current: false, offline: true },
-      { name: "Den", host: "den.tail1234.ts.net", current: false, offline: false, checking: true },
-      { name: "Attic", host: "attic.tail1234.ts.net", current: false, offline: false },
-      { name: "Home", host: "home.tail1234.ts.net", current: true, offline: false, load: received(12, NOW - 4_000) },
-    ], NOW, { panes: 3, hosts });
-    expect(text.split("\n")).toEqual([
+  /** Own PCs asked over a stand-in ssh, where each name leads to the PC with that id. */
+  function network(ids: Record<string, string>, entries: Parameters<ReturnType<typeof createOwnHosts>>[1] = hosts) {
+    const asked: string[] = [];
+    let owner: string | null = "me";
+    const signIn = (who: string | null) => { owner = who; };
+    const own = createOwnHosts(60_000, () => owner, async (pc) => {
+      asked.push(pc.name);
+      if (ids[pc.name] !== pc.deviceId || pc.owner !== "me") throw new Error("another PC");
+      return "";
+    });
+    const list = (devices: ReturnType<typeof pc>[]) => own(devices, entries, NOW);
+    const ask = async (...devices: ReturnType<typeof pc>[]) => {
+      for (const pc of list(devices)) void pc.ask();
+      await settle();
+      return checkedHosts(list(devices), null);
+    };
+    return { ids, asked, signIn, list, ask };
+  }
+
+  it("puts this PC first and names a host only for a PC that takes panes, with nothing said of one that does not", async () => {
+    const devices = [
+      pc("Work", { host: "work-box.tail1234.ts.net", load: received(64, NOW - 40_000, NOW + 600_000) }), pc("Laptop", { offline: true }), pc("New", { checking: true }),
+      pc("Attic"), pc("Big Rig"), pc("Shed"), pc("Den"), pc("Home", { current: true, load: received(12, NOW - 4_000) }), pc("Gone", { lastSeen: 0 }),
+    ];
+    const { list } = network({ "big-rig": "Big Rig", work: "Work" });
+    for (const own of list(devices)) if (own.name !== "shed") void own.ask();
+    await settle();
+    expect(pcLoadText(devices, NOW, { panes: 3, hosts, own: list(devices) }).split("\n")).toEqual([
       "PC load now. Each PC samples every 30 s: CPU is its average since the last sample, memory is in use of total.",
       "- Home (this PC): CPU 12%, memory 25% (8.0 of 32.0 GB), sampled 4s ago; 3 worker panes open from here",
       "- Work: CPU 64%, memory 25% (8.0 of 32.0 GB), received 40s ago; terminal_spawn host \"work\"",
       "- Laptop: offline",
-      "- Den: checking whether it is online",
-      "- Attic: online, no recent load sample; not in remote-hosts.json, so terminal_spawn cannot reach it",
-      "Put heavy work on the online PC with the lowest CPU and the most free memory. Panes without host run on this PC.",
+      "- New: checking whether it is online",
+      "- Attic: online, no recent load sample",
+      "- Big Rig: online, no recent load sample; terminal_spawn host \"big-rig\"",
+      "- Shed: online, no recent load sample; checking whether it takes panes",
+      "- Den: online, no recent load sample",
+      "- Gone: online, no recent load sample",
+      "You may put Claude and Codex helpers on a PC with a terminal_spawn host, most of all when this one is busy. They run on the account that is Main in Wink there. Pick the lowest CPU and the most free memory. Panes without host run on this PC.",
     ]);
   });
 
+  it("says panes run here when no other PC takes any, whatever is listed", async () => {
+    const { list, ask } = network({});
+    const devices = [pc("Home", { current: true }), pc("Attic"), pc("Work", { host: "work-box.tail1234.ts.net", offline: true })];
+    const read = () => pcLoadText(devices, NOW, { hosts, own: list(devices) }).split("\n").slice(2);
+    expect(read()).toEqual(["- Attic: online, no recent load sample; checking whether it takes panes", "- Work: offline", "Panes run on this PC."]);
+    await ask(...devices);
+    expect(read()).toEqual(["- Attic: online, no recent load sample", "- Work: offline", "Panes run on this PC."]);
+    expect(pcLoadText([pc("Home", { current: true }), pc("Work")], NOW).split("\n").slice(2)).toEqual(["- Work: online, no recent load sample", "Panes run on this PC."]);
+  });
+
   it("says everything runs here when no other PC is listed", () => {
-    const text = pcLoadText([{ name: "Home", host: "", current: true, offline: false, load: received(5) }], NOW);
+    const text = pcLoadText([pc("Home", { current: true, load: received(5) })], NOW);
     expect(text).toContain("- Home (this PC): CPU 5%");
     expect(text).not.toContain("worker panes");
     expect(text.endsWith("No other PC is listed, so all work runs on this PC.")).toBe(true);
   });
 
-  it("matches a host by its key, its ssh host or the PC's name, and only an enabled one", () => {
-    expect(spawnHostFor({ name: "Work", host: "work.tail1234.ts.net" }, { work: { enabled: true } })).toBe("work");
-    expect(spawnHostFor({ name: "Big Rig", host: "x1.tail1234.ts.net" }, { gpu: { enabled: true, ssh: "me@big-rig.lan" } })).toBe("gpu");
-    expect(spawnHostFor({ name: "Den", host: "den.tail1234.ts.net" }, { den: { enabled: false } })).toBeUndefined();
+  it("matches a full entry by its key, its ssh host or the PC's name, and only an enabled one", () => {
+    const full = { enabled: true, root: "D:/w", account: "me@example.com" };
+    expect(spawnHostFor({ name: "Work", host: "work.tail1234.ts.net" }, { work: full })).toBe("work");
+    expect(spawnHostFor({ name: "Big Rig", host: "x1.tail1234.ts.net" }, { gpu: { ...full, ssh: "me@big-rig.lan" } })).toBe("gpu");
+    for (const entry of [{ ...full, enabled: false }, { enabled: true }, { ...full, device: "den" }]) {
+      expect(spawnHostFor({ name: "Den", host: "den.tail1234.ts.net" }, { den: entry })).toBeUndefined();
+    }
+  });
+
+  it("counts an own PC without an entry only when its name leads to that very PC", async () => {
+    const { ids, asked, ask } = network({ home: "a colleague's PC", studio: "studio-1", "example.org": "example.org" });
+    const studio = pc("Studio", { deviceId: "studio-1" });
+    const devices = [
+      pc("Home"), studio, pc("studio", { deviceId: "studio-2", host: "x2.tail1234.ts.net" }), pc("example.org"), pc("MacBook"), pc("-oProxyCommand=calc"),
+      pc("Here", { current: true }), pc("Laptop", { offline: true }), pc("New", { checking: true }), pc("Den"),
+      pc("Signed Out", { lastSeen: NOW - 60_001 }),
+    ];
+    expect(await ask(...devices)).toEqual({ studio: { enabled: true, device: "studio-1" } });
+    expect(asked).toEqual(["home", "studio", "studio", "macbook"]);
+    expect(await ask({ ...studio, deviceId: "studio-3" })).toEqual({});
+    ids.studio = "studio-3";
+    expect(await ask({ ...studio, deviceId: "studio-3" })).toEqual({ studio: { enabled: true, device: "studio-3" } });
+    expect(await ask({ ...studio, deviceId: "studio-3", offline: true })).toEqual({});
+  });
+
+  it("takes from an entry by hand the name to use, and from the own list which PC that is", async () => {
+    const full = { enabled: true, root: "D:/w", account: "me@example.com" };
+    const entries = { den: { enabled: true, ssh: "me@den-box", root: "D:/w" }, rig: { enabled: true, device: "Rig" }, shed: { enabled: true, device: "Attic" }, attic: full, gone: { enabled: true }, work: { enabled: false } };
+    const { asked, ask } = network({ den: "Den", rig: "Rig", shed: "Shed", attic: "Attic", gone: "Gone", work: "Work" }, entries);
+    const devices = ["Den", "Rig", "Shed", "Attic", "Work"].map((name) => pc(name));
+    expect(await ask(...devices)).toEqual({ den: { ...entries.den, device: "Den" }, rig: entries.rig });
+    entries.den = { ...entries.den, root: "D:/other" };
+    expect(await ask(...devices)).toMatchObject({ den: { root: "D:/other" } });
+    expect(asked).toEqual(["den", "rig", "den", "rig"]);
+  });
+
+  it("knows no own PC once this one is signed out, and asks anew for another person", async () => {
+    const { asked, signIn, list, ask } = network({ studio: "Studio" });
+    const devices = [pc("Studio")];
+    expect(Object.keys(await ask(...devices))).toEqual(["studio"]);
+    signIn(null);
+    expect(list(devices)).toEqual([]);
+    expect(await checkedHosts(list(devices), "studio")).toEqual({});
+    signIn("someone else");
+    expect(await checkedHosts(list(devices), "studio")).toEqual({});
+    signIn("me");
+    expect(list(devices)[0]!.opens).toBeUndefined();
+    expect(asked).toEqual(["studio", "studio"]);
+  });
+
+  it("lets a start by name wait for the check that runs, asks once more after a no and drops a yes that no longer holds, but never pc_load", async () => {
+    const asked: string[] = [];
+    let answer = (_yes: boolean) => {};
+    const list = createOwnHosts(60_000, () => "me", (own) => {
+      asked.push(own.name);
+      return new Promise((resolve, reject) => { answer = (yes) => yes ? resolve("") : reject(new Error("Command failed: ssh rig\nWarning: no post-quantum key exchange\r\nWink: another PC answers to this name\r\n")); });
+    });
+    const read = () => list([pc("Rig"), pc("Shed")], hosts, NOW);
+    const start = (name: string) => checkedHosts(read(), name);
+    void read()[0]!.ask();
+    const waiting = start("rig");
+    expect(asked).toEqual(["rig"]);
+    answer(false);
+    expect(await waiting).toEqual({ rig: { no: "No pane on rig: another PC answers to this name." } });
+    const again = start("rig");
+    expect(asked).toEqual(["rig", "rig"]);
+    answer(true);
+    expect(await again).toEqual({ rig: { enabled: true, device: "Rig" } });
+    expect(await start("nobody")).toEqual(await again);
+    expect(asked).toEqual(["rig", "rig"]);
+    expect(await start("rig")).toEqual(await again);
+    expect(asked).toEqual(["rig", "rig", "rig"]);
+    answer(false);
+    await settle();
+    expect(await checkedHosts(read(), null)).toEqual({});
   });
 
   it("reads no hosts from a missing or broken remote-hosts.json", () => {
@@ -209,6 +316,6 @@ describe("pc_load text", () => {
     writeFileSync(join(dir, "bad.json"), "[1]");
     expect(loadRemoteHosts(join(dir, "bad.json"))).toEqual({});
     writeFileSync(join(dir, "hosts.json"), JSON.stringify({ work: { enabled: true, ssh: "work", root: "C:\\w" }, odd: { enabled: "yes" } }));
-    expect(loadRemoteHosts(join(dir, "hosts.json"))).toEqual({ work: { enabled: true, ssh: "work" }, odd: {} });
+    expect(loadRemoteHosts(join(dir, "hosts.json"))).toEqual({ work: { enabled: true, ssh: "work", root: "C:\\w" }, odd: {} });
   });
 });

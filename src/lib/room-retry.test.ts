@@ -20,6 +20,17 @@ describe("roomRetry", () => {
   const error = msg({ id: "error", kind: "activity", from: { botId: "b1", name: "Alice", color: "blue" },
     tool: { name: "error: signed out", signIn: true, ok: false }, turnLineId: post.id });
 
+  it("uses the saved line for Retry after two members trade names", () => {
+    const user = msg({ id: "user", role: "user", text: "@Bob help", responderIds: ["b1"] });
+    expect(roomRetry([user, { ...error, turnLineId: user.id }], members, mentionsGroup, "room")).toMatchObject({ retryOf: user.id });
+  });
+
+  it("retries the bot picked before the words completed another name", () => {
+    const user = msg({ id: "user", role: "user", text: "@Alice Kim has it", mentionIds: ["b1"] });
+    const roster = [members[0]!, { id: "b2", name: "Alice Kim" }];
+    expect(roomRetry([user, { ...error, turnLineId: user.id }], roster, mentionsGroup, "room")).toMatchObject({ mentionIds: ["b1"] });
+  });
+
   it("retries the post that started the turn even after another line arrives", () => {
     const newer = msg({ id: "new", role: "user", text: "@Alice do something else" });
     expect(roomRetry([post, newer, error], members, everyoneGroup, "room")?.text).toBe(post.text);

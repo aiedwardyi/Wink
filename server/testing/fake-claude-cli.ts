@@ -135,7 +135,9 @@
 //                      delta, dashes as spaces. A last:<name> says the reply as
 //                      its last words, and the result waits for <dir>/<name>.
 //                      <name>.steps beside it (JSON {name, input, content,
-//                      is_error}[]) is played once before that hold
+//                      is_error}[]) is played once before that hold.
+//                      A summary:<name> in a one-shot helper's prompt waits the
+//                      same way, and the helper says <name>.say
 //   FAKE_CLAUDE_HOLD_TOOL  1: bracket a hold with a Read call and its result
 //   FAKE_CLAUDE_SIGNED_OUT  a word; a prompt holding it is answered "Not logged in",
 //                      as auth-recovery is, while the other prompts run as usual
@@ -244,13 +246,21 @@ if (argAfter("--output-format") === "json" || argv.includes("--safe-mode")) {
     await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
   const answers = process.env.FAKE_CLAUDE_HELPER_REPLY;
+  if (process.env.FAKE_CLAUDE_HELPER_FAILURE) {
+    const { stdout, stderr, exitCode } = JSON.parse(process.env.FAKE_CLAUDE_HELPER_FAILURE);
+    writeFileSync(2, stderr);
+    writeFileSync(1, stdout);
+    process.exit(exitCode);
+  }
   if (answers) appendFileSync(`${answers}.asked`, `${JSON.stringify(prompt)}\n`);
   // a group's short answer: logged, held and answered like a turn
   const asked = argv.includes("stream-json") && prompt.includes("[Newest lines in the group]") ? String(JSON.parse(prompt).message.content) : undefined;
   if (asked && process.env.FAKE_CLAUDE_PROMPT_LOG) appendFileSync(process.env.FAKE_CLAUDE_PROMPT_LOG, JSON.stringify({ pid: process.pid, argv, systemPrompt: argAfter("--system-prompt") ?? "", text: asked }) + "\n");
-  const hold = asked && process.env.FAKE_CLAUDE_HOLD_DIR && [...asked.matchAll(/\bhold:([\w-]+)/g)].at(-1)?.[1];
+  const summary = !asked && process.env.FAKE_CLAUDE_HOLD_DIR && /\bsummary:([\w-]+)/.exec(prompt)?.[1];
+  if (summary) writeFileSync(join(process.env.FAKE_CLAUDE_HOLD_DIR!, summary + ".argv"), "");
+  const hold = summary || (asked && process.env.FAKE_CLAUDE_HOLD_DIR && [...asked.matchAll(/\bhold:([\w-]+)/g)].at(-1)?.[1]);
   while (hold && !existsSync(join(process.env.FAKE_CLAUDE_HOLD_DIR!, hold))) await new Promise((resolve) => setTimeout(resolve, 20));
-  const said = asked && process.env.FAKE_CLAUDE_REPLY_FIXTURE && JSON.parse(readFileSync(process.env.FAKE_CLAUDE_REPLY_FIXTURE, "utf8")).at(-1).result;
+  const said = summary ? readFileSync(join(process.env.FAKE_CLAUDE_HOLD_DIR!, summary + ".say"), "utf8") : asked && process.env.FAKE_CLAUDE_REPLY_FIXTURE && JSON.parse(readFileSync(process.env.FAKE_CLAUDE_REPLY_FIXTURE, "utf8")).at(-1).result;
   const result = { type: "result", subtype: "success", is_error: false, result: said || (answers && existsSync(answers) ? readFileSync(answers, "utf8") : "fake generated text"), usage: { input_tokens: 2, cache_creation_input_tokens: 468, cache_read_input_tokens: 5718, output_tokens: 1436 } };
   const reply = process.env.FAKE_CLAUDE_VERBOSE === "1"
     ? [{ type: "system", subtype: "init", model: "claude-haiku-5-5" }, { type: "assistant", message: { content: [{ type: "text", text: "fake generated text" }] } }, result]
@@ -331,6 +341,7 @@ type StdinLine = {
   request?: { subtype?: string; tool_use_id?: string; settings?: { effortLevel?: string }; appendSystemPrompt?: string; model?: string; hooks?: Partial<Record<"SessionStart" | "PostToolUse", Array<{ matcher?: string; hookCallbackIds: string[] }>>> };
 };
 let compactHooks: string[] = [];
+const compactUsage = process.env.FAKE_CLAUDE_CONTEXT_USAGE && JSON.parse(process.env.FAKE_CLAUDE_CONTEXT_USAGE);
 const hookAnswers = new Map<string, (response: JsonValue) => void>();
 const askCompactHooks = async (helper: string | undefined, ask: { parts?: number[]; session?: string; cancel?: boolean } = {}) => {
   const answers = await Promise.all((ask.parts?.map((part) => compactHooks[part]!) ?? compactHooks).map((id) => new Promise<{ id: string; response: JsonValue }>((resolve) => {
@@ -1006,6 +1017,10 @@ const playTurn = (prompt: JsonValue, held = false) => {
       if (!existsSync(gate)) return;
       clearInterval(poll);
       const late = steered;
+      if (late.length && existsSync(gate + ".read")) {
+        out({ type: "system", subtype: "status", status: "requesting" });
+        late.length = 0;
+      }
       if (heldTool) {
         out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "held-read", content: "Read completed." }] } });
       }
@@ -1037,7 +1052,7 @@ const playTurn = (prompt: JsonValue, held = false) => {
     }
     if (mode === "usage-limit-hold") { out({ type: "system", subtype: "thinking_tokens", estimated_tokens: 0 }); return; }
     if (mode === "usage-limit-close") return process.stdout.write("", () => process.exit(1));
-    out({ type: "result", is_error: mode !== "usage-warning", errors: [message], total_cost_usd: 0 });
+    out({ type: "result", is_error: mode !== "usage-warning", result: message, total_cost_usd: 0 });
     turnRunning = false;
     finishIfDone();
     return;
@@ -1537,6 +1552,11 @@ process.stdin.on("data", (c) => {
       else if (control.request?.subtype === "apply_flag_settings") answerFlagSettings(requestId, control.request.settings?.effortLevel);
       else if (control.request?.subtype === "set_model") answerSetModel(requestId, control.request.model);
       else if (control.request?.subtype === "get_usage" && process.env.FAKE_CLAUDE_GET_USAGE) answerUsage(requestId, process.env.FAKE_CLAUDE_GET_USAGE);
+      else if (control.request?.subtype === "get_context_usage") {
+        const response = compactUsage?.shift();
+        if (!response) out({ type: "control_response", response: { subtype: "error", request_id: requestId, error: "unsupported" } });
+        else out({ type: "control_response", response: { subtype: "success", request_id: requestId, response } });
+      }
       else if (control.request?.subtype === "background_tasks" && onBackground) onBackground(requestId, String(control.request.tool_use_id));
       else if (control.request?.subtype === "initialize") {
         if (process.env.FAKE_CLAUDE_INIT_REPLY === "error") out({ type: "control_response", response: { subtype: "error", request_id: requestId, error: "unsupported" } });

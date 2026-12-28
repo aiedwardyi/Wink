@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeReading, currentReading, pauseReading, playReading, readingFor, replay, resumeReading, seekReading } from "./reading";
 
 const row = {id:"m",role:"bot",kind:"text",text:"Hello!",at:1} as const;
@@ -138,4 +138,58 @@ it("keeps a seek into unrendered audio across a reconnect and leaves media-key b
     expect(player.currentTime).toBe(22);
     expect(currentReading()?.position).toBe(22);
   } finally {vi.useRealTimers();}
+});
+describe("a PC that does not answer",()=>{
+  const asked:number[]=[];
+  const answers=(answer:(n:number)=>object|undefined)=>{
+    asked.length=0;
+    vi.stubGlobal("fetch",vi.fn(async(url:string)=>{
+      if (!url.includes("&wait")) return Response.json({});
+      const body=answer(asked.push(Date.now()));
+      if (!body) throw new TypeError("Failed to fetch");
+      return Response.json(body);
+    }));
+  };
+  beforeEach(()=>{vi.useFakeTimers();});
+  afterEach(()=>{vi.useRealTimers();});
+  it("is given up after a minute, and never left alone for the 30 s after which it drops the reading",async()=>{
+    setup();
+    answers(()=>undefined);
+    playReading(line);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(currentReading()?.error).toBe("failed");
+    expect(Math.max(...asked.slice(1).map((at,i)=>at-asked[i]))).toBeLessThan(30_000);
+    const before=asked.length;
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(asked).toHaveLength(before);
+  });
+  it("counts from the start again after one good answer",async()=>{
+    setup();
+    answers(n=>n===20?{total:100,length:50}:n===10?{progress:33}:undefined);
+    playReading(line);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(currentReading()).toMatchObject({ready:true,paused:false});
+    expect(asked).toHaveLength(20);
+  });
+  it("is asked now and then for a reading that plays, which then goes on at the same place",async()=>{
+    const players=setup();
+    let away=false;
+    answers(()=>away?undefined:{total:120,length:110});
+    playReading(line);
+    await vi.advanceTimersByTimeAsync(500);
+    const player=players[0];
+    player.currentTime=12;
+    player.dispatchEvent(new Event("timeupdate"));
+    away=true;
+    player.dispatchEvent(new Event("error"));
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(currentReading()?.error).toBeUndefined();
+    expect(asked.length).toBeLessThan(100);
+    away=false;
+    await vi.advanceTimersByTimeAsync(10_000);
+    player.currentTime=0;
+    player.dispatchEvent(new Event("loadedmetadata"));
+    expect(player.currentTime).toBe(12);
+    expect(player.play).toHaveBeenCalledTimes(2);
+  });
 });

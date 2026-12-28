@@ -2,6 +2,7 @@ import { join } from "node:path";
 
 import { DATA_DIR } from "./config.ts";
 import { attachedImages, eligibleRow, quotes, userTyping } from "./memory-pass.ts";
+import { pickOutcome, type PickOutcome } from "./pick-results.ts";
 import { holdSources, replyTurns, sharedSources, validatePickBinding } from "./pick-sources.ts";
 import { entryTime, type PickEntry } from "./picks.ts";
 import type { BotRecord, Message, Store } from "./store.ts";
@@ -15,9 +16,11 @@ const sourceKey = (thread: string | undefined, id: string) => JSON.stringify([th
 const minuteOf = (entry: PickEntry) => !entry.binding && !entry.messageId && exactTime(entry) === undefined && /^\d{4}-\d\d-\d\d \d\d:\d\d(?: \(\d+\))?$/.test(entry.id) ? entryTime(entry) : undefined;
 const pictureClaim = ({ path, caption }: { path: string; caption?: string }) => caption ? `${path} (${caption})` : path;
 
-export function timelinePicks(entries: PickEntry[], bot: BotRecord, store: Pick<Store, "groups" | "messagesFor">): PickEntry[] {
+type TimelineEntry = PickEntry & PickOutcome & { project?: string };
+
+export function timelinePicks(entries: PickEntry[], bot: BotRecord, store: Pick<Store, "groups" | "messagesFor">): TimelineEntry[] {
   const pending = entries.filter((entry) => entry.binding === "unbound" || (!entry.binding && (takesSource(entry) || entry.at !== undefined)));
-  if (!pending.length) return soleSources(entries);
+  if (!pending.length) return soleSources(entries, bot, store.groups);
 
   const precise = pending.filter((entry) => entry.binding !== "unbound" && exactTime(entry) !== undefined);
   const loose = pending.filter((entry) => minuteOf(entry) !== undefined);
@@ -98,10 +101,21 @@ export function timelinePicks(entries: PickEntry[], bot: BotRecord, store: Pick<
       entry.binding = "unbound";
     }
   }
-  return soleSources(entries);
+  return soleSources(entries, bot, store.groups);
 }
 
-function soleSources(entries: PickEntry[]): PickEntry[] {
+function soleSources(entries: PickEntry[], bot: BotRecord, groups: Store["groups"]): TimelineEntry[] {
   for (const entry of sharedSources(entries)) holdSources(entry);
+  for (const entry of entries) {
+    if (!entry.extra.length) continue;
+    const outcome = pickOutcome(entry);
+    if (!outcome.expect && !outcome.actual) continue;
+    const task = bot.tasks?.find((each) => each.threadId === entry.thread);
+    const room = !task && entry.thread !== bot.threadId ? groups.find((group) => group.threadId === entry.thread || group.tasks?.some((task) => task.threadId === entry.thread)) : undefined;
+    const pinned = room?.tasks?.find((task) => task.threadId === entry.thread)?.pinnedCwd;
+    const folder = pinned === undefined ? room?.pinnedCwd : pinned;
+    const project = room ? (folder === undefined ? room.cwd : folder) ?? bot.cwd : task?.cwd === undefined ? bot.cwd : task.cwd;
+    Object.assign(entry, outcome, { project: project ?? "" });
+  }
   return entries;
 }

@@ -5,8 +5,10 @@ import { shownModelSelection, useStore, type Bot, type InstanceInfo } from "@/st
 import { useI18n } from "@/lib/i18n";
 import { shortcutLabel } from "@/lib/shortcuts";
 import { shortPath } from "@/lib/short-path";
+import { usageAccount } from "@/lib/accounts";
 import { museReading } from "@/lib/usage";
-import { chartSeries, leftOf, pace, splitWindows } from "@/lib/usage-pace";
+import { percentLeft } from "../../shared/usage-limits.ts";
+import { chartSeries, pace, splitWindows } from "@/lib/usage-pace";
 import { termModelLabel } from "@/lib/terminal-skin";
 import { Presence } from "@/lib/use-presence";
 import { useUsageBoard } from "@/lib/use-usage-board";
@@ -38,7 +40,7 @@ export function TermStatusLine({ bot, engine, cwd = bot.cwd, hidden }: { bot: Bo
   const selection = shownModelSelection(bot);
   const selectedEngine = engine?.instanceId === selection.instanceId ? engine : state.instances.find((instance) => instance.instanceId === selection.instanceId);
   const model = selectedEngine?.models.options.find((option) => option.id === selection.model)?.label ?? selection.model;
-  const ticker = <TermTicker hidden={hidden} identity={`${bot.id}:${bot.threadId}:${selectedEngine?.accountOf ?? selection.instanceId}`} instance={selectedEngine}
+  const ticker = <TermTicker hidden={hidden} identity={`${bot.id}:${bot.threadId}:${selectedEngine?.accountOf ?? selection.instanceId}`} instance={usageAccount(state.instances, selection.instanceId) ?? selectedEngine}
     instanceId={selection.instanceId} tightest={phone && skin === "multiplexer"} phone={phone} />;
   const phoneModel = termModelLabel(model);
   if (phone) return (
@@ -81,7 +83,7 @@ function TermTicker({ hidden, identity, instance, instanceId, tightest, phone }:
   const { t } = useI18n();
   const { state, dispatch } = useStore(["instances", "config"]);
   const board = useUsageBoard();
-  const target = meterTarget(board.board, state.instances, instanceId);
+  const target = meterTarget(board.board, state.instances, instanceId, board.status);
   const minute = useVisibleClock();
   const windows = meterWindows(target, instance?.rateLimits?.windows, minute);
   const facts = lineFacts(windows, target?.account.coverage ?? "unknown", t);
@@ -103,7 +105,7 @@ function TermTicker({ hidden, identity, instance, instanceId, tightest, phone }:
   const verdict = target ? pace(target.account, binding, target.engine.events, now).verdict : undefined;
   const tone = reading?.stale ? "ok" : binding.usedPercent >= 100 ? "out" : verdict?.kind === "runsOut" ? "warn" : "ok";
   const series = target ? chartSeries(target.account, binding, target.engine.events, now) : null;
-  const left = Math.round(leftOf(binding));
+  const left = percentLeft(binding);
   const reset = binding.resetsAt !== null && binding.resetsAt > now ? countdown(binding.resetsAt - now, t) : null;
   const summary = [reset ? t("usage.chat.termSummary", { window: shortLabel(binding, t), percent: left, time: reset }) : `${facts.first}. ${t("usage.limits.resetUnknown")}`,
     !tightest && second].filter(Boolean).join(". ");

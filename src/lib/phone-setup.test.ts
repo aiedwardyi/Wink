@@ -365,6 +365,10 @@ describe("phone setup flow", () => {
       enabled: true,
       pairing: fresh,
     }, null, 1_000)).toBeNull();
+    const fromCompanion = { enabled: true, pairing: { ...fresh, remainingMs: 1_000 } };
+    expect(companionPairingOpenFailure(fromCompanion, null, 3_600_000)).toBeNull();
+    fromCompanion.pairing.remainingMs = 0;
+    expect(companionPairingOpenFailure(fromCompanion, null, 500)).toContain("Phone pairing did not open");
     expect(companionPairingOpenFailure({ enabled: true, pairing: null }, null, 1_000)).toContain(
       "Phone pairing did not open",
     );

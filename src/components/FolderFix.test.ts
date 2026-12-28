@@ -31,6 +31,9 @@ const group: Group = {
 };
 
 class FakeEventSource {
+  static last: FakeEventSource;
+  onopen: (() => void) | null = null;
+  constructor() { FakeEventSource.last = this; }
   close() {}
 }
 
@@ -86,6 +89,7 @@ async function mount(room?: Group, current = bot) {
     streamingMessage: null, dock: null, onReply() {}, onMessageMenu() {}, workers: [],
   }) : createElement(ChatView, { bot: current });
   await act(async () => root!.render(createElement(I18nProvider, null, createElement(StoreProvider, null, view))));
+  await act(async () => FakeEventSource.last.onopen!());
   vi.useFakeTimers();
   return host;
 }

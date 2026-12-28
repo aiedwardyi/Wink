@@ -1,6 +1,8 @@
+import { readCliText } from "../cli-output.ts";
 import type { spawnCli } from "../../procs.ts";
 
 type Pending = {
+  method: string;
   resolve: (value: any) => void;
   reject: (error: Error) => void;
   timer?: ReturnType<typeof setTimeout>;
@@ -69,7 +71,7 @@ export function acpConnection(
             }, timeoutMs)
           : undefined;
         timer?.unref?.();
-        pending.set(id, { resolve, reject, timer });
+        pending.set(id, { method, resolve, reject, timer });
         if (!connection.send({ jsonrpc: "2.0", id, method, params })) {
           // Two paths reach here:
           // 1. EPIPE/sync throw: failTransport already called rejectPending (clears map);
@@ -102,9 +104,9 @@ export function acpConnection(
     }
   };
 
-  child.stdout.setEncoding("utf8");
-  child.stdout.on("data", (chunk) => {
-    buffer += chunk;
+  let betweenPrompts = false;
+  const read = () => {
+    betweenPrompts = false;
     let nl;
     while ((nl = buffer.indexOf("\n")) !== -1) {
       const line = buffer.slice(0, nl);
@@ -125,12 +127,20 @@ export function acpConnection(
         if (msg.error) {
           value.reject(
             Object.assign(new Error(msg.error.message ?? JSON.stringify(msg.error)), {
+              rejection: msg.error,
               code: msg.error.code,
               data: msg.error.data,
             }),
           );
         } else {
           value.resolve(msg.result);
+          // Let the completed prompt hand its output buffer to the next one before dispatching its first chunk.
+          if (value.method === "session/prompt" && (msg.result?.stopReason === "end_turn" || msg.result?.stopReason === "refusal") &&
+              [...pending.values()].some((next) => next.method === "session/prompt")) {
+            betweenPrompts = true;
+            queueMicrotask(read);
+            return;
+          }
         }
       } else if (msg.id !== undefined && msg.method) {
         dispatch(connection.onRequest, msg);
@@ -138,9 +148,13 @@ export function acpConnection(
         dispatch(connection.onNotification, msg);
       }
     }
+  };
+  readCliText(child.stdout, (chunk) => {
+    buffer += chunk;
+    if (!betweenPrompts) read();
   });
 
-  child.stderr.on("data", (chunk) => {
+  readCliText(child.stderr, (chunk) => {
     stderr = (stderr + chunk).slice(-8192);
   });
 

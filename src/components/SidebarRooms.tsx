@@ -57,7 +57,7 @@ export function useSidebarOrder() {
 
 export function useSidebarRooms() {
   const { t } = useI18n();
-  const { state, dispatch, flushBotPatches } = useStore(["config", "cachedProfile", "createdSections", "hydrated", "snapshots", "selectedId", "revealed"]);
+  const { state, dispatch, flushBotPatches } = useStore(["config", "cachedProfile", "createdSections", "hydrated", "snapshots", "revealed"]);
   const bots: readonly ListedBot[] = useStoreSelect((store) => store.bots, sameBots);
   const listed: readonly ListedGroup[] = useStoreSelect((store) => listedGroups(store.groups), sameGroups);
   const rooms = useJoinedRooms();

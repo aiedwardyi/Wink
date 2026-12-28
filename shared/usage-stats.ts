@@ -75,7 +75,8 @@ export const FEATURES = {
   "usage.refresh": NONE, "approval.answer": ["allow", "deny", "always"], "question.answer": NONE,
   "bot.create": NONE, "bot.archive": NONE, "bot.delete": NONE, "engine.connect": ENGINES, "engine.signin": ENGINES, "star.click": NONE,
   "pane.key": ["workers", "media", "check", "map", "timeline"], "mention.use": NONE, "agentic.on": NONE, "agentic.off": NONE, "memory.import": NONE,
-  "whatsnew.open": NONE, "installtile.open": NONE,
+  "whatsnew.open": NONE, "installtile.open": NONE, "startcard.open": NONE, "startcard.close": NONE,
+  "startcard.choose": ["build", "point", "friend", "duo", "phone", "model", "import"],
 } as const satisfies Record<string, readonly string[]>;
 
 const ERROR_KINDS = [
@@ -107,7 +108,8 @@ const onboardStep = z.enum(["welcome", "engine", "commands", "installing", "sign
 // Older relays reject extra keys on known events. Only new rows carry the session clock.
 const position = { c: client, t: count(604_800), seq: count(1_000_000, 1) };
 const actions = [
-  "send", "retry", "stop", "question-answer", "install-tile", "engine-install", "engine-signin",
+  "send", "retry", "stop", "question-answer", "install-tile", "engine-install",
+  "start-build", "start-point", "start-friend", "start-duo", "start-phone", "start-model", "start-import", "start-close", "engine-signin",
   "setup-continue", "setup-back", "setup-skip", "model-picker-open", "usage-open", "clean-up",
   "update-install", "update-later", "import-memory-add",
 ] as const;

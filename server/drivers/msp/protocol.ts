@@ -1,5 +1,6 @@
 // MSP JSON-RPC framing over `muse serve` stdio, plus UUIDv7 command ids.
 // Transport-only: session/turn semantics live in runtime.ts.
+import { readCliText } from "../cli-output.ts";
 import type { ChildProcessByStdio } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
 
@@ -73,7 +74,7 @@ export function createMspChannel(child: ChildProcessByStdio<Writable, Readable, 
     pending.clear();
   };
 
-  child.stderr.on("data", (chunk) => {
+  readCliText(child.stderr, (chunk) => {
     stderrTail = `${stderrTail}${chunk}`.slice(-2000);
   });
   child.on("exit", (code) => {
@@ -86,8 +87,8 @@ export function createMspChannel(child: ChildProcessByStdio<Writable, Readable, 
   });
 
   let buf = "";
-  child.stdout.on("data", (chunk) => {
-    buf += String(chunk);
+  readCliText(child.stdout, (chunk) => {
+    buf += chunk;
     let nl: number;
     while ((nl = buf.indexOf("\n")) !== -1) {
       const line = buf.slice(0, nl);

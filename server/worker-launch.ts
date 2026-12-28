@@ -19,7 +19,7 @@ import type { WorkerTurn, WorkerTurnResolver } from "./worker-turn.ts";
 import { applyCredentialAllowlist } from "./config.ts";
 import { GEMINI_KEY_ENV, GEMINI_KEY_SETTINGS } from "./gemini-key-mode.ts";
 import { augmentedPath, cliLauncher } from "./env-path.ts";
-import { CODEX_EFFORT_CONFIG, workerOption, workerSession } from "./worker-session.ts";
+import { CODEX_EFFORT_CONFIG, workerModel, workerSession } from "./worker-session.ts";
 import { baseAccount, resumeArgs, VALUES, type WorkerResume } from "./worker-resume.ts";
 import { requireCodexPromoAccount } from "../electron/codex-promo.mjs";
 import { isWindowsQuote } from "../electron/worker-session.mjs";
@@ -388,7 +388,8 @@ export function createWorkerLaunch(options: {
     return false;
   };
   return async (input: { botId: string; threadId?: string; label?: string; command: string; environment: NodeJS.ProcessEnv; mode?: "send"; resume?: WorkerResume; unrouted?: true; wait?: true; windows?: boolean },
-    spare?: (main: AccountContext, model?: string) => Promise<AccountContext | undefined>) => {
+    spare?: (main: AccountContext, model?: string) => Promise<AccountContext | undefined>,
+    pastDue?: (id: string) => boolean) => {
     const enabled = deps.enabled();
     // Restored and newly opened panes can have no live turn. Use the saved bot
     // setting, keeping the account and any read-only restriction of a live turn.
@@ -482,11 +483,12 @@ export function createWorkerLaunch(options: {
     const initial = selected ?? (sameEngine && turn.account ? turn.account : main && !mainDown ? main : baseAccount(baseId, command.driver, baseEnvironment));
     const geminiKey = keyMode && !initial.generation ? base.environment?.[GEMINI_KEY_ENV] : undefined;
     const geminiModels = command.driver === "antigravityAgent" ? deps.geminiModels?.(initial.id) : undefined;
-    const requestedModel = command.driver === "claudeAgent" || command.driver === "antigravityAgent"
-      ? workerOption(command.args, "--model", "-m") ?? geminiModels?.default : undefined;
+    const requestedModel = workerModel(command.engine, command.args) ?? geminiModels?.default;
     const model = requestedModel && geminiModels ? offeredModel(command.driver, geminiModels, requestedModel) : requestedModel;
+    const subscription = !geminiKey && !isCodexCredit(initial) && (command.driver !== "codex" || usesOpenAI(command.args, command.args.length, initial.home));
     const checked = !selected && !resume && !geminiKey && spare ? await deps.usage(input.command, { id: initial.id, generation: initial.generation, name: command.name }, model) : undefined;
-    const spared = checked?.spent ? await spare!(initial, model) : undefined;
+    const unpaid = subscription && model && pastDue?.(initial.id);
+    const spared = checked && (unpaid || checked.spent) ? await spare!(initial, model) : undefined;
     const account = spared ?? initial;
     if (!deps.available(account.id, account.generation)) throw new Error("Worker account is unavailable");
     if (command.driver === "codex") requireCodexPromoAccount(account.home, account.generation);
@@ -564,6 +566,7 @@ export function createWorkerLaunch(options: {
     return { kind: "managed" as const, account: captured, executable: command.executable, args: policy.args,
       environment: policy.env, workerSettings, session, ...(creditKey ? { clearEnv: [CODEX_CREDIT_ENV] } : geminiKey ? { clearEnv: [GEMINI_KEY_ENV] } : {}),
       line: mainDown && !spared ? [`${command.name} Main is signed out, so this worker uses ${deps.nameOf?.(captured.id, command.name) ?? "your default account"}.`, usage.line].filter(Boolean).join(" ")
+        : spared && unpaid ? usage.line
         : spared ? [`${deps.nameOf?.(initial.id, command.name) ?? `${command.name} Main`} has no usage left ${checked?.spent === "seven_day" ? "this week" : "in its 5-hour window"}, so this helper uses ${deps.nameOf?.(captured.id, command.name) ?? command.name}.`, usage.line].filter(Boolean).join(" ")
         : usage.line ?? (selected ? `Worker account: ${captured.name}.` : undefined) };
   };

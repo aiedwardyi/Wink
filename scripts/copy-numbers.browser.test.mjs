@@ -18,7 +18,6 @@ const entry = `
   import { StoreProvider } from "@/state/store";
   import { ChatView } from "@/components/ChatView";
   import { GroupView } from "@/components/GroupView";
-  import { PointCard } from "@/components/PointCard";
   import { TeamRoomTranscript } from "@/components/TeamRoomRow";
   import "@/styles.css";
 
@@ -28,9 +27,7 @@ const entry = `
   const bot = { id: "one", threadId: "thread-one", name: "Notebook", color: "blue", modelSelection: { instanceId: "codex", model: "gpt-5.4" }, messages };
   const group = { id: "g", threadId: "thread-g", name: "Group", memberIds: ["one"], defaultResponder: { kind: "everyone" }, bulletin: "", createdAt: 1, setupCompletedAt: 1, messages: messages.map((message) => ({ ...message, from })) };
   const lines = messages.map(({ id, text, at }) => ({ id, text, at, files: [], author: { kind: "bot", id: "one", name: "Notebook" } }));
-  window.point = { size() {}, grow: async (height) => height, watch(show) { show({ type: "chat", rows: messages }); return () => {}; } };
   const views = {
-    point: () => <PointCard target={{ name: bot.name, title: "Ask", placeholder: "Ask", profile: bot }} />,
     chat: () => <ChatView bot={bot} />,
     group: () => <GroupView group={group} />,
     room: () => <TeamRoomTranscript lines={lines} mine={() => false} base="/api/rooms/r" label="Room" onReply={() => {}} />,
@@ -124,12 +121,6 @@ describe.skipIf(!process.env.PLAYWRIGHT)("copying part of a chat", () => {
     await page.close();
   });
 
-  it("keeps the numbers in the answer window", async () => {
-    const page = await open("point");
-    expect((await copied(page, "steps", "Do this", "tell me.")).text).toBe(whole);
-    await page.close();
-  });
-
   it("keeps the numbers with Copy after Select text on a phone", async () => {
     const page = await open("chat", { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
     await page.evaluate(() => {
@@ -172,8 +163,8 @@ describe.skipIf(!process.env.PLAYWRIGHT)("copying part of a chat", () => {
     await page.close();
   });
 
-  it.each(["chat", "point"])("starts a date line at the text edge in the %s", async (view) => {
-    const page = await open(view);
+  it("starts a date line at the text edge in the chat", async () => {
+    const page = await open("chat");
     const edges = await page.evaluate(() => ["Log:", "2025. 3. 14. Sent", "2025. 4. 2."].map((text) => {
       const range = document.createRange();
       range.setStart(...window.spot("dates", text));

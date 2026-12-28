@@ -224,6 +224,23 @@ describe("what the replies an edit takes away had done", () => {
     expect(doneSteps([line({ role: "user", kind: "text", doneBefore: ["post_to_group (Garden)"] }), step("wake_me", { summary: "05:31" })])).toEqual(["post_to_group (Garden)", "wake_me (05:31)"]);
   });
 
+  it("keeps completed work without unavailable tool names on an edit and its replay", () => {
+    const doneBefore = [
+      "post_to_group (Garden)", "ask_bot (Kay), answered: seven", "propose_routine (Tide)", "Write (log)",
+      "mcp__computer__click (X 10 Y 10)", "mcp__phone__tap (Save)", "mcp__phone__swipe (down)",
+      "tap_text (Next)", "browser_click (Send)", "press_key (Enter)",
+    ];
+    const corrected = line({ id: "c", role: "user", kind: "text", text: "corrected", doneBefore });
+    const messages = [corrected];
+    const plan = planCompaction({ messages, contextWindow: 16_384, ownTools: true });
+    if (!("transcript" in plan)) throw new Error(plan.status);
+    for (const text of [doneForTurn(messages, corrected, () => false, true).join(""), plan.transcript[0]!.text]) {
+      expect.soft(text).not.toMatch(/post_to_group|ask_bot|propose_routine|tap_text|browser_click|press_key|\b(click|tap|swipe|press)\b/);
+      for (const work of ["Garden", "answered: seven", "Tide", "Write (log)", "X 10 Y 10", "Save", "down"]) expect(text).toContain(work);
+    }
+    expect(corrected.doneBefore).toEqual(doneBefore);
+  });
+
   it("goes with the corrected line, a line asked again behind it and every later replay", () => {
     const user = (id: string, patch: Partial<Message> = {}) => line({ id, role: "user", kind: "text", text: id, ...patch });
     const path = [user("before"), user("corrected", { doneBefore: ["post_to_group (Garden)"] }), user("again", { sendId: "s1" }), user("new", { sendId: "s2" })];

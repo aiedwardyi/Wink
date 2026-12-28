@@ -26,6 +26,7 @@ export interface JobLine {
   /** What it brought, read only for a row that shows. */
   files?: () => readonly JobFile[];
   mentionIds?: string[];
+  responderIds?: string[];
   replyToId?: string;
   error?: boolean;
   /** A bot row: the line its turn answered. */
@@ -156,6 +157,7 @@ function liveTarget({ id, since, asker, askId }: LiveBot, { lines, bots, people,
     // no bot ever answers a guest
     if (line.author.kind === "bot" || isVisitor(line.author) || (since && line.at > since)) return false;
     if (asker && asker !== (line.author.kind === "host" ? "host" : `person:${line.author.id}`)) return false;
+    if (line.responderIds) return line.responderIds.includes(id);
     const quoted = line.replyToId ? index.get(line.replyToId) : undefined;
     const reply = quoted === undefined ? undefined : lines[quoted];
     const responders = roomResponders(line.text ?? "", bots, answers ?? { kind: "mentions" }, reply, line.mentionIds, people);
@@ -317,10 +319,10 @@ export function workerJobs(input: GroupJobsInput): GroupJob[] {
 export const joinedJobLines = (entries: readonly JoinedEntry[], files?: (entry: JoinedEntry) => readonly JobFile[]): JobLine[] =>
   entries.map((entry) => {
     const line = { id: entry.id, at: entry.at, author: entry.author, ...content(entry.text, entry.files), files: files && (() => files(entry)) };
-    if (entry.author.kind !== "bot") return entry.replyToId ? { ...line, replyToId: entry.replyToId } : line;
+    if (entry.author.kind !== "bot") return { ...line, replyToId: entry.replyToId, responderIds: entry.responderIds };
     const tie = entry.turnRootId ?? entry.replyToId;
     const end = entry.askEnd ?? legacyAskEnd(entry.text, entry.author.name);
-    return { ...line, ...(tie ? { tie } : {}), ...(end ? { end } : {}) };
+    return { ...line, ...(tie ? { tie } : {}), ...(end ? { end } : {}), ...(entry.typed === "" ? { progress: true as const } : {}) };
   });
 
 /** The host's thread as log lines. A turn's answer is the row it ended on, or posted to the room; its rows before are progress. */
@@ -336,7 +338,7 @@ export function hostJobLines(messages: readonly Message[], hostName: string, fil
 /** One host message as a log line; undefined for a message that is none, such as an approval card. */
 export function hostJobLine(message: Message, hostName: string): JobLine | undefined {
   if (message.role === "user" && message.kind === "text" && !message.placeholder) {
-    return { id: message.id, at: message.at, author: message.author ?? { kind: "host", id: "host", name: hostName }, text: message.text, mentionIds: message.mentionIds, replyToId: message.replyToId };
+    return { id: message.id, at: message.at, author: message.author ?? { kind: "host", id: "host", name: hostName }, text: message.text, mentionIds: message.mentionIds, responderIds: message.responderIds, replyToId: message.replyToId };
   }
   if (message.role !== "bot" || message.roomEcho) return;
   const own = !message.author;
@@ -354,7 +356,7 @@ export function hostJobLine(message: Message, hostName: string): JobLine | undef
   const end = message.askEnd ?? (message.stopped ? "cancelled" : message.roomEntryId ? legacyAskEnd(message.text ?? "", author.name) : undefined);
   return {
     id: message.id, at: message.at, author, ...tie, ...content(message.text, message.roomFiles),
-    ...(own && author.id && tied && !ended && !end ? { progress: true as const } : {}),
+    ...((own && author.id && tied && !ended && !end) || (!own && message.replySource === "partial_answer") ? { progress: true as const } : {}),
     ...(end ? { end } : {}),
   };
 }

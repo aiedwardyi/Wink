@@ -932,7 +932,7 @@ describe("an answer that can't be shown", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const path = post("이서연님, 파일 보냈어요.", ["이서연"]);
     generateText.mockResolvedValue("이서연님, 파일 보냈어요.");
-    nextAi(async () => { throw new Error("private provider detail for 이서연: 429 usage limit reached"); });
+    nextAi(async () => { throw Object.assign(new Error("private provider detail for 이서연"), { code: 429 }); });
     expect((await call(path)).status).toBe(502);
     expect(warn).toHaveBeenCalledTimes(1);
     const line = String(warn.mock.calls[0]![0]);

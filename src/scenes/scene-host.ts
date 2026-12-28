@@ -2,7 +2,7 @@
 // and stops itself; a theme tile asks it to loop. The host owns the frame loop
 // so no scene can run while the window is hidden, or blurred for scenes that
 // ask, or its layer is scrolled out of view, or under reduced motion.
-import { reducedMotion } from "@/lib/phone-swipe";
+import { reducedMotion } from "@/lib/reduced-motion";
 
 type SceneRect = { x: number; y: number; w: number; h: number; cx: number; cy: number };
 

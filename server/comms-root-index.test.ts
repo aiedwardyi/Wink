@@ -9,6 +9,7 @@ import { createPaneOwners } from "./pane-owners.ts";
 import { roomWorkerDelivery } from "./room-worker.ts";
 import { Store } from "./store.ts";
 import { _resetSteerQueue, foldQueuedSends, queueMark, queueSteeredMessage } from "./steer-queue.ts";
+import { beforeBroadcast } from "./testing/source-slice.ts";
 import { turnStartedByUser } from "./turn-context.ts";
 import { turnRegistry } from "./turn-registry.ts";
 
@@ -46,11 +47,11 @@ it("adopts direct human steers without adopting control or imported messages", (
   turnRegistry.prepare({ botId, threadId, owner: "user", depth: 0, rootId });
   turnRegistry.started("direct-turn", threadId);
   const captured = callerSnapshot(botId, threadId);
-  const prelude = source.text.split("store.onChange((change) => {")[1]!.split("  switch (change.type) {")[0]!;
-  const onChange = new Function("change", "store", "limitWaits", "console", "adoptHumanRoot", "isVoiceLine", prelude);
+  const onChange = new Function("change", "store", "limitWaits", "console", "adoptHumanRoot", "isVoiceLine", "liveSync", beforeBroadcast(source.text));
   const error = vi.fn();
+  const liveSync = { imported: vi.fn() };
   const message = { id: "steered", sendId: "direct-send", role: "user", kind: "text", steered: true };
-  const change = (patch = {}, imported = false) => onChange({ type: "message", threadId, message: { ...message, ...patch }, imported }, { botByThread: () => null, groupByThread: () => undefined }, {}, { error }, adoptHumanRoot, isVoiceLine);
+  const change = (patch = {}, imported = false) => onChange({ type: "message", threadId, message: { ...message, ...patch }, imported }, { botByThread: () => null, groupByThread: () => undefined }, {}, { error }, adoptHumanRoot, isVoiceLine, liveSync);
   change();
   const adopted = callerSnapshot(botId, threadId)?.rootId;
   expect(adopted).not.toBe(rootId);
@@ -60,6 +61,7 @@ it("adopts direct human steers without adopting control or imported messages", (
   expect(callerSnapshot(botId, threadId)?.rootId).toBe(adopted);
   for (const patch of [{ role: "bot", kind: "note" }, { origin: "routine" }, { from: { botId: "peer" } }, { steered: false }]) change({ ...patch, sendId: "control" });
   change({ sendId: "imported" }, true);
+  expect(liveSync.imported).toHaveBeenCalledExactlyOnceWith(threadId, { ...message, sendId: "imported" });
   expect(callerSnapshot(botId, threadId)?.rootId).toBe(adopted);
   expect(error).not.toHaveBeenCalled();
 });
@@ -82,17 +84,18 @@ it("lists every startTurn caller with its RootStart kind", () => {
     { call: "row.botId, prompt", kind: "inherit-thread", marker: "limitWaitId: row.id" },
     { call: "pendingMove.botId, pendingMove.text", kind: "inherit", marker: "pendingMove.opts" },
     { call: "toBotId, text", kind: "inherit", marker: "commsRoot: root ?? null" },
-    { call: "botId, report ? REPORT_WAKE_PROMPT : PANE_WAKE_PROMPT", kind: "scheduled", marker: "admission.reply ? { commsRoot: admission.rootId } : { rootStart: paneWakeStart(store.activePathBack(threadId)) }" },
-    { call: "botId, prompt", kind: "human", marker: "userMessage: userMessage ?? undefined" },
+    { call: "botId, report ? REPORT_WAKE_PROMPT : PANE_WAKE_PROMPT", kind: "scheduled", marker: "admission.reply ? { commsRoot: admission.rootId } : { rootStart: paneWakeStart(store.activePathBack(threadId, {})) }" },
+    { call: "botId, prompt", kind: "inherit-thread", marker: "answerPending" },
+    { call: "botId, joined?.prompt ?? prompt", kind: "human", marker: "userMessage: userMessage ?? undefined" },
     { call: "bot.id, TASK_RESUME_PROMPT", kind: "inherit-thread", marker: "cardContinuation: true" },
     { call: "botId, prompt", kind: "scheduled", marker: 'rootStart: { kind: "scheduled", fireKey: runId }' },
     { call: "source.bot.id, line", kind: "scheduled", marker: 'rootStart: { kind: "scheduled", fireKey: run.id }' },
     { call: "botId, PANE_WAKE_PROMPT", kind: "scheduled", marker: "guest, groupReply: true" },
     // a job that goes on with the next plan stays under its person's root
     { call: "botId, next ? `${prompt}\\n\\n${next.prompt}` : prompt", kind: "inherit-thread", marker: '...(next && { ...next.row.origin, limitWaitId: next.row.id, cardContinuation: true, rootStart: { kind: "inherit-thread" } })' },
-    { call: "entry.botId, prompt", kind: "inherit-thread", marker: "markConnectorResumeFailed" },
-    { call: "entry.botId, prompt", kind: "inherit-thread", marker: "markSecretResumeFailed" },
+    { call: "entry.botId, prompt", kind: "inherit-thread", marker: "onDispatchError: failed" },
     { call: "botId, prompt", kind: "inherit-thread", marker: "onDispatchError: failed" },
+    { call: "bot.id, TASK_RESUME_PROMPT", kind: "inherit-thread", marker: "afterRefusal: true" },
     { call: "botId, text", kind: "human", marker: "asOwner: true" },
     { call: "botId, REACTION_WAKE_PROMPT", kind: "inherit-thread", marker: "cardContinuation: true" },
   ];
@@ -100,10 +103,28 @@ it("lists every startTurn caller with its RootStart kind", () => {
   const calls = nodes(ts.isCallExpression).filter((node) => node.expression.getText(source) === "startTurn");
   expect(calls.map((node) => node.arguments.slice(0, 2).map((arg) => compact(arg.getText(source))).join(", "))).toEqual(starts.map((row) => row.call));
   for (const [index, row] of starts.entries()) {
-    const options = compact(calls[index].arguments[2].getText(source));
+    let options = compact(calls[index].arguments[2].getText(source));
+    if (row.marker === "answerPending") {
+      expect(options).toBe("opts");
+      expect(compact(source.text)).toContain("async (botId, prompt, { groupId, ...opts }) => { if (!groupId) return startTurn(botId, prompt, opts)");
+      const owed = readFileSync(new URL("./owed-reply.ts", import.meta.url), "utf8");
+      options = compact(owed.slice(owed.indexOf("const opts: Parameters<AnswerStart>"), owed.indexOf("return { prompt: head")));
+      expect(options).toContain("cardContinuation: true");
+    }
+    if (row.call === "botId, joined?.prompt ?? prompt") {
+      expect(options).toBe("opts");
+      const queue = compact(source.text.slice(source.text.indexOf("const queued: StartTurnOptions"), calls[index].getStart(source)));
+      expect(queue).toContain("const opts = joined ? { ...queued, ...joined.opts,");
+      expect(queue).toContain("} : queued;");
+      options = queue.slice(0, queue.indexOf("const joined ="));
+    }
     expect(options, row.kind).toContain(row.marker);
     expect(named(options), row.call).toBe(row.kind === "scheduled" || row.kind === "inherit-thread" ? row.kind : undefined);
   }
+  const resumes = nodes(ts.isCallExpression).filter((node) => node.expression.getText(source) === "startCardReply");
+  expect(resumes.map((node) => node.arguments[0].getText(source))).toEqual(["pendingConnectorResumes", "pendingSecretResumes"]);
+  expect(resumes[0].arguments[4].getText(source)).toContain("markConnectorResumeFailed");
+  expect(resumes[1].arguments[4].getText(source)).toContain("markSecretResumeFailed");
   expect(source.text).toContain("startTurn,");
 });
 
@@ -123,6 +144,8 @@ it("lists every runGroupMemberTurn caller with its RootStart kind", () => {
     expect(calls[index].arguments.slice(11).map((arg) => arg.getText(source)), row.kind).toEqual(row.tail ?? []);
     expect(compact(calls[index].arguments[10].getText(source)), row.kind).toBe(row.root);
   }
+  // whose job the card was goes along
+  expect(calls.slice(-2).map((call) => call.arguments[4].getText(source))).toEqual(["cardChain(entry)", "cardChain(entry)"]);
   const post = nodes(ts.isFunctionDeclaration).find((node) => node.name?.text === "startGroupTurn")!.getText(source);
   expect(post.indexOf('rootForStart(threadId, { kind: "human", messageKey: message.sendId ?? message.id })')).toBeLessThan(post.indexOf("startGroupRound(groupId"));
   // the wait for the group's earlier work is in the round, after the request has its root

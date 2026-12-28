@@ -5,7 +5,7 @@ import { botFace } from "./Avatar";
 import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Clock, Copy, GitPullRequest, MessageSquareReply, Pencil, Phone, RefreshCw, Zap } from "lucide-react";
-import { useOptionalStoreDispatch, useStoreDispatch, formatDateTime, formatTime, type Bot, type Message } from "@/state/store";
+import { useStoreDispatch, formatDateTime, formatTime, type Bot, type Message } from "@/state/store";
 import { DockedPresence, MessageBoundary, useDockFade, type ReplyDock } from "./TurnPresence";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { MessageSurface } from "./MessageSurface";
@@ -14,11 +14,13 @@ import { ReplyQuote } from "./ReplyQuote";
 import { AttachedImageGallery } from "./AttachmentPreview";
 import { FileAttachmentRows } from "./FileAttachmentRow";
 import { ComposerAttachments } from "./ComposerAttachments";
-import { ReactionBar, ReactionChips } from "./Reactions";
+import { hasReactions, ReactionBar, ReactionChips } from "./Reactions";
 import { messageMenuProps, type MessageMenuRequest, type MessageMenuTarget } from "./MessageMenu";
 import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
+import { useCopyText } from "@/lib/clipboard";
 import { useThreadMessage } from "@/lib/message-pages";
+import { chatFolder } from "@/lib/folder-row-drop";
 import { detectChatOptions } from "@/lib/chat-options";
 import { ChatOptionChips } from "./ChatOptionChips";
 import { PeerMessageBody } from "./PeerMessage";
@@ -71,15 +73,10 @@ export function userTextFolds(text: string): boolean {
 /** Hover/focus-revealed copy control shared by user + bot bubbles. */
 export function CopyButton({ text, className }: { text: string; className?: string }) {
   const { t } = useI18n();
-  const dispatch = useOptionalStoreDispatch();
+  const copyText = useCopyText();
   const [copied, setCopied] = useState(false);
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      dispatch?.({ type: "error", message: t("chat.copyFailed") });
-      return;
-    }
+    if (!await copyText(text)) return;
     setCopied(true);
     setTimeout(() => setCopied(false), 1200);
   };
@@ -294,14 +291,12 @@ export function TimestampLabel({ at, hidden = false }: { at: number; hidden?: bo
 
 /** Bubble's bot fields, as primitives so a settled row's memo holds across appends. */
 function bubbleBot(bot: Bot) {
-  // the folder this task's turns run in: pinned once a turn ran, else the bot's own
-  const pinnedFolder = bot.tasks?.find((task) => task.threadId === bot.threadId)?.cwd;
   return {
     botId: bot.id,
     threadId: bot.threadId,
     botName: bot.name,
     picture: botFace(bot),
-    botFolder: (pinnedFolder === undefined ? bot.cwd : pinnedFolder) ?? bot.workspaceDir,
+    botFolder: chatFolder(bot),
     hasMore: Boolean(bot.hasMore),
   };
 }
@@ -403,8 +398,10 @@ const Bubble = memo(function Bubble({
   importOffer = false,
   dock,
   sendsNext = false,
+  roomFull = false,
   sendsAfterSync = false,
   queuedModel,
+  queuedFiles,
   queuedActions,
   onStartEdit,
   onCancelEdit,
@@ -429,8 +426,10 @@ const Bubble = memo(function Bubble({
   importOffer?: boolean;
   dock?: ReplyDock;
   sendsNext?: boolean;
+  roomFull?: boolean;
   sendsAfterSync?: boolean;
   queuedModel?: string;
+  queuedFiles?: ReactNode;
   queuedActions?: MessageMenuTarget["queued"];
   onStartEdit: (message: Message) => void;
   onCancelEdit: (edit: EditDraft) => void;
@@ -446,7 +445,7 @@ const Bubble = memo(function Bubble({
   const quoted = useThreadMessage(threadId, hasMore ? message.replyToId : undefined, replyTarget);
   const members = useMemo(() => [{ id: botId, name: botName }], [botId, botName]);
   const user = message.role === "user";
-  const timing = sendsAfterSync ? t("chat.queuedSendsAfterSync") : sendsNext ? t("chat.queuedSendsNext") : undefined;
+  const timing = roomFull ? t("teamRoom.askLimit") : sendsAfterSync ? t("chat.queuedSendsAfterSync") : sendsNext ? t("chat.queuedSendsNext") : undefined;
   const quick = !user && message.quick?.state === "answer";
   const [expanded, setExpanded] = useState(false);
   const dockShown = useDockFade(dock?.live ?? false) && Boolean(dock);
@@ -477,7 +476,7 @@ const Bubble = memo(function Bubble({
   }
 
   const markdown = <ChatMarkdown savedPictures={message.pictures} text={markdownText} streaming={streaming} whole={message.streamWhole} baseDir={botFolder} threadId={threadId} pictured={pictured} importOffer={importOffer} row={message.id} reply />;
-  const hasReactions = !message.placeholder && Boolean(message.reactions?.length);
+  const reacted = !message.placeholder && hasReactions(message);
 
   const reading = readingFor(message, threadId, botName, picture, streaming || dock?.live);
   const menuTarget =
@@ -527,9 +526,9 @@ const Bubble = memo(function Bubble({
       {/* Keep the action row below the reaction overhang. */}
       <div
         data-orbit-message-body
-        data-strip={hasReactions || dockShown ? "" : undefined}
+        data-strip={reacted || dockShown ? "" : undefined}
         className={cn("relative w-fit max-w-[min(42rem,78%)] pb-8", !user && "max-sm:max-w-full!")}
-        style={dock?.wrap && !hasReactions ? { paddingBottom: "2.5rem" } : undefined}
+        style={dock?.wrap && !reacted ? { paddingBottom: "2.5rem" } : undefined}
       >
         {!user && <div className="orbit-message-speaker hidden">{botName}</div>}
         {user && (
@@ -597,6 +596,7 @@ const Bubble = memo(function Bubble({
                 <LinkedText text={visibleText} />
               </div>
               {attachedImages && <FileAttachmentRows files={attachedImages.files} threadId={threadId} className={cn(visibleText && "mt-2")} />}
+              {queuedFiles}
               {message.steered && (
                 <div className="mt-1 text-[11px]" title={t("chat.sentMidTurnHint")}>
                   {t("chat.sentMidTurn")}

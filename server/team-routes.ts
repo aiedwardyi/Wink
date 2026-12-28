@@ -17,7 +17,7 @@ type TeamRouteDeps = {
   store: Store;
   routines: RoutineManager;
   defaultSelection: () => Promise<ModelSelection>;
-  publicBot: (bot: BotRecord) => Record<string, unknown>;
+  publicBotRecord: (bot: BotRecord) => Record<string, unknown>;
   publicGroupState: (group: GroupRecord) => Record<string, unknown>;
   broadcast: (payload: Record<string, unknown>) => void;
 };
@@ -26,7 +26,7 @@ type TeamRouteDeps = {
 const phoneNetworkRefusal = "that folder must be on this PC";
 
 export function createTeamRoutes(deps: TeamRouteDeps) {
-  const { cfg, store, routines, defaultSelection, publicBot, publicGroupState, broadcast } = deps;
+  const { cfg, store, routines, defaultSelection, publicBotRecord, publicGroupState, broadcast } = deps;
   return {
     exportTeam: async (req: IncomingMessage, res: ServerResponse) => {
       const body = await readBody(req);
@@ -301,9 +301,9 @@ export function createTeamRoutes(deps: TeamRouteDeps) {
         // workspace.
         const archivedBots = archived.flatMap(({ id }) => {
           const bot = store.patchBot(id, { hidden: true, chiefOfStaff: false });
-          return bot ? [publicBot(bot)] : [];
+          return bot ? [publicBotRecord(bot)] : [];
         });
-        const publicBots = importedBots.map((bot) => publicBot(store.bot(bot.id)!));
+        const publicBots = importedBots.map((bot) => ({ ...publicBotRecord(store.bot(bot.id)!), messages: [] }));
         for (const bot of archivedBots) broadcast({ kind: "bot", bot });
         for (const bot of publicBots) broadcast({ kind: "bot", bot });
 

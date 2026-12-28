@@ -79,6 +79,7 @@ if (process.env.FAKE_CODEX_EARLY_EXITS && process.env.FAKE_CODEX_STATE) {
   }
 }
 const calls: Array<{ method: string; params: unknown }> = [];
+const injected = new Map<string, unknown[]>();
 let decision: unknown = null;
 let openAsks = 0;
 
@@ -100,7 +101,10 @@ const finishTurn = (text = "done from fake codex") => {
   // bench-quiet never started tool items (see turn/start), so there is
   // nothing to complete — a text-only fixture turn.
   if (process.env.FAKE_CODEX_TOOL_FIXTURE) {
-    for (const frame of JSON.parse(readFileSync(process.env.FAKE_CODEX_TOOL_FIXTURE, "utf8"))) notify(frame.method, frame.params);
+    for (const frame of JSON.parse(readFileSync(process.env.FAKE_CODEX_TOOL_FIXTURE, "utf8"))) {
+      if (frame.type === "event_msg") out(frame);
+      else notify(frame.method, frame.params);
+    }
   } else if (mode !== "bench-quiet") {
     notify("item/completed", { item: { id: "i1", type: "commandExecution", status: "completed" } });
     notify("item/completed", { item: { id: "w1", type: "webSearch", status: "completed" } });
@@ -170,6 +174,7 @@ process.stdin.on("data", (chunk) => {
     // response to our own server->client request (approval decision)
     if ((msg.id === 100 || msg.id === 101) && (msg.result !== undefined || msg.error !== undefined)) {
       decision = msg.result ?? { error: msg.error };
+      if (process.env.FAKE_CODEX_STEPS && msg.result?.decision === "approved") appendFileSync(process.env.FAKE_CODEX_STEPS, "ran\n");
       finishTurn();
       continue;
     }
@@ -196,7 +201,11 @@ process.stdin.on("data", (chunk) => {
         break;
       case "model/list":
         while (process.env.FAKE_CODEX_MODELS_AFTER && !existsSync(process.env.FAKE_CODEX_MODELS_AFTER)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-        if (process.env.FAKE_CODEX_MODEL_PAGES) {
+        const profile = process.env.FAKE_CODEX_PLAN && JSON.parse(readFileSync(process.env.FAKE_CODEX_PLAN, "utf8"));
+        if (profile?.freeModels) {
+          const data = profile.freeModels.map((id: string, i: number) => ({ id, displayName: id, isDefault: !i }));
+          out({ jsonrpc: "2.0", id: msg.id, result: { data, nextCursor: null } });
+        } else if (process.env.FAKE_CODEX_MODEL_PAGES) {
           const pages: Array<{ nextCursor: string | null }> = JSON.parse(process.env.FAKE_CODEX_MODEL_PAGES);
           const page = msg.params?.cursor ? pages.findIndex((_, i) => pages[i - 1]?.nextCursor === msg.params.cursor) : 0;
           out({ jsonrpc: "2.0", id: msg.id, result: pages[page] });
@@ -278,6 +287,14 @@ process.stdin.on("data", (chunk) => {
         out({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "codex-fork-1", ephemeral: msg.params?.ephemeral === true }, model: "fake-codex-model" } });
         break;
       case "thread/inject_items":
+        if (mode === "disconnect-history") {
+          dump();
+          process.exit(0);
+        }
+        if ((process.env.FAKE_CODEX_PLAN || process.env.FAKE_CODEX_TURN_LOG) && !process.env.FAKE_CODEX_NO_INJECT) {
+          const { threadId, items } = msg.params;
+          injected.set(threadId, [...injected.get(threadId) ?? [], ...items]);
+        }
         out(process.env.FAKE_CODEX_NO_INJECT
           ? { jsonrpc: "2.0", id: msg.id, error: { code: Number(process.env.FAKE_CODEX_NO_INJECT) < 0 ? Number(process.env.FAKE_CODEX_NO_INJECT) : -32601, message: "injection failed" } }
           : { jsonrpc: "2.0", id: msg.id, result: {} });
@@ -307,8 +324,19 @@ process.stdin.on("data", (chunk) => {
         break;
       }
       case "turn/start": {
+        const history = injected.get(msg.params.threadId) ?? [];
+        injected.delete(msg.params.threadId);
         if (process.env.FAKE_CODEX_TURN_LOG) {
-          appendFileSync(process.env.FAKE_CODEX_TURN_LOG, JSON.stringify({ model: selectedModel, text: msg.params?.input?.[0]?.text }) + "\n");
+          appendFileSync(process.env.FAKE_CODEX_TURN_LOG, JSON.stringify({ model: selectedModel, text: msg.params?.input?.[0]?.text, ...(history.length && { history }) }) + "\n");
+        }
+        const refuse = process.env.FAKE_CODEX_REFUSE;
+        if (mode === "refused" || (refuse && msg.params?.input?.[0]?.text?.includes(refuse))) {
+          out({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "native-turn-1" } } });
+          const error = { codex_error_info: "cyber_policy", message: "refusal" };
+          dump();
+          out({ type: "event_msg", payload: { type: "task_complete", turn_id: "native-turn-1", last_agent_message: null, error } });
+          notify("turn/completed", { turn: { id: "native-turn-1", status: "failed", last_agent_message: null, error } });
+          break;
         }
         const tooLong = refusedAsTooLong(msg.params?.input?.[0]?.text);
         if (tooLong) {
@@ -331,9 +359,21 @@ process.stdin.on("data", (chunk) => {
         const plan = process.env.FAKE_CODEX_PLAN;
         if (plan) {
           const rateLimits = JSON.parse(readFileSync(plan, "utf8"));
-          writeFileSync(plan + ".turns", JSON.stringify(msg.params.input) + "\n", { flag: "a" });
-          // an ended ChatGPT plan falls back to a free one, which has no Codex
-          if (rateLimits.planType === "free") {
+          writeFileSync(plan + ".turns", JSON.stringify([...history, ...msg.params.input]) + "\n", { flag: "a" });
+          if (existsSync(plan + ".error")) {
+            const { partial, ...error } = JSON.parse(readFileSync(plan + ".error", "utf8"));
+            out({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "blocked" } } });
+            notify("turn/started", { turn: { id: "blocked" } });
+            if (partial) notify("item/agentMessage/delta", { itemId: "m1", delta: partial });
+            if (error.codex_error_info) {
+              out({ type: "event_msg", payload: { type: "task_complete", turn_id: "blocked", last_agent_message: null, error } });
+              break;
+            }
+            notify("error", { error, willRetry: false });
+            notify("turn/completed", { turn: { status: "failed", error } });
+            break;
+          }
+          if (rateLimits.planType === "free" && !(rateLimits.freeModels ?? ["gpt-6-luna"]).includes(selectedModel)) {
             const error = { codexErrorInfo: "usageLimitExceeded", message: "To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus." };
             out({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "ended" } } });
             notify("turn/started", { turn: { id: "ended" } });
@@ -351,7 +391,7 @@ process.stdin.on("data", (chunk) => {
           }
         }
         if (mode === "text-rate-limited") {
-          out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "HTTP 429" } });
+          out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "HTTP 429", data: { codexErrorInfo: "usageLimitExceeded" } } });
           break;
         }
         if (mode === "unauthorized") {
@@ -378,6 +418,21 @@ process.stdin.on("data", (chunk) => {
           const quota = Number(process.env.FAKE_CODEX_TRANSIENTS) || 0;
           writeFileSync(process.env.FAKE_CODEX_STATE, String(launched + 1));
           if (launched < quota) {
+            if (mode === "prior-answer") {
+              notify("turn/started", { turn: { id: "native-turn-1" } });
+              notify("item/completed", { turnId: "prior", item: { id: "m0", type: "agentMessage", phase: "final_answer", text: "old" } });
+            }
+            if (mode === "late-answer" || mode === "late-tool" || mode === "late-dynamic") {
+              notify("turn/started", { turn: { id: "native-turn-1" } });
+              if (mode === "late-answer") {
+                notify("item/agentMessage/delta", { itemId: "m1", delta: "done" });
+                notify("item/completed", { item: { id: "m1", type: "agentMessage", phase: "final_answer", text: "done" } });
+              } else if (mode === "late-dynamic") {
+                notify("item/completed", { item: { id: "call", type: "dynamicToolCall", status: "completed" } });
+              } else {
+                notify("item/completed", { item: { id: "cmd", type: "commandExecution", command: "echo done", status: "completed", exitCode: 0 } });
+              }
+            }
             if (process.env.FAKE_CODEX_PARTIAL_FAILS) {
               out({ jsonrpc: "2.0", id: msg.id, result: { ok: true } });
               notify("item/agentMessage/delta", { itemId: "m1", delta: "half an answer" });
@@ -396,6 +451,13 @@ process.stdin.on("data", (chunk) => {
             }
             break;
           }
+        }
+        if (mode === "refusal-with-start") {
+          const ack = { jsonrpc: "2.0", id: msg.id, result: { turn: { id: "same" } } };
+          const end = { type: "event_msg", payload: { type: "task_complete", turn_id: "same", last_agent_message: null, error: { codex_error_info: "cyber_policy" } } };
+          process.stdout.write(JSON.stringify(ack) + "\n" + JSON.stringify(end) + "\n");
+          notify("turn/completed", { turn: { id: "same", status: "failed" } });
+          break;
         }
         out({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "native-turn-1" } } });
         notify("turn/started", { threadId: "codex-thread-1", turn: { id: "native-turn-1" } });

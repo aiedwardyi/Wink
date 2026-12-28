@@ -17,7 +17,7 @@ export interface OwedEcho {
   until?: string;
 }
 
-export function createOwedEchoes(deps: { store: Pick<Store, "bot" | "group" | "messagesFor" | "appendTogether" | "onChange" | "botsFile" | "groupsFile">; sideThreads: () => ReadonlySet<string>; owner: () => string }) {
+export function createOwedEchoes(deps: { store: Pick<Store, "bot" | "group" | "messagesFor" | "activePath" | "appendTogether" | "onChange" | "botsFile" | "groupsFile">; sideThreads: () => ReadonlySet<string>; owner: () => string }) {
   const { store } = deps;
   const running = new Set<number>();
   store.onChange((change) => {

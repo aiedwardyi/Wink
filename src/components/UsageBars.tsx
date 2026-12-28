@@ -2,9 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from
 import { cn } from "@/lib/cn";
 import type { Translate } from "@/lib/i18n";
 import { resetCompact, resetPhrase, type CompactReset } from "@/lib/usage";
-import { windowExpired } from "../../shared/usage-limits.ts";
+import { percentLeft, windowExpired } from "../../shared/usage-limits.ts";
 import type { UsageBoardAccount, UsageBoardWindow } from "@/lib/usage-board";
-import { leftOf, splitWindows } from "@/lib/usage-pace";
+import { splitWindows } from "@/lib/usage-pace";
 import { reducedMotion } from "@/lib/phone-swipe";
 import { useUsageMode, type UsageMode } from "@/lib/usage-preferences";
 
@@ -133,8 +133,7 @@ function resetTime(reset: CompactReset, t: Translate) {
 export function WindowBar({ slot, now, t, compact = false, chat = false }: { slot: Slot; now: number; t: Translate; compact?: boolean; chat?: boolean }) {
   const { window, label } = slot;
   const mode = useUsageMode();
-  const rawLeft = leftOf(window);
-  const left = windowExpired(window.resetsAt, now) ? null : rawLeft > 0 ? Math.max(1, Math.round(rawLeft)) : 0;
+  const left = windowExpired(window.resetsAt, now) ? null : percentLeft(window);
   const used = Math.max(0, Math.min(window.usedPercent >= 100 ? 100 : 99, Math.round(window.usedPercent)));
   const percent = useShownPercent(left === null ? null : mode === "remaining" ? left : used, mode);
   const reached = left !== null && window.usedPercent >= 100;

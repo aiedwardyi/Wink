@@ -5,6 +5,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { applySyncedRows } from "./message-db.ts";
 import { notesThreadIds } from "./notes-thread.ts";
+import { saveOnStartup } from "./save-defer.ts";
 import { Store, type BotRecord, type Message, type StoreChange } from "./store.ts";
 import { removeTestData } from "./testing/test-home.ts";
 
@@ -21,11 +22,11 @@ function boot(store: Store, { active = new Set<string>(), skipped = [], connecte
   const sideThreadIds = vi.fn(() => new Set([...skipped, ...notesThreadIds(store.bots)]));
   const broadcast = vi.fn();
   const wireBot = ({ id, threadId }: BotRecord) => ({ id, threadId });
-  const publicBot = vi.fn((bot: BotRecord) => ({
-    ...wireBot(bot), activeLeafId: store.activeLeaf(bot.threadId), messages: store.messagesFor(bot.threadId),
+  const publicBot = vi.fn(async (bot: BotRecord) => ({
+    ...wireBot(bot), activeLeafId: store.activeLeaf(bot.threadId), messages: store.messagesFor(bot.threadId).slice(-200),
   }));
   const deps = {
-    store, sideThreadIds, broadcast, wireBot, publicBot, sseClients: new Set(connected ? ["client"] : []),
+    store, sideThreadIds, broadcast, wireBot, publicBot, saveOnStartup, sseClients: new Set(connected ? ["client"] : []),
     startupTiming: { mark: vi.fn() }, paneWake: { reconcile: vi.fn() },
     botHasActiveTurn: (id: string) => active.has(id),
   };
@@ -63,7 +64,7 @@ it("leaves a single chat and a bot starting a turn alone without building the sk
   expect(store.loaded(other.threadId)).toBe(false);
 });
 
-it("sends the whole switch to a connected client after dropping an empty chat", () => {
+it("sends the opening page to a connected client after dropping an empty chat", async () => {
   const store = open();
   const { id, threadId } = store.createBot({}, { seedMessages: false });
   const newer = store.createTask(id, "Newer", false)!.threadId;
@@ -72,10 +73,11 @@ it("sends the whole switch to a connected client after dropping an empty chat", 
   store.onChange(change => events.push(change));
   const { broadcast } = boot(store, { connected: true });
   expect(events).toEqual([{ type: "thread.deleted", threadId }, { type: "bot", botId: id, switched: true }]);
+  await Promise.resolve();
   expect(broadcast).toHaveBeenCalledExactlyOnceWith({ kind: "bot", bot: { id, threadId: newer, activeLeafId: line.id, messages: [line] } });
 });
 
-it("switches a chat at the start without reading it, and projects its history at a live switch", () => {
+it("switches a chat at the start without reading it, and projects the newest page at a live switch", async () => {
   const seed = open();
   const { id, threadId } = seed.createBot({}, { seedMessages: false });
   seed.appendMessage(threadId, { role: "user", kind: "text", text: "older", at: 1 });
@@ -112,6 +114,7 @@ it("switches a chat at the start without reading it, and projects its history at
   expect(restarted.loaded(newer)).toBe(false);
 
   store.emit({ type: "bot", botId: id, switched: true });
+  await Promise.resolve();
   expect(publicBot).toHaveBeenCalledTimes(1);
-  expect(broadcast).toHaveBeenLastCalledWith({ kind: "bot", bot: expect.objectContaining({ activeLeafId: "5998", messages: store.messagesFor(newer) }) });
+  expect(broadcast).toHaveBeenLastCalledWith({ kind: "bot", bot: expect.objectContaining({ activeLeafId: "5998", messages: rows.slice(-200) }) });
 });

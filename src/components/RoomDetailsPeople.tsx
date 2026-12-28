@@ -2,9 +2,10 @@
 import { useEffect, useRef, useState } from "react";
 import { UserPlus } from "lucide-react";
 
+import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { useI18n, type MessageKey } from "@/lib/i18n";
-import { endCanWork, hostRoomBase, inviteErrorKey, inviteToRoom, isTeamRoom, joinedRoomBase, letBackIn, removeFromRoom, removeJoinedPerson, removeMyBot, removeTeamBot, roomHostSeats, roomPeople, roomRemoved, roomSharedBots, roomTeamBots, shareErrorKey, shareGroup, shareHostBot, shareMyBot, turnOnPhoneAccess, type JoinedView, type RoomInviteCode } from "@/lib/team-rooms";
+import { canEditRoom, endCanWork, hostRoomBase, inviteErrorKey, inviteToRoom, isTeamRoom, joinedRoomBase, letBackIn, ownerAction, ownerProblem, removeFromRoom, removeJoinedPerson, removeMyBot, removeTeamBot, roomHostSeats, roomPeople, roomRemoved, roomSharedBots, roomTeamBots, setGuestLinks, shareErrorKey, shareGroup, shareHostBot, shareMyBot, turnOnPhoneAccess, type JoinedView, type RoomInviteCode } from "@/lib/team-rooms";
 import { usePresence } from "@/lib/use-presence";
 import { useStore, useStoreDispatch, type Group } from "@/state/store";
 
@@ -42,7 +43,7 @@ function InviteRow({ busy, compact, onInvite }: { busy: boolean; compact?: boole
         data-group-invite
         onClick={onInvite}
         disabled={busy}
-        className="flex min-h-[36px] w-full items-center gap-2 px-3 py-1 text-left text-[13.5px] font-medium text-accent-text hover:bg-raised/50 disabled:opacity-40"
+        className={cn(CARD_BUTTON, "member-action bg-accent/15 text-accent-text hover:bg-accent/20 disabled:opacity-40")}
       >
         <UserPlus size={15} aria-hidden className="shrink-0" />
         <span>{t("teamRoom.invite")}</span>
@@ -281,6 +282,19 @@ export function useHostPeopleManage(group: Group) {
       ? () => void endCanWork(hostRoomBase(group.hosted!.roomId), personId).catch(() => setProblem("errors.request"))
       : undefined;
 
+  const guestLinks = (personId: string) => {
+    const person = roomPeople(group).find((each) => each.id === personId);
+    if (!group.hosted || !person) return;
+    const { roomId } = group.hosted;
+    return {
+      on: Boolean(person.guestLinks),
+      onToggle: () => {
+        setProblem(null);
+        void setGuestLinks(roomId, personId, !person.guestLinks).catch(() => setProblem("errors.request"));
+      },
+    };
+  };
+
   const isShared = (bot: { id: string }) => roomSharedBots(group).includes(bot.id);
 
   // mine: the group's own bots, and one I brought from another of my PCs
@@ -315,6 +329,7 @@ export function useHostPeopleManage(group: Group) {
     isShared,
     shareableBot,
     endWorks,
+    guestLinks,
     letBack,
     askRemovePerson,
     removeLocalBot,
@@ -342,6 +357,16 @@ export function useJoinedPeopleManage(room: JoinedView) {
 
   const owner = room.status === "joined" && Boolean(room.me.host);
   const myBots = room.myBots ?? [];
+  const edit = (change: Parameters<typeof ownerAction>[1]) => {
+    setProblem(null);
+    void ownerAction(room.roomId, change).catch((cause) => setProblem(ownerProblem(cause)));
+  };
+  const guestLinks = (personId: string) => {
+    const person = room.state?.people.find((each) => each.id === personId);
+    if (!person) return;
+    const on = Boolean(person.guestLinks);
+    return { on, onToggle: () => edit({ guestLinks: { personId, on: !on } }) };
+  };
 
   const removePersonNow = async (gone: { id: string; name: string }) => {
     setProblem(null);
@@ -406,6 +431,8 @@ export function useJoinedPeopleManage(room: JoinedView) {
     isShared,
     shareableBot,
     endWorks,
+    guestLinks: canEditRoom(room) ? guestLinks : undefined,
+    onLetBackIn: canEditRoom(room) ? (person: { id: string }) => edit({ letBack: person.id }) : undefined,
     askRemovePerson: owner ? (person: { id: string; name: string }) => setRemoving(person) : undefined,
     removableBot,
     dialogs,

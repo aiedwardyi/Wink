@@ -1,5 +1,6 @@
 import { isSentByPerson } from "../shared/open-question.ts";
 import { ownTyping } from "../shared/room-routing.ts";
+import type { ProviderAdapter } from "./contracts.ts";
 import type { PeerForumContext } from "./rooms/guards.ts";
 import type { RoutineAsks } from "./routine-requests.ts";
 import type { Message } from "./store.ts";
@@ -28,7 +29,7 @@ export interface LiveTurn {
   attended?: boolean;
   depth: number;
   rootId: string | null;
-  nowWatch: unknown[];
+  nowWatch: { id: string; reply(senderId: string, text: string): boolean; settle(resume: () => void): boolean }[];
   docFix?: string;
   /** A typed user turn with the terminal mounted: a big plan saved in it gets the helper hint. */
   helperHint?: boolean;
@@ -43,6 +44,7 @@ export interface LiveTurn {
   asOwner?: boolean;
   /** `onlyTyped` for all it holds so far. */
   typed?: boolean;
+  keepGoingWake?: boolean;
   /** The routine cards made for its newest line. */
   routineAsks?: RoutineAsks;
   /** `over` settles once the turn and the tags in its last words are done: a tag it posts on the way waits for that. */
@@ -59,6 +61,8 @@ export class TurnRegistry {
   private readonly starting = new Map<string, Omit<LiveTurn, "nowWatch">>();
   /** One object per turn, the same before and after its engine named it. */
   private readonly runs = new WeakMap<object, object>();
+  private readonly adapters = new WeakMap<object, Pick<ProviderAdapter, "capabilities" | "steer">>();
+  private readonly offers = new WeakMap<object, { pending: number; typed?: boolean; asOwner?: boolean }>();
 
   prepare(turn: TurnStart, slot = turn.threadId) {
     const pending = { ...turn, rootId: turn.rootId ?? null };
@@ -82,7 +86,8 @@ export class TurnRegistry {
 
   start(turnId: string, turn: TurnStart, slot = turn.threadId): void {
     const previous = this.threads.get(slot);
-    if (previous && previous !== turnId) this.turns.delete(previous);
+    if (previous) this.settle(previous);
+    if (this.turns.has(turnId)) this.settle(turnId);
     const live = { ...turn, rootId: turn.rootId ?? null, nowWatch: [], routineAsks: new Map() };
     this.runs.set(live, this.runs.get(turn) ?? {});
     this.turns.set(turnId, live);
@@ -120,6 +125,35 @@ export class TurnRegistry {
     return turn && this.runs.get(turn);
   }
 
+  bindAdapter(slot: string, adapter: Pick<ProviderAdapter, "capabilities" | "steer">): void {
+    const pending = this.starting.get(slot);
+    if (pending) this.adapters.set(this.runs.get(pending)!, adapter);
+  }
+
+  adapter(turnId: string) {
+    const turn = this.turns.get(turnId);
+    return turn && this.adapters.get(this.runs.get(turn)!);
+  }
+
+  /** A pending write can already act. Restore the old scope only if every offer was refused. */
+  offer(turnId: string) {
+    const turn = this.turns.get(turnId)!;
+    const scope = this.offers.get(turn) ?? { pending: 0, typed: turn.typed, asOwner: turn.asOwner };
+    this.offers.set(turn, scope);
+    scope.pending++;
+    turn.typed = false;
+    turn.asOwner = undefined;
+    return (taken: boolean) => {
+      if (this.offers.get(turn) !== scope) return;
+      if (!taken && --scope.pending) return;
+      if (!taken) {
+        turn.typed = scope.typed;
+        turn.asOwner = scope.asOwner;
+      }
+      this.offers.delete(turn);
+    };
+  }
+
   adoptRoot(threadId: string, rootId: string): void {
     const starting = this.starting.get(threadId);
     if (starting) starting.rootId = rootId;
@@ -133,13 +167,21 @@ export class TurnRegistry {
     const turn = this.turns.get(this.threads.get(slot) ?? "") ?? this.starting.get(slot);
     if (!turn) return;
     if (line) turn.routineAsks?.clear();
-    if (!onlyTyped([line], beside)) turn.typed = false;
+    if (!onlyTyped([line], beside)) {
+      turn.typed = false;
+      const scope = this.offers.get(turn);
+      if (scope) scope.typed = false;
+    }
   }
 
   /** Something that isn't the owner's joined the running turn. */
   dropOwner(slot: string): void {
     const turn = this.turns.get(this.threads.get(slot) ?? "");
-    if (turn) turn.asOwner = undefined;
+    if (turn) {
+      turn.asOwner = undefined;
+      const scope = this.offers.get(turn);
+      if (scope) scope.asOwner = undefined;
+    }
   }
 
   attend(botId: string, slot: string): void {
@@ -151,8 +193,15 @@ export class TurnRegistry {
   }
 
   settle(turnId: string): void {
+    const turn = this.turns.get(turnId);
     for (const [slot, id] of this.threads) if (id === turnId) this.threads.delete(slot);
     this.turns.delete(turnId);
+    if (!turn?.nowWatch.length) return;
+    let next = 0;
+    const settle = () => {
+      while (next < turn.nowWatch.length && turn.nowWatch[next]!.settle(settle)) next++;
+    };
+    settle();
   }
 }
 

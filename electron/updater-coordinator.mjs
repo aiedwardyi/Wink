@@ -70,8 +70,8 @@ export function createUpdaterCoordinator(updater, report, {
     // macOS refused this download after its ZIP had landed.
     if (downloadOperation?.downloadedInfo) downloadedVersion = null;
     if (!surface) {
-      // A release Wink could not fetch by itself is offered with Download, as before.
-      const fallback = downloadOperation?.quiet && offered && !transient ? { status: "available", version: offered } : { status: "idle" };
+      // Keep the offer in Settings while a transient failure retries quietly.
+      const fallback = downloadOperation?.quiet && offered ? { status: "available", version: offered, ...quiet(transient) } : { status: "idle" };
       setState(downloadedVersion ? downloadedState() : fallback);
       return;
     }

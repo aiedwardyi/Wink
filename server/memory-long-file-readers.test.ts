@@ -41,7 +41,7 @@ it("checks actual dispatch expressions and guest wrapper with a private overflow
     const got = [old.w,w].map(api=>{
       const workspace = api.supportsWorkspaceFiles(trial.cloud ? "boxAgent" : "codex");
       const context = { ...trial, cfg:{features:{memoryNotes:!trial.off}}, bot:bot(id), workspace, privateWorkspace:workspace,
-        webhook:Boolean(trial.webhook), commsDepth:trial.commsDepth ?? 0, opts:{guest:trial.guest,readOnly:trial.readOnly}, threadId:"thread",
+        webhook:Boolean(trial.webhook), taskOnly:Boolean(trial.webhook), ownTools:false, commsDepth:trial.commsDepth ?? 0, opts:{guest:trial.guest,readOnly:trial.readOnly}, threadId:"thread",
         notOwnerChats:()=>new Set(trial.notOwner ? ["thread"] : []),
         lane:Boolean(trial.lane), beside:Boolean(trial.beside), parallel:Boolean(trial.parallel),
         memoryNotesEnabled,memorySystemPrompt:api.memorySystemPrompt,tracePart:(_:string,t:string)=>t, heldSystem:undefined, notesShare:undefined };

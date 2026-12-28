@@ -485,6 +485,24 @@ describe("Folders tab", () => {
     expect(host.querySelector(".folders-pins")).toBeNull();
   });
 
+  it.each([
+    ["the server says no", async () => Response.json({ error: "missing" }, { status: 404 }), "That didn't work. Nothing was changed."],
+    ["another app holds it", async () => Response.json({ error: "busy" }, { status: 409 }), "A file is open in another app. Close it and try again."],
+    ["the line is down", async () => { throw new TypeError("Failed to fetch"); }, "That didn't work. Nothing was changed."],
+  ])("does not call the Recycle Bin empty when %s, and reads it on the next opening", async (_, bin, words) => {
+    await show();
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(bin);
+    await click(part(slot, ".folders-bin"));
+    await flush();
+    expect(part(document, ".folders-bin-list").textContent).toBe(words);
+    await click(button("Close"));
+    vi.mocked(fetch).mockImplementation(async (url, init) => String(url).endsWith("/bin") ? Response.json({ items: [] }) : answer(url, init));
+    await click(part(slot, ".folders-bin"));
+    await flush();
+    expect(part(document, ".folders-bin-list").textContent).toBe("Your Recycle Bin is empty.");
+  });
+
   it("copies an OS drop on a folder row after the confirm sheet, never into the chat, and stops a name already there", async () => {
     const chat = await show();
     const file = new File(["%PDF-1.7 brief"], "brief.pdf", { lastModified: DAY });

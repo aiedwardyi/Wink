@@ -43,6 +43,10 @@ describe("staticName", () => {
     expect(staticName(path)).toBe("/index.html");
   });
 
+  it("keeps the pair page behind its own page policy on Windows", () => {
+    expect(staticName("/Pair.html")).toBe("/index.html");
+  });
+
   it("names every other file as the path does", () => {
     for (const path of ["/index.html", "/guest", "/guests.html", "/assets/guest-B1a2c3d4.js", "/favicon.ico"]) expect(staticName(path)).toBe(path);
     expect(staticName("/")).toBe("/index.html");

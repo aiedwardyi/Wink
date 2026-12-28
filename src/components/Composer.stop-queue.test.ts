@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { pasteAttachment } from "@/lib/composer-attachments";
-import { failedComposerSends, getDraftAttachments, getRoomHolds, replyDraft, setDraftAttachments } from "@/lib/drafts";
+import { failedComposerSends, getDraftAttachments, getRoomHolds, replyDraft, setDraftAttachments, setRoomHolds } from "@/lib/drafts";
 import { StoreProvider, useStore, type Bot, type Group, type Message } from "@/state/store";
 import { cancelQueuedSends, queueSteeredMessage, waitingSends } from "../../server/steer-queue.ts";
 
@@ -12,6 +12,7 @@ import { Composer } from "./Composer";
 
 class FakeEventSource {
   static last: FakeEventSource | null = null;
+  onopen: (() => void) | null = null;
   onmessage: ((event: { data: string; lastEventId: string }) => void) | null = null;
   close = vi.fn();
   constructor() {
@@ -83,6 +84,7 @@ async function mount(target: { bot?: Bot; group?: Group; replyTo?: Message }, re
     host.remove();
   };
   await act(async () => {
+    FakeEventSource.last!.onopen!();
     FakeEventSource.last!.onmessage!({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "c1" }), lastEventId: "" });
   });
   await vi.waitFor(() => expect(store.state.hydrated).toBe(true));
@@ -204,6 +206,15 @@ describe("stop with queued sends", () => {
     expect(replyDraft(chat.threadId)).toBe(asked.id);
   });
 
+  it("returns the queue only once when Regenerate is pressed three times", async () => {
+    const returned = [{ threadId: bot.threadId, queueId: "next", text: "Only once" }];
+    const ui = await mount({ bot }, (path) => path.endsWith("/edit") ? Response.json({ ok: true, returned }) : undefined);
+    await act(async () => {
+      for (let i = 0; i < 3; i++) ui.store().dispatch({ type: "editMessage", botId: bot.id, messageId: "again", text: "repeat" });
+    });
+    expect(ui.box.value).toBe("Only once");
+  });
+
   it("keeps the indentation of what is already typed", async () => {
     const ui = await mount({ bot });
     await ui.send("first");
@@ -254,6 +265,15 @@ describe("stop with queued sends", () => {
     expect(ui.box.value).toBe(cancelled ? "next" : "");
     expect(ui.store().state.groups[0]?.messages.filter(row => row.sendId === sendId)).toEqual(cancelled ? [] : [message]);
     expect(stop).toMatchObject({ threadId: group.threadId, sendId });
+  });
+
+  it("returns a room line held by another window that is still open", async () => {
+    const ui = await mount({ group: room });
+    const id = `group:${room.id}:${room.threadId}`;
+    setRoomHolds(localStorage, id, [{ text: "Next", requestText: "Next", threadId: room.threadId, sendId: "other", revision: 0, attachments: [] }]);
+    await ui.stop();
+    expect(getRoomHolds(localStorage, id)).toEqual([]);
+    expect(ui.box.value).toBe("Next");
   });
 
   it("hands held room lines back instead of flushing them when the room settles", async () => {

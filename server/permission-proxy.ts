@@ -14,6 +14,7 @@
 // stdout is the MCP channel — never console.log here.
 import { connect } from "node:net";
 import { randomUUID } from "node:crypto";
+import { toolList } from "./tool-access.ts";
 
 const socketPath = process.argv[2] ?? "";
 
@@ -35,7 +36,7 @@ conn.on("error", dead);
 conn.on("close", dead);
 
 let connBuf = "";
-conn.on("data", (chunk) => {
+conn.setEncoding("utf8").on("data", (chunk: string) => {
   connBuf += chunk;
   let nl;
   while ((nl = connBuf.indexOf("\n")) !== -1) {
@@ -72,6 +73,8 @@ const TOOLS = [
   },
 ];
 
+const listed = toolList(TOOLS);
+
 async function handle(msg: any) {
   if (msg.method === "initialize") {
     return send({
@@ -84,11 +87,11 @@ async function handle(msg: any) {
       },
     });
   }
-  if (msg.method === "tools/list") return send({ jsonrpc: "2.0", id: msg.id, result: { tools: TOOLS } });
+  if (msg.method === "tools/list") return send({ jsonrpc: "2.0", id: msg.id, result: { tools: listed } });
   if (msg.method === "tools/call") {
     const name = msg.params?.name;
     const args = msg.params?.arguments ?? {};
-    if (name !== "approve") {
+    if (name !== "approve" || !listed.some(tool => tool.name === name)) {
       return send({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: `Unknown tool: ${name}` } });
     }
     const askId = randomUUID();

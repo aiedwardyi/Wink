@@ -5,12 +5,26 @@ import { opensAgain, type WorkerResume } from "./worker-resume.ts";
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 export const CODEX_EFFORT_CONFIG = /^(\s*(?:model_reasoning_effort|"model_reasoning_effort"|'model_reasoning_effort')\s*=\s*["']?)([\w-]+)(["']?\s*)$/;
 
-export function workerOption(args: string[], name: string, short?: string) {
+function workerOption(args: string[], name: string, short?: string) {
   for (let i = args.length - 1; i >= 0; i--) {
     if (args[i].startsWith(`${name}=`)) return args[i].slice(name.length + 1);
     if (args[i] === name || (short && args[i] === short)) return args[i + 1] ?? null;
   }
   return null;
+}
+
+export function workerModel(engine: string, args: string[]) {
+  const explicit = workerOption(args, "--model", "-m");
+  if (explicit || engine !== "codex") return explicit;
+  let model: string | null = null;
+  for (let i = 0; i < args.length; i++) {
+    const config = codexConfigArg(args[i], args[i + 1]);
+    if (!config) continue;
+    i += config.count - 1;
+    const value = /^\s*(?:model|"model"|'model')\s*=\s*["']?([\w.:-]+)["']?\s*$/.exec(config.value ?? "");
+    if (value) model = value[1];
+  }
+  return model;
 }
 
 export function workerSession(engine: string, args: string[], env: NodeJS.ProcessEnv, template?: { executable: string; args: string[] }, marks: Pick<WorkerResume, "movable" | "forkOf" | "left"> = {}) {
@@ -41,6 +55,6 @@ export function workerSession(engine: string, args: string[], env: NodeJS.Proces
   const launchGeneration = randomUUID();
   // The desktop closes a finished helper by itself unless this says it could not open again.
   const reopens = template && (engine === "claude" || engine === "codex") && !opensAgain({ engine, nativeId: launchGeneration, template }) ? false : undefined;
-  return { engine, launchGeneration, nativeId, model: workerOption(args, "--model", "-m"), effort,
+  return { engine, launchGeneration, nativeId, model: workerModel(engine, args), effort,
     template, reopens, auto, movable: marks.movable, forkOf: marks.forkOf, left: marks.left };
 }

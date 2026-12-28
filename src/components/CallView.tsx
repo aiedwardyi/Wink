@@ -32,7 +32,7 @@ import { isRoutineApproval, pendingApprovals, spokenApprovalPrompt } from "./Pen
 import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { dictationRefused } from "@/lib/desktop";
-import { t } from "@/lib/i18n";
+import { t as translate, useI18n } from "@/lib/i18n";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
 import { usePresence } from "@/lib/use-presence";
 import { useBackLayer } from "@/lib/use-back-layer";
@@ -76,6 +76,7 @@ export function CallTargetButton({
   helpAbove?: boolean;
 }) {
   const { state, dispatch } = useStore(["config"]);
+  const { t } = useI18n();
   const { capabilities, ready: capabilitiesReady } = useDesktopCapabilities();
   const active = useOnCall() === targetId;
   const supported = capabilities.dictation.available && Boolean(window.ogb?.speechStart);
@@ -92,29 +93,29 @@ export function CallTargetButton({
   const buttonRef = useRef<HTMLButtonElement>(null);
   const helpId = useId();
   const label = active
-    ? `Hang up on ${targetName}`
+    ? t("chat.hangUpBot", { name: targetName })
     : !capabilitiesReady
-      ? "Checking call availability"
+      ? t("macCall.checking")
       : !supported
-        ? "Calls currently need the macOS desktop app"
+        ? t("macCall.needsMac")
         : !configured
-          ? "Set up a voice in an agent profile to make calls"
+          ? t("macCall.needsVoice")
           : !voiceReady
-            ? "Pick a voice in an agent profile to make calls"
-            : `Call ${targetName}`;
+            ? t("macCall.pickVoice")
+            : t("chat.callBot", { name: targetName });
 
   const reason = !capabilitiesReady
-    ? "Checking whether this device can make calls."
+    ? t("macCall.checkingHelp")
     : !capabilities.dictation.available
-      ? "Calls require Wink for macOS because speech recognition runs on-device."
+      ? t("macCall.needsMacHelp")
       : !window.ogb?.speechStart
-        ? "The speech service is unavailable in this app build. Restart Wink."
+        ? t("macCall.noSpeechHelp")
         : !configured
-          ? "Add an ElevenLabs API key — or switch to the built-in Mac voices — so the bot can speak during calls."
+          ? t("macCall.needsVoiceHelp")
           : !voiceReady
             ? voices.length > 1
-              ? "Give every group member a voice before starting a group call."
-              : "Choose a voice before starting a call."
+              ? t("macCall.groupVoicesHelp")
+              : t("macCall.pickVoiceHelp")
             : "";
 
   useEffect(() => {
@@ -170,10 +171,10 @@ export function CallTargetButton({
           data-closing={help.closing || undefined}
           inert={help.closing}
           role="group"
-          aria-label="Call unavailable"
+          aria-label={t("macCall.unavailable")}
           className={cn("animate-pop-in absolute right-0 z-30 w-[280px] rounded-xl border border-hairline/50 bg-card p-3 text-left shadow-2xl", helpAbove ? "bottom-full mb-1.5" : "mt-1.5")}
         >
-          <div className="text-[13px] font-medium text-ink">Call unavailable</div>
+          <div className="text-[13px] font-medium text-ink">{t("macCall.unavailable")}</div>
           <div className="mt-1 text-[12px] leading-[1.45] text-ink-secondary">{reason}</div>
           {voiceSetupRequired && (
             <button
@@ -185,7 +186,7 @@ export function CallTargetButton({
               }}
               className={cn(CARD_BUTTON, "mt-2.5 bg-accent px-3 py-1.5 text-[12px] font-medium text-accent-ink hover:brightness-110")}
             >
-              Open agent settings
+              {t("macCall.openSettings")}
             </button>
           )}
         </div>
@@ -203,13 +204,14 @@ export function CallOverlay({ bot }: { bot: Bot }) {
 
 function Call({ bot }: { bot: Bot }) {
   const dispatch = useStoreDispatch();
+  const { t } = useI18n();
   const speech = useSpeech();
   const initialPhase: Phase = bot.busy ? "working" : "listening";
   const [phase, setPhase] = useState<Phase>(initialPhase);
   const [heard, setHeard] = useState("");
   const [note, setNote] = useState<string | null>(null);
   const pushToTalk = usePushToTalk(bot.id, phase === "listening", () => {
-    setNote("Push to talk couldn't start. Check Microphone and Speech Recognition access.");
+    setNote(translate("macCall.pushFailed"));
   });
 
   const messages = visibleMessages(bot);
@@ -259,7 +261,7 @@ function Call({ bot }: { bot: Bot }) {
     setNote(null);
     void window.ogb?.speechStart({ endpointMs: CALL_ENDPOINT_MS }).catch(() => {
       if (alive.current && currentCall() === bot.id) {
-        setNote("The microphone couldn't start. Check Microphone and Speech Recognition access.");
+        setNote(translate("macCall.micFailed"));
       }
     });
   }, [bot.id, move]);
@@ -310,7 +312,7 @@ function Call({ bot }: { bot: Bot }) {
     const offTranscript = bridge.onSpeechTranscript((line) => {
       if (!alive.current || currentCall() !== bot.id || phaseRef.current !== "listening") return;
       if (line.error) {
-        setNote("Dictation stopped unexpectedly. Check Microphone and Speech Recognition access.");
+        setNote(translate("macCall.dictationStopped"));
         return;
       }
       if (typeof line.text !== "string") return;
@@ -382,16 +384,16 @@ function Call({ bot }: { bot: Bot }) {
     const offEnd = bridge.onSpeechEnd(({ code, reason }) => {
       if (!alive.current || currentCall() !== bot.id) return;
       if (code === 2) {
-        setNote("Calls need macOS dictation, which isn't available here yet.");
+        setNote(translate("macCall.dictationMac"));
         return;
       }
       if (code === 1) {
         setNote(
           reason === "helper-build-failed"
-            ? "The dictation helper couldn't be built. Install Apple's Command Line Tools and try again."
+            ? translate("macCall.helperFailed")
             : dictationRefused(reason)
-              ? "Dictation needs Microphone + Speech Recognition access in System Settings."
-              : t("errors.request"),
+              ? translate("macCall.dictationAccess")
+              : translate("errors.request"),
         );
         return;
       }
@@ -522,19 +524,19 @@ function Call({ bot }: { bot: Bot }) {
   const status =
     phase === "listening"
       ? pushToTalk
-        ? "Push to talk"
-        : "Listening"
+        ? t("macCall.pushToTalk")
+        : t("macCall.listening")
       : phase === "sending"
-        ? "One moment"
+        ? t("macCall.oneMoment")
         : phase === "speaking"
           ? bot.name
-          : "Working";
+          : t("activity.working");
 
   return (
     <div data-call-cover="" className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-6 bg-app/95 backdrop-blur-sm">
       <button
         onClick={() => endCall(bot.id)}
-        aria-label="Hang up"
+        aria-label={t("macCall.hangUp")}
         className="absolute right-5 top-5 rounded-md p-2 text-ink-secondary hover:bg-control hover:text-ink focus-visible:bg-control focus-visible:text-ink"
       >
         <X size={18} />
@@ -555,7 +557,7 @@ function Call({ bot }: { bot: Bot }) {
         {phase === "listening" ? (
           heard || (
             <span className="text-ink-secondary">
-              {pushToTalk ? "Release Control + Option to send…" : "Say something…"}
+              {pushToTalk ? t("macCall.releaseToSend") : t("macCall.saySomething")}
             </span>
           )
         ) : (
@@ -570,7 +572,7 @@ function Call({ bot }: { bot: Bot }) {
             onClick={listen}
             className={cn(CARD_BUTTON, "border border-warning/40 px-3 py-1.5 text-[12px] hover:bg-warning/10")}
           >
-            Try microphone again
+            {t("macCall.retryMic")}
           </button>
         </div>
       )}
@@ -586,19 +588,19 @@ function Call({ bot }: { bot: Bot }) {
             }}
             className={cn(CARD_BUTTON, "border border-hairline/50 px-4 py-2 text-[13.5px] text-ink hover:bg-raised")}
           >
-            Interrupt
+            {t("macCall.interrupt")}
           </button>
         )}
         <button
           onClick={() => endCall(bot.id)}
           className={cn(CARD_BUTTON, "flex items-center gap-2 bg-danger px-5 py-2.5 text-[14px] font-medium text-white hover:brightness-110")}
         >
-          <PhoneOff size={16} /> Hang up
+          <PhoneOff size={16} /> {t("macCall.hangUp")}
         </button>
       </div>
 
       <div className="text-[11.5px] text-ink-secondary/70">
-        Hold Control + Option to talk · Space interrupts · Esc hangs up
+        {t("macCall.keys")}
       </div>
     </div>
   );

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { ConnectionError } from "@/lib/error-text";
 import { I18nProvider, translate } from "@/lib/i18n";
-import { shareHostBot, shareMyBot, type JoinedView } from "@/lib/team-rooms";
+import { setGuestLinks, shareHostBot, shareMyBot, type JoinedView } from "@/lib/team-rooms";
 import { createBotPatchQueue } from "@/state/bot-patch-queue";
 import type { Bot, BotAnnouncement, Group } from "@/state/store";
 
@@ -23,6 +23,7 @@ vi.mock("@/lib/joined-rooms", async (original) => ({
 vi.mock("@/lib/team-rooms", async (original) => ({
   ...await original<typeof import("@/lib/team-rooms")>(),
   shareHostBot: vi.fn(async () => ({ ok: true })),
+  setGuestLinks: vi.fn(async () => ({})),
   shareMyBot: vi.fn(async () => ({})),
   shareGroup: vi.fn(() => new Promise(() => {})),
   inviteToRoom: vi.fn(() => new Promise(() => {})),
@@ -121,6 +122,32 @@ const panels = {
     return createElement(PeoplePage, { roster, target: { kind: "joined", roomId: room.roomId }, maximized: false });
   },
 };
+
+it("gives the host a separate guest link switch beside a member's other rights", async () => {
+  for (const on of [false, true]) {
+    const panel = panels.hosted([]);
+    const room = mock.groups[0]!.room!;
+    if (!("people" in room)) throw new Error("missing room");
+    room.people[0]!.guestLinks = on ? true : undefined;
+    await render(panel);
+    await act(async () => more("Mina").click());
+    const item = document.querySelector<HTMLButtonElement>('[role="menu"]:not([data-closing]) [data-menu-action="guest-link"]');
+    expect(item?.textContent).toContain("Manage guest link");
+    expect(item?.getAttribute("aria-checked")).toBe(String(on));
+    await act(async () => item!.click());
+    expect(setGuestLinks).toHaveBeenLastCalledWith("r1", "p2", !on);
+  }
+});
+
+it("shows the guest link in a member's pane only with the host's permission", async () => {
+  for (const on of [false, true, false]) {
+    const panel = panels.joined([]);
+    mock.joined!.state!.people[0]!.guestLinks = on ? true : undefined;
+    await render(panel);
+    expect(Boolean(host.querySelector("[data-guest-link-row]"))).toBe(on);
+    expect(host.querySelector('[data-menu-action="guest-link"]')).toBeNull();
+  }
+});
 
 for (const [where, panel] of Object.entries(panels)) {
   const save = () => vi.mocked(where === "hosted" ? shareHostBot : shareMyBot);

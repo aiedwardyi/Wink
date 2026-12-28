@@ -139,7 +139,7 @@ const GroupListItem = memo(function GroupListItem({
   const last = group.messages.filter(isShownMessage).at(-1);
   const question = chatNeedsYou(group);
   const asking = question || ringing;
-  const unreadCount = useMemo(() => unread ?? groupUnreadCount(group), [unread, group.unread, group.readAt, group.messages]);
+  const unreadCount = useMemo(() => unread ?? groupUnreadCount(group), [unread, group.unread, group.readAt, group.messages, group.hasMore, group.earlierReplies]);
   const lastAt = at ?? last?.at;
   const iconLabel = [asking ? t(question ? "ask.rowHasQuestion" : "routine.rowRang", { name: group.name }) : group.name, unreadCount ? t("chrome.unreadReplies", { count: unreadCount }) : null].filter(Boolean).join(" · ");
   const select = () => {
@@ -202,6 +202,7 @@ const GroupListItem = memo(function GroupListItem({
       )}
       <button
         type="button"
+        data-list-press={`${group.id}:${group.threadId}`}
         onClick={(e) => {
           select();
           focusComposerOnActivation({
@@ -360,7 +361,10 @@ const BotListItem = memo(function BotListItem({
   const elsewhere = useMemo(() => whereKind ? { kind: whereKind, name: whereName } : null, [whereKind, whereName]);
   const question = chatNeedsYou(bot);
   const asking = question || state.ringing;
-  const unreadCount = Math.max(unseenWake?.status === "completed" ? 1 : 0, unreadReplyCount(bot.unread, bot.readAt, visible));
+  const replies = unreadReplyCount(bot.unread, bot.readAt, visible, bot.unreadFromId, {
+    readThrough: bot.readThrough, earlierReplies: bot.hasMore ? bot.earlierReplies : undefined,
+  });
+  const unreadCount = Math.max(unseenWake?.status === "completed" ? 1 : 0, replies);
   const keepGoing = keepGoingMarkState(bot);
   const keepGoingLabel = keepGoing ? t(keepGoing === "on" ? "bot.keepGoingOnMark" : "bot.keepGoingPausedMark") : undefined;
   const rowClass = cn(
@@ -420,6 +424,7 @@ const BotListItem = memo(function BotListItem({
             <button
               type="button"
               data-sidebar-terminal-attention
+              data-list-press={terminalAttention.sessionId}
               data-terminal-session-id={terminalAttention.sessionId}
               data-terminal-reason={terminalAttention.reason}
               aria-label={`${bot.name}: ${terminalCopy.tooltip}`}
@@ -456,6 +461,7 @@ const BotListItem = memo(function BotListItem({
           >
             {bot.pinned && <Pin size={12} className="shrink-0 text-ink-secondary" />}
             <RenameTitle
+              botId={bot.id}
               key={iconOnly ? "icons" : "expanded"}
               value={bot.name}
               onCommit={(name) => dispatch({ type: "updateBot", botId: bot.id, patch: { name } })}
@@ -586,6 +592,7 @@ const BotListItem = memo(function BotListItem({
       <div
         role="button"
         tabIndex={0}
+        data-list-press={`${bot.id}:${unseenWake?.sourceThreadId ?? bot.threadId}`}
         aria-label={iconOnly ? accessibleIconLabel : undefined}
         aria-keyshortcuts={drag?.onMove ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
         onClick={(event) => {

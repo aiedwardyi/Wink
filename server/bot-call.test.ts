@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { CALL_RING_GAP_MS, createBotCalls } from "./bot-call.ts";
+import { CALL_RING_GAP_MS, createBotCalls, type RingRecord } from "./bot-call.ts";
 import { createInternalRoutes } from "./internal-routes.ts";
 import type { BotRecord, Store } from "./store.ts";
 import { seedTaskResumePacket } from "./task-state-fold.ts";
@@ -61,18 +61,82 @@ describe("bot calls", () => {
     await write(routes(), [LOGIN]);
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({
-      title: "📞 Scout is calling",
-      body: LOGIN.note,
+      title: "Scout is calling",
+      body: "Hey, can you come sign in to Claude on Home real quick for me?",
       tag: "wink-call:scout",
-      url: `/?${new URLSearchParams({ bot: "scout", thread: "t1", call: LOGIN.note })}`,
+      url: `/?${new URLSearchParams({ bot: "scout", thread: "t1", call: sent[0]!.body, ring: sent[0]!.call! })}`,
       call: expect.any(String),
     });
+  });
+
+  it("never puts a raw note in the call or its address", async () => {
+    await write(routes(), [{ kind: "login", note: "https://example.com enter 482122 for db.sql, id 92599" }]);
+    expect(sent[0]?.body).toBe("Hey, can you come sign in real quick for me?");
+    await vi.advanceTimersByTimeAsync(CALL_RING_GAP_MS * 3);
+    expect(sent).toHaveLength(4);
+    expect(JSON.stringify(sent)).not.toMatch(/example|482122|sql|92599/);
+  });
+
+  it("uses one sentence across three rings, billing only the first even with two phones", async () => {
+    const login = { kind: "login" as const, note: "Sign in" };
+    const prepare = vi.fn(async () => Buffer.alloc(96_000));
+    const record = vi.fn<(row: RingRecord) => void>();
+    const calls = createBotCalls({ prepare, record, calls: () => true, send: p => sent.push(p), current: () => [login], chat: () => undefined, skip: () => false });
+    calls.blockers(bot, "t1", [], [login]);
+    const ring = sent[0]!.call!;
+    await Promise.all([calls.prepare("scout", "t1", ring, "ko"), calls.prepare("scout", "t1", ring, "en")]);
+    await vi.advanceTimersByTimeAsync(2 * CALL_RING_GAP_MS);
+    expect((await calls.pickup("scout", "t1", ring, "ko"))?.length).toBe(96_000);
+    expect(await calls.pickup("scout", "t1", ring, "ko")).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(CALL_RING_GAP_MS);
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(prepare.mock.calls[0]).toContain("나 로그인 좀 해줄래?");
+    expect(sent).toHaveLength(3);
+    expect(record.mock.calls.map(([row]) => [row.kind, row.seconds, row.pickedUp])).toEqual([
+      ["login", 2, false], ["login", 0, false], ["login", 0, true],
+    ]);
+  });
+
+  it("uses the same recording when Answer just beats the last audio packet", async () => {
+    const login = { kind: "login" as const, note: "Sign in" };
+    const record = vi.fn<(row: RingRecord) => void>();
+    let done!: (audio: Buffer) => void;
+    const prepare = () => new Promise<Buffer>(resolve => { done = resolve; });
+    const calls = createBotCalls({ prepare, record, calls: () => true, send: p => sent.push(p), current: () => [login], chat: () => undefined, skip: () => false });
+    calls.blockers(bot, "t1", [], [login]);
+    const ring = sent[0]!.call!;
+    const pending = calls.prepare("scout", "t1", ring, "en");
+    const answer = calls.pickup("scout", "t1", ring, "en");
+    const again = calls.pickup("scout", "t1", ring, "en");
+    done(Buffer.alloc(96_000));
+    await pending;
+    expect((await answer)?.length).toBe(96_000);
+    expect(await again).toBeUndefined();
+    expect(record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pickedUp: true, seconds: 2 }));
+    calls.close();
+  });
+
+  it("counts seconds once when the recording straddles two rings", async () => {
+    const login = { kind: "login" as const, note: "Sign in" };
+    const record = vi.fn<(row: RingRecord) => void>();
+    let done!: (audio: Buffer) => void;
+    const prepare = () => new Promise<Buffer>(resolve => { done = resolve; });
+    const calls = createBotCalls({ prepare, record, calls: () => true, send: p => sent.push(p), current: () => [login], chat: () => undefined, skip: () => false });
+    calls.blockers(bot, "t1", [], [login]);
+    await vi.advanceTimersByTimeAsync(CALL_RING_GAP_MS - 200);
+    const pending = calls.prepare("scout", "t1", sent[0]!.call!, "en");
+    await vi.advanceTimersByTimeAsync(1_200);
+    done(Buffer.alloc(96_000));
+    await pending;
+    await vi.advanceTimersByTimeAsync(CALL_RING_GAP_MS * 2);
+    expect(record).toHaveBeenCalledTimes(3);
+    expect(record.mock.calls.reduce((sum, [row]) => sum + row.seconds, 0)).toBe(2);
   });
 
   it("rings again twice 45 s apart, then leaves a plain alert", async () => {
     await write(routes(), [{ kind: "engine", note: "Codex is out of credit." }]);
     await vi.advanceTimersByTimeAsync(CALL_RING_GAP_MS * 5);
-    expect(sent.map((payload) => payload.title)).toEqual(["📞 Scout is calling", "📞 Scout is calling", "📞 Scout is calling", "Scout needs you"]);
+    expect(sent.map((payload) => payload.title)).toEqual(["Scout is calling", "Scout is calling", "Scout is calling", "Scout needs you"]);
     expect(new Set(sent.slice(0, 3).map((payload) => payload.call)).size).toBe(1);
     expect(sent[3]).toMatchObject({ tag: "wink-call:scout", url: "/?bot=scout&thread=t1" });
     expect(sent[3]!.call).toBeUndefined();
@@ -93,6 +157,19 @@ describe("bot calls", () => {
     await write(route, []);
     await vi.advanceTimersByTimeAsync(CALL_RING_GAP_MS * 5);
     expect(sent).toHaveLength(1);
+  });
+
+  it("counts only the blocker picked up and silences the same bot's remaining calls", async () => {
+    const login = { kind: "login" as const, note: "Sign in" };
+    const engine = { kind: "engine" as const, note: "Out of credit" };
+    const record = vi.fn<(row: RingRecord) => void>();
+    const calls = createBotCalls({ record, calls: () => true, send: p => sent.push(p), current: () => [login, engine], chat: () => undefined, skip: () => false });
+    calls.blockers(bot, "t1", [], [login, engine]);
+    await calls.pickup("scout", "t1", sent[0]!.call!, "en");
+    await vi.advanceTimersByTimeAsync(CALL_RING_GAP_MS);
+    expect(sent).toHaveLength(2);
+    calls.close();
+    expect(record.mock.calls.map(([row]) => [row.kind, row.pickedUp])).toEqual([["login", true], ["engine", false]]);
   });
 
   it("stops ringing when another write clears the blocker, like a turn completing", async () => {
@@ -146,7 +223,7 @@ describe("non-team PCs", () => {
     botCalls.blockers(bot, "t1", [], [{ kind: "login", note: "Sign in" }]);
     member = true;
     botCalls.blockers(bot, "t2", [], [{ kind: "login", note: "Sign in" }]);
-    expect(sent.map((payload) => payload.title)).toEqual(["Scout needs you", "📞 Scout is calling"]);
+    expect(sent.map((payload) => payload.title)).toEqual(["Scout needs you", "Scout is calling"]);
   });
 
   it("sends one plain alert for a new login blocker and never rings again", async () => {

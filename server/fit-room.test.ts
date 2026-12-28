@@ -33,6 +33,42 @@ const start = (change: Partial<StartText> = {}): StartText => ({
 });
 const rows = (body: string, status: string) => body.match(new RegExp(`^- A\\d+ ${status}\\b`, "gm"))?.length ?? 0;
 
+it("ignores a quoted reply marker in a goal and charges only the history that still fits", () => {
+  const history = () => Array.from({ length: 48 }, () => Array.from({ length: 6 }, (_, i) =>
+    i ? { role: "assistant" as const, text: "Assistant: " + i } : { role: "user" as const, text: "User: 0" })).flat();
+  const prompt = ["Quote", "User: 0", "", REPLY_MARKER, "", "Now go"].join("\n");
+  const before = "Goal: " + prompt + "\n\n[The conversation so far:]";
+  const text = [before, history().map((row) => row.text).join("\n"), REPLY_MARKER, prompt].join("\n\n");
+  const sent = fitRoom(start({ window: 4096, system: "s".repeat(6900), nativeHistory: true, ownTools: false, history, text, prompt }));
+  expect(sent.nativeHistory?.before).toBe(before);
+  expect(sent.nativeHistory?.lines.slice(-6)).toEqual(history().slice(-6));
+  expect(sent.text.endsWith(prompt)).toBe(true);
+});
+
+it("keeps an exact copy of the history and prompt in the goal", () => {
+  const history = () => lines.slice(0, 2);
+  const exchange = [history().map((row) => row.text).join("\n"), REPLY_MARKER, MESSAGE].join("\n\n");
+  const goal = "Goal: check this quote\n\n" + exchange + "\n\nKeep the original.";
+  const before = goal + "\n\n[The conversation so far:]";
+  const text = [before, exchange, "Late note", exchange].join("\n\n");
+  const sent = fitRoom(start({ nativeHistory: true, ownTools: false, history, text, record: [goal] }));
+  expect(sent.nativeHistory).toEqual({ before, lines: history() });
+  expect(sent.text).toBe(text);
+});
+
+it("keeps a late quote with the current turn and prices each earlier item", () => {
+  const earlier = lines.map((row) => row.text).join("\n");
+  const late = [MESSAGE, earlier, MESSAGE].join("\n\n");
+  const input = start({ nativeHistory: true, ownTools: false, text: text() + "\n\n" + late });
+  const sent = fitRoom(input);
+  expect(sent.nativeHistory).toEqual({ before: [record, files, "", "[The conversation so far:]"].join("\n"), lines });
+  expect(sent.text).toBe(input.text);
+  expect(sent.itemTokens).toBeGreaterThan(5 * lines.length);
+  const fallback = fitRoom({ ...input, held: 1200, text: MESSAGE, fallback: input.text });
+  expect(fallback.nativeHistory).toEqual(sent.nativeHistory);
+  expect(fallback.text).toBe(MESSAGE);
+});
+
 it("lets old history go first, then the files, then the asks, then the record, and never the message", () => {
   const seen = new Set<string>();
   for (let filled = 0; filled <= 28_000; filled += 400) {
@@ -147,6 +183,15 @@ it("takes along only what leaves a message its room", () => {
   expect(alongside([long, short], MESSAGE, jennova)).toEqual([short]);
   expect(alongside([short, long], MESSAGE, { window: 200_000, ownTools: false })).toEqual([short, long]);
   expect(alongside([short], "가".repeat(7_400), jennova)).toEqual([]);
+});
+
+it("keeps the correction at the end of a long Korean request on a smaller model", () => {
+  const question = `User: 파란색으로 해 줘. ${"정리할 내용입니다. ".repeat(2_000)}정정할게요. 주황색으로 해 줘.`;
+  const history = [{ role: "user" as const, text: question }, { role: "assistant" as const, text: "네." }];
+  const sent = fitRoom(start({ history: () => history, text: [question, "네.", MESSAGE].join("\n"), record: [] })).text;
+  expect(size(sent)).toBeLessThanOrEqual(textRoom(start()));
+  expect(sent.includes("주황색으로 해 줘.")).toBe(true);
+  expect(sent.includes("파란색으로 해 줘.")).toBe(false);
 });
 
 it("keeps the group's last question whole, as it is the message there", () => {

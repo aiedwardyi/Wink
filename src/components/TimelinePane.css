@@ -55,8 +55,8 @@
 [data-won] > .timeline-caption { color: var(--color-ink); font-size: 12px; font-weight: 600; }
 
 .timeline-notes { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 8px; width: 210px; margin-top: 112px; }
-.timeline-pane:not([data-tries]) .timeline-canvas { container: picks / inline-size; }
-.timeline-pane:not([data-tries]) :is(.timeline-left, .timeline-label, .timeline-options, .timeline-notes) { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.timeline-pane:not([data-results]) .timeline-canvas { container: picks / inline-size; }
+.timeline-pane:not([data-results]) :is(.timeline-left, .timeline-label, .timeline-options, .timeline-notes) { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 @container picks (width >= 531px) {
   .timeline-sheet { max-width: calc((100% - 4px) / 0.86 + 24px); }
 }

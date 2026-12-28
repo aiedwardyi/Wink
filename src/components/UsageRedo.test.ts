@@ -244,11 +244,11 @@ it("keeps another client's engine order when dropping an in-flight drag", async 
   Object.defineProperty(q('[data-account-row="claude"]'), "animate", { configurable: true, value: undefined });
   await act(async () => {
     q('[data-account-row="claude"]')!.dispatchEvent(new PointerEvent("pointerdown", { pointerType: "mouse", button: 0, clientY: 40, bubbles: true }));
-    document.dispatchEvent(new PointerEvent("pointermove", { clientY: 60, bubbles: true }));
+    document.dispatchEvent(new PointerEvent("pointermove", { clientY: 60, buttons: 1, bubbles: true }));
   });
   await act(async () => wink.push({ codex }));
   await act(async () => {
-    document.dispatchEvent(new PointerEvent("pointermove", { clientY: 130, bubbles: true }));
+    document.dispatchEvent(new PointerEvent("pointermove", { clientY: 130, buttons: 1, bubbles: true }));
     document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
   });
   expect(rows()).toEqual([before[1], before[0], before[2]]);
@@ -282,7 +282,7 @@ it.each(["keyboard", "pointer", "animated pointer"])("restores the current row a
       value: how === "animated pointer" ? () => ({ finished: Promise.resolve(), cancel() {} }) : undefined });
     await act(async () => {
       pressed.dispatchEvent(new PointerEvent("pointerdown", { pointerType: "mouse", button: 0, clientY: 170, bubbles: true }));
-      document.dispatchEvent(new PointerEvent("pointermove", { clientY: 280, bubbles: true }));
+      document.dispatchEvent(new PointerEvent("pointermove", { clientY: 280, buttons: 1, bubbles: true }));
       document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
     });
   }
@@ -619,7 +619,8 @@ it("opens nothing when a row held at its name is let go in place", async () => {
   expect(lifted()).toBe(0);
 });
 
-const mouse = (type: string, x: number, y: number) => new PointerEvent(type, { pointerType: "mouse", button: 0, clientX: x, clientY: y, bubbles: true });
+const mouse = (type: string, x: number, y: number, init: PointerEventInit = {}) =>
+  new PointerEvent(type, { pointerType: "mouse", button: 0, buttons: type === "pointerup" ? 0 : 1, clientX: x, clientY: y, bubbles: true, ...init });
 const stack = (rows: Iterable<Element>) => {
   for (const [index, row] of [...rows].entries()) {
     vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, index * 80, 400, 80));
@@ -684,6 +685,72 @@ it("keeps a press on Use with a 6 px jiggle a click", async () => {
   });
   expect(lifted()).toBe(0);
   expect(clicked).toHaveBeenCalledOnce();
+});
+
+const leave = (how: string) => act(async () => {
+  if (how === "a let-go outside") document.dispatchEvent(mouse("pointermove", 40, 230, { buttons: 0 }));
+  else if (how === "another window") window.dispatchEvent(new Event("blur"));
+  else {
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    hidden.mockRestore();
+  }
+});
+
+it.each([
+  ["mouse", "a let-go outside"], ["mouse", "another window"], ["mouse", "a hidden tab"],
+  ["pen", "a let-go outside"], ["pen", "another window"],
+])("puts a row dragged by %s down where it was last over after %s, and the next drag works", async (pointerType, how) => {
+  await mount();
+  const before = rows();
+  stack(claudeRows());
+  await act(async () => {
+    q('[data-account-row="claude"]')!.dispatchEvent(mouse("pointerdown", 40, 40, { pointerType }));
+    document.dispatchEvent(mouse("pointermove", 40, 130, { pointerType }));
+  });
+  expect(lifted()).toBe(1);
+  await leave(how);
+  expect(lifted()).toBe(0);
+  expect(document.documentElement.hasAttribute("data-usage-dragging")).toBe(false);
+  expect(rows()).toEqual([before[1], before[0], before[2]]);
+  expect(wink.orders?.claude).toEqual([before[1], before[0], before[2]]);
+  await act(async () => document.dispatchEvent(mouse("pointermove", 40, 230)));
+  expect(lifted()).toBe(0);
+  stack(claudeRows());
+  await drag(claudeRows()[0]!, 130);
+  expect(rows()).toEqual(before);
+});
+
+it.each(["touchcancel", "another window", "a hidden tab"])("puts a held row down where it was last over after %s", async (how) => {
+  await mount();
+  const before = rows();
+  stack(claudeRows());
+  const row = q('[data-account-row="claude"]')!;
+  await act(async () => void touch(row, "touchstart", 40));
+  await held(400);
+  await act(async () => void touch(row, "touchmove", 130));
+  await held(32);
+  if (how === "touchcancel") await act(async () => void touch(row, how));
+  else await leave(how);
+  expect(lifted()).toBe(0);
+  expect(rows()).toEqual([before[1], before[0], before[2]]);
+});
+
+it("keeps a dragged row lifted through a right click and another pointer", async () => {
+  await mount();
+  const before = rows();
+  stack(claudeRows());
+  await act(async () => {
+    q('[data-account-row="claude"]')!.dispatchEvent(mouse("pointerdown", 40, 40, { pointerId: 1 }));
+    for (const init of [{}, { button: 2, buttons: 3 }, { button: 2, buttons: 1 }, { pointerId: 2, pointerType: "pen", buttons: 0 }]) {
+      document.dispatchEvent(mouse("pointermove", 40, 130, { pointerId: 1, ...init }));
+    }
+    document.dispatchEvent(new MouseEvent("contextmenu", { button: 2, bubbles: true, cancelable: true }));
+  });
+  expect(lifted()).toBe(1);
+  expect(rows()).toEqual(before);
+  await act(async () => document.dispatchEvent(mouse("pointerup", 40, 130, { pointerId: 1 })));
+  expect(rows()).toEqual([before[1], before[0], before[2]]);
 });
 
 it("waits a few px before dragging and stops the press from selecting text", async () => {

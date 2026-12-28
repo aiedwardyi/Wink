@@ -17,6 +17,7 @@ import {
 } from "./keep-going.ts";
 import type { RateLimitsReport } from "./rate-limits-store.ts";
 import * as steerQueue from "./steer-queue.ts";
+import type { Message } from "./store.ts";
 import type { TaskResumePacket } from "./task-state.ts";
 
 // 12:00 in Seoul
@@ -44,6 +45,7 @@ function harness(overrides: { deviceId?: string; file?: string } = {}) {
     busy: false,
     queued: false,
     wakesPaused: false,
+    recent: [] as Message[],
     packet: packetWith([{ step: "Write tests", status: "pending" }, { step: "Build UI", status: "pending" }]) as TaskResumePacket | null,
     usage: { windows: [{ id: "five_hour", usedPercent: 40, resetsAt: null }], observedAt: new Date(NOON_KST - 60_000).toISOString() } as RateLimitsReport | null,
     panes: 0 as number | null,
@@ -62,6 +64,7 @@ function harness(overrides: { deviceId?: string; file?: string } = {}) {
     busy: () => state.busy,
     queuedSends: () => state.queued,
     wakesPaused: () => state.wakesPaused,
+    recent: () => state.recent,
     packet: () => state.packet,
     usage: async () => state.usage,
     livePanes,
@@ -194,6 +197,21 @@ describe("KeepGoing and a task that needs the person", () => {
     h.state.packet = packetWith([{ step: "Write tests", status: "active" }], [{ kind: "login", note: "Sign in to Drive" }]);
     await expect(h.keepGoing.check("b1")).resolves.toEqual({ skipped: "blockers" });
     expect(h.waiting.mock.calls).toEqual([["b1", "t1", "Sign in to Drive"]]);
+  });
+
+  it("never resends a step after the engine's safety check stopped it", async () => {
+    const h = harness();
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Write tests" });
+    h.state.now += KEEP_GOING_INTERVAL_MS;
+    h.state.recent.unshift({ id: "r", role: "bot", kind: "activity", at: 1, tool: { name: "error: stopped", ok: false, safetyRefusal: "ChatGPT" } });
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ skipped: "blockers" });
+    h.state.recent.unshift({ id: "n", role: "bot", kind: "text", at: 2, turnStart: "note", text: "Done" });
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ skipped: "blockers" });
+    expect(h.dispatch).toHaveBeenCalledTimes(1);
+    expect(h.waiting).not.toHaveBeenCalled();
+    h.state.recent.unshift({ id: "u", role: "user", kind: "text", at: 3, text: "Continue" });
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Write tests" });
   });
 
   it("tries again after a failed turn, then pauses with one line after two tries", async () => {
@@ -577,6 +595,23 @@ describe("KeepGoing set_keep_going", () => {
 });
 
 describe("KeepGoing start_after", () => {
+  it("leaves a future restart alone during a clock jump", async () => {
+    const h = harness();
+    const now = Date.now();
+    const start = new Date(now + 3_600_000).toISOString();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const keepGoing = new KeepGoing({ ...h.deps, now: undefined });
+      keepGoing.enable("b1", "t1", h.state.packet);
+      keepGoing.turnStarted("b1", "t1", false);
+      expect(keepGoing.fromTool("b1", "t1", true, h.state.packet, start)).toEqual({ ok: true });
+      clock.mockReturnValue(now + 8 * 86_400_000);
+      await expect(keepGoing.check("b1")).resolves.toEqual({ skipped: "waiting" });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   const startAfter = "2026-10-20T12:30:00+09:00";
 
   it("delays from any turn while on, survives restart, then clears at dispatch time", async () => {

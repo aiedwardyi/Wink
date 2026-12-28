@@ -8,6 +8,7 @@ import { engineSignInFlow, signsInElsewhere } from "@/lib/devices-setup";
 import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import { useSavedField } from "@/lib/saved-field";
 import { updateInPlace, useAiUpdates } from "@/lib/ai-updates";
 import { INSTALL_TIMEOUT_MS } from "@/lib/use-engine-install";
 import type { MessageKey } from "@/lib/i18n-catalog";
@@ -425,7 +426,8 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
   const generation = useRef(0);
   const cancelled = useRef(false);
   const signInResult = useRef<ReturnType<typeof trackButton> | null>(null);
-  const [loginCode, setLoginCode] = useState("");
+  const { draft, change: setLoginCode, receipt, begin } = useSavedField();
+  const loginCode = draft ?? "";
   const { device, computerOnly, deviceFlow } = engineSignInFlow(instance.install?.login);
   const signedIn = (row: InstanceInfo) => !rejected && row.loginState !== "pending" && accountReady(row);
   const connected = signedIn(current);
@@ -527,6 +529,9 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
   };
   const submitCode = async () => {
     if (busy || !capture.inputGeneration || !loginCode) return;
+    const done = begin();
+    if (!done) return;
+    const submitted = receipt();
     const request = generation.current;
     setBusy(true);
     setFailed(false);
@@ -534,7 +539,7 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
       await api(`/api/accounts/${encodeURIComponent(instance.instanceId)}/sign-in/code`, {
         method: "POST", body: JSON.stringify({ code: loginCode.trim(), generation: capture.inputGeneration }),
       });
-      if (request === generation.current) setLoginCode("");
+      if (request === generation.current) submitted();
     } catch (error) {
       if (request !== generation.current) return;
       if (!(error instanceof Error && "code" in error && error.code === "sign-in-elsewhere")) setFailed(DIDNT_FINISH);
@@ -545,7 +550,7 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
         setLoginCode("");
       }
     }
-    finally { if (request === generation.current) setBusy(false); }
+    finally { done(); if (request === generation.current) setBusy(false); }
   };
   const loading = !waiting && current.snapshot.authenticated === undefined && !current.snapshot.authChecked && !current.loginState;
   const failed = failure && t(failure, { name: engineRowName(instance.displayName) });

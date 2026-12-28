@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { PHONE_RELAY_OFF, ROOM_CODE_TTL_MS, buildSetupCode, hostFor, mintInvite } from "../shared/relay-protocol.ts";
+import { type GuestLinkName, PHONE_RELAY_OFF, ROOM_CODE_TTL_MS, buildSetupCode, hostFor, mintInvite } from "../shared/relay-protocol.ts";
 import * as atomic from "./atomic.ts";
 import { linkAsker, linkedFileGrant, PC_HOLDER, serveLinkedFile } from "./linked-files.ts";
 import { PhoneAccess, loadRelayClient, type PhoneAccessOptions } from "./phone-access.ts";
@@ -35,7 +35,7 @@ import { apiRequestAuthorized } from "./remote-access.ts";
 import { createTerminalLive } from "./terminal-live.ts";
 import { runTestNode } from "./testing/harness-auth.ts";
 import type { TerminalBridgeAccess } from "./terminal-snapshot.ts";
-import { WEB_PUSH_SUBS_FILE, addPushSubscription, loadPushSubscriptions } from "./web-push.ts";
+import { WEB_PUSH_SUBS_FILE, addPushSubscription, loadPushSubscriptions, removeSignedOutPushSubscriptions } from "./web-push.ts";
 
 const COMMS = "c".repeat(48);
 const BOT_BEARER = "Bearer bot-caller";
@@ -170,8 +170,9 @@ function staticFiles(): string {
   return dir;
 }
 
-async function world(options: { config?: Partial<PhoneRelayConfig>; enroll?: (invite: string) => Promise<void>; google?: GoogleWorld; terminal?: TerminalBridgeAccess; teamBase?: string; mint?: () => Promise<{ code: string; exp: number } | null> } = {}): Promise<World> {
+async function world(options: { config?: Partial<PhoneRelayConfig>; enroll?: (invite: string) => Promise<void>; google?: GoogleWorld; terminal?: TerminalBridgeAccess; teamBase?: string; mint?: () => Promise<{ code: string; exp: number } | null>; links?: () => GuestLinkName[] } = {}): Promise<World> {
   const r = await rig();
+  r.relay.offerLinks = options.links !== undefined;
   if (options.teamBase) r.relay.otherBases.push(options.teamBase);
   const issuer = new FakeGoogle();
   const pc = { sub: options.google?.sub === undefined ? OWNER : options.google.sub };
@@ -196,6 +197,7 @@ async function world(options: { config?: Partial<PhoneRelayConfig>; enroll?: (in
     },
     onChange: () => statuses.push(access.status()),
     clock,
+    links: options.links,
     teamBase: options.teamBase,
     start: (relayOptions) => {
       const relay = createPhoneRelay(relayOptions, { clock: new FakeClock(), env: {}, connector: r.relay.connector(), ctSource: null, acmeInsecureDirectories: true });
@@ -374,6 +376,15 @@ describe("phone Google sign-in through the relay", () => {
     expect(phonesSchema.parse(JSON.parse((await w.local("/api/phone/devices")).body)).phones).toHaveLength(1);
   });
 
+  it("names the PC in Settings when a certificate error quotes either relay address", async () => {
+    const w = await world({ google: {}, teamBase: "front.test" });
+    const lastError = `certificate request failed: DNS problem for ${w.r.host} and ${w.r.identity.label}.front.test`;
+    vi.spyOn(w.access, "status").mockReturnValue({ ...w.access.status(), lastError });
+    const reply = JSON.parse((await w.local("/api/phone-relay/status")).body);
+    expect(reply.host).toBe(w.r.host);
+    expect(reply.lastError).toBe("certificate request failed: DNS problem for Desk PC and Desk PC");
+  });
+
   it("sends the phone to the sign-in page and admits it with the normal phone cookie", async () => {
     const w = await world({ google: {} });
     expect((await viaRelay(w.r, "/api/phone/google/start", { method: "HEAD" })).status).toBe(204);
@@ -399,7 +410,8 @@ describe("phone Google sign-in through the relay", () => {
     const w = await world({ google: {} });
     const pairingRes = await w.local("/api/phone/pairing", { method: "POST" });
     expect(pairingRes.status).toBe(200);
-    const pairing = JSON.parse(pairingRes.body) as { id: string; code: string };
+    const pairing = JSON.parse(pairingRes.body) as { id: string; code: string; remainingMs: number };
+    expect(pairing.remainingMs).toBeGreaterThan(0);
     expect(pairing.id).toBeTruthy();
 
     // Another phone signs in through Google while the numeric code is still open
@@ -736,6 +748,13 @@ describe("phone Google sign-in through the relay", () => {
 });
 
 describe("phone pairing through the relay", () => {
+  it("serves the capitalized pair page with the same policy", async () => {
+    const w = await world();
+    const page = await viaRelay(w.r, "/Pair.html");
+    expect(page).toMatchObject({ status: 200, body: "PAIR PAGE" });
+    expect(page.headers["x-frame-options"]).toBe("DENY");
+  });
+
   it("pairs with the QR token and sets a host-only phone cookie", async () => {
     const w = await world();
     const { url, code, token } = await mint(w);
@@ -1078,8 +1097,23 @@ describe("phone management", () => {
     expect(JSON.parse(refused.body)).toEqual({ error: "unauthorized", code: "SIGNED_OUT" });
     expect((await viaRelay(w.r, "/", { headers: { cookie: a } })).headers.location).toBe("/pair");
     expect((await viaRelay(w.r, "/api/bots", { headers: { cookie: b } })).status).toBe(200);
-    expect((await viaRelay(w.r, "/api/phone/sign-out", { method: "POST", headers: { cookie: a, origin: w.origin } })).status).toBe(200);
+    expect((await viaRelay(w.r, "/api/phone/sign-out", { method: "POST", headers: { cookie: a, origin: w.origin } })).status).toBe(401);
     streamB.socket.destroy();
+  });
+
+  it("refuses sign-out without one live phone and leaves other subscriptions alone", async () => {
+    const w = await world();
+    const phone = await pairPhone(w);
+    addPushSubscription(w.r.dataDir, { endpoint: "https://fcm.googleapis.com/fcm/send/old", keys: { p256dh: "BA", auth: "AA" } }, "old");
+    for (const cookie of ["", "__Host-wink_phone=wkd_unknown", `${phone}; ${phone}`]) {
+      const out = await viaRelay(w.r, "/api/phone/sign-out", { method: "POST", headers: { cookie, origin: w.origin } });
+      expect(out.status).toBe(401);
+      expect(JSON.parse(out.body)).toEqual({ error: "unauthorized", code: "SIGNED_OUT" });
+      expect(out.headers["set-cookie"]).toBeUndefined();
+      expect(out.headers["clear-site-data"]).toBeUndefined();
+    }
+    expect((await viaRelay(w.r, "/api/bots", { headers: { cookie: phone } })).status).toBe(200);
+    expect(loadPushSubscriptions(w.r.dataDir)).toHaveLength(1);
   });
 
   it("keeps a browser signed in when its sign-out can't be saved, and saves the retry", async () => {
@@ -1111,7 +1145,7 @@ describe("phone management", () => {
   it.each([
     ["registry", PHONES_FILE, 1, 500],
     ["push subscriptions", WEB_PUSH_SUBS_FILE, 0, 200],
-  ])("keeps the push subscription when the %s write fails, and drops it on retry", async (_file, failing, paired, status) => {
+  ])("keeps the push subscription when the %s write fails and only retries a live sign-out", async (_file, failing, paired, status) => {
     const w = await world();
     const session = await pairPhone(w, "Lost phone");
     const { phones } = phonesSchema.parse(JSON.parse((await w.local("/api/phone/devices")).body));
@@ -1134,9 +1168,11 @@ describe("phone management", () => {
     expect(new PhoneDevices(w.r.dataDir).list()).toHaveLength(paired);
     expect(loadPushSubscriptions(w.r.dataDir)).toHaveLength(1);
 
-    expect((await signOut()).status).toBe(200);
-    expect(new PhoneDevices(w.r.dataDir).list()).toEqual([]);
-    expect(loadPushSubscriptions(w.r.dataDir)).toEqual([]);
+    expect((await signOut()).status).toBe(paired ? 200 : 401);
+    const devices = new PhoneDevices(w.r.dataDir);
+    expect(devices.list()).toEqual([]);
+    expect(loadPushSubscriptions(w.r.dataDir)).toHaveLength(paired ? 0 : 1);
+    expect(removeSignedOutPushSubscriptions(w.r.dataDir, (id) => devices.paired(id))).toEqual([]);
   });
 
   it("takes sign-out only as this PC's own POST from a relay browser", async () => {
@@ -1182,6 +1218,19 @@ describe("phone management", () => {
     const res = await w.local("/api/phone-relay/status", { bearer: false, headers: { cookie: `orbit_remote=${REMOTE_KEY}` } });
     expect(res.status).toBe(403);
     expect((await w.local("/api/phone/pairing", { method: "POST", bearer: false, headers: { cookie: `orbit_remote=${REMOTE_KEY}` } })).status).toBe(403);
+  });
+
+  it("takes its guest links back from the relay when it is turned off, and tells them again when on", async () => {
+    const cafe = { name: "harbor-cafe", tag: "k7" };
+    const w = await world({ links: () => [cafe] });
+    await w.r.relay.until(() => w.r.relay.links.length === 1);
+    expect(w.access.linkLabel()).toBe(w.r.identity.label);
+    await w.local("/api/phone-relay", { method: "PUT", body: { enabled: false } });
+    expect(w.r.relay.links).toEqual([[cafe], []]);
+    expect(w.access.linkLabel()).toBeNull();
+    await w.local("/api/phone-relay", { method: "PUT", body: { enabled: true } });
+    await w.r.relay.until(() => w.r.relay.links.length === 3);
+    expect(w.r.relay.links.at(-1)).toEqual([cafe]);
   });
 
   it("turns the relay off and on again from Settings", async () => {

@@ -21,7 +21,6 @@ const LEAD = "Let me look.";
 const ANSWER = "Seventeen are open.";
 let home = "";
 let origin = "";
-let dump = "";
 let child: ChildProcess | undefined;
 let sse: SseRecorder;
 
@@ -42,7 +41,6 @@ const answers = () => reply(
 beforeAll(async () => {
   home = createFixtureHome("voice-outcome-");
   const dir = join(home, ".orbit");
-  dump = join(home, "dump.json");
   mkdirSync(join(dir, "team-report-drafts"), { recursive: true });
   const id = loadOrCreateIdentity(dir);
   const now = Math.floor(Date.now() / 1000);
@@ -51,7 +49,7 @@ beforeAll(async () => {
   writeFileSync(join(dir, "config.json"), JSON.stringify({
     imageGen: { key: "fixture" }, features: { memoryNotes: false }, phoneRelay: { base: "wink-check.invalid", enabled: true },
     instances: { claude: { driver: "claudeAgent", config: { cli: fileURLToPath(new URL("./testing/fake-claude-cli.ts", import.meta.url)) },
-      environment: { FAKE_CLAUDE_REPLY_FIXTURE: join(home, "reply.json"), FAKE_CLAUDE_HOLD_DIR: home, FAKE_CLAUDE_DUMP: dump } },
+      environment: { FAKE_CLAUDE_REPLY_FIXTURE: join(home, "reply.json"), FAKE_CLAUDE_HOLD_DIR: home } },
       late: { driver: "claudeAgent", config: { cli: fileURLToPath(new URL("./testing/fake-claude-cli.ts", import.meta.url)) }, environment: { FAKE_CLAUDE_MODE: "late-steer" } } },
   }));
   const port = await freePortBlock([0, 1]);
@@ -184,8 +182,10 @@ it("says a question is on the screen instead of reading the text before it", asy
   const to = await bot();
   const { sendId } = await speak(to, "Check hold:ask-a");
   await held("ask-a");
-  const { mcpConfig } = JSON.parse(readFileSync(dump, "utf8"));
-  const caller = mcpConfig.mcpServers.agents.env;
+  const { argv } = JSON.parse(readFileSync(join(home, "ask-a.argv"), "utf8"));
+  const { mcpServers } = JSON.parse(readFileSync(argv[argv.indexOf("--mcp-config") + 1], "utf8"));
+  const caller = mcpServers.agents.env;
+  expect(caller).toMatchObject({ OMB_BOT_ID: to.id, OMB_THREAD_ID: to.threadId });
   expect((await api("POST", "/api/internal/ask-user", { fromBotId: to.id, fromThreadId: to.threadId, question: "Private question?", choices: ["A", "B"] },
     { authorization: "Bearer " + caller.OMB_COMMS_TOKEN })).status).toBe(202);
   release("ask-a");

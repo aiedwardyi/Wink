@@ -6,17 +6,16 @@ import { onTestFinished } from "vitest";
 export const PLAYWRIGHT = process.env.PLAYWRIGHT;
 
 /** A tab that shows `html` under the app's own styles and fonts. */
-export async function paint(html: string, { skin = "samurai-ink", ...options }: { skin?: string; viewport?: { width: number; height: number }; reducedMotion?: "reduce" } = {}) {
+export async function paint(html: string, { skin = "samurai-ink", engine = "chromium", ...options }: { skin?: string; engine?: "chromium" | "webkit"; viewport?: { width: number; height: number }; reducedMotion?: "reduce"; hasTouch?: boolean } = {}) {
   const require = createRequire(import.meta.url);
   const { compile } = await import("tailwindcss");
   const sheet = (path: string) => ({ path, base: dirname(path), content: readFileSync(path, "utf8") });
-  const compiler = await compile(["styles.css", "components/VerifyWatch.css", "components/ShowPane.css", "components/PaneTray.css"].map((css) => `@import "./src/${css}";`).join("\n"), {
+  const compiler = await compile(["styles.css", "components/VerifyWatch.css", "components/ShowPane.css", "components/PaneTray.css", "components/MemberCard.css"].map((css) => `@import "./src/${css}";`).join("\n"), {
     base: process.cwd(),
     loadStylesheet: async (id, base) => sheet(id === "tailwindcss" ? resolve(dirname(require.resolve("tailwindcss")), "../index.css") : resolve(base, id)),
   });
   const css = compiler.build([...html.matchAll(/class="([^"]*)"/g)].flatMap(([, names]) => names!.split(" ")));
-  const { chromium } = require(PLAYWRIGHT!);
-  const browser = await chromium.launch({ headless: true, args: ["--mute-audio"] });
+  const browser = await require(PLAYWRIGHT!)[engine].launch({ headless: true, args: engine === "chromium" ? ["--mute-audio"] : [] });
   onTestFinished(() => browser.close());
   const tab = await browser.newPage(options);
   // The app's fonts load from /fonts, so the names measure as they do in the app.

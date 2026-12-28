@@ -168,3 +168,17 @@ it("saves through the owner's server even when the viewing PC has a credential p
   expect(fetchMock.mock.calls[1][0]).toBe("/api/bots/owner-bot/secret-cards/card/provided");
   expect(input.value).toBe("");
 });
+
+it("keeps the X waiting while the key is saved, and no longer", async () => {
+  let answer!: (response: Response) => void;
+  const fetchMock = vi.fn((_path: string) => new Promise<Response>((resolve) => { answer = resolve; }));
+  vi.stubGlobal("fetch", fetchMock);
+  await mountAndFill();
+  await submit();
+  const notNow = host.querySelector<HTMLButtonElement>('button[aria-label="Not now"]')!;
+  await act(async () => notNow.click());
+  expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(["/api/credentials"]);
+  await act(async () => answer(new Response(JSON.stringify({ error: "Save failed" }), { status: 503 })));
+  await act(async () => notNow.click());
+  expect(fetchMock.mock.calls.at(-1)![0]).toBe("/api/bots/owner-bot/secret-cards/card/dismiss");
+});

@@ -672,6 +672,27 @@ describe("usage board", () => {
     expect(account(await s.board.read()).signIn).toBe("draining");
   });
 
+  it("keeps the billing link on the unpaid sign-in until a helper answers", async () => {
+    const s = setup();
+    const paymentUrl = "https://claude.ai/admin-settings/billing";
+    s.board.paymentDue("claude", undefined, `Claude Code can't use your Claude subscription. Check the plan at ${paymentUrl} and your seat at https://claude.ai/admin-settings/members`);
+    expect(s.board.pastDue("claude", 0)).toBe(true);
+    expect(account(await s.board.read())).toMatchObject({ signIn: "payment-due", paymentUrl });
+    expect(account(await s.board.read(), added).paymentUrl).toBeUndefined();
+    s.board.paid("claude");
+    const row = account(await s.board.read());
+    expect(row.signIn).toBe("ready");
+    expect(row.paymentUrl).toBeUndefined();
+  });
+
+  it("does not offer an unrelated link as the payment page", async () => {
+    const s = setup();
+    s.board.paymentDue("claude", undefined, "Claude Code can't use your Claude subscription. Visit https://example.test/renew");
+    const row = account(await s.board.read());
+    expect(row.signIn).toBe("payment-due");
+    expect(row.paymentUrl).toBeUndefined();
+  });
+
   it("shows payment due over a stale reading until a send or usage read on that account succeeds", async () => {
     const s = setup();
     s.accept("claude", report(93));
@@ -717,6 +738,82 @@ describe("usage board", () => {
     row.status = { state: "available", authenticated: true };
     expect(account(await s.board.read()).signIn).toBe("ready");
     expect(row.generation).toBe(0);
+  });
+
+  it("keeps fixed Spark window ids even when a login contains part of the name", async () => {
+    const s = setup();
+    s.rows()[0].status = { state: "available", authenticated: true, account: "park@example.test" };
+    const windows = ["spark:five_hour", "spark:seven_day", "park:five_hour"].map(id => ({ id, usedPercent: 100, resetsAt: null }));
+    s.accept("claude", { ...report(), windows });
+    expect(account(await s.board.read()).windows.map(w => w.id)).toEqual(["spark:five_hour", "spark:seven_day", "other"]);
+  });
+
+  it("rejects a previous login's live readings before publishing or saving them", async () => {
+    const s = setup();
+    const row = s.rows()[0];
+    row.status = { state: "available", authenticated: true, account: "first@example.test" };
+    s.board.turnStarted({ turnId: "old", accountId: row.id, botId: "atlas", generation: 0 });
+    row.status.account = "next@example.test";
+    s.board.paymentDue(row.id);
+    const accepted = s.board.recordReport(row.id, report(100, now + 1), "old");
+    expect(accepted).toBe(false);
+    expect(account(await s.board.read()).signIn).toBe("payment-due");
+    expect(s.board.recordReport(row.id, report(20, now + 2))).not.toBe(false);
+    expect(account(await s.board.read()).signIn).toBe("ready");
+  });
+
+  it("keeps the new login when the previous turn reports after settlement", async () => {
+    const s = setup();
+    const row = s.rows()[0];
+    row.status = { state: "available", authenticated: true, account: "first@example.test" };
+    s.board.turnStarted({ turnId: "old", accountId: row.id, botId: "atlas", generation: row.generation });
+    row.status.account = "next@example.test";
+    s.board.turnStarted({ turnId: "next", accountId: row.id, botId: "atlas", generation: row.generation });
+    s.board.paymentDue(row.id, "next");
+    s.board.turnSettled("old", true);
+    expect(s.board.recordReport(row.id, report(100, now + 1), "old")).toBe(false);
+    expect(account(await s.board.read()).signIn).toBe("payment-due");
+    expect(s.board.recordReport(row.id, report(4, now + 2), "next")).not.toBe(false);
+    s.board.paymentDue(row.id, "old");
+    expect(account(await s.board.read()).signIn).toBe("ready");
+  });
+
+  it("ignores a turn that registers after its generation was replaced", async () => {
+    const s = setup();
+    const row = s.rows()[0];
+    s.board.turnStarted({ turnId: "old", accountId: row.id, botId: "atlas", generation: row.generation + 1 });
+    s.board.paymentDue(row.id, "old");
+    expect(account(await s.board.read()).signIn).toBe("ready");
+    s.board.turnSettled("old");
+  });
+
+  it("a late payment refusal cannot block the next login", async () => {
+    const s = setup();
+    const row = s.rows()[0];
+    row.status = { state: "available", authenticated: true, account: "first@example.test" };
+    s.board.turnStarted({ turnId: "first", accountId: row.id, botId: "atlas", generation: 0 });
+    row.status.account = "second@example.test";
+    s.board.paymentDue(row.id, "first");
+    expect(account(await s.board.read()).signIn).toBe("ready");
+    s.board.turnStarted({ turnId: "second", accountId: row.id, botId: "atlas", generation: 0 });
+    s.board.paymentDue(row.id, "second");
+    expect(account(await s.board.read()).signIn).toBe("payment-due");
+  });
+
+  it.each(["payment-due", "verify"])("a late success on the previous login cannot clear %s", async reason => {
+    const s = setup();
+    const row = s.rows()[0];
+    row.status = { state: "available", authenticated: true, account: "first@example.test" };
+    s.board.turnStarted({ turnId: "first", accountId: row.id, botId: "atlas", generation: 0 });
+    row.status.account = "second@example.test";
+    if (reason === "verify") s.board.verify(row.id, "https://accounts.google.com/verify", s.board.login(row.id));
+    else s.board.paymentDue(row.id);
+    s.board.turnSettled("first", true);
+    expect(account(await s.board.read()).signIn).toBe(reason);
+    expect(s.board.blockedForUsage(row.id, 0)).toBe(true);
+    s.board.turnStarted({ turnId: "second", accountId: row.id, botId: "atlas", generation: 0 });
+    s.board.turnSettled("second", true);
+    expect(account(await s.board.read()).signIn).toBe("ready");
   });
 
   it("keeps payment due through a failed refresh or a reading observed before it", async () => {
