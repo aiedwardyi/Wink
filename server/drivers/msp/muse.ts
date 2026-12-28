@@ -14,6 +14,7 @@ import { killCliTree, spawnCli } from "../../procs.ts";
 import { createCliText, type CliText, type CliTextContext } from "../cli-text.ts";
 import { createKeptText } from "../kept-text.ts";
 import { textUsageError } from "../rate-limits.ts";
+import { engineFailure, museLimit, PaymentRequired, PlanModelError, SignInRequired, type CliBuild } from "../engine-errors.ts";
 import {
   classifyMuseError,
   MuseAgentDriver,
@@ -26,7 +27,7 @@ import {
   resolveWslMuseCli,
   withWslKeySharing,
 } from "../acp/muse.ts";
-import { createMspChannel, uuidv7 } from "./protocol.ts";
+import { createMspChannel, MspRpcError, uuidv7 } from "./protocol.ts";
 import { createMspDriver, initializeHost, textStreamFor } from "./runtime.ts";
 
 /** Static catalog keeps model discovery off the boot path. */
@@ -149,7 +150,7 @@ export function museDirectHost(
 const QUICK_CALL_MS = 60_000;
 
 /** A `muse serve` host with its session open, waiting for one prompt. No trust: it starts no MCP server. Only the empty preset takes its read and web tools; a tool call still ends it. */
-function openQuickHost(command: string, baseEnv: Record<string, string | undefined>, model: string) {
+function openQuickHost(command: string, baseEnv: Record<string, string | undefined>, model: string, version?: CliBuild) {
   const direct = museDirectHost(command, baseEnv);
   const cwd = join(DATA_DIR, "helpers", "muse-text");
   mkdirSync(cwd, { recursive: true });
@@ -176,15 +177,25 @@ function openQuickHost(command: string, baseEnv: Record<string, string | undefin
       else if (method === "turn/completed") {
         const message = p.error?.message ?? p.reason;
         if (p.terminal === "completed" && text.trim()) resolve(text.trim());
-        else reject(textUsageError(message, p.error) ?? new Error(`Muse text failed${message ? `: ${message}` : ""}`));
+        else {
+          const label = `Muse text failed${message ? `: ${message}` : ""}`;
+          const reason = engineFailure("muse", { source: "turn", status: p.terminal, error: p.error }, direct?.version ?? version);
+          if (reason === "signed-out") reject(new SignInRequired(label));
+          else if (reason === "plan-model") reject(new PlanModelError(label));
+          else if (reason === "payment") reject(new PaymentRequired(label));
+          else if (reason === "limit") reject(textUsageError(museLimit(p.error, reason) ?? { resetsAt: null }));
+          else reject(new Error(label));
+        }
       }
     });
     const session = initializeHost(channel).then(() => channel.request("session/start", { commandId: uuidv7(), workspaceRoot: cwd, modelId: model }, QUICK_CALL_MS));
-    session.catch(reject);
+    const failed = (error: unknown) => reject(error instanceof MspRpcError && engineFailure("muse", { source: "rpc", error }, version) === "plan-model"
+      ? new PlanModelError(error.message) : error);
+    session.catch(failed);
     // stopped while the session opened: the host may outlive the kill long enough to run the prompt
     ask = (prompt, effort, signal) => void session.then(({ session: { sessionId } }) => signal?.aborted ? undefined : channel.request("turn/start", {
       commandId: uuidv7(), sessionId, input: [{ type: "text", text: prompt }], ...(effort ? { reasoningEffort: effort } : {}),
-    }, QUICK_CALL_MS)).catch(reject);
+    }, QUICK_CALL_MS)).catch(failed);
   });
   answer.catch(() => {});
   return { child, answer, ask };
@@ -199,7 +210,7 @@ const withQuickHost = (helper: (ctx: CliTextContext) => CliText) => (ctx: CliTex
   return {
     ...text,
     keepText: ({ quick }) => void ctx.cli().then((command) => {
-      if (!isWslCommand(command)) kept.keep(modelOf(quick), () => openQuickHost(command, ctx.env(), modelOf(quick)));
+      if (!isWslCommand(command)) kept.keep(modelOf(quick), () => openQuickHost(command, ctx.env(), modelOf(quick), ctx.version?.()));
     }).catch(() => {}),
     generateText: async (prompt, opts) => {
       const command = opts?.quick && await ctx.cli();
@@ -207,7 +218,7 @@ const withQuickHost = (helper: (ctx: CliTextContext) => CliText) => (ctx: CliTex
       // only the host started here is known to have no tools
       if (isWslCommand(command)) throw new NeedsTurn("Muse in WSL has no start without tools");
       const waiting = kept.take(modelOf(opts.quick!));
-      const host = waiting?.helper ?? openQuickHost(command, ctx.env(), modelOf(opts.quick!));
+      const host = waiting?.helper ?? openQuickHost(command, ctx.env(), modelOf(opts.quick!), ctx.version?.());
       let stop!: (error: Error) => void;
       const stopped = new Promise<never>((_, reject) => { stop = reject; });
       const onAbort = () => stop(new Error("Muse text aborted"));
@@ -248,7 +259,8 @@ export const MspMuseAgentDriver = createMspDriver({
   wslResolveCli: resolveWslMuseCli,
   serveArgs: museServeArgs,
   directHost: museDirectHost,
-  text: withQuickHost(({ cli, env }) => createCliText({
+  text: withQuickHost(({ cli, env, version }) => createCliText({
+    version,
     name: "Muse",
     model: MSP_MUSE_MODELS.default,
     timeoutMs: MUSE_TEXT_TIMEOUT_MS,

@@ -4,15 +4,11 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
+import { modelRequirements } from "../shared/model-selection.ts";
 import { peerTurnPrompt, chiefOfStaffSystemPrompt, peerAgentsSystemPrompt, peerMessagePrompt } from "./chief-of-staff.ts";
 import { openMausStatusSystemPrompt } from "./openmaus-status-capsule.ts";
 
-// Two describe blocks below assert on index.ts SOURCE rather than behaviour.
-// runClaimedGroupMemberTurn and automaticRequirements are both private, and the
-// properties worth pinning are structural: the room path passes the room flag,
-// and the Chief flag never gates engine selection. Same idiom as i18n.test.ts.
-// Moving this file, splitting index.ts, or adding an inline `function` helper
-// inside runClaimedGroupMemberTurn will break the slicing, not the behaviour.
+// The room flag is passed inside the private runClaimedGroupMemberTurn.
 const here = dirname(fileURLToPath(import.meta.url));
 const index = readFileSync(join(here, "index.ts"), "utf8");
 const internal = readFileSync(join(here, "internal-routes.ts"), "utf8");
@@ -271,30 +267,23 @@ describe("room turns mount the Chief framing", () => {
 
 describe("1:1 turns mount the agents-tool channel path", () => {
   it("uses the shared peer-agents prompt instead of an inline tool list", () => {
-    const start = index.indexOf("const tagged = canMessage");
-    const slice = index.slice(start, start + 2500);
-    expect(slice).toContain("peerAgentsSystemPrompt()");
-    expect(slice).not.toContain("the agents tools reach the other bots in your section");
+    const start = index.indexOf("async function startClaimedTurn(");
+    expect(start).toBeGreaterThanOrEqual(0);
+    const nextFn = index.slice(start + 1).search(/\n(?:async )?function [a-zA-Z]/);
+    const directTurn = index.slice(start, nextFn === -1 ? undefined : start + 1 + nextFn);
+    expect(directTurn).toContain("peerAgentsSystemPrompt()");
+    expect(directTurn).not.toContain("the agents tools reach the other bots in your section");
   });
 });
 
 describe("the Chief role does not gate engine selection", () => {
   it("leaves agentsMcp required only by approvePeerComms", () => {
-    const start = index.indexOf("function automaticRequirements");
-    expect(start).toBeGreaterThan(0);
-    const body = index.slice(start, start + index.slice(start).indexOf("\n}"));
-    // collapse whitespace first: a reformatted multi-line condition must not be
-    // able to hide from these assertions
-    const normalized = body.replace(/\s+/g, " ");
-
-    // exactly one push, and it must carry the approvePeerComms condition. An
-    // added unconditional push fails the count; replacing the conditional one
-    // fails the second assertion.
-    expect([...normalized.matchAll(/required\.push\("agentsMcp"\)/g)]).toHaveLength(1);
-    expect(normalized).toContain('if (bot.approvePeerComms === true) required.push("agentsMcp")');
-    // re-tying the Chief flag to agentsMcp strands an automatic-mode bot on a
-    // workspace with no capable engine: every turn 409s instead of degrading
-    expect(normalized).not.toContain("chiefOfStaff");
+    for (const chiefOfStaff of [false, true]) {
+      for (const approvePeerComms of [undefined, false, true]) {
+        const bot = { chiefOfStaff, approvePeerComms };
+        expect(modelRequirements(bot).filter(tool => tool === "agentsMcp")).toEqual(approvePeerComms ? ["agentsMcp"] : []);
+      }
+    }
   });
 });
 

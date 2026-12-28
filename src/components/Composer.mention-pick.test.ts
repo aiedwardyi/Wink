@@ -8,7 +8,7 @@ import { getRoomHolds, setDraftAttachments } from "@/lib/drafts";
 import { StoreProvider, useStore, type Bot, type Group } from "@/state/store";
 
 import * as usageStats from "@/lib/usage-stats";
-import { roomResponders } from "../../shared/room-routing";
+import { mentionedBots, roomResponders } from "../../shared/room-routing";
 import { Composer } from "./Composer";
 
 class FakeEventSource {
@@ -42,7 +42,7 @@ afterEach(async () => {
   localStorage.clear();
 });
 
-async function mount(members: Bot[], group: Group) {
+async function mount(members: Bot[], group: Group, bot?: Bot) {
   const posts: Array<{ path: string; body: Record<string, unknown> }> = [];
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   vi.stubGlobal("EventSource", FakeEventSource);
@@ -59,9 +59,10 @@ async function mount(members: Bot[], group: Group) {
   }));
   vi.spyOn(console, "warn").mockImplementation(() => {});
   let store!: ReturnType<typeof useStore>;
+  const mentionRef = { current: null as ((peer: { id: string; name: string }) => void) | null };
   function Probe() {
     store = useStore();
-    return createElement(Composer, { group, members });
+    return createElement(Composer, bot ? { bot } : { group, members, mentionRef });
   }
   const host = document.createElement("div");
   document.body.append(host);
@@ -97,7 +98,7 @@ async function mount(members: Bot[], group: Group) {
     const options = [...host.querySelectorAll<HTMLElement>('[role="option"]')];
     await act(async () => options.find((option) => option.textContent?.includes(label))!.click());
   };
-  return { box, host, type, send, sent, holds, pick };
+  return { box, host, type, send, sent, holds, pick, posts, mentionRef };
 }
 
 const codex = { ...member("mira-codex", "Mira", "steers", false), title: "Codex" };
@@ -165,6 +166,53 @@ it.each([
   expect(await asked(line)).toEqual(["long"]);
 });
 
+describe("a name with more than 24 letters", () => {
+  const long = "Senior Research Assistant";
+
+  it("is picked by Enter when typed in full, not sent to the group and not taken for a longer one", async () => {
+    const members = [member("second", `${long} II`, "steers", false), member("first", long, "steers", false)];
+    const ui = await mount(members, idle(members.map((m) => m.id)));
+    await ui.send(`@${long}`);
+    expect(ui.sent()).toEqual([]);
+    expect(ui.box.value).toBe(`@${long} `);
+    await ui.send(`@${long} hi`);
+    expect(ui.sent()).toEqual([expect.objectContaining({ text: `@${long} hi`, mentionIds: ["first"] })]);
+  });
+
+  it("stays in reach when more than six longer names stand before it", async () => {
+    const members = [...Array.from({ length: 7 }, (_, i) => member(`more-${i}`, `${long} ${i}`, "steers", false)), member("first", long, "steers", false)];
+    const ui = await mount(members, idle(members.map((m) => m.id)));
+    await ui.type(`@${long}`);
+    expect([...ui.host.querySelectorAll('[role="option"]')]).toHaveLength(6);
+    await ui.send(`@${long}`);
+    await ui.send(`@${long} hi`);
+    expect(ui.sent()).toEqual([expect.objectContaining({ mentionIds: ["first"] })]);
+  });
+
+  it("is picked in a private chat and for a person of a shared group", async () => {
+    const ui = await mount([codex, member("long", "가".repeat(100), "steers", false)], idle([]), codex);
+    await ui.send(`@${"가".repeat(100)}`);
+    expect(ui.posts.filter((post) => post.path.endsWith("/messages"))).toEqual([]);
+    expect(ui.box.value).toBe(`@${"가".repeat(100)} `);
+    await unmount!();
+    const person = { id: "p-long", name: "Alexandra Maximilian Featherstonehaugh" };
+    const shared = { ...idle([codex.id]), hosted: { roomId: "r1" }, room: { name: "Team", people: [person], joins: [] } };
+    const team = await mount([codex], shared);
+    await team.send(`@${person.name}`);
+    await team.send(`@${person.name} hi`);
+    expect(team.sent()).toEqual([expect.objectContaining({ text: `@${person.name} hi`, mentionIds: [person.id] })]);
+  });
+});
+
+it("keeps the chosen helper when a private chat asks another bot", async () => {
+  const peers = [member("one", "Sam", "steers", false), member("two", "Sam Lee", "waits", false)];
+  const ui = await mount([codex, ...peers], idle([]), codex);
+  await ui.pick("Sam", "@Sa");
+  await ui.send("@Sam Lee has the figures");
+  const { text, mentionIds } = ui.posts.find((post) => post.path === `/api/bots/${codex.id}/messages`)!.body as { text: string; mentionIds?: string[] };
+  expect(mentionedBots(text, peers, mentionIds).map((bot) => bot.id)).toEqual(["one"]);
+});
+
 describe("two bots with one name", () => {
   it("sends the picked one's id with the line", async () => {
     const ui = await mount([codex, muse], idle([codex.id, muse.id]));
@@ -222,6 +270,58 @@ describe("two bots with one name", () => {
 
 describe("a shared group", () => {
   const shared = { ...idle([codex.id]), hosted: { roomId: "r1" }, room: { name: "Team", people: [], joins: [], hostSeats: ["second-pc"] } };
+
+  it("keeps a person picked before the rest of a bot's name when the line goes bold", async () => {
+    const sam = { id: "sam", name: "Sam" };
+    const bot = { ...codex, name: "Sam Lee" };
+    const ui = await mount([bot], { ...shared, room: { ...shared.room, people: [sam] } });
+    await ui.pick("Person", "@Sa");
+    const line = "@Sam Lee has the figures";
+    await ui.type(line);
+    await ui.type(line + "**");
+    await ui.send(`**${line}**`);
+    expect(ui.sent()).toMatchObject([{ mentionIds: [sam.id] }]);
+  });
+
+  it("keeps both positions when a second pick is inserted from the roster at the start", async () => {
+    const sam = { id: "sam", name: "Sam" };
+    const ui = await mount([{ ...codex, name: "Sam Lee" }], { ...shared, room: { ...shared.room, people: [sam] } });
+    await ui.pick("Person", "@Sa");
+    await ui.type("@Sam Lee has it");
+    ui.box.setSelectionRange(0, 0);
+    await act(async () => ui.mentionRef.current!(sam));
+    await ui.send(ui.box.value);
+    expect(ui.sent()).toMatchObject([{ mentionIds: [sam.id, sam.id], mentionAt: [1, 0] }]);
+  });
+
+  it("restores the pick on native undo after the name was replaced", async () => {
+    const ui = await mount([codex], shared);
+    await ui.pick("Host", "@Ho");
+    await ui.type("@Host meeting?");
+    await ui.type("@Mira meeting?");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(ui.box, "@Host meeting?");
+      ui.box.dispatchEvent(new InputEvent("input", { inputType: "historyUndo", bubbles: true }));
+    });
+    await ui.send("@Host meeting?");
+    expect(ui.sent()).toMatchObject([{ mentionIds: ["host"] }]);
+  });
+
+  it("undoes two replacements even when the second one spelt the old name", async () => {
+    const ui = await mount([codex], shared);
+    await ui.pick("Host", "@Ho");
+    await ui.type("@Host meeting?");
+    await ui.type("@Jo meeting?");
+    await ui.type("@Host meeting?");
+    for (const edit of ["@Jo meeting?", "@Host meeting?"]) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(ui.box, edit);
+        ui.box.dispatchEvent(new InputEvent("input", { inputType: "historyUndo", bubbles: true }));
+      });
+    }
+    await ui.send("@Host meeting?");
+    expect(ui.sent()).toMatchObject([{ mentionIds: ["host"] }]);
+  });
 
   it("sends the picked owner's id with the line", async () => {
     const ui = await mount([codex], shared);

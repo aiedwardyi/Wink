@@ -17,6 +17,21 @@ vi.mock("node:fs", async (original) => ({ ...await original<typeof import("node:
 const execFile = vi.fn();
 const [legacy, unified] = ANTIGRAVITY_KEYRINGS;
 
+it("checks a background run without listing logs on the server thread", async () => {
+  const home = mkdtempSync(join(tmpdir(), "agy-logs-"));
+  try {
+    const env = { HOME: home };
+    const hold = auth.antigravitySignInHold(join(home, "held"), () => env, () => true, async () => []);
+    const reads = vi.spyOn(fs, "readdirSync");
+    const run = await hold.watch(env);
+    await run.failed();
+    expect(reads).toHaveBeenCalledTimes(0);
+  } finally {
+    vi.restoreAllMocks();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 describe("Antigravity keyring sign-in", () => {
   it.each([
     ["Target: LegacyGeneric:target=gemini:antigravity\nUser: antigravity", true],

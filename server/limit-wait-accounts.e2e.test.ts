@@ -1,6 +1,7 @@
-import { writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { z } from "zod";
 
 import { marker, read, until, asked, stop, chat } from "./testing/limit-wait-chat.ts";
 
@@ -57,6 +58,28 @@ it("resumes a waiting chat when Usage picks a Main with room", async () => {
   expect(await h.wait()).toBe("finished");
   expect(read(join(slot.home, "prompts")).split(marker)).toHaveLength(2);
 }, 60_000);
+
+it("answers a line typed while a waiting chat gets ready to go on", async () => {
+  const h = await chat("codex", { holdFolderCheck: true });
+  await until(async () => expect(await h.wait()).toBe("waiting"));
+  // every turn checks the folders the bots work in
+  const cwd = join(h.gates, "folder-check-hold");
+  mkdirSync(cwd);
+  const { bot } = z.object({ bot: z.object({ id: z.string() }) }).parse(await h.api("bots", "POST", { name: "Neighbor" }));
+  await h.api("bots/" + bot.id, "PATCH", { cwd });
+  rmSync(join(h.gates, "release"));
+  h.usage(1);
+  h.advance();
+  await until(async () => expect(await h.wait()).toBe("dispatching"));
+  await until(async () => expect((await h.current()).busy).toBe(true));
+  await h.say("one more thing");
+  await h.say("and the harbor map");
+  writeFileSync(join(h.gates, "release"), "");
+  await until(async () => expect((await h.rows()).filter(row => row.text === "done from fake codex")).toHaveLength(1));
+  expect((await h.rows()).flatMap(row => row.role === "user" ? row.text : [])).toEqual([marker, "one more thing", "and the harbor map"]);
+  expect(h.turns()).toHaveLength(2);
+  expect(h.turns()[1]).toMatch(/one more thing[^]*and the harbor map/);
+}, 90_000);
 
 it("takes a weekly-only Claude login before Codex", async () => {
   const h = await chat("claude", { alternatives: 1, weekOnly: true });

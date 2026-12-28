@@ -75,7 +75,7 @@ export function countSave(stands = 0): number | undefined {
   }
 }
 
-export type WebPushState = "unsupported" | "install" | "off" | "on" | "blocked";
+export type WebPushState = "unsupported" | "install" | "samsung" | "off" | "on" | "blocked";
 /** Phone notifications. A wish ("" from Settings, else the group's chat id) stands from its tap until they are on, it is taken back, or it fails. */
 export interface PhoneAlerts {
   state: WebPushState | null;

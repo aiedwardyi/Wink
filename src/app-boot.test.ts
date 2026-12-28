@@ -71,9 +71,18 @@ describe("first-chat boot keeps off-screen panels out of the initial module grap
   it("renders every lazyView inside a LazyView boundary", () => {
     const names = [...app.matchAll(/^const (\w+) = lazyView\(/gm)].map((m) => m[1]);
     expect(names.length).toBeGreaterThan(5);
+    // The phone builds the element before ShowPane renders it inside its boundary.
+    const details = app.match(/const details = useMemo\([^;]*?content: <SettingsPanel [^>]*\binPane\b[^>]*\/>/);
+    expect(details).toBeTruthy();
+    expect(app).toMatch(/const watchShown = usePresence\(.*\? \{ details,/);
+    expect(app).not.toMatch(/\bdetails\??\.content\b/);
+    const pane = app.indexOf("<ShowPane {...watchShown.value}");
+    expect(pane).toBeGreaterThan(0);
+    expect(readFileSync(join(here, "components/ShowPane.tsx"), "utf8")).toContain("{details.content}");
+    const embedded = app.indexOf("<SettingsPanel ", details?.index);
     const unguarded = names.flatMap((name) => [...app.matchAll(new RegExp(`<${name}[\\s/>]`, "g"))]
       .filter((m) => {
-        const before = app.slice(0, m.index);
+        const before = app.slice(0, m.index === embedded ? pane : m.index);
         return (before.match(/<LazyView[\s>]/g)?.length ?? 0) <= (before.match(/<\/LazyView>/g)?.length ?? 0);
       })
       .map(() => name));

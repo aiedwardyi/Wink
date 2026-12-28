@@ -12,9 +12,11 @@ import { finalPaneDelivery, PaneDeliveries, planPaneDelivery } from "./pane-deli
 import { bootPaneWakes, paneNoteWaiting, paneWakeChats } from "./pane-wake.ts";
 import { createRoomLanes, laneKey } from "./room-lane.ts";
 import { SendSequencer } from "./send-idempotency.ts";
+import { skipOutside } from "./prompt-chat.ts";
 import { startedTurn, type StartedTurn } from "./send-receipt.ts";
 import { _resetSteerQueue, isSendCancelled, markSendCancelled } from "./steer-queue.ts";
 import { Store } from "./store.ts";
+import { turnAudience } from "./turn-audience.ts";
 import { turnStartedByUser } from "./turn-context.ts";
 import { deferred } from "./testing/fragile.ts";
 import { loadsWhole } from "./testing/whole-chat.ts";
@@ -74,13 +76,13 @@ function openChat(id: string, threadId: string) {
   const identity = (row: unknown) => row;
   const load = () => { entered.resolve(); return gate.promise; };
   const turn = create({
-    webhook: false, recovering: false, holdOtherNotes, webhookWork,
+    webhook: false, recovering: false, hostShutdownStarted: false, holdOtherNotes, webhookWork, joinedRoomThreads: new Set(), turnAudience, roomBotIds: () => new Set(), ownTools: false,
     store, task, threadId, bot: store.bot(id), turnEpochByBot: new Map(),
     startHeldTurn: noop, startedTurn, isSendCancelled, takenBack, roomTaskThreads: () => new Set(), laneKey, roomLanes: createRoomLanes(),
     instance: { models: { options: [] } }, instanceId: "codex", model: "test", effort: undefined, contextWindowFor, modelContextWindow: 8192,
     botAccounts: { messageModel: identity }, turnStartedByUser, startupTiming: { starting: () => false },
     plans, planPaneDelivery, get messagesBeforeSummary() { return store.activePath(threadId); },
-    coldLoad: load, promptChat: loadsWhole(load),
+    coldLoad: load, promptChat: loadsWhole(load), skipOutside,
   });
   const routes = createBotChatRoutes({
     store, cfg: {}, threadSyncGate: { enabled: false }, sendSequencer: new SendSequencer(), busyResumeThreads: new Set(),

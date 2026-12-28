@@ -63,7 +63,7 @@ const afterGood = (text: string) => expect.stringMatching(new RegExp(
 function setup(generateText?: (prompt: string, opts?: { signal?: AbortSignal }) => Promise<string>) {
   const threads = new Map<string, Message[]>();
   const appended: Array<{ threadId: string; compaction: ContextCompactionV1 }> = [];
-  const state = { busy: false, generateText, window: 8_192, pending: new Set<string>(), selection: undefined as Promise<void> | undefined };
+  const state = { busy: false, generateText, window: 8_192, pending: new Set<string>(), selection: undefined as Promise<void> | undefined, record: "Goal: repair" };
   const store = {
     activePath: (threadId: string) => threads.get(threadId) ?? [],
     messagesFor: (threadId: string) => threads.get(threadId) ?? [],
@@ -82,7 +82,7 @@ function setup(generateText?: (prompt: string, opts?: { signal?: AbortSignal }) 
     },
     busy: () => state.busy,
     excludeIds: () => state.pending,
-    taskRecordText: () => "Goal: repair",
+    taskRecordText: () => state.record,
     userName: () => "User",
   });
   return { threads, appended, state, repair };
@@ -109,6 +109,38 @@ describe("summary repair queue", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it("discards a repair that read an instruction edited below its boundary", async () => {
+    const { calls, generateText } = deferred();
+    const { threads, appended, repair, state } = setup(generateText);
+    const rows = fallbackThread("a");
+    state.record = "Goal: Pay 12345 USD.";
+    threads.set("ta", [...rows, message("pay", "Pay 12345 USD.")]);
+    repair.onSettled("bot-a", "ta");
+    await settle();
+    expect(calls[0]!.prompt).toContain("12345 USD");
+    state.record = "Goal: Cancel payment.";
+    threads.set("ta", [...rows, message("cancel", "Cancel payment.")]);
+    calls[0]!.resolve("SUMMARY\nPay 12345 USD.");
+    await repair.idle();
+    expect(appended).toHaveLength(0);
+  });
+
+  it.each(["takenBack", "stopped"])("discards a repair if a covered send was %s while the model worked", async (field) => {
+    const { calls, generateText } = deferred();
+    const { threads, appended, repair } = setup(generateText);
+    const rows = fallbackThread("a");
+    const index = rows.findIndex((item) => item.id === "am12");
+    rows[index] = { ...rows[index]!, queueId: "held", text: "Pay bob@example.test." };
+    threads.set("ta", rows);
+    repair.onSettled("bot-a", "ta");
+    await settle();
+    expect(calls[0]!.prompt).toContain("Pay bob@");
+    threads.set("ta", rows.with(index, { ...rows[index]!, [field]: true }));
+    calls[0]!.resolve("SUMMARY\nPay bob@example.test.");
+    await repair.idle();
+    expect(appended).toHaveLength(0);
   });
 
   it.each([true, false])("discards a repair if a skipped note was accepted before landing (held=%s)", async (held) => {

@@ -1,5 +1,5 @@
 import type { UsageBoard, UsageBoardEvent, UsageBoardSample } from "./usage-board";
-import { usageIdentity } from "../../shared/usage-identity";
+import { usageIdentity, usageLogin, usageLoginChanged } from "../../shared/usage-identity";
 
 const FINE_CAP = 288;
 const COARSE_CAP = 168;
@@ -70,16 +70,36 @@ export function mergeBoard(shown: UsageBoard | null, reply: UsageBoard): UsageBo
   };
 }
 
-type UsageBoardCache = { read: () => UsageBoard | null; write: (board: UsageBoard) => void };
+type UsageBoardCache = {
+  read: () => UsageBoard | null;
+  write: (board: UsageBoard) => void;
+  clear?: () => void;
+  version?: () => string | null;
+};
 
 export function createUsageBoardClient(
   read: (cursor: string | null, signal: AbortSignal) => Promise<UsageBoard>,
   saveMain: (accountId: string) => Promise<unknown>,
   cache?: UsageBoardCache,
 ) {
-  let state: UsageBoardState = { board: cache?.read() ?? null, status: "loading", pending: {}, failed: new Set() };
+  function forgetLogins(board: UsageBoard, changed: Set<string>): UsageBoard {
+    return { ...board, revision: -1, cursor: "", engines: board.engines.map((engine) => ({ ...engine,
+      events: engine.events.filter((event) => ![event.accountId, event.from, event.to].some((id) => id && changed.has(id))),
+      accounts: engine.accounts.map((account) => changed.has(account.id)
+        ? { ...account, signIn: identities.get(account.id) === null ? "signed-out" : account.signIn === "ready" ? "ready" : "unknown",
+          verifyUrl: undefined, paymentUrl: undefined, codexPromo: undefined, windows: [], poolWindows: undefined, observedAt: null, history: { fine: [], coarse: [] } } : account),
+    })) };
+  }
+
+  const cachedBoard = cache?.read() ?? null;
+  const held = new Set(cachedBoard?.engines.flatMap(engine => engine.accounts.filter(account =>
+    account.signIn === "verify" || account.signIn === "payment-due").map(account => account.id)));
+  const identities = new Map<string, string | null>();
+  const board = cachedBoard && held.size ? forgetLogins(cachedBoard, held) : cachedBoard;
+  let state: UsageBoardState = { board, status: "loading", pending: {}, failed: new Set() };
   // The last launch's board paints at once; the server's revision may have restarted, so the first read replaces it whole.
   let cached = state.board !== null;
+  let live = false;
   const listeners = new Set<() => void>();
   const observers = new Set<() => void>();
   let inFlight = false;
@@ -87,7 +107,6 @@ export function createUsageBoardClient(
   let wanted = true;
   let started = 0;
   let identityEpoch = 0;
-  const identities = new Map<string, string | null>();
   const set = (patch: Partial<UsageBoardState>) => {
     state = { ...state, ...patch };
     listeners.forEach((listener) => listener());
@@ -108,8 +127,9 @@ export function createUsageBoardClient(
     wanted = false;
     const ticket = ++started;
     const epoch = identityEpoch;
+    const version = cache?.version?.();
     const controller = new AbortController();
-    // A stalled read frees the gate after 10 s; whatever it returns later is ignored. With no live board yet it asks again: a slow boot is not a failure.
+    // A stalled read frees the gate after 10 s; whatever it returns later is ignored. With no board of this connection yet it asks again, and a slow boot is not a failure.
     let settled = false;
     const settle = () => {
       if (settled) return false;
@@ -119,15 +139,17 @@ export function createUsageBoardClient(
       return true;
     };
     const next = () => { if (dirty) { dirty = false; load(); } };
-    const limit = setTimeout(() => { if (!settle()) return; controller.abort(); if (state.board && !cached) set({ status: "error" }); else dirty = true; next(); }, READ_LIMIT_MS);
+    const limit = setTimeout(() => { if (!settle()) return; controller.abort(); if (live) set({ status: "error" }); dirty ||= cached || !state.board; next(); }, READ_LIMIT_MS);
     read(cached ? null : state.board?.cursor ?? null, controller.signal).then((reply) => {
       if (settled || epoch !== identityEpoch) return;
       // Anything that is not a board (an old host's fallback page, a stray body) is a failed read.
       if (reply?.version !== 1 || !Array.isArray(reply.engines)) throw new Error("not a usage board");
       const board = mergeBoard(cached ? null : state.board, reply) ?? state.board!;
       cached = false;
+      live = true;
       set({ board, status: "ready", pending: settlePending(ticket) });
-      cache?.write(board);
+      // A second window may have replaced the sign-in while this read was outstanding.
+      if (cache?.version?.() === version || (cache?.read()?.revision ?? Infinity) < board.revision) cache?.write(board);
     }).catch(() => { if (!settled) set({ status: "error" }); }).finally(() => { if (settle()) next(); });
   };
 
@@ -138,18 +160,18 @@ export function createUsageBoardClient(
     instances(instances: Array<{ instanceId: string; snapshot: Parameters<typeof usageIdentity>[0] }>) {
       const changed = new Set<string>();
       for (const instance of instances) {
-        const identity = usageIdentity(instance.snapshot);
+        const before = identities.get(instance.instanceId);
+        const identity = usageLogin(instance.snapshot, before);
         if (identity === undefined) continue;
-        if (identities.has(instance.instanceId) && identities.get(instance.instanceId) !== identity) changed.add(instance.instanceId);
+        if (usageLoginChanged(before, identity)) changed.add(instance.instanceId);
         identities.set(instance.instanceId, identity);
       }
       if (!changed.size) return;
       identityEpoch++;
-      if (state.board) set({ board: { ...state.board, revision: -1, cursor: "", engines: state.board.engines.map((engine) => ({ ...engine,
-        events: engine.events.filter((event) => ![event.accountId, event.from, event.to].some((id) => id && changed.has(id))),
-        accounts: engine.accounts.map((account) => changed.has(account.id)
-          ? { ...account, windows: [], observedAt: null, history: { fine: [], coarse: [] } } : account),
-      })) } });
+      if (state.board) {
+        set({ board: forgetLogins(state.board, changed) });
+        cache?.clear?.();
+      }
       load();
     },
     /** Follow the cached board without starting reads or keeping the client active. */
@@ -176,6 +198,11 @@ export function createUsageBoardClient(
     snapshot: () => state,
     frame(revision: number) {
       if (state.board && !cached && revision <= state.board.revision) return;
+      load();
+    },
+    reconnect() {
+      identityEpoch++;
+      cached = true;
       load();
     },
     invalidate: load,
@@ -209,13 +236,21 @@ const localBoardCache: UsageBoardCache = {
     try {
       // SAFETY: the same check a live read passes; the first read replaces it.
       const board = JSON.parse(localStorage.getItem(BOARD_CACHE_KEY) ?? "null") as UsageBoard | null;
-      return board?.version === 1 && Array.isArray(board.engines) ? board : null;
+      return board?.version === 1 && Array.isArray(board.engines) && board.engines.every(engine =>
+        Array.isArray(engine.accounts) && engine.accounts.every(account => account?.id) &&
+        Array.isArray(engine.events) && engine.events.every(event => event && typeof event === "object")) ? board : null;
     } catch {
       return null;
     }
   },
   write(board) {
     try { localStorage.setItem(BOARD_CACHE_KEY, JSON.stringify(board)); } catch { /* over quota or blocked */ }
+  },
+  clear() {
+    try { localStorage.removeItem(BOARD_CACHE_KEY); } catch { /* blocked */ }
+  },
+  version() {
+    try { return localStorage.getItem(BOARD_CACHE_KEY); } catch { return null; }
   },
 };
 
@@ -234,7 +269,7 @@ export const subscribeUsageBoard = client.subscribe;
 export const observeUsageBoard = client.observe;
 export const usageBoardState = client.snapshot;
 export const usageBoardFrame = client.frame;
-export const usageBoardReconnected = client.invalidate;
+export const usageBoardReconnected = client.reconnect;
 export const invalidateUsageBoard = client.invalidate;
 export const usageBoardInstances = client.instances;
 export const requestMain = client.requestMain;

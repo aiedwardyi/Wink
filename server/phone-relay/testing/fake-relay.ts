@@ -26,6 +26,7 @@ import {
   verifyInvite,
   verifyTicket,
   type AuthMessage,
+  type GuestLinkName,
   type ReadyMessage,
   type RelayMessage,
 } from "../../../shared/relay-protocol.ts";
@@ -87,6 +88,12 @@ export class FakeRelay extends EventEmitter {
   offerActive = false;
   /** Offer pokes in ready, as a relay with S2 does. An old relay closes the channel on one. */
   offerPokes = false;
+  /** Offer short guest links in ready, as a relay with the site's page does. An old relay closes the channel on one. */
+  offerLinks = false;
+  /** Every list of guest links a PC sent. */
+  readonly links: GuestLinkName[][] = [];
+  /** Which of a list lead to the PC that sent it. */
+  leads: (links: GuestLinkName[]) => GuestLinkName[] = (links) => links;
   /** Every poke frame, as parsed. */
   readonly pokes: RelayMessage[] = [];
   /** Forward each poke to the sender's account's other PCs that asked for pokes, as the hub does. */
@@ -329,6 +336,7 @@ export class FakeRelay extends EventEmitter {
           if (this.offerSnags) ready.snags = true;
           if (this.offerActive) ready.active = true;
           if (this.offerPokes) ready.pokes = true;
+          if (this.offerLinks) ready.links = true;
           if (this.reportOwner) ready.reportOwner = this.reportOwner;
           socket.write(encodeFrame(ready));
           this.record("control:ready");
@@ -346,6 +354,11 @@ export class FakeRelay extends EventEmitter {
         } else if (msg.type === "active") {
           this.record("active");
           if (!this.offerActive) socket.destroy();
+        } else if (msg.type === "links") {
+          this.links.push(msg.links);
+          this.record("links");
+          if (this.offerLinks) socket.write(encodeFrame({ type: "linked", id: msg.id, links: this.leads(msg.links) }));
+          else socket.destroy();
         } else if (msg.type === "poke") {
           this.pokes.push(msg);
           this.record("poke");

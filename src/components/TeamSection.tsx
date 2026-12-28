@@ -129,7 +129,9 @@ function PersonCard({ person, days, now, locale }: { person: TeamPerson; days: s
   const phoneToday = phoneDays.at(-1) ?? { count: 0, minutes: 0 };
   const when = dayLabel(days[peak] ?? "", locale).full;
   const active = person.hours.filter((hours) => hours > 0).length;
-  const letter = person.name.trim().slice(0, 1) || "?";
+  const named = (value: string) => value && !person.pcs.some(({ label }) => value === label || value.startsWith(`${label}.`));
+  const name = named(person.name) ? person.name : person.pcs.find((pc) => named(pc.name))?.name || "Wink";
+  const letter = name.trim().slice(0, 1) || "?";
   return (
     <article className="min-w-0 rounded-xl bg-card p-4">
       <div className="mb-3 flex items-center gap-2.5">
@@ -140,7 +142,7 @@ function PersonCard({ person, days, now, locale }: { person: TeamPerson; days: s
           />
         </div>
         <div className="min-w-0">
-          <div className="truncate text-[15px] font-medium text-ink">{person.name}</div>
+          <div className="truncate text-[15px] font-medium text-ink">{name}</div>
           <div className="text-[12px] text-ink-secondary">{status}</div>
         </div>
         <div className="ml-auto text-right" title={t("team.activeTime")}>

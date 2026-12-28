@@ -2,6 +2,8 @@
 // the rest of the profile - this is just the fast path for the name.
 import { useEffect, useState } from "react";
 
+import { useSavedField } from "@/lib/saved-field";
+import { isImeKey } from "@/lib/composer-enter";
 import { nextRename } from "@/lib/rename";
 import { cn } from "@/lib/cn";
 import { BOT_PROFILE_LIMITS } from "../../shared/bot-profile";
@@ -9,6 +11,7 @@ import { useI18n } from "@/lib/i18n";
 
 export function RenameTitle({
   value,
+  botId,
   onCommit,
   editing: controlledEditing,
   onEditingChange,
@@ -17,6 +20,7 @@ export function RenameTitle({
   inputClassName,
 }: {
   value: string;
+  botId?: string;
   onCommit: (next: string) => void;
   /** Parent-owned editing state; survives a remount when the parent swaps wrappers. */
   editing?: boolean;
@@ -29,11 +33,12 @@ export function RenameTitle({
   const { t } = useI18n();
   const [localEditing, setEditing] = useState(false);
   const editing = controlledEditing ?? localEditing;
-  const [draft, setDraft] = useState(value);
+  const rename = useSavedField(botId && `bot:${botId}:name`);
+  const [draft, setDraft] = useState(rename.draft ?? value);
 
   useEffect(() => {
-    if (!editing) setDraft(value);
-  }, [value, editing]);
+    if (!editing) setDraft(rename.draft ?? value);
+  }, [value, editing, rename.draft]);
 
   const setMode = (next: boolean) => {
     setEditing(next);
@@ -42,6 +47,7 @@ export function RenameTitle({
 
   const finish = (save: boolean) => {
     const next = save ? nextRename(value, draft) : null;
+    rename.change(next);
     setMode(false);
     if (next) onCommit(next);
     else setDraft(value);
@@ -55,11 +61,11 @@ export function RenameTitle({
         maxLength={BOT_PROFILE_LIMITS.name}
         aria-label={t("rename.aria")}
         onFocus={(event) => event.currentTarget.select()}
-        onChange={(event) => setDraft(event.target.value)}
+        onChange={(event) => { setDraft(event.target.value); rename.change(event.target.value); }}
         onBlur={() => finish(true)}
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+          if (event.key === "Enter" && !isImeKey(event.nativeEvent)) {
             event.preventDefault();
             event.stopPropagation();
             finish(true);
@@ -78,7 +84,7 @@ export function RenameTitle({
   const startRename = (event: { preventDefault(): void; stopPropagation(): void }) => {
     event.preventDefault();
     event.stopPropagation();
-    setDraft(value);
+    setDraft(rename.draft ?? value);
     setMode(true);
   };
 

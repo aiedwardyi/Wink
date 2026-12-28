@@ -11,7 +11,7 @@ const savedWorker = { engine: z.enum(["claude", "codex", "grok"]), accountId: z.
 const paneSchema = z.object({
   mode: z.literal("pane"), botId: z.string(), paneId: z.string().uuid(), caller: z.string().optional(),
   recoveredFrom: z.string().optional(), opening: z.boolean().optional(),
-  activity: paneActivity.optional(),
+  activity: paneActivity.optional(), probe: z.literal(true).optional(), card: z.string().optional(), cwd: z.string().optional(),
 });
 export type PaneRequest = z.infer<typeof paneSchema>;
 const openPanesSchema = z.object({ mode: z.literal("panes"), at: z.number().int().nonnegative(), open: z.array(z.string()) });
@@ -57,7 +57,9 @@ export async function liveWorkerRuns(access: TerminalBridgeAccess | null, filter
   return { known: false, reason: "error" };
 }
 
-export async function workerLaunchResponse<T>(access: TerminalBridgeAccess | null, token: unknown, input: unknown, prepare: (input: z.infer<typeof inputSchema>) => Promise<T>, claim?: (request: PaneRequest) => string | undefined, started?: (panes: OpenPanes) => Promise<void>) {
+type CardCheck = (bot: string, thread: string | undefined, command: string, cwd?: string) => Promise<{ hold?: string; note?: string }>;
+
+export async function workerLaunchResponse<T>(access: TerminalBridgeAccess | null, token: unknown, input: unknown, prepare: (input: z.infer<typeof inputSchema>) => Promise<T>, claim?: (request: PaneRequest) => string | undefined, started?: (panes: OpenPanes) => Promise<void>, check?: CardCheck) {
   if (typeof token !== "string" || !access) return { status: 401, body: { error: "Unauthorized worker launch" } };
   const received = Buffer.from(token);
   const expected = Buffer.from(access.token);
@@ -65,7 +67,10 @@ export async function workerLaunchResponse<T>(access: TerminalBridgeAccess | nul
   const pane = paneSchema.safeParse(input);
   if (pane.success && claim) {
     try {
-      return { status: 200, body: { launch: { kind: "pane" as const, threadId: claim(pane.data) } } };
+      const { botId, card, cwd } = pane.data;
+      const threadId = claim(pane.data);
+      const result = card && check ? await check(botId, threadId, card, cwd) : {};
+      return { status: 200, body: { launch: { kind: "pane" as const, threadId, ...result } } };
     } catch (error) {
       return { status: 409, body: { error: error instanceof Error ? error.message : "Terminal unavailable" } };
     }

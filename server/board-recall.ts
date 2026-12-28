@@ -4,7 +4,7 @@ import { errorSig, type Board, type BoardPost } from "./board.ts";
 import { solvedMatches, type BoardCalls } from "./board-calls.ts";
 import { holdsRealError, isRealErrorText, isTransientErrorText, type ForumOutcomes, type RecallForErrorResult } from "./forum-use.ts";
 import { cursorKey, type MemoryLookup } from "./memory-lookup.ts";
-import { clean } from "./recall-row.ts";
+import { clean, searchWord } from "./recall-row.ts";
 
 /** Single-item compact budget (120 tokens at 3 bytes/token). */
 export const RECALL_BYTES = 360;
@@ -37,7 +37,7 @@ function isRelevantRetry(text: string, errorText: string): boolean {
         .toLowerCase()
         .normalize("NFKC")
         .split(/[^\p{L}\p{N}_-]+/u)
-        .filter((w) => w.length >= 3 && !RETRY_STOP.has(w)),
+        .filter((w) => searchWord(w) && !RETRY_STOP.has(w)),
     );
   const errWords = wordsOf(errorText);
   if (!errWords.size) return false;

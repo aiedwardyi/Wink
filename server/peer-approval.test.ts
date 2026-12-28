@@ -145,6 +145,26 @@ describe("peer approval card lifecycle", () => {
     expect(dismissStalePeerCards(bus, bootRowsNow().peerCards)).toBe(0);
   });
 
+  it("a decision from another PC must name the waiting card and chat", async () => {
+    const result = requestPeerApproval(bus, from, target, "ping", "ask_bot");
+    const card = pendingCard(store, from)!;
+    const request = card.card!.requestId!;
+    expect(resolvePeerComms(bus, request, "allow", { threadId: target.threadId, cardId: card.id })).toBe(false);
+    expect(resolvePeerComms(bus, request, "allow", { threadId: from.threadId, cardId: "other" })).toBe(false);
+    expect(resolvePeerComms(bus, request, "deny", { threadId: from.threadId, cardId: card.id })).toBe(true);
+    expect(await result).toBe("deny");
+  });
+
+  it("a restart leaves the other PC's approval to contact a bot open", () => {
+    const request = store.appendMessage(from.threadId, {
+      role: "bot", kind: "options", card: { title: "Ask?", subtitle: "", options: ["Allow", "Deny"], requestId: "there", tool: "ask_bot" },
+    });
+    const rows = bootRowsNow().peerCards;
+    expect(rows).toContainEqual({ threadId: from.threadId, id: request.id });
+    expect(dismissStalePeerCards(bus, rows, () => "laptop")).toBe(0);
+    expect(store.row(from.threadId, request.id)?.card?.answered).toBeUndefined();
+  });
+
   it("finds stale cards at boot without loading threads that have none", () => {
     store.appendMessage(target.threadId, { role: "user", kind: "text", text: "no cards here" });
     const orphan = store.appendMessage(from.threadId, {

@@ -1,7 +1,7 @@
 // Narrow, versioned peer-feed frame schema for live chat sync.
 // Carries only session handshakes, per-writer progress summaries, masked
 // assistant preview deltas, original committed chat-sync packets, preview
-// clears, card claims, questions for missed packets and heartbeats — never reasoning, memory, screens, or commands.
+// clears, card claims and decisions, questions for missed packets and heartbeats.
 import { z } from "zod";
 
 import { parseJson } from "../schema.ts";
@@ -108,6 +108,11 @@ const cardReplySchema = cardClaimSchema.extend({
   choice: z.union([nonNegInt, z.literal("dismissed"), z.literal("answered")]).optional(),
 });
 
+const cardDecisionSchema = cardClaimSchema.omit({ seq: true }).extend({
+  kind: z.literal("card.decision"),
+  behavior: z.enum(["allow", "deny"]),
+});
+
 const missingNoneSchema = z.object({
   v: z.literal(LIVE_SYNC_PROTOCOL_VERSION),
   kind: z.literal("missing.none"),
@@ -135,6 +140,7 @@ export const liveSyncFrameSchema = z.discriminatedUnion("kind", [
   previewClearFrameSchema,
   cardClaimSchema,
   cardReplySchema,
+  cardDecisionSchema,
   missingAskSchema,
   missingNoneSchema,
   heartbeatFrameSchema,
@@ -154,6 +160,7 @@ export const liveSyncFrameSchema = z.discriminatedUnion("kind", [
 
 export type LiveSyncPacket = RawSyncPacket;
 export type LiveCardFrame = z.infer<typeof cardClaimSchema> | z.infer<typeof cardReplySchema>;
+export type LiveCardDecision = z.infer<typeof cardDecisionSchema>;
 export type LiveMissingAsk = z.infer<typeof missingAskSchema>;
 export type LiveMissingFrame = LiveMissingAsk | z.infer<typeof missingNoneSchema>;
 export type LiveSyncThreadProgress = z.infer<typeof threadProgressSchema>;

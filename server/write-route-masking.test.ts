@@ -1,10 +1,10 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
 import { createBotChatRoutes } from "./bot-chat-routes.ts";
 import { createGroupRoutes } from "./group-routes.ts";
-import { redactBotAuthored, type Message } from "./store.ts";
+import { redactBotAuthored, Store, type Message } from "./store.ts";
 import { createThreadRoutes } from "./thread-routes.ts";
 
 const secret = `sk-ant-${"a1B2".repeat(8)}`;
@@ -39,6 +39,22 @@ const store = {
   toggleReaction: () => stored,
   patchMessage: () => stored,
 };
+
+it("saves the reaction each device saw and wakes once for a repeated tap", async () => {
+  const store = new Store(() => ({ instanceId: "fixture", model: "m" }));
+  const { threadId } = store.createBot();
+  const row = store.appendMessage(threadId, { role: "bot", kind: "text", text: "hello" });
+  const reacted = vi.fn();
+  const route = createThreadRoutes({ dataDir: DATA_DIR, store, reacted, clientMessage } as never);
+  const tap = (on: boolean) => call((req, res) => route.reaction(req, res, ["", threadId, row.id]), { emoji: "👎", on });
+  await tap(true);
+  await tap(true);
+  expect(store.row(threadId, row.id)?.reactions).toEqual([{ emoji: "👎", by: "user" }]);
+  expect(reacted).toHaveBeenCalledTimes(1);
+  await tap(false);
+  await tap(false);
+  expect(store.row(threadId, row.id)?.reactions).toBeUndefined();
+});
 
 describe("write routes mask the message they return", () => {
   it.each([

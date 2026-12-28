@@ -4,7 +4,7 @@
 // pure; everything async lives in the wrapped dispatch + SSE fold.
 import { noteMemoryFrame, noteMemorySnapshot } from "@/lib/memory-clean-events";
 import { forgetMemory } from "@/lib/memory-last";
-import { askReadsAgain, fetchResponse, once, request, responseBody } from "@/lib/api-request";
+import { askReadsAgain, cancelPress, fetchResponse, once, request, responseBody } from "@/lib/api-request";
 import { createErrorBanner } from "@/lib/error-banner";
 import { activeLocale, t } from "@/lib/i18n";
 import {
@@ -23,6 +23,7 @@ import {
 } from "react";
 import { SAME_BOT_SEND_PREFIX, isVoiceLine } from "../../shared/live-call";
 import { pickedList } from "../../shared/chat-options";
+import type { MentionPick } from "../../shared/mention-picks";
 import { answerText } from "../../shared/open-question";
 import { isRealTime } from "../../shared/real-time";
 import { createCardAnswerGate, updateOpenRequests, walkVisible } from "@/lib/open-question";
@@ -39,26 +40,30 @@ import { loadSidebarOrder } from "@/lib/sidebar-preferences";
 import { loadReplyStyle } from "@/lib/reply-style";
 import { nextTurnOrigins, noteRoomStep, stepClock, turnOriginRow, TurnSteps } from "@/lib/turn-origin";
 import { appSettingsNavigation } from "@/lib/settings-chrome";
-import { createBotPatchQueue, type GroupUpdatePatch } from "./bot-patch-queue";
+import { createBotPatchQueue, type GroupUpdatePatch, type LanePlace } from "./bot-patch-queue";
 import { createViewedReplies } from "./viewed-replies";
 import { canPrefetchChat, chatFrameAfterSnapshot, createChatSnapshotLoad, firstChatPeripherals, reconcileCoveredChatFrame, scheduleDeferredInstancesLoad } from "./first-chat-snapshot";
 import { readSnapshotCache, writeSnapshotCache } from "./snapshot-cache";
-import { useGroupQuestionAlerts } from "./group-question-alerts";
+import { questionWaiting, usePendingAlerts } from "./group-question-alerts";
+import { alertWasRead } from "../../shared/alert";
 import { botCopy } from "./bot-copy";
 import { keepFaces, retryAvatars } from "@/lib/avatar-keep";
 import { botFace } from "@/components/Avatar";
+import { botNotifyIconPath } from "../../shared/bot-avatar";
 import { ReconnectingCueProvider } from "@/components/ReconnectingCue";
+import { roomFileRemoved } from "@/components/RoomMedia";
 import { completedReopenDismissals } from "@/lib/task-recovery";
-import { markUnreadReadAt } from "@/lib/unread";
+import { markUnreadPatch } from "@/lib/unread";
 import { groupPresencePrediction, withGroupResponder } from "@/lib/group-routing";
 import { mainRows, mainSpeakerId } from "@/lib/group-speakers";
 import { joinedRoomIdOf, roomFileRefusal, sendToRoom, type RoomProblem } from "@/lib/team-rooms";
 import { askJoinedAgain, joinedRoomToKeep, noteJoinedFrame, readJoinedRoom, restoreJoinedRoom } from "@/lib/joined-rooms";
 import { firstListAsked } from "@/lib/first-list";
 import { BOARD_CHANGED_EVENT, isForumSelection } from "@/lib/board";
-import { closeGroupArchive, groupTaskTicket, showGroupTask } from "@/lib/group-archive";
+import { closeGroupArchive, groupArchiveThread, groupTaskTicket, prependGroupArchive, showGroupTask } from "@/lib/group-archive";
 import { firstBotsHeader, noteCacheLoaded } from "@/lib/cold-open-timing";
-import { noteDispatch, reportChatSwitch } from "@/lib/chat-switch-diag";
+import { noteDispatch, reportChatSwitch, watchChatInput } from "@/lib/chat-switch-diag";
+import { watchListPress } from "@/lib/list-press";
 import { LIVE_EVENTS_WAKE_QUIET_MS, openLiveEvents, snapshotCoversHello } from "@/lib/live-events";
 import { relaySignInSite } from "@/lib/devices-setup";
 import { leaveSignedOut, sessionLive, sessionState } from "@/lib/signed-out";
@@ -69,13 +74,15 @@ import { usageBoardFrame, usageBoardReconnected } from "@/lib/usage-board-client
 import { pictureLanded } from "@/lib/use-picture-retry";
 import { cutRoomSends, resumeRoomSend, returnRoomLine } from "@/lib/room-drafts";
 import { boxFiles, composeMessage, type Attachment } from "@/lib/composer-attachments";
-import { cutWaitingUploads, dropWaitingFiles, filesOf, keepWaitingFiles, loadWaitingFiles, needsUpload, uploadWaitingFiles, waitingFiles, waitingText } from "@/lib/waiting-files";
-import { claimLine, hasLineLocks, letLineGo } from "@/lib/line-lock";
-import { FAILED_SENDS_KEY, botDraftId, boxInUse, confirmUnconfirmedSend, keepUnconfirmedSend, keepWaitingChange, recoverFailedComposerSend, releaseEdits, rememberFailedComposerSend, returnLineEdit, returnSendsToComposer, saveLate, takeClosedRoomHold, takeQueuedDraft, unconfirmedSend, unconfirmedSends, unsentChips, waitingChanges, type UnconfirmedRecord } from "@/lib/drafts";
+import { noAnswer, uploadsOffline, uploadsOnline, watchUploadLink } from "@/lib/upload-link";
+import { dropWaitingFiles, filesOf, keepWaitingFiles, loadWaitingFiles, needsUpload, uploadWaitingFiles, waitingFiles, waitingText } from "@/lib/waiting-files";
+import { canFollowLine, claimLine, hasLineLocks, letLineGo, linesPaused, needsClaim, pauseLines } from "@/lib/line-lock";
+import { CHANGES_KEY, FAILED_SENDS_KEY, botDraftId, boxInUse, changeEnded, confirmUnconfirmedSend, draftChangedElsewhere, keepUnconfirmedSend, keepWaitingChange, recoverFailedComposerSend, releaseEdits, rememberFailedComposerSend, returnLineEdit, returnedQueuedDraft, returnSendsToComposer, saveLate, takeClosedRoomHold, takeQueuedDraft, unconfirmedSend, unconfirmedSends, unsentChips, waitingChanges, type UnconfirmedRecord } from "@/lib/drafts";
 import { ConnectionError } from "@/lib/error-text";
 import { hapticTick } from "@/lib/phone-swipe";
+import { savingBotFields, savingGroupName } from "@/lib/saved-field";
 import { bulletinSaved } from "@/lib/room-bulletin";
-import { isShownMessage, withoutNotices } from "@/lib/shown-message";
+import { isLiveArrival, isReply, withoutNotices, type CountedMessage } from "@/lib/shown-message";
 import { arrivalChatForFrame, arrivalChatForRoutinePatch, noteArrival } from "@/lib/arrival-glow";
 import {
   acceptedSendPaint,
@@ -120,7 +127,6 @@ import {
   type TurnStreamState,
 } from "@/lib/turn-stage";
 import { WORKER_STATUS_LIMIT, workerProjection } from "@/lib/worker-runs";
-import { needsPointFlush } from "@/lib/point-stream";
 import { placedRow, roomRows, settledRows, withOlderRows } from "./row-places";
 import { heldRows, sameAnswer, shownModelSelection, terminalAttentionKey, messageIsAncestor, configStatusFromFrame, holdStopping, rememberConsumedQueueId, reconcileSnapshotQueues, visibleNotificationThread, autoSpeaks, shouldClearSelectedUnread, notificationOwner, notificationGroup, updateBot, withMascotMotion, withModelPick, patchCard, patchGroupCard, patchGroupMessage, openOnboardingCard, dismissOnboardingCard, holdOlderPatch, keepNewestScreenFrames, cachedTail, applyAnswerCard, applyReopenCard, claimCardAnswer, CACHED_TAIL_MESSAGES } from "./store-transforms";
 import type { OptionCardData, Message, Group, Bot, InstanceInfo, ModelSelection, TaskResumePacket, AppState, StopHold, BotAnnouncement, Action, NotificationRoutingState, PeripheralSnapshotLoad, PendingDeltas } from "./store-types";
@@ -164,30 +170,39 @@ const NOTIFY_TOAST_MS = 2 * 60_000;
 
 /** Buzz once for a settled bot reply in the chat on screen, never for imported history. */
 export function buzzOnReply(
-  frame: { threadId: string; imported?: boolean; message?: { role?: string; kind?: string; summarized?: boolean } },
+  frame: { threadId: string; imported?: boolean; replayed?: boolean; message?: CountedMessage },
   state: NotificationRoutingState & Pick<AppState, "selectedId">,
   pageVisible: boolean,
   buzz: () => void = hapticTick,
 ): void {
-  if (!pageVisible || frame.imported) return;
-  if (frame.message?.role !== "bot" || frame.message.kind !== "text" || !isShownMessage(frame.message)) return;
+  if (!pageVisible || !isLiveArrival(frame)) return;
+  if (frame.message?.role !== "bot" || !isReply(frame.message)) return;
   if (visibleNotificationThread(state) === frame.threadId) buzz();
 }
 
-/** Selects the notification's conversation at once. Only state hydrated
- * during this page load may skip the switch to an already active thread: a
- * cached or frozen page's active thread may have changed on another device. */
+/** A waking page checks the target against the replay before trusting the chat it already shows. */
 export function openNotificationTarget(
   dispatch: (action: Action) => void,
   target: NotificationTarget,
   state: NotificationRoutingState & Pick<AppState, "hydrated">,
   freshState = false,
+  uncoveredThread?: string,
+  onCurrent?: (fresh?: AppState) => void,
 ) {
-  if (joinedRoomIdOf(target.threadId)) return dispatch({ type: "select", id: target.threadId, reveal: true });
+  if (joinedRoomIdOf(target.threadId)) {
+    if (uncoveredThread !== target.threadId) dispatch({ type: "select", id: target.threadId, reveal: true });
+    return;
+  }
   const owner = notificationOwner(state, target);
-  if (owner) dispatch({ type: "select", id: owner.id, reveal: true });
-  if (!state.hydrated) dispatch({ type: "notificationSwitchPending", target });
-  else if (owner) switchToNotificationThread(dispatch, target, state, freshState);
+  const archive = owner && owner.threadId === uncoveredThread ? groupArchiveThread(owner.id) : undefined;
+  if (archive === target.threadId) return;
+  if (owner && (archive || uncoveredThread !== target.threadId)) dispatch({ type: "select", id: owner.id, reveal: true });
+  if (!state.hydrated || (!freshState && (owner?.threadId === target.threadId || !owner?.tasks?.some(task => task.threadId === target.threadId)))) {
+    dispatch({ type: "notificationSwitchPending", target, onCurrent });
+    return;
+  }
+  if (owner) switchToNotificationThread(dispatch, target, state);
+  onCurrent?.();
 }
 
 /** Opening the thread that is already active skips the whole-transcript switch. */
@@ -195,7 +210,6 @@ export function switchToNotificationThread(
   dispatch: (action: Action) => void,
   target: NotificationTarget,
   state: NotificationRoutingState,
-  skipActive = true,
 ) {
   const group = notificationGroup(state, target);
   if (group) {
@@ -205,10 +219,8 @@ export function switchToNotificationThread(
     return;
   }
   const bot = state.bots.find((candidate) => candidate.id === target.botId);
-  if (!bot || (skipActive && bot.threadId === target.threadId)) return;
-  const known =
-    bot.threadId === target.threadId ||
-    (bot.tasks ?? []).some((task) => task.threadId === target.threadId);
+  if (!bot || bot.threadId === target.threadId) return;
+  const known = bot.tasks?.some((task) => task.threadId === target.threadId);
   if (known) dispatch({ type: "switchTask", botId: target.botId, threadId: target.threadId });
 }
 
@@ -276,18 +288,41 @@ function stampGroupSend(state: AppState, send: Extract<Action, { type: "sendGrou
   const messages = group?.threadId === threadId ? group.messages : undefined;
   const at = (releasingHold ? undefined : send.actedAt) ?? Math.max(threadSendClock(state, threadId, messages), stamps.times.get(threadId) ?? 0);
   const waited = releasingHold ? undefined : send.waited;
+  const responder = send.joiningBotId ? { kind: "member" as const, botId: send.joiningBotId } : send.responder;
   return {
     ...send,
     ...reserveSend(stamps, threadId, at, nextSendSeq(messages, state.acceptedSends[threadId]), send.sendSeq, waited),
     waited,
+    responder: group?.dm ? undefined : responder ?? (send.resend || send.cardId || send.questionId || send.pickOf ? undefined : group?.defaultResponder),
     // the list on screen now: by the time the line arrives, another one may offer the same words
     pickOf: send.pickOf ?? (send.resend || send.waited || send.cardId || send.questionId || send.replyToId ? undefined : pickedList(withAcceptedMessages(messages ?? [], state.acceptedSends[threadId]), send.text, Boolean(send.mentionIds?.length))?.id),
     sentAfterId: group?.hosted ? undefined : !releasingHold && send.sentAfterId !== undefined ? send.sentAfterId : sendAnchor(messages ?? [], stream, threadId),
   };
 }
 
-function freshMessagePage(messages: Message[], hasMore?: boolean, pageHead?: string) {
-  return { messages, hasMore, pageHead };
+function freshMessagePage(messages: Message[], hasMore?: boolean, pageHead?: string, pageLines?: string[]) {
+  return { messages, hasMore, pageHead, pageLines };
+}
+
+function snapshotPage(state: AppState, chat: Bot | Group, messages: Message[], keepThread?: string) {
+  const held = chat.hasMore && chat.threadId === keepThread
+    ? [...state.bots, ...state.groups].find(before => before.threadId === keepThread)
+    : undefined;
+  const overlap = held?.messages.findIndex(row => row.id === messages[0]?.id) ?? -1;
+  if (!held || overlap <= 0) return freshMessagePage(messages, chat.hasMore);
+  const latest = new Map(messages.map(row => [row.id, row]));
+  const earlier = held.messages.slice(0, overlap).map(row => latest.get(row.id) ?? row);
+  const saved = new Set(earlier.map(row => row.id));
+  const pageLines = messages.filter(row => saved.has(row.id)).map(row => row.id);
+  return freshMessagePage([...earlier, ...messages.filter(row => !saved.has(row.id))], held.hasMore, messages[0]?.id, pageLines.length ? pageLines : undefined);
+}
+
+function leaveThread(state: AppState, threadId: string): AppState {
+  const next = consumeFocus(state, threadId);
+  if (!next.olderPatches[threadId]) return next;
+  const olderPatches = { ...next.olderPatches };
+  delete olderPatches[threadId];
+  return { ...next, olderPatches };
 }
 
 function setPreSwitchMessageIds(state: AppState, botId: string, ids?: ReadonlySet<string>): AppState {
@@ -298,8 +333,14 @@ function setPreSwitchMessageIds(state: AppState, botId: string, ids?: ReadonlySe
   return { ...state, preSwitchMessageIds };
 }
 
+function openedTaskPage(state: AppState, key: string, switchedThread: boolean, taskResponse = false): AppState {
+  // HTTP can replace the old rows before the stream delivers its copy of the opening page.
+  const pending = taskResponse && (switchedThread || state.preSwitchMessageIds[key]);
+  return setPreSwitchMessageIds(state, key, pending ? new Set() : undefined);
+}
+
 function rememberBranch(state: AppState, botId: string): AppState {
-  const generation = state.taskSwitches[botId];
+  const generation = state.taskSwitches[botId]?.generation;
   return generation === undefined ? state : { ...state, branchChoices: { ...state.branchChoices, [botId]: generation } };
 }
 
@@ -319,18 +360,51 @@ function followPendingAnswers(messages: Message[], leafId: string): string {
   return leafId;
 }
 
+function mergeOpenPage(state: AppState, chat: Bot | Group, snapshot: Message[], hasMore?: boolean, preSwitchIds?: ReadonlySet<string>, taskResponse = false) {
+  // A repeated opening page can have older pages above it and live arrivals below it.
+  const held = preSwitchIds ? chat.messages.filter((message) => !preSwitchIds.has(message.id)) : chat.messages;
+  const live = new Map(held.map((message) => [message.id, message]));
+  const ids = new Set(snapshot.map((message) => message.id));
+  const first = snapshot[0], last = snapshot.at(-1);
+  const start = hasMore ? held.findIndex(message => message.id === first?.id) : 0;
+  const overlap = start < 0 ? held.findIndex(message => message.id === first?.parentId) + 1 : start;
+  const earlier = held.slice(0, overlap);
+  const saved = new Set(earlier.map(message => message.id));
+  // A complete stream frame replaces the tail. A switch response can trail a live reply.
+  const end = held.findIndex(message => message.id === last?.id);
+  const next = end >= 0 ? end + 1 : last ? held.findIndex(message => message.parentId === last.id) : -1;
+  const arrived = preSwitchIds && !overlap && !snapshot.some(message => live.has(message.id));
+  let later = arrived || (!last && taskResponse) ? held
+    : next >= 0 && (hasMore || taskResponse || preSwitchIds) ? held.slice(Math.max(overlap, next)) : [];
+  // A reply can reach the window before the page that brings its parent.
+  if (last && end < 0 && next >= 0 && !hasMore && !taskResponse && !preSwitchIds) {
+    const parents = new Set([last.id]);
+    for (const message of held.slice(next)) {
+      if (!message.parentId || !parents.has(message.parentId)) continue;
+      parents.add(message.id);
+      later.push(message);
+    }
+  }
+  const edits = state.olderPatches[chat.threadId];
+  const messages = [
+    ...earlier,
+    ...snapshot.filter(message => !saved.has(message.id)).map(message => {
+      const edit = edits?.[message.id];
+      if (preSwitchIds) return live.get(message.id) ?? edit ?? message;
+      return taskResponse || edit ? live.get(message.id) ?? message : message;
+    }),
+    ...later.filter(message => !ids.has(message.id)),
+  ];
+  const pageHead = !preSwitchIds && chat.pageHead && messages.some(message => message.id === chat.pageHead) ? chat.pageHead : undefined;
+  return freshMessagePage(messages, !preSwitchIds && overlap > 0 ? chat.hasMore : hasMore, pageHead, pageHead && "pageLines" in chat ? chat.pageLines : undefined);
+}
+
 function mergeTaskPage(
-  bot: Bot, snapshot: Message[], frame: BotAnnouncement,
+  state: AppState, bot: Bot, snapshot: Message[], frame: BotAnnouncement,
   preSwitchIds?: ReadonlySet<string>, choseBranchSince = false,
 ) {
-  // Keep rows and edits that landed while the snapshot was in flight.
-  const held = preSwitchIds ? bot.messages.filter((message) => !preSwitchIds.has(message.id)) : bot.messages;
-  const live = new Map(held.map((message) => [message.id, message]));
-  const snapshotIds = new Set(snapshot.map((message) => message.id));
-  const messages = settledRows([
-    ...snapshot.map((message) => live.get(message.id) ?? message),
-    ...held.filter((message) => !snapshotIds.has(message.id)),
-  ], bot.activeLeafId);
+  const page = mergeOpenPage(state, bot, snapshot, frame.hasMore, preSwitchIds, true);
+  const messages = settledRows(page.messages, bot.activeLeafId);
   const liveLeaf = messages.find((message) => message.id === bot.activeLeafId);
   const snapshotLeaf = messages.find((message) => message.id === frame.activeLeafId);
   const keepLiveLeaf = Boolean(
@@ -341,9 +415,8 @@ function mergeTaskPage(
       (!messageIsAncestor(messages, snapshotLeaf.id, liveLeaf.id) && liveLeaf.at >= snapshotLeaf.at)
     ),
   );
-  const pageHead = !preSwitchIds && bot.pageHead && snapshotIds.has(bot.pageHead) ? bot.pageHead : undefined;
   return {
-    ...freshMessagePage(messages, frame.hasMore, pageHead),
+    ...page, messages,
     workerPermissions: keepLiveLeaf && choseBranchSince ? bot.workerPermissions : frame.workerPermissions,
     workerStatusLater: undefined,
     activeLeafId: keepLiveLeaf ? bot.activeLeafId : frame.activeLeafId,
@@ -435,12 +508,38 @@ function withWaiting(state: AppState, threadId: string, told: AppState["pendingQ
     .sort((a, b) => a.sendSeq && b.sendSeq ? a.sendSeq - b.sendSeq : 0);
 }
 
+function hasChat({ bots, groups }: Pick<AppState, "bots" | "groups">, id: string) {
+  return bots.some((b) => b.id === id) || groups.some((g) => g.id === id) || joinedRoomIdOf(id) !== null || isForumSelection(id);
+}
+
+function leftTask(before: AppState, after: AppState, id: string, threadId: string) {
+  const find = (state: AppState) => state.bots.find(b => b.id === id) ?? state.groups.find(g => g.id === id);
+  const was = find(before);
+  const now = find(after);
+  if (!now || now.threadId === threadId) return !now;
+  const listed = (chat: Bot | Group | undefined) => chat?.tasks?.some(t => t.threadId === threadId);
+  return was?.threadId === threadId || (listed(was) && listed(now) === false);
+}
+
 export function reducer(state: AppState, action: Action): AppState {
+  const next = reduceAction(state, action);
+  if (next.bots === state.bots) return next;
+  // The stream can open and leave a task before the original POST answers.
+  const id = action.type === "botPatched" || action.type === "taskSwitched" ? action.bot.id : action.type === "deleteBot" ? action.botId : null;
+  if (id ? !state.taskSwitches[id] : action.type !== "hydrate") return next;
+  const ids = id ? [id] : Object.keys(state.taskSwitches);
+  const left = ids.filter(key => leftTask(state, next, key, state.taskSwitches[key]!.threadId));
+  if (!left.length) return next;
+  const taskSwitches = { ...next.taskSwitches };
+  for (const key of left) delete taskSwitches[key];
+  return { ...next, taskSwitches };
+}
+
+function reduceAction(state: AppState, action: Action): AppState {
   switch (action.type) {
     case "hydrate": {
-      const known = (id: string) => action.bots.some((b) => b.id === id) || action.groups.some((g) => g.id === id) || joinedRoomIdOf(id) !== null || isForumSelection(id);
       const selectedId =
-        state.selectedId && known(state.selectedId)
+        state.selectedId && (action.botsUnreadable || hasChat(action, state.selectedId))
           ? state.selectedId
           : preferredStartupSelectionId(action.bots, action.groups, action.sidebarOrder);
       const pendingQueued = { ...state.pendingQueued };
@@ -451,8 +550,8 @@ export function reducer(state: AppState, action: Action): AppState {
       const hydrated = reconcileSnapshotQueues(
         {
           ...state,
-          bots: action.bots.map((b) => (b.messages ? withWorkerProjection({ ...keepWorkerStatus(state.bots, b), ...freshMessagePage(keepNewestScreenFrames(b.messages), b.hasMore) }) : b)),
-          groups: action.groups.map((g) => withWorkerProjection({ ...withGroupResponder(keepWorkerStatus(state.groups, g)), ...freshMessagePage(g.messages, g.hasMore) })),
+          bots: action.bots.map((b) => (b.messages ? withWorkerProjection({ ...keepWorkerStatus(state.bots, b), ...snapshotPage(state, b, keepNewestScreenFrames(b.messages), action.keepThread) }) : b)),
+          groups: action.groups.map((g) => withWorkerProjection({ ...withGroupResponder(keepWorkerStatus(state.groups, g)), ...snapshotPage(state, g, g.messages, action.keepThread) })),
           preSwitchMessageIds: {},
           olderPatches: {},
           pendingQueued,
@@ -497,7 +596,14 @@ export function reducer(state: AppState, action: Action): AppState {
         const newer = (message: Message) => !held.has(message.id);
         const patched = (message: Message) => patches[message.id] ?? message;
         if (!("activeLeafId" in conversation)) return { ...conversation, messages: [...action.messages.filter(newer).map(patched), ...conversation.messages], hasMore: action.hasMore, pageHead };
-        return { ...conversation, messages: withOlderRows(conversation, action, patched), hasMore: action.hasMore, pageHead };
+        const messages = withOlderRows(conversation, action, patched);
+        const lines = new Set(conversation.pageLines);
+        const moved = new Set(action.messages.filter(row => held.has(row.id)).map(row => row.id));
+        if (moved.size) {
+          const head = conversation.messages.findIndex(row => row.id === pageHead);
+          for (const row of conversation.messages.slice(head)) if (moved.has(row.id)) lines.add(row.id);
+        }
+        return { ...conversation, messages, hasMore: action.hasMore, pageHead, pageLines: lines.size ? [...lines] : undefined };
       };
       const bots = state.bots.map(prepend);
       const groups = state.groups.map(prepend);
@@ -538,18 +644,24 @@ export function reducer(state: AppState, action: Action): AppState {
       // a failed edit's rollback can land after the room was deleted; only a full frame adds one
       if (!before && !(patch.threadId && patch.memberIds)) return state;
       const switchedThread = typeof patch.threadId === "string" && patch.threadId !== before?.threadId;
-      const pageHead = before?.pageHead;
-      const keepHead = !switchedThread && pageHead && messages?.some((message) => message.id === pageHead);
+      const key = `group:${patch.id}`;
+      // The stream sends the same page before the switch reply. Later sync changes win.
+      if (action.taskResponse && (!before || before.hosted || (!switchedThread && !state.preSwitchMessageIds[key]) ||
+        (before.tasks && !before.tasks.some(task => task.threadId === patch.threadId)))) return state;
       if (switchedThread || messages) {
         patch.workerPermissions = action.group.workerPermissions;
         patch.workerStatusLater = undefined;
       }
-      const page = messages && freshMessagePage(messages, hasMore, keepHead ? pageHead : undefined);
+      const page = messages ? (before && !switchedThread
+        ? mergeOpenPage(state, before, messages, hasMore, state.preSwitchMessageIds[key], action.taskResponse)
+        : freshMessagePage(messages, hasMore)) : switchedThread ? freshMessagePage([]) : undefined;
+      if (messages) state = openedTaskPage(state, key, switchedThread, action.taskResponse);
+      else if (switchedThread && before) state = setPreSwitchMessageIds(state, key, new Set(before.messages.map(message => message.id)));
       const groups = before
         ? state.groups.map((g) => g.id !== patch.id ? g : page ? withWorkerProjection({ ...g, ...patch, ...page }) : { ...g, ...patch })
         : [withWorkerProjection({ ...withGroupResponder(patch as Group), ...(page ?? freshMessagePage([], hasMore)) }), ...state.groups];
       const patchedGroup = groups.find((group) => group.id === patch.id);
-      if (before && before.threadId !== patchedGroup?.threadId) state = consumeFocus(state, before.threadId);
+      if (before && before.threadId !== patchedGroup?.threadId) state = leaveThread(state, before.threadId);
       // a turn that fails before any member starts ends without a busyBotId frame
       const settled = Boolean(before?.working) && patchedGroup?.working === false;
       const acceptedSends =
@@ -559,6 +671,7 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, groups, acceptedSends };
     }
     case "groupDeleted": {
+      state = setPreSwitchMessageIds(state, `group:${action.groupId}`);
       const groups = state.groups.filter((g) => g.id !== action.groupId);
       if (state.selectedId !== action.groupId) return { ...state, groups };
       return { ...reducer(state, { type: "toggleSettings", open: false }), groups, selectedId: state.bots.find((b) => !b.hidden)?.id ?? state.bots[0]?.id ?? "" };
@@ -577,6 +690,13 @@ export function reducer(state: AppState, action: Action): AppState {
         config: action.config,
       };
     case "select": {
+      if (state.hydrated && action.id && !hasChat(state, action.id)) return state;
+      const opening = state.taskSwitches[action.id];
+      if (opening && action.searchLanding && opening.threadId !== action.searchLanding.threadId) {
+        const taskSwitches = { ...state.taskSwitches };
+        delete taskSwitches[action.id];
+        state = { ...state, taskSwitches };
+      }
       const covered = !routineChatOnScreen(state);
       if (action.reveal) state = { ...state, ...appSettingsNavigation(state, { open: false }), pluginsOpen: false, createBotOpen: false, revealed: state.revealed + 1 };
       // the slot's panels belong to the chat being left, and so does a jump still loading there: a fresh phone page would replay it
@@ -643,8 +763,8 @@ export function reducer(state: AppState, action: Action): AppState {
     case "markUnread":
       return updateBot(withMascotMotion(state, action.botId, "surprise"), action.botId, (b) => ({
         ...b,
-        unread: true,
-        readAt: markUnreadReadAt(previewMessages(b)) ?? b.readAt,
+        ...markUnreadPatch(previewMessages(b)),
+        readThrough: undefined,
       }));
     case "markTerminalAttention": {
       const key = terminalAttentionKey(action.botId, action.sessionId);
@@ -681,7 +801,7 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, terminalPanes };
     }
     case "botPatched": {
-      const { messages, hasMore, pageHead: _pageHead, ...patch } = action.bot;
+      const { messages, hasMore, pageHead: _pageHead, pageLines: _pageLines, ...patch } = action.bot;
       const before = state.bots.find((b) => b.id === patch.id);
       // Bot frames are complete except for their transcript. An unknown one
       // was created by another client (the phone, another app window, or a
@@ -697,8 +817,9 @@ export function reducer(state: AppState, action: Action): AppState {
         return reconcileSnapshotQueues(added, [action.bot]);
       }
       const switchedThread = typeof action.bot.threadId === "string" && action.bot.threadId !== before.threadId;
+      if (before.unreadFromId && !patch.unreadFromId) patch.unreadFromId = undefined;
       if (switchedThread) {
-        state = consumeFocus(state, before.threadId);
+        state = leaveThread(state, before.threadId);
         patch.workerPermissions = action.bot.workerPermissions;
         patch.workerStatusLater = undefined;
       }
@@ -725,20 +846,21 @@ export function reducer(state: AppState, action: Action): AppState {
         : animated;
       const preSwitchIds = next.preSwitchMessageIds[patch.id];
       const snapshot = Array.isArray(messages) ? messages : undefined;
-      const page = snapshot && (switchedThread
+      const page = snapshot ? (switchedThread || action.history && preSwitchIds
         ? freshMessagePage(snapshot, hasMore)
-        : preSwitchIds && mergeTaskPage(before, snapshot, action.bot, preSwitchIds));
+        : preSwitchIds ? mergeTaskPage(next, before, snapshot, action.bot, preSwitchIds)
+        : (action.history || hasMore !== undefined) && mergeOpenPage(next, before, snapshot, hasMore)) : switchedThread ? freshMessagePage([]) : undefined;
       let tracked = next;
-      if (page) tracked = setPreSwitchMessageIds(next, patch.id);
+      if (snapshot) tracked = setPreSwitchMessageIds(next, patch.id);
       else if (switchedThread) {
-        // Keep the old transcript mounted until the full switch snapshot arrives.
+        // Live lines can beat the new page. Only those belong in the new box's transcript.
         tracked = setPreSwitchMessageIds(next, patch.id, new Set(before.messages.map((message) => message.id)));
       }
       const patched = updateBot(tracked, patch.id, (b) => {
         if (page) return withWorkerProjection({ ...b, ...patch, ...page });
         const chat = sameAnswer({ ...b, messages: 0 }, { ...b, ...patch, messages: 0 }) ? b : { ...b, ...patch };
         // A sync batch that only moved rows ends with a bot frame and no thread frame.
-        const rows = switchedThread ? chat.messages : settledRows(chat.messages, chat.activeLeafId, true);
+        const rows = settledRows(chat.messages, chat.activeLeafId, true);
         return rows === chat.messages ? chat : { ...chat, messages: rows };
       });
       const reconciled = page ? reconcileSnapshotQueues(patched, [action.bot]) : patched;
@@ -879,6 +1001,7 @@ export function reducer(state: AppState, action: Action): AppState {
           ? withMascotMotion(state, state.selectedId, "alert")
           : state),
         error: action.message,
+        errorNonce: (state.errorNonce ?? 0) + 1,
         errorRaw: action.raw,
       };
     // Bot settings and app settings share the right slot.
@@ -1027,6 +1150,7 @@ export function reducer(state: AppState, action: Action): AppState {
         if (m.id !== action.messageId) return m;
         const reactions = m.reactions ?? [];
         const at = reactions.findIndex((r) => r.emoji === action.emoji && r.by === "user");
+        if (action.on === (at >= 0)) return m;
         const next = at >= 0 ? reactions.filter((_, i) => i !== at) : [...reactions, { emoji: action.emoji, by: "user" }];
         return { ...m, reactions: next.length ? next : undefined };
       };
@@ -1096,6 +1220,7 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, pendingQueued };
     }
     case "sendQueuedNow":
+    case "cancelEdit":
     case "cancelWaiting":
     case "sendRoom":
       return state;
@@ -1146,6 +1271,7 @@ export function reducer(state: AppState, action: Action): AppState {
         replyToId: action.replyToId,
         answersCard: action.cardId ?? action.questionId ?? action.pickOf,
         mentionIds: action.mentionIds,
+        mentionAt: action.mentionAt,
         posting: true,
       };
       if (!group.dm && send.kind === "thinking") {
@@ -1233,7 +1359,7 @@ export function reducer(state: AppState, action: Action): AppState {
     case "switchTask":
       return action.generation === undefined
         ? state
-        : { ...state, taskSwitches: { ...state.taskSwitches, [action.botId]: action.generation } };
+        : { ...state, taskSwitches: { ...state.taskSwitches, [action.botId]: { generation: action.generation, threadId: action.threadId } } };
     case "resumeTask":
     case "switchGroupTask":
       return state;
@@ -1255,15 +1381,16 @@ export function reducer(state: AppState, action: Action): AppState {
         })),
       };
     case "taskSwitched": {
-      if (action.generation !== undefined && state.taskSwitches[action.bot.id] !== action.generation) return state;
+      if (action.generation !== undefined && state.taskSwitches[action.bot.id]?.generation !== action.generation) return state;
       const before = state.bots.find((bot) => bot.id === action.bot.id);
-      if (before && before.threadId !== action.bot.threadId) state = consumeFocus(state, before.threadId);
+      if (before && before.threadId !== action.bot.threadId) state = leaveThread(state, before.threadId);
       const preSwitchIds = state.preSwitchMessageIds[action.bot.id];
       const choseBranchSince = action.generation !== undefined && state.branchChoices[action.bot.id] === action.generation;
-      const switched = updateBot(setPreSwitchMessageIds(state, action.bot.id), action.bot.id, (bot) => {
+      const tracked = before ? openedTaskPage(state, action.bot.id, before.threadId !== action.bot.threadId, true) : state;
+      const switched = updateBot(tracked, action.bot.id, (bot) => {
         const snapshot = action.bot.messages ?? [];
         const page = bot.threadId === action.bot.threadId
-          ? mergeTaskPage(bot, snapshot, action.bot, preSwitchIds, choseBranchSince)
+          ? mergeTaskPage(state, bot, snapshot, action.bot, preSwitchIds, choseBranchSince)
           : freshMessagePage(snapshot, action.bot.hasMore);
         return withWorkerProjection({ ...bot, ...action.bot, workerPermissions: action.bot.workerPermissions, workerStatusLater: undefined, ...page });
       });
@@ -1304,13 +1431,20 @@ function saveSnapshotCache(state: AppState): void {
   });
 }
 
+const OPEN_CHAT = "omb-window-chat";
+
 function withCachedSnapshot(state: AppState): AppState {
   const cached = readSnapshotCache();
   noteCacheLoaded(cached !== null);
-  if (!cached) return state;
+  let selectedId = cached?.selectedId ?? "";
+  try {
+    selectedId = sessionStorage.getItem(OPEN_CHAT) ?? selectedId;
+  } catch { /* storage blocked */ }
+  // A different window can save the shared snapshot without this chat.
+  if (!cached || (selectedId && !hasChat(cached, selectedId))) return { ...state, selectedId };
   const { profile, joinedRoom, ...snapshot } = cached;
   restoreJoinedRoom(joinedRoom);
-  return { ...state, ...snapshot, cachedProfile: profile };
+  return { ...state, ...snapshot, selectedId, cachedProfile: profile };
 }
 
 export const initialState: AppState = {
@@ -1377,16 +1511,17 @@ export function api(...args: Parameters<typeof request>): Promise<any> {
 type KeptAction = Extract<Action, { type: "send" | "sendGroup" | "sendRoom" }> & { sendId: string; threadId: string; keep: NonNullable<Extract<Action, { type: "send" }>["keep"]> };
 /** A line of this window on its way to the PC until the PC answers. Storage has a copy, for when this window is gone.
  * `posted`: a request for it was started, so the PC may have it. */
-type WaitingSend = { action: KeptAction; posted: boolean };
-type PostingSend = { cut: AbortController; action?: KeptAction; takenBack?: true; stop?: Promise<{ removed: boolean; returned: boolean }> };
+type WaitingSend = { action: KeptAction; posted: boolean; preview?: boolean };
+type PostingSend = { cut: AbortController; point?: true; action?: KeptAction; posted?: true; takenBack?: true; stop?: Promise<{ removed: boolean; returned: boolean }> };
+type Decision = { click: Extract<Action, { type: "decideRequest" }>; deny?: () => void };
 /** A click on Resume until it ends. `waits`: the server took it and ends it with an event. `cut`: its live stream lost events, maybe that one. */
 type ResumeClick = { packet: TaskResumePacket; settle: (error: string | null, waits?: boolean) => void; waits?: boolean; cut?: true };
 /** A line taken back that the PC may have. `asked`: the live link on which the PC was told. `saved`: storage knows it was taken back. */
 type Withdrawal = { draftId: string; threadId: string; sendId: string; botId: string; asked?: number; saved: boolean };
 
 type ChangeAction = Extract<Action, { type: "updateBot" | "patchGroup" | "setModel" }>;
-/** A change until the PC has answered it: the values it was made on, the lines of its chat still on their way before it, and the lines of any chat sent after it. By name, so no line is ever both. */
-type WaitingChange = { action: ChangeAction; was: Record<string, unknown>; threadId: string; behind: string[]; lines?: string[] };
+/** Earlier work for this bot or group, across chats. Older pages read the later lines from `lines`. */
+type WaitingChange = { action: ChangeAction; was: Record<string, unknown>; prior?: Record<string, unknown[]>; threadId: string; behind: string[]; lines?: string[] };
 const changedFields = (action: ChangeAction): Record<string, unknown> => (action.type === "setModel" ? { modelSelection: action.selection } : action.patch);
 const changedRow = (action: ChangeAction): string => (action.type === "patchGroup" ? action.groupId : action.botId);
 /** The PC may write the parts of a value in another order. */
@@ -1395,21 +1530,25 @@ const inOrder = (value: unknown) => JSON.stringify(value && typeof value === "ob
 const keepWithdrawal = ({ draftId, threadId, sendId, botId }: Omit<Withdrawal, "saved">): boolean =>
   keepUnconfirmedSend(draftId, { sendId, threadId, text: "", requestText: "", sending: { botId, withdrawn: true } });
 
-/** Without locks another tab can have the same line: true once that tab has ended it. */
+/** A different tab can take a line back even while this one holds its lock. */
 const endedElsewhere = (sendId: string): boolean => {
-  const stored = hasLineLocks ? undefined : unconfirmedSend(sendId);
+  // Clearing the store on sign-out is not a Cancel. Taking the last line back leaves an empty list.
+  const stored = unconfirmedSend(sendId, true);
   return stored === null || Boolean(stored?.sending.withdrawn);
 };
 
-const keepSend = ({ keep, ...action }: KeptAction, waiting?: { posted: boolean }): boolean => {
+const keepSend = ({ keep, ...action }: KeptAction, waiting?: { posted: boolean }, joined?: true): boolean => {
   // asked for first, so no other window can find the line without its owner
   void claimLine(action.sendId);
   return keepUnconfirmedSend(keep.draftId, {
     sendId: action.sendId, text: keep.text, requestText: action.text, pasted: keep.pasted, attached: keep.attached, replyToId: action.replyToId, threadId: action.threadId,
-    ...(action.type === "send" ? { after: action.after } : { mentionIds: action.mentionIds, questionId: action.questionId }),
+    mentionIds: action.mentionIds,
+    mentionAt: action.mentionAt,
+    picks: keep.picks,
+    ...(action.type === "send" ? { after: action.after } : { questionId: action.questionId }),
     sending: {
-      ...(action.type === "send" ? { botId: action.botId } : action.type === "sendRoom" ? { room: { chipIds: [], fileIds: action.fileIds } } : { groupId: action.groupId, waited: action.waited, pickOf: action.pickOf }),
-      actedAt: action.actedAt, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId,
+      ...(action.type === "send" ? { botId: action.botId } : action.type === "sendRoom" ? { room: { chipIds: [], fileIds: action.fileIds } } : { groupId: action.groupId, responder: action.responder, joiningBotId: action.joiningBotId, waited: action.waited, pickOf: action.pickOf }),
+      actedAt: action.actedAt, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId, behind: keep.behind ?? [], joined,
       waiting: waiting && true, unsent: waiting?.posted === false || undefined, attachments: waiting && keep.attachments,
     },
   });
@@ -1417,20 +1556,16 @@ const keepSend = ({ keep, ...action }: KeptAction, waiting?: { posted: boolean }
 
 /** A line from storage: the last page left it, or a window that has closed. */
 function storedLine(draftId: string, send: UnconfirmedRecord): WaitingSend {
-  const { sending, sendId, text, requestText, replyToId, threadId, after, mentionIds, questionId, pasted, attached } = send;
-  const failed = { sendId, text, requestText, replyToId, threadId, after, mentionIds, questionId, pasted, ...unsentChips(sending.attachments), attached };
+  const { sending, sendId, text, requestText, replyToId, threadId, after, mentionIds, mentionAt, questionId, pasted, attached } = send;
+  const failed = { sendId, text, requestText, replyToId, threadId, after, mentionIds, mentionAt, picks: send.picks, questionId, pasted, ...unsentChips(sending.attachments), attached };
   const action = {
-    ...(sending.room ? { type: "sendRoom" as const, mentionIds, questionId, fileIds: sending.room.fileIds, posted: !sending.unsent, reached: true } : sending.groupId ? { type: "sendGroup" as const, groupId: sending.groupId, mentionIds, questionId, waited: sending.waited, pickOf: sending.pickOf } : { type: "send" as const, botId: sending.botId!, after }),
+    ...(sending.room ? { type: "sendRoom" as const, mentionIds, mentionAt, questionId, fileIds: sending.room.fileIds, posted: !sending.unsent, reached: true } : sending.groupId ? { type: "sendGroup" as const, groupId: sending.groupId, responder: sending.responder, joiningBotId: sending.joiningBotId, mentionIds, mentionAt, questionId, waited: sending.waited, pickOf: sending.pickOf } : { type: "send" as const, botId: sending.botId!, after, mentionIds, mentionAt }),
     text: requestText, sendId, replyToId, threadId, actedAt: sending.actedAt, sendSeq: sending.sendSeq, sentAfterId: sending.sentAfterId,
-    keep: { draftId, text, pasted, attached, attachments: sending.attachments, onUploaded: (sent: string, chips: Attachment[]) => void Object.assign(failed, { requestText: sent, attachments: undefined, attached: boxFiles(chips) }) },
+    keep: { draftId, text, pasted, attached, picks: send.picks, behind: sending.behind, attachments: sending.attachments, onUploaded: (sent: string, chips: Attachment[]) => void Object.assign(failed, { requestText: sent, ...unsentChips(chips) }) },
     onError: () => void rememberFailedComposerSend(draftId, failed),
   };
   return { action, posted: !sending.unsent };
 }
-
-/** Nothing came back from the PC itself; a refusal is an answer. */
-const noAnswer = (error: any): boolean =>
-  error instanceof TypeError || error?.name === "AbortError" || error?.name === "TimeoutError" || [502, 503, 504].includes(error?.status);
 
 /** Phone browsers fail in-flight fetches when the tab backgrounds, even ones the server already accepted.
  * Without `text` the sendId alone counts: without locks two windows may each have uploaded the line's file. */
@@ -1494,7 +1629,7 @@ export function useStreamSelect<T>(select: (stream: TurnStreamState) => T, equal
   });
 }
 
-type StateSource = { get: () => AppState; turnOrigin: Store["turnOrigin"]; subscribe: (listener: (state: AppState) => void) => () => void };
+type StateSource = { uncoveredThread: { current?: string }; get: () => AppState; turnOrigin: Store["turnOrigin"]; subscribe: (listener: (state: AppState) => void) => () => void };
 const StateSourceContext = createContext<StateSource | null>(null);
 
 /** Re-renders only when `select` gives a new value by `equal`; useStore re-renders on every state change. */
@@ -1535,6 +1670,12 @@ export function useStoreRead() {
   const source = useContext(StateSourceContext);
   if (!source) throw new Error("useStoreRead outside provider");
   return source.get;
+}
+
+export function useUncoveredThread() {
+  const source = useContext(StateSourceContext);
+  if (!source) throw new Error("useUncoveredThread outside provider");
+  return source.uncoveredThread;
 }
 
 const DispatchContext = createContext<React.Dispatch<Action> | null>(null);
@@ -1578,6 +1719,8 @@ const chatList = async (open: string, signal?: AbortSignal) =>
   api(`/api/bots?messages=${MESSAGE_PAGE}`, { signal, headers: { "x-open-chat": open, "x-worker-status": "later", ...firstBotsHeader() } });
 
 export function StoreProvider({ children }: { children: ReactNode }) {
+  useLayoutEffect(watchChatInput, []);
+  useLayoutEffect(watchListPress, []);
   const [confirmed, setConfirmed] = useState(() => withCachedSnapshot(initialState));
   const latest = useRef(confirmed);
   const stateListeners = useRef(new Set<(state: AppState) => void>());
@@ -1586,18 +1729,43 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // Keep receiving changes behind a pending deletion. A refusal reveals the latest
   // row in its own place, unless another window already deleted it.
   const [deleting, setDeleting] = useState<Extract<Action, { type: "deleteBot" | "groupDeleted" }>[]>([]);
-  const state = useMemo(() => deleting.reduce(reducer, confirmed), [confirmed, deleting]);
+  // Show changes another window is saving without changing the row a refusal will reveal.
+  const [peerChanges, setPeerChanges] = useState<ChangeAction[]>([]);
+  const state = useMemo(() => peerChanges.reduce(reducer, deleting.reduce(reducer, confirmed)), [confirmed, deleting, peerChanges]);
+  useLayoutEffect(() => {
+    if (state.botsUnreadable || (!state.hydrated && !state.selectedId)) return;
+    try {
+      if (state.selectedId) sessionStorage.setItem(OPEN_CHAT, state.selectedId);
+      else sessionStorage.removeItem(OPEN_CHAT);
+    } catch { /* storage blocked */ }
+  }, [state.hydrated, state.botsUnreadable, state.selectedId]);
+  const searchLanding = useRef<{ id: string; threadId: string; request: AbortController } | null>(null);
+  const openingGroup = useRef<{ id: string; threadId: string } | null>(null);
+  const selection = useRef(0);
   const rawDispatch = useCallback((action: Action) => {
     noteDispatch(action);
     const before = latest.current;
     const next = tracedReducer(before, action);
+    if (action.type === "select" || next.selectedId !== before.selectedId) selection.current++;
+    const landing = searchLanding.current;
+    if (landing && leftTask(before, next, landing.id, landing.threadId)) {
+      landing.request.abort();
+      searchLanding.current = null;
+    }
+    const group = openingGroup.current;
+    if (group && leftTask(before, next, group.id, group.threadId)) openingGroup.current = null;
     latest.current = next;
     // React may replay this on another state when a paused draw comes back.
     setConfirmed((state) => state === before ? next : reducer(state, action));
     for (const listener of stateListeners.current) listener(next);
   }, []);
+  useLayoutEffect(() => {
+    if (deleting.length && state.selectedId && state.selectedId !== confirmed.selectedId) {
+      rawDispatch({ type: "select", id: state.selectedId });
+    }
+  }, [deleting, state.selectedId, confirmed.selectedId, rawDispatch]);
   const stateRef = useRef(state);
-  const groupQuestionAlert = useGroupQuestionAlerts(stateRef);
+  const queueAlert = usePendingAlerts();
   const reconnectLiveRef = useRef<(() => void) | null>(null);
   const reconnectLive = useCallback(() => {
     trackStream(false);
@@ -1610,6 +1778,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   stateRef.current = state;
   const turnOriginRef = useRef<Store["turnOrigin"]>(null);
   const stateSource = useMemo<StateSource>(() => ({
+    uncoveredThread: {},
     get: () => stateRef.current,
     turnOrigin: (...args) => turnOriginRef.current?.(...args),
     subscribe: (listener) => {
@@ -1623,12 +1792,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const reconcileTaskCards = useRef<((bot: BotAnnouncement) => void) | undefined>(undefined);
   const seenPostsRef = useRef(new Set<string>());
   const [abandonedSends] = useState(unconfirmedSends);
+  const [abandonedChanges] = useState(() => new Set(Object.keys(waitingChanges())));
+  const liveChange = (id: string) => hasLineLocks && !abandonedChanges.has(id);
   // Every kept send of this window that has not reached the PC, by sendId. One goes out at a time per chat, oldest first.
   const waitingSends = useRef(new Map<string, WaitingSend>());
   /** Lines taken back that the PC still has to hear about, before any later line of their chat. */
   const withdrawals = useRef(new Map<string, Withdrawal>());
   /** First tries without an answer yet: a waiting line never passes an earlier one. */
-  const unanswered = useRef(new Map<string, { threadId: string; sendSeq?: number }>());
+  const unanswered = useRef(new Map<string, { threadId: string; sendSeq?: number; draftId: string }>());
+  const joined = useRef(new Set<string>());
   /** The line each chat is sending right now. */
   const goingOut = useRef(new Map<string, string>());
   const keptPosts = useRef(new Set<AbortController>());
@@ -1643,7 +1815,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     send: {
       sendId: action.sendId, kind: "sends-next", waiting: true, at: action.actedAt, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId, replyToId: action.replyToId,
       text: needsUpload(action.keep.attachments) ? waitingText(action.keep.text, action.keep.attachments!) : action.text,
-      ...(action.type === "send" ? { after: action.after } : { answersCard: action.type === "sendGroup" ? action.cardId ?? action.questionId : undefined, mentionIds: action.mentionIds }),
+      ...(action.type === "send" ? { after: action.after } : { answersCard: action.type === "sendGroup" ? action.cardId ?? action.questionId : undefined, mentionIds: action.mentionIds, mentionAt: action.mentionAt }),
     },
   }), [rawDispatch]);
   const sendWaitingRef = useRef<() => void>(() => {});
@@ -1651,39 +1823,65 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const cutKeptPosts = () => {
     for (const post of keptPosts.current) post.abort();
     cutRoomSends();
-    cutWaitingUploads();
   };
   /** The kept changes that are this window's, by id. False: a closed window left it, and it is not in the lane here yet. */
   const ownChanges = useRef(new Map<string, boolean>());
   /** The newest edit of a bot as it is kept, for those that leave with it. */
-  const newestEdit = useRef<{ name: string; id: string; was: Record<string, unknown> } | null>(null);
+  const newestEdit = useRef<{ name: string; place: LanePlace } | null>(null);
   // SAFETY: only this file writes them
   const changesKept = () => waitingChanges() as Record<string, WaitingChange>;
   const keptChanges = () => Object.entries(changesKept());
   const leftChanges = () => keptChanges().filter(([id]) => ownChanges.current.get(id) === false);
   const isMine = (sendId: string) => waitingSends.current.has(sendId) || withdrawals.current.has(sendId) || unanswered.current.has(sendId);
+  // A new save can start on wake before the stream hands back the chat lines.
+  const linkReady = (kind: "line" | "change" = "line") =>
+    latest.current.connected && (!linesPaused() || (kind === "change" && navigator.onLine));
+  const linkDown = (kind?: "line" | "change") => latest.current.hasConnected && !linkReady(kind);
   /** Takes over every stored line and change whose window is gone, all of them before the first goes out. */
   const takeOver = async (): Promise<void> => {
-    const left = unconfirmedSends().filter(({ send }) => (!send.sending.room || send.sending.waiting) && !isMine(send.sendId));
-    const changes = Object.keys(waitingChanges()).filter((id) => !ownChanges.current.has(id));
-    const claim = (ids: string[]) => Promise.all(ids.map((id) => claimLine(id, () => void takeOver())));
+    // A cached chat can show waiting lines before its first connection. It cannot reserve them yet.
+    const offline = hasLineLocks && !linkReady();
+    if (!offline) for (const [sendId, held] of waitingSends.current) {
+      if (!held.preview) continue;
+      waitingSends.current.delete(sendId);
+      rawDispatch({ type: "sendRejected", threadId: held.action.threadId, sendId });
+    }
+    const left = unconfirmedSends().filter(({ send }) => (!send.sending.room || send.sending.waiting) && (!isMine(send.sendId) || needsClaim(send.sendId)));
+    const changes = offline ? [] : Object.keys(waitingChanges()).filter((id) => !ownChanges.current.has(id) || needsClaim(id));
+    const claim = (ids: string[]) => Promise.all(ids.map((id) => offline || claimLine(id, () => void takeOver())));
     const [free, freeChanges] = await Promise.all([claim(left.map(({ send }) => send.sendId)), claim(changes)]);
-    for (const id of changes.filter((id, at) => freeChanges[at] && !ownChanges.current.has(id))) ownChanges.current.set(id, false);
+    if (offline && linkReady()) return;
+    const stillHere = changesKept();
+    for (const id of changes.filter((id, at) => freeChanges[at] && stillHere[id] && !ownChanges.current.has(id))) ownChanges.current.set(id, false);
+    if (hasLineLocks) {
+      const peers = new Map<string, ChangeAction>();
+      for (const [id, { action }] of Object.entries(stillHere)) {
+        for (const [field, value] of Object.entries(changedFields(action))) {
+          if (!["name", "description", "bulletin", "defaultResponder", "modelSelection"].includes(field)) continue;
+          const key = changedRow(action) + " " + field;
+          if (ownChanges.current.has(id)) peers.delete(key);
+          else if (canFollowLine(id)) peers.set(key, action.type === "setModel" ? action : { ...action, patch: { [field]: value } });
+        }
+      }
+      const next = [...peers.values()];
+      setPeerChanges((old) => JSON.stringify(old) === JSON.stringify(next) ? old : next);
+    }
     // read once more: gone means the line's window finished it
     const records = unconfirmedSends();
-    const theirs = left.filter((_, at) => !free[at]).flatMap(({ send }) => records.filter((record) => record.send.sendId === send.sendId));
     for (const { send: { sendId } } of left.filter((_, at) => free[at])) {
       const record = records.find(({ send }) => send.sendId === sendId);
       if (!record || isMine(sendId)) continue;
       const { draftId, send: { threadId, sending } } = record;
-      // an earlier line of the chat comes first, and its lock calls this again
-      if (theirs.some(({ send }) => send.threadId === threadId && (send.sending.sendSeq ?? 0) < (sending.sendSeq ?? 0))) continue;
+      if (offline && sending.withdrawn) continue;
       reserveSend(sendStamps.current, threadId, 0, 0, sending.sendSeq ?? 0, true);
       if (sending.withdrawn) withdrawals.current.set(sendId, { draftId, threadId, sendId, botId: sending.botId!, saved: true });
       else {
         const held = storedLine(draftId, record.send);
+        held.preview = offline;
+        // Only old lines need the page's sequence to find what came before them.
+        held.action.keep.behind ??= records.flatMap(({ send }) => send.threadId === threadId && (send.sending.sendSeq ?? 0) < (sending.sendSeq ?? 0) ? [send.sendId] : []);
         waitingSends.current.set(sendId, held);
-        if (sending.waiting || (stateRef.current.hasConnected && !stateRef.current.connected)) paintWaiting(held);
+        if (sending.waiting || held.action.keep.behind.length || linkDown()) paintWaiting(held);
         // its files take a moment to read back, so it draws again with them
         if (needsUpload(sending.attachments)) void loadWaitingFiles(sending.attachments!).then(() => waitingSends.current.has(sendId) && paintWaiting(held));
       }
@@ -1697,8 +1895,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     for (const back of withdrawals.current.values()) back.saved ||= keepWithdrawal(back);
   };
   useEffect(() => {
-    const onStorage = ({ key }: StorageEvent) => {
-      if (key !== FAILED_SENDS_KEY) return;
+    const onStorage = ({ key, oldValue, newValue }: StorageEvent) => {
+      draftChangedElsewhere(key, oldValue, newValue);
+      if (key !== FAILED_SENDS_KEY && key !== CHANGES_KEY) return;
       if (hasLineLocks) void takeOver();
       else sendWaitingRef.current();
     };
@@ -1706,15 +1905,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("storage", onStorage);
   }, []);
   const postingBotSends = useRef(new Map<string, PostingSend>());
-  const decisions = useRef(new Map<string, { click: Extract<Action, { type: "decideRequest" }> }>());
+  const decisions = useRef(new Map<string, Decision>());
   const reorderGeneration = useRef(0);
   const groupReorderGeneration = useRef(0);
-  const modelPicks = useRef(new Map<string, { saving?: Promise<void>; taken?: ModelSelection; waits?: ModelSelection }>());
+  const modelPicks = useRef(new Map<string, { saving?: Promise<void>; taken?: ModelSelection; waits?: { selection: ModelSelection; place?: LanePlace } }>());
   const instanceReads = useRef({ asked: 0, landed: 0 });
   const instancesVersion = useRef(0);
   const taskSwitchGeneration = useRef(0);
-  const searchLanding = useRef<{ id: string; threadId: string; request: AbortController } | null>(null);
-  const pendingNotificationSwitch = useRef<NotificationTarget | null>(null);
+  const [chatToSync, syncChat] = useState<{ threadId: string }>();
+  useLayoutEffect(() => {
+    if (chatToSync) void api(`/api/threads/${chatToSync.threadId}/messages?limit=0`).catch(() => {});
+  }, [chatToSync]);
+  const pendingNotificationSwitch = useRef<Extract<Action, { type: "notificationSwitchPending" }> | null>(null);
+  const streamCurrent = useRef(false);
   const pendingTaskResumes = useRef(new Map<string, ResumeClick>());
   const listCurrent = useRef(false);
   // per-frame stream-delta batching (see the "runtime" SSE case); stream
@@ -1920,11 +2123,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     () =>
       createBotPatchQueue({
         send: async (botId, patch, signal) => {
+          const saved = savingBotFields(botId, patch);
           const result: { bot: BotAnnouncement } = await api(`/api/bots/${botId}`, {
             method: "PATCH",
             body: JSON.stringify(patch),
             signal,
           });
+          if (result.bot) saved();
           return result.bot;
         },
         reconcile: async (botId, signal) => {
@@ -1944,11 +2149,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       createBotPatchQueue<Partial<Group> & { id: string }, GroupUpdatePatch>({
         separate: true,
         send: async (groupId, { removeMemberId, ...patch }, signal) => {
+          const renamed = patch.name !== undefined && savingGroupName(groupId, patch.name);
           const { group }: { group?: Group } = await api(`/api/groups/${groupId}`, {
             method: "PATCH",
             body: JSON.stringify(removeMemberId ? { removeMemberId } : patch),
             signal,
           });
+          if (group && renamed) renamed();
           if (group && patch.bulletin !== undefined) bulletinSaved(groupId, patch.bulletin);
           return group;
         },
@@ -1967,22 +2174,36 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   /** A row from the PC with the changes made here that it has not got yet, so an answer to something else never takes them off the screen. */
   const withChanges = useMemo(() => ({
     bot: <Row extends Partial<Bot> & { id: string }>(row: Row): Row => {
-      const waits = row.modelSelection && modelPicks.current.get(row.id)?.waits;
-      return { ...row, ...(waits && withModelPick(row, waits)), ...botPatchQueue.overlayFor(row.id) };
+      const picks = modelPicks.current.get(row.id);
+      if (picks && row.modelSelection) picks.taken = row.pendingModelSelection ?? row.modelSelection;
+      const waits = row.modelSelection && picks?.waits;
+      return { ...row, ...(waits && !waits.place?.doneElsewhere?.() && withModelPick(row, waits.selection)), ...botPatchQueue.overlayFor(row.id) };
     },
     group: <Row extends { id: string }>(row: Row): Row => ({ ...row, ...groupPatchQueue.overlayFor(row.id) }),
   }), [botPatchQueue, groupPatchQueue]);
 
+  const closed = useRef(false);
+  const stops = useRef<BroadcastChannel | null>(null);
   useEffect(() => {
+    // A correction waiting in another tab has no storage entry to take back.
+    if (window.BroadcastChannel) {
+      stops.current = new BroadcastChannel("wink-stop");
+      stops.current.onmessage = ({ data }) => botPatchQueue.dropCorrections(data);
+    }
     // StrictMode's dev probe runs this cleanup once against the same memoized
     // queue; revive undoes it so profile saves survive development mounts.
     const queues = [botPatchQueue, groupPatchQueue];
+    closed.current = false;
     for (const queue of queues) queue.revive();
     return () => {
+      closed.current = true;
+      stops.current?.close();
+      stops.current = null;
       for (const queue of queues) queue.dispose();
     };
   }, [botPatchQueue, groupPatchQueue]);
 
+  const reactions = useRef(new Map<string, { threadId: string; messageId: string; emoji: string; on: boolean; saved: boolean; frame?: Message; tail: Promise<void> }>());
   const dispatch = useMemo(() => {
     const showError = errorBanner.show;
     const applySettlement = (threadId: string, cardId: string, message?: Message, answer?: Message) => {
@@ -2026,16 +2247,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
     /** Waiting lines a Stop or an edit took out of the queue go back into the box. */
     const takeReturned = (botId: string, body: any) => {
-      const returned: Array<{ threadId: string; queueId: string; sendId?: string; text: string; replyToId?: string; pasted?: Array<[number, number]> }> =
+      const returned: Array<{ threadId: string; queueId: string; sendId?: string; text: string; replyToId?: string; pasted?: Array<[number, number]>; peerPicks?: MentionPick[] }> =
         Array.isArray(body?.returned) ? body.returned : [];
       for (const threadId of new Set(returned.map((send) => send.threadId))) {
         const sends = returned.filter((send) => send.threadId === threadId);
         // a queue.cancelled frame can empty pendingQueued first, so the quote comes from the send itself
         const held = [...(stateRef.current.pendingQueued[threadId] ?? []), ...sends];
-        const restored = sends.map((send) => ({
+        const restored = sends.filter((send) => !send.sendId || !postingBotSends.current.get(send.sendId)?.point).map((send) => ({
           replyToId: held.find((entry) => entry.queueId === send.queueId)?.replyToId,
-          ...(takeQueuedDraft(send.sendId, send) ?? { text: send.text, pasted: send.pasted, attachments: [] }),
-          requestText: send.text,
+          ...returnedQueuedDraft(send),
         }));
         for (const send of sends) {
           cardAnswerGate.current.cancel(send);
@@ -2054,13 +2274,32 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       searchLanding.current = null;
     };
 
-    const linkDown = () => stateRef.current.hasConnected && !stateRef.current.connected;
+    const postLine = (queue: typeof botPatchQueue | typeof groupPatchQueue, owner: string, id: string, post: () => Promise<any>, kept?: KeptAction) => {
+      let started = false;
+      let waiting = false;
+      const request = queue.inTurn(owner, () => {
+        started = true;
+        if (waiting && kept) {
+          if (endedElsewhere(id)) return Promise.resolve({ withdrawn: true });
+          keepSend(kept);
+        }
+        return post();
+      }, id, kept && { id, behind: [], waiting: () => linkDown() || (needsClaim(id) && !!unconfirmedSend(id)) });
+      // A save can keep even a first try here. Only then does another window need to know it has not left.
+      if (!started && kept) waiting = keepSend(kept, { posted: false });
+      return request;
+    };
+    const resumeLanes = () => {
+      botPatchQueue.resume();
+      groupPatchQueue.resume();
+    };
     /** Keeps a line until the link is back. False: storage has no room, so nothing is held. */
     const holdSend = (action: KeptAction, posted: boolean): boolean => {
       const { sendId, keep } = action;
       const known = waitingSends.current.get(sendId);
       const held = known ?? { action, posted };
       if (!known && !keepSend(action, held)) return false;
+      if (joined.current.delete(sendId) && known) keepSend(action, held);
       waitingSends.current.set(sendId, held);
       if (!known && keep.attachments) void holdReload(keepWaitingFiles(keep.attachments));
       paintWaiting(held);
@@ -2068,16 +2307,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     };
     /** The line has its end. `keep`: the composer takes over the uploads, or a Not sent line the stored files. */
     const endLine = (draftId: string, sendId: string, keep?: "uploads" | "files") => {
+      if (closed.current) return;
       const held = waitingSends.current.get(sendId);
       waitingSends.current.delete(sendId);
+      joined.current.delete(sendId);
       if (keep !== "files" && held?.action.keep.attachments) dropWaitingFiles(held.action.keep.attachments, keep === "uploads");
-      const stored = hasLineLocks ? undefined : unconfirmedSend(sendId);
-      if (stored?.sending.withdrawn && !withdrawals.current.has(sendId)) withdrawals.current.set(sendId, { draftId, threadId: stored.threadId, sendId, botId: stored.sending.botId!, saved: true });
+      const stored = !hasLineLocks || held ? unconfirmedSend(sendId) : undefined;
+      if (stored?.sending.withdrawn && !withdrawals.current.has(sendId)) {
+        if (needsClaim(sendId)) return;
+        withdrawals.current.set(sendId, { draftId, threadId: stored.threadId, sendId, botId: stored.sending.botId!, saved: true });
+      }
       // one taken back stays this window's until the PC has heard that
       if (!withdrawals.current.has(sendId)) confirmUnconfirmedSend(draftId, sendId);
+      resumeLanes();
     };
     /** Drops what another tab has ended. It has seen to the files, and a request that runs has its own end. */
     const dropEnded = (threadId: string) => {
+      for (const [id, back] of withdrawals.current) {
+        if (back.threadId === threadId && back.saved && unconfirmedSend(id, true) === null) withdrawals.current.delete(id);
+      }
       for (const { action: { threadId: chat, sendId, keep }, posted } of waitingSends.current.values()) {
         if (chat !== threadId || !endedElsewhere(sendId)) continue;
         if (posted && goingOut.current.get(threadId) === sendId && unconfirmedSend(sendId) === null) continue;
@@ -2095,13 +2343,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const link = (back.asked = liveLinks.current);
       const cut = new AbortController();
       keptPosts.current.add(cut);
-      const body = await api(`/api/bots/${botId}/queue/${sendId}`, { method: "DELETE", signal: cut.signal })
+      const request = api(`/api/bots/${botId}/queue/${sendId}`, { method: "DELETE", signal: cut.signal })
         .catch((error) => (error?.status === 404 ? {} : undefined));
+      resumeLanes();
+      const body = await request;
       keptPosts.current.delete(cut);
       const found = body && !body.running ? undefined : await recoverSend(stateRef.current, threadId, sendId);
       if (body) {
         withdrawals.current.delete(sendId);
         confirmUnconfirmedSend(draftId, sendId);
+        sendWaitingRef.current();
         if (body.send) cardAnswerGate.current.cancel(body.send);
         // too late: it runs, so it is an ordinary sent line
         if (found?.accepted) rawDispatch({ type: "messageAdded", threadId, message: found.accepted });
@@ -2111,10 +2362,29 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const sendEnded = (threadId: string, sendId: string, link: number) => {
       if (goingOut.current.get(threadId) === sendId) goingOut.current.delete(threadId);
       if (waitingSends.current.has(sendId) && link === liveLinks.current) return loseLiveRef.current?.();
+      sendWaitingRef.current();
+    };
+    const lineStopped = (sendId: string) => {
+      const first = unanswered.current.get(sendId);
+      const held = waitingSends.current.get(sendId)?.action;
+      const draftId = first?.draftId ?? held?.keep.draftId;
+      const threadId = first?.threadId ?? held?.threadId;
+      if (!draftId || !threadId) return;
+      unanswered.current.delete(sendId);
+      endLine(draftId, sendId);
+      sendEnded(threadId, sendId, liveLinks.current);
+    };
+    const joinsTurn = (action: KeptAction) => {
+      const { threadId, sendId } = action;
+      joined.current.add(sendId);
+      if (hasLineLocks) keepSend(action, waitingSends.current.get(sendId), true);
+      // A second line leaving the offline queue may see the first one's optimistic busy before a turn exists.
+      if (action.type === "send" && action.resend && !stateRef.current.bots.find((bot) => bot.id === action.botId)?.workingThreadId) return;
+      if (goingOut.current.get(threadId) === sendId) goingOut.current.delete(threadId);
       void sendNextWaiting(threadId);
     };
     const sendRoomLine = async (held: WaitingSend, action: Extract<KeptAction, { type: "sendRoom" }>): Promise<void> => {
-      const { threadId, sendId, text, replyToId, mentionIds, questionId, fileIds, keep } = action;
+      const { threadId, sendId, text, replyToId, mentionIds, mentionAt, questionId, fileIds, keep } = action;
       const chips = keep.attachments ?? [];
       const link = liveLinks.current;
       const cut = new AbortController();
@@ -2131,16 +2401,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return true;
       };
       const problem: RoomProblem | null = fileIds || files.length === chips.length
-        ? await holdReload(sendToRoom(threadId, text, fileIds ? [] : files, sendId, replyToId, mentionIds, { ready, fileIds, signal: cut.signal }, questionId))
+        ? await holdReload(sendToRoom(threadId, text, fileIds ? [] : files, sendId, replyToId, mentionIds, { ready, fileIds, signal: cut.signal }, questionId, mentionAt))
         : { key: "teamRoom.sendFailed" };
       keptPosts.current.delete(cut);
       if (waitingSends.current.has(sendId) && !(problem?.lost && (linkDown() || !problem.reached))) {
         endLine(keep.draftId, sendId);
         const drop = () => rawDispatch({ type: "sendRejected", threadId, sendId });
-        if (!problem) void readJoinedRoom(joinedRoomIdOf(keep.draftId)).then(drop);
+        if (!problem) {
+          const roomId = joinedRoomIdOf(keep.draftId);
+          if (roomId) void readJoinedRoom(roomId).then(drop);
+          else drop();
+        }
         else {
           drop();
-          returnRoomLine(keep.draftId, action, chips, files);
+          returnRoomLine(keep.draftId, { ...action, picks: keep.picks }, chips, files);
           showError(t(problem.key, problem.vars));
         }
       }
@@ -2148,74 +2422,113 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     };
     const rowOf = (action: ChangeAction): Record<string, unknown> | undefined => {
       if (action.type === "patchGroup") {
-        const group = stateRef.current.groups.find((candidate) => candidate.id === action.groupId);
+        const group = latest.current.groups.find((candidate) => candidate.id === action.groupId);
         return group && { ...group };
       }
-      const bot = stateRef.current.bots.find((candidate) => candidate.id === action.botId);
+      const bot = latest.current.bots.find((candidate) => candidate.id === action.botId);
       return bot && { ...bot, modelSelection: shownModelSelection(bot) };
     };
     const endChange = (id: string) => {
+      if (closed.current) return;
       ownChanges.current.delete(id);
       keepWaitingChange(id);
       letLineGo(id);
     };
+    const earlierLines = (row: string, chat?: string) => unconfirmedSends().flatMap(({ send: { sending, sendId, threadId } }) =>
+      (sending.groupId ?? sending.botId) === row && (!chat || chat === threadId) && !sending.joined ? [sendId] : []);
+    /** Work already in this lane keeps its own place. A peer may finish its part or close and leave it here. */
+    const waitsFor = (behind: string[]) => {
+      if (!behind.length) return false;
+      const changes = changesKept();
+      const lines = unconfirmedSends();
+      return behind.some((id) => {
+        if (joined.current.has(id) || withdrawals.current.get(id)?.asked === liveLinks.current) return false;
+        if (isMine(id)) return true;
+        if (changes[id] && ownChanges.current.has(id)) return !ownChanges.current.get(id);
+        // A reload needs the order even on plain HTTP, where live tabs cannot wait for each other's locks.
+        return canFollowLine(id) && (changes[id] || lines.some(({ send }) => send.sendId === id && !send.sending.joined));
+      });
+    };
     /** Writes a change down until the PC has answered it, so the next page can go on with it. */
-    const keepChange = (action: ChangeAction): (() => void) | undefined => {
+    const keepChange = (action: ChangeAction): LanePlace | undefined => {
       const row = rowOf(action);
       if (!row) return;
       const threadId = String(row.threadId);
-      const behind = [...waitingSends.current, ...unanswered.current].filter(([, line]) => ("action" in line ? line.action : line).threadId === threadId).map(([sendId]) => sendId);
+      const owner = changedRow(action);
+      const changes = changesKept();
+      const earlier = Object.keys(changes).filter((id) => changedRow(changes[id]!.action) === owner);
       const fields = Object.keys(changedFields(action));
+      if (hasLineLocks && fields.length) setPeerChanges((old) => old.length ? old.filter((change) =>
+        changedRow(change) !== owner || !fields.some((field) => field in changedFields(change))) : old);
       const edit = action.type === "updateBot" && !action.keptAs ? action : undefined;
       const name = `${edit?.botId} ${fields}`;
       const newest = newestEdit.current;
       // a typed text is one edit for every key: those that leave together are kept once, unless a line was sent between them
-      const last = edit && newest?.name === name && botPatchQueue.merges(edit.botId) && !changesKept()[newest.id]?.lines ? newest : undefined;
-      const id = action.keptAs ?? last?.id ?? crypto.randomUUID();
-      const was = last?.was ?? Object.fromEntries(fields.map((field) => [field, row[field]]));
-      newestEdit.current = edit ? { name, id, was } : null;
+      const lines = action.keptAs ? [] : earlierLines(owner);
+      if (edit && newest?.name === name && earlier.at(-1) === newest.place.id && !needsClaim(newest.place.id) && botPatchQueue.merges(edit.botId)) {
+        const saved = changes[newest.place.id]!;
+        if (!saved.lines && lines.every((sendId) => saved.behind.includes(sendId))) {
+          // Finishing an earlier line between keystrokes does not give this edit a second place.
+          keepWaitingChange(newest.place.id, { ...saved, action });
+          return { ...newest.place, ended: undefined };
+        }
+      }
+      const id = action.keptAs ?? crypto.randomUUID();
+      const before = action.keptAs ? earlier.slice(0, earlier.indexOf(id)) : earlier;
+      const behind = action.keptAs ? changes[id]!.behind : [...lines, ...before];
       ownChanges.current.set(id, true);
-      if (!last && !action.keptAs) void claimLine(id);
-      if (!action.keptAs) keepWaitingChange(id, { action, was, threadId, behind } satisfies WaitingChange);
-      return last ? undefined : () => endChange(id);
+      if (!action.keptAs) {
+        void claimLine(id);
+        const was = Object.fromEntries(fields.map((field) => [field, row[field]]));
+        // An earlier change may fail, or reach the PC before this window sees it.
+        const prior: Record<string, unknown[]> = {};
+        for (const key of before) {
+          const earlier = changes[key]!;
+          const patch = changedFields(earlier.action);
+          for (const field of fields) if (field in patch) (prior[field] ??= []).push(earlier.was[field], patch[field]);
+        }
+        keepWaitingChange(id, { action, was, prior: Object.keys(prior).length ? prior : undefined, threadId, behind } satisfies WaitingChange);
+      }
+      const order = action.keptAs ? [...new Set([...behind, ...before])] : behind;
+      // A save taken from another tab must not merge into a pending save here that may be refused.
+      const waits = action.keptAs && liveChange(id) ? order : order.filter((prior) => !ownChanges.current.get(prior) || needsClaim(prior));
+      const doneElsewhere = () => (!hasLineLocks || needsClaim(id)) && changeEnded(id);
+      const place = { id, behind: waits, waiting: () => linkDown("change") || (needsClaim(id) && !changeEnded(id)) || waitsFor(waits), doneElsewhere, ended: () => endChange(id) };
+      newestEdit.current = edit ? { name, place } : null;
+      return place;
     };
-    /** Goes on with the changes a closed window left for the bot or group of a chat, from all its chats in the order they were made, up to one that waits behind a line. One made on an older value than the PC has now is dropped. */
-    const resumeChanges = (threadId: string) => {
-      const left = leftChanges();
-      const first = left.find(([, made]) => made.threadId === threadId);
-      const lines: string[] = [];
-      let row: Record<string, unknown> | undefined;
-      for (const [id, { action, was, ...made }] of left) {
-        if (!first || changedRow(action) !== changedRow(first[1].action)) continue;
-        if (made.behind.some((sendId) => waitingSends.current.has(sendId))) break;
-        lines.push(...(made.lines ?? []));
-        const now = (row ??= rowOf(action));
+    /** Check each change against what the earlier ones leave, including those another window took. */
+    const resumeChanges = () => {
+      const rows = new Map<string, Record<string, unknown>>();
+      for (const [id, { action, was, prior }] of keptChanges()) {
+        const owner = changedRow(action);
+        const now = rows.get(owner) ?? rowOf(action);
         const fields = changedFields(action);
-        if (!now || Object.keys(fields).some((field) => inOrder(now[field]) !== inOrder(was[field]))) {
-          endChange(id);
+        const mine = ownChanges.current.get(id) === false;
+        // A live tab may have missed an earlier save. On reload, keep a newer value from another device.
+        if (!now || (!liveChange(id) && Object.keys(fields).some((field) => ![was[field], ...(prior?.[field] ?? [])].some((value) => inOrder(value) === inOrder(now[field]))))) {
+          if (mine) endChange(id);
           continue;
         }
-        row = { ...now, ...fields };
+        rows.set(owner, { ...now, ...fields });
+        if (!mine) continue;
         // the Switch it was made for ended with its page
         if (action.type === "setModel") delete action.holdForSwitch;
         wrapped({ ...action, keptAs: id });
       }
-      const chats = new Set(lines.map((sendId) => waitingSends.current.get(sendId)?.action.threadId));
-      for (const chat of chats) if (chat && chat !== threadId) void sendNextWaiting(chat);
     };
     const sendNextWaiting = async (threadId: string): Promise<void> => {
       dropEnded(threadId);
       if (!stateRef.current.hydrated || linkDown()) return;
-      for (const back of withdrawals.current.values()) if (back.threadId === threadId && back.asked !== liveLinks.current) void takeBack(back);
+      for (const back of withdrawals.current.values()) if (back.threadId === threadId && back.asked !== liveLinks.current && !needsClaim(back.sendId)) void takeBack(back);
       if (goingOut.current.has(threadId)) return;
-      const [held] = [...waitingSends.current.values()].filter(({ action }) => action.threadId === threadId)
-        .sort((a, b) => (a.action.sendSeq ?? 0) - (b.action.sendSeq ?? 0) || (a.action.actedAt ?? 0) - (b.action.actedAt ?? 0));
-      if (!held) return resumeChanges(threadId);
+      const held = [...waitingSends.current.values()].filter(({ action }) => action.threadId === threadId && !joined.current.has(action.sendId))
+        .sort((a, b) => (a.action.sendSeq ?? 0) - (b.action.sendSeq ?? 0) || (a.action.actedAt ?? 0) - (b.action.actedAt ?? 0))
+        .find(({ action, preview }) => !preview && !(needsClaim(action.sendId) && unconfirmedSend(action.sendId)) && !waitsFor(action.keep.behind ?? []));
+      if (!held) return;
       const { action } = held;
-      if ([...unanswered.current.values()].some((first) => first.threadId === threadId && (first.sendSeq ?? 0) < (action.sendSeq ?? 0))) return;
-      resumeChanges(threadId);
-      // a change made before it still waits behind a line of another chat
-      if (leftChanges().some(([, { lines }]) => lines?.includes(action.sendId))) return;
+      if ([...unanswered.current].some(([id, first]) => !joined.current.has(id) && first.threadId === threadId && (first.sendSeq ?? 0) < (action.sendSeq ?? 0))) return;
+      if (keptChanges().some(([id, { lines }]) => !ownChanges.current.get(id) && lines?.includes(action.sendId))) return;
       if (action.type === "sendRoom") return sendRoomLine(held, action);
       const { sendId, keep } = action;
       const { bots, groups } = stateRef.current;
@@ -2227,9 +2540,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         rawDispatch({ type: "sendRejected", threadId, sendId });
       };
       if (landed || !owner) {
-        drop(landed ? undefined : "files");
         if (!landed) held.action.onError?.();
-        return sendNextWaiting(threadId);
+        drop(landed ? undefined : "files");
+        return sendWaitingRef.current();
       }
       goingOut.current.set(threadId, sendId);
       if (needsUpload(held.action.keep.attachments)) {
@@ -2245,9 +2558,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (refused) {
           // the box may have another line already: then this one is Not sent, and keeps its own files
           const taken = boxInUse(keep.draftId);
+          if (taken) {
+            keep.onUploaded?.(action.text, chips);
+            action.onError?.();
+          }
           drop(taken ? "files" : "uploads");
-          if (taken) action.onError?.();
-          else returnSendsToComposer(keep.draftId, threadId, [{ text: keep.text, attachments: chips, pasted: keep.pasted, requestText: action.text, replyToId: action.replyToId, mentionIds: action.type === "sendGroup" ? action.mentionIds : undefined }]);
+          if (!taken) returnSendsToComposer(keep.draftId, threadId, [{ text: keep.text, attachments: chips, pasted: keep.pasted, requestText: action.text, replyToId: action.replyToId, mentionIds: action.mentionIds, mentionAt: action.mentionAt, picks: keep.picks }]);
           keep.onEnded?.();
           return sendEnded(threadId, sendId, link);
         }
@@ -2271,29 +2587,78 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       wrapped(next);
     };
     sendWaitingRef.current = () => {
+      if (closed.current) return;
       saveEnds();
-      const lines = [...[...waitingSends.current.values()].map(({ action }) => action), ...withdrawals.current.values(), ...leftChanges().map(([, change]) => change)];
+      if (stateRef.current.hydrated && !linkDown("change") && leftChanges().length) resumeChanges();
+      resumeLanes();
+      const lines = [...[...waitingSends.current.values()].map(({ action }) => action), ...withdrawals.current.values()];
       for (const threadId of new Set(lines.map((line) => line.threadId))) void sendNextWaiting(threadId);
     };
 
+    const stopWaiting = (threadId: string) => {
+      const lines = unconfirmedSends().filter(({ send }) => send.threadId === threadId && send.sending.unsent &&
+        !(stateRef.current.acceptedSends[threadId] ?? []).some((entry) => entry.sendId === send.sendId && entry.kind === "thinking"));
+      if (!lines.length) return;
+      const drafts = lines.map(({ draftId, send }) => {
+        const { sendId, text, requestText, replyToId, pasted, mentionIds, mentionAt, sending } = send;
+        const draft = takeQueuedDraft(sendId) ?? { text, pasted, attachments: sending.attachments ?? [] };
+        confirmUnconfirmedSend(draftId, sendId);
+        rawDispatch({ type: "sendRejected", threadId, sendId });
+        return { ...draft, requestText, replyToId, mentionIds, mentionAt, picks: send.picks };
+      });
+      returnSendsToComposer(lines[0]!.draftId, threadId, drafts);
+      dropEnded(threadId);
+    };
+    const editPath = (botId: string, messageId: string) => `/api/bots/${botId}/messages/${messageId}/edit`;
     const wrapped: React.Dispatch<Action> = (dispatched) => {
+      if (dispatched.type === "error" && dispatched.message !== null) return showError(dispatched.message);
+      if (dispatched.type === "cancelEdit") {
+        cancelPress(editPath(dispatched.botId, dispatched.messageId));
+        return botPatchQueue.dropCorrections(dispatched.botId, dispatched.messageId);
+      }
+      if (dispatched.type === "editMessage" && !linkReady()) {
+        const error = new ConnectionError();
+        showError(error);
+        return dispatched.onSettled?.(error);
+      }
+      if (dispatched.type === "olderMessages" && prependGroupArchive(dispatched)) return;
+      if (dispatched.type === "notificationSwitchPending") {
+        const fresh = latest.current;
+        if (fresh.hydrated && streamCurrent.current) {
+          pendingNotificationSwitch.current = null;
+          switchToNotificationThread(wrapped, dispatched.target, fresh);
+          dispatched.onCurrent?.(fresh);
+        } else pendingNotificationSwitch.current = dispatched;
+        return;
+      }
+      if (dispatched.type === "switchTask" || dispatched.type === "switchGroupTask") pendingNotificationSwitch.current = null;
       if (dispatched.type === "groupPatched") return rawDispatch({ ...dispatched, group: withChanges.group(dispatched.group) });
       if (dispatched.type === "botPatched") return rawDispatch({ ...dispatched, bot: withChanges.bot(dispatched.bot) });
       if (dispatched.type === "taskSwitched") return rawDispatch({ ...dispatched, bot: withChanges.bot(dispatched.bot) });
       // a line this window holds is taken back one way, also after it has left "waiting"
-      if (dispatched.type === "cancelQueued" && waitingSends.current.has(dispatched.queueId)) return wrapped({ type: "cancelWaiting", threadId: dispatched.threadId, sendId: dispatched.queueId });
+      if (dispatched.type === "cancelQueued" && (waitingSends.current.has(dispatched.queueId) || unconfirmedSend(dispatched.queueId)?.sending.unsent)) {
+        return wrapped({ type: "cancelWaiting", threadId: dispatched.threadId, sendId: dispatched.queueId });
+      }
       if (dispatched.type === "cancelWaiting") {
         const { threadId, sendId, heard } = dispatched;
         const held = waitingSends.current.get(sendId);
         const posting = postingBotSends.current.get(sendId);
-        const action = held?.action ?? (heard && posting?.action);
+        const action = held?.action ?? posting?.action;
+        if (!action && !heard) {
+          const line = unconfirmedSends().find(({ send }) => send.sendId === sendId && send.threadId === threadId && send.sending.unsent);
+          if (line) {
+            confirmUnconfirmedSend(line.draftId, sendId);
+            if (line.send.sending.attachments) dropWaitingFiles(line.send.sending.attachments);
+          }
+          return;
+        }
         // Stop puts the text back itself
         if (!action || (heard && posting?.stop)) return;
         const { draftId } = action.keep;
         const botId = action.type === "send" ? action.botId : undefined;
         // a group's line stands in the group once it is on its way
         if (!botId && goingOut.current.get(threadId) === sendId && held?.posted) return;
-        const stored = hasLineLocks ? null : unconfirmedSend(sendId);
+        const stored = hasLineLocks && !held?.preview ? null : unconfirmedSend(sendId);
         // without locks another tab may have sent it
         const posted = held?.posted || (stored !== null && !stored?.sending.unsent);
         if (botId && !heard && posted) {
@@ -2310,11 +2675,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (action.type === "sendGroup" && action.cardId) cardAnswerGate.current.release(threadId, action.cardId);
         rawDispatch({ type: "sendRejected", botId, threadId, sendId });
         action.keep.onEnded?.();
-        return void sendNextWaiting(threadId);
+        return sendWaitingRef.current();
       }
       if (dispatched.type === "sendRoom") {
         const { threadId, sendId, posted, reached, onWaits } = dispatched;
         const behind = [...waitingSends.current.values()].some((held) => held.action.threadId === threadId);
+        if (!behind && !dispatched.keep.attachments?.length && !joinedRoomIdOf(dispatched.keep.draftId)) return;
         if (reached && !behind && !linkDown()) return;
         if (!holdSend({ ...dispatched, ...reserveSend(sendStamps.current, threadId, Date.now(), 0, undefined, true) }, posted)) return letLineGo(sendId);
         onWaits?.();
@@ -2336,8 +2702,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               ? { ...rawAction, generation: ++taskSwitchGeneration.current }
               : rawAction;
       const botBeforeUpdate =
-        action.type === "updateBot"
-          ? stateRef.current.bots.find((candidate) => candidate.id === action.botId)
+        action.type === "updateBot" || action.type === "setModel"
+          ? latest.current.bots.find((candidate) => candidate.id === action.botId)
           : undefined;
       const quizBeforeSend = (() => {
         if (action.type !== "send") return undefined;
@@ -2358,25 +2724,37 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (!claimCardAnswer(stateRef.current, action, cardAnswerGate.current)) return;
+      if ((action.type === "interrupt" && !action.switchThreadId) || action.type === "interruptGroup") {
+        const chat = action.type === "interrupt" ? stateRef.current.bots.find((bot) => bot.id === action.botId)
+          : stateRef.current.groups.find((group) => group.id === action.groupId);
+        if (chat) stopWaiting(chat.threadId);
+      }
+      const stoppingGroup: string[] = [];
       if (action.type === "interruptGroup") {
         const group = stateRef.current.groups.find((candidate) => candidate.id === action.groupId);
         for (const entry of group ? (stateRef.current.acceptedSends[group.threadId] ?? []) : []) {
           if (entry.kind !== "thinking" || !entry.posting) continue;
           cancelledSendsRef.current.add(entry.sendId);
+          stoppingGroup.push(entry.sendId);
           groupPatchQueue.drop(action.groupId, entry.sendId);
         }
       }
       const kept = (action.type === "send" || action.type === "sendGroup") && action.keep ? action : undefined;
       if (!kept?.resend) trackAction(action, stateRef.current);
       if (kept?.keep && kept.sendId && !kept.resend) {
-        const { keep, sendId } = kept;
-        for (const [id, made] of keptChanges()) {
-          if (ownChanges.current.has(id) && changedRow(made.action) === (kept.type === "send" ? kept.botId : kept.groupId)) keepWaitingChange(id, { ...made, lines: [...(made.lines ?? []), sendId] } satisfies WaitingChange);
-        }
+        const { sendId } = kept;
+        const owner = kept.type === "send" ? kept.botId : kept.groupId;
         const threadId = kept.threadId ?? (kept.type === "send"
           ? stateRef.current.bots.find((bot) => bot.id === kept.botId)
           : stateRef.current.groups.find((group) => group.id === kept.groupId))?.threadId;
-        const behind = [...waitingSends.current.values()].some((held) => held.action.threadId === threadId) ||
+        const changes = keptChanges().filter(([, made]) => changedRow(made.action) === owner);
+        const before = [...earlierLines(owner, threadId), ...changes.map(([id]) => id)];
+        if (before.length) kept.keep = { ...kept.keep, behind: before };
+        const { keep } = kept;
+        for (const [id, made] of changes) {
+          if (ownChanges.current.has(id)) keepWaitingChange(id, { ...made, lines: [...(made.lines ?? []), sendId] } satisfies WaitingChange);
+        }
+        const behind = waitsFor(before.filter((id) => !unanswered.current.has(id))) || [...waitingSends.current.values()].some((held) => held.action.threadId === threadId && !joined.current.has(held.action.sendId)) ||
           [...withdrawals.current.values()].some((back) => back.threadId === threadId && back.asked !== liveLinks.current) ||
           // a correction said on a call never passes what it corrects
           (sendId.startsWith(SAME_BOT_SEND_PREFIX) && [...unanswered.current.values()].some((first) => first.threadId === threadId));
@@ -2391,7 +2769,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           return;
         }
       }
-      if (action.type !== "cancelQueued" && action.type !== "deleteBot" && action.type !== "deleteGroup") rawDispatch(action);
+      const place = action.type === "patchGroup" || action.type === "updateBot" || (action.type === "setModel" && !action.continueRefusal) ? keepChange(action) : undefined;
+      if (action.type !== "cancelQueued" && action.type !== "deleteBot" && action.type !== "deleteGroup" && action.type !== "toggleReaction") rawDispatch(action);
       switch (action.type) {
         case "olderMessages": {
           const next = reducer(stateRef.current, action);
@@ -2426,19 +2805,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "cancelQueued": {
-          void api(`/api/bots/${action.botId}/queue/${action.queueId}`, { method: "DELETE" })
-            .then((body) => {
-              if (!shouldDropQueueChip(body)) return;
-              if (body.send) cardAnswerGate.current.cancel(body.send);
-              rawDispatch({
-                type: "sendRejected",
-                botId: action.botId,
-                threadId: action.threadId,
-                sendId: action.queueId,
-              });
-              rawDispatch(action);
-            })
-            .catch(showError);
+          void api(`/api/bots/${action.botId}/queue/${action.queueId}`, { method: "DELETE" }).then((body) => {
+            if (!shouldDropQueueChip(body)) return;
+            if (body.send) cardAnswerGate.current.cancel(body.send);
+            rawDispatch({ type: "sendRejected", botId: action.botId, threadId: action.threadId, sendId: action.queueId });
+            rawDispatch(action);
+          }).catch(showError);
           break;
         }
         case "send": {
@@ -2460,11 +2832,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           if (keep) {
             if (!action.resend) {
               stored = keepSend({ ...action, sendId, threadId: threadId!, keep });
-              unanswered.current.set(sendId, { threadId: threadId!, sendSeq: action.sendSeq });
+              unanswered.current.set(sendId, { threadId: threadId!, sendSeq: action.sendSeq, draftId: keep.draftId });
             }
           }
           cut.signal.addEventListener("abort", () => botPatchQueue.drop(action.botId, sendId));
-          const pending: PostingSend = { cut, action: keep && { ...action, sendId, threadId: threadId!, keep } };
+          const pending: PostingSend = { cut, point: action.point, action: keep && { ...action, sendId, threadId: threadId!, keep } };
           const over = () => {
             if (!pending.takenBack && keep && stored && endedElsewhere(sendId)) {
               pending.takenBack = true;
@@ -2479,8 +2851,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             const stopped = await pending.stop;
             if (stopped?.returned) return true;
             if (!stopped?.removed && !cancelled) return false;
+            if (action.point) return true;
             returnSendsToComposer(botDraftId(action.botId, threadId), threadId, [
-              { ...(takeQueuedDraft(sendId, { text: action.text, pasted }) ?? { text: keep?.text ?? action.text, pasted, attachments: [] }), requestText: action.text, replyToId: action.replyToId },
+              { ...(takeQueuedDraft(sendId, { text: action.text, pasted }) ?? { text: keep?.text ?? action.text, pasted, attachments: [] }), requestText: action.text, replyToId: action.replyToId, mentionIds: action.mentionIds, mentionAt: action.mentionAt, picks: keep?.picks },
             ]);
             return true;
           };
@@ -2490,8 +2863,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             : undefined;
           const post = () => {
             // the lost link cuts only what has left; the rest keeps its place
+            pending.posted = true;
             if (keep) keptPosts.current.add(cut);
-            return api(`/api/bots/${action.botId}/messages`, {
+            const request = api(`/api/bots/${action.botId}/messages`, {
               method: "POST",
               signal: cut.signal,
               body: JSON.stringify({
@@ -2500,6 +2874,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 threadId,
                 sendId,
                 pasted,
+                mentionIds: action.mentionIds,
+                mentionAt: action.mentionAt,
                 deliver: action.after ? "after" : undefined,
                 queueId: action.queueId,
                 dispatchKey,
@@ -2509,9 +2885,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 locale: activeLocale(),
               }),
             });
+            // The turn can finish while the line waits for an earlier change.
+            if (!sendStartsTurnOn && latest.current.bots.find((bot) => bot.id === action.botId)?.busy) {
+              botPatchQueue.release(action.botId, sendId);
+              if (pending.action && stored) joinsTurn(pending.action);
+            }
+            return request;
           };
           const settle = async (body: any) => {
             if (pending.takenBack) return;
+            if (body?.withdrawn) {
+              rawDispatch({ type: "sendRejected", botId: action.botId, threadId: threadId!, sendId });
+              return action.onRejected?.(true);
+            }
             if (action.queueId && !body?.queued && typeof threadId === "string") {
               rawDispatch({ type: "consumePendingQueued", threadId, queueId: action.queueId });
             }
@@ -2521,6 +2907,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               }
               if (body?.message && typeof body.threadId === "string") {
                 rawDispatch({ type: "messageAdded", threadId: body.threadId, message: body.message });
+                if (action.point && body.message.sendId === sendId) return action.onAccepted?.();
               } else if (pending.stop || (keep && body?.cancelled === true)) {
                 const deleted = body?.queued && typeof body.queueId === "string" &&
                   await api(`/api/bots/${action.botId}/queue/${body.queueId}${pending.stop ? "?stop=1" : ""}`, { method: "DELETE" }).catch(() => null);
@@ -2567,7 +2954,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             }
             action.onAccepted?.();
           };
-          const sending = botPatchQueue.inTurn(action.botId, post, sendId, !sendStartsTurnOn)
+          const sending = postLine(botPatchQueue, action.botId, sendId, post, pending.action)
             .then(settle)
             .catch(async (error) => {
               if (over()) return;
@@ -2599,8 +2986,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               if (receipt) return settle(receipt);
               if (over()) return;
               if (keep && unreachable && !pending.stop && wait()) return;
-              // its place in storage is free for the box or the Not sent line
-              if (keep) confirmUnconfirmedSend(keep.draftId, sendId);
               if (typeof threadId === "string") {
                 rawDispatch({ type: "sendRejected", botId: action.botId, threadId, sendId });
               }
@@ -2625,11 +3010,28 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const bot = stateRef.current.bots.find((candidate) => candidate.id === action.botId);
           // a running reply keeps its words until its stop lands them in the older version
           if (bot && (!bot.busy || action.expectedSelection)) clearStream(bot.threadId, "edited");
-          // an answer typed before it may still wait behind a change, and would answer what the edit brings
-          once(JSON.stringify(action), () => botPatchQueue.inTurn(action.botId, () => api(`/api/bots/${action.botId}/messages/${action.messageId}/edit`, {
-            method: "POST",
-            body: JSON.stringify({ text: action.text, pasted: action.pasted, ...(action.expectedSelection ? { expectedSelection: action.expectedSelection } : {}) }),
-          }), `edit ${action.messageId}`, true, true).then((body) => takeReturned(action.botId, body))).then(() => action.onSettled?.()).catch((error) => {
+          const path = editPath(action.botId, action.messageId);
+          const body = JSON.stringify({ text: action.text, pasted: action.pasted, ...(action.expectedSelection ? { expectedSelection: action.expectedSelection } : {}) });
+          once(path, () => {
+            // Two tabs can hear the same earlier receipt in reverse order. Only the open editors share a turn.
+            const id = crypto.randomUUID();
+            let waiting = hasLineLocks;
+            if (waiting) void claimLine(id, undefined, path).then(() => {
+              waiting = false;
+              botPatchQueue.resume();
+            });
+            const behind = earlierLines(action.botId);
+            for (const [id, made] of keptChanges()) if (changedRow(made.action) === action.botId && !ownChanges.current.get(id)) behind.push(id);
+            return botPatchQueue.inTurn(action.botId, (signal) => api(path, {
+              method: "POST", signal, body,
+            }), undefined, { id, messageId: action.messageId, behind, waiting: () => waiting || waitsFor(behind) }).then((body) => {
+              if (!body.cancelled) takeReturned(action.botId, body);
+              return body.cancelled;
+            }).finally(() => letLineGo(id));
+          }, body).then((cancelled) => {
+            if (cancelled) action.onSettled?.(new ConnectionError());
+            else action.onSettled?.();
+          }).catch((error) => {
             showError(error);
             action.onSettled?.(error);
           });
@@ -2647,6 +3049,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           // the newest press counts until an answer has gone out
           const going = turns.get(request);
           if (going) going.click = action;
+          if (action.behavior === "deny") going?.deny?.();
           const respond = (turn: { click: typeof action }): Promise<void> => {
             const { behavior, message, onError } = turn.click;
             return api(`/api/threads/${action.threadId}/respond`, {
@@ -2662,8 +3065,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             });
           };
           const decide = (saved?: Promise<void>) => void once(request, () => {
-            const turn = { click: action };
+            const turn: Decision = { click: action };
             turns.set(request, turn);
+            if (saved) saved = Promise.race([saved, new Promise<void>((deny) => { turn.deny = deny; })]);
             return saved ? saved.then(() => turns.get(request) === turn ? respond(turn) : undefined) : respond(turn);
           });
           if (action.alwaysAllow) {
@@ -2781,6 +3185,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "duplicateBot": {
           const source = stateRef.current.bots.find((b) => b.id === action.botId);
           if (!source) break;
+          const asked = ++selection.current;
           const duplicateProfile = botCopy(source);
           // the create checks the copy's name and Instructions, so a source the server refuses leaves no blank bot behind
           api("/api/bots", { method: "POST", body: JSON.stringify({ name: duplicateProfile.name, title: duplicateProfile.title, description: duplicateProfile.description }) })
@@ -2791,7 +3196,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 // an explicit null avatar clear, so duplication mirrors the source.
                 body: JSON.stringify(duplicateProfile),
               }).then(({ bot: patched }) =>
-                rawDispatch({ type: "botAdded", bot: { ...bot, ...patched, messages: bot.messages } }),
+                rawDispatch({ type: "botAdded", bot: { ...bot, ...patched, messages: bot.messages }, activate: selection.current === asked }),
               ),
             )
             .catch(showError);
@@ -2849,8 +3254,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "markUnread": {
           const bot = stateRef.current.bots.find((b) => b.id === action.botId);
           if (bot) viewedReplies.current.forget(bot.threadId);
-          const readAt = bot ? markUnreadReadAt(previewMessages(bot)) : undefined;
-          api(`/api/bots/${action.botId}`, { method: "PATCH", body: JSON.stringify({ unread: true, readAt }) }).catch(
+          const patch = markUnreadPatch(bot ? previewMessages(bot) : []);
+          api(`/api/bots/${action.botId}`, { method: "PATCH", body: JSON.stringify(patch) }).catch(
             () => {},
           );
           break;
@@ -2879,6 +3284,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const group = stateRef.current.groups.find((g) => g.id === action.id);
           const wake = bot && unseenWakeChat(stateRef.current.routineRuns, bot);
           const openWake = Boolean(bot && wake?.sourceThreadId && action.openWake);
+          const threadId = (openWake && wake?.sourceThreadId) || bot?.threadId || group?.threadId;
+          if (threadId) syncChat({ threadId });
           if (bot && wake?.sourceThreadId && openWake) {
             if (wake.sourceThreadId !== bot.threadId) {
               dispatch({ type: "switchTask", botId: action.id, threadId: wake.sourceThreadId, wakeRunId: wake.id });
@@ -2892,7 +3299,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           break;
         }
-        case "createGroup":
+        case "createGroup": {
+          const asked = ++selection.current;
           api(`/api/groups`, {
             method: "POST",
             body: JSON.stringify({
@@ -2904,7 +3312,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           })
             .then(({ group }) => {
               rawDispatch({ type: "groupPatched", group });
-              rawDispatch({ type: "select", id: group.id });
+              if (selection.current === asked) rawDispatch({ type: "select", id: group.id });
               action.onSuccess?.(group);
             })
             .catch((error) => {
@@ -2912,6 +3320,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               action.onError?.();
             });
           break;
+        }
         case "sendGroup": {
           const threadId =
             action.threadId ?? stateRef.current.groups.find((group) => group.id === action.groupId)?.threadId;
@@ -2936,21 +3345,32 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 keep.onStorageFailure();
                 break;
               }
-              unanswered.current.set(sendId, { threadId: threadId!, sendSeq: action.sendSeq });
+              unanswered.current.set(sendId, { threadId: threadId!, sendSeq: action.sendSeq, draftId: keep.draftId });
             }
           }
           // Rooms hold follow-ups in the composer; this POST never returns queued.
           const post = () => {
             if (keep) keptPosts.current.add(cut);
-            return api(`/api/groups/${action.groupId}/messages`, {
+            const request = api(`/api/groups/${action.groupId}/messages`, {
               method: "POST",
               signal: cut.signal,
-              body: JSON.stringify({ text: action.text, replyToId: action.pickOf ?? action.replyToId, threadId, sendId, pasted: keep?.pasted ?? action.pasted, attached: keep?.attached, mentionIds: action.mentionIds, cardId: action.cardId, questionId: action.questionId, answered: action.pickOf ? action.text.trim() : action.answered, actedAt, waited: action.waited, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId }),
+              body: JSON.stringify({ text: action.text, responder: action.responder, replyToId: action.pickOf ?? action.replyToId, threadId, sendId, pasted: keep?.pasted ?? action.pasted, attached: keep?.attached, mentionIds: action.mentionIds, mentionAt: action.mentionAt, retryOf: action.retryOf, cardId: action.cardId, questionId: action.questionId, answered: action.pickOf ? action.text.trim() : action.answered, actedAt, waited: action.waited, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId }),
             });
+            const joining = action.joiningBotId;
+            const room = joining && latest.current.groups.find((group) => group.id === action.groupId);
+            if (room && room.threadId === threadId && room.busyBotId && (room.busyBotId === joining || room.replying?.some(({ id }) => id === joining))) {
+              groupPatchQueue.release(action.groupId, sendId);
+              if (keep && stored) joinsTurn({ ...action, threadId: threadId!, sendId, keep });
+            }
+            return request;
           };
-          const sending = groupPatchQueue.inTurn(action.groupId, post, sendId)
+          const sending = postLine(groupPatchQueue, action.groupId, sendId, post, keep && { ...action, sendId, threadId: threadId!, keep })
             .then((body) => {
               cancelledSendsRef.current.delete(sendId);
+              if (body?.withdrawn) {
+                releaseCard();
+                return rawDispatch({ type: "sendRejected", threadId: threadId!, sendId });
+              }
               if (receiptRejectsAcceptedSend(body)) {
                 releaseCard();
                 if (typeof threadId === "string") {
@@ -2971,6 +3391,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 // idle: no turn will start, so settle it like a queued send or Thinking never ends
                 rawDispatch({ type: "sendSettled", threadId: settledThread, sendId, queued: body?.idle === true });
               }
+              action.onAccepted?.();
             })
             .catch(async (error) => {
               const stopped = cancelledSendsRef.current.delete(sendId);
@@ -2988,11 +3409,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               if (accepted && typeof threadId === "string") {
                 rawDispatch({ type: "messageAdded", threadId, message: accepted });
                 rawDispatch({ type: "sendSettled", threadId, sendId });
+                action.onAccepted?.();
                 return;
               }
               // the PC answered the lookup: it can be reached and does not have this line
               if (unreachable && !cutOff && (cut.signal.aborted || !recovery?.reached || linkDown()) && wait()) return;
-              if (keep) confirmUnconfirmedSend(keep.draftId, sendId);
               if (typeof threadId === "string") {
                 rawDispatch({ type: "sendRejected", threadId, sendId });
                 if (action.cardId) {
@@ -3018,31 +3439,52 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         case "patchGroup": {
           const previous = stateRef.current.groups.find((group) => group.id === action.groupId) ?? { id: action.groupId };
-          groupPatchQueue.enqueue(action.groupId, { ...action.patch, removeMemberId: action.removeMemberId }, previous, undefined, keepChange(action));
+          groupPatchQueue.enqueue(action.groupId, { ...action.patch, removeMemberId: action.removeMemberId }, previous, undefined, place);
           // sent at once; the update reload waits until the last one is saved
           void holdReload(groupPatchQueue.flush(action.groupId));
           break;
         }
-        case "toggleReaction":
-          api(`/api/threads/${action.threadId}/messages/${action.messageId}/reactions`, {
-            method: "POST",
-            body: JSON.stringify({ emoji: action.emoji, by: "user" }),
-          }).catch(showError);
+        case "toggleReaction": {
+          const { threadId, messageId, emoji } = action;
+          const key = JSON.stringify([threadId, messageId, emoji]);
+          const state = stateRef.current;
+          const chat = state.bots.find(bot => bot.threadId === threadId) ?? state.groups.find(group => group.threadId === threadId);
+          const row = chat?.messages.find(message => message.id === messageId) ?? state.olderPatches[threadId]?.[messageId] ?? action.message;
+          const saved = Boolean(row?.reactions?.some(mark => mark.by === "user" && mark.emoji === emoji));
+          const pending = reactions.current.get(key) ?? { threadId, messageId, emoji, on: saved, saved, frame: undefined, tail: Promise.resolve() };
+          const on = !pending.on;
+          pending.on = on;
+          reactions.current.set(key, pending);
+          rawDispatch({ ...action, on });
+          const tail = pending.tail.then(async () => {
+            const frame = pending.frame;
+            try {
+              await api(`/api/threads/${threadId}/messages/${messageId}/reactions`, {
+                method: "POST", body: JSON.stringify({ emoji, by: "user", on }),
+              });
+              if (pending.frame === frame) pending.saved = on;
+            } catch (error) {
+              showError(error);
+            }
+            if (pending.tail !== tail) return;
+            reactions.current.delete(key);
+            if (pending.frame === frame) rawDispatch({ ...action, on: pending.saved });
+          });
+          pending.tail = tail;
           break;
+        }
         case "setModel": {
-          const saved = stateRef.current.bots.find((bot) => bot.id === action.botId);
-          const picks = modelPicks.current.get(action.botId) ?? { taken: saved && shownModelSelection(saved) };
+          const picks = modelPicks.current.get(action.botId) ?? { taken: botBeforeUpdate && shownModelSelection(botBeforeUpdate) };
           modelPicks.current.set(action.botId, picks);
-          picks.waits = action.selection;
-          const ended = keepChange(action);
+          picks.waits = { selection: action.selection, place };
           const saving = botPatchQueue.inTurn(action.botId, (signal) => {
-            if (picks.waits === action.selection) picks.waits = undefined;
+            if (picks.waits?.selection === action.selection) picks.waits = undefined;
             return api(`/api/bots/${action.botId}`, {
               method: "PATCH",
               signal,
-              body: JSON.stringify({ modelSelection: action.selection, ...(action.holdForSwitch ? { holdForSwitch: true } : {}) }),
+              body: JSON.stringify({ modelSelection: action.selection, continueRefusal: action.continueRefusal, ...(action.holdForSwitch ? { holdForSwitch: true } : {}) }),
             });
-          }).then(body => {
+          }, undefined, place).then(body => {
             if (body.bot) picks.taken = shownModelSelection(body.bot);
             action.onApplied?.(body.bot);
           }).catch(error => {
@@ -3050,7 +3492,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             if (action.onFailure) action.onFailure();
             else showError(error);
           }).finally(() => {
-            ended?.();
+            place?.ended?.();
             if (picks.saving === saving) modelPicks.current.delete(action.botId);
           });
           picks.saving = saving;
@@ -3059,11 +3501,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "interrupt": {
           const stopped = stateRef.current.bots.find((bot) => bot.id === action.botId);
           const sends = stopped ? stateRef.current.acceptedSends[stopped.threadId] ?? [] : [];
-          const cancellations = sends.flatMap(({ sendId, kind }) => {
-            if (kind !== "thinking") return [];
-            // A sendId cancel also catches a POST that reaches the server after Stop.
+          const ids = new Set(sends.filter(({ kind }) => kind === "thinking").map(({ sendId }) => sendId));
+          if (!action.switchThreadId) {
+            stops.current?.postMessage(action.botId);
+            botPatchQueue.dropCorrections(action.botId);
+            // A POST from any tab can still be on its way when Stop reaches the PC.
+            for (const { sendId } of sends) if (postingBotSends.current.get(sendId)?.posted) ids.add(sendId);
+            for (const { send } of unconfirmedSends()) {
+              const { botId, unsent, withdrawn } = send.sending;
+              if (botId === action.botId && send.threadId === stopped?.threadId && !unsent && !withdrawn) ids.add(send.sendId);
+            }
+          }
+          const cancellations = [...ids].map((sendId) => {
             const deletion = api(`/api/bots/${action.botId}/queue/${sendId}?stop=1`, { method: "DELETE" }).catch(() => null);
-            return [{ sendId, deletion }];
+            return { sendId, deletion };
           });
           landTyping([stopped?.threadId]);
           const release = () => rawDispatch({ type: "stopReleased", botId: action.botId, until: action.until! });
@@ -3074,6 +3525,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const interrupting = api(`/api/bots/${action.botId}/interrupt`, { method: "POST", body: JSON.stringify({ threadId, dispatchKey, requireSettled: !!action.switchThreadId }) })
             .then((body) => {
               const returned = takeReturned(action.botId, body);
+              if (body.stopped) for (const { sendId } of cancellations) {
+                botPatchQueue.release(action.botId, sendId);
+                lineStopped(sendId);
+              }
               if (body.stopped === false || (action.switchThreadId && body.stopped !== true)) release();
               action.onStopped?.({ stopped: body.stopped === true, returned });
               return returned;
@@ -3087,11 +3542,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             .finally(() => action.onSettled?.());
           for (const { sendId, deletion } of cancellations) {
             const pending = postingBotSends.current.get(sendId);
-            if (!pending) continue;
-            pending.stop = Promise.all([deletion, interrupting]).then(([deleted, returned]) => ({
-              removed: Boolean(deleted?.send),
-              returned: returned.some((send) => send.sendId === sendId),
-            }));
+            if (!pending) {
+              void deletion.then((body) => {
+                if (body?.send) takeReturned(action.botId, { returned: [body.send] });
+              });
+              continue;
+            }
+            pending.stop = Promise.all([deletion, interrupting]).then(([deleted, returned]) => {
+              const removed = Boolean(deleted?.send);
+              const back = returned.some((send) => send.sendId === sendId);
+              if (removed || back || deleted?.cancelled) {
+                botPatchQueue.release(action.botId, sendId);
+                lineStopped(sendId);
+              }
+              return { removed, returned: back };
+            });
             botPatchQueue.drop(action.botId, sendId);
           }
           break;
@@ -3134,7 +3599,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           api(path, { method: "POST" })
             .then((r: any) => {
               if (!r?.bot) return;
-              if (reconcile === reconcileTaskCards.current && stateRef.current.taskSwitches[action.botId] === action.generation) {
+              if (reconcile === reconcileTaskCards.current && latest.current.taskSwitches[action.botId]?.generation === action.generation) {
                 reconcile?.(r.bot);
               }
               dispatch({ type: "taskSwitched", bot: r.bot, generation: action.generation });
@@ -3142,15 +3607,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             .catch(showError);
           break;
         }
-        case "notificationSwitchPending":
-          pendingNotificationSwitch.current = action.target;
-          break;
         case "switchGroupTask": {
           cancelSearchForTaskSwitch(action.groupId, action.threadId);
           const asked = groupTaskTicket();
+          const opening = openingGroup.current = { id: action.groupId, threadId: action.threadId };
           api(`/api/groups/${action.groupId}/tasks/${action.threadId}`, { method: "POST" })
-            .then((r: any) => r?.group && showGroupTask(r.group, dispatch, asked))
-            .catch(showError);
+            .then((r: any) => r?.group && openingGroup.current === opening && showGroupTask(r.group, dispatch, asked))
+            .catch(showError)
+            .finally(() => { if (openingGroup.current === opening) openingGroup.current = null; });
           break;
         }
         case "interruptGroup": {
@@ -3161,12 +3625,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           // a line sent since is in the chat before the group's own state names it
           const line = dispatchKey === null ? undefined : group.messages.findLast((row) => row.role === "user" && row.kind === "text" && !row.from?.botId);
           const sendId = stateRef.current.acceptedSends[group.threadId]?.findLast(entry => !entry.waiting)?.sendId ?? line?.sendId;
-          api(`/api/groups/${action.groupId}/interrupt`, { method: "POST", body: JSON.stringify({ threadId: group.threadId, dispatchKey, sendId }) }).catch(showError);
+          api(`/api/groups/${action.groupId}/interrupt`, { method: "POST", body: JSON.stringify({ threadId: group.threadId, dispatchKey, sendId }) }).then((body) => {
+            if (body.ok && body.stopped !== false) for (const id of stoppingGroup) {
+              groupPatchQueue.release(action.groupId, id);
+              lineStopped(id);
+            }
+          }).catch(showError);
           break;
         }
         case "updateBot": {
           if (botBeforeUpdate) {
-            botPatchQueue.enqueue(action.botId, action.patch, botBeforeUpdate, action.onError, keepChange(action));
+            botPatchQueue.enqueue(action.botId, action.patch, botBeforeUpdate, action.onError, place);
           }
           break;
         }
@@ -3180,17 +3649,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return wrapped;
   }, [botPatchQueue, groupPatchQueue, errorBanner]);
 
-  useEffect(() => {
-    const target = pendingNotificationSwitch.current;
-    if (!state.hydrated || !target) return;
+  const openPendingNotification = useCallback(() => {
+    const pending = pendingNotificationSwitch.current;
+    const fresh = latest.current;
+    if (!fresh.hydrated || !pending) return;
     pendingNotificationSwitch.current = null;
-    // the ref, not state: reading state would put it in deps and rerun this on every change
-    const fresh = stateRef.current;
+    const { target, onCurrent } = pending;
     const owner = notificationOwner(fresh, target);
     if (!owner) return;
     if (owner.id !== fresh.selectedId) dispatch({ type: "select", id: owner.id });
     switchToNotificationThread(dispatch, target, fresh);
-  }, [dispatch, state.hydrated]);
+    onCurrent?.(fresh);
+  }, [dispatch]);
+  useEffect(openPendingNotification, [openPendingNotification, state.hydrated]);
 
   // a held room line goes out when its room settles, even with that room closed
   useEffect(() => {
@@ -3201,20 +3672,22 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const draftId = `group:${group.id}:${group.threadId}`;
       const hold = takeClosedRoomHold(draftId);
       if (!hold) continue;
-      const { text, requestText, sendId, threadId, revision, replyToId, mentionIds, questionId, at } = hold;
+      const { text, requestText, sendId, threadId, revision, replyToId, mentionIds, mentionAt, questionId, at } = hold;
       dispatch({
         type: "sendGroup",
         groupId: group.id,
         text: requestText,
+        responder: hold.responder,
         sendId,
         replyToId,
         threadId,
         mentionIds,
+        mentionAt,
         questionId,
         actedAt: at,
         waited: true,
         keep: { draftId, text, pasted: hold.pasted, ...filesOf(hold), onStorageFailure: () => returnSendsToComposer(draftId, threadId, [hold]) },
-        onError: () => void recoverFailedComposerSend({ draftId, revision, sendId, text, requestText: hold.requestText, replyToId, threadId, mentionIds, questionId, attachments: hold.attachments, pasted: hold.pasted }),
+        onError: () => void recoverFailedComposerSend({ draftId, revision, sendId, text, requestText: hold.requestText, replyToId, threadId, mentionIds, mentionAt, picks: hold.picks, questionId, attachments: hold.attachments, pasted: hold.pasted }),
       });
     }
   }, [dispatch, state.hydrated, state.groups, state.acceptedSends]);
@@ -3351,6 +3824,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         } : undefined;
         rawDispatch({
           type: "hydrate",
+          keepThread: pendingNotificationSwitch.current?.target.threadId,
           bots: bots.map(withChanges.bot),
           groups: (groups ?? []).map(withChanges.group),
           botsUnreadable: snapshot.botsUnreadable,
@@ -3508,6 +3982,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "picture":
           pictureLanded(frame.name);
           break;
+        case "start-card.closed":
+          window.dispatchEvent(new CustomEvent("orbit:start-card-closed", { detail: frame.threadId }));
+          break;
         case "board":
           window.dispatchEvent(new Event(BOARD_CHANGED_EVENT));
           break;
@@ -3519,6 +3996,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         case "devices":
           window.dispatchEvent(new CustomEvent("orbit-devices-change", { detail: { reset: frame.reset } }));
+          break;
+        case "room.files":
+          roomFileRemoved(frame.roomId);
           break;
         case "room.step":
           noteRoomStep(frame);
@@ -3535,6 +4015,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           break;
         case "message": {
+          const before = latest.current;
           viewedReplies.current.note(stateRef.current, frame.threadId, frame.message, document.visibilityState === "visible" && document.hasFocus());
           if (frame.message) {
             const imported = frame.imported && frame.message.remoteWorker === undefined && (frame.message.kind === "launch" || frame.message.workerSessionId);
@@ -3542,7 +4023,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             updateOrigin({ threadId: frame.threadId, event: { type: "row", row: frame.message, now } });
           }
           // the sidebar's one-shot arrival glow; per-chat, store state untouched
-          const arrivalId = arrivalChatForFrame(frame, stateRef.current);
+          const added = latest.current !== before;
+          const arrivalId = added && arrivalChatForFrame(frame, stateRef.current);
           if (arrivalId) noteArrival(arrivalId);
           const line = frame.message?.role === "user" && (frame.message.queueId ??
             stateRef.current.pendingQueued[frame.threadId]?.find((entry) => entry.sendId && entry.sendId === frame.message.sendId)?.queueId);
@@ -3552,7 +4034,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const streamThread = frame.message?.roomReplyId ? `room-reply-${frame.message.roomReplyId}` : frame.threadId;
           if (reset === "reasoning") clearReasoning(streamThread);
           if (reset === "stream") clearStream(streamThread);
-          if (frame.message?.role === "bot" && frame.message?.kind === "text" && !isVoiceLine(frame.message)) {
+          if (added && frame.message?.role === "bot" && frame.message?.kind === "text" && !isVoiceLine(frame.message)) {
             buzzOnReply(frame, stateRef.current, document.visibilityState === "visible");
             // Auto-speak lives HERE rather than in the chat view so a bot
             // you switched away from still reads its answer out — which is
@@ -3571,6 +4053,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "message.patch": {
+          for (const pending of reactions.current.values()) {
+            if (pending.threadId !== frame.threadId || pending.messageId !== frame.message.id) continue;
+            pending.frame = frame.message;
+            pending.saved = Boolean(pending.frame!.reactions?.some(mark => mark.by === "user" && mark.emoji === pending.emoji));
+            pending.on = pending.saved;
+          }
           // read before the patch lands: the glow needs the card's old status
           const arrivalId = arrivalChatForRoutinePatch(frame, stateRef.current);
           rawDispatch({ type: "messagePatched", threadId: frame.threadId, message: frame.message, moved: frame.moved });
@@ -3606,6 +4094,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           rawDispatch({
             type: "botPatched",
             bot: withChanges.bot(bot),
+            history: frame.history,
           });
           break;
         }
@@ -3632,24 +4121,35 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           // buffered frames, and a replay from before frames carried a time
           // has no age to check, so it stays quiet. This gates the toast
           // only; everything else the frame drives is untouched.
-          const stale = frame.at === undefined
+          const stale = () => frame.at === undefined
             ? frame.replayed === true
-            : Date.now() - frame.at > NOTIFY_TOAST_MS;
+            : sendClock() - frame.at > NOTIFY_TOAST_MS;
           // the wrapped dispatch, not rawDispatch: `select` clears the badge
           // in local state either way, but only the wrapper PATCHes
           // unread:false back. Opening a bot from its own notification and
           // watching the badge return on the next hydration is exactly the
           // bug that makes notifications feel broken.
-          if (!stale) {
-            const show = () => showNotification(
-              frame.notification,
-              (target) => openNotificationTarget(dispatch, target, stateRef.current),
-              visibleNotificationThread(stateRef.current),
-              notificationGroup(stateRef.current, frame.notification)?.id,
-            );
-            const { kind, threadId, cardId } = frame.notification;
-            if (kind === "question" && cardId) groupQuestionAlert({ threadId, cardId, show });
-            else show();
+          if (!stale()) {
+            const { threadId, botId, cardId, replyAt } = frame.notification;
+            const owner = notificationOwner(latest.current, frame.notification)?.id;
+            const stillCurrent = () => {
+              const state = latest.current;
+              const bot = state.bots.find(b => b.id === botId);
+              const chat = notificationGroup(state, frame.notification) ?? bot;
+              if (stale() || bot?.notifications === false || (owner && chat?.id !== owner)) return false;
+              if (alertWasRead(chat, threadId, frame.at, replyAt, sendClock)) return false;
+              return !cardId || questionWaiting(state, threadId, cardId);
+            };
+            queueAlert(() => {
+              if (!stillCurrent()) return;
+              showNotification(
+                frame.notification,
+                (target) => openNotificationTarget(dispatch, target, latest.current, false, stateSource.uncoveredThread.current),
+                visibleNotificationThread(latest.current),
+                notificationGroup(latest.current, frame.notification)?.id,
+                stillCurrent,
+              );
+            });
           }
           break;
         }
@@ -3690,8 +4190,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   : undefined;
               }
               buf.set(event.threadId, next);
-              if (needsPointFlush(event.threadId)) flushDeltas();
-              else scheduleDeltaFlush();
+              scheduleDeltaFlush();
             }
           } else if (event.type === "turn.completed") {
             if (!isCurrentTurnCompletion(liveTurns.current, event.threadId, event.turnId)) break;
@@ -3800,10 +4299,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     };
     trackStream(undefined);
     let oldSaves: AbortController[] = [];
+    const yieldLines = () => {
+      pauseLines(true);
+      botPatchQueue.dropCorrections();
+    };
+    document.addEventListener("freeze", yieldLines);
     const stopLive = openLiveEvents({
+      onCurrent: (current) => {
+        streamCurrent.current = current;
+        if (current) openPendingNotification();
+      },
       wakeQuietMs: window.ogb ? 0 : LIVE_EVENTS_WAKE_QUIET_MS,
       onServerTime: noteServerTime,
       onOpen: (lost) => {
+        pauseLines(false);
         sessionLive();
         trackStream(true);
         rawDispatch({ type: "connected", value: true });
@@ -3813,12 +4322,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           for (const save of oldSaves) save.abort(new ConnectionError());
         }
         setOpened((count) => count + 1);
+        uploadsOnline(lost);
         pictureLanded();
         askJoinedAgain(lost);
         usageBoardReconnected();
         if (!prefetchStarted && !hydrated && !hydrationPromise) snapshots.prefetch();
         prefetchStarted = true;
       },
+      onLost: yieldLines,
       onSilent: () => {
         askReadsAgain();
         releaseEdits();
@@ -3828,6 +4339,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       onError: () => {
         trackStream(false);
         rawDispatch({ type: "connected", value: false });
+        uploadsOffline();
         cutKeptPosts();
         const tailnet = location.hostname.endsWith(".ts.net");
         if (relaySignInSite() || tailnet) void sessionState().then((state) => {
@@ -3878,6 +4390,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     });
     reconnectLiveRef.current = stopLive.reconnect;
     loseLiveRef.current = stopLive.lost;
+    const stopUploads = watchUploadLink(stopLive.lost);
     // rAF never fires while hidden, so text streamed meanwhile would miss the
     // restored window's first frame, and a reply waiting on its tail would never settle.
     const flushOnVisibility = () => {
@@ -3905,6 +4418,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       reconnectLiveRef.current = null;
       loseLiveRef.current = null;
+      document.removeEventListener("freeze", yieldLines);
+      stopUploads();
       stopLive();
     };
   }, []);
@@ -4079,7 +4594,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [state.hydrated, state.selectedId]);
 
   // A phone keeps these for its next open; the desktop app loads them from its own PC.
-  const faces = [...state.bots.map(botFace), (state.config ? state.config.profile : state.cachedProfile)?.avatarUrl].join("\n");
+  const faces = [...state.bots.map(bot => botFace(bot) ?? botNotifyIconPath(bot)), (state.config ? state.config.profile : state.cachedProfile)?.avatarUrl].join("\n");
   useEffect(() => {
     if (!window.ogb && state.hydrated) keepFaces(faces.split("\n"));
   }, [state.hydrated, faces]);

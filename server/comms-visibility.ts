@@ -3,6 +3,7 @@
 // (delegate_bot) and any future peer flow reuse the same UX without a copy.
 
 import { type BotRecord, type GroupRecord, type Message, type Store } from "./store.ts";
+import { newId } from "./contracts.ts";
 import { findDelegationReceipt } from "./delegation-ledger.ts";
 import { linkRoomEntry } from "./rooms/mirror.ts";
 
@@ -86,19 +87,28 @@ export function mirrorExchange(
   message: string,
   channel: GroupRecord | undefined,
   sourceThreadId = from.threadId,
-  sourceChip = true,
+  sourceChip: boolean | { steered: string } = true,
 ): string | undefined {
   const note = (threadId: string, m: Omit<Message, "id" | "at">) => {
     return bus.store.appendMessage(threadId, m);
   };
-  if (channel) {
+  const post = () => {
+    if (!channel) return;
     linkRoomEntry(bus.store, channel, note(channel.threadId, {
       role: "bot",
       kind: "text",
       text: message,
       from: { botId: from.id, name: from.name, color: from.color },
     }));
-  }
+  };
+  if (typeof sourceChip === "object") {
+    // Only the chip carries a link. On the body it would label the person's next words as a peer reply.
+    bus.store.appendTogether(target.threadId, [
+      { id: newId(), ...messageFrom(from, channel) },
+      { id: newId(), role: "user", kind: "text", text: sourceChip.steered, steered: true,
+        from: { botId: from.id, name: from.name, color: from.color, chiefOfStaff: from.chiefOfStaff } },
+    ], post);
+  } else post();
   const sourceActivity: Omit<Message, "id" | "at"> = {
     role: "bot",
     kind: "activity",
@@ -114,8 +124,8 @@ export function mirrorExchange(
   if (sourceThreadId !== from.threadId) {
     sourceActivity.from = { botId: from.id, name: from.name, color: from.color };
   }
-  const sourceChipId = sourceChip ? note(sourceThreadId, sourceActivity).id : undefined;
-  noteMessageFrom(bus, from, target, channel);
+  const sourceChipId = sourceChip === true ? note(sourceThreadId, sourceActivity).id : undefined;
+  if (typeof sourceChip !== "object") note(target.threadId, messageFrom(from, channel));
   if (channel) {
     bus.store.patchGroup(channel.id, { unread: true });
   }
@@ -123,15 +133,15 @@ export function mirrorExchange(
 }
 
 /** The chip in `target`'s own chat that names who the next peer message is from. */
-function noteMessageFrom(bus: CommsBus, from: BotRecord, target: BotRecord, channel: GroupRecord | undefined): void {
-  bus.store.appendMessage(target.threadId, {
+function messageFrom(from: BotRecord, channel: GroupRecord | undefined): Omit<Message, "id" | "at"> {
+  return {
     role: "bot",
     kind: "activity",
     tool: { name: `Message from @${from.name}` },
     comm: channel
       ? { groupId: channel.id, withBotId: from.id, withName: from.name, withColor: from.color, peer: "from" }
       : undefined,
-  });
+  };
 }
 
 /** Close a handoff's loop in the sender's thread: patch its chip in place, or

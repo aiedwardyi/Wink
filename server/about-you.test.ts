@@ -5,7 +5,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { aboutYouFacts, aboutYouPastTheCut, aboutYouPrompt, aboutYouRoutes, aboutYouSources, addToAboutYou, addToBotMemory, factsOf, removeAboutYouSource } from "./about-you.ts";
+import { closeStartCard, startCard, importDeclined, aboutYouFacts, aboutYouPastTheCut, aboutYouPrompt, aboutYouRoutes, aboutYouSources, addToAboutYou, addToBotMemory, factsOf, removeAboutYouSource } from "./about-you.ts";
 import { DATA_DIR } from "./config.ts";
 import { buildBrief } from "./live-call.ts";
 import { createMemoryLookup } from "./memory-lookup.ts";
@@ -13,6 +13,7 @@ import { appendNotes } from "./memory-pass.ts";
 import { memoryFileRaw, workspaceDir } from "./workspace.ts";
 import { Store } from "./store.ts";
 import { removeTestData } from "./testing/test-home.ts";
+import { mayUseTool } from "./tool-access.ts";
 
 const file = join(DATA_DIR, "about-you", "MEMORY.md");
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -262,7 +263,7 @@ describe("every bot reads About You", () => {
   const asked = () => js(declared("asked")?.getText(index) ?? "");
   const roomSystem = (turn: Record<string, unknown>) =>
     evaluate(`${asked()}\n${js(declared("roomSystem")!.getText(index))}\nreturn roomSystem;`, {
-      system: "", projectFolderPrompt: () => "", cwd: ".", detailedRepliesEnabled: () => false, cfg: {},
+      role: "owner", mayUseTool, system: "", projectFolderPrompt: () => "", cwd: ".", detailedRepliesEnabled: () => false, cfg: {},
       DETAILED_REPLY_INSTRUCTIONS: "", ALWAYS_REPLY_INSTRUCTIONS: "", DEFAULT_RULES: "", aboutYouPrompt, memorySystemPrompt: () => "",
       memoryNotesEnabled: () => false, bot: { id: "bot", playbooks: [] }, group: {}, lane: false, renderSkillInstructions: () => "", selectedSkills: [],
       installedPlaybookInstructions: () => "", text: "", harnessPlaybookPrompt: () => "", integrations: {}, accessRules: () => "",
@@ -271,7 +272,7 @@ describe("every bot reads About You", () => {
 
   it("goes into 1:1 sessions, never a joined room's session, whoever asked there", () => {
     const block = inside(fn("startClaimedTurn"), (node): node is ts.CallExpression => ts.isCallExpression(node) && node.expression.getText(index) === "tracePart" && node.arguments[1]?.getText(index).includes("aboutYouPrompt") === true)!;
-    const aboutYou = (threadId: string) => evaluate(`return ${js(`(${block.arguments[1]!.getText(index)})`)}`, { threadId, aboutYouPrompt, bot: { id: "bot" }, roomTaskThreads: () => new Set(["joined-room-task"]) });
+    const aboutYou = (threadId: string) => evaluate(`return ${js(`(${block.arguments[1]!.getText(index)})`)}`, { threadId, role: "owner", mayUseTool, aboutYouPrompt, bot: { id: "bot" }, roomTaskThreads: () => new Set(["joined-room-task"]) });
     addToAboutYou(paste, "2026-11-16");
     expect(aboutYou("own-chat")).toContain("- The user is Dana Park; call her Dana. (noted 2026-11-16)");
     expect(aboutYou("joined-room-task")).toBe("");
@@ -326,6 +327,32 @@ describe("Import Memory scope", () => {
     expect(addToAboutYou("- Grows tomatoes.\nSource: ChatGPT", "2026-11-22")).toMatchObject({ added: 1 });
     expect(aboutYouSources()).toEqual([{ source: "ChatGPT", facts: ["Grows tomatoes."], date: "2026-11-22" }]);
     expect(memoryFileRaw(bot.id)).not.toContain("tomatoes");
+  });
+
+  it("keeps a dismissal local when the sync folder is unavailable and publishes it when back", () => {
+    const offline = join(DATA_DIR, "file");
+    writeFileSync(offline, "not a folder");
+    const first = join(DATA_DIR, "offline-pc");
+    closeStartCard("first", offline, first);
+    expect(startCard("first", offline, first)).toBe("here");
+    const folder = join(DATA_DIR, "back-online");
+    expect(startCard("later", folder, first)).toBe("closed");
+    expect(startCard("another", folder, join(DATA_DIR, "online-pc"))).toBe("closed");
+  });
+
+  it("shares the start dismissal without declining Import Memory or sharing a chat", () => {
+    const folder = join(DATA_DIR, "sync");
+    const first = join(DATA_DIR, "pc1");
+    const second = join(DATA_DIR, "pc2");
+    expect(startCard("first", folder, first)).toBe("show");
+    closeStartCard("first", folder, first);
+    expect(startCard("first", folder, first)).toBe("here");
+    expect(startCard("other", folder, first)).toBe("closed");
+    expect(startCard("other", folder, second)).toBe("closed");
+    expect(startCard("other", null, second)).toBe("closed");
+    expect(readFileSync(join(folder, "memory", "start-card-closed"), "utf8")).toBe("");
+    expect(importDeclined()).toBe(false);
+    expect(aboutYouPrompt()).toBe("");
   });
 
   it("tells a new chat whether this bot already holds its own import", () => {

@@ -177,6 +177,31 @@ describe("createUsageBoardClient", () => {
     unobserve();
   });
 
+  it("does not offer another login's cached verification link before the first live read", () => {
+    const kept = fresh();
+    const row = account(kept, "claude");
+    row.signIn = "verify";
+    row.verifyUrl = "https://accounts.google.com/old";
+    const client = createUsageBoardClient(async () => fresh(), async () => {}, { read: () => kept, write: () => {} });
+    client.instances([{ instanceId: "claude", snapshot: { account: "next@example.test", authenticated: true } }]);
+    const shown = account(client.snapshot().board!, "claude");
+    expect(shown.verifyUrl).toBeUndefined();
+    expect(shown.signIn).not.toBe("verify");
+    expect(shown.windows).toEqual([]);
+  });
+
+  it("clears a signed-in row on sign-out even if its address was never known", async () => {
+    const client = make();
+    client.instances([{ instanceId: "claude", snapshot: { authenticated: true } }]);
+    stops.push(client.subscribe(() => {}));
+    reads[0]!.resolve(fresh());
+    await flush();
+    client.instances([{ instanceId: "claude", snapshot: { authenticated: false } }]);
+    const row = account(client.snapshot().board!, "claude");
+    expect(row.signIn).toBe("signed-out");
+    expect(row.windows).toEqual([]);
+  });
+
   it("shows the last board before the first read, then takes the read whole whatever its revision", async () => {
     const kept = fresh({ revision: 90, cursor: "old-90" });
     const written: UsageBoard[] = [];
@@ -393,6 +418,31 @@ describe("createUsageBoardClient", () => {
       reads[1]!.resolve(fresh({ revision: 43, cursor: "c-43", full: false }));
       await vi.advanceTimersByTimeAsync(0);
       expect(client.snapshot()).toMatchObject({ status: "ready", board: { revision: 44, cursor: "c-44" } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says the numbers are old when a read stalls after a reconnect, and asks again by itself for the whole board", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = make();
+      client.subscribe(() => {});
+      reads[0]!.resolve(fresh());
+      await vi.advanceTimersByTimeAsync(0);
+      client.requestMain("claude", "acct-b");
+      saves[0]!.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      client.reconnect();
+      reads[1]!.resolve(fresh());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reads[2]!.cursor).toBeNull();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(client.snapshot()).toMatchObject({ status: "error", board: { revision: 42 }, pending: { claude: { target: "acct-b" } } });
+      expect(reads[3]?.cursor, "a saved Main waits for a read nobody asked for").toBeNull();
+      reads[3]!.resolve(fresh({ revision: 3, cursor: "new-3" }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(client.snapshot()).toMatchObject({ status: "ready", board: { revision: 3 }, pending: {} });
     } finally {
       vi.useRealTimers();
     }

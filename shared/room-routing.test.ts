@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
 
-import { botLineResponders, freshReplyTags, ROOM_TEXT_MAX, roomResponder, roomResponders, roomTextParts, roomWords, unwrapPastes } from "./room-routing.ts";
+import { botLineResponders, freshReplyTags, ROOM_TEXT_MAX, roomResponder, roomResponders, roomTextParts, roomWords, tagWords, unwrapPastes } from "./room-routing.ts";
 
 const wink = { id: "b-wink", name: "Wink" };
 const helper = { id: "b-helper", name: "위키" };
 const bots = [wink, helper];
+
+it("keeps the original tag positions and tasks when lowercase takes more space", () => {
+  const text = "İK İşi @Wink 1 kat @위키 2 kat";
+  expect(tagWords(text, wink.id, bots, [])).toEqual([{ at: text.indexOf("@Wink"), words: "1 kat" }]);
+  expect(tagWords(text, helper.id, bots, [])).toEqual([{ at: text.indexOf("@위키"), words: "2 kat" }]);
+});
 
 describe("freshReplyTags", () => {
   it.each(["Thanks, all done!", "thank you", "Done", "OK", "got it", "감사합니다", "완료", "확인했습니다."])("ends a handoff on %s", (text) => {
@@ -144,6 +150,28 @@ describe("a tag a bot wrote in bold or copied with an invisible character", () =
 });
 
 describe("roomResponders", () => {
+  it("distinguishes the same person chosen at either of two tags", () => {
+    const sam = { id: "p", name: "Sam" };
+    const lee = { id: "lee", name: "Sam Lee" };
+    const text = "@Sam Lee has the figures, @Sam has the notes";
+    const picked = (at: number) => roomResponders(text, [lee], { kind: "mentions" }, null, [sam.id], [sam], [at]);
+    expect(picked(0)).toEqual([]);
+    expect(picked(1)).toEqual([lee]);
+  });
+
+  it("keeps a legacy pick on a tag when an email also contains the name", () => {
+    const sam = { id: "p", name: "Sam" };
+    const lee = { id: "lee", name: "Sam Lee" };
+    for (const text of ["user@Sam.com @Sam Lee has it", "[@Sam] @Sam Lee check", "@Sam Lee and user@Sam.com"]) {
+      expect(roomResponders(text, [lee], { kind: "mentions" }, null, [sam.id], [sam])).toEqual([]);
+    }
+  });
+
+  it("leaves unpicked brackets and email addresses alone", () => {
+    expect(roomResponders("[@Wink] user@위키", bots, { kind: "mentions" })).toEqual([]);
+    expect(roomResponders("user@Wink [@Wink]", bots, { kind: "mentions" }, null, [wink.id], [], [1])).toEqual([wink]);
+  });
+
   it("wakes no bot for a picked person named everyone, and every bot for a typed @everyone", () => {
     const person = { id: "p-everyone", name: "everyone" };
     expect(roomResponders("@everyone lunch?", bots, { kind: "mentions" }, null, [person.id], [person])).toEqual([]);

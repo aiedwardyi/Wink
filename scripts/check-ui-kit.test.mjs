@@ -7,7 +7,31 @@ const css = "src/components/Fixture.css";
 const back = 'import { ChevronLeft } from "lucide-react"; export const A = ({ back }) => <button onClick={back}><ChevronLeft />Settings</button>;';
 
 describe("ui kit gate", () => {
+  it("names the press identity a moving list needs", () => {
+    const row = 'items.map(item => <button key={item.id} onClick={() => pick(item.id)}>{item.name}</button>)';
+    expect(checkUiKit([tsx], () => row, {}).join(" ")).toContain("data-list-press");
+    expect(uiKitHits(tsx, row.replace("key=", "data-list-press={item.id} key="))).toEqual([]);
+  });
+
   it.each([
+    ["focus", ".row:focus { outline: 2px solid blue; }", css],
+    ["focus", ".row:focus { OUTLINE: 2px solid red; }", css],
+    ["focus", ".row:focus-within { outline: 0.125rem solid red; }", css],
+    ["focus", ".row:focus-within { @apply ring-2; }", css],
+    ["focus", ".row:focus-visible { & > span { outline: 2px solid red; } }", css],
+    ["focus", ".row:focus-visible { &::before { color: red; } box-shadow: 0 0 0 2px red; }", css],
+    ["focus", ".card { outline: 2px solid transparent; } .card:focus-within { outline-color: red; }", css],
+    ["focus", "#row:focus-visible { outline: 2px solid red !important; }", css],
+    ["focus", ".card { outline: var(--edge, none); } .card:has(:focus-visible) { --edge: 2px solid red; }", css],
+    ["focus", ".card:focus-within { --edge: 2px solid red; } .card { --line: var(--edge); outline: var(--line); }", css],
+    ["focus", ".card:has(:focus-visible) { outline: 2px solid red; }", css],
+    ["focus", ".tile:focus-within { box-shadow: 0 0 0 2px blue; }", css],
+    ["focus", ".tile:focus-visible::after { box-shadow: 0 0 0 2px blue; }", css],
+    ["focus", 'const ring = "focus:ring-2 focus:ring-accent";', tsx],
+    ["focus", 'const ring = "md:focus-within:outline-2";', tsx],
+    ["focus", 'const ring = "focus:inset-ring-2";', tsx],
+    ["focus", 'const ring = "focus:[box-shadow:0_0_0_2px_red]";', tsx],
+    ["focus", 'const ring = "[&:focus-visible]:ring-2";', tsx],
     ["motion", ".card { transition: opacity 150ms ease-out; }", css],
     ["motion", ".card { animation: pop 0.2s cubic-bezier(0.2, 0, 0, 1) both; }", css],
     ["motion", 'export const A = () => <div className="transition-opacity duration-200 ease-out" />;', tsx],
@@ -44,6 +68,9 @@ describe("ui kit gate", () => {
     ["keys", 'export const A = ({ key }) => <kbd>{`Alt+${key}`}</kbd>;', tsx],
     ["dispatch", "export const A = () => { const { dispatch } = useStore(); return <button onClick={() => dispatch({ type: \"x\" })} />; };", tsx],
     ["dispatch", "export const A = () => <button onClick={() => useStore().dispatch({ type: \"x\" })} />;", tsx],
+    ["clipboard", "export const A = ({ path }) => { const copy = () => { void navigator.clipboard?.writeText(path).catch(() => {}); }; return <button onClick={copy} />; };", tsx],
+    ["clipboard", "export const A = ({ text }) => <button onClick={() => navigator.clipboard.writeText(text)} />;", tsx],
+    ["clipboard", "export const copyPicture = (item) => window.navigator.clipboard\n  .write([item]);", "src/lib/fixture.ts"],
     ["engines", 'export const load = () => fetch("/api/instances");', tsx],
     ["engines", 'export const load = () => api("/api/instances?refresh=1");', tsx],
     ["engines", "export const load = (query) => api(`/api/instances${query}`);", "src/lib/fixture.ts"],
@@ -66,6 +93,11 @@ describe("ui kit gate", () => {
   });
 
   it.each([
+    ['const look = "focus:outline-none focus:border-hairline focus-visible:bg-control";', tsx],
+    ['const look = "focus-visible:ring-2 has-focus-visible:outline-2";', tsx],
+    [".row:focus-visible { outline: 2px solid blue; } .card { box-shadow: 0 0 2px; }", css],
+    [".row:focus-visible { outline-offset: -2px; }", css],
+    [".field:focus-within { border-color: blue; }", css],
     [".card { transition: opacity var(--motion-fast) var(--ease-standard); }", css],
     [".card { animation: pop-in var(--motion-moderate) var(--ease-standard, cubic-bezier(.2, 0, .38, .9)) both; }", css],
     [".spinner { animation: spin 1s linear infinite; }", css],
@@ -114,8 +146,49 @@ describe("ui kit gate", () => {
     ['import { scrollToFollowBottom } from "@/lib/bottom-follow"; export const A = () => <div data-orbit-transcript onLoad={(e) => scrollToFollowBottom(e.currentTarget)} />;', tsx],
     ['export const A = ({ list }) => { const jumpToLatest = () => list.current.scrollTo({ top: list.current.scrollHeight, behavior: "smooth" }); return <div ref={list} data-orbit-transcript onClick={jumpToLatest} />; };', tsx],
     ['export const land = (row) => row.closest("[data-orbit-transcript]").scrollTo({ top: row.offsetTop });', "src/lib/fixture.ts"],
+    ['import { useCopyText } from "@/lib/clipboard"; export const A = ({ text }) => { const copyText = useCopyText(); return <button onClick={() => void copyText(text)} />; };', tsx],
+    ["export const paste = () => navigator.clipboard.readText();", "src/lib/fixture.ts"],
   ])("accepts the shared part: %s", (source, file) => {
     expect(uiKitHits(file, source)).toEqual([]);
+  });
+
+  it.each([
+    "async () => { await write(); setName(null); }",
+    "() => write().then(() => setName(old))",
+    "async () => { await write(); onClose(); }",
+    "() => onSpeechTranscript(line => editText(line.text))",
+    "async () => { await write(); change(''); }",
+  ])("requires the saved field helper for %s", (save) => {
+    const source = `function Editor() { const [name, change] = useState(""); const save = ${save}; return <input value={name} onChange={e => change(e.target.value)} />; }`;
+    expect(checkUiKit([tsx], () => source, {})[0]).toContain("useSavedField");
+  });
+
+  it.each([
+    "const save = async () => { const sent = saveField(read); await write(); sent.settle(() => setName(null)); }",
+    "const cancel = () => setName(null)",
+    "const save = async () => { await write(); setError(null); }",
+  ])("allows edits unrelated to a late reset in %s", (action) => {
+    expect(uiKitHits(tsx, `function Editor() { ${action}; return <textarea value={name} onChange={e => setName(e.target.value)} />; }`)).toEqual([]);
+  });
+
+  it.each([
+    'function Editor() { const save = () => write().then(onClose); return <input value={text} />; }',
+    'function Editor() { const save = () => dispatch({ onSuccess: () => onClose() }); return <textarea value={text} />; }',
+    'function Editor() { const save = async () => setValue(await write()); return <input value={value} />; }',
+    'function Editor() { const clear = () => setText(""); const save = async () => { await write(); clear(); }; return <input value={text} />; }',
+    'function Editor() { const save = async () => { await write(); setText(""); }; return <textarea disabled={locked} value={text} />; }',
+    'function Editor() { return <textarea value={text} onChange={() => { setLong(null); dispatch({ onError: () => setLong(old) }); }} />; }',
+    'function applySaved(id, s, sent) { if (s.draft?.text === sent.text) setDraft(id, null); }',
+  ])("guards late callbacks and stored drafts in %s", (source) => {
+    expect(uiKitHits(source.includes("<") ? tsx : "src/lib/memory-drafts.ts", source).map((hit) => hit.rule)).toContain("saved-field");
+  });
+
+  it.each(["send({ replyToId: replyTo?.id })", "const replyToId = sentReply?.roomEntryId ?? sentReply?.id"])("requires the stored reply when sending beyond the visible rows in %s", (line) => {
+    expect(checkUiKit([tsx], () => line, {})[0]).toContain("replyDraft");
+  });
+
+  it("allows a visible reply with the saved selection as a fallback", () => {
+    expect(uiKitHits(tsx, "const replyToId = replyTo?.id ?? replyDraft(threadId)")).toEqual([]);
   });
 
   it("fails the gate for a new file and for one more in a listed file, naming the fix", () => {

@@ -4,13 +4,61 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Action } from "@/state/store-types";
 import { scrollToFollowBottom } from "./bottom-follow";
 import { BackNavigation } from "./back-navigation";
-import { noteBackStack, noteDispatch, reportChatSwitch, watchDeadTaps } from "./chat-switch-diag";
+import { noteBackStack, noteDispatch, reportChatSwitch, watchChatInput, watchDeadTaps } from "./chat-switch-diag";
 
 function someNonUserPath(action: Action) {
   noteDispatch(action);
 }
 
 describe("chat switch diag", () => {
+  it("records the hand's time and row IDs without their labels", () => {
+    const send = vi.fn();
+    const stop = watchChatInput();
+    const row = document.body.appendChild(document.createElement("button"));
+    row.dataset.sidebarRowId = "b2";
+    row.textContent = "private name";
+    const hit = vi.spyOn(document, "elementFromPoint").mockReturnValue(row);
+    try {
+      row.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      row.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+      Object.defineProperty(window, "event", { value: new MouseEvent("click"), configurable: true });
+      const action: Action = { type: "select", id: "b2" };
+      noteDispatch(action);
+      reportChatSwitch(action, "b1", "b2", send);
+      expect(send.mock.calls[0]![0]).toMatchObject({ down: "b2", up: "b2", handAt: expect.any(Number), queueMs: expect.any(Number), foregroundMs: expect.any(Number), movedPx: 0 });
+      expect(JSON.stringify(send.mock.calls)).not.toContain(row.textContent);
+    } finally {
+      Reflect.deleteProperty(window, "event");
+      hit.mockRestore();
+      row.remove();
+      stop();
+    }
+  });
+
+  it.each([1000, 60_001])("reports only the first edit within a minute of an unrequested switch (%i ms)", (ms) => {
+    const send = vi.fn();
+    const stop = watchChatInput();
+    const box = document.body.appendChild(document.createElement("textarea"));
+    box.dataset.orbitComposer = "";
+    box.value = "private words";
+    const clock = vi.spyOn(performance, "now").mockReturnValue(150);
+    try {
+      reportChatSwitch({ type: "deleteBot", botId: "b1" }, "b1", "b2", send);
+      for (const offset of [ms, ms + 1]) {
+        const event = new InputEvent("input", { bubbles: true, data: box.value });
+        Object.defineProperty(event, "timeStamp", { value: 150 + offset });
+        box.dispatchEvent(event);
+      }
+      expect(send).toHaveBeenCalledTimes(ms > 60_000 ? 1 : 2);
+      if (ms <= 60_000) expect(send.mock.calls[1]![0]).toMatchObject({ typedAfterMs: ms });
+      expect(JSON.stringify(send.mock.calls)).not.toContain(box.value);
+    } finally {
+      clock.mockRestore();
+      box.remove();
+      stop();
+    }
+  });
+
   it("names the action and the code that dispatched a switch", () => {
     const send = vi.fn();
     const action: Action = { type: "select", id: "marketing" };

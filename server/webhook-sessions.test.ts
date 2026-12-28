@@ -16,7 +16,7 @@ import { holdOtherNotes, webhookWake } from "./webhook-work.ts";
 
 function harness(botId = "bot", threadId = "chat", room = threadId) {
   const bus = new WebhookSessions(() => {});
-  const credentials = webhookSession(botId, threadId, room);
+  const credentials = webhookSession(botId, threadId, room, { role: "webhook" });
   const header = "Bearer " + credentials.token;
   const sendTurn = vi.fn(async (_input: SendTurnInput) => ({ turnId: "hook" }));
   const respond = vi.fn(async () => "rejected" as const);

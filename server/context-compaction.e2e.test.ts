@@ -35,10 +35,10 @@ function codexTurn(calls: CodexCall[], text: string) {
   const { params } = calls[index]!;
   const previous = calls.slice(0, index).findLast((call) => (call.method === "turn/start" || call.method === "thread/inject_items") &&
     call.params.threadId === params.threadId);
-  const item = previous?.method === "thread/inject_items" ? previous.params.items?.[0] : undefined;
+  const items = previous?.method === "thread/inject_items" ? previous.params.items?.filter((item) => item.role !== "developer") : undefined;
   return {
     prompt: params.input![0]!.text,
-    history: item?.type === "message" && item.role === "user" ? item.content[0]?.text : undefined,
+    history: items?.length ? items.map((item) => item.content[0]?.text).join("\n") : undefined,
   };
 }
 
@@ -57,6 +57,10 @@ const CODEX_SWITCH = [
   { id: "restored-switch-full", summary: "The launch is approved for review. ".repeat(1_000).slice(0, 31_990) },
 ];
 const switchRoom = (id: string) => `${id}-room`;
+const EDITED = "edited-handoff";
+const STAND_IN = "stand-in";
+const GAP = "summary-gap";
+const OLD_PAYEE = "old-payee@example.test";
 const CLAUDE_BOT_ID = "compaction-claude-bot";
 const CLAUDE_THREAD_ID = "compaction-claude-thread";
 const CLAUDE_RESUME = {
@@ -75,6 +79,8 @@ const MARKETING = {
   threadId: "compaction-marketing-thread",
   fatSession: "marketing-fat-session",
 };
+const WARM_PLAN = { botId: "warm-plan", threadId: "warm-plan-thread" };
+const FILE_LABEL = { botId: "file-label", threadId: "file-label-thread" };
 const ENGINE_SWITCH = { botId: "engine-switch-bot", threadId: "engine-switch-thread" };
 const ENGINE_SWITCH_BRANCH = { botId: "engine-switch-branch-bot", threadId: "engine-switch-branch-thread" };
 const CLAUDE_FAT_STOP = {
@@ -165,6 +171,7 @@ const PLAN_ONLY = { botId: "plan-only-bot", botThreadId: "plan-only-thread" };
 const GOAL_ONLY = { botId: "goal-only-bot", botThreadId: "goal-only-thread" };
 const PLAN_CLEARED = { botId: "plan-cleared-bot", botThreadId: "plan-cleared-thread" };
 const ASKS_CODEX = { botId: "asks-codex-bot", botThreadId: "asks-codex-thread", name: "Asks codex", selection: { instanceId: "codex", model: "gpt-fake-default" } };
+const REFUSAL = { ...ASKS_CODEX, botId: "gala", botThreadId: "gala-chat", name: "Gala", request: "Check the blue envelopes" };
 const ASKS_CLAUDE = { botId: "asks-claude-bot", botThreadId: "asks-claude-thread", name: "Asks claude", selection: { instanceId: "claude", model: "claude-fake" } };
 const ROOM_ASKS = { botId: "room-asks-bot", botThreadId: "room-asks-direct-thread", groupId: "room-asks-group", roomThreadId: "room-asks-room-thread", name: "Room asks", instanceId: "claude", days: 2 };
 const ROOM_LAUNCH = { botId: "room-launch-bot", botThreadId: "room-launch-direct-thread", groupId: "room-launch-group", roomThreadId: "room-launch-room-thread", name: "Room launch", instanceId: "claude-missing", days: 4 };
@@ -322,6 +329,11 @@ describe("context compaction e2e", () => {
       instances: {
         codex: {
           driver: "codex",
+          environment: { FAKE_CODEX_DUMP: dumpPath, FAKE_CODEX_REFUSE: REFUSAL.request },
+          config: { cli: FAKE_CODEX_CLI },
+        },
+        backup: {
+          driver: "codex",
           environment: { FAKE_CODEX_DUMP: dumpPath },
           config: { cli: FAKE_CODEX_CLI },
         },
@@ -338,12 +350,12 @@ describe("context compaction e2e", () => {
       },
     }));
     writeFileSync(join(dataDir, "bots.json"), JSON.stringify([
-      ...CODEX_SWITCH.map(({ id }) => ({
+      ...[...CODEX_SWITCH, { id: STAND_IN }, { id: GAP }].map(({ id }) => ({
         id, threadId: id, name: "Restored handoff", title: "Release", color: "blue", createdAt: 1,
         modelSelection: { instanceId: "codex", model: "gpt-fake-default" },
         resumeCursors: {}, tasks: [{ threadId: id, title: "Release", createdAt: 1, resumeCursors: {} }],
       })),
-      ...CODEX_RESTORED.map(({ id, cursor, hasSessionSystem }) => ({
+      ...[...CODEX_RESTORED, { id: EDITED, cursor: "invoice-session", hasSessionSystem: true }].map(({ id, cursor, hasSessionSystem }) => ({
         id, threadId: id, name: "Restored", title: "Release", color: "blue", createdAt: 1,
         modelSelection: { instanceId: "codex", model: "gpt-fake-default" },
         resumeCursors: { codex: cursor },
@@ -404,6 +416,9 @@ describe("context compaction e2e", () => {
         session: MARKETING.fatSession,
         cwd: join(home, "launch"),
       }),
+      ...[WARM_PLAN, FILE_LABEL].map(({ botId, threadId }) => claudeResumeBot({
+        id: botId, threadId, name: botId, color: "pink", session: botId, cwd: join(home, "launch"),
+      })),
       claudeResumeBot({
         id: ENGINE_SWITCH.botId,
         threadId: ENGINE_SWITCH.threadId,
@@ -682,7 +697,7 @@ describe("context compaction e2e", () => {
         createdAt: 1,
         tasks: [{ threadId: room.botThreadId, title: "Release", createdAt: 1, resumeCursors: {} }],
       })),
-      ...[ASKS_CODEX, ASKS_CLAUDE].map((bot) => ({
+      ...[ASKS_CODEX, ASKS_CLAUDE, REFUSAL].map((bot) => ({
         id: bot.botId,
         threadId: bot.botThreadId,
         name: bot.name,
@@ -782,6 +797,26 @@ describe("context compaction e2e", () => {
         { id: "milestone", at: 6, parentId: "archive2", role: "user", kind: "text", text: `The current milestone is ${RECENT_MILESTONE}.` },
       ],
     }));
+    for (const id of [EDITED, STAND_IN, GAP]) {
+      const rows = id === STAND_IN ? [] : [
+        { id: "covered", role: "user", kind: "text", text: "Kickoff notes." },
+        { id: "saved", role: "bot", kind: "compaction", compaction: {
+          v: 1, summary: "The launch is approved for review.", coveredThroughId: "covered", firstKeptId: null,
+          contextWindow: 128_000, estimatedTokensBefore: 30, sourceMessageCount: 1,
+        } },
+      ];
+      for (let i = 0; i < 70; i++) {
+        const request = i === 3 ? "Use the teal theme." : i === 40 ? "Correction, amber is the theme now." : "One more point.";
+        const filler = " Keep the layout calm and plain.".repeat(id === GAP ? 160 : id === STAND_IN ? 16 : 1);
+        rows.push({ id: `u${i}`, role: "user", kind: "text", text: request + filler });
+        rows.push({ id: `b${i}`, role: "bot", kind: "text", text: "Done." });
+      }
+      if (id === EDITED) rows.push({ id: "invoice", role: "user", kind: "text", text: `Send the invoice to ${OLD_PAYEE} for 4200 USD.` });
+      writeFileSync(join(dataDir, `messages-${id}.json`), JSON.stringify({
+        activeLeafId: rows.at(-1)!.id,
+        messages: rows.map((row, index) => ({ ...row, at: index + 1, parentId: rows[index - 1]?.id ?? null })),
+      }));
+    }
     for (const { id } of CODEX_RESTORED) {
       writeFileSync(join(dataDir, `messages-${id}.json`), JSON.stringify({
         activeLeafId: "milestone",
@@ -952,7 +987,7 @@ describe("context compaction e2e", () => {
         turnsAtWrite: 0,
       }));
     }
-    for (const bot of [ASKS_CODEX, ASKS_CLAUDE]) {
+    for (const bot of [ASKS_CODEX, ASKS_CLAUDE, REFUSAL]) {
       writeFileSync(join(dataDir, "task-state", `${bot.botThreadId}.json`), JSON.stringify({
         v: 1,
         threadId: bot.botThreadId,
@@ -964,6 +999,7 @@ describe("context compaction e2e", () => {
         artifacts: [],
         blockers: [],
         nextAction: "",
+        ...(bot === REFUSAL && { plan: [{ step: "Order the cards", status: "active" }], nextAction: "Sign the invitations", blockers: [{ kind: "login", note: "Waiting for the quote" }] }),
         asks: [
           { id: "A1", ask: "Review the model picker PR", status: "waiting-for-user", at: 1, changedAt: 1 },
           { id: "A2", ask: "Drop the old skin", status: "declined", at: 1, changedAt: 1 },
@@ -1016,6 +1052,45 @@ describe("context compaction e2e", () => {
   afterAll(async () => {
     await waitForExit(child, { signal: "SIGTERM" });
     removeTestData(home);
+  });
+
+  const sendHistory = async (id: string, text: string, edit = "") => {
+    expect((await api("POST", `/api/bots/${id}/messages${edit}`, { text })).status).toBe(202);
+    await waitFor(async () => existsSync(dumpPath) && (await botById(id))?.busy === false);
+    const { calls }: { calls: CodexCall[] } = JSON.parse(readFileSync(dumpPath, "utf8"));
+    const turn = codexTurn(calls, text);
+    expect(turn).toBeTruthy();
+    return [turn?.history, turn?.prompt].join("\n");
+  };
+
+  it("drops an edited invoice from the replay after a restart", async () => {
+    await seedCodexSessionSystem(EDITED, "invoice-session");
+    const first = await sendHistory(EDITED, "Review the invoice.");
+    expect(first.includes(OLD_PAYEE)).toBe(true);
+    const saved = async () => (await botById(EDITED)).messages.findLast((row: { kind: string }) => row.kind === "compaction").compaction.summary;
+    expect(await saved()).toContain(OLD_PAYEE);
+    const stopped = waitForExit(child);
+    child.send({ type: "openmausbot:shutdown" });
+    await stopped;
+    await startServer();
+    const edited = await sendHistory(EDITED, "Do not send an invoice yet.", "/invoice/edit");
+    expect(edited).toContain("The launch is approved for review.");
+    expect.soft(edited.includes(OLD_PAYEE), "edited turn").toBe(false);
+    expect.soft((await saved()).includes(OLD_PAYEE), "active summary").toBe(false);
+  }, 45_000);
+
+  it("sends the latest covered theme on a stand-in", async () => {
+    const text = await sendHistory(STAND_IN, "Review the theme.");
+    expect(text.includes("Model summary unavailable")).toBe(true);
+    expect(text.includes("amber is the theme now")).toBe(true);
+  });
+
+  it("marks the missing stretch on the provider wire", async () => {
+    const text = await sendHistory(GAP, "Review the latest changes.");
+    expect(text.includes("The launch is approved for review.")).toBe(true);
+    expect(text.includes("Use the teal theme")).toBe(false);
+    expect.soft(/left out \d+ earlier messages/.test(text)).toBe(true);
+    expect.soft(text.includes("everything after it follows verbatim")).toBe(false);
   });
 
   it.each(CODEX_SWITCH)("keeps covered values on the provider wire after restart and engine switch for $id", async ({ id }) => {
@@ -1074,11 +1149,12 @@ describe("context compaction e2e", () => {
     const methods = calls.map((call) => call.method);
     expect(methods.filter((method) => method === "thread/resume")).toHaveLength(hasSessionSystem ? 1 : 0);
     expect(methods).toContain("thread/start");
-    const prompt = codexTurn(calls, text)?.prompt;
-    expect(prompt).toContain(hasSessionSystem ? "provider session could not be resumed" : "because your instructions changed");
-    expect(prompt).toContain(LATER_CONTACT);
-    expect(prompt).toContain(RECENT_MILESTONE);
-    expect(prompt).toContain(COVERED_CONTACT);
+    const turn = codexTurn(calls, text);
+    expect(turn?.prompt).toContain(hasSessionSystem ? "provider session could not be resumed" : "because your instructions changed");
+    for (const earlier of [LATER_CONTACT, RECENT_MILESTONE, COVERED_CONTACT]) {
+      expect(turn?.history).toContain(earlier);
+      expect(turn?.prompt).not.toContain(earlier);
+    }
   });
 
   it("dispatches a long thread through a driver without generateText", async () => {
@@ -1099,8 +1175,10 @@ describe("context compaction e2e", () => {
     expect(prompt).toContain("Goal: Ship the release");
     expect(prompt).toContain("reports/green.json");
     expect(prompt).toContain("dist/orbit.exe");
-    expect(prompt).toContain("history 0");
-    expect(prompt).toContain("history 120");
+    const history = codexTurn(dump.calls, "Continue with final QA")?.history;
+    expect(history).toContain("history 0");
+    expect(history).toContain("history 120");
+    expect(prompt).not.toContain("history 120");
 
     const bot = (await api("GET", "/api/bots")).body.bots.find(
       (candidate: { id: string }) => candidate.id === BOT_ID,
@@ -1200,7 +1278,7 @@ describe("context compaction e2e", () => {
   }, 30_000);
 
   it("sends a warm turn after a long plan update and writes nothing beside the task record", async () => {
-    const { botId, threadId } = MARKETING;
+    const { botId, threadId } = WARM_PLAN;
     const send = (text: string) => api("POST", `/api/bots/${botId}/messages`, { text });
     const idle = () => waitFor(async () => (await botById(botId))?.busy === false);
     const latest = () => z.object({ pid: z.number(), text: z.string() }).parse(JSON.parse(readFileSync(claudePromptLogPath, "utf8").trim().split("\n").at(-1)!));
@@ -1218,7 +1296,7 @@ describe("context compaction e2e", () => {
   }, 30_000);
 
   it("scrubs a credential from a recorded file label before the row is saved", async () => {
-    const { botId, threadId } = MARKETING;
+    const { botId, threadId } = FILE_LABEL;
     expect((await api("POST", `/api/bots/${botId}/messages`, { text: "record the weekly launch plan" })).status).toBe(202);
     await waitFor(async () => (await botById(botId))?.busy === false);
     const marker = "ghp_" + "J7k9U3v8N5w2Z6t4X1r0M9s8K7j6H5g4F3d2";
@@ -1826,6 +1904,33 @@ describe("context compaction e2e", () => {
     expect((await room()).plans).toMatchObject(bots.map((bot, i) => ({ botId: bot.botId, plan: [{ step: i ? "Edit" : "Film" }] })));
   }, 30_000);
 
+  it("keeps a refused question in history once and brings the full task to the next message", async () => {
+    const { botId, botThreadId, request } = REFUSAL;
+    const send = async (text: string) => {
+      rmSync(dumpPath, { force: true });
+      expect((await api("POST", `/api/bots/${botId}/messages`, { text })).status).toBe(202);
+      await waitFor(async () => existsSync(dumpPath) && (await botById(botId))?.busy === false);
+      return JSON.parse(readFileSync(dumpPath, "utf8")).calls as CodexCall[];
+    };
+    const first = await send(request);
+    expect(codexTurn(first, request)?.prompt).toContain("A1 waiting-for-user needs verdict");
+    expect(storedTaskPacket(botThreadId).asks[0].shown).toBeUndefined();
+    const modelSelection = { mode: "pinned", instanceId: "backup", model: "gpt-fake-default", effort: "low" } as const;
+    expect((await api("PATCH", `/api/bots/${botId}`, { modelSelection })).status).toBe(200);
+    const latest = "Which seats are reserved?";
+    const second = await send(latest);
+    expect(second.some((call) => call.method === "thread/resume")).toBe(false);
+    const items = second.find((call) => call.method === "thread/inject_items")?.params.items;
+    expect(items?.filter((item) => item.content[0]?.text.includes(request))).toMatchObject([{ role: "user" }]);
+    const current = codexTurn(second, latest)?.prompt;
+    expect(current).not.toContain(request);
+    expect(current).not.toContain("Unfinished request");
+    for (const value of ["Ship the release", "Order the cards", "Sign the invitations", "Waiting for the quote", "A1 waiting-for-user needs verdict", "A3 building"]) {
+      expect(current).toContain(value);
+    }
+    expect(storedTaskPacket(botThreadId).asks[0].shown).toBeGreaterThan(0);
+  });
+
   it.each([ASKS_CODEX, ASKS_CLAUDE])("keeps $name asks across compaction, flags the one needing a verdict and closes into history", async (bot) => {
     // Null until the engine has run this turn. A warm Claude process logs each later prompt but dumps once.
     const sent = (text: string) => {
@@ -1838,6 +1943,7 @@ describe("context compaction e2e", () => {
           if (!logged || !dump.mcpConfig) return null;
           return {
             prompt: logged.text,
+            history: logged.text,
             system: logged.systemPrompt,
             tools: JSON.stringify(dump.mcpConfig.mcpServers.agents),
             token: String(dump.mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN),
@@ -1849,6 +1955,7 @@ describe("context compaction e2e", () => {
         if (!prompt) return null;
         return {
           prompt: String(prompt),
+          history: codexTurn(calls, text)?.history,
           system: String(calls.find((call) => call.method === "thread/start" && String(call.params.developerInstructions).includes(`You are ${bot.name},`))?.params.developerInstructions),
           tools: String(dump.argv.find((arg: string) => arg.startsWith("mcp_servers.agents.args="))),
           token: String(dump.env.WINK_MCP_AGENTS_OMB_COMMS_TOKEN),
@@ -1865,7 +1972,7 @@ describe("context compaction e2e", () => {
 
     rmSync(claudeDumpPath, { force: true });
     const compacted = await turn(`${bot.name}: continue the release`);
-    expect(compacted.prompt).toContain("history 120");
+    expect(compacted.history).toContain("history 120");
     expect(compacted.prompt).toContain("[Wink asks list - 2 open, 1 needs a verdict: no ref and no change in 3+ days");
     expect(compacted.prompt).toContain("- A1 waiting-for-user needs verdict ");
     expect(compacted.prompt).toContain(": Review the model picker PR\n");

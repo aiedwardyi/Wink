@@ -5,15 +5,16 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { askEndLine, cantWorkLine, restartLine, type AskEnd, type AskWhy } from "../../shared/ask-end.ts";
-import { lineWakes } from "../../shared/bot-chain.ts";
+import { lineWakes, type HandoffRun } from "../../shared/bot-chain.ts";
 import { shownAnswer } from "../../shared/open-question.ts";
+import { steadyNow } from "../../shared/steady-time.ts";
 import { DATA_DIR } from "../config.ts";
 import { newId, type ProviderInstance } from "../contracts.ts";
 import type { OwnerAsk } from "../owner-search.ts";
 import { cancelQueuedAsk } from "../steer-queue.ts";
 import type { GroupRecord, Store } from "../store.ts";
 import type { RoomAlert } from "./alerts.ts";
-import { appendRoomEntry, openLine, readAnswersWith, recentRoomEntries, roomEntriesById, roomEntry, roomPeople, RoomError, runningRequests, type RoomEntry, type RoomGrant, type RoomPerson } from "./db.ts";
+import { appendRoomEntry, openLine, readAnswersWith, recentRoomEntries, roomEntriesById, roomEntry, roomPeople, RoomError, roomStops, runningRequests, type RoomEntry, type RoomGrant, type RoomPerson } from "./db.ts";
 import { questionText } from "./alerts.ts";
 import { botShared, hostBotAccess } from "./bot-sharing.ts";
 import { chainWorks } from "./member-access.ts";
@@ -52,7 +53,7 @@ export interface RoomAsk {
 export type HostedGroup = GroupRecord & { hosted: { roomId: string } };
 
 export interface RoomAskDeps {
-  store: Pick<Store, "groups" | "group" | "groupByThread" | "bot" | "appendMessage" | "messagesFor" | "row" | "patchGroup">;
+  store: Pick<Store, "groups" | "group" | "groupByThread" | "bot" | "appendMessage" | "messagesFor" | "findLast" | "row" | "patchGroup">;
   hostName(): string;
   /** Where the message box's uploads land. */
   uploadsDir?(): string;
@@ -85,6 +86,7 @@ const NEXT: Record<AskState, readonly AskState[]> = {
 let deps: RoomAskDeps | null = null;
 /** A running ask's riders: queued asks to the same only bot that its one turn answers too. */
 const riding = new Map<string, string[]>();
+const leadOf = (id: string) => [...riding].find(([, riders]) => riders.includes(id));
 
 export function configureRoomAsks(next: RoomAskDeps | null): void {
   deps = next;
@@ -101,6 +103,10 @@ function need(): RoomAskDeps {
 }
 
 export const roomAskDeps = need;
+
+/** The host's and the bots' names, which no guest may take. */
+export const takenNames = ({ store, hostName }: { store: Pick<Store, "bot">; hostName(): string }, group: HostedGroup) =>
+  [hostName(), ...group.memberIds.flatMap((id) => store.bot(id)?.name ?? []), ...teamBots(group.hosted.roomId).map((bot) => bot.name)];
 
 const DB_FILE = () => join(DATA_DIR, "rooms.db");
 
@@ -186,20 +192,37 @@ export function askById(id: string): RoomAsk | null {
   return row ? rowToAsk(row) : null;
 }
 
+export function askedOn(roomId: string, botId: string, entryId: string): HandoffRun | undefined {
+  const row = db().prepare("SELECT id, state, reason FROM asks WHERE room_id = ? AND bot_id = ? AND entry_id = ?").get(roomId, botId, entryId);
+  if (!row) return;
+  if (row.state === "failed" && row.reason === "restart") return "interrupted";
+  const id = String(row.id);
+  const run = row.state === "running" && runningRequests.get(runningRequests.has(id) ? id : leadOf(id)?.[0] ?? id);
+  const active = run ? { head: run.head } : row.state === "queued" ? "queued" : undefined;
+  return row.reason === "resumed" ? { resumed: active } : active ?? "done";
+}
+
 export function roomAsks(roomId: string, states: readonly AskState[]): RoomAsk[] {
   const rows = db().prepare(`SELECT ${ASK_COLUMNS} FROM asks WHERE room_id = ? AND state IN (${states.map(() => "?").join(", ")}) ORDER BY at, rowid`)
     .all(roomId, ...states) as AskRow[];
   return rows.map(rowToAsk);
 }
 
-/** Terminal asks older than a day go. */
+/** A receipt or the writer's first answer can arrive more than a day later. */
 function prune(now: number): void {
-  db().prepare("DELETE FROM asks WHERE state IN ('done', 'failed', 'cancelled') AND updated_at < ?").run(now - DAY);
+  db().prepare(`DELETE FROM asks WHERE state IN ('done', 'failed', 'cancelled') AND updated_at < ?
+    AND NOT EXISTS (SELECT 1 FROM unfinished_posts WHERE entry_id = asks.entry_id)
+    AND (reason IS NOT 'resumed' OR EXISTS (
+      SELECT 1 FROM log draft JOIN log answer ON answer.room_id = draft.room_id AND answer.seq > draft.seq
+      WHERE draft.id = asks.entry_id AND answer.author_id = draft.author_id AND answer.reply_to_id = draft.reply_to_id
+        AND answer.clean IS NOT 0 AND answer.files IS NULL AND answer.typed IS NOT ''
+        AND NOT EXISTS (SELECT 1 FROM unfinished_posts WHERE entry_id = answer.id)
+    ))`).run(now - DAY);
 }
 
 export function createAsk(draft: Omit<RoomAsk, "id" | "at" | "state" | "reason" | "allowed">): RoomAsk {
   if (peopleOnlyRoom(draft.roomId)) throw new RoomError(409, PEOPLE_ONLY_LINE);
-  const now = Date.now();
+  const now = steadyNow();
   prune(now);
   const ask: RoomAsk = { ...draft, id: newId(), allowed: false, state: draft.grant ? "queued" : "held", at: now };
   db().prepare(`INSERT INTO asks (${ASK_COLUMNS}, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
@@ -212,8 +235,10 @@ export function createAsk(draft: Omit<RoomAsk, "id" | "at" | "state" | "reason" 
 /** One compare-and-set: true only for the caller whose move landed. */
 export function moveAsk(id: string, from: AskState, to: AskState, reason?: string): boolean {
   if (!NEXT[from].includes(to)) throw new Error(`an ask can't move from ${from} to ${to}`);
-  return db().prepare("UPDATE asks SET state = ?, reason = ?, updated_at = ? WHERE id = ? AND state = ?")
-    .run(to, reason ?? null, Date.now(), id, from).changes === 1;
+  return db().prepare(`UPDATE asks SET state = $to,
+    reason = CASE WHEN reason = 'resumed' AND $to IN ('running', 'done') THEN reason ELSE $reason END,
+    updated_at = $now WHERE id = $id AND state = $from`)
+    .run({ $to: to, $reason: reason ?? null, $now: steadyNow(), $id: id, $from: from }).changes === 1;
 }
 
 const botName = (ask: RoomAsk) => need().store.bot(ask.botId)?.name ?? "The bot";
@@ -282,7 +307,8 @@ export function startAsk(id: string, riders: readonly RoomAsk[] = [], readOnly =
     return true;
   });
   if (started.length) riding.set(id, started.map((rider) => rider.id));
-  runningRequests.set(id, readOnly ? [] : [ask.entryId, ...started.map((rider) => rider.entryId)]);
+  const ids = readOnly ? [] : [ask.entryId, ...started.map((rider) => rider.entryId)];
+  runningRequests.set(id, { ids, head: recentRoomEntries(ask.roomId, 1)[0]?.seq ?? 0 });
   return true;
 }
 
@@ -295,7 +321,7 @@ function endRiders(id: string, answered: boolean, why?: AskWhy, line?: string): 
 }
 
 /** A read-only answer cannot pass work on, even if the people involved are trusted elsewhere. */
-export const askRequests = (ask: RoomAsk) => runningRequests.get(ask.id) ?? [];
+export const askRequests = (ask: RoomAsk) => runningRequests.get(ask.id)?.ids ?? [];
 
 /** A native step may run only inside a running ask; stopping denies. */
 export function askAllowsRequest(id: string): boolean {
@@ -453,7 +479,7 @@ export function beginEnd(id: string, end: AskEnd, line?: string, why?: AskWhy): 
   const reason = why ? JSON.stringify({ end, why, ...(line ? { line } : {}) }) : line ? `${end}:${line}` : end;
   if (ask.state !== "running" || !moveAsk(id, "running", "stopping", reason)) return null;
   // A rider ends alone; the turn goes on for its lead ask.
-  const lead = [...riding].find(([, riders]) => riders.includes(id));
+  const lead = leadOf(id);
   if (!lead) return "stopping";
   riding.set(lead[0], lead[1].filter((rider) => rider !== id));
   if (moveAsk(id, "stopping", end)) writeEnd(ask, end, line ?? endLine(ask, end), why);
@@ -506,14 +532,39 @@ export function revalidatePersonAsks(roomId: string, personId: string): Promise<
   }));
 }
 
-/** Boot: queued and running work died with the last run; held asks wait on. */
+/** Runs before its writer answered, who may never return: their first answer still shares this draft's tag. */
+export function keepClaim(id: string): void {
+  db().prepare("UPDATE asks SET reason = 'resumed' WHERE id = ? AND state = 'queued'").run(id);
+}
+
+/** A joined send can survive a reboot before its bot starts. A running turn must never start twice. */
 export function failInterruptedAsks(): number {
   if (!existsSync(DB_FILE())) return 0;
   const rows = db().prepare(`SELECT ${ASK_COLUMNS} FROM asks WHERE state IN ('queued', 'running', 'stopping')`).all() as AskRow[];
   let failed = 0;
   for (const ask of rows.map(rowToAsk)) {
+    if (ask.state === "queued" && ask.asker.kind === "person" && ask.grant === "work") {
+      const invalid = askInvalid(ask);
+      const sent = need().store.findLast(ask.threadId, (row) => row.roomEntryId === ask.entryId);
+      const handoff = sent?.author?.kind === "bot" && sent.author.owner === ask.asker.id;
+      const entry = roomEntry(ask.roomId, ask.entryId);
+      if (handoff && entry && !entry.replyToId && invalid?.end === "cancelled") {
+        beginEnd(ask.id, "cancelled");
+        continue;
+      }
+      const stop = entry && roomStops(ask.roomId).find(stop => chainHalted(entry, stop, id => roomEntry(ask.roomId, id)));
+      if (stop) {
+        beginEnd(ask.id, "cancelled", undefined, stop.by ? `person:${stop.by}` : "host");
+        continue;
+      }
+      if (!invalid && (handoff || sent?.role === "user" && (sent.sendId || sent.responderIds?.includes(ask.botId)))) {
+        if (handoff && entry?.turnRootId) keepClaim(ask.id);
+        runAsk(ask);
+        continue;
+      }
+    }
     const moved = db().prepare("UPDATE asks SET state = 'failed', reason = 'restart', updated_at = ? WHERE id = ? AND state = ?")
-      .run(Date.now(), ask.id, ask.state).changes === 1;
+      .run(steadyNow(), ask.id, ask.state).changes === 1;
     if (!moved) continue;
     failed += 1;
     writeEnd(ask, "failed", restartLine(need().hostName()));
@@ -585,7 +636,7 @@ export function admitAsk(id: string, grant: RoomGrant): RoomAsk | null {
   const ask = askById(id);
   if (ask?.state !== "held") return null;
   const moved = db().prepare("UPDATE asks SET state = 'queued', grant_kind = ?, allowed = 1, updated_at = ? WHERE id = ? AND state = 'held'")
-    .run(grant, Date.now(), id).changes === 1;
+    .run(grant, steadyNow(), id).changes === 1;
   if (!moved) return null;
   const admitted = { ...ask, grant, allowed: true, state: "queued" as const };
   runAsk(admitted);

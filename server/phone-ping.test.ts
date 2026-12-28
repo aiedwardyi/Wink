@@ -72,17 +72,37 @@ describe("pingForMailbox", () => {
 });
 
 describe("createPingLimiter", () => {
+  const scout = frame("done");
+
+  it("expires a repeat even when an earlier entry came from a faster clock", () => {
+    let now = 60_000;
+    const allow = createPingLimiter(10_000, () => now);
+    expect(allow(scout, "Ready", "A")).toBe(true);
+    now = 1_000;
+    expect(allow(scout, "Ready", "B")).toBe(true);
+    expect(allow(scout, "Ready", "B")).toBe(false);
+    now = 11_001;
+    expect(allow(scout, "Ready", "B")).toBe(true);
+  });
+
+  it("keeps the same words in different chats and on different cards, once each", () => {
+    const allow = createPingLimiter();
+    const ping = (threadId: string, cardId?: string) => allow({ botId: "scout", threadId, cardId }, "Scout asks", "Ready?");
+    expect([ping("muted"), ping("direct"), ping("direct"), ping("group", "one"), ping("group", "two"), ping("group", "two")])
+      .toEqual([true, true, false, true, true, false]);
+  });
+
   it("drops a repeat title+message per bot within 10 s", () => {
     let now = 0;
     const allow = createPingLimiter(10_000, () => now);
-    expect(allow("bot-1", "Scout finished", "done")).toBe(true);
-    expect(allow("bot-1", "Scout finished", "done")).toBe(false);
-    expect(allow("bot-1", "Scout has a question", "done")).toBe(true);
-    expect(allow("bot-2", "Scout finished", "done")).toBe(true);
+    expect(allow(scout, "Scout finished", "done")).toBe(true);
+    expect(allow(scout, "Scout finished", "done")).toBe(false);
+    expect(allow(scout, "Scout has a question", "done")).toBe(true);
+    expect(allow({ ...scout, botId: "bot-2" }, "Scout finished", "done")).toBe(true);
     now = 9_999;
-    expect(allow("bot-1", "Scout finished", "done")).toBe(false);
+    expect(allow(scout, "Scout finished", "done")).toBe(false);
     now = 10_000;
-    expect(allow("bot-1", "Scout finished", "done")).toBe(true);
+    expect(allow(scout, "Scout finished", "done")).toBe(true);
   });
 
   it("lets two distinct FAIL reports through but drops an exact repeat", () => {
@@ -90,10 +110,10 @@ describe("createPingLimiter", () => {
     const allow = createPingLimiter(10_000, () => now);
     const cardA = pingForMailbox("Scout", "FAIL CARD-A branch=x sha=abc dirty=no\ndetail", icon)!;
     const cardB = pingForMailbox("Scout", "FAIL CARD-B branch=x sha=abc dirty=no\ndetail", icon)!;
-    expect(allow("bot-1", cardA.title, cardA.message)).toBe(true);
+    expect(allow(scout, cardA.title, cardA.message)).toBe(true);
     now = 1_000;
-    expect(allow("bot-1", cardB.title, cardB.message)).toBe(true);
+    expect(allow(scout, cardB.title, cardB.message)).toBe(true);
     now = 2_000;
-    expect(allow("bot-1", cardA.title, cardA.message)).toBe(false);
+    expect(allow(scout, cardA.title, cardA.message)).toBe(false);
   });
 });

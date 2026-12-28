@@ -13,6 +13,7 @@ import { LimitWaits, modelWeek } from "./limit-wait.ts";
 import { LimitWaitStore, type LimitWait } from "./limit-wait-store.ts";
 import { PaneWakeScheduler, PANE_WAKE_DEBOUNCE_MS } from "./pane-wake.ts";
 import { liveRateLimits, type RateLimitsReport } from "./rate-limits-store.ts";
+import { beforeBroadcast } from "./testing/source-slice.ts";
 import type { JsonObject } from "./schema.ts";
 import { createUsageRefresh } from "./usage-refresh.ts";
 
@@ -411,6 +412,22 @@ it("keeps a webhook run's mark on the wait it left, through a restart", () => {
   expect(new LimitWaitStore(join(h.dir, "limit-waits.json")).all().map((row) => row.origin)).toEqual([{ unattended: true, webhook: true }]);
 });
 
+it("leaves an interrupted dispatch manual when the file is locked at startup", () => {
+  const h = harness();
+  const row = h.arm();
+  const file = join(h.dir, "limit-waits.json");
+  const waiting = { ...row, id: "waiting" };
+  const disk = JSON.stringify({ v: 1, rows: [{ ...row, state: "dispatching" }, waiting] });
+  writeFileSync(file, disk);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const save = vi.fn(writeFileAtomic).mockImplementationOnce(() => { throw new Error("held"); });
+  const store = new LimitWaitStore(file, save);
+  expect(store.get(row.id)?.state).toBe("manual");
+  expect(readFileSync(file, "utf8")).toBe(disk);
+  store.set(waiting);
+  expect(JSON.parse(readFileSync(file, "utf8")).rows).toMatchObject([{ state: "manual" }, { state: "waiting" }]);
+});
+
 it.each(['{"v":2,"rows":[]}', '{broken', '{"v":1,"rows":[{}]}'])("L9: starts empty with an unreadable wait file: %s", (content) => {
   const h = harness(); const file = join(h.dir, "corrupt.json"); writeFileSync(file, content);
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -421,7 +438,7 @@ it.each(['{"v":2,"rows":[]}', '{broken', '{"v":1,"rows":[{}]}'])("L9: starts emp
 it.each(["cancel", "reconcile"])("L10: a failed %s in the store listener still reaches the broadcast switch", (operation) => {
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
   // Importing index.ts boots the server; execute only the listener's prelude.
-  const prelude = source.split("store.onChange((change) => {")[1]!.split("  switch (change.type) {")[0]!;
+  const prelude = beforeBroadcast(source);
   const run = new Function("change", "store", "limitWaits", "console", "isVoiceLine", "onRoomLane", "isPrivateWait", `${prelude}\nreturn 'broadcast';`);
   const h = harness(); const file = join(h.dir, "limit-waits.json");
   let fail = false;

@@ -1,15 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { choices, typeLine, wholeQuestion } from "./terminal-line.mjs";
+import { choices, standing, typeLine } from "./terminal-line.mjs";
 
 let modes = [];
 let session;
 
 const pane = (engine, screen) => {
-  session = { pty: {}, engine, shellExecuting: Boolean(engine), entered: {}, exitCode: null, retired: false, respawn: null, wake: null,
+  session = { pty: {}, engine, shellExecuting: Boolean(engine), cols: 80, entered: {}, exitCode: null, retired: false, respawn: null, wake: null,
     now: { text: screen, cursor: { col: 0, row: 0 } }, screen: { text: () => session.now.text, snapshot: () => ({ modes, cursor: session.now.cursor }) } };
   return session;
 };
-const show = (text, cursor = session.now.cursor) => { session.now = { text, cursor }; session.wake?.(); };
+const show = (text, cursor = session.now.cursor) => { session.now = { text, cursor }; standing(session); session.wake?.(); };
 
 // The program draws the given screens one after the other, ten a second, the last one again and again.
 async function typeInto(engine, line, before, ...shown) {
@@ -22,12 +22,12 @@ async function typeInto(engine, line, before, ...shown) {
     show(shown[Math.min(draws++, shown.length - 1)]);
     setTimeout(draw, 100);
   };
-  const { screen } = pane(engine, before);
+  pane(engine, before);
   const typed = typeLine(session, line, (data) => {
     steps.push(data);
     if (steps.length === 1) setTimeout(draw, 99);
     else show("taken");
-  }, () => wholeQuestion(screen.text())).catch((error) => { steps.push(/question opened/.test(error.message) ? "asked" : error.message); }).finally(() => { over = true; });
+  }).catch((error) => { steps.push(/question opened/.test(error.message) ? "asked" : error.message); }).finally(() => { over = true; });
   await vi.advanceTimersByTimeAsync(6_000);
   await typed;
   return steps.slice(0, steps.findIndex((step) => step === "\r" || step === "asked") + 1 || undefined);
@@ -73,14 +73,24 @@ describe("a line typed into a pane", () => {
   ];
 
   it.each(MENUS)("gets its Enter in a menu of %s that still stands a moment later", async (_name, menu) => {
-    expect(await type({ text: "yes" }, menu, menu)).toEqual(["yes", "look", "\r"]);
+    expect(await type({ text: "ok" }, menu, menu)).toEqual(["ok", "look", "\r"]);
   });
 
-  it.each(MENUS)("gets no Enter when its letter alone picked in a menu of %s", async (_name, menu) => {
+  it.each(MENUS)("gets no Enter when it is a number, whatever becomes of the menu of %s", async (_name, menu) => {
     const next = "Pick a colour\n❯ 1. Red\n  2. Blue";
-    expect(await type({ text: "1" }, menu, next)).toEqual(["1", "look"]);
-    expect(await type({ text: "1" }, menu, "> ")).toEqual(["1", "look"]);
-    expect(await type({ text: "1" }, menu, "> 1")).toEqual(["1", "look", "\r"]);
+    for (const after of [next, "> ", "> 1"]) expect(await type({ text: "1" }, menu, after)).toEqual(["1", "look"]);
+    expect(await type({ text: "1" }, menu, menu)).toEqual(["1", ...Array(15).fill("look")]);
+  });
+
+  it.each([
+    ["Codex", MENUS[1][1]],
+    ["Grok", "Do you trust the contents of this directory?\n\n   Yes, proceed      y\n   No, quit          n"],
+  ])("gets no Enter behind a letter that %s names in a choice, alone or in a word", async (_name, menu) => {
+    for (const text of ["y", "yes", "my way"]) {
+      expect(await typeInto("codex", { text }, menu, "> ")).toEqual([text, "look"]);
+      expect(await typeInto("codex", { text }, menu, menu)).toEqual([text, ...Array(15).fill("look")]);
+    }
+    expect(await typeInto("codex", { text: "ok" }, menu, menu)).toEqual(["ok", "look", "\r"]);
   });
 
   const TRUST = "Trust this folder?\n› 1. Yes, proceed\n  2. No, quit";
@@ -90,7 +100,7 @@ describe("a line typed into a pane", () => {
       for (const left of [TRUST, "PS> ", "❯ 2"]) {
         const writes = [];
         pane("codex", TRUST);
-        const typed = typeLine(session, { text: "2", person: true }, (data) => { writes.push(data); setTimeout(() => { end(); show(left); }, 40); }, () => wholeQuestion(session.screen.text()));
+        const typed = typeLine(session, { text: "2", person: true }, (data) => { writes.push(data); setTimeout(() => { end(); show(left); }, 40); });
         await vi.advanceTimersByTimeAsync(200);
         expect(await typed).toEqual({});
         expect(writes).toEqual(["2"]);
@@ -100,7 +110,7 @@ describe("a line typed into a pane", () => {
 
   it("is sent when its Enter ends the program and leaves the question on the screen", async () => {
     pane("codex", TRUST);
-    const typed = typeLine(session, { text: "yes", person: true }, (data) => { if (data === "\r") setTimeout(() => { session.program = {}; show(TRUST); }, 40); }, () => wholeQuestion(session.screen.text()));
+    const typed = typeLine(session, { text: "yes", person: true }, (data) => { if (data === "\r") setTimeout(() => { session.program = {}; show(TRUST); }, 40); });
     await vi.advanceTimersByTimeAsync(2_000);
     expect(await typed).toEqual({});
   });
@@ -125,17 +135,47 @@ describe("a line typed into a pane", () => {
     for (const [name, next] of NAMES) {
       expect(await type({ text: "1" }, asks("1s", `rm ${name}`), asks("1s", `rm ${next}`))).toEqual(["1", "look"]);
       expect(await type({ text: "y" }, asks("1s", `rm ${next}`), asks("1s", `rm ${name}`))).toEqual(["y", "look"]);
-      expect(await type({ text: "yes" }, asks("1s", `rm ${name}`), asks("2s", `rm ${name}     `))).toEqual(["yes", "look", "\r"]);
+      expect(await type({ text: "ok" }, asks("1s", `rm ${name}`), asks("2s", `rm ${name}     `))).toEqual(["ok", "look", "\r"]);
     }
-    expect(await type({ text: "yes" }, asks("1s", "rm a"), asks("2s", "rm a"))).toEqual(["yes", "look", "\r"]);
+    expect(await type({ text: "ok" }, asks("1s", "rm a"), asks("2s", "rm a"))).toEqual(["ok", "look", "\r"]);
+  });
+
+  // The row's edge falls on the space of a name: Claude Code begins the next row with it, Grok with a dot.
+  it.each(QUESTIONS)("gets no Enter in the next question of %s when only the start of a row tells them apart", async (_name, asks) => {
+    const row = asks("", "").includes("│") ? "\n  │  " : "\n   ";
+    for (const [start, next] of [[" 1.txt'", "1.txt'"], [": ·1.txt'", ": 1.txt'"], ["\\1.txt'", "1.txt'"], ["*'", ".'"]]) {
+      const [first, second] = [start, next].map((end) => asks("1s", `rm 'draft${row}${end}`));
+      expect(await type({ text: "1" }, first, second)).toEqual(["1", "look"]);
+      expect(await type({ text: "y" }, second, first)).toEqual(["y", "look"]);
+      expect(await type({ text: "ok" }, first, first)).toEqual(["ok", "look", "\r"]);
+    }
+  });
+
+  it.each(QUESTIONS)("is meant for one question of %s: other rows, another width or a look without it make another one", (_name, asks) => {
+    const [first, moved, other] = [["1s", "draft 1.txt"], ["2s", "draft 1.txt"], ["1s", "draft1.txt"]].map(([work, name]) => asks(work, `rm '${name}'`));
+    pane("claude", first);
+    const seen = [[first, 80], [moved, 80], [other, 80], [other, 60], ["> ", 60], [other, 60]].map(([text, cols]) => {
+      session.cols = cols;
+      show(text);
+      return standing(session);
+    });
+    expect(seen[1]).toBe(seen[0]);
+    expect(seen[4]).toBeNull();
+    expect(new Set(seen).size).toBe(5);
   });
 
   it.each([
     ["Codex", ["› 1. Ask for approval  Read and edit files, with\n                       approval for the rest\n  2. Full Access", "  1. Ask for approval  Read and edit files, with\n                       approval for the rest\n› 2. Full Access"]],
     ["Grok", ["  │  1 (○) Always allow\n  │  2 (•) Yes, proceed", "  │  1 (•) Always allow\n  │  2 (○) Yes, proceed"]],
-  ])("gets its Enter when its letter only moves the highlight of %s", async (_name, [menu, moved]) => {
-    expect(await type({ text: "2" }, menu, moved)).toEqual(["2", "look", "\r"]);
-    expect(await type({ text: "1" }, moved, menu)).toEqual(["1", "look", "\r"]);
+  ])("gets no Enter when its number only moves the highlight of %s", async (_name, [menu, moved]) => {
+    expect(await type({ text: "2" }, menu, moved)).toEqual(["2", ...Array(15).fill("look")]);
+    expect(await type({ text: "1" }, moved, menu)).toEqual(["1", ...Array(15).fill("look")]);
+    expect(await type({ text: "ok" }, menu, moved)).toEqual(["ok", "look", "\r"]);
+  });
+
+  it("gets its Enter when only the mark of a row changes in the question", async () => {
+    const asks = (mark) => QUESTIONS[1][1]("", "rm a").replace("▸", () => mark);
+    for (const mark of "◦•✓⠋ ") expect(await type({ text: "ok" }, asks("▸"), asks(mark))).toEqual(["ok", "look", "\r"]);
   });
 
   it("gets its Enter when a row of the menu takes the words", async () => {
@@ -146,6 +186,11 @@ describe("a line typed into a pane", () => {
     expect(await type({ text: "say ok" }, "❯ 1. half a draft", "❯ 1. half a draftsay ok")).toEqual(["say ok", "look", "\r"]);
     expect(await type({ text: "say ok" }, "❯ 1. half a draft", "❯ 1. half a draftsay\n  ok")).toEqual(["say ok", "look", "\r"]);
     expect(await type({ text: "say ok" }, "❯ 1. half\n  2. a draft", "❯ 1. half\n  2. a draftsay ok")).toEqual(["say ok", "look", "\r"]);
+  });
+
+  it("is not sent while its words stand in the field of another question", async () => {
+    const asks = (file, words) => `rm ${file}\n  1. Go back\n❯ 2. ${words}`;
+    expect(await type({ text: "keep the old one", person: true }, asks("a", "Type something."), asks("b", "keep the old one"))).toEqual(["keep the old one", "look", "asked"]);
   });
 
   it.each(MENUS)("gets no Enter when a question of %s opens behind it", async (_name, menu) => {
@@ -187,6 +232,8 @@ describe("a line typed into a pane", () => {
     ["a bot's line", { text: "say ok" }, "claude", "❯ ", true],
     ["a person's line", { text: "say ok", person: true }, "gemini", " > ", true],
     ["a person's answer in a menu that stands there", { text: "3", person: true }, "claude", " ❯ 1. Yes\n   3. No", false],
+    ["a bot's number in a menu that stands there", { text: "3" }, "claude", " ❯ 1. Yes\n   3. No", false],
+    ["a bot's words in a menu that stands there", { text: "ok" }, "claude", " ❯ 1. Yes\n   3. No", true],
     ["a person's line for Gemini's shell", { text: "!git status", person: true }, "gemini", " > ", false],
     ["a person's way out of an editor", { text: ":wq", person: true }, "", "~", false],
   ])("gets frames in a program that asks for them, but keys stay keys: %s", async (_name, line, engine, before, framed) => {
@@ -231,7 +278,7 @@ describe("a line typed into a pane", () => {
     for (const write of [() => { throw new Error("Terminal has exited"); }, () => Promise.reject(new Error("Terminal has exited"))]) {
       const writes = [];
       pane("claude", "> ");
-      await expect(typeLine(session, { text: "say ok" }, (data) => { writes.push(data); return write(); }, () => null)).rejects.toThrow("Terminal has exited");
+      await expect(typeLine(session, { text: "say ok" }, (data) => { writes.push(data); return write(); })).rejects.toThrow("Terminal has exited");
       expect(writes).toEqual(["say ok"]);
     }
   });
@@ -239,7 +286,7 @@ describe("a line typed into a pane", () => {
   // Types a line, shows it, and draws `after` once the Enter went in.
   const entered = async (engine, text, after, cursor, before = "> ", box = `${before}${text}`) => {
     pane(engine, before);
-    const typed = typeLine(session, { text }, (data) => { setTimeout(() => { if (data.endsWith("\r")) after(cursor); else show(box); }, 5); }, () => wholeQuestion(session.screen.text()));
+    const typed = typeLine(session, { text }, (data) => { setTimeout(() => { if (data.endsWith("\r")) after(cursor); else show(box); }, 5); });
     const answer = typed.catch((error) => error.message);
     await vi.advanceTimersByTimeAsync(4_000);
     return answer;
@@ -265,8 +312,13 @@ describe("a line typed into a pane", () => {
 
   const FIRST = " ❯ No, exit\n   Yes, I trust this folder\n\n enter to confirm · esc to cancel\n\n";
 
+  it("keeps Enter out of the next first question with the same choices", async () => {
+    const steps = await typeInto("claude", { text: "no" }, "Trust A?\n" + FIRST, "Trust B?\n" + FIRST);
+    expect(steps).toEqual(["no", "look", "asked"]);
+  });
+
   it("knows a first question without numbers, wherever its highlight stands", () => {
-    const asked = ["No, exit", "Yes, I trust this folder", "", "enter to confirm · esc to cancel"];
+    const asked = ["   No, exit", "   Yes, I trust this folder", "", " enter to confirm · esc to cancel"];
     expect(choices(FIRST, "claude")).toEqual(asked);
     expect(choices(FIRST.replace("❯ No", "  No").replace("  Yes", "❯ Yes"), "claude")).toEqual(asked);
   });
@@ -289,12 +341,12 @@ describe("a line typed into a pane", () => {
     for (const [words, ways] of Object.entries(ends)) {
       for (const way of ways) {
         pane("claude", "> ");
-        await expect(typeLine(session, { text: "say ok" }, () => { setImmediate(() => { way(); session.wake(); }); }, () => null)).rejects.toThrow(words);
+        await expect(typeLine(session, { text: "say ok" }, () => { setImmediate(() => { way(); session.wake(); }); })).rejects.toThrow(words);
       }
     }
     const enter = async (way) => {
       pane("claude", "> ");
-      return typeLine(session, { text: "say ok" }, (data) => { setImmediate(() => { if (data === "\r") { way(); session.wake(); } else show("> say ok"); }); }, () => null);
+      return typeLine(session, { text: "say ok" }, (data) => { setImmediate(() => { if (data === "\r") { way(); session.wake(); } else show("> say ok"); }); });
     };
     expect(await enter(() => { session.respawn = []; })).toEqual({ undrawn: true });
     expect(await enter(() => { session.respawn = []; session.program = {}; })).toEqual({ undrawn: true });

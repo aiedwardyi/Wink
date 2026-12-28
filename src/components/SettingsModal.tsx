@@ -143,11 +143,11 @@ export function UpdatesRow() {
                   : isTransientUpdateError(s.message)
                     ? t("update.unreachable")
                     : t("settings.updates.error")
-                : acknowledged
-                  ? t("update.upToDate")
-                  : s?.checked
-                    ? t("settings.updates.latest")
-                    : t("settings.updates.notChecked");
+                : !s?.checked
+                  ? t("settings.updates.notChecked")
+                  : acknowledged
+                    ? t("update.upToDate")
+                    : t("settings.updates.latest");
   return (
     <Card>
       <div className="flex items-center justify-between gap-4">

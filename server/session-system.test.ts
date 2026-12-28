@@ -455,20 +455,20 @@ describe("system text on a resumed session", () => {
 
 describe("startClaimedTurn's system step", () => {
   it("recycles a resumed session with no system record, or sends it the whole text", () => {
-    expect(indexSource).toContain("const delivered = held && withoutRolledNotes(held, system, allNotes);");
+    expect(indexSource).toContain("const delivered = held && withoutRolledNotes(ownTools ? withoutWinkTools(held) : held, system, allNotes);");
     expect(indexSource).toContain('const allNotes = privateWorkspace && ownerTurn ? savedNotes(bot.id).all : "";');
     expect(indexSource).toContain("const unknown = resumeCursor !== undefined && delivered === undefined;");
     expect(indexSource).toContain("const updated = (unknown ? null : withSystemChanges(text, delivered, system))");
     expect(indexSource).toContain('withSystemChanges(text, delivered ?? "", system, Infinity)');
   });
 
-  it("records a fresh session's system text when the session starts", () => {
+  it("waits for an answer before counting a fresh ChatGPT session's notes as shown", () => {
     const started = indexSource.indexOf('case "session.started":');
     const end = indexSource.indexOf("break;", started);
     expect(started).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(started);
     expect(indexSource.slice(started, end)).toContain(
-      "if (systemSeed.cursor === undefined) store.recordSessionSystem(systemSeed.instanceId, event.sessionId, systemSeed.system);",
+      'if (systemSeed.cursor === undefined && event.provider !== "codex") store.recordSessionSystem(systemSeed.instanceId, event.sessionId, systemSeed.system);',
     );
   });
 });

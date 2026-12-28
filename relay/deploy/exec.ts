@@ -379,7 +379,8 @@ export function realLocal(relayDir: string, buildDir: string): Local {
       };
       const withGoogle = opts.google ? { ...config, google: opts.google } : config;
       const withTeam = opts.teamOwnerEmail ? { ...withGoogle, teamOwnerEmail: opts.teamOwnerEmail } : withGoogle;
-      const withStats = opts.statsReadKeySha256 ? { ...withTeam, stats: { readKeySha256: opts.statsReadKeySha256 } } : withTeam;
+      const withSite = opts.guestSite ? { ...withTeam, guestSite: opts.guestSite } : withTeam;
+      const withStats = opts.statsReadKeySha256 ? { ...withSite, stats: { readKeySha256: opts.statsReadKeySha256 } } : withSite;
       const withOld = opts.oldBase ? { ...withStats, oldBases: [opts.oldBase] } : withStats;
       const withGts = opts.gtsProject ? { ...withOld, gts: { project: opts.gtsProject, perHour: opts.gtsPerHour ?? GTS_PER_HOUR } } : withOld;
       // Half of what the CAs issue, so renewals and retries fit. Let's Encrypt alone leaves the relay's own default.

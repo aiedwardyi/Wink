@@ -14,7 +14,7 @@ import { listenLocal } from "../phone-relay/testing/net.ts";
 import { TestCa } from "../phone-relay/testing/pki.ts";
 import { GuestClient, movedHosts, roomCodeHost, uploadDeadline, type GuestClientDeps, type PostedLines } from "./guest-client.ts";
 import * as joinedFiles from "./joined-files.ts";
-import { addJoinedEntries, closeJoinedDb, endJoined, holdMyBotAsk, joinedEntries, joinedKey, joinedRoom, nextBotAnswer, removeJoined, saveJoined, saveJoinedCode, saveMyRoomBot, seatTaken, setJoinedSentName, setJoinedState, setMyRoomBotTurn, strikeEcho, takenEchoes, type JoinedEntry, sentLine } from "./joined.ts";
+import { addJoinedEntries, closeJoinedDb, endJoined, holdMyBotAsk, joinedDeletedCount, joinedEntries, joinedFile, joinedKey, joinedRoom, joinedStandIns, nextBotAnswer, removeJoined, saveJoined, saveJoinedCode, saveMyRoomBot, seatTaken, setJoinedLinks, setJoinedSentName, setJoinedState, setMyRoomBotTurn, strikeEcho, takenEchoes, type JoinedEntry, sentLine } from "./joined.ts";
 import { joinedRoute } from "./joined-routes.ts";
 import { closeRoomsDb } from "./db.ts";
 import { roomPhotoRoute } from "./photos.ts";
@@ -63,6 +63,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   for (const each of guests.splice(0)) each.stop();
+  vi.unstubAllEnvs();
   client = null;
   seen = [];
   server.closeAllConnections();
@@ -100,6 +101,53 @@ const until = async (test: () => boolean, ms = 3_000) => {
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
 };
+
+it("carries owner requests once, with this PC's key, and never queues a failed change", async () => {
+  const me = { id: "p1", name: "Edward", host: true as const };
+  const state = { ...STATE, me, removed: [{ id: "p2", name: "Joon" }] };
+  saveJoined("r1", HOST, me, KEY, CODE.replace("inv1", "seat_room"));
+  setJoinedState("r1", { ...STATE, me });
+  const c = guest();
+  const edit = (body: unknown, bot = false) => joinedRoute("POST", "/api/joined/rooms/r1/owner", c, async () => body, undefined, undefined, undefined, bot);
+  route = (req, res, body) => {
+    if (req.url?.includes("/stream")) {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(`data: ${JSON.stringify({ kind: "state", state: { ...state, version: 2 } })}\n\n`);
+    } else if (req.url?.endsWith("/owner")) {
+      if (JSON.parse(body).bulletin) reply(res, 503, { error: "unavailable" });
+      else reply(res, 200, { ok: true });
+    } else quietDoor(req, res);
+  };
+  c.start();
+  await until(() => c.room("r1")?.state?.version === 2);
+  expect(c.room("r1")?.state?.removed).toEqual(state.removed);
+  expect((await edit({ deleteGroup: true }, true))?.status).toBe(403);
+  expect((await edit({ name: "New", pinned: true }))?.status).toBe(400);
+  expect(await edit({ bulletin: "Draft" })).toEqual({ status: 503, body: { error: "unavailable" } });
+  expect(await edit({ name: "New" })).toEqual({ status: 200, body: { ok: true } });
+  const sent = seen.filter(({ url }) => url.endsWith("/owner"));
+  expect(sent.map(({ body }) => JSON.parse(body))).toEqual([{ bulletin: "Draft" }, { name: "New" }]);
+  expect(sent[0]).toMatchObject({ url: "/room/v1/rooms/r1/owner", headers: { authorization: `Bearer ${KEY}` } });
+});
+
+it("takes the guest link from the host and keeps the member's key on this PC", async () => {
+  saveJoined("r1", HOST, STATE.me, KEY);
+  const c = guest();
+  const url = `https://${HOST}/guest#AbCdEfGhIjKl.${"s".repeat(43)}`;
+  route = (_req, res) => reply(res, 200, { on: true, open: true, url, guests: [] });
+  expect(await c.guestLink("r1", "make")).toEqual({ ok: true, value: { on: true, open: true, url, guests: [] } });
+  expect(seen[0]).toMatchObject({ url: "/room/v1/rooms/r1/guest-link", headers: { "x-orbit-room-visitors": "1" }, body: JSON.stringify({ action: "make" }) });
+  await c.guestLink("r1", "remove", "visitor-one");
+  expect(seen[1]!.body).toBe(JSON.stringify({ action: "remove", guest: "visitor-one" }));
+  route = (_req, res) => reply(res, 200, { on: true, url: url.replace(HOST, MOVED), guests: [] });
+  expect((await c.guestLink("r1", "read")).ok).toBe(false);
+  const short = "https://getwink.dev/harbor-cafe#k7mq2x9p";
+  route = (_req, res) => reply(res, 200, { on: true, open: true, url, short, guests: [] });
+  expect(await c.guestLink("r1", "make", "harbor-cafe")).toMatchObject({ ok: true, value: { short } });
+  expect(seen.at(-1)!.body).toBe(JSON.stringify({ action: "make", name: "harbor-cafe" }));
+  route = (_req, res) => reply(res, 200, { on: true, url, short: "https://getwink.dev.evil.test/a#k7mq2x9p", guests: [] });
+  expect((await c.guestLink("r1", "read")).ok).toBe(false);
+});
 
 describe("room codes", () => {
   it("returns all unread teammate lines and the last entry in list and detail", () => {
@@ -1062,8 +1110,141 @@ describe("sync", () => {
 describe("races and floods", () => {
   const KEY2 = `wkg_${"m".repeat(43)}`;
   const frame = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
-  const entry = (seq: number) => ({ seq, id: `e${seq}`, at: seq, author: { kind: "host", id: "host", name: "Edward" }, text: `line ${seq}` });
+  const entry = (seq: number): JoinedEntry => ({ seq, id: `e${seq}`, at: seq, author: { kind: "host", id: "host", name: "Edward" }, text: `line ${seq}` });
   const urls = (part: string) => seen.filter((row) => row.url.includes(part)).map((row) => row.url);
+
+  it("learns a future kind of line after an update without announcing it again", async () => {
+    const poll = { ...entry(2), text: "Lunch? Soup or fish?" };
+    const place = { ...poll, text: "A poll was shared.", standIn: true };
+    const ordinary = { ...entry(1), text: place.text };
+    vi.stubEnv("OMB_APP_VERSION", "1.0.400");
+    route = (req, res) => {
+      if (req.url?.includes("/stream")) {
+        res.writeHead(200, { "content-type": "text/event-stream", "x-orbit-room-lines": "1" });
+        return void res.write(frame({ kind: "state", state: STATE }));
+      }
+      if (req.url?.includes("ids=")) return reply(res, 200, { entries: [poll] });
+      if (req.url?.includes("/snapshot")) return reply(res, 200, { head: 2, entries: [ordinary, place], state: STATE });
+      quietDoor(req, res);
+    };
+    const old = guest();
+    await old.join(CODE);
+    await until(() => old.room("r1")?.link === "live");
+    expect(old.room("r1")?.lastEntry?.text).toBe(place.text);
+    old.read("r1", 2);
+    old.stop();
+    closeJoinedDb();
+    const again = guest();
+    again.start();
+    await until(() => again.room("r1")?.link === "live");
+    expect(urls("ids=")).toEqual([]);
+    again.stop();
+    closeJoinedDb();
+
+    vi.stubEnv("OMB_APP_VERSION", "1.0.401");
+    const alert = vi.fn();
+    const onLine = vi.fn();
+    const updated = guest({ alert, onLine });
+    updated.start();
+    await expect.poll(() => updated.rooms()[0]?.lastEntry?.text).toBe(poll.text);
+    expect(updated.room("r1")).toMatchObject({ entries: [ordinary, poll], unread: 0 });
+    expect(urls("ids=")).toEqual(["/room/v1/rooms/r1/snapshot?with=bots&ids=e2"]);
+    expect(onLine).not.toHaveBeenCalled();
+    expect(alert).not.toHaveBeenCalled();
+  });
+
+  it("asks only for stand-ins, ten at a time, and leaves missing or refused lines alone across restarts", async () => {
+    const held = Array.from({ length: 26 }, (_, i) => ({ ...entry(i + 1), text: "held", ...(i % 2 ? { standIn: true as const } : {}) }));
+    vi.stubEnv("OMB_APP_VERSION", "1.0.400");
+    saveJoined("r1", HOST, STATE.me, KEY);
+    setJoinedState("r1", STATE);
+    addJoinedEntries("r1", held, held.length);
+    closeJoinedDb();
+    const batches: string[][] = [];
+    route = (req, res) => {
+      if (req.url?.includes("/stream")) {
+        res.writeHead(200, { "content-type": "text/event-stream", "x-orbit-room-lines": "1" });
+        return void res.write(frame({ kind: "state", state: STATE }));
+      }
+      if (!req.url?.includes("/snapshot")) return quietDoor(req, res);
+      const ids = new URL(req.url, "https://wink.test").searchParams.get("ids")!.split(",");
+      batches.push(ids);
+      const lines = ids.map((id) => entry(Number(id.slice(1)))).filter((line) => line.seq !== 26);
+      return reply(res, 200, { entries: [...lines.map((line) => {
+        if (line.seq === 24) return { ...line, id: "wrong" };
+        if (line.seq === 22) return { ...line, standIn: true };
+        if (line.seq === 20) return { ...line, author: { ...line.author, id: "other" } };
+        if (line.seq === 18) return { ...line, text: null };
+        return line;
+      }), entry(1)] });
+    };
+    vi.stubEnv("OMB_APP_VERSION", "1.0.401");
+    const c = guest();
+    c.start();
+    await expect.poll(() => c.room("r1")?.entries[1]?.text).toBe("line 2");
+    const expected = held.map((line) => line.standIn && line.seq < 18 ? entry(line.seq) : line);
+    expect(c.room("r1")).toMatchObject({ entries: expected, unread: 26 });
+    expect(batches.map((ids) => ids.length)).toEqual([10, 3]);
+    expect(batches.flat()).toEqual(held.filter((line) => line.standIn).reverse().map((line) => line.id));
+    c.stop();
+    closeJoinedDb();
+    const same = guest();
+    same.start();
+    await until(() => same.room("r1")?.link === "live");
+    expect(same.room("r1")?.entries).toEqual(expected);
+    expect(batches).toHaveLength(2);
+  });
+
+  it("keeps a refusal through a restart and asks again after the next update", async () => {
+    vi.stubEnv("OMB_APP_VERSION", "1.0.400");
+    saveJoined("r1", HOST, STATE.me, KEY);
+    setJoinedState("r1", STATE);
+    const place = { ...entry(1), text: "held", standIn: true as const };
+    route = (req, res) => {
+      if (req.url?.includes("/snapshot")) return urls("/snapshot").length === 1 ? reply(res, 403, {}) : reply(res, 200, { entries: [entry(1)] });
+      if (!req.url?.includes("/stream")) return quietDoor(req, res);
+      res.writeHead(200, { "content-type": "text/event-stream", "x-orbit-room-lines": "1" });
+      res.write(urls("/stream").length === 1 ? frame({ kind: "entry", entry: place }) : frame({ kind: "state", state: STATE }));
+    };
+    const c = guest();
+    c.start();
+    await until(() => c.room("r1")?.lastEntry?.text === place.text);
+    for (const version of ["1.0.401", "1.0.401", "1.0.402"]) {
+      c.stop();
+      closeJoinedDb();
+      vi.stubEnv("OMB_APP_VERSION", version);
+      c.start();
+      await until(() => c.room("r1")?.link === "live" && !joinedStandIns("r1", 1).length);
+      expect(c.room("r1")?.lastEntry).toEqual(version === "1.0.401" ? place : entry(1));
+    }
+    expect(urls("/snapshot")).toHaveLength(2);
+  });
+
+  it("uses 1.0.357 pages for distant guest lines without taking the rest of the page", async () => {
+    const author = { kind: "person" as const, id: "visitor-kim", name: "Kim (guest)" };
+    const place = (seq: number) => ({ ...entry(seq), author: { ...author, name: "Guest" }, text: "A guest wrote here. Update Wink to read it.", typed: "" });
+    vi.stubEnv("OMB_APP_VERSION", "1.0.356");
+    saveJoined("r1", HOST, STATE.me, KEY);
+    setJoinedState("r1", STATE);
+    const normal = { ...entry(2), author, text: place(1).text };
+    addJoinedEntries("r1", [place(1), normal, place(303), place(304)], 304);
+    route = (req, res) => {
+      if (req.url?.includes("/snapshot")) {
+        const before = Number(new URL(req.url, "https://wink.test").searchParams.get("before"));
+        const entries = (before === 305 ? [302, 303, 304] : [1]).map((seq) => ({ ...entry(seq), author, typed: "" }));
+        return reply(res, 200, { head: before - 1, entries, state: STATE });
+      }
+      quietDoor(req, res);
+    };
+    vi.stubEnv("OMB_APP_VERSION", "1.0.358");
+    const onLine = vi.fn();
+    const c = guest({ onLine });
+    c.start();
+    await expect.poll(() => c.room("r1")?.entries[0]?.text).toBe("line 1");
+    expect(c.room("r1")?.entries.map((line) => line.text)).toEqual(["line 1", normal.text, "line 303", "line 304"]);
+    expect(urls("/snapshot").map((url) => url.split("?")[1])).toEqual(["with=bots&before=305", "with=bots&before=2"]);
+    expect(onLine).not.toHaveBeenCalled();
+  });
 
   it("a failed snapshot after reset is retried before the stream resumes, whatever frames came meanwhile", async () => {
     let snapshots = 0;
@@ -1161,18 +1342,42 @@ describe("races and floods", () => {
     expect(urls("/snapshot")).toHaveLength(2);
   });
 
+  it("keeps the first line ahead of the next when the host is temporarily busy", async () => {
+    const posts: string[] = [];
+    route = (req, res, body) => {
+      if (!req.url?.endsWith("/send")) return quietDoor(req, res);
+      const { text } = JSON.parse(body);
+      posts.push(text);
+      if (posts.length === 1) return reply(res, 429, { error: "rate-limited" });
+      reply(res, 200, { entry: { ...entry(posts.length - 1), text } });
+    };
+    const c = guest();
+    await c.join(CODE);
+    await until(() => c.room("r1")?.link === "live");
+    const first = c.send("r1", "first");
+    await c.send("r1", "second");
+    expect(await first).toMatchObject({ ok: true, value: null });
+    await until(() => !c.room("r1")?.outbox);
+    expect(posts).toEqual(["first", "first", "second"]);
+  });
+
   it("queues every send behind a silent host, each waiting its turn", async () => {
     const held: ServerResponse[] = [];
     route = (req, res) => (req.url?.endsWith("/send") ? void held.push(res) : quietDoor(req, res));
-    const c = guest();
+    const onChange = vi.fn();
+    const c = guest({ onChange });
     await c.join(CODE);
-    const queued = Array.from({ length: 21 }, (_, i) => c.send("r1", `m${i}`));
-    const last = await Promise.race([queued[20], new Promise((resolve) => setTimeout(() => resolve("waiting"), 300))]);
-    expect(last).toBe("waiting");
+    onChange.mockClear();
+    const first = c.send("r1", "m0");
+    expect(onChange).toHaveBeenCalledWith("r1");
+    const queued = [first, ...Array.from({ length: 20 }, (_, i) => c.send("r1", `m${i + 1}`))];
+    await until(() => held.length === 1);
+    expect(c.room("r1")?.outbox?.map((line) => line.text)).toEqual(queued.map((_, i) => `m${i}`));
     route = (req, res) => (req.url?.endsWith("/send") ? reply(res, 503, { error: "phone access is off" }) : quietDoor(req, res));
     for (const res of held) reply(res, 503, { error: "phone access is off" });
     await until(() => held.every((res) => res.writableEnded));
-    expect((await Promise.all(queued)).every((result) => !result.ok && result.status === 503)).toBe(true);
+    expect((await Promise.all(queued)).every((result) => result.ok && result.value === null)).toBe(true);
+    expect(c.room("r1")?.outbox).toHaveLength(21);
   });
 
   it("a 401 that lands during a leave reads as left", async () => {
@@ -1195,7 +1400,7 @@ describe("room alerts on a teammate", () => {
   const entry = (seq: number, author: JoinedEntry["author"], text: string) => `data: ${JSON.stringify({ kind: "entry", entry: { seq, id: `e${seq}`, at: seq, author, text } })}\n\n`;
   const edward = { kind: "host" as const, id: "host", name: "Edward" };
   const mina = { kind: "person" as const, ...STATE.me };
-  const ping = (text: string) => [{ chat: "joined:r1", threadId: "joined:r1", room: "Team", name: "Edward", text }];
+  const ping = (text: string, roomSeq: number) => [{ chat: "joined:r1", threadId: "joined:r1", room: "Team", name: "Edward", text, roomSeq }];
   const stream = (frames: Array<[number, string]>, state: unknown = STATE) => (req: IncomingMessage, res: ServerResponse) => {
     if (!req.url?.includes("/stream")) return quietDoor(req, res);
     res.writeHead(200, { "content-type": "text/event-stream" });
@@ -1211,7 +1416,7 @@ describe("room alerts on a teammate", () => {
     await c.join(CODE);
     await until(() => c.room("r1")?.entries.length === 2);
     await sleep(200);
-    expect(alert.mock.calls).toEqual([ping("hi")]);
+    expect(alert.mock.calls).toEqual([ping("hi", 2)]);
   });
 
   it("names a guest of the link as the chat does", async () => {
@@ -1219,7 +1424,7 @@ describe("room alerts on a teammate", () => {
     const alert = vi.fn();
     await guest({ alert, timing: { alertMs: 50 } }).join(CODE);
     await until(() => alert.mock.calls.length === 1);
-    expect(alert.mock.calls[0]![0]).toMatchObject({ name: "Kim", text: "The first one, please" });
+    expect(alert.mock.calls[0]![0]).toMatchObject({ name: "Kim", guest: true, text: "The first one, please" });
   });
 
   it("stays quiet when the room is read on screen within the wait", async () => {
@@ -1231,7 +1436,7 @@ describe("room alerts on a teammate", () => {
     expect((await joinedRoute("POST", "/api/joined/rooms/r1/read", c, async () => ({ seq: 1 })))?.status).toBe(200);
     await until(() => c.room("r1")?.entries.length === 2);
     await sleep(300);
-    expect(alert.mock.calls).toEqual([ping("second")]);
+    expect(alert.mock.calls).toEqual([ping("second", 2)]);
   });
 
   it("stays quiet for a bot handing off to a bot and pings the closing line", async () => {
@@ -1246,7 +1451,7 @@ describe("room alerts on a teammate", () => {
     await c.join(CODE);
     await until(() => c.room("r1")?.entries.length === 3);
     await sleep(200);
-    expect(alert.mock.calls).toEqual([[{ chat: "joined:r1", threadId: "joined:r1", room: "Team", name: "스타줌", text: "Done: Sat 7:30. @Edward @JJ" }]]);
+    expect(alert.mock.calls).toEqual([[{ chat: "joined:r1", threadId: "joined:r1", roomSeq: 3, room: "Team", name: "스타줌", text: "Done: Sat 7:30. @Edward @JJ" }]]);
   });
 
   it("keeps the host's typed words beside a file shown by name", async () => {
@@ -1302,11 +1507,54 @@ describe("room alerts on a teammate", () => {
     await c.join(CODE);
     await until(() => c.room("r1")?.entries.length === 61);
     await sleep(250);
-    expect(alert.mock.calls).toEqual([ping("line 60"), ping("live")]);
+    expect(alert.mock.calls).toEqual([ping("line 60", 60), ping("live", 61)]);
   });
 });
 
 describe("deleted files", () => {
+  it("opens a file from before this owner PC joined and drops it when another PC deletes it", async () => {
+    const me = { id: "p1", name: "Edward", host: true as const };
+    const state = { ...STATE, me, removed: [] };
+    const file = { id: "f".repeat(24), name: "notes.txt", type: "text/plain", bytes: 5, sha256: "0".repeat(64), sender: "Mina", at: Date.now() };
+    const photo = { ...file, id: "p".repeat(24), name: "garden.png", type: "image/png" };
+    const list = { files: [file, photo], used: 10, capacity: 1024, error: null };
+    saveJoined("r1", HOST, me, KEY, CODE.replace("inv1", "seat_room"));
+    setJoinedState("r1", state);
+    let stream: ServerResponse;
+    let pending: ServerResponse | undefined;
+    route = (req, res) => {
+      if (req.url?.includes("/stream")) {
+        stream = res;
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(`data: ${JSON.stringify({ kind: "state", state })}\n\n`);
+      } else if (req.url?.endsWith("/thumb")) reply(res, 200, { png: Buffer.from("small").toString("base64") });
+      else if (req.url?.endsWith("/owner")) {
+        if (seen.filter(({ url }) => url.endsWith("/owner")).length === 1) reply(res, 200, list);
+        else pending = res;
+      } else quietDoor(req, res);
+    };
+    const c = guest();
+    c.start();
+    await until(() => c.room("r1")?.link === "live");
+    const cached = join(DATA_DIR, "joined-files", "r1", file.id);
+    mkdirSync(join(DATA_DIR, "joined-files", "r1"), { recursive: true });
+    writeFileSync(cached, "hello");
+    expect((await c.file("r1", file.id)).ok).toBe(false);
+    expect(await c.ownerAction("r1", { files: true })).toEqual({ ok: true, value: list });
+    expect(await c.file("r1", file.id)).toMatchObject({ ok: true, value: { path: cached } });
+    expect(await c.thumb("r1", photo.id)).toEqual(Buffer.from("small"));
+    const older = c.ownerAction("r1", { files: true });
+    await until(() => Boolean(pending));
+    stream!.write(`data: ${JSON.stringify({ kind: "deleted", ids: [file.id, photo.id], count: 1 })}\n\n`);
+    await until(() => c.room("r1")?.deletedFiles === 1);
+    reply(pending!, 200, list);
+    await older;
+    expect(existsSync(cached)).toBe(false);
+    expect(await c.file("r1", file.id)).toMatchObject({ status: 404 });
+    expect(await c.thumb("r1", photo.id)).toBeNull();
+    expect(seen.some(({ url }) => url.endsWith(file.id))).toBe(false);
+  });
+
   it("marks a file the host deleted while this PC was away and drops its local copy", async () => {
     const file = { id: "f".repeat(24), name: "notes.txt", type: "text/plain", bytes: 5, sha256: "0".repeat(64) };
     saveJoined("r1", HOST, STATE.me, KEY);
@@ -1369,6 +1617,117 @@ describe("deleted files", () => {
 });
 
 describe("teammate media files", () => {
+  const file = { id: "f".repeat(24), name: "plan.pdf", type: "application/pdf", bytes: 5, sha256: "0".repeat(64) };
+  const page = { ...file, id: "p".repeat(24), name: "page.html", type: "text/plain" };
+  const old = { ...file, id: "o".repeat(24), name: "old.pdf", seq: 1, at: Date.now() - 60_000, sender: "Mina" };
+  const held = () => {
+    saveJoined("r1", HOST, STATE.me, KEY);
+    setJoinedState("r1", STATE);
+    const author = { kind: "host", id: "host", name: "Edward" } as const;
+    addJoinedEntries("r1", [{ seq: 302, id: "last", at: Date.now(), author, text: "", files: [file] }], 302);
+    setJoinedLinks("r1", [{ id: "last", links: { "C:/page.html": page, "page.html": page } }]);
+  };
+
+  it.each(["guest recovery", "older posts"])("keeps a file deleted when a late page brings it back during %s", async (from) => {
+    const line = { id: "e1", seq: 1, at: 1, author: { kind: "person" as const, id: "visitor-kim", name: "Guest" }, text: "A guest wrote here. Update Wink to read it.", typed: "" };
+    vi.stubEnv("OMB_APP_VERSION", "1.0.356");
+    saveJoined("r1", HOST, STATE.me, KEY);
+    setJoinedState("r1", STATE);
+    if (from === "guest recovery") addJoinedEntries("r1", [line], 1);
+    else addJoinedEntries("r1", [{ ...line, id: "e2", seq: 2, text: "Thanks" }], 2);
+    vi.stubEnv("OMB_APP_VERSION", "1.0.358");
+    let stream: ServerResponse;
+    let pending: ServerResponse | undefined;
+    route = (req, res) => {
+      if (req.url?.includes("/stream")) {
+        stream = res;
+        res.writeHead(200, { "content-type": "text/event-stream", "x-orbit-room-lines": "1" });
+        res.write(`data: ${JSON.stringify({ kind: "state", state: STATE })}\n\n`);
+      } else if (req.url?.includes("/snapshot")) pending = res;
+      else quietDoor(req, res);
+    };
+    const c = guest();
+    c.start();
+    await until(() => c.room("r1")?.link === "live");
+    const older = from === "older posts" && c.older("r1", 2);
+    await until(() => Boolean(pending));
+    stream!.write(`data: ${JSON.stringify({ kind: "deleted", ids: [file.id], count: 1 })}\n\n`);
+    await until(() => joinedDeletedCount("r1") === 1);
+    reply(pending!, 200, { head: 1, state: STATE, entries: [{ ...line, author: { ...line.author, name: "Kim (guest)" }, text: "plan", files: [file, page] }] });
+    await older;
+    await until(() => c.room("r1")?.entries[0]?.text === "plan");
+    expect(c.media("r1")?.map(each => each.name)).toEqual(["page.html"]);
+    expect(joinedFile("r1", file.id)).toBeNull();
+  });
+
+  it("asks for older files on the next open if the first list was unavailable", async () => {
+    held();
+    let reads = 0;
+    route = (req, res) => {
+      if (req.url?.includes("/media")) return ++reads === 1 ? reply(res, 503, {}) : reply(res, 200, { files: [old] });
+      quietDoor(req, res);
+    };
+    const c = guest();
+    c.start();
+    await until(() => c.room("r1")?.link === "live");
+    const calls = vi.spyOn(c as any, "call");
+    expect(c.media("r1")).toHaveLength(2);
+    await calls.mock.results[0]!.value;
+    expect(reads).toBe(1);
+    expect(c.media("r1")).toHaveLength(2);
+    await calls.mock.results.at(-1)!.value;
+    expect(c.media("r1")?.map(each => each.name)).toEqual(["plan.pdf", "page.html", "old.pdf"]);
+  });
+
+  it("lists held files while older posts travel, without making a gap in chat, and forgets a deleted copy", async () => {
+    held();
+    let stream: ServerResponse;
+    route = (req, res) => {
+      if (req.url?.includes("/stream")) stream = res;
+      if (req.url?.includes("/media")) return reply(res, 200, { files: [old] });
+      quietDoor(req, res);
+    };
+    const c = guest();
+    c.start();
+    await until(() => c.room("r1")?.link === "live");
+    const names = () => c.media("r1")?.map(each => each.name);
+    expect(names()).toEqual(["plan.pdf", "page.html"]);
+    await until(() => names()?.includes("old.pdf") === true);
+    expect(names()).toEqual(["plan.pdf", "page.html", "old.pdf"]);
+    expect(seen.filter(row => row.url.includes("/media"))).toMatchObject([{ url: "/room/v1/rooms/r1/media?before=302" }]);
+    expect(joinedEntries("r1", 400).map(entry => entry.seq)).toEqual([302]);
+    expect(joinedFile("r1", old.id)).toMatchObject(old);
+    stream!.write(`data: ${JSON.stringify({ kind: "deleted", ids: [old.id, file.id] })}\n\n`);
+    await until(() => names()?.length === 1);
+    expect(names()).toEqual(["page.html"]);
+    expect(joinedFile("r1", old.id)).toBeNull();
+    endJoined("r1", "removed");
+    expect(c.media("r1")).toBeNull();
+  });
+
+  it("keeps the order of attachments from the same older post", async () => {
+    held();
+    const next = { ...old, id: "a".repeat(24), name: "second.pdf" };
+    route = (req, res) => req.url?.includes("/media") ? reply(res, 200, { files: [old, next] }) : quietDoor(req, res);
+    const c = guest();
+    c.start();
+    await until(() => c.room("r1")?.link === "live");
+    await until(() => c.media("r1")?.length === 4);
+    expect(c.media("r1")?.slice(-2).map(file => file.name)).toEqual(["old.pdf", "second.pdf"]);
+  });
+
+  it("keeps just this PC's files when an older host has no list", async () => {
+    held();
+    route = quietDoor;
+    const c = guest();
+    expect(c.media("r1")?.map(each => each.name)).toEqual(["plan.pdf", "page.html"]);
+    c.start();
+    await until(() => c.room("r1")?.link === "live");
+    c.media("r1");
+    await until(() => seen.some(row => row.url.includes("/media")));
+    expect(c.media("r1")?.map(each => each.name)).toEqual(["plan.pdf", "page.html"]);
+  });
+
   it("takes a video or audio file back from an upload", async () => {
     saveJoined("r1", HOST, STATE.me, KEY);
     setJoinedState("r1", STATE);
@@ -1809,6 +2168,8 @@ describe("reactions", () => {
     expect(res?.status).toBe(200);
     expect(JSON.parse(seen.find((row) => row.url === "/room/v1/rooms/r1/react")!.body)).toEqual({ entryId: "e1", emoji: "😂" });
     expect(c.room("r1")?.entries[0]?.reactions).toHaveLength(2);
+    await joinedRoute("POST", "/api/joined/rooms/r1/entries/e1/reactions", c, async () => ({ emoji: "😂", on: false }));
+    expect(JSON.parse(seen.findLast((row) => row.url === "/room/v1/rooms/r1/react")!.body)).toMatchObject({ on: false });
   });
 });
 

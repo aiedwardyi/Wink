@@ -143,6 +143,13 @@ const chatSwitchSchema = z
     trusted: z.boolean().optional(),
     active: z.boolean().optional(),
     caller: z.array(z.string().max(200)).max(8).optional(),
+    handAt: z.number().int().nonnegative().optional(),
+    queueMs: z.number().int().nonnegative().optional(),
+    foregroundMs: z.number().int().optional(),
+    down: z.string().max(128).optional(),
+    up: z.string().max(128).optional(),
+    movedPx: z.number().int().nonnegative().optional(),
+    typedAfterMs: z.number().int().min(0).max(60_000).optional(),
     focused: z.boolean(),
     visibility: z.string().max(16),
     desktop: z.boolean(),
@@ -215,7 +222,8 @@ export async function receiveChatSwitch(req: AsyncIterable<Buffer>, log: (line: 
   if ("error" in read) return read;
   const parsed = chatSwitchSchema.safeParse(read.body);
   if (parsed.success) {
-    log(`[chat-switch] ${JSON.stringify(parsed.data)}`);
+    const kind = parsed.data.typedAfterMs === undefined ? "chat-switch" : "typed-after-switch";
+    log(`[${kind}] ${JSON.stringify(parsed.data)}`);
     return { status: 200 };
   }
   const dead = deadTapsSchema.safeParse(read.body);

@@ -6,6 +6,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import {
   addJoinedEntries,
+  changeJoinedPost,
   closeJoinedDb,
   dropMyRoomBot,
   endJoined,
@@ -13,6 +14,8 @@ import {
   holdMyBotAsk,
   joinedBotGroups,
   keepBotAnswer,
+  keepJoinedPost,
+  nextJoinedPost,
   nextBotAnswer,
   joinedEntries,
   joinedEntry,
@@ -22,6 +25,7 @@ import {
   joinedKey,
   joinedRoom,
   joinedRooms,
+  joinedStops,
   joinedWorks,
   moveJoined,
   myBotAsks,
@@ -38,6 +42,7 @@ import {
   setJoinedState,
   setJoinedWorks,
   setMyRoomBotTurn,
+  stopJoinedRoom,
   strikeEcho,
   takenEchoes,
   takeMyBotAsk,
@@ -66,6 +71,69 @@ afterEach(() => {
 });
 
 describe("joined.db", () => {
+  it.each([
+    ["Hey @Mina Kim has it", "Hey **@Mina Kim** has it"],
+    ["Hey @Mina Kim has it", "Can @Mina Kim handle it?"],
+    ["@Mina Kim has it", "Could @Mina Kim have it? @Mina agreed"],
+    ["@Mina Kim has it", "[@Mina] Kim has it"],
+    ["Can @샘이가 do it", "Could @샘이가 do it?"],
+  ])("keeps the same waiting tag in %s when saved as %s", (text, edit) => {
+    const room = crypto.randomUUID();
+    const me = { ...ME, name: text.includes("샘") ? "샘" : ME.name };
+    saveJoined(room, HOST, me, KEY);
+    setJoinedState(room, { ...state(1), me, people: [me] });
+    expect(keepJoinedPost(room, { sendId: "pick", text, mentionIds: [me.id], mentionAt: [0] })).toBe(true);
+    changeJoinedPost(room, "pick", edit);
+    expect(nextJoinedPost(room)).toMatchObject({ mentionIds: [me.id], mentionAt: [0] });
+  });
+
+  it("keeps the spelling chosen before a rename while a line waits", () => {
+    const room = "rename";
+    saveJoined(room, HOST, ME, KEY);
+    setJoinedState(room, state(1));
+    keepJoinedPost(room, { sendId: "pick", text: "@Mina Kim has it", mentionIds: [ME.id], mentionAt: [0] });
+    closeJoinedDb();
+    setJoinedState(room, { ...state(2), people: [{ ...ME, name: "Rae" }] });
+    changeJoinedPost(room, "pick", "**@Mina Kim** has it!");
+    expect(nextJoinedPost(room)?.mentionIds).toEqual([ME.id]);
+    changeJoinedPost(room, "pick", "**@Rae Kim** has it!");
+    expect(nextJoinedPost(room)?.mentionIds).toBeUndefined();
+  });
+
+  it("keeps a waiting pick through brackets and restart, then drops an overwritten name", () => {
+    const room = "picked";
+    saveJoined(room, HOST, ME, KEY);
+    setJoinedState(room, { ...state(1), bots: [{ ...WINK, name: "Mina Kim" }] });
+    keepJoinedPost(room, { sendId: "pick", text: "@Mina Kim can help", mentionIds: [ME.id] });
+    changeJoinedPost(room, "pick", "[@Mina Kim can help]");
+    closeJoinedDb();
+    expect(nextJoinedPost(room)?.mentionIds).toEqual([ME.id]);
+    changeJoinedPost(room, "pick", "[@Ed can help]");
+    expect(nextJoinedPost(room)?.mentionIds).toBeUndefined();
+  });
+
+  it("keeps the latest Stop for just its sender after a failed save and restart", () => {
+    const room = "stop-save";
+    saveJoined(room, HOST, ME, KEY);
+    stopJoinedRoom(room, 1, "host");
+    const raw = new DatabaseSync(join(DATA_DIR, "joined.db"));
+    try {
+      raw.exec("CREATE TRIGGER full BEFORE INSERT ON joined_person_stops BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+      expect(() => stopJoinedRoom(room, 7, ME.id)).toThrow("disk full");
+      closeJoinedDb();
+      expect(joinedStops(room)).toEqual(new Map([["host", 1], [ME.id, 7]]));
+    } finally {
+      raw.exec("DROP TRIGGER IF EXISTS full");
+      raw.close();
+    }
+    stopJoinedRoom(room, 8, ME.id);
+    closeJoinedDb();
+    expect(joinedStops(room).get(ME.id)).toBe(8);
+    endJoined(room, "left");
+    removeJoined(room);
+    expect(joinedStops(room).size).toBe(0);
+  });
+
   it.each(["leave", "remove bot"])("drops waiting answers on %s", (action) => {
     const room = "waiting";
     saveJoined(room, HOST, ME, KEY);

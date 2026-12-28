@@ -268,8 +268,13 @@ describe("modelForNextSend", () => {
     expect(imagesFor({ busy: true, canSteer: false })).toBe("supported");
   });
 
-  it("validates a steered image against the running model", () => {
-    expect(imagesFor({ busy: true, canSteer: true })).toBe("unsupported");
+  it("uses the pending pick even when the running model takes steers", () => {
+    expect(imagesFor({ busy: true, canSteer: true })).toBe("supported");
+  });
+
+  it("still steers a change of effort alone to the running model", () => {
+    const bot = { modelSelection: running, pendingModelSelection: { ...running, effort: "high" as const } };
+    expect(modelForNextSend(bot, { busy: true, canSteer: true })).toBe(running);
   });
 
   it("uses the running model when idle", () => {

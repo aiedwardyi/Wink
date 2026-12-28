@@ -412,6 +412,8 @@ describe("words typed for a question of my own bot", () => {
     ["Scout", "Scout", "@Scout sample 17", "no pick", "", "owner-asks/q1"],
     ["Scout", "Scout", "@Scout sample 17", "a first pick", "tb1", "owner-asks/q1"],
     ["Scout", "Scout", "@Scout sample 17", "a first pick", "b2", "send"],
+    ["Scout", "Scout", "[@Scout] sample 17", "a first pick", "b2", "send"],
+    ["Scout", "Scout", "> @Scout sample 17", "a first pick", "b2", "send"],
   ] as const)("my bot %s beside %s: %j with %s %s goes to %s", async (mine, other, line, place, pick, path) => {
     ask("q1");
     Object.assign(joined.view!.state!, { bots: [{ id: "b2", name: other, color: "blue" }] });
@@ -419,7 +421,7 @@ describe("words typed for a question of my own bot", () => {
     await render("joined");
     await type(line);
     if (place === "a saved pick") setMentionPicks("joined:r9", [pick], line);
-    else if (pick) noteMentionPick("joined:r9", pick, place === "a later pick" ? line.lastIndexOf("@") : 0, line);
+    else if (pick) noteMentionPick("joined:r9", pick, place === "a later pick" ? line.lastIndexOf("@") : line.indexOf("@"), line);
     if (more) await type(line + more);
     await send();
     expect(sent()).toEqual([[`/api/joined/rooms/r9/${path}`, line + more]]);
@@ -1019,6 +1021,21 @@ describe("room mentions", () => {
     expect(JSON.parse(String(sent?.[1]?.body)).text).toBe("@Sora Coder");
   });
 
+  it("keeps a picked person on the same tag when a trimmed room line comes back", async () => {
+    joined.view!.state = { roomName: "Design team", host: "Edward", people: peers, bots: [], teamBots };
+    await render("joined");
+    const options = await openMentions(" @So");
+    await act(async () => options.find((option) => option.textContent === "SoraPerson")!.click());
+    await type(box().value + "Coder asked @Sora to check");
+    vi.mocked(fetch).mockResolvedValueOnce(reply({ error: "busy" }, 429));
+    await send();
+    expect(box().value).toBe("@Sora Coder asked @Sora to check");
+    await send();
+    const posts = vi.mocked(fetch).mock.calls.filter(([path]) => String(path).endsWith("/send")).map(([, init]) => JSON.parse(String(init?.body)));
+    const picked = { text: "@Sora Coder asked @Sora to check", mentionIds: ["p2"], mentionAt: [0] };
+    expect(posts).toMatchObject([picked, picked]);
+  });
+
   it("sends the picked owner's id when a bot has the owner's name", async () => {
     joined.view!.state = { roomName: "Design team", host: "Edward", people: [], bots: [{ id: "b1", name: "Edward", color: "blue" }] } as NonNullable<JoinedView["state"]>;
     await render("joined");
@@ -1076,7 +1093,7 @@ describe("room focus", () => {
     expect(document.activeElement).toBe(box());
   });
 
-  it("keeps the joined box and its focus while the link blips, holding Send until it is back", async () => {
+  it("keeps the joined box, focus, files and Send while the group's PC is offline", async () => {
     await render("joined");
     box().focus();
     await type("안녕하세요");
@@ -1085,17 +1102,16 @@ describe("room focus", () => {
     expect(document.activeElement).toBe(box());
     expect(box().value).toBe("안녕하세요");
     expect(host.querySelector('[role="status"]')?.textContent).toBe("Unavailable. Edward is offline.");
-    expect(host.querySelector('[aria-label="Attach a file"]')).toBeNull();
-    await drag("drop", [file("blocked.txt")]);
+    expect(host.querySelector('[aria-label="Attach a file"]')).not.toBeNull();
+    await drag("drop", [file("plan.txt")]);
+    expect(host.textContent).toContain("plan.txt");
     await send();
-    expect(box().value).toBe("안녕하세요");
-    expect(host.textContent).not.toContain("blocked.txt");
-    expect(fetch).not.toHaveBeenCalled();
+    expect(box().value).toBe("");
+    expect(host.textContent).not.toContain("plan.txt");
+    expect(vi.mocked(fetch).mock.calls.map(([path]) => String(path).split("?")[0])).toEqual(["/api/joined/rooms/r9/files", "/api/joined/rooms/r9/send"]);
     joined.view!.link = "live";
     await render("joined");
     expect(host.querySelector('[role="status"]')).toBeNull();
-    await send();
-    expect(vi.mocked(fetch).mock.calls.map(([path]) => String(path))).toEqual(["/api/joined/rooms/r9/send"]);
   });
 
   it.each(["en", "ko"])("says a room the host deleted is gone after Leave: %s", async (locale) => {

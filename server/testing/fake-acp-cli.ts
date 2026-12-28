@@ -515,6 +515,18 @@ function handle(msg: any) {
             { id: runningPromptId, result: { stopReason: "end_turn" } },
           ].map((line) => JSON.stringify({ jsonrpc: "2.0", ...line }) + "\n").join(""));
           runningPromptId = undefined;
+        } else if (mode.startsWith("steer-two-replies")) {
+          process.stdout.write([
+            { id: runningPromptId, result: { stopReason: mode.endsWith("-first-refused") ? "refusal" : "end_turn" } },
+            { method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "second answer" } } } },
+            ...(mode.endsWith("-tool") ? [{ method: "session/update", params: { update: { sessionUpdate: "tool_call", toolCallId: "tc-1", title: "run" } } }] : []),
+            { id: msg.id, result: { stopReason: "end_turn" } },
+          ].map((line) => JSON.stringify({ jsonrpc: "2.0", ...line }) + "\n").join(""));
+          runningPromptId = undefined;
+        } else if (mode.startsWith("steer-refusal")) {
+          result(runningPromptId, { stopReason: "end_turn" });
+          runningPromptId = undefined;
+          result(msg.id, { stopReason: "refusal", ...mode.endsWith("-id") && { _meta: { promptId: "second" } } });
         } else if (mode === "steer-removed-late") {
           // the running prompt ends and the queued one is removed unread
           result(runningPromptId, { stopReason: "end_turn" });
@@ -561,6 +573,11 @@ function handle(msg: any) {
       if (mode === "hang") {
         // never resolve the prompt — lets tests exercise interrupt
         setInterval(() => {}, 1_000);
+        return;
+      }
+      if (mode === "refusal") {
+        if (process.env.FAKE_ACP_TOOL_FIXTURE) playTurn();
+        result(msg.id, { stopReason: "refusal" });
         return;
       }
       if (mode === "usage-limit-typed" || mode === "usage-limit-protocol") {
@@ -701,6 +718,10 @@ function handle(msg: any) {
       }
       const complete = () => {
         if (runningPromptId === msg.id) runningPromptId = undefined;
+        if (process.env.FAKE_ACP_REJECTION) {
+          out({ jsonrpc: "2.0", id: msg.id, error: JSON.parse(process.env.FAKE_ACP_REJECTION) });
+          return;
+        }
         recordMethod("session/prompt.result");
         result(
           msg.id,
@@ -896,6 +917,7 @@ function handle(msg: any) {
       break;
     }
     case "_x.ai/billing":
+      if (process.env.FAKE_ACP_DUMP) writeFileSync(process.env.FAKE_ACP_DUMP + ".billing", "asked");
       if (mode === "billing-hang") return;
       // die with the billing call in flight — the racing close the driver
       // has to notice before it emits a second error

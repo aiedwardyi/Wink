@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { WORKER_SESSION_PS1, claudePromptHook, claudeSessionSettings, workerSessionHook } from "./worker-session.mjs";
 import { MAILBOX_ID_PS1, MAILBOX_DELIVERY_PS1 } from "./mailbox-send.mjs";
+import { CARD_NEXT } from "./worker-selector.mjs";
 
 const ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const GRANT_PREFIX = "orbit-mailbox-v1";
@@ -168,6 +169,7 @@ if ($report) {
   # Codex notify appends its JSON as one argv and spawns us directly, so no shell re-parses it.
   # Codex also notifies other events and title-naming turns; only a real agent-turn-complete message is a report.
   $event = $args[$args.Count - 1] | ConvertFrom-Json
+  if (([string]$event.'input-messages').TrimEnd().EndsWith('${CARD_NEXT}')) { exit 0 }
   $text = if ($event.type -eq 'agent-turn-complete') { [string]($event.($args[1])) } else { '' }
   if ($text.Trim()) {
     try {
@@ -482,6 +484,7 @@ try {
         } elseif ($o.type -eq 'attachment' -and $o.attachment.type -eq 'queued_command') {
           $text = [string]$o.attachment.prompt
         }
+        if (([string]$text).TrimEnd().EndsWith('${CARD_NEXT}')) { continue }
         $m = $ask.Match([string]$text)
         if (-not $m.Success) { continue }
         $card = $m.Groups[1].Value

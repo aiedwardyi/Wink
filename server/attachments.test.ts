@@ -16,6 +16,7 @@ vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   return {
     ...actual,
+    writeFileSync: vi.fn(actual.writeFileSync),
     realpathSync: Object.assign(vi.fn(actual.realpathSync), { native: vi.fn(actual.realpathSync.native) }),
     statSync: vi.fn(actual.statSync),
     readFileSync: vi.fn(actual.readFileSync),
@@ -29,10 +30,11 @@ process.env.OMB_DATA_DIR = join(DATA_ROOT, "data");
 
 const { ATTACHMENTS_DIR, IMAGE_MAX_BYTES, extensionForMime, importLocalImage, readAttachment, receiveAttachment, saveImage, sharableLocalFile, sniffImageMime } = await import("./attachments.ts");
 
-function uploadRequest(name: string | undefined, chunks: Buffer[], mime = "application/octet-stream") {
+function uploadRequest(name: string | undefined, chunks: Buffer[], mime = "application/octet-stream", id?: string) {
   const req = new IncomingMessage(new Socket());
   req.headers["content-type"] = mime;
   if (name !== undefined) req.headers["x-attachment-name"] = encodeURIComponent(name);
+  if (id) req.headers["x-attachment-id"] = id;
   const saved = receiveAttachment(req);
   for (const chunk of chunks) req.emit("data", chunk);
   req.emit("end");
@@ -42,6 +44,22 @@ function uploadRequest(name: string | undefined, chunks: Buffer[], mime = "appli
 describe("document uploads", () => {
   afterEach(() => {
     removeTestData(ATTACHMENTS_DIR);
+  });
+
+  it.each([["picture", undefined], ["document", "plan.pdf"]])("keeps one copy of a %s when the reply is lost", async (_, name) => {
+    const post = (id: string, text = "first") => uploadRequest(name, [Buffer.from(text)], name ? "application/pdf" : "image/png", id);
+    const id = crypto.randomUUID();
+    const saved = await post(id);
+    expect(await post(id)).toEqual(saved);
+    expect(fs.readdirSync(ATTACHMENTS_DIR)).toEqual([basename(saved.path)]);
+    expect((await post(crypto.randomUUID())).path).not.toBe(saved.path);
+    expect((await post(id, "other")).path).not.toBe(saved.path);
+    expect(readFileSync(saved.path).toString()).toBe("first");
+  });
+
+  it("reports a full disk when saving a picture", async () => {
+    vi.mocked(writeFileSync).mockImplementationOnce(() => { throw Object.assign(new Error("full"), { code: "ENOSPC" }); });
+    await expect(uploadRequest(undefined, [Buffer.from("png")], "image/png")).rejects.toMatchObject({ status: 507 });
   });
 
   it.each(["pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "txt", "md", "csv", "json"])("stores .%s bytes under a random name", async (ext) => {
@@ -81,7 +99,8 @@ describe("document uploads", () => {
 
   it("preserves the image limit and rejects empty documents and missing names", async () => {
     await expect(uploadRequest("empty.txt", [])).rejects.toMatchObject({ status: 400 });
-    await expect(uploadRequest(undefined, [Buffer.from("x")], "text/plain")).rejects.toMatchObject({ status: 400 });
+    await expect(uploadRequest(undefined, [Buffer.from("x")], "text/plain")).rejects.toMatchObject({ status: 400, code: "unsupported_type" });
+    await expect(uploadRequest("run.exe", [Buffer.from("x")])).rejects.toMatchObject({ status: 400, code: "unsupported_type" });
     await expect(uploadRequest(undefined, [Buffer.alloc(IMAGE_MAX_BYTES + 1)], "image/png")).rejects.toMatchObject({ status: 413 });
     const image = await uploadRequest(undefined, [Buffer.from("png")], "image/png");
     expect(image.mime).toBe("image/png");
@@ -326,6 +345,7 @@ describe("show-image route", () => {
   it("tells bots about show_image only when the agents integration is mounted", () => {
     expect(indexSource).toContain('const showImagePrompt = fullTools ? ` ${slimStaticText(SHOW_IMAGE_GUIDANCE, instance.driverKind)}` : "";');
     expect(indexSource).toContain("fullTools && SHOW_IMAGE_GUIDANCE");
+    expect(indexSource).toContain("Sites or apps with their own design start with plain <html>.");
   });
 
   it("puts the always-reply, say-once and default-voice rules in every bot's base prompt", () => {

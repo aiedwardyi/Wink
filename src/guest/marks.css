@@ -1,0 +1,46 @@
+/* The chips under a line, as ReactionChips in the app. */
+.marks { position: relative; z-index: 1; display: flex; flex-wrap: wrap; gap: 4px; max-width: min(24rem, 84%); margin: -14px 8px 0; }
+.line-own .marks { justify-content: flex-end; }
+.mark {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 27px;
+  padding: 0 8px;
+  border: 1px solid var(--hairline);
+  border-radius: 99px;
+  background: var(--panel);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  line-height: 1;
+}
+/* A finger needs more than the chip shows. */
+.mark::after { content: ""; position: absolute; inset: -9px -2px; }
+.mark[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, var(--panel)); color: var(--ink); }
+.mark-add { padding: 0 6px; }
+.mark-add::after { inset: -9px; }
+.mark-picker {
+  position: fixed;
+  z-index: 4;
+  display: grid;
+  grid-template-columns: repeat(7, 44px);
+  padding: 6px;
+  border: 1px solid var(--hairline);
+  border-radius: 18px;
+  background: var(--card);
+  box-shadow: 0 14px 40px var(--shadow);
+  animation: pop-in var(--motion-moderate) var(--ease-standard);
+}
+.mark-picker button { display: grid; place-items: center; height: 44px; border-radius: 50%; }
+.mark-picker button[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 18%, transparent); box-shadow: inset 0 0 0 1px var(--accent); }
+@media (max-width: 339px) {
+  .mark-picker { grid-template-columns: repeat(5, 44px); }
+}
+@media (hover: hover) and (pointer: fine) {
+  .mark:hover, .mark-picker button:hover { background: var(--raised-hover); }
+  .marks[data-none] { height: 0; margin-top: -6px; }
+  .marks[data-none] .mark-add { flex: none; translate: 0 -8px; }
+  .mark-add { opacity: 0; transition: opacity var(--motion-fast) var(--ease-standard); }
+  .line:hover .mark-add, .mark-add:focus-visible, .marks[data-picking] .mark-add { opacity: 1; }
+}

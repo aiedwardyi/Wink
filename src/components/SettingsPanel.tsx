@@ -1,6 +1,7 @@
 import { FolderOpen, Settings, X } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { api, useStore, useStoreDispatch, type Bot } from "@/state/store";
+import { isImeKey } from "@/lib/composer-enter";
 import { stateForBot } from "@/lib/mascot";
 import { WorkingFolderField } from "./WorkingFolderField";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
@@ -26,6 +27,8 @@ import {
 } from "@/lib/memory-drafts";
 import { lastMemory, rememberMemory } from "@/lib/memory-last";
 import { requestNotificationPermission } from "@/lib/notify";
+import { useSavedField } from "@/lib/saved-field";
+import { saveField } from "../../shared/saved-field";
 import { folderProblem } from "@/lib/folder-error";
 import { shortPath } from "@/lib/short-path";
 import { MOTION_MODERATE_MS } from "@/lib/motion";
@@ -183,31 +186,21 @@ function WorkingFolder({ bot }: { bot: Bot }) {
   const dispatch = useStoreDispatch();
   const { capabilities } = useDesktopCapabilities();
   const home = capabilities.host.homeDir;
-  const [draft, setDraft] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const { draft, change: setDraft, saving, save: submit, error, setError } = useSavedField(`bot:${bot.id}:folder`);
   const canPick = Boolean(window.ogb?.pickFolder);
   const task = bot.tasks?.find((t) => t.threadId === bot.threadId);
   const pinned = task?.cwd; // undefined = not yet, null = legacy home, string = folder
   const liveCwd = pinned === undefined ? bot.cwd : pinned;
   const pinnedElsewhere = pinned !== undefined && (pinned ?? undefined) !== (bot.cwd ?? undefined);
 
-  const save = async (cwd: string | null) => {
-    setSaving(true);
+  const save = (cwd: string | null) => submit(async () => {
     setError(null);
-    try {
-      const result: { bot?: Bot } = await api(`/api/bots/${bot.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ cwd }),
-      });
-      if (result.bot) dispatch({ type: "botPatched", bot: result.bot });
-      setDraft(null);
-    } catch (e) {
-      setError(folderProblem(e, t));
-    } finally {
-      setSaving(false);
-    }
-  };
+    const result: { bot?: Bot } = await api(`/api/bots/${bot.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ cwd }),
+    });
+    if (result.bot) dispatch({ type: "botPatched", bot: result.bot });
+  }).catch((cause) => setError(folderProblem(cause, t)));
   const pick = async () => {
     const chosen = await window.ogb?.pickFolder?.(bot.cwd ?? undefined);
     if (chosen) void save(chosen);
@@ -361,20 +354,22 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
     setLoading(true);
     setError(null);
     const asked = askMemory(botId);
+    const first = saveField(() => landed.current, false);
     try {
       // a phone's map waits on this read, and a socket that died while the phone slept never answers
       const result = await read(AbortSignal.timeout(MEMORY_READ_MS));
       // a refresh that landed first is as new, and an edit may have saved since
-      if (landed.current) return;
-      rememberMemory(botId, result);
-      setTruncated(result.truncated);
-      setTopics(result.topics);
-      const draft = openMemory(botId, result, asked);
-      setText(draft?.text ?? result.text);
-      setLoadFailed(false);
-      landed.current = true;
-      if (draft?.conflict) setConflict(result);
-      else if (draft) setStatus("saving");
+      first.settle(() => {
+        rememberMemory(botId, result);
+        setTruncated(result.truncated);
+        setTopics(result.topics);
+        const draft = openMemory(botId, result, asked);
+        setText(draft?.text ?? result.text);
+        setLoadFailed(false);
+        landed.current = true;
+        if (draft?.conflict) setConflict(result);
+        else if (draft) setStatus("saving");
+      });
     } catch {
       if (!landed.current) setLoadFailed(true);
     } finally {
@@ -399,19 +394,21 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
   // start from the newest memory, so a conflict means a real simultaneous edit
   const refresh = async () => {
     if (memoryDraft(botId) !== null) return;
-    const saves = memorySaves(botId);
+    const reading = saveField(() => memorySaves(botId));
     const asked = askMemory(botId);
     const result = await read().catch(() => null);
     // a save that started after this read went out is newer than it, and so is a later read that landed first
-    if (!result || memoryDraft(botId) !== null || memorySaves(botId) !== saves || memoryOvertaken(botId, asked)) return;
-    openMemory(botId, result, asked);
-    rememberMemory(botId, result);
-    landed.current = true;
-    setText(result.text);
-    setLoading(false);
-    setLoadFailed(false);
-    setTruncated(result.truncated);
-    setTopics(result.topics);
+    if (!result || memoryDraft(botId) !== null || memoryOvertaken(botId, asked)) return;
+    reading.settle(() => {
+      openMemory(botId, result, asked);
+      rememberMemory(botId, result);
+      landed.current = true;
+      setText(result.text);
+      setLoading(false);
+      setLoadFailed(false);
+      setTruncated(result.truncated);
+      setTopics(result.topics);
+    });
   };
 
   const undoLesson = (line: string) => {
@@ -445,18 +442,15 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
       if (memoryEdits(botId) === edits) setError(e instanceof Error ? e.message : String(e));
       return;
     }
-    if (!dropMemory(botId, latest, edits)) {
-      rememberMemory(botId, latest);
-      setTruncated(latest.truncated);
-      setTopics(latest.topics);
-      setConflict((current) => (current ? latest : null));
-      return;
-    }
     rememberMemory(botId, latest);
     setTruncated(latest.truncated);
     setTopics(latest.topics);
-    setConflict(null);
-    setText(latest.text);
+    const current = saveField(() => memoryEdits(botId), edits);
+    if (!current.settle(() => {
+      dropMemory(botId, latest, edits);
+      setConflict(null);
+      setText(latest.text);
+    })) setConflict((conflict) => (conflict ? latest : null));
   };
 
   useEffect(() => {
@@ -499,10 +493,7 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
       window.removeEventListener("pagehide", onPageHide);
       if (savedFade.current !== null) clearTimeout(savedFade.current);
       // the panel is gone, so the red line under the editor is too
-      const toast = (message: string) => {
-        dispatch({ type: "error", message });
-        setTimeout(() => dispatch({ type: "error", message: null }), 6000);
-      };
+      const toast = (message: string) => dispatch({ type: "error", message });
       watchMemory(botId, {
         saved: () => undefined,
         failed: toast,
@@ -585,9 +576,13 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
 export function SettingsPanel({
   bot,
   closing = false,
+  inPane = false,
+  active = true,
 }: {
   bot: Bot;
   closing?: boolean;
+  inPane?: boolean;
+  active?: boolean;
 }) {
   const { state, dispatch } = useStore();
   const { t } = useI18n();
@@ -624,14 +619,14 @@ export function SettingsPanel({
     if (memory === memoryTab) return;
     setMemoryAt(memory ? keepGoingRequest : null);
   };
-  const paging = useDetailsTabs(pagesRef, phone, closing, memoryTab, showTab);
+  const paging = useDetailsTabs(panelRef, pagesRef, phone, closing || !active, memoryTab, showTab);
   const [localAutoWarning, setLocalAutoWarning] = useState<"auto" | null>(null);
   const [nameBefore, setNameBefore] = useState<{ id: string; name: string } | null>(null);
   const nameInput = useRef<HTMLInputElement>(null);
-  // over-limit or refused Instructions stay in the field unsaved; a native maxLength would trim a paste silently
-  const [longDescription, setLongDescription] = useState<{ id: string; text: string } | null>(null);
-  const typedDescription = useRef("");
-  const description = longDescription?.id === bot.id ? longDescription.text : (bot.description ?? "");
+  const name = useSavedField(`bot:${bot.id}:name`);
+  const title = useSavedField(`bot:${bot.id}:title`);
+  const instructions = useSavedField(`bot:${bot.id}:description`);
+  const description = instructions.draft ?? bot.description ?? "";
   const descriptionTooLong = description.length > BOT_PROFILE_LIMITS.description;
   const patch = (
     p: Partial<
@@ -659,7 +654,10 @@ export function SettingsPanel({
   ) => dispatch({ type: "updateBot", botId: bot.id, patch: p });
   // the name saves as you type, so cancel writes the focus-time name back
   const restoreName = () => {
-    if (nameBefore?.id === bot.id && nameBefore.name !== bot.name) patch({ name: nameBefore.name });
+    if (nameBefore?.id === bot.id && nameBefore.name !== (name.draft ?? bot.name)) {
+      name.change(nameBefore.name);
+      patch({ name: nameBefore.name });
+    }
     nameInput.current?.blur();
   };
   const activeState = stateForBot(bot);
@@ -681,15 +679,19 @@ export function SettingsPanel({
     restoreFocusOnClose.current = true;
     dispatch({ type: "toggleSettings", open: false });
   };
-  useSettingsSwipe(panelRef, phone && !closing && !memoryTab, false, () => {
+  const sheetRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    sheetRef.current = panelRef.current?.closest<HTMLElement>("[data-side-panel]") ?? null;
+  }, [inPane]);
+  useSettingsSwipe(sheetRef, phone && active && !closing && !memoryTab, false, () => {
     hapticTick();
     // The swipe already settled offscreen; do not replay the panel exit.
-    if (panelRef.current) panelRef.current.style.animation = "none";
+    if (sheetRef.current) sheetRef.current.style.animation = "none";
     closeSettings();
   });
 
   useEffect(() => {
-    if (closing) return;
+    if (closing || inPane) return;
     for (const key of ["animation", "transform", "opacity", "transition", "will-change"]) {
       panelRef.current?.style.removeProperty(key);
     }
@@ -718,16 +720,16 @@ export function SettingsPanel({
         target?.focus();
       });
     };
-  }, [closing, dispatch]);
+  }, [closing, dispatch, inPane]);
 
   return (
     <>
     {/* Below md the sidebar is already a drawer, so docking here would leave a
         ~200px chat column at the window floor. Take the content area instead,
         z-30 to cover the drawer button, still under the drawer itself at z-40. */}
-    <aside ref={panelRef} data-settings-panel="" data-side-panel="" data-closing={closing || undefined} inert={closing} style={cover} className={cn(slideIn && "max-md:animate-panel-in md:animate-panel-slide md:*:animate-fade-in", "relative z-20 flex h-full w-[400px] shrink-0 flex-col border-l border-hairline/40 bg-panel [&_:is(button:not(:disabled),summary)]:cursor-pointer md:data-closing:-ml-[400px] max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-30 max-md:w-full")}>
+    <aside ref={panelRef} data-settings-panel="" data-side-panel={inPane ? undefined : ""} data-closing={closing || undefined} inert={closing} style={cover} className={inPane ? "flex min-h-0 flex-1 flex-col pt-4" : cn(slideIn && "max-md:animate-panel-in md:animate-panel-slide md:*:animate-fade-in", "relative z-20 flex h-full w-[400px] shrink-0 flex-col border-l border-hairline/40 bg-panel [&_:is(button:not(:disabled),summary)]:cursor-pointer md:data-closing:-ml-[400px] max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-30 max-md:w-full")}>
       {/* Header */}
-      <div className={cn("flex h-16 items-center justify-between pl-4 pr-1.5 max-md:pr-0", DRAWER_PANEL_HEADER)}>
+      {!inPane && <div className={cn("flex h-16 items-center justify-between pl-4 pr-1.5 max-md:pr-0", DRAWER_PANEL_HEADER)}>
         <span className="text-[15px] font-semibold text-ink">{t("bot.details")}</span>
         <button
           onClick={closeSettings}
@@ -737,9 +739,9 @@ export function SettingsPanel({
         >
           <X size={15} />
         </button>
-      </div>
+      </div>}
 
-      <div role="tablist" aria-label={t("bot.details")} className={cn("mx-5 flex gap-1 rounded-xl bg-inset p-1", cover && "md:w-[360px] md:self-center")}>
+      <div role="tablist" data-no-swipe aria-label={t("bot.details")} className={cn("mx-5 flex gap-1 rounded-xl bg-inset p-1", cover && "md:w-[360px] md:self-center")}>
         {([false, true] as const).map((memory) => (
           <button
             key={String(memory)}
@@ -801,12 +803,12 @@ export function SettingsPanel({
                       aria-label={t("bot.name")}
                       className={DETAILS_INPUT}
                       maxLength={BOT_PROFILE_LIMITS.name}
-                      value={bot.name}
-                      onChange={(e) => patch({ name: e.target.value })}
-                      onFocus={() => setNameBefore({ id: bot.id, name: bot.name })}
+                      value={name.draft ?? bot.name}
+                      onChange={(e) => { name.change(e.target.value); patch({ name: e.target.value }); }}
+                      onFocus={() => setNameBefore({ id: bot.id, name: name.draft ?? bot.name })}
                       onBlur={() => setNameBefore(null)}
                       onKeyDown={(event) => {
-                        if (event.nativeEvent.isComposing) return;
+                        if (isImeKey(event.nativeEvent)) return;
                         if (event.key === "Enter") event.currentTarget.blur();
                         if (event.key === "Escape") {
                           event.preventDefault();
@@ -822,8 +824,8 @@ export function SettingsPanel({
                     className={DETAILS_INPUT}
                     maxLength={BOT_PROFILE_LIMITS.title}
                     placeholder={t("bot.titlePlaceholder")}
-                    value={bot.title}
-                    onChange={(e) => patch({ title: e.target.value })}
+                    value={title.draft ?? bot.title}
+                    onChange={(e) => { title.change(e.target.value); patch({ title: e.target.value }); }}
                   />
                 </Field>
                 <Field label={t("bot.description")} hint={t("bot.descriptionHelp")} status={descriptionTooLong ? <span className="absolute right-0 top-0.5 text-[12px] font-normal leading-4 text-danger">{t("bot.descriptionTooLong")}</span> : <SaveStatus id={bot.id} />}>
@@ -836,16 +838,8 @@ export function SettingsPanel({
                     value={description}
                     onChange={(e) => {
                       const text = e.target.value;
-                      const unsaved = { id: bot.id, text };
-                      typedDescription.current = text;
-                      if (text.length > BOT_PROFILE_LIMITS.description) return setLongDescription(unsaved);
-                      setLongDescription(null);
-                      dispatch({
-                        type: "updateBot",
-                        botId: bot.id,
-                        patch: { description: text },
-                        onError: () => typedDescription.current === text && setLongDescription(unsaved),
-                      });
+                      instructions.change(text);
+                      if (text.length <= BOT_PROFILE_LIMITS.description) patch({ description: text });
                     }}
                   />
                 </Field>
@@ -901,6 +895,7 @@ export function SettingsPanel({
 
               <BotAlarms
                 key={bot.id}
+                botId={bot.id}
                 routines={state.routines.filter((each) => each.botId === bot.id)}
                 onCreate={async (input) => {
                   const { routine } = await api("/api/routines", { method: "POST", body: JSON.stringify({ ...input, botId: bot.id }) });
@@ -918,7 +913,7 @@ export function SettingsPanel({
           )}
         </div>
         <div hidden={!memoryTab && !paging} inert={!memoryTab} className="absolute inset-0 overflow-y-auto px-5 pb-5 [&>:first-child]:mt-4">
-          {rows > 0 && <MemoryCard key={bot.id} bot={bot} active={memoryTab} warm={paging} />}
+          {rows > 0 && <MemoryCard key={bot.id} bot={bot} active={active && memoryTab} warm={paging} />}
         </div>
       </div>
     </aside>

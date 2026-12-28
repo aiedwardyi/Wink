@@ -38,6 +38,19 @@ export async function listAgentsTools(engineEnv: Record<string, string | undefin
   }
 }
 
+export function pickResultBytes(tools: readonly Pick<ListedTool, "name" | "inputSchema">[]) {
+  const properties = {
+    expect: { type: "string", description: "Mark one choice (Recommended). In up to 12 plain words, predict a result someone could prove wrong." },
+    came: { type: "string", description: "With close, quote the result from your later chat message or the user's." },
+    asExpected: { type: "boolean", description: "With came. Omit if unclear." },
+  };
+  expect(tools.find((tool) => tool.name === "ask_user")?.inputSchema).toMatchObject({ properties });
+  // In the existing object a comma replaces the two braces, adding 73 tokens with o200k_base.
+  const bytes = Buffer.byteLength(JSON.stringify(properties)) - 1;
+  expect(bytes).toBe(333);
+  return bytes;
+}
+
 export function schemaChars(tools: readonly ListedTool[]): number {
   return JSON.stringify(tools.map((tool) => ({ name: tool.name, description: tool.description, input_schema: tool.inputSchema }))).length;
 }

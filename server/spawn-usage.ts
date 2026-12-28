@@ -1,5 +1,5 @@
 // Usage left for the engine a terminal_spawn launches.
-import type { RateLimitWindow } from "./contracts.ts";
+import { modelBucket, percentLeft } from "../shared/usage-limits.ts";
 import { modelReport } from "./limit-rotation.ts";
 import { modelWeek } from "./limit-wait.ts";
 import type { RateLimitsMap, RateLimitsReport } from "./rate-limits-store.ts";
@@ -32,9 +32,6 @@ export function spawnEngine(command: string): Engine | null {
   }
   return ENGINES.get(rest.trimStart().split(/\s/, 1)[0]) ?? null;
 }
-
-// Whole percent left, as the usage bars show it.
-const left = (window: RateLimitWindow) => Math.max(0, 100 - Math.max(0, Math.round(window.usedPercent)));
 
 function settleWithin(pending: Promise<unknown>, ms: number): Promise<void> {
   return Promise.race([
@@ -89,14 +86,15 @@ export function createSpawnUsage(deps: Deps) {
     const current = modelReport(deps.rateLimits.get(engine.instanceId), model);
     // A passed reset makes the last fill history, so that window drops out.
     const live = (current?.windows ?? []).filter((window) => window.resetsAt === null || window.resetsAt > at);
-    const session = live.find((window) => window.id === "five_hour");
+    const matches = (id: string, span: string) => id === span || (id.endsWith(`:${span}`) && modelBucket(id, model));
+    const session = live.filter(window => matches(window.id, "five_hour")).sort((a, b) => b.usedPercent - a.usedPercent)[0];
     const week = modelWeek(model);
-    const weekly = live.filter(window => window.id === "seven_day" || window.id === week)
+    const weekly = live.filter(window => matches(window.id, "seven_day") || window.id === week)
       .sort((a, b) => b.usedPercent - a.usedPercent)[0];
     if (!session && !weekly) return {};
     const text = [
-      session && `5h ${left(session)}%${session.resetsAt === null ? "" : ` (resets ${CLOCK.format(session.resetsAt)})`}`,
-      weekly && `weekly ${left(weekly)}%`,
+      session && `5h ${percentLeft(session)}%${session.resetsAt === null ? "" : ` (resets ${CLOCK.format(session.resetsAt)})`}`,
+      weekly && `weekly ${percentLeft(weekly)}%`,
     ].filter(Boolean).join(", ");
     const name = deps.nameOf?.(engine.instanceId, engine.name) ?? engine.name;
     const fresh = current !== undefined && at - Date.parse(current.observedAt) <= STALE_MS;

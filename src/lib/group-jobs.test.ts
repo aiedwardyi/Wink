@@ -147,6 +147,26 @@ describe("groupJobs: finished jobs from the rows a turn posted", () => {
     expect(shape(groupJobs(input(hostJobLines(messages, "Ada"), host)))).toEqual([["m3", "Pixel", null, "done", "r2"], ["m1", "Pixel", null, "done", "r1"]]);
   });
 
+  it("counts a joined bot's long answer only on its last line", () => {
+    const parts = [
+      { seq: 1, id: "a", at: 1, author: ben, text: "@Pixel draft it" },
+      { seq: 2, id: "b", at: 2, author: pixel, replyToId: "a", text: "First part", typed: "" },
+      { seq: 3, id: "c", at: 3, author: pixel, replyToId: "a", text: "Last part", typed: "@" },
+    ];
+    const done = (lines: JoinedEntry[]) => groupJobs(input(joinedJobLines(lines))).map(job => job.answerId);
+    expect([done(parts.slice(0, 2)), done(parts)]).toEqual([[], ["c"]]);
+  });
+
+  it("counts a teammate's long answer once on the host", () => {
+    const parts = [
+      hostSays("a", 1, "@Mochi draft it"),
+      botSays("b", 2, null, "First part", { author: mochi, roomEntryId: "b", replyToId: "a", replySource: "partial_answer" }),
+      botSays("c", 3, null, "Last part", { author: mochi, roomEntryId: "c", replyToId: "a" }),
+    ];
+    const done = (rows: Message[]) => groupJobs(input(hostJobLines(rows, "Ada"), { me: host.me })).map(job => job.answerId);
+    expect([done(parts.slice(0, 2)), done(parts)]).toEqual([[], ["c"]]);
+  });
+
   it("never finishes a job on a progress row; the posted row or picture is the answer", () => {
     const asked = [hostSays("m1", 1, "@Pixel check the build"), botSays("m2", 2, own[0]!, "I am checking the build", { turnLineId: "m1" })];
     expect(groupJobs(input(hostJobLines(asked, "Ada"), host))).toEqual([]);

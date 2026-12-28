@@ -94,15 +94,6 @@ async function signOutFromAccount() {
   await click(account()?.querySelector("button"));
 }
 const signOutCalls = () => vi.mocked(fetch).mock.calls.filter(([path]) => String(path).includes("/api/phone/sign-out"));
-// A lost reply lost its Clear-Site-Data, so the page asks again before it leaves.
-function postsWhenLeaving(replace: ReturnType<typeof vi.fn>) {
-  let posts = 0;
-  replace.mockImplementation(() => {
-    posts = signOutCalls().length;
-  });
-  return () => posts;
-}
-
 describe("signing a browser out from Settings > Account", () => {
   it.each([
     ["en", false, "Sign Out"],
@@ -142,17 +133,27 @@ describe("signing a browser out from Settings > Account", () => {
     expect(replace).not.toHaveBeenCalled();
   });
 
+  it("leaves once when the PC already signed this phone out", async () => {
+    signOut = async () => Response.json({ error: "unauthorized", code: "SIGNED_OUT" }, { status: 401 });
+    events = signOut;
+    const replace = await renderSidebar(RELAY);
+    await signOutFromAccount();
+    await vi.waitFor(() => expect(replace).toHaveBeenCalledWith("https://app.getwink.dev/?signedout=1"));
+    await settle();
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(signOutCalls()).toHaveLength(1);
+  });
+
   it("lands on the sign-in page when the reply is lost after the sign-out landed", async () => {
     signOut = async () => {
       throw new TypeError("Failed to fetch");
     };
     events = async () => new Response('{"error":"unauthorized","code":"SIGNED_OUT"}', { status: 401 });
     const replace = await renderSidebar(RELAY);
-    const postsAtLeave = postsWhenLeaving(replace);
     await signOutFromAccount();
     await vi.waitFor(() => expect(replace).toHaveBeenCalledWith("https://app.getwink.dev/?signedout=1"));
     expect(replace).toHaveBeenCalledTimes(1);
-    expect(postsAtLeave()).toBe(2);
+    expect(signOutCalls()).toHaveLength(1);
     expect(document.querySelector('[role="status"]')?.textContent ?? "").not.toContain("Couldn't sign out");
   });
 
@@ -191,7 +192,6 @@ describe("signing a browser out from Settings > Account", () => {
     };
     events = gone;
     const replace = await renderSidebar(RELAY);
-    const postsAtLeave = postsWhenLeaving(replace);
     await act(async () => streams.at(-1)?.onopen?.());
     await signOutFromAccount();
     await settle();
@@ -202,7 +202,7 @@ describe("signing a browser out from Settings > Account", () => {
     await act(async () => streams.at(-1)?.onerror?.());
     await vi.waitFor(() => expect(replace).toHaveBeenCalledWith("https://app.getwink.dev/?signedout=1"));
     expect(replace).toHaveBeenCalledTimes(1);
-    expect(postsAtLeave()).toBe(2);
+    expect(signOutCalls()).toHaveLength(1);
     expect(document.querySelector('[role="status"]')?.textContent ?? "").not.toContain("Couldn't sign out");
   });
 

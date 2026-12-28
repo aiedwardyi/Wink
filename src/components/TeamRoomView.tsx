@@ -1,5 +1,5 @@
 // The host's people-only room: the shared transcript and a composer; the side pane's People tab holds People and Bots.
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { cn } from "@/lib/cn";
@@ -40,6 +40,7 @@ export function TeamRoomView({ group, hidden = false }: { group: TeamRoom; hidde
   const composerPeople = roomMentionPeople(roomPeople(group), roomHostSeats(group)?.length ? host || t("teamRoom.host") : undefined);
   const lines = useMemo(() => hostLines(group.messages, teamBots), [group.messages, teamBots]);
   const base = hostRoomBase(group.hosted.roomId);
+  const [heldSlot, setHeldSlot] = useState<HTMLDivElement | null>(null);
   const { replyTo, selectReply, clearReply, consumeReply, restoreReply } = useTeamRoomReply(base, group.id, group.messages);
   const names = useMemo(() => reactionNames(roomPeople(group)), [group]);
   const noticeEntry = group.notice?.entryId;
@@ -83,7 +84,7 @@ export function TeamRoomView({ group, hidden = false }: { group: TeamRoom; hidde
   const photoBase = roomPhotoBase(group.hosted.roomId);
   const myPhoto = state.config?.profile?.avatarUrl;
   const rosterIdentity = useMemo<PeopleRosterIdentity>(() => ({
-    activeIds: (room?.working ?? []).map((bot) => bot.id),
+    working: room?.working,
     photos: { base: photoBase, mine: myPhoto },
     name: group.name,
     face,
@@ -127,14 +128,16 @@ export function TeamRoomView({ group, hidden = false }: { group: TeamRoom; hidde
       <PlayBar />
       <AppErrorBanner />
       <ReconnectingCue />
-      <TeamRoomTranscript threadId={group.threadId} key={base} jumpRef={jumpRef} working={working && !hidden} lines={lines} mine={(line) => line.author.kind === "host"} base={base} label={t("chat.roomAria", { name: group.name })} hasMore={group.hasMore} loadOlder={loadOlder} people={roomPeople(group)} hostName={state.config?.profile?.name} onReply={selectReply}
+      <TeamRoomTranscript threadId={group.threadId} key={base} heldRef={setHeldSlot} jumpRef={jumpRef} working={working && !hidden} lines={lines} mine={(line) => line.author.kind === "host"} base={base} label={t("chat.roomAria", { name: group.name })} hasMore={group.hasMore} loadOlder={loadOlder} people={roomPeople(group)} hostName={state.config?.profile?.name} onReply={selectReply}
+        joins={room?.joins}
+        photoBase={photoBase}
         reactionNames={names}
         onReact={(message, emoji) => dispatch({ type: "toggleReaction", threadId: group.threadId, messageId: message.id, emoji, message })}
         notice={{ entryId: noticeEntry, text: roomNoticeText(group), canUnpin: true, set: (entryId) => void setHostNotice(group.id, entryId).catch(() => {}) }}
         empty={missing ? undefined : { name: group.name, members: [state.config?.profile?.name ?? "", ...roomPeople(group).map((person) => person.name)].filter(Boolean), picture: roomPictureUrl(base, group.picture) }}
       />
       <div className={cn("w-full shrink-0", CHAT_COLUMN_CLASS)}>
-        {missing ? <TeamRoomStatus text={t("teamRoom.unavailable")} /> : <TeamRoomComposer key={group.id} name={group.name} guests={Boolean(group.visitors)} base={base} draftId={group.id} people={composerPeople} bots={teamBots} replyTo={replyTo} onClearReply={clearReply} onConsumeReply={consumeReply} onRestoreReply={restoreReply} onSend={() => { jumpRef.current?.(null); sceneSend.current?.(); }} chain={group.botChain} onStop={group.botChain ? () => dispatch({ type: "interruptGroup", groupId: group.id }) : undefined} call={call} mentionRef={mentionRef} away={away} />}
+        {missing ? <TeamRoomStatus text={t("teamRoom.unavailable")} /> : <TeamRoomComposer key={group.id} name={group.name} guests={Boolean(group.visitors)} base={base} draftId={group.id} heldSlot={heldSlot} people={composerPeople} bots={teamBots} replyTo={replyTo} onClearReply={clearReply} onConsumeReply={consumeReply} onRestoreReply={restoreReply} onSend={() => { jumpRef.current?.(null); sceneSend.current?.(); }} chain={group.botChain} onStop={group.botChain ? () => dispatch({ type: "interruptGroup", groupId: group.id }) : undefined} call={call} mentionRef={mentionRef} away={away} />}
       </div>
     </main>
   );

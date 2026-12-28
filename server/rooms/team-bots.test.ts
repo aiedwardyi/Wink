@@ -13,6 +13,7 @@ import { Store } from "../store.ts";
 import { closeAsksDb, configureRoomAsks, roomAsks, type HostedGroup } from "./asks.ts";
 import { closeRoomsDb, createRoom, recentRoomEntries } from "./db.ts";
 import { configureRoomDoor, handleRoomDoor, removeRoomPerson, removeRoomTeamBot } from "./door.ts";
+import type { DoorFrame } from "./door-streams.ts";
 import { saveRoomStream } from "./files.ts";
 import { closeInvitesDb, createInvite } from "./invites.ts";
 import { createPeopleOnlyRoom, peopleOnlyRoom } from "./people-only.ts";
@@ -53,11 +54,11 @@ function call(path: string, method: string, key?: string, body?: unknown): Promi
   });
 }
 
-/** The first `data:` frames of a stream, then it is cut. */
-function frames(path: string, key: string, count: number): Promise<unknown[]> {
+function frames(path: string, key: string): Promise<unknown[]> {
   return new Promise((resolve, reject) => {
     const req = request({ host: "127.0.0.1", port, path, headers: { host: HOST, authorization: `Bearer ${key}` }, agent: false }, (res) => {
-      const out: unknown[] = [];
+      const head = Number(res.headers["x-orbit-room-head"]);
+      const out: DoorFrame[] = [];
       let text = "";
       res.on("data", (chunk: Buffer) => {
         text += chunk.toString("utf8");
@@ -67,7 +68,7 @@ function frames(path: string, key: string, count: number): Promise<unknown[]> {
           text = text.slice(cut + 2);
           if (block.startsWith("data: ")) out.push(JSON.parse(block.slice(6)));
         }
-        if (out.length >= count) {
+        if (out.some((frame) => frame.kind === "entry" && frame.entry.seq === head)) {
           req.destroy();
           resolve(out);
         }
@@ -328,7 +329,7 @@ describe("old Wink opens a room with a teammate's bot", () => {
     const snapshot = v256.snapshot.parse((await call(room("snapshot?with=bots"), "GET", old.key)).body);
     expect(snapshot.entries.at(-1)!.author).toEqual({ kind: "bot", id: bot.id, name: "Pete-Coder" });
     expect(snapshot.state).not.toHaveProperty("teamBots");
-    const stream = await frames(room("stream?after=0&with=bots"), old.key, 4);
+    const stream = await frames(room("stream?after=0&with=bots"), old.key);
     const parsed = stream.flatMap((frame) => {
       const result = v256.frame.safeParse(frame);
       return result.success ? [result.data] : (frame as { kind: string }).kind === "entry" || (frame as { kind: string }).kind === "state" ? [null] : [];
@@ -342,7 +343,7 @@ describe("old Wink opens a room with a teammate's bot", () => {
     const snapshot = preBots.snapshot.parse((await call(room("snapshot"), "GET", old.key)).body);
     expect(snapshot.entries.at(-1)!.author).toEqual({ kind: "person", id: `bot-${bot.id}`, name: "Pete-Coder" });
     expect(`bot-${bot.id}`).toMatch(/^[\w-]{1,64}$/);
-    const stream = await frames(room("stream?after=0"), old.key, 4);
+    const stream = await frames(room("stream?after=0"), old.key);
     const parsed = stream.flatMap((frame) => ["entry", "state"].includes((frame as { kind: string }).kind) ? [preBots.frame.safeParse(frame).success] : []);
     expect(parsed).toEqual([true, true, true]);
   });

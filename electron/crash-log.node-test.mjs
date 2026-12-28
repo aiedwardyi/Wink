@@ -2,6 +2,18 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { EventEmitter } from "node:events";
 import { crashLogLine, formatCrashError, installMainCrashLogging } from "./crash-log.mjs";
+import { redactSecretsInLine } from "./diagnostics.mjs";
+
+test("keeps phone links and pairing codes out of crash lines and diagnostics", () => {
+  const lines = [];
+  const app = new EventEmitter();
+  installMainCrashLogging({ process: new EventEmitter(), app, log: (line) => lines.push(line) });
+  for (const path of [`/remote?key=${"ab".repeat(32)}`, `/pair#k=wkp_${"x".repeat(43)}`]) {
+    app.emit("render-process-gone", {}, { getURL: () => `https://pc.example${path}` }, {});
+    assert.doesNotMatch(lines.at(-1), /[?#]/);
+    assert.doesNotMatch(redactSecretsInLine(path), /(?:ab){32}|x{43}/);
+  }
+});
 
 test("formats crash lines for the four Electron death signals", () => {
   assert.equal(crashLogLine("uncaughtException", "boom"), "crash uncaughtException: boom");

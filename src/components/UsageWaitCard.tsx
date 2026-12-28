@@ -49,7 +49,7 @@ export function UsageWaitCard({ message, receivedAt, botId, usageLimit, usageWai
   /** Every known account identity, scrubbed from the engine's words with any email shape. */
   identities?: readonly (string | undefined)[];
   botId: string;
-  usageLimit: { resetsAt: number | null; model?: boolean };
+  usageLimit: { resetsAt: number | null; model?: boolean; planModel?: boolean };
   usageWait?: UsageWaitView;
   limitHandoff?: boolean;
   driverKind?: string;
@@ -67,7 +67,7 @@ export function UsageWaitCard({ message, receivedAt, botId, usageLimit, usageWai
   // Strip upgrade links before the text cap can cut off the reset.
   const safe = safeProviderText(message.replace(/\s*(?:\((?:https?:\/\/|www\.)[^\s)]*\)|(?:https?:\/\/|www\.)[^\s)]*[^\s).,;:!?])/gi, ""), identities);
   const reported = providerReset(safe, receivedAt ?? now);
-  const at = reported ? reported.at : retryAtFromText(safe, receivedAt ?? now) ?? usageLimit.resetsAt;
+  const at = usageLimit.planModel ? null : reported ? reported.at : retryAtFromText(safe, receivedAt ?? now) ?? usageLimit.resetsAt;
   const expired = !usageWait && at != null && at <= now;
   useLayoutEffect(() => { if (expired) onDismiss?.(); }, [expired, onDismiss]);
   const reset = !usageWait ? usageLimitReset(at, now) : null;
@@ -75,7 +75,7 @@ export function UsageWaitCard({ message, receivedAt, botId, usageLimit, usageWai
   const time = usageWait?.resumesAt == null ? "" : new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit", ...(usageWait.weekly ? { weekday: "short" } : {}) }).format(usageWait.resumesAt);
   const where = otherPc && `${otherPc.name ? t("chat.usageOnPc", { pc: otherPc.name }) : t("chat.usageOnOtherPc")} `;
   if (usageWait?.account) {
-    const [before, after] = t(usageWait.signedOut ? "chat.signedOutSwitch" : limitHandoff ? "chat.usageLimitContinuing" : "chat.usageContinuing").split("{account}");
+    const [before, after] = t(usageWait.signedOut ? "chat.signedOutSwitch" : usageLimit.planModel ? "chat.planModelSwitch" : limitHandoff ? "chat.usageLimitContinuing" : "chat.usageContinuing").split("{account}");
     return (
       <div data-usage-wait="" role="status" className="flex min-w-0 items-center gap-2 py-0.5 text-[12px] leading-4 text-ink-secondary">
         <span aria-hidden="true" data-usage-wait-rule="left" className="h-px min-w-3 flex-1" />
@@ -96,20 +96,20 @@ export function UsageWaitCard({ message, receivedAt, botId, usageLimit, usageWai
     );
   }
   const detailText = !usageWait && locale === "en" ? safeProviderText(message, identities) : safe;
-  const details = limitReason(detailText, reported, usageWait, locale, t, at, usageLimit.model);
+  const details = usageLimit.planModel ? t("chat.planModel") : limitReason(detailText, reported, usageWait, locale, t, at, usageLimit.model);
   const plan = planLine(t, locale, driverKind, at, now, /\bweekly limit\b/i.test(safe));
   const openUsage = () => dispatch?.({ type: "toggleAppSettings", open: true, section: "usage" });
   if (dismissed || (onDismiss && driverKind)) {
     const controls = (
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] leading-5 text-ink-secondary [&_details]:mt-0 [&_details[open]]:w-full">
         <ErrorDetails raw={details} data-engine-details-body="" />
-        {!usageWait && onRetry && <button type="button" className="hover:text-ink hover:underline" onClick={onRetry} disabled={retryDisabled}>{t("composer.retry")}</button>}
+        {!usageWait && !usageLimit.planModel && onRetry && <button type="button" className="hover:text-ink hover:underline" onClick={onRetry} disabled={retryDisabled}>{t("composer.retry")}</button>}
         {(dismissed || chooser) && <button type="button" data-all-usage="" onClick={openUsage} className="hover:text-ink hover:underline">{t("usage.wait.allUsage")}</button>}
       </div>
     );
     if (!onDismiss || !driverKind) return controls;
     const engine = ENGINE.get(driverKind) ?? t("limitNotice.thisAi");
-    const reason = usageWait ? t("chat.usageWaitManual")
+    const reason = usageLimit.planModel ? t("chat.planModel") : usageWait ? t("chat.usageWaitManual")
       : usageLimit.model ? t("limitNotice.model", { engine })
       : plan.back ? plan.text : t("limitNotice.plan", { engine });
     return (
@@ -128,7 +128,7 @@ export function UsageWaitCard({ message, receivedAt, botId, usageLimit, usageWai
           <Gauge size={15} className="mt-0.5 shrink-0 text-warning" />
           <span className="min-w-0 break-words">
             {where}
-            {!usageWait ? <><span className="font-semibold">{t("chat.usageLimit")}</span>{" "}{usageLimit.model ? <>{t("chat.usageLimitModelBody")}{reset && <> {t(reset.key, reset.vars)}</>}</> : <>{plan.text}{plan.back && <> {t("limitNotice.switchUntil")}</>}</>}</>
+            {usageLimit.planModel ? t("chat.planModel") : !usageWait ? <><span className="font-semibold">{t("chat.usageLimit")}</span>{" "}{usageLimit.model ? <>{t("chat.usageLimitModelBody")}{reset && <> {t(reset.key, reset.vars)}</>}</> : <>{plan.text}{plan.back && <> {t("limitNotice.switchUntil")}</>}</>}</>
               : waiting ? <span>{t(!time ? "chat.usageWaitUnknown" : usageWait.weekly ? "chat.usageWaitWeekly" : "chat.usageWaitAt", { time })}</span>
                 : <span>{t(usageWait.state === "manual" ? "chat.usageWaitManual" : "usage.limits.checkLimit")}</span>}
             {waiting && usageWait.cancelable && <> · <button className="underline" onClick={() => void api(`/api/bots/${botId}/usage-wait/${usageWait.id}/cancel`, { method: "POST" }).catch(() => {})}>{t("chat.cancelQueuedAction")}</button></>}
@@ -136,7 +136,7 @@ export function UsageWaitCard({ message, receivedAt, botId, usageLimit, usageWai
           </span>
         </div>
         <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 pl-[23px] text-[12.5px] text-ink-secondary">
-          {!usageWait && onRetry && (
+          {!usageWait && !usageLimit.planModel && onRetry && (
             <button onClick={onRetry} disabled={retryDisabled}
               className={`${CARD_BUTTON} flex items-center gap-1.5 border border-warning/30 px-2.5 py-1 text-ink hover:bg-warning/15 disabled:pointer-events-none disabled:opacity-50`}>
               <RefreshCw size={12} /> {t("composer.retry")}

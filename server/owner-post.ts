@@ -53,8 +53,10 @@ export function createOwnerPosts(deps: { store: Pick<Store, "bot" | "appendToget
   /** One that fails stays saved, and never stops the rest or the caller. */
   const deliver = () => {
     try {
+      const database = messageDatabase();
+      if (!ready.has(database) && !hasTable(database, "owner_posts")) return;
       // one row at a time: a store write can call back into this
-      const next = table().prepare("SELECT id, post FROM owner_posts WHERE id > ? ORDER BY id LIMIT 1");
+      const next = database.prepare("SELECT id, post FROM owner_posts WHERE id > ? ORDER BY id LIMIT 1");
       for (let last = 0; ;) {
         // SAFETY: This projection selects the row id and the NOT NULL post TEXT.
         const row = next.get(last) as { id: number; post: string } | undefined;

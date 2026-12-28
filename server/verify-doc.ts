@@ -358,6 +358,17 @@ export function createVerifyDoc(deps: VerifyDocDeps) {
 
   return {
     schedule,
+    stop(threadId: string) {
+      const slot = slots.get(threadId);
+      if (slot) {
+        slot.token = {};
+        clearTimeout(slot.timer);
+        slot.run?.aborter.abort();
+        slot.run = undefined;
+        slots.delete(threadId);
+      }
+      drop(threadId);
+    },
     run: (runId: string) => runs.get(runId),
     /** The token a starting turn carries when its prompt is the bot's pending fix; from here its round is spent. */
     fixTurn(botId: string, threadId: string, text: string) {

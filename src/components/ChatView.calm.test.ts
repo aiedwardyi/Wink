@@ -106,7 +106,9 @@ describe("calm chat error cards", () => {
     const html = row("To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus.");
     expect(html).toContain("data-sign-in-card");
     expect(html).toContain("Codex needs a ChatGPT Plus plan or higher. You can upgrade on ChatGPT&#x27;s site, or pick another AI.");
-    expect(html).not.toContain("explore/plus");
+    expect(html).toContain('href="https://chatgpt.com/explore/plus"');
+    expect(html).toContain("Check billing");
+    expect(html.replace(/<[^>]*>/g, "")).not.toContain("explore/plus");
     expect(html).not.toContain("Retry");
     expect(html).not.toContain("danger");
   });

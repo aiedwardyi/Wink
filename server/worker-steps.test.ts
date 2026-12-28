@@ -1,11 +1,12 @@
 // Worker steps have a small table of their own; it must say exactly what the message rows say.
 import { mkdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 
+import { startBootReads } from "./boot-reads.ts";
 import { DATA_DIR } from "./config.ts";
 import {
-  applySyncedRows, closeMessageDb, deleteThread, fillWorkerSteps, insertMessage, messageDatabase, messageDbFile, replaceThread, updateMessage, withMessageTransaction,
+  applySyncedRows, closeMessageDb, deleteThread, fillWorkerSteps, insertMessage, messageDatabase, messageDbFile, recallHitsOn, replaceThread, saveJumps, updateMessage, withMessageTransaction,
 } from "./message-db.ts";
 import type { Message } from "./store.ts";
 import { writeMessageFile351 } from "./testing/message-file-351.ts";
@@ -199,6 +200,15 @@ it("copies an old chat's steps once, reads it from its messages until then, and 
   expect(told("old1", first.at(-1)!.id, first)).toEqual(toldByMessages("old1", first.at(-1)!.id, first));
 });
 
+it("keeps an earlier deletion out of search when upgrading a chat that already had steps", () => {
+  const row = (id: string, parentId: string | null): Message => ({ id, role: "user", kind: "text", text: `zarnix ${id}`, at: 1, parentId });
+  replaceThread("old", [row("Dana", null), row("gap", "Dana"), row("Mina", "gap")], "Mina");
+  messageDatabase().exec("DROP TRIGGER worker_child_delete; DROP TRIGGER worker_child_move; DELETE FROM messages WHERE thread_id = 'old' AND id = 'gap'");
+  closeMessageDb();
+  const { hits } = recallHitsOn(messageDatabase(), "old", { phrase: "zarnix", terms: ["zarnix"], until: Infinity, limit: 3 });
+  expect(hits.map((hit) => hit.messageId)).toEqual(["Mina"]);
+});
+
 it("drops a step's text from the table in the save that drops it from the message", () => {
   const key = "sk-made-up-key-0001";
   const holds = () => Number(messageDatabase().prepare("SELECT count(*) AS n FROM worker_step_rows WHERE instr(json, ?)").get(key)!.n);
@@ -248,4 +258,71 @@ it("keeps the table whole while 1.0.352 writes the same file", () => {
   old.close();
   expect(messageDatabase().prepare("SELECT count(*) AS n FROM worker_steps_unfilled").get()!.n).toBe(0);
   expect(expectSameSteps()).toBeGreaterThan(100);
+});
+
+/** Three chats as a file from before the recheck has them, the newest last by name. */
+function uncheckedChats() {
+  for (const [at, id] of ["a-old", "m-middle", "z-new"].entries()) {
+    const row = (name: string, parentId: string | null): Message => ({ id: name, role: "bot", kind: "text", at, parentId, text: name });
+    applySyncedRows(id, [row("start", null), row("left", "start"), row("end", "start")], "end");
+  }
+  messageDatabase().exec("DELETE FROM worker_steps; INSERT INTO jumps_unread SELECT DISTINCT thread_id FROM messages");
+}
+
+it("rechecks the chat used last first after an update", async () => {
+  uncheckedChats();
+  const db = messageDatabase();
+  db.exec("CREATE TEMP TABLE freed (id TEXT); CREATE TEMP TRIGGER note_freed AFTER DELETE ON main.jumps_unread BEGIN INSERT INTO freed VALUES (old.thread_id); END");
+  await startBootReads({ dataDir: DATA_DIR, now: 0, askThreads: [], reportThreads: [], roomThreads: [], paneWakes: { chats: [], deviceId: "" } });
+  expect(db.prepare("SELECT id FROM freed").all().map((row) => row.id)).toEqual(["z-new", "m-middle", "a-old"]);
+  expect(expectSameSteps()).toBe(6);
+});
+
+it("frees each chat before the next is read, and leaves the rest to the next start", async () => {
+  uncheckedChats();
+  const file = messageDbFile();
+  const left = () => {
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      return db.prepare("SELECT thread_id FROM jumps_unread").all().map((row) => row.thread_id);
+    } finally {
+      db.close();
+    }
+  };
+  const place = Number(messageDatabase().prepare("SELECT rowid AS at FROM messages WHERE thread_id = 'z-new' AND id = 'end'").get()!.at);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  let whileReading: unknown[] = [];
+  await saveJumps((async function* () {
+    yield { threadId: "z-new", positions: [place] };
+    whileReading = left();
+    closeMessageDb();
+    yield { threadId: "m-middle", positions: [] };
+  })());
+  expect(whileReading).toEqual(["a-old", "m-middle"]);
+  expect(left()).toEqual(["a-old", "m-middle"]);
+  expect(warn).toHaveBeenCalledOnce();
+  warn.mockRestore();
+  expect(messageDatabase().prepare("SELECT 1 FROM jumps_unread").get()).toBeUndefined();
+  expect(expectSameSteps()).toBe(5);
+});
+
+it.each(["deletes", "replaces"])("%s a chat without making a step for each of its lines", (action) => {
+  const rows = Array.from({ length: 300 }, (_, i): Message => ({ id: `d${i}`, at: i, role: "bot", kind: "text", text: `line ${i}`, parentId: i ? `d${i - 1}` : null }));
+  applySyncedRows("going", rows, "d299");
+  const db = messageDatabase();
+  db.exec("CREATE TEMP TABLE step_writes (position INTEGER); CREATE TEMP TRIGGER count_step_writes AFTER INSERT ON main.worker_steps BEGIN INSERT INTO step_writes VALUES (new.position); END");
+  if (action === "deletes") deleteThread("going");
+  else replaceThread("going", rows, "d299");
+  expect(db.prepare("SELECT count(*) AS n FROM step_writes").get()!.n).toBe(0);
+  // one line gone from under its child still makes one
+  applySyncedRows("going", rows, "d299");
+  db.exec("DELETE FROM step_writes; DELETE FROM messages WHERE thread_id = 'going' AND id = 'd100'");
+  expect(db.prepare("SELECT count(*) AS n FROM step_writes").get()!.n).toBe(1);
+  expectSameSteps();
+});
+
+it("gives a file with the older delete trigger the new one", () => {
+  messageDatabase().exec("DROP TRIGGER worker_child_delete; CREATE TRIGGER worker_child_delete AFTER DELETE ON messages BEGIN SELECT 1; END");
+  closeMessageDb();
+  expect(messageDatabase().prepare("SELECT sql FROM sqlite_schema WHERE name = 'worker_child_delete'").get()!.sql).toContain("active_leaf_id");
 });

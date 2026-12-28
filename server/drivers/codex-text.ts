@@ -10,10 +10,11 @@ import { NeedsTurn, type ProviderInstance } from "../contracts.ts";
 import { spawnCli } from "../procs.ts";
 import { awaitDyingAppServers, codexHome, decodeSavedCodexSelection, retireAppServer } from "./codex-catalog.ts";
 import { codexDirect } from "./codex-direct.ts";
+import { codexMessage } from "./codex-message.ts";
 import { createKeptText } from "./kept-text.ts";
 import { codexLocalProviderArgs } from "./local-inject.ts";
-import { textUsageError } from "./rate-limits.ts";
-import { isSignOut } from "./signout.ts";
+import { chatUsageLimit, textUsageError, usageLimitFromError, type RejectionFields } from "./rate-limits.ts";
+import { engineFailure, PaymentRequired, PlanModelError, SignInRequired } from "./engine-errors.ts";
 import { accountLaunch, type AccountContext } from "../account-policy.ts";
 
 export const CODEX_TEXT_TIMEOUT_MS = 90_000;
@@ -23,7 +24,15 @@ const DISABLED_FEATURES = [
   "multi_agent", "apps", "plugins", "search_tool", "memories", "sleep_tool", "request_permissions_tool", "goals", "code_mode_only",
 ];
 
-const textFailure = (label: string, message: unknown) => new Error(isSignOut(message) ? `${label}: ${String(message)}` : label, { cause: message });
+function textFailure(label: string, error: (RejectionFields & { message?: string }) | undefined, version?: string): Error {
+  const cause = error?.message;
+  const reason = engineFailure("codex", { source: "rpc", error }, version);
+  if (reason === "signed-out") return new SignInRequired(`${label}: ${cause}`, { cause });
+  if (reason === "plan-model") return new PlanModelError(label, { cause });
+  if (reason === "payment") return new PaymentRequired(label, { cause });
+  const limit = reason === "limit" && ((error && usageLimitFromError(error, true)) ?? chatUsageLimit("codex", error, [], true, Date.now(), reason)?.usageLimit);
+  return limit ? textUsageError(limit) : new Error(label, { cause });
+}
 
 function textCatalog(env: Record<string, string | undefined>, model: string, cwd: string, account?: AccountContext): string {
   const path = join(account?.home ?? codexHome(env), "models_cache.json");
@@ -86,8 +95,9 @@ function openTextHost(cli: string, env: Record<string, string | undefined>, home
     try { rmSync(catalogDir, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
     if (error) reject(error);
     else {
-      const text = [...messages].filter(([id]) => !finals.size || finals.has(id)).map(([, value]) => value).join("\n").trim();
-      if (text) resolve(text);
+      const raw = [...messages].filter(([id]) => !finals.size || finals.has(id)).map(([, value]) => value).join("\n");
+      const text = raw.trim();
+      if (text) resolve(spec.modelProvider === "openai" && codexMessage(text) !== text ? raw.trimEnd() : text);
       else reject(new Error("Codex text returned no text"));
     }
   };
@@ -117,7 +127,7 @@ function openTextHost(cli: string, env: Record<string, string | undefined>, home
       const call = pending.get(msg.id);
       if (call) {
         pending.delete(msg.id);
-        if (msg.error) call.reject(textUsageError(msg.error.message, msg.error) ?? textFailure("Codex text RPC failed", msg.error.message));
+        if (msg.error) call.reject(textFailure("Codex text RPC failed", msg.error, served.userAgent));
         else call.resolve(msg.result);
         continue;
       }
@@ -129,17 +139,19 @@ function openTextHost(cli: string, env: Record<string, string | undefined>, home
       }
       if (msg.method === "model/rerouted") served.model = z.string().safeParse(params.toModel).data ?? served.model;
       if (msg.method === "error" && !params.willRetry) {
-        const message = params.message ?? params.error?.message;
-        return finish(textUsageError(message, { data: params.error }) ?? textFailure("Codex text generation failed", message));
+        return finish(textFailure("Codex text generation failed", params.error ?? params, served.userAgent));
       }
       if (msg.method === "item/completed" && params.item?.type === "agentMessage") {
         const item = params.item;
-        messages.set(item.id, item.text ?? "");
+        const raw = item.text ?? "";
+        const text = spec.modelProvider === "openai" ? codexMessage(raw) : raw;
+        if (text !== raw && !text.trim()) continue;
+        messages.set(item.id, text);
         if (item.phase === "final_answer") finals.add(item.id);
       }
       if (msg.method === "turn/completed") {
         const error = params.turn?.error;
-        finish(params.turn?.status === "completed" ? undefined : textUsageError(error?.message, { data: error }) ?? textFailure("Codex text turn failed", error?.message));
+        finish(params.turn?.status === "completed" ? undefined : textFailure("Codex text turn failed", params.turn?.status === "failed" ? error : undefined, served.userAgent));
       }
     }
   });
@@ -230,13 +242,9 @@ export function createCodexText(
       return result;
     } catch (error) {
       const remaining = deadline - Date.now();
-      if (selection.model === CODEX_ASTRA.id && selection.modelProvider === "openai" && error instanceof Error) {
-        const rejected = codexRejectedAstra(error.cause);
-        if (rejected) astra?.rejected(served.userAgent);
-        if ((rejected || error.message === "Codex text model catalog unavailable" || ("code" in error && error.code === "ENOENT")) &&
-            remaining > 0 && !controller.signal.aborted) {
-          return generateText(prompt, { ...opts, timeoutMs: remaining, model: PREVIOUS_CODEX_ASTRA.id });
-        }
+      if (selection.model === CODEX_ASTRA.id && selection.modelProvider === "openai" && error instanceof Error && codexRejectedAstra(error.cause)) {
+        astra?.rejected(served.userAgent);
+        if (remaining > 0 && !controller.signal.aborted) return generateText(prompt, { ...opts, timeoutMs: remaining, model: PREVIOUS_CODEX_ASTRA.id });
       }
       if (quick && error instanceof Error && (error.message === "Codex text model catalog unavailable" || ("code" in error && error.code === "ENOENT"))) throw new NeedsTurn(error.message);
       throw error;

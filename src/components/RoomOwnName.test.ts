@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement } from "react";
+import { act, createElement, Fragment } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -10,6 +10,7 @@ vi.mock("@/state/store", () => ({
 }));
 
 import { t } from "@/lib/i18n";
+import { useSavedField } from "@/lib/saved-field";
 import { RoomOwnName } from "./RoomOwnName";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -65,6 +66,30 @@ it.each([
     expect(mock.api).not.toHaveBeenCalled();
     expect(host.querySelector("input")?.value).toBe(typed);
     expect(host.querySelector('[role="alert"]')?.textContent).toBe(t(sentence, { max: 36 }));
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it.each([["Moss", "Refused"], ["Fern", null]])("keeps the refusal of the name Settings is saving unless that name is cancelled (cancels %s)", async (typed, shown) => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  let settings!: ReturnType<typeof useSavedField>;
+  const Settings = () => { settings = useSavedField("profile:name:"); return null; };
+  try {
+    await act(async () => root.render(createElement(Fragment, null, createElement(Settings), createElement(RoomOwnName, { name: "Mina Park" }))));
+    let done!: () => void;
+    await act(async () => { done = settings.begin()!; settings.change("Fern"); settings.receipt(); });
+    await act(async () => host.querySelector("button")!.click());
+    const input = host.querySelector("input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, typed);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Cancel"]')!.click());
+    await act(async () => { settings.setError("Refused"); done(); });
+    expect(settings.error).toBe(shown);
+    await act(async () => settings.change(null));
   } finally {
     await act(async () => root.unmount());
   }

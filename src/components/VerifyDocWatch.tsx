@@ -5,6 +5,7 @@ import { VERIFY_ROUTES, type VerifyCardData } from "../../shared/live-verify";
 import { VERIFY_DOC_KINDS, type VerifyDocFinding, type VerifyDocKind } from "../../shared/verify-doc";
 import { useI18n } from "@/lib/i18n";
 import { reducedMotion } from "@/lib/phone-swipe";
+import type { KeptTab } from "@/lib/show-pane";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { docCamera, type DocView } from "@/lib/verify-doc-camera";
 import { docCols, VerifyDocShow, type DocCursor } from "@/lib/verify-doc-show";
@@ -212,7 +213,7 @@ function useVisibility() {
   return visibility;
 }
 
-export function VerifyDocWatchFrame({ card, live, hidden, closing = false, inline = false, hosted, kept, onClose }: { card: VerifyCardData; threadId: string; live: boolean; hidden: boolean; closing?: boolean; inline?: boolean; hosted?: { maximized: boolean }; kept?: boolean; onClose(): void }) {
+export function VerifyDocWatchFrame({ card, live, hidden, closing = false, inline = false, hosted, kept, onClose }: { card: VerifyCardData; threadId: string; live: boolean; hidden: boolean; closing?: boolean; inline?: boolean; hosted?: { maximized: boolean }; kept?: KeptTab; onClose(): void }) {
   const { locale } = useI18n();
   const c = copy[locale], d = docCopy[locale];
   const phone = useIsPhone();
@@ -342,7 +343,7 @@ export function VerifyDocWatchFrame({ card, live, hidden, closing = false, inlin
   const stop = () => { follow.current = false; };
 
   return (
-    <div className="verify-watch-frame verify-doc-watch" data-inline={inline || undefined} data-maximized={expanded || undefined} data-kept={kept}>
+    <div className="verify-watch-frame verify-doc-watch" data-inline={inline || undefined} data-maximized={expanded || undefined} data-kept={kept} inert={kept ? true : undefined}>
       <div className="verify-watch-bar">
         <span className="verify-watch-dots" aria-hidden="true"><i /><i /><i /></span>
         <span className="verify-watch-grow" />

@@ -41,7 +41,7 @@ export const guestShutLine = (owner: string) =>
   `Nothing was searched: people outside the team read this answer, so your 1:1 with ${owner} stays closed here. Do the rest of the task. If you needed it, say in one line that you can't look there for an answer guests read.`;
 
 /** Ends the prompt of the turn the owner's yes started: the group still shows that the bot had to ask. */
-export const ownerSaidYesLine = (owner: string) => `(${owner} said yes: look in your 1:1 with search_my_chats now, and answer.)`;
+export const ownerSaidYesLine = (owner: string, ownTools = false) => ownTools ? `(${owner} said yes.)` : `(${owner} said yes: look in your 1:1 with search_my_chats now, and answer.)`;
 
 /** A joined room's turns resume one engine session, so a search's results stay in it: someone else's turn starts over instead. */
 export class SearchedSessions {

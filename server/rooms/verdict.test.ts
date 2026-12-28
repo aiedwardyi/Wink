@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 import { councilView } from "../../shared/council.ts";
 import { redactSecrets } from "../redact.ts";
 import { readVerdict } from "./council.ts";
-import { openPicks, readVote } from "./verdict.ts";
+import { apart, openPicks, readVote } from "./verdict.ts";
 
 function asked(question: string, ...replies: string[][]) {
   const seats = replies.map((_, i) => ({ botId: String(i), name: "Bot" + i }));
@@ -52,6 +52,46 @@ it.each([
 
 it("counts 5 PM and 5 pm as one answer", () => {
   expect(result("5 PM", "5 pm").percent).toBe(100);
+});
+
+it.each([
+  ["1,000 dollars", "1000 dollars"], ["1000.00 dollars", "1000 dollars"], ["1,000.00 dollars", "1,000 dollars"], ["$1,000", "$1000"], ["$1,000.00", "$1000"],
+  ["1000.00", "1,000"], ["12,345 won", "12345 won"], ["1,000,000 dollars", "1000000 dollars"], ["1000000.000 dollars", "1000000 dollars"], ["2,500.00 kg", "2500 kg"],
+  ["10,000.0 copies", "10000 copies"], ["999.00 dollars", "999 dollars"], ["1,500.00", "1500.00"], ["€1,000", "€1000"], ["42.00", "42"],
+  ["42,000", "42000.00"], ["7,654,321", "7654321.00"], ["100.0%", "100%"], ["-1,000", "-1000"], ["+2,000.00", "+2000"],
+  ["0.00", "0"], ["1,000 cars", "1000 cars"], ["3,600.00 seconds", "3600 seconds"], ["8,500.0 grams", "8500 grams"], ["123,456.00", "123456"],
+  ["66,000.00 yen", "66000 yen"], ["15,000,000", "15000000.000"], ["700,000", "700000.0"], ["1,001.00", "1001"], ["1,000.000", "1000"],
+  ["1,000.50 dollars", "1000.50 dollars"], ["12,000.75 km", "12000.75 km"], ["5.0 GB", "5 GB"], ["5.00GB", "5GB"], ["1,000-2,000 dollars", "1000-2000 dollars"],
+  ["1,000원", "1000원"], ["1,000 원", "1000 원"], ["1,000만 원", "1000만 원"], ["예산은 1,000달러", "예산은 1000.00달러"], ["Spend 1,000 dollars, not 2,000", "Spend 1000 dollars, not 2000.00"],
+  ["1,000 dollars.", "1000.00 dollars"], ["At most 1,000 dollars", "at most 1000 dollars"],
+])("counts %s and %s as one answer, shown as the first typed it", (first, second) => {
+  for (const pair of [[first, second], [second, first]]) {
+    const { sides, percent } = result(...pair);
+    expect(sides).toEqual([expect.objectContaining({ decision: pair[0]!.replace(/\.$/, ""), botIds: ["0", "1"] })]);
+    expect(percent).toBe(100);
+  }
+});
+
+it.each([
+  ["5.10 dollars", "5.1 dollars"], ["1.5 dollars", "15 dollars"], ["10:30", "10:03"], ["10:30", "1030"], ["1,5", "15"], ["1,5", "1.5"],
+  ["1,000 dollars", "10,000 dollars"], ["1000.00 dollars", "1000.50 dollars"], ["$1,000", "€1,000"], ["1,000 dollars", "1,000 euros"], ["-1,000 dollars", "1,000 dollars"],
+  ["+1000", "-1000"], ["1,000 kg", "1,000 g"], ["2.50 dollars", "2.5 dollars"], ["1,250.50 dollars", "1250.5 dollars"], ["12:00", "12:01"],
+  ["1,00 dollars", "100 dollars"], ["1,0000", "10000"], ["0,123", "123"], ["12,345,67", "1234567"], ["1,00,000 rupees", "100000 rupees"],
+  ["500.000 euros", "500 euros"], ["1.000", "1"], ["5,000", "5.000"], ["1.000.000", "1"], ["1.0.357", "1.357"],
+  ["2026-12-05", "2026-05-12"], ["5%", "5"], ["5 GB", "5"], ["100.00%", "1000%"], ["15,000", "15.00"],
+  ["1000원", "1만원"], ["천 원", "1000원"], ["1만 원", "10,000원"], ["1,000원", "1,000엔"], ["오전 5시", "오후 5시"],
+  ["10:30", "10:30:00"], ["2.0", "2.10"], ["1,234,567", "1,234,568"], ["3,000 meters", "3,000 kilometers"], ["12,345.00", "12,345.01"], ["7:30", "7:30pm"],
+])("keeps %s and %s apart, whoever says it first", (first, second) => {
+  const key = (said: string) => readVote([`**${said}**\n\nIt fits.`], "How much?").pick!;
+  for (const pair of [[first, second], [second, first]]) {
+    expect(decisions(result(...pair))).toEqual(pair);
+    expect(apart("How much?", key(pair[0]!), key(pair[1]!))).toBe(true);
+  }
+});
+
+it.each(["1,000", "1000.00"])("takes a written verdict of 1,000 dollars beside a reply that says %s", (amount) => {
+  const answers = [`I would keep the budget at ${amount} dollars.`, "Our budget at 1,000 dollars is fine.", "Ask Kim."].map((text, i) => ({ botId: String(i), text }));
+  expect(readVerdict("VERDICT: Budget at 1,000 dollars\nAGREE: 1, 2", "How much?", answers)).toMatchObject({ decision: "Budget at 1,000 dollars", agree: ["0", "1"] });
 });
 
 it.each([

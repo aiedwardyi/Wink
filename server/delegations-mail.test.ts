@@ -240,6 +240,17 @@ it("Stop leaves a dead run's handoff to the start that ends it", async () => {
   expect(findDelegationReceipt(id!)).toMatchObject({ state: "failed", result: "interrupted by a restart" });
 });
 
+it("leaves an outside bot's reply unread when the group answers a link guest", () => {
+  const { store, from, target } = setup();
+  const room = store.createGroup("Room", [from.id]);
+  const mailKey = `only-team:reply:${room.threadId}`;
+  const row = store.appendMessage(room.threadId, { role: "bot", kind: "text", text: "The file is ready", comm: { groupId: room.id, withBotId: target.id, withName: target.name, withColor: target.color, peer: "reply", taskId: "only-team", mailKey, state: "done" } });
+  const letters = (roster?: Set<string>) => mailForTurn(store, room.threadId, [], 128_000, 0, undefined, false, roster).map(part => part.id);
+  expect(letters(new Set([from.id]))).toEqual([]);
+  expect(letters(new Set([from.id, target.id]))).toEqual([row.id]);
+  expect(letters()).toEqual([row.id]);
+});
+
 it("releases a reply handed to a room turn after a restart", async () => {
   const { store, from, target, bus } = setup();
   const room = store.createGroup("Room", [from.id, target.id]);

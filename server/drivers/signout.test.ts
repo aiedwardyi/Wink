@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isSignOut } from "./signout.js";
+import { isPaymentDue, isSignOut } from "./engine-errors.ts";
 
 describe("isSignOut", () => {
   it.each([
@@ -7,6 +7,25 @@ describe("isSignOut", () => {
     "HTTP/1.1 407 proxy-authentication required",
   ])("leaves a proxy failure alone: %s", (message) => {
     expect(isSignOut(message)).toBe(false);
+  });
+
+  it("leaves files and quotes about a login or plan alone", () => {
+    expect(isSignOut("Cannot open not logged in.txt")).toBe(false);
+    expect(isPaymentDue("quoted: To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus.")).toBe(false);
+  });
+
+  it.each([
+    "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due · Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly)",
+    "Claude Code can't use your Claude subscription, usually because your organization's payment is past due, its plan has ended, or you don't have a seat that includes Claude Code · Ask an owner of your organization to check the plan at https://claude.ai/admin-settings/billing and your seat at https://claude.ai/admin-settings/members",
+  ])("recognizes a complete 2.1.358 billing notice: %s", (notice) => {
+    expect(isPaymentDue(notice)).toBe(true);
+    expect(isPaymentDue(`File contains: ${notice}`)).toBe(false);
+  });
+
+  it("recognizes the 2.1.358 session expiry only as a complete line", () => {
+    const line = "Session expired. Please run /login to sign in again.";
+    expect(isSignOut(line)).toBe(true);
+    expect(isSignOut(`File contains: ${line}`)).toBe(false);
   });
 
   it("still marks a real authentication failure", () => {

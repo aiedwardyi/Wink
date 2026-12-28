@@ -369,7 +369,7 @@ describe("unlanded wiring", () => {
     const route = source.slice(source.indexOf('path === "/api/mailbox"'), source.indexOf('path.startsWith("/api/")', source.indexOf('path === "/api/mailbox"')));
     expect(route).toContain("reported: (scope, text, source) => { usageStats.workerReported(scope.pane, text); void unlandedWork.refresh(source.id, source.threadId); },");
     const delivery = readFileSync(new URL("./mailbox-delivery.ts", import.meta.url), "utf8");
-    const stored = delivery.indexOf("deps.store.appendMessage(source.threadId, row);");
+    const stored = delivery.indexOf("deps.store.appendMessage(source.threadId, ");
     expect(stored).toBeGreaterThan(0);
     expect(delivery.indexOf('if (kind === "report") { await deps.attention(scope, kind, input.text); deps.reported(scope, input.text, source); }')).toBeGreaterThan(stored);
   });

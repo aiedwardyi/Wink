@@ -1,6 +1,7 @@
 // Who a group line wakes. roomResponders is the one rule for a person's line,
 // the host's or a teammate's, on every PC: the host's PC runs its own bots and
 // each teammate's PC its own. botLineResponders is the one rule for a bot's line.
+import { steadyNow } from "./steady-time.ts";
 import { isVisitor } from "./visitors.ts";
 
 const fold = (text: string) => text.normalize("NFC").toLowerCase();
@@ -12,7 +13,7 @@ export const ROOM_TEXT_MAX = 20_000;
 export const ROOM_LINE_WAKES_MS = 24 * 60 * 60 * 1000;
 
 /** Whether a request a restart finds is over, on the host's PC and a teammate's alike: its turn was cut, or it is too old to run. */
-export const diesAtRestart = (running: boolean, at: number) => running || Date.now() - at > ROOM_LINE_WAKES_MS;
+export const diesAtRestart = (running: boolean, at: number) => running || steadyNow() - at > ROOM_LINE_WAKES_MS;
 
 /** The line as every side counts and stores it: line ends and control characters normalized, edges trimmed, in UTF-16 units. */
 export const cleanRoomText = (text: string) =>
@@ -67,12 +68,16 @@ export const unwrapPastes = (text: string) =>
 /** What a picker calls the host while the profile has no name. */
 export const HOST_LABELS = ["Host", "호스트"];
 
+/** A file, room or speaker label must stay on one prompt line, even from an older PC. */
+export const oneLineName = (name: string) => name.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu, "");
+
 /** The group picker's broadcast has its own identity, even when a member's name starts with "everyone". */
 export const EVERYONE_MENTION = { id: "__everyone__", name: "everyone" } as const;
 
 /** Only the typed words address anyone: not a pasted block or an attachment's name. */
 const nonTyped = /<pasted-text\b[^>]*>[\s\S]*?(?:<\/pasted-text>|$)|<attached-(?:file|image)\b[^>]*>/gi;
 export const typedText = (text: string) => text.replace(nonTyped, "");
+export const typedPositions = (text: string) => text.replace(nonTyped, (block) => " ".repeat(block.length));
 /** A line all in its sender's own typing: no pasted part, no attached file. */
 export const ownTyping = ({ text = "", pasted }: { text?: string; pasted?: unknown[] }) => !pasted?.length && typedText(text) === text;
 
@@ -89,9 +94,10 @@ export function mentionedBots<T extends { name: string; hidden?: boolean; id?: s
   picked: readonly string[] = [],
   others: readonly RoomPersonTag[] = [],
   scope: "active" | "archived" = "active",
+  mentionAt?: readonly number[],
 ): T[] {
-  if (scope === "archived") return tags(typedText(text), peers, others, picked, true).archived;
-  return tags(text, peers, others, picked).bots;
+  if (scope === "archived") return tags(typedText(text), peers, others, picked, true, undefined, mentionAt).archived;
+  return tags(text, peers, others, picked, false, undefined, mentionAt).bots;
 }
 
 /** For stats: the typed words @ a bot or everyone. */
@@ -103,7 +109,7 @@ export function mentionsAnyone<T extends { name: string; hidden?: boolean; id?: 
 export function roomWords(text: string, members: readonly { name: string; hidden?: boolean }[], keepBold = true): string {
   const line = text.normalize("NFC");
   let words = "", start = 0;
-  if (line.includes("@")) tags(line.replace(nonTyped, block => " ".repeat(block.length)), members, [], [], false, (at, length) => {
+  if (line.includes("@")) tags(typedPositions(line), members, [], [], false, (at, length) => {
     // cutting a bold tag would leave its marks behind
     if (keepBold && /[*_]/.test(line[at - 1] ?? "")) return;
     words += line.slice(start, at);
@@ -114,6 +120,8 @@ export function roomWords(text: string, members: readonly { name: string; hidden
 
 /** The id of the bot, the person or everyone whose name a line opens with: it speaks to them. Of two names `picked` settles which it is; where that is not sure, or two share one, the line stays with `own`. */
 export function lineOpensTo(text: string, names: readonly { id: string; name: string; hidden?: boolean }[], own: string, picked: readonly { id: string; sure: boolean }[]): string | undefined {
+  const chosen = picked.find((pick) => pick.sure);
+  if (chosen) return chosen.id;
   const line = text.normalize("NFC").trimStart();
   const opening = (among: typeof names) => {
     let end = 0;
@@ -127,7 +135,7 @@ export function lineOpensTo(text: string, names: readonly { id: string; name: st
     const one = [...names, EVERYONE_MENTION].filter(({ id }) => id === pick.id);
     const { id, rest } = opening(one);
     if (id !== pick.id) continue;
-    if (pick.sure || id === longest || !tags(rest, one, [], []).bots.length) return id;
+    if (id === longest || !tags(rest, one, [], []).bots.length) return id;
     if (mine.length && opening(mine).id === own) return own;
   }
   return longest;
@@ -168,7 +176,7 @@ const FENCE = /^[ \t]*(`{3,}(?=[^`\n]*$)|~{3,})[^\n]*(?:\n(?![ \t]*\1[`~]*[ \t]*
 const spoken = (text: string) => fold(text).replace(FENCE, (block) => " ".repeat(block.length));
 export const withoutFences = (text: string) => text.replace(FENCE, "");
 
-function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: readonly T[], others: readonly RoomPersonTag[], mentionIds: readonly string[] | undefined, includeArchived = false, onTag?: (at: number, length: number) => void) {
+function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: readonly T[], others: readonly RoomPersonTag[], mentionIds: readonly string[] | undefined, includeArchived = false, onTag?: (at: number, length: number, bot: T | null) => void, mentionAt?: readonly number[]) {
   const picked = mentionIds ?? [];
   const candidate = (bot: T) => ({ bot, key: fold(bot.name.trim()), id: bot.id });
   const hidden = includeArchived ? peers.filter((p) => p.hidden && p.name.trim()) : [];
@@ -178,22 +186,51 @@ function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: s
     ...hidden.map(candidate),
   ].sort((a, b) => b.key.length - a.key.length);
   const lower = spoken(text);
+  // Lowercase can expand a letter, but tag positions belong to the original line.
+  const offsets: number[] = [];
+  if (onTag && lower.length !== text.length) {
+    let source = 0;
+    let target = 0;
+    for (const letter of text) {
+      offsets[target] = source;
+      source += letter.length;
+      target += letter.toLowerCase().length;
+    }
+    offsets[target] = source;
+  }
   const bots: T[] = [];
   const archived: T[] = [];
   const broadcastPicked = picked.includes(EVERYONE_MENTION.id);
   let everyone = false;
   let other = false;
-  // A pick has no place in the text: a tag whose longest name it is takes it first, else the first tag it fits.
-  const spare = [...picked];
+  const placed = new Map<number, string>();
+  if (mentionAt) {
+    const offsets = [...fold(text).matchAll(/@/g)];
+    for (const [i, index] of mentionAt.entries()) {
+      const at = offsets[index]?.index;
+      if (at !== undefined && picked[i]) placed.set(at, picked[i]!);
+    }
+  }
+  // Older senders supplied only IDs. Give each to its longest matching tag first.
+  const spare = mentionAt ? [] : [...picked];
   const take = (named: typeof candidates) => named.find(({ id }) => id !== undefined && spare.includes(id) && spare.splice(spare.indexOf(id), 1));
   const spots = [...lower.matchAll(/@/g)].flatMap(({ index: at }) => {
-    if (!opensTag(lower, at)) return [];
+    const id = placed.get(at);
+    if (!id && !opensTag(lower, at)) return [];
     const rest = afterAt(lower, at);
     const named = candidates.filter(({ key }) => rest.startsWith(key) && !/[a-z0-9]/i.test(rest[key.length] ?? ""));
-    return [{ at, rest, named, pick: take(named.filter(({ key }) => key.length === named[0]!.key.length)) }];
+    if (id) {
+      const exact = id === EVERYONE_MENTION.id ? undefined : candidates.find((peer) => peer.id === id);
+      return [{ at, rest, named, pick: exact, id }];
+    }
+    return [{ at, rest, named, id, pick: take(named.filter(({ key }) => key.length === named[0]!.key.length)) }];
   });
-  for (const { at, rest, named, pick } of spots) {
-    if (broadcastPicked && named.some(({ key }) => key === EVERYONE_MENTION.name)) {
+  for (const { at, rest, named, pick, id } of spots) {
+    if (id && !pick && id !== EVERYONE_MENTION.id) {
+      other = true;
+      continue;
+    }
+    if (id === EVERYONE_MENTION.id || (!mentionAt && broadcastPicked && named.some(({ key }) => key === EVERYONE_MENTION.name))) {
       everyone = true;
       continue;
     }
@@ -201,13 +238,17 @@ function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: s
     const pickedLive = named[0]?.bot?.hidden && named.find((p) => !p.bot?.hidden && p.id && picked.includes(p.id));
     const first = pick ?? take(named) ?? (pickedLive || named[0]);
     if (!first) continue;
-    onTag?.(at, lower.length - at - rest.length + first.key.length);
     // a repeat of a picked name stays on the picks, so it never falls through to an unpicked namesake;
     // a picked person sorts ahead of a bot with the same name, so the tag stays theirs
-    const chosen = named.filter((p) => p.key.length === first.key.length && p.id !== undefined && picked.includes(p.id));
+    const chosen = mentionAt ? [] : named.filter((p) => p.key.length === first.key.length && p.id !== undefined && picked.includes(p.id));
     const hit = chosen.find((p) => !p.bot || !bots.includes(p.bot)) ?? chosen[0] ?? first;
+    if (onTag) {
+      const start = offsets[at] ?? at;
+      const end = lower.length - rest.length + first.key.length;
+      onTag(start, (offsets[end] ?? end) - start, hit.bot);
+    }
     if (!hit.bot) {
-      if (hit.key === EVERYONE_MENTION.name && !chosen.includes(hit)) everyone = true;
+      if (!id && hit.key === EVERYONE_MENTION.name && !chosen.includes(hit)) everyone = true;
       else other = true;
       continue;
     }
@@ -240,13 +281,14 @@ export function roomResponders<T extends { id: string; name: string; hidden?: bo
   replyTo?: RoomReplyTo | null,
   picked?: readonly string[],
   people: readonly RoomPersonTag[] = [],
+  mentionAt?: readonly number[],
 ): T[] {
   const own = members.filter((member) => !member.hidden && !member.owner);
-  const found = tags(typedText(text), members, people, picked, true);
+  const found = tags(typedText(text), members, people, picked, true, undefined, mentionAt);
   if (found.everyone) return [...own, ...found.bots.filter((bot) => !own.includes(bot))];
   if (found.bots.length) return found.bots;
   // a picked person was chosen on purpose, over the bot the line quotes
-  if (people.some((person) => typeof person !== "string" && picked?.includes(person.id))) return [];
+  if (mentionAt?.length || people.some((person) => typeof person !== "string" && picked?.includes(person.id))) return [];
   const repliedId = replyTo?.from?.botId ?? (replyTo?.author?.kind === "bot" ? replyTo.author.id : undefined);
   const replied = members.find((member) => member.id === repliedId);
   if (replied) return replied.hidden ? [] : [replied];
@@ -265,8 +307,9 @@ export function groupLineResponders<T extends { id: string; name: string; hidden
   rule: RoomRule,
   replyTo?: RoomReplyTo | null,
   picked?: readonly string[],
+  mentionAt?: readonly number[],
 ): Array<T | B> {
-  return roomResponders<T | B>(text, [...members, ...teamBots], rule, replyTo, picked, people);
+  return roomResponders<T | B>(text, [...members, ...teamBots], rule, replyTo, picked, people, mentionAt);
 }
 
 /** The host or a member. A guest's line is nobody's word: it ends no Stop, and no handoff. */
@@ -324,4 +367,18 @@ export function roomResponder<T extends { id: string; name: string }>(
 export function botLineResponders<T extends { id: string; name: string; hidden?: boolean }>(text: string, bots: readonly T[], people: readonly string[], authorId: string): T[] {
   const author = bots.find((bot) => bot.id === authorId);
   return mentionedBots(typedText(text), bots.filter((bot) => bot !== author), [], author ? [...people, author.name] : people);
+}
+
+/** A correction can change the introduction or another bot's task while repeating this bot's words. */
+export function tagWords(text: string, id: string, bots: readonly { id: string; name: string }[], people: readonly string[]) {
+  const line = text.normalize("NFC");
+  const spans: { at: number; end: number; id?: string }[] = [];
+  tags(typedPositions(line), bots, people, [], false, (at, length, bot) => {
+    spans.push({ at, end: at + length, id: bot?.id });
+  });
+  return spans.flatMap((tag, index) => {
+    if (tag.id !== id) return [];
+    const words = line.slice(tag.end, spans[index + 1]?.at).trim();
+    return [{ at: tag.at, words: /[\p{L}\p{N}]/u.test(words) ? words : line }];
+  });
 }

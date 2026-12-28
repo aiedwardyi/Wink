@@ -6,7 +6,9 @@ import { join } from "node:path";
 import { z } from "zod";
 
 import { writeFileAtomic } from "./atomic.ts";
+import { SAFETY_LINE_KO } from "../shared/chat-error.ts";
 import type { PhonePing } from "./phone-ping.ts";
+import type { Notification } from "./notify.ts";
 import { redactSecretsInText } from "./redact.ts";
 
 export const WEB_PUSH_KEYS_FILE = "web-push-vapid.json";
@@ -23,6 +25,7 @@ export const pushSubscriptionSchema = z.object({
   keys: z.object({ p256dh: b64url, auth: b64url }),
   on: z.array(z.string().max(100)).max(500).optional(),
   muted: z.boolean().optional(),
+  locale: z.enum(["en", "ko"]).optional(),
   sent: z.number().optional(),
 });
 /**
@@ -32,13 +35,13 @@ export const pushSubscriptionSchema = z.object({
 const storedSubscriptionSchema = pushSubscriptionSchema.extend({ phone: z.string().max(100).optional(), pc: z.literal(true).optional() });
 const subscriptionsFileSchema = z.object({ subscriptions: z.array(z.unknown()) });
 export const pushEndpointSchema = z.object({ endpoint: z.string() });
-export const pushTestSchema = pushEndpointSchema.extend({ botId: z.string().optional() });
+export const pushTestSchema = pushEndpointSchema.extend({ botId: z.string().optional(), locale: z.enum(["en", "ko"]).optional() });
 
 export type VapidKeys = z.infer<typeof vapidKeysSchema>;
 export type PushSubscriptionRecord = z.infer<typeof storedSubscriptionSchema>;
 /** `call` marks a ringing call alert by its call id. */
-export type PushPayload = { title: string; body: string; tag: string; url: string; icon: string; chat?: string; group?: true; at?: number; call?: string };
-export type PushTarget = { botId: string; threadId: string };
+export type PushPayload = { title: string; body: string; bodyKo?: string; tag: string; url: string; icon: string; chat?: string; group?: true; guest?: true; at?: number; call?: string; askKo?: string };
+export type PushTarget = Pick<Notification, "botId" | "threadId" | "cardId" | "replyAt">;
 export type WebPushResult = { ok: true } | { ok: false; gone: boolean; error: string };
 
 const fromB64url = (value: string) => Buffer.from(value, "base64url");
@@ -115,13 +118,22 @@ export function encryptPushPayload(
   return Buffer.concat([salt, rs, Buffer.from([asPublic.length]), asPublic, body]);
 }
 
+export function testPushPayload(name: string, icon: string, locale = "en"): PushPayload {
+  const pc = redactSecretsInText(name);
+  const body = locale === "ko" ? `${pc}에서 보낸 알림이 이 휴대폰에 도착했어요.` : `Alerts from ${pc} reach this phone.`;
+  return { title: "Wink", body, tag: "orbit:test", url: "/", icon };
+}
+
 /** The tag matches desktop toasts so one bot stacks as one; `chat` and `at` let a later read close it. `group` is the chat when it is a group: only phones that switched it on get it. */
-export function pushPayload(ping: PhonePing, target: PushTarget, group?: string, at = Date.now()): PushPayload {
+export function pushPayload(ping: PhonePing, target: PushTarget, group?: string, at = target.replyAt ?? Date.now()): PushPayload {
   const room = target.threadId.startsWith("joined:") ? target.threadId.slice("joined:".length) : null;
+  if (room) group = target.threadId;
   const query = room ? new URLSearchParams({ room }) : new URLSearchParams({ bot: target.botId, thread: target.threadId });
   const payload: PushPayload = {
     title: redactSecretsInText(ping.title),
     body: redactSecretsInText(ping.message),
+    ...(ping.safetyRefusal ? { bodyKo: SAFETY_LINE_KO.replace("{engine}", ping.safetyRefusal) }
+      : ping.messageKo && { guest: true as const, bodyKo: redactSecretsInText(ping.messageKo) }),
     tag: `openmausbot:${target.botId}`,
     url: `/?${query}`,
     icon: ping.icon,
@@ -143,6 +155,11 @@ export async function sendWebPush(
 ): Promise<WebPushResult> {
   if (!pushServiceEndpoint(subscription.endpoint)) return { ok: false, gone: true, error: "not a push service" };
   try {
+    const { guest, ...message } = payload;
+    if (guest) {
+      if (subscription.locale === "ko" && message.bodyKo) message.body = message.bodyKo;
+      delete message.bodyKo;
+    }
     const res = await fetchImpl(subscription.endpoint, {
       method: "POST",
       headers: {
@@ -152,7 +169,7 @@ export async function sendWebPush(
         ttl: String(WEB_PUSH_TTL_S),
         urgency: "high",
       },
-      body: new Uint8Array(encryptPushPayload(Buffer.from(JSON.stringify(payload)), subscription.keys)),
+      body: new Uint8Array(encryptPushPayload(Buffer.from(JSON.stringify(message)), subscription.keys)),
       signal: AbortSignal.timeout(WEB_PUSH_TIMEOUT_MS),
     });
     if (res.ok) return { ok: true };
@@ -194,6 +211,7 @@ export function addPushSubscription(dataDir: string, subscription: PushSubscript
   const on = subscription.on?.length ? { on: subscription.on } : {};
   const entry: PushSubscriptionRecord = { endpoint: subscription.endpoint, keys: subscription.keys, ...on };
   if (subscription.muted) entry.muted = true;
+  if (subscription.locale) entry.locale = subscription.locale;
   if (sent) entry.sent = sent;
   if (phone) entry.phone = phone;
   else entry.pc = true;

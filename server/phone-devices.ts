@@ -7,6 +7,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 
+import { deviceCodes, pairingDigits } from "../shared/wink-codes.mjs";
 import { retryingBusy, writeFileAtomic } from "./atomic.ts";
 import { realClock, type Cancel, type Clock } from "./phone-relay/clock.ts";
 import { parseJson } from "./schema.ts";
@@ -19,10 +20,9 @@ export const PHONE_IDLE_MS = 90 * DAY_MS;
 export const COOKIE_REFRESH_MS = 7 * DAY_MS;
 /** lastSeen is a Settings nicety, not an audit log. */
 const LAST_SEEN_WRITE_MS = 60_000;
-const PAIRING_PREFIX = "wkp_";
-const TOKEN_PREFIX = "wkd_";
+const TOKEN_PREFIX = deviceCodes.phone;
 /** Its own prefix, so a relay session never opens the Tailscale door, nor the reverse. */
-export const TAILNET_PREFIX = "wkt_";
+export const TAILNET_PREFIX = deviceCodes.tailnet;
 /** 1.0.351 drops a `via` it does not know but keeps ids, so the id says it too. */
 const TAILNET_ID = "tail-";
 const MAX_CREDENTIAL_LENGTH = 128;
@@ -91,7 +91,7 @@ interface Replay {
   result: PairResult;
 }
 
-export const mintToken = (prefix: string) => `${prefix}${randomBytes(32).toString("base64url")}`;
+export const mintToken = (kind: keyof typeof deviceCodes) => `${deviceCodes[kind]}${randomBytes(32).toString("base64url")}`;
 
 export const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 
@@ -194,8 +194,8 @@ export class PhoneDevices {
     this.receipt = null;
     const window = {
       id: randomUUID(),
-      code: String(randomInt(0, 1_000_000)).padStart(6, "0"),
-      token: mintToken(PAIRING_PREFIX),
+      code: String(randomInt(0, 10 ** pairingDigits)).padStart(pairingDigits, "0"),
+      token: mintToken("pairing"),
       expiresAt: this.clock.now() + PAIRING_TTL_MS,
       attemptsLeft: MAX_PAIRING_ATTEMPTS,
     };
@@ -257,7 +257,7 @@ export class PhoneDevices {
   }
 
   /** Adds a phone and mints its cookie token. The caller has already checked its proof. `unsaved` lets it in although the list cannot be written now. */
-  admit(name: string | undefined, via: PhoneVia, sub?: string, token = mintToken(via === "tailnet" ? TAILNET_PREFIX : TOKEN_PREFIX), unsaved = false): AdmitResult {
+  admit(name: string | undefined, via: PhoneVia, sub?: string, token = mintToken(via === "tailnet" ? "tailnet" : "phone"), unsaved = false): AdmitResult {
     const now = this.clock.now();
     const record: PhoneRecord = {
       id: `${via === "tailnet" ? TAILNET_ID : ""}${randomUUID()}`,
@@ -319,7 +319,7 @@ export class PhoneDevices {
     if (!token?.startsWith(TOKEN_PREFIX)) return null;
     const hash = sha256(token);
     const record = this.phones.find((phone) => sameText(phone.tokenHash, hash));
-    if (!record) return null;
+    if (!record || record.revoked || idle(record, this.clock.now())) return null;
     this.persist(this.phones.filter((phone) => phone !== record));
     this.lastSeenWrites.delete(record.id);
     return record.id;

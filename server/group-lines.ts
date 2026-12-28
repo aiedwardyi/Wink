@@ -1,7 +1,7 @@
 // Group lines as search_my_chats reads them, on the scan worker: no store and no database of its own.
 import type { DatabaseSync } from "node:sqlite";
 
-import { bestRows, type RecallHits, type RecallRead } from "./message-db.ts";
+import { bestRows, recallPathOn, type RecallHits, type RecallRead } from "./message-db.ts";
 import { clean } from "./recall-row.ts";
 import type { JoinedEntry } from "./rooms/joined.ts";
 import { readable } from "./rooms/visitor-lines.ts";
@@ -30,7 +30,9 @@ export type GroupRead = Omit<RecallRead, "before"> & { name: string; people: Peo
 
 /** One group's best lines, ranked as recallHitsOn ranks a 1:1's. */
 export function groupHitsOn(handle: DatabaseSync, id: string, read: GroupRead): RecallHits {
-  const { best, total, open, through } = bestRows(read.joined ? joinedLines(handle, id, read) : chatLines(handle, id, read), read, (messageId) => ({ messageId }));
+  const path = read.joined ? undefined : recallPathOn(handle, id, read.branch);
+  const { best, total, open, through } = bestRows(read.joined ? joinedLines(handle, id, read) : chatLines(handle, id, read), read, (messageId) =>
+    !path || path.holds(messageId) ? { messageId } : undefined);
   const hits = best.map(({ messageId, at, score }) => ({ messageId, at, score }));
   return through === undefined ? { hits, total, open } : { hits, total, open, through };
 }
@@ -43,7 +45,7 @@ const shown = (text: string) => (text.includes("<") ? clean(text) : text.trim())
 function* chatLines(handle: DatabaseSync, threadId: string, { name, people, owner }: GroupRead): Generator<Line> {
   const rows = handle.prepare(
     "SELECT id, at, role, text, json_extract(json, '$.from.name') AS name, json_extract(json, '$.author') AS author, json_extract(json, '$.answersCard') AS answersCard FROM messages " +
-      "WHERE thread_id = ? AND kind = 'text' AND text IS NOT NULL AND json_extract(json, '$.summarized') IS NOT 1 ORDER BY at DESC, rowid DESC",
+      "WHERE thread_id = ? AND kind = 'text' AND text IS NOT NULL AND json_extract(json, '$.summarized') IS NOT 1 AND json_extract(json, '$.takenBack') IS NOT 1 ORDER BY at DESC, rowid DESC",
   );
   // SAFETY: This SELECT list is id, at, role, a non-null text, the bot's name, the author as JSON and the card it answers.
   for (const row of rows.iterate(threadId) as Iterable<{ id: string; at: number; role: string; text: string; name: string | null; author: string | null; answersCard: string | null }>) {

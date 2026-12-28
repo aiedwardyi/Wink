@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { fromMarkdown } from "mdast-util-from-markdown";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { setTestTime } from "./testing/test-time.ts";
 
 import { DATA_DIR } from "./config.ts";
 import { linkedFileGrant, ownChat, PC_HOLDER, serveLinkedFile, serveLinkedFolder, serveSharedPage, type LinkAsker, type LinkedMessage, type ServeLinkedFileOptions } from "./linked-files.ts";
@@ -23,9 +25,10 @@ import {
   type ThreadSyncHost,
 } from "./thread-sync.ts";
 
+vi.mock("mdast-util-from-markdown", { spy: true });
 vi.mock("node:fs", async (original) => {
   const actual = await original<typeof import("node:fs")>();
-  return { ...actual, openSync: vi.fn(actual.openSync), realpathSync: Object.assign(vi.fn(actual.realpathSync), { native: vi.fn(actual.realpathSync.native) }) };
+  return { ...actual, openSync: vi.fn(actual.openSync), readFileSync: vi.fn(actual.readFileSync), realpathSync: Object.assign(vi.fn(actual.realpathSync), { native: vi.fn(actual.realpathSync.native) }) };
 });
 
 const APP: LinkAsker = { from: "app" };
@@ -61,6 +64,59 @@ function listen(handler: (req: IncomingMessage, res: ServerResponse) => void): P
     });
   });
 }
+
+it("parses a file link once until its message changes and checks the roots on every visit", async () => {
+  const root = temp("linked-repeat-");
+  const path = join(root, "chart.png");
+  writeFileSync(path, "picture");
+  const messages = Array.from({ length: 30 }, (_, i) => ({ id: String(i), text: `chart ${i} [picture](chart.png)` }));
+  let allowed = true;
+  const server = await listen((req, res) => serveLinkedFile(req, res, {
+    bearerOk: true, remoteKey: undefined, who: APP, threadId: "t1", deviceId: "home",
+    messages: () => messages, writerDeviceId: () => null, rootsFor: () => allowed ? [root] : [],
+  }));
+  const open = () => fetch(`${server.url}/api/threads/t1/linked-file?path=${encodeURIComponent(path)}`);
+  try {
+    expect(await (await open()).text()).toBe("picture");
+    vi.mocked(fromMarkdown).mockClear();
+    allowed = false;
+    expect((await open()).status).toBe(404);
+    expect(fromMarkdown).not.toHaveBeenCalled();
+    allowed = true;
+    messages.splice(1);
+    messages[0]!.text = "chart.png [picture](other.png)";
+    expect((await open()).status).toBe(404);
+    expect(fromMarkdown).toHaveBeenCalledTimes(1);
+  } finally {
+    await server.close();
+  }
+});
+
+it("reads a missing writer list just once for all links in a request and sees the next sync", async () => {
+  const root = temp("linked-writers-");
+  const ledger = join(root, "thread-sync-rows", "t1.json");
+  const messages = Array.from({ length: 30 }, (_, i) => ({ id: `m${i}`, text: "[result](chart.png)" }));
+  const server = await listen((req, res) => serveLinkedFile(req, res, {
+    bearerOk: true, remoteKey: undefined, who: APP, threadId: "t1", deviceId: "home",
+    messages: () => messages, writerDeviceId: messageWriter(root, "t1"), rootsFor: () => [root],
+  }));
+  const open = async () => (await fetch(`${server.url}/api/threads/t1/linked-file?path=${encodeURIComponent(join(root, "chart.png"))}`)).json();
+  const reads = () => vi.mocked(readFileSync).mock.calls.filter(([path]) => path === ledger).length;
+  try {
+    vi.mocked(fromMarkdown).mockClear();
+    expect(await open()).toEqual({ error: "not found" });
+    expect(reads()).toBe(1);
+    expect(fromMarkdown).toHaveBeenCalledTimes(1);
+    mkdirSync(dirname(ledger));
+    messages[1]!.text = "chart.png was here";
+    writeFileSync(ledger, JSON.stringify({ seen: {}, stamps: {}, origins: { m1: "other", m29: "desk" } }));
+    expect(await open()).toEqual({ error: "not found", deviceId: "desk" });
+    expect(reads()).toBe(2);
+    expect(fromMarkdown).toHaveBeenCalledTimes(3);
+  } finally {
+    await server.close();
+  }
+});
 
 /** Serves a folder whose HTML files a bot linked, to a signed-in client. */
 async function linkedSite(files: Record<string, string>) {
@@ -104,6 +160,27 @@ function syncedPc(folder: string, deviceId: string) {
   };
   return { host, dataDir, threads };
 }
+
+it("opens the duo game before a bot has typed, only for its own chat and only that file", async () => {
+  const root = temp("duo-");
+  const game = join(root, "star-hop.html");
+  writeFileSync(game, "game");
+  writeFileSync(join(root, "other.html"), "other page");
+  let own = true;
+  const server = await listen((req, res) => serveLinkedFile(req, res, {
+    bearerOk: true, remoteKey: undefined, who: APP, threadId: "duo", deviceId: "desk",
+    messages: () => [], writerDeviceId: () => null, rootsFor: () => [], own, duoGame: game,
+  }));
+  const open = (path: string) => fetch(server.url + "/api/threads/duo/linked-file?path=" + encodeURIComponent(path), { redirect: "manual" });
+  try {
+    expect((await open(game)).status).toBe(302);
+    expect((await open(join(root, "other.html"))).status).toBe(404);
+    own = false;
+    expect((await open(game)).status).toBe(404);
+  } finally {
+    await server.close();
+  }
+});
 
 describe("a file from another PC", () => {
   async function tapped(options: Partial<ServeLinkedFileOptions>, sends: string | undefined = undefined) {
@@ -429,9 +506,9 @@ describe("linked files", () => {
     }
   });
 
-  it.each(["other-PC", "phone"])("explains a bot-linked Desktop video outside roots to %s without exposing unlinked paths", async (client) => {
+  it.each(["other-PC", "phone"])("explains a bot-linked video in AppData to %s without exposing unlinked paths", async (client) => {
     const user = join(temp("linked-desktop-"), "Users", "alice");
-    const desktop = join(user, "Desktop");
+    const desktop = join(user, "AppData", "Desktop");
     const folder = join(user, "Projects", "car-advisor");
     mkdirSync(desktop, { recursive: true });
     mkdirSync(folder, { recursive: true });
@@ -786,6 +863,26 @@ describe("linked files", () => {
     }
   });
 
+  it("drops only the kit body frame when a linked page or its sibling stylesheet zeroes body margin", async () => {
+    const { server, open } = await linkedSite({
+      "site.html": '<!doctype html><html class="wink"><link rel="stylesheet" href="site.css"><body><main>hi</main></body></html>',
+      "site.css": "body { margin: 0; }",
+      "secret-link.html": '<!doctype html><html class="wink"><link rel="stylesheet" href=".hidden.css"><body><main>hi</main></body></html>',
+      ".hidden.css": "body { margin: 0; }",
+    });
+    try {
+      const site = await open("site.html");
+      const siteText = await site.text();
+      expect(site.headers.get("x-page-kit")).toBe("1");
+      expect(siteText).toContain("<style data-wink-kit>@layer wink {");
+      expect(siteText).not.toContain("max-width: 1120px");
+      const hidden = await open("secret-link.html");
+      expect(await hidden.text()).toContain("max-width: 1120px");
+    } finally {
+      await server.close();
+    }
+  });
+
   it("says which state of a linked file it serves, so an open page knows when its bot changed it", async () => {
     const { root, server, open } = await linkedSite({ "week.html": "<p>red</p>" });
     try {
@@ -870,7 +967,7 @@ describe("linked files", () => {
       const onPc = (holder: string) => holder === PC_HOLDER;
       expect([linkedFileGrant("GET", asset, onPc), linkedFileGrant("POST", asset, onPc), linkedFileGrant("GET", asset.replace(grant, foreign), onPc)]).toEqual([true, false, false]);
       vi.useFakeTimers({ toFake: ["Date"] });
-      vi.setSystemTime(Date.now() + 60 * 60_000 + 1);
+      setTestTime(Date.now() + 60 * 60_000 + 1);
       expect((await fetch(`${scope}${grant}/style.css`)).status).toBe(404);
       expect(linkedFileGrant("GET", asset, onPc)).toBe(false);
     } finally {
@@ -966,8 +1063,9 @@ describe("linked files", () => {
     try {
       // the second address is made a moment later, so it is not the same one
       vi.useFakeTimers({ toFake: ["Date"] });
+      setTestTime(Date.now());
       const closed = (await open("index.html")).url;
-      vi.setSystemTime(Date.now() + 1);
+      setTestTime(Date.now() + 1);
       const other = (await open("index.html")).url;
       expect(other).not.toBe(closed);
       expect((await fetch(`${closed}?wink-end=1`)).status).toBe(204);
@@ -1161,7 +1259,7 @@ describe("linked files", () => {
 
   it("refuses an unlinked path, escapes, a file outside the roots, and an unauthenticated request", async () => {
     const root = temp("linked-root-");
-    const outside = temp("linked-out-");
+    const outside = temp(".linked-out-");
     const secret = Buffer.from("secret-bytes");
     const clip = Buffer.from("0123456789abcdef");
     writeFileSync(join(root, "clip.mp4"), clip);
@@ -1524,7 +1622,7 @@ describe("linked files", () => {
       threadId: "t1",
       messages: () => home.threads.get("t1")!.messages.map((message) => ({ id: message.id, text: message.text })),
       deviceId: "home",
-      writerDeviceId: (messageId) => messageWriter(home.dataDir, "t1", messageId),
+      writerDeviceId: messageWriter(home.dataDir, "t1"),
       rootsFor: () => [folder],
     }));
     try {
@@ -1539,7 +1637,7 @@ describe("linked files", () => {
   it("finds a Korean-named document on the PC whose bot linked it", async () => {
     const folder = temp("linked-peer-");
     const bot = join(temp("linked-peer-home-"), "봇 폴더");
-    const docs = join(dirname(bot), "내 문서");
+    const docs = join(dirname(bot), "AppData", "내 문서");
     const names = ["주간 보고서.docx", "회의 노트.md", "문서 1.hwp", "표 1.xlsx", "요약 1.pdf"];
     const paths = [bot, docs].flatMap((dir) => names.map((name) => join(dir, name)));
     const home = syncedPc(folder, "home");
@@ -1565,7 +1663,7 @@ describe("linked files", () => {
       threadId: "t1",
       messages: () => pc.threads.get("t1")!.messages.map((message) => ({ id: message.id, role: message.role, text: message.text })),
       deviceId: pc.host.deviceId,
-      writerDeviceId: (messageId) => messageWriter(pc.dataDir, "t1", messageId),
+      writerDeviceId: messageWriter(pc.dataDir, "t1"),
       rootsFor: () => [bot],
     }));
     const ask = async (url: string, path: string) => {

@@ -4,6 +4,7 @@
 // ever built from a fill level the provider actually sent.
 import { retryAtFromText } from "../../shared/usage-limits.ts";
 import type { RateLimitWindow } from "../contracts.ts";
+import { agyFailure, assistantTexts, EXHAUSTED_TYPES, isPaymentDue, limitLine, planModelLimit, resetKeys, THROTTLE_TYPES, type FailureReason } from "./engine-errors.ts";
 
 const MINUTES_PER_DAY = 24 * 60;
 const FIVE_HOURS = 5 * 60;
@@ -62,6 +63,12 @@ export function claudeRateLimitWindows(info: unknown): RateLimitWindow[] {
   return out;
 }
 
+export function codexPlanType(snapshot: unknown): string | undefined {
+  if (!isRecord(snapshot)) return;
+  const plan = snapshot.planType ?? snapshot.plan_type;
+  return typeof plan === "string" && /^[a-z][a-z_-]*$/i.test(plan) ? plan.toLowerCase() : undefined;
+}
+
 /** Codex app-server `account/rateLimits/updated` params.rateLimits: `primary`
  * is the short window and `secondary` the long one, each with usedPercent,
  * windowDurationMins, and resetsAt in epoch seconds. */
@@ -70,10 +77,13 @@ export function codexRateLimitWindows(snapshot: unknown): RateLimitWindow[] {
   const out: RateLimitWindow[] = [];
   for (const slot of ["primary", "secondary"] as const) {
     const window = snapshot[slot];
-    if (!isRecord(window) || !finite(window.usedPercent)) continue;
-    const windowMinutes = finite(window.windowDurationMins) && window.windowDurationMins > 0 ? window.windowDurationMins : undefined;
+    if (!isRecord(window)) continue;
+    const used = window.usedPercent ?? window.used_percent;
+    if (!finite(used)) continue;
+    const minutes = window.windowDurationMins ?? window.window_minutes;
+    const windowMinutes = finite(minutes) && minutes > 0 ? minutes : undefined;
     const id = windowMinutes === FIVE_HOURS ? "five_hour" : windowMinutes === SEVEN_DAYS ? "seven_day" : slot;
-    const normalized: RateLimitWindow = { id, usedPercent: round1(window.usedPercent), resetsAt: epochMs(window.resetsAt) };
+    const normalized: RateLimitWindow = { id, usedPercent: round1(used), resetsAt: epochMs(window.resetsAt ?? window.resets_at) };
     if (windowMinutes) normalized.windowMinutes = windowMinutes;
     out.push(normalized);
   }
@@ -81,12 +91,12 @@ export function codexRateLimitWindows(snapshot: unknown): RateLimitWindow[] {
 }
 
 /** A missing or unreadable sibling is not evidence of a one-window plan. */
-export function codexSingleWindow(snapshot: { primary?: unknown; secondary?: unknown }, windows: readonly RateLimitWindow[]): boolean {
+export function codexSingleWindow(snapshot: { primary?: unknown; secondary?: unknown }, windows: readonly RateLimitWindow[], plan = codexPlanType(snapshot)): boolean {
   return isRecord(snapshot) && (snapshot.primary === null || snapshot.secondary === null)
-    && windows.length === 1 && ["five_hour", "seven_day"].includes(windows[0].id) && windows[0].usedPercent >= 0;
+    && windows.length === 1 && (["five_hour", "seven_day"].includes(windows[0].id) ||
+      (plan === "free" && windows[0].windowMinutes === 43_200)) && windows[0].usedPercent >= 0;
 }
 
-const SAID_LIMIT = /(?:usage limit (?:reached|exceeded)|(?:you(?:['’]ve| have)? (?:hit|reached)|you(?:['’]re| are) (?:at|out of)) your (?:(?:usage|session|weekly) )?limit)/i;
 const UNIT_MS = new Map([["d", 86_400_000], ["h", 3_600_000], ["m", 60_000], ["s", 1_000]]);
 
 /** The reset a provider's own sentence names: "Resets in 90h50m44s", "try again in 4 days 3 hours",
@@ -106,8 +116,21 @@ export function resetFromText(text: string, now = Date.now()): number | null {
 
 /** A plan's own used-up line, as Antigravity words it for an individual plan:
  * "Individual quota reached. ... Resets in 90h50m44s." */
-export function quotaReached(text: string, now = Date.now()): { resetsAt: number | null } | null {
-  return /\bquota reached\b/i.test(text) ? { resetsAt: resetFromText(text, now) } : null;
+export function quotaReached(text: string, now = Date.now(), reason: FailureReason | null = agyFailure(text)): { resetsAt: number | null } | null {
+  return reason === "individual" ? { resetsAt: resetFromText(text, now) } : null;
+}
+
+export function claudeLimitResult(result: Record<string, unknown>, assistant: unknown) {
+  if (!isRecord(assistant) || (assistant.api_error_status != null && assistant.api_error_status !== 429)) return result;
+  const reset = (frame: Record<string, unknown>) => resetKeys.map((key) => frame[key]).find((at) => epochMs(at) !== null);
+  const text = assistantTexts(assistant).join("").trim();
+  const blank = typeof result.result !== "string" || !result.result.trim();
+  return {
+    ...result,
+    ...(blank && text && limitLine("claude", text) && { result: text }),
+    error: result.error ?? assistant.error,
+    resetsAt: reset(result) ?? reset(assistant),
+  };
 }
 
 export function chatUsageLimit(
@@ -116,30 +139,36 @@ export function chatUsageLimit(
   windows: readonly RateLimitWindow[] = [],
   subscription = true,
   now = Date.now(),
-): { message: string; usageLimit: { resetsAt: number | null; model?: boolean } } | null {
-  if (!subscription) return null;
+  reason?: FailureReason | null,
+): { message: string; usageLimit: { resetsAt: number | null; model?: boolean; planModel?: boolean } } | null {
+  if (subscription && reason === "plan-model") return { message: "This plan does not include this model.", usageLimit: planModelLimit };
+  if (!subscription || (reason !== undefined && reason !== "limit" && reason !== "model-limit")) return null;
   const body = isRecord(failure) ? failure : {};
+  if (body.is_error === false || (body.api_error_status != null && body.api_error_status !== 429)) return null;
   const error = isRecord(body.error) ? body.error : body;
-  const content = isRecord(body.message) && Array.isArray(body.message.content) ? body.message.content : [];
-  const message = [typeof failure === "string" ? failure : "", error.message, body.result,
-    ...(Array.isArray(body.errors) ? body.errors : []), ...content.map((b: unknown) => isRecord(b) ? b.text : ""),
-  ].filter((s): s is string => typeof s === "string" && Boolean(s)).join("\n");
-  const kind = error.codexErrorInfo ?? (typeof body.error === "string" ? body.error : error.type ?? error.code);
-  const typed = typeof kind === "string" && /^(?:UsageLimitReached|usageLimitExceeded|usage_limit_reached|usage_limit_exceeded)$/.test(kind);
-  if (/invalid.?api.?key|not logged in|authentication|unauthorized|billing|insufficient.?quota|out of credits|credits exhausted|overloaded|capacity unavailable|codex with your chatgpt plan|spend cap/i.test(message)
-    || (typeof kind === "string" && /auth|billing|quota|overload|capacity|cancel/i.test(kind))) return null;
+  const message = [typeof failure === "string" ? failure : undefined, error.message, body.result]
+    .find((s): s is string => typeof s === "string" && Boolean(s)) ?? "";
+  const kind = error.codexErrorInfo ?? body.api_error ?? body.api_error_type ?? (typeof body.error === "string" ? body.error : error.type ?? error.code);
+  const typed = kind === "UsageLimitReached" || kind === "usageLimitExceeded" || kind === "usage_limit_reached" || kind === "usage_limit_exceeded"
+    || (isRecord(kind) && "usageLimitExceeded" in kind);
+  if (isPaymentDue(message)) return null;
   const spent = windows.filter((w) => w.usedPercent >= 100 && (w.resetsAt === null || w.resetsAt > now));
-  // A per-model cap (Fable, Opus...) leaves the account windows with room, so they cannot corroborate it.
-  const modelCap = (provider === "claude" || (typed && /\b(?:gpt-[\w.-]+|astra) limit\b/i.test(message)))
-    && /(?:you(?:['’]ve| have)? (?:hit|reached)|you(?:['’]re| are) (?:at|out of)) your (?!(?:usage|session|weekly) )[a-z][\w.-]* limit\b/i.test(message);
-  if (!typed && !modelCap && (!SAID_LIMIT.test(message) || (provider === "claude" && windows.length > 0 && spent.length === 0))) return null;
+  const bare = kind === "rate_limit" || kind === "rate_limit_error";
+  const line = reason === "model-limit" ? "model" : limitLine(provider, message || assistantTexts(body).join("").trim()) ?? (reason === "limit" ? "plan" : null);
+  const modelCap = line === "model" && (provider === "claude" || typed);
+  // The program ended before its verdict. A short throttle has this kind too.
+  if (bare && reason === undefined && !line && !resetKeys.some((key) => epochMs(body[key]) !== null)) return null;
+  if (!typed && !bare) {
+    if ((reason === undefined && kind != null && kind !== "result") || !line || (line === "model" && !modelCap)) return null;
+    if (!modelCap && provider === "claude" && windows.length > 0 && !spent.length) return null;
+  }
   const resets = [body, error, ...(isRecord(kind) ? [kind] : [])].flatMap((detail) =>
-    ["resetsAt", "resets_at", "resetAt", "reset_at"].map((key) => epochMs(detail[key])));
+    resetKeys.map((key) => epochMs(detail[key])));
   if (!modelCap) resets.push(...spent.map((w) => w.resetsAt));
   const known = resets.filter((at): at is number => at !== null);
   const said = known.length ? null : resetFromText(message, now);
   if (said !== null) known.push(said);
-  return { message: message || "Usage limit reached", usageLimit: { resetsAt: known.length ? Math.max(...known) : null, ...(modelCap && { model: true }) } };
+  return { message: message || assistantTexts(body)[0] || "Usage limit reached", usageLimit: { resetsAt: known.length ? Math.max(...known) : null, ...(modelCap && { model: true }) } };
 }
 
 /** Grok Build ACP `x.ai/billing` / CLI `/usage`: one weekly included pool.
@@ -304,24 +333,6 @@ export function museUsageReport(payload: unknown): MuseUsageReport | null {
   };
 }
 
-// Unambiguous exhaustion: the account is out, whoever the provider is.
-// Every branch needs a spent-ness word — a bare "quota" also appears in
-// "quota configuration is unavailable", which is an outage. "limit" is not
-// a noun here either: "rate limit exceeded" is the throttle below.
-const EXHAUSTED_PATTERN =
-  /usage limit|out of credits|(?:credits?|quotas?) (?:exhausted|exceeded|reached|used up)|(?:exhausted|exceeded|reached|used up|ran out of) (?:your )?[^"]{0,24}(?:quota|credits?)/i;
-
-// A provider that names the failure in `data.error.type` has said it
-// outright, and that beats any reading of prose. The split is the same one
-// the patterns make: spent for certain, versus merely throttled.
-const EXHAUSTED_TYPES = new Set(["quota_exceeded", "insufficient_quota", "usage_limit_reached", "credits_exhausted"]);
-const THROTTLE_TYPES = new Set(["rate_limit_exceeded", "rate_limit", "too_many_requests"]);
-
-// A throttle, which reads two ways. On a CLI that bills a subscription
-// window it means the window is spent; on a per-minute API limit it means
-// wait a moment and retry, so it only counts for the former.
-const THROTTLE_PATTERN = /\b429\b|rate[_ -]?limit|too many requests/i;
-
 // JSON-RPC protocol errors describe a malformed call, never an account.
 // Transports differ on whether the code rides as a number or a string.
 const PROTOCOL_ERROR_CODES = new Set([-32700, -32600, -32601, -32602]);
@@ -335,7 +346,8 @@ function protocolErrorCode(code: number | string | undefined): boolean {
  * absolute time, or an offset. Every field is optional — the provider
  * decides how much it tells us, and several tell us nothing. */
 interface RejectionDetail {
-  error?: { type?: string };
+  error?: { type?: string; code?: string };
+  code?: string;
   resetsAt?: number;
   resets_at?: number;
   resetAt?: number;
@@ -368,54 +380,28 @@ function resetFromRejection(detail: RejectionDetail | undefined, now: number): n
   return null;
 }
 
-/** A turn that failed because the account spent its subscription, not
- * because anything broke. Providers bury the reason at different depths —
- * Grok answers with a bare JSON-RPC "Internal error" and names the cause
- * under `data` — so the whole rejection is searched, not just its message.
- *
- * `subscription` is the driver's own `rateLimits` capability: without it a
- * bare 429 is a throttle to wait out, not a plan to top up. */
-export function usageLimitFromError(
-  error: Error,
-  subscription: boolean,
-  now = Date.now(),
-): { resetsAt: number | null } | null {
-  // SAFETY: the ACP transport copies the JSON-RPC `code` and `data` onto the
-  // Error before rejecting; both stay optional, and neither is read as more
-  // than the shape declared above.
-  const { code, data } = error as Error & RejectionFields;
-  if (protocolErrorCode(code)) return null;
-  const named = data?.error?.type;
-  if (named) {
-    const spent = EXHAUSTED_TYPES.has(named) || (subscription && THROTTLE_TYPES.has(named));
-    return spent ? { resetsAt: resetFromRejection(data, now) } : null;
-  }
-  let detail = "";
-  try {
-    detail = JSON.stringify({ code, data }) ?? "";
-  } catch {
-    // a rejection carrying a cycle still has its message to go on
-  }
-  const blob = `${error.message} ${detail}`;
-  if (!EXHAUSTED_PATTERN.test(blob) && !(subscription && THROTTLE_PATTERN.test(blob))) return null;
-  return { resetsAt: resetFromRejection(data, now) };
+function rejectionType({ code, data }: RejectionFields): string | undefined {
+  const named = data?.error?.type ?? data?.error?.code ?? data?.code;
+  if (typeof named === "string") return named;
+  if (code === 429 || (typeof code === "string" && !code.startsWith("-"))) return String(code);
+  return undefined;
 }
 
-export function textUsageError(message: string | undefined, fields?: RejectionFields): Error | undefined {
-  const limit = usageLimitFromError(Object.assign(new Error(message), fields), true) ?? chatUsageLimit("codex", fields?.data)?.usageLimit;
-  return limit ? Object.assign(new Error("Account text rate limit"), { data: limit }) : undefined;
+export function usageLimitFromError(error: Error | RejectionFields, subscription: boolean, now = Date.now(), reason?: FailureReason | null): { resetsAt: number | null } | null {
+  if (reason === "limit" && subscription) return { resetsAt: resetFromRejection("data" in error ? error.data : undefined, now) };
+  if (!("code" in error || "data" in error) || protocolErrorCode(error.code)) return null;
+  const type = rejectionType(error);
+  if (!type || !(EXHAUSTED_TYPES.has(type) || (subscription && THROTTLE_TYPES.has(type)))) return null;
+  return { resetsAt: resetFromRejection(error.data, now) };
 }
 
-/** The provider ruled a usage limit out, as opposed to saying nothing
- * useful: it named a type that is not one, or the call never reached the
- * account at all. A failure like that keeps its own message — corroborating
- * evidence from billing would only bury it. */
-export function isConfirmedNonUsage(error: Error): boolean {
-  // SAFETY: same transport-assigned fields usageLimitFromError reads.
-  const { code, data } = error as Error & RejectionFields;
-  if (protocolErrorCode(code)) return true;
-  const named = data?.error?.type;
-  return Boolean(named) && !EXHAUSTED_TYPES.has(named!) && !THROTTLE_TYPES.has(named!);
+export function textUsageError(limit: { resetsAt: number | null }): Error {
+  return Object.assign(new Error("Account text rate limit"), { code: "usage_limit_reached", data: limit });
+}
+
+export function isConfirmedNonUsage(error: Error & RejectionFields): boolean {
+  const type = rejectionType(error);
+  return protocolErrorCode(error.code) || (type !== undefined && !EXHAUSTED_TYPES.has(type) && !THROTTLE_TYPES.has(type));
 }
 
 /** The first window the account has actually used up. A window whose reset

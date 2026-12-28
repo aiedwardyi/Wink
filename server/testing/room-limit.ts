@@ -259,6 +259,11 @@ export async function setup(options: FixtureOptions = {}) {
     '      const res = rooms.send.hostedSend(group, { kind: "person", id: args.personId }, args.text);',
     '      return process.send({ id, result: { entry: res.entry, ask: res.ask, asks: res.asks } });',
     '    }',
+    '    if (action === "guestLink") {',
+    `      const visitors = await import(${mod("../rooms/visitors.ts")});`,
+    '      visitors.makeVisitorLink(args.roomId);',
+    '      return process.send({ id, result: true });',
+    '    }',
     '    if (action === "entries") return process.send({ id, result: rooms.db.recentRoomEntries(args.roomId, 50) });',
     '    if (action === "ask") return process.send({ id, result: rooms.asks.askById(args.askId) });',
     '    process.send({ id, error: "unknown action: " + action });',
@@ -358,6 +363,7 @@ export async function setup(options: FixtureOptions = {}) {
   const currentGroup = async () => groupSchema.parse(z.object({ groups: z.array(z.looseObject({ id: z.string() })) }).parse(await api("bots?messages=0")).groups.find((g) => g.id === group.id));
   const messages = async (threadId: string) => z.object({ messages: z.array(messageSchema) }).parse(await api(`threads/${threadId}/messages`)).messages;
   const addPerson = (name: string, works = true) => rpc<{ id: string; name: string }>("addPerson", { roomId: group.hosted.roomId, name, works });
+  const guestLink = () => rpc<boolean>("guestLink", { roomId: group.hosted.roomId });
   const ownerSeat = () => rpc<{ id: string }>("ownerSeat", { roomId: group.hosted.roomId });
   const teammateSend = (personId: string, text: string) => rpc<{ entry: { id: string; seq: number }; ask: { id: string; state: string } | null }>("hostedSend", { groupId: group.id, personId, text });
   const entries = async () => z.array(entrySchema).parse(await rpc("entries", { roomId: group.hosted.roomId }));
@@ -371,7 +377,7 @@ export async function setup(options: FixtureOptions = {}) {
 
   return {
     home, dir, claude, codex, profiles, codexSlot, geminiPrompts, plan, now, reset, bot, group,
-    api, boot, currentBot, currentGroup, messages, addPerson, ownerSeat, teammateSend, entries, askById, waitAskSettled, turns,
+    api, boot, currentBot, currentGroup, messages, addPerson, guestLink, ownerSeat, teammateSend, entries, askById, waitAskSettled, turns,
   };
 }
 

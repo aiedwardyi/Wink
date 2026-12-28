@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { cancelListPress } from "./list-press";
 
 export type HoldMenu = {
   open: (pressed: HTMLElement, x: number, y: number) => boolean;
@@ -71,7 +72,9 @@ export function useListMenuDismiss(selector: string, anchor: string, closing: bo
       if (event.pointerType === "touch") onTouch(event);
     };
     const onDown = (event: MouseEvent) => {
-      if (outside(event)) onClose();
+      if (!outside(event)) return;
+      cancelListPress();
+      onClose();
     };
     const onScroll = (event: Event) => {
       if (scrollsAnchor(event, document.querySelector(anchor))) onClose();

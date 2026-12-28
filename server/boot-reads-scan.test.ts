@@ -48,6 +48,51 @@ describe("findBootRows indexed reads and bounded pane wakes", () => {
     expect(starts).toEqual([[1, 40_000]]);
   });
 
+  it("sends receipts and wakes before reading report history, without parsing old notes for a wake", () => {
+    const db = messageDatabase();
+    const now = Date.now();
+    const insert = db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES (?,?,?,?,?,?,?)");
+    for (const threadId of ["reports", "wake"]) {
+      for (let i = 0; i < 100; i++) {
+        const row = {
+          id: String(i), parentId: i ? String(i - 1) : null, at: now, role: "bot", kind: "note",
+          text: threadId === "reports" ? "DONE CARD branch=fix/message" : "wake", origin: "local",
+          ...(i === 99 && threadId === "wake" && { mailbox: { key: "latest" } }),
+        };
+        insert.run(threadId, row.id, now, row.role, row.kind, row.text, JSON.stringify(row));
+      }
+    }
+    const input: BootReadInput = {
+      dataDir: DATA_DIR, now, askThreads: [], reportThreads: ["reports"], roomThreads: [],
+      paneWakes: { deviceId: "local", chats: [{ botId: "bot", threadId: "wake", deliveredId: "98" }] },
+    };
+    const events: string[] = [];
+    const parse = JSON.parse;
+    let wakes = 0;
+    vi.spyOn(JSON, "parse").mockImplementation((text, reviver) => {
+      if (text.includes('"text":"wake"')) wakes++;
+      if (text.includes("DONE CARD") && !events.includes("reports")) events.push("reports");
+      return parse(text, reviver);
+    });
+    const inHand = { id: "in-hand", parentId: null, at: now, role: "bot", kind: "text", text: "reply", comm: { read: { state: "handed", turnId: "dead" } } };
+    insert.run("mail", inHand.id, now, inHand.role, inHand.kind, inHand.text, JSON.stringify(inHand));
+    const rows = findBootRows(input, (part) => {
+      events.push("receipts" in part ? "receipts" : "recovery");
+      if ("receipts" in part) {
+        // New mail may wake a bot from here on, and its turn takes the reply a dead turn had in hand.
+        expect(part).toMatchObject({ handed: [{ threadId: "mail", id: "in-hand", turnId: "dead" }] });
+        const live = { id: "live", at: now, role: "bot", kind: "note", text: "new report" };
+        insert.run("reports", live.id, now, live.role, live.kind, live.text, JSON.stringify(live));
+      }
+    });
+    vi.restoreAllMocks();
+    expect(rows.receipts.map(row => row.key)).toEqual(["latest"]);
+    expect(rows.paneWakes).toEqual([{ botId: "bot", threadId: "wake" }]);
+    expect(rows.reports[0].notes).toHaveLength(40);
+    expect(rows.reports[0].notes[0].id).toBe("99");
+    expect({ events, wakes }).toEqual({ events: ["receipts", "recovery", "reports"], wakes: 1 });
+  });
+
   it("uses partial indexes instead of per-thread scans or unbounded PK tail walks on an interleaved multi-chat DB", () => {
     const db = messageDatabase();
     const now = 1_800_000_000_000;

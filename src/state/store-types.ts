@@ -1,13 +1,16 @@
 import type { CloudBackend, EffortLevel, ModelCatalog, RateLimitWindow } from "../../server/contracts.ts";
 import type { MausColor, MausMotion } from "@/lib/mascot";
 import type { BotAvatarChoice, BotAvatarCrop } from "../../shared/bot-avatar";
+import type { RefusedReply, SafetyEngine } from "../../shared/chat-error";
 import type { ProviderKind } from "../../shared/local-models";
 import type { RoomModel } from "../../shared/room-model";
+import type { MentionPick } from "../../shared/mention-picks";
 import type { BoxFile } from "../../shared/room-routing";
 import type { RoutineRequestCardData } from "../../shared/routine-request";
 import type { RoutineRunCardData } from "../../shared/routine-run";
 import type { ToolDetail } from "../../shared/tool-detail";
-import type { VisitorsHere } from "../../shared/visitors";
+import type { RoomJoin, VisitorMark, VisitorsHere } from "../../shared/visitors";
+export type { RoomJoin } from "../../shared/visitors";
 import type { CallAnswer, CallPrefs, LiveVoice } from "../../shared/live-call";
 import type { Routine, RoutineRun } from "@/lib/routines";
 import type { NotificationTarget, TerminalAttentionReason } from "@/lib/notify";
@@ -134,10 +137,11 @@ export interface Message {
     setup?: boolean;
     signIn?: boolean;
     accountRefused?: boolean;
+    safetyRefusal?: SafetyEngine;
     accountId?: string;
     updateInstanceId?: string;
     folder?: string;
-    usageLimit?: { resetsAt: number | null; model?: boolean; ownerDeviceId?: string };
+    usageLimit?: { resetsAt: number | null; model?: boolean; planModel?: boolean; ownerDeviceId?: string };
     engineId?: string;
     usageWait?: import("../../server/limit-wait-store").UsageWaitView;
     otherPc?: { name?: string };
@@ -186,6 +190,7 @@ export interface Message {
   sendId?: string;
   /** rooms: members picked from the @ menu, so a tag shared by two names wakes the picked one. */
   mentionIds?: string[];
+  responderIds?: string[];
   /** rooms: which member said this (sender attribution). */
   from?: { botId: string; name: string; color: MausColor };
   /** rooms: the bot whose question card this typed line answers. */
@@ -207,6 +212,7 @@ export interface Message {
   /** Team rooms: the room log entry this line mirrors, its author and files. */
   author?: { kind: "host" | "person" | "bot"; id: string; name: string; owner?: string };
   roomEntryId?: string;
+  roomParts?: string[];
   roomFiles?: Array<{ id: string; name: string; type: string; bytes: number; deleted?: boolean }>;
   /** Team rooms: the room's copies of the files the host's own line attached. */
   roomCopies?: Message["roomFiles"];
@@ -214,6 +220,8 @@ export interface Message {
   roomLinks?: Record<string, { id: string; name: string; type: string; bytes: number }>;
   /** emoji reactions; by = "user" or a member botId. */
   reactions?: Array<{ emoji: string; by: string }>;
+  /** What guests reacted with. Only a window gets it, never a bot. */
+  visitorMarks?: VisitorMark[];
   /** comm chips: "Messaged @X" linking to the bot⇄bot channel. */
   comm?: { groupId: string; withBotId: string; withName: string; withColor: MausColor; peer?: "message" | "reply" | "from"; wake?: true };
   /** sent while the bot was mid-turn; auto-sends when the turn settles.
@@ -243,6 +251,7 @@ export type GroupDefaultResponder =
 
 /** A room: several bots + you in one shared thread. */
 export interface Group {
+  duo?: { lead: string; threadId: string };
   picture?: string | null;
   /** A team room's pinned line; `by` is "host" or "person:<id>". */
   notice?: { entryId: string; by: string; at: number; text?: string } | null;
@@ -254,6 +263,7 @@ export interface Group {
   bulletin: string;
   unread: boolean;
   readAt?: number;
+  earlierReplies?: { before: string; readAt?: number; count: number };
   createdAt: number;
   /** auto-created bot⇄bot channel (ask_bot exchanges mirror here) */
   dm?: boolean;
@@ -308,7 +318,7 @@ export interface Group {
   hosted?: { roomId: string };
   /** Only while its guest link is on. */
   visitors?: VisitorsHere;
-  room?: { name: string; host?: string; people: Array<{ id: string; name: string; works?: boolean; photo?: string }>; joins: RoomJoin[]; teamBots?: TeamBot[]; online?: string[]; working?: Array<{ id: string; since: number; stepAt?: number }>; hostSeats?: string[]; shared?: string[]; ownerAsks?: OwnerAsk[]; lessons?: OwnerAsk[]; removed?: Array<{ id: string; name: string }>; noticeText?: string } | { missing: true };
+  room?: { name: string; host?: string; people: Array<{ id: string; name: string; works?: boolean; guestLinks?: true; photo?: string }>; joins: RoomJoin[]; teamBots?: TeamBot[]; online?: string[]; working?: Array<{ id: string; since: number; stepAt?: number }>; hostSeats?: string[]; shared?: string[]; ownerAsks?: OwnerAsk[]; lessons?: OwnerAsk[]; removed?: Array<{ id: string; name: string }>; noticeText?: string } | { missing: true };
 }
 
 /** What waits for me about my bot: a teammate's question whose answer is in my 1:1 with it, or the line a teammate taught it. */
@@ -333,13 +343,6 @@ export interface TeamBot {
   mascotStyle?: string;
   /** Its owner's Share with everyone, on a joined PC. */
   shared?: boolean;
-}
-
-/** A person's first join to a shared group, once per seat. */
-export interface RoomJoin {
-  personId: string;
-  name: string;
-  at: number;
 }
 
 /** One of a channel's independent conversations. The channel's threadId
@@ -436,6 +439,9 @@ export interface Bot {
   avatarCrop?: BotAvatarCrop;
   unread: boolean;
   readAt?: number;
+  unreadFromId?: string;
+  readThrough?: string | null;
+  earlierReplies?: Group["earlierReplies"] & { unreadFromId?: string };
   busy?: boolean;
   /** Thread startTurn is actually running, when busy. Null if idle or unknown. */
   workingThreadId?: string | null;
@@ -501,6 +507,8 @@ export interface Bot {
   hasMore?: boolean;
   /** First row of the page the chat opened with; rows paged in above it never pin a question. */
   pageHead?: string;
+  /** Shown branch rows from the opening page that moved above its physical start. */
+  pageLines?: string[];
   /** leaf of the visible conversation branch (see visibleMessages) */
   activeLeafId?: string | null;
 }
@@ -564,6 +572,7 @@ export interface EngineInstall {
 
 export interface RateLimitReport {
   windows: RateLimitWindow[];
+  poolWindows?: RateLimitWindow[];
   observedAt: string;
   ageMs?: number;
 }
@@ -701,6 +710,7 @@ export interface AppState {
   botsUnreadable: boolean;
   createdSections: string[];
   error: string | null;
+  errorNonce?: number;
   /** The service's own words behind `error`, folded under it. */
   errorRaw?: string;
   /** A passing "it worked" line; never shown over an error, and never clears one. */
@@ -738,7 +748,7 @@ export interface AppState {
   terminalThreads?: Record<string, { sessionId: string; label: string; botId?: string; script?: boolean }[]>;
   preSwitchMessageIds: Partial<Record<string, ReadonlySet<string>>>;
   /** Latest task switch request per bot; an older response is dropped. */
-  taskSwitches: Record<string, number>;
+  taskSwitches: Record<string, { generation: number; threadId: string }>;
   /** Task switch generation each bot's last branch choice followed; its snapshot keeps that leaf. */
   branchChoices: Record<string, number>;
 }
@@ -755,6 +765,8 @@ type MemoryTarget = { line: string } | { cleanup: true };
 
 /** A composer send: its draft and shown text, kept in the failed-sends store until the PC answers. */
 interface KeptSend {
+  picks?: MentionPick[];
+  behind?: string[];
   pasted?: Array<[number, number]>;
   draftId: string;
   onStorageFailure?: () => void;
@@ -774,6 +786,7 @@ interface KeptSend {
 export type Action =
   | {
       type: "hydrate";
+      keepThread?: string;
       bots: Bot[];
       groups: Group[];
       botsUnreadable?: boolean;
@@ -790,7 +803,7 @@ export type Action =
   | { type: "routineRunPatched"; run: RoutineRun }
   | { type: "markRoutineRunSeen"; runId: string }
   | { type: "routineRunSeen"; runId: string; seenAt: number }
-  | { type: "groupPatched"; group: Partial<Group> & { id: string } }
+  | { type: "groupPatched"; group: Partial<Group> & { id: string }; taskResponse?: true }
   | { type: "groupDeleted"; groupId: string }
   | {
       type: "createGroup";
@@ -806,6 +819,10 @@ export type Action =
       type: "sendGroup";
       groupId: string;
       text: string;
+      /** The choice in this window when the person pressed Send. */
+      responder?: GroupDefaultResponder;
+      joiningBotId?: string;
+      retryOf?: string;
       actedAt?: number;
       waited?: boolean;
       sendSeq?: number;
@@ -815,6 +832,7 @@ export type Action =
       threadId?: string;
       /** Members picked from the @ menu, so a tag shared by two names wakes the picked one. */
       mentionIds?: string[];
+      mentionAt?: number[];
       /** The question card this line answers: its asker replies, not the room's default. */
       cardId?: string;
       /** The question this line answers in the person's own words. */
@@ -827,6 +845,7 @@ export type Action =
       keep?: KeptSend;
       /** A waiting line going out: already kept and counted. */
       resend?: true;
+      onAccepted?: () => void;
       onError?: () => void;
     }
   /** A line for a group on another Wink that may have to wait for the link to this PC. `threadId` is its route. `posted`: a request for it
@@ -838,6 +857,7 @@ export type Action =
       sendId: string;
       replyToId?: string;
       mentionIds?: string[];
+      mentionAt?: number[];
       questionId?: string;
       fileIds?: string[];
       posted: boolean;
@@ -860,7 +880,7 @@ export type Action =
   | { type: "removeGroupBot"; groupId: string; botId: string }
   | { type: "deleteGroup"; groupId: string }
   | { type: "switchGroupTask"; groupId: string; threadId: string }
-  | { type: "toggleReaction"; threadId: string; messageId: string; emoji: string; message?: Message }
+  | { type: "toggleReaction"; threadId: string; messageId: string; emoji: string; message?: Message; on?: boolean }
   | { type: "interruptGroup"; groupId: string }
   | { type: "instances"; instances: InstanceInfo[]; preserveRateLimits?: boolean }
   | { type: "rateLimits"; instanceId: string; report: RateLimitReport; identity?: string | null }
@@ -868,6 +888,8 @@ export type Action =
   | { type: "select"; id: string; reveal?: boolean; openWake?: true; searchLanding?: { threadId: string; request: AbortController } }
   | {
       type: "send";
+      mentionIds?: string[];
+      mentionAt?: number[];
       botId: string;
       text: string;
       sendId?: string;
@@ -886,6 +908,7 @@ export type Action =
       resend?: true;
       onAccepted?: () => void;
       onError?: () => void;
+      point?: true;
       /** The send will never run though nothing threw: Stop took it back (stopped), or its turn could not start. */
       onRejected?: (stopped: boolean) => void;
     }
@@ -900,6 +923,7 @@ export type Action =
   | { type: "sendSettled"; threadId: string; sendId: string; queued?: boolean }
   | { type: "sendRejected"; threadId: string; sendId: string; botId?: string }
   | { type: "editMessage"; botId: string; messageId: string; text: string; pasted?: PasteSpan[]; expectedSelection?: ModelSelection; onSettled?: (error?: unknown) => void }
+  | { type: "cancelEdit"; botId: string; messageId: string }
   | { type: "switchBranch"; botId: string; messageId: string }
   | { type: "threadActive"; threadId: string; activeLeafId: string; workerPermissions?: Message[] }
   | { type: "workerStatus"; threads: Record<string, { workerPermissions: Message[]; open: string[] }> }
@@ -923,7 +947,7 @@ export type Action =
       onError?: (message: string) => void;
     }
   | { type: "switchTask"; botId: string; threadId: string; generation?: number; wakeRunId?: string }
-  | { type: "notificationSwitchPending"; target: NotificationTarget }
+  | { type: "notificationSwitchPending"; target: NotificationTarget; onCurrent?: (fresh?: AppState) => void }
   | { type: "taskSwitched"; bot: Bot; generation?: number }
   | { type: "taskPacket"; threadId: string; packet: TaskResumePacket }
   | { type: "resumeTask"; botId: string; packet: TaskResumePacket; onSettled?: (error: string | null) => void }
@@ -953,12 +977,12 @@ export type Action =
   | { type: "ackTerminalAttention"; botId: string; sessionId: string }
   | { type: "setTerminalPanes"; panes: Record<string, string[]>; threads?: Record<string, { sessionId: string; label: string; botId?: string; script?: boolean }[]> }
   | { type: "setBotTerminalPanes"; botId: string; labels: string[] }
-  | { type: "botPatched"; bot: BotAnnouncement }
+  | { type: "botPatched"; bot: BotAnnouncement; history?: boolean }
   | { type: "messageAdded"; threadId: string; message: Message; workerPermissions?: Message[]; keepLeaf?: boolean; imported?: boolean }
   | { type: "messagePatched"; threadId: string; message: Message; moved?: boolean }
   | { type: "screenFrame"; botId: string; png: string; mime: string }
   | { type: "provisioning"; botId: string; on: boolean }
-  | { type: "setModel"; botId: string; selection: ModelSelection; holdForSwitch?: boolean; keptAs?: string; onApplied?: (bot: Bot) => void; onFailure?: () => void }
+  | { type: "setModel"; botId: string; selection: ModelSelection; continueRefusal?: RefusedReply; holdForSwitch?: boolean; keptAs?: string; onApplied?: (bot: Bot) => void; onFailure?: () => void }
   | { type: "interrupt"; botId: string; until?: number; onSettled?: () => void; switchThreadId?: string; onStopped?: (result: { stopped: boolean; returned: unknown[] }) => void; onFailure?: () => void }
   | { type: "stopReleased"; botId: string; until: number }
   | { type: "connected"; value: boolean }

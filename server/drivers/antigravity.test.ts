@@ -18,6 +18,7 @@ import * as promptFiles from "./antigravity-prompt.ts";
 import { createBotRoutes } from "../bot-routes.ts";
 import { knownCatalogContextWindow } from "../context-compaction.ts";
 import { createGroupRoutes } from "../group-routes.ts";
+import { fullDisk } from "../testing/full-disk.ts";
 import { DATA_DIR, ensureDirs, PROVIDER_CREDENTIAL_ENV, WORKSPACE_CREDENTIAL_ENV } from "../config.ts";
 import type { PrepareFocus, ProviderInstance, RuntimeEvent } from "../contracts.ts";
 import { createQuietEnd } from "../quiet-end.ts";
@@ -28,6 +29,7 @@ import { sessionPromptFor, shouldRecycleProviderSession } from "../turn-context.
 import { summaryInstance } from "../summary-instance.ts";
 import { AGENTS_IDENTITY, expectAgentsBudget, listAgentsTools } from "../testing/agents-tools.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
+import { expectFailedLaunch } from "../testing/failed-launch.ts";
 import { GEMINI_KEY_REJECTED } from "../gemini-key-mode.ts";
 import { removeTestData, testHome } from "../testing/test-home.ts";
 import { ProviderRegistry } from "../harness/registry.ts";
@@ -359,20 +361,13 @@ describe("isAgyAccountError", () => {
     expect(isAgyAccountError(text)).toBe(false);
   });
 
-  it("matches auth and permission wording", () => {
+  it("reads only account diagnostics and status codes", () => {
     for (const text of [
       AGY_AUTH_FAILED,
       AGY_API_DISABLED,
-      "unauthorized",
-      "forbidden",
       "HTTP 401",
       "HTTP 403",
-      "not logged in",
-      "please sign in",
-      "authentication failed",
       "PERMISSION_DENIED",
-      "permission denied",
-      "API disabled",
       "UNAUTHENTICATED: Request had invalid authentication credentials",
       "Agent Platform API has not been used in project my-project-500 before or it is disabled.",
       "Agent Platform API has not been used in project my-project-429 before or it is disabled.",
@@ -381,8 +376,9 @@ describe("isAgyAccountError", () => {
     }
   });
 
-  it("ignores rate limits, quota, 5xx, and timeout-only failures", () => {
+  it("ignores generic wording, rate limits, quota, 5xx, and timeouts", () => {
     for (const text of [
+      "unauthorized", "forbidden", "not logged in", "please sign in", "authentication failed", "permission denied", "API disabled",
       "429 rate limit",
       "rate limit exceeded",
       "500 internal server error",
@@ -398,7 +394,8 @@ describe("isAgyAccountError", () => {
   });
 
   it("reads agy's no-sign-in lines as a sign-in problem", () => {
-    for (const text of [AGY_SIGNED_OUT, AGY_SIGNED_OUT_RUN.stderr, AGY_EXPIRED, "You are not logged into Antigravity.", "Request failed with status 401: UNAUTHENTICATED"]) {
+    expect(agyAccountError(AGY_SIGNED_OUT_RUN.stderr)).toBeNull();
+    for (const text of [AGY_SIGNED_OUT, AGY_EXPIRED, "You are not logged into Antigravity.", "Request failed with status 401: UNAUTHENTICATED"]) {
       expect(agyAccountError(text), text).toBe("sign-in");
     }
   });
@@ -444,6 +441,11 @@ describe("Antigravity turns (fake CLI)", () => {
   afterEach(async () => {
     recorder?.stop();
     await instance?.dispose();
+  });
+
+  it("releases the chat when the launcher throws before returning a child", async () => {
+    await create();
+    await expectFailedLaunch(instance.adapter, recorder);
   });
 
   it("normalizes a full print-mode turn into the canonical event sequence", async () => {
@@ -602,11 +604,35 @@ describe("Antigravity turns (fake CLI)", () => {
       expect(recorder.events[done]).toMatchObject({ ok: true });
     });
 
+    it("keeps the results of both builds when the steps read alike", async () => {
+      const win = "The desktop build passed the release tests for Windows after applying the latest patch.\n";
+      const linux = "The desktop build failed the release tests for Linux after applying the latest patch.";
+      await replay("t-builds", [say(1, "DONE", win), say(2, "DONE", linux), result(win + linux)]);
+      expect(deltas().join("")).toBe(win + linux);
+      expect(replies()).toEqual([win + linux]);
+    });
+
     it("completes with result.response when it disagrees with the streamed text", async () => {
       await replay("t-stream-differs", [say(1, "ACTIVE", "Draft "), result("Final answer.")]);
 
       expect(deltas()).toEqual(["Draft "]);
       expect(replies()).toEqual(["Final answer."]);
+    });
+
+    it("recognizes the tool's own RPC cancellation", async () => {
+      const step = tool(1, "ERROR");
+      const tool_info = { output: "rpc error: code = Canceled desc = context canceled" };
+      await replay("t-rpc", [{ ...step, step_update: { ...step.step_update, tool_info } }, say(2, "DONE", "partial"), result("partial")]);
+      expect(recorder.events.at(-1)).toMatchObject({ ok: false, stopReason: "cancelled_tool" });
+    });
+
+    it.each(["File not found", 'No results for "context canceled"', "No results for: context canceled"])("keeps the reply after a failed search for a cancellation (%s)", async (output) => {
+      const step = tool(1, "ERROR");
+      const tool_info = { parameters: { query: "context canceled" }, output };
+      const text = "The log file is missing.";
+      await replay("t-search", [tool(1, "ACTIVE"), { ...step, step_update: { ...step.step_update, tool_info } }, say(2, "DONE", text), result(text)]);
+      expect(replies()).toEqual([text]);
+      expect(recorder.events.at(-1)).toMatchObject({ ok: true });
     });
 
     it("never streams a system notice split across deltas, and keeps a tool step between deltas", async () => {
@@ -1140,7 +1166,9 @@ describe("Antigravity turns (fake CLI)", () => {
       expect(recorder.events.find((event) => event.type === "item.completed" && event.itemType === "assistant_text")).toMatchObject({
         text: "done from fake agy",
       });
-      expect(recorder.events.filter((event) => event.type === "thread.token-usage.updated").at(-1)).toMatchObject({ input: 210, output: 40 });
+      const usage = { input: 210, output: 40, cachedInput: 10 };
+      expect(recorder.events.filter((event) => event.type === "thread.token-usage.updated").at(-1)).toMatchObject(usage);
+      expect(recorder.events.at(-1)).toMatchObject({ type: "turn.completed", usage });
     });
 
     it.each([
@@ -2617,6 +2645,67 @@ describe("Antigravity computer MCP config", () => {
     }
   });
 
+  it.each([false, true])("keeps the previous tool ownership when a mount fails (leftover %s)", (leftover) => {
+    const home = mkdtempSync(join(tmpdir(), "omb-agy-owner-"));
+    const file = configPath(home);
+    const personal = { command: "mine" };
+    try {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, JSON.stringify({ mcpServers: { [ANTIGRAVITY_COMPUTER_MCP_KEY]: personal } }));
+      if (leftover) ensureAntigravityComputerMcp(boxEntry(), { HOME: home });
+      const before = readFileSync(file);
+      const reset = fullDisk('"mcpServers"');
+      try {
+        expect(() => ensureAntigravityComputerMcp(leftover ? null : boxEntry(), { HOME: home })).toThrow("disk full");
+        expect(readFileSync(file)).toEqual(before);
+      } finally {
+        reset();
+      }
+      const restore = ensureAntigravityComputerMcp(null, { HOME: home });
+      restore();
+      expect(readConfig(home).mcpServers[ANTIGRAVITY_COMPUTER_MCP_KEY]).toEqual(leftover ? undefined : personal);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("releases the chat when the launcher throws and restoring the settings also fails", async () => {
+    const home = mkdtempSync(join(tmpdir(), "omb-agy-restore-"));
+    const file = configPath(home);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, '{"mcpServers":{"personal":{"command":"example"}}}\n');
+    const instance = await createIn(home, "failed-launch");
+    const recorder = recordEvents(instance.adapter);
+    const reset = fullDisk('{"mcpServers":{"personal"');
+    try {
+      await expectFailedLaunch(instance.adapter, recorder);
+      expect(readConfig(home).mcpServers.personal).toEqual({ command: "example" });
+    } finally {
+      reset();
+      recorder.stop();
+      await instance.dispose();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["mount", "restore", "edited restore"])("keeps the user's file on a full disk during %s", (stage) => {
+    const home = mkdtempSync(join(tmpdir(), "omb-agy-full-"));
+    const file = configPath(home);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, '{"mcpServers":{"personal":{"command":"example"}}}\n');
+    const restore = stage === "mount" ? undefined : ensureAntigravityComputerMcp(null, { HOME: home });
+    if (stage === "edited restore") writeFileSync(file, JSON.stringify({ ...readConfig(home), edit: true }));
+    const before = readFileSync(file);
+    const reset = fullDisk("personal");
+    try {
+      expect(restore ?? (() => ensureAntigravityComputerMcp(null, { HOME: home }))).toThrow("disk full");
+      expect(readFileSync(file)).toEqual(before);
+    } finally {
+      reset();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("preserves concurrent config edits while restoring only its own MCP entry", () => {
     const home = mkdtempSync(join(tmpdir(), "omb-agy-mcpconcurrent-"));
     try {
@@ -3914,6 +4003,21 @@ describe("Antigravity Windows long-prompt transport", () => {
     expect(recorder.events).toContainEqual(expect.objectContaining({ type: "runtime.error", message: expect.stringMatching(/read-only/i) }));
   });
 
+  it.each(["MAX_TOKENS", "STOP"])("accepts only a complete summary on a successful result with %s", async (finishReason) => {
+    const previous = process.env.FAKE_AGY_REPLAY;
+    const response = "SUMMARY\nUse teal for the theme. Change to";
+    process.env.FAKE_AGY_REPLAY = JSON.stringify([{ event: "result", result: { status: "SUCCESS", response, finishReason } }]);
+    try {
+      await create();
+      const reply = instance.generateText!("Summarize the chat.");
+      if (finishReason === "STOP") await expect(reply).resolves.toBe(response);
+      else await expect(reply).rejects.toThrow(/truncated/);
+    } finally {
+      if (previous === undefined) delete process.env.FAKE_AGY_REPLAY;
+      else process.env.FAKE_AGY_REPLAY = previous;
+    }
+  });
+
   it("bounds an oversized summary in its private workspace", async () => {
     process.env.FAKE_AGY_DUMP = join(DATA_DIR, "summary.json");
     await create();
@@ -4499,6 +4603,32 @@ process.stdin.on("end", async () => {
     expect((done2 as Extract<RuntimeEvent, { type: "turn.completed" }>).prompt).toBeUndefined();
   });
 
+  it("keeps live usage when the fresh prompt cannot be written", async () => {
+    await start([{
+      lines: [
+        initLine("conv-old"),
+        agentStep(1, { conversation_id: "conv-old", usage: { input_tokens: 25, output_tokens: 8, cache_read_tokens: 10 } }),
+        resultLine({ conversation_id: "conv-old", status: "ERROR", response: "", error: "INVALID_ARGUMENT (code 400): Corrupted thought signature." }),
+      ],
+    }]);
+    const makeDir = vi.spyOn(promptFiles, "makePromptDir").mockImplementationOnce(() => { throw new Error("disk full"); });
+    try {
+      const { turnId } = await instance!.adapter.sendTurn({
+        threadId: "t-failed-fallback",
+        text: "hi",
+        resumeCursor: "conv-old",
+        resumeFallback: { text: "한".repeat(70_000) },
+        hosted: true,
+      });
+      const done = await recorder!.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+      const usage = { input: 35, output: 8, cachedInput: 10 };
+      expect(recorder!.events.filter((e) => e.type === "thread.token-usage.updated").at(-1)).toMatchObject(usage);
+      expect(done).toMatchObject({ ok: false, stopReason: "prompt_overflow", usage });
+    } finally {
+      makeDir.mockRestore();
+    }
+  });
+
   it("carries prompt.first across resumeWhenFree and resets prompt across relaunchFresh", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await start([
@@ -4538,7 +4668,9 @@ process.stdin.on("end", async () => {
     await recorder!.until((e) => e.type === "turn.retrying" && e.turnId === busy.turnId);
     await vi.advanceTimersByTimeAsync(30_000);
     const busyDone = await recorder!.until((e) => e.type === "turn.completed" && e.turnId === busy.turnId);
-    expect(busyDone).toMatchObject({ ok: true, prompt: { first: 45_000, last: 70_000 } });
+    const busyUsage = { input: 115_000, output: 30, cachedInput: 65_000 };
+    expect(busyDone).toMatchObject({ ok: true, prompt: { first: 45_000, last: 70_000 }, usage: busyUsage });
+    expect(recorder!.events.filter((e) => e.type === "thread.token-usage.updated").at(-1)).toMatchObject(busyUsage);
 
     const fresh = await instance!.adapter.sendTurn({
       threadId: "t-prompt-relaunch",
@@ -4548,7 +4680,9 @@ process.stdin.on("end", async () => {
       hosted: true,
     });
     const freshDone = await recorder!.until((e) => e.type === "turn.completed" && e.turnId === fresh.turnId);
-    expect(freshDone).toMatchObject({ ok: true, prompt: { first: 15_000, last: 15_000 } });
+    const freshUsage = { input: 110_000, output: 20, cachedInput: 8_000 };
+    expect(freshDone).toMatchObject({ ok: true, prompt: { first: 15_000, last: 15_000 }, usage: freshUsage });
+    expect(recorder!.events.filter((e) => e.type === "thread.token-usage.updated").at(-1)).toMatchObject(freshUsage);
   });
 
   it("unwraps call_mcp_tool only for openmausbot-agents and resolves catalog tools inside it", async () => {

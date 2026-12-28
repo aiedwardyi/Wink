@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -9,7 +9,7 @@ import { MEMORY_SEED } from "./workspace.ts";
 
 vi.mock("node:fs", async (original) => {
   const actual = await original<typeof import("node:fs")>();
-  return { ...actual, existsSync: vi.fn(actual.existsSync), readFileSync: vi.fn(actual.readFileSync) };
+  return { ...actual, existsSync: vi.fn(actual.existsSync), lstatSync: vi.fn(actual.lstatSync), readFileSync: vi.fn(actual.readFileSync) };
 });
 
 const roots: string[] = [];
@@ -21,6 +21,27 @@ afterEach(() => {
 });
 
 describe("memory reads", () => {
+  it("checks idle workspaces off the server thread and sees a backdated replacement", async () => {
+    const root = mkdtempSync(join(tmpdir(), "memory-idle-"));
+    roots.push(root);
+    const folder = join(root, "drive");
+    const workspace = join(root, "workspace");
+    const ledger: MemorySyncLedger = { bots: {} };
+    const now = Date.now() + 5_000;
+    mkdirSync(join(workspace, "memory"), { recursive: true });
+    const file = join(workspace, "memory", "topic.md");
+    writeFileSync(file, "remember this");
+    syncBotMemory(folder, "bot", workspace, ledger, { now });
+    syncBotMemory(folder, "bot", workspace, ledger, { now });
+    const same = () => memorySyncUnchanged(folder, "bot", workspace, ledger, { now });
+    vi.mocked(lstatSync).mockClear();
+    expect(await same()).toBe(true);
+    expect(lstatSync).toHaveBeenCalledTimes(0);
+    writeFileSync(file, "remember that");
+    utimesSync(file, 1, 1);
+    expect(await same()).toBe(false);
+  });
+
   it.each(["EACCES", "EPERM", "EIO", "ENOENT", "ENOTDIR"])("handles %s without losing the last readable snapshot", async (code) => {
     const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
     const root = mkdtempSync(join(tmpdir(), "memory-read-"));
@@ -78,7 +99,7 @@ describe("memory reads", () => {
     expect(syncBotMemory(join(root, "drive"), "bot", workspace, ledger)["MEMORY.md"]).toBe("pushed");
   });
 
-  it("knows a pass would change nothing without reading any snapshot", () => {
+  it("knows a pass would change nothing without reading any snapshot", async () => {
     const root = mkdtempSync(join(tmpdir(), "memory-skip-"));
     roots.push(root);
     const folder = join(root, "drive");
@@ -87,14 +108,32 @@ describe("memory reads", () => {
     writeFileSync(join(workspace, "MEMORY.md"), "remember this");
     const ledger: MemorySyncLedger = { bots: {} };
     const later = Date.now() + 5_000;
-    expect(memorySyncUnchanged(folder, "bot", workspace, ledger, { now: later })).toBe(false);
+    expect(await memorySyncUnchanged(folder, "bot", workspace, ledger, { now: later })).toBe(false);
     syncBotMemory(folder, "bot", workspace, ledger, { now: later });
     syncBotMemory(folder, "bot", workspace, ledger, { now: later });
     vi.mocked(readFileSync).mockClear();
-    expect(memorySyncUnchanged(folder, "bot", workspace, ledger, { now: later })).toBe(true);
+    expect(await memorySyncUnchanged(folder, "bot", workspace, ledger, { now: later })).toBe(true);
     expect(vi.mocked(readFileSync)).not.toHaveBeenCalled();
     writeFileSync(join(workspace, "MEMORY.md"), "remember this, and that");
-    expect(memorySyncUnchanged(folder, "bot", workspace, ledger, { now: later })).toBe(false);
+    expect(await memorySyncUnchanged(folder, "bot", workspace, ledger, { now: later })).toBe(false);
+  });
+
+  it.each(["seen", "talked", "device"] as const)("rechecks a bot whose %s changed while its folder check ran, instead of skipping its sync", async (moved) => {
+    const root = mkdtempSync(join(tmpdir(), "memory-moved-"));
+    roots.push(root);
+    const folder = join(root, "drive");
+    const workspace = join(root, "workspace");
+    mkdirSync(workspace);
+    writeFileSync(join(workspace, "MEMORY.md"), "remember this");
+    const ledger: MemorySyncLedger = { bots: {} };
+    const later = Date.now() + 5_000;
+    syncBotMemory(folder, "bot", workspace, ledger, { now: later });
+    syncBotMemory(folder, "bot", workspace, ledger, { now: later });
+    const checking = memorySyncUnchanged(folder, "bot", workspace, ledger, { now: later });
+    if (moved === "seen") ledger.bots.bot.seen = "changed while checking";
+    else if (moved === "talked") ledger.talked = { ...(ledger.talked ?? {}), bot: (ledger.talked?.bot ?? 0) + 1 };
+    else ledger.device = "another-device";
+    expect(await checking).toBe(false);
   });
 
   it("does not record a peer's edit as seen when it landed after the snapshots were read", async () => {

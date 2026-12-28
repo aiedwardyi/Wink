@@ -100,8 +100,8 @@ async function startOutside(gate, runtime, args, env) {
   const child = startProcess(gate, () => spawn(shell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env }));
   let out = "";
   let err = "";
-  child.stdout.on("data", (chunk) => { out += chunk; });
-  child.stderr.on("data", (chunk) => { err += chunk; });
+  child.stdout.setEncoding("utf8").on("data", (chunk) => { out += chunk; });
+  child.stderr.setEncoding("utf8").on("data", (chunk) => { err += chunk; });
   const code = await new Promise((resolve, reject) => {
     child.once("close", resolve);
     child.once("error", reject);

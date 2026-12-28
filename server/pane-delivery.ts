@@ -1,14 +1,14 @@
 import { isNoteRow, pathRows } from "../shared/path-rows.ts";
 import { estimateContextTokens, fitPaneNotes, nativeReplayBudget, noteShare, paneNotesForTurn } from "./context-compaction.ts";
-import type { TurnStartResult } from "./contracts.ts";
+import type { RuntimeEvent, TurnStartResult } from "./contracts.ts";
 import { wakesElsewhere } from "./pane-wake.ts";
 import type { Message, Store, TaskRecord } from "./store.ts";
 
 /** Pending output travels with the request, even for providers with native history. `wokenOn`: the PC whose note started the turn. */
-export function planPaneDelivery(rows: Message[], skip: ReadonlySet<string>, task: Pick<TaskRecord, "paneNotesDeliveredId" | "paneNotesPendingIds">, window: number, carried = task.paneNotesPendingIds ?? [], wokenOn?: string) {
+export function planPaneDelivery(rows: Message[], skip: ReadonlySet<string>, task: Pick<TaskRecord, "paneNotesDeliveredId" | "paneNotesPendingIds">, window: number, carried = task.paneNotesPendingIds ?? [], wokenOn?: string, ownTools = false) {
   const held = new Set(task.paneNotesPendingIds);
   const elsewhere = wokenOn ? pathRows(rows, isNoteRow).filter((row) => !held.has(row.id) && wakesElsewhere(row, wokenOn)).map((row) => row.id) : [];
-  const batch = paneNotesForTurn(rows, elsewhere.length ? new Set([...skip, ...elsewhere]) : skip, task.paneNotesDeliveredId ?? undefined, true, true, window, task.paneNotesPendingIds);
+  const batch = paneNotesForTurn(rows, elsewhere.length ? new Set([...skip, ...elsewhere]) : skip, task.paneNotesDeliveredId ?? undefined, true, true, window, task.paneNotesPendingIds, ownTools);
   const ids = batch.ids ?? [];
   const pendingIds = batch.pendingIds ?? [];
   const excludeIds = pendingIds.length || ids.length ? new Set([...skip, ...pendingIds, ...ids]) : skip;
@@ -26,6 +26,7 @@ type PanePlan = ReturnType<typeof planPaneDelivery>;
 
 interface SummaryPath {
   rows: Message[];
+  ownTools?: boolean;
   task: Pick<TaskRecord, "paneNotesDeliveredId" | "paneNotesPendingIds">;
   skip: ReadonlySet<string>;
   hold(ids: string[]): void;
@@ -34,7 +35,7 @@ interface SummaryPath {
 
 /** Only permission changes can join the planned batch. Keep intervening reports behind the watermark retryable. */
 function refreshPermissions(plan: PanePlan, path: SummaryPath, window: number) {
-  const latest = planPaneDelivery(path.rows, path.skip, path.task, window);
+  const latest = planPaneDelivery(path.rows, path.skip, path.task, window, undefined, undefined, path.ownTools);
   const pending = new Set(plan.pendingIds);
   if ((latest.waitIds?.size ?? 0) === (plan.waitIds?.size ?? 0) &&
     [...plan.waitIds ?? []].every(id => latest.waitIds?.has(id)) &&
@@ -48,7 +49,7 @@ function refreshPermissions(plan: PanePlan, path: SummaryPath, window: number) {
 
 /** A late fold or failed resume can shrink the reservation. Narrow both prompts together. */
 export function finalPaneDelivery(plan: PanePlan, input: {
-  window: number; text: string; fallback?: string; system: string; systemUpdate: string;
+  window: number; text: string; fallback?: string; system: string; systemUpdate: string; itemTokens?: number;
   transcript?: { text: string }[]; prompt: string; overhead?: number; spare?: number; woken?: boolean; afterSummary?: SummaryPath;
 }) {
   const { prompt, window, afterSummary } = input;
@@ -71,8 +72,8 @@ export function finalPaneDelivery(plan: PanePlan, input: {
   if (!delivery.ids.length) return delivery;
   const budget = nativeReplayBudget(window) - (input.overhead ?? 0);
   const used = ({ text, fallback }: typeof delivery) => estimateContextTokens([{ text: input.system }]) + Math.max(
-    estimateContextTokens([{ text }, { text: input.systemUpdate }, ...input.transcript ?? []]),
-    fallback ? estimateContextTokens([{ text: fallback }]) : 0,
+    estimateContextTokens([{ text }, { text: input.systemUpdate }, ...input.transcript ?? []]) + (fallback ? 0 : input.itemTokens ?? 0),
+    fallback ? estimateContextTokens([{ text: fallback }]) + (input.itemTokens ?? 0) : 0,
   );
   const excess = used(delivery) - budget;
   if (excess <= 0) return delivery;
@@ -84,12 +85,19 @@ export function finalPaneDelivery(plan: PanePlan, input: {
   return render(fitPaneNotes(batch.sent, room, batch.waitIds, lone, lone + message));
 }
 
+/** `silent`: the turn was free to end without words. A note it read must not wake the bot again. */
+export function promptDelivered(event: Pick<Extract<RuntimeEvent, { type: "turn.completed" }>, "provider" | "ok" | "promptAccepted">, interrupted: boolean, reply: string, progress: boolean | undefined, silent: boolean): boolean {
+  const clean = event.ok && !interrupted;
+  return event.provider === "codex" ? clean && (silent || (!progress && Boolean(reply.trim()))) : Boolean(event.promptAccepted || clean);
+}
+
 interface Dispatch {
   botId?: string;
   ids: string[];
   turnId?: string;
   settleMail?: (accepted: boolean) => void;
-  early: Map<string, boolean>;
+  answered?: () => void;
+  early: Map<string, { accepted: boolean; settled?: () => void }>;
 }
 
 /** The adapter can finish before returning its handle. Only its matching
@@ -108,7 +116,8 @@ export class PaneDeliveries {
     entry?.settleMail?.(false);
   }
 
-  async dispatch(botId: string | undefined, threadId: string, ids: string[], send: () => Promise<TurnStartResult>, fold?: (turnId: string) => (accepted: boolean) => void) {
+  async dispatch(botId: string | undefined, threadId: string, ids: string[], send: () => Promise<TurnStartResult>,
+    fold?: (turnId: string) => (accepted: boolean) => void, onAnswer?: (started: TurnStartResult) => void) {
     this.replace(threadId);
     const entry: Dispatch = { botId, ids, early: new Map() };
     this.current.set(threadId, entry);
@@ -117,8 +126,9 @@ export class PaneDeliveries {
       if (this.current.get(threadId) !== entry) return started;
       entry.turnId = started.turnId;
       entry.settleMail = fold?.(started.turnId);
-      const accepted = entry.early.get(started.turnId);
-      if (accepted !== undefined) this.complete(threadId, started.turnId, accepted);
+      if (onAnswer) entry.answered = () => onAnswer(started);
+      const early = entry.early.get(started.turnId);
+      if (early) this.complete(threadId, started.turnId, early.accepted, early.settled);
       return started;
     } catch (error) {
       if (this.current.get(threadId) === entry) this.replace(threadId);
@@ -126,16 +136,18 @@ export class PaneDeliveries {
     }
   }
 
-  complete(threadId: string, turnId: string | undefined, accepted: boolean) {
+  complete(threadId: string, turnId: string | undefined, accepted: boolean, settled?: () => void) {
     const entry = this.current.get(threadId);
-    if (!entry || !turnId) return;
+    if (!entry || !turnId) return settled?.();
     if (!entry.turnId) {
-      entry.early.set(turnId, accepted);
+      if (!entry.early.has(turnId)) entry.early.set(turnId, { accepted, settled });
       return;
     }
     if (entry.turnId !== turnId) return;
     this.current.delete(threadId);
     entry.settleMail?.(accepted);
+    if (accepted) entry.answered?.();
+    settled?.();
     if (accepted && entry.botId) this.store.markPaneNotesDelivered(entry.botId, threadId, entry.ids.at(-1), entry.ids);
   }
 }

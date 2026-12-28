@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { emailNames } from "../shared/account-email-names.ts";
-import { usageIdentity } from "../shared/usage-identity.ts";
+import { paymentLink } from "../shared/chat-error.ts";
+import { usageIdentity, usageLogin, usageLoginChanged } from "../shared/usage-identity.ts";
 
 import type { UsageBoard, UsageBoardAccount, UsageBoardEngineId, UsageBoardEvent, UsageBoardFrame, UsageBoardRun, UsageBoardWindow } from "../src/lib/usage-board.ts";
 import { isInstanceId, type AccountDrain } from "./accounts.ts";
@@ -11,7 +12,7 @@ import type { createUsageHistory } from "./usage-history.ts";
 type AccountRow = {
   id: string; of: string; driverKind: string; generation: number; existing: boolean; state: "pending" | "ready" | "stopped";
   blocked?: boolean; checking?: boolean; identity?: string; credit?: true; userSignedOut?: true;
-  status?: { state: "available" | "unavailable" | "checking"; cliMissing?: boolean; authenticated?: boolean; account?: string; accountIdentity?: string };
+  status?: { state: "available" | "unavailable" | "checking"; cliMissing?: boolean; authenticated?: boolean; account?: string; accountIdentity?: string; planType?: string };
 };
 type Bot = { id: string; name: string; base: string };
 type WorkerRun = {
@@ -41,9 +42,7 @@ type Deps = {
 type Cursor = { boot: string; revision: number; counter: number; accounts: string; epoch: number };
 const engines = new Map<string, UsageBoardEngineId>([["claudeAgent", "claude"], ["codex", "codex"], ["grokAgent", "grok"], ["antigravityAgent", "gemini"], ["gemini", "gemini"], ["muse", "muse"]]);
 const titles = { claude: "Claude", codex: "Codex", grok: "Grok", gemini: "Gemini", muse: "Muse" } satisfies Record<UsageBoardEngineId, string>;
-// Signed in with no known address: still a sign-in, so its sign-out clears the row's usage.
-const SIGNED_IN = "\0signed-in";
-const FIXED_WINDOW_ID = /^(?:(?:gemini|3p):)?(?:five_hour|seven_day(?:_[a-z_]+)?|primary|secondary|daily|session|week)$/;
+const FIXED_WINDOW_ID = /^spark:(?:five_hour|seven_day)$|^(?:(?:gemini|3p):)?(?:five_hour|seven_day(?:_[a-z_]+)?|primary|secondary|daily|session|week)$/;
 
 function kind(window: { id: string; windowMinutes?: number }): UsageBoardWindow["kind"] {
   if (window.windowMinutes === 300 || window.id === "five_hour") return "session";
@@ -59,7 +58,8 @@ export function createUsageBoard(deps: Deps) {
   const now = deps.now ?? Date.now;
   const boot = randomUUID();
   const cursors = new Map<string, Cursor>();
-  const turns = new Map<string, Turn>();
+  // Keep a replaced login's turn id until settlement so a late refusal cannot block its successor.
+  const turns = new Map<string, Turn | null>();
   const reports = new Map<string, { generation: number; at: number; windows: RateLimitsReport["windows"] }>();
   const seenReports = new Set<string>();
   const mainSequences = new Map<string, number>();
@@ -80,7 +80,7 @@ export function createUsageBoard(deps: Deps) {
   const logins = new Map<string, number>();
   // Account id to the generation and time the CLI refused it for a past-due payment. It belongs to the signed-in
   // identity: a sign-out or identity change drops it, and only a good send or a usage reading observed after it clears it.
-  const unpaid = new Map<string, { generation: number; at: number }>();
+  const unpaid = new Map<string, { generation: number; at: number; link?: string }>();
   // The same for a usage read Google refused until the account is verified, with Google's link and the sign-in it refused.
   const unverified = new Map<string, { generation: number; login: string; at: number; link: string }>();
   // The sign-in a Gemini verify link belongs to: the account's generation and the identity its status names. A status that
@@ -118,19 +118,16 @@ export function createUsageBoard(deps: Deps) {
         unverified.delete(row.id);
         bump();
       }
-      const known = usageIdentity(row.status ?? {});
-      const identity = known === undefined && row.status?.authenticated === true ? SIGNED_IN : known;
-      if (identity === undefined) continue;
       const before = identities.get(row.id);
-      // An address showing up for a sign-in, or going missing from a later check, is the same sign-in.
-      const same = before !== undefined && before !== null && identity !== null && (before === SIGNED_IN || identity === SIGNED_IN);
-      const changed = identities.has(row.id) && before !== identity && !same;
+      const identity = usageLogin(row.status ?? {}, before);
+      if (identity === undefined) continue;
       // Stored before accountChanged runs: its callbacks read the board again.
-      if (!(same && identity === SIGNED_IN)) identities.set(row.id, identity);
-      if (changed) {
+      identities.set(row.id, identity);
+      if (usageLoginChanged(before, identity)) {
         logins.set(row.id, (logins.get(row.id) ?? 0) + 1);
         deps.rateLimits.delete(row.id);
         unpaid.delete(row.id);
+        for (const [id, turn] of turns) if (turn?.accountId === row.id) turns.set(id, null);
         deps.history.purge(row.id);
         reports.delete(row.id);
         for (let i = queue.length - 1; i >= 0; i--) if (queue[i].id === row.id) queue.splice(i, 1);
@@ -148,7 +145,7 @@ export function createUsageBoard(deps: Deps) {
       }
       for (const [id, report] of reports) if (current.get(id) !== report.generation) reports.delete(id);
       for (const [id, held] of unverified) if (current.get(id) !== held.generation) unverified.delete(id);
-      for (const [id, turn] of turns) if (current.get(turn.accountId) !== turn.generation) turns.delete(id);
+      for (const [id, turn] of turns) if (turn && current.get(turn.accountId) !== turn.generation) turns.set(id, null);
       for (const id of working) if (!current.has(id)) working.delete(id);
       previous = current;
       accountSet = signature;
@@ -179,9 +176,10 @@ export function createUsageBoard(deps: Deps) {
     bump();
   }
 
-  function recordReport(accountId: string, report: RateLimitsReport) {
+  function recordReport(accountId: string, report: RateLimitsReport, turnId?: string) {
     if (!observedRateLimits(report)) return;
     const row = accounts().find((row) => row.id === accountId);
+    if (turnId && turns.get(turnId)?.accountId !== accountId) return false;
     const at = Date.parse(report.observedAt);
     if (!row || !Number.isSafeInteger(at) || at < 0) return;
     const last = reports.get(accountId);
@@ -224,25 +222,29 @@ export function createUsageBoard(deps: Deps) {
 
   function turnStarted(turn: Turn) {
     const row = accounts().find((row) => row.id === turn.accountId && row.generation === turn.generation);
-    if (!row || turns.has(turn.turnId)) return;
-    turns.set(turn.turnId, { ...turn });
-    bump();
+    if (turns.has(turn.turnId)) return;
+    turns.set(turn.turnId, row ? { ...turn } : null);
+    if (row) bump();
   }
 
   function turnSettled(turnId: string, ok = false) {
     const turn = turns.get(turnId);
     if (!turns.delete(turnId)) return;
-    if (ok) {
-      unpaid.delete(turn!.accountId);
-      unverified.delete(turn!.accountId);
+    if (ok && turn) {
+      unpaid.delete(turn.accountId);
+      unverified.delete(turn.accountId);
     }
     bump();
   }
 
-  function paymentDue(accountId: string) {
+  function paid(accountId: string) {
+    if (unpaid.delete(accountId)) bump();
+  }
+
+  function paymentDue(accountId: string, turnId?: string, message?: string) {
     const row = accounts().find((row) => row.id === accountId);
-    if (!row) return;
-    unpaid.set(accountId, { generation: row.generation, at: now() });
+    if (!row || (turnId && turns.get(turnId)?.accountId !== accountId)) return;
+    unpaid.set(accountId, { generation: row.generation, at: now(), link: message && paymentLink(message) });
     bump();
   }
 
@@ -275,7 +277,7 @@ export function createUsageBoard(deps: Deps) {
       .map((value) => value.toLowerCase());
     const text = (value: string, fallback: string) => /\S+@\S+/.test(value) || secrets.some((secret) => value.toLowerCase().includes(secret)) ? fallback : value;
     const bots = deps.bots().map((bot) => ({ id: bot.id, base: bot.base, name: text(bot.name, "Bot") }));
-    const active = [...turns.values()];
+    const active = [...turns.values()].filter(turn => turn !== null);
     const old = cursor && cursors.get(cursor);
     const full = !old || old.boot !== boot || old.accounts !== accountSet || old.epoch !== epoch || old.revision > revision;
     const history = deps.history.since(full ? undefined : old.counter);
@@ -337,16 +339,19 @@ export function createUsageBoard(deps: Deps) {
       else if (!row.existing) signIn = "ready";
       else if (row.status?.authenticated === true) signIn = "ready";
       else if (row.status?.authenticated === false) signIn = "signed-out";
-      if (signIn === "ready" && unpaid.get(row.id)?.generation === row.generation) signIn = "payment-due";
+      const due = unpaid.get(row.id);
+      if (signIn === "ready" && due?.generation === row.generation) signIn = "payment-due";
       const held = unverified.get(row.id);
       const verifyUrl = signIn === "ready" && held && held.login === signInOf(row) ? held.link : undefined;
       if (verifyUrl) signIn = "verify";
+      if (engine === "codex" && signIn === "ready" && (report?.planType ?? row.status?.planType) === "free") signIn = "free";
       const observedAt = report ? Date.parse(report.observedAt) : NaN;
       const account: UsageBoardAccount = { id: row.id, number, nickname, name: nickname ?? text(named?.name ?? fallback, fallback), main: row.id === group.mainId,
         signIn, coverage: "unknown", windows: shownWindows(report?.windows ?? []),
         ...(report?.poolWindows && { poolWindows: shownWindows(report.poolWindows) }), observedAt: Number.isFinite(observedAt) ? observedAt : null,
         history: points?.generation === row.generation ? { fine: points.fine, coarse: points.coarse } : { fine: [], coarse: [] },
         bots: accountBots, workers: null, ...(logins.has(row.id) ? { login: logins.get(row.id)! } : {}), ...(row.credit ? { credit: true as const } : {}), ...(row.codexPromo ? { codexPromo: true as const } : {}) };
+      if (signIn === "payment-due" && due?.link) account.paymentUrl = due.link;
       if (verifyUrl) account.verifyUrl = verifyUrl;
       group.accounts.push(account);
     }
@@ -420,8 +425,9 @@ export function createUsageBoard(deps: Deps) {
     return () => { listeners.delete(callback); if (!listeners.size) { clearTimeout(frameTimer); frameTimer = undefined; } };
   }
 
+  const pastDue = (id: string, generation: number) => unpaid.get(id)?.generation === generation;
   const blockedForUsage = (id: string, generation: number) =>
-    unpaid.get(id)?.generation === generation || unverified.get(id)?.generation === generation;
+    pastDue(id, generation) || unverified.get(id)?.generation === generation;
   function sync() {
     const rows = accounts();
     if (deps.names.setDisplayNames) {
@@ -430,5 +436,5 @@ export function createUsageBoard(deps: Deps) {
     }
     return rows;
   }
-  return { blockedForUsage, read, handle, touch, sync, turnStarted, turnSettled, paymentDue, login, verify, release, recordReport, recordMain, onFrame };
+  return { blockedForUsage, pastDue, read, handle, touch, sync, turnStarted, turnSettled, paymentDue, paid, login, verify, release, recordReport, recordMain, onFrame };
 }

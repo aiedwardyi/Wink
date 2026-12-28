@@ -89,6 +89,11 @@ describe("arrivalChatForFrame", () => {
     expect(arrivalChatForFrame(frame("room-thread", liveBotText), chats())).toBe("room");
   });
 
+  it("skips the empty bubble at the end of a reply", () => {
+    const empty = { ...liveBotText, text: "" };
+    expect(arrivalChatForFrame(frame("closed-thread", empty), chats())).toBeNull();
+  });
+
   it("stays quiet before hydration", () => {
     expect(arrivalChatForFrame(frame("closed-thread", liveBotText), { ...chats(), hydrated: false })).toBeNull();
   });

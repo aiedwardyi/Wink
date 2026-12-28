@@ -732,10 +732,12 @@ describe("chat usage meter, quick view and wait card", () => {
     expect(quick(), "Alt+U opens the quick view with no windows").not.toBeNull();
   });
 
-  it.each(["en", "ko"] as const)("shows Payment due on the chat bar and its Usage row instead of the stale reading (%s)", async (locale) => {
-    server.board.engines[0]!.accounts[0]!.signIn = "payment-due";
+  it.each([
+    ["en", "payment-due", "Payment due"], ["ko", "payment-due", "결제 필요"],
+    ["en", "free", "Free plan"], ["ko", "free", "무료 요금제"],
+  ] as const)("shows %s %s on the chat bar and Usage row without stale percentages", async (locale, state, due) => {
+    server.board.engines[0]!.accounts[0]!.signIn = state;
     await mount(makeBot("bot-atlas", "Atlas", "claude"), { desk: true, locale });
-    const due = locale === "en" ? "Payment due" : "결제 필요";
     expect(text(q("[data-meter-name]"))).toBe("Claude 1");
     expect(text(q("[data-meter-off]"))).toBe(due);
     expect(q("[data-meter-off]")?.className).toContain("text-warning");

@@ -374,7 +374,7 @@ describe("a swipe's peeked chat", () => {
   });
 });
 
-function rig() {
+function rig(stretchWhileResizing = false) {
   let failPaper = false;
   let failShader = false;
   const callbacks = new Map<HTMLElement, () => void>();
@@ -408,7 +408,7 @@ function rig() {
   } });
   const backdrop = vi.fn();
   const extra = vi.fn((): ImageData | null => new ImageData(1, 1));
-  const skin = () => flowScene({ frag: "", colors: {}, period: 60, backdrop, extra });
+  const skin = () => flowScene({ frag: "", colors: {}, period: 60, backdrop, extra, stretchWhileResizing });
   const module = skin();
   const start = (which = module) => {
     const main = document.createElement("main");
@@ -424,10 +424,60 @@ function rig() {
       callbacks.get(layer)!();
     };
     resize(390, 844);
-    return { sent: uploads.get(layer.querySelector("canvas")!)!, stop: () => { scene.dispose(); main.remove(); } };
+    return { scene, resize, canvas: layer.querySelector("canvas")!, sent: uploads.get(layer.querySelector("canvas")!)!, stop: () => { scene.dispose(); main.remove(); } };
   };
   return { start, extra, setPaperFailure: () => { failPaper = true; }, failShader: (value: boolean) => { failShader = value; } };
 }
+
+it("stretches the last Samurai picture until two frames agree on size", () => {
+  let next = 0;
+  const frames = new Map<number, FrameRequestCallback>();
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frames.set(++next, callback); return next; });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+  const frame = () => {
+    for (const [id, callback] of [...frames]) {
+      frames.delete(id);
+      callback(now += 16);
+    }
+  };
+  const r = rig(true);
+  const chat = r.start();
+  expect(r.extra).toHaveBeenCalledTimes(1);
+  const original = chat.canvas.width;
+  chat.resize(760, 500);
+  frame();
+  chat.resize(900, 600);
+  frame();
+  expect(chat.canvas.width).toBe(original);
+  expect(r.extra).toHaveBeenCalledTimes(1);
+  frame();
+  expect(r.extra).toHaveBeenCalledTimes(2);
+  expect(r.extra).toHaveBeenLastCalledWith(900, 600, devicePixelRatio || 1);
+  expect(chat.sent).toHaveLength(4);
+  chat.resize(400, 500);
+  chat.resize(900, 600);
+  frame();
+  frame();
+  expect(r.extra).toHaveBeenCalledTimes(2);
+  chat.resize(320, 480);
+  chat.scene.leave?.();
+  expect(frames.size).toBe(0);
+  expect(chat.scene.enter?.(false)).toBe(true);
+  chat.resize(320, 480);
+  expect(r.extra).toHaveBeenCalledTimes(3);
+  chat.resize(760, 520);
+  chat.stop();
+  frame();
+  frame();
+  expect(r.extra).toHaveBeenCalledTimes(3);
+  expect(frames.size).toBe(0);
+
+  const plain = rig();
+  const other = plain.start();
+  other.resize(800, 600);
+  expect(plain.extra).toHaveBeenCalledTimes(2);
+  other.stop();
+});
 
 it("recovers a temporarily unavailable 2D canvas on the very next healthy peek", () => {
   const r = rig();

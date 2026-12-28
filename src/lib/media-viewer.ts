@@ -1,5 +1,4 @@
-import { fromMarkdown } from "mdast-util-from-markdown";
-import { markdownPictureTargets, savedPictureName } from "../../shared/markdown-pictures";
+import { markdownImages, markdownPictureTargets, savedPictureName } from "../../shared/markdown-pictures";
 import { decodeHref } from "../../shared/markdown-file-target";
 import { defaultUrlTransform } from "react-markdown";
 import { attachmentBasename, attachmentImageUrl, splitAttachedImages } from "./composer-attachments";
@@ -77,16 +76,7 @@ export function mediaList(messages: readonly MediaMessage[], rendered: readonly 
           }
         }
       } else {
-        const tree = fromMarkdown(message.text);
-        const definitions = new Map<string, string>();
-        const visit = (node: typeof tree | (typeof tree.children)[number], images: boolean) => {
-          if (!images && node.type === "definition") definitions.set(node.identifier, node.url);
-          if (images && node.type === "image") add(markdownImage(node.url, node.alt ?? ""));
-          if (images && node.type === "imageReference") add(markdownImage(definitions.get(node.identifier), node.alt ?? ""));
-          if ("children" in node) node.children.forEach((child) => visit(child, images));
-        };
-        visit(tree, false);
-        visit(tree, true);
+        for (const [url, alt] of markdownImages(message.text)) add(markdownImage(url, alt));
       }
     }
     message.roomPictures?.forEach(add);

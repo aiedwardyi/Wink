@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // A line typed while the link to the PC is down waits in the chat and goes out by itself, once, in order.
 // Each page() below is a fresh page load: new modules, same localStorage.
+import { BroadcastChannel } from "node:worker_threads";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { openWindowLocks, removeWindowLocks } from "@/lib/testing/window-locks";
@@ -43,8 +44,8 @@ function pc() {
 }
 const lost: Answer = async () => { throw new TypeError("Failed to fetch"); };
 
-async function page(first: Answer, { online = true, prs }: { online?: boolean; prs?: MapPrs } = {}) {
-  const closeLocks = openWindowLocks();
+async function page(first: Answer, { online = true, prs, wire, locks = true, save }: { online?: boolean; prs?: MapPrs; wire?: string[]; locks?: boolean; save?: Promise<void> } = {}) {
+  const closeLocks = locks ? openWindowLocks() : () => {};
   vi.resetModules();
   const [{ act, createElement }, { createRoot }, { StoreProvider, useStore }] = await Promise.all([import("react"), import("react-dom/client"), import("./store")]);
   let source: Source | null = null;
@@ -64,8 +65,20 @@ async function page(first: Answer, { online = true, prs }: { online?: boolean; p
     const path = String(url);
     if (!net.signedIn) return Response.json({ error: "unauthorized", code: "SIGNED_OUT" }, { status: 401 });
     if (path === "/api/bots?messages=200") return Response.json({ bots: [bot, other], groups: [group], computerControl: {} });
+    if (wire && init?.method === "PATCH") {
+      const patch = JSON.parse(String(init.body));
+      wire.push(patch.name ?? patch.description ?? patch.defaultResponder?.botId ?? patch.modelSelection?.model);
+      await save;
+      return Response.json(path === "/api/groups/g1" ? { group: { ...group, ...patch } } : { bot: { ...bot, ...patch } });
+    }
+    if (path.endsWith("/interrupt")) return Response.json({ ok: true, stopped: true });
+    if (wire && path.endsWith("/edit")) {
+      wire.push(JSON.parse(String(init?.body)).text);
+      return Response.json({ ok: true });
+    }
     if (init?.method === "POST" && path.endsWith("/messages")) {
       const post = { path, body: JSON.parse(String(init.body)), signal: init.signal };
+      wire?.push(post.body.sendId);
       posts.push(post);
       return answer(post);
     }
@@ -116,7 +129,8 @@ async function page(first: Answer, { online = true, prs }: { online?: boolean; p
     return onError;
   };
   const rows = (threadId = "t-bot") => (store.state.acceptedSends[threadId] ?? []).filter((entry) => entry.waiting).map((entry) => entry.sendId);
-  return { store: () => store, posts, uploads, net, act, settle, send, back, drop, close, rows, ids: () => posts.map((post) => post.body.sendId) };
+  const dispatch = (action: Action) => act(async () => store.dispatch(action));
+  return { store: () => store, posts, uploads, net, act, settle, dispatch, send, back, drop, close, rows, ids: () => posts.map((post) => post.body.sendId) };
 }
 const stored = () => {
   const chats: Record<string, { sendId: string; sending?: object }[]> = JSON.parse(localStorage.getItem("omb-failed-sends") ?? "{}");
@@ -141,6 +155,20 @@ it("Audit in the pull request list, pressed while the link is down, waits and go
 const chats = [{ name: "bot chat", threadId: "t-bot", extra: {} }, { name: "group", threadId: "t-group", extra: { groupId: "g1" } }] as const;
 
 for (const { name, threadId, extra } of chats) {
+  it.each([true, false])(`${name}: a phone waits for the link even before the stream notices (locks %s)`, async locks => {
+    vi.stubGlobal("location", new URL("https://phone.example/"));
+    const live = await page(pc().answer, { locks });
+    await live.act(async () => void window.dispatchEvent(new Event("offline")));
+    await live.send("one", extra);
+    expect(live.posts).toEqual([]);
+    expect(live.rows(threadId)).toEqual(["one"]);
+    await live.act(async () => void window.dispatchEvent(new Event("online")));
+    await live.back();
+    expect(live.ids()).toEqual(["one"]);
+    expect(live.rows(threadId)).toEqual([]);
+    expect(stored()).toEqual([]);
+  });
+
   it(`${name}: lines typed while the link is down wait, then go out once and in order`, async () => {
     const live = await page(pc().answer);
     await live.drop();
@@ -198,6 +226,22 @@ for (const { name, threadId, extra } of chats) {
     expect(live.ids()).toEqual(["one"]);
     expect(live.rows(threadId)).toEqual([]);
     expect(stored()).toEqual([]);
+  });
+
+  it(`${name}: a refused line goes from waiting to Not sent without disappearing between writes`, async () => {
+    const first = await page(pc().answer);
+    await first.drop();
+    await first.send("one", extra);
+    await first.close();
+    const store = localStorage;
+    const writes = vi.fn((key: string, text: string) => store.setItem(key, text));
+    vi.stubGlobal("localStorage", { getItem: store.getItem.bind(store), removeItem: store.removeItem.bind(store), clear: store.clear.bind(store), setItem: writes });
+    await page(async () => Response.json({ error: "Task changed" }, { status: 409 }));
+    const copies = writes.mock.calls.flatMap(([key, text]) => key === "omb-failed-sends" ? [Object.values(JSON.parse(text)).flat()] : []);
+    expect(stored()).toEqual([expect.objectContaining({ sendId: "one" })]);
+    expect(stored()[0]!.sending).toBeUndefined();
+    expect(copies.length).toBeGreaterThan(0);
+    for (const copy of copies) expect(copy).toEqual([expect.objectContaining({ sendId: "one" })]);
   });
 
   it(`${name}: a line the PC took but whose answer got lost is not a second line`, async () => {
@@ -341,18 +385,419 @@ it.each([["typed", ""], ["said on a call", SAME_BOT_SEND_PREFIX]])("lines %s tha
   expect(stored()).toEqual([]);
 });
 
-it("a second window shows and sends nothing of the first one's waiting lines, and one taken back stays back", async () => {
+const rename = (name: string): Action => ({ type: "patchGroup", groupId: group.id, patch: { name } });
+const pick: Action = { type: "patchGroup", groupId: group.id, patch: { defaultResponder: { kind: "member", botId: "b1" } } };
+const rewrite = { type: "editMessage", botId: bot.id, messageId: "earlier", text: "edit" } as const;
+const changes = () => ["omb-waiting-changes", "omb-waiting-changes-edits"].flatMap((key) => Object.keys(JSON.parse(localStorage.getItem(key) ?? "{}")));
+
+it("a phone without locks keeps a rename before its line when the stream misses the outage", async () => {
+  vi.stubGlobal("location", new URL("https://phone.example/"));
+  const wire: string[] = [];
+  const live = await page(pc().answer, { wire, locks: false });
+  const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+  await live.act(async () => void window.dispatchEvent(new Event("offline")));
+  await live.dispatch(rename("new"));
+  await live.send("line", { groupId: group.id });
+  expect(wire).toEqual([]);
+  online.mockReturnValue(true);
+  await live.act(async () => void window.dispatchEvent(new Event("online")));
+  await live.back();
+  expect(wire).toEqual(["new", "line"]);
+  expect([stored(), changes()]).toEqual([[], []]);
+});
+
+it.each(["after", "before"] as const)("keeps a rename made %s a group line and a later pick in place across a lost link", async (when) => {
+  const wire: string[] = [];
+  const server = pc();
+  const live = await page(server.answer, { wire });
+  await live.drop();
+  if (when === "before") await live.dispatch(rename("new"));
+  await live.send("line", { groupId: group.id });
+  if (when === "after") await live.dispatch(rename("new"));
+  await live.dispatch(pick);
+  expect(wire).toEqual([]);
+  await live.back(server.answer);
+  expect(wire).toEqual(when === "after" ? ["line", "new", "b1"] : ["new", "line", "b1"]);
+  expect([stored(), changes()]).toEqual([[], []]);
+});
+
+it("refuses Edit and Regenerate on the spot when disconnected, including a second press", async () => {
+  const wire: string[] = [];
+  const live = await page(pc().answer, { wire });
+  await live.drop();
+  const settled = vi.fn();
+  for (const text of ["edit", "corrected"]) await live.dispatch({ ...rewrite, text, onSettled: settled });
+  for (let i = 0; i < 3; i++) await live.dispatch(rewrite);
+  expect(settled.mock.calls.map(([error]) => error?.message)).toEqual([live.store().state.error, live.store().state.error]);
+  expect(live.store().state.error).toBeTruthy();
+  expect(changes()).toEqual([]);
+  await live.back();
+  expect(wire).toEqual([]);
+});
+
+it("refuses an edit in the cached chat before its first connection", async () => {
+  const wire: string[] = [];
+  const live = await page(pc().answer, { online: false, wire });
+  const settled = vi.fn();
+  await live.dispatch({ ...rewrite, onSettled: settled });
+  await live.back();
+  expect(wire).toEqual([]);
+  expect(settled).toHaveBeenCalledWith(expect.any(Error));
+});
+
+it("ignores a correction left by an older page", async () => {
+  const wire: string[] = [];
+  localStorage.setItem("omb-waiting-changes-edits", JSON.stringify({ old: { action: rewrite, was: {}, threadId: bot.threadId, behind: [] } }));
+  await page(pc().answer, { wire });
+  expect(wire).toEqual([]);
+});
+
+it.each(["answer", "refusal", "take back", "closed window"] as const)("never replays an offline correction after %s", async (end) => {
+  const wire: string[] = [];
+  const answer = end === "refusal" ? async () => Response.json({ error: "refused" }, { status: 400 }) : pc().answer;
+  const live = await page(answer, { wire });
+  await live.drop();
+  await live.send("line");
+  await live.dispatch(rewrite);
+  await live.send("next");
+  expect(wire).toEqual([]);
+  if (end === "take back") await live.dispatch({ type: "cancelWaiting", threadId: bot.threadId, sendId: "line" });
+  if (end === "closed window") {
+    await live.close();
+    await page(answer, { wire });
+  } else await live.back(answer);
+  expect(wire).toEqual(end === "take back" ? ["next"] : ["line", "next"]);
+  expect(changes()).toEqual([]);
+});
+
+const storageChanged = () => void window.dispatchEvent(new StorageEvent("storage", { key: "omb-failed-sends" }));
+
+it("keeps two live corrections in order when the tab with the later one hears a receipt first", async () => {
+  const wire: string[] = [];
+  const server = pc();
+  let release!: () => void;
+  const first = await page(async (post) => {
+    await new Promise<void>((resolve) => { release = resolve; });
+    return server.answer(post);
+  }, { wire });
+  await first.send("one");
+  const second = await page(server.answer, { wire });
+  await second.dispatch(rewrite);
+  await first.dispatch({ ...rewrite, text: "latest" });
+  expect(changes()).toEqual([]);
+  await first.act(async () => release());
+  await second.act(async () => storageChanged());
+  expect(wire).toEqual(["one", "edit", "latest"]);
+});
+
+it("takes back a line waiting for its own window's rename without asking the PC", async () => {
+  const wire: string[] = [];
+  let release!: () => void;
+  const live = await page(pc().answer, { wire, save: new Promise<void>((resolve) => { release = resolve; }) });
+  await live.dispatch({ type: "updateBot", botId: bot.id, patch: { name: "Slow" } });
+  await live.send("pending");
+  await live.dispatch({ type: "cancelQueued", botId: bot.id, threadId: bot.threadId, queueId: "pending" });
+  const remaining = stored();
+  await live.act(async () => release());
+  expect(remaining).toEqual([]);
+  expect(wire).toEqual(["Slow"]);
+  expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
+});
+
+it.each(["same tab", "third tab", "Cancel", "owner", "group"] as const)("takes back a line behind a slow rename before it answers (%s)", async (where) => {
+  const wire: string[] = [];
+  const server = pc();
+  let answer!: () => void;
+  const first = await page(server.answer, { wire, save: new Promise<void>((resolve) => { answer = resolve; }) });
+  const room = where === "group";
+  const threadId = room ? group.threadId : bot.threadId;
+  await first.dispatch(room ? rename("Slow") : { type: "updateBot", botId: bot.id, patch: { name: "Slow" } });
+  await vi.waitFor(() => expect(wire).toEqual(["Slow"]));
+  const second = await page(server.answer, { wire });
+  const stop = where === "third tab" || where === "Cancel" ? await page(server.answer, { wire }) : second;
+  const sender = where === "owner" ? first : second;
+  await sender.send("Held", { groupId: room ? group.id : undefined });
+  expect(stored().map((send) => send.sendId)).toEqual(["Held"]);
+  if (where === "Cancel") await stop.dispatch({ type: "cancelWaiting", threadId, sendId: "Held" });
+  else await stop.dispatch(room ? { type: "interruptGroup", groupId: group.id } : { type: "interrupt", botId: bot.id });
+  const remaining = stored();
+  await first.act(async () => answer());
+  await sender.act(async () => storageChanged());
+  expect(wire).toEqual(["Slow"]);
+  expect(remaining).toEqual([]);
+  expect(sender.rows(threadId)).toEqual([]);
+  expect((await import("@/lib/drafts")).storedDraft(room ? "group:g1:t-group" : "bot:b1:t-bot")).toBe(where === "Cancel" ? "" : "Held");
+});
+
+it.each(["here", "another tab"])("Stop reaches the PC before a delayed Sends next from %s", async (where) => {
+  let finish!: (receipt: Response) => void;
+  const posting = new Promise<Response>((resolve) => { finish = resolve; });
+  const sender = await page(() => posting);
+  const stop = where === "here" ? sender : await page(() => posting);
+  await sender.dispatch({ type: "botPatched", bot: { ...bot, busy: true, activity: "working" } });
+  await sender.send("delayed-sends-next");
+  expect(stop.ids()).toEqual(["delayed-sends-next"]);
+  await stop.dispatch({ type: "interrupt", botId: bot.id });
+  const deletes = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "DELETE").map(([path]) => path);
+  await sender.act(async () => finish(Response.json({ cancelled: true, threadId: bot.threadId })));
+  expect(deletes).toEqual(["/api/bots/b1/queue/delayed-sends-next?stop=1"]);
+  expect((await import("@/lib/drafts")).storedDraft("bot:b1:t-bot")).toBe("delayed-sends-next");
+});
+
+it("Stop in a third tab takes back an edit waiting for the first one's rename", async () => {
+  vi.stubGlobal("BroadcastChannel", BroadcastChannel);
+  const wire: string[] = [];
+  const server = pc();
+  let answer!: () => void;
+  const first = await page(server.answer, { wire, save: new Promise<void>((resolve) => { answer = resolve; }) });
+  await first.dispatch({ type: "updateBot", botId: bot.id, patch: { name: "Slow" } });
+  await vi.waitFor(() => expect(wire).toEqual(["Slow"]));
+  const second = await page(server.answer, { wire });
+  const third = await page(server.answer, { wire });
+  const settled = vi.fn();
+  await second.dispatch({ ...rewrite, onSettled: settled });
+  await third.dispatch({ type: "interrupt", botId: bot.id });
+  await vi.waitFor(() => expect(settled).toHaveBeenCalledWith(expect.any(Error)));
+  await first.act(async () => answer());
+  await second.act(async () => storageChanged());
+  expect(wire).toEqual(["Slow"]);
+});
+
+it("does not hold a line behind another chat's unfinished line for the same bot", async () => {
+  const server = pc();
+  let release!: () => void;
+  const first = await page(async (post) => {
+    await new Promise<void>((resume) => { release = resume; });
+    return server.answer(post);
+  });
+  await first.send("old");
+  const next = await page(server.answer);
+  await next.dispatch({ type: "send", botId: bot.id, threadId: "other", text: "new", sendId: "new", keep: { draftId: "other", text: "new" } });
+  await first.act(async () => release());
+  expect([...server.kept.keys()]).toEqual(["new", "old"]);
+});
+
+it.each([undefined, group.id])("an online tab sends both lines while the other sleeps, once in order (group: %s)", async (groupId) => {
+  const wire: string[] = [];
+  const server = pc();
+  const first = await page(server.answer, { wire });
+  await first.drop();
+  await first.send("one", { groupId });
+  const second = await page(server.answer, { wire });
+  await second.send("two", { groupId });
+  expect(wire).toEqual(["one", "two"]);
+  await first.back(server.answer);
+  expect(wire).toEqual(["one", "two"]);
+  expect(stored()).toEqual([]);
+});
+
+it("keeps a save handed over by another window separate from an earlier rename that could fail", async () => {
+  const wire: string[] = [];
+  const first = await page(pc().answer, { wire });
+  const second = await page(pc().answer, { wire });
+  await first.drop();
+  await second.dispatch({ type: "updateBot", botId: bot.id, patch: { name: "Rose" } });
+  await first.dispatch({ type: "updateBot", botId: bot.id, patch: { description: "Check stock" } });
+  await second.act(async () => storageChanged());
+  await second.act(async () => second.store().flushBotPatches(bot.id));
+  expect(wire).toEqual(["Rose", "Check stock"]);
+  expect(changes()).toEqual([]);
+});
+
+it("takes the next rename from a disconnected tab even if it missed the earlier one", async () => {
+  const server = pc();
+  const wire: string[] = [];
+  const first = await page(server.answer, { wire });
+  const second = await page(server.answer, { wire });
+  await first.drop();
+  await second.dispatch(rename("First"));
+  await first.dispatch(rename("Second"));
+  await second.act(async () => storageChanged());
+  await first.back(server.answer);
+  expect(wire).toEqual(["First", "Second"]);
+  expect(changes()).toEqual([]);
+});
+
+it("keeps the last letters typed offline while another tab is saving the first ones", async () => {
+  const server = pc();
+  const wire: string[] = [];
+  let answer!: () => void;
+  const first = await page(server.answer, { wire });
+  const second = await page(server.answer, { wire, save: new Promise<void>((resolve) => { answer = resolve; }) });
+  await first.drop();
+  await first.dispatch({ type: "updateBot", botId: bot.id, patch: { name: "Rose" } });
+  await second.act(async () => storageChanged());
+  await vi.waitFor(() => expect(wire).toEqual(["Rose"]));
+  await first.dispatch({ type: "updateBot", botId: bot.id, patch: { name: "Rosemary" } });
+  await second.act(async () => storageChanged());
+  await second.act(async () => answer());
+  await first.back(server.answer);
+  await vi.waitFor(() => expect(wire).toEqual(["Rose", "Rosemary"]));
+  expect(changes()).toEqual([]);
+});
+
+it.each(["before", "after"])("a pick finished in another window stops covering a newer pick %s the storage event", async (when) => {
+  const server = pc();
+  const wire: string[] = [];
+  const first = await page(server.answer, { wire });
+  const second = await page(server.answer, { wire });
+  await first.drop();
+  await first.dispatch(pick);
+  await second.act(async () => storageChanged());
+  expect(wire).toEqual(["b1"]);
+  if (when === "after") await first.act(async () => storageChanged());
+  await first.dispatch({ type: "groupPatched", group });
+  if (when === "before") await first.act(async () => storageChanged());
+  await first.back(server.answer);
+  expect(first.store().state.groups[0]?.defaultResponder).toEqual(group.defaultResponder);
+  expect(wire).toEqual(["b1"]);
+});
+
+it("a finished pick from a disconnected tab leaves a newer model in place before the storage event", async () => {
+  const server = pc();
+  const wire: string[] = [];
+  const first = await page(server.answer, { wire });
+  const second = await page(server.answer, { wire });
+  await first.drop();
+  await first.dispatch({ type: "setModel", botId: bot.id, selection: { instanceId: "inst", model: "next" } });
+  await second.act(async () => storageChanged());
+  expect(wire).toEqual(["next"]);
+  await first.dispatch({ type: "botPatched", bot });
+  await first.act(async () => storageChanged());
+  await first.back(server.answer);
+  expect(first.store().state.bots[0]?.modelSelection).toEqual(bot.modelSelection);
+  expect(wire).toEqual(["next"]);
+});
+
+it("keeps a line, both names and a pick in order when two windows take over a third one's work", async () => {
+  const server = pc();
+  const wire: string[] = [];
+  const first = await page(server.answer, { wire });
+  const second = await page(server.answer, { wire });
+  const third = await page(server.answer, { wire });
+  await first.drop();
+  await first.send("one", { groupId: group.id });
+  await first.dispatch(rename("First"));
+  await first.dispatch(rename("Second"));
+  await first.dispatch(pick);
+  await first.send("two", { groupId: group.id });
+  expect(wire).toEqual([]);
+  await second.act(async () => storageChanged());
+  await third.settle();
+  await first.back(server.answer);
+  await vi.waitFor(() => expect([stored(), changes()]).toEqual([[], []]));
+  expect(wire).toEqual(["one", "First", "Second", "b1", "two"]);
+});
+
+it("a reload shows the name and instructions waiting in another window until the PC can take them", async () => {
+  const wire: string[] = [];
+  const server = pc();
+  const first = await page(server.answer, { wire: [], save: new Promise(() => {}) });
+  await first.dispatch(rename("After"));
+  await first.dispatch({ type: "patchGroup", groupId: group.id, patch: { bulletin: "Afterwards" } });
+  await first.dispatch(pick);
+  const next = await page(server.answer, { wire });
+  const room = () => next.store().state.groups[0]!;
+  expect(room()).toMatchObject({ name: "After", bulletin: "Afterwards", defaultResponder: { botId: "b1" } });
+  await next.dispatch(rename("Latest"));
+  await next.dispatch({ type: "groupPatched", group });
+  expect(room()).toMatchObject({ name: "Latest", bulletin: "Afterwards" });
+  expect(wire).toEqual([]);
+});
+
+it("shows a waiting model pick in the second window that sends behind it, even if the first closes", async () => {
+  const wire: string[] = [];
+  const server = pc();
+  const first = await page(server.answer, { wire: [], save: new Promise(() => {}) });
+  await first.dispatch({ type: "setModel", botId: bot.id, selection: { instanceId: "inst", model: "next" } });
+  const second = await page(server.answer, { wire });
+  const shown = () => second.store().state.bots[0]!.modelSelection.model;
+  expect(shown()).toBe("next");
+  await second.dispatch({ type: "botPatched", bot: { ...bot, name: "After" } });
+  expect(shown()).toBe("next");
+  await second.send("line");
+  expect(wire).toEqual([]);
+  await first.close();
+  await second.settle();
+  expect(wire).toEqual(["next", "line"]);
+  expect(shown()).toBe("next");
+});
+
+it.each(["edit", "rename"] as const)("without locks the first window does not repeat the %s the second one finished", async (kind) => {
+  const wire: string[] = [];
+  const first = await page(pc().answer, { locks: false, wire });
+  await first.drop();
+  await first.dispatch(kind === "edit" ? rewrite : rename("rename"));
+  const second = await page(pc().answer, { locks: false, wire });
+  const earlier = kind === "rename" ? [kind] : [];
+  expect(wire).toEqual(earlier);
+  await second.dispatch(kind === "edit" ? { ...rewrite, text: "Later" } : rename("Later"));
+  await first.back();
+  expect(wire).toEqual([...earlier, "Later"]);
+  expect(changes()).toEqual([]);
+});
+
+it("without locks a reload can still put both windows' earlier lines before a waiting rename", async () => {
+  const server = pc();
+  const first = await page(server.answer, { locks: false });
+  const second = await page(() => new Promise(() => {}), { locks: false });
+  await first.drop();
+  await first.send("one", { groupId: group.id });
+  await second.send("two", { groupId: group.id });
+  await second.dispatch(rename("After"));
+  expect(stored()).toHaveLength(2);
+  await first.close();
+  await second.close();
+  const wire: string[] = [];
+  await page(server.answer, { locks: false, wire });
+  expect(wire).toEqual(["one", "two", "After"]);
+  expect([stored(), changes()]).toEqual([[], []]);
+});
+
+it("uses the earlier lines' ids when a second window also numbers its line one", async () => {
+  const wire: string[] = [];
+  const server = pc();
+  const first = await page(server.answer, { wire });
+  const second = await page(server.answer, { wire });
+  await first.drop();
+  for (const id of ["one", "two"]) await first.send(id, { groupId: group.id });
+  await second.send("three", { groupId: group.id });
+  expect(wire).toEqual([]);
+  await second.act(async () => storageChanged());
+  await first.back(server.answer);
+  expect(wire).toEqual(["one", "two", "three"]);
+  expect(stored()).toEqual([]);
+});
+
+it("keeps a later rename made before the second window heard the first, even when that window closes", async () => {
+  const wire: string[] = [];
+  const server = pc();
+  let answer!: () => void;
+  const first = await page(server.answer, { wire, save: new Promise<void>((resolve) => { answer = resolve; }) });
+  await first.dispatch(rename("First"));
+  const second = await page(server.answer, { wire });
+  await second.dispatch(rename("Second"));
+  expect(wire).toEqual(["First"]);
+  await first.act(async () => storageChanged());
+  await second.close();
+  await first.act(async () => answer());
+  expect(wire).toEqual(["First", "Second"]);
+  expect(changes()).toEqual([]);
+});
+
+it("the window that comes back first sends only the line that was not taken back", async () => {
   const first = await page(pc().answer);
   await first.drop();
   await first.send("one");
   await first.send("two");
   const server = pc();
   const second = await page(lost, { online: false });
-  expect(second.rows()).toEqual([]);
+  expect(second.rows()).toEqual(["one", "two"]);
   await first.act(async () => first.store().dispatch({ type: "cancelWaiting", threadId: "t-bot", sendId: "two" }));
   await second.back(server.answer);
-  expect(second.posts).toEqual([]);
+  expect(second.ids()).toEqual(["one"]);
   await first.back(server.answer);
+  expect(first.ids()).toEqual([]);
   expect([...server.kept.keys()]).toEqual(["one"]);
   expect(first.rows()).toEqual([]);
   expect(second.rows()).toEqual([]);

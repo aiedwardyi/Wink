@@ -3,7 +3,9 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "re
 import { createPortal } from "react-dom";
 
 import { api, useStore, useStoreDispatch, type Bot } from "@/state/store";
+import { isImeKey } from "@/lib/composer-enter";
 import { useI18n } from "@/lib/i18n";
+import { useSubmittedField } from "@/lib/saved-field";
 import { pickerInstances } from "@/lib/cross-model-picker";
 import { createTeamRoom } from "@/lib/team-rooms";
 import { BotPickerList } from "./BotPickerList";
@@ -18,6 +20,7 @@ import {
   type EnginePick,
 } from "@/lib/group-wizard";
 import { trackFeature } from "@/lib/usage-stats";
+import { saveField } from "../../shared/saved-field";
 import { BOT_PROFILE_LIMITS } from "../../shared/bot-profile";
 
 /** The new bot whose name box has the keyboard, and its caret: set on create, and when the box unmounts holding focus. */
@@ -45,9 +48,16 @@ export function GroupWizard({
 }) {
   const { t } = useI18n();
   const { state, dispatch, refreshInstances } = useStore();
-  const [name, setName] = useState("");
+  const titleField = useSubmittedField("create:group");
+  const name = titleField.draft ?? "";
+  const cancel = () => {
+    if (!creating) titleField.change(null);
+    onClose();
+  };
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const [rows, setRows] = useState<NewRow[]>([]);
+  const currentRows = useRef(rows);
+  currentRows.current = rows;
   const [addedNew, setAddedNew] = useState(0);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
@@ -86,6 +96,7 @@ export function GroupWizard({
   const addBot = async (row: NewRow, pick: EnginePick): Promise<string | null> => {
     const name = row.name.trim();
     if (!name || row.saving || name.length > BOT_PROFILE_LIMITS.name) return null;
+    const submitted = saveField(() => currentRows.current.find((r) => r.key === row.key)?.name, row.name);
     patchRow(row.key, { saving: true, error: null });
     try {
       const selection = {
@@ -99,6 +110,10 @@ export function GroupWizard({
       dispatch({ type: "botAdded", bot: result.bot, activate: false, focusComposer: false });
       setPicked((prev) => new Set(prev).add(result.bot.id));
       setAddedNew((n) => n + 1);
+      if (!submitted.current()) {
+        patchRow(row.key, { saving: false });
+        return null;
+      }
       setRows((prev) => prev.filter((r) => r.key !== row.key));
       return result.bot.id;
     } catch (cause) {
@@ -116,6 +131,17 @@ export function GroupWizard({
       setCreateError(t("groupWizard.noEngine"));
       return;
     }
+    const done = titleField.begin();
+    if (!done) return;
+    const saved = titleField.receipt();
+    const settled = () => {
+      saved();
+      done();
+    };
+    const created = () => {
+      settled();
+      onClose();
+    };
     setCreating(true);
     setCreateError(null);
     // A typed bot that was never confirmed joins as if Add bot was pressed.
@@ -123,14 +149,16 @@ export function GroupWizard({
       const pick = picks[rowIndex];
       return pick ? addBot(row, pick) : undefined;
     }));
-    if (closed.current) return;
+    if (closed.current) return settled();
     if (added.includes(null)) {
+      done();
       setCreating(false);
       return;
     }
     const memberIds = [...picked, ...added.filter((id): id is string => !!id)];
     const title = name.trim() || t("groupWizard.namePrefill");
     const failed = () => {
+      done();
       setCreating(false);
       setCreateError(t("groupWizard.createFailed"));
     };
@@ -139,15 +167,16 @@ export function GroupWizard({
       createTeamRoom(title).then(({ group }) => {
         trackFeature("room.create", { n: 0 });
         dispatch({ type: "groupPatched", group });
+        if (closed.current) return settled();
         dispatch({ type: "select", id: group.id });
-        onClose();
+        created();
       }, failed);
       return;
     }
     dispatch({
       type: "createGroup",
       ...groupCreatePayload(title, memberIds),
-      onSuccess: () => onClose(),
+      onSuccess: created,
       onError: failed,
     });
   };
@@ -157,11 +186,11 @@ export function GroupWizard({
       data-closing={closing || undefined}
       inert={closing}
       className="animate-fade-in fixed inset-0 z-40 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
-      onMouseDown={(e) => e.target === e.currentTarget && onClose()}
+      onMouseDown={(e) => e.target === e.currentTarget && cancel()}
       onKeyDown={(event) => {
         if (event.key !== "Escape") return;
         event.preventDefault();
-        onClose();
+        cancel();
       }}
     >
       <div
@@ -178,10 +207,10 @@ export function GroupWizard({
             autoFocus
             maxLength={100}
             value={name}
-            onChange={(e) => setName(e.target.value)}
+            onChange={(e) => titleField.change(e.target.value)}
             onKeyDown={(e) => {
               // An IME confirm-Enter is not a submit, and a phone's Go before any pick moves on to the bots.
-              if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+              if (e.key !== "Enter" || isImeKey(e.nativeEvent)) return;
               if (picked.size) return void createGroup();
               const fields = [...e.currentTarget.parentElement!.querySelectorAll<HTMLElement>("input, button")];
               fields[fields.indexOf(e.currentTarget) + 1]?.focus();
@@ -219,7 +248,7 @@ export function GroupWizard({
         </div>
 
         <div className="mt-3 flex shrink-0 justify-end gap-2">
-          <button onClick={onClose} className="rounded-lg px-3 py-2 text-[13px] text-ink-secondary hover:bg-raised/50">
+          <button onClick={cancel} className="rounded-lg px-3 py-2 text-[13px] text-ink-secondary hover:bg-raised/50">
             {t("groupWizard.cancel")}
           </button>
           <button
@@ -309,7 +338,7 @@ export function NewBotRow({
           onPatch({ name: e.target.value });
         }}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.nativeEvent.isComposing) submit();
+          if (e.key === "Enter" && !isImeKey(e.nativeEvent)) submit();
         }}
         placeholder={t("groupWizard.botNamePlaceholder")}
         required

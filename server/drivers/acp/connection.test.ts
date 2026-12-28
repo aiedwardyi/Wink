@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { acpConnection } from "./connection.ts";
 
 function fakeChild() {
@@ -11,24 +12,36 @@ function fakeChild() {
     written.push(chunk);
     return true;
   };
-  const stdout = new EventEmitter() as EventEmitter & { setEncoding: (enc: string) => void };
-  stdout.setEncoding = () => {};
+  const stdout = new PassThrough();
   const child = new EventEmitter() as EventEmitter & {
     stdin: typeof stdin;
     stdout: typeof stdout;
-    stderr: EventEmitter;
+    stderr: PassThrough;
     killed: boolean;
     exitCode: number | null;
   };
   child.stdin = stdin;
   child.stdout = stdout;
-  child.stderr = new EventEmitter();
+  child.stderr = new PassThrough();
   child.killed = false;
   child.exitCode = null;
   return { child, written, stdin };
 }
 
 describe("acpConnection", () => {
+  it("keeps a character split across writes on both pipes", () => {
+    const { child } = fakeChild();
+    const connection = acpConnection(child as any, () => {});
+    const update = { jsonrpc: "2.0", method: "session/update", params: { text: "한글" } };
+    connection.onNotification = vi.fn();
+    connection.onClose = vi.fn();
+    for (const byte of Buffer.from(JSON.stringify(update) + "\n")) child.stdout.write(Buffer.of(byte));
+    for (const byte of Buffer.from("오류")) child.stderr.write(Buffer.of(byte));
+    child.emit("close", 1);
+    expect(connection.onNotification).toHaveBeenCalledExactlyOnceWith(update);
+    expect(connection.onClose).toHaveBeenCalledExactlyOnceWith(1, "오류");
+  });
+
   it("rejects pending RPCs when stdin errors asynchronously", async () => {
     const { child, stdin } = fakeChild();
     const connection = acpConnection(child as any, () => {});

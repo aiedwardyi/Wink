@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { CARD_BUTTON } from "@/lib/button-style";
 import { useI18n, type LocaleId } from "@/lib/i18n";
@@ -8,90 +8,14 @@ import { showMap, showPane, showTimeline, showWorkers } from "@/lib/show-pane";
 import { WHATS_NEW, macDownloadUrl, releaseNotesUrl, type WhatsNewTarget, type WhatsNewTile } from "@/lib/whats-new";
 import { trackFeature, trackScreen } from "@/lib/usage-stats";
 import { useStore } from "@/state/store";
+import { isVideo, Still, useClipMotion, useSeen } from "./ClipPreview";
 import "./WhatsNewCard.css";
-
-/** Animated images keep decoding while mounted, so a preview only mounts while it can be seen. */
-export function useSeen(ref: RefObject<HTMLElement | null>): boolean {
-  const [seen, setSeen] = useState(false);
-  useEffect(() => {
-    const node = ref.current;
-    if (!node || typeof IntersectionObserver === "undefined") return;
-    let inView = false;
-    const update = () => setSeen(inView && document.visibilityState === "visible");
-    const observer = new IntersectionObserver(([entry]) => {
-      inView = entry.isIntersecting;
-      update();
-    });
-    observer.observe(node);
-    document.addEventListener("visibilitychange", update);
-    return () => {
-      observer.disconnect();
-      document.removeEventListener("visibilitychange", update);
-    };
-  }, [ref]);
-  return seen;
-}
-
-const holdStill = () => document.documentElement.hasAttribute("data-orbit-idle") || Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
-
-/** Blurred, hidden or reduced motion: one frame instead of a loop that repaints every frame. */
-function useStill(): boolean {
-  const [still, setStill] = useState(holdStill);
-  useEffect(() => {
-    const update = () => setStill(holdStill());
-    const observer = new MutationObserver(update);
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-orbit-idle"] });
-    const media = window.matchMedia?.("(prefers-reduced-motion: reduce)");
-    media?.addEventListener?.("change", update);
-    update();
-    return () => {
-      observer.disconnect();
-      media?.removeEventListener?.("change", update);
-    };
-  }, []);
-  return still;
-}
-
-const isVideo = (src: string) => src.endsWith(".mp4");
-
-export function Still({ src }: { src: string }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    const draw = (source: CanvasImageSource, width: number, height: number) => {
-      const node = canvas.current;
-      if (!node) return;
-      node.width = width;
-      node.height = height;
-      node.getContext("2d")?.drawImage(source, 0, 0);
-    };
-    if (isVideo(src)) {
-      const video = document.createElement("video");
-      video.muted = true;
-      video.playsInline = true;
-      video.preload = "auto";
-      video.onloadeddata = () => draw(video, video.videoWidth, video.videoHeight);
-      video.src = src;
-      return () => {
-        video.onloadeddata = null;
-        video.removeAttribute("src");
-        video.load();
-      };
-    }
-    const image = new Image();
-    image.onload = () => draw(image, image.naturalWidth, image.naturalHeight);
-    image.src = src;
-    return () => {
-      image.onload = null;
-    };
-  }, [src]);
-  return <canvas ref={canvas} />;
-}
 
 function Tile({ tile, locale, onShow }: { tile: WhatsNewTile; locale: LocaleId; onShow: (target: WhatsNewTarget) => void }) {
   const { t } = useI18n();
   const frame = useRef<HTMLDivElement>(null);
   const seen = useSeen(frame);
-  const still = useStill();
+  const still = useClipMotion() !== "play";
   const clip = (LIGHT_SKIN_IDS.has(useSkin()) && tile.lightClip) || tile.clip;
   const [how, setHow] = useState(false);
   // The question box and its shortcut rows are in the Windows app alone.

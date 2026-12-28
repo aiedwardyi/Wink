@@ -1,14 +1,16 @@
-import type { InstanceInfo } from "@/state/store";
+import type { Bot, InstanceInfo } from "@/state/store";
+import { providerDestination } from "../../shared/local-models";
+import { hasEngineAccess } from "../../shared/model-selection";
 
 export type UsageAccount = InstanceInfo;
 
-export function usageAccount(instances: InstanceInfo[], instanceId: string): UsageAccount | undefined {
-  const selected = instances.find((instance) => instance.instanceId === instanceId);
-  const account = selected?.accountOf && selected.accountOf !== instanceId ? selected
-    : instances.find((instance) => instance.accountOf === instanceId && instance.accountMain) ?? selected;
-  const drain = account?.drain;
-  return drain && drain.phase !== "failed"
-    ? instances.find((instance) => instance.instanceId === drain.destinationId) : account;
+export { usageAccount } from "../../shared/usage-identity.ts";
+
+export function needsChatSignIn(engine: UsageAccount, selection: Bot["modelSelection"], needsConnection = false): boolean {
+  if (providerDestination(engine.driverKind, selection.model, engine.models)?.kind) return false;
+  const unverified = selection.mode === "automatic" && engine.snapshot.state === "available" &&
+    !hasEngineAccess({ ...engine, authenticated: engine.snapshot.authenticated });
+  return needsConnection || unverified || engine.snapshot.authenticated === false;
 }
 
 export function accountReady(account: UsageAccount): boolean {

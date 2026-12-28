@@ -67,7 +67,7 @@ type CodexCall = {
   params: {
     threadId?: string;
     input?: ProviderInput[];
-    items?: Array<{ content?: ProviderInput[] }>;
+    items?: Array<{ role: string; content?: ProviderInput[] }>;
     developerInstructions?: string;
   };
 };
@@ -301,7 +301,8 @@ describe("provider switch replay", () => {
     const previous = calls.slice(0, index).findLast((call) => ["thread/inject_items", "turn/start"].includes(call.method) && call.params.threadId === params.threadId);
     const session = calls.slice(0, index).findLast(({ method }) => method === "thread/start" || method === "thread/resume");
     return {
-      prompt: params.input![0]!.text!, history: previous?.method === "thread/inject_items" ? previous.params.items?.[0]?.content?.[0]?.text ?? "" : "",
+      prompt: params.input![0]!.text!,
+      history: previous?.method === "thread/inject_items" ? previous.params.items?.filter((item) => item.role !== "developer").map((item) => item.content?.[0]?.text).join("\n") ?? "" : "",
       system: session?.params.developerInstructions ?? "", images: params.input!.filter((item) => /image/i.test(item.type)).length,
       fresh: session?.method === "thread/start" && !calls.slice(0, index).some(({ method }) => ["thread/resume", "turn/start"].includes(method)),
     };
@@ -521,7 +522,7 @@ describe("provider switch replay", () => {
       await pick("fit", "codex");
       const first = await launch("fit", "codex", clarification, [clarification]);
       expect.soft(first.wire.split(clarification).length).toBe(2);
-      expect(first.injected).toBe(false);
+      expect(first.injected).toBe(true);
       expect(first.decisions).toBe(first.totalDecisions);
       for (const line of [dial, theme, nuance]) expect(first.wire.includes(line)).toBe(true);
       expect(first.trimmed).not.toContain("[summary trimmed to fit]");
@@ -547,7 +548,10 @@ describe("provider switch replay", () => {
     for (const line of [dial, theme, nuance]) expect.soft(first.wire.includes(line), line).toBe(true);
     const stored = (await bot("idle")).messages.findLast((row) => row.text === commentary);
     expect.soft(stored).toMatchObject({ text: commentary, summarized: true, replySource: "commentary" });
-    expect.soft((await bot("idle")).messages.findLast((row) => row.text === earlierReply)).toMatchObject({ restated: true, replySource: "partial_answer" });
+    const partial = (await bot("idle")).messages.findLast((row) => row.text === earlierReply);
+    expect.soft(partial).toMatchObject({ text: earlierReply, replySource: "partial_answer" });
+    expect.soft(partial?.restated).toBeUndefined();
+    expect.soft(partial?.summarized).toBeFalsy();
     const decisions: string[] = [clarification];
     for (const [index, engine] of (["claude", "codex", "claude", "codex"] as const).entries()) {
       await pick("idle", engine);
@@ -608,6 +612,7 @@ describe("provider switch replay", () => {
       const outgoing = readFileSync(join(home, "claude-inputs.jsonl"), "utf8");
       expect(outgoing.includes(running)).toBe(true);
       expect(outgoing.includes(queued)).toBe(false);
+      expect.soft(outgoing.match(/Worker report live-\d+\./g) ?? []).toEqual([]);
       await first;
       expect.soft(serialCalls - before, "summary calls during switch").toBe(0);
       await idle(chat);
@@ -635,6 +640,8 @@ describe("provider switch replay", () => {
       expect(delivered.length).toBe(6);
       // Failed resume may replay previously accepted rows as history. Only the six belong in the live batch.
       const live = followup.prompt.split(REPLY_MARKER).at(-1)!;
+      const reports = (text: string) => text.match(/Worker report live-\d+\./g) ?? [];
+      expect([...reports(result.current), ...reports(live)]).toEqual(stored.flatMap(row => row.kind === "note" ? reports(row.text ?? "") : []));
       for (const line of liveReports) expect([result.wire, live].join("\n").split(line)).toHaveLength(2);
       for (const line of held) expect([followup.history, followup.prompt, followup.system].join("\n").split(line)).toHaveLength(2);
       await idle(chat);

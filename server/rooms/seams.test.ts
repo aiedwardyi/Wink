@@ -7,10 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { leftFolder } from "../../shared/group-folder.ts";
 import { DATA_DIR } from "../config.ts";
+import { duoGame } from "../group-routes.ts";
 import { groupPlans } from "../group-steps.ts";
 import { ownChat, serveLinkedFile, serveLinkedFolder } from "../linked-files.ts";
 import { linkedRows } from "../linked-rows.ts";
-import { Store, type GroupRecord } from "../store.ts";
+import { Store, usesRoomOrder, type GroupRecord } from "../store.ts";
 import { closeRoomsDb, createRoom, lastRoomPersonLine, type RoomAuthor } from "./db.ts";
 import * as guards from "./guards.ts";
 import { closeJoinedDb, myRoomBotThreads, saveMyRoomBot, setMyRoomBotTurn } from "./joined.ts";
@@ -96,6 +97,7 @@ describe("team rooms on the phone", () => {
     const listing = vi.fn((work: Promise<unknown>) => work);
     const deps = (relay: boolean) => ({
       relay, store, json, traceOpenBots: () => {}, startupTiming: { listing }, desktopRequest: (_req: unknown, relayed: boolean) => !relayed, pageSize: () => undefined, OPEN_CHAT_HEADER: "x-open-chat", offscreenLimit: () => 0,
+      MESSAGE_PAGE_MAX: 200, lateWorkerStatus: async () => {}, chatListPage: async () => null, usesRoomOrder,
       publicBotRecord: (bot: unknown) => bot, messagePage: () => ({}), publicGroupState: (group: GroupRecord) => group,
       computerControl: { snapshot: () => ({ held: false }) }, waitingSends: () => ({}), STREAM_ID: "s", lastSeq: 0,
       createdSections: [], liveTurnSteps: new Map(),
@@ -124,7 +126,7 @@ describe("team rooms on the phone", () => {
     notify({ botId: "bot", threadId: hosted.threadId });
     notify({ botId: "bot", threadId: plain.threadId });
     expect(broadcast).toHaveBeenCalledTimes(2);
-    expect(phonePing.mock.calls.map((call) => call[2].threadId)).toEqual([plain.threadId]);
+    expect(phonePing).toHaveBeenCalledExactlyOnceWith({ botId: "bot", threadId: plain.threadId }, {});
   });
 });
 
@@ -163,9 +165,9 @@ describe("files linked in a shared group's current chat", () => {
   async function asks(from = store) {
     const reply = (res: ServerResponse, status: number, body: { error: string }) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
     const serveLink = load("serveLink", {
-      ...guards, LINKED_ROUTE: load("LINKED_ROUTE", {}), store: from, json: reply, serveLinkedFile, serveLinkedFolder, ownChat,
+      ...guards, LINKED_ROUTE: load("LINKED_ROUTE", {}), store: from, json: reply, serveLinkedFile, serveLinkedFolder, ownChat, duoGame,
       linkedMessages: linkedRows(from), profileSyncSettings: { deviceId: "home" }, joinedRoomThreads: new Set(), threadSyncGate: { enabled: false },
-      messageWriter: () => null, DATA_DIR, botOutputRoots: load("botOutputRoots", { store: from, leftFolder, workspaceDir: () => join(folder, "workspace") }),
+      lineWriter: () => () => null, DATA_DIR, botOutputRoots: load("botOutputRoots", { store: from, leftFolder, workspaceDir: () => join(folder, "workspace") }),
     });
     const server = createServer((req, res) => {
       serveLink(req, res, new URL(req.url!, "http://x").pathname, { bearerOk: true, who: { from: "app" } });
@@ -177,6 +179,15 @@ describe("files linked in a shared group's current chat", () => {
     const { port } = server.address() as { port: number };
     return (path: string, kind = "file") => fetch(`http://127.0.0.1:${port}/api/threads/${group.threadId}/linked-${kind}?path=${encodeURIComponent(path)}`);
   }
+
+  it("answers a file request even if the reader failed while checking an old chat", async () => {
+    const serveLink = load("serveLink", {
+      LINKED_ROUTE: load("LINKED_ROUTE", {}), store, json: (_res: ServerResponse, status: number) => status,
+      linkedMessages: { prepare: async () => { throw new Error("closed"); } },
+    });
+    const reply = serveLink({}, {}, `/api/threads/${group.threadId}/linked-file`, { bearerOk: true, who: { from: "app" } });
+    await expect(reply).resolves.toBe(503);
+  });
 
   it("opens what this PC's own bot linked, from its loaded and its stored rows", async () => {
     const files = ["song.mp4", "voice.mp3", "cover.png", "page.html", "report.pdf", "notes.md"].map((name) => put(join(folder, name)));

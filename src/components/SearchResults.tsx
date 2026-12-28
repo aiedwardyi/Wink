@@ -75,6 +75,7 @@ export function SearchResults({ query, onLanded, onReselect }: { query: string; 
         return (
           <button
             key={`${hit.threadId}:${hit.messageId}`}
+            data-list-press={`${hit.threadId}:${hit.messageId}`}
             onClick={() => void land(hit)}
             className="flex w-full items-start gap-2.5 rounded-lg px-3 py-2 text-left hover:bg-raised/50"
           >

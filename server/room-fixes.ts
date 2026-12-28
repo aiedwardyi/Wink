@@ -12,6 +12,7 @@ import { joinedBotGroups, joinedRoom, type JoinedBotGroup, type JoinedEntry } fr
 import type { HostedGroup } from "./rooms/asks.ts";
 import { linkRoomEntry } from "./rooms/mirror.ts";
 import { createPostLooks } from "./rooms/post-look.ts";
+import { visitorsSince } from "./rooms/visitors.ts";
 import type { BotRecord, GroupRecord, Message, Store } from "./store.ts";
 import { APP_REPO } from "./unlanded.ts";
 
@@ -108,9 +109,11 @@ export type PostTarget =
   | { kind: "joined"; room: JoinedBotGroup };
 
 function hasOtherPeople(target: PostTarget): boolean {
-  if (target.kind === "hosted") return Boolean(target.group.hosted && roomPeople(target.group.hosted.roomId).length > 0);
+  if (target.kind === "hosted") {
+    return Boolean(target.group.hosted && (roomPeople(target.group.hosted.roomId).length > 0 || visitorsSince(target.group.hosted.roomId) !== undefined));
+  }
   const room = joinedRoom(target.room.roomId);
-  return !room?.me.host || (room.state?.people.length ?? 0) > 0;
+  return !room?.me.host || (room.state?.people.length ?? 0) > 0 || room.state?.visitors !== undefined;
 }
 
 function groupForPost({ store, botSend, localBotId }: RoomFixDeps, bot: BotRecord, name: string): PostTarget | { error: string } {

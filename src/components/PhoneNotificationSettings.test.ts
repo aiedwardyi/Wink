@@ -209,7 +209,177 @@ afterEach(async () => {
   await act(async () => root.unmount());
   document.body.replaceChildren();
   delete (navigator as { serviceWorker?: unknown }).serviceWorker;
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+function samsung(standalone = true, address = "https://abcdefghijklmnop.app.getwink.dev/") {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Linux; Android 16) SamsungBrowser/31.0 Chrome/141.0 Mobile");
+  vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: standalone && query === "(display-mode: standalone)" }) as MediaQueryList);
+  vi.stubGlobal("location", new URL(address));
+}
+
+it.each(ROWS)("offers Chrome before a tap in the installed Samsung app (%s)", async (which) => {
+  samsung();
+  await open(which);
+  const shown = document.body.textContent;
+  await act(async () => document.querySelector("button")?.click());
+  expect([shown, asked.length, page.phoneAlerts().wishes, page.roomAlertsOn()]).toEqual([
+    expect.stringContaining("Samsung Internet can't send alerts to this app. Open app.getwink.dev in Chrome, sign in, then add Wink to your home screen."), 0, [], [],
+  ]);
+  expect(shown).not.toContain("abcdefghijklmnop");
+  expect(subscribe).not.toHaveBeenCalled();
+  nothing();
+});
+
+it.each(ROWS)("keeps the private address in the Korean Samsung hint (%s)", async (which) => {
+  samsung(true, "https://abcdefghijklmnop.work.ts.net:8443/?bot=b1");
+  await open(which, "ko");
+  expect(document.body.textContent).toContain("삼성 인터넷에서 설치한 Wink는 알림을 받을 수 없어요. Chrome에서 https://abcdefghijklmnop.work.ts.net:8443 주소를 열고 로그인한 뒤 홈 화면에 Wink를 추가하세요.");
+});
+
+it.each([
+  ["https://homeworkcomputer.local", "https://homeworkcomputer.local"],
+  ["https://homeworkcomputer.intranet.test:8443", "https://homeworkcomputer.intranet.test:8443"],
+  ["https://abcdefghijklmnop.wink.edwardyi.dev", "app.getwink.dev"],
+])("sends Chrome to a working address from %s", async (origin, address) => {
+  samsung(true, origin + "/?room=one");
+  await open("settings");
+  expect(document.body.textContent).toContain(`Open ${address} in Chrome`);
+  await show("group");
+  expect(document.body.textContent).toContain(`Open ${address} in Chrome`);
+});
+
+it("withdraws only pending requests if a blocked Samsung app returns to Ask", async () => {
+  samsung();
+  allow("denied");
+  await open("group");
+  await act(async () => page.setRoomAlerts("kept", true));
+  await tap();
+  expect(page.phoneAlerts().wishes).toEqual(["room"]);
+  await allowOutside("default");
+  expect([page.phoneAlerts().wishes, page.roomAlertsOn()]).toEqual([[], ["kept"]]);
+  await allowOutside("granted");
+  nothing();
+});
+
+it("leaves the Samsung icon working with a grant and does not ring a stale address alongside Chrome", async () => {
+  samsung();
+  allow();
+  await open("settings");
+  await tap();
+  expect(row().state).toBe("on");
+  const address = held!.endpoint;
+  allow("default");
+  await open("settings");
+  expect(kept.get(address)?.muted).toBe(true);
+  await allowOutside("granted");
+  expect(row().state).toBe("on");
+  expect(kept.get(address)?.muted).toBe(false);
+  expect(held!.endpoint).toBe(address);
+});
+
+it.each(["default", "granted"] as const)("tracks a change to %s during Samsung startup with both rows closed", async (permission) => {
+  samsung();
+  allow();
+  await open("settings");
+  await tap();
+  await show(null);
+  stop?.();
+  allow(permission === "default" ? "granted" : "default");
+  page = await load();
+  const finish = hold(SUBSCRIBE, "back");
+  await act(async () => { stop = page.watchWebPush(); });
+  expect(rings()?.muted).toBe(permission === "granted");
+  await allowOutside(permission, "the browser says so");
+  await finish();
+  await allowOutside(permission);
+  await show("settings");
+  expect(row().state).toBe(permission === "granted" ? "on" : "samsung");
+  expect(rings()?.muted).toBe(permission === "default");
+  expect(subscribe).toHaveBeenCalledOnce();
+});
+
+it.each(["default", "granted"] as const)("picks up a %s grant changed while the Samsung app was closed offline", async (permission) => {
+  samsung();
+  allow();
+  await open("settings");
+  await tap();
+  if (permission === "granted") await allowOutside("default");
+  await show(null);
+  allow(permission);
+  const fail = hold(SUBSCRIBE);
+  await open("settings");
+  await fail(new Error("offline"));
+  expect(rings()?.muted).toBe(permission === "granted");
+  expect(row().state).toBe(permission === "granted" ? "off" : "samsung");
+  await allowOutside(permission);
+  expect(rings()?.muted).toBe(permission === "default");
+  expect(row().state).toBe(permission === "granted" ? "on" : "samsung");
+  expect(subscribe).toHaveBeenCalledOnce();
+});
+
+it("ignores a Samsung subscription read that predates a revoked grant", async () => {
+  samsung();
+  allow();
+  await open("settings");
+  await tap();
+  const old = held;
+  let reply!: () => void;
+  const slow = new Promise<void>((resolve) => { reply = resolve; });
+  Object.assign(registration!.pushManager, { getSubscription: vi.fn(async () => held).mockImplementationOnce(() => slow.then(() => old)) });
+  await allowOutside("granted");
+  held = null;
+  await allowOutside("default");
+  await allowOutside("granted");
+  expect(row().state).toBe("off");
+  await act(async () => reply());
+  expect(row().state).toBe("off");
+});
+
+it.each(["default", "granted"] as const)("syncs Samsung's %s permission when the phone comes back online", async (permission) => {
+  samsung();
+  allow();
+  await open("settings");
+  await tap();
+  if (permission === "granted") await allowOutside("default");
+  const fail = hold(SUBSCRIBE);
+  await allowOutside(permission, "the browser says so");
+  await fail(new Error("offline"));
+  expect(rings()?.muted).toBe(permission === "granted");
+  expect(row().state).toBe(permission === "granted" ? "off" : "samsung");
+  await allowOutside(permission);
+  expect(rings()?.muted).toBe(permission === "default");
+  expect(row().state).toBe(permission === "granted" ? "on" : "samsung");
+  expect(subscribe).toHaveBeenCalledOnce();
+});
+
+it("sends the phone's language and selected bot with its own test", async () => {
+  allow();
+  await open("settings", "ko");
+  await tap();
+  await tap();
+  const [test] = calls("/api/web-push/test");
+  expect(JSON.parse(String(test?.[1]?.body))).toEqual({ botId: "b1", endpoint: held!.endpoint, locale: "ko" });
+});
+
+it.each(["Chrome/141.0", "Firefox/140.0", "EdgA/141.0", "iPhone Version/18.1 Safari/604.1"])("leaves a working installed browser alone (%s)", async (agent) => {
+  samsung();
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(agent);
+  await open("settings");
+  await tap();
+  expect(row().note).toBe(QUESTION.en);
+  await answer(0, "granted");
+  once();
+});
+
+it("still asks and connects from a Samsung tab", async () => {
+  samsung(false);
+  await open("settings");
+  await tap();
+  expect(row().note).toBe(QUESTION.en);
+  await answer(0, "granted");
+  once();
 });
 
 const failInstall = () => act(async () => {

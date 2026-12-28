@@ -14,10 +14,10 @@ import { isStatusTurn } from "../task-asks.ts";
 import type { TaskResumePacket } from "../task-state.ts";
 import { openPicks, readVote } from "./verdict.ts";
 
-export function taggedQuestion(group: GroupRecord, responders: BotRecord[], text: string, picked?: string[]) {
+export function taggedQuestion(group: GroupRecord, responders: BotRecord[], text: string, picked?: string[], mentionAt?: number[]) {
   const typed = typedText(text);
   return !group.dm && responders.length > 1 && /[?？؟]/.test(typed) &&
-    mentionedBots(typed, responders, picked, groupOthers(group)).length === responders.length;
+    mentionedBots(typed, responders, picked, groupOthers(group), "active", mentionAt).length === responders.length;
 }
 
 const CHOICE = /\sor\s|아니면/i;
@@ -36,9 +36,9 @@ const LOOKUP = /^(?:is|are|was|were|do|does|did|has|have|had|can|could|will|when
 const PERSONAL = /^(?:buy\b|read a book\b)|(?:할까|살까|갈까)[?？]$/i;
 
 /** A question to several bots, each tagged or with @everyone, that asks for a view: no order and no status question. */
-export function councilQuestion(group: GroupRecord, responders: BotRecord[], text: string, picked?: string[]) {
+export function councilQuestion(group: GroupRecord, responders: BotRecord[], text: string, picked?: string[], mentionAt?: number[]) {
   if (group.dm || responders.length < 2) return false;
-  if (!taggedQuestion(group, responders, text, picked) && !mentionsAnyone(text, [])) return false;
+  if (!taggedQuestion(group, responders, text, picked, mentionAt) && !mentionsAnyone(text, [])) return false;
   const lines = typedText(text).split(/\n+/).map((line) => roomWords(line, responders));
   const words = lines.join(" ");
   // words like "morning" and "release" mark a status question, and stand in plenty of others too

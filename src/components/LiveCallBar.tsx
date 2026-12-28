@@ -19,6 +19,7 @@ import { useCallVolume } from "@/lib/live-call/volume";
 import { serverErrorKey } from "@/lib/server-error-text";
 import { usePresence } from "@/lib/use-presence";
 import { firstNeed } from "../../shared/call-status";
+import { JSON_BODY_BYTES } from "../../shared/http-body";
 import { ORDER_EXPIRY_MS, type VoiceRefusal } from "../../shared/live-call";
 import { CallIntro, seenIntro } from "./CallIntro";
 import { DismissButton } from "./DismissButton";
@@ -179,7 +180,21 @@ export async function post(path: string, body: object): Promise<Posted> {
   const text = JSON.stringify(/\/call\/(token|openai)$/.test(path) ? { ...body, ended: lastCall() } : body);
   // A call's last words also go out as the page goes away. They bring the lines of every save before them, so only a save with the call's length is one.
   const last = !("sdp" in body) && (!path.endsWith("/call/lines") || ("ms" in body && body.ms !== undefined));
-  const bytes = last ? new TextEncoder().encode(text).length : 0;
+  const bytes = last || text.length * 3 > JSON_BODY_BYTES ? new TextEncoder().encode(text).length : 0;
+  if (bytes > JSON_BODY_BYTES) {
+    // Even one line can push a long order over the limit. Save its words before sending it once.
+    if ("said" in body && body.said && typeof body.said === "object") {
+      const saved = await post(path.replace(/\/(?:messages|call\/end)$/, "/call/lines"), {
+        ...("threadId" in body && { threadId: body.threadId }), ...body.said,
+      });
+      return saved.status >= 400 ? saved : post(path, { ...body, said: undefined });
+    }
+    if ("lines" in body && Array.isArray(body.lines) && body.lines.length > 1) {
+      const cut = Math.floor(body.lines.length / 2);
+      const saved = await post(path, { ...body, lines: body.lines.slice(0, cut), ms: undefined });
+      return saved.status >= 400 ? saved : post(path, { ...body, lines: body.lines.slice(cut) });
+    }
+  }
   const keepalive = last && underWay + bytes <= 64 * 1024;
   if (keepalive) underWay += bytes;
   try {
@@ -318,6 +333,7 @@ function Session({ active, bot }: { active: ActiveCall; bot: Bot }) {
       gate: new SileroGate(),
       post: callPost(active),
       opener: active.opener,
+      ring: active.ring,
       prefs: bot.call,
       room: active.room && { id: active.room.id, kind: active.room.kind },
       tookOver: active.tookOver,

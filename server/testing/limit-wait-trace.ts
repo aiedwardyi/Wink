@@ -2,6 +2,20 @@
 import { readFileSync } from "node:fs";
 import { Session } from "node:inspector";
 
+import { ProviderRegistry } from "../harness/registry.ts";
+import { watchFixtureChildren } from "./cleanup.ts";
+
+// Drivers request shutdown before their CLIs release the fixture workspace on Windows.
+const childrenClosed = watchFixtureChildren();
+const disposeAll = ProviderRegistry.prototype.disposeAll;
+ProviderRegistry.prototype.disposeAll = async function () {
+  try {
+    await disposeAll.call(this);
+  } finally {
+    await childrenClosed();
+  }
+};
+
 const session = new Session();
 session.connect();
 session.post("Debugger.enable");

@@ -4,7 +4,7 @@ import { PLAYBOOK_HOLD } from "./harness-playbook.ts";
 import { endsNoteWindow } from "./pane-wake.ts";
 import type { Message } from "./store.ts";
 
-interface Hold { botId: string; turnThread: string; card: string; text: string }
+interface Hold { botId: string; turnThread: string; card: string; text: string; quiet?: true }
 type Sent = { threadId: string; id: string };
 
 // The playbook hold asks for a different command, so only a playbook read settles it.
@@ -37,7 +37,9 @@ export function createHeldSpawns(deps: {
     const bot = sent.get(hold.botId) ?? new Map<string, Sent>();
     const prior = bot.get(key);
     if (prior && !wroteSince(prior)) return;
-    const note = deps.note(hold.botId, heldSpawnRow(hold.text), hold.turnThread);
+    const row = heldSpawnRow(hold.text);
+    if (hold.quiet) row.quiet = true;
+    const note = deps.note(hold.botId, row, hold.turnThread);
     if (!note) return;
     bot.delete(key);
     bot.set(key, note);
@@ -67,8 +69,12 @@ export function createHeldSpawns(deps: {
       sent.delete(botId);
       for (const [key, hold] of open) if (hold.botId === botId) open.delete(key);
     },
-    stop(threadId: string): void {
-      for (const [key, hold] of open) if (hold.turnThread === threadId) open.delete(key);
+    stop(threadId: string, chat: "room" | "private" = "room"): void {
+      for (const [key, hold] of open) {
+        if (hold.turnThread !== threadId) continue;
+        if (chat === "private") hold.quiet = true;
+        else open.delete(key);
+      }
     },
     settled(threadId: string): void {
       if (!open.size) return;

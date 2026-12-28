@@ -26,9 +26,10 @@ function section(from: string, to: string) {
   return source.slice(start, end);
 }
 const ownership = section("  const latencySendId = opts?.sendId", "  await engineReady(");
-const earlyFold = section("  const folded = !webhook && ownsSend()", "  if (folded.length)");
+const earlyFold = section("  const folded = !taskOnly && ownsSend()", "  if (folded.length)");
 const lateFold = section("          const queued = foldPeerQueuedSends(", "          if (!queued.length)");
 const runFold = new Function("scope", "batch", `with (scope) {
+  const taken = [];
   if (batch === "late") { ${lateFold} return queued; }
   ${earlyFold}
   return folded;
@@ -85,13 +86,13 @@ function fixture(routed = false) {
     turnMemory: "", systemSeed: undefined,
     resumeCursor: "session", resumeFallback: text, withLate: (body: string) => body, nativeReplayPrefix: undefined,
     ownChat: false, ownWords: false, restNote: undefined, overhead: 0, system: "", allNotes: "", systemUpdate: "", providerTranscript: [], replaysNatively: false, integrations: {},
-    approval: "auto", readOnly: false,
+    approval: "auto", readOnly: false, hostShutdownStarted: false,
     opts: { cardContinuation: true, paneNoteWake: true }, folded: Array<string>(), late: Array<string>(),
-    currentTurnEpoch: () => 1, epoch: 1, lane: false, turnKey: id, registration: undefined, isUnattended: () => false, webhook: false, reportTurn: false, session: undefined, isSendCancelled, notOwnerChats: () => new Set<string>(),
+    currentTurnEpoch: () => 1, epoch: 1, lane: false, turnKey: id, registration: undefined, isUnattended: () => false, appMaker: false, ownTools: false, webhook: false, taskOnly: false, privateHelper: false, reportTurn: false, session: undefined, isSendCancelled, notOwnerChats: () => new Set<string>(),
     pauseTarget: null, turnMessageOrder: undefined, deliveredPauseSeq: 0,
     crossChatPause: { orderOf: () => undefined, pauseFor: () => null, noteFor: () => null, noteTurnDispatched: () => {} },
     runningTurnIdByThread: new Map<string, string>(), interruptedTurnIds: new Set(), disownedTurnIds: new Set(),
-    turnRegistry: { started: noop }, limitWaits: { bind: noop }, holdNotes: false, paneNoteIds: [], trace: null, cwd: undefined,
+    turnRegistry: { started: noop }, limitWaits: { bind: noop }, waitClaim: undefined, markDelivered: noop, holdNotes: false, mailParts: [], paneNoteIds: [], trace: null, cwd: undefined,
     turnCwdByThread: new Map(), wordlessReply: { dispatched: noop }, voiceRequests: new VoiceRequests(() => {}), voiceTurn,
     paneDeliveries: { dispatch: (_bot: string, _thread: string, _ids: string[], send: () => Promise<TurnStartResult>) => send() },
   };

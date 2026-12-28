@@ -24,13 +24,14 @@ export function createPeerPreviewSnapshot() {
         for (const delta of lines(frame.ended)) Object.assign(delta, { ended: true, row: frame.ended.row ?? delta.row, passed: frame.ended.passed ?? delta.passed });
         return frame;
       }
-      const { delta } = frame;
+      // Older senders can mark a trailing slice as a replacement even when it lacks the opening.
+      const delta = frame.delta.replace && frame.delta.offset > 0 ? { ...frame.delta, replace: false } : frame.delta;
       const key = `${delta.source}\0${delta.threadId}\0${delta.turnId}\0${delta.itemId}`;
       const prior = shown.get(key);
       const at = prior?.at ?? Date.now();
       const stamped = { ...frame, delta: { ...delta, at } };
       if (!prior) {
-        if (delta.offset > 0 && !delta.replace) return frame;
+        if (delta.offset > 0) return stamped;
         shown.set(key, { ...delta, at, replace: true });
         return stamped;
       }

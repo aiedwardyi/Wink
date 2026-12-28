@@ -1,8 +1,9 @@
 import { paneNotesForSteer } from "./context-compaction.ts";
 import { isForeignReport } from "./pane-wake.ts";
+import { switchHeld } from "./pending-model.ts";
 import { turnRegistry } from "./turn-registry.ts";
 import { webhookWork } from "./webhook-work.ts";
-import type { ProviderAdapter } from "./contracts.ts";
+import type { ModelSelection, ProviderAdapter } from "./contracts.ts";
 import type { Message } from "./store.ts";
 
 /** A steer resolving once the model took the text in; undefined when the engine cannot tell. */
@@ -27,6 +28,7 @@ export interface NoteSteerDeps {
   /** The teacher's turn on this thread, once its dispatch has moved the watermark. */
   liveTurn(botId: string, threadId: string): string | undefined;
   busy(botId: string, threadId: string): boolean;
+  selected?(botId: string): ModelSelection | undefined;
   /** True once the model took the text in, false when it never will. Undefined when the engine cannot steer or tell. */
   steer(botId: string, threadId: string, text: string, noteIds: string[]): Promise<boolean> | undefined;
   messages(threadId: string): Message[];
@@ -68,8 +70,11 @@ export class NoteSteerer {
     for (const row of messages) if (webhookWork(row) || isForeignReport(row)) skip.add(row.id);
     const notes = paneNotesForSteer(messages, skip, deliveredId);
     if (!notes.length) return;
+    const modelSelection = this.deps.selected?.(botId);
     const steered = this.deps.steer(botId, threadId, notes.map(note => note.text).join("\n\n"), notes.map(note => note.id));
     if (!steered || !(await steered.catch(() => false))) return this.wake(botId, threadId, paneId);
+    // The old turn can finish and apply a switch before its receipt reaches us.
+    if (modelSelection && switchHeld({ modelSelection, pendingModelSelection: this.deps.selected?.(botId) })) return this.wake(botId, threadId, paneId);
     // A turn claimed since read these notes for its own prefix, and its dispatch moves the watermark.
     // A live one may be the CLI running them itself after a failed turn.
     if (!this.deps.liveTurn(botId, threadId) && this.deps.busy(botId, threadId)) return this.wake(botId, threadId, paneId);

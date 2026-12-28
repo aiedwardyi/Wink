@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld("ogb", {
   /** Host platform ("darwin" | "win32" | "linux") — for platform-aware UI. */
   platform: process.platform,
   statsSource: ["update-restart", "autostart", "background"].find((source) => process.argv?.includes(`--wink-stats-source=${source}`)),
+  pointAt: point => ipcRenderer.send("point:at", point),
   pointTarget: target => ipcRenderer.send("point:target", target),
   pointReply: (session, update) => ipcRenderer.send("point:reply", session, update),
   onPointAsk(listen) {

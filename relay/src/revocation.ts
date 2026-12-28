@@ -1,18 +1,28 @@
 // Revoked labels (design section 4): one label per line, `#` comments.
 // Reloaded on SIGHUP and when the file's mtime changes.
+// The guest links switched off by hand read the same way, "<name> <first two characters of the code>" per line.
 
 import { readFile, stat } from "node:fs/promises";
+import { LINK_CODE_RE, LINK_TAG_RE } from "../../shared/link-name.ts";
 import { LABEL_RE } from "../../shared/relay-protocol.ts";
 import { silentLogger, type Logger } from "./log.ts";
 
 const MAX_BYTES = 4 * 1024 * 1024;
+
+const readLabel = (line: string) => (LABEL_RE.test(line) ? line : null);
+
+/** Takes the whole code too, as it stands in a reported link. */
+export function readLinkOff(line: string): string | null {
+  const [name, code, more] = line.split(/\s+/);
+  return name && code && !more && (LINK_TAG_RE.test(code) || LINK_CODE_RE.test(code)) ? `${name} ${code.slice(0, 2)}` : null;
+}
 
 export class RevocationList {
   private labels = new Set<string>();
   private mtimeMs = -1;
   private readonly path: string | undefined;
 
-  constructor(path: string | undefined, private readonly log: Logger = silentLogger) {
+  constructor(path: string | undefined, private readonly log: Logger = silentLogger, private readonly readLine: (line: string) => string | null = readLabel) {
     this.path = path;
   }
 
@@ -54,8 +64,8 @@ export class RevocationList {
     }
     const next = new Set<string>();
     for (const raw of text.split("\n")) {
-      const line = raw.replace(/#.*/, "").trim().toLowerCase();
-      if (LABEL_RE.test(line)) next.add(line);
+      const entry = this.readLine(raw.replace(/#.*/, "").trim().toLowerCase());
+      if (entry) next.add(entry);
     }
     const added = [...next].filter((label) => !this.labels.has(label));
     this.labels = next;

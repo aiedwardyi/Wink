@@ -33,7 +33,7 @@ type ChatPlanMetersProps = {
 export type MeterTarget = { engine: UsageBoardEngine; account: UsageBoardAccount };
 
 /** The board row a chat's quota belongs to: its engine's Main, or where a draining Main is moving. Joined by id only. */
-export function meterTarget(board: UsageBoard | null, instances: InstanceInfo[], instanceId: string | undefined): MeterTarget | null {
+export function meterTarget(board: UsageBoard | null, instances: InstanceInfo[], instanceId: string | undefined, status: ReturnType<typeof useUsageBoard>["status"]): MeterTarget | null {
   if (!board || !instanceId) return null;
   const shown = usageAccount(instances, instanceId) ?? instances.find((instance) => instance.instanceId === instanceId);
   const base = shown?.accountOf ?? shown?.instanceId ?? instanceId;
@@ -41,12 +41,14 @@ export function meterTarget(board: UsageBoard | null, instances: InstanceInfo[],
   if (!engine) return null;
   const draining = instances.find((instance) => instance.instanceId === engine.mainId)?.drain;
   const id = draining && draining.phase !== "failed" ? usageAccount(instances, engine.mainId)?.instanceId ?? engine.mainId : engine.mainId;
+  if (status !== "ready" && id !== shown?.instanceId) return null;
   const account = engine.accounts.find((each) => each.id === id);
   return account ? { engine, account } : null;
 }
 
 // An account the bar names a state for instead of its last reading.
 const offKey = (target: MeterTarget | null | undefined, keyMode = false) => target?.account.signIn === "signed-out" ? keyMode ? "usage.chat.needsKey" : "usage.chat.signedOut"
+  : target?.account.signIn === "free" ? "usage.chat.freePlan"
   : target?.account.signIn === "payment-due" ? "usage.chat.paymentDue" : target?.account.signIn === "verify" ? "usage.desk.verify" : null;
 
 const liveWindows = (windows: UsageBoardWindow[], now: number) => windows.filter((window) => !windowExpired(window.resetsAt, now));
@@ -109,7 +111,7 @@ function TodayMeter({ windows, now, onOpenUsage }: ChatPlanMetersProps) {
 function BoardMeter({ windows, instanceId, identity = instanceId, hidden, now, onOpenUsage }: ChatPlanMetersProps & { instanceId: string }) {
   const { state } = useStore(["instances", "config"]);
   const board = useUsageBoard();
-  const target = meterTarget(board.board, state.instances, instanceId);
+  const target = meterTarget(board.board, state.instances, instanceId, board.status);
   const at = now ?? Date.now();
   const keyMode = target?.engine.engine === "gemini" && state.config?.gemini?.chatAuth === "key";
   if (meterWindows(target, windows, at).length === 0 && !offKey(target)) return null;

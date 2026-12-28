@@ -34,6 +34,7 @@ import { QUIET_TOOL } from "../../quiet-turn.ts";
 import { inputDigest } from "../../repeat-detector.ts";
 import { guardInput, wholeAsk } from "../../auto-approve.ts";
 import { startTurnTimer } from "../../turn-timing.ts";
+import { engineFailure, planModelLimit, SignInRequired } from "../engine-errors.ts";
 import { exhaustedWindow, grokRateLimitWindows, isConfirmedNonUsage, usageLimitFromError } from "../rate-limits.ts";
 import { saysTooLong } from "../../../shared/too-long.ts";
 import { billingThrottle } from "./billing-throttle.ts";
@@ -320,6 +321,7 @@ export async function probeCliVersion(
 }
 
 const INIT_TIMEOUT = 20_000;
+class WarmChildBusy extends Error {}
 const SIGN_IN_CHANGED = "the sign-in changed while the reply was starting";
 // The billing read on a failed turn sits between the user and the error
 // chip, so it gets a far shorter leash than the one on a clean turn.
@@ -389,14 +391,15 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       // A later bare success clears it, so a native install always wins.
       let wslCli: string | null = null;
       const effectiveCli = () => wslCli ?? config.cli;
-      const probe = (target: string, probeEnv: NodeJS.ProcessEnv, onMiss?: (err: Error, cli: string) => void): Promise<string | null> =>
-        new Promise((resolve) => {
-          if (isWslCommand(target) && !wslProbeAllowed()) return resolve(null);
+      const probe = async (target: string, probeEnv: NodeJS.ProcessEnv, onMiss?: (err: Error, cli: string) => void): Promise<string | null> => {
+        if (isWslCommand(target) && !await wslProbeAllowed()) return null;
+        return new Promise((resolve) => {
           execCli(target, ["--version"], { timeout: 8000, env: probeEnv }, (err, stdout) => {
             if (err) onMiss?.(err, target);
             resolve(err ? null : stdout.trim());
           });
         });
+      };
       const childEnv = (extraAllowed: readonly string[] = []) => {
         const source = { ...process.env, ...input.environment, PATH: augmentedPath() };
         return acpChildEnv(support, config, input.account ? accountLaunch(input.account, DRIVER_KIND, [], source).env : source, extraAllowed);
@@ -417,15 +420,17 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       // remembers) the WSL fallback, so a first turn that never saw a
       // snapshot still launches the working wrapper. snapshot() always
       // probes fresh and refreshes the memo; turns reuse the memo.
+      let cliVersion: string | undefined;
       let cliProbe: Promise<{ cli: string; version: string } | null> | null = null;
       let cliProbeSawWsl = true;
       const usesWsl = support.wslProbeWrapper !== undefined || isWslCommand(config.cli);
-      const resolveCli = (probeEnv: NodeJS.ProcessEnv, onMiss?: (err: Error, cli: string) => void) => {
-        const allowWsl = !usesWsl || wslProbeAllowed();
+      const resolveCli = async (probeEnv: NodeJS.ProcessEnv, onMiss?: (err: Error, cli: string) => void) => {
+        const allowWsl = !usesWsl || await wslProbeAllowed();
         const started = probeCliVersion(config.cli, probeEnv, process.platform, support.wslProbeWrapper, (target, env) => probe(target, env, onMiss), allowWsl ? support.wslResolveCli : undefined).then(
           (probed) => {
             // Side-effect, not a pure read: steers effectiveCli() for all
             // later spawns until the next rescan clears or replaces it.
+            cliVersion = probed?.version;
             wslCli = probed && probed.cli !== config.cli ? probed.cli : null;
             return probed;
           },
@@ -439,17 +444,17 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       const ensureCli = async (probeEnv: NodeJS.ProcessEnv): Promise<{ cli: string; version: string } | null> => {
         const pending = cliProbe;
         if (!pending) return resolveCli(probeEnv);
-        if (cliProbeSawWsl || !wslProbeAllowed()) return pending;
+        if (cliProbeSawWsl || !await wslProbeAllowed()) return pending;
         return (await pending) ?? resolveCli(probeEnv);
       };
 
       await refreshModels();
-      const text = support.text?.({ cli: async () => effectiveCli(), env: () => childEnv() });
+      const text = support.text?.({ version: () => cliVersion ?? (async () => (await ensureCli(childEnv()))?.version), cli: async () => effectiveCli(), env: () => childEnv() });
       const listeners = new Set<RuntimeEventListener>();
       type SteerResult = { taken: boolean; afterReply?: boolean };
       interface Turn {
         stop: () => void;
-        steer: (text: string, approval?: "ask" | "auto") => Promise<SteerResult>;
+        steer: (text: string, approval?: "ask" | "auto", read?: () => void) => Promise<SteerResult>;
         interrupt: () => void;
         end?: () => void;
         turnId: string;
@@ -650,14 +655,15 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } },
           }, INIT_TIMEOUT);
           check();
+          if (typeof entry.init?.agentInfo?.version === "string") cliVersion = entry.init.agentInfo.version;
           const methods: Array<{ id?: string }> = Array.isArray(entry.init?.authMethods) ? entry.init.authMethods : [];
           const methodId = support.pickAuthMethod(methods);
           if (!skipAuth) {
             if (methodId) {
               try { await request("authenticate", { methodId }, INIT_TIMEOUT); }
-              catch { check(); if (support.authFailure === "fail") throw new Error(support.loginNote); }
+              catch { check(); if (support.authFailure === "fail") throw new SignInRequired(support.loginNote); }
               check();
-            } else if (support.authFailure === "fail") throw new Error(support.loginNote);
+            } else if (support.authFailure === "fail") throw new SignInRequired(support.loginNote);
           }
         }
         if (handshakeOnly || entry.sessionId) return;
@@ -731,7 +737,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             await wait(ensureCli(ctx.env), lease.signal, () => check());
             if (support.requireAuthenticationBeforeSpawn && !skipSubscriptionAuthForLocalInject(turn.model)) {
               const authenticated = await wait(Promise.resolve(support.isAuthenticated(ctx.env, config)), lease.signal, () => check());
-              if (authenticated === false) throw new Error(support.loginNote);
+              if (authenticated === false) throw new SignInRequired(support.loginNote);
             }
             check();
             entry = spawnEntry(ctx.cliTurn, ctx.env, ctx.cwd, lease);
@@ -829,7 +835,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             const ctx = context(turn, captured);
             const cliReady = await wait(withWslProbeReason("turn", () => ensureCli(env)), controller.signal, checkCaptured);
             ctx.eligibility.cli = effectiveCli();
-            if (!cliReady && support.wslProbeWrapper && !wslProbeAllowed("turn")) {
+            if (!cliReady && support.wslProbeWrapper && !await wslProbeAllowed("turn")) {
               emit({ ...base(threadId, turnId), type: "turn.started" });
               emit({ ...base(threadId, turnId), type: "runtime.error", message: wslBlockedReason(support.displayName), setup: true });
               turnTimer.mark("turnDone");
@@ -883,6 +889,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const unlisten = () => borrowedSignal?.removeEventListener("abort", onBorrowedAbort);
         active.set(threadId, { stop: cancel, steer: async () => ({ taken: false }), interrupt: onStop(cancel), turnId, asks: new Map() });
         let started = false;
+        let spawning = false;
         let reused = false;
         let handshakeReuse = false;
         try {
@@ -893,7 +900,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             take = pool.take(keyFor("__prewarm__"), handshakeFingerprint, captured, turn.resumeCursor);
             if (typeof take !== "string") borrowedHandshakes.add(threadId);
           }
-          if (take === "busy") throw new Error("a warm child is already in use on this thread");
+          if (take === "busy") throw new WarmChildBusy("a warm child is already in use on this thread");
           borrowed = typeof take === "string" ? undefined : "hit" in take ? take.hit : take.pending;
           emit({ ...base(threadId, turnId), type: "turn.started" });
           started = true;
@@ -904,7 +911,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             emit({ ...base(threadId, turnId), type: "turn.stage", stage: "setup" });
           }
           const spawnCold = () => {
+            spawning = true;
             cold = spawnEntry(cliTurn, env, cwd);
+            spawning = false;
             return cold;
           };
           if (typeof take !== "string" && "hit" in take) {
@@ -921,6 +930,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               lease.release("smaller PC cold setup");
               borrowed = undefined;
             } else {
+              const racer = spawnCold();
               const candidate = entries.get(lease);
               const pending = candidate?.ready.then(() => {
                 const prepared = entries.get(lease);
@@ -929,7 +939,6 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 if (!canServeTurn(prepared.session, turn.resumeCursor)) throw new Error("warm session cursor changed");
                 return prepared;
               });
-              const racer = spawnCold();
               racer.setupStarted = true;
               racer.ready = setup(racer, cliTurn, paths, controller.signal, () => check(racer), false,
                 skipSubscriptionAuthForLocalInject(turn.model));
@@ -956,12 +965,15 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           borrowedHandshakes.delete(threadId);
           if (active.get(threadId)?.turnId === turnId) active.delete(threadId);
           if (!started) {
-            if ((error as Error).message.includes("already in use")) throw error;
+            if (error instanceof WarmChildBusy) throw error;
             emit({ ...base(threadId, turnId), type: "turn.started" });
           }
           turnTimer.finish();
-          if (!cancelled) throw error;
-          setupEnded();
+          if (!cancelled && spawning) {
+            emit({ ...base(threadId, turnId), type: "runtime.error", ...describeSpawnFailure(error instanceof Error ? error : new Error(String(error)), effectiveCli(), cwd) });
+            emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "spawn_error", cost: null });
+          } else if (!cancelled) throw error;
+          else setupEnded();
           return { turnId };
         }
         turnTimer.mark("spawnOrReuse");
@@ -1000,18 +1012,26 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           release(entry, "turn stopped");
         };
 
-        const steer = (text: string, approval?: "ask" | "auto"): Promise<SteerResult> => {
+        const steer = (text: string, approval?: "ask" | "auto", read?: () => void): Promise<SteerResult> => {
           if ((approval === "ask" && turn.approval === "auto") || !support.grokInterjections || !state.promptSent || state.settled || interruptTimer || asks.size || !sessionId) {
             return Promise.resolve({ taken: false });
           }
           return new Promise<SteerResult>((resolve) => {
             const reply = request("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
-            queuedSteers.set(reply, () => resolve({ taken: true, afterReply: true }));
+            const taken = () => {
+              resolve({ taken: true, afterReply: true });
+              // Tool output can flush the answer before the next promise callback.
+              read?.();
+            };
+            queuedSteers.set(reply, taken);
             reply.then(
               (result) => {
                 queuedSteers.delete(reply);
                 const promptId = result?._meta?.promptId;
-                if (result?.stopReason === "end_turn") return resolve(ownPrompt ? { taken: true, afterReply: true } : { taken: true });
+                if (result?.stopReason === "end_turn" || result?.stopReason === "refusal") {
+                  if (ownPrompt === taken) return taken();
+                  return resolve({ taken: true });
+                }
                 if (interjections.delete(promptId)) return resolve({ taken: true });
                 if (!promptId) return resolve({ taken: false });
                 // The result can beat its interjection notification.
@@ -1499,19 +1519,34 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 ...(typeof usage.cachedReadTokens === "number" ? { cachedInput: usage.cachedReadTokens } : {}),
               });
             }
-            for (let next = queuedSteers.entries().next().value; result?.stopReason === "end_turn" && next; next = queuedSteers.entries().next().value) {
+            let refused = false;
+            const showRefusal = () => {
+              if (refused || result?.stopReason !== "refusal" || DRIVER_KIND !== "grokAgent") return;
+              refused = true;
+              flushAssistantText();
+              emit({ ...base(threadId, turnId), type: "runtime.error", safetyRefusal: "Grok", message: "" });
+            };
+            for (let next = queuedSteers.entries().next().value; next; next = queuedSteers.entries().next().value) {
+              showRefusal();
+              if (!refused && result?.stopReason !== "end_turn") break;
               quietToolDone = false;
               quietToolIds.clear();
               flushAssistantText();
               ownPrompt = next[1];
               const own = await next[0];
               // a removed prompt was never run; the one before it decides the outcome
-              if (own?._meta?.completionKind !== "removedFromQueue") result = own;
+              if (own?._meta?.completionKind !== "removedFromQueue") {
+                result = own;
+                refused = false;
+              }
             }
             promptReport = support.promptReport?.(result, init?._meta?.modelState, selectedModel ?? cliTurn.model);
             const reason = result?.stopReason;
             if (reason === "end_turn") settle(true, null, true);
-            else if (reason === "cancelled" && (interruptTimer || canceledBeforePrompt || askCancelled)) settle(true, "cancelled", true);
+            else if (reason === "refusal" && DRIVER_KIND === "grokAgent") {
+              showRefusal();
+              settle(false, "refusal");
+            } else if (reason === "cancelled" && (interruptTimer || canceledBeforePrompt || askCancelled)) settle(true, "cancelled", true);
             else if (reason === "cancelled") {
               // Nobody pressed Stop: a quiet cancel would leave a Resume card and no reply.
               const { message, stopReason } = agentCancel(result?._meta, support.displayName);
@@ -1527,18 +1562,16 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               const detail = e instanceof Error && "data" in e ? JSON.stringify(e.data) ?? "" : "";
               const message = moved ? SIGN_IN_CHANGED : saysTooLong(detail) ? detail : e instanceof Error ? e.message : String(e);
               const code = support.classifyError?.(e);
-              // Authentication setup is a user action, not a retry. The
-              // classifier is preferred; loginNote remains a compatibility
-              // fallback for existing ACP supports.
-              const needsAuth = code === "invalid_credentials" || code === "inactive_subscription"
-                || message === support.loginNote;
+              const reason = !code && e instanceof Error && "rejection" in e
+                ? engineFailure(DRIVER_KIND === "grokAgent" ? "grok" : "muse", { source: "rpc", error: e.rejection }, cliVersion) : null;
+              const needsAuth = reason === "signed-out" || e instanceof SignInRequired || code === "invalid_credentials" || code === "inactive_subscription";
               const named = needsAuth || !(e instanceof Error)
                 ? null
-                : usageLimitFromError(e, billsSubscription);
+                : usageLimitFromError(e, billsSubscription, Date.now(), reason);
               // A rejection that names the limit but not its end still leaves
               // billing to ask, so the probe runs for that too — but not when
               // the provider already ruled a usage limit out.
-              const ruledOut = e instanceof Error && isConfirmedNonUsage(e);
+              const ruledOut = reason === "payment" || reason === "plan-model" || (e instanceof Error && isConfirmedNonUsage(e));
               const probed = needsAuth || ruledOut || named?.resetsAt != null ? null : await probeUsageLimit();
               // The probe awaited, and a child that closed meanwhile has
               // already settled this turn and reported its own failure.
@@ -1551,7 +1584,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 message,
                 ...(needsAuth ? { setup: true } : {}),
               };
-              if (usageLimit) failure.usageLimit = usageLimit;
+              if (reason === "payment" && billsSubscription) failure.paymentDue = true;
+              if (reason === "plan-model" && billsSubscription) failure.usageLimit = planModelLimit;
+              else if (usageLimit) failure.usageLimit = usageLimit;
               if (probed) failure.planSpent = true;
               emit(failure);
               settle(false, needsAuth ? "auth_required" : moved ? "sign_in_changed" : "rpc_error");
@@ -1568,7 +1603,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       const snapshot = async (opts?: { rescan?: boolean }): Promise<ProviderSnapshot> =>
         withWslProbeReason(opts?.rescan ? "rescan" : "passive", async () => {
           const env = childEnv();
-          const gated = usesWsl && !wslProbeAllowed();
+          const gated = usesWsl && !await wslProbeAllowed();
           const misses: { err: Error; cli: string }[] = [];
           const probed = await resolveCli(env, (err, cli) => misses.push({ err, cli }));
           if (!probed) {
@@ -1621,10 +1656,14 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           access: (turn) => support.grants?.(config, turn) ?? (config.fullAuto ? FREE_ACCESS : routedAccess(turn)),
           steer: support.grokInterjections
             ? async (threadId, text, consumed, opts) => {
-              const result: SteerResult = await (active.get(threadId)?.steer(text, opts?.approval) ?? { taken: false });
-              if (result.taken) {
-                consumed?.(true, result.afterReply === true, true);
-              }
+              let reported = false;
+              const report = (afterReply = true) => {
+                if (reported) return;
+                reported = true;
+                consumed?.(true, afterReply, true);
+              };
+              const result: SteerResult = await (active.get(threadId)?.steer(text, opts?.approval, report) ?? { taken: false });
+              if (result.taken) report(result.afterReply === true);
               return result.taken;
             }
             : undefined,

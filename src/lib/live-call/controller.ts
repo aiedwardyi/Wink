@@ -3,6 +3,7 @@ import { callStatus, clip, OPTION_CHARS } from "../../../shared/call-status";
 import { callPace, IN_FLIGHT_MS, isVoiceLine, LIVE_VAD, liveVoiceNames, ORDER_EXPIRY_MS, spokenText, type CallLine, type CallPrefs, type CallRoom, type LiveVoice, type VoiceRefusal } from "../../../shared/live-call";
 import { answerPrefix, isSentByPerson } from "../../../shared/open-question";
 import { isVisitor } from "../../../shared/visitors";
+import { ringAsk, type RingOpening } from "../../../shared/ring-ask";
 import { activeLocale } from "@/lib/i18n";
 import { openQuestion } from "@/lib/open-question";
 import type { Message } from "@/state/store-types";
@@ -97,6 +98,7 @@ type Deps = {
   now?: () => number;
   /** A call the bot rang for: the voice opens with this blocker, and a yes ends the call. */
   opener?: string;
+  ring?: RingOpening;
   /** The bot's call picks as the app shows them: its own save may still be in flight when the call starts. */
   prefs?: CallPrefs;
   /** The team room the call was placed from: its chat rides along as silent context. */
@@ -151,12 +153,12 @@ const WORDS_MS = 1_000;
 const GREETING = { en: "[Wink] The call just started. Say only \"Hey.\" or \"Hey, I'm here.\" in your calm, normal voice. Nothing else.", ko: "[Wink] The call just started. Say only \"응.\" or \"응, 나야.\" in your calm, normal voice. Nothing else." };
 const TONGUE = { en: "English", ko: "Korean" };
 // After the yes and the voice's reply, this much quiet ends a call the bot rang for.
-const CLOSE_MS = 2_000;
+export const CLOSE_MS = 2_000;
 // Long enough for a slow reply to start, or a stray sound to come back as words; silence after either still hangs up.
-const CLOSE_WAIT_MS = 10_000;
+export const CLOSE_WAIT_MS = 10_000;
 // The voice is the bot calling, so it asks for itself: "I need you to...", never its own name.
-const openerLine = (note: string, app: "en" | "ko") =>
-  `[Wink] You are the caller: you rang them because you are stuck until they act: "${note}". In ${TONGUE[app]}, in first person, say what you need them to do in one or two short, plain sentences, like "I need you to sign in on Home so tonight's run can go." Then wait for their answer. Nothing else.`;
+const openerLine = (line: string) =>
+  `[Wink] You are the caller. Say this one sentence in first person, exactly as written. "${line}" Then wait for their answer. Nothing else.`;
 const wrongTongue = (tongue: string) => `[Wink] Wrong language: speak only ${tongue}. In ${tongue}, ask them in a few words to say that again.`;
 const misheardMsg = (tongue: string) => `not sent: that line was in another language, so it is likely a mis-hear. In ${tongue}, ask them in one short line to say that again`;
 // What the bot wrote after these answers them, not the person.
@@ -536,6 +538,7 @@ export class LiveCall {
     this.tapAt = this.now();
     globalThis.addEventListener?.("pagehide", this.leave);
     this.app = activeLocale() === "ko" ? "ko" : "en";
+    for (const frame of this.deps.ring?.early ?? []) this.early?.add(frame, loud(frame));
     this.set({ status: "starting", error: undefined });
     const opened = await openCall(this, this.deps.entry, () => this.token(false), () => this.capture());
     if (!opened) return;
@@ -688,7 +691,13 @@ export class LiveCall {
     const asked = this.now();
     let posted: Posted;
     try {
-      posted = await tokenArrives(this.deps.post(`/api/bots/${encodeURIComponent(this.deps.botId)}/call/token`, { locale: activeLocale(), ...this.placed(), ...(this.callId ? { callId: this.callId, resume } : { call: this.prefs }) }));
+      const ring = this.deps.ring;
+      posted = await tokenArrives(this.deps.post(`/api/bots/${encodeURIComponent(this.deps.botId)}/call/token`, {
+        locale: activeLocale(), ...this.placed(),
+        ...(ring?.id && { ringId: ring.id }),
+        ...(ring?.spoken && { alreadyAsked: ring.line }),
+        ...(this.callId ? { callId: this.callId, resume } : { call: this.prefs }),
+      }));
     } catch (error) {
       this.fail(error instanceof Error ? error.message : String(error));
       return null;
@@ -772,7 +781,10 @@ export class LiveCall {
           this.hear(pcm, loud(pcm));
         }
         // Sound from the tap may be a quick call or a click: the greeting waits a beat for his words, and goes only if none came.
-        if (!resumed) this.held.unshift(this.deps.opener ? { text: openerLine(this.deps.opener, this.app) } : { text: GREETING[this.app], greet: true, valid: () => !this.greeted && !this.stats.userLines && !spokenText(this.heardBuf) });
+        if (!resumed && !(this.deps.opener && (this.greeted || this.deps.ring?.spoken))) {
+          const { ring, opener } = this.deps;
+          this.held.unshift(opener ? { text: openerLine(ring?.line ?? ringAsk(opener, this.app)) } : { text: GREETING[this.app], greet: true, valid: () => !this.greeted && !this.stats.userLines && !spokenText(this.heardBuf) });
+        }
         if (early?.talked) this.pause();
         this.release();
         this.restyle();
@@ -1500,7 +1512,7 @@ export class LiveCall {
     const left = this.unsaved;
     void this.deps.post(`/api/bots/${encodeURIComponent(this.deps.botId)}/call/lines`, { callId: this.callId, lines: left }).then((saved) => {
       if ([403, 404, 412].includes(saved.status)) this.revoke();
-      if (saved.status < 500) this.unsaved = this.unsaved.filter((line) => !left.includes(line));
+      if (saved.status < 400) this.unsaved = this.unsaved.filter((line) => !left.includes(line));
     }, () => {});
     return added.map(({ id }) => id);
   }

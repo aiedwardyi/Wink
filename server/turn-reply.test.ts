@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { RuntimeEvent } from "./contracts.ts";
 import { EventBus } from "./harness/bus.ts";
-import { ownTurnReply, turnSummaries } from "./turn-reply.ts";
+import { ownTurnReply, turnSummaries, unrestated } from "./turn-reply.ts";
 
 function rig(staleTurns: string[]) {
   const bus = new EventBus(() => {});
@@ -146,6 +146,99 @@ describe("turnSummaries", () => {
   it("hides a text the turn later restates", () => {
     expect(settled([answer, `Build passed on all three PCs, and the release notes are in the docs folder. ${"Your one question is in your box."}`])).toEqual(["r0"]);
     expect(settled([answer, answer, answer])).toEqual(["r0", "r1"]);
+  });
+
+  it.each([
+    ["Jo sent Li", "Li sent Jo"],
+    ["Sam sent Jo", "Sam sent Ty"],
+    ["I approved", "I did not approve"],
+    ["The client enabled", "The client disabled"],
+    ["Windows passed", "Linux passed"],
+    ["The team updated log.md", "The team updated log.mdx"],
+    ["민지 님이 승인했습니다", "민지 님이 승인하지 않았습니다"],
+  ])("keeps different results starting with %s and %s", (a, b) => {
+    const tail = " after checking the latest desktop release with the entire project team.";
+    expect(settled([a + tail, b + tail])).toEqual([]);
+  });
+
+  it.each([
+    ["Linux:\nPassed", "Linux:\nFailed.\nWindows:\nPassed"],
+    ["Mina:\nPassed", "Mina:\nFailed.\nAna:\nPassed"],
+    ["prod.json:\nPassed", "prod.json:\nFailed.\ndev.json:\nPassed"],
+    ["리눅스:\n통과했습니다", "리눅스:\n실패했습니다.\n윈도우:\n통과했습니다"],
+    ["The changes were\napproved", "The changes were\nnot\napproved"],
+    ["No errors were detected", "No, errors were detected"],
+    ["I emailed Jo, Bo and Li", "I emailed Jo Bo and Li"],
+    ["The disk is full", "The disk is complete"],
+    ["I updated Dockerfile", "I updated dockerfile"],
+    ["I saved full report.csv", "I saved complete report.csv"],
+    ["I renamed 'The release notes.pdf'", "I renamed 'release notes.pdf'"],
+    ["It took 12 MB", "It took 12 Mb"],
+  ])("keeps the meaning of the heading, case and punctuation in %s", (a, b) => {
+    const tail = " after checking the latest desktop release with the entire project team.";
+    const parts = [a + tail, b + tail];
+    expect(unrestated(parts)).toEqual(parts);
+    expect(settled(parts)).toEqual([]);
+  });
+
+  it.each([
+    ["Windows:\n\nPassed", "Windows:\n\nFailed.\n\nLinux:\n\nPassed"],
+    ["### Mina\n\nPassed", "### Mina\n\nFailed.\n\n### Jae\n\nPassed"],
+    ["For the Windows build. Passed", "For the Windows build. Failed. For the Linux build. Passed"],
+    ["## 리눅스\n\n통과", "## 리눅스\n\n실패.\n\n## 윈도우\n\n통과"],
+    ["I updated 'most recent report.csv'", "I updated 'latest report.csv'"],
+    ["I moved 'entire archive.zip'", "I moved 'whole archive.zip'"],
+    ["I removed **/draft.log", "I removed /draft.log"],
+    ["I matched **.json", "I matched .json"],
+    ["I used x**2 samples", "I used x2 samples"],
+  ])("keeps separate paragraphs and literal names in %s", (a, b) => {
+    const tail = " after checking the latest desktop release with the entire project team.";
+    expect(settled([a + tail, b + tail])).toEqual([]);
+  });
+
+  it.each([
+    ["It took 10 minutes.", "It took 20 minutes."],
+    ["See https://example.org/prod.", "See https://example.org/test."],
+  ])("keeps the first build's own detail when another repeats it (%s)", (detail, other) => {
+    const windows = "The Windows release passed every desktop validation check after the latest patch.";
+    const linux = windows.replace("Windows", "Linux");
+    expect(settled([`${windows} ${detail}`, `${windows} ${other} ${linux} ${detail}`])).toEqual([]);
+  });
+
+  it.each(["entire archive.zip", "「entire archive.zip」", "‘entire archive.zip’", "**entire archive.zip**"])("keeps the full filename %s", (name) => {
+    const first = `I copied ${name} to the shared folder after the desktop build passed.`;
+    expect(settled([first, first.replace("entire", "whole")])).toEqual([]);
+  });
+
+  it.each(["The following claim is not true. ", "False report:\n\n", "다음 내용은 사실이 아닙니다. ", "An example:\n```\n"])("keeps the answer quoted after %s", (intro) => {
+    expect(settled([answer, intro + answer])).toEqual([]);
+  });
+
+  it.each([
+    ["The release notes.pdf", "Release notes.pdf"],
+    ["weekly  report.csv", "weekly report.csv"],
+    ["Project 2025's Budget.csv", "Project 2025 Budget.csv"],
+    ["Project 2025’s Budget.csv", "Project 2025 Budget.csv"],
+  ])("keeps literal spaces and articles in %s", (a, b) => {
+    const tail = " was copied into the latest desktop validation folder after the build.";
+    expect(settled([a + tail, b + tail])).toEqual([]);
+  });
+
+  it("keeps punctuation given as a result", () => {
+    const text = "I marked every build as incomplete after the latest release. The final symbol is ";
+    expect(settled([text + "!", text + "."])).toEqual([]);
+  });
+
+  it.each(["**Done.** ", "**Results**\n"])("folds a repeated result with the neutral label %s", (label) => {
+    expect(settled([answer, label + answer])).toEqual(["r0"]);
+  });
+
+  it.each([
+    ["It took 10 minutes.", "Linux only:"],
+    ["See https://example.org/prod.", "This link is NOT the report for Windows."],
+  ])("keeps %s under the right result", (detail, heading) => {
+    const windows = "The Windows release passed every desktop validation check after the latest patch.";
+    expect(settled([`${windows} ${detail}`, `${windows}\n${heading}\n${detail}`])).toEqual([]);
   });
 
   it("keeps an answer followed by a short or different line", () => {

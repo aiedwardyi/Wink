@@ -3,6 +3,7 @@ import { createServer, type Server } from "node:http";
 import { createGzip, gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 
+import { WEB_READ_OWN_TOOL, WEB_READ_PAGE_MARK } from "../shared/web-read.ts";
 import { createWebReader } from "./web-read.ts";
 import { guardedLookup, nodeTransport, POST_URLS, privateAddress, refusedTarget, type Hop, type Transport } from "./web-read-net.ts";
 import { bodyText, htmlToText, pdfToText, TEXT_CAP } from "./web-read-text.ts";
@@ -24,6 +25,7 @@ const cpuAfter = async (ms: number) => {
 let site: Server;
 let base = "";
 const methods: string[] = [];
+const half = `<!doctype html><html><head><title>Council votes</title></head><body><article>${"<p>The council voted on the new bridge after a long debate.</p>".repeat(8)}`;
 // Resolves when the server sees the client close that path's connection.
 const closed = new Map<string, () => void>();
 const whenClosed = (path: string) => new Promise<void>((resolve) => closed.set(path, resolve));
@@ -65,6 +67,13 @@ beforeAll(async () => {
       res.writeHead(200, { "content-type": "text/plain", "content-encoding": "gzip" });
       return res.write(zipped.subarray(0, zipped.length >> 1), () => res.destroy());
     }
+    if (req.url === "/half-story" || (req.url === "/flaky-story" && methods.filter((line) => line === "GET /flaky-story").length === 1)) {
+      res.writeHead(200, { "content-type": "text/html" });
+      return res.write(half, () => res.destroy());
+    }
+    if (req.url === "/stalled-story") return res.writeHead(200, { "content-type": "text/html" }).write(half);
+    if (req.url === "/open-story") return res.writeHead(200, { "content-type": "text/html" }).write(`${half}</article></body></html>\n<!-- Cached at 12:01 -->\n`);
+    if (req.url === "/flaky-story") return res.writeHead(200, { "content-type": "text/html" }).end(`${half}<p>It passed.</p></article></body></html>`);
     if (req.url === "/latin") return res.writeHead(200, { "content-type": "text/plain; charset=iso-8859-1" }).end(Buffer.from("Fran\u00e7ais caf\u00e9", "latin1"));
     if (req.url === "/cookie") return res.writeHead(200, { "content-type": "text/plain", "set-cookie": "sid=1" }).end("hi");
     if (req.url === "/hop") return res.writeHead(302, { location: "/latin" }).end("ignored");
@@ -81,14 +90,14 @@ describe("web_read transport against hostile servers", () => {
   it("stops decoding at the cap instead of inflating a compressed bomb", async () => {
     const before = process.memoryUsage().rss;
     const hop = await get("/bomb");
-    expect(hop.truncated).toBe(true);
+    expect(hop.truncated).toBe("over");
     expect(hop.body.length).toBeLessThanOrEqual(2_000_000);
     expect(process.memoryUsage().rss - before).toBeLessThan(100_000_000);
   }, 30_000);
 
   it.each(["/bomb", "/gzbomb"])("stops decompressing %s the moment it answers (no CPU spent after)", async (path) => {
     const hop = await get(path);
-    expect(hop.truncated).toBe(true);
+    expect(hop.truncated).toBe("over");
     // Before the fix the decoder kept inflating for about 1.4 s of CPU after this point.
     expect(await cpuAfter(1000)).toBeLessThan(250);
   }, 30_000);
@@ -96,7 +105,7 @@ describe("web_read transport against hostile servers", () => {
   it("tears the decoder down when the read times out mid-body, keeping what arrived", async () => {
     const closing = whenClosed("/stall-gz");
     const hop = await get("/stall-gz", 300);
-    expect(hop.truncated).toBe(true);
+    expect(hop.truncated).toBe("stalled");
     // 6,000 decoded bytes, far under the cap: the deadline ended this read.
     expect(hop.body.toString()).toBe("hello ".repeat(1000));
     await closing;
@@ -109,7 +118,7 @@ describe("web_read transport against hostile servers", () => {
 
   it("gives up on a server that drips bytes past the deadline", async () => {
     const started = Date.now();
-    await get("/drip", 600).then((hop) => expect(hop.truncated).toBe(true), (error) => expect(String(error)).toMatch(/abort|timeout/i));
+    await get("/drip", 600).then((hop) => expect(hop.truncated).toBe("stalled"), (error) => expect(String(error)).toMatch(/abort|timeout/i));
     expect(Date.now() - started).toBeLessThan(3000);
   });
 
@@ -143,6 +152,38 @@ describe("web_read transport against hostile servers", () => {
     expect(bodyText(hop.body, hop.headers["content-type"])).toBe("Fran\u00e7ais caf\u00e9");
     expect(bodyText(Buffer.from('<meta charset="windows-1252"><p>caf\u00e9</p>', "latin1"))).toContain("caf\u00e9");
     expect(bodyText(Buffer.from("caf\u00e9"), "text/html; charset=nonsense")).toBe("caf\u00e9");
+  });
+});
+
+describe("web_read on a page that breaks off", () => {
+  // The reader's own requests, answered by the server above.
+  const transport: Transport = async (url, headers, signal, body) =>
+    url.pathname === "/robots.txt" ? { status: 404, headers: {}, body: Buffer.alloc(0), truncated: false } : nodeTransport(new URL(base + url.pathname), headers, signal, body);
+  const reader = () => createWebReader({ transport, deadlineMs: 1000 });
+  const paragraphs = Array(8).fill("The council voted on the new bridge after a long debate.").join("\n\n");
+
+  it.each([
+    ["/half-story", "the connection broke off"],
+    ["/stalled-story", "the page stopped sending or was too slow"],
+  ])("gives %s as a half page with the true reason, and the ladder goes on", async (path, why) => {
+    const out = await reader().read(`https://news.example${path}`);
+    expect(out.text).toBe(`[Partial: only the start of the page was readable.]\n\n${WEB_READ_PAGE_MARK}\n# Council votes\n\n${paragraphs}`);
+    expect(out).toMatchObject({ status: "blocked", next: WEB_READ_OWN_TOOL });
+    expect(out.tried[0]).toMatch(new RegExp(`^step 2 fetch: only [\\d,]+ chars \\(${why}\\)$`));
+  });
+
+  it("reads a page that broke off anew when it is asked for again", async () => {
+    const site = reader();
+    expect((await site.read("https://news.example/flaky-story")).status).toBe("blocked");
+    const again = await site.read("https://news.example/flaky-story");
+    expect(again.status).toBe("ok");
+    expect(again.text).toContain("It passed.");
+  });
+
+  it("takes a page that came up to its </html> as whole, though its connection never closed", async () => {
+    const out = await reader().read("https://news.example/open-story");
+    expect(out.status).toBe("ok");
+    expect(out.tried[0]).toMatch(/^step 2 fetch: ok, [\d,]+ chars$/);
   });
 });
 

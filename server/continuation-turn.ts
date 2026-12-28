@@ -43,11 +43,23 @@ export function routeContinuations(source: EventSource, deps: {
   // Each adapter can own one turn per thread. None of these owns the
   // foreground provider slot, even when it is the only adapter running.
   const turns = new Map<string, Map<string, DivertedTurn>>();
+  // An exit can beat the final turn event. Keep that event out of the foreground too.
+  const exited = new Map<string, string>();
   source.subscribe((event) => {
-    const { threadId, providerInstanceId, turnId } = event;
-    if (!turnId || !providerInstanceId) return;
+    const { threadId, providerInstanceId } = event;
+    if (!providerInstanceId) return;
     let owners = turns.get(threadId);
     let turn = owners?.get(providerInstanceId);
+    const turnId = event.turnId ?? (event.type === "session.exited" ? turn?.turnId : undefined);
+    if (!turnId) return;
+    if (event.type === "turn.completed" && turn?.turnId !== turnId) {
+      const key = `${threadId}\0${providerInstanceId}`;
+      if (exited.get(key) === turnId) {
+        diverted.add(event);
+        exited.delete(key);
+      }
+      return;
+    }
     let first = false;
     if (event.type === "turn.started" && turn?.turnId !== turnId && deps.previousEngine(threadId, providerInstanceId)) {
       if (!owners) {
@@ -77,10 +89,15 @@ export function routeContinuations(source: EventSource, deps: {
       turn.delta = "";
     } else if (event.type === "request.opened" && event.requestId) {
       deps.deny(threadId, providerInstanceId, event.requestId);
-    } else if (event.type === "turn.completed") {
+    } else if (event.type === "turn.completed" || event.type === "session.exited") {
       turn.watch?.settle();
       owners.delete(providerInstanceId);
       if (!owners.size) turns.delete(threadId);
+      if (event.type === "session.exited") {
+        exited.set(`${threadId}\0${providerInstanceId}`, turnId);
+        deps.settled(threadId, { ...turn.usage, costUsd: null });
+        return;
+      }
       try {
         const text = [...turn.text, turn.delta].join("\n\n").trim();
         if (!turn.stopped && event.ok && text) deps.note(threadId, text);
@@ -148,6 +165,7 @@ export async function joinRunningTurn(
   /** The engine dropped a joined line that its model never read. */
   unread?: () => void,
   order = "",
+  userDriver?: string,
 ): Promise<TurnStartResult | null> {
   if (!runningTurnId || adapter.capabilities.queueing !== true || !adapter.steer || !adapter.hasSession(turn.threadId)) return null;
   // a fresh session's text replays the thread, and a steer carries no systemUpdate
@@ -158,6 +176,6 @@ export async function joinRunningTurn(
   joined = await adapter.steer(turn.threadId, text, (taken) => {
     dropped = !taken;
     if (dropped && joined) unread?.();
-  }).catch(() => false) && !dropped;
+  }, userDriver === "codex" ? { fromUser: true } : userDriver === "claudeAgent" ? { typed: true } : undefined).catch(() => false) && !dropped;
   return joined ? { turnId: runningTurnId } : null;
 }

@@ -6,10 +6,9 @@ import { createInterface } from "node:readline";
 
 import { resolveCliSpawn } from "../env-path.ts";
 import { killCliTree } from "../kill-cli-tree.ts";
+import { agyMissingAcp } from "./engine-errors.ts";
 
 const AUTH_URL = /https:\/\/accounts\.google\.com\/[^\s"'\\]+/;
-// What agy 1.3 prints for `agy acp` before exiting with code 2.
-const NO_ACP = /unexpected argument "acp"/;
 // What agy 1.3's `agy update` prints when it can't reach the update server.
 const OFFLINE = /failed to (?:check for updates|download)/i;
 const OLD = "old";
@@ -61,7 +60,7 @@ async function acp(mode: string): Promise<number | typeof OLD> {
     else await call("logout", {});
     return 0;
   } catch (error) {
-    if (NO_ACP.test(stderr())) return OLD;
+    if (agyMissingAcp(child.exitCode, stderr())) return OLD;
     console.error([error instanceof Error ? error.message : "failed", lines(stderr())[0]].filter(Boolean).join(": "));
     return 1;
   } finally {
@@ -74,7 +73,7 @@ function pasteLogin(): Promise<number | typeof OLD> {
   const { child, stderr } = agy(["acp", "--login"], "inherit");
   return new Promise((resolve) => {
     child.once("error", () => resolve(1));
-    child.once("close", (code) => resolve(code !== 0 && NO_ACP.test(stderr()) ? OLD : code ?? 1));
+    child.once("close", (code) => resolve(agyMissingAcp(code, stderr()) ? OLD : code ?? 1));
   });
 }
 

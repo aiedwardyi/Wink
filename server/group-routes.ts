@@ -1,25 +1,33 @@
+import { randomUUID } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { z } from "zod";
 
+import { duoLine } from "../shared/start-cards.ts";
 import { askUserCardPatchSchema, choiceLabel, settledAsk } from "./ask-user.ts";
 import { validateBotCwd } from "./bot-cwd.ts";
 import { EVENTS_DIR, NATIVE_DIR } from "./config.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
 import type { ProviderInstance } from "./contracts.ts";
 import { json, readBody } from "./http-helpers.ts";
+import { ensureWorkspace, workspaceDir } from "./workspace.ts";
 import { repinRoomCwd } from "./room-cwd.ts";
 import { withoutTaker } from "./line-taker.ts";
 import { laneKey } from "./room-lane.ts";
+import { cancelPeerUserReplies } from "./peer-user-reply.ts";
 import { steerRoomSend } from "./room-steer.ts";
 import { removeRotatingLog } from "./rotating-log.ts";
 import { askById, askedBy, finishEnd, roomAsks, stopRoomAsks, type HostedGroup } from "./rooms/asks.ts";
 import { unshareLeft } from "./rooms/bot-sharing.ts";
-import { createRoom, pinnedText, roomEntry, roomPeople } from "./rooms/db.ts";
+import { createRoom, pinnedText, roomEntry, roomPeople, setPersonGuestLinks } from "./rooms/db.ts";
 import { roomBotsRefusal } from "./rooms/guards.ts";
 import { groupPictureRoom } from "../shared/group-picture.ts";
 import type { QuestionReply } from "./rooms/door.ts";
-import { roomFile } from "./rooms/files.ts";
+import { listRoomFiles, roomFile } from "./rooms/files.ts";
+import { removeSharedFile } from "./rooms/file-routes.ts";
+import { unbarRoomPerson } from "./rooms/invites.ts";
+import type { OwnerAction } from "../shared/room-owner.ts";
 import { createPeopleOnlyRoom, peopleOnlyRoster, setPeopleOnly } from "./rooms/people-only.ts";
 import { groupOthers } from "./group-responders.ts";
 import { hostRoomFiles, stopBotChain, type HostFiles } from "./rooms/send.ts";
@@ -28,6 +36,7 @@ import { createCardAnswers, type CardClaims } from "./live-sync/card-claims.ts";
 import { cancelQueuedRoomParticipations } from "./steer-queue.ts";
 import { ANSWERED_IN_CHAT, answerPrefix, answerText, isAskUserCard, questionAnsweredBy, scanQuestion, shownAnswer } from "../shared/open-question.ts";
 import { offersChoice, pickedList } from "../shared/chat-options.ts";
+import { mentionPlaces } from "../shared/mention-picks.ts";
 import { EVERYONE_MENTION, type BoxFile } from "../shared/room-routing.ts";
 import { serverClockCap, serverSendClock } from "./send-clock.ts";
 import { coldLoad } from "./cold-thread.ts";
@@ -52,13 +61,15 @@ type GroupRouteDeps = {
   groupDispatchKey?: (group: GroupRecord) => string | null;
   publicGroupState: (group: GroupRecord) => Record<string, unknown>;
   groupIsWorking: (group: GroupRecord) => boolean;
-  groupWithThread: (group: GroupRecord) => Record<string, unknown>;
+  groupWithThread: (group: GroupRecord) => Promise<Record<string, unknown>>;
   broadcast: (payload: Record<string, unknown>) => void;
   lastReply: Map<string, { text: string; messageId: string }>;
   sendSequencer: SendSequencer;
   resolveReplyTarget: (threadId: string, value: unknown) => Message | undefined;
-  startGroupTurn: (groupId: string, text: string, replyTo?: Message, sendId?: string, askerId?: string, answersCard?: string, roomFiles?: HostFiles, actedAt?: number, waited?: boolean, sendSeq?: number, sentAfterId?: string | null, mentionIds?: string[], human?: boolean, pasted?: Message["pasted"]) => Message;
+  roomBoxReady?(group: HostedGroup): boolean | Promise<boolean>;
+  startGroupTurn: (groupId: string, text: string, replyTo?: Message, sendId?: string, askerId?: string, answersCard?: string, roomFiles?: HostFiles, actedAt?: number, waited?: boolean, sendSeq?: number, sentAfterId?: string | null, mentionIds?: string[], human?: boolean, pasted?: Message["pasted"], responder?: GroupDefaultResponder, mentionAt?: number[], retry?: string[]) => Message;
   /** A line this bot's running turn took and never read gets a turn of its own. */
+  drainQueuedSends?: () => void;
   startUnreadLine?: (groupId: string, threadId: string, botId: string, line: Message) => void;
   replies?: import("./rooms/question-replies.ts").RoomReplies;
   /** A bot's own call: its line keeps file names, never the host's files, as on the host's room file routes. */
@@ -81,7 +92,7 @@ type GroupRouteDeps = {
   syncSettled?: (threadId: string) => Promise<void>;
   nextOwnerOrder?: () => number;
   onOwnerSteer?: (botId: string, group: GroupRecord, threadId: string, text: string, order: number, messageId: string, slot: string) => void;
-  onOwnerGroupSend?: (group: GroupRecord, threadId: string, text: string, order: number, messageId: string, replyTo?: Message, askerId?: string, answersCard?: string, mentionIds?: string[]) => void;
+  onOwnerGroupSend?: (group: GroupRecord, threadId: string, text: string, order: number, message: Message) => void;
 };
 
 /** Rooms from before setup existed carry neither stamp and stay usable. */
@@ -134,6 +145,19 @@ export function groupEdits(
   return { roster, save, removeMember };
 }
 
+export function duoNote(group: GroupRecord, threadId: string, text: string | undefined, store: Store) {
+  if (!text || group.hosted || group.duo?.threadId !== threadId) return;
+  const lead = store.bot(group.duo.lead)?.name;
+  const scout = store.bot(group.memberIds[1])?.name;
+  if (!lead || !scout || (text !== duoLine("en", lead, scout) && text !== duoLine("ko", lead, scout))) return;
+  return "The original game is open. Keep that run alive. Work on a group copy named star-hop-next.html. Another game is optional. Start now and never wait for it. Scout goes first. Play the actual game. Try real jumps. State one thing you saw and tag the builder. The builder changes only that in the copy, checks the same jumps, and tags Scout. Scout tries the changed game, reports one more thing and tags the builder. The builder changes and checks it, then ends with one plain sentence naming both changes and one link to the new copy. Never reopen the running game. No intermediate links. Use only short everyday words, one thought per line, no introductions. Keep the artwork, labels, languages and controls. Adjust existing roofs or stars. Keep their shapes separate. No invented play or fixes.";
+}
+
+export function duoGame(group: GroupRecord, threadId: string) {
+  if (group.hosted || group.duo?.threadId !== threadId || group.cwd !== workspaceDir(group.id)) return;
+  return join(group.cwd, "star-hop.html");
+}
+
 export function createGroupRoutes(deps: GroupRouteDeps) {
   const {
     store,
@@ -180,6 +204,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
   const roomBots = (memberIds: string[], people: readonly string[] = []) => roomBotsRefusal(memberIds.map((id) => store.bot(id)!), people);
   /** Stop one member's turn and leave the rest of the room's queue alone; `ended` runs before the bot is free. */
   const stopMember = async (threadId: string, botId: string, ended?: () => Promise<unknown>) => {
+    cancelPeerUserReplies(botId, threadId);
     memberStops.set(`${threadId}:${botId}`, (memberStops.get(`${threadId}:${botId}`) ?? 0) + 1);
     // one still preparing has its slot already, and must not be taken for the main chat's bot
     const answering = deps.replies?.in(threadId) ?? [];
@@ -200,19 +225,29 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
     const instance = busy ? (deps.instanceForBot ? deps.instanceForBot(busy, slot) : registry.get(busy.modelSelection.instanceId)) : undefined;
     // read before the interrupt: the lane lets go of the thread when the turn ends
     const lane = deps.onRoomLane?.(botId, slot) === true;
+    let failure: unknown;
     if (busy) {
       const key = lane ? laneKey(busy.id) : busy.id;
       const epoch = bumpTurnEpoch(key) - 1;
       markThreadInterrupted(slot, key, epoch);
-      if (!member || store.groupByThread(threadId)?.busyBotId === botId) flushInterruptedTask(threadId, busy.id, "stop");
+      if (!member || store.groupByThread(threadId)?.busyBotId === botId) {
+        try { flushInterruptedTask(threadId, busy.id, "stop"); } catch (error) { failure = error; }
+      }
     }
     if (member) closeOpenApprovals(threadId, undefined, botId);
     await instance?.adapter.interruptTurn(slot).catch(() => {});
     if (!member) closeOpenApprovals(threadId, undefined, botId);
     if (ended) await ended().catch(() => {});
     if (busy && !member) releaseInterruptedBot(busy.id, threadId, lane);
+    if (failure) throw failure;
   };
   const edits = groupEdits(deps, stopMember);
+  const taskFrame = async (group: GroupRecord) => {
+    const { id, threadId } = group;
+    const frame = await groupWithThread({ ...group });
+    if (store.group(id)?.threadId === threadId) broadcast({ kind: "group", group: frame });
+    return frame;
+  };
   const channelTaskBlocked = (group: GroupRecord) =>
     groupIsWorking(group) ||
     store.groupTasks(group.id).some((task) =>
@@ -275,6 +310,35 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
         setup = { bulletin: requested.bulletin, defaultResponder: responder, completed: true };
       }
       if (body.hosted !== undefined && body.hosted !== true) return json(res, 400, { error: "hosted must be true" });
+      if (body.duo === true) {
+        const bot = memberIds.length === 1 && store.bot(memberIds[0]);
+        if (!bot || bot.hidden || body.hosted || !setup) return json(res, 400, { error: "invalid duo" });
+        const existing = store.groups.find((group) => group.duo?.lead === bot.id);
+        if (existing) {
+          const group = await groupWithThread(existing);
+          const game = duoGame(existing, existing.threadId);
+          const scout = store.bot(existing.memberIds[1]);
+          // A lost creation reply can leave the pair waiting for its first line in two windows.
+          if (game && existing.memberIds.length === 2 && existing.memberIds[0] === bot.id && scout && !scout.hidden && !store.messagesFor(existing.threadId).length) {
+            return json(res, 200, { group, scout: scout.name, lead: bot.name, game, sendId: existing.id });
+          }
+          return json(res, 200, { group });
+        }
+        if (store.groupsFile === "unreadable" || store.botsFile === "unreadable") return json(res, 409, { error: "chat list unavailable" });
+        // No await between checking the pair and saving it, including when two windows click together.
+        const names = new Set(store.bots.map((member) => member.name.trim().toLowerCase()));
+        let free = "Scout";
+        for (let n = 2; names.has(free.toLowerCase()); n++) free = `Scout ${n}`;
+        const id = randomUUID();
+        const cwd = ensureWorkspace(id);
+        const game = join(cwd, "star-hop.html");
+        const html = readFileSync(new URL("./star-hop.html", import.meta.url), "utf8");
+        writeFileSync(game, html.replace("navigator.language", JSON.stringify(body.locale === "ko" ? "ko" : "en")));
+        const scout = store.createBot({ name: free, modelSelection: { ...bot.modelSelection }, section: bot.section, autoApprove: bot.autoApprove });
+        const group = store.createGroup(name, [bot.id, scout.id], false, bot.section, { ...setup, duo: { lead: bot.id, id, cwd } });
+        rooms?.created();
+        return json(res, 201, { group: { ...publicGroupState(group), messages: [] }, scout: scout.name, lead: bot.name, game, sendId: id });
+      }
       const refusal = body.hosted ? roomBots(memberIds) : null;
       if (refusal) return json(res, 400, { error: refusal });
       const group = store.createGroup(name, memberIds, false, section, setup, body.hosted ? { roomId: (body.peopleOnly ? createPeopleOnlyRoom : createRoom)(name).id } : undefined);
@@ -338,8 +402,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       if (!request.success) return json(res, 400, { error: "title must be text" });
       const task = store.createGroupTask(group.id, request.data.title);
       if (!task) return json(res, 500, { error: "couldn't create that task" });
-      const fresh = groupWithThread(store.group(group.id)!);
-      broadcast({ kind: "group", group: fresh });
+      const fresh = await taskFrame(store.group(group.id)!);
       return json(res, 201, { group: fresh, task });
     },
     switchTask: async (res: ServerResponse, m: RegExpMatchArray, url: URL) => {
@@ -350,19 +413,16 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
         // The shared thread stays active; an older task opens to read only.
         if (!store.groupTaskByThread(group.id, m[2])) return json(res, 404, { error: "no such channel task" });
         const view = { ...group, threadId: m[2] };
-        return json(res, 200, { group: url.searchParams.get("messages") === "0" ? publicGroupState(view) : groupWithThread(view) });
+        return json(res, 200, { group: url.searchParams.get("messages") === "0" ? publicGroupState(view) : await groupWithThread(view) });
       }
       if (channelTaskBlocked(group)) {
         return json(res, 409, { error: GROUP_BUSY });
       }
       const switched = store.switchGroupTask(group.id, m[2]);
       if (!switched) return json(res, 404, { error: "no such channel task" });
-      const fresh = groupWithThread(switched);
-      broadcast({ kind: "group", group: fresh });
-      const responseGroup = url.searchParams.get("messages") === "0"
-        ? publicGroupState(switched)
-        : fresh;
-      return json(res, 200, { group: responseGroup });
+      const slim = url.searchParams.get("messages") === "0" ? publicGroupState(switched) : undefined;
+      const fresh = await taskFrame(switched);
+      return json(res, 200, { group: slim ?? fresh });
     },
     patchTask: async (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray) => {
       const group = store.group(m[1]);
@@ -392,42 +452,45 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       lastReply.delete(m[2]);
       const updated = store.deleteGroupTask(group.id, m[2]);
       if (!updated) return json(res, 400, { error: "a channel keeps at least one task" });
-      const fresh = groupWithThread(updated);
-      broadcast({ kind: "group", group: fresh });
+      const fresh = await taskFrame(updated);
       return json(res, 200, { group: fresh });
     },
     patch: async (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray) => {
-      const body = await readBody(req);
+      const reply = await routes.update(m[1], await readBody(req));
+      if ("group" in reply) return json(res, 200, { group: publicGroupState(reply.group) });
+      return json(res, reply.status, reply.body);
+    },
+    update: async (id: string, body: any): Promise<Settled | { group: GroupRecord }> => {
       if (!body || typeof body !== "object" || Array.isArray(body)) {
-        return json(res, 400, { error: "body must be a JSON object" });
+        return { status: 400, body: { error: "body must be a JSON object" } };
       }
-      const existing = store.group(m[1]);
-      if (!existing) return json(res, 404, { error: "no such room" });
+      const existing = store.group(id);
+      if (!existing) return { status: 404, body: { error: "no such room" } };
       // who answers and who is in are read when a message starts, so they may change mid-turn
       if (body.bulletin !== undefined && channelTaskBlocked(existing)) {
-        return json(res, 409, { error: GROUP_BUSY });
+        return { status: 409, body: { error: GROUP_BUSY } };
       }
       const patch: Record<string, unknown> = {};
       if (body.name !== undefined) {
-        if (typeof body.name !== "string") return json(res, 400, { error: "room name must be a string" });
+        if (typeof body.name !== "string") return { status: 400, body: { error: "room name must be a string" } };
         const name = body.name.trim();
-        if (!name) return json(res, 400, { error: "room name must not be empty" });
-        if (name.length > 100) return json(res, 400, { error: "room name must be at most 100 characters" });
+        if (!name) return { status: 400, body: { error: "room name must not be empty" } };
+        if (name.length > 100) return { status: 400, body: { error: "room name must be at most 100 characters" } };
         patch.name = name;
       }
       if (body.bulletin !== undefined) {
-        if (typeof body.bulletin !== "string") return json(res, 400, { error: "bulletin must be a string" });
+        if (typeof body.bulletin !== "string") return { status: 400, body: { error: "bulletin must be a string" } };
         if (body.bulletin.length > 12_000) {
-          return json(res, 400, { error: "bulletin must be at most 12000 characters" });
+          return { status: 400, body: { error: "bulletin must be at most 12000 characters" } };
         }
         patch.bulletin = body.bulletin;
       }
       if (body.unread !== undefined) {
-        if (typeof body.unread !== "boolean") return json(res, 400, { error: "unread must be true or false" });
+        if (typeof body.unread !== "boolean") return { status: 400, body: { error: "unread must be true or false" } };
         patch.unread = body.unread;
       }
       if (body.readAt !== undefined) {
-        if (!Number.isFinite(body.readAt)) return json(res, 400, { error: "readAt must be a time in ms" });
+        if (!Number.isFinite(body.readAt)) return { status: 400, body: { error: "readAt must be a time in ms" } };
         patch.readAt = body.readAt;
       }
       const removal = z.object({ removeMemberId: z.string() }).safeParse(body);
@@ -435,33 +498,33 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       const memberIds = removeId === undefined ? body.memberIds : existing.memberIds.filter(id => id !== removeId);
       if (memberIds !== undefined) {
         // A DM is the pair it was opened for; only real rooms have a roster.
-        if (existing.dm) return json(res, 400, { error: "direct-message channels cannot change members" });
+        if (existing.dm) return { status: 400, body: { error: "direct-message channels cannot change members" } };
         const roster = edits.roster(existing, memberIds);
-        if ("error" in roster) return json(res, 400, { error: roster.error });
+        if ("error" in roster) return { status: 400, body: { error: roster.error } };
         patch.memberIds = roster.memberIds;
       }
       if (body.defaultResponder !== undefined) {
         const memberIds = (patch.memberIds as string[] | undefined) ?? existing.memberIds;
         const responder = checkedGroupResponder(body.defaultResponder, memberIds);
-        if (!responder) return json(res, 400, { error: "invalid default responder" });
+        if (!responder) return { status: 400, body: { error: "invalid default responder" } };
         patch.defaultResponder = responder;
       }
       if (body.cwd !== undefined) {
-        if (existing.dm) return json(res, 400, { error: "direct-message channels cannot have a working folder" });
+        if (existing.dm) return { status: 400, body: { error: "direct-message channels cannot have a working folder" } };
         const checked = validateBotCwd(body.cwd);
-        if (!checked.ok) return json(res, 400, { error: checked.error, code: checked.code });
+        if (!checked.ok) return { status: 400, body: { error: checked.error, code: checked.code } };
         patch.cwd = checked.cwd ?? undefined;
       }
       if (body.picture !== undefined) {
-        if (existing.dm) return json(res, 400, { error: "not a group" });
+        if (existing.dm) return { status: 400, body: { error: "not a group" } };
         const file = typeof body.picture === "string" ? roomFile(groupPictureRoom(existing), body.picture) : null;
-        if (body.picture !== null && !file?.type.startsWith("image/")) return json(res, 400, { error: "picture must be a room image id" });
+        if (body.picture !== null && !file?.type.startsWith("image/")) return { status: 400, body: { error: "picture must be a room image id" } };
         patch.picture = file?.id;
       }
       if (body.notice !== undefined) {
-        if (!existing.hosted) return json(res, 400, { error: "not a team room" });
+        if (!existing.hosted) return { status: 400, body: { error: "not a team room" } };
         const entry = typeof body.notice === "string" && /^[\w-]{1,64}$/.test(body.notice) ? roomEntry(existing.hosted.roomId, body.notice) : null;
-        if (body.notice !== null && !entry) return json(res, 400, { error: "notice must be a room line id" });
+        if (body.notice !== null && !entry) return { status: 400, body: { error: "notice must be a room line id" } };
         patch.notice = entry ? { entryId: entry.id, by: "host", at: Date.now(), text: pinnedText(entry) } : undefined;
       }
       // one pinned message per room; null/"" clears. The id is not
@@ -471,26 +534,26 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
         if (body.pinnedMessageId === null || body.pinnedMessageId === "") patch.pinnedMessageId = undefined;
         else if (typeof body.pinnedMessageId === "string" && /^[\w-]+$/.test(body.pinnedMessageId)) {
           patch.pinnedMessageId = body.pinnedMessageId;
-        } else return json(res, 400, { error: "pinnedMessageId must be a message id" });
+        } else return { status: 400, body: { error: "pinnedMessageId must be a message id" } };
       }
       // same contract as a bot's sidebar section: null/"" clears, 60 chars max
       if (body.section !== undefined) {
         if (body.section === null) patch.section = undefined;
-        else if (typeof body.section !== "string") return json(res, 400, { error: "section must be a string" });
+        else if (typeof body.section !== "string") return { status: 400, body: { error: "section must be a string" } };
         else {
           const trimmed = body.section.trim();
           if (!trimmed) patch.section = undefined;
-          else if (trimmed.length > 60) return json(res, 400, { error: "section must be at most 60 characters" });
+          else if (trimmed.length > 60) return { status: 400, body: { error: "section must be at most 60 characters" } };
           else patch.section = trimmed;
         }
       }
       if (body.pinned !== undefined) {
-        if (typeof body.pinned !== "boolean") return json(res, 400, { error: "pinned must be a boolean" });
+        if (typeof body.pinned !== "boolean") return { status: 400, body: { error: "pinned must be a boolean" } };
         patch.pinned = body.pinned;
       }
       const group = await edits.save(existing, patch, removeId);
-      if (!group) return json(res, 404, { error: "no such room" });
-      return json(res, 200, { group: publicGroupState(group) });
+      if (!group) return { status: 404, body: { error: "no such room" } };
+      return { group };
     },
     read: async (res: ServerResponse, m: RegExpMatchArray) => {
       const group = store.patchGroup(m[1], { unread: false });
@@ -499,10 +562,14 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       return json(res, 200, { group: publicGroupState(group) });
     },
     remove: async (res: ServerResponse, m: RegExpMatchArray) => {
-      const group = store.group(m[1]);
-      if (!group) return json(res, 404, { error: "no such room" });
+      const reply = routes.removeGroup(m[1]);
+      return json(res, reply.status, reply.body);
+    },
+    removeGroup: (id: string): Settled => {
+      const group = store.group(id);
+      if (!group) return { status: 404, body: { error: "no such room" } };
       if (groupIsWorking(group)) {
-        return json(res, 409, { error: GROUP_WORKING });
+        return { status: 409, body: { error: GROUP_WORKING } };
       }
       const threadIds = new Set([group.threadId, ...(group.tasks ?? []).map((task) => task.threadId)]);
       for (const threadId of threadIds) lastReply.delete(threadId);
@@ -513,7 +580,26 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
           removeRotatingLog(join(dir, `${threadId}.ndjson`));
         }
       }
-      return json(res, 200, { ok: true });
+      return { status: 200, body: { ok: true } };
+    },
+    ownerEdit: async (group: HostedGroup, change: OwnerAction): Promise<Settled> => {
+      const { roomId } = group.hosted;
+      if ("deleteGroup" in change) return routes.removeGroup(group.id);
+      if ("letBack" in change || "guestLinks" in change) {
+        const done = "letBack" in change ? unbarRoomPerson(roomId, change.letBack) : setPersonGuestLinks(roomId, change.guestLinks.personId, change.guestLinks.on);
+        if (!done) return { status: 404, body: { error: "not found" } };
+        store.emit({ type: "group", groupId: group.id });
+      } else if ("deleteFile" in change || "files" in change) {
+        try {
+          if ("files" in change) return { status: 200, body: listRoomFiles(roomId, deps.userName(), true) };
+          await removeSharedFile(store, group, change.deleteFile);
+          broadcast({ kind: "room.files", roomId });
+        } catch { return { status: 503, body: { error: "room files folder is unavailable" } }; }
+      } else {
+        const reply = await routes.update(group.id, change);
+        if (!("group" in reply)) return reply;
+      }
+      return { status: 200, body: { ok: true } };
     },
     postMessage: async (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray): Promise<void> => {
       const reply = await routes.say(m[1], await readBody(req), req);
@@ -582,8 +668,14 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       const sendSeq = typeof body.sendSeq === "number" && Number.isSafeInteger(body.sendSeq) && body.sendSeq > 0 ? body.sendSeq : undefined;
       const anchor = body.sentAfterId;
       const sentAfterId = anchor === null || typeof anchor === "string" ? anchor : undefined;
-      const mentionIds = !answers && Array.isArray(body.mentionIds) ? body.mentionIds.filter((id: unknown): id is string =>
-        typeof id === "string" && (id === EVERYONE_MENTION.id || group.memberIds.includes(id) || groupOthers(group).some((other) => other.id === id))) : undefined;
+      const source = !answers && typeof body.retryOf === "string" ? store.row(threadId, body.retryOf) : undefined;
+      const retry = source?.role === "user" && source.text === text && source.replyToId === replyTo?.id && source.responderIds?.length === 1
+        ? source.responderIds : undefined;
+      const mentionIds = !answers && Array.isArray(body.mentionIds) ? body.mentionIds.filter((id: unknown): id is string => typeof id === "string") : undefined;
+      const mentionAt = mentionPlaces(body.mentionAt, mentionIds);
+      // A departed member still owns the tag. Only older clients need name matching.
+      const picked = mentionAt ? mentionIds : mentionIds?.filter((id: string) =>
+        id === EVERYONE_MENTION.id || group.memberIds.includes(id) || groupOthers(group).some((other) => other.id === id));
       // nobody was asked to answer: no busy patch will come to end the sender's Thinking
       const idle = () => !groupIsWorking(store.group(group.id) ?? group);
       const receipt = await sendSequencer.run(
@@ -600,6 +692,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
             }
           }
           await deps.syncSettled?.(threadId);
+          if (deps.roomBoxReady && group.hosted && !await deps.roomBoxReady(group as HostedGroup)) throw Object.assign(new Error("unavailable"), { status: 503 });
           const human = !(req && deps.botCaller?.(req));
           const roomFiles = group.hosted ? await hostRoomFiles(group as HostedGroup, text, sendId, (!answers || worded) && human, attached) : undefined;
           const activeGroup = () => {
@@ -628,6 +721,13 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
             }
             return bot.id;
           };
+          // A second window may already have changed the default. Check the choice against the roster at dispatch.
+          const shown = (room: GroupRecord) => {
+            if (!human || room.dm || answers || body.responder === undefined) return;
+            const responder = checkedGroupResponder(body.responder, room.memberIds);
+            if (!responder) throw Object.assign(new Error("invalid default responder"), { status: 400 });
+            return responder;
+          };
           const current = activeGroup();
           const askerId = choiceAsker(current);
           if (typeof askerId === "object") return askerId;
@@ -650,7 +750,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
             }
           };
           const steered = canSteer
-            ? await steerRoomSend({ store, instanceForBot: deps.instanceForBot, userName: deps.userName, replies: deps.replies, taken: (botId, slot) => { taker = { botId, slot }; }, missed: (botId) => { missed = botId; }, unread }, current, text, replyTo, sendId, answers, roomFiles, actedAt, waited, sendSeq, sentAfterId, mentionIds, askerId, pasted)
+            ? await steerRoomSend({ store, responder: shown(current), instanceForBot: deps.instanceForBot, userName: deps.userName, human, replies: deps.replies, drain: deps.drainQueuedSends, taken: (botId, slot) => { taker = { botId, slot }; }, missed: (botId) => { missed = botId; }, unread }, current, text, replyTo, sendId, answers, roomFiles, actedAt, waited, sendSeq, sentAfterId, picked, askerId, pasted, mentionAt, retry)
             : null;
           // a Stop during the steer await hands the line back, as a 1:1 Send now
           if (!steered && roomStops.get(current.id) !== stops) return { ok: true as const, cancelled: true as const, threadId };
@@ -663,10 +763,11 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
             // A typed answer uses the open asker as its fallback. A choice always goes to its own asker.
             const asker = (canSteer ? choiceAsker(ready) : askerId) ?? missed ?? (pick ? undefined : scanQuestion(store.messagesFor(threadId))?.from?.botId);
             if (typeof asker === "object") return asker;
-            const marks: [boolean?, Message["pasted"]?] = pasted ? [human, pasted] : human ? [] : [false];
-            message = startGroupTurn(ready.id, text, replyTo, sendId, asker, answers, roomFiles, actedAt, waited, sendSeq, sentAfterId, mentionIds, ...marks);
+            const responder = shown(ready);
+            const marks: [boolean?, Message["pasted"]?, GroupDefaultResponder?, number[]?, string[]?] = mentionAt || retry ? [human, pasted, responder, mentionAt, retry] : responder ? [human, pasted, responder] : pasted ? [human, pasted] : human ? [] : [false];
+            message = startGroupTurn(ready.id, text, replyTo, sendId, asker, answers, roomFiles, actedAt, waited, sendSeq, sentAfterId, picked, ...marks);
             if (human && ownerOrder !== undefined) {
-              deps.onOwnerGroupSend?.(ready, threadId, text, ownerOrder, message.id, replyTo, asker, answers, mentionIds);
+              deps.onOwnerGroupSend?.(ready, threadId, text, ownerOrder, message);
             }
           }
           // Only a recorded reply settles the card. Older peers and bounded reads need the choice on the card itself.
@@ -717,10 +818,17 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
         const ask = askById(id);
         return Boolean(ask && !askedBy(ask));
       } : undefined;
-      cancelGroupTurnOperations(group.id, group.threadId, keep);
-      taskResumes.forgetThread(group.threadId);
+      const failures: unknown[] = [];
+      for (const stop of [
+        () => cancelGroupTurnOperations(group.id, group.threadId, keep),
+        () => taskResumes.forgetThread(group.threadId),
+      ]) {
+        try { stop(); } catch (error) { failures.push(error); }
+      }
       const cancelled = cancelQueuedRoomParticipations(group.id, group.threadId, keep);
-      if (group.hosted) stopBotChain(group.hosted.roomId);
+      if (group.hosted) {
+        try { stopBotChain(group.hosted.roomId); } catch (error) { failures.push(error); }
+      }
       if (group.hosted || cancelled) {
         // hides the strip even when no host bot was working
         broadcast({ kind: "group", group: publicGroupState(group) });
@@ -732,13 +840,15 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       const busy = group.busyBotId && !remaining.has(group.busyBotId) && !active.some(run => run.bot.id === group.busyBotId) ? store.bot(group.busyBotId) : undefined;
       const ended = stopping.length ? () => Promise.all(stopping.map((askId) => finishEnd(askId))) : undefined;
       deps.replies?.wake();
-      const beside = Promise.all(active.map(run => stopMember(group.threadId, run.bot.id)));
-      if (busy) await stopMember(group.threadId, busy.id, async () => { await beside; await ended?.(); });
+      const failed = (error: unknown) => { failures.push(error); };
+      const beside = Promise.all(active.map(run => stopMember(group.threadId, run.bot.id).catch(failed)));
+      if (busy) await stopMember(group.threadId, busy.id, async () => { await beside; await ended?.(); }).catch(failed);
       else if (active.length) {
         await beside;
         await ended?.();
       } else void ended?.();
       if (!remaining.size) closeOpenApprovals(group.threadId);
+      if (failures.length) throw failures[0];
     },
     stopMember,
     removeMember: edits.removeMember,

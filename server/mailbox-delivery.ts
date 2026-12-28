@@ -1,9 +1,10 @@
 import type { IncomingMessage } from "node:http";
-import { mailboxNoteText, mailboxPostSchema, mailboxRecipient, mailboxScope, permissionGrant, readMailboxBody, splitReportPath } from "./mailbox.ts";
-import { MAILBOX_RECEIPT_WINDOW_MS, type createMailboxReceipts } from "./mailbox-receipts.ts";
-import { readMessage } from "./message-db.ts";
+import { mailboxMessageId, mailboxNoteText, mailboxPostSchema, mailboxRecipient, mailboxScope, permissionGrant, readMailboxBody, splitReportPath } from "./mailbox.ts";
+import type { createMailboxReceipts } from "./mailbox-receipts.ts";
+import { messageDatabase, readMessage } from "./message-db.ts";
 import { parsePaneNote } from "../shared/pane-note.ts";
-import { supersededReport } from "./worker-permissions.ts";
+import { steadyNow } from "../shared/steady-time.ts";
+import { newestLaunch, paneLaunch, supersededReport } from "./worker-permissions.ts";
 import { workerUsageAccount } from "./usage-pc.ts";
 import type { BotRecord, Message, Store } from "./store.ts";
 import type { MailboxIdentity } from "./mailbox.ts";
@@ -60,11 +61,28 @@ export async function receiveMailboxPost(req: IncomingMessage, deps: Dependencie
     return { status: 400, body: { error: "reserved host note" } };
   }
   let kind = input.kind;
+  // The sender and Node read the same system counter. Older senders have only the date.
+  const elapsed = input.sentUptime === undefined ? -1 : Math.floor(Number(process.hrtime.bigint()) / 1e6) - input.sentUptime;
+  let sentAt = input.sentAt;
+  if (input.queued && !input.turnEnded) {
+    if (elapsed >= 0) sentAt = steadyNow() - elapsed;
+    else if (sentAt !== undefined && kind === "report") sentAt = Math.min(sentAt, steadyNow());
+  }
   let accepted = false;
-  const result = await deps.receipts.accept(scope, input.messageId, async key => {
+  let hold = false;
+  const launch = !input.messageId && input.sentAt === undefined
+    ? newestLaunch(source.threadId, scope.pane) ?? paneLaunch(source.threadId, deps.store.activeLeaf(source.threadId), scope.pane)
+    : undefined;
+  const messageId = mailboxMessageId(input, launch?.id);
+  const result = await deps.receipts.accept(scope, messageId, async key => {
+    // An outbox can outlive the receipt cache, also when a clock jump aged the cache overnight.
+    if (input.queued || input.turnEnded) {
+      const saved = messageDatabase().prepare("SELECT id FROM messages WHERE kind = 'note' AND json_type(json, '$.mailbox.key') = 'text' AND json_extract(json, '$.mailbox.key') = ? ORDER BY at DESC LIMIT 1").get(key);
+      if (saved) return { ok: true, id: String(saved.id) };
+    }
     deps.refresh(input.text);
     if (kind === "auto") {
-      const identity = input.messageId ? { messageId: input.messageId, sentAt: input.sentAt, queued: input.queued } : undefined;
+      const identity = input.messageId ? { messageId, sentAt, queued: input.queued } : { messageId };
       if (await deps.auto(scope, input.text, identity)) return { ok: true, deferred: true };
       kind = undefined;
     }
@@ -85,24 +103,21 @@ export async function receiveMailboxPost(req: IncomingMessage, deps: Dependencie
       const workerUsage = workerUsageAccount(input.text, deps.usageAccount);
       if (workerUsage) Object.assign(row, { workerUsage });
     }
-    if (key) row.mailbox = { key };
-    // Only a scoped, deduplicated outbox report can be older than its receipt.
-    // The hint cannot grant a resume, change a permission, or date a row in the future.
-    if (key && ((kind === "report" && input.queued) || input.turnEnded) && input.sentAt !== undefined) {
-      const now = Date.now();
-      if (input.sentAt >= now - MAILBOX_RECEIPT_WINDOW_MS && input.sentAt <= now) {
-        const historical = supersededReport(source.threadId, deps.store.activeLeaf(source.threadId), scope.pane, input.sentAt);
-        row.queuedReport = { sentAt: input.sentAt, historical: historical || undefined, turnEnded: input.turnEnded };
-        // Deliver the receipt, but do not retire the host's current command.
-        if (historical) kind = undefined;
-      }
+    row.mailbox = { key };
+    // Compare the report with its follow-up, independent of the PC's time at delivery.
+    if (input.messageId && ((kind === "report" && input.queued) || input.turnEnded) && sentAt !== undefined) {
+      const historical = supersededReport(source.threadId, deps.store.activeLeaf(source.threadId), scope.pane, sentAt);
+      row.queuedReport = { sentAt, historical: historical || undefined, turnEnded: input.turnEnded };
+      if (historical) kind = undefined;
     }
     // Closing a permission wait updates the same row without a second wake or ping.
     if (input.permission) row.workerPermission = input.permission;
     if (input.permission === "closed" || (!kind && !input.permission && parsePaneNote(note).alert?.kind === "kept")) row.quiet = true;
-    const message = deps.store.appendMessage(source.threadId, row);
+    // Live reports and permissions must use the same clock as the next submission.
+    const live = input.permission || (kind === "report" && !input.queued);
+    const message = deps.store.appendMessage(source.threadId, live ? { ...row, at: steadyNow() } : row);
     accepted = !row.quiet;
-    if (accepted && webhook && !worker) deps.store.holdPaneNotes?.(source.id, source.threadId, [message.id]);
+    hold = !!webhook && !worker;
     return { ok: true, id: message.id };
   }, input.kind !== "auto").catch(error => {
     if (error.status === 400) return { error: "empty message" };
@@ -110,14 +125,15 @@ export async function receiveMailboxPost(req: IncomingMessage, deps: Dependencie
   });
   if ("error" in result) return { status: 400, body: result };
   if (accepted) {
+    if (hold && result.id) deps.store.holdPaneNotes?.(source.id, source.threadId, [result.id]);
     if (kind === "report") { await deps.attention(scope, kind, input.text); deps.reported(scope, input.text, source); }
     if (source.notifications !== false) deps.notify(source, input.text);
     if (kind !== "report") void deps.attention(scope, kind);
     deps.arrived(scope, source);
   }
   // Asked on every delivery: the first reply may have been lost, and the helper has its next task since. An older chat branch may not show that task.
-  const historical = input.kind === "report" && input.queued && input.sentAt !== undefined && (
+  const historical = input.kind === "report" && input.queued && sentAt !== undefined && (
     (result.id !== undefined && readMessage(source.threadId, result.id)?.queuedReport?.historical) ||
-    supersededReport(source.threadId, deps.store.activeLeaf(source.threadId), scope.pane, input.sentAt, result.id));
+    supersededReport(source.threadId, deps.store.activeLeaf(source.threadId), scope.pane, sentAt, result.id));
   return { status: 200, body: historical ? { ...result, historical } : result };
 }

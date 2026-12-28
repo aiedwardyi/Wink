@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
 import { readThread, replaceThread } from "./message-db.ts";
@@ -7,6 +7,7 @@ import { Store, type Message } from "./store.ts";
 import { rowPlaces } from "./thread-cache.ts";
 import type { SyncChange } from "./thread-sync-v2.ts";
 import { bootRowsNow } from "./testing/boot-rows.ts";
+import { countRows } from "./testing/count-rows.ts";
 import { removeTestData } from "./testing/test-home.ts";
 
 const selection = () => ({ instanceId: "claude", model: "opus" });
@@ -24,6 +25,7 @@ function chats(count: number, rows: number, text = (index: number) => `row ${ind
 
 describe("thread cache", () => {
   beforeEach(() => removeTestData(DATA_DIR));
+  afterEach(() => vi.restoreAllMocks());
 
   it("drops the old row index when a shorter transcript replaces the same array", () => {
     const store = new Store(selection);
@@ -66,6 +68,54 @@ describe("thread cache", () => {
     const replacement = { ...fork, text: "replaced by snapshot" };
     store.adoptSyncedTask(bot.id, { threadId, title: "Imported", createdAt: 1 }, [replacement], fork.id);
     expect(store.activePath(threadId)).toEqual([replacement]);
+  });
+
+  it("lands synced lines without reading and rewriting the other bots", () => {
+    const store = new Store(selection);
+    const other = store.createBot({}, { seedMessages: false });
+    const { id, threadId } = store.createBot({}, { seedMessages: false });
+    let reads = 0;
+    const description = other.description;
+    Object.defineProperty(other, "description", { enumerable: true, get: () => { reads++; return description; } });
+    const line: Message = { id: "new", parentId: null, role: "bot", kind: "text", text: "ready", at: 42 };
+    store.applySyncChanges(id, threadId, [
+      { cursor: 1, kind: "row", rowId: line.id, value: line, conflict: false },
+      { cursor: 2, kind: "head", rowId: "", value: line.id, conflict: false },
+    ]);
+    expect(store.activePath(threadId)).toEqual([line]);
+    expect(new Store(selection).activePath(threadId)).toEqual([line]);
+    expect(reads).toBe(0);
+    store.applySyncChanges(id, threadId, [{ cursor: 3, kind: "metadata", rowId: "", value: { title: "New", createdAt: 12 }, conflict: false }]);
+    expect(new Store(selection).taskByThread(id, threadId)?.title).toBe("New");
+  });
+
+  it("keeps task order and flushes pending saves when only the synced head changes", () => {
+    const store = new Store(selection, { coalesceSaves: true });
+    const bot = store.createBot({}, { seedMessages: false });
+    const { threadId } = bot;
+    const other = store.createTask(bot.id, "Other", false)!;
+    other.createdAt = 1;
+    const head: SyncChange = { cursor: 1, kind: "head", rowId: "", value: null, conflict: false };
+    store.applySyncChanges(bot.id, threadId, [head], false);
+    expect(new Store(selection).bot(bot.id)?.tasks?.[0]?.threadId).toBe(threadId);
+    store.markShortened(bot.id, threadId, "inst", "last");
+    store.applySyncChanges(bot.id, threadId, [head], false);
+    expect(new Store(selection).taskByThread(bot.id, threadId)?.shortened).toEqual({ inst: "last" });
+  });
+
+  it("keeps the first title of a legacy chat after a sync edit and restart", () => {
+    const setup = new Store(selection);
+    const bot = setup.createBot({}, { seedMessages: false });
+    const { id, threadId } = bot;
+    const line = setup.appendMessage(threadId, { role: "user", kind: "text", text: "First" });
+    delete bot.tasks;
+    setup.saveBots();
+    const store = new Store(selection);
+    expect(store.taskByThread(id, threadId)?.title).toBe("First");
+    const changed = { ...line, text: "Edited" };
+    store.applySyncChanges(id, threadId, [{ cursor: 1, kind: "row", rowId: line.id, value: changed, conflict: false }], false);
+    expect(new Store(selection).activePath(threadId)).toEqual([changed]);
+    expect(new Store(selection).taskByThread(id, threadId)?.title).toBe("First");
   });
 
   it("finds a synced ancestor that lands after its child's path was read", () => {
@@ -178,6 +228,19 @@ describe("thread cache", () => {
     for (const threadId of others) store.messagesFor(threadId);
     expect(store.loaded(busy.threadId)).toBe(true);
     expect(store.loaded(others[0]!)).toBe(false);
+  });
+
+  it("finishes a turn without reading its chat back after other chats filled the cache", () => {
+    const [held, ...others] = chats(4, 50);
+    const store = new Store(selection, { threadCacheChars: size(held!) * 1.5 });
+    const bot = store.bots.find((item) => item.threadId === held)!;
+    store.setActivity(bot.id, "working");
+    store.messagesFor(held!);
+    for (const id of others) store.messagesFor(id);
+    const count = countRows();
+    store.setActivity(bot.id, "idle");
+    expect(store.activePath(held!)).toHaveLength(50);
+    expect(count.rows).toBeLessThan(10);
   });
 
   it("keeps a chat its driver still owns after Stop marked the bot idle", () => {

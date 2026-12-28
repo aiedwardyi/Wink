@@ -10,6 +10,7 @@ import { AppErrorBanner } from "./AppErrorBanner";
 
 class FakeEventSource {
   static last: FakeEventSource;
+  onopen: (() => void) | null = null;
   onmessage: ((event: { data: string; lastEventId: string }) => void) | null = null;
   close() {}
   constructor() { FakeEventSource.last = this; }
@@ -39,7 +40,10 @@ beforeEach(async () => {
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
   await act(async () => root.render(createElement(StoreProvider, null, createElement(Banner))));
-  await act(async () => FakeEventSource.last.onmessage?.({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "c1" }), lastEventId: "" }));
+  await act(async () => {
+    FakeEventSource.last.onopen?.();
+    FakeEventSource.last.onmessage?.({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "c1" }), lastEventId: "" });
+  });
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 });
 
@@ -72,6 +76,16 @@ const point = (type: "pointerover" | "pointerout") => act(async () => {
   details().parentElement?.parentElement?.dispatchEvent(new PointerEvent(type, { bubbles: true, relatedTarget: document.body }));
 });
 
+it("routes component errors through createErrorBanner so each gets six seconds", async () => {
+  await act(async () => edit({ type: "error", message: "Search failed" }));
+  await wait(5000);
+  await act(async () => edit({ type: "error", message: "Copy failed" }));
+  await wait(5999);
+  expect(host.textContent).toBe("Copy failed");
+  await wait(1);
+  expect(host.textContent).toBe("");
+});
+
 it("shows the calm line with the service's words folded shut under Details", async () => {
   await refuse(404, "no such bot");
   expect(host.textContent).toContain("That bot isn't here anymore. It may have been deleted or moved.");
@@ -92,6 +106,40 @@ it("waits while Details is open and hides six seconds after it folds", async () 
   await wait(5999);
   expect(host.textContent).toContain("The bot is busy right now.");
   await wait(1);
+  expect(host.textContent).toBe("");
+});
+
+it.each([false, true])("releases open Details on a new error with details=%s", async (withDetails) => {
+  await refuse(404, "no such bot");
+  await toggle(true);
+  if (withDetails) await refuse(409, "the bot is working - stop it before editing");
+  else await act(async () => edit({ type: "error", message: "Connection lost" }));
+  expect(host.querySelector("details")?.open).toBe(withDetails ? false : undefined);
+  await wait(5999);
+  expect(host.textContent).not.toBe("");
+  await wait(1);
+  expect(host.textContent).toBe("");
+});
+
+it.each(["en", "ko"] as const)("resets Details when the same refusal comes back in %s", async (locale) => {
+  await refuse(404, "no such bot");
+  await toggle(true);
+  applyLocale(locale);
+  await refuse(404, "no such bot");
+  expect(details().open).toBe(false);
+  await wait(6000);
+  expect(host.textContent).toBe("");
+});
+
+it("keeps the pointer hold when replacing open Details", async () => {
+  await refuse(404, "no such bot");
+  await point("pointerover");
+  await toggle(true);
+  await refuse(409, "the bot is working - stop it before editing");
+  await wait(6000);
+  expect(details().open).toBe(false);
+  await point("pointerout");
+  await wait(6000);
   expect(host.textContent).toBe("");
 });
 

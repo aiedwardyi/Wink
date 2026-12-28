@@ -25,7 +25,7 @@ const bot = (workers: number): Bot => ({
   messages: [{ id: "u", at: 0, role: "user", kind: "text", text: "go" }, ...Array.from({ length: workers }, (_, i) => launch(i)), ...(workers ? [request] : [])],
 } as unknown as Bot);
 
-async function mount(workers: number, phone: boolean) {
+async function mount(workers: number, phone: boolean, chat = bot(workers)) {
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
@@ -33,7 +33,7 @@ async function mount(workers: number, phone: boolean) {
   vi.spyOn(console, "warn").mockImplementation(() => {});
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
-  await act(async () => root.render(createElement(StoreProvider, null, createElement(ChatView, { bot: bot(workers) }))));
+  await act(async () => root.render(createElement(StoreProvider, null, createElement(ChatView, { bot: chat }))));
   const header = host.querySelector<HTMLElement>("[class*='@container/chathead']")!;
   return { header, unmount: async () => { await act(async () => root.unmount()); host.remove(); } };
 }
@@ -47,6 +47,15 @@ afterEach(() => {
 });
 
 describe("chat header worker badge", () => {
+  it.each([[true, false], [false, false], [true, true], [false, true]])("ignores earlier launches, hasMore=%s remote=%s", async (hasMore, remoteWorker) => {
+    const chat = { ...bot(0), hasMore, pageHead: "u" };
+    chat.messages = [...Array.from({ length: 7 }, (_, i) => ({ ...launch(i), remoteWorker })), ...chat.messages];
+    const { header, unmount } = await mount(0, true, chat);
+    try {
+      expect(header.querySelector("[data-worker-badge]")).toBeNull();
+    } finally { await unmount(); }
+  });
+
   it.each([false, true])("shows a badge for one waiting worker with none running with phone=%s", async (phone) => {
     const { header, unmount } = await mount(1, phone);
     try {

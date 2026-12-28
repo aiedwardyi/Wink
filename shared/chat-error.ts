@@ -1,5 +1,16 @@
 import { readTooLongLine, saysTooLong } from "./too-long.ts";
 
+export type SafetyEngine = "ChatGPT" | "Claude" | "Gemini" | "Grok" | "Muse";
+
+export const SAFETY_LINE = "{engine}'s safety check stopped only this reply.";
+export const SAFETY_LINE_KO = "{engine} 안전 검사가 이번 답변만 멈췄어요.";
+
+export const safetyEngines: Readonly<Record<string, SafetyEngine | undefined>> = {
+  codex: "ChatGPT", claudeAgent: "Claude", antigravityAgent: "Gemini", geminiAgent: "Gemini", grokAgent: "Grok", museAgent: "Muse",
+};
+
+export type RefusedReply = { threadId: string; messageId: string };
+
 export type ChatError =
   | { kind: "quiet"; site: "chatRace" | "chatQueue" }
   | { kind: "keep"; raw: string }
@@ -9,12 +20,17 @@ export type ChatError =
 type ChatNoticeKey = "chatNotice.planBilling" | "chatNotice.claudeBusy" | "chatNotice.historyGap" | "chatNotice.geminiUnreadable" | "chatNotice.cutOff"
   | "chatNotice.closedBeforeMessage" | "chatNotice.signedOut" | "chatNotice.commandTooLong" | "chatNotice.overloaded" | "chatNotice.connectionDropped" | "chatNotice.signedOutSettings"
   | "chatNotice.wsl" | "chatNotice.accountSignIn" | "chatNotice.geminiTooLarge" | "chatNotice.tooLarge" | "chatNotice.chatTooLong" | "chatNotice.closedEarly" | "chatNotice.codexPlus"
-  | "chatNotice.accountRefused" | "chatNotice.serviceOff" | "chatNotice.timedOut" | "chatNotice.refused";
+  | "chatNotice.accountRefused" | "chatNotice.serviceOff" | "chatNotice.timedOut" | "chatNotice.refused" | "chatNotice.safety";
 
 /** How the chat draws a known row: notice (info mark, no Retry), line (plain activity line), final (no Retry), setup (also the words on the setup card), engine (the AI app's guide card). Unset: the error card with Retry. */
 type ChatCard = "notice" | "line" | "final" | "setup" | "engine";
 
 const firstLink = (reason: string) => /https:\/\/[^\s)]+?(?=[.,;]?(?:\s|\)|$))/.exec(reason)?.[0];
+
+export function paymentLink(reason: string) {
+  const link = firstLink(reason);
+  return link === "https://claude.ai/settings/billing" || link === "https://claude.ai/admin-settings/billing" || link === "https://chatgpt.com/explore/plus" ? link : undefined;
+}
 
 function chatNotice(reason: string): ChatError | null {
   if (reason.startsWith("Canonical event history is incomplete:")) return { kind: "known", key: "chatNotice.historyGap", raw: reason, card: "notice" };
@@ -22,9 +38,9 @@ function chatNotice(reason: string): ChatError | null {
   const need = /^Agentic Mode needs your help before it can keep going: ([\s\S]+)$/.exec(reason)?.[1];
   if (need) return { kind: "known", key: "chat.keepGoingWaiting", vars: { need }, card: "line" };
   if (reason.startsWith("Claude Code can't use your Claude subscription")) {
-    return { kind: "known", key: "chatNotice.planBilling", raw: reason, card: "final", link: firstLink(reason) };
+    return { kind: "known", key: "chatNotice.planBilling", raw: reason, card: "final", link: paymentLink(reason) };
   }
-  if (reason.startsWith("To use Codex with your ChatGPT plan, upgrade to Plus")) return { kind: "known", key: "chatNotice.codexPlus", card: "engine", driverKind: "codex" };
+  if (reason.startsWith("To use Codex with your ChatGPT plan, upgrade to Plus")) return { kind: "known", key: "chatNotice.codexPlus", card: "engine", driverKind: "codex", link: paymentLink(reason) };
   const signedOut = /^(Claude|Codex|Gemini|Grok|Muse) is not signed in\.?$/.exec(reason)?.[1] ?? (/^Not logged in\b.*\/login\b/.test(reason) ? "Claude" : undefined);
   if (signedOut) return { kind: "known", key: "chatNotice.signedOut", vars: { engine: signedOut }, card: "setup" };
   const cliSignedOut = /^(Grok|Muse) CLI is not signed in\b/.exec(reason)?.[1];
@@ -69,8 +85,9 @@ export function connectionNotice(raw: string): ChatNoticeKey | null {
   return null;
 }
 
-export function classifyChatError(line: string, accountRefused = false): ChatError {
+export function classifyChatError(line: string, accountRefused = false, safetyRefusal?: SafetyEngine): ChatError {
   const raw = line.replace(/^error:\s*/, "");
+  if (safetyRefusal) return { kind: "known", key: "chatNotice.safety", vars: { engine: safetyRefusal }, raw, card: "final" };
   const queued = /^queued (?:message|room turn) could not start\s*[-\u2014]\s*/.test(raw);
   const reason = raw.replace(/^queued (?:message|room turn) could not start\s*[-\u2014]\s*/, "");
   if (accountRefused) return accountNotice(reason);

@@ -2,7 +2,7 @@
 // and coming back finds them where they are.
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { WITH_GIT, type FirstInstall } from "../../shared/provider-update";
-import { AI_PROGRESS_MS } from "@/lib/ai-updates";
+import { AI_PROGRESS_MS, PROGRESS_MISSES } from "@/lib/ai-updates";
 import { api, lastEngineCheck, type InstanceInfo } from "@/state/store";
 import { accountReady } from "./accounts";
 import { forgetInstallSignIn, noteInstallSignIn } from "./use-engine-install";
@@ -83,6 +83,7 @@ async function end(kind: string, job: Job, run?: FirstInstall) {
     return;
   }
   if (run?.status === "failed") return settle(kind, job, run);
+  let misses = 0;
   for (let first = true; jobs.get(kind) === job; first = false) {
     if (!first) await wait(CHECK_MS);
     if (job.cancelled) return settle(kind, job);
@@ -92,8 +93,9 @@ async function end(kind: string, job: Job, run?: FirstInstall) {
       if (jobs.get(kind) !== job) return;
       if (job.cancelled) return settle(kind, job);
       if (!rows.some((row) => row.driverKind === kind && row.snapshot.state === "available")) {
-        if (run) continue;
-        return settle(kind, job, failed);
+        // Only an answer counts: a check that got none is in the catch below.
+        if (run && ++misses < PROGRESS_MISSES) continue;
+        return settle(kind, job, { ...failed, ...run, status: "failed" });
       }
     } catch { continue; }
     if (job.signIn) await startSignIn(job.signIn, rows, () => jobs.get(kind) === job && !job.cancelled);

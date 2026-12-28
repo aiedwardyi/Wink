@@ -2,26 +2,30 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LogOut, Pencil, X } from "lucide-react";
 
+import { isImeKey } from "@/lib/composer-enter";
 import { request } from "@/lib/api-request";
 import { cn } from "@/lib/cn";
 import { DRAWER_PANEL_HEADER } from "@/lib/drawer-button";
-import { useI18n } from "@/lib/i18n";
+import { useI18n, type MessageKey } from "@/lib/i18n";
 import { noteJoinedRoom, useLoadedJoinedRooms } from "@/lib/joined-rooms";
 import { hapticTick } from "@/lib/phone-swipe";
 import { nextRename } from "@/lib/rename";
-import { BULLETIN_LIMIT, heldBulletin, holdBulletin, nextBulletin } from "@/lib/room-bulletin";
+import { useSavedField } from "@/lib/saved-field";
+import { saveField } from "../../shared/saved-field";
+import { BULLETIN_LIMIT, bulletinSaved, heldBulletin, holdBulletin, nextBulletin } from "@/lib/room-bulletin";
 import { phoneAlerts } from "@/lib/room-alerts";
 import { useRoomDetailsTarget, type RoomDetailsSection } from "@/lib/room-details";
-import { hostRoomBase, isTeamRoom, joinedRoomBase, joinedSelection, roomPictureUrl, type JoinedView } from "@/lib/team-rooms";
+import { canEditRoom, hostRoomBase, isTeamRoom, joinedRoomBase, joinedSelection, ownerAction, ownerProblem, roomPictureUrl, type EditableRoom, type JoinedView } from "@/lib/team-rooms";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { Presence } from "@/lib/use-presence";
 import { useSettingsSwipe } from "@/lib/use-settings-swipe";
 import { syncWebPushRooms } from "@/lib/web-push";
+import { setSaveStatus } from "@/state/description-save-status";
 import { useStoreDispatch, type Group } from "@/state/store";
 
 import { DETAILS_BOX, DETAILS_INPUT, DETAILS_ROW, FitTextarea } from "./BotDetailsRows";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { HostGuestLink } from "./GuestLink";
+import { HostGuestLink, JoinedGuestLink } from "./GuestLink";
 import { RenameActions } from "./RenameActions";
 import { AlertsRow, AutoTranslateRow } from "./RoomAlertsRow";
 import { RoomWhoAnswers } from "./RoomDetailsBots";
@@ -95,13 +99,14 @@ export function RoomDetailsPanel({ group, joinedId, closing = false }: { group?:
       </div>
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 pb-5 pt-2">
         {group ? (
-          section("room", t("room.section"), <HostRoom group={group} phone={phone} />, false)
+          section("room", t("room.section"), <OwnerRoom group={group} phone={phone} />, false)
         ) : joined && (
           <>
             {section("room", t("room.section"), (
               <>
-                <JoinedRoom room={joined} />
+                {canEditRoom(joined) ? <OwnerRoom room={joined} /> : <JoinedRoom room={joined} />}
                 <div className="mt-4"><JoinedInviteCode room={joined} /></div>
+                <JoinedGuestLink room={joined} />
               </>
             ), false)}
             {joined.status === "joined" && section("leave", t("teamRoom.leave"), <LeaveRoom roomId={joined.roomId} name={joined.state?.roomName ?? ""} />, false)}
@@ -112,37 +117,77 @@ export function RoomDetailsPanel({ group, joinedId, closing = false }: { group?:
   );
 }
 
-function HostRoom({ group, phone }: { group: Group; phone: boolean }) {
+function OwnerRoom({ group, room, phone }: { group: Group; phone: boolean; room?: never } | { group?: never; phone?: never; room: EditableRoom }) {
   const { t } = useI18n();
   const dispatch = useStoreDispatch();
-  const [name, setName] = useState<string | null>(null);
-  const shownBulletin = () => heldBulletin(group.id, group.bulletin) ?? group.bulletin;
+  const id = group ? group.id : joinedSelection(room.roomId);
+  const title = group ? group.name : room.state.roomName;
+  const saved = group ? group.bulletin : room.state.instructions ?? "";
+  const [problem, setProblem] = useState<MessageKey | null>(null);
+  const rename = useSavedField(`group:${id}:name`);
+  const [nameEdit, setNameEdit] = useState<"open" | "changed" | null>(null);
+  const shownBulletin = () => heldBulletin(id, saved) ?? saved;
   const [bulletin, setBulletin] = useState(shownBulletin);
   const editing = useRef(false);
   const unsaved = useRef<string | null>(null);
+  const submitted = useRef(0);
+  const latest = useRef({ saved, room });
+  latest.current = { saved, room };
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // an open draft outranks an incoming patch: resyncing under the cursor loses the edit
-  useEffect(() => void (!editing.current && setBulletin(shownBulletin())), [group.bulletin]);
+  useEffect(() => void (!editing.current && setBulletin(shownBulletin())), [saved]);
   // a close can unmount without a blur, so the last keystrokes go out here
   useEffect(() => () => saveBulletin(), []);
+  useEffect(() => {
+    if (room && room.link !== "live") saveBulletin();
+  }, [room?.link]);
+  const cancelName = () => {
+    rename.change(null);
+    setNameEdit(null);
+  };
   const saveName = () => {
-    const next = name === null ? null : nextRename(group.name, name);
-    if (next) dispatch({ type: "patchGroup", groupId: group.id, patch: { name: next } });
-    setName(null);
+    if (rename.saving) return;
+    const next = nextRename(title, rename.draft ?? title);
+    setNameEdit(null);
+    rename.change(next);
+    if (!next) return;
+    if (!room) return dispatch({ type: "patchGroup", groupId: id, patch: { name: next } });
+    if (room.link !== "live") return rename.setError(t("teamRoom.unreachable"));
+    setProblem(null);
+    void rename.save(() => ownerAction(room.roomId, { name: next })).catch((cause) => rename.setError(t(ownerProblem(cause))));
   };
   const saveBulletin = () => {
     clearTimeout(timer.current);
     const draft = unsaved.current;
     unsaved.current = null;
     if (draft === null) return;
-    holdBulletin(group.id, draft);
-    if (draft.length <= BULLETIN_LIMIT) dispatch({ type: "patchGroup", groupId: group.id, patch: { bulletin: draft } });
+    holdBulletin(id, draft);
+    submitted.current++;
+    if (draft.length > BULLETIN_LIMIT) return;
+    if (!room) return dispatch({ type: "patchGroup", groupId: id, patch: { bulletin: draft } });
+    if (latest.current.room?.link !== "live") {
+      setSaveStatus(id, "idle");
+      return setProblem("teamRoom.unreachable");
+    }
+    setProblem(null);
+    setSaveStatus(id, "saving");
+    const answer = saveField(() => submitted.current);
+    void ownerAction(room.roomId, { bulletin: draft }).then(() => answer.settle(() => {
+      bulletinSaved(id, draft);
+      if (heldBulletin(id, latest.current.saved) !== null || unsaved.current !== null) return;
+      setSaveStatus(id, "saved");
+      if (!editing.current && latest.current.saved !== saved) setBulletin(latest.current.saved);
+    }), (cause) => answer.settle(() => {
+      setSaveStatus(id, "idle");
+      setProblem(ownerProblem(cause));
+    }));
   };
   const editBulletin = (text: string) => {
     setBulletin(text);
-    unsaved.current = nextBulletin(group.bulletin, text);
-    if (unsaved.current === null) holdBulletin(group.id, null);
+    unsaved.current = nextBulletin(saved, text);
+    if (unsaved.current === null) holdBulletin(id, null);
     clearTimeout(timer.current);
+    if (room && room.link !== "live") return saveBulletin();
     if (unsaved.current !== null) timer.current = setTimeout(saveBulletin, 400);
   };
   const leaveBulletin = () => {
@@ -153,11 +198,11 @@ function HostRoom({ group, phone }: { group: Group; phone: boolean }) {
   return (
     <>
       <div className="flex items-center gap-3 px-1">
-        {!group.dm && <TeamRoomPicture group={group} size={48} />}
-        {name === null ? (
+        {room ? <TeamRoomPicture room={room} size={48} /> : !group.dm && <TeamRoomPicture group={group} size={48} />}
+        {nameEdit === null ? (
           <>
-            <span className="min-w-0 flex-1 truncate text-[17px] font-semibold text-ink">{group.name}</span>
-            <button type="button" onClick={() => setName(group.name)} aria-label={t("rename.aria")} title={t("rename.aria")} className="flex size-8 shrink-0 items-center justify-center rounded-md text-ink-secondary hover:bg-control hover:text-ink">
+            <span className="min-w-0 flex-1 truncate text-[17px] font-semibold text-ink">{title}</span>
+            <button type="button" onClick={() => setNameEdit("open")} aria-label={t("rename.aria")} title={t("rename.aria")} className="flex size-8 shrink-0 items-center justify-center rounded-md text-ink-secondary hover:bg-control hover:text-ink">
               <Pencil size={15} />
             </button>
           </>
@@ -167,27 +212,33 @@ function HostRoom({ group, phone }: { group: Group; phone: boolean }) {
               autoFocus
               aria-label={t("bot.name")}
               className={DETAILS_INPUT}
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              onBlur={saveName}
+              value={rename.draft ?? title}
+              onChange={(event) => {
+                rename.change(event.target.value);
+                setNameEdit(room && room.link !== "live" ? "open" : "changed");
+              }}
+              onBlur={() => nameEdit === "changed" ? saveName() : setNameEdit(null)}
               onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing) return;
+                if (isImeKey(event.nativeEvent)) return;
                 if (event.key === "Enter") saveName();
                 if (event.key === "Escape") {
                   event.preventDefault();
-                  setName(null);
+                  cancelName();
                 }
               }}
             />
-            <RenameActions onSave={saveName} onCancel={() => setName(null)} />
+            <RenameActions onSave={saveName} onCancel={cancelName} />
           </>
         )}
       </div>
+      {room && (room.link === "offline" || problem || rename.error) && (
+        <p role="alert" className="mt-2 text-[12.5px] text-danger">{room.link === "offline" ? t("teamRoom.offline", { host: room.state.host }) : problem ? t(problem) : rename.error}</p>
+      )}
       <div className={cn(DETAILS_BOX, "mt-4")}>
         <div className={DETAILS_ROW}>
           <div className="relative mb-1.5 text-[14px] font-medium text-ink">
             {t("room.bulletinTitle")}
-            <SaveStatus id={group.id} />
+            <SaveStatus id={id} />
           </div>
           <FitTextarea
             rows={1}
@@ -204,14 +255,17 @@ function HostRoom({ group, phone }: { group: Group; phone: boolean }) {
           />
           {bulletin.length > BULLETIN_LIMIT && <div className="mt-1.5 text-[12px] text-danger">{t("room.bulletinTooLong")}</div>}
         </div>
-        {!group.dm && group.memberIds.length > 0 && <RoomFolderRow group={group} />}
-        {!group.dm && <RoomWhoAnswers group={group} />}
-        <AlertsRow chat={group.id} />
-        {group.hosted && <AutoTranslateRow base={hostRoomBase(group.hosted.roomId)} />}
+        {group && !group.dm && group.memberIds.length > 0 && <RoomFolderRow group={group} />}
+        {room ? <WhoAnswersRow group={{ defaultResponder: room.state.answers ?? { kind: "mentions" } }} bots={room.state.bots ?? []} onPick={(defaultResponder) => {
+          setProblem(null);
+          void ownerAction(room.roomId, { defaultResponder }).catch((cause) => setProblem(ownerProblem(cause)));
+        }} /> : !group.dm && <RoomWhoAnswers group={group} />}
+        <AlertsRow chat={id} />
+        {room ? <AutoTranslateRow base={joinedRoomBase(room.roomId)} /> : group.hosted && <AutoTranslateRow base={hostRoomBase(group.hosted.roomId)} />}
         {phone && !isTeamRoom(group) && <SearchChatRow />}
       </div>
-      {!group.dm && <div className="mt-4"><HostInviteCode group={group} /></div>}
-      {!group.dm && <div className="mt-4"><HostGuestLink group={group} /></div>}
+      {group && !group.dm && <div className="mt-4"><HostInviteCode group={group} /></div>}
+      {group && !group.dm && <div className="mt-4"><HostGuestLink group={group} /></div>}
     </>
   );
 }

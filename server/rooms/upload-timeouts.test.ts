@@ -55,6 +55,8 @@ describe("room upload timeouts", () => {
     expect(isRoomUpload(req("POST", "/api/rooms/r1/files?name=a"))).toBe(true);
     expect(isRoomUpload(req("POST", "/api/joined/rooms/r1/files"))).toBe(true);
     expect(isRoomUpload(req("POST", "/room/v1/rooms/r1/files?uploadId=u"))).toBe(true);
+    expect(isRoomUpload(req("POST", "/room/v1/guest/files?name=a.mov"))).toBe(true);
+    expect(isRoomUpload(req("POST", "/room/v1/guest/send"))).toBe(false);
     expect(isRoomUpload(req("GET", "/api/rooms/r1/files"))).toBe(false);
     expect(isRoomUpload(req("POST", "/api/rooms/r1/files/AAAAAAAAAAAAAAAAAAAAAAAA"))).toBe(false);
     expect(isRoomUpload(req("POST", "/api/rooms/r1/send"))).toBe(false);

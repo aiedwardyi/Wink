@@ -8,11 +8,15 @@ import { _resetSteerQueue, drainSteeredMessages, queueRoomParticipation } from "
 import { Store } from "../store.ts";
 import {
   admitAsk, answerHeld, askAllowsRequest, askById, askRiders, closeAsksDb, configureRoomAsks, createAsk, endAsk, failInterruptedAsks, hostedTurnRefused,
-  finishEnd, holdForOwner, ownerAsks, revalidatePersonAsks, roomAsks, settleAsk, startAsk, stopRoomAsks, type HostedGroup, type RoomAsk, type RoomAskDeps,
+  finishEnd, holdForOwner, moveAsk, ownerAsks, revalidatePersonAsks, roomAsks, settleAsk, startAsk, stopRoomAsks, type HostedGroup, type RoomAsk, type RoomAskDeps,
 } from "./asks.ts";
 import { askLimitLine, askLimitWhy } from "../../shared/ask-end.ts";
 import { answerOwnerAsk, configureRoomDoor, shareRoomBot } from "./door.ts";
 import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, type RoomPerson } from "./db.ts";
+import { askNote } from "./multiplayer.ts";
+import { setTeamBotsWorking } from "./door-streams.ts";
+import { hostedSend, runEarlyTags, teamBotSend } from "./send.ts";
+import { addTeamBot } from "./team-bots.ts";
 import { removeTestData } from "../testing/test-home.ts";
 
 let store: Store;
@@ -73,6 +77,19 @@ describe("ask states", () => {
   it("starts held without a grant and queued with one", () => {
     expect(ask(mina, "held").state).toBe("held");
     expect(ask(mina).state).toBe("queued");
+  });
+
+  it("remembers the completed tag when the clock skips a week", () => {
+    const { id } = ask(mina);
+    expect(startAsk(id)).toBe(true);
+    expect(moveAsk(id, "running", "done")).toBe(true);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 8 * 86_400_000);
+    try {
+      ask(jun);
+      expect(askById(id)?.state).toBe("done");
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("lets only one of two racing moves land", async () => {
@@ -155,6 +172,75 @@ describe("the central guard", () => {
 });
 
 describe("boot", () => {
+  it.each(["copy", "dispatch"])("starts the handoff from a teammate's bot after a cut at %s", (step) => {
+    const bot = addTeamBot(group.hosted.roomId, mina.id, "Star", "teal", ["Wink"]);
+    const cut = () => { throw new Error("cut"); };
+    if (step === "copy") vi.spyOn(store, "appendMessage").mockImplementationOnce(cut);
+    else vi.mocked(deps.dispatch).mockImplementationOnce(cut);
+    expect(() => teamBotSend(group, mina, bot, "@Wink find it", undefined, "team-send-01234567")).toThrow("cut");
+    vi.restoreAllMocks();
+    vi.mocked(deps.dispatch).mockClear();
+    closeAsksDb();
+    closeRoomsDb();
+    configureRoomDoor({ store, hostName: deps.hostName });
+    failInterruptedAsks();
+    const [entry] = recentRoomEntries(group.hosted.roomId, 10);
+    expect(store.messagesFor(group.threadId)).toMatchObject([{ roomEntryId: entry!.id }]);
+    expect(vi.mocked(deps.dispatch).mock.calls.map(([ask]) => ask.entryId)).toEqual([entry!.id]);
+  });
+
+  it.each(["cut-before-copy", undefined])("starts a saved tag without waiting for the sender to reconnect (%s)", (sendId) => {
+    const cut = vi.spyOn(store, "appendMessage").mockImplementationOnce(() => { throw new Error("cut"); });
+    expect(() => hostedSend(group, { kind: "person", id: mina.id }, "@Wink do it", undefined, sendId)).toThrow("cut");
+    cut.mockRestore();
+    closeAsksDb();
+    closeRoomsDb();
+    configureRoomDoor({ store, hostName: deps.hostName });
+    failInterruptedAsks();
+    const [entry] = recentRoomEntries(group.hosted.roomId, 10);
+    expect(store.messagesFor(group.threadId)).toMatchObject([{ roomEntryId: entry!.id }]);
+    expect(vi.mocked(deps.dispatch).mock.calls.map(([ask]) => ask.entryId)).toEqual([entry!.id]);
+  });
+
+  it("finishes the host's interrupted post on the same send", () => {
+    const post = () => hostedSend(group, { kind: "host" }, "hello", undefined, "host-retry");
+    const cut = vi.spyOn(store, "appendMessage").mockImplementationOnce(() => { throw new Error("cut"); });
+    expect(post).toThrow("cut");
+    cut.mockRestore();
+    const { entry } = post();
+    expect(recentRoomEntries(group.hosted.roomId, 10)).toEqual([entry]);
+    expect(store.messagesFor(group.threadId)).toMatchObject([{ roomEntryId: entry.id }]);
+  });
+
+  it("remembers a finished request when its writer is still missing the receipt two days later", () => {
+    vi.mocked(deps.dispatch).mockImplementationOnce(() => { throw new Error("cut"); });
+    expect(() => hostedSend(group, { kind: "person", id: mina.id }, "@Wink do it", undefined, "waiting-for-receipt")).toThrow("cut");
+    const [queued] = roomAsks(group.hosted.roomId, ["queued"]);
+    expect(startAsk(queued!.id)).toBe(true);
+    expect(moveAsk(queued!.id, "running", "done")).toBe(true);
+    const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 2 * 86_400_000);
+    try {
+      ask(jun);
+      expect(askById(queued!.id)?.state).toBe("done");
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("starts a delivered tag that never ran but never starts the running one again", () => {
+    const send = (id: string) => hostedSend(group, { kind: "person", id: mina.id }, "@Wink do it", undefined, id).ask!;
+    const running = send("first-joined-line");
+    expect(startAsk(running.id)).toBe(true);
+    const queued = send("second-joined-line");
+    closeAsksDb();
+    vi.mocked(deps.dispatch).mockClear();
+    expect(failInterruptedAsks()).toBe(1);
+    expect(askById(running.id)?.state).toBe("failed");
+    expect(vi.mocked(deps.dispatch).mock.calls.map(([ask]) => ask.id)).toEqual([queued.id]);
+    expect(startAsk(queued.id)).toBe(true);
+    expect(startAsk(queued.id)).toBe(false);
+  });
+
   it("fails queued, running and stopping asks and keeps held ones", () => {
     const held = ask(mina, "held");
     const queued = ask(mina);
@@ -181,6 +267,15 @@ describe("boot", () => {
 });
 
 describe("held asks", () => {
+  it("keeps an approved question without a lookup the bot cannot make", () => {
+    const held = ask(mina, "held");
+    expect(admitAsk(held.id, "work")?.allowed).toBe(true);
+    expect(askNote(held.id, "Wink")).toContain("search_my_chats");
+    const note = askNote(held.id, "Wink", [], true);
+    expect(note).toContain("do it");
+    expect(note).not.toContain("search_my_chats");
+  });
+
   it("admits an Allowed ask once", () => {
     const held = ask(mina, "held");
     expect(admitAsk(held.id, "work")).toMatchObject({ state: "queued", grant: "work", allowed: true });
@@ -339,6 +434,25 @@ describe("why an ask ended", () => {
     expect(startAsk(running.id)).toBe(true);
     settleAsk(running.id, false);
     expect(whys()).toEqual([["Wink couldn't finish this.", "failed", undefined]]);
+  });
+
+  it("keeps a new request in a split answer after the first tag started with another ask", () => {
+    const { roomId } = group.hosted;
+    const writer = addTeamBot(roomId, mina.id, "Pixel", "teal", ["Wink"]);
+    const request = appendRoomEntry(roomId, { author: { kind: "host", id: "host", name: "Edward" }, text: "@Pixel review it" });
+    const lead = ask(mina);
+    setTeamBotsWorking(roomId, mina.id, [writer.id], () => request.id);
+    const draft = teamBotSend(group, mina, writer, "@Wink check the map");
+    setTeamBotsWorking(roomId, mina.id, []);
+    runEarlyTags(roomId);
+    const riders = askRiders(lead.id);
+    expect(riders.map(row => row.entryId)).toEqual([draft.id]);
+    expect(startAsk(lead.id, riders)).toBe(true);
+    const part = (text: string, typed: string) => teamBotSend(group, mina, writer, text, request.id, undefined, [], undefined, false, undefined, false, typed);
+    part("@Wink check the table", "");
+    const last = part("The end.", "@Wink");
+    expect(roomAsks(roomId, ["queued"]).map(row => row.entryId)).toEqual([last.id]);
+    settleAsk(lead.id, true);
   });
 
   it("writes the used-up reason and plain line on a failed ask and its running riders", () => {

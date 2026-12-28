@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { NeedsTurn, type ProviderInstance } from "../contracts.ts";
 import { killCliTree, spawnCli } from "../procs.ts";
 import { textUsageError } from "./rate-limits.ts";
-import { isSignOut } from "./signout.ts";
+import { engineFailure, museLimit, PaymentRequired, PlanModelError, SignInRequired, type CliBuild } from "./engine-errors.ts";
 
 type Env = Record<string, string | undefined>;
 
@@ -16,7 +16,8 @@ export interface CliTextRun {
 }
 
 export interface CliTextSpec {
-  name: string;
+  version?(): CliBuild | undefined;
+  name: "Grok" | "Muse";
   model: string;
   timeoutMs: number;
   /** The prompt rides a file: a summary prompt on argv blows the Windows command line. */
@@ -34,6 +35,7 @@ export interface CliText {
 }
 
 export interface CliTextContext {
+  version?(): CliBuild | undefined;
   cli(): Promise<string>;
   env(): Env;
   owner?: { engine: string; instanceId: string; incarnation: string };
@@ -80,10 +82,16 @@ export function createCliText(spec: CliTextSpec): CliText {
         child.on("close", (code) => {
           controller.signal.removeEventListener("abort", abort);
           if (error) reject(error);
-          else if (opts?.quick && /unexpected argument/.test(stderr)) reject(new NeedsTurn(`this ${spec.name} CLI has no answer without tools`));
           else if (code !== 0) {
-            const signOut = stderr.split(/\r?\n/).reverse().find(isSignOut)?.trim();
-            reject(textUsageError(stderr) ?? new Error(`${spec.name} text exited with code ${code}${signOut ? `: ${signOut}` : ""}`));
+            const label = `${spec.name} text exited with code ${code}`;
+            const engine = spec.name === "Grok" ? "grok" : "muse";
+            const reason = engineFailure(engine, { source: "exit", code, stderr, command: opts?.quick ? "quick" : undefined }, spec.version?.());
+            if (reason === "option") reject(new NeedsTurn(`this ${spec.name} CLI has no answer without tools`));
+            else if (reason === "limit") reject(textUsageError(museLimit({ message: stderr.trim() }, reason) ?? { resetsAt: null }));
+            else if (reason === "signed-out") reject(new SignInRequired(`${label}: ${stderr.trim()}`));
+            else if (reason === "plan-model") reject(new PlanModelError(label));
+            else if (reason === "payment") reject(new PaymentRequired(label));
+            else reject(new Error(label));
           }
           else resolve(stdout);
         });

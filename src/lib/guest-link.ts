@@ -1,17 +1,17 @@
-// The guest link of a group this PC hosts: one at a time, on until it is ended.
+// One guest link per group, on until it is ended.
 import type { VisitorLinkView } from "../../shared/visitors";
 
 import { fetchResponse, responseBody } from "./api-request";
 import { hostRoomBase } from "./chat-media";
 import type { MessageKey } from "./i18n";
-import { inviteErrorKey, shareErrorKey, shareGroup } from "./team-rooms";
+import { inviteErrorKey, joinedRoomBase, shareErrorKey, shareGroup } from "./team-rooms";
 import type { Group } from "@/state/store-types";
 
 export type GuestLinkAnswer = { link: VisitorLinkView } | { problem: MessageKey };
 
-async function ask(roomId: string, method: "GET" | "POST" | "DELETE", guest = ""): Promise<GuestLinkAnswer> {
+async function ask(base: string, method: "GET" | "POST" | "DELETE", guest = "", name?: string): Promise<GuestLinkAnswer> {
   try {
-    const res = await fetchResponse(`${hostRoomBase(roomId)}/guest-link${guest}`, { method });
+    const res = await fetchResponse(`${base}/guest-link${guest}`, { method, ...(name && { headers: { "content-type": "application/json" }, body: JSON.stringify({ name }) }) });
     const body = await responseBody(res);
     return res.ok && Array.isArray(body?.guests) ? { link: body } : { problem: inviteErrorKey(res.status) };
   } catch {
@@ -19,15 +19,16 @@ async function ask(roomId: string, method: "GET" | "POST" | "DELETE", guest = ""
   }
 }
 
-export const readGuestLink = (roomId: string) => ask(roomId, "GET");
-export const endGuestLink = (roomId: string) => ask(roomId, "DELETE");
-export const removeGuest = (roomId: string, guestId: string) => ask(roomId, "DELETE", `/${guestId}`);
+export const readGuestLink = (roomId: string, joined: boolean) => ask((joined ? joinedRoomBase : hostRoomBase)(roomId), "GET");
+export const endGuestLink = (roomId: string, joined: boolean) => ask((joined ? joinedRoomBase : hostRoomBase)(roomId), "DELETE");
+export const removeGuest = (roomId: string, guestId: string, joined: boolean) => ask((joined ? joinedRoomBase : hostRoomBase)(roomId), "DELETE", `/${guestId}`);
 
 /** A group nobody was invited to yet is shared first, as Invite does. */
-export async function makeGuestLink(group: Group, onShared: (group: Group) => void): Promise<GuestLinkAnswer> {
-  if (group.hosted) return ask(group.hosted.roomId, "POST");
+export async function makeGuestLink(group: Group | { joined: string }, onShared: (group: Group) => void, name?: string): Promise<GuestLinkAnswer> {
+  if ("joined" in group) return ask(joinedRoomBase(group.joined), "POST", "", name);
+  if (group.hosted) return ask(hostRoomBase(group.hosted.roomId), "POST", "", name);
   const shared = await shareGroup(group.id);
   if (!("code" in shared)) return { problem: shareErrorKey(shared) };
   onShared(shared.group);
-  return shared.group.hosted ? ask(shared.group.hosted.roomId, "POST") : { problem: "errors.request" };
+  return shared.group.hosted ? ask(hostRoomBase(shared.group.hosted.roomId), "POST", "", name) : { problem: "errors.request" };
 }

@@ -1,7 +1,7 @@
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { _resetCommsRoots, rootForStart } from "./comms-root.ts";
 import { recordDelegationReceipt } from "./delegation-ledger.ts";
-import { handFoldedMail, handMail, hasUnreadReplyWake, mailForTurn, mailReplayText, markMailRead, markPaneMailRead, registerReplyWake, settleMail, toolMailResult, unreadMail } from "./mail.ts";
+import { handFoldedMail, handMail, hasUnreadReplyWake, mailForTurn, mailReplayText, markMailRead, markPaneMailRead, registerReplyWake, settleMail, stopReplyWakes, toolMailResult, unreadMail } from "./mail.ts";
 import { recoverHandedMail } from "./mail-index.ts";
 import { bootRowsNow } from "./testing/boot-rows.ts";
 import { PaneWakeScheduler } from "./pane-wake.ts";
@@ -74,6 +74,15 @@ it("delivers a long reply whole over bounded, word-aligned folds", () => {
   expect(mailReplayText(store.messagesFor(bot.threadId).find((m) => m.id === row.id)!)).toContain(text);
 });
 
+it("still marks where a long reply continues without a lookup tool", () => {
+  reply("x".repeat(5000));
+  expect(mailForTurn(store, bot.threadId, [], 1000, 0, undefined, false, new Set(), true)).toEqual([]);
+  const [part] = mailForTurn(store, bot.threadId, [], 1000, 0, undefined, false, new Set(["peer"]), true);
+  expect(part!.text).toContain("Reply continues next turn");
+  expect(part!.text).not.toContain("check_delegation");
+  expect(mailForTurn(store, bot.threadId, [], 1000)[0]!.text).toContain("check_delegation");
+});
+
 it("folds a long reply with no whitespace and the reply after it", () => {
   const long = reply("x".repeat(5000));
   const later = reply("later reply", "later");
@@ -118,6 +127,25 @@ it("skips legacy rows and does not mark a fold before dispatch accepts it", () =
   mailForTurn(store, bot.threadId);
   expect(unreadMail(store, bot.threadId).map((r) => r.id)).toEqual([row.id]);
   expect(mailReplayText(row)).toBeNull();
+});
+
+it("does not wake for either stopped reply after a failed save", async () => {
+  for (const key of ["earlier", "later"]) {
+    const row = reply(key, key);
+    store.patchMessage(bot.threadId, row.id, { comm: { ...row.comm!, wake: true } });
+    registerReplyWake(row);
+  }
+  const patch = vi.spyOn(store, "patchMessage").mockImplementationOnce(() => { throw new Error("disk full"); });
+  expect(() => stopReplyWakes(store, bot.threadId)).toThrow("disk full");
+  patch.mockRestore();
+  expect(hasUnreadReplyWake(store, bot.threadId)).toBe(false);
+  expect(mailForTurn(store, bot.threadId)).toHaveLength(2);
+  vi.resetModules();
+  const { initializeSteerQueue } = await import("./steer-queue.ts");
+  const mail = await import("./mail.ts");
+  const reopened = new Store(() => ({ instanceId: "claude", model: "fake" }));
+  initializeSteerQueue(reopened);
+  expect(mail.hasUnreadReplyWake(reopened, bot.threadId)).toBe(false);
 });
 
 it("rearms a failed handover only when that reply already qualified for a wake", () => {

@@ -10,6 +10,7 @@ let base: string;
 let credential = "a".repeat(48);
 const received: string[] = [];
 let attachmentName = "";
+let attachmentId = "";
 let attachmentBytes = Buffer.alloc(0);
 
 beforeAll(async () => {
@@ -17,6 +18,7 @@ beforeAll(async () => {
     received.push(req.headers.authorization ?? "");
     if (req.url === "/api/attachments") {
       attachmentName = String(req.headers["x-attachment-name"] ?? "");
+      attachmentId = String(req.headers["x-attachment-id"] ?? "");
       const chunks: Buffer[] = [];
       req.on("data", (chunk: Buffer) => chunks.push(chunk));
       req.on("end", () => {
@@ -68,14 +70,16 @@ describe("companion app authentication", () => {
   it("forwards a paired device's document name and bytes unchanged", async () => {
     const bytes = new Uint8Array([0, 255, 80, 75, 13, 10]);
     const name = encodeURIComponent("윙크.docx");
+    const id = crypto.randomUUID();
     const response = await fetch(`${base}/api/attachments`, {
       method: "POST",
-      headers: { authorization: "Bearer paired-device", "content-type": "application/octet-stream", "x-attachment-name": name },
+      headers: { authorization: "Bearer paired-device", "content-type": "application/octet-stream", "x-attachment-name": name, "x-attachment-id": id },
       body: bytes,
     });
     expect(response.status).toBe(201);
     expect(await response.json()).toMatchObject({ path: "/host/random.docx", name: "윙크.docx", bytes: bytes.length });
     expect(attachmentName).toBe(name);
+    expect(attachmentId).toBe(id);
     expect(attachmentBytes).toEqual(Buffer.from(bytes));
     expect(received.at(-1)).toBe(`Bearer ${credential}`);
   });

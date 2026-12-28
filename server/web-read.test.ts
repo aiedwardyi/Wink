@@ -10,7 +10,7 @@ import { challengeReason, htmlToText, PART_CHARS, pdfToText, TEXT_CAP } from "./
 import { webRead } from "./drivers/web-read-tool.ts";
 import { pdfFixture } from "./testing/pdf-fixture.ts";
 
-type Fixture = { status?: number; type?: string; html?: string; body?: string | Buffer; location?: string; error?: Error; truncated?: boolean; headers?: Record<string, string> };
+type Fixture = { status?: number; type?: string; html?: string; body?: string | Buffer; location?: string; error?: Error; truncated?: Hop["truncated"]; headers?: Record<string, string> };
 type Routes = Record<string, Fixture>;
 
 const seen: Array<{ url: string; headers: Record<string, string>; body?: Buffer }> = [];
@@ -101,7 +101,7 @@ const CASES: Case[] = [
   { name: "redirect into a private address", url: "https://evil.example.com/r", routes: { "https://evil.example.com/r": { status: 302, location: "http://169.254.169.254/latest/meta-data/" } }, status: "blocked", route: "fetch", tried: /private address, not followed/, next: false, requests: 1 },
   { name: "name resolving to a private address", url: "https://rebind.example.com/", routes: { "https://rebind.example.com/": { error: Object.assign(new Error("rebind.example.com resolves to a private address"), { code: "EPRIVATE" }) } }, status: "blocked", route: "fetch", tried: /private address, not read/, next: false },
   { name: "timeout", url: "https://slow.example.com/", routes: { "https://slow.example.com/": { error: Object.assign(new Error("timed out"), { name: "TimeoutError" }) } }, status: "blocked", route: "fetch", tried: /no answer in 10 s/, next: true },
-  { name: "huge page", url: "https://big.example.com/", routes: { "https://big.example.com/": { truncated: true, html: page("Big", `<article>${paras(400, "Huge")}</article>`) } }, status: "ok", route: "fetch", tried: /over 2 MB/, text: /\[Part 1 of \d+ \(chars 1-8,000 of [\d,]+\)\. Other parts: https:\/\/big\.example\.com\/#p1 to #p\d+/ },
+  { name: "huge page", url: "https://big.example.com/", routes: { "https://big.example.com/": { truncated: "over", html: page("Big", `<article>${paras(400, "Huge")}</article>`) } }, status: "ok", route: "fetch", tried: /over 2 MB/, text: /\[Part 1 of \d+ \(chars 1-8,000 of [\d,]+\)\. Other parts: https:\/\/big\.example\.com\/#p1 to #p\d+/ },
   { name: "image (non-text)", url: "https://cdn.example.com/cat.png", routes: { "https://cdn.example.com/cat.png": { type: "image/png", body: Buffer.alloc(4096, 1) } }, status: "blocked", route: "fetch", tried: /not a text page \(image\/png, 4 KB\)/, next: false },
   { name: "YouTube captions through YouTube's player API", url: "https://youtu.be/abc123XYZ00", routes: { [YT_API]: { type: "application/json", body: ytPlayer([YT_API_TRACK]) }, [YT_CAPTION]: { type: "application/json", body: json3 } }, status: "ok", route: "youtube-captions", tried: /\(player API\): ok/, text: /# How tides work[\s\S]*Transcript \(en\):\nThe moon pulls on the ocean and that makes the tide rise/, requests: 2 },
   { name: "YouTube player API unplayable, watch page captions (GET fallback)", url: "https://www.youtube.com/watch?v=abc123XYZ00", routes: { [YT_API]: YT_UNPLAYABLE, [YT_WATCH]: { html: player([{ baseUrl: "/api/timedtext?v=abc123XYZ00&lang=en", languageCode: "en" }]) }, [YT_CAPTION]: { type: "application/json", body: json3 } }, status: "ok", route: "youtube-captions", tried: /\(player API\): no video data[\s\S]*\(watch page\): ok/, text: /Transcript \(en\):\nThe moon pulls/, requests: 3 },
@@ -756,10 +756,10 @@ describe("web_read gate follow-up (Fable 2123)", () => {
   });
 
   describe("guest room turns", () => {
-    async function serve(guest: boolean, reader = createWebReader({ transport: fake({ "https://site.example/": { html: page("Site", `<main>${paras(8, "Topic")}</main>`) } }).transport })) {
+    async function serve(guest: boolean, reader = createWebReader({ transport: fake({ "https://site.example/": { html: page("Site", `<main>${paras(8, "Topic")}</main>`) } }).transport }), readByGuests?: (bot: string, thread: string) => boolean) {
       const { createServer } = await import("node:http");
       let clock = 1_000_000;
-      const route = webReadRoute(reader, (header) => (header === "Bearer bot" ? { botId: "b1", threadId: "room-1" } : undefined), () => guest, () => clock);
+      const route = webReadRoute(reader, (header) => (header === "Bearer bot" ? { botId: "b1", threadId: "room-1" } : undefined), () => guest, () => clock, undefined, readByGuests);
       const server = createServer((req, res) => void route(req, res));
       await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
       const port = (server.address() as { port: number }).port;
@@ -775,6 +775,20 @@ describe("web_read gate follow-up (Fable 2123)", () => {
       await room.close();
       expect(r.reader).toBeUndefined();
       expect((r.tried as string[]).join("\n")).toContain("another person started this turn");
+    });
+
+    it("skips the borrowed reader when guests can read this bot's answer", async () => {
+      const { transport } = fake({ "https://blocked.example/": { status: 403, html: page("Forbidden", "no") } });
+      const reader = createWebReader({ transport, readers: () => [{ botId: "codex", name: "Cody", engine: "codex", busy: false }] });
+      let open = true;
+      const room = await serve(false, reader, (bot, thread) => open && bot === "b1" && thread === "room-1");
+      const read = () => room.call({ url: "https://blocked.example/", own_tool_failed: true });
+      const shared = await read();
+      open = false;
+      const own = await read();
+      await room.close();
+      expect(shared.reader).toBeUndefined();
+      expect(own.reader).toBeDefined();
     });
 
     it("guest turns get the same SSRF refusal: localhost and Wink's own API stay closed", async () => {
@@ -1010,7 +1024,7 @@ describe("web_read review follow-ups", () => {
     const transport: Transport = async (url, headers, signal, body) => {
       if (url.pathname !== "/robots.txt") return pages.transport(url, headers, signal, body);
       robotsReads++;
-      return { status: 200, headers: { "content-type": "text/plain" }, body: Buffer.from("User-agent: *\nAllow: /pub\n"), truncated: true };
+      return { status: 200, headers: { "content-type": "text/plain" }, body: Buffer.from("User-agent: *\nAllow: /pub\n"), truncated: "dropped" };
     };
     const reader = createWebReader({ transport });
     const result = await reader.read("https://r.example/secret");
@@ -1408,6 +1422,82 @@ describe("web_read arXiv", () => {
     for (const url of earlier) expect(await reader.read(url)).toMatchObject({ status: "ok", route: "fetch" });
     expect(await reader.read(ABS)).toMatchObject({ status: "ok", route: "arxiv:pdf" });
     expect(requests).toEqual([...earlier, HTML, ABS, PDF]);
+  });
+});
+
+describe("web_read of a page that broke off", () => {
+  const HALF = /^\[Partial: only the start of the page was readable\.\]\n\n\[Page text below/;
+  // Its trailer comes before page 2, as in PDFs made for fast web view, so pdf.js reads page 1 of a cut file.
+  const twoPages = [
+    "%PDF-1.4", "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj", "2 0 obj << /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >> endobj",
+    "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >> endobj",
+    "4 0 obj << /Length 91 >>\nstream\nBT /F1 12 Tf 72 712 Td (Revenue grew twelve percent across all regions this year.) Tj ET             \nendstream endobj",
+    "5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj", "trailer << /Size 8 /Root 1 0 R >>", "6 0 obj << /Type /Pa",
+  ].join("\n");
+
+  it.each([
+    ["PDF", "https://example.org/report.pdf", { type: "application/pdf", body: twoPages }, /Revenue grew twelve percent/],
+    ["JSON list", "https://api.example.org/v1/items", { type: "application/json", body: '{"items":[{"id":1},{"id":2},{"id"' }, /"id":2/],
+    ["Korean page cut inside a letter", "https://news.example.kr/1", { body: Buffer.from(page("시의회", `<article>${"<p>시의회가 새 다리를 놓기로 했다.</p>".repeat(20)}`)).subarray(0, 700) }, /# 시의회\n\n시의회가 새 다리를/],
+  ] as const)("half a %s is marked as half, for its true reason, and the ladder goes on", async (_name, url, fixture, text) => {
+    const { transport } = fake({ [url]: { ...fixture, truncated: "dropped" } });
+    const result = await createWebReader({ transport }).read(url);
+    expect(result.text).toMatch(HALF);
+    expect(result.text).toMatch(text);
+    expect(result).toMatchObject({ status: "blocked", next: WEB_READ_OWN_TOOL });
+    expect(result.tried[0]).toMatch(/^step 2 fetch: only [\d,]+ chars \(the connection broke off\)$/);
+  });
+
+  it("half a page stands in when reading it anew brings nothing", async () => {
+    const url = "https://news.example/a";
+    const routes: Routes = { [url]: { html: `<title>Council</title>${paras(9, "Vote")}`, truncated: "stalled" } };
+    const reader = createWebReader({ transport: fake(routes).transport });
+    await reader.read(url);
+    routes[url] = { error: Object.assign(new Error("reset"), { code: "ECONNRESET" }) };
+    const result = await reader.read(url, { ownToolFailed: true });
+    expect(result.text).toMatch(HALF);
+    expect(result.text).toContain("Vote paragraph 8");
+    expect(result.text.endsWith(WEB_READ_STOP)).toBe(true);
+    expect(result.tried[0]).toBe("step 2 fetch: network error (ECONNRESET)");
+  });
+
+  it("a page cut before its first word is not called a JavaScript page", async () => {
+    const { transport } = fake({ "https://news.example/a": { html: "<!doctype html><html><head><style>body{", truncated: "stalled" } });
+    expect((await createWebReader({ transport }).read("https://news.example/a")).tried[0]).toBe("step 2 fetch: nothing readable (the page stopped sending or was too slow)");
+  });
+
+  const ARXIV = ["html", "abs", "pdf"].map((kind) => `https://arxiv.org/${kind}/2401.04088`) as [string, string, string];
+  const paper: Fixture = { html: page("Mixtral of Experts", `<article>${paras(9, "Router")}`).replace("</body></html>", ""), truncated: "dropped" };
+  const abstract = { html: page("[2401.04088] Mixtral of Experts", `<blockquote>${paras(3, "Abstract")}</blockquote>`) };
+
+  it("half an arXiv paper's full text gives way to its PDF, never to the abstract", async () => {
+    const [html, abs, pdfUrl] = ARXIV;
+    const whole = fake({ [html]: paper, [abs]: abstract, [pdfUrl]: { type: "application/pdf", body: pdf("Mixtral of Experts. Each layer routes every token to two of eight experts chosen by a router network.") } });
+    expect(await createWebReader({ transport: whole.transport }).read(abs)).toMatchObject({ status: "ok", route: "arxiv:pdf" });
+    const down = fake({ [html]: paper, [abs]: abstract, [pdfUrl]: { status: 503, html: "" } });
+    const result = await createWebReader({ transport: down.transport }).read(abs);
+    expect(result.text).toMatch(HALF);
+    expect(result.text).toContain("Router paragraph 8");
+    expect(result.tried.slice(0, 2)).toEqual([expect.stringMatching(/^step 1 arXiv HTML: only [\d,]+ chars \(the connection broke off\)$/), "step 1 arXiv PDF: HTTP 503"]);
+    expect(down.requests).toEqual([html, pdfUrl]);
+  });
+
+  it("half a GitHub file is read as its page instead", async () => {
+    const url = "https://github.com/acme/widget/blob/main/gear.ts";
+    const { transport } = fake({ "https://raw.githubusercontent.com/acme/widget/main/gear.ts": { type: "text/plain", body: "export const gear = 1;\nexport const", truncated: "dropped" }, [url]: { html: page("gear.ts", paras(4, "Gear")) } });
+    const result = await createWebReader({ transport }).read(url);
+    expect(result).toMatchObject({ status: "ok", route: "fetch" });
+    expect(result.tried[0]).toBe("step 1 GitHub raw file: the connection broke off");
+  });
+
+  it("a caption file that broke off is not called a missing token, and is asked for again", async () => {
+    const track = { ...YT_API_TRACK, baseUrl: "/api/timedtext?v=abc123XYZ00&lang=en" };
+    const { transport, requests } = fake({ [YT_API]: { type: "application/json", body: ytPlayer([YT_API_TRACK]) }, [YT_WATCH]: { html: player([track]) }, [YT_CAPTION]: { type: "application/json", body: json3.slice(0, -30), truncated: "dropped" } });
+    const reader = createWebReader({ transport });
+    const result = await reader.read("https://www.youtube.com/watch?v=abc123XYZ00");
+    expect(result.tried.slice(0, 2)).toEqual(["step 1 YouTube captions (player API): the connection broke off", "step 1 YouTube captions (watch page): the connection broke off"]);
+    await reader.read("https://www.youtube.com/watch?v=abc123XYZ00");
+    expect(requests.filter((request) => request === YT_CAPTION)).toHaveLength(4);
   });
 });
 

@@ -11,7 +11,9 @@
 //   5. an unchanged screen is reported as text instead of resending the
 //      same pixels.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -27,6 +29,32 @@ const JPEG = Buffer.concat([
   Buffer.from([0xff, 0xd9]),
 ]).toString("base64");
 
+/** Runs a box command as it was sent, in a real bash, on a desktop where xdotool refuses whatever says "Bad". */
+function runForReal(command: string, screen: Buffer) {
+  const dir = mkdtempSync(join(tmpdir(), "wink-desktop-"));
+  const at = dir.replace(/\\/g, "/").replace(/^(\w):/, (_, drive: string) => `/${drive.toLowerCase()}`);
+  writeFileSync(join(dir, "xdotool"), `#!/bin/sh
+echo "$*" >> ${at}/did
+case "$*" in getdisplaygeometry) echo "1920 1080";; *Bad*) echo "xdotool: $* refused" >&2; exit 1;; esac
+`, { mode: 0o755 });
+  writeFileSync(join(dir, "scrot"), `#!/bin/sh\ncp ${at}/screen "$4"\n`, { mode: 0o755 });
+  writeFileSync(join(dir, "screen"), screen);
+  const bash = process.platform === "win32" ? "C:/Program Files/Git/bin/bash.exe" : "/bin/bash";
+  const run = spawnSync(bash, ["--noprofile", "--norc", "-s"], {
+    input: command.replaceAll("/tmp/", `${at}/`).replace('PATH="', `PATH="${at}:`), encoding: "utf8", windowsHide: true,
+  });
+  const did = readFileSync(join(dir, "did"), "utf8").trim().split("\n").slice(1);
+  rmSync(dir, { recursive: true, force: true });
+  return { reply: { exitCode: run.status, stdout: run.stdout, stderr: run.stderr }, did };
+}
+
+// The wake loop's own times, shortened: 20 s for one answer, 2 s between two questions.
+const HURRY = `data:text/javascript,${encodeURIComponent(`
+  const limit = AbortSignal.timeout, sleep = setTimeout;
+  AbortSignal.timeout = ms => limit.call(AbortSignal, ms === 20_000 ? 500 : ms);
+  globalThis.setTimeout = (run, ms, ...rest) => sleep(run, ms === 2000 ? 20 : ms, ...rest);
+`)}`;
+
 describe("computer proxy (fake box)", () => {
   let box: Server;
   let proxy: ChildProcess;
@@ -36,6 +64,10 @@ describe("computer proxy (fake box)", () => {
   let hash = "aaaa1111";
   let browserUrl = "https://example.com/";
   let cropFails = false;
+  let screen: Buffer | null = null;
+  let did: string[] = [];
+  let asleep = false;
+  let stalls = 0;
 
   const rpc = (msg: unknown) => proxy.stdin!.write(JSON.stringify(msg) + "\n");
   const results = new Map<number, any>();
@@ -51,12 +83,25 @@ describe("computer proxy (fake box)", () => {
   beforeAll(async () => {
     box = createServer((req, res) => {
       const url = new URL(req.url ?? "/", "http://x");
+      if (asleep) {
+        const command = url.pathname.endsWith("/commands");
+        if (!command && stalls-- > 0) return;
+        asleep = command;
+        res.writeHead(command ? 409 : 200, { "content-type": "application/json" });
+        return res.end(JSON.stringify(command ? { code: "machine_not_running" } : { box: { state: "idle" } }));
+      }
       if (url.pathname.endsWith("/commands")) {
         let body = "";
         req.on("data", (c) => (body += c));
         req.on("end", () => {
           const command = JSON.parse(body || "{}").command ?? "";
           commands.push(command);
+          if (screen) {
+            const ran = runForReal(command, screen);
+            did = ran.did;
+            res.writeHead(200, { "content-type": "application/json" });
+            return res.end(JSON.stringify(ran.reply));
+          }
           // a real box echoes what the capture block printed
           const size = Buffer.from(JPEG, "base64").length;
           const stdout = command.includes("127.0.0.1:9222/json/list")
@@ -95,7 +140,7 @@ describe("computer proxy (fake box)", () => {
     await new Promise<void>((r) => box.listen(0, "127.0.0.1", r));
     port = (box.address() as any).port;
 
-    proxy = spawn(process.execPath, ["--experimental-strip-types", PROXY], {
+    proxy = spawn(process.execPath, ["--experimental-strip-types", "--import", HURRY, PROXY], {
       windowsHide: true,
       env: {
         ...process.env,
@@ -250,6 +295,33 @@ describe("computer proxy (fake box)", () => {
     expect((command.match(/scrot/g) ?? []).length).toBe(1); // one capture
     expect(res.result.content[1]).toMatchObject({ type: "image" });
   });
+
+  const click = { action: "click", x: 10, y: 20 }, tab = { action: "press_key", keys: "Tab" }, bad = { action: "press_key", keys: "Bad" }, badText = { action: "type_text", text: "Bad 글자" };
+  it.each([
+    { id: 61, name: "the first", actions: [bad, click, tab], result: "(step 1 (key Bad) reported an error: xdotool: key Bad refused\n; X11 fallback)" },
+    { id: 62, name: "two of four", actions: [click, bad, tab, badText], result: "(step 2 (key Bad), step 4 (type 6 chars) reported an error: xdotool: key Bad refused\nxdotool: type --clearmodifiers --delay 8 -- Bad 글자 refused\n; X11 fallback)" },
+    { id: 63, name: "one before a wait", actions: [bad, { action: "wait", ms: 10 }], result: "(step 1 (key Bad) reported an error: xdotool: key Bad refused\n; X11 fallback)" },
+    { id: 64, name: "none", actions: [click, tab], result: "(X11 fallback)" },
+  ])("names the failed steps of a batch, runs the others and still shows the screen: $name", async ({ id, actions, result }) => {
+    screen = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(700, id), Buffer.from([0xff, 0xd9])]);
+    const shown = screen.toString("base64");
+    rpc({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "computer_batch", arguments: { actions } } });
+    const res = await waitFor(id, 25_000).finally(() => { screen = null; });
+    expect(res.result.content[0].text.split("\n").slice(1).join("\n")).toBe(result);
+    expect(did).toHaveLength(actions.filter(a => a.action !== "wait").length);
+    expect(res.result.content[1]).toMatchObject({ type: "image", data: shown });
+    // The API refuses a picture in a result marked as an error.
+    expect(res.result.isError).toBeUndefined();
+  }, 30_000);
+
+  it("wakes a sleeping computer although the first answers never come", async () => {
+    asleep = true;
+    stalls = 2;
+    rpc({ jsonrpc: "2.0", id: 65, method: "tools/call", params: { name: "click", arguments: { x: 10, y: 20 } } });
+    const res = await waitFor(65);
+    expect(res.result.content[0].text).toMatch(/clicked 10,20/);
+    expect(res.result.isError).toBeUndefined();
+  }, 15_000);
 
   it("skips the capture entirely when the caller opts out", async () => {
     rpc({

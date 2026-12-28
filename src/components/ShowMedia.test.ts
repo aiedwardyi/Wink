@@ -4,9 +4,10 @@ import { readFileSync } from "node:fs";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { applyLocale } from "@/lib/i18n";
+import { forgetJoinedRoom, readJoinedRoom, restoreJoinedRoom } from "@/lib/joined-rooms";
 import { forgetMedia, type MediaWire } from "@/lib/media-index";
 import { useThumb } from "@/lib/media-thumbs";
-import { closeShow, showFolder, showItem, showMap, showMedia, useMediaThread, useShowItem, type FolderListing, type ShowItem } from "@/lib/show-pane";
+import { closeShow, followPane, showFolder, showItem, showMap, showMedia, useMediaThread, useShowItem, type FolderListing, type ShowItem } from "@/lib/show-pane";
 import type { MediaSource } from "@/lib/show-media";
 import { usePresence } from "@/lib/use-presence";
 import type { Message } from "@/state/store";
@@ -308,6 +309,66 @@ it("lists a room's files from the room, and shows its PDFs", async () => {
   expect((saved.mock.contexts as HTMLAnchorElement[]).map((link) => [link.getAttribute("href"), link.download])).toEqual([[`/api/rooms/r1/files/${id(1)}`, "sheet.xlsx"]]);
   await click(row("plan.pdf"));
   expect(shown).toEqual({ threadId: "r-thread", path: "plan.pdf", kind: "pdf", src: `/api/rooms/r1/files/${id(2)}` });
+});
+
+it("paints held pictures before the joined list answers, then follows a post and a deletion", async () => {
+  const threadId = "joined:gallery";
+  const photo = { ...roomFiles[0]!, at: NOVEMBER };
+  const old = { ...photo, id: id(5), at: NOVEMBER - 40 * DAY, name: "earlier.png" };
+  const author = { kind: "host", id: "host", name: "Mina" } as const;
+  restoreJoinedRoom({ roomId: "gallery", status: "joined", me: author, link: null, state: null,
+    entries: [{ id: "e2", at: NOVEMBER, seq: 2, author, text: "", files: [photo] }] });
+  let answer!: (response: Response) => void;
+  vi.mocked(fetch).mockReturnValueOnce(new Promise<Response>(resolve => { answer = resolve; }));
+  try {
+    await act(async () => showMedia(threadId));
+    await render({ threadId, messages: [], joined: true });
+    expect(tiles()).toEqual(["photo.png"]);
+    expect(thumbs()).toEqual([`/api/joined/rooms/gallery/files/${photo.id}/thumb`]);
+    await act(async () => answer(Response.json({ files: [photo, old] })));
+    expect(tiles()).toEqual(["photo.png", "earlier.png"]);
+    expect(months()).toEqual(["November 2026", "October 2026"]);
+    room = { files: [{ ...photo, id: id(6), name: "today.png" }, old] };
+    await act(async () => { await readJoinedRoom("gallery"); });
+    expect(tiles()).toEqual(["today.png", "earlier.png"]);
+    expect(calls).toContain("/api/joined/rooms/gallery/files");
+    await click(host.querySelector("[data-media-key]"));
+    expect(document.querySelector("[data-media-viewer] img")?.getAttribute("src")).toBe(`/api/joined/rooms/gallery/files/${id(6)}/preview`);
+  } finally {
+    forgetJoinedRoom("gallery");
+  }
+});
+
+it("replaces a missing joined preview with the file name and keeps the picture tap", async () => {
+  const threadId = "joined:older";
+  const photo = roomFiles[0]!;
+  room = { files: [photo] };
+  await act(async () => showMedia(threadId));
+  await render({ threadId, messages: [], joined: true });
+  const tile = host.querySelector("[data-media-key]")!;
+  await act(async () => { tile.querySelector("img")!.dispatchEvent(new Event("error")); });
+  expect(tile.querySelector("img")).toBeNull();
+  expect(tile.textContent).toBe(photo.name);
+  await click(tile);
+  expect(document.querySelector("[data-media-viewer] img")?.getAttribute("src")).toBe(`/api/joined/rooms/older/files/${photo.id}/preview`);
+});
+
+it("opens a joined group's PDF and shared page at the chat addresses and returns to the page", async () => {
+  const threadId = "joined:studio";
+  const source: MediaSource = { threadId, messages: [], joined: true };
+  const base = "/api/joined/rooms/studio/files";
+  room = { files: [{ ...roomFiles[0], id: id(4), name: "draft.html", type: "text/plain" }, roomFiles[1]] };
+  await act(async () => showMedia(threadId));
+  await render(source);
+  expect(names()).toEqual(["draft.html", "plan.pdf"]);
+  await click(row("plan.pdf"));
+  expect(shown).toEqual({ threadId, path: "plan.pdf", kind: "pdf", src: `${base}/${id(2)}` });
+  await click(tab("Media"));
+  await click(row("draft.html"));
+  const page = { threadId, path: "draft.html", kind: "page", src: `${base}/${id(4)}/page` };
+  expect(shown).toEqual(page);
+  await act(async () => { followPane("other", false, false); followPane(threadId, false, false); });
+  expect(shown).toEqual(page);
 });
 
 it("a room's pane has no Code tab, a bot chat's does", async () => {

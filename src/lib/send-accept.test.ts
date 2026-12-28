@@ -181,6 +181,31 @@ describe("inSendOrder", () => {
     }
   });
 
+  it.each([null, "start"])("keeps direct turns joined after the same line (%s) in saved order", (sentAfterId) => {
+    const start = sentAfterId ? [row(sentAfterId, 1)] : [];
+    const saved = [...start, line("color", 10, 11, { sentAfterId }), row("blue", 30),
+      line("number", 20, 21, { sentAfterId, parentId: "blue" }), row("seven", 40)];
+    expect(ids(chatSendOrder(saved).messages)).toEqual(ids(saved));
+  });
+
+  it("keeps a completed turn together when the shared anchor is on an earlier page", () => {
+    const saved = [line("color", 10, 11, { sentAfterId: "start" }), row("blue", 30, { turnLineId: "color" }),
+      line("number", 20, 21, { sentAfterId: "start", sendSeq: 3 }), row("seven", 40)];
+    expect(ids(chatSendOrder(saved).messages)).toEqual(ids(saved));
+  });
+
+  it.each([21, 41])("keeps a page's first answer above a joined send stored at %i", (at) => {
+    const saved = [row("blue", 30, { turnLineId: "color" }),
+      line("number", 20, at, { sentAfterId: "start", parentId: "blue" }), row("seven", 50)];
+    expect(ids(chatSendOrder(saved).messages)).toEqual(ids(saved));
+  });
+
+  it.each([20, 40])("keeps the first answer on the page when two PCs started in an empty chat and the second sent at %i", (sent) => {
+    const saved = [row("blue", 30, { turnLineId: "color" }),
+      line("number", sent, 41, { sentAfterId: null, parentId: "blue" }), row("seven", 50)];
+    expect(ids(chatSendOrder(saved).messages)).toEqual(ids(saved));
+  });
+
   it("leaves a question of another PC with its answer, below the lines written there meanwhile", () => {
     const saved = [row("start", 1), row("one", 20), row("two", 30), line("asked", 10, 11, { sentAfterId: "start" }), row("answer", 12)];
     expect(roomSendOrder(saved).messages).toEqual(saved);

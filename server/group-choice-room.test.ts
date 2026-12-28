@@ -67,6 +67,7 @@ function fixture(names = ["Unit1", "Unit2", "Unit3"], steer = vi.fn(async () => 
   });
   const routes = createGroupRoutes({
     store, groupIsWorking: () => false, userName: () => "host", sendSequencer: new SendSequencer(),
+    checkedGroupResponder: load("checkedGroupResponder", {}),
     instanceForBot: () => ({ adapter: { capabilities: { queueing: true }, steer } }),
     resolveReplyTarget: load("resolveReplyTarget", { store, roomFile }), startGroupTurn, clientMessage: (row: Message) => row,
     publicGroupState: (g: object) => g, groupWithThread: (g: object) => g, broadcast: nop,
@@ -96,6 +97,50 @@ function fixture(names = ["Unit1", "Unit2", "Unit3"], steer = vi.fn(async () => 
   const settle = (q: Message, choice = "Yes") => routes.settleQuestion(store.group(id)!, q.id, { choice });
   return { store, members, group, threadId, rows, card, from, calls, recorded, response, request, post, tap, settle, rule, steer };
 }
+
+it.each([false, true])("answers with the member shown at Send even if another window picked a different one (working: %s)", async (working) => {
+  const f = fixture(["Ada", "Maple"]);
+  const responder = { kind: "member", botId: f.from(0).botId };
+  f.rule(1);
+  if (working) f.store.patchGroup(f.group.id, { busyBotId: f.from(1).botId });
+  const line = { responder, sendId: "seen-before-pick-1" };
+  expect(await f.post("First", line)).toBe(202);
+  expect(await f.post("First", line)).toBe(202);
+  expect(f.calls).toEqual(["Ada"]);
+  expect(f.steer).not.toHaveBeenCalled();
+  expect(f.rows().find(row => row.sendId === line.sendId)?.askedBy).toBe(responder.botId);
+  expect(f.store.group(f.group.id)?.defaultResponder).toEqual({ kind: "member", botId: f.from(1).botId });
+});
+
+it("keeps everyone and mentions for their own line, then uses the current choice for an older sender", async () => {
+  const f = fixture(["Ada", "Maple"]);
+  expect(await f.post("Quiet", { responder: { kind: "mentions" } })).toBe(202);
+  expect(f.calls).toEqual([]);
+  expect(await f.post("Both", { responder: { kind: "everyone" } })).toBe(202);
+  expect(f.calls).toEqual(["Ada", "Maple"]);
+  expect(await f.post("Old window")).toBe(202);
+  expect(f.calls).toEqual(["Ada", "Maple", "Ada"]);
+});
+
+it("still gives a mention, a reply and a question their own responder", async () => {
+  const f = fixture(["Ada", "Maple", "Sam"]);
+  const responder = { kind: "member", botId: f.from(1).botId };
+  const quoted = f.store.appendMessage(f.threadId, { role: "bot", kind: "text", text: "Earlier", from: f.from(2) });
+  expect(await f.post("@Sam read this", { responder })).toBe(202);
+  expect(await f.post("And this", { responder, replyToId: quoted.id })).toBe(202);
+  const q = f.card(2, "Ready?");
+  expect(await f.post("Yes", { responder, questionId: q.id })).toBe(202);
+  expect(f.calls).toEqual(["Sam", "Sam", "Sam"]);
+});
+
+it("does not send to a member who left or give the line to their replacement", async () => {
+  const f = fixture(["Ada", "Maple", "Sam"]);
+  const responder = { kind: "member", botId: f.from(1).botId };
+  f.store.patchGroup(f.group.id, { memberIds: [f.from(0).botId, f.from(2).botId] });
+  expect(await f.post("Private", { responder })).toBe(400);
+  expect(f.calls).toEqual([]);
+  expect(f.rows()).toEqual([]);
+});
 
 it.each([false, true])("keeps an active pick before words completing an archived name (reply: %s)", async (reply) => {
   const f = fixture(["QA", "QA review", "Lead"]);

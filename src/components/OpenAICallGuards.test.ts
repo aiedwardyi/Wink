@@ -69,7 +69,7 @@ it.each([["a one-to-one call", undefined, undefined, true], ["a group call", und
   expect(store.placed[0]![5]).toBe(openai);
 });
 
-it("a call stays off OpenAI in a group, with Same bot and when the bot rang, even when asked for", () => {
+it("a ring takes the same voice as a direct call, leaving rooms and Same bot alone", () => {
   sound();
   const place = (...rest: [string?, typeof room?, "bot"?]) => {
     const call = placeCall(bot, callAudio(), rest[0], rest[1], rest[2], true);
@@ -77,7 +77,7 @@ it("a call stays off OpenAI in a group, with Same bot and when the bot rang, eve
     return call.openaiTrial;
   };
   expect(place()).toBe(true);
-  expect(place("A question")).toBeUndefined();
+  expect(place("A question")).toBe(true);
   expect(place(undefined, room)).toBeUndefined();
   expect(place(undefined, undefined, "bot")).toBeUndefined();
 });

@@ -35,6 +35,7 @@ import {
   queueMark,
   queueRoomParticipation,
   queueSteeredMessage,
+  rewordQueuedSend,
   takeQueuedSteers,
   _queuedCount,
   _resetSteerQueue,
@@ -271,6 +272,20 @@ describe("steer-queue module", () => {
     cancelSteeredMessage("bot", queued.id);
     expect(hasQueuedPrivateSends("bot")).toBe(false);
     expect(hasQueuedSends("bot")).toBe(true);
+  });
+
+  it("keeps the picked helper during a waiting edit until the name changes", () => {
+    const sendId = "send_abcdefghijklmnop";
+    const peerPicks = [{ id: "one", at: 0, name: "Sam" }];
+    const store = new Store(() => ({ instanceId: "fake", model: "fake-model" }));
+    const item = queueSteeredMessage("bot", "chat", "@Sam Lee has it", { sendId, peerPicks });
+    const edit = (text: string) => {
+      rewordQueuedSend(store, "bot", "chat", item.id, text, undefined, () => text);
+      return queuedSteeredMessage("bot", "chat", sendId)?.peerPicks;
+    };
+    expect(edit("Hello **@Sam Lee**")).toEqual([{ ...peerPicks[0], at: 8 }]);
+    expect(edit("Hello **@Ed Lee**")).toEqual([]);
+    expect(cancelQueuedSends("bot", "chat")[0]).toMatchObject({ text: "Hello **@Ed Lee**", peerPicks: [] });
   });
 
   it("lists each thread's waiting sends for a window that did not send them", () => {

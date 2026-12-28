@@ -19,6 +19,25 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
+it("keeps one redacted diagnostic across separate Gemini login helpers", async () => {
+  const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const version = vi.spyOn(procs, "cliVersion").mockImplementation((_cli, _opts, done) => done("1.3.1"));
+  const sentence = 'CLI: unexpected argument "acp". token=privatefixture123456789';
+  const line = "[engine-error] " + JSON.stringify({ engine: "gemini", version: "unknown", sentence });
+  for (const engine of ["first", "second"]) {
+    const { manager, dir } = fixture();
+    const script = join(dir, "diagnostic.cjs");
+    writeFileSync(script, `console.error(${JSON.stringify(line)});`);
+    await manager.start(engine, `"${process.execPath}" "${script}"`, ["login"], { OMB_AGY_CLI: "agy" }, [], { ...ME, scope: "antigravityAgent" });
+    await manager.wait(engine);
+    expect(manager.capture(engine)).toEqual({});
+  }
+  expect(version).toHaveBeenCalledTimes(1);
+  expect(log).toHaveBeenCalledTimes(1);
+  expect(log.mock.calls[0][0]).toContain('"version":"1.3.1"');
+  expect(log.mock.calls[0][0]).not.toContain("privatefixture");
+});
+
 it("distinguishes an offline sign-in from a rejected code", async () => {
   const reasons = [];
   for (const reason of ["Network error: getaddrinfo ENOTFOUND", "Invalid authorization code"]) {

@@ -15,8 +15,14 @@ export interface ThreadState {
   readonly messages: readonly Message[];
   activeLeafId: string | null;
   path?: ThreadPath;
+  syncedRoots?: Set<string>;
   /** The newest stamp on a row; a send reads it instead of every row. */
   newest?: number;
+}
+
+function noteRoot(state: ThreadState, message: Message) {
+  if (message.parentId === undefined) (state.syncedRoots ??= new Set()).add(message.id);
+  else state.syncedRoots?.delete(message.id);
 }
 
 /** The last path walked, and the writes to its rows and under its leaf since. */
@@ -134,6 +140,7 @@ export class ThreadCache {
     if (path && (path.added?.at(-1)?.id ?? path.leafId) === (message.parentId ?? null)) (path.added ??= []).push(message);
     else entry.state.path = undefined;
     if (newest !== undefined) entry.state.newest = Math.max(newest, stampOf(message));
+    noteRoot(entry.state, message);
     placed(entry.state.messages, (entry.state.messages as Message[]).push(message) - 1);
     entry.chars += rowChars(message);
     this.trim();
@@ -144,14 +151,21 @@ export class ThreadCache {
     const entry = this.entries.get(threadId);
     if (entry) rowPlaces.delete(entry.state.messages);
     const message = entry && this.rows(entry).pop();
-    if (message) entry.chars -= rowChars(message);
+    if (message) {
+      entry.state.syncedRoots?.delete(message.id);
+      entry.chars -= rowChars(message);
+    }
   }
 
   put(threadId: string, index: number, message: Message): void {
     const entry = this.entries.get(threadId);
     if (!entry) return;
     const was = entry.state.messages[index]!;
-    if (was.id !== message.id) rowPlaces.delete(entry.state.messages);
+    if (was.id !== message.id) {
+      entry.state.syncedRoots?.delete(was.id);
+      rowPlaces.delete(entry.state.messages);
+    }
+    noteRoot(entry.state, message);
     entry.chars += rowChars(message) - rowChars(was);
     const { path, newest } = entry.state;
     // SAFETY: as rows() below; a put keeps what was read from the other rows
@@ -174,7 +188,11 @@ export class ThreadCache {
     const rows = this.rows(entry);
     rowPlaces.delete(rows);
     rows.length = 0;
-    for (const message of messages) rows.push(message);
+    entry.state.syncedRoots = undefined;
+    for (const message of messages) {
+      rows.push(message);
+      noteRoot(entry.state, message);
+    }
     entry.chars = messages.reduce((sum, message) => sum + rowChars(message), 0);
     this.trim();
   }

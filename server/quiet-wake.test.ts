@@ -53,7 +53,8 @@ async function rig(chat: "1:1" | "group", ordinary = false, sameMoment = false) 
   };
   const body = [
     ...["routineSourceOwner", "routineSourceThread", "routineRunFallbackText", "wakeShown", "syncRoutineRunToSource"].map(fn),
-    `function ended(event, routineRun, reply, addedMessage) {
+    `function ended(event, routineRun, settledReply, addedMessage) {
+      const reply = settledReply?.text ?? "";
       const routineHeld = false, routineReportThread = routineRun && routineSourceThread(routineRun);
       const routineReportGroup = routineReportThread ? store.groupByThread(routineReportThread) : undefined;
       ${text((node) => ts.isIfStatement(node) && node.expression.getText(parsed) === "!routineHeld")}
@@ -62,7 +63,9 @@ async function rig(chat: "1:1" | "group", ordinary = false, sameMoment = false) 
   ].join("\n");
   const js = ts.transpileModule(`function make() {${body}}`, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
   const index = evalSlice<any>(deps, `${js}\nreturn make();`, "rig deps in server/quiet-wake.test.ts");
+  let elapsed = 0;
   const options: RoutineManagerOptions = {
+    now: Date.now, uptime: () => elapsed,
     file: join(DATA_DIR, `quiet-${++files}.json`), emit: () => {}, botState: () => "ready",
     createTask: () => ({ threadId }), startTurn: async () => {}, startChatTurn: async () => {}, ...index.options,
   };
@@ -74,6 +77,7 @@ async function rig(chat: "1:1" | "group", ordinary = false, sameMoment = false) 
   );
   else expect(setWake(routines, { botId: bot.id, threadId, at: new Date(at).toISOString(), note: "look again" }).ok).toBe(true);
   store.appendMessage(threadId, { role: "bot", kind: "text", text: "An earlier answer.", ...(group ? { from: { botId: bot.id, name: bot.name, color: bot.color } } : {}) });
+  elapsed = at - START;
   vi.setSystemTime(at);
   if (sameMoment) store.appendMessage(threadId, { role: "bot", kind: "text", text: "An answer in the same millisecond." });
   await routines.tick();
@@ -87,7 +91,7 @@ async function rig(chat: "1:1" | "group", ordinary = false, sameMoment = false) 
     run: () => routines.listRuns()[0]!,
     miss: () => index.options.onRunChanged({ ...routines.listRuns()[0]!, status: "missed", startedAt: undefined }),
     cancel: () => routines.cancelRun(id),
-    typedTurn: (reply: string, addedMessage: boolean) => index.ended({ threadId, turnId: "typed" }, null, reply, addedMessage),
+    typedTurn: (reply: string, addedMessage: boolean) => index.ended({ threadId, turnId: "typed" }, null, { text: reply }, addedMessage),
     clock: (move: number) => vi.setSystemTime(at + move),
     show(row: Row, botId = bot.id) {
       vi.setSystemTime(Date.now() + 1000);
@@ -104,7 +108,7 @@ async function rig(chat: "1:1" | "group", ordinary = false, sameMoment = false) 
       const event = { type: "turn.completed", eventId: "e", provider: "claudeAgent", threadId, turnId: "turn", createdAt: "", ok, ...(ok ? {} : { stopReason: "interrupted" }) } as never;
       const reply = rows.findLast((row) => row.kind === "text");
       const run = routines.handleRuntimeEvent(event, bot.id, reply?.id);
-      if (!group) index.ended(event, run, reply?.text ?? "", turnAddedMessage(rows, 0));
+      if (!group) index.ended(event, run, reply, turnAddedMessage(rows, 0));
     },
   };
 }
@@ -119,6 +123,16 @@ it.each(ENDS.flatMap((how) => [["1:1", how], ["group", how]] as const))("a wake 
   expect(r.run().status).toBe(how === "completed" ? "completed" : "failed");
   expect({ unread: r.unread(), popups: r.popups }).toEqual({ unread: false, popups: [] });
   if (chat === "1:1" && how === "completed") expect(r.run().seenAt).toBe(r.run().finishedAt);
+});
+
+it("shows the interruption if a restart cuts a wake before the bot answers", async () => {
+  const r = await rig("1:1");
+  r.end("restart");
+  const card = r.store.routineRunRow(r.threadId, r.run().id)?.routineRun;
+  expect(card).toMatchObject({ status: "failed", error: "Wink restarted while this alarm was running" });
+  expect(card?.wake).toBeUndefined();
+  expect(card?.instruction).toBeUndefined();
+  expect(r.popups).toEqual([]);
 });
 
 it.each(["1:1", "group"] as const)("a missed or cancelled wake in a %s leaves no mark", async (chat) => {
@@ -227,6 +241,7 @@ it("a clock set back while the wake runs does not hide what it said", async () =
   r.clock(-120_000);
   r.show(SHOWN[0]![1]);
   r.end("completed");
+  expect(r.popups[0]?.replyAt).toBe(r.rows[0]!.at);
   expect({ unread: r.unread(), said: r.popups.map((popup) => popup.body), seen: r.run().seenAt }).toEqual({ unread: true, said: ["The report is ready."], seen: undefined });
 });
 

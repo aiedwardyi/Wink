@@ -36,6 +36,7 @@ const COPY = {
   messages: "who it is and its chat",
   hasMore: "who it is and its chat",
   pageHead: "who it is and its chat",
+  pageLines: "who it is and its chat",
   activeLeafId: "who it is and its chat",
   pinnedMessageId: "who it is and its chat",
   workerPermissions: "who it is and its chat",
@@ -43,6 +44,9 @@ const COPY = {
 
   unread: "of the moment",
   readAt: "of the moment",
+  unreadFromId: "of the moment",
+  readThrough: "of the moment",
+  earlierReplies: "of the moment",
   busy: "of the moment",
   workingThreadId: "of the moment",
   dispatchKey: "of the moment",

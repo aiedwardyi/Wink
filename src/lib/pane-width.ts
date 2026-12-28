@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
-import { CHAT_MIN_WIDTH } from "./sidebar-preferences";
+
+export const CHAT_MIN_WIDTH = 420;
 
 export const PANE_WIDTH_KEY = "omb-pane-width";
 export const PANE_MIN = 380;

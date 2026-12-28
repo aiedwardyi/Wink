@@ -1,5 +1,6 @@
 import type { CompanionAccountState } from "../types/ogb";
 import type { CompanionEndpoint } from "./companion-pairing";
+import { steadyNow } from "../../shared/steady-time";
 
 export interface RemotePhoneLink {
   url: string | null;
@@ -293,7 +294,7 @@ export function invalidatePhonePairingAttempt(
 }
 
 interface PhonePairingWindowSnapshot {
-  pairing: { code?: string; expiresAt?: number; token: string } | null;
+  pairing: { code?: string; expiresAt?: number; remainingMs?: number; token: string } | null;
 }
 
 const PAIRING_OPEN_FAILURE_MESSAGE =
@@ -302,7 +303,7 @@ const PAIRING_OPEN_FAILURE_MESSAGE =
 export function companionPairingOpenFailure(
   companion: PhonePairingWindowSnapshot & { enabled: boolean; error?: string },
   previousToken: string | null = null,
-  now = Date.now(),
+  now = steadyNow(),
 ): string | null {
   const stateFailure = companionStartFailure(companion);
   if (stateFailure) return stateFailure;
@@ -313,7 +314,7 @@ export function companionPairingOpenFailure(
     || !/^omb_pair_[A-Za-z0-9_-]{43}$/.test(pairing.token)
     || !/^\d{6}$/.test(pairing.code ?? "")
     || !Number.isFinite(pairing.expiresAt)
-    || (pairing.expiresAt ?? 0) <= now
+    || (pairing.remainingMs ?? (pairing.expiresAt ?? 0) - now) <= 0
   ) {
     return PAIRING_OPEN_FAILURE_MESSAGE;
   }

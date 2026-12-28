@@ -1476,6 +1476,7 @@ describe("send path wiring", () => {
   };
   const body = [
     section("  const webhook = opts?.automationSource", "\n"),
+    "const privateHelper = false, taskOnly = webhook;",
     section("  const reportTurn =", "\n"),
     section("  const resumeCursor =", "\n  const syncNotes"),
     section("  const syncNotes = threadSyncV2", "\n  let turnTranscript"),
@@ -1496,7 +1497,7 @@ describe("send path wiring", () => {
       opts, memoryLookup: { take }, ownChat: false, boardRecall: { take: () => [] }, cursorKey: (c: string | undefined) => c ?? "", notOwnerChats: () => new Set(notOwner), instance: { driverKind, instanceId: "i1" }, supportsWorkspaceFiles: (kind: string) => kind !== "boxAgent", supportsPrivateForumRecall: (kind: string) => kind !== "boxAgent",
       bot: { id: "b1" }, threadId: "t1", task: { resumeCursors: { i1: "c1" } }, instanceId: "i1", rewound: false, fresh: false, recycled: false, text: "typed words",
       threadSyncV2: null, mailForTurn: () => [], paneNotes: [], paneNoteIds: [], paneTokens: 0, modelContextWindow: 1, refused: [], routineCards: [], quickAnswers: [], roomEchoes: [], callLines: [], stoppedNotes: [], closedAskNotes: () => [], activeMessages: [], userMessage: {},
-      accountNotices: { forTurn: () => ({}) }, currentPrompt: "hello", askNotes: [], ...extra, store: { otherChatCards: () => [], ...extra.store },
+      guestRoster: undefined, ownTools: false, accountNotices: { forTurn: () => ({}) }, currentPrompt: "hello", askNotes: [], ...extra, store: { otherChatCards: () => [], ...extra.store },
     };
     return { prompt: run(scope), take, scope };
   };
@@ -1585,7 +1586,7 @@ describe("send path wiring", () => {
       opts: undefined, memoryLookup: { take }, ownChat: false, boardRecall: { take: () => [] }, cursorKey: (c: string | undefined) => c ?? "", notOwnerChats: () => new Set(), instance: { driverKind: "codex", instanceId: "i1" }, supportsWorkspaceFiles: () => true, supportsPrivateForumRecall: () => true,
       bot: { id: "b1" }, threadId: "t1", task: { resumeCursors: {} }, instanceId: "i1", rewound: false, fresh: true, recycled: false, text: "typed words",
       threadSyncV2: null, mailForTurn: () => [], store: { otherChatCards: () => [] }, paneNotes: [], paneNoteIds: [], paneTokens: 0, modelContextWindow: 1, refused: [], routineCards: [], quickAnswers: [], roomEchoes: [], callLines: [], stoppedNotes: [], closedAskNotes: () => [], activeMessages: [], userMessage: {},
-      accountNotices: { forTurn: () => ({}) }, currentPrompt: "hello", askNotes: [],
+      guestRoster: undefined, ownTools: false, accountNotices: { forTurn: () => ({}) }, currentPrompt: "hello", askNotes: [],
     })).toBe("hello");
     expect(take).toHaveBeenCalledWith("b1", "t1", undefined, "typed words", undefined, []);
   });
@@ -1612,9 +1613,9 @@ describe("send path wiring", () => {
 
   it("marks rows shown only after the provider took the turn", () => {
     const acceptedBlock = section("      markPaneMailRead(store, threadId, paneNoteIds", "      boardTurnStarted");
-    expect(acceptedBlock).toContain("const told = memoryNotes.length ? memoryLookup.accepted(bot.id, threadId) : [];");
-    expect(acceptedBlock).toContain("restBack.look(bot.id, threadId, activeMessages, userMessage.id, told);");
-    expect(acceptedBlock).toContain("if (forumNotes.length) boardRecall.accepted(bot.id, threadId);");
+    expect(acceptedBlock).toContain("const told = memoryNotes.length ? memoryLookup.accepted(botId, threadId) : [];");
+    expect(acceptedBlock).toContain("restBack.look(botId, threadId, activeMessages, userMessageId, told);");
+    expect(acceptedBlock).toContain("if (forumNotes.length) boardRecall.accepted(botId, threadId);");
   });
 
   it("builds after a reply settles, never at send", () => {

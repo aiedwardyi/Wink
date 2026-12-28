@@ -25,6 +25,7 @@ import { loadProfileSyncSettings, saveProfileSyncSettings } from "./profile-sync
 import { reportServerFailure } from "./error-reports.ts";
 import { ERROR_SITES } from "../shared/error-report.mjs";
 import { EngineLogin } from "./engine-login.ts";
+const { writeReportFile } = await import(new URL("../electron/error-reports.mjs", import.meta.url).href);
 const { buildDiagnosticsReport, decodeLogTail } = await import(new URL("../electron/diagnostics.mjs", import.meta.url).href);
 
 vi.mock("node:fs", async (original) => {
@@ -293,7 +294,7 @@ describe.each(["claudeAgent", "codex"] as const)("%s account boundaries", (kind)
     fs.writeFileSync(join(f.root, "server.log"), `fixture log ${join(testHome(), "notes.txt")}`);
     runInNewContext(`${collector}\n${exporter}`, {
       fs, os, path: { join }, Buffer, AbortSignal, SERVER_PORT: 1, serverToken: null, LOG_DIR: f.root,
-      decodeLogTail, buildDiagnosticsReport, fetch: async () => Response.json({ engines: 2 }),
+      decodeLogTail, buildDiagnosticsReport, writeReportFile, fetch: async () => Response.json({ engines: 2 }),
       app: { getVersion: () => "fixture", isPackaged: true },
       process: { platform: process.platform, arch: process.arch, versions: { node: process.versions.node }, uptime: () => 1, env: process.env },
       ipcMain: { handle: (name: string, handler: (event: object) => Promise<string>) => handlers.set(name, handler) },
@@ -418,14 +419,17 @@ it("holds the login gate until the process-tree stop before the fallback deadlin
   }
 });
 
-it.skipIf(process.platform !== "win32")("acknowledges a natural CLI exit that beats taskkill", () => {
+it.skipIf(process.platform !== "win32").each([
+  'ERROR: The process "4242" not found.',
+  '오류: 프로세스 "4242"을(를) 찾을 수 없습니다.',
+])("acknowledges a natural CLI exit that beats taskkill: %s", (stderr) => {
   fixture("codex");
   vi.mocked(procs.killCliTree).mockRestore();
   const child = Object.assign(new EventEmitter(), { pid: 4242, exitCode: null as number | null, signalCode: null, kill: vi.fn() });
   const stopped = vi.fn();
   vi.mocked(cp.execFile).mockImplementation((_file: any, _args: any, _options: any, callback: any) => {
     child.exitCode = 0;
-    callback(Object.assign(new Error("fixture process gone"), { code: 128 }), "", 'ERROR: The process "4242" not found.');
+    callback(Object.assign(new Error("fixture process gone"), { code: 128 }), "", stderr);
     return child as unknown as cp.ChildProcess;
   });
   procs.killCliTree(child as unknown as cp.ChildProcess, stopped);

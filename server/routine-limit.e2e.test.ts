@@ -518,6 +518,7 @@ it("continues a webhook run on its detached task while keeping the untrusted web
   expect(next[0]!.text.split(marker)).toHaveLength(2);
   expect(next[0]!.text).toContain(TASK_RESUME_PROMPT);
   expect(next[0]!.text).toContain(continuationNote);
+  expect(next[0]!.text).toContain(payload);
   expect(next[0]!.systemPrompt ?? "").toContain("UNTRUSTED WEBHOOK EVENT DATA");
 }, 60_000);
 

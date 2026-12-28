@@ -513,6 +513,53 @@ describe("GroupWizard members", () => {
     }
   });
 
+  it("adds a people group without opening it after the wizard closed", async () => {
+    const group = { id: "g9", threadId: "t9", name: "New group", memberIds: [], hosted: { roomId: "r9" } };
+    let finish!: (response: Response) => void;
+    vi.stubGlobal("fetch", () => new Promise<Response>((resolve) => { finish = resolve; }));
+    const { host, root } = await renderWizard();
+    try {
+      await act(async () => button(host, "Create").click());
+      await act(async () => root.unmount());
+      await act(async () => finish(Response.json({ group })));
+      expect(dispatched).toEqual([{ type: "groupPatched", group }]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(["the group", "a typed bot"])("names no next group after Cancel while %s is being created", async (what) => {
+    const typesBot = what === "a typed bot";
+    let finish!: (answer: never) => void;
+    const answer = () => new Promise<never>((resolve) => { finish = resolve; });
+    vi.stubGlobal("fetch", answer);
+    apiImpl = answer;
+    const type = (field: HTMLInputElement, text: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(field, text);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const groupName = () => document.querySelector<HTMLInputElement>('input[aria-label="Name your group"]')!;
+    const { host, root } = await renderWizard();
+    try {
+      await type(groupName(), "Clover");
+      if (typesBot) {
+        await act(async () => button(host, "+ New bot").click());
+        await type(nameInputs(host)[0]!, "Mira");
+      }
+      await act(async () => button(host, "Create").click());
+      await act(async () => button(host, "Cancel").click());
+      await act(async () => root.unmount());
+      const group = { id: "g9", threadId: "t9", name: "Clover", memberIds: [], hosted: { roomId: "r9" } };
+      await act(async () => finish((typesBot ? { bot: { id: "nb1", name: "Mira" } } : Response.json({ group })) as never));
+      await flush();
+      const next = await renderWizard();
+      expect(groupName().value).toBe("");
+      await act(async () => next.root.unmount());
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("adds a typed bot that was never confirmed when Create is pressed", async () => {
     apiImpl = () => Promise.resolve({ bot: { id: `nb${++botSeq}`, name: "Mira" } });
     const { host, root } = await renderWizard();
@@ -920,6 +967,29 @@ it("never adds a bot on an IME confirm Enter in its name", async () => {
       await flush();
       expect(apiCalls).toEqual([]);
       expect(nameInputs(host)).toHaveLength(1);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("keeps a bot name changed while the previous name is being added", async () => {
+    let finish!: (value: { bot: Pick<Bot, "id" | "name"> }) => void;
+    apiImpl = () => new Promise((resolve) => { finish = resolve; });
+    const { host, root } = await renderWizard();
+    try {
+      await act(async () => button(host, "+ New bot").click());
+      const [name] = nameInputs(host);
+      const type = (text: string) => act(async () => {
+        Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(name, text);
+        name!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await type("Mira");
+      await act(async () => button(host, "Create").click());
+      await type("Brie");
+      await act(async () => finish({ bot: { id: "nb1", name: "Mira" } }));
+      await flush();
+      expect(nameInputs(host)[0]?.value).toBe("Brie");
+      expect(dispatched.some((action) => action.type === "createGroup")).toBe(false);
     } finally {
       await act(async () => root.unmount());
     }

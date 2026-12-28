@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { ANSWERED_IN_CHAT, answerPrefix, askStates } from "../shared/open-question.ts";
 import { askUserRequestSchema, postAskUser } from "./ask-user.ts";
@@ -8,7 +8,8 @@ import { DATA_DIR } from "./config.ts";
 import { prepareModelContext } from "./context-compaction.ts";
 import { createMemoryPass } from "./memory-pass.ts";
 import { MEMORY_SAVE_TOOL } from "./memory-save.ts";
-import { closeMessageDb } from "./message-db.ts";
+import * as messageDb from "./message-db.ts";
+import { pickOutcome } from "./pick-results.ts";
 import { Store, type Message } from "./store.ts";
 import { applyPicks, currentPicks, mergeTimelines, PICKS_FILE, picksBlock } from "./picks.ts";
 import { removeTestData } from "./testing/test-home.ts";
@@ -20,9 +21,78 @@ const MINUTE = 60_000;
 // The nightly eval runs this file alone: pnpm exec vitest run server/card-picks-restart.test.ts
 describe("card picks survive a session restart", () => {
   beforeEach(() => {
-    closeMessageDb();
+    messageDb.closeMessageDb();
     removeTestData(DATA_DIR);
     mkdirSync(DATA_DIR, { recursive: true });
+  });
+
+  it.each([false, true])("opens a cold chat only once for a pick and never for its later report, evicted during notes=%s", async (evict) => {
+    const store = new Store(() => ({ instanceId: "claude", model: "claude-opus-5-5" }), { threadCacheChars: 1 });
+    const { id, threadId } = store.createBot({}, { seedMessages: false });
+    const others = ["A", "B"].map((name) => store.createBot({ name }, { seedMessages: false }).threadId);
+    for (const thread of others) store.appendMessage(thread, { role: "bot", kind: "text", text: "Earlier" });
+    const unload = () => {
+      for (const thread of others) store.messagesFor(thread);
+      expect(store.loaded(threadId)).toBe(false);
+    };
+    const generate = async () => {
+      if (evict) unload();
+      return "[]";
+    };
+    const pass = createMemoryPass({ store, dataDir: DATA_DIR, generate: () => generate, enabled: () => true, busy: () => false });
+    onTestFinished(() => pass.dispose());
+    const at = Date.now() - MINUTE;
+    store.appendMessage(threadId, { role: "bot", kind: "text", text: "Earlier", at });
+    const question = store.appendMessage(threadId, { role: "bot", kind: "options", at: at + 1, card: { title: "Pick", subtitle: "Which layout?", options: ["Tiles (my pick)", "List"], askUser: true, expect: "The menu fits" } });
+    const answer = store.appendMessage(threadId, { role: "user", kind: "text", at: at + 2, text: "Tiles (my pick)", answersCard: question.id });
+    unload();
+    const reads = vi.spyOn(messageDb, "readThread");
+    onTestFinished(() => { reads.mockRestore(); });
+    const fullReads = () => reads.mock.calls.filter(([thread]) => thread === threadId).length;
+    const saved = () => pickOutcome(currentPicks(readMemoryTopic(id, PICKS_FILE))[0]!);
+    pass.onSettled(id, threadId, true);
+    await pass.idle();
+    expect(saved().expect).toBe("The menu fits");
+    expect(fullReads()).toBe(1);
+    unload();
+    const report = store.appendMessage(threadId, { role: "bot", kind: "text", text: "The menu fits" });
+    const came = { messageId: report.id, answerId: answer.id, text: report.text! };
+    store.patchMessage(threadId, question.id, { card: { ...question.card!, came } });
+    expect(saved().actual?.messageId).toBe(report.id);
+    // another PC sends the card back with what the person said there
+    const said = store.appendMessage(threadId, { role: "user", kind: "text", text: "The menu is broken" });
+    const theirs = { messageId: said.id, answerId: answer.id, text: said.text!, at: 1 };
+    store.applySyncImport(() => store.patchMessage(threadId, question.id, { card: { ...question.card!, came: theirs } }));
+    expect(saved().actual).toMatchObject({ messageId: said.id, who: "person" });
+    expect(fullReads()).toBe(1);
+    expect(store.loaded(threadId)).toBe(false);
+  });
+
+  it.each([true, false])("attaches a room result to every copy of its pick, reported before filing=%s", async (early) => {
+    const store = new Store(() => ({ instanceId: "claude", model: "claude-opus-5-5" }));
+    const builder = store.createBot({}, { seedMessages: false });
+    const scout = store.createBot({}, { seedMessages: false });
+    const { threadId, memberIds } = store.createGroup("Bot duo", [builder.id, scout.id]);
+    const pass = createMemoryPass({ store, dataDir: DATA_DIR, generate: () => async () => "[]", enabled: () => true, busy: () => false });
+    onTestFinished(() => pass.dispose());
+    const from = { botId: scout.id, name: scout.name, color: scout.color };
+    const at = Date.now() - MINUTE;
+    const question = store.appendMessage(threadId, { role: "bot", kind: "options", from, at, card: { title: "Pick", subtitle: "Which jump?", options: ["Short (my pick)", "High"], askUser: true, expect: "The jump reaches the roof" } });
+    const answer = store.appendMessage(threadId, { role: "user", kind: "text", at: at + 1, text: "Short (my pick)", answersCard: question.id });
+    const file = () => {
+      pass.onSettled(scout.id, threadId, true);
+      return pass.idle();
+    };
+    if (!early) await file();
+    const report = store.appendMessage(threadId, { role: "bot", kind: "text", from, text: "The jump reached the roof" });
+    const came = { messageId: report.id, answerId: answer.id, text: report.text! };
+    store.patchMessage(threadId, question.id, { card: { ...question.card!, came } });
+    if (early) await file();
+    for (const id of memberIds) {
+      const picks = currentPicks(readMemoryTopic(id, PICKS_FILE));
+      expect(picks).toHaveLength(1);
+      expect(pickOutcome(picks[0]!)).toMatchObject({ expect: "The jump reaches the roof", actual: { who: "bot", messageId: report.id } });
+    }
   });
 
   it("puts every card answer in the next session's prompt when the notes and the summary both drop it", async () => {
@@ -140,7 +210,7 @@ describe("card picks survive a session restart", () => {
 
 describe("every way to answer a card files it under that card", () => {
   beforeEach(() => {
-    closeMessageDb();
+    messageDb.closeMessageDb();
     removeTestData(DATA_DIR);
     mkdirSync(DATA_DIR, { recursive: true });
   });

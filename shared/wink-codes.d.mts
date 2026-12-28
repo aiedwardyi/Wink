@@ -1,0 +1,15 @@
+export const deviceCodes: Record<"pairing" | "phone" | "tailnet" | "invite" | "member" | "visitor", string>;
+export const relayCodes: Record<"pc" | "account" | "invite", string>;
+export const setupCode: string;
+export const remoteLink: string;
+export const pairingDigits: 6;
+export const roomAlphabet: string;
+export const roomLengths: readonly [6, 8];
+export const roomCode: RegExp;
+export const codeTail: RegExp;
+export const winkStarters: ReadonlyArray<readonly [string, RegExp]>;
+export const messageCodes: typeof winkStarters;
+export const messageFormats: RegExp[];
+export const ticketFormats: RegExp[];
+export const winkHint: RegExp;
+export const winkFormats: RegExp[];

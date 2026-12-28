@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { askLimitLine, askLimitWhy } from "../../shared/ask-end.ts";
-import { CHAIN_PENDING_MS } from "../../shared/bot-chain.ts";
+import { answerLines, CHAIN_PENDING_MS } from "../../shared/bot-chain.ts";
 import { DATA_DIR, ensureDirs } from "../config.ts";
 import type { ProviderInstance } from "../contracts.ts";
 import { GrokAgentDriver } from "../drivers/acp/grok.ts";
@@ -18,6 +18,7 @@ import { createMemoryPass } from "../memory-pass.ts";
 import type { RoomLimitNext } from "../room-limit.ts";
 import { Store, type BotRecord, type Message } from "../store.ts";
 import { memoryFileRaw, writeMemoryFile } from "../workspace.ts";
+import * as joined from "./joined.ts";
 import { addJoinedEntries, botLineKey, closeJoinedDb, dropMyBotJob, endJoined, holdMyBotAsk, joinedRoom, keepBotAnswer, keepSentLine, myBotAsks, myBotJobs, myBotLessons, myRoomBotThreads, myYeses, personLineKey, resetJoined, roomTaskThreads, saveJoined, saveMyRoomBot, setJoinedBotShared, setJoinedLinks, setJoinedState, setJoinedWorks, setMyRoomBotTurn, takeMyBotAsk, type JoinedEntry, type JoinedState } from "./joined.ts";
 import { LINKED_FILES_LINE } from "./multiplayer.ts";
 import { GuestClient } from "./guest-client.ts";
@@ -83,6 +84,56 @@ beforeEach(() => {
 afterEach(() => closeJoinedDb());
 
 describe("this PC's bot in a joined room", () => {
+  it("answers a fresh tag when the PC clock jumps before delivery", async () => {
+    const turns = new MyRoomBotTurns(deps);
+    const ask = line({ kind: "person", id: "p2", name: "Mina" }, "@Pete-Coder find it", { at: Date.now() });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 8 * 86_400_000);
+    try {
+      turns.heard(ROOM, ask);
+      await settle();
+      expect(deps.startTurn).toHaveBeenCalledTimes(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("runs the claimed host bot here without sharing a task or a guest's files", async () => {
+    const room = joinedRoom(ROOM)!;
+    setJoinedState(ROOM, { ...room.state!, version: 2, me: { ...ME, host: true }, hostSeats: [ME.id], people: [{ id: "p2", name: "Mina", works: false }] });
+    const turns = new MyRoomBotTurns(deps);
+    const ask = line({ kind: "person", id: "p2", name: "Mina" }, "@EdBot check");
+    turns.claimed(ROOM, ask, "b1", "local-pete");
+    await settle();
+    expect(deps.startTurn.mock.calls[0]?.slice(5, 7)).toEqual([true, true]);
+    expect(myBotJobs()).toEqual([]);
+    thread.push({ id: "answer", at: 1, role: "bot", kind: "text", text: "Checked." });
+    await turns.settled("task-1", true);
+    expect(deps.client.botSend.mock.calls[0]?.slice(0, 6)).toEqual([ROOM, "b1", "Checked.", ask.id, true, true]);
+  });
+
+  it("answers with the existing folder error without telling the group a private path", async () => {
+    const room = joinedRoom(ROOM)!;
+    setJoinedState(ROOM, { ...room.state!, version: 2, me: { ...ME, host: true }, hostSeats: [ME.id] });
+    deps.bot = (id) => ({ id, name: "EdBot", cwd: join(DATA_DIR, "missing-private-folder") });
+    const posted = deferred<string>();
+    deps.client.botSend.mockImplementation(async (_room: string, _bot: string, text: string) => {
+      posted.resolve(text);
+      return { ok: true, value: null };
+    });
+    const turns = new MyRoomBotTurns(deps);
+    turns.claimed(ROOM, line(peter, "@EdBot check"), "b1", "local-pete");
+    expect(await posted.promise).toBe("that folder doesn't exist");
+    expect(deps.startTurn).not.toHaveBeenCalled();
+  });
+
+  it("does not run a host bot on a member's PC", async () => {
+    const turns = new MyRoomBotTurns(deps);
+    turns.claimed(ROOM, line(peter, "@EdBot check"), "b1", "local-pete");
+    await settle();
+    expect(deps.createTask).not.toHaveBeenCalled();
+    expect(deps.startTurn).not.toHaveBeenCalled();
+  });
+
   it("answers a busy-room mention after an unrelated 1:1 settles without another send", async () => {
     deps.startTurn.mockRejectedValueOnce(Object.assign(new Error("busy"), { code: "BOT_BUSY" }));
     const turns = new MyRoomBotTurns(deps);
@@ -122,6 +173,17 @@ describe("this PC's bot in a joined room", () => {
     const crashed = await run("Half an answ", false);
     expect(echo).toHaveBeenCalledOnce();
     expect(deps.client.botSend.mock.calls.slice(1)).toEqual([failedLine(empty, "stalled"), failedLine(crashed, "stalled")]);
+  });
+
+  it("keeps the approved words without offering a missing lookup in a joined room", async () => {
+    const ask = line({ kind: "person", id: "p2", name: "Mina" }, "@Pete-Coder which price?");
+    holdMyBotAsk(ROOM, PETE.id, "p2", ask.id);
+    const yes = takeMyBotAsk(ROOM, myBotAsks(joinedRoom(ROOM)!)[0]!.id, "allow")!;
+    new MyRoomBotTurns({ ...deps, ownTools: () => true }).allow(ROOM, yes.id, yes.entryId);
+    await settle();
+    const prompt = deps.startTurn.mock.calls[0]![2];
+    expect(prompt).toContain("which price?");
+    expect(prompt).not.toContain("search_my_chats");
   });
 
   it("keeps a yes through a restart until its answer is saved to go out, and tells the room once", async () => {
@@ -885,7 +947,7 @@ describe("a request of this PC's bot that ends without words", () => {
     for (const ask of [old, answered]) before.heard(ROOM, ask);
     line({ kind: "bot", id: PETE.id, name: PETE.name }, "Answered there.", { at: Date.now(), replyToId: answered.id });
     deps.busy = () => false;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3 * 24 * 60 * 60 * 1000);
+    const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 3 * 24 * 60 * 60 * 1000);
     try {
       next().caughtUp(ROOM);
       await settle();
@@ -982,6 +1044,192 @@ describe("a room bot's @ to this PC's bot", () => {
     turns.heard(ROOM, line(edbot, "Done.", { ...now(), replyToId: "ask" }));
     await settle();
     expect(typed().slice(2)).toEqual(["@Pete-Coder check the title"]);
+  });
+
+  it.each([
+    ["running", "short"],
+    ["sending", "short"],
+    ["finished", "short"],
+    ["finished", "same words"],
+    ["running", "tag first"],
+    ["finished", "tag first"],
+    ["finished", "tag last"],
+  ])("takes another task with the posted task %s and the answer %s", async (stage, answer) => {
+    let working = true;
+    const turns = new MyRoomBotTurns({ ...deps, inTurn: () => working, here: () => ({ working: [], link: "live", online: working ? [mini.owner] : [] }) });
+    const ask = line(peter, "@Mini plan both checks", now());
+    const post = line(mini, "@Pete-Coder check the map", { ...now(), turnRootId: ask.id });
+    turns.heard(ROOM, post);
+    const part = (text: string, typed?: string) => turns.heard(ROOM, line(mini, text, { ...now(), replyToId: ask.id, typed }));
+    if (answer === "tag last") part("First part", "");
+    working = false;
+    turns.drain();
+    await settle();
+    expect(deps.startTurn.mock.calls.map((call) => call[3])).toEqual([post.text]);
+    const finish = async () => {
+      thread.push({ id: "a", at: 1, role: "bot", kind: "text", text: "Map checked." });
+      if (stage === "sending") {
+        keepBotAnswer(ROOM, PETE.id, post.id, [{ sendId: "s1", text: "Map checked." }]);
+        deps.client.botSend.mockResolvedValueOnce({ ok: true, value: null });
+      } else {
+        const done = line({ kind: "bot", ...PETE }, "Map checked.", { ...now(), replyToId: post.id });
+        deps.client.botSend.mockResolvedValueOnce({ ok: true, value: done });
+      }
+      await turns.settled("task-1", true);
+    };
+    if (stage !== "running") await finish();
+    const words = answer === "same words" ? "check the map" : "check the table";
+    const task = `@Pete-Coder ${words}`;
+    if (answer === "tag first") part(task, "");
+    const last = answer === "tag first" ? "The end." : task;
+    part(last, answer === "tag first" || answer === "tag last" ? "@Pete-Coder" : undefined);
+    if (stage === "running") await finish();
+    await settle();
+    expect(deps.startTurn.mock.calls.map((call) => call[3])).toEqual([post.text, last]);
+    expect(deps.startTurn.mock.calls[1]![2]).toContain(words);
+  });
+
+  it("keeps one start when the draft is answered before a tag repeated at both ends arrives", async () => {
+    const turns = new MyRoomBotTurns(deps);
+    const ask = line(peter, "@Mini draft it", now());
+    const post = line(mini, "Draft to follow. @Pete-Coder check it", { ...now(), turnRootId: ask.id });
+    turns.heard(ROOM, post);
+    await settle();
+    const done = line({ kind: "bot", ...PETE }, "Checked.", { ...now(), replyToId: post.id });
+    thread.push({ id: "a", at: 1, role: "bot", kind: "text", text: done.text });
+    deps.client.botSend.mockResolvedValueOnce({ ok: true, value: done });
+    await turns.settled("task-1", true);
+    for (const part of answerLines(`@Pete-Coder ${"a".repeat(20_016)} @Pete-Coder go on`, mini, () => [[PETE], []])) {
+      turns.heard(ROOM, line(mini, part.text, { ...now(), replyToId: ask.id, typed: part.typed }));
+    }
+    await settle();
+    expect(deps.startTurn.mock.calls.map((call) => call[3])).toEqual([post.text]);
+  });
+
+  it.each([true, false])("starts once for a draft, answer and correction with the same request (draft already started: %s)", async (started) => {
+    const turns = new MyRoomBotTurns({ ...deps, inTurn: () => !started });
+    const ask = line(peter, "@Mini draft it", now());
+    const post = line(mini, "Draft to follow. @Pete-Coder check it", { ...now(), turnRootId: ask.id });
+    turns.heard(ROOM, post);
+    const reply = (text: string) => line(mini, text, { ...now(), replyToId: ask.id });
+    const answer = reply("Draft ready. @Pete-Coder check it");
+    turns.heard(ROOM, answer);
+    await settle();
+    turns.heard(ROOM, reply("Draft corrected. @Pete-Coder check it"));
+    await turns.settled("task-1", true);
+    await settle();
+    expect(deps.startTurn.mock.calls.map((call) => call[3])).toEqual([started ? post.text : answer.text]);
+  });
+
+  it("takes two identical requests from a person as two lines", async () => {
+    const turns = new MyRoomBotTurns(deps);
+    const text = "@Pete-Coder check the map";
+    turns.sent(ROOM, line(peter, text, now()));
+    turns.sent(ROOM, line(peter, text, now()));
+    await settle();
+    await turns.settled("task-1", true);
+    await settle();
+    expect(deps.startTurn.mock.calls.map((call) => call[3])).toEqual([text, text]);
+  });
+
+  it("keeps both tasks when an answer tags one bot twice", async () => {
+    const turns = new MyRoomBotTurns(deps);
+    const text = "@Pete-Coder check the map, then @Pete-Coder check the table";
+    const ask = line(peter, "@Mini ask for both checks", now());
+    turns.heard(ROOM, line(mini, text, { ...now(), replyToId: ask.id }));
+    await settle();
+    await turns.settled("task-1", true);
+    await settle();
+    expect(deps.startTurn.mock.calls.map((call) => call[3])).toEqual([text]);
+  });
+
+  it("keeps a waiting post when its writer answers a different line", async () => {
+    let working = true;
+    const turns = new MyRoomBotTurns({ ...deps, inTurn: () => working });
+    const first = line(peter, "@Mini draft it", now());
+    const second = line(peter, first.text, now());
+    const text = "@Pete-Coder check it";
+    turns.heard(ROOM, line(mini, text, { ...now(), turnRootId: first.id }));
+    working = false;
+    turns.heard(ROOM, line(mini, text, { ...now(), replyToId: second.id }));
+    await settle();
+    await turns.settled("task-1", true);
+    await settle();
+    expect(deps.startTurn.mock.calls.map((call) => call[3])).toEqual([text, text]);
+  });
+
+  it.each(["idle between lines", "the first part already here", "no working update"])("starts once from a teammate's post and a two-line answer with %s", async (order) => {
+    let working = order === "idle between lines";
+    const turns = new MyRoomBotTurns({ ...deps, inTurn: () => working });
+    const ask = line({ kind: "person", id: "p2", name: "Mina" }, "@Mini draft it", now());
+    const [first, last] = answerLines(`@Pete-Coder ${"a".repeat(20_016)} @Pete-Coder go on`, mini, () => [[PETE], []]);
+    const hear = ({ text, typed }: { text: string; typed?: string }) => turns.heard(ROOM, line(mini, text, { ...now(), replyToId: ask.id, typed }));
+    const post = line(mini, "Draft to follow. @Pete-Coder check it", { ...now(), turnRootId: ask.id });
+    if (order === "the first part already here") hear(first!);
+    turns.heard(ROOM, post);
+    if (order !== "the first part already here") hear(first!);
+    working = false;
+    turns.drain();
+    await settle();
+    const before = deps.startTurn.mock.calls.length;
+    hear(last!);
+    await settle();
+    thread.push({ id: "a", at: 1, role: "bot", kind: "text", text: "Checked." });
+    await turns.settled("task-1", true);
+    await settle();
+    // An older host that never said the bot was working has already started the post.
+    const starts = deps.startTurn.mock.calls.map((call) => call[3]);
+    expect([before, starts]).toEqual(order === "no working update" ? [1, [post.text]] : [0, [last!.text]]);
+  });
+
+  it.each(["live", "offline"] as const)("starts once from the host's reply to a member with the link %s between parts", async (link) => {
+    let live = true;
+    const turns = new MyRoomBotTurns({ ...deps, inTurn: (_, id) => live && id === edbot.id, here: () => ({ working: [], link: live ? "live" : "offline" }) });
+    const ask = line(peter, "@EdBot draft it", now());
+    const post = line(edbot, "@Pete-Coder check it", { ...now(), turnRootId: ask.id });
+    turns.heard(ROOM, post);
+    turns.heard(ROOM, line(edbot, "First part", { ...now(), replyToId: ask.id, typed: "" }));
+    live = link === "live";
+    turns.drain();
+    await settle();
+    const before = deps.startTurn.mock.calls.length;
+    live = true;
+    const last = line(edbot, "@Pete-Coder go on", { ...now(), replyToId: ask.id, typed: "@Pete-Coder" });
+    turns.heard(ROOM, last);
+    await settle();
+    thread.push({ id: "a", at: 1, role: "bot", kind: "text", text: "Checked." });
+    await turns.settled("task-1", true);
+    await settle();
+    expect([before, deps.startTurn.mock.calls.map((call) => call[3])]).toEqual(link === "live" ? [0, [last.text]] : [1, [post.text]]);
+  });
+
+  it.each(["last line", "failure", "Stop", "lost link", "PC gone", "bot removed"])("finishes the wait for the rest of a teammate's answer on %s", async (end) => {
+    const here = { working: [], link: "live" as "live" | "offline", online: [mini.owner] };
+    let working = true;
+    const turns = new MyRoomBotTurns({ ...deps, inTurn: () => working, here: () => here });
+    const ask = line(peter, "@Mini draft it", now());
+    const post = line(mini, "@Pete-Coder check it", { ...now(), turnRootId: ask.id });
+    turns.heard(ROOM, post);
+    turns.heard(ROOM, line(mini, "First part", { ...now(), replyToId: ask.id, typed: "" }));
+    working = false;
+    turns.drain();
+    await settle();
+    expect(deps.startTurn).not.toHaveBeenCalled();
+    if (end === "Stop") turns.stop(ROOM, seq, undefined, ME.id);
+    if (end === "last line") turns.heard(ROOM, line(mini, "All done", { ...now(), replyToId: ask.id, typed: "@" }));
+    if (end === "failure") turns.heard(ROOM, line(mini, "Failed", { ...now(), replyToId: ask.id, askEnd: "failed" }));
+    if (end === "lost link") here.link = "offline";
+    if (end === "PC gone") here.online = [];
+    if (end === "bot removed") setJoinedState(ROOM, { ...joinedRoom(ROOM)!.state!, version: 2, teamBots: [PETE] });
+    turns.drain();
+    await settle();
+    expect(deps.startTurn.mock.calls.map((call) => call[3])).toEqual(end === "Stop" ? [] : [post.text]);
+    if (end === "lost link" || end === "PC gone") {
+      turns.heard(ROOM, line(mini, "@Pete-Coder go on", { ...now(), replyToId: ask.id, typed: "@Pete-Coder" }));
+      await turns.settled("task-1", true);
+      await settle();
+      expect(deps.startTurn).toHaveBeenCalledOnce();
+    }
   });
 
   it("wakes after 60 bot turns with no person writing: slow ones on their own, quick ones and ones on one request", async () => {
@@ -1280,11 +1528,11 @@ describe("a room bot's @ to this PC's bot", () => {
     expect([next[0], next[5]]).toEqual(["local-two", true]);
   });
 
-  it.each<[string, Partial<JoinedState>]>([
-    ["its starter leaves", { people: [ME, { id: "p2", name: "Mina" }] }],
-    ["the sending bot's owner leaves", { people: [ME, { id: "p3", name: "Joon" }] }],
-    ["the sending bot leaves the roster", { teamBots: [PETE] }],
-  ])("starts a waiting hand-off read-only once %s", async (_left, change) => {
+  it.each<[string, Partial<JoinedState>, boolean[]]>([
+    ["its starter leaves", { people: [ME, { id: "p2", name: "Mina" }] }, [true]],
+    ["the sending bot's owner leaves", { people: [ME, { id: "p3", name: "Joon" }] }, []],
+    ["the sending bot leaves the roster", { teamBots: [PETE] }, [true]],
+  ])("checks a waiting hand-off again once %s", async (_left, change, turnsStarted) => {
     const state: JoinedState = { version: 2, roomName: "Team", instructions: "", host: "Edward", me: ME, people: [ME, { id: "p2", name: "Mina" }, { id: "p3", name: "Joon" }], bots: [{ id: "b1", name: "EdBot", color: "blue" }], teamBots: [PETE, MINI] };
     setJoinedState(ROOM, state);
     setJoinedWorks(ROOM, "p2", true);
@@ -1300,7 +1548,21 @@ describe("a room bot's @ to this PC's bot", () => {
     busy = false;
     await turns.settled("private-task", true);
     await settle();
-    expect(deps.startTurn.mock.calls.map((call) => call[5])).toEqual([true]);
+    expect(deps.startTurn.mock.calls.map((call) => call[5])).toEqual(turnsStarted);
+  });
+
+  it("drops the sending bot's tag if its owner leaves during the download", async () => {
+    let fetched!: (value: unknown) => void;
+    deps.client.file.mockImplementation(() => new Promise((resolve) => (fetched = resolve)));
+    const request = line(peter, "@Mini have Pete-Coder read this", { ...now(), files: [FILE] });
+    const turns = new MyRoomBotTurns(deps);
+    turns.heard(ROOM, line(mini, "@Pete-Coder read this", { ...now(), replyToId: request.id, requestIds: [request.id] }));
+    await settle();
+    setJoinedState(ROOM, { version: 2, roomName: "Team", instructions: "", host: "Edward", me: ME, people: [ME], bots: [], teamBots: [PETE] });
+    fetched({ ok: true, value: { path: "C:/cache/q3.pdf" } });
+    await settle();
+    expect(deps.startTurn).not.toHaveBeenCalled();
+    expect(turns.turn(ROOM, PETE.id)).toBeUndefined();
   });
 
   it.each([
@@ -1877,6 +2139,35 @@ describe("a room bot's @ to this PC's bot", () => {
     posted.resolve({ ok: true, value: { seq: 99 } });
     await settled;
     expect(lines().map(([text]) => text)).toEqual(["Done."]);
+  });
+
+  it.each(["room", "handoff", "job"])("interrupts the running reply and clears waiting work when the %s save fails", async failure => {
+    const interrupt = vi.fn(async () => {});
+    const full = () => { throw new Error("disk full"); };
+    const turns = new MyRoomBotTurns({ ...deps, interrupt, onStopThread: failure === "handoff" ? full : undefined });
+    turns.sent(ROOM, line(peter, "@Pete-Coder first"));
+    await settle();
+    turns.sent(ROOM, line(peter, "@Pete-Coder second"));
+    const save = failure === "room" ? vi.spyOn(joined, "stopJoinedRoom").mockImplementationOnce(full)
+      : failure === "job" ? vi.spyOn(joined, "dropMyBotJob").mockImplementationOnce(full) : undefined;
+    try {
+      await expect(turns.stopMine(ROOM)).rejects.toThrow("disk full");
+    } finally {
+      save?.mockRestore();
+    }
+    expect(interrupt).toHaveBeenCalledExactlyOnceWith("local-pete", "task-1");
+    await turns.settled("task-1", false);
+    await settle();
+    expect(deps.startTurn).toHaveBeenCalledOnce();
+  });
+
+  it("interrupts a removed bot even when stopping its helpers fails", async () => {
+    const interrupt = vi.fn(async () => {});
+    const turns = new MyRoomBotTurns({ ...deps, interrupt, onStopThread: () => { throw new Error("disk full"); } });
+    turns.sent(ROOM, line(peter, "@Pete-Coder first"));
+    await settle();
+    await expect(turns.remove(ROOM, PETE.id)).rejects.toThrow("disk full");
+    expect(interrupt).toHaveBeenCalledExactlyOnceWith("local-pete", "task-1");
   });
 
   it("leaves this PC's own running and waiting requests alone on host Stop", async () => {

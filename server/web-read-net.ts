@@ -9,7 +9,8 @@ import type { Readable } from "node:stream";
 
 export const MAX_BODY_BYTES = 2_000_000;
 
-export type Hop = { status: number; headers: Record<string, string>; body: Buffer; truncated: boolean };
+/** `truncated`: why the body is not whole. It passed MAX_BODY_BYTES, the connection dropped, or the read's time ran out. */
+export type Hop = { status: number; headers: Record<string, string>; body: Buffer; truncated: false | "over" | "dropped" | "stalled" };
 /** With a body the request is a POST, and only to a POST_URLS address. */
 export type Transport = (url: URL, headers: Record<string, string>, signal: AbortSignal, body?: Buffer) => Promise<Hop>;
 
@@ -125,7 +126,7 @@ export const nodeTransport: Transport = (url, headers, signal, body) =>
         if (stream !== res) stream.destroy();
         res.destroy();
       };
-      const finish = (truncated: boolean) => {
+      const finish = (truncated: Hop["truncated"]) => {
         if (done) return;
         done = true;
         teardown();
@@ -133,7 +134,7 @@ export const nodeTransport: Transport = (url, headers, signal, body) =>
       };
       const fail = (error: Error) => {
         if (done) return;
-        if (chunks.length) return finish(true);
+        if (chunks.length) return finish(signal.aborted ? "stalled" : "dropped");
         done = true;
         teardown();
         reject(error);
@@ -148,7 +149,7 @@ export const nodeTransport: Transport = (url, headers, signal, body) =>
         const room = MAX_BODY_BYTES - size;
         chunks.push(chunk.length > room ? chunk.subarray(0, room) : chunk);
         size += chunk.length;
-        if (size >= MAX_BODY_BYTES) finish(true);
+        if (size >= MAX_BODY_BYTES) finish("over");
       });
       stream.on("end", () => finish(false));
       stream.on("error", fail);

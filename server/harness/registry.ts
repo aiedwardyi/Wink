@@ -5,11 +5,11 @@
 // compatible — do not remove it); dispose tears an instance down without
 // touching its siblings.
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 
-import { writeFileAtomic } from "../atomic.ts";
+import { writeCache } from "../atomic.ts";
 import { applyCredentialAllowlist } from "../config.ts";
 import { findCliCandidates, refreshPathCache, splitCliString } from "../env-path.ts";
 import { clearVersionCache, cliRevision } from "../procs.ts";
@@ -158,6 +158,7 @@ export class ProviderRegistry {
   private cacheKeys = new Map<InstanceId, string>();
   private probeVersion = 0;
   private savedVersion = 0;
+  private savingProbes?: { version: number; done: Promise<void> };
   private readonly warmPool: WarmPool;
   private readonly inUse: (instanceId: InstanceId) => boolean;
   private identityHolds = new Map<InstanceId, { release: () => void; seq: number }>();
@@ -771,7 +772,7 @@ export class ProviderRegistry {
       }
       const completed = await Promise.all(pending);
       const rows = completed.map(({ entry, probe }) => this.row(entry, this.known(entry.instanceId) ?? probe));
-      this.saveProbes();
+      if (this.cacheDir) await this.saveProbes();
       return this.currentAccountRows(rows);
     };
     return this.prepareProbes(probe);
@@ -784,7 +785,7 @@ export class ProviderRegistry {
       const rows = await Promise.all(
         this.entries().map(async (entry) => this.row(entry, await this.cachedProbe(entry, candidatesFor))),
       );
-      this.saveProbes();
+      if (this.cacheDir) await this.saveProbes();
       return this.currentAccountRows(rows);
     };
     return this.entries().some((entry) => !this.probed.has(entry.instanceId) && !this.probing.has(entry.instanceId))
@@ -796,7 +797,7 @@ export class ProviderRegistry {
     // A blocked account never probes, so it reads as startProbe() answers it.
     const rows = this.entries().map((entry) => this.row(entry, this.known(entry.instanceId)
       ?? (this.accountStopped(entry.instanceId) && !this.probing.has(entry.instanceId) ? BLOCKED : CHECKING)));
-    this.saveProbes();
+    if (this.cacheDir) await this.saveProbes();
     return this.currentAccountRows(rows);
   }
 
@@ -854,10 +855,11 @@ export class ProviderRegistry {
     return probe();
   }
 
-  private saveProbes() {
+  private async saveProbes() {
     if (!this.cacheDir || this.savedVersion === this.probeVersion) return;
+    const version = this.probeVersion;
+    if (this.savingProbes?.version === version) return this.savingProbes.done;
     try {
-      mkdirSync(this.cacheDir, { recursive: true });
       const saved = Object.fromEntries([...this.probed].flatMap(([id, probe]) => {
         const key = this.cacheKeys.get(id);
         const snapshot = { ...probe.snapshot };
@@ -865,9 +867,13 @@ export class ProviderRegistry {
         delete snapshot.accountAuthenticated;
         return key && probe.models ? [[id, { key, ...probe, snapshot }]] : [];
       }));
-      writeFileAtomic(join(this.cacheDir, "provider-probes.json"), JSON.stringify(saved), { mode: 0o600 });
-      this.savedVersion = this.probeVersion;
-    } catch {}
+      const done = writeCache(join(this.cacheDir, "provider-probes.json"), JSON.stringify(saved))
+        .then(() => { this.savedVersion = version; }, () => {});
+      this.savingProbes = { version, done };
+      await done;
+    } catch {} finally {
+      if (this.savingProbes?.version === version) this.savingProbes = undefined;
+    }
   }
 
   // Multiple instances may share a driver. Scan each default binary once

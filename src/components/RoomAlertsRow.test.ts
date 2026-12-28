@@ -79,6 +79,17 @@ it.each([
   expect(mock.sync).toHaveBeenCalledExactlyOnceWith("room");
 });
 
+it("keeps the Samsung hint in the row and leaves the group's switch off", async () => {
+  setPhoneAlerts({ state: "samsung", permission: "default" });
+  await render();
+  expect(document.body.textContent).toContain("Samsung Internet can't send alerts to this app.");
+  expect(button().disabled).toBe(true);
+  await tap();
+  expect(on()).toBe("off");
+  expect(mock.enable).not.toHaveBeenCalled();
+  expect(roomAlertsOn()).toEqual([]);
+});
+
 it("reverts a failed attempt with its reason, and takes that along when it closes", async () => {
   await render();
   await tap();

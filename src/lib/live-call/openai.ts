@@ -3,7 +3,11 @@ import { OPENAI_SEND_PREFIX, VOICE_REFUSALS, isVoiceLine, voiceAnswerContent, ty
 import { answersQuestion, askStates, isAskUserCard, isOpenRequest, isSentByPerson } from "../../../shared/open-question";
 import { isShownMessage } from "@/lib/shown-message";
 import type { Message } from "@/state/store-types";
-import { MIC_ERRORS, reached, told, type CallState, type Posted } from "./controller";
+import type { RingOpening } from "../../../shared/ring-ask";
+import { fetchResponse } from "../api-request";
+import { bareYes } from "./consent";
+import { callVolume } from "./volume";
+import { CLOSE_MS, CLOSE_WAIT_MS, MIC_ERRORS, reached, told, type CallState, type Posted } from "./controller";
 import { EarlySpeech } from "./openai-early";
 import { spokenPieces } from "./openai-spoken";
 import { PAUSE_MS, VoiceTranscript, bareAnswer, liveEvent } from "./openai-transcript";
@@ -11,7 +15,7 @@ import { sendPlain, type PlainMessage } from "./quick";
 import { lastWord, micOpens } from "./start-ends";
 
 type Said = { threadId: string; callId: string; recordOnly: true; lines: CallLine[]; ms?: number };
-export type VoicePost = { threadId: string; sdp: string; callId: string } | PlainMessage |
+export type VoicePost = { threadId: string; sdp: string; callId: string; opener?: string; locale?: string; spoken?: boolean } | PlainMessage |
   Said | (PlainMessage & { said: Said }) |
   { threadId: string; sendId: string; text: string; call: { id: string; order: true } };
 type Update = { delegation_id: string | null; content: string };
@@ -24,6 +28,7 @@ type Setup = {
   post: (path: string, body: VoicePost) => Promise<Posted>;
   delivery?: (sendId: string, notice: CallState["notice"]) => void;
   korean?: boolean;
+  ring?: RingOpening;
   /** Hands a call that never got going to the other voice. False keeps it here, failed. */
   fallBack?: (muted: boolean, why: VoiceRefusal) => boolean;
   /** Has the server end this call at OpenAI, or only forget it when it is already `closed`. Must also get through while the page closes. */
@@ -146,7 +151,7 @@ function meter(ctx: AudioContext, stream: MediaStream) {
 }
 
 /** When the microphone last heard something as loud as speech. Reads far enough back for a poll to miss nothing. */
-function listen(ctx: AudioContext, stream: MediaStream) {
+function listen(ctx: AudioContext, stream: MediaStream, first = false) {
   const analyser = ctx.createAnalyser();
   analyser.fftSize = 32_768;
   ctx.createMediaStreamSource(stream).connect(analyser);
@@ -156,7 +161,7 @@ function listen(ctx: AudioContext, stream: MediaStream) {
     // A phone can hold the sound back. Then nothing tells whether someone speaks.
     if (ctx.state === "suspended") return;
     analyser.getFloatTimeDomainData(samples);
-    const last = samples.findLastIndex(sample => Math.abs(sample) > LOUD);
+    const last = first ? samples.findIndex(sample => Math.abs(sample) > LOUD) : samples.findLastIndex(sample => Math.abs(sample) > LOUD);
     if (last >= 0) loudAt = performance.now() - (samples.length - 1 - last) / ctx.sampleRate * 1000;
     return loudAt;
   };
@@ -197,6 +202,12 @@ export class OpenAICall {
   private settling?: Timer;
   private sending?: Promise<void>;
   private handshake?: Timer;
+  private partingTimer?: Timer;
+  private requestAudio?: AudioBufferSourceNode;
+  private askedLive = false;
+  private firstSound?: () => number | undefined;
+  private ringListening = false;
+  private inHistory = false;
   private closing?: Timer;
   private hangUp = false;
   private early?: EarlySpeech;
@@ -246,10 +257,22 @@ export class OpenAICall {
 
   private reach(step: StartStep) { this.begin[`${step}Ms`] ??= Math.round(performance.now() - this.tapAt); }
 
+  private watchRequest() {
+    clearTimeout(this.handshake);
+    this.handshake = setTimeout(() => {
+      this.hearRequest();
+      if (!this.setup.ring?.spoken || !this.ringListening || this.dropped()) this.fail();
+    }, 4_000);
+  }
+
   async start() {
     if (this.started || this.ended) return;
     this.started = true;
     this.tapAt = performance.now();
+    if (this.setup.ring) {
+      this.watchRequest();
+      void this.playRequest(this.setup.ring).catch(() => {});
+    }
     try {
       const stream = await micOpens(navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false,
@@ -290,10 +313,11 @@ export class OpenAICall {
         stream.addEventListener("inactive", lost, { signal });
         voice.srcObject = stream;
         this.output = meter(ctx, stream);
+        if (this.setup.ring && !this.setup.ring.spoken) this.firstSound = listen(ctx, stream, true);
         if (this.ready) void this.play();
       };
       this.early = EarlySpeech.hold(ctx, stream, rtc.addTrack(track, stream));
-      this.handshake = setTimeout(() => this.fail(), 30_000);
+      if (!this.setup.ring) this.handshake = setTimeout(() => this.fail(), 30_000);
       const offer = await rtc.createOffer();
       if (this.ended) return;
       await rtc.setLocalDescription(offer);
@@ -304,7 +328,12 @@ export class OpenAICall {
       this.watchQuiet();
       this.reach("offer");
       this.offered = true;
-      const reply = await this.setup.post(this.path + "/call/openai", { threadId: this.setup.threadId, sdp, callId: this.callId });
+      const { threadId, ring, korean } = this.setup;
+      this.inHistory = ring?.spoken === true;
+      const reply = await this.setup.post(this.path + "/call/openai", {
+        threadId, sdp, callId: this.callId,
+        ...(ring && { opener: ring.line, locale: korean ? "ko" : "en", spoken: this.inHistory }),
+      });
       this.offered = reply.status === 200;
       // The end of the call may have overtaken the offer, so the server never heard it.
       if (this.ended) return this.leaveServer();
@@ -398,11 +427,68 @@ export class OpenAICall {
     return voice.paused || voice.ended || voice.error || voice.srcObject !== this.remote?.stream;
   }
 
+  private async playRequest(ring: RingOpening) {
+    if (!ring.id || ring.spoken) return;
+    const { sound: { ctx }, threadId, korean } = this.setup;
+    const res = await fetchResponse(this.path + "/call/ring", {
+      method: "POST", signal: this.closed.signal,
+      body: JSON.stringify({ id: ring.id, threadId, locale: korean ? "ko" : "en" }),
+    });
+    if (!res.ok || res.status === 204) return;
+    const pcm = new Int16Array(await res.arrayBuffer());
+    const first = pcm.findIndex(value => Math.abs(value) > 100);
+    if (first < 0 || this.ended || this.askedLive || ring.spoken) return;
+    const samples = pcm.subarray(first);
+    const audio = ctx.createBuffer(1, samples.length, 24_000);
+    const channel = audio.getChannelData(0);
+    for (let i = 0; i < samples.length; i++) channel[i] = samples[i]! / 32_768;
+    const source = ctx.createBufferSource();
+    const volume = ctx.createGain();
+    volume.gain.value = callVolume();
+    volume.connect(ctx.destination);
+    source.buffer = audio;
+    source.connect(volume);
+    source.onended = () => { this.requestAudio = undefined; };
+    source.start();
+    this.requestAudio = source;
+    const started = () => {
+      if (this.ended || ctx.state !== "running" || ring.spoken) return;
+      ring.spoken = true;
+      this.reach("sound");
+      if (this.ringListening) this.openRequest(ring);
+    };
+    started();
+    if (!ring.spoken) ctx.addEventListener("statechange", started, { signal: this.closed.signal });
+  }
+
+  private openRequest(ring: RingOpening) {
+    if (!this.inHistory) this.update(null, "Opening question played by the app: " + ring.line);
+    this.early?.open();
+  }
+
+  // A remote track and even a transcript can both arrive before the first sound.
+  private hearRequest() {
+    const { ring, sound } = this.setup;
+    if (!ring || ring.spoken || !this.askedLive || this.dropped() || sound.voice.muted) return;
+    const at = this.firstSound?.();
+    if (at === undefined) return;
+    ring.spoken = true;
+    this.firstSound = undefined;
+    this.early?.open();
+    this.begin.soundMs = Math.max(0, Math.round(at - this.tapAt));
+    clearTimeout(this.handshake);
+  }
+
   private async play() {
     const voice = this.setup.sound.voice;
     const remote = this.remote;
     if (!this.ready || !remote || voice.muted || this.ended) return;
     if (remote.track.readyState === "ended" || !remote.stream.active) return this.fail();
+    const { ring } = this.setup;
+    if (ring && !this.ringListening) {
+      this.ringListening = true;
+      if (ring.spoken) this.openRequest(ring);
+    }
     const run = ++this.plays;
     let played = false;
     try {
@@ -414,9 +500,18 @@ export class OpenAICall {
     }
     if (this.ended || voice.muted || run !== this.plays) return;
     const noSound = played ? undefined : true;
-    if (played) this.reach("sound");
+    if (played && !ring) this.reach("sound");
+    if (ring && (!played || ring.spoken || this.requestAudio)) clearTimeout(this.handshake);
+    else if (ring && this.snapshot.noSound) this.watchRequest();
+    if (played && ring && !this.requestAudio && !ring.spoken && !this.askedLive) {
+      this.askedLive = true;
+      this.send("session.commentary.append", { delegation_id: null, content: JSON.stringify({ answer: ring.line }) });
+    }
     if (noSound !== this.snapshot.noSound) {
       this.set({ noSound });
+      if (ring && noSound) globalThis.addEventListener?.("pointerdown", () => {
+        if (this.snapshot.noSound) this.resume();
+      }, { once: true, signal: this.closed.signal });
       if (!noSound) {
         this.sayUnheard();
         if (this.chat) void this.observe(this.chat.messages, this.chat.busy);
@@ -466,7 +561,8 @@ export class OpenAICall {
     const event = parsed.data;
     if (event.type === "session.closed") {
       this.goodbye = true;
-      if (!this.ended) this.fail(this.ready ? (this.setup.korean ? "OpenAI가 통화를 끝냈어요." : "OpenAI ended the call.") : undefined);
+      const started = this.ready && (!this.setup.ring || this.used);
+      if (!this.ended) this.fail(started ? (this.setup.korean ? "OpenAI가 통화를 끝냈어요." : "OpenAI ended the call.") : undefined);
       this.release();
       return;
     }
@@ -480,19 +576,22 @@ export class OpenAICall {
     }
     if (event.type === "session.started" && !this.ready) {
       this.reach("event");
-      clearTimeout(this.handshake);
+      if (!this.setup.ring) clearTimeout(this.handshake);
       this.ready = true;
       this.zero = performance.now();
       if (this.mic) this.lastLoud = listen(this.setup.sound.ctx, this.mic);
-      this.listening = setInterval(() => this.lastLoud?.(), 250);
+      this.listening = setInterval(() => {
+        this.lastLoud?.();
+        if (this.firstSound) this.hearRequest();
+      }, 250);
       this.set({ status: "listening", startedAt: Date.now() });
-      this.early?.open();
+      if (!this.setup.ring) this.early?.open();
       if (this.snapshot.muted) this.mute(true);
       void this.play();
       return;
     }
     if (!this.ready) return;
-    this.used = true;
+    if (!this.setup.ring || (this.remote && this.setup.ring.spoken)) this.used = true;
     if (event.type === "session.delegation.created") {
       const id = event.delegation.id;
       if (this.delegated.has(id)) return;
@@ -542,8 +641,23 @@ export class OpenAICall {
     if (added.quiet && !this.setup.sound.voice.muted) this.hushed = added.caption.text;
     if (added.quiet) this.interrupt();
     const { caption } = added;
+    const ring = this.setup.ring;
+    if (ring) {
+      if (user) {
+        clearTimeout(this.partingTimer);
+        this.partingTimer = undefined;
+        if (caption.who === "user" && bareYes(caption.text) && !this.asked && !this.submitted.size && !this.working.size) this.partAfter(CLOSE_WAIT_MS);
+      } else if (this.partingTimer !== undefined) this.partAfter(CLOSE_MS);
+    }
     const status = this.setup.sound.voice.muted ? "paused" : caption.who === "user" ? "listening" : "speaking";
     this.set({ caption, status });
+  }
+
+  private partAfter(ms: number) {
+    clearTimeout(this.partingTimer);
+    this.partingTimer = setTimeout(() => {
+      if (!this.asked && !this.submitted.size && !this.working.size && !this.sending) this.end();
+    }, ms);
   }
 
   /** Words spoken just before a mute land after it. */
@@ -596,6 +710,10 @@ export class OpenAICall {
       // Speech that ran on past the handover belongs to it. No second handover is certain to come.
       const more = request?.through === turn.through && turn.held && this.turns.length === 1 && requests[1]?.last !== undefined ? requests[1] : undefined;
       const text = request?.through !== turn.through ? this.transcript.heard(turn) : more ? request.text + " " + more.text : request.text;
+      if (this.partingTimer !== undefined && bareYes(text)) {
+        this.turns.splice(0, index + 1);
+        continue;
+      }
       // Only a tap answers that card. A yes or no kept for later would answer something else.
       if (this.asked && !dropped && bareAnswer(text)) {
         if (this.wordsMayCome(turn)) return;
@@ -839,6 +957,7 @@ export class OpenAICall {
   }
 
   interrupt() {
+    this.requestAudio?.stop();
     if (this.ended || this.setup.sound.voice.muted) return;
     for (const job of this.submitted.values()) job.quiet = true;
     this.setup.sound.voice.muted = true;
@@ -861,7 +980,10 @@ export class OpenAICall {
 
   private fail(message?: string) {
     if (this.ended) return;
+    if (this.firstSound) this.hearRequest();
     if (!message && !this.used && this.setup.fallBack?.(this.snapshot.muted, this.noCall ?? "other")) {
+      if (!this.setup.ring?.spoken) this.requestAudio?.stop();
+      if (this.setup.ring) this.setup.ring.early = this.early?.handOver();
       this.send("session.close");
       this.stop(false);
       this.release();
@@ -927,6 +1049,7 @@ export class OpenAICall {
   private stop(hungUp: boolean) {
     this.closed.abort();
     clearTimeout(this.handshake);
+    clearTimeout(this.partingTimer);
     clearTimeout(this.settling);
     clearTimeout(this.keeping);
     clearInterval(this.listening);
@@ -944,6 +1067,7 @@ export class OpenAICall {
   }
 
   private finish(error?: string, hungUp = false) {
+    this.requestAudio?.stop();
     this.stop(hungUp);
     const { ctx, voice } = this.setup.sound;
     voice.pause();

@@ -12,8 +12,9 @@ const ROADS: Record<string, Array<"own" | "button">> = {
   "components/GroupCallView.tsx": ["own"],
   "components/GroupView.tsx": ["button", "button"],
   "components/SameBotSession.tsx": ["own"],
+  "components/StartCard.tsx": ["button", "button"],
   "glass/GlassApp.tsx": ["own"],
-  "lib/point-ask.ts": ["own"],
+  "lib/point-ask.ts": ["own", "own"],
   "state/store.tsx": ["button", "button", "own"],
 };
 // `pasted` says it to the PC; a card's or a list's choice the PC knows by its id.

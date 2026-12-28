@@ -21,6 +21,19 @@ afterEach(() => {
 });
 
 describe("why there is no answer", () => {
+  it("keeps the send deadline through the last byte of the answer", async () => {
+    asked.mockImplementationOnce(async (_, { signal }) => new Response(new ReadableStream({
+      start(stream) {
+        stream.enqueue(new TextEncoder().encode('{"line":'));
+        signal!.addEventListener("abort", () => stream.error(signal!.reason));
+      },
+    })));
+    const sending = failure(new Door("key").send({ sendId: "one", text: "Hi" }));
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(asked.mock.calls[0]![1].signal!.aborted).toBe(true);
+    expect(await sending).toBe("away");
+  });
+
   it("tells a full door from a silent PC, also when a proxy says it without our words", async () => {
     asked.mockResolvedValueOnce(answer(429, { error: "busy" }));
     expect(await failure(look(link))).toBe("busy");
@@ -85,7 +98,7 @@ describe("the stream", () => {
     await new Door("key").stream(12, new AbortController().signal, beat, (frame) => frames.push(frame));
     expect(frames).toEqual([line, { kind: "ended", why: "link" }]);
     expect(beat.mock.calls.length).toBe(Math.ceil(bytes.length / 7));
-    expect(asked.mock.calls[0]![0]).toMatch(/stream\?after=12$/);
+    expect(asked.mock.calls[0]![0]).toMatch(/stream\?marks=0&after=12$/);
     expect(JSON.stringify(asked.mock.calls[0]![0])).not.toContain("key");
   });
 });

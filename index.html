@@ -34,6 +34,10 @@
         }
       } catch (e) {}
     </script>
+    <script>
+      // An iPhone zooms into every field under 16 px and stays there. This limit stops only that, two fingers still zoom.
+      if (/iPhone|iPod/.test(navigator.userAgent)) document.querySelector('meta[name="viewport"]').content += ", maximum-scale=1";
+    </script>
   </head>
   <body>
     <div id="root"></div>

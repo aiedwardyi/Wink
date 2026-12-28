@@ -86,6 +86,12 @@ export class EarlySpeech {
     this.play(true);
   }
 
+  handOver() {
+    const frames = this.frames.map(frame => frame.slice().buffer);
+    this.direct();
+    return frames;
+  }
+
   /** The last moments hold nothing above a noise that never stops. */
   private get steady() {
     return this.peaks.length === STEADY_FRAMES && Math.max(...this.peaks.slice(-2 * PAUSE_FRAMES)) <= 2 * Math.min(...this.peaks);

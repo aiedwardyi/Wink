@@ -36,6 +36,15 @@ const at = (hours: number, minutes: number) => new Date(2026, 9, 15, hours, minu
 describe("RoutineRunCard", () => {
   afterEach(() => applyLocale("en"));
 
+  it.each(["en", "ko"] as const)("names a missing model on the plan (%s)", locale => {
+    applyLocale(locale);
+    const markup = renderToStaticMarkup(createElement(RoutineRunCard, {
+      message: message("failed", { usageLimit: { driverKind: "codex", resetsAt: null, planModel: true } }),
+      onOpen: vi.fn(),
+    }));
+    expect(markup).toContain(escaped(translate(locale, "chat.planModel")));
+  });
+
   it("shows name, time and the instruction in one line with no Open run", () => {
     const markup = renderToStaticMarkup(createElement(RoutineRunCard, {
       message: message("completed", {

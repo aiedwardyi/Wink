@@ -6,14 +6,18 @@ import { runInNewContext } from "node:vm";
 import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { chatListPage, coldLoad, coldLoading, coldMediaPath, coldPageBefore, coldPaneReason, coldSendIds, coldWriteRows, openedOn, sentRow, WARM_ROW_CAP, warmChats } from "./cold-thread.ts";
-import { offscreenLimit } from "./chat-tail.ts";
+import { chatListPage, coldLoad, coldLoading, coldMediaPath, coldMessagePage, coldPageBefore, coldPaneReason, coldRoomPage, coldSendIds, coldWriteRows, earlierReplies, openedOn, sentRow, WARM_ROW_CAP, warmChats } from "./cold-thread.ts";
+import { listPage, offscreenLimit } from "./chat-tail.ts";
 import { DATA_DIR } from "./config.ts";
+import { lateWorkerStatus } from "./late-worker-status.ts";
 import { applySyncedRows, insertMessage, lastCursor, messageDatabase, messageDbFile, readThread, rowCursor, threadTailOn, updateMessage, withMessageTransaction } from "./message-db.ts";
 import { paneLines, paneReason } from "../shared/pane-note.ts";
+import { roomPageOn } from "./room-page.ts";
+import { NOTICE_NAMES } from "../shared/sync-notice.ts";
 import { Store, type Message } from "./store.ts";
 import { countRows } from "./testing/count-rows.ts";
 import { removeRows } from "./testing/remove-rows.ts";
+import * as cache from "./thread-cache.ts";
 import type { SyncChange } from "./thread-sync-v2.ts";
 
 afterEach(() => vi.restoreAllMocks());
@@ -43,6 +47,428 @@ async function expectSamePages(threadId: string) {
 const card = (subtitle: string): Omit<Message, "id" | "at"> => ({ role: "bot", kind: "options", card: { title: "Question", askUser: true, subtitle, options: ["Yes"] } });
 
 describe("chat list page from a thread's tail", () => {
+  it("checks the cursor, edits and selected branch together on the first list and on return", async () => {
+    const { threadId } = fresh().createBot({}, { seedMessages: false });
+    applySyncedRows(threadId, [{ id: "m", role: "user", kind: "text", at: 1, text: "hello", parentId: null }], "m");
+    const store = fresh();
+    const chat = {};
+    const count = countRows();
+    const page = () => chatListPage(store, threadId, 200, chat);
+    expect((await page())?.messages).toHaveLength(1);
+    expect(count.statements).toBeLessThanOrEqual(2);
+    const first = count.statements;
+    expect((await page())?.messages).toHaveLength(1);
+    expect(count.statements - first).toBe(1);
+  });
+
+  it.each([false, true])("opens a full list page without reading it again or sharing the caller's changes (offscreen %s)", async (offscreen) => {
+    const { threadId } = fresh().createBot({}, { seedMessages: false });
+    const rows = Array.from({ length: 300 }, (_, i): Message => ({
+      id: `m${i}`, at: i, role: "bot", kind: "text", text: `line ${i}`, parentId: i ? `m${i - 1}` : null,
+    }));
+    applySyncedRows(threadId, rows, "m299");
+    const store = fresh();
+    const chat = offscreen ? { unread: true, readAt: 50 } : undefined;
+    const page = () => coldMessagePage(store, threadId, null, 200, true, undefined, chat);
+    const list = await chatListPage(store, threadId, 200, chat);
+    list!.messages[0]!.text = "changed by caller";
+    const post = vi.spyOn(Worker.prototype, "postMessage");
+    const count = countRows();
+    expect(await page()).toEqual({ messages: rows.slice(-200), hasMore: true });
+    expect(reads(post)).toBe(0);
+    expect(count.statements).toBe(1);
+    updateMessage(threadId, { ...rows[200]!, text: "edited" });
+    expect(await page()).toEqual(fullPage(threadId, 200));
+    await chatListPage(store, threadId, 200);
+    applySyncedRows(threadId, [], "m50");
+    expect(await page()).toEqual(fullPage(threadId, 200));
+  });
+
+  it("reads an unchanged off-screen page once and follows its unread edge, edits and branch", async () => {
+    const { threadId } = fresh().createBot({}, { seedMessages: false });
+    const rows = Array.from({ length: 300 }, (_, i): Message => ({
+      id: `m${i}`, at: i, role: i % 10 ? "bot" : "user", kind: "text", text: `line ${i}`, parentId: i ? `m${i - 1}` : null,
+    }));
+    applySyncedRows(threadId, rows, "m299");
+    const store = fresh();
+    const chat = { unread: true, readAt: 239 };
+    const page = () => chatListPage(store, threadId, 200, chat);
+    const first = await page();
+    expect(first?.messages).toHaveLength(60);
+    first!.messages[0]!.text = "changed by the reader";
+    const post = vi.spyOn(Worker.prototype, "postMessage");
+    const count = countRows();
+    expect((await page())?.messages).toEqual(rows.slice(-60));
+    expect(reads(post)).toBe(0);
+    expect(count.rows).toBeLessThan(5);
+    vi.restoreAllMocks();
+    chat.unread = false;
+    expect((await page())?.messages).toHaveLength(30);
+    chat.unread = true;
+    chat.readAt = 200;
+    expect(await page()).toEqual(fullPage(threadId, 200, chat));
+    updateMessage(threadId, { ...rows[298]!, text: "corrected" });
+    expect((await page())?.messages.at(-2)?.text).toBe("corrected");
+    applySyncedRows(threadId, [], "m150");
+    expect(await page()).toEqual(fullPage(threadId, 200, chat));
+    expect(await chatListPage(store, threadId, 50, chat)).toEqual(fullPage(threadId, 50, chat));
+    applySyncedRows(threadId, [{ ...rows[299]!, id: "new", parentId: "m150" }], "new");
+    expect(await page()).toEqual(fullPage(threadId, 200, chat));
+    removeRows(store, threadId, ["m148"]);
+    expect(await page()).toEqual(fullPage(threadId, 200, chat));
+    const other = new DatabaseSync(messageDbFile());
+    other.prepare("UPDATE messages SET json = ? WHERE thread_id = ? AND id = ?").run(JSON.stringify({ ...rows[298]!, text: "elsewhere" }), threadId, "m298");
+    other.close();
+    expect(await page()).toEqual(fullPage(threadId, 200, chat));
+    expect(store.loaded(threadId)).toBe(false);
+  });
+
+  it("counts a group's earlier replies once until a row or the read mark changes", async () => {
+    const group = fresh().createGroup("Team", []);
+    const rows = Array.from({ length: 80 }, (_, i): Message => ({
+      id: `m${i}`, at: i, role: "bot", kind: "text", text: "reply", parentId: i ? `m${i - 1}` : null,
+    }));
+    applySyncedRows(group.threadId, rows, "m79");
+    const read = (at = 20) => earlierReplies(group.threadId, rows.slice(-30), at, group);
+    expect((await read()).count).toBe(29);
+    const post = vi.spyOn(Worker.prototype, "postMessage");
+    expect((await read()).count).toBe(29);
+    expect(reads(post)).toBe(0);
+    updateMessage(group.threadId, { ...rows[30]!, summarized: true });
+    expect((await read()).count).toBe(28);
+    expect((await read(40)).count).toBe(9);
+  });
+
+  it("copies nested cards but never sends plain preview text back through the deep copier", async () => {
+    const { threadId } = fresh().createBot({}, { seedMessages: false });
+    const rows = Array.from({ length: 50 }, (_, i): Message => ({
+      id: `m${i}`, at: i, role: "bot", kind: "text", text: "line", parentId: i ? `m${i - 1}` : null,
+    }));
+    Object.assign(rows[49]!, card("Ready?"));
+    applySyncedRows(threadId, rows, "m49");
+    const store = fresh();
+    const chat = {};
+    const page = () => chatListPage(store, threadId, 30, chat);
+    const first = await page();
+    first!.messages.at(-1)!.card!.title = "changed";
+    const clone = vi.spyOn(globalThis, "structuredClone");
+    const next = await page();
+    expect(next!.messages.at(-1)!.card!.title).toBe("Question");
+    const copied = clone.mock.calls.flatMap(([value]) => value && typeof value === "object" && "messages" in value && Array.isArray(value.messages) ? value.messages : [value]);
+    expect(copied.filter(row => row.kind === "text")).toHaveLength(0);
+  });
+
+  it("never publishes a page edited on another connection while its rows are in flight", async () => {
+    const { threadId } = fresh().createBot({}, { seedMessages: false });
+    const row: Message = { id: "first", role: "user", kind: "text", at: 1, text: "old", parentId: null };
+    applySyncedRows(threadId, [row], row.id);
+    const store = fresh();
+    const other = new DatabaseSync(messageDbFile());
+    try {
+      const post = onPageRead(() => other.prepare("UPDATE messages SET json = ? WHERE thread_id = ? AND id = ?")
+        .run(JSON.stringify({ ...row, text: "now" }), threadId, row.id));
+      const found = await chatListPage(store, threadId, 30);
+      expect((found?.messages ?? store.messagesFor(threadId))[0]!.text).toBe("now");
+      expect(reads(post)).toBe(1);
+    } finally {
+      other.close();
+    }
+  });
+
+  it("counts a group reply as it stands when its page comes back", async () => {
+    const group = fresh().createGroup("Team", []);
+    const rows = Array.from({ length: 80 }, (_, i): Message => ({
+      id: `m${i}`, at: i, role: "bot", kind: "text", text: "reply", parentId: i ? `m${i - 1}` : null,
+    }));
+    applySyncedRows(group.threadId, rows, "m79");
+    const post = onPageRead(() => updateMessage(group.threadId, { ...rows[30]!, summarized: true }));
+    expect((await earlierReplies(group.threadId, rows.slice(-30), 20, group)).count).toBe(28);
+    expect(reads(post)).toBe(1);
+  });
+
+  function switchDuringRead(threadId: string, away: string, back: string) {
+    const { postMessage } = Worker.prototype;
+    const post = onPageRead(() => applySyncedRows(threadId, [], back));
+    return post.mockImplementation(function (this: Worker, value, ...args) {
+      applySyncedRows(threadId, [], away);
+      return Reflect.apply(postMessage, this, [value, ...args]);
+    });
+  }
+
+  it("keeps the final group's earlier count through a switch away and back", async () => {
+    const group = fresh().createGroup("Team", []);
+    const rows = Array.from({ length: 44 }, (_, i): Message => ({
+      id: `m${i}`, at: i, role: "bot", kind: "text", text: "reply", parentId: i === 41 ? "m0" : i ? `m${i - 1}` : null,
+    }));
+    applySyncedRows(group.threadId, rows, "m40");
+    const read = () => earlierReplies(group.threadId, rows.slice(11, 41), 0, group);
+    const post = switchDuringRead(group.threadId, "m43", "m40");
+    const found = await read();
+    expect(reads(post)).toBe(1);
+    vi.restoreAllMocks();
+    expect(found.count).toBe(13);
+    expect((await read()).count).toBe(13);
+  });
+
+  it.each(["list", "messages"])("keeps the final branch after switching twice during a %s read", async (page) => {
+    const { threadId } = fresh().createBot({}, { seedMessages: false });
+    const rows = Array.from({ length: 100 }, (_, i): Message => ({
+      id: `m${i}`, at: i, role: "bot", kind: "text", text: "line", parentId: i ? `m${i - 1}` : null,
+    }));
+    applySyncedRows(threadId, rows, "m99");
+    const store = fresh();
+    const chat = {};
+    const read = () => page === "list" ? chatListPage(store, threadId, 50, chat) : coldMessagePage(store, threadId, null, 50, true);
+    const post = switchDuringRead(threadId, "m10", "m99");
+    const found = await read();
+    expect(reads(post)).toBe(1);
+    vi.restoreAllMocks();
+    const expected = rows.slice(page === "list" ? -30 : -50);
+    expect(found && found !== "missing" && found.messages).toEqual(expected);
+    const again = await read();
+    expect(again && again !== "missing" && again.messages).toEqual(expected);
+  });
+
+  it.each(["list", "messages", "room"])("keeps an open transaction out of the %s page and its next read", async (kind) => {
+    const setup = fresh();
+    const { threadId } = kind === "room" ? setup.createGroup("Team", []) : setup.createBot({}, { seedMessages: false });
+    const row: Message = { id: "a", at: 1, role: "user", kind: "text", text: "saved", parentId: null };
+    applySyncedRows(threadId, [row], "a");
+    const store = fresh();
+    const db = messageDatabase();
+    const post = onPageRead(() => {
+      db.exec("BEGIN IMMEDIATE");
+      applySyncedRows(threadId, [{ ...row, text: "uncommitted" }], row.id, db);
+    });
+    try {
+      const page = kind === "list" ? await chatListPage(store, threadId, 30, {})
+        : kind === "messages" ? await coldMessagePage(store, threadId, null, 30, true) : await coldRoomPage(store, threadId, 30, {});
+      const sent = page && page !== "missing" ? page.messages : store.messagesFor(threadId);
+      expect(sent[0]?.text).toBe("saved");
+      expect(reads(post)).toBe(1);
+    } finally {
+      if (db.isTransaction) db.exec("ROLLBACK");
+    }
+    expect(store.messagesFor(threadId)[0]?.text).toBe("saved");
+  });
+
+  it.each(["branch", "cursor", "room"])("reads the committed %s when an import is already open", async (kind) => {
+    const setup = fresh();
+    const { threadId } = kind === "room" ? setup.createGroup("Team", []) : setup.createBot({}, { seedMessages: false });
+    const rows = branchedRows(threadId);
+    const store = fresh();
+    const db = messageDatabase();
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (kind === "branch") applySyncedRows(threadId, [], "m10", db);
+      else db.prepare("DELETE FROM messages WHERE thread_id = ? AND id = 'm50'").run(threadId);
+      const page = kind === "room" ? await coldRoomPage(store, threadId, 10, { before: "m50" })
+        : await coldMessagePage(store, threadId, kind === "branch" ? null : "m50", 10, kind === "branch" || null);
+      expect(page && page !== "missing" && page.messages).toEqual(kind === "branch" ? rows.slice(-10) : rows.slice(40, 50));
+    } finally {
+      db.exec("ROLLBACK");
+    }
+  });
+
+  it.each(["list", "messages"])("keeps a pending close out of the %s page", async (kind) => {
+    const { threadId } = fresh().createBot({}, { seedMessages: false });
+    const first: Message = { id: "old", at: 1, parentId: null, role: "bot", kind: "text", text: "first" };
+    const ask: Message = { id: "ask", at: 2, role: "bot", parentId: "old", kind: "note", workerPermission: "open",
+      text: "[pane abc00001] [Check] PERMISSION: Review", workerSessionId: "abc00001-first" };
+    const close: Message = { ...first, at: 3, kind: "note", workerSessionId: ask.workerSessionId, workerPermission: "closed",
+      text: "[pane abc00001] [Check] PERMISSION CLOSED: Done" };
+    applySyncedRows(threadId, [first, ask], "ask");
+    const store = fresh();
+    const db = messageDatabase();
+    onPageRead(() => {
+      db.exec("BEGIN IMMEDIATE");
+      applySyncedRows(threadId, [close], ask.id, db);
+    });
+    try {
+      const page = kind === "list" ? await chatListPage(store, threadId, 1, {}) : await coldMessagePage(store, threadId, null, 1, true);
+      expect(page && page !== "missing" && page.messages).toEqual([ask]);
+    } finally {
+      if (db.isTransaction) db.exec("ROLLBACK");
+    }
+  });
+
+  it("takes the group head and page from the same read", () => {
+    const { threadId } = fresh().createGroup("Team", []);
+    branchedRows(threadId);
+    const reader = new DatabaseSync(messageDbFile(), { readOnly: true });
+    const prepare = reader.prepare.bind(reader);
+    let switched = false;
+    try {
+      vi.spyOn(reader, "prepare").mockImplementation(sql => {
+        if (!switched && sql.includes("AS under")) {
+          switched = true;
+          applySyncedRows(threadId, [], "m12");
+        }
+        return prepare(sql);
+      });
+      const page = roomPageOn(reader, threadId, 5, {});
+      expect(switched).toBe(true);
+      expect(page.messages.at(-1)?.id).toBe(page.activeLeafId);
+    } finally {
+      reader.close();
+    }
+  });
+
+  it.each(["edit", "import"])("keeps the list and its later requests together after a separate %s", async (change) => {
+    const setup = fresh();
+    const { threadId } = setup.createBot({}, { seedMessages: false });
+    const other = setup.createBot({}, { seedMessages: false });
+    const root: Message = { id: "root", at: 1, role: "user", kind: "text", text: "Go", parentId: null };
+    const ask: Message = { id: "ask", at: 2, role: "bot", parentId: "root", kind: "note", workerPermission: "open",
+      text: "[pane abc00001] PERMISSION: Review the request in the worker." };
+    const close: Message = { ...ask, id: "closed", at: 3, parentId: "ask", quiet: true, workerPermission: "closed",
+      text: "[pane abc00001] PERMISSION CLOSED: The worker has moved on." };
+    const file = join(DATA_DIR, `messages-${threadId}.json`);
+    if (change === "import") writeFileSync(file, "[");
+    else applySyncedRows(threadId, [root, ask, close], close.id);
+    const store = fresh();
+    const status = async () => (await lateWorkerStatus([threadId, other.threadId], id => store.activeLeaf(id), 2)).get(threadId)?.open;
+    const chat = {};
+    if (change === "import") {
+      expect(store.oldFileWaits(threadId)).toBe(true);
+      writeFileSync(file, JSON.stringify([root, ask]));
+    } else {
+      const page = () => chatListPage(store, threadId, 2, chat);
+      expect((await page())?.messages[0]?.workerPermissionSettled).toBe(true);
+      expect(await status()).toEqual([]);
+      const writer = new DatabaseSync(messageDbFile());
+      try {
+        applySyncedRows(threadId, [{ ...close, workerPermission: undefined, text: "Still running" }], close.id, writer);
+      } finally {
+        writer.close();
+      }
+      expect.soft((await page())?.messages[0]?.workerPermissionSettled).toBeUndefined();
+    }
+    expect(await status()).toEqual([ask.id]);
+  });
+
+  function onPageRead(change: () => void) {
+    const { emit } = Worker.prototype;
+    vi.spyOn(Worker.prototype, "emit").mockImplementation(function (this: Worker, event: string | symbol, ...args: unknown[]) {
+      if (event === "message") change();
+      return Reflect.apply(emit, this, [event, ...args]) as boolean;
+    });
+    return vi.spyOn(Worker.prototype, "postMessage");
+  }
+
+  it.each([true, false])("leaves a page edited during the worker read to the store (offscreen %s)", async (offscreen) => {
+    const { threadId } = fresh().createBot({}, { seedMessages: false });
+    const line: Message = { id: "first", role: "user", kind: "text", at: 1, text: "before", parentId: null };
+    applySyncedRows(threadId, [line], line.id);
+    const store = fresh();
+    const chat = offscreen ? {} : undefined;
+    const post = onPageRead(() => updateMessage(threadId, { ...line, text: "after" }));
+    expect(await chatListPage(store, threadId, 200, chat)).toBeNull();
+    expect(reads(post)).toBe(1);
+    vi.restoreAllMocks();
+    expect((await chatListPage(store, threadId, 200, chat))?.messages[0]?.text).toBe("after");
+  });
+
+  function branchedRows(threadId: string) {
+    const rows = Array.from({ length: 100 }, (_, i): Message => ({
+      id: `m${i}`, at: i, role: "user", kind: "text", text: `line ${i}`, parentId: i === 13 ? "m6" : i ? `m${i - 1}` : null,
+    }));
+    applySyncedRows(threadId, rows, "m99");
+    return rows;
+  }
+
+  it.each(["list", "messages"])("follows a branch chosen during a %s read even when no row changed", async (page) => {
+    const { threadId } = fresh().createBot({}, { seedMessages: false });
+    branchedRows(threadId);
+    const store = fresh();
+    const post = onPageRead(() => applySyncedRows(threadId, [], "m12"));
+    if (page === "list") expect(await chatListPage(store, threadId, 30)).toBeNull();
+    else expect(await coldMessagePage(store, threadId, null, 30, true)).toEqual(fullPage(threadId, 30));
+    expect(reads(post)).toBe(1);
+    expect(store.loaded(threadId)).toBe(false);
+  });
+
+  it.each(["list", "page"])("keeps an unchanged group %s when a sync worker commits elsewhere", async (page) => {
+    const { threadId } = fresh().createGroup("Team", []);
+    const rows = branchedRows(threadId);
+    const store = fresh();
+    const other = new DatabaseSync(messageDbFile());
+    try {
+      other.exec("CREATE TABLE IF NOT EXISTS sync_marker (id INTEGER PRIMARY KEY)");
+      const post = onPageRead(() => other.exec("INSERT INTO sync_marker DEFAULT VALUES"));
+      const found = page === "list" ? await chatListPage(store, threadId, 5, undefined, undefined, "room")
+        : await coldRoomPage(store, threadId, 5, { before: "m99" });
+      expect(found && found !== "missing" && found.messages).toEqual(page === "list" ? rows.slice(-5) : rows.slice(-6, -1));
+      expect(reads(post)).toBe(1);
+      expect(store.loaded(threadId)).toBe(false);
+    } finally {
+      other.close();
+    }
+  });
+
+  it("keeps the same group page when a branch change rolls back", async () => {
+    const { threadId } = fresh().createGroup("Team", []);
+    const rows = branchedRows(threadId);
+    const store = fresh();
+    const post = onPageRead(() => {
+      expect(() => withMessageTransaction(db => {
+        applySyncedRows(threadId, [], "m12", db);
+        throw new Error("rollback");
+      })).toThrow("rollback");
+    });
+    const found = await coldRoomPage(store, threadId, 5, { before: "m99" });
+    expect(found && found !== "missing" && found.messages).toEqual(rows.slice(-6, -1));
+    expect(reads(post)).toBe(1);
+    expect(store.loaded(threadId)).toBe(false);
+  });
+
+  it.each(["switch", "append", "move"])("matches the stored group order after a sync %s during the read", async (change) => {
+    const { threadId } = fresh().createGroup("Team", []);
+    const rows = branchedRows(threadId);
+    const post = onPageRead(() => {
+      if (change === "switch") applySyncedRows(threadId, [], "m12");
+      else if (change === "append") applySyncedRows(threadId, [{ ...rows[99]!, id: "m100", at: 100, parentId: "m99" }], "m100");
+      else applySyncedRows(threadId, [{ ...rows[90]!, parentId: "m12" }]);
+    });
+    const found = await coldRoomPage(fresh(), threadId, 30, {});
+    expect(found).toEqual({ messages: fresh().messagesFor(threadId).slice(-30), hasMore: true });
+    expect(reads(post)).toBe(1);
+  });
+
+  it("counts direct replies above a page of slow tool rows only on the shown branch", async () => {
+    const store = fresh();
+    const { threadId } = store.createBot({}, { seedMessages: false });
+    const rows: Message[] = [40, 41, 20, 21, 22, 8, 9].map((at, i) => ({
+      id: "m" + i, parentId: i ? "m" + (i === 5 ? 3 : i - 1) : null,
+      role: "bot", kind: i === 5 ? "activity" : "text", text: "ok", at,
+    }));
+    applySyncedRows(threadId, rows, "m6");
+    const page = await chatListPage(fresh(), threadId, 2, { unread: true, readAt: 10 });
+    expect(await earlierReplies(threadId, page!.messages, 10, undefined, { readThrough: "m1" })).toEqual({ before: "m5", readAt: 10, count: 2 });
+  });
+
+  it("stops the earlier count at a manually marked reply even when the clock goes back", async () => {
+    const { threadId } = fresh().createBot({}, { seedMessages: false });
+    const rows: Message[] = [40, 20, 25, 9].map((at, i) => ({
+      id: "m" + i, parentId: i ? "m" + (i - 1) : null, role: "bot", kind: "text", text: "ok", at,
+    }));
+    applySyncedRows(threadId, rows, "m3");
+    const mark = { unreadFromId: "m1" };
+    expect(await earlierReplies(threadId, rows.slice(2), 19, undefined, mark)).toEqual({ before: "m2", readAt: 19, count: 1, unreadFromId: "m1" });
+  });
+
+  it("attaches earlier replies to a visible row when a page opens with an old conflict notice", async () => {
+    const { threadId } = fresh().createBot({}, { seedMessages: false });
+    const rows: Message[] = [
+      { id: "a", parentId: null, role: "bot", kind: "text", at: 20, text: "one" },
+      { id: "b", parentId: "a", role: "bot", kind: "text", at: 21, text: "two" },
+      { id: "note", parentId: "b", role: "bot", kind: "activity", at: 8, tool: { name: NOTICE_NAMES[1]! } },
+      { id: "late", parentId: "note", role: "bot", kind: "text", at: 9, text: "late" },
+    ];
+    applySyncedRows(threadId, rows, "late");
+    expect(await earlierReplies(threadId, rows.slice(2), 10, undefined, { readThrough: null })).toEqual({ before: "late", readAt: 10, count: 2 });
+  });
+
   it("matches the loaded page on a long thread with tool rows", async () => {
     const bot = fresh().createBot({}, { seedMessages: false });
     const store = fresh();
@@ -98,6 +524,17 @@ describe("chat list page from a thread's tail", () => {
     });
     expect((await chatListPage(fresh(), bot.threadId, 200, {}))?.messages).toHaveLength(30);
     expect(handed).toEqual([30]);
+  });
+
+  it("reads the off-screen chat's unread mark without copying its tasks to the reader", async () => {
+    const { threadId } = fresh().createBot({}, { seedMessages: false });
+    applySyncedRows(threadId, Array.from({ length: 100 }, (_, i): Message => ({
+      id: `m${i}`, parentId: i ? `m${i - 1}` : null, at: i, role: "bot", kind: "text", text: "ok",
+    })));
+    let reads = 0;
+    const chat = { unread: true, readAt: 49, get tasks() { reads++; return []; } };
+    expect((await chatListPage(fresh(), threadId, 75, chat))?.messages).toHaveLength(50);
+    expect(reads).toBe(0);
   });
 
   it("leaves a loaded thread to the store", async () => {
@@ -177,7 +614,26 @@ describe("older page from a thread's rows", () => {
   });
 });
 
-it("reads a chat's older question cards only for a page that holds one", () => {
+it.each(["chat", "group"])("skips old cards when a %s page holds only a settled question", (kind) => {
+  const store = fresh();
+  const { threadId } = store.createBot({}, { seedMessages: false });
+  for (let i = 0; i < 300; i++) store.appendMessage(threadId, card(`old ${i}`));
+  for (let i = 0; i < 10; i++) store.appendMessage(threadId, { role: "bot", kind: "text", text: "ok" });
+  const ask = card("Which pier?");
+  const question = store.appendMessage(threadId, { ...ask, card: { ...ask.card!, dismissed: true } });
+  store.appendMessage(threadId, { role: "user", kind: "text", text: "Re: “old 0”\nYes" });
+  for (let i = 0; i < 40; i++) store.appendMessage(threadId, { role: "bot", kind: "text", text: `line ${i}` });
+  store.flushSaves();
+  const db = messageDatabase();
+  const page = () => listPage(kind === "chat" ? threadTailOn(db, threadId, 51, true) : roomPageOn(db, threadId, 50, {}, true), 50, {});
+  const count = countRows();
+  expect(page().messages).toHaveLength(41);
+  expect(count.rows).toBe(52);
+  updateMessage(threadId, { ...question, ...ask });
+  expect(page().messages[0]?.id).toBe(question.id);
+});
+
+it("reads older question cards only for an offscreen preview with a card", () => {
   const bot = fresh().createBot({}, { seedMessages: false });
   const store = fresh();
   for (let n = 0; n < 300; n++) store.appendMessage(bot.threadId, card(`old ${n}`));
@@ -188,7 +644,10 @@ it("reads a chat's older question cards only for a page that holds one", () => {
   expect(count.rows).toBeLessThan(60);
   store.appendMessage(bot.threadId, card("new"));
   store.flushSaves();
-  expect(threadTailOn(messageDatabase(), bot.threadId, 51).options).toHaveLength(300);
+  const before = count.rows;
+  expect(threadTailOn(messageDatabase(), bot.threadId, 51).options).toHaveLength(0);
+  expect(count.rows - before).toBeLessThan(60);
+  expect(threadTailOn(messageDatabase(), bot.threadId, 51, true).options).toHaveLength(300);
 });
 
 describe("warm chats", () => {
@@ -506,6 +965,20 @@ it("finds a chat's media when the reader stops at its row count", async () => {
 });
 
 describe("loading a chat off the server thread", () => {
+  it("reads and scrubs old tool previews off the server thread", async () => {
+    const { threadId } = fresh().createBot({}, { seedMessages: false });
+    const row: Message = { id: "old-preview", at: 1, role: "bot", kind: "activity", tool: { name: "Read", detail: { output: ["stored"] } } };
+    applySyncedRows(threadId, [row], row.id);
+    const text = "x".repeat(200);
+    messageDatabase().prepare("UPDATE messages SET json = json_set(json, '$.tool.detail.output[0]', ?) WHERE thread_id = ?").run(text, threadId);
+    const store = fresh();
+    const parse = vi.spyOn(JSON, "parse");
+    await coldLoad(store, threadId);
+    expect(store.loaded(threadId)).toBe(true);
+    expect(store.messagesFor(threadId)[0]?.tool?.detail?.output).toEqual([text.slice(0, 80)]);
+    expect(parse.mock.calls.filter(([json]) => json.includes(text))).toHaveLength(0);
+  });
+
   it("loads what the store would read, with the rows written meanwhile", async () => {
     const setup = fresh();
     const bot = setup.createBot({}, { seedMessages: false });
@@ -532,22 +1005,22 @@ describe("loading a chat off the server thread", () => {
     applySyncedRows(threadId, rows);
     let clock = 0;
     vi.spyOn(performance, "now").mockImplementation(() => (clock += 30));
-    let parsed = 0;
+    let taken = 0;
     let most = 0;
-    const parse = JSON.parse;
-    vi.spyOn(JSON, "parse").mockImplementation((text: string, reviver) => {
-      if (text.includes('"long-')) most = Math.max(most, ++parsed);
-      return parse(text, reviver);
+    const stamp = cache.stampOf;
+    vi.spyOn(cache, "stampOf").mockImplementation(row => {
+      if (row.id.startsWith("long-")) most = Math.max(most, ++taken);
+      return stamp(row);
     });
     const store = fresh();
     const load = coldLoad(store, threadId).then(() => "loaded");
     let turns = 0;
     while (await Promise.race([load, new Promise((resolve) => setImmediate(resolve))]) !== "loaded") {
-      if (parsed && ++turns === 100) {
+      if (taken && ++turns === 100) {
         setup.applySyncChanges(id, threadId, [synced({ ...rows[5]!, text: "edited behind" }), synced({ ...rows[250]!, text: "edited ahead" })]);
         messageDatabase().prepare("DELETE FROM messages WHERE thread_id = ? AND id = 'long-299'").run(threadId);
       }
-      parsed = 0;
+      taken = 0;
     }
     expect(most).toBeLessThan(10);
     expect(turns).toBeGreaterThan(100);

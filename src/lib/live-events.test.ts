@@ -172,6 +172,39 @@ describe("live events supervisor", () => {
     stop();
   });
 
+  it("trusts a waking page's active chat only after applying the last missed switch", () => {
+    const test = harness();
+    const order: string[] = [];
+    const stop = openLiveEvents({
+      onFrame: (frame) => order.push(frame.kind),
+      onSnapshotRequired: async () => true,
+      onCurrent: (current) => order.push(current ? "ready" : "away"),
+    }, test.platform);
+    test.sources[0].message({ kind: "hello", resumed: true, cursor: "run00000:5" });
+    test.sources[0].message({ kind: "message" }, "run00000:4");
+    test.sources[0].message({ kind: "bot" }, "run00000:5");
+    test.sources[0].message({ kind: "message" }, "run00000:6");
+    expect(order).toEqual(["message", "bot", "ready", "message"]);
+    stop();
+  });
+
+  it("finishes an older server's replay when its last frame was withheld", () => {
+    const test = harness();
+    const order: string[] = [];
+    const stop = openLiveEvents({
+      onFrame: (frame) => order.push(frame.kind),
+      onSnapshotRequired: async () => true,
+      onCurrent: (current) => order.push(current ? "ready" : "away"),
+    }, test.platform);
+    test.sources[0].message({ kind: "hello", resumed: true, cursor: "run00000:5" });
+    test.sources[0].message({ kind: "bot" }, "run00000:4");
+    expect(order).toEqual(["bot"]);
+    test.sources[0].message({ kind: "ping" }, "run00000:4");
+    test.sources[0].message({ kind: "ping" }, "run00000:4");
+    expect(order).toEqual(["bot", "ready"]);
+    stop();
+  });
+
   it("marks the frames a resumed hello replays", () => {
     const test = harness();
     const frames: unknown[] = [];
@@ -717,6 +750,77 @@ describe("live events supervisor", () => {
 
     stop();
     expect(test.windowTarget.count("pageshow")).toBe(0);
+  });
+
+  it.each(["127.0.0.1", "localhost", "[::1]"])("opens and reopens Wink on %s without internet", (hostname) => {
+    vi.stubGlobal("location", { hostname });
+    const test = harness({ online: false });
+    const onLost = vi.fn();
+    const stop = openLiveEvents({ onFrame: vi.fn(), onSnapshotRequired: async () => true, onLost }, test.platform);
+    try {
+      expect(test.sources).toHaveLength(1);
+      test.sources[0].open();
+      test.windowTarget.emit("offline");
+      expect(onLost).not.toHaveBeenCalled();
+      test.sources[0].error();
+      expect(onLost).toHaveBeenCalledOnce();
+      vi.advanceTimersByTime(500);
+      expect(test.sources).toHaveLength(2);
+    } finally {
+      stop();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps a healthy local stream when the internet comes back", () => {
+    vi.stubGlobal("location", { hostname: "127.0.0.1" });
+    const test = harness();
+    const stop = openLiveEvents({ onFrame: vi.fn(), onSnapshotRequired: async () => true }, test.platform);
+    try {
+      test.sources[0].open();
+      test.windowTarget.emit("offline");
+      test.windowTarget.emit("online");
+      expect(test.sources[0].close).not.toHaveBeenCalled();
+    } finally {
+      stop();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(["before open", "before hello"])("replays again if the phone lost its network %s", (when) => {
+    const test = harness();
+    const onOpen = vi.fn();
+    const onSilent = vi.fn();
+    const stop = openLiveEvents({ onFrame: vi.fn(), onSnapshotRequired: async () => true, onOpen, onSilent }, test.platform);
+    test.sources[0].open();
+    test.sources[0].message({ kind: "message" }, "s:7");
+    test.windowTarget.emit("online");
+    if (when === "before hello") test.sources[1].open();
+    test.setOnline(false);
+    test.windowTarget.emit("offline");
+    if (when === "before open") test.sources[1].open();
+    test.setOnline(true);
+    test.windowTarget.emit("online");
+    test.windowTarget.emit("focus");
+    expect(test.sources).toHaveLength(3);
+    expect(test.sources[2].url).toContain("since=s%3A7");
+    expect(onSilent).toHaveBeenCalledOnce();
+    test.sources[2].open();
+    expect(onOpen).toHaveBeenLastCalledWith(true);
+    stop();
+  });
+
+  it("still reports a failed wake when the phone goes offline before open", () => {
+    const test = harness();
+    const onError = vi.fn();
+    const stop = openLiveEvents({ onFrame: vi.fn(), onSnapshotRequired: async () => true, onError }, test.platform);
+    test.sources[0].open();
+    test.windowTarget.emit("online");
+    test.setOnline(false);
+    test.windowTarget.emit("offline");
+    test.sources[1].error();
+    expect(onError).toHaveBeenCalledOnce();
+    stop();
   });
 
   it("recovers immediately on online/focus/visible and removes every owner on cleanup", () => {

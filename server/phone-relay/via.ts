@@ -21,7 +21,7 @@ const keptSockets = new WeakSet<Duplex>();
 /** For an answer to a phone, a teammate or another PC of the owner whose key was accepted, and to a guest's open page, which the door counts: its connection stays open however many strangers there are. */
 export function keepRelayPlace(res: ServerResponse): void {
   keptSockets.add(res.req.socket);
-  if (res.getHeader("connection") === "close") res.setHeader("connection", "keep-alive");
+  if (res.shouldKeepAlive && res.getHeader("connection") === "close") res.setHeader("connection", "keep-alive");
 }
 
 export function keepsRelayPlace(socket: Duplex): boolean {

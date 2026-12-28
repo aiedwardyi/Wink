@@ -13,6 +13,7 @@ import { SendSequencer } from "./send-idempotency.ts";
 import { _resetSteerQueue } from "./steer-queue.ts";
 import { Store } from "./store.ts";
 import { lastUserInstruction } from "./task-recovery-flush.ts";
+import { beforeBroadcast } from "./testing/source-slice.ts";
 
 const dirs: string[] = [];
 afterEach(() => { _resetSteerQueue(); for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -36,7 +37,7 @@ function harness(key: "production" | "selection-only") {
     },
     usage: vi.fn(), dispatch: vi.fn(async () => {}),
   });
-  const prelude = readFileSync(new URL("./index.ts", import.meta.url), "utf8").split("store.onChange((change) => {")[1]!.split("  switch (change.type) {")[0]!;
+  const prelude = beforeBroadcast(readFileSync(new URL("./index.ts", import.meta.url), "utf8"));
   const onChange = new Function("change", "store", "limitWaits", "console", "adoptHumanRoot", "isVoiceLine", "onRoomLane", "isPrivateWait", prelude);
   store.onChange((change) => onChange(change, store, waits, console, adoptHumanRoot, isVoiceLine, () => false, (row: { origin: { roomLimitId?: string } }) => !row.origin.roomLimitId));
   const steer = vi.fn(async () => true);

@@ -6,11 +6,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { isVoiceLine, type VoiceAnswer } from "../shared/live-call.ts";
+import { unwrapUserTags } from "../shared/user-tags.ts";
 import { isShownMessage } from "../src/lib/shown-message.ts";
-import { ensureDirs } from "./config.ts";
+import { ensureDirs, NATIVE_DIR } from "./config.ts";
 import type { ProviderInstance, RuntimeEvent, SendTurnInput } from "./contracts.ts";
 import { bindVoiceTurn, voiceAnswer, voiceTurn } from "./voice-answer.ts";
 import { turnStartedByUser } from "./turn-context.ts";
@@ -18,9 +19,11 @@ import { GrokAgentDriver } from "./drivers/acp/grok.ts";
 import { AntigravityDriver } from "./drivers/antigravity.ts";
 import { ClaudeDriver } from "./drivers/claude.ts";
 import { CodexDriver } from "./drivers/codex.ts";
+import { CodexMessageStream } from "./drivers/codex-message.ts";
 import { MspMuseAgentDriver } from "./drivers/msp/muse.ts";
 import { takePeerReplyStamp, watchPeerTurn } from "./peer-takeover.ts";
 import { persistPeerUserReply } from "./peer-user-reply.ts";
+import * as procs from "./procs.ts";
 import { ENGINE_SUMMARY_PREFIX } from "./replies.ts";
 import { captureReplyPictures } from "./reply-pictures.ts";
 import type { Message } from "./store.ts";
@@ -155,6 +158,130 @@ describe("a turn's commentary after its final answer", () => {
   const commentary = "Several incidents may share one cause; I'll check what remains.";
   const final = "13 review entries do not mean 13 bugs.";
 
+  const command = '::browser-complete{title="Checked the mailbox"}';
+  const template = '::artifact-template{title="Two {plans}" id="a"}';
+  it.each([
+    [`First\r\n${command}\nLast`, "First\r\nLast"],
+    [`First\r\u2028${command}\n> Example`, "First\r\u2028> Example"],
+    [`<user1>Answer\n</user1>${command}`, "Answer\n"],
+    [`<user1>x\r</user1>\n${command}`, "x\r"],
+    [`x\r<user1></user1>\nText\n${command}`, "x\r\nText"],
+    [`<user1><user2>${command}</user2></user1>`, ""],
+    ['A\n::name{title="<user1>hey</user1>"}\nB', "A\nB"],
+  ])("agrees at every stream split of %j", (text, expected) => {
+    for (let cut = 1; cut < text.length; cut++) {
+      const stream = new CodexMessageStream();
+      const draft = stream.push(text.slice(0, cut)) + stream.push(text.slice(cut));
+      const final = stream.finish(text);
+      expect(unwrapUserTags(draft + final.delta)).toBe(expected);
+      expect(unwrapUserTags(final.text)).toBe(expected);
+    }
+  });
+
+  it("keeps app commands out of the inspector's turn records", async () => {
+    const threadId = "t-inspect";
+    const fixture = join(testHome(), "turn.json");
+    writeFileSync(fixture, JSON.stringify([
+      { type: "event_msg", payload: { type: "task_complete", last_agent_message: command } },
+      { method: "turn/completed", params: { turn: { status: "completed", items: [{ type: "agentMessage", text: template }] } } },
+    ]));
+    instance = await CodexDriver.create({
+      instanceId: "codex-test", displayName: "Codex", enabled: true, config: { cli: FAKE_CODEX, fullAuto: false },
+      environment: { FAKE_CODEX_MODE: "bench-quiet", FAKE_CODEX_TOOL_FIXTURE: fixture, FAKE_CODEX_MESSAGES: "[]" },
+    });
+    await run(threadId);
+    expect(readFileSync(join(NATIVE_DIR, threadId + ".ndjson"), "utf8")).not.toMatch(/::browser-complete|::artifact-template/);
+  });
+
+  it.each([
+    ["only a command", command, ""],
+    ["inside the answer", `First\r\n  ${command} \r\n${template}\r\nLast`, "First\r\nLast"],
+    ["end of the answer", `답장했어요.\n::other_card2{}`, "답장했어요."],
+    ["quote and code", ["> " + command, "~~~~", template, "~~~", command, "~~~~", "", "    " + template, "", command].join("\n"),
+      ["> " + command, "~~~~", template, "~~~", command, "~~~~", "", "    " + template, ""].join("\n")],
+    ["ordinary text", `Look at ${command}\n${template} is an example.\n::incomplete{`, `Look at ${command}\n${template} is an example.\n::incomplete{`],
+    ["two examples", `${command} or ${template}`, `${command} or ${template}`],
+    ["line separators", `First\u2028${command}\u2029Last`, "First\u2028Last"],
+    ["trailing space", command + "\u00a0", ""],
+    ["leading space", "\u00a0ABC", "\u00a0ABC"],
+    ["continued quote", `> Example\n${command}`, `> Example\n${command}`],
+    ["code in a footnote", `Details[^1]\n\n[^1]: ~~~\n    ${command}\n    ~~~`, `Details[^1]\n\n[^1]: ~~~\n    ${command}\n    ~~~`],
+    ["wrapped command", `<user1>${command}</user1>`, ""],
+    ["wrapped rows", `<user2>\n${command}\n</user2>`, ""],
+    ["wrapped answer", `<user3>\n${command}\nDone</user3>`, "<user3>\nDone</user3>"],
+  ])("keeps app commands out of the stream, chat and collected reply (%s)", async (_label, text, expected) => {
+    const threadId = "t-command";
+    const fixture = join(testHome(), "commands.json");
+    const frames = (id: string, phase: string, text: string) => [
+      ...Array.from(text, delta => ({ method: "item/agentMessage/delta", params: { itemId: id, delta } })),
+      { method: "item/completed", params: { item: { type: "agentMessage", id, phase, text } } },
+    ];
+    writeFileSync(fixture, JSON.stringify([...frames("c", "commentary", command), ...frames("a", "final_answer", text)]));
+    instance = await CodexDriver.create({
+      instanceId: "codex-test", displayName: "Codex", enabled: true, config: { cli: FAKE_CODEX, fullAuto: false },
+      environment: { FAKE_CODEX_MODE: "bench-quiet", FAKE_CODEX_TOOL_FIXTURE: fixture, FAKE_CODEX_MESSAGES: "[]" },
+    });
+    const events = await run(threadId);
+    const view = chat(threadId);
+    view.messages.push({ role: "user", kind: "text", id: "u", at: 1, text: command, steered: true });
+    const collector = ownTurnReply(() => false);
+    const replies: string[] = [];
+    for (const event of events) {
+      view.feed(event);
+      const step = collector.fold(event);
+      if (step && step !== "completed") replies.push(step.text);
+    }
+    const deltas = events.flatMap(e => e.type === "content.delta" && e.streamKind === "assistant_text" ? [e.delta] : []);
+    expect(deltas.join("")).toBe(expected);
+    expect(deltas).not.toContain("");
+    expect(events.filter(isText).map(e => e.text)).toEqual(expected ? [expected] : []);
+    expect(view.shown()).toEqual([command, ...replies]);
+    expect(replies).toEqual(expected ? [expected] : []);
+  });
+
+  it("skips a command-only final and streams the next unstreamed answer once", async () => {
+    const events = await codexTurn("t-cards", [
+      { text: commentary, phase: "commentary" }, { text: command, phase: "final_answer" },
+      { text: template + "\n" + final, phase: "final_answer" },
+    ]);
+    expect(events.flatMap(e => e.type === "content.delta" ? [e.delta] : [])).toEqual([commentary, final]);
+    expect(events.filter(isText).map(e => e.text)).toEqual([commentary, final]);
+    expect(readFileSync(join(NATIVE_DIR, "t-cards.ndjson"), "utf8")).not.toContain("::browser-complete");
+  });
+
+  it("leaves an unrelated empty completion out of another provider's stream", async () => {
+    const threadId = "t-local-deltas";
+    const fixture = join(testHome(), "deltas.json");
+    writeFileSync(fixture, JSON.stringify([
+      { method: "item/agentMessage/delta", params: { itemId: "a", delta: "Hello" } },
+      { method: "item/completed", params: { item: { type: "agentMessage", id: "b", text: "" } } },
+      { method: "item/completed", params: { item: { type: "agentMessage", id: "a", text: "Hello" } } },
+    ]));
+    instance = await CodexDriver.create({
+      instanceId: "codex-test", displayName: "Codex", enabled: true, config: { cli: FAKE_CODEX, fullAuto: false },
+      environment: { FAKE_CODEX_MODE: "bench-quiet", FAKE_CODEX_TOOL_FIXTURE: fixture, FAKE_CODEX_MESSAGES: "[]" },
+    });
+    const recorder = recordEvents(instance.adapter);
+    await instance.adapter.sendTurn({ threadId, model: "custom::demo", text: "Hello?" });
+    await recorder.until(e => e.type === "turn.completed");
+    expect(recorder.events.flatMap(e => e.type === "content.delta" ? [e.delta] : [])).toEqual(["Hello"]);
+  });
+
+  it("leaves a different provider using the same driver alone", async () => {
+    const threadId = "t-local";
+    instance = await CodexDriver.create({
+      instanceId: "codex-test", displayName: "Codex", enabled: true, config: { cli: FAKE_CODEX, fullAuto: false },
+      environment: { FAKE_CODEX_MODE: "steer", FAKE_CODEX_MESSAGES: JSON.stringify([{ text: command, phase: "final_answer" }]) },
+    });
+    const recorder = recordEvents(instance.adapter);
+    await instance.adapter.sendTurn({ threadId, model: "custom::demo", text: "Example?" });
+    await recorder.until(e => e.type === "content.delta");
+    await instance.adapter.steer!(threadId, "Another", undefined, { fromUser: true });
+    await recorder.until(e => e.type === "turn.completed");
+    expect(recorder.events.flatMap(e => e.type === "content.delta" ? [e.delta] : [])).toEqual(["working", "Another"]);
+    expect(recorder.events.filter(isText).map(e => e.text)).toEqual([command]);
+  });
+
   it.each(["direct", "queued", "folded", "late", "steer", "retry", "foreign", "failed", "stale", "interrupted", "revoked", "unphased", "typed", "other call", "automated"])("binds only an isolated completed voice turn (%s)", async mode => {
     const threadId = "thread";
     const input: SendTurnInput = { threadId, text: "private prompt" };
@@ -163,12 +290,12 @@ describe("a turn's commentary after its final answer", () => {
       call: mode === "typed" ? undefined : { id: "c-0123456789ab", order: true }, queueId: mode === "queued" ? "queue" : undefined,
     };
     const bot = { id: "bot", threadId };
-    const bind = source.slice(source.indexOf("if (userMessage.call?.order && !lane"), source.indexOf("return paneDeliveries.dispatch(bot.id"));
-    compile(bind, {
+    const bind = required(find(parsed, node => ts.isIfStatement(node) && node.expression.getText(parsed).startsWith("!lane && !webhook && !joining")), "voice binding");
+    compile(bind.getText(parsed), {
       input, bot, userMessage: ask, initialText: ask.text, bindVoiceTurn, turnStartedByUser,
       opts: ask.queueId ? { userMessage: ask, excludeMessageIds: [ask.id] }
         : { call: ask.call, sendId: ask.sendId, automationSource: mode === "automated" ? "manual" : undefined },
-      lane: false, webhook: false, joining: false, folded: mode === "folded" ? ["extra"] : [], late: mode === "late" ? ["extra"] : [],
+      lane: false, webhook: false, joining: false, waitClaim: undefined, folded: mode === "folded" ? ["extra"] : [], late: mode === "late" ? ["extra"] : [],
       mailParts: [], paneNoteIds: [], ownsSend: () => true, voiceTrial: () => true, teamReports: { member: () => mode !== "revoked" },
     });
     const fixture = join(testHome(), "notifications.json");
@@ -322,7 +449,7 @@ describe("a final answer that restates a text from before a tool call", () => {
     "- **Cleanup:** the last 2 steps went live overnight (01:01 and 07:31). I checked the live app after each one and everything passed.",
     "- **Part 1 sound:** rebuilt the same way as parts 2 and 3: [p1-sound.mp4](C:\\work\\p1-sound.mp4)",
   ].join("\n");
-  const final = [
+  const restatement = [
     "**TLDR: The cleanup is fully live, and part 1's new sound is ready for you to listen to.**",
     "- **Cleanup:** the last 2 steps went live overnight, at 01:01 and 07:31. I checked the live app after each one and both passed.",
     "- **Part 1's sound** is rebuilt the same way as parts 2 and 3: [p1-sound.mp4](C:\\work\\p1-sound.mp4)",
@@ -365,7 +492,7 @@ describe("a final answer that restates a text from before a tool call", () => {
   };
   const base = { environment: {}, enabled: true } as const;
 
-  const claude = async () => {
+  const claude = async (final = restatement) => {
     const tool = (id: string, name: string, input: object) => ({ type: "tool_use", id, name, input });
     const result = (id: string, text: string) => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: [{ type: "text", text }] }] } });
     const fixture = join(scratch, "claude.json");
@@ -380,11 +507,11 @@ describe("a final answer that restates a text from before a tool call", () => {
     set({ FAKE_CLAUDE_REPLY_FIXTURE: fixture });
     return run(await ClaudeDriver.create({ ...base, instanceId: "claude-test", displayName: "Claude", config: { cli: FAKE_CLAUDE, permissionMode: "acceptEdits" } }), "t-claude");
   };
-  const codex = async (phases: [string?, string?]) => {
+  const codex = async (phases: [string?, string?], final = restatement) => {
     set({ FAKE_CODEX_MESSAGES: JSON.stringify([{ text: first, ...(phases[0] ? { phase: phases[0] } : {}) }, { text: final, ...(phases[1] ? { phase: phases[1] } : {}) }]) });
     return run(await CodexDriver.create({ ...base, instanceId: "codex-test", displayName: "Codex", config: { cli: FAKE_CODEX, fullAuto: false } }), "t-codex");
   };
-  const grok = async () => {
+  const grok = async (final = restatement) => {
     const fixture = join(scratch, "acp.json");
     writeFileSync(fixture, JSON.stringify([
       { sessionUpdate: "agent_message_chunk", content: { text: first } },
@@ -395,7 +522,7 @@ describe("a final answer that restates a text from before a tool call", () => {
     set({ FAKE_ACP_TOOL_FIXTURE: fixture });
     return run(await GrokAgentDriver.create({ ...base, instanceId: "grok-test", displayName: "Grok", config: { cli: FAKE_ACP, fullAuto: false } }), "t-grok");
   };
-  const muse = async () => {
+  const muse = async (final = restatement) => {
     const message = (id: string, text: string) => [
       { method: "item/started", params: { item: { id, kind: "agentMessage" } } },
       { method: "item/completed", params: { item: { id, kind: "agentMessage", text } } },
@@ -412,7 +539,7 @@ describe("a final answer that restates a text from before a tool call", () => {
     set({ FAKE_MSP_MODE: "echo-gated" });
     return run(await MspMuseAgentDriver.create({ ...base, instanceId: "muse-test", displayName: "Muse", config: { cli: FAKE_MSP, fullAuto: false } }), "t-muse", final);
   };
-  const gemini = async () => {
+  const gemini = async (final = restatement) => {
     const conversation = "conv-restate";
     const step = (step_index: number, step_type: string, extra: object = {}) => ({ event: "step_update", conversation_id: conversation, step_update: { conversation_id: conversation, step_index, state: "DONE", step_type, ...extra } });
     set({
@@ -426,6 +553,41 @@ describe("a final answer that restates a text from before a tool call", () => {
     });
     return run(await AntigravityDriver.create({ ...base, instanceId: "agy-test", displayName: "Gemini", config: { cli: FAKE_AGY, fullAuto: true } }), "t-gemini");
   };
+
+  const final = restatement;
+
+  it.each([
+    ["Claude", claude],
+    ["Codex", (text: string) => codex([], text)],
+    ["Grok", grok],
+    ["Muse", muse],
+    ["Gemini", gemini],
+  ] as const)("keeps Korean and emoji in %s replies arriving one byte at a time", async (_name, play) => {
+    const spawn = procs.spawnCli;
+    let bytes = 0;
+    const split = vi.spyOn(procs, "spawnCli").mockImplementation((...args) => {
+      const child = spawn(...args);
+      const push = child.stdout.push.bind(child.stdout);
+      child.stdout.push = (chunk, encoding) => {
+        if (!Buffer.isBuffer(chunk)) return push(chunk, encoding);
+        let ready = true;
+        for (const byte of chunk) {
+          bytes++;
+          ready = push(Buffer.from([byte]));
+        }
+        return ready;
+      };
+      return child;
+    });
+    try {
+      const text = "안녕하세요 🌱 한글과 👩‍💻 끝";
+      const events = await play(text);
+      expect(bytes).toBeGreaterThan(Buffer.byteLength(text));
+      expect(events.filter(isText).at(-1)?.text).toContain(text);
+    } finally {
+      split.mockRestore();
+    }
+  });
 
   it("shows the Claude turn's final answer once it completes", async () => {
     const events = await claude();

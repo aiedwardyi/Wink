@@ -345,14 +345,23 @@ test("a finished helper is neither started again nor called over while Windows h
   await until(() => !alive(before.host) && hostLockReleased(before.root));
   const [run] = record(before.root);
   fs.writeFileSync(path.join(before.root, "pane-runs.json"), JSON.stringify([{ ...run, session: { engine: "codex", nativeId: run.id, source: "startup", lifecycle: "running", template: { executable: "codex", args: [] } } }]));
-  const folder = path.join(before.root, "data", `v${WORKER_HOST_PROTOCOL}`, "ended");
+  const slot = path.join(before.root, "data", `v${WORKER_HOST_PROTOCOL}`);
+  const folder = path.join(slot, "ended");
+  const second = app(before.root, runtimeRoot);
+  const exit = second.client.ended([pane.sessionId]).get(pane.sessionId);
+  assert.equal(exit, 3);
+  const save = (filed) => fs.writeFileSync(path.join(slot, "panes.json"), JSON.stringify({ panes: [{ id: pane.sessionId, exit, filed }] }));
+  fs.writeFileSync(path.join(folder, pane.sessionId), JSON.stringify({ exit }));
   const locks = [fs.openSync(folder, fs.constants.O_RDONLY | 0x10000000), holdWorkerHostLock(path.join(folder, pane.sessionId))];
   const release = () => { for (const lock of locks.splice(0)) fs.closeSync(lock); };
-  const second = app(before.root, runtimeRoot);
   const resume = t.mock.method(second.host, "openForBot", async () => ({}));
   const waits = [];
   try {
     assert.throws(() => fs.readFileSync(path.join(folder, pane.sessionId), "utf8"), { code: "EBUSY" });
+    // Until the host files the end separately, the saved pane still gives its exit.
+    save(false);
+    assert.equal(second.client.ended([pane.sessionId]).get(pane.sessionId), 3);
+    save(true);
     assert.equal(second.client.ended([pane.sessionId]).get(pane.sessionId), "unknown");
     await second.adopt({ wait: async () => {
       waits.push([resume.mock.callCount(), second.notes.length, record(before.root).map((run) => run.id)]);

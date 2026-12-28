@@ -957,4 +957,81 @@ describe("thread sync v2", () => {
     await put(a, "s", "s");
     expect(await topHead(a)).toBe("lb3");
   });
+
+  it("keeps removed reactions and closed questions on both PCs over 200 days", async () => {
+    const folder = temp();
+    const a = pc(folder, "a", 262144), b = pc(folder, "b", 262144);
+    const higher = (await a.client.state(scope)).writerId > (await b.client.state(scope)).writerId;
+    const [first, last] = higher ? [a.client, b.client] : [b.client, a.client];
+    const like = { emoji: "👍", by: "user" };
+    const wave = { emoji: "👋", by: "user" };
+    const save = async (client: ThreadSyncV2, rows: Message[]) => {
+      for (let i = 0; i < rows.length; i += 100) await client.commit(scope, rows.slice(i, i + 100).map(value => ({ kind: "row", value })));
+    };
+    const original = Array.from({ length: 200 }, (_, day) => {
+      const at = new Date(2026, 4, day + 1, 9).getTime();
+      return day % 2 ? msg(String(day), "Hello", { at, reactions: [like] })
+        : msg(String(day), "Ready?", { at, role: "bot", kind: "options", card: { title: "Q", subtitle: "Ready?", askUser: true, options: ["Yes", "No"] } });
+    });
+    await save(first, original);
+    await converge(first, last);
+    await save(first, original.map((row, day) => row.card ? { ...row, card: { ...row.card, subtitle: "Ready now?", ...(day % 4 ? { answered: "No" } : {}) } }
+      : { ...row, reactions: [like, wave] }));
+    await save(last, original.map((row, day) => row.card ? { ...row, card: { ...row.card, ...(day % 4 ? { answered: "Yes" } : { dismissed: true }) } }
+      : { ...row, reactions: undefined }));
+    await converge(last, first);
+    for (const { client, options } of [a, b]) {
+      const check = (saved: Message[]) => {
+        const stale = saved.filter(row => row.card ? Number(row.id) % 4 ? row.card.answered !== "Yes" : !row.card.dismissed
+          : row.reactions?.some(mark => mark.emoji === like.emoji));
+        expect.soft(stale.length).toBe(0);
+        expect.soft(saved.filter(row => row.reactions?.some(mark => mark.emoji === wave.emoji))).toHaveLength(100);
+      };
+      check(await rows(client));
+      await client.close();
+      clients.splice(clients.indexOf(client), 1);
+      check(await rows(pc(folder, options.deviceId, 262144, options.dataDir).client));
+    }
+  });
+
+  it.each(["first", "last"])("keeps corrected lines and answers when an offline reaction sorts %s", async order => {
+    const folder = temp();
+    const a = pc(folder, "a"), b = pc(folder, "b");
+    const higher = (await a.client.state(scope)).writerId > (await b.client.state(scope)).writerId;
+    const [peer, sender] = higher === (order === "first") ? [a.client, b.client] : [b.client, a.client];
+    const card = (answered: string) => msg("card", "Open it?", {
+      role: "bot", kind: "options", card: { title: "Q", subtitle: "Open it?", options: ["Yes", "No"], answered, askUser: true },
+    });
+    const original = [
+      msg("held", "Blue", { queued: true, queueId: "held" }),
+      msg("early", "Blue", { steered: true }),
+      msg("ask", "Blue", { quick: { state: "asked" } }),
+      card("Yes"),
+    ];
+    const save = (client: ThreadSyncV2, messages: Message[]) => client.commit(scope, messages.map(value => ({ kind: "row", value })));
+    await save(sender, original);
+    await converge(sender, peer);
+    const delivered = ["held", "early", "ask"].map(id => msg(id, "Green", { queueId: id }));
+    await save(sender, delivered.map(row => ({ ...row, queued: true })));
+    const corrected = [...delivered, card("No")];
+    await save(sender, corrected);
+    const reactions = [{ emoji: "👍", by: "user" }];
+    await save(peer, original.map(row => ({ ...row, reactions })));
+    await converge(sender, peer);
+    for (const { client, options } of [a, b]) {
+      const changes = await client.changes(scope);
+      const current = await rows(client);
+      expect(await client.variants(scope, "row", "held")).toHaveLength(2);
+      await client.close();
+      clients.splice(clients.indexOf(client), 1);
+      const saved = await rows(pc(folder, options.deviceId, 4096, options.dataDir).client);
+      for (const row of corrected) {
+        const expected = { ...row, reactions };
+        expect(current.find(item => item.id === row.id)).toMatchObject(expected);
+        expect(changes.findLast(change => change.rowId === row.id)?.value).toMatchObject(expected);
+        expect(saved.find(item => item.id === row.id)).toMatchObject(expected);
+      }
+      expect(saved.some(row => row.queued)).toBe(false);
+    }
+  });
 });

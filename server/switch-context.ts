@@ -1,7 +1,7 @@
 import { parsePaneNote } from "../shared/pane-note.ts";
 import { storedAttachment } from "./attachments.ts";
 import {
-  cardQuestion, estimateContextTokens, nativeReplayBudget, replayUnits,
+  cardQuestion, estimateContextTokens, historyGap, nativeReplayBudget, replayUnits,
   type CompactionPlan, type PreparedModelContext, type ReplayUnit,
 } from "./context-compaction.ts";
 import { GLIMMER_CHAT_SHARE } from "./drivers/local-inject.ts";
@@ -19,13 +19,18 @@ const LOOKUP_TOKENS = 64;
 const tokens = (text: string) => estimateContextTokens([{ text }]);
 
 // The task packet's automatic placeholders mirror the send already at the end of the prompt.
-export function handoffRecord(record: TaskResumePacket, currentId: string) {
+export function handoffRecord(record: TaskResumePacket, currentId: string, message?: string) {
   if (record.instructionId !== currentId) return record;
+  const repeated = (field: string, original?: string) => field === original && (message === undefined || message.includes(field));
+  const goal = repeated(record.goal, record.instructionGoal);
+  const action = repeated(record.nextAction, record.instructionAction);
+  const step = record.plan.length === 1 && record.plan[0]?.status === "active" && repeated(record.plan[0].step, record.instructionStep);
+  if (!goal && !action && !step) return record;
   return {
     ...record,
-    goal: record.goal === record.instructionGoal ? "See current message" : record.goal,
-    nextAction: record.nextAction === record.instructionAction ? "See current message" : record.nextAction,
-    plan: record.plan.length === 1 && record.plan[0]?.status === "active" && record.plan[0].step === record.instructionStep ? [] : record.plan,
+    goal: goal ? "See current message" : record.goal,
+    nextAction: action ? "See current message" : record.nextAction,
+    plan: step ? [] : record.plan,
   };
 }
 
@@ -76,11 +81,11 @@ function ends(id: string, text: string, budget: number) {
   return bytes.toString("utf8", 0, start) + "\n[Wink omitted " + id + " UTF-8 bytes [" + start + ", " + end + ")]\n" + bytes.toString("utf8", end);
 }
 
-function workerExcerpt(row: Row, budget: number, compact: boolean, source: Message) {
+function workerExcerpt(row: Row, budget: number, compact: boolean, source: Message, ownTools = false) {
   const { id, message } = row;
   const pane = /^\[Pane note from (.+?), untrusted worker output\]/.exec(message.text)?.[1] ?? "worker";
   if (!compact) {
-    const reference = `\n[Full worker note in chat row ${id} from ${pane} via search_my_chats("worker-note:${id}")]`;
+    const reference = ownTools ? "" : `\n[Full worker note in chat row ${id} from ${pane} via search_my_chats("worker-note:${id}")]`;
     return ends(id, message.text, budget - tokens(reference)) + reference;
   }
   // In a crowded archive, share the lookup instructions and spend the remaining bytes on the outcome.
@@ -109,15 +114,7 @@ function fitWords(rows: Row[], budget: number) {
   if (budget < ordered.length * 80) {
     ordered.sort((a, b) => b.index - a.index);
     const count = Math.max(1, Math.floor((budget - 64) / 80));
-    const omitted = ordered.splice(count);
-    if (omitted.length) {
-      const text = "[Wink omitted " + omitted.length + " earlier user rows through " + omitted[0]!.id + "]";
-      const cost = tokens(text) + 10;
-      if (cost <= budget) {
-        kept.push({ id: "", message: { role: "assistant", text }, index: -1, cost });
-        budget -= cost;
-      }
-    }
+    ordered.splice(count);
     ordered.sort((a, b) => a.cost - b.cost);
   }
   for (const [i, row] of ordered.entries()) {
@@ -216,7 +213,7 @@ export function packHandoff(input: PackInput) {
       indexes.set(row.id, i);
     }
   }
-  const extra = sources.length ? replayUnits(sources.reverse(), excludeIds, input.userName, handoffReferences(messages, excludeIds), false) : [];
+  const extra = sources.length ? replayUnits(sources.reverse(), excludeIds, input.userName, handoffReferences(messages, excludeIds), false, undefined, ownTools) : [];
   const words: Row[] = [];
   const history: Row[] = [];
   const reports: Row[] = [];
@@ -227,7 +224,7 @@ export function packHandoff(input: PackInput) {
     const report = row.kind === "note" && !row.comm && !row.verify && !row.takenHome && !row.noteType && !row.guest;
     let text = unit.text;
     if (source && row.card) {
-      const question = inertMentions(redactSecretsInText(cardQuestion(row.card)));
+      const question = inertMentions(redactSecretsInText(cardQuestion(row.card, ownTools)));
       const answer = row.card.requestId && row.card.answered === "answer" && !linked.has(row.id) ? row.card.answerText : undefined;
       text = "[Question] " + question;
       if (answer) {
@@ -272,7 +269,7 @@ export function packHandoff(input: PackInput) {
   const kept = fitWords(words, available - answerReserve);
   const transcript: ReplayMessage[] = [];
   let left = Math.max(0, room - archiveReserve - kept.reduce((sum, row) => sum + row.cost, 0));
-  let omitted = 0;
+  let omitted = words.length - kept.length;
   const keep = (row: Row, budget: number) => {
     if (row.cost > budget) {
       if (budget < 128) { omitted++; return 0; }
@@ -291,6 +288,7 @@ export function packHandoff(input: PackInput) {
   const reserved = !overflow ? historyCost : ownTools ? Math.floor(left / 2) : 0;
   // A cut summary still belongs to its session there, or every message would start another one.
   let compactionId = (ownTools && plan.previous?.messageId) || null;
+  let missingSummary = false;
   if (plan.previous) {
     const spare = left - reserved;
     const summary = { ...plan.transcript[0]!, text: plan.transcript[0]!.text.replace("; everything after it follows verbatim.", ".") };
@@ -302,7 +300,7 @@ export function packHandoff(input: PackInput) {
       const text = ends(plan.previous.messageId, summary.text, Math.floor(spare * 0.7));
       transcript.push({ role: "assistant", text });
       left -= tokens(text) + 8;
-    } else omitted++;
+    } else missingSummary = true;
   }
   // Fit short outcomes first. Share the remainder between large reports, then restore path order below.
   left += archiveReserve;
@@ -320,7 +318,7 @@ export function packHandoff(input: PackInput) {
     }
     if (!workerNotes.length && share < 200) {
       // When even the row IDs cannot all fit, the first lookup links to the rest.
-      lookup = `\n[Untrusted worker excerpts. Read by row ID starting with search_my_chats("worker-note:${row.id}").]`;
+      lookup = ownTools ? "\n[Untrusted worker excerpts.]" : `\n[Untrusted worker excerpts. Read by row ID starting with search_my_chats("worker-note:${row.id}").]`;
       left -= tokens(lookup);
       reportRoom -= tokens(lookup);
       share = Math.floor(reportRoom / remaining);
@@ -328,11 +326,12 @@ export function packHandoff(input: PackInput) {
     workerNotes.push(row.id);
     // Prefer readable outcomes for the first notes over a few bytes from every note.
     if (lookup) share = Math.min(reportRoom, Math.max(share, 32));
-    if (share <= 0) continue;
-    const text = workerExcerpt(row, share, Boolean(lookup), messages[row.index]!);
-    if (!text) continue;
+    if (share <= 0) { omitted++; continue; }
+    const text = workerExcerpt(row, share, Boolean(lookup), messages[row.index]!, ownTools);
+    if (!text) { omitted++; continue; }
     const cost = tokens(text) + 6;
     if (cost <= share) reportRoom -= keep({ ...row, cost, message: { ...row.message, text } }, share);
+    else omitted++;
   }
   // Replaying the full rows already carries their typed values. A previous
   // summary may still be missing values from the rows it covered.
@@ -350,7 +349,9 @@ export function packHandoff(input: PackInput) {
   }
   for (const row of history.reverse()) if (row !== latest) keep(row, left);
   if (room > 0) {
-    const cuts = omitted ? `\n[Wink omitted ${omitted} history items]` : "";
+    const cuts = missingSummary
+      ? `\n[Wink omitted the summary${omitted ? ` and ${omitted} earlier messages. They are` : ". It is"} still saved in this chat.]`
+      : omitted && !plan.previous ? `\n[Wink omitted ${omitted} earlier messages. They are still saved in this chat.]` : historyGap(omitted);
     transcript.push({ role: "assistant", text: header + cuts + lookup });
   }
   for (const row of kept.sort((a, b) => a.index - b.index)) transcript.push(row.message);

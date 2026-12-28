@@ -5,11 +5,13 @@ import { DatabaseSync } from "node:sqlite";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { chatListPage } from "../cold-thread.ts";
 import { getOrCreateChannel, mirrorExchange, mirrorReply } from "../comms-visibility.ts";
 import { DATA_DIR } from "../config.ts";
 import type { DelegationReceipt } from "../delegations.ts";
+import { applySyncedRows } from "../message-db.ts";
 import { publishPeerReply, replyDestinations } from "../peer-reply-publication.ts";
-import { Store, type GroupRecord, type Message } from "../store.ts";
+import { Store, usesRoomOrder, type GroupRecord, type Message } from "../store.ts";
 import type { HostedGroup } from "./asks.ts";
 import { closeRoomsDb, recentRoomEntries } from "./db.ts";
 import { goLive, openDoorStream } from "./door-streams.ts";
@@ -73,6 +75,27 @@ const statusOf = (run: () => unknown) => {
 };
 
 describe("sharing a bot group", () => {
+  it.each(["shared", "archived"])("keeps a late parent above its reply in the %s task after a restart", async (task) => {
+    const { id, threadId } = crew();
+    const line = (text: string, at: number, parentId: string | null): Message => ({ id: text, role: "user", kind: "text", text, at, parentId });
+    applySyncedRows(threadId, [line("first", 1, null), line("last", 3, "middle"), line("middle", 2, "first")], "last");
+    if (task === "archived") {
+      store.createGroupTask(id, "Current");
+      say(store.group(id)!, "current");
+    }
+    const { roomId } = shareGroup(deps(), id);
+    const order = ["first", "middle", "last"];
+    const shared = task === "shared" ? order : ["current"];
+    expect(rows(roomId).map(row => row.text)).toEqual(shared);
+    store.flushSaves();
+    restart();
+    const page = await chatListPage(store, threadId, 2, undefined, rows => rows, usesRoomOrder(store.group(id), threadId) ? "room" : true);
+    expect(page?.messages.map(row => row.text)).toEqual(order.slice(-2));
+    expect(store.messagesFor(threadId).map(row => row.text)).toEqual(order);
+    expect(shareGroup(deps(), id).roomId).toBe(roomId);
+    expect(rows(roomId).map(row => row.text)).toEqual(shared);
+  });
+
   it("retries and restarts a seeded share into one room, keeping times and reply mapping", () => {
     const group = crew();
     const ask = say(group, "plan the launch", { at: 1_000 });

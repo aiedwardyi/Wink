@@ -1,4 +1,5 @@
 // Where team rooms fence off today's paths. Every guard reads `group.hosted`.
+import type { RoomJoin } from "../../shared/visitors.ts";
 import type { GroupRecord, RoomNotice, Store } from "../store.ts";
 import { openLessons } from "../group-lessons.ts";
 import type { OwnerAsk } from "../owner-search.ts";
@@ -6,10 +7,9 @@ import { memoryFileRaw } from "../workspace.ts";
 import { ownerAsks } from "./asks.ts";
 import { botShares } from "./bot-sharing.ts";
 import { hostSteps, onlinePeople, teamBotsWorking, type RoomWorking } from "./door-streams.ts";
-import { noticeText, roomById, roomEntry, roomHostSeats, roomPeople, type RoomPerson } from "./db.ts";
+import { noticeText, roomById, roomEntry, roomHostSeats, roomJoins, roomPeople, type RoomPerson } from "./db.ts";
 import { barredPeople } from "./invites.ts";
 import { nameClash } from "./names.ts";
-import { roomJoins, type RoomJoin } from "./share.ts";
 import { teamBots, type TeamBot } from "./team-bots.ts";
 
 /** Why these bots can't be a team room's bots, if they can't. */
@@ -121,15 +121,19 @@ export const linkedFilesInFolders = (group: GroupRecord | undefined, threadId: s
 
 export type HostedRoomView = { missing: true } | { name: string; host?: string; people: RoomPerson[]; joins: RoomJoin[]; teamBots: TeamBot[]; online?: string[]; working?: Array<RoomWorking & { stepAt?: number }>; hostSeats?: string[]; shared?: string[]; ownerAsks?: OwnerAsk[]; lessons?: OwnerAsk[]; removed?: Array<{ id: string; name: string }>; noticeText?: string };
 
+export function removedPeople(roomId: string, joins = roomJoins(roomId)) {
+  const names = new Map(joins.map((join) => [join.personId, join.name]));
+  return barredPeople(roomId).flatMap((id) => (names.has(id) ? [{ id, name: names.get(id)! }] : []));
+}
+
 /** A hosted group restored without its rooms.db rows reads as missing, never as an empty room. */
 export function hostedRoomView(hosted: NonNullable<GroupRecord["hosted"]>, notice?: RoomNotice, host?: string): HostedRoomView {
   try {
     const room = roomById(hosted.roomId);
     if (!room) return { missing: true };
     const hostSeats = roomHostSeats(room.id);
-    const joins = roomJoins(room.id).filter((entry) => !hostSeats.includes(entry.personId));
-    const names = new Map(joins.map((join) => [join.personId, join.name]));
-    const removed = barredPeople(room.id).flatMap((id) => (names.has(id) ? [{ id, name: names.get(id)! }] : []));
+    const joins = roomJoins(room.id);
+    const removed = removedPeople(room.id, joins);
     const pinned = notice && roomEntry(room.id, notice.entryId)?.text;
     const shared = [...botShares(room.id)].flatMap(([id, on]) => (on ? [id] : []));
     const asks = ownerAsks(room.id);

@@ -196,7 +196,7 @@ it.each([
   // a typed line, an ask and a routine's prompt are the record's newest instruction; a webhook's is not recorded
   const instructionId = "cardContinuation" in opts || opts.webhook ? "open" : "own";
   expect(seedOf({
-    opts, folded, turnStartedByUser, turnStartsByItself, webhook: Boolean(opts.webhook), threadId: "chat", userMessage: { id: "own" },
+    opts, folded, turnStartedByUser, turnStartsByItself, webhook: Boolean(opts.webhook), lane: false, isAppMakerSend: () => false, threadId: "chat", userMessage: { id: "own" },
     store: { activeLeaf: () => "typed meanwhile" }, taskPacketForWrite: () => ({ instructionId }), turnSeeds: { set: (_thread: string, seed: object) => seed },
   }).question).toBe(question);
 });

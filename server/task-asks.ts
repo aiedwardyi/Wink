@@ -546,9 +546,9 @@ const rows = (asks: readonly TaskAsk[], line: (ask: TaskAsk) => string, all: boo
 // a bundled ask's parts ride under it as rows of their own
 const partLines = (ask: TaskAsk, now: number) => partsOf(ask).map((part, index) =>
   `\n- ${ask.id}.${index + 1} ${isParkedPart(part, now) ? `parked back ${day(part.until!)}` : part.status}: ${part.ask}${part.ref ? ` (${part.ref})` : ""}`).join("");
-const askLine = (ask: TaskAsk, now: number, carried = false, verdict = needsVerdict(ask, now)) => (isParked(ask, now)
+const askLine = (ask: TaskAsk, now: number, carried = false, verdict = needsVerdict(ask, now), ownTools = false) => (isParked(ask, now)
   ? `- ${ask.id} parked back ${day(ask.until!)}: ${ask.ask}`
-  : `- ${ask.id} ${ask.status}${ask.kind ? ` ${ask.kind}` : ""}${carried || unchecked(ask) ? " unchecked" : ""}${verdict ? " needs verdict" : ""} ${day(ask.at)}: ${ask.ask}${ask.choices ? ` (choices: ${ask.choices})` : ""}${ask.ref ? ` (${ask.ref})` : ""}`) + partLines(ask, now);
+  : `- ${ask.id} ${ask.status}${ask.kind ? ` ${ask.kind}` : ""}${carried || unchecked(ask) ? " unchecked" : ""}${verdict ? ownTools ? " 3+ days" : " needs verdict" : ""} ${day(ask.at)}: ${ask.ask}${ask.choices ? ` (choices: ${ask.choices})` : ""}${ask.ref ? ` (${ask.ref})` : ""}`) + partLines(ask, now);
 // an ask the user need not act on keeps its words and its job's ref; its day and choices stay in the record
 const shortLine = (ask: TaskAsk, now: number) => `- ${ask.id} ${ask.status}${ask.kind ? ` ${ask.kind}` : ""}${unchecked(ask) ? " unchecked" : ""}: ${ask.ask}${ask.ref ? ` (${ask.ref})` : ""}${partLines(ask, now)}`;
 
@@ -560,7 +560,7 @@ function listed(asks: readonly TaskAsk[] | undefined, now: number, flagged?: Rea
   const rest = open.filter((ask) => !needsVerdict(ask, now)).sort(byAge);
   const ordered = [...due, ...rest.filter((ask) => !isQuestion(ask)), ...rest.filter(isQuestion)];
   const verdict = (ask: TaskAsk) => (flagged ? flagged.has(ask) : needsVerdict(ask, now));
-  const line = (ask: TaskAsk) => (isParked(ask, now) || isWaiting(ask) || verdict(ask) ? askLine(ask, now, false, verdict(ask)) : shortLine(ask, now));
+  const line = (ask: TaskAsk, ownTools = false) => (isParked(ask, now) || isWaiting(ask) || verdict(ask) ? askLine(ask, now, false, verdict(ask), ownTools) : shortLine(ask, now));
   const bytes = (ask: TaskAsk) => Buffer.byteLength(line(ask), "utf8") + 1;
   const all = [...ordered, ...parked];
   if (all.reduce((sum, ask) => sum + bytes(ask), 0) <= MAX_STATUS_ASKS_BYTES) return { ordered, parked, due, shown: all, line };
@@ -581,17 +581,17 @@ export function rotatedAsks(asks: readonly TaskAsk[] | undefined, now: number): 
 
 /** The waiting asks the sent context carries a verdict row for, to stamp shown on. */
 export function shownVerdicts(asks: readonly TaskAsk[] | undefined, sent: string): string[] {
-  const ids = new Set(Array.from(sent.matchAll(/^- (A\d+) waiting-for-user needs verdict /gm), (match) => match[1]));
+  const ids = new Set(Array.from(sent.matchAll(/^- (A\d+) waiting-for-user (?:needs verdict|3\+ days) /gm), (match) => match[1]));
   return (asks ?? []).filter((ask) => isWaiting(ask) && ids.has(ask.id)).map((ask) => ask.id);
 }
 
 /** Every open ask, then each parked one with the day it comes back. Empty when none is open. */
-export function asksBlock(asks: readonly TaskAsk[] | undefined, now: number, statusTurn = false): string {
-  return listBlock(asks ?? [], now, statusTurn, false).text;
+export function asksBlock(asks: readonly TaskAsk[] | undefined, now: number, statusTurn = false, ownTools = false): string {
+  return listBlock(asks ?? [], now, statusTurn, false, [], ownTools).text;
 }
 
 /** The list, or with verdictOnly just the asks needing a verdict; off a status turn only the MAX_LISTED_WAITING least recently shown waiting ones say so. shown holds the rows it carries. */
-function listBlock(asks: readonly TaskAsk[], now: number, statusTurn: boolean, verdictOnly: boolean, quiet: readonly TaskAsk[] = []) {
+function listBlock(asks: readonly TaskAsk[], now: number, statusTurn: boolean, verdictOnly: boolean, quiet: readonly TaskAsk[] = [], ownTools = false) {
   const open = asks.filter(isOpenAsk);
   if (!open.length) return { text: "", shown: open };
   const parked = open.filter((ask) => isParked(ask, now)).length;
@@ -606,10 +606,10 @@ function listBlock(asks: readonly TaskAsk[], now: number, statusTurn: boolean, v
   const rotated = !waiting ? "" : verdictOnly ? ` ${waiting} more show on a status question.` : ` ${waiting} more wait for the next turn, least recently shown first.`;
   const questions = shown.some(isQuestion) ? " A question is your own card still unanswered on the user's screen: never re-ask it; close moot or answered ones." : "";
   const promises = shown.some(isPromise) ? ` A promise is your own "I'll" Wink read from a turn, maybe on another engine.` : "";
-  const check = shown.some(unchecked) ? ` An unchecked row may be done or running already: ${CHECK}` : "";
+  const check = shown.some(unchecked) ? ` An unchecked row may be done or running already: ${ownTools ? "never start one twice." : CHECK}` : "";
   const text = [
-    `${ASKS_LIST} - ${open.length - parked} open${quiet.length ? `, including ${quiet.length} above` : ""}${flagged}.${rotated}${statusTurn ? " Build any summary or status from this list." : ""}${questions}${promises}${check}]`,
-    ...rows(shown, line, statusTurn),
+    `${ASKS_LIST} - ${open.length - parked} open${quiet.length ? `, including ${quiet.length} above` : ""}${ownTools ? "" : flagged}.${rotated}${statusTurn ? " Build any summary or status from this list." : ""}${ownTools ? "" : questions}${promises}${check}]`,
+    ...rows(shown, ask => line(ask, ownTools), statusTurn),
   ].join("\n");
   return { text, shown };
 }
@@ -639,37 +639,45 @@ function named(asks: readonly TaskAsk[], text: string, refs = false): TaskAsk[] 
     .map(({ ask }) => ask);
 }
 
-function leftBlock(asks: readonly TaskAsk[], now: number): string {
+function leftBlock(asks: readonly TaskAsk[], now: number, ownTools: boolean): string {
   if (!asks.length) return "";
   return [
-    `[Wink asks the last turn may have left open, unchecked - ${asks.length}: ${CHECK}]`,
+    `[Wink asks the last turn may have left open, unchecked - ${asks.length}: ${ownTools ? "never start one twice." : CHECK}]`,
     ...rows(asks, (ask) => askLine(ask, now, true), false),
   ].join("\n");
 }
 
 // another chat's ids mean nothing here, so its asks show without them
-function elsewhereBlock(asks: readonly TaskAsk[], now: number): string {
+function elsewhereBlock(asks: readonly TaskAsk[], now: number, ownTools: boolean): string {
   if (!asks.length) return "";
   const shown = asks.slice(0, ASK_LIMITS.kept);
   const more = asks.length - shown.length;
   return [
-    `[Wink asks from the user's other chats with you - ${asks.length}; update them in that chat.${more ? ` ${more} more not shown.` : ""}]`,
-    ...shown.map((ask) => askLine(ask, now).replace(/^- A\d+(?:\.\d+)? /gm, "- ")),
+    `[Wink asks from the user's other chats with you - ${asks.length}${ownTools ? "" : "; update them in that chat"}.${more ? ` ${more} more not shown.` : ""}]`,
+    ...shown.map((ask) => askLine(ask, now, false, !ownTools && needsVerdict(ask, now)).replace(/^- A\d+(?:\.\d+)? /gm, "- ")),
   ].join("\n");
 }
 
 // "done" names nothing, so a typed reply carries the newest asks waiting on the user beside the verdict rows
-function waitingBlock(asks: readonly TaskAsk[], now: number): string {
+function waitingBlock(asks: readonly TaskAsk[], now: number, ownTools: boolean): string {
   if (!asks.length) return "";
   const more = asks.length - MAX_LISTED_WAITING;
   return [
-    `[Wink asks waiting on the user - ${asks.length} open, newest first. If this message finishes or answers one, update it by ID and go on; otherwise leave them alone and do not nag.]`,
+    `[Wink asks waiting on the user - ${asks.length} open, newest first.${ownTools ? "" : " If this message finishes or answers one, update it by ID and go on; otherwise leave them alone and do not nag."}]`,
     ...asks.slice(0, MAX_LISTED_WAITING).map((ask) => askLine(ask, now, false, false)),
     ...(more > 0 ? [`- +${more} more waiting on the user; a status question lists them`] : []),
   ].join("\n");
 }
 
-const QUIET_CHECK = "[Wink quiet check - a ref alone is not progress. Check first, never start work twice. For each, show proof (merged, released or test output) and close it, do the next step now and record it, or park it with a date and why. For decisions only the user can make, ask the user about at most 3 at a time. Record each outcome by ID through update_task_state.]";
+const QUIET = "[Wink quiet check - a ref alone is not progress. Check first, never start work twice.";
+const QUIET_CHECK = QUIET + " For each, show proof (merged, released or test output) and close it, do the next step now and record it, or park it with a date and why. For decisions only the user can make, ask the user about at most 3 at a time. Record each outcome by ID through update_task_state.]";
+
+export function ownToolsAskHistory(text: string): string {
+  return text.replaceAll(CHECK, "never start one twice.").replaceAll(QUIET_CHECK, QUIET + "]")
+    .replace(/^(\[Wink asks list - \d+ open)[^\n]*/gm, "$1.]")
+    .replace(/^(- A\d+ [\w-]+(?: (?:promise|question))?(?: unchecked)?) needs verdict /gm, "$1 3+ days ");
+}
+
 const checkKey = (ask: TaskAsk) => `${ask.id}:${ask.at}`;
 
 function quietAsks(asks: readonly TaskAsk[], now: number, checkedAt: Readonly<Record<string, number>>) {
@@ -684,9 +692,10 @@ function quietAsks(asks: readonly TaskAsk[], now: number, checkedAt: Readonly<Re
 }
 
 export function shownChecks(asks: readonly TaskAsk[], sent: string, now: number, checkedAt: Readonly<Record<string, number>> = {}) {
-  const start = sent.indexOf(QUIET_CHECK + "\n- ");
+  const header = sent.includes(QUIET_CHECK) ? QUIET_CHECK : QUIET + "]";
+  const start = sent.indexOf(header + "\n- ");
   if (start < 0) return;
-  const block = sent.slice(start + QUIET_CHECK.length + 1).split(/\n(?!- )/, 1)[0]!;
+  const block = sent.slice(start + header.length + 1).split(/\n(?!- )/, 1)[0]!;
   const keys = new Map(asks.map(ask => [ask.id, checkKey(ask)]));
   const live = new Set(keys.values());
   const next = Object.fromEntries(Object.entries(checkedAt).filter(([key]) => live.has(key)));
@@ -701,14 +710,14 @@ export function shownChecks(asks: readonly TaskAsk[], sent: string, now: number,
 
 /** Without a full record, show all open asks on status turns, verdicts and named asks otherwise.
  * On typed turns also show the newest work in progress and asks waiting on the user. */
-export function asksNudge(asks: readonly TaskAsk[] | undefined, now: number, text: string, elsewhere: readonly TaskAsk[] = [], typed = false, checkedAt: Readonly<Record<string, number>> = {}): string {
+export function asksNudge(asks: readonly TaskAsk[] | undefined, now: number, text: string, elsewhere: readonly TaskAsk[] = [], typed = false, checkedAt: Readonly<Record<string, number>> = {}, ownTools = false): string {
   const status = isStatusTurn(text);
   const all = asks ?? [];
   const quiet = quietAsks(all, now, checkedAt);
-  const check = quiet.length ? [QUIET_CHECK, ...quiet.map(ask => shortLine(ask, now))].join("\n") : "";
-  if (status) return [check, listBlock(all, now, true, false, quiet).text, elsewhereBlock(elsewhere.filter(isOpenAsk), now)].filter(Boolean).join("\n");
+  const check = quiet.length ? [ownTools ? QUIET + "]" : QUIET_CHECK, ...quiet.map(ask => shortLine(ask, now))].join("\n") : "";
+  if (status) return [check, listBlock(all, now, true, false, quiet, ownTools).text, elsewhereBlock(elsewhere.filter(isOpenAsk), now, ownTools)].filter(Boolean).join("\n");
   const own = quiet.length ? all.filter(ask => !quiet.includes(ask)) : all;
-  const verdict = listBlock(own, now, false, true);
+  const verdict = listBlock(own, now, false, true, [], ownTools);
   const left = own.filter((ask) => isOpenAsk(ask) && ask.shown === 0 && !needsVerdict(ask, now));
   // each ask rides one block: what the verdict rows or their budget left out stays nameable, and a named row asks no verdict
   const sent = new Set([...verdict.shown, ...left]);
@@ -720,30 +729,28 @@ export function asksNudge(asks: readonly TaskAsk[] | undefined, now: number, tex
   const more = building.length - sprint.length;
   for (const ask of [...waiting.slice(0, MAX_LISTED_WAITING), ...sprint]) sent.add(ask);
   const mine = new Set(own.filter((ask) => !sent.has(ask)));
-  const render = (picked: readonly TaskAsk[]) => {
+  const render = (picked: readonly TaskAsk[], plain = false) => {
     const hits = picked.filter((ask) => mine.has(ask));
     return [
-      hits.length ? [`[Wink asks the user's message names - ${hits.length} of ${all.filter(isOpenAsk).length} open; a status question lists them all.${hits.some(unchecked) ? " An unchecked row may be done already: check first, close it by ID, never start one twice." : ""}]`, ...hits.map((ask) => askLine(ask, now, false, false))].join("\n") : "",
-      elsewhereBlock(picked.filter((ask) => !mine.has(ask)), now),
+      hits.length ? [`[Wink asks the user's message names - ${hits.length} of ${all.filter(isOpenAsk).length} open; a status question lists them all.${hits.some(unchecked) ? ` An unchecked row may be done already: check first,${plain ? "" : " close it by ID,"} never start one twice.` : ""}]`, ...hits.map((ask) => askLine(ask, now, false, false))].join("\n") : "",
+      elsewhereBlock(picked.filter((ask) => !mine.has(ask)), now, plain),
     ].filter(Boolean).join("\n");
   };
-  let picked: TaskAsk[] = [];
-  let hits = "";
+  const picked: TaskAsk[] = [];
   // ref words only add matches: refs sharing a title's words never make that title common
   for (const ask of new Set([...named([...mine, ...elsewhere], text), ...named([...mine, ...elsewhere], text, true)])) {
     if (picked.length === NAMED_MAX) break;
     const next = render([...picked, ask]);
-    if (Buffer.byteLength(next, "utf8") <= NAMED_BYTES) [picked, hits] = [[...picked, ask], next];
-    // the best match alone past the budget is clipped, never dropped
-    else if (!picked.length) {
-      hits = `${Buffer.from(next, "utf8").subarray(0, NAMED_BYTES - 3).toString("utf8").replace(/\uFFFD+$/u, "")}…`;
-      break;
-    }
+    if (!picked.length || Buffer.byteLength(next, "utf8") <= NAMED_BYTES) picked.push(ask);
   }
+  // Pick the same rows on every engine before shortening the heading or clipping the best match.
+  const matches = render(picked, ownTools);
+  const hits = Buffer.byteLength(matches, "utf8") <= NAMED_BYTES ? matches
+    : `${Buffer.from(matches, "utf8").subarray(0, NAMED_BYTES - 3).toString("utf8").replace(/\uFFFD+$/u, "")}…`;
   const work = sprint.length ? [
     "[Wink sprint - what you're building, newest first]",
     ...sprint.map((ask) => shortLine(ask, now)),
     ...(more ? ["- +" + more + " more building. A status question lists them all."] : []),
   ].join("\n") : "";
-  return [check, verdict.text, leftBlock(left, now), waitingBlock(waiting, now), work, hits].filter(Boolean).join("\n");
+  return [check, verdict.text, leftBlock(left, now, ownTools), waitingBlock(waiting, now, ownTools), work, hits].filter(Boolean).join("\n");
 }

@@ -73,7 +73,7 @@ function updaterLogger() {
 }
 
 function setState(patch) {
-  state = { ...state, ...patch };
+  state = { ...state, checked: undefined, ...patch };
   try {
     win?.webContents?.send("update:state", state);
   } catch {

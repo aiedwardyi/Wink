@@ -1,16 +1,18 @@
 import { paneNoteText } from "./context-compaction.ts";
+import { heldSpawnText } from "./own-tools.ts";
 import { guestPanes, ownerNotes, ownPanes, panesReported, stopPaneWakes } from "./pane-owners.ts";
 import { webhookWork } from "./webhook-work.ts";
 import { isWakeNote, paneWakeStart } from "./pane-wake.ts";
+import { isSendCancelled, stopReplyRow } from "./steer-queue.ts";
 import type { Message, Store } from "./store.ts";
 
 type RoomStore = Pick<Store, "activePath" | "patchRow" | "groupByThread">;
 
 function roomWorkerNotes(rows: readonly Message[], botId: string) {
-  return rows.filter(row => row.roomWorker?.botId === botId && !row.roomWorker.delivered && isWakeNote(row) && row.text);
+  return rows.filter(row => row.roomWorker?.botId === botId && !row.roomWorker.delivered && !isSendCancelled(row.id) && isWakeNote(row) && row.text);
 }
 
-export function roomWorkerDelivery(store: RoomStore, threadId: string, rows: readonly Message[], botId: string, ask?: string, webhook = false) {
+export function roomWorkerDelivery(store: RoomStore, threadId: string, rows: readonly Message[], botId: string, ask?: string, webhook = false, ownTools = false) {
   const notes = roomWorkerNotes(rows, botId).filter(row => row.roomWorker?.ask === ask && webhookWork(row) === webhook);
   const panes = notes.flatMap(row => row.workerSessionId ?? []);
   const read = Date.now();
@@ -18,7 +20,7 @@ export function roomWorkerDelivery(store: RoomStore, threadId: string, rows: rea
     for (const row of notes) store.patchRow(threadId, row.id, { roomWorker: { ...row.roomWorker!, [state]: true } });
   };
   return {
-    text: notes.map(row => row.noteType === "held-spawn" ? row.text! : paneNoteText(row.text!)),
+    text: notes.map(row => row.noteType === "held-spawn" ? heldSpawnText(row.text!, ownTools) : paneNoteText(row.text!)),
     guest: guestPanes(botId, panes),
     asOwner: ownerNotes(botId, notes),
     /** The owner's reports are a request of their own, keyed to the newest one this turn delivers. */
@@ -34,10 +36,15 @@ export function roomWorkerDelivery(store: RoomStore, threadId: string, rows: rea
 }
 
 export function stopRoomWorkers(store: RoomStore, threadId: string): void {
-  stopPaneWakes(threadId);
+  const failures: unknown[] = [];
+  try { stopPaneWakes(threadId); } catch (error) { failures.push(error); }
   for (const row of store.activePath(threadId)) {
-    if (row.roomWorker && !row.roomWorker.delivered) store.patchRow(threadId, row.id, { roomWorker: { ...row.roomWorker, delivered: true } });
+    const worker = row.roomWorker;
+    if (worker && !worker.delivered) {
+      stopReplyRow(row.id, () => store.patchRow(threadId, row.id, { roomWorker: { ...worker, delivered: true } }), failures);
+    }
   }
+  if (failures.length) throw failures[0];
 }
 
 export function roomWorkerWake(store: RoomStore, botId: string, threadId: string) {

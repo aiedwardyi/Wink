@@ -1,10 +1,12 @@
 import { providerDestination } from "../shared/local-models.ts";
 import { currentModelEffort, isEffortOffered } from "../shared/model-effort.ts";
-import { currentModel, offeredModel, savedModel } from "../shared/replaced-models.ts";
+import { currentModel, offeredModel, PREVIOUS_CODEX_ASTRA, savedModel } from "../shared/replaced-models.ts";
 import { AccountError, type AccountService } from "./accounts.ts";
 import { automaticSiblings, type AutomaticCandidate, type AutomaticCapability, type AutomaticRotation } from "./automatic-selection.ts";
 import type { ModelCatalog, ModelSelection, ProviderInstance, ProviderSnapshot } from "./contracts.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
+import { isAstra } from "./limit-rotation.ts";
+import { listsModel, offeredDefault } from "./plan-models.ts";
 import { noteGenerator, type NoteLimits } from "./memory-pass.ts";
 import type { RetryAccount } from "./steer-queue.ts";
 import type { BotRecord, Store } from "./store.ts";
@@ -96,15 +98,37 @@ export class BotAccounts {
   }
 
   pickerInstances<T extends { instanceId: string; snapshot: ProviderSnapshot; models?: ModelCatalog }>(instances: T[]): Array<T & { pickerSnapshot?: ProviderSnapshot; pickerModels?: ModelCatalog }> {
+    const rotation = this.rotation?.();
+    const logins = rotation?.offers && rotation.snapshot();
     return instances.map((instance) => {
       if (this.accounts.get(instance.instanceId)) return instance;
-      const id = this.routedAccount(instance.instanceId);
-      if (!id && !this.accounts.drains[instance.instanceId]) return instance;
-      const main = instances.find((row) => row.instanceId === id);
+      const base = instance.instanceId;
+      const id = this.routedAccount(base);
+      const main = instances.find(row => row.instanceId === (id ?? base));
+      const catalog = main?.models ?? instance.models;
+      const siblings = logins?.filter(slot => slot.base === base);
+      const blocked = siblings && !siblings.length && rotation?.login(id ?? base, true);
+      if (blocked && !blocked.keyMode && rotation?.pastDue?.(blocked.id)) siblings?.push(blocked);
+      let pickerModels = id ? main?.models : undefined;
+      if (catalog && siblings && rotation?.offers && (siblings.length || (blocked && !blocked.keyMode))) {
+        const options = new Map<string, ModelCatalog["options"][number]>();
+        const ordered = [...siblings.filter(slot => slot.id === main?.instanceId), ...siblings.filter(slot => slot.id !== main?.instanceId)];
+        for (const slot of ordered) {
+          if (!rotation.allowed(slot)) continue;
+          const models = instances.find(row => row.instanceId === slot.id)?.models;
+          for (const option of models?.options ?? []) {
+            if (option.custom || options.has(option.id) || !rotation.offers(slot.id, option.id)) continue;
+            options.set(option.id, option);
+          }
+        }
+        for (const option of catalog.options) if (option.custom) options.set(option.id, option);
+        pickerModels = { ...catalog, options: [...options.values()], default: options.has(catalog.default) ? catalog.default : options.keys().next().value ?? "" };
+      }
+      if (!id && !this.accounts.drains[base]) return pickerModels ? { ...instance, pickerSnapshot: instance.snapshot, pickerModels } : instance;
       return { ...instance, pickerSnapshot: id && this.registry.accountChecking(id) ? { state: "checking" }
         : id && this.available(id) && main ? main.snapshot
           : { state: "unavailable", cliMissing: main?.snapshot.cliMissing ?? instance.snapshot.cliMissing },
-        ...(main?.models ? { pickerModels: main.models } : {}),
+        ...(pickerModels && { pickerModels }),
       };
     });
   }
@@ -133,6 +157,9 @@ export class BotAccounts {
   private offered(id: string, selection: ModelSelection): ModelSelection {
     const instance = this.registry.get(id);
     if (instance?.driverKind !== "antigravityAgent" && instance?.driverKind !== "codex") return selection;
+    const listed = listsModel(instance.models, selection.model);
+    if (listed && instance.driverKind === "codex" && selection.model === PREVIOUS_CODEX_ASTRA.id) return selection;
+    if (!listed && this.canHandOff(instance, selection.model)) return selection;
     const model = offeredModel(instance.driverKind, instance.models, selection.model);
     return model === selection.model ? selection : { ...selection, model };
   }
@@ -153,6 +180,10 @@ export class BotAccounts {
     const model = await instance?.resolveLocalModel?.(selection.model);
     if (model === null) throw new AccountError("model is unavailable");
     return model ? { ...selection, model } : selection;
+  }
+
+  defaultModel(instance: ProviderInstance) {
+    return offeredDefault(instance.instanceId, instance.models, this.rotation?.()?.offers);
   }
 
   automaticCandidate(candidate: AutomaticCandidate, lookup: (id: string) => AutomaticCandidate | undefined): AutomaticCandidate {
@@ -182,6 +213,7 @@ export class BotAccounts {
     try {
       const base = this.validateMain(id);
       const instance = this.validate(id, selection);
+      if (!listsModel(instance.models, selection.model) && !(instance.driverKind === "codex" && isAstra(selection.model))) return false;
       const supports = (bot: BotRecord) => requirements(bot).every(capability =>
         capability === "approvalReview" ? Boolean(instance.reviewPermission) : instance.adapter.capabilities[capability] === true);
       if (!supports(requester) || this.offered(id, selection).model !== selection.model) return false;
@@ -266,12 +298,21 @@ export class BotAccounts {
     return account?.state === "ready" ? SIGN_IN_UNCONFIRMED : SIGNED_OUT;
   }
 
+  private canHandOff(instance: ProviderInstance, model: string) {
+    const rotation = this.rotation?.();
+    if (!rotation?.offers || providerDestination(instance.driverKind, model, instance.models)) return false;
+    const base = instance.account?.of ?? instance.instanceId;
+    const known = instance.driverKind === "codex" ? /^(?:openai::)?gpt-6(?:\.\d+)?-(?:astra|luna|sol|terra)$/.test(model)
+      : instance.driverKind === "antigravityAgent" && /^gemini-4-[\w-]+-(?:low|medium|high|xhigh)$/.test(model);
+    return rotation.snapshot().some(slot => slot.base === base && rotation.allowed(slot) && (known || rotation.offers!(slot.id, model)));
+  }
+
   private validate(id: string, selection: ModelSelection, bot?: BotRecord) {
     const instance = this.registry.get(id);
     if (!instance || !this.available(id)) {
       throw new AccountError(!this.accounts.drains[id] && this.registry.accountBlocked(id) ? this.blocked(id) : "This account is unavailable or draining. Sign in again in Settings > Connections");
     }
-    if (selection.model !== instance.models.default && !instance.models.options.some((option) => option.id === selection.model)) {
+    if (!listsModel(instance.models, selection.model) && !this.canHandOff(instance, selection.model)) {
       throw new AccountError("This account does not offer the selected model; choose a model first", 400, bot && "main-model", bot?.name);
     }
     const effort = currentModelEffort(instance.driverKind, selection.effort);

@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { request } from "@/lib/api-request";
 import { DEMO_CHIP } from "@/lib/chip-style";
+import { choiceLabel } from "@/lib/choice-label";
 import { attachmentImageUrl } from "@/lib/composer-attachments";
 import { localeTag, useI18n, type LocaleId, type MessageKey } from "@/lib/i18n";
 import { keepUnchanged } from "@/lib/keep-unchanged";
@@ -13,15 +14,15 @@ import { adjacentMedia, type MediaReference, type PreviewImage } from "@/lib/med
 import { watchMemorySave } from "@/lib/memory-clean-events";
 import { fileOpen, openFile } from "@/lib/open-file";
 import { reducedMotion } from "@/lib/phone-swipe";
-import { linkedFileSrc, showName } from "@/lib/show-pane";
+import { linkedFileSrc, showName, type KeptTab } from "@/lib/show-pane";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useWhenBack, useWhenHere } from "@/lib/use-when-back";
 import { useConnected } from "@/state/store";
 import { entryTime, pickStamp } from "../../shared/timeline-time";
 import { wheelZoomFactor } from "./image-zoom";
 import { MediaViewer } from "./MediaViewer";
-import { LaneHead, LaneTabs, NO_TRIES, projectName, readTries, ScopeToggle, TryCard, type Lane, type Problem, type Scope, type Tried } from "./TimelineTries";
-import { computeWindow, estimateDayHeight, estimatePickHeight, flattenPickSlots, includePickNeighbors, INLINE_MAX, slicePickSections, sumRange, WINDOW_EDGE_MIN, windowCoversViewport, type PickSlot, type WindowRange } from "./timeline-window";
+import { actual, LaneHead, PickResult, ScopeToggle, type Scope } from "./TimelineResults";
+import { computeWindow, estimatePickHeight, flattenPickSlots, INLINE_MAX, slicePickSections, sumRange, windowCoversViewport, type PickSlot } from "./timeline-window";
 import "./TimelinePane.css";
 
 const picture = z.object({ path: z.string(), caption: z.string().optional() });
@@ -38,6 +39,9 @@ const entry = z.object({
   said: z.string().optional(),
   files: z.array(z.string()),
   thread: z.string().optional(),
+  project: z.string().optional(),
+  expect: z.string().trim().min(1).optional().catch(undefined),
+  actual: actual.optional().catch(undefined),
   tweaks: z.array(z.object({ at: z.string(), said: z.string() })),
 });
 const topic = z.object({ entries: z.array(entry) });
@@ -61,30 +65,32 @@ const names = (caption: string, label: string) => {
   return (!a || !b || same(a, b)) && same(caption.trim().replace(LABEL, ""), label.trim().replace(LABEL, ""));
 };
 
-// A tab switch unmounts the pane, so each replaced pick's fold, the search and the Tries lane's choices live here for the session.
+// A tab switch unmounts the pane, so each replaced pick's fold, the search and the project filter live here for the session.
 const folds = new Kept<boolean>();
 const queries = new Kept<string>();
 const scopes = new Kept<Scope>();
-const lanesShown = new Kept<Lane>();
 type View = { x: number; y: number; scale: number };
-type Day = { day: string; rows: Row[]; problems?: Problem[] };
-/** Set while the bot has tries: the Picks and Tries lanes, side by side, or stacked under tabs on a phone. */
-type Lanes = { phone: boolean; lane: Lane; scope: Scope; picks: number; tries: number };
+type Day = { day: string; rows: Row[] };
+type Lanes = { phone: boolean; scope: Scope };
 
 const ViewPicture = createContext<(path: string, threadId: string, opener: HTMLElement) => void>(() => {});
 const Redraw = createContext<() => void>(() => {});
 
+const labelOf = (option: string) => choiceLabel(option).text;
+
 // Captions name their option; uncaptioned pictures pair in order with the options left over, only when the counts match.
-function crossedOf({ over, overPictures }: Entry): { label: string; picture?: Picture }[] {
+function crossedOf({ picked, over, overPictures }: Entry): { label: string; picture?: Picture }[] {
   if (!over.length) return overPictures.map((each) => ({ label: each.caption ?? "", picture: each }));
-  const named = over.map((label) => overPictures.find((each) => each.caption && names(each.caption, label)));
+  // a pick can hold one option both with the bot's mark and without
+  const labels = [...new Set(over.map(labelOf))].filter((label) => label !== labelOf(picked));
+  const named = labels.map((label) => overPictures.find((each) => each.caption && names(each.caption, label)));
   const loose = overPictures.filter((each) => !each.caption);
   const paired = loose.length === named.filter((each) => !each).length;
   let next = 0;
-  return over.map((label, i) => ({ label, picture: named[i] ?? (paired ? loose[next++] : undefined) }));
+  return labels.map((label, i) => ({ label, picture: named[i] ?? (paired ? loose[next++] : undefined) }));
 }
 
-const hayOf = (each: Entry) => [each.key, each.picked, each.said ?? "", ...each.over, ...each.tweaks.map((tweak) => tweak.said)].join("\n").toLowerCase();
+const hayOf = (each: Entry) => [each.key, each.picked, each.said ?? "", ...each.over, ...each.tweaks.map((tweak) => tweak.said), each.expect, each.actual?.text].join("\n").toLowerCase();
 
 function timelineDays(entries: readonly Entry[]): { day: string; rows: Row[] }[] {
   const byId = new Map(entries.map((each) => [each.id, each]));
@@ -116,18 +122,6 @@ function timelineDays(entries: readonly Entry[]): { day: string; rows: Row[] }[]
   }
   // built newest first so replaced picks list newest first; drawn oldest first, down to the newest
   return [...days].reverse().map(([day, list]) => ({ day, rows: list.toReversed() }));
-}
-
-// Each day's picks beside the problems whose newest try landed that day, oldest day first.
-function laneDays(days: readonly Day[], problems: readonly Problem[]): Required<Day>[] {
-  const tried = new Map<string, Problem[]>();
-  for (const each of problems.toSorted((a, b) => a.at - b.at)) {
-    const day = tried.get(each.day);
-    if (day) day.push(each);
-    else tried.set(each.day, [each]);
-  }
-  const picked = new Map(days.map((each) => [each.day, each.rows]));
-  return [...new Set([...picked.keys(), ...tried.keys()])].sort().map((day) => ({ day, rows: picked.get(day) ?? [], problems: tried.get(day) ?? [] }));
 }
 
 // Drawn only while the bot has no picks: never saved, sent or counted.
@@ -167,8 +161,6 @@ const BATCH = 24;
 // The sheet stops at its own edges, so a fling never leaves an empty canvas.
 // the sheet keeps this much room at the left and top, clear of the Oldest pill
 const PAD = { x: 4, y: 44 };
-// and on a phone with tries, clear of the lane tabs under the search bar
-const PHONE_TOP = 80;
 const edge = (size: number, room: number, at: number, start: number) => Math.min(start, Math.max(Math.min(start, room - size), at));
 const LINE = "color-mix(in srgb, var(--color-ink-secondary) 80%, transparent)";
 const WON = "var(--color-success)";
@@ -249,14 +241,8 @@ function drawInk(sheet: HTMLElement, ink: SVGSVGElement, width: number, height: 
   };
   const paths: string[] = [];
   let above: { x: number; y: number } | null = null;
-  // stacked on a phone, a day's tries sit between its picks and the next day's, so no line joins the two
   const stacked = sheet.hasAttribute("data-stacked");
-  let lane: Element | null = null;
   for (const pick of sheet.querySelectorAll<HTMLElement>("[data-timeline-pick]")) {
-    if (stacked && pick.closest(".timeline-lane-picks") !== lane) {
-      lane = pick.closest(".timeline-lane-picks");
-      above = null;
-    }
     const r = seeded(pick.dataset.timelinePick!);
     const add = (kind: string, d: string, color: string, width: number, extra = "") => paths.push(`<path data-ink="${kind}" d="${d}" stroke="${color}" stroke-width="${width}"${extra}/>`);
     const old = pick.hasAttribute("data-old");
@@ -287,16 +273,28 @@ function drawInk(sheet: HTMLElement, ink: SVGSVGElement, width: number, height: 
     let below = 0;
     if (note) {
       const n = box(note);
-      // beside the Tries lane the notes sit under the pick, so the line drops to them and the next pick's line starts below them
+      // beside the results the notes sit under the pick, so the line drops to them and the next pick's line starts below them
       if (n.y > won.y + won.h) {
         add("note", penLine(r, wx, won.y + won.h / 2 + ry + 1, n.x + n.w / 2, n.y - 3, 0.7), LINE, 1.2, ' stroke-dasharray="4 4"');
         const notes = box(pick.querySelector<HTMLElement>(".timeline-notes")!);
         below = notes.y + notes.h + 4;
       } else add("note", penLine(r, wx + rx - 2, won.y + won.h / 2 - 10, n.x - 4, n.y + 18, 1), LINE, 1.2, ' stroke-dasharray="4 5"');
     }
-    if (old) continue;
     const caption = pick.querySelector<HTMLElement>("[data-won] > .timeline-caption");
-    above = { x: wx, y: Math.max(won.y + won.h / 2 + ry + 2, caption ? box(caption).y + box(caption).h + 6 : 0, below) };
+    let bottom = Math.max(won.y + won.h / 2 + ry + 2, caption ? box(caption).y + box(caption).h + 6 : 0, below);
+    const result = pick.querySelector<HTMLElement>("[data-result]");
+    if (result) {
+      const card = box(result);
+      if (stacked) {
+        add("result", penLine(r, wx, bottom, wx, card.y, 0.7), LINE, 1.5);
+        bottom = card.y + card.h;
+      } else {
+        const y = label.y + Math.min(label.h, card.h) / 2;
+        add("result", penLine(r, label.x + label.w, y, card.x, y, 0.7), LINE, 1.5);
+      }
+    }
+    if (!old || stacked) above = { x: wx, y: bottom };
+    if (old) continue;
     // each open replaced pick hangs below its newer one on a dashed line
     if (pick.nextElementSibling?.classList.contains("timeline-old")) {
       const left = Math.min(...[...pick.querySelectorAll<HTMLElement>(".timeline-option")].map((el) => box(el).x)) - 22;
@@ -315,7 +313,7 @@ function drawInk(sheet: HTMLElement, ink: SVGSVGElement, width: number, height: 
   ink.innerHTML = paths.join("");
 }
 
-type PaneProps = { botId: string; threadId: string; project?: string | null; maximized: boolean; closing: boolean; profileName?: string; kept?: boolean; preloading?: boolean };
+type PaneProps = { botId: string; threadId: string; project?: string | null; maximized: boolean; closing: boolean; profileName?: string; kept?: KeptTab; preloading?: boolean };
 
 export const TimelinePane = keptPane(function TimelinePane(props: PaneProps) {
   const [viewing, setViewing] = useState<PreviewImage | null>(null);
@@ -340,14 +338,14 @@ export const TimelinePane = keptPane(function TimelinePane(props: PaneProps) {
   );
 });
 
-interface Read { entries: Entry[] | null; tried: Tried }
-const UNREAD: Answer<Read> = { shown: { entries: null, tried: NO_TRIES } };
+interface Read { entries: Entry[] | null }
+const UNREAD: Answer<Read> = { shown: { entries: null } };
 const lastPicks = new Kept<Read>();
 
 function Picks({ botId, threadId, project, maximized, closing, profileName, kept, preloading }: PaneProps) {
   const { t } = useI18n();
   const chat = [botId, project, threadId].join("\0");
-  const [{ shown: { entries, tried }, confirmed }, setRead] = useState<Answer<Read>>(() => lastPicks.get(chat) ?? UNREAD);
+  const [{ shown: { entries }, confirmed }, setRead] = useState<Answer<Read>>(() => lastPicks.get(chat) ?? UNREAD);
   const [failedRead, setFailedRead] = useState<{ save: number; preloaded: boolean } | null>(null);
   const [saves, setSaves] = useState(0);
   const [reloadOnOpen, setReloadOnOpen] = useState(false);
@@ -367,12 +365,6 @@ function Picks({ botId, threadId, project, maximized, closing, profileName, kept
     scopes.set(botId, next);
     setScoped(next);
   };
-  const [lane, setLaned] = useState<Lane>(() => lanesShown.get(botId)?.shown ?? "both");
-  const setLane = (next: Lane) => {
-    lanesShown.set(botId, next);
-    setLaned(next);
-  };
-
   useEffect(() => watchMemorySave(botId, () => setSaves((count) => count + 1)), [botId]);
   const readFailed = () => { if (failed) setSaves((count) => count + 1); };
   useWhenHere(useConnected(), !kept, readFailed);
@@ -387,29 +379,23 @@ function Picks({ botId, threadId, project, maximized, closing, profileName, kept
       setRead(UNREAD);
       setFailedRead({ save: saves, preloaded });
     };
-    const picks = request(`/api/bots/${encodeURIComponent(botId)}/memory/topics/decisions.md`);
-    const tries = readTries(botId, threadId);
-    picks.then(
+    request(`/api/bots/${encodeURIComponent(botId)}/memory/topics/decisions.md`).then(
       (body) => {
         if (!alive) return;
         const parsed = topic.safeParse(body);
         if (!parsed.success) return fail();
-        // the tries land with the picks, so the lanes never pop in beside a drawn sheet; a bot the picks read did not find has none
-        return tries.then((read) => {
-          if (!alive) return;
-          setRead(({ shown }) => {
-            const next: Read = { entries: keepUnchanged(shown.entries ?? undefined, parsed.data.entries), tried: shown.tried.key === read.key ? shown.tried : read };
-            lastPicks.set(chat, next);
-            return fresh(next);
-          });
-          setFailedRead(null);
+        setRead(({ shown }) => {
+          const next = { entries: keepUnchanged(shown.entries ?? undefined, parsed.data.entries) };
+          lastPicks.set(chat, next);
+          return fresh(next);
         });
+        setFailedRead(null);
       },
       (error: { status?: number }) => {
         if (!alive) return;
         if (error.status === 404) {
           lastPicks.delete(chat);
-          setRead(fresh<Read>({ entries: [], tried: NO_TRIES }));
+          setRead(fresh<Read>({ entries: [] }));
           setFailedRead(null);
         } else fail();
       },
@@ -417,28 +403,21 @@ function Picks({ botId, threadId, project, maximized, closing, profileName, kept
     return () => { alive = false; };
   }, [botId, saves, reloadOnOpen, threadId, chat]);
 
-  // a bot with no tries draws the Timeline as it always did
-  const lanes = tried.problems.length > 0;
-  const sample = entries?.length === 0 && !lanes;
-  const days = useMemo(() => (sample ? sampleDays(t) : timelineDays(entries ?? [])), [entries, sample, t]);
+  const lanes = entries?.some((each) => each.expect || each.actual);
+  const sample = entries?.length === 0;
+  const days = useMemo(() => {
+    if (sample) return sampleDays(t);
+    if (!entries) return [];
+    if (!lanes || scope === "all") return timelineDays(entries);
+    return timelineDays(entries.map((each) => each.project === (project ?? "") || each.thread === threadId ? each : { ...each, expect: undefined, actual: undefined }));
+  }, [entries, lanes, project, sample, scope, t, threadId]);
   const needle = query.trim().toLowerCase();
-  const picked = useMemo(() => (needle ? days.map((day) => ({ ...day, rows: day.rows.filter((row) => row.hay.includes(needle)) })).filter((day) => day.rows.length > 0) : days), [days, needle]);
-  const problems = useMemo(() => tried.problems.filter((each) => (scope === "all" || each.project === tried.project) && (!needle || each.hay.includes(needle))), [needle, scope, tried]);
-  const counts = { picks: picked.reduce((sum, day) => sum + day.rows.length, 0), tries: problems.reduce((sum, each) => sum + each.steps.length, 0) };
-  const stack = lanes && phone ? lane : "both";
-  const shown = useMemo(() => {
-    if (!lanes) return picked;
-    const all = laneDays(picked, problems);
-    // a phone tab shows one lane, and only the days that have something in it
-    return stack === "both" ? all : all.map((day) => (stack === "picks" ? { ...day, problems: [] } : { ...day, rows: [] })).filter((day) => day.rows.length + day.problems.length > 0);
-  }, [lanes, picked, problems, stack]);
+  const shown = useMemo(() => (needle ? days.map((day) => ({ ...day, rows: day.rows.filter((row) => row.hay.includes(needle)) })).filter((day) => day.rows.length > 0) : days), [days, needle]);
   const you = profileName || t("chrome.you");
-  const { picks, tries } = counts;
-  const sheetLanes = useMemo(() => (lanes ? { phone, lane: stack, scope, picks, tries } : undefined), [lanes, phone, stack, scope, picks, tries]);
+  const sheetLanes = useMemo(() => lanes ? { phone, scope } : undefined, [lanes, phone, scope]);
 
-  if (preloading) return null;
   return (
-    <div className="verify-watch-frame timeline-pane" data-maximized={maximized || undefined} data-kept={kept} data-tries={lanes || undefined} data-phone={(lanes && phone) || undefined} aria-busy={(!confirmed && !failed) || undefined} data-sample={sample || undefined}>
+    <div className="verify-watch-frame timeline-pane" data-maximized={maximized || undefined} data-kept={kept} inert={kept ? true : undefined} data-results={lanes || undefined} data-phone={(lanes && phone) || undefined} aria-busy={(!confirmed && !failed) || undefined} data-sample={sample || undefined}>
       {!entries
         ? <p role="status" className="show-media-empty">{t(failed ? "errors.request" : "show.loading")}</p>
         : sample
@@ -448,7 +427,7 @@ function Picks({ botId, threadId, project, maximized, closing, profileName, kept
                 <small className={DEMO_CHIP}>{t("timeline.sample")}</small>
                 <p className="show-media-empty">{t("timeline.empty")}</p>
               </div>
-              <Canvas key="sample" days={days} needle="" botId={botId} threadId={threadId} you={you} closing={closing} kept={kept} />
+              <Canvas key="sample" days={days} needle="" botId={botId} threadId={threadId} you={you} closing={closing} kept={kept === true} />
             </>
           )
           : (
@@ -463,15 +442,14 @@ function Picks({ botId, threadId, project, maximized, closing, profileName, kept
                     event.preventDefault();
                     setQuery("");
                   }}
-                  placeholder={t(lanes ? "timeline.searchTries" : "timeline.search")}
-                  aria-label={t(lanes ? "timeline.searchTries" : "timeline.search")}
+                  placeholder={t("timeline.search")}
+                  aria-label={t("timeline.search")}
                 />
                 {lanes && <ScopeToggle scope={scope} onChange={setScope} />}
               </label>
-              {lanes && phone && <LaneTabs lane={lane} onChange={setLane} {...counts} />}
               {shown.length === 0
                 ? <p className="show-media-empty">{t("find.noResults")}</p>
-                : <Canvas key={lanes ? (phone ? "phone" : "lanes") : undefined} days={shown} needle={needle} botId={botId} threadId={threadId} you={you} closing={closing} kept={kept} lanes={sheetLanes} />}
+                : <Canvas key={lanes ? (phone ? "phone" : "lanes") : undefined} days={shown} needle={needle} botId={botId} threadId={threadId} you={you} closing={closing} kept={kept === true} lanes={sheetLanes} />}
             </>
           )}
     </div>
@@ -484,7 +462,6 @@ const NO_OLDER: readonly Entry[] = [];
 
 interface WinState {
   list: string;
-  lanes: boolean;
   virtual: boolean;
   start: number;
   end: number;
@@ -494,17 +471,6 @@ interface WinState {
 
 type Anchor = { id: string; top: number };
 
-function initialDayStart(days: readonly Day[]): number {
-  let left = FIRST;
-  let i = days.length - 1;
-  while (i > 0) {
-    left -= days[i]!.rows.length + (days[i]!.problems?.length ?? 0);
-    if (left <= 0) break;
-    i -= 1;
-  }
-  return Math.max(0, i);
-}
-
 function slotOffsetTop(el: HTMLElement, idx: number, padTop: number): number {
   if (idx === 0) return padTop;
   const prev = el.previousElementSibling;
@@ -513,10 +479,8 @@ function slotOffsetTop(el: HTMLElement, idx: number, padTop: number): number {
 
 function Canvas({ days, needle, botId, threadId, you, closing, kept, lanes }: { days: Day[]; needle: string; botId: string; threadId: string; you: string; closing: boolean; kept?: boolean; lanes?: Lanes }) {
   const { t, locale } = useI18n();
-  // a phone's lane tabs sit under the search bar, so the sheet starts below them, at full width
-  const top = lanes?.phone ? PHONE_TOP : PAD.y;
-  // a search, a tab or a scope is a new list, which opens fitted on its newest end
-  const list = lanes ? `${needle}\n${lanes.lane}\n${lanes.scope}` : needle;
+  const top = PAD.y;
+  const list = lanes ? `${needle}\n${lanes.scope}` : needle;
   const padTop = lanes ? (lanes.phone ? 10 : 14) : 20;
   const padBottom = lanes ? (lanes.phone ? 36 : 32) : 40;
   const frame = useRef<HTMLDivElement>(null);
@@ -569,23 +533,38 @@ function Canvas({ days, needle, botId, threadId, you, closing, kept, lanes }: { 
     });
   }, [matched, toggle]);
 
-  const total = useMemo(() => days.reduce((sum, day) => sum + day.rows.length + (day.problems?.length ?? 0), 0), [days]);
+  const counts = useMemo(() => {
+    if (!lanes || lanes.phone) return;
+    let picks = 0;
+    let results = 0;
+    for (const { rows } of days) {
+      picks += rows.length;
+      for (const row of rows) {
+        if (row.expect || row.actual) results++;
+        for (const each of row.older) {
+          if (!open.has(each.id)) continue;
+          picks++;
+          if (each.expect || each.actual) results++;
+        }
+      }
+    }
+    return { picks, results };
+  }, [days, lanes, open]);
+  const total = useMemo(() => days.reduce((sum, day) => sum + day.rows.length, 0), [days]);
   const virtual = total > INLINE_MAX;
-  const slots = useMemo(() => (virtual && !lanes ? flattenPickSlots(days) : []), [days, lanes, virtual]);
-  const unitCount = lanes ? days.length : slots.length;
+  const slots = useMemo(() => (virtual ? flattenPickSlots(days) : []), [days, virtual]);
+  const unitCount = slots.length;
 
-  const makeInitialWin = (): WinState => (lanes
-    ? { list, lanes: true, virtual, start: initialDayStart(days), end: days.length, count: days.length, settled: false }
-    : { list, lanes: false, virtual, start: Math.max(0, slots.length - FIRST), end: slots.length, count: slots.length, settled: false });
+  const makeInitialWin = (): WinState => ({ list, virtual, start: Math.max(0, unitCount - FIRST), end: unitCount, count: unitCount, settled: false });
   const [win, setWin] = useState<WinState>(makeInitialWin);
-  const resetWin = win.list !== list || win.lanes !== Boolean(lanes);
+  const resetWin = win.list !== list;
   let activeWin = win;
   if (resetWin) {
     activeWin = makeInitialWin();
   } else if (virtual !== win.virtual) {
     activeWin = virtual
-      ? { list, lanes: Boolean(lanes), virtual: true, start: 0, end: Math.min(unitCount, INLINE_MAX + BATCH), count: unitCount, settled: true }
-      : { list, lanes: Boolean(lanes), virtual: false, start: 0, end: 0, count: unitCount, settled: false };
+      ? { list, virtual: true, start: 0, end: Math.min(unitCount, INLINE_MAX + BATCH), count: unitCount, settled: true }
+      : { list, virtual: false, start: 0, end: 0, count: unitCount, settled: false };
   } else if (virtual && win.settled && unitCount !== win.count) {
     const atTail = win.end >= win.count;
     const extend = atTail && unitCount > win.count && unitCount - win.count <= BATCH && unitCount - win.start <= INLINE_MAX + BATCH;
@@ -603,34 +582,18 @@ function Canvas({ days, needle, botId, threadId, you, closing, kept, lanes }: { 
   const winRef = useRef({ start: winStart, end: winEnd, settled: activeWin.settled });
   winRef.current = { start: winStart, end: winEnd, settled: activeWin.settled };
 
-  // Measured slot/day heights survive window shifts so scrolling back has zero drift.
   const measured = useRef(new Map<string, number>());
-  const unitKeys = useMemo(() => {
-    if (!virtual) return [];
-    if (!lanes) {
-      return slots.map((slot) => {
-        const foldKey = slot.row.older.length ? slot.row.older.filter((o) => open.has(o.id)).map((o) => o.id).join(",") : "";
-        return `p:${slot.row.id}:${slot.dayStart ? 1 : 0}:${slot.row.tweaks.length}:${locale}:${foldKey}`;
-      });
-    }
-    return days.map((day) => {
-      let foldKey = "";
-      for (const row of day.rows) {
-        for (const o of row.older) if (open.has(o.id)) foldKey += `,${o.id}`;
-      }
-      return `d:${day.day}:${lanes.phone ? 1 : 0}:${lanes.lane}:${needle}:${locale}:${day.rows.length}:${day.problems?.length ?? 0}:${foldKey}`;
-    });
-  }, [days, lanes, locale, needle, open, slots, virtual]);
+  const unitKeys = useMemo(() => slots.map((slot) => {
+    const foldKey = slot.row.older.length ? slot.row.older.filter((o) => open.has(o.id)).map((o) => o.id).join(",") : "";
+    return `p:${slot.row.id}:${slot.dayStart ? 1 : 0}:${slot.row.tweaks.length}:${locale}:${foldKey}:${slot.row.expect ?? ""}:${slot.row.actual?.text ?? ""}`;
+  }), [locale, open, slots]);
 
   const heightsRef = useRef<number[]>([]);
   const heights = useMemo(() => {
-    if (!virtual) return [];
-    const next = !lanes
-      ? slots.map((slot, i) => measured.current.get(unitKeys[i]!) ?? estimatePickHeight(slot.row, slot.dayStart, open, false))
-      : days.map((day, i) => measured.current.get(unitKeys[i]!) ?? estimateDayHeight(day, open, lanes.phone));
+    const next = slots.map((slot, i) => measured.current.get(unitKeys[i]!) ?? estimatePickHeight(slot.row, slot.dayStart, open, Boolean(lanes), lanes?.phone));
     heightsRef.current = next;
     return next;
-  }, [days, lanes, open, slots, unitKeys, virtual]);
+  }, [lanes, open, slots, unitKeys]);
 
   const topPad = virtual && winStart > 0 ? Math.round(sumRange(heights, 0, winStart)) : 0;
   const bottomPad = virtual && winEnd < unitCount ? Math.round(sumRange(heights, winEnd, unitCount)) : 0;
@@ -643,27 +606,11 @@ function Canvas({ days, needle, botId, threadId, you, closing, kept, lanes }: { 
     return [...days].reverse().flatMap((day) => {
       const rows = day.rows.slice(Math.max(0, day.rows.length - left));
       left -= rows.length;
-      if (!day.problems) return rows.length ? [{ ...day, rows }] : [];
-      const problems = day.problems.slice(Math.max(0, day.problems.length - left));
-      left -= problems.length;
-      return rows.length || problems.length ? [{ ...day, rows, problems }] : [];
+      return rows.length ? [{ ...day, rows }] : [];
     }).reverse();
   }, [days, growLimit, virtual]);
 
-  const pickSections = useMemo(() => (virtual && !lanes ? slicePickSections(slots, winStart, winEnd) : []), [lanes, slots, virtual, winEnd, winStart]);
-  const virtualDays = useMemo(() => (virtual && lanes ? days.slice(winStart, winEnd) : []), [days, lanes, virtual, winEnd, winStart]);
-
-  // in All, a problem names its project once, where a run of the same project starts
-  const tags = useMemo(() => {
-    const named = new Map<string, string>();
-    let last: string | undefined;
-    const source = virtual ? days : drawn;
-    for (const each of lanes?.scope === "all" ? source.flatMap((day) => day.problems ?? []) : []) {
-      if (each.project && each.project !== last) named.set(each.id, projectName(each.project));
-      last = each.project;
-    }
-    return named;
-  }, [days, drawn, lanes?.scope, virtual]);
+  const pickSections = useMemo(() => slicePickSections(slots, winStart, winEnd), [slots, winEnd, winStart]);
 
   useEffect(() => {
     if (virtual || grow.limit >= total) return;
@@ -685,9 +632,8 @@ function Canvas({ days, needle, botId, threadId, you, closing, kept, lanes }: { 
     const el = sheet.current!;
     const next = { sheetW: el.offsetWidth, sheetH: el.offsetHeight, boxW: box.clientWidth, boxH: box.clientHeight };
     if (sideBySide) {
-      laneBounds.current = Array.from(el.querySelectorAll<HTMLElement>(".timeline-lane-picks:not(:empty), .timeline-lane-tries:not(:empty)"), (lane) => {
-        const card = lane.querySelector<HTMLElement>(".timeline-left") ?? lane;
-        return { top: lane.offsetTop, bottom: lane.offsetTop + lane.offsetHeight, left: card.offsetLeft, right: card.offsetLeft + card.offsetWidth };
+      laneBounds.current = Array.from(el.querySelectorAll<HTMLElement>(".timeline-left, .timeline-result"), (lane) => {
+        return { top: lane.offsetTop, bottom: lane.offsetTop + lane.offsetHeight, left: lane.offsetLeft, right: lane.offsetLeft + lane.offsetWidth };
       });
     }
     metrics.current = next;
@@ -704,37 +650,23 @@ function Canvas({ days, needle, botId, threadId, you, closing, kept, lanes }: { 
     const viewTop = -at.y / at.scale;
     const viewBottom = (Math.max(600, boxH) - at.y) / at.scale;
     const cur = winRef.current;
-    const edgeMin = lanes ? 1 : WINDOW_EDGE_MIN;
-    if (!force && cur.settled && windowCoversViewport(hs, cur, viewTop, viewBottom, offsetBase, edgeMin)) return;
+    if (!force && cur.settled && windowCoversViewport(hs, cur, viewTop, viewBottom, offsetBase)) return;
 
-    let next: WindowRange = computeWindow(hs, viewTop, viewBottom, offsetBase, edgeMin, lanes ? 0 : undefined);
-    if (lanes && !lanes.phone) next = includePickNeighbors(days, next);
+    const next = computeWindow(hs, viewTop, viewBottom, offsetBase);
     if (!force && cur.settled && next.start === cur.start && next.end === cur.end) return;
 
     if (keepAnchor && !pinned.current && !gliding.current && !anchor.current && sheet.current) {
-      if (!lanes) {
-        const mounted = sheet.current.querySelectorAll<HTMLElement>("[data-slot]");
-        let chosen: { idx: number; domTop: number } | null = null;
-        for (const el of mounted) {
-          const idx = Number(el.dataset.slot);
-          const domTop = slotOffsetTop(el, idx, padTop);
-          chosen = { idx, domTop };
-          if (domTop >= viewTop) break;
-        }
-        anchor.current = chosen;
-      } else {
-        const mounted = sheet.current.querySelectorAll<HTMLElement>("[data-day-slot]");
-        let chosen: { idx: number; domTop: number } | null = null;
-        for (const el of mounted) {
-          const idx = Number(el.dataset.daySlot);
-          const domTop = el.offsetTop;
-          chosen = { idx, domTop };
-          if (domTop >= viewTop) break;
-        }
-        anchor.current = chosen;
+      const mounted = sheet.current.querySelectorAll<HTMLElement>("[data-slot]");
+      let chosen: { idx: number; domTop: number } | null = null;
+      for (const el of mounted) {
+        const idx = Number(el.dataset.slot);
+        const domTop = slotOffsetTop(el, idx, padTop);
+        chosen = { idx, domTop };
+        if (domTop >= viewTop) break;
       }
+      anchor.current = chosen;
     }
-    setWin({ list, lanes: Boolean(lanes), virtual: true, start: next.start, end: next.end, count: unitCount, settled: true });
+    setWin({ list, virtual: true, start: next.start, end: next.end, count: unitCount, settled: true });
   };
 
   useEffect(() => {
@@ -829,7 +761,7 @@ function Canvas({ days, needle, botId, threadId, you, closing, kept, lanes }: { 
   const zoomAt = useCallback((x: number, y: number, factor: number, at = view.current!) => {
     const scale = Math.min(ZOOM.max, Math.max(ZOOM.min, at.scale * factor));
     const ratio = scale / at.scale;
-    // Keep the fitted Picks edge in view until the user pans across to Tries.
+    // Keep the fitted Picks edge in view until the user pans across to the results.
     const left = sideBySide && at.x === PAD.x ? PAD.x : x - (x - at.x) * ratio;
     show({ scale, x: left, y: y - (y - at.y) * ratio });
   }, [show, sideBySide]);
@@ -853,7 +785,7 @@ function Canvas({ days, needle, botId, threadId, you, closing, kept, lanes }: { 
   }, [redraw]);
 
   // Pins can move inside a sheet whose outer size stayed the same.
-  useLayoutEffect(() => { inkSize.current = null; }, [drawn, pickSections, virtualDays, open, locale, t, you]);
+  useLayoutEffect(() => { inkSize.current = null; }, [drawn, pickSections, open, locale, t, you]);
 
   useLayoutEffect(() => {
     const revealed = hidden.current && !kept;
@@ -867,7 +799,7 @@ function Canvas({ days, needle, botId, threadId, you, closing, kept, lanes }: { 
     let anchorDelta = 0;
     const anchors: Anchor[] = [];
     if (sheet.current) {
-      if (virtual && !lanes) {
+      if (virtual) {
         const mounted = sheet.current.querySelectorAll<HTMLElement>("[data-slot]");
         const items: { idx: number; top: number }[] = [];
         for (const el of mounted) {
@@ -887,38 +819,13 @@ function Canvas({ days, needle, botId, threadId, you, closing, kept, lanes }: { 
           }
           if (anchor.current && cur.idx === anchor.current.idx) anchorDelta = cur.top - anchor.current.domTop;
         }
-      } else if (virtual && lanes) {
-        const mounted = sheet.current.querySelectorAll<HTMLElement>("[data-day-slot]");
-        const items: { idx: number; top: number }[] = [];
-        for (const el of mounted) {
-          const idx = Number(el.dataset.daySlot);
-          const elTop = el.offsetTop;
-          items.push({ idx, top: elTop });
-          if (el.dataset.day) anchors.push({ id: el.dataset.day, top: elTop });
-        }
-        const tail = bottomSpacer.current ? bottomSpacer.current.offsetTop : height - padBottom;
-        for (let i = 0; i < items.length; i += 1) {
-          const cur = items[i]!;
-          const nextTop = i + 1 < items.length ? items[i + 1]!.top : tail;
-          const pitch = nextTop - cur.top;
-          if (pitch > 0) {
-            heightsRef.current[cur.idx] = pitch;
-            const key = unitKeys[cur.idx];
-            if (key) measured.current.set(key, pitch);
-          }
-          if (anchor.current && cur.idx === anchor.current.idx) anchorDelta = cur.top - anchor.current.domTop;
-        }
       } else {
         // Walk children directly so non-virtual layout does not add selector queries on small sheets.
         for (const section of sheet.current.children) {
           if (section.tagName !== "SECTION") continue;
-          if (lanes) {
-            if (section instanceof HTMLElement && section.dataset.day) anchors.push({ id: section.dataset.day, top: section.offsetTop });
-          } else {
-            for (const child of section.children) {
-              if (child instanceof HTMLElement && child.dataset.timelinePick && !child.hasAttribute("data-old")) {
-                anchors.push({ id: child.dataset.timelinePick, top: child.offsetTop });
-              }
+          for (const child of section.children) {
+            if (child instanceof HTMLElement && child.dataset.timelinePick && !child.hasAttribute("data-old")) {
+              anchors.push({ id: child.dataset.timelinePick, top: child.offsetTop });
             }
           }
         }
@@ -934,9 +841,8 @@ function Canvas({ days, needle, botId, threadId, you, closing, kept, lanes }: { 
     const was = laid.current;
     const first = virtual
       ? `${winStart}:${winEnd}`
-      : `${drawn[0]?.rows[0]?.id ?? ""}${drawn[0]?.problems?.[0]?.id ?? ""}`;
-    const tried = lanes ? `\n${(virtual ? days : drawn).at(-1)?.problems?.at(-1)?.id}\n${(virtual ? days : drawn).reduce((sum, day) => sum + (day.problems?.length ?? 0), 0)}` : "";
-    const rows = `${first}\n${(virtual ? days : drawn).at(-1)?.rows.at(-1)?.id}\n${(virtual ? days : drawn).reduce((sum, day) => sum + day.rows.length, 0)}${tried}`;
+      : drawn[0]?.rows[0]?.id ?? "";
+    const rows = `${first}\n${(virtual ? days : drawn).at(-1)?.rows.at(-1)?.id}\n${(virtual ? days : drawn).reduce((sum, day) => sum + day.rows.length, 0)}`;
     // the newest pick is at the bottom, so a view left there follows new picks down
     const floor = (scale: number) => pinY(boxH, height, scale, top);
     const anchorShift = (atView: View) => {
@@ -971,8 +877,7 @@ function Canvas({ days, needle, botId, threadId, you, closing, kept, lanes }: { 
       const headH = lanes && !lanes.phone ? 32 : 0;
       const viewTop = -next.y / next.scale;
       const viewBottom = (Math.max(600, boxH) - next.y) / next.scale;
-      const edgeMin = lanes ? 1 : WINDOW_EDGE_MIN;
-      if (!windowCoversViewport(heightsRef.current, winRef.current, viewTop, viewBottom, padTop + headH, edgeMin)) {
+      if (!windowCoversViewport(heightsRef.current, winRef.current, viewTop, viewBottom, padTop + headH)) {
         pinned.current = true;
         view.current = null;
         syncWindowRef.current(next, boxH, true, false);
@@ -982,7 +887,7 @@ function Canvas({ days, needle, botId, threadId, you, closing, kept, lanes }: { 
     show(next, true, false);
     redraw(width, height);
     if (virtual && activeWin.settled && !gliding.current) syncWindowRef.current(view.current!, boxH);
-  }, [activeWin.settled, closing, days, drawn, kept, lanes, list, locale, needle, open, padBottom, padTop, pickSections, readMetrics, redraw, show, stopGlide, t, top, unitKeys, virtual, virtualDays, winEnd, winStart, you]);
+  }, [activeWin.settled, closing, days, drawn, kept, lanes, list, locale, needle, open, padBottom, padTop, pickSections, readMetrics, redraw, show, stopGlide, t, top, unitKeys, virtual, winEnd, winStart, you]);
 
   useLayoutEffect(() => {
     const appearance = new MutationObserver(invalidateInk);
@@ -1083,34 +988,6 @@ function Canvas({ days, needle, botId, threadId, you, closing, kept, lanes }: { 
     lift(false);
   };
 
-  const renderLaneDay = (day: string, rows: readonly Row[], problems: readonly Problem[], dayIndex?: number) => {
-    const [name, date] = day ? dayLabel(day, now, t, locale) : [];
-    // a desktop keeps both lanes on every day so they line up; a phone stacks only the lanes that have something
-    const picks = !lanes!.phone || rows.length > 0;
-    const tries = !lanes!.phone || problems.length > 0;
-    const both = lanes!.phone && lanes!.lane === "both";
-    return (
-      <section key={day} className="timeline-b-day" data-day={day} data-day-slot={dayIndex}>
-        {day && <h3 data-timeline-day={day} className="timeline-day"><b>{name}</b> · {date}</h3>}
-        <div className="timeline-lanes">
-          {picks && (
-            <div className="timeline-lane-picks">
-              {both && <span className="timeline-sublane-tag">{t("timeline.picks")}</span>}
-              {rows.map((row) => <Decision key={row.id} row={row} openOlder={olderFor(row)} toggle={flip} threadId={threadId} you={you} />)}
-            </div>
-          )}
-          {picks && tries && <span className="timeline-lane-rule" aria-hidden="true" />}
-          {tries && (
-            <div className="timeline-lane-tries">
-              {both && <span className="timeline-sublane-tag">{t("timeline.tries")}</span>}
-              {problems.map((each) => <TryCard key={each.id} problem={each} tag={tags.get(each.id)} />)}
-            </div>
-          )}
-        </div>
-      </section>
-    );
-  };
-
   return (
     <div
       ref={frame}
@@ -1147,9 +1024,9 @@ function Canvas({ days, needle, botId, threadId, you, closing, kept, lanes }: { 
       }}
     >
       <Redraw.Provider value={invalidateInk}>
-        <div ref={sheet} className="timeline-sheet" data-stacked={(lanes?.phone && lanes.lane === "both") || undefined}>
+        <div ref={sheet} className="timeline-sheet" data-stacked={lanes?.phone || undefined}>
           <svg ref={ink} className="timeline-ink" aria-hidden="true" />
-          {lanes && !lanes.phone && <LaneHead picks={lanes.picks} tries={lanes.tries} />}
+          {counts && <LaneHead {...counts} />}
           {topPad > 0 && (
             <div
               ref={topSpacer}
@@ -1158,40 +1035,34 @@ function Canvas({ days, needle, botId, threadId, you, closing, kept, lanes }: { 
                 height: topPad,
                 // Negative margin cancels the uncollapsed 6px top margin of a day heading after a spacer.
                 marginBottom: !lanes && slots[winStart]?.dayStart ? -6 : undefined,
-                gridColumn: lanes && !lanes.phone ? "1 / -1" : undefined,
               }}
               aria-hidden="true"
             />
           )}
-          {virtual && !lanes
+          {virtual
             ? pickSections.map(({ day, showHeading, slots: secSlots }) => {
                 const [name, date] = day ? dayLabel(day, now, t, locale) : [];
                 return (
-                  <section key={day}>
+                  <section key={day} className={lanes ? "timeline-result-day" : undefined}>
                     {showHeading && day && <h3 data-timeline-day={day} className="timeline-day"><b>{name}</b> · {date}</h3>}
                     {secSlots.map(({ row, index }: PickSlot<Row>) => <Decision key={row.id} slot={index} row={row} openOlder={olderFor(row)} toggle={flip} threadId={threadId} you={you} />)}
                   </section>
                 );
               })
-            : virtual && lanes
-              ? virtualDays.map(({ day, rows, problems }, offset) => renderLaneDay(day, rows, problems ?? [], winStart + offset))
-              : drawn.map(({ day, rows, problems }) => {
-                  const [name, date] = day ? dayLabel(day, now, t, locale) : [];
-                  if (!lanes || !problems) {
-                    return (
-                      <section key={day}>
-                        {day && <h3 data-timeline-day={day} className="timeline-day"><b>{name}</b> · {date}</h3>}
-                        {rows.map((row) => <Decision key={row.id} row={row} openOlder={olderFor(row)} toggle={flip} threadId={threadId} you={you} />)}
-                      </section>
-                    );
-                  }
-                  return renderLaneDay(day, rows, problems);
-                })}
+            : drawn.map(({ day, rows }) => {
+                const [name, date] = day ? dayLabel(day, now, t, locale) : [];
+                return (
+                  <section key={day} className={lanes ? "timeline-result-day" : undefined}>
+                    {day && <h3 data-timeline-day={day} className="timeline-day"><b>{name}</b> · {date}</h3>}
+                    {rows.map((row) => <Decision key={row.id} row={row} openOlder={olderFor(row)} toggle={flip} threadId={threadId} you={you} />)}
+                  </section>
+                );
+              })}
           {bottomPad > 0 && (
             <div
               ref={bottomSpacer}
               className="timeline-spacer"
-              style={{ height: bottomPad, gridColumn: lanes && !lanes.phone ? "1 / -1" : undefined }}
+              style={{ height: bottomPad }}
               aria-hidden="true"
             />
           )}
@@ -1213,9 +1084,9 @@ const Decision = memo(function Decision({ row, openOlder, toggle, threadId, you,
         const time = timeOf(stamp);
         const at = time && dayOf(stamp) === dayOf(entryStamp(row)) ? time : when(stamp, new Date());
         return (
-          <button key={each.id} type="button" data-timeline-replaced aria-expanded={openOlder.includes(each)} onClick={() => toggle(each.id)} className="timeline-replaced hover:bg-raised-hover">
+          <button key={each.id} data-list-press={each.id} type="button" data-timeline-replaced aria-expanded={openOlder.includes(each)} onClick={() => toggle(each.id)} className="timeline-replaced hover:bg-raised-hover">
             <History size={13} aria-hidden="true" />
-            <span>{at && <>{t("timeline.replaced", { when: at })} · </>}<s>{each.picked}</s></span>
+            <span>{at && <>{t("timeline.replaced", { when: at })} · </>}<s>{labelOf(each.picked)}</s></span>
             <ChevronRight size={14} aria-hidden="true" className="timeline-chevron" />
           </button>
         );
@@ -1238,14 +1109,15 @@ function Pick({ entry, threadId: viewing, you, chips, replaced, old = false, slo
   const stamp = entryStamp(entry);
   const at = when(stamp, now);
   const replacedAt = replaced && entryStamp(replaced) && when(entryStamp(replaced), now);
+  const repeated = entry.tweaks.length === 1 && entry.actual?.who === "person" && [entry.actual.text, entry.actual.full].some((text) => text?.replace(/\s+/g, " ").trim() === entry.tweaks[0]!.said);
   const options = crossedOf(entry).map((each, n) => <Option key={n} label={each.label} picture={each.picture} threadId={threadId} />);
   // the pick sits among its options, second from the left, the way it was picked from a row
-  options.splice(Math.min(1, options.length), 0, <Option key="won" label={entry.picked} picture={entry.picture} threadId={threadId} won />);
+  options.splice(Math.min(1, options.length), 0, <Option key="won" label={labelOf(entry.picked)} picture={entry.picture} threadId={threadId} won />);
   return (
     <div className="timeline-detail" data-timeline-pick={entry.id} data-old={old || undefined} data-slot={slot}>
       <div className="timeline-left">
         <div className="timeline-label" data-label tabIndex={0}>
-          <span className="timeline-key">{old ? entry.picked : entry.key}</span>
+          <span className="timeline-key">{old ? labelOf(entry.picked) : entry.key}</span>
           {old ? replacedAt && <time>{t("timeline.replacedAt", { when: replacedAt })}</time> : at && <time>{at}</time>}
           {chips}
         </div>
@@ -1253,7 +1125,7 @@ function Pick({ entry, threadId: viewing, you, chips, replaced, old = false, slo
       </div>
       <div className="timeline-notes">
         {entry.said !== undefined && <div className="timeline-note"><p className="timeline-said"><q>{entry.said}</q><span>{you}{at && ` · ${at}`}</span></p></div>}
-        {entry.tweaks.length > 0 && (
+        {entry.tweaks.length > 0 && !repeated && (
           <div className="timeline-note">
             <p className="timeline-section"><Pencil size={12} aria-hidden="true" />{t("timeline.tweaks")}</p>
             <ol className="timeline-tweaks">
@@ -1268,6 +1140,7 @@ function Pick({ entry, threadId: viewing, you, chips, replaced, old = false, slo
           </div>
         )}
       </div>
+      {(entry.expect || entry.actual) && <PickResult expect={entry.expect} result={entry.actual} you={you} />}
     </div>
   );
 }

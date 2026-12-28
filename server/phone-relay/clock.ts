@@ -1,5 +1,6 @@
 // Injectable time source for the relay client, ingress and ACME loop, so
 // tests drive backoff, heartbeats and sleep gaps without real waiting.
+import { steadyNow } from "../../shared/steady-time.ts";
 
 export type Cancel = () => void;
 export const ACCOUNT_RETRY_MS = 60_000;
@@ -11,7 +12,7 @@ export interface Clock {
 }
 
 export const realClock: Clock = {
-  now: () => Date.now(),
+  now: steadyNow,
   schedule(ms, fn) {
     const timer = setTimeout(fn, Math.max(0, ms));
     timer.unref();

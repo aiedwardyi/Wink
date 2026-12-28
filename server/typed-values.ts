@@ -1,10 +1,13 @@
-import { takenBack } from "../shared/open-question.ts";
+import { stoppedBeforeRead } from "../shared/open-question.ts";
+import { finish, summaryBatch } from "./context-steps.ts";
 import { secretLike, userTyping } from "./memory-pass.ts";
 import type { Message } from "./store.ts";
 import { webhookWork } from "./webhook-work.ts";
 
 export const TYPED_VALUES_HEADER =
   "[Values the user typed, copied by Wink from their own messages, oldest first. A later line replaces an earlier one about the same thing.]";
+export const SUMMARY_MAX_CHARS = 32_000;
+export const VALUES_CAP_TOKENS = 4_000;
 
 const SENTENCE_CHARS = 100;
 const CHARS_BEFORE = 50;
@@ -115,22 +118,23 @@ const WORD_RULES: Rule[] = [
 const SHORT_KINDS = new Set(["number", "quantity", "money", "time", "date"]);
 const FILLER = new Set("is are was were be to of in on at by for the an and or but so if it its we you me my our this that with from as do did does has have had not no yes ok okay lol btw pls please just like".split(" "));
 
-const flat = (text: string) => text.toLowerCase().replace(/\s+/g, " ").trim();
+const spaced = (text: string) => text.replace(/\s{2,}|[^\S ]/g, " ");
+const flat = (text: string) => spaced(text.toLowerCase()).trim();
 const bytes = (text: string) => Buffer.byteLength(text, "utf8");
 const pad = (value: number) => String(value).padStart(2, "0");
+const copiedFrom = (message: Message) => message.role === "user" && message.kind === "text" && !message.from &&
+  !message.comm && !message.origin && !message.quick && !message.queued && !stoppedBeforeRead(message) && !webhookWork(message);
 
 /** A credential label with no value of its own ("My PIN:") takes the next sentence with it, even across lines. */
-function sentences(text: string): string[] {
-  const kept: string[] = [];
+function* sentences(text: string) {
   let held = false;
   for (const line of text.split(/\n+/)) {
     const noise = MACHINE_LINE.test(line) || CODE_LINE.test(line);
     for (const sentence of line.replace(LIST_MARK, "").split(/(?<=[.!?。])\s+/).map((part) => part.trim()).filter(Boolean)) {
-      if (!held && !noise) kept.push(sentence);
+      yield !held && !noise ? sentence : undefined;
       held = credential(sentence) && ((!valuesIn(sentence).values.length && !/«redacted \d+ chars»/.test(sentence)) || DANGLING.test(sentence));
     }
   }
-  return kept;
 }
 
 /** The values the first rules find, then the names and picks in what they leave. */
@@ -199,39 +203,48 @@ function clips(sentence: string, values: Value[]): Array<{ text: string; values:
 
 /** One line per sentence the user typed that holds a number, id, amount, date, time, address or version, oldest first. */
 export function typedValueLines(messages: readonly Message[], excludeIds: ReadonlySet<string> = new Set()): TypedLine[] {
+  return finish(typedLineSteps(messages, excludeIds));
+}
+
+export function* typedLineSteps(messages: readonly Message[], excludeIds: ReadonlySet<string> = new Set()): Generator<void, TypedLine[]> {
   const lines: TypedLine[] = [];
-  const botTexts: string[] = [];
-  let recent: string[] | undefined;
-  messages.forEach((message, index) => {
-    if (message.kind !== "text" || !message.text || excludeIds.has(message.id)) return;
+  const recent: Array<{ text: string; flat?: string }> = [];
+  const full = summaryBatch();
+  const sentenceBatch = summaryBatch();
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index]!;
+    if (full(message.text)) yield;
+    if (message.kind !== "text" || !message.text || excludeIds.has(message.id)) continue;
     if (message.role === "bot") {
-      botTexts.push(message.text);
-      recent = undefined;
-      return;
+      recent.push({ text: message.text });
+      if (recent.length > PASTED_FROM_MESSAGES) recent.shift();
+      continue;
     }
-    if (webhookWork(message) || takenBack(message) || message.from || message.comm || message.origin || message.quick) return;
+    if (!copiedFrom(message)) continue;
     const date = new Date(message.at);
     const day = `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
     for (const sentence of sentences(userTyping(message.text, false))) {
+      if (sentenceBatch(sentence)) yield;
+      if (!sentence) continue;
       const { values, words } = valuesIn(sentence);
       if ((!values.length && !words.length) || credential(sentence)) continue;
       if (sentence.length >= PASTED_MIN_CHARS) {
-        recent ??= botTexts.slice(-PASTED_FROM_MESSAGES).map(flat);
         const said = flat(sentence);
-        if (recent.some((text) => text.includes(said))) continue;
+        if (recent.some((reply) => (reply.flat ??= flat(reply.text)).includes(said))) continue;
       }
       for (const [found, extra] of [[values, false], [words, true]] as const) {
         if (!found.length) continue;
         const keys = keysOf(sentence, found);
         for (const clip of clips(sentence, found)) {
-          const line = `- ${day} ${clip.text.replace(/\s+/g, " ")}`;
-          const entry: TypedLine = { index, line, keys: [...new Set(clip.values.map((value) => keys.get(value)!))] };
+          const line = `- ${day} ${spaced(clip.text)}`;
+          const names = clip.values.map((value) => keys.get(value)!);
+          const entry: TypedLine = { index, line, keys: names.length === 1 ? names : [...new Set(names)] };
           if (extra) entry.words = true;
           lines.push(entry);
         }
       }
     }
-  });
+  }
   return lines;
 }
 
@@ -240,6 +253,10 @@ export function typedValueLines(messages: readonly Message[], excludeIds: Readon
  * Names and picks fill what the other lines leave of it plus wordBytes, so they never push out a line the block would keep without them.
  */
 export function typedValuesBlock(lines: readonly TypedLine[], maxBytes: number, wordBytes = 0): string {
+  return finish(typedBlockSteps(lines, maxBytes, wordBytes));
+}
+
+export function* typedBlockSteps(lines: readonly TypedLine[], maxBytes: number, wordBytes = 0): Generator<void, string> {
   interface Kept {
     order: number;
     line: string;
@@ -248,7 +265,8 @@ export function typedValuesBlock(lines: readonly TypedLine[], maxBytes: number, 
   }
   const note = (leftOut: number) => (leftOut ? bytes(`[${leftOut} older lines left out]`) + 1 : 0);
   /** Adds lines oldest first after fixed bytes and left-out lines, dropping the oldest of them while over limit and more than keep remain. */
-  const fill = (entries: readonly Kept[], limit: number, fixedBytes: number, fixedLeftOut: number, keep: number) => {
+  function* fill(limit: number, fixedBytes: number, fixedLeftOut: number, shown?: Set<string>) {
+    const keep = shown ? 0 : 1;
     const kept = new Set<Kept>();
     const owner = new Map<string, Kept>();
     let used = fixedBytes;
@@ -259,7 +277,11 @@ export function typedValuesBlock(lines: readonly TypedLine[], maxBytes: number, 
       for (const key of entry.keys) if (owner.get(key) === entry) owner.delete(key);
       used -= entry.bytes;
     };
-    for (const entry of entries) {
+    for (let order = 0; order < lines.length; order++) {
+      if (order && order % 256 === 0) yield;
+      const { line, keys, words } = lines[order]!;
+      if (shown ? !words || shown.has(line) : words) continue;
+      const entry = { order, line, keys: new Set(keys), bytes: bytes(line) + 1 };
       for (const key of entry.keys) {
         const earlier = owner.get(key);
         owner.set(key, entry);
@@ -276,13 +298,11 @@ export function typedValuesBlock(lines: readonly TypedLine[], maxBytes: number, 
       }
     }
     return { kept, used, leftOut, fits: size() <= limit };
-  };
-  const entries = lines.map(({ line, keys, words }, order) => ({ order, line, keys: new Set(keys), bytes: bytes(line) + 1, words }));
-  const values = entries.filter((entry) => !entry.words);
-  const first = fill(values, maxBytes, bytes(TYPED_VALUES_HEADER), 0, 1);
-  if (values.length && !first.fits) return "";
+  }
+  const first = yield* fill(maxBytes, bytes(TYPED_VALUES_HEADER), 0);
+  if (first.kept.size && !first.fits) return "";
   const shown = new Set([...first.kept].map((entry) => entry.line));
-  const words = fill(entries.filter((entry) => entry.words && !shown.has(entry.line)), maxBytes + wordBytes, first.used, first.leftOut, 0);
+  const words = yield* fill(maxBytes + wordBytes, first.used, first.leftOut, shown);
   const [kept, leftOut] = words.fits ? [[...first.kept, ...words.kept], first.leftOut + words.leftOut] : [[...first.kept], first.leftOut];
   if (!kept.length) return "";
   return [TYPED_VALUES_HEADER, ...(leftOut ? [`[${leftOut} older lines left out]`] : []), ...kept.sort((a, b) => a.order - b.order).map((entry) => entry.line)].join("\n");
@@ -292,4 +312,60 @@ export function typedValuesBlock(lines: readonly TypedLine[], maxBytes: number, 
 export function withoutTypedValues(summary: string): string {
   const at = summary.lastIndexOf(`\n${TYPED_VALUES_HEADER}\n`);
   return at < 0 ? summary : summary.slice(0, at).trimEnd();
+}
+
+export function summaryWithValues(stored: string, coveredIndex: number, lines: readonly TypedLine[]): string | undefined {
+  return finish(summaryWithValuesSteps(stored, coveredIndex, lines));
+}
+
+export function* summaryWithValuesSteps(stored: string, coveredIndex: number, lines: readonly TypedLine[]): Generator<void, string | undefined> {
+  const text = withoutTypedValues(stored);
+  const room = Math.min(VALUES_CAP_TOKENS * 3, SUMMARY_MAX_CHARS - text.length - 2);
+  const covered = yield* typedBlockSteps(lines.filter(({ index }) => index <= coveredIndex), VALUES_CAP_TOKENS * 3);
+  if (covered && Buffer.byteLength(covered, "utf8") > room) return undefined;
+  const head = covered || TYPED_VALUES_HEADER;
+  const kept = new Set(head.split("\n"));
+  const newer = lines.filter(({ index }) => index > coveredIndex);
+  const fitted = yield* typedBlockSteps(newer, room - Buffer.byteLength(head, "utf8") + Buffer.byteLength(TYPED_VALUES_HEADER, "utf8"));
+  // Rooms read only this field, so a newer value with no room sends the turn down the summarizer path.
+  if (fitted !== (yield* typedBlockSteps(newer, Infinity))) return undefined;
+  const later = fitted.split("\n").filter((line) => line.startsWith("- ") && !kept.has(line));
+  const block = later.length ? [head, ...later].join("\n") : covered;
+  return block ? `${text}\n\n${block}` : stored;
+}
+
+const sources = new WeakMap<Message, { summary: string; rows: [number, Message][] }>();
+const byPath = new WeakMap<readonly Message[], Map<string, number>>();
+// Two PCs can write different local dates for the same sentence.
+const wordsOf = (line: string) => line.replace(/^- \d\d-\d\d /, "");
+
+/** A replay can copy lines from below the summary. Only their source rows prove they still belong to this branch. */
+export function standingSummary(messages: readonly Message[], row: Message, summary: string): string {
+  const body = withoutTypedValues(summary);
+  if (body === summary) return summary;
+  const known = sources.get(row);
+  if (known?.summary === summary && known.rows.every(([index, source]) => messages[index] === source)) return summary;
+
+  const lines = summary.slice(body.length).trim().split("\n").slice(1);
+  const wanted = new Set(lines.filter((line) => line.startsWith("- ")).map(wordsOf));
+  let found = byPath.get(messages);
+  if (!found) {
+    found = new Map();
+    for (let index = messages.length - 1; index >= 0 && found.size < wanted.size; index--) {
+      const message = messages[index]!;
+      if (message.text && wanted.has(message.text) && copiedFrom(message)) found.set(message.text, index);
+    }
+    if (found.size !== wanted.size) {
+      found = new Map(typedValueLines(messages).map(({ line, index }) => [wordsOf(line), index]));
+      if (Object.isFrozen(messages)) byPath.set(messages, found);
+    }
+  }
+  const indices = [...wanted].map((line) => found.get(line)).filter((index) => index !== undefined);
+  if (indices.length === wanted.size) {
+    sources.set(row, { summary, rows: indices.map((index) => [index, messages[index]!]) });
+    return summary;
+  }
+  if (!indices.length) return body;
+  const kept = lines.filter((line) => !line.startsWith("- ") || found.has(wordsOf(line)));
+  return `${body}\n\n${TYPED_VALUES_HEADER}\n${kept.join("\n")}`;
 }

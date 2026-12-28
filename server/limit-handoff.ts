@@ -12,7 +12,7 @@ import { museSubscription } from "./drivers/acp/muse.ts";
 import { antigravitySubscription } from "./drivers/antigravity-auth.ts";
 import { codexIdentity, codexLoginKey, codexTurnAuth } from "./drivers/codex-account.ts";
 import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
-import { exhaustedWindow } from "./drivers/rate-limits.ts";
+import { modelLimitReached } from "../shared/usage-limits.ts";
 import { GEMINI_KEY_ENV, runsOnGeminiKey } from "./gemini-key-mode.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
 import type { Login } from "./limit-rotation.ts";
@@ -160,7 +160,9 @@ export function chooseHandoff(row: LimitWait, slots: Login[], bot: BotRecord, ro
   for (const slot of slots) {
     const instance = registry.get(slot.id);
     if (!instance || (accounts.defaultFor(slot.base) ?? slot.base) !== slot.mainId) continue;
-    const candidate = { ...routing.candidate(instance), instanceId: slot.base, accountOf: undefined };
+    const defaultModel = botAccounts.defaultModel(instance);
+    if (!defaultModel) continue;
+    const candidate = { ...routing.candidate(instance), defaultModel, instanceId: slot.base, accountOf: undefined };
     if (candidate.authenticated !== true || candidate.pendingSignIn || !supportsAutomaticBot(candidate, required)) continue;
     const choice = row.selection.mode === "automatic"
       ? resolveAutomaticSelection({ candidates: [candidate], required })
@@ -168,7 +170,7 @@ export function chooseHandoff(row: LimitWait, slots: Login[], bot: BotRecord, ro
     if (!choice || providerDestination(instance.driverKind, choice.model, candidate)) continue;
     if (slot.engine === "codex" && decodeCodexSelection(choice.model).modelProvider !== OFFICIAL_CODEX_PROVIDER) continue;
     // Gemini's summary combines two pools. The scan checks the chosen model's pool.
-    if (slot.engine !== "gemini" && exhaustedWindow(candidate.rateLimits?.filter(w => !w.id.startsWith("seven_day_") || choice.model.includes(w.id.slice(10))))) continue;
+    if (slot.engine !== "gemini" && modelLimitReached(candidate.rateLimits, choice.model, Date.now())) continue;
     let selection: ModelSelection;
     if (slot.mainId !== slot.id) {
       selection = { ...choice, instanceId: slot.id };

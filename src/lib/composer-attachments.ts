@@ -4,9 +4,11 @@
 import { z } from "zod";
 
 import { saidWords } from "../../shared/github-prompt.ts";
+import { unchangedEnds } from "../../shared/mention-picks.ts";
 import type { BoxFile } from "../../shared/room-routing.ts";
 import { holdReload } from "./reload-hold.ts";
 import { keepTrayMedia } from "./tray-media.ts";
+import { sendOnUploadLink, uploadsWaiting } from "./upload-link.ts";
 
 export type PasteAttachment = {
   kind: "paste";
@@ -43,9 +45,11 @@ export type UploadAttachment = {
   type: string;
   lastModified: number;
   sent: number;
-  state: "uploading" | "resuming" | "failed" | "repick";
+  state: "uploading" | "resuming" | "waiting" | "failed" | "repick";
   /** A big picture whose upload also saves a smaller copy. */
   shrink?: boolean;
+  /** The original is on this PC. Only its preview needs to travel. */
+  localPath?: string;
   /** The chip a picture becomes; one that need not shrink goes whole to the image route. */
   picture?: "image" | "file";
   /** A document sent whole to the route that keeps its name. */
@@ -143,6 +147,7 @@ export function restoredAttachment(attachment: Attachment): Attachment {
 
 const StoredUpload = z.object({
   uploadId: z.string().optional(),
+  localPath: z.string().optional(),
   name: z.string(),
   type: z.string(),
   lastModified: z.number(),
@@ -170,25 +175,16 @@ export function isLongPaste(text: string): boolean {
   return text.length >= PASTE_CHARS || countLines(text) >= PASTE_LINES;
 }
 
-/** How much one change left as it was at the start and at the end; the caret tells which of two equal letters is new. */
-export function unchangedEnds(before: string, after: string, caret = after.length): [start: number, end: number] {
-  let end = before.endsWith(after.slice(caret)) ? after.length - caret : 0;
-  let start = 0;
-  while (start < Math.min(before.length, after.length) - end && before[start] === after[start]) start++;
-  while (end < Math.min(before.length, after.length) - start && before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
-  return [start, end];
-}
-
 export type PasteSpan = [number, number];
 /** Words a button put in, not the person's typing. */
 export const TAPPED: PasteSpan[] = [[0, 0]];
 /** The pasted parts of a text being written, [0, 0] once none can be pointed at: `coming` waits for the change that brings it in ("" wherever it lands), `seen` knows the parts of a text Undo brings back. */
-export type Pastes = { text: string; spans: PasteSpan[]; coming: string[]; seen: Map<string, PasteSpan[]>; undo?: boolean };
+export type Pastes = { text: string; spans: PasteSpan[]; coming: string[]; seen: Map<string, PasteSpan[]>; undo?: boolean | "redo" };
 export const draftPastes = new Map<string, Pastes>();
 const unix = (text: string) => text.replace(/\r\n?/g, "\n");
 export const newPastes = (text = "", spans: PasteSpan[] = []): Pastes => ({ text: unix(text), spans, coming: [], seen: new Map() });
 // a copy of every earlier text would pile up under a long paste
-const textKey = (text: string) => {
+export const textKey = (text: string) => {
   let hash = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
   return `${text.length} ${hash}`;
@@ -212,7 +208,7 @@ export function noteInput(pastes: Pastes, { target, nativeEvent }: { target: { v
   const { inputType = "" } = nativeEvent as { inputType?: string };
   if (inputType === "insertFromDrop" && dragged !== pastes) pastes.coming = [target.value.slice(target.selectionStart, target.selectionEnd), ""];
   dragged = inputType === "deleteByDrag" && !pastes.spans.length ? pastes : undefined;
-  pastes.undo = inputType.startsWith("history");
+  pastes.undo = inputType === "historyRedo" ? "redo" : inputType === "historyUndo";
 }
 
 /** The marks after one change: what is typed beside a pasted part stays typed, a change inside it stays pasted. */
@@ -364,26 +360,23 @@ export async function uploadAttachmentFile(
   file: Pick<File, "name" | "type" | "arrayBuffer">,
   document = false,
   signal?: AbortSignal,
+  id?: string,
 ): Promise<{ path: string; name?: string; mime: string; bytes: number }> {
   const bytes = new Uint8Array(await file.arrayBuffer());
   const headers = new Headers({ "content-type": file.type || "application/octet-stream" });
   if (document) headers.set("x-attachment-name", encodeURIComponent(file.name));
-  const response = await holdReload(
-    fetch("/api/attachments", {
-      method: "POST",
-      headers,
-      body: bytes,
-      signal,
-    }),
-  );
-  if (!response.ok) {
-    const detail = (await response.json().catch(() => ({ error: response.statusText }))) as { error?: string };
-    throw Object.assign(new Error(detail.error ?? "upload failed"), { status: response.status });
-  }
-  return z.object({ path: z.string(), name: z.string().optional(), mime: z.string(), bytes: z.number() }).parse(await response.json());
+  if (id) headers.set("x-attachment-id", id);
+  return holdReload(sendOnUploadLink(async (attempt) => {
+    const response = await fetch("/api/attachments", { method: "POST", headers, body: bytes, signal: attempt });
+    if (!response.ok) {
+      const detail = z.object({ error: z.string().optional(), code: z.string().optional() }).catch({}).parse(await response.json().catch(() => ({})));
+      throw Object.assign(new Error(detail.error ?? response.statusText), { status: response.status, code: detail.code });
+    }
+    return z.object({ path: z.string(), name: z.string().optional(), mime: z.string(), bytes: z.number() }).parse(await response.json());
+  }, signal));
 }
 
-const savedCopy = (file: Pick<File, "name" | "type" | "arrayBuffer">) => uploadAttachmentFile(file).then(({ path }) => path, () => undefined);
+const savedCopy = (file: Pick<File, "name" | "type" | "arrayBuffer">, signal: AbortSignal | undefined, id: string) => uploadAttachmentFile(file, false, signal, id).then(({ path }) => path, () => undefined);
 
 /** Persist a pasted image server-side and return the attachment chip data.
  * When the engine accepts images in the prompt, returns an ImageAttachment.
@@ -722,23 +715,24 @@ export async function intakeFiles<T extends DroppedFile & Pick<File, "arrayBuffe
     allowImages: boolean;
     getPath: (file: T) => string;
     /** Saves a big picture's smaller copy; the browser passes shrunkPicture. */
-    shrunkPath?: (file: T) => Promise<string | undefined>;
+    shrunkPath?: (file: T, signal?: AbortSignal, id?: string) => Promise<string | undefined>;
     /** A shared group's text files stay files: teammates get what was picked. */
     keepFiles?: boolean;
     t:(key: "composer.uploadFailed", vars?: Record<string, string | number>) => string;
   },
-): Promise<{ attachments: Attachment[]; uploads: { id: string; file: T }[]; copies: { id: string; file: T; save: () => Promise<string | undefined> }[]; notice: string | null }> {
+): Promise<{ attachments: Attachment[]; uploads: { id: string; file: T }[]; copies: { id: string; file: T; save: (signal?: AbortSignal) => Promise<string | undefined> }[]; notice: string | null }> {
   const files = [..._files];
   const { allowImages, getPath } = _opts;
   const shrunkPath = _opts.shrunkPath ?? (async () => undefined);
   const attachments: Attachment[] = [];
   const uploads: { id: string; file: T }[] = [];
-  const copies: { id: string; file: T; save: () => Promise<string | undefined> }[] = [];
+  const copies: { id: string; file: T; save: (signal?: AbortSignal) => Promise<string | undefined> }[] = [];
   const bigUpload = (file: T, shrink = false) => {
     const chip = uploadAttachment({ name: file.name, size: file.size, type: file.type, lastModified: file.lastModified ?? 0 }, shrink);
     if (shrink && !allowImages) chip.picture = "file";
     attachments.push(chip);
     uploads.push({ id: chip.id, file });
+    return chip;
   };
   // Finish each selected file in sequence so the chips retain the order in
   // which the user chose or dropped them.
@@ -748,12 +742,18 @@ export async function intakeFiles<T extends DroppedFile & Pick<File, "arrayBuffe
       const big = file.size > IMAGE_MAX_BYTES;
       const shrink = (allowImages || big) && shrinksImage(file);
       if (path && (!allowImages || shrink || big)) {
+        if (uploadsWaiting() && (shrink || !big)) {
+          const chip = bigUpload(file, shrink);
+          chip.localPath = path;
+          if (!allowImages) chip.picture = "file";
+          return;
+        }
         // the original stays a file the bot can open; its smaller copy goes inline
         const attachment = fileAttachment(file.name, path, file.size, file.type);
-        const preview = allowImages && shrink ? await shrunkPath(file) : undefined;
+        const preview = allowImages && shrink ? await shrunkPath(file, undefined, attachment.id) : undefined;
         if (preview) attachment.preview = preview;
         attachments.push(attachment);
-        if (!allowImages && (shrink || !big)) copies.push({ id: attachment.id, file, save: () => (big ? shrunkPath(file) : savedCopy(file)) });
+        if (!allowImages && (shrink || !big)) copies.push({ id: attachment.id, file, save: (signal) => (big ? shrunkPath : savedCopy)(file, signal, attachment.id) });
       } else if (shrink || big) {
         bigUpload(file, shrink);
       } else {

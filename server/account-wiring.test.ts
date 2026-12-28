@@ -10,6 +10,7 @@ import { callTool } from "./drivers/terminal-proxy.ts";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { liveRateLimits } from "./rate-limits-store.ts";
+import { mayUseTool } from "./tool-access.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const source = read("./index.ts");
@@ -44,9 +45,9 @@ const report = (usedPercent: number, observedAt = "2026-11-05T10:00:00.000Z") =>
 });
 
 it("scopes terminal credentials to the invoking thread and excludes direct messages from registration", async () => {
-  const run = compile(section("function terminalIntegration(", "\n}\n") + "\n}\nreturn terminalIntegration('pixel', threadId)?.env;");
+  const run = compile(section("function terminalIntegration(", "\n}\n") + "\n}\nreturn terminalIntegration('pixel', threadId, undefined, role)?.env;");
   const scope = {
-    terminalBridgeAccess: { url: "http://fixture", token: "bridge" }, terminalReadGrant: () => "grant",
+    mayUseTool, role: "owner", terminalBridgeAccess: { url: "http://fixture", token: "bridge" }, terminalReadGrant: () => "grant",
     terminalProxyPath: "fixture", PORT: 1234, AGENTS_NODE_FLAG: {}, COMMS_TOKEN: "boot", accounts: { list: () => [] },
     commsCallers: { token: (bot: string, thread: string) => bot + "/" + thread },
     roomReplies: { room: (id: string) => id },
@@ -55,6 +56,9 @@ it("scopes terminal credentials to the invoking thread and excludes direct messa
   const host = await run({ ...scope, threadId: "room" });
   expect(host.OMB_COMMS_TOKEN).toBe("pixel/room");
   expect(host.OMB_SHARED_ROOM).toBe("1");
+  const guest = await run({ ...scope, role: "guest", threadId: "room" });
+  expect(guest.OMB_SHARED_ROOM).toBe("1");
+  expect(guest.OMB_ACCOUNT_NAMES).toBeUndefined();
   const dm = await run({ ...scope, threadId: "dm" });
   expect(dm.OMB_SHARED_ROOM).toBeUndefined();
   expect(dm.OMB_COMMS_TOKEN).toBe("pixel/dm");
@@ -169,8 +173,8 @@ it("does not record a failed or no-op Main change", async () => {
 });
 
 it("tracks room and continuation turns on their captured accounts", async () => {
-  const oneToOne = section("      accountNote.commit();\n      const told = memoryNotes.length", "\n      if (currentTurnEpoch(turnKey) !== epoch) return;");
-  const room = section("          accountNote.commit();", "\n      })\n      .catch((err) => {");
+  const oneToOne = section("      function markDelivered(", "\n      if (currentTurnEpoch(turnKey) !== epoch) return;");
+  const room = section("    let sentContext = roomContext;", "\n      })\n      .catch((err) => {");
   for (const block of [oneToOne, room]) expect(block).toContain("boardTurnStarted(bot.id, threadId, started.turnId);");
   const settle = section("  if (event.turnId) {\n    settleMail(", "\n  drainQueuedSends();");
   expect(settle).toContain("usageBoard.turnSettled(event.turnId, event.ok);");
@@ -228,6 +232,34 @@ it("settles a stalled board turn when the watchdog releases it", async () => {
   expect((await s.usageBoard.read()).engines[0].accounts[0].bots).toEqual([{ botId: "atlas", bot: "Atlas", busy: false }]);
 });
 
+it.each(["busy", "setup", "parallel"])("frees the room and account when the %s write fails", async (failure) => {
+  const room = section("async function runClaimedGroupMemberTurn(", "\nfunction settleRoomReply(");
+  const start = section("  let keepRoomTurnInstruction", "  let selection:", room);
+  const setup = section("  groupLines.begin(", "  const deliverWake =", room);
+  const finish = room.slice(room.lastIndexOf("  } finally {"), room.lastIndexOf("\n}"));
+  const group = { id: "room", busyBotId: null as string | null };
+  const bot = { id: "bot" };
+  const member = failure === "parallel" ? { active: false, release() { this.active = false; } } : undefined;
+  const release = vi.fn();
+  const run = compile(start + setup + finish);
+  await expect(run({
+    bot, group, threadId: "chat", slot: member ? "side" : "chat", turnKey: "bot", member, continuation: undefined, limitClaim: undefined,
+    groupLines: { begin: vi.fn(), busy: () => member?.active ? bot.id : null }, groupSpeakers: new Map(), rowsRead: 0, turnRootId: "root",
+    roomTurnLines: new Map(), roomTurnInstruction: new Map(), roomTurnRoots: new Map(), ownTurn: {},
+    takeStartingHold: () => release, releaseTurnStart: vi.fn(), guestLine: undefined, answering: undefined,
+    store: {
+      group: () => group, messagesFor: () => [],
+      patchGroup: (_id: string, patch: object) => {
+        Object.assign(group, patch);
+        if (group.busyBotId && failure === "busy") throw new Error("disk full");
+      },
+    },
+    owedEchoes: { start: () => { throw new Error("disk full"); } },
+  })).rejects.toThrow("disk full");
+  expect([group.busyBotId, release.mock.calls.length]).toEqual([null, 1]);
+  expect(member?.active).toBeFalsy();
+});
+
 it("holds a starting turn's account until it is accepted", async () => {
   const helpers = section("const startingHolds = new Map", "\n\n");
   const turn = section("async function startClaimedTurn(", "\n  return startedTurn(userMessage);\n}");
@@ -241,7 +273,7 @@ it("holds a starting turn's account until it is accepted", async () => {
   expect(section("  } finally {", "\n    turnStartClaims.delete(botId);", section("async function startTurn(", "\n}\n"))).toContain("takeStartingHold(botId)();");
   const roomTurn = section("async function runClaimedGroupMemberTurn(", "\n}\n");
   expect(roomTurn.indexOf("  startingHolds.set(turnKey, accountRuntime.holdStarting(selection.instanceId")).toBeGreaterThan(roomTurn.indexOf("  const instance = selectedInstance &&"));
-  expect(roomTurn.indexOf("  const releaseStarting = takeStartingHold(turnKey);\n  releaseTurnStart?.();")).toBeGreaterThan(0);
+  expect(roomTurn.indexOf("  accountHold = takeStartingHold(turnKey);\n  releaseTurnStart?.();")).toBeGreaterThan(0);
   expect(roomTurn).toContain("      .catch((err) => {\n        releaseStarting();");
   expect(section("  const releaseTurnStart = () => {", "\n  };")).toContain("takeStartingHold(laneKey(botId))();");
 
@@ -270,7 +302,7 @@ const spawnUsageDeps = () => section("const spawnUsageDeps:", "\n};\nconst spawn
 it("records each quota update path exactly once", async () => {
   expect(count(source, "usageBoard.recordReport(")).toBe(7);
   const direct = [...source.matchAll(/rateLimitsByInstance\.set\(([^,]+), ([^)]+?)\);\n(\s+)scheduleSaveRateLimits\(rateLimitsByInstance, DATA_DIR\);\n\s+usageBoard\.recordReport\(([^,]+), ([^)]+?)\);/g)];
-  expect(direct.map((match) => [match[1] === match[4], match[2] === match[5]])).toEqual(Array(4).fill([true, true]));
+  expect(direct.map((match) => [match[1] === match[4], match[2] === match[5]])).toEqual(Array(3).fill([true, true]));
   const spawnSave = section("  save: (id, report) => { scheduleSaveRateLimits", "\n", spawnUsageDeps());
   expect(spawnUsageDeps()).toContain(spawnSave);
   const usageSave = section("save: (id, report) => { saveRateLimits", " }),");
@@ -288,10 +320,16 @@ it("records each quota update path exactly once", async () => {
   const event = section(`  if (event.type === "account.rate-limits.updated" && event.providerInstanceId) {`, "\n  }\n");
   const onEvent = compile(`${event}\n  }`);
   const scope = { rateLimitsByInstance, liveRateLimits, scheduleSaveRateLimits: vi.fn(), saveRateLimits: vi.fn(), DATA_DIR: "", usageBoard };
-  const updated = (observedAt: string, usedPercent: number) => ({ type: "account.rate-limits.updated", providerInstanceId: "acct_studio", windows: report(usedPercent).windows, observedAt, createdAt: observedAt });
+  const updated = (observedAt: string, usedPercent: number) => ({ type: "account.rate-limits.updated", turnId: "current", providerInstanceId: "acct_studio", windows: report(usedPercent).windows, observedAt, createdAt: observedAt });
   await onEvent({ ...scope, event: updated("2026-11-05T10:00:00.000Z", 40) });
   await onEvent({ ...scope, event: updated("2026-11-05T09:00:00.000Z", 10) });
-  expect(usageBoard.recordReport).toHaveBeenCalledExactlyOnceWith("acct_studio", rateLimitsByInstance.get("acct_studio"));
+  const saved = rateLimitsByInstance.get("acct_studio");
+  expect(usageBoard.recordReport).toHaveBeenCalledExactlyOnceWith("acct_studio", saved, "current");
+  usageBoard.recordReport.mockReturnValueOnce(false);
+  await onEvent({ ...scope, event: { ...updated("2026-11-05T11:00:00.000Z", 100), turnId: "old" } });
+  expect(usageBoard.recordReport).toHaveBeenLastCalledWith("acct_studio", expect.anything(), "old");
+  expect(rateLimitsByInstance.get("acct_studio")).toBe(saved);
+  expect(scope.scheduleSaveRateLimits).toHaveBeenCalledExactlyOnceWith(rateLimitsByInstance, scope.DATA_DIR);
 
   usageBoard.recordReport.mockClear();
   const saves = await compile(`return [{ ${spawnSave} }.save, { ${usageSave} }.save, { ${invalidation}} }.saveRateLimits];`)(scope);

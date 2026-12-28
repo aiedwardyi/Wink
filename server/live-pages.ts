@@ -23,7 +23,8 @@ const tapSchema = z.object({ row: z.string().min(1), href: z.string().min(1) });
 /** The device a tap over the relay came from, which may not be in the Tailscale network. */
 type Far = "phone" | "pc" | "";
 
-export const LOCAL_PAGE_ROUTE = /^\/api\/threads\/([\w-]+)\/local-page$/;
+export const LOCAL_PAGE_ROUTE = /^\/api\/threads\/((?:joined%3A)?[\w-]+)\/local-page$/;
+const JOINED = "joined%3A";
 
 export interface LivePagesHost {
   /** Whether the owner's other PCs have this chat too. */
@@ -32,6 +33,7 @@ export interface LivePagesHost {
   line(threadId: string, row: string): Message | undefined;
   /** The PC that wrote a line, when another one did. */
   writer(threadId: string, row: string): string | null;
+  room?(roomId: string, row: string, from?: string): { line: Message; writer: string | null } | undefined;
   name(deviceId: string | null): string | undefined;
   owner(): string | null | undefined;
   signedIn(phone: string): boolean;
@@ -61,14 +63,17 @@ export function createLivePages(host: LivePagesHost) {
   let closed = false;
 
   /** Whether the line still links the page, read again only when its words change. */
-  const linking = (threadId: string, row: string, href: string) => {
+  const linking = (threadId: string, row: string, href: string, from?: string) => {
     const wanted = localPage(href) && URL.parse(href)?.href;
+    const room = threadId.startsWith(JOINED) ? threadId.slice(JOINED.length) : null;
     let read: string | undefined;
     return () => {
-      const line = wanted ? host.line(threadId, row) : undefined;
+      if (!wanted) return;
+      const shared = room ? host.room?.(room, row, from) : undefined;
+      const line = room ? shared?.line : host.line(threadId, row);
       const text = line?.role === "bot" && line.kind === "text" && !fromTeammate(line.author) && !webhookWork(line) ? line.text : undefined;
       if (text !== undefined && text !== read && linkUrls(text, true).some((url) => URL.parse(url)?.href === wanted)) read = text;
-      return text !== undefined && text === read;
+      if (text !== undefined && text === read) return shared ?? { writer: host.writer(threadId, row) };
     };
   };
 
@@ -173,11 +178,11 @@ export function createLivePages(host: LivePagesHost) {
       return void res.end([...new Set([...ways.values()].flatMap(({ gate }) => gate.viewers()).flatMap((viewer) => viewer.from === from ? viewer.by! : []))].join("."));
     }
     const [row = "", href = "", far] = ["row", "href", "far"].map((name) => query.get(name) ?? "");
-    const linked = linking(threadId, row, href);
-    if (!host.synced(threadId) || !linked() || host.writer(threadId, row)) return sendJson(res, 404, { error: "not found" });
+    const linked = linking(threadId, row, href, from);
+    if ((!threadId.startsWith(JOINED) && !host.synced(threadId)) || linked()?.writer !== null) return sendJson(res, 404, { error: "not found" });
     // The head goes first: a slow page is no silent PC.
     begin(res);
-    res.end(JSON.stringify(await open({ from, by: query.get("by") ?? "", still: () => still() && linked() }, href, far === "phone" || far === "pc" ? far : "")));
+    res.end(JSON.stringify(await open({ from, by: query.get("by") ?? "", still: () => still() && Boolean(linked()) }, href, far === "phone" || far === "pc" ? far : "")));
   }
 
   return {
@@ -185,8 +190,10 @@ export function createLivePages(host: LivePagesHost) {
     async tap(res: ServerResponse, path: string, threadId: string, body: unknown, who: LinkAsker, far: Far): Promise<void> {
       const tapped = tapSchema.safeParse(body).data;
       const linked = tapped && (who.from === "app" || who.from === "phone") && linking(threadId, tapped.row, tapped.href);
-      if (!linked || !linked()) return sendJson(res, 404, { error: "not found" });
-      const writer = host.writer(threadId, tapped.row);
+      if (!linked) return sendJson(res, 404, { error: "not found" });
+      const source = linked();
+      if (!source) return sendJson(res, 404, { error: "not found" });
+      const { writer } = source;
       const pc = host.name(writer);
       const say = (said: Said | { pc: string }) => void res.write(`${JSON.stringify(said)}\n`);
       begin(res);
@@ -195,7 +202,7 @@ export function createLivePages(host: LivePagesHost) {
         say({ pc });
         const owner = host.owner();
         const still = () => host.owner() === owner && (who.from !== "phone" || host.signedIn(who.id));
-        say(await (writer ? elsewhere(writer, still, { ...tapped, far, by: who.from === "phone" ? who.id : "app" }, path) : open({ still: () => still() && linked() }, tapped.href, far)));
+        say(await (writer ? elsewhere(writer, still, { ...tapped, far, by: who.from === "phone" ? who.id : "app" }, path) : open({ still: () => still() && Boolean(linked()) }, tapped.href, far)));
       }
       res.end();
     },

@@ -1,7 +1,7 @@
 import type { InstanceInfo, ModelSelection } from "@/state/store";
 import { currentModelEffort, defaultModelEffort, isEffortOffered, offeredEffortLevels } from "../../shared/model-effort.ts";
 import { isRetiredEngineKind, RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
-import { currentModel, currentPinnedModel } from "../../shared/replaced-models.ts";
+import { CODEX_ASTRA, currentModel, currentPinnedModel, PREVIOUS_CODEX_ASTRA } from "../../shared/replaced-models.ts";
 
 type ModelOption = InstanceInfo["models"]["options"][number];
 export type PickerCell = { label: string; options: ModelOption[]; offList?: boolean };
@@ -18,11 +18,13 @@ const ENGINES = [
 
 const MODELS = new Map<string, string[]>(Object.entries({
   claudeAgent: ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"],
-  codex: ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
+  codex: [CODEX_ASTRA.id, "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
   grokAgent: ["grok-4.7"],
   museAgent: ["muse-ember-1.1"],
   glimmerAgent: ["glimmer-1.5"],
 }));
+/** Shown in the newer one's place while no sign-in lists that one. */
+const STAND_INS = new Map<string, string>([[CODEX_ASTRA.id, PREVIOUS_CODEX_ASTRA.id]]);
 const GEMINI_4 = [["gemini-4-carbon", "Gemini 4 Carbon"], ["gemini-4-neon", "Gemini 4 Neon"], ["gemini-helium", "Gemini Helium"], ["gemini-4-hydrogen", "Gemini 4 Hydrogen"]] as const;
 
 /** Every model the picker grid offers; Gemini ids drop their -high/-medium/-low suffix. */
@@ -86,13 +88,16 @@ export function pickerRows(instances: InstanceInfo[], current: ModelSelection, p
       }
       cells = [...grouped.values()].filter((cell) => cell.options.length > 0);
     } else {
-      const options = (MODELS.get(instance.driverKind) ?? []).flatMap((id) => catalog.filter((option) => option.id === id));
+      const options = (MODELS.get(instance.driverKind) ?? []).flatMap((id) =>
+        catalog.find((option) => option.id === id) ?? catalog.find((option) => option.id === STAND_INS.get(id)) ?? []);
       cells = options.map((option) => ({ label: option.label.replace(/^Claude /, ""), options: [option] }));
     }
     for (const selection of [current, preview]) {
       if (instance.instanceId !== selection.instanceId || !selection.model || cells.some((cell) => cell.options.some((option) => option.id === selection.model))) continue;
       if (currentPinnedModel(instance.driverKind, selection.model) !== selection.model) continue;
-      const option = instance.models.options.find((option) => option.id === selection.model) ?? { id: selection.model, label: selection.model };
+      const listed = instance.models.options.find((option) => option.id === selection.model);
+      if (!listed && instance.pickerModels && [...PICKER_MODEL_IDS, ...STAND_INS.values()].includes(selection.model.replace(/-(xhigh|high|medium|low)$/, ""))) continue;
+      const option = listed ?? { id: selection.model, label: selection.model };
       const family = instance.driverKind === "antigravityAgent" ? option.id.match(/^(gemini-.+)-(xhigh|high|medium|low)$/)?.[1] : undefined;
       const variants = family ? catalog.filter((model) => model.id.replace(/-(xhigh|high|medium|low)$/, "") === family) : [];
       const options = variants.some((model) => model.id === selection.model) ? variants : [option];

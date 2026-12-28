@@ -16,9 +16,11 @@ import { sniffImageMime } from "../attachments.ts";
 import { byteRange } from "../byte-range.ts";
 import { IMMUTABLE_CACHE } from "../compression.ts";
 import { DATA_DIR } from "../config.ts";
+import { oneLineName } from "../../shared/room-routing.ts";
 import { hasTable, makeTable } from "../lazy-table.ts";
 import { RateLimiter } from "../phone-auth.ts";
-import { roomById, RoomError, type RoomFile } from "./db.ts";
+import { steadyNow } from "../../shared/steady-time.ts";
+import { roomById, RoomError, roomsDatabase, type RoomFile } from "./db.ts";
 import { holdRoomFiles, roomFilesBusy, roomFilesFolder, roomFilesRoot } from "./files-folder.ts";
 import { picturePixels } from "./picture-size.ts";
 
@@ -36,7 +38,7 @@ const ROOT = roomFilesRoot;
 const roomDir = (roomId: string) => join(ROOT(), roomId);
 const DB_FILE = () => join(DATA_DIR, "rooms.db");
 
-const uploads = new RateLimiter(UPLOADS, UPLOAD_WINDOW_MS, () => Date.now());
+const uploads = new RateLimiter(UPLOADS, UPLOAD_WINDOW_MS);
 /** Bytes still streaming per room, so two uploads can't both take the last free space. */
 const inflight = new Map<string, number>();
 
@@ -89,7 +91,7 @@ function withDb<T>(run: (db: DatabaseSync) => T): T {
 
 type FileRow = RoomFile & { owner: string };
 const FILE_COLUMNS = "id, owner, name, type, bytes, sha256";
-const publicFile = ({ id, name, type, bytes, sha256 }: FileRow): RoomFile => ({ id, name, type, bytes, sha256 });
+const publicFile = ({ id, name, type, bytes, sha256 }: RoomFile): RoomFile => ({ id, name, type, bytes, sha256 });
 
 /** One room's file by id; another room's id reads as absent. */
 export function roomFile(roomId: string, id: string): RoomFile | null {
@@ -198,8 +200,7 @@ export function roomFileCheck() {
 
 /** Display name only: no folders, no control or reserved characters. */
 function cleanName(raw: string | null): string {
-  // eslint-disable-next-line no-control-regex -- names are display metadata only.
-  const name = (raw ?? "").split(/[\\/]/).pop()!.replace(/[\x00-\x1f\x7f<>:"|?*]/g, "").trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
+  const name = oneLineName((raw ?? "").split(/[\\/]/).pop()!).replace(/[<>:"|?*]/g, "").trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
   return name || "file";
 }
 
@@ -210,14 +211,28 @@ const endedAs = (name: string, endings: readonly string[]) =>
 const used = (roomId: string) =>
   (withDb((db) => db.prepare("SELECT COALESCE(SUM(bytes), 0) AS bytes FROM room_files WHERE room_id = ?").get(roomId)) as { bytes: number }).bytes;
 
-export function listRoomFiles(roomId: string, host: string) {
-  const files = withDb((db) => db.prepare(`
-    SELECT f.id, f.name, f.type, f.bytes, f.at, f.owner,
-      CASE WHEN f.owner = 'host' THEN ? ELSE COALESCE(p.name,
-        (SELECT author_name FROM log, json_each(log.files) sent WHERE log.room_id = f.room_id AND json_extract(sent.value, '$.id') = f.id LIMIT 1), f.owner) END AS sender
-    FROM room_files f LEFT JOIN people p ON p.room_id = f.room_id AND p.id = f.owner
-    WHERE f.room_id = ? ORDER BY f.at DESC, f.rowid DESC
-  `).all(host, roomId) as Array<{ id: string; name: string; type: string; bytes: number; at: number; owner: string; sender: string }>).filter(({ owner, sender }) => !(isVisitorId(owner) && sender === owner));
+export function listRoomFiles(roomId: string, host: string, withDigest = false) {
+  const files = withDb((db) => {
+    const rows = db.prepare(`
+      SELECT f.id, f.name, f.type, f.bytes, f.at, f.owner, ${withDigest ? "f.sha256," : ""} p.name AS person_name
+      FROM room_files f LEFT JOIN people p ON p.room_id = f.room_id AND p.id = f.owner
+      WHERE f.room_id = ? ORDER BY f.at DESC, f.rowid DESC
+    `).all(roomId) as Array<{ id: string; name: string; type: string; bytes: number; at: number; owner: string; sha256?: string; person_name: string | null }>;
+    // A file can appear in several posts. The first sender wins.
+    const senders = new Map<string, string>();
+    if (rows.some((row) => row.owner !== "host" && row.person_name === null)) {
+      for (const row of db.prepare(`
+        SELECT json_extract(sent.value, '$.id') AS fid, log.author_name AS author_name
+        FROM log, json_each(log.files) sent WHERE log.room_id = ? AND log.files IS NOT NULL ORDER BY log.seq
+      `).iterate(roomId) as Iterable<{ fid: string | null; author_name: string }>) {
+        if (row.fid && !senders.has(row.fid)) senders.set(row.fid, row.author_name);
+      }
+    }
+    return rows.map((row) => {
+      const { person_name, ...file } = row;
+      return { ...file, sender: row.owner === "host" ? host : person_name ?? senders.get(row.id) ?? row.owner };
+    });
+  }).filter(({ owner, sender }) => !(isVisitorId(owner) && sender === owner));
   return { files, used: used(roomId), capacity: ROOM_DISK_BYTES, error: roomFilesFolder().error };
 }
 
@@ -225,25 +240,45 @@ export function listRoomFiles(roomId: string, host: string) {
 export const visitorFileBytes = (roomId: string, after: number): number =>
   (withDb((db) => db.prepare("SELECT COALESCE(SUM(bytes), 0) AS bytes FROM room_files WHERE room_id = ? AND substr(owner, 1, 8) = 'visitor-' AND at > ?").get(roomId, after)) as { bytes: number }).bytes;
 
-export function roomFilesState(roomId: string) {
-  const deleted = withDb((db) => db.prepare("SELECT id FROM room_file_deletions WHERE room_id = ?").all(roomId)) as Array<{ id: string }>;
-  return { deleted: deleted.map((file) => file.id), error: roomFilesFolder().error };
+const deletionCounts = new WeakMap<DatabaseSync, { version: string; counts: Map<string, number> }>();
+
+export function roomFilesState(roomId: string, seen?: number) {
+  const db = roomsDatabase();
+  const error = roomFilesFolder().error;
+  if (seen === undefined) {
+    const deleted = db.prepare("SELECT id FROM room_file_deletions WHERE room_id = ?").all(roomId) as Array<{ id: string }>;
+    return { deleted: deleted.map((file) => file.id), error };
+  }
+  // data_version covers other connections. total_changes covers writes on the rooms handle itself.
+  const row = db.prepare("SELECT data_version, total_changes() AS writes FROM pragma_data_version").get()!;
+  const version = `${row.data_version}:${row.writes}`;
+  let saved = deletionCounts.get(db);
+  if (saved?.version !== version) {
+    saved = { version, counts: new Map() };
+    deletionCounts.set(db, saved);
+  }
+  if (saved.counts.get(roomId) === seen) return { deleted: [], count: seen, error };
+  const { ids, count } = readDeletions(db, roomId, seen, Infinity);
+  saved.counts.set(roomId, count);
+  return { deleted: ids, count, error };
 }
 
 /** Newest first, past the `seen` count a teammate holds (a higher one gets all), capped so the frame stays under a teammate's frame limit. */
 export function deletedRoomFiles(roomId: string, seen = 0): { ids: string[]; count: number } {
-  return withDb((db) => {
-    // One snapshot, so a delete between the two reads can't push an unseen id out of the limit.
-    db.exec("BEGIN");
-    try {
-      const { count } = db.prepare("SELECT COUNT(*) AS count FROM room_file_deletions WHERE room_id = ?").get(roomId) as { count: number };
-      const fresh = Math.min(5000, seen > count ? count : count - seen);
-      const ids = fresh ? db.prepare("SELECT id FROM room_file_deletions WHERE room_id = ? ORDER BY rowid DESC LIMIT ?").all(roomId, fresh) as Array<{ id: string }> : [];
-      return { ids: ids.map((file) => file.id), count };
-    } finally {
-      db.exec("COMMIT");
-    }
-  });
+  return withDb((db) => readDeletions(db, roomId, seen, 5000));
+}
+
+function readDeletions(db: DatabaseSync, roomId: string, seen: number, maximum: number) {
+  // One snapshot, so a delete between the two reads can't push an unseen id out of the limit.
+  db.exec("BEGIN");
+  try {
+    const { count } = db.prepare("SELECT COUNT(*) AS count FROM room_file_deletions WHERE room_id = ?").get(roomId) as { count: number };
+    const fresh = Math.min(maximum, seen > count ? count : count - seen);
+    const ids = fresh ? db.prepare("SELECT id FROM room_file_deletions WHERE room_id = ? ORDER BY rowid DESC LIMIT ?").all(roomId, fresh) as Array<{ id: string }> : [];
+    return { ids: ids.map((file) => file.id), count };
+  } finally {
+    db.exec("COMMIT");
+  }
 }
 
 export async function deleteRoomFile(roomId: string, id: string): Promise<void> {
@@ -300,8 +335,8 @@ export interface Upload {
   media?: boolean;
   /** A person's own pick: a kind the sniffer doesn't know is kept as a plain download instead of refused. */
   any?: boolean;
-  /** The only kinds and size this sender may bring, each kind with the endings its name may have. */
-  only?: { endings: Readonly<Record<string, readonly string[]>>; max: number; pixels: number };
+  /** The only kinds this sender may bring, each with the endings its name may have and its size. Without a kind, `max` is the largest of all. */
+  only?: { endings: Readonly<Record<string, readonly string[]>>; max(type?: string): number; pixels: number };
 }
 
 type Received = { ok: true; bytes: number; sha256: string; type: string } | { ok: false; status: number; error: string };
@@ -355,7 +390,7 @@ function receive(req: Readable, file: string, roomId: string, base: number, coun
       text = textCheck(start);
       head = null;
       if ((!media && /^(video|audio)\//.test(kind.type)) || (only && !Object.hasOwn(only.endings, kind.type))) return fail(415, REFUSED);
-      if (only) kind.max = only.max;
+      if (only) kind.max = only.max(kind.type);
       write(start);
     };
     req.on("data", (chunk: Buffer) => {
@@ -364,7 +399,7 @@ function receive(req: Readable, file: string, roomId: string, base: number, coun
       counted.bytes += chunk.length;
       inflight.set(roomId, (inflight.get(roomId) ?? 0) + chunk.length);
       if (base + inflight.get(roomId)! > ROOM_DISK_BYTES) return fail(507, "this room is out of space for files");
-      if (size > (only?.max ?? DOCUMENT_MAX_BYTES) || (kind && size > kind.max)) return fail(413, tooLarge(kind?.max ?? DOCUMENT_MAX_BYTES));
+      if (size > (only?.max() ?? DOCUMENT_MAX_BYTES) || (kind && size > kind.max)) return fail(413, tooLarge(kind?.max ?? DOCUMENT_MAX_BYTES));
       if (head) {
         head.push(chunk);
         if (size < HEAD_BYTES) return;
@@ -429,15 +464,21 @@ export async function copyRoomFile(path: string, roomId: string, upload: Upload)
   }
 }
 
-async function saveFile(req: Readable, length: number, roomId: string, upload: Upload): Promise<RoomFile> {
+interface WaitingFiles {
+  dir: string;
+  used: number;
+  keep(file: RoomFile): RoomFile;
+}
+
+export async function saveFile(req: Readable, length: number, roomId: string, upload: Upload, waiting?: WaitingFiles): Promise<RoomFile> {
   if (upload.uploadId === null || !UPLOAD_ID.test(upload.uploadId)) throw statusError(400, "bad uploadId");
   if (!uploads.take(`${roomId}\n${upload.owner}`)) throw statusError(429, "too many files at once, try again in a few minutes");
-  if (length > (upload.only?.max ?? DOCUMENT_MAX_BYTES)) throw statusError(413, tooLarge(DOCUMENT_MAX_BYTES));
-  const base = used(roomId);
+  if (length > (upload.only?.max() ?? DOCUMENT_MAX_BYTES)) throw statusError(413, tooLarge(DOCUMENT_MAX_BYTES));
+  const base = waiting?.used ?? used(roomId);
   const free = ROOM_DISK_BYTES - base - (inflight.get(roomId) ?? 0);
   if (free <= 0 || length > free) throw statusError(507, "this room is out of space for files");
   const id = randomBytes(18).toString("base64url");
-  const dir = roomDir(roomId);
+  const dir = waiting?.dir ?? roomDir(roomId);
   const temp = join(dir, `.${id}.tmp`);
   const counted = { bytes: 0 };
   let received: Received;
@@ -465,7 +506,7 @@ async function saveFile(req: Readable, length: number, roomId: string, upload: U
     // Audio-only mp4s often carry the isom brand; the name only picks audio over video, never whether a file is taken.
     const type = received.type === "video/mp4" && /\.m4a$/i.test(name) ? "audio/mp4" : received.type;
     const file: FileRow = { id, owner: upload.owner, name, type, bytes: received.bytes, sha256: received.sha256 };
-    const kept = withDb((db) => {
+    const kept = waiting ? waiting.keep(publicFile(file)) : withDb((db) => {
       const room = db.prepare("SELECT COALESCE(SUM(bytes), 0) AS bytes FROM room_files WHERE room_id = ?").get(roomId) as { bytes: number };
       if (room.bytes + file.bytes > ROOM_DISK_BYTES && !db.prepare("SELECT 1 FROM room_files WHERE room_id = ? AND owner = ? AND upload_id = ?").get(roomId, file.owner, upload.uploadId)) {
         return null;
@@ -473,7 +514,7 @@ async function saveFile(req: Readable, length: number, roomId: string, upload: U
       const inserted = db.prepare(`
         INSERT INTO room_files (room_id, id, owner, upload_id, name, type, bytes, sha256, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (room_id, owner, upload_id) DO NOTHING
-      `).run(roomId, id, file.owner, upload.uploadId, file.name, file.type, file.bytes, file.sha256, Date.now()).changes;
+      `).run(roomId, id, file.owner, upload.uploadId, file.name, file.type, file.bytes, file.sha256, steadyNow()).changes;
       return inserted ? file : db.prepare(`SELECT ${FILE_COLUMNS} FROM room_files WHERE room_id = ? AND owner = ? AND upload_id = ?`).get(roomId, upload.owner, upload.uploadId) as unknown as FileRow;
     });
     if (!kept) {
@@ -510,11 +551,12 @@ async function syncDir(dir: string): Promise<void> {
 function fileHeaders(file: RoomFile, preview: boolean, keep: boolean): Record<string, string> {
   const image = file.type.startsWith("image/");
   const media = /^(video|audio)\//.test(file.type);
-  const ascii = file.name.replace(/[^\x20-\x7e]|["\\]/g, "_");
+  const name = oneLineName(file.name.split(/[\\/]/).pop()!) || "file";
+  const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, "_");
   return {
     "content-type": image || media ? file.type : "application/octet-stream",
     "content-length": String(file.bytes),
-    "content-disposition": `${preview ? "inline" : "attachment"}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+    "content-disposition": `${preview ? "inline" : "attachment"}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`,
     "x-content-type-options": "nosniff",
     "x-content-sha256": file.sha256,
     "content-security-policy": "default-src 'none'; sandbox",
@@ -589,18 +631,23 @@ export function shareGroupPicture(groupId: string, picture: string, roomId: stri
   }
 }
 
+/** A list that is missing or unreadable says nothing about which pictures are in use. */
+export function sweepRoomFilesOnStart(store: { groupsFile: "loaded" | "missing" | "unreadable"; groups: Parameters<typeof sweepRoomFiles>[0] }): void {
+  if (store.groupsFile === "loaded") sweepRoomFiles(store.groups);
+}
+
 /** On start: half-written uploads, blobs without a row, and day-old uploads no message took. */
 export function sweepRoomFiles(groups: readonly { id: string; hosted?: { roomId: string }; picture?: string }[] = []): void {
   try {
     if (roomFilesBusy() || !existsSync(ROOT())) return;
-    const cutoff = Date.now() - UNSENT_MS;
+    const cutoff = steadyNow() - UNSENT_MS;
     withDb((db) => {
-      const stale = db.prepare(`
-        SELECT room_id, id FROM room_files f WHERE at < ? AND NOT EXISTS (
-          SELECT 1 FROM log, json_each(log.files) AS sent
-          WHERE log.room_id = f.room_id AND log.files IS NOT NULL AND json_extract(sent.value, '$.id') = f.id
-        ) AND NOT EXISTS (SELECT 1 FROM room_file_links link WHERE link.room_id = f.room_id AND link.id = f.id)
-      `).all(cutoff) as Array<{ room_id: string; id: string }>;
+      const stale = db.prepare("SELECT 1 FROM room_files WHERE at < ?").get(cutoff) ? db.prepare(`
+        SELECT room_id, id FROM room_files WHERE at < ?
+        EXCEPT SELECT log.room_id, json_extract(sent.value, '$.id')
+          FROM log, json_each(log.files) AS sent WHERE log.files IS NOT NULL
+        EXCEPT SELECT room_id, id FROM room_file_links
+      `).all(cutoff) as Array<{ room_id: string; id: string }> : [];
       const rooms = new Set((db.prepare("SELECT id FROM rooms UNION SELECT room_id AS id FROM room_files").all() as Array<{ id: string }>).map((room) => room.id));
       const drop = db.prepare("DELETE FROM room_files WHERE room_id = ? AND id = ?");
       for (const row of stale) {

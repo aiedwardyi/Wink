@@ -4,7 +4,28 @@ import { cutText } from "../group-steps.ts";
 export const NAME_MAX = 40;
 
 /** The comparison form, how a name reads: no invisible characters, one form of each letter, no capitals. */
-const nameKey = (name: string) => name.replace(/\p{Default_Ignorable_Code_Point}/gu, "").normalize("NFKC").trim().toLowerCase();
+const normalized = (name: string) => name.replace(/\p{Default_Ignorable_Code_Point}/gu, "").normalize("NFKC").trim();
+const nameKey = (name: string) => normalized(name).toLowerCase();
+
+// Compare appearances only when a guest picks a name. Keep the spelling for display and mentions.
+const alike = new Map([
+  "aаα", "bвβь", "cсϲςσ", "dԁ", "eеεє", "fғϝ", "gɡԍ", "hнηһ", "iіιӏlı", "jјϳ",
+  "kкκ", "mмμ", "nΝп", "o0оο", "pрρ", "qԛ", "sѕ", "tтτ", "uυ", "vνѵ", "wԝω", "xхχ", "yΥуү", "zζ",
+].flatMap((letters) => [...letters].map((letter) => [letter, letters[0]!] as const)));
+
+const guestKey = (value: string) => [...normalized(value).replace(/\s+/g, " ")].map((char) => alike.get(char) ?? alike.get(char.toLowerCase()) ?? char.toLowerCase()).join("");
+
+/** "Edwаrd" reads as "Edward" and "lan" as "Ian", but "Nell" is not "Neil" and "Lan" is not "Ian". */
+const readsAs = (name: string, other: string) => {
+  const [a, b] = [name, other].map((value) => normalized(value).replace(/\s+/g, " ").replace(/[IІΙӀ]/g, "I").replace(/ӏ/g, "l").replace(/[^ILl\s]+/g, (rest) => guestKey(rest))) as [string, string];
+  return a.toLowerCase() === b.toLowerCase() || a.replaceAll("I", "l") === b.replaceAll("I", "l");
+};
+
+export function guestNameTaken(name: string, taken: readonly string[]): boolean {
+  const key = guestKey(name);
+  const exact = nameKey(name);
+  return taken.some((other) => nameKey(other) === exact || guestKey(other) === key);
+}
 
 /** The stored form, or why it can't be one. */
 export function checkedRoomName(value: unknown, taken: readonly string[]): { ok: true; name: string } | { ok: false; error: string } {
@@ -35,7 +56,7 @@ export function joinerName(value: unknown, taken: readonly string[]): string {
   const base = nameKey(own) ? own : "Guest";
   for (let n = 1; ; n++) {
     const checked = checkedRoomName(n === 1 ? base : `${base} ${n}`, taken);
-    if (checked.ok) return checked.name;
+    if (checked.ok && !taken.some((other) => readsAs(checked.name, other))) return checked.name;
   }
 }
 

@@ -107,11 +107,11 @@ export function leftOf(ask: TaskAsk, now: number): string {
 }
 
 /** The line a turn carries once an ask's PRs all merged: closed, parked with its parked parts, or kept building with the step or part still owed. */
-export function closedAskLine(ask: TaskAsk, now: number): string {
+export function closedAskLine(ask: TaskAsk, now: number, ownTools = false): string {
   const ref = oneLine(ask.ref ?? "");
   const prs = refPrs(ref).map((pr) => pr.repo ? `${pr.repo}#${pr.number}` : `PR ${pr.number}`).join(" and ");
   const step = leftOf(ask, now);
-  if (step) return `[Wink kept ${ask.id} "${oneLine(ask.ask)}" building: ${prs} merged; step left: ${step}. Close it once that step is done.]`;
+  if (step) return `[Wink kept ${ask.id} "${oneLine(ask.ask)}" building: ${prs} merged; step left: ${step}.${ownTools ? "" : " Close it once that step is done."}]`;
   return closedAsk(ask, now)?.status === "open"
     ? `[Wink parked ${ask.id} "${oneLine(ask.ask)}" until its parked parts come back: ${prs} merged. Its ref was "${ref}".]`
     : `[Wink closed ${ask.id} "${oneLine(ask.ask)}": ${prs} merged. Its ref was "${ref}".]`;
@@ -273,10 +273,10 @@ export function createAskPrs(deps: AskPrsDeps) {
       return merged.map((ask) => ask.id);
     },
     /** Lines for building asks whose PRs all merged but whose ref names a step left; "" when unchanged since the last, unless full. No I/O. */
-    stepNote(botId: string, threadId: string, asks: readonly TaskAsk[] | undefined, full = false): string {
+    stepNote(botId: string, threadId: string, asks: readonly TaskAsk[] | undefined, full = false, ownTools = false): string {
       const at = now();
       const kept = verdicts(botId, threadId, asks, false).filter((verdict) => verdict.merged && leftOf(verdict.ask, at));
-      return once(told, threadId, kept.map(({ ask }) => closedAskLine(ask, at)).join("\n"), full);
+      return once(told, threadId, kept.map(({ ask }) => closedAskLine(ask, at, ownTools)).join("\n"), full);
     },
     /** Each PR the ask's ref names with when it merged, whatever the ask's status: undefined while one is unchecked, null once one is open, gone or failed. start begins the checks still owed. */
     merged(botId: string, threadId: string, ask: TaskAsk, start = false): MergedPr[] | null | undefined {

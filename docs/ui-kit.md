@@ -65,8 +65,11 @@ Lint `menu`: `role="menu"`, a positioned `role="listbox"` or the menu look (`bg-
 | `PRIMARY_BUTTON` | src/lib/button-style.ts | The filled accent action (Save, Send, Connect); add size and shape around it. |
 | `CARD_BUTTON` | src/lib/button-style.ts | The corner of every text button on a card, notice, pop-up or call: the theme's own, never more than 8px (6px in the default look). Add fill, border and size around it. |
 | `ROW_BUTTON` | src/components/SettingsPrimitives.tsx | A small bordered action inside a settings or details row. |
+| `useCopyText()` | src/lib/clipboard.ts | Every Copy: true once the clipboard took the text, so a check mark waits for it; when it was refused the person is told. |
 
 Lint `button`: a button with `bg-accent` and `text-accent-ink` but not `PRIMARY_BUTTON`.
+
+Lint `clipboard`: `navigator.clipboard.write` or `writeText` outside `useCopyText`.
 
 Lint `pill`: a full-round text button or link, except on the pages whose filters, tabs and chips keep it (`pillPages` in the lint). Icon-only buttons and counts stay round.
 
@@ -89,7 +92,9 @@ Lint `row`: a full-width, left-aligned row (`w-full text-left`) with a `hover:bg
 
 | Part | File | When |
 |---|---|---|
-| Global `:focus-visible` outline | src/styles.css | Every control. Never add a `focus-visible:ring-*` or remove the outline. |
+| Shared keyboard outline | src/lib/focus-ring.ts, src/focus-ring.css | Every control. Tab and arrow navigation show it as focus moves. Escape restores the opener's input method. |
+
+Lint `focus` catches rings drawn on pointer focus. Keep the shared outline. Use `focus-visible:` for keyboard styles and `has-focus-visible:` on a wrapper.
 
 ## List rows
 
@@ -127,6 +132,6 @@ Label left, control right, one row height.
 |---|---|---|
 | `SwitchRow` (`DetailsSwitch` alone) | src/components/BotDetailsRows.tsx | On or off. |
 | `SegmentedRow` (`Segmented` alone) | src/components/Segmented.tsx | 2 or 3 choices. |
-| `AccountPicker` with `field` | src/components/UsageAccounts.tsx | A longer list. It stays open while the page scrolls, as long as its field shows. In a form or a panel's own row `field="combobox"`: the list hangs from the field and works and reads as the browser's own does. With `read` it takes typed text too, as the time in BotAlarms.tsx (on touch the phone's own wheel); a text it can't read stays and stops the form. |
+| `AccountPicker` with `field` | src/components/UsageAccounts.tsx | A longer list. It stays open while the page scrolls, as long as its field shows. In a form or a panel's own row `field="combobox"`: the list hangs from the field and works and reads as the browser's own does. With `read` it takes typed text too, as the alarm time on desktop. Text it can't read stays and stops the form. On touch the alarm uses `AlarmTimePicker`. |
 
 Lint `switch`: `role="switch"` outside BotDetailsRows.tsx. Lint `segmented`: a radiogroup or tablist drawn as a pill track (`bg-inset` or `bg-raised`, `p-1` or `p-[3px]`, rounded) outside Segmented.tsx. Lint `select`: a `<select>`; its list is the browser's own and takes none of our look.

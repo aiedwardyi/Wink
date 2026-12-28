@@ -109,6 +109,7 @@ function MausAvatarComponent(
     setExpression: () => {},
   }));
 
+  const { t } = useI18n();
   const style = resolveMascotStyle(mascotStyle, color);
   const markup = useMemo(
     () => mascotLayerMarkup(scopeMascotSvgIds(mascotSvgMarkup(style, color), reactId)),
@@ -121,7 +122,7 @@ function MausAvatarComponent(
       ref={rootRef}
       className={`mascot-avatar inline-flex shrink-0${still ? " mascot-avatar--still" : ""}`}
       role="img"
-      aria-label={label ?? `${style} mascot`}
+      aria-label={label ?? t("avatar.mascot", { style })}
       style={
         {
           width: size,
@@ -213,6 +214,8 @@ export function BotAvatar({ bot, size = 44, label, orbitRing = false, ...mascotP
   const legacy = !image && !imageFailed && drawsMascot(bot, profile.mascotStyle);
   const fallback = winkFallback(bot.color);
   const icon = isBotAvatarId(profile.mascotStyle) && !presetFailed ? profile.mascotStyle : fallback;
+  const { t } = useI18n();
+  const alt = label ?? (bot.name ? t("avatar.bot", { name: bot.name }) : t("avatar.unnamed"));
   let face: ReactNode;
   if (legacy) {
     face = (
@@ -229,7 +232,7 @@ export function BotAvatar({ bot, size = 44, label, orbitRing = false, ...mascotP
       <img
         key={logoMount}
         src={botAvatarAssetPath(icon)}
-        alt={label ?? (bot.name ? `${bot.name} avatar` : "Bot avatar")}
+        alt={alt}
         width={size}
         height={size}
         draggable={false}
@@ -248,7 +251,7 @@ export function BotAvatar({ bot, size = 44, label, orbitRing = false, ...mascotP
     face = (
       <img
         src={profile.avatarUrl}
-        alt={label ?? (bot.name ? `${bot.name} avatar` : "Bot avatar")}
+        alt={alt}
         width={size}
         height={size}
         draggable={false}
@@ -351,7 +354,7 @@ export function PersonFace({ name, imageUrl, online = false }: { name: string; i
   const { t } = useI18n();
   const hint = online ? t("team.online") : undefined;
   return (
-    <span role={hint && "img"} aria-label={hint} title={hint} className="relative flex shrink-0 *:pointer-events-none">
+    <span role={hint && "img"} aria-label={hint} title={hint} className="member-face relative flex shrink-0 *:pointer-events-none">
       <span className={online ? "flex mask-[radial-gradient(circle_at_21px_21px,transparent_5.5px,#000_6px)]" : "flex"}>
         <InitialsAvatar initials={profileInitials({ name })} imageUrl={imageUrl} size={24} tone="bg-control" />
       </span>

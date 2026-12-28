@@ -258,6 +258,7 @@ export async function openControl(
     name?: string;
     person?: string;
     pokes?: boolean;
+    links?: boolean;
   } = {},
 ): Promise<Control> {
   const socket = await connectRelay(h, ALPN_CONTROL);
@@ -277,6 +278,7 @@ export async function openControl(
   if (opts.name !== undefined) auth.name = opts.name;
   if (opts.person !== undefined) auth.person = opts.person;
   if (opts.pokes) auth.pokes = true;
+  if (opts.links) auth.links = true;
   socket.write(encodeFrame(auth));
   const ready = await reader.next();
   if (ready?.type !== "ready") {

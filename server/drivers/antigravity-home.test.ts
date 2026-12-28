@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as auth from "./antigravity-auth.ts";
+import * as atomic from "../atomic.ts";
 import { AntigravityDriver } from "./antigravity.ts";
 import { antigravityFileStore, antigravityHelperHome, assertSafeAntigravityHome, dropAntigravityHelperToken } from "./antigravity-home.ts";
 import { ensureDirs } from "../config.ts";
@@ -69,6 +70,25 @@ function realHome(root: string) {
 const readIf = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : undefined);
 
 describe("antigravityHelperHome", () => {
+  it("replaces only the helper files whose bytes changed", () => {
+    const home = scratch("repeat");
+    const data = scratch("repeat-data");
+    const token = join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+    const marker = join(home, ".gemini", "antigravity-unified-session");
+    mkdirSync(dirname(token), { recursive: true });
+    writeFileSync(token, "one");
+    writeFileSync(marker, "");
+    const helper = () => antigravityHelperHome({ HOME: home }, data);
+    helper();
+    const writes = vi.spyOn(atomic, "writeFileAtomic");
+    helper();
+    expect(writes).toHaveBeenCalledTimes(0);
+    writeFileSync(token, "two");
+    utimesSync(token, 1, 1);
+    expect(readFileSync(join(helper(), ".gemini", "antigravity-cli", "antigravity-oauth-token"), "utf8")).toBe("two");
+    expect(writes).toHaveBeenCalledTimes(1);
+  });
+
   it("signs note helpers in with a phone sign-in's token file, and drops it after sign-out", () => {
     const home = scratch("token");
     const data = scratch("token-data");

@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 
 import { BOT_AVATAR_PICKER_ORDER, botAvatarChoiceSchema, botAvatarUrlFromStoredPath } from "../shared/bot-avatar.ts";
+import type { RefusedReply } from "../shared/chat-error.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
 import { ABOUT_YOU_MAX_PASTE, addToBotMemory, day, readImportRequest } from "./about-you.ts";
 import { saveImage } from "./attachments.ts";
@@ -23,7 +24,7 @@ import type { createMemoryHealthCheck } from "./memory-health.ts";
 import { modelPickPatch } from "./pending-model.ts";
 import { parseTimeline, PICKS_FILE, timelineEntries } from "./picks.ts";
 import { validateProjectNotes, type createProjectNotesCheck } from "./project-notes.ts";
-import { sectionKey, type BotRecord, type Message, type Store } from "./store.ts";
+import { sectionKey, type BotRecord, type Store } from "./store.ts";
 import type { TaskResumePacket } from "./task-state.ts";
 import { timelinePicks } from "./timeline-picks.ts";
 import { botTries, chatProject } from "./tries.ts";
@@ -31,6 +32,7 @@ import { isMemoryTopicName, listMemoryTopics, MEMORY_FILE_MAX_BYTES, readMemoryF
 
 type BotRouteDeps = {
   preparing?: (botId: string) => boolean;
+  prepareRefusalSwitch?: (bot: BotRecord, selection: ModelSelection, reply: RefusedReply) => ((updated: BotRecord) => void) | undefined;
   cancelUsageWait?: (botId: string) => void;
   cfg: AppConfig;
   registry: ProviderRegistry;
@@ -43,7 +45,6 @@ type BotRouteDeps = {
   keepGoing: KeepGoing;
   wireBot: (bot: BotRecord) => Record<string, unknown>;
   storedAvatarExists: (avatarUrl: string) => boolean;
-  clientMessage: (message: Message) => Message;
   broadcast: (payload: Record<string, unknown>) => void;
   taskPacketForWrite: (threadId: string) => TaskResumePacket | null;
   projectNotesCheck: ReturnType<typeof createProjectNotesCheck>;
@@ -66,7 +67,6 @@ export function createBotRoutes(deps: BotRouteDeps) {
     keepGoing,
     wireBot,
     storedAvatarExists,
-    clientMessage,
     broadcast,
     taskPacketForWrite,
     projectNotesCheck,
@@ -178,7 +178,7 @@ export function createBotRoutes(deps: BotRouteDeps) {
       return json(res, 201, {
         bot: {
           ...wireBot(bot),
-          messages: store.messagesFor(bot.threadId).map(clientMessage),
+          messages: [],
           activeLeafId: store.activeLeaf(bot.threadId),
         },
       });
@@ -272,7 +272,9 @@ export function createBotRoutes(deps: BotRouteDeps) {
       // A plain model switch waits only for its engine's account; any other edit keeps the whole startup wait.
       // Edits to one bot still land in arrival order, so an earlier pick held for its account never overwrites a later one.
       const target = (body.modelSelection as { instanceId?: unknown } | null | undefined)?.instanceId;
-      const switchOnly = Object.keys(body).every((key) => ["modelSelection", "holdForSwitch", "requireAvailableModel"].includes(key));
+      const switchOnly = Object.keys(body).every((key) => ["modelSelection", "holdForSwitch", "requireAvailableModel", "continueRefusal"].includes(key));
+      const refusal = z.object({ threadId: z.string(), messageId: z.string() }).optional().safeParse(body.continueRefusal);
+      if (!refusal.success || (refusal.data && (!switchOnly || body.holdForSwitch))) return json(res, 400, { error: "invalid model switch" });
       const turn = (patchTurns.get(m[1]) ?? Promise.resolve()).then(() => deps.restoreWait?.(switchOnly && typeof target === "string" ? target.trim() : undefined));
       patchTurns.set(m[1], turn);
       await turn;
@@ -298,7 +300,7 @@ export function createBotRoutes(deps: BotRouteDeps) {
       }
       let normalizedSelection: ModelSelection | undefined;
       if (rawSelection !== undefined) {
-        const checked = checkedModelSelection(rawSelection, Boolean(existingBot), body.requireAvailableModel === true);
+        const checked = checkedModelSelection(rawSelection, Boolean(existingBot), body.requireAvailableModel === true || Boolean(refusal.data));
         if (!checked.ok) return json(res, checked.status, { error: checked.error });
         normalizedSelection = checked.selection;
       }
@@ -362,6 +364,7 @@ export function createBotRoutes(deps: BotRouteDeps) {
       if (body.readAt !== undefined) {
         if (!Number.isFinite(body.readAt)) return json(res, 400, { error: "readAt must be a time in ms" });
         patch.readAt = body.readAt;
+        if (body.unread === true && typeof body.unreadFromId === "string") patch.unreadFromId = body.unreadFromId;
       }
       if (body.leanStartup !== undefined) {
         if (typeof body.leanStartup !== "boolean") return json(res, 400, { error: "leanStartup must be true or false" });
@@ -468,6 +471,8 @@ export function createBotRoutes(deps: BotRouteDeps) {
         section !== undefined &&
         sectionKey(existingBot?.section) !== sectionKey(section);
       // After the awaits above, so the pick sees the bot's busy state now.
+      const resume = refusal.data && existingBot && normalizedSelection && deps.prepareRefusalSwitch?.(existingBot, normalizedSelection, refusal.data);
+      if (refusal.data && !resume) return json(res, 409, { error: "the switch was cancelled" });
       if (normalizedSelection && existingBot) {
         if (!sameModelSelection(existingBot.pendingModelSelection ?? existingBot.modelSelection, normalizedSelection)) deps.cancelUsageWait?.(existingBot.id);
         Object.assign(patch, modelPickPatch(existingBot, normalizedSelection, existingBot.busy || deps.preparing?.(existingBot.id)));
@@ -501,7 +506,8 @@ export function createBotRoutes(deps: BotRouteDeps) {
           ? store.setChiefOfStaff(bot.id)
           : [];
       if (chiefChanges === null) return json(res, 404, { error: "no such bot" });
-      if (normalizedSelection && body.holdForSwitch !== true) {
+      if (resume) resume(bot);
+      else if (normalizedSelection && body.holdForSwitch !== true) {
         await applyEffortPick(store, registry, bot.id, normalizedSelection, deps.accountBots?.instance(bot)?.instanceId);
       }
       return json(res, 200, { bot: wireBot(store.bot(bot.id) ?? bot) });

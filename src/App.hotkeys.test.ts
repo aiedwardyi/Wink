@@ -775,7 +775,7 @@ describe("terminal attention routing", () => {
   it("carries the exact terminal session through notification clicks", () => {
     expect(app).toContain("buildTerminalNotification(bot, reason, sessionId)");
     expect(app).toContain("terminalAttentionForBot(readStore().terminalAttention, target.botId)");
-    expect(app).toContain("openNotificationTarget(dispatch, target, current)");
+    expect(app).toContain("openNotificationTarget(dispatch, target, current, false, uncoveredThread.current)");
     expect(app).toContain("if (!terminalOpen || !bot || !document.hasFocus()) return;");
     expect(app).toContain('window.addEventListener("focus", acknowledgeVisible)');
     expect(app).toContain('type: "ackTerminalAttention"');

@@ -1,0 +1,58 @@
+/* The members' Plan (src/components/GroupActivity.css), in the words a guest's older phone knows. */
+:root { --ok: #68dfa4; }
+:root[data-theme="light"] { --ok: #287a45; }
+
+.plan-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 8px 16px 12px; }
+.plan-head h3 { min-width: 0; font-size: 17px; line-height: 24px; font-weight: 600; letter-spacing: -0.01em; text-wrap: balance; }
+.plan-pill { --c: var(--accent); display: inline-flex; flex: none; align-items: center; gap: 6px; height: 25px; padding: 0 10px 0 9px; border-radius: 99px; background: var(--card); background: color-mix(in srgb, var(--c) 11%, var(--card)); box-shadow: inset 0 0 0 1px var(--hairline); color: var(--c); font-size: 12.5px; font-weight: 600; line-height: 18px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.plan-pill[data-state="run"]::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--c); }
+.plan-pill[data-state="done"] { --c: var(--ok); }
+.plan-pill[data-state="rest"] { --c: var(--ink-secondary); }
+
+/* --y: the middle of a step's circle; the line runs from there to the next one */
+.plan ul { list-style: none; }
+.plan li { --y: 20px; position: relative; min-height: 40px; }
+.plan li[data-kind="card"] { --y: 30px; }
+.plan li[data-kind="old"] { --y: 17px; min-height: 34px; }
+.plan li[data-kind="pile"] { --y: 22px; }
+.plan li:not(:last-child)::before { content: ""; position: absolute; top: calc(var(--y) + 18px); bottom: -5px; left: 31px; width: 2px; border-radius: 1px; background: var(--hairline); }
+.plan li[data-state="done"]:not(:last-child)::before { background: var(--ok); opacity: 0.7; }
+.plan li[data-kind="card"]:not(:last-child)::before { top: calc(var(--y) + 24px); }
+.dot { position: absolute; top: calc(var(--y) - 20px); left: 12px; overflow: visible; fill: none; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+li[data-kind="row"] > .dot { transform: scale(0.74); }
+li[data-kind="old"] > .dot { transform: scale(0.58); }
+.dot .disc { fill: var(--card); stroke: var(--hairline); transition: fill var(--motion-large), stroke var(--motion-large); }
+.dot .halo, .dot .arc, .dot .check { opacity: 0; }
+.dot .halo { stroke: var(--accent); }
+.dot .arc { stroke: var(--accent); stroke-width: 2.4; stroke-dasharray: 27 73; }
+.dot .check { stroke: var(--ok); stroke-width: 2.2; stroke-dasharray: 100 101; stroke-dashoffset: 100; }
+li:is([data-state="run"], [data-state="begun"]) > .dot .disc { fill: var(--raised); fill: color-mix(in srgb, var(--accent) 14%, var(--card)); stroke: var(--accent); stroke-opacity: 0.4; }
+li[data-state="run"] > .dot .halo { opacity: 0.34; }
+li[data-state="run"] > .dot .arc { opacity: 1; animation: turn 2.4s linear infinite; }
+li[data-state="done"] > .dot .disc { fill: var(--raised); fill: color-mix(in srgb, var(--ok) 17%, var(--card)); stroke: var(--ok); stroke-opacity: 0.5; }
+li[data-state="done"] > .dot .check { opacity: 1; stroke-dashoffset: 0; transition: stroke-dashoffset var(--motion-large) var(--ease-standard) var(--motion-large); }
+html[data-orbit-idle] .dot .arc { animation-play-state: paused; }
+
+.plan li > button { display: flex; align-items: center; gap: 4px; width: 100%; min-height: 44px; padding: 0 16px 0 58px; font-size: 14px; font-weight: 600; line-height: 20px; }
+.plan li > button svg { color: var(--ink-secondary); transition: transform var(--motion-large) var(--ease-standard); }
+.plan li > button[aria-expanded="true"] svg { transform: rotate(90deg); }
+.step { display: flex; align-items: flex-start; gap: 8px; padding: 9px 16px 9px 58px; }
+.step > div { flex: 1; min-width: 0; }
+.step b { display: block; overflow-wrap: anywhere; font-size: 14.5px; font-weight: 600; line-height: 21px; }
+.step b.shimmer { color: var(--ink); }
+.step small { display: flex; align-items: center; gap: 6px; margin-top: 1px; font-size: 13px; line-height: 20px; color: var(--ink-secondary); }
+.step time { flex: none; font-size: 12px; line-height: 20px; color: var(--ink-secondary); font-variant-numeric: tabular-nums; }
+li[data-kind="card"] { padding-bottom: 12px; }
+li[data-kind="card"] > .step { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; column-gap: 12px; align-items: center; margin: 0 16px 0 58px; padding: 13px 15px 11px; border: 1px solid var(--hairline); border-radius: 12px; background: var(--card); box-shadow: 0 6px 16px -8px var(--shadow); }
+.step > p { display: grid; grid-column: 1 / -1; grid-template-columns: 32px 1fr; align-items: center; column-gap: 12px; margin-top: 9px; font-size: 13px; line-height: 23px; }
+.step > p svg { justify-self: center; color: var(--accent-text); }
+li[data-state="done"] .step > p, li[data-state="done"] .step > p svg { color: var(--ok); font-weight: 600; }
+li[data-kind="old"] > .step { align-items: center; min-height: 34px; padding-block: 0; }
+li[data-kind="old"] .step > div { display: flex; flex-direction: row-reverse; align-items: center; justify-content: flex-end; gap: 6px; }
+li[data-kind="old"] b { overflow: hidden; font-size: 13px; font-weight: 400; color: var(--ink-secondary); white-space: nowrap; text-overflow: ellipsis; }
+li[data-kind="old"] small { flex: none; margin: 0; font-size: 0; }
+.face-letters[data-size="32"] { width: 32px; height: 32px; font-size: 12px; }
+
+@media (hover: hover) and (pointer: fine) {
+  .plan li > button:hover { background: var(--raised-hover); }
+}

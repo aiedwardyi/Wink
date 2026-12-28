@@ -33,6 +33,14 @@ function setup(trusted = true, opened = true, platform = "win32") {
 }
 
 describe("engine install IPC", () => {
+  it("recognizes a full drive by the system code even with a translated message", async () => {
+    const d = setup(true, true, "darwin");
+    d.open.mockRejectedValueOnce(Object.assign(new Error("디스크가 가득 찼습니다"), { code: "ENOSPC" }));
+    await expect(d.call("codex")).rejects.toThrow(/^ENOSPC$/);
+    d.open.mockRejectedValueOnce(new Error("Cannot open ENOSPC.txt"));
+    await expect(d.call("codex")).rejects.toThrow("Cannot open ENOSPC.txt");
+  });
+
   it("guards an instance during resolution, launch, and the 10-second repeat window", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const d = setup();

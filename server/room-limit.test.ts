@@ -258,6 +258,18 @@ it("re-scans cleanly if Main moves before the room continuation dispatches", asy
   expect(second?.row.selection.instanceId).toBe("claude-3");
 });
 
+it("keeps an unavailable plan separate from a used-up week in the room", async () => {
+  const h = harness(["claude"]);
+  h.startRoom("ask-1", "room-1");
+  h.waits.failed("room-1", "t1", { resetsAt: null, planModel: true }, "err-1", [], "key-claude", "opus");
+  h.waits.settled("room-1", "t1", false, false);
+  await new Promise<void>(done => setImmediate(done));
+  const failure = h.rooms.exhausted("ask-1");
+  expect(failure).toEqual({ resetsAt: null, planModel: true });
+  expect(askLimitWhy(failure)).toBe("plan-model");
+  expect(askLimitLine("Bot", failure)).not.toMatch(/used up|again later/);
+});
+
 it("encodes, parses, validates, and formats ask limit reasons cleanly", () => {
   const reset = new Date(2026, 11, 21, 3, 0, 0, 0).getTime();
   expect(askLimitWhy(reset)).toBe(`limit:${reset}`);

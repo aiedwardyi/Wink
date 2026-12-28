@@ -32,10 +32,11 @@ import { applyCredentialAllowlist, DATA_DIR } from "../../config.ts";
 import { computerProxyEnv } from "../../container-computer.ts";
 import { guardInput, wholeAsk } from "../../auto-approve.ts";
 import { augmentedPath, toWslPath } from "../../env-path.ts";
-import { execCli, killCliTree, setCliPriority, spawnCli } from "../../procs.ts";
+import { describeSpawnFailure, execCli, killCliTree, setCliPriority, spawnCli } from "../../procs.ts";
 import { SPAWNED_PROXIES } from "../../proxy-paths.ts";
 import { isWslCommand, withWslProbeReason, wslBlockedReason, wslProbeAllowed } from "../../wsl-gate.ts";
 import { startTurnTimer } from "../../turn-timing.ts";
+import { engineFailure, museLimit, planModelLimit } from "../engine-errors.ts";
 import type { CliText, CliTextContext } from "../cli-text.ts";
 import { warmFingerprint, warmToolsKey, type WarmEligibilityInput } from "../acp/warm-eligibility.ts";
 import { finishNative } from "../native.ts";
@@ -43,7 +44,7 @@ import { experimentalAgents } from "../tool-catalog.ts";
 import { museUsageReport } from "../rate-limits.ts";
 import { systemLedger } from "../system-ledger.ts";
 import { warmPool as sharedWarmPool, type Captured, type Lease, type WarmChild, type WarmPool } from "../warm-pool.ts";
-import { createMspChannel, uuidv7, type MspChannel } from "./protocol.ts";
+import { createMspChannel, MspRpcError, uuidv7, type MspChannel } from "./protocol.ts";
 import { FREE_ACCESS, guestText, routedAccess } from "../turn-access.ts";
 
 const INIT_TIMEOUT = 20_000;
@@ -123,8 +124,7 @@ interface ApprovalAsk extends AskBase {
 
 interface UserInputAsk extends AskBase {
   kind: "userInput";
-  userInputId: string;
-  questions: Array<{ id?: string }>;
+  questionId?: string;
 }
 
 type AskSource = "user" | "timeout" | "system";
@@ -284,9 +284,9 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
       let cliVersion: string | null = null;
       const isWslCli = () => isWslCommand(effectiveCli());
       const isAuthenticated = (env: NodeJS.ProcessEnv) => support.isAuthenticated(env, config, { nativeOnly: !!cliVersion && !isWslCli() });
-      const probe = (target: string, probeEnv: NodeJS.ProcessEnv, snapshotMisses?: { err: Error; cli: string }[]): Promise<string | null> =>
-        new Promise((resolve) => {
-          if (isWslCommand(target) && !wslProbeAllowed()) return resolve(null);
+      const probe = async (target: string, probeEnv: NodeJS.ProcessEnv, snapshotMisses?: { err: Error; cli: string }[]): Promise<string | null> => {
+        if (isWslCommand(target) && !await wslProbeAllowed()) return null;
+        return new Promise((resolve) => {
           // The launcher's version file and matching exe already identify the installed build.
           // A cold PowerShell start can outlast --version, so never wait for it in the picker.
           const direct = support.directHost?.(target, probeEnv);
@@ -301,6 +301,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             resolve(cliVersion);
           });
         });
+      };
       // Same 3-step fallback as the ACP core: bare, wrapped, resolved — one
       // resolution steers snapshot probes and every turn alike.
       const resolveCli = async (probeEnv: NodeJS.ProcessEnv, snapshotMisses?: { err: Error; cli: string }[]) => {
@@ -318,7 +319,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
               return true;
             }
           }
-          if (!wslProbeAllowed()) return false;
+          if (!await wslProbeAllowed()) return false;
           const resolved = await support.wslResolveCli?.(baseCli, probeEnv);
           if (resolved && !tried.has(resolved) && (await probe(resolved, probeEnv, snapshotMisses))) {
             wslCli = resolved;
@@ -350,6 +351,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
 
       const incarnation = input.incarnation ?? newId();
       const text = support.text?.({
+        version: () => cliVersion,
         cli: async () => {
           if (!(await ensureCli(childEnv()))) throw new Error(`${support.displayName} CLI not found`);
           return effectiveCli();
@@ -460,8 +462,8 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         return host.closed;
       };
       // The host's posture is fixed at spawn, so a read-only turn gets a host of its own and never a warm one.
-      const spawnHost = (cwd: string, env: Record<string, string | undefined>, model?: string | null, readOnly = false): Host => {
-        const args = [...serveArgs(model), ...(readOnly ? ["--disable-write", "--disable-shell"] : [])];
+      const spawnHost = (cwd: string, env: Record<string, string | undefined>, model?: string | null, readOnly = false, ephemeral = false): Host => {
+        const args = [...serveArgs(model), ...(ephemeral ? ["--no-session-log"] : []), ...(readOnly ? ["--disable-write", "--disable-shell"] : [])];
         const launch = (command: string, childEnv: typeof env) =>
           spawnCli(command, args, { cwd, env: childEnv, stdio: ["pipe", "pipe", "pipe"] });
         // A failed direct start throws (bad image) or has no pid (ENOENT, EACCES); the launcher still runs.
@@ -514,6 +516,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         host.inUse = false;
         host.unbind.push(host.channel.onNotification((method) => console.debug(`${DRIVER_KIND}: idle host dropped ${method}`)));
       };
+      const planRefusal = (error: unknown) => error instanceof MspRpcError && engineFailure("muse", { source: "rpc", error }, cliVersion) === "plan-model";
       /** Resume or start, then setModel: the one session setup prepare and turns share. */
       const openSession = async (
         host: Host,
@@ -545,7 +548,8 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             host.sessionId = typeof resumed?.session?.sessionId === "string" ? resumed.session.sessionId : sessionId;
             host.model = typeof resumed?.session?.modelId === "string" ? resumed.session.modelId : null;
             host.resumedOk = true;
-          } catch {
+          } catch (err) {
+            if (planRefusal(err)) throw err;
             // --no-session-log hosts reject resume (-32601): start fresh
             // and replay the fallback text instead of the transcript.
             opened(await request("session/start", { commandId: uuidv7(), workspaceRoot: sessionRoot, ...sessionConfig }, SESSION_TIMEOUT));
@@ -569,6 +573,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           try {
             await request("session/setModel", { commandId: uuidv7(), sessionId: host.sessionId, model: { modelId: model } }, SESSION_TIMEOUT);
           } catch (err) {
+            if (planRefusal(err)) throw err;
             throw new Error(
               `Muse rejected model "${model}" via session/setModel: ${err instanceof Error ? err.message : String(err)}`,
             );
@@ -704,7 +709,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             emit({
               ...base(threadId, turnId),
               type: "runtime.error",
-              message: isWslCli() && !wslProbeAllowed("turn") ? wslBlockedReason(support.displayName) : `\`${effectiveCli()}\` CLI not found`,
+              message: isWslCli() && !await wslProbeAllowed("turn") ? wslBlockedReason(support.displayName) : `\`${effectiveCli()}\` CLI not found`,
               setup: true,
             });
             active.delete(threadId);
@@ -732,15 +737,16 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         const sessionConfig = sessionConfigFor(turn.integrations);
         const captured = capture();
         // the read-only host resumes this session elsewhere, so a kept host would continue stale history
-        if (turn.readOnly) pool.invalidate(keyFor(threadId), "read-only turn");
-        const own = !interrupted && !turn.readOnly && identity && checked === prepares
+        const dedicated = turn.readOnly || turn.ephemeral;
+        if (dedicated) pool.invalidate(keyFor(threadId), turn.readOnly ? "read-only turn" : "ephemeral turn");
+        const own = !interrupted && !dedicated && identity && checked === prepares
           ? pool.take(keyFor(threadId), warmFingerprint(eligibility(turn, captured)), captured, turn.resumeCursor)
           : "miss";
         if (own === "busy") {
           active.delete(threadId);
           throw new Error("a turn is already running on this thread");
         }
-        const taken = interrupted || turn.readOnly ? "miss" : own !== "miss" ? own : pool.take(keyFor(HANDSHAKE), handshakeFingerprint(turn.model), capture(""), undefined);
+        const taken = interrupted || dedicated ? "miss" : own !== "miss" ? own : pool.take(keyFor(HANDSHAKE), handshakeFingerprint(turn.model), capture(""), undefined);
         claimed = typeof taken === "object" ? ("hit" in taken ? taken.hit : taken.pending) : null;
         let host: Host | null = typeof taken === "object" && "hit" in taken ? (hosts.get(taken.hit) ?? null) : null;
         if (host && !host.alive()) {
@@ -755,6 +761,19 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         }
         emit({ ...base(threadId, turnId), type: "turn.started" });
         if (!host?.sessionId) emit({ ...base(threadId, turnId), type: "turn.stage", stage: "setup" });
+        const launchHost = () => {
+          try {
+            return spawnHost(cwd, env, turn.model, turn.readOnly, turn.ephemeral);
+          } catch (error) {
+            claimed?.release("spawn failed");
+            active.delete(threadId);
+            turnTimer.mark("turnDone");
+            turnTimer.finish();
+            emit({ ...base(threadId, turnId), type: "runtime.error", ...describeSpawnFailure(error instanceof Error ? error : new Error(String(error)), effectiveCli(), cwd) });
+            emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "spawn_error" });
+            return null;
+          }
+        };
         if (claimed && !host && !interrupted) {
           const pending = claimed;
           const adopt = (preparing.get(pending) ?? Promise.resolve(false)).then((ok) => {
@@ -769,7 +788,8 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           if (pending.key.threadId === HANDSHAKE || smallerPc()) host = await adopt;
           else {
             // Adopt or race: a slow prepare never makes the turn later than cold.
-            racer = spawnHost(cwd, env, turn.model);
+            racer = launchHost();
+            if (!racer) return { turnId };
             racer.inUse = true;
             const cold = racer;
             const coldReady = (async () => {
@@ -810,7 +830,8 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           return { turnId };
         }
         const reused = !!host && !raced;
-        const turnHost = host ?? spawnHost(cwd, env, turn.model, turn.readOnly === true);
+        const turnHost = host ?? launchHost();
+        if (!turnHost) return { turnId };
         turnHost.inUse = true;
         setCliPriority(turnHost.child, "normal");
         // The turn owns its lease and offers it back; an adopted handshake
@@ -899,7 +920,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         /** Hands the host back with its session after a clean native completion. */
         const retain = (): boolean => {
           const sessionId = state.sessionId;
-          if (turn.readOnly || interrupted || recovered || disposed || !sessionId || !turnHost.alive() || !turnHost.identity) return false;
+          if (dedicated || interrupted || recovered || disposed || !sessionId || !turnHost.alive() || !turnHost.identity) return false;
           const seen = readIdentity();
           remember(seen);
           const now = capture(seen);
@@ -928,11 +949,12 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           idle(turnHost);
           return true;
         };
-        const fail = (message: string, signIn: false | "required" | "expired" = false, stopReason: string | null = "rpc_error", planSpent = false) => {
+        const fail = (message: string, signIn: false | "required" | "expired" = false, stopReason: string | null = "rpc_error",
+          billing?: Pick<Extract<RuntimeEvent, { type: "runtime.error" }>, "planSpent" | "paymentDue" | "usageLimit">) => {
           if (state.settled) return;
           if (interrupted) return settle(false, "interrupted");
           emit({ ...base(threadId, turnId), type: "runtime.error", message, signIn: signIn ? true : undefined,
-            signedOut: signIn === "expired" || undefined, planSpent: planSpent || undefined });
+            signedOut: signIn === "expired" || undefined, ...billing });
           settle(false, stopReason);
         };
         const startTurnOn = async (targetSessionId: string, fullText: string) => {
@@ -1181,22 +1203,23 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           const questions = Array.isArray(params?.questions) ? params.questions : [];
           if (!userInputId || !questions.length) return;
           const first = questions[0] ?? {};
+          const visible = (value: unknown) => typeof value === "string" && /[^\s\p{C}\p{M}]/u.test(value);
+          const questionId = visible(first.id) && visible(first.question) && !questions.slice(1).some((q: { id?: string }) => q?.id === first.id)
+            ? first.id
+            : undefined;
           const requestId = newId();
           const ask: Ask = {
             kind: "userInput",
             requestId,
-            userInputId,
-            questions,
+            questionId,
             finish: (behavior, source, message) => {
               if (!asks.delete(requestId)) return;
               const done = (outcome: "answer" | "deny") => {
                 emit({ ...base(threadId, turnId), type: "request.resolved", requestId, behavior: outcome, source });
               };
-              if (behavior === "answer") {
-                const answers = questions
-                  .filter((q: { id?: string }) => typeof q?.id === "string")
-                  .map((q: { id?: string }) => ({ questionId: q.id, freeText: String(message ?? "").slice(0, 500) }));
-                if (state.sessionId === null || !answers.length) {
+              if (behavior === "answer" && questionId) {
+                const answers = [{ questionId, freeText: message ?? "" }];
+                if (state.sessionId === null) {
                   done("deny");
                   return;
                 }
@@ -1231,7 +1254,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             requestId,
             requestType: "question",
             tool: String(params?.toolName ?? "tool").slice(0, 80),
-            summary: String(first?.question ?? "input needed").slice(0, 200),
+            summary: String(first?.question ?? "input needed"),
             choices: Array.isArray(first?.options) ? first.options.map((o: any) => String(o?.label ?? "")).filter(Boolean) : [],
           });
         };
@@ -1387,6 +1410,11 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             case "turn/completed": {
               if (interrupted) return settle(false, "interrupted");
               const terminal = p.terminal as string | undefined;
+              if (terminal !== "cancelled" && p.finishReason === "content_filter") {
+                emit({ ...base(threadId, turnId), type: "runtime.error", safetyRefusal: "Muse", message: p.error?.message ?? "" });
+                settle(false, "refusal");
+                break;
+              }
               if (terminal === "completed") {
                 if (!completionPending) {
                   completionPending = true;
@@ -1396,19 +1424,26 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
               else if (terminal === "cancelled") settle(true, "cancelled");
               else {
                 const code = support.classifyError?.(p.error);
-                const auth = code === "invalid_credentials" || code === "inactive_subscription";
+                const reason = code ? null : engineFailure("muse", { source: "turn", status: terminal, error: p.error }, cliVersion);
+                const auth = reason === "signed-out" || code === "invalid_credentials" || code === "inactive_subscription";
                 if (!auth) {
                   const message = p.error?.message ? String(p.error.message) : (typeof p.reason === "string" ? p.reason : "failed");
+                  if (reason === "plan-model") return fail(message, false, "usage_limit", { usageLimit: planModelLimit });
                   // Poisoned resume (failed completion): one fresh-session
                   // retry before failing exactly as before.
                   void recoverIncompatible(message).then((ok) => {
                     if (!ok && !state.settled) {
-                      fail(message, false, typeof p.reason === "string" ? p.reason : "failed", p.error?.quota?.limitKind === "tierLimit");
+                      const limit = reason === "limit" && museLimit(p.error, reason);
+                      fail(message, false, typeof p.reason === "string" ? p.reason : "failed", {
+                        ...(reason === "payment" && { paymentDue: true }),
+                        ...(limit && { usageLimit: limit }),
+                        ...((p.error?.quota?.limitKind === "tierLimit" || (limit && message === "subscription_quota_exceeded")) && { planSpent: true }),
+                      });
                     }
                   });
                   break;
                 }
-                const expired = p.error?.kind === "authRequired" && p.error.retryable === false && /^login expired\.?$/i.test(p.error.message);
+                const expired = p.error?.kind === "authRequired" && p.error.retryable === false;
                 fail(
                   p.error?.message ? String(p.error.message) : (typeof p.reason === "string" ? p.reason : "failed"),
                   expired ? "expired" : "required",
@@ -1480,6 +1515,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
             state.sessionId ??= turnHost.sessionId;
+            if (planRefusal(err)) return fail(message, false, "usage_limit", { usageLimit: planModelLimit });
             // Poisoned resume (turn/start rejected): one fresh-session retry
             // before failing exactly as before.
             if (!state.settled && !(await recoverIncompatible(message))) fail(message);
@@ -1506,8 +1542,9 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           ask.finish("allow", "user");
           return "allowed-once";
         }
-        ask.finish(decision.behavior === "answer" ? "answer" : "deny", "user", decision.message);
-        return decision.behavior === "answer" ? "answered" : "rejected";
+        const answer = decision.behavior === "answer" && ask.questionId;
+        ask.finish(answer ? "answer" : "deny", "user", decision.message);
+        return answer ? "answered" : "rejected";
       };
 
       return {
@@ -1561,7 +1598,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             const resolved = await resolveCli(env, misses);
             cliResolved = resolved ? Promise.resolve(true) : null;
             if (!resolved) {
-              const blocked = isWslCli() && !wslProbeAllowed() ? lastSnapshot ?? { state: "unavailable" as const, reason: wslBlockedReason(support.displayName) } : undefined;
+              const blocked = isWslCli() && !await wslProbeAllowed() ? lastSnapshot ?? { state: "unavailable" as const, reason: wslBlockedReason(support.displayName) } : undefined;
               return versionFailure(effectiveCli(), misses, { env }, blocked);
             }
             const version = cliVersion;

@@ -2,8 +2,10 @@
 // and its local state. Drafts live in localStorage, so coming back to a task — in this
 // session or after a restart — finds what you were typing still there.
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type SetStateAction } from "react";
-import type { BoxFile } from "../../shared/room-routing.js";
-import { boxFiles, broughtPastes, composeMessage, draftPastes, isAttachment, newPastes, notePaste, openedPastes, pasteMarks, restoredAttachment, sentAttachments, sentPastes, splitAttachedImages, unchangedEnds, type Attachment, type Pastes, type PasteSpan } from "./composer-attachments.js";
+import { z } from "zod";
+import { mentionPositions, moveMentionPicks, placedMentions, type MentionPick } from "../../shared/mention-picks.js";
+import type { BoxFile, RoomRule } from "../../shared/room-routing.js";
+import { boxFiles, broughtPastes, composeMessage, draftPastes, isAttachment, newPastes, notePaste, openedPastes, pasteMarks, restoredAttachment, sentAttachments, sentPastes, splitAttachedImages, textKey, type Attachment, type Pastes, type PasteSpan } from "./composer-attachments.js";
 
 const KEY = "omb-drafts";
 const ATTACHMENTS_KEY = "omb-draft-attachments";
@@ -13,10 +15,10 @@ const PRIVATE_KEY = "omb-draft-private";
 export const FAILED_SENDS_KEY = "omb-failed-sends";
 const REPLY_DRAFTS_KEY = "omb-reply-drafts";
 const EDIT_DRAFTS_KEY = "omb-edit-drafts";
-const CHANGES_KEY = "omb-waiting-changes";
+export const CHANGES_KEY = "omb-waiting-changes";
 /** Where the person's own words are stored, by key or its start: a page whose sign-in has ended still saves these. */
 export const TYPED_KEYS = [
-  KEY, ATTACHMENTS_KEY, SEND_IDS_KEY, ROOM_HOLDS_KEY, PRIVATE_KEY, FAILED_SENDS_KEY, REPLY_DRAFTS_KEY, EDIT_DRAFTS_KEY, CHANGES_KEY, "omb-memory-draft:", "omb-room-bulletin-draft:",
+  KEY, ATTACHMENTS_KEY, SEND_IDS_KEY, ROOM_HOLDS_KEY, PRIVATE_KEY, FAILED_SENDS_KEY, REPLY_DRAFTS_KEY, EDIT_DRAFTS_KEY, CHANGES_KEY, "omb-memory-draft:", "omb-room-bulletin-draft:", "omb-field-draft:",
 ] as const;
 export type TypedKey = `${(typeof TYPED_KEYS)[number]}${string}`;
 // A task can be unmounted and mounted again while its POST is still in
@@ -28,7 +30,7 @@ const sentRevisions = new Map<string, number>();
 // Reply targets already live in each transcript. Keep only their id, so
 // navigation, a rejected send and a restart resolve the original message
 // without duplicating message contents in storage.
-const replyDrafts = new Map<string, string>();
+const replyDrafts = new Map<string, string | undefined>();
 // A failed send's restore can come from a view that unmounted; the open one hears it here.
 const replyRestoreListeners = new Map<string, Set<() => void>>();
 type DraftRestore = { text: string; attachments: Attachment[] };
@@ -49,6 +51,8 @@ export interface FailedComposerSend {
   after?: boolean;
   /** Group members picked from the @ menu for this line. */
   mentionIds?: string[];
+  mentionAt?: number[];
+  picks?: MentionPick[];
   /** The group question this line was typed for. */
   questionId?: string;
   /** Its chips, when some of their files never reached the PC: Retry uploads those first. */
@@ -64,6 +68,10 @@ export interface UnconfirmedSend {
   room?: { chipIds: string[]; fileIds?: string[] };
   botId?: string;
   groupId?: string;
+  responder?: RoomRule;
+  joiningBotId?: string;
+  behind?: string[];
+  joined?: true;
   actedAt?: number;
   sendSeq?: number;
   sentAfterId?: string | null;
@@ -89,67 +97,69 @@ const failedSends = new Map<string, FailedComposerSend[]>();
 const failedSendListeners = new Map<string, Set<(sends: FailedComposerSend[]) => void>>();
 const restoredSendIds = new Map<string, string>();
 let failedSendSequence = 0;
-// Which member each @ pick meant, per draft, by where its tag sits in the text, so two members with one name stay apart. `guess`: the place was looked up by name.
-type MentionPick = { id: string; at: number | null; guess?: true };
-const mentionPickIds = new Map<string, { text?: string; picks: MentionPick[] }>();
+type PickHistory = { key: string; picks: MentionPick[] };
+type DraftMentions = { text?: string; picks: MentionPick[]; past?: PickHistory[]; future?: PickHistory[] };
+const mentionPickIds = new Map<string, DraftMentions>();
 
-export function noteMentionPick(id: string, memberId: string, at: number, text: string): void {
-  const picks = (mentionPickIds.get(id)?.picks ?? []).filter((pick) => pick.at !== at);
-  mentionPickIds.set(id, { text, picks: [...picks, { id: memberId, at }] });
+export function noteMentionPick(id: string, memberId: string, at: number, text: string, name?: string): void {
+  const entry = mentionPickIds.get(id);
+  const picks = (entry?.picks ?? []).filter((pick) => pick.at !== at);
+  mentionPickIds.set(id, { ...entry, text, picks: [...picks, { id: memberId, at, name }] });
 }
 
 export function mentionPicks(id: string): string[] | undefined {
-  const picks = mentionPickIds.get(id)?.picks;
-  return picks?.length ? picks.map((pick) => pick.id) : undefined;
+  return draftPicks(id)?.map((pick) => pick.id);
 }
 
-/** The picks that can be for the tag a line opens with. A restored text keeps no places, so its picks are not sure. */
+export function draftPicks(id: string): MentionPick[] | undefined {
+  const picks = mentionPickIds.get(id)?.picks;
+  return picks?.length ? picks : undefined;
+}
+
+export function mentionPlaces(id: string): number[] | undefined {
+  const entry = mentionPickIds.get(id);
+  return entry && mentionPositions(entry.picks, entry.text ?? "");
+}
+
 export function openingPicks(id: string): Array<{ id: string; sure: boolean }> {
   const { text = "", picks = [] } = mentionPickIds.get(id) ?? {};
-  return picks.flatMap(({ id: memberId, at, guess }) => (at === null || !text.slice(0, at).replace(/[\s*_]/g, "") ? [{ id: memberId, sure: at !== null && !guess }] : []));
+  return picks.flatMap(({ id: memberId, at, guess }) => (at === null || /^[\s*_>\p{Ps}\p{Pi}"']*$/u.test(text.slice(0, at)) ? [{ id: memberId, sure: at !== null && !guess }] : []));
 }
 
-/** Picks put back with a restored `text`; each takes the first free tag of its name there. */
-export function setMentionPicks(id: string, ids: readonly string[] | undefined, text?: string): void {
-  if (ids?.length) mentionPickIds.set(id, { text, picks: ids.map((each) => ({ id: each, at: null })) });
-  else mentionPickIds.delete(id);
+export function setMentionPicks(id: string, ids: readonly string[] | undefined, text?: string, saved?: unknown): void {
+  if (!ids?.length) return void mentionPickIds.delete(id);
+  const picks = ids.map((memberId, index): MentionPick => {
+    const pick = Array.isArray(saved) && saved[index];
+    return pick?.id === memberId && Number.isInteger(pick.at) && text?.[pick.at] === "@" && (pick.name === undefined || typeof pick.name === "string")
+      ? { id: memberId, at: pick.at, name: pick.name, guess: pick.guess === true ? true : undefined }
+      : { id: memberId, at: null };
+  });
+  mentionPickIds.set(id, { text, picks });
 }
 
-/** Follows each pick's tag through an edit; a pick whose own tag was erased or changed is dropped. `caret`: where the edit left it, so the words after it are the old ones. */
-export function keepMentionPicks(id: string, text: string, members: readonly { id: string; name: string }[], caret = text.length): void {
+export function keepMentionPicks(id: string, text: string, members: readonly { id: string; name: string }[], caret?: number): void {
   const entry = mentionPickIds.get(id);
   if (!entry) return;
   const prev = entry.text ?? text;
-  const nameOf = (memberId: string) => members.find((member) => member.id === memberId)?.name.trim().toLowerCase() ?? "";
-  const names = new Set(entry.picks.map((pick) => nameOf(pick.id)).filter(Boolean));
-  const tagsIn = (value: string) => {
-    const tags: Array<{ at: number; name: string }> = [];
-    const lower = value.toLowerCase();
-    let at = -1;
-    while ((at = lower.indexOf("@", at + 1)) !== -1) {
-      if (at > 0 && !/\s/.test(value[at - 1]!)) continue;
-      const rest = lower.slice(at + 1);
-      // A pick still matches its own tag when the words after it complete a longer name.
-      for (const name of names) {
-        if (rest.startsWith(name) && !/[a-z0-9]/i.test(rest[name.length] ?? "")) tags.push({ at, name });
-      }
-    }
-    return tags;
-  };
-  const prevTags = tagsIn(prev);
-  const placed: MentionPick[] = [];
-  for (const pick of entry.picks) {
-    const at = pick.at ?? prevTags.find((tag) => tag.name === nameOf(pick.id) && !placed.some((each) => each.at === tag.at) && !entry.picks.some((each) => each.at === tag.at))?.at;
-    if (at !== undefined) placed.push(pick.at === null ? { id: pick.id, at, guess: true } : pick);
+  if (prev === text) return;
+  const undo = draftPastes.get(id)?.undo;
+  const past = entry.past ?? [];
+  const future = undo && entry.future || [];
+  const from = undo === "redo" ? future : past;
+  const to = undo === "redo" ? past : future;
+  const key = undo && textKey(text);
+  const index = key ? from.findLastIndex((item) => item.key === key) : -1;
+  const saved = { key: textKey(prev), picks: entry.picks };
+  let picks: MentionPick[];
+  if (index >= 0) {
+    to.push(saved);
+    while (from.length > index + 1) to.push(from.pop()!);
+    picks = from.pop()!.picks;
+  } else {
+    past.push(saved);
+    picks = moveMentionPicks(entry.picks, prev, text, members, caret);
   }
-  const [start, end] = unchangedEnds(prev, text, caret);
-  const nextTags = tagsIn(text);
-  const kept = placed.flatMap((pick) => {
-    const at = pick.at! + 1 + nameOf(pick.id).length <= start ? pick.at! : pick.at! >= prev.length - end ? pick.at! + text.length - prev.length : -1;
-    return nextTags.some((tag) => tag.at === at && tag.name === nameOf(pick.id)) ? [{ ...pick, at }] : [];
-  });
-  if (kept.length) mentionPickIds.set(id, { text, picks: kept });
-  else mentionPickIds.delete(id);
+  mentionPickIds.set(id, { text, picks, past, future });
 }
 
 const isIdList = (value: unknown): value is string[] | undefined => value === undefined || (Array.isArray(value) && value.every((each) => typeof each === "string"));
@@ -162,13 +172,18 @@ type Store = Pick<Storage, "getItem" | "setItem"> | undefined;
 const read = (store: Store, key: string): Values => readStored(store, key) ?? {};
 
 /** Undefined when the browser refuses the read: that is not the same as having nothing. */
-function readStored(store: Store, key: string): Values | undefined {
+function readStored(store: Store, key: string, known = false): Values | undefined {
   let raw;
   try {
     raw = store?.getItem(key);
+    if (known && raw == null) return undefined;
   } catch {
     return undefined;
   }
+  return parseStored(raw);
+}
+
+function parseStored(raw?: string | null): Values {
   try {
     const parsed = raw ? JSON.parse(raw) : null;
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Values) : {};
@@ -198,17 +213,36 @@ const list = <T>(items: readonly T[]) => (items.length ? items : undefined);
 
 /** What storage refused, tried again by saveLate(): it can fail for a moment only. */
 const late = new Map<string, () => void>();
+const unsaved = new Map<string, unknown>();
+
+// A returned line and the other window's new draft must both survive a reload.
+const separateBoxes = new Set<string>();
+
+function boxStore(store: Store, id: string): Store {
+  try {
+    if (!met.has(KEY + id) && read(sessionStorage, KEY)[id] !== undefined) separateBoxes.add(id);
+    return separateBoxes.has(id) ? sessionStorage : store;
+  } catch {
+    return separateBoxes.has(id) ? undefined : store;
+  }
+}
+
+function draftEntry(store: Store, key: TypedKey, id: string) {
+  if (unsaved.has(key + id)) return unsaved.get(key + id);
+  const value = read(store, key)[id];
+  if (!met.has(key + id)) met.set(key + id, JSON.stringify(value));
+  return value;
+}
 
 export function getDraft(store: Store, id: string): string {
-  const draft = read(store, KEY)[id];
+  const draft = draftEntry(boxStore(store, id), KEY, id);
   if (!draft || typeof draft !== "object" || !("text" in draft) || typeof draft.text !== "string") {
     mentionPickIds.delete(id);
     return loadPastes(id, typeof draft === "string" ? draft : "");
   }
-  // Keep live tag positions on remount. A fresh page only has the saved IDs.
-  if ("mentionIds" in draft && isIdList(draft.mentionIds) && mentionPickIds.get(id)?.text !== draft.text) {
-    setMentionPicks(id, draft.mentionIds, draft.text);
-  }
+  if ("mentionIds" in draft && isIdList(draft.mentionIds)) {
+    setMentionPicks(id, draft.mentionIds, draft.text, "picks" in draft ? draft.picks : undefined);
+  } else mentionPickIds.delete(id);
   return loadPastes(id, draft.text, "pasted" in draft ? draft.pasted : undefined);
 }
 
@@ -229,19 +263,40 @@ function restorePastes(id: string, text: string, pasted: unknown): void {
 /** Each entry as this window last found or saved it. */
 const met = new Map<string, string | undefined>();
 
+// A different edit may end in exactly the same words.
+export function draftChangedElsewhere(key: string | null, oldValue: string | null, newValue: string | null) {
+  if (key !== KEY && key !== REPLY_DRAFTS_KEY && key !== ATTACHMENTS_KEY) return;
+  const before = parseStored(oldValue);
+  const after = parseStored(newValue);
+  for (const id of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const name = key + id;
+    if (!met.has(name) || JSON.stringify(before[id]) === JSON.stringify(after[id])) continue;
+    met.set(name, "");
+    if (key === REPLY_DRAFTS_KEY && !replyRestoreListeners.has(id)) replyDrafts.delete(id);
+  }
+}
+
 /** Saves one entry, or drops it. A late save steps back when another window has changed the entry since. */
 function saveEntry(store: Store, key: TypedKey, id: string, value: unknown, before?: { entry?: string }): boolean {
   const name = key + id;
+  let superseded = false;
   const saved = changeStored(store, key, (all) => {
     const entry = JSON.stringify(all[id]);
-    if (before && before.entry !== entry) return false;
+    if (before && before.entry !== entry) {
+      superseded = true;
+      return false;
+    }
+    // Sending from this box must leave a second window's newer draft on disk.
+    if (value === undefined && (key === KEY || key === ATTACHMENTS_KEY || key === REPLY_DRAFTS_KEY) && met.has(name) && entry !== met.get(name)) return false;
     met.set(name, entry);
     put(all, id, value);
   });
   if (saved) {
+    if (!superseded || value === undefined) unsaved.delete(name);
     late.delete(name);
     met.set(name, JSON.stringify(value));
   } else {
+    unsaved.set(name, value);
     const known = before ?? { entry: met.get(name) };
     late.set(name, () => void saveEntry(store, key, id, value, known));
   }
@@ -253,17 +308,17 @@ export function setDraft(store: Store, id: string, text: string, caret?: number)
   const mentionIds = mentionPicks(id);
   // an emptied composer drops its entry rather than storing "" forever
   const pasted = pasteMarks(id, text, caret);
-  saveEntry(store, KEY, id, text ? (mentionIds || pasted ? { text, mentionIds, pasted } : text) : undefined);
+  saveEntry(boxStore(store, id), KEY, id, text ? (mentionIds || pasted ? { text, mentionIds, picks: mentionPickIds.get(id)?.picks, pasted } : text) : undefined);
 }
 
 export function getDraftAttachments(store: Store, id: string): Attachment[] {
-  const attachments = read(store, ATTACHMENTS_KEY)[id];
+  const attachments = draftEntry(boxStore(store, id), ATTACHMENTS_KEY, id);
   return Array.isArray(attachments) ? attachments.filter(isAttachment).map(restoredAttachment) : [];
 }
 
 /** False when storage refused the write, so the chips would not outlive a restart. */
 export function setDraftAttachments(store: Store, id: string, attachments: Attachment[]): boolean {
-  return saveEntry(store, ATTACHMENTS_KEY, id, list(attachments));
+  return saveEntry(boxStore(store, id), ATTACHMENTS_KEY, id, list(attachments));
 }
 
 /** Rewrites one stored chip, whether or not its task's composer is mounted. */
@@ -278,12 +333,15 @@ export function updateDraftAttachment(id: string, chipId: string, update: (attac
 export interface PersistedRoomHold {
   text: string;
   requestText: string;
+  responder?: RoomRule;
   pasted?: PasteSpan[];
   sendId: string;
   threadId: string;
   revision: number;
   replyToId?: string;
   mentionIds?: string[];
+  mentionAt?: number[];
+  picks?: MentionPick[];
   questionId?: string;
   attachments: Attachment[];
   at?: number;
@@ -331,12 +389,13 @@ function holdsIn(all: Values, id: string): PersistedRoomHold[] {
     holds.push({
       text: item.text,
       requestText: item.requestText,
+      ...(item.responder !== undefined ? { responder: item.responder } : {}),
       sendId: item.sendId,
       pasted: item.pasted,
       threadId: item.threadId,
       revision: item.revision,
       ...(item.replyToId !== undefined ? { replyToId: item.replyToId } : {}),
-      ...(item.mentionIds !== undefined ? { mentionIds: item.mentionIds } : {}),
+      ...(item.mentionIds !== undefined ? { mentionIds: item.mentionIds, mentionAt: item.mentionAt, picks: item.picks } : {}),
       ...(item.questionId !== undefined ? { questionId: item.questionId } : {}),
       attachments: item.attachments.filter(isAttachment),
       ...(item.at !== undefined ? { at: item.at } : {}),
@@ -347,7 +406,10 @@ function holdsIn(all: Values, id: string): PersistedRoomHold[] {
 
 /** A picture among the chips counts before its file has reached the PC. */
 export const carriesPicture = (requestText: string, attachments?: readonly Attachment[]): boolean =>
-  requestText.includes("<attached-image ") || Boolean(attachments?.some((chip) => chip.kind === "image" || (chip.kind === "upload" && chip.picture === "image")));
+  requestText.includes("<attached-image ") || Boolean(attachments?.some((chip) =>
+    chip.kind === "image" || (chip.kind === "file" && chip.preview) ||
+    (chip.kind === "upload" && (chip.picture === "image" || (chip.shrink && chip.picture !== "file"))),
+  ));
 
 const openRoomComposers = new Map<string, number>();
 
@@ -390,16 +452,16 @@ export function rememberReplyDraft(threadId: string, messageId: string): void {
 }
 
 export function replyDraft(threadId: string): string | undefined {
-  const memory = replyDrafts.get(threadId);
-  if (memory) return memory;
-  const stored = read(getStore(), REPLY_DRAFTS_KEY)[threadId];
-  if (typeof stored !== "string") return undefined;
-  replyDrafts.set(threadId, stored);
-  return stored;
+  if (!replyDrafts.has(threadId)) {
+    met.delete(REPLY_DRAFTS_KEY + threadId);
+    const stored = z.string().optional().safeParse(draftEntry(getStore(), REPLY_DRAFTS_KEY, threadId));
+    replyDrafts.set(threadId, stored.success ? stored.data : undefined);
+  }
+  return replyDrafts.get(threadId);
 }
 
 export function clearReplyDraft(threadId: string): void {
-  replyDrafts.delete(threadId);
+  replyDrafts.set(threadId, undefined);
   storeReplyDraft(threadId, undefined);
 }
 
@@ -461,7 +523,10 @@ export function useReplyDraft<T extends { id: string }>(
     replyRestoreListeners.set(threadId, listeners);
     return () => {
       listeners.delete(listener);
-      if (!listeners.size) replyRestoreListeners.delete(threadId);
+      if (!listeners.size) {
+        replyRestoreListeners.delete(threadId);
+        if (met.get(REPLY_DRAFTS_KEY + threadId) === "") replyDrafts.delete(threadId);
+      }
     };
   }, [threadId]);
 
@@ -616,7 +681,7 @@ export function sendEdit(edit: EditDraft, text: string): ((taken: boolean) => vo
     if (!asked) return;
     // a refused correction stays open, and so does one typed in since it went out
     if (taken && asked.sent !== undefined) return endEdit(asked);
-    Object.assign(asked, { sent: undefined, sending: undefined });
+    Object.assign(asked, { sent: sending.lost ? asked.sent : undefined, sending: undefined });
     if (!takenOver(asked)) storeEdit(asked);
   };
 }
@@ -663,7 +728,7 @@ export function markDraftEdited(draftId: string): void {
 export function restoredSendId(draftId: string): string | undefined {
   const memory = restoredSendIds.get(draftId);
   if (memory) return memory;
-  const stored = read(getStore(), SEND_IDS_KEY)[draftId];
+  const stored = read(boxStore(getStore(), draftId), SEND_IDS_KEY)[draftId];
   if (typeof stored !== "string") return undefined;
   restoredSendIds.set(draftId, stored);
   return stored;
@@ -681,7 +746,7 @@ export function takeRestoredSendId(draftId: string): string | undefined {
 }
 
 function setStoredSendId(store: Store, draftId: string, sendId: string | undefined): void {
-  saveEntry(store, SEND_IDS_KEY, draftId, sendId);
+  saveEntry(boxStore(store, draftId), SEND_IDS_KEY, draftId, sendId);
 }
 
 /** The question the words in a box were begun for. */
@@ -705,6 +770,12 @@ export function keepPrivateQuestion(draftId: string, question: DraftQuestion | u
 export function restoreComposerDraft(id: string, draft: { text: string; attachments: SetStateAction<Attachment[]> }): void {
   const store = getStore();
   const { text, attachments } = draft;
+  if (text && openBoxes.has(id) && !separateBoxes.has(id)) {
+    for (const key of [KEY, ATTACHMENTS_KEY]) {
+      const entry = read(store, key)[id];
+      if (entry !== undefined && JSON.stringify(entry) !== met.get(key + id)) separateBoxes.add(id);
+    }
+  }
   setDraft(store, id, text);
   setDraftAttachments(store, id, typeof attachments === "function" ? attachments(getDraftAttachments(store, id)) : attachments);
   for (const listener of restoreListeners.get(id) ?? []) listener(draft);
@@ -747,7 +818,25 @@ export function takeQueuedDraft(sendId: string | undefined, sent?: { text: strin
   };
 }
 
-export type ReturnedSend = DraftRestore & { pasted?: PasteSpan[]; requestText: string; replyToId?: string; mentionIds?: string[] };
+export type ReturnedSend = DraftRestore & { pasted?: PasteSpan[]; requestText: string; replyToId?: string; mentionIds?: string[]; mentionAt?: number[]; picks?: MentionPick[] };
+
+export function returnedQueuedDraft(send: { sendId?: string; text: string; pasted?: PasteSpan[]; peerPicks?: MentionPick[] }): ReturnedSend {
+  const draft = takeQueuedDraft(send.sendId, send) ?? { text: send.text, pasted: send.pasted, attachments: [] };
+  const line = { ...draft, requestText: send.text };
+  if (!send.peerPicks) return line;
+  const mentionIds = send.peerPicks.map((pick) => pick.id);
+  const mentionAt = mentionPositions(send.peerPicks, send.text);
+  const placed = placedMentions(draft.text, mentionIds, mentionAt);
+  const picks = send.peerPicks.map((pick, i) => ({ ...pick, at: placed[i]!.at }));
+  return { ...line, mentionIds, mentionAt, picks };
+}
+
+function prependPicks(id: string, text: string, first: string, ids?: readonly string[], positions?: number[], saved?: MentionPick[]) {
+  const shift = first.trim() ? first.length + 2 : 0;
+  const next = (mentionPickIds.get(id)?.picks ?? []).map((pick) => ({ ...pick, at: pick.at === null ? null : pick.at + shift }));
+  const picks = [...(saved ?? placedMentions(first, ids ?? [], positions)), ...next];
+  setMentionPicks(id, picks.map((pick) => pick.id), text, picks);
+}
 
 /** Puts the first stopped send back in the composer, with its quote, ahead of what is already typed. The rest stay separate Not sent rows, so two sends never go out as one. */
 export function returnSendsToComposer(id: string, threadId: string, sends: readonly ReturnedSend[]): void {
@@ -758,7 +847,7 @@ export function returnSendsToComposer(id: string, threadId: string, sends: reado
   markDraftEdited(id);
   const text = [first.text, boxWords(id)].filter((part) => part.trim()).join("\n\n");
   restorePastes(id, first.requestText, first.pasted);
-  setMentionPicks(id, [...(first.mentionIds ?? []), ...(mentionPicks(id) ?? [])], text);
+  prependPicks(id, text, first.text, first.mentionIds, first.mentionAt, first.picks);
   restoreComposerDraft(id, {
     text,
     attachments: (chips) => [
@@ -769,7 +858,7 @@ export function returnSendsToComposer(id: string, threadId: string, sends: reado
   chipFiles.toBox(first.attachments);
   if (first.replyToId) restoreReplyDraft(threadId, first.replyToId);
   for (const send of rest) {
-    rememberFailedComposerSend(id, { sendId: crypto.randomUUID(), text: send.text, requestText: send.requestText, pasted: send.pasted, replyToId: send.replyToId, threadId, mentionIds: send.mentionIds, ...unsentChips(send.attachments) });
+    rememberFailedComposerSend(id, { sendId: crypto.randomUUID(), text: send.text, requestText: send.requestText, pasted: send.pasted, replyToId: send.replyToId, threadId, mentionIds: send.mentionIds, mentionAt: send.mentionAt, picks: send.picks, ...unsentChips(send.attachments) });
   }
 }
 
@@ -786,11 +875,11 @@ export function returnLineEdit(id: string, threadId: string, line: { queueId: st
 }
 
 /** A room send's text left the box at send. Success drops its chips; failure puts the text back ahead of anything typed since. */
-export function settleRoomSend(id: string, text: string, chipIds: ReadonlySet<string>, failed: boolean, picks?: readonly string[], sendId?: string, returned: readonly Attachment[] = []): void {
+export function settleRoomSend(id: string, text: string, chipIds: ReadonlySet<string>, failed: boolean, picks?: readonly string[], sendId?: string, returned: readonly Attachment[] = [], positions?: number[], saved?: MentionPick[]): void {
   if (!failed) return changeDraftAttachments(id, (chips) => chips.filter((chip) => !chipIds.has(chip.id)));
   const typed = boxWords(id);
   const restored = [text, typed].filter((part) => part.trim()).join("\n\n");
-  setMentionPicks(id, [...(picks ?? []), ...(mentionPicks(id) ?? [])], restored);
+  prependPicks(id, restored, text, picks, positions, saved);
   restoreComposerDraft(id, { text: restored, attachments: (chips) => [...returned, ...chips] });
   if (sendId && !typed) setStoredSendId(getStore(), id, sendId);
 }
@@ -846,8 +935,9 @@ function isUnconfirmedSend(value: unknown): value is UnconfirmedSend {
 
 /** Lines that have ended, with their draft, until storage has let go of them. Nothing here reads or writes one again. */
 const ended = new Map<string, string>();
+export const endingSend = (sendId: string) => ended.has(sendId);
 /** The window's hold on a line, given up once storage has no line another window could find. line-lock.ts fills this in. */
-export const lineEnds = { gone(_sendId: string) {} };
+export const lineEnds = { gone(_sendId: string) {}, keep(_sendId: string) {} };
 
 function storedSends(all: Values, id: string): FailedComposerSend[] {
   const stored = all[id];
@@ -870,7 +960,10 @@ function clearEnded(): void {
     }
     return changed;
   });
-  if (!cleared) return;
+  if (!cleared) {
+    for (const id of ended.keys()) lineEnds.keep(id);
+    return;
+  }
   const gone = [...ended.keys()];
   ended.clear();
   for (const sendId of gone) lineEnds.gone(sendId);
@@ -925,14 +1018,21 @@ function unconfirmedIn(all: Values): { draftId: string; send: UnconfirmedRecord 
 }
 
 /** Null once the line is gone, undefined while storage cannot tell. */
-export function unconfirmedSend(sendId: string): UnconfirmedRecord | null | undefined {
+export function unconfirmedSend(sendId: string, known = false): UnconfirmedRecord | null | undefined {
   const store = getStore();
-  const all = store && readStored(store, FAILED_SENDS_KEY);
+  const all = store && readStored(store, FAILED_SENDS_KEY, known);
   return all && (unconfirmedIn(all).find(({ send }) => send.sendId === sendId)?.send ?? null);
 }
 
 /** The changes no PC has answered yet, by id, oldest first. */
 export const waitingChanges = (): Values => read(getStore(), CHANGES_KEY);
+
+/** A tab without locks may find that another one has already made this change. */
+export function changeEnded(id: string): boolean {
+  const store = getStore();
+  const all = store && readStored(store, CHANGES_KEY);
+  return Boolean(all && !all[id] && !late.has(CHANGES_KEY + id));
+}
 
 /** Keeps a change for the next page; without `change` it is over. */
 export const keepWaitingChange = (id: string, change?: object): boolean => saveEntry(getStore(), CHANGES_KEY, id, change);
@@ -944,7 +1044,9 @@ export function rememberFailedComposerSend(
   const failed = { ...input, id: `${Date.now().toString(36)}-${++failedSendSequence}` };
   failedSends.set(id, [...failedComposerSends(id), failed]);
   const save = () => {
-    if (failedSends.get(id)?.includes(failed) && !changeStoredSends(id, (stored) => [...stored, failed])) late.set("row:" + failed.id, save);
+    if (!failedSends.get(id)?.includes(failed)) return;
+    // Another window can send the next line as soon as this one stops waiting. Replace it in one write.
+    if (!changeStoredSends(id, (stored) => [...stored.filter((send) => !send.sending || send.sendId !== input.sendId), failed])) late.set("row:" + failed.id, save);
   };
   save();
   publishFailedSends(id);
@@ -966,18 +1068,23 @@ export function recoverFailedComposerSend(sent: ComposerSendSnapshot): "restored
       threadId: sent.threadId,
       after: sent.after,
       mentionIds: sent.mentionIds,
+      mentionAt: sent.mentionAt,
+      picks: sent.picks,
       questionId: sent.questionId,
       ...unsentChips(sent.attachments),
     });
     return "outbox";
   }
+  // Free its space before saving the same words in the box.
+  confirmUnconfirmedSend(sent.draftId, sent.sendId);
   restorePastes(sent.draftId, sent.requestText, sent.pasted);
-  setMentionPicks(sent.draftId, sent.mentionIds, sent.text);
+  setMentionPicks(sent.draftId, sent.mentionIds, sent.text, sent.picks ?? placedMentions(sent.text, sent.mentionIds ?? [], sent.mentionAt));
   markDraftEdited(sent.draftId);
   restoreComposerDraft(sent.draftId, {
     text: sent.text,
     attachments: sent.attachments,
   });
+  if (sent.replyToId) restoreReplyDraft(sent.threadId, sent.replyToId);
   chipFiles.toBox(sent.attachments);
   // If the response vanished after server acceptance, the next Send must
   // reuse this identity instead of starting a duplicate turn.
@@ -1058,6 +1165,7 @@ export function useDraft(id: string, legacyId?: string): [string, (next: string,
     const unsubscribe = subscribeToDraftRestores(id, (draft) => { if (draft.text !== undefined) setText(draft.text); });
     // Close the render-to-effect race: a rejected request may have restored
     // storage after this mount initialized but before its listener attached.
+    met.delete(KEY + id);
     const now = getDraft(store, id);
     openBoxes.set(id, now);
     setText(now);

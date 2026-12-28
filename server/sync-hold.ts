@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 
+import { steadyNow } from "../shared/steady-time.ts";
 import type { DriveFile } from "./drive-client.ts";
 import { drivePathRule } from "./drive-mirror.ts";
 import type { DriveOwnIds } from "./drive-own-ids.ts";
@@ -54,7 +55,7 @@ function release(threadId: string): void {
 
 function expire(): void {
   for (const item of waiting) {
-    if (item.syncUntil! > Date.now() || expired.has(item.messageId)) continue;
+    if (item.syncUntil! > steadyNow() || expired.has(item.messageId)) continue;
     expired.add(item.messageId);
     release(item.threadId);
   }
@@ -63,9 +64,9 @@ function expire(): void {
 function schedule(): void {
   clearTimeout(timer);
   timer = undefined;
-  const next = Math.min(...waiting.flatMap((item) => item.syncUntil! > Date.now() ? [item.syncUntil!] : []));
+  const next = Math.min(...waiting.flatMap((item) => item.syncUntil! > steadyNow() ? [item.syncUntil!] : []));
   if (Number.isFinite(next)) {
-    timer = setTimeout(wake, Math.max(0, next - Date.now()));
+    timer = setTimeout(wake, Math.max(0, next - steadyNow()));
     timer.unref?.();
   }
 }
@@ -143,7 +144,7 @@ export const syncHold = {
   },
   until(threadId: string): number | undefined {
     expire();
-    return !released.has(threadId) && behind(threadId) === true ? Date.now() + HOLD_MS : undefined;
+    return !released.has(threadId) && behind(threadId) === true ? steadyNow() + HOLD_MS : undefined;
   },
   release,
   /** Resolves once the thread has the peer heads Drive listed, or when the hold runs out. */
@@ -153,7 +154,7 @@ export const syncHold = {
   },
   waiting(threadId: string, until?: number): boolean {
     expire();
-    return !released.has(threadId) && until !== undefined && until > Date.now() && behind(threadId) !== false;
+    return !released.has(threadId) && until !== undefined && until > steadyNow() && behind(threadId) !== false;
   },
   reset(): void {
     clearTimeout(timer);

@@ -9,7 +9,6 @@ const engine = (
   instanceId: string,
   extra: Partial<InstanceInfo> = {},
 ): InstanceInfo =>
-  // SAFETY: the resolver reads only snapshot.state, models.default and rateLimits.windows.
   ({
     instanceId,
     driverKind: "testAgent",
@@ -58,6 +57,21 @@ describe("defaultModelSelection", () => {
     });
     expect(defaultModelSelection([spent, engine("fresh")])?.instanceId).toBe("fresh");
     expect(defaultModelSelection([spent])?.instanceId).toBe("spent");
+  });
+
+  it.each([true, false])("checks the selected Main's usage and sign-in when the original is pending (%s)", (spent) => {
+    const base = engine("codex", { accountOf: "codex", accountMain: false, loginState: "pending",
+      pickerSnapshot: { state: "available", authenticated: true }, driverKind: "codex" });
+    const main = engine("work", { accountOf: "codex", accountMain: true, snapshot: base.pickerSnapshot,
+      rateLimits: { windows: [{ id: "five_hour", usedPercent: spent ? 100 : 5, resetsAt: null }], observedAt: new Date().toISOString() } });
+    expect(defaultModelSelection([base, main, engine("other")])?.instanceId).toBe(spent ? "other" : "codex");
+  });
+
+  it.each([true, false])("uses Main's remaining plan when only one of two accounts is spent (%s)", (spent) => {
+    const plan = (full: boolean) => ({ observedAt: new Date().toISOString(), windows: [{ id: "seven_day", usedPercent: full ? 100 : 5, resetsAt: null }] });
+    const base = engine("first", { accountOf: "first", accountMain: false, rateLimits: plan(!spent) });
+    const main = engine("work", { accountOf: "first", accountMain: true, rateLimits: plan(spent) });
+    expect(defaultModelSelection([base, main, engine("other")])?.instanceId).toBe(spent ? "other" : "first");
   });
 
   it("keeps an engine whose only spent window is model-specific", () => {

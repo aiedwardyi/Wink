@@ -53,8 +53,8 @@
 .pane-rail-item > [role="tab"]:active > svg { scale: 0.97; }
 .pane-rail-item > .show-pane-tab-close { position: absolute; top: -3px; right: -4px; width: 16px; height: 16px; margin: 0; border-radius: 50%; background: var(--color-raised); box-shadow: 0 0 0 1px var(--tray-edge); }
 .pane-rail-item > .show-pane-tab-close { pointer-events: none; }
-.pane-rail-item:focus-within { --tab-close-visible: 1; }
-.pane-rail-item:focus-within > .show-pane-tab-close { pointer-events: auto; }
+:where(html:not([data-pointer-focus="mouse"])) .pane-rail-item:focus-within { --tab-close-visible: 1; }
+:where(html:not([data-pointer-focus="mouse"])) .pane-rail-item:focus-within > .show-pane-tab-close { pointer-events: auto; }
 @media (hover: hover) and (pointer: fine) {
   .pane-rail-item:hover { --tab-close-visible: 1; }
   .pane-rail-item:hover > .show-pane-tab-close { pointer-events: auto; }
@@ -98,16 +98,7 @@
 .show-workers > ul, .show-people-scroll, .show-workers-empty { background: var(--tray-recess); }
 /* Each row is its li's only child, so its own last:border-b-0 would hide every hairline. */
 .show-workers > ul > li:not(:last-child) > .border-b { border-bottom-width: 1px; }
-.show-workers > ul > li > [tabindex]:focus-visible, .show-workers > ul > li > button:focus-visible { outline-offset: -2px; }
-
-/* A helper's PC shows in a layer over its name. Unseen copies of the name and of a group's model hold their places, so the row and everything else in it stand still. Above the name the PC reaches into the row before, so it lets the mouse through. */
-.show-workers [data-name-fit]::before, .show-workers [data-model-fit]::after { overflow: hidden; white-space: nowrap; visibility: hidden; }
-.show-workers [data-name-fit]::before { content: attr(data-name-fit); display: block; }
-.show-workers [data-model-fit]::after { content: attr(data-model-fit); font-size: 12px; font-weight: 400; }
-.show-workers [data-job-pc] { opacity: var(--pc-shown, 0); transition: opacity var(--motion-fast) var(--ease-standard); pointer-events: none; }
-.show-workers li > :focus-visible { --pc-shown: 1; }
-@media (hover: hover) and (pointer: fine) { .show-workers li:hover { --pc-shown: 1; } }
-@media not all and (hover: hover) and (pointer: fine) { .show-workers li > div:focus { --pc-shown: 1; } }
+.show-workers > ul > li > button:focus-visible { outline-offset: -2px; }
 
 /* The hidden copy of every label keeps the list's tags as wide as the widest one, in any language. Group job tags carry none and stay plain labels. */
 .show-workers [data-tag-fit] { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 0; }

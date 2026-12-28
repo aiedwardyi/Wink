@@ -32,6 +32,19 @@ afterEach(() => {
 });
 
 describe("the plan limit card", () => {
+  it.each(["en", "ko"] as const)("shows a plan refusal and the account without a retry (%s)", locale => {
+    applyLocale(locale);
+    const props = { message: "model_not_found", botId: "b", driverKind: "codex", usageLimit: { resetsAt: null, planModel: true }, onRetry: vi.fn() };
+    const empty = renderToStaticMarkup(createElement(UsageWaitCard, { ...props, onDismiss: vi.fn(), chooser: "Choose" }));
+    expect(outside(empty)).toContain(locale === "en" ? "This plan doesn't include this model." : "이 요금제에서는 이 모델을 사용할 수 없어요.");
+    expect(outside(empty)).toContain("Choose");
+    expect(outside(empty)).not.toMatch(/Retry|다시 시도|model_not_found/);
+    const moved = renderToStaticMarkup(createElement(UsageWaitCard, { ...props,
+      usageWait: { id: "w", ownerDeviceId: "here", state: "finished", resumesAt: null, weekly: false, account: "Studio" } }));
+    expect(plain(moved)).toContain(locale === "en" ? "Switched to Studio" : "Studio 계정으로 전환");
+    expect(plain(moved)).not.toMatch(/Limit reached|한도 도달/);
+  });
+
   it("keeps the reason visible after resuming on the same account", () => {
     const html = renderToStaticMarkup(createElement(UsageWaitCard, {
       message: CODEX, receivedAt: now - 7_200_000, botId: "b", driverKind: "codex",

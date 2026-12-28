@@ -91,6 +91,7 @@ describe("every room runner caller on a hosted thread", () => {
       "dispatchConnectorResume > runGroupMemberTurn",
       "dispatchSecretResume > runGroupMemberTurn",
       "drainQueuedSends > enqueueDrainedRoomTurn",
+      "drainQueuedSends > enqueueDrainedRoomTurn",
       "enqueueDrainedRoomTurn > runGroupMemberTurn",
       "fix > enqueueDrainedRoomTurn",
       "routeGroupPost > enqueueDrainedRoomTurn",
@@ -178,8 +179,8 @@ describe("every room runner caller on a hosted thread", () => {
     let sent: unknown;
     expect(() => { sent = start(group.id, "@Wink hi", { id: "x", roomEntryId: "e1" }, "send-0000000001"); }).not.toThrow();
     expect(sent).toEqual({ id: "m1" });
-    expect(hostSend.mock.calls[0]).toEqual([expect.objectContaining({ id: group.id }), "@Wink hi", { id: "x", roomEntryId: "e1" }, "send-0000000001", undefined, {}]);
-    expect(groupResponders).toHaveBeenCalledWith(expect.objectContaining({ id: group.id }), "@Wink hi", expect.anything(), group.defaultResponder, { id: "x", roomEntryId: "e1" }, undefined);
+    expect(hostSend.mock.calls[0]).toEqual([expect.objectContaining({ id: group.id }), "@Wink hi", { id: "x", roomEntryId: "e1" }, "send-0000000001", undefined, { responderIds: [] }]);
+    expect(groupResponders).toHaveBeenCalledWith(expect.objectContaining({ id: group.id }), "@Wink hi", expect.anything(), group.defaultResponder, { id: "x", roomEntryId: "e1" }, undefined, undefined, [], undefined);
     expect(appendMessage).not.toHaveBeenCalled();
   });
 });

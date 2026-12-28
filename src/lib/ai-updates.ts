@@ -42,7 +42,7 @@ const AI_UPDATE_CHECK_MS = 10 * 60 * 1000;
 /** How often a running install's progress is read. */
 export const AI_PROGRESS_MS = 1000;
 /** A server restarting mid-install is asked again this many times before the card gives up on it. */
-const PROGRESS_MISSES = 30;
+export const PROGRESS_MISSES = 30;
 
 /** A finished round's "up to date" card closes by itself after this, like a toast. */
 export const AI_DONE_CARD_MS = 5000;

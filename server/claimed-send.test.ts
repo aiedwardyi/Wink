@@ -5,7 +5,7 @@ import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { isEffortOffered } from "../shared/model-effort.ts";
-import { sameModelSelection } from "../shared/model-selection.ts";
+import { modelRequirements, sameModelSelection } from "../shared/model-selection.ts";
 import { takenBack } from "../shared/open-question.ts";
 import { CODEX_ASTRA, currentModel, replacedModelLine, savedModel } from "../shared/replaced-models.ts";
 import type { AccountService } from "./accounts.ts";
@@ -20,11 +20,12 @@ import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-c
 import { ProviderRegistry } from "./harness/registry.ts";
 import { recoverAccount } from "./limit-handoff.ts";
 import { modelWindows } from "./limit-rotation.ts";
-import { closeMessageDb } from "./message-db.ts";
+import { closeMessageDb, threadVersion } from "./message-db.ts";
 import { holdOtherNotes, webhookWork } from "./webhook-work.ts";
 import { PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
 import { applyPendingModel, automaticContinuity } from "./pending-model.ts";
 import { composeUserTurnPrompt } from "./replies.ts";
+import { skipOutside } from "./prompt-chat.ts";
 import { startedTurn, type StartedTurn } from "./send-receipt.ts";
 import { _resetSteerQueue, continueQueuedDrainIfIdle, isSendCancelled, markSendCancelled, queueMark } from "./steer-queue.ts";
 import { Store, type Message } from "./store.ts";
@@ -38,6 +39,7 @@ import { deferred } from "./testing/fragile.ts";
 import { runTestNode } from "./testing/harness-auth.ts";
 import { createFixtureHome } from "./testing/test-home.ts";
 import { loadsWhole } from "./testing/whole-chat.ts";
+import { turnAudience } from "./turn-audience.ts";
 import * as turnContext from "./turn-context.ts";
 import { currentTurnTrace, traceClaimedTurn } from "./turn-timing.ts";
 import { VoiceRequests } from "./voice-outcome.ts";
@@ -116,18 +118,18 @@ async function fixture(selection: ModelSelection, waits = {}, letIn = vi.fn(asyn
   const queue = () => { queued = true; };
   const turn = setup({
     ...compaction, ...turnContext, ...recovery, ...packets, alongside: () => [], routines: undefined, store, botAccounts, accounts, registry, cfg: {}, preparedTurn,
-    sameModelSelection, applyPendingModel, isEffortOffered, currentModel, savedModel, replacedModelLine, resolveAutomaticSelection, automaticContinuity,
+    automaticRequirements: modelRequirements, sameModelSelection, applyPendingModel, isEffortOffered, currentModel, savedModel, replacedModelLine, resolveAutomaticSelection, automaticContinuity,
     hasExplicitProvider, supportsAutomaticBot, SIGN_IN_UNCONFIRMED, memoryNotesEnabled,
     automaticAvailability: new Map(), providerSnapshots: new Map(), rateLimitsByInstance: new Map(), modelWindows, signInWarm: { observe },
-    turnStartClaims, startingHolds: new Map(), accountRuntime: { holdStarting: noop }, providerReload: { wait: reload },
+    turnStartClaims, startingHolds: new Map(), hostShutdownStarted: false, accountRuntime: { holdStarting: noop }, providerReload: { wait: reload },
     currentTurnEpoch: () => epoch, currentTurnTrace, traceClaimedTurn, startupTiming: { waitFor: startup, starting }, queueMark, preparingSends, appendDispatchError, wireBot: () => ({ busy: preparingSends.has(id) }),
     botHasLiveTurn: () => false, roomLanes: { free: () => true }, continueQueuedDrainIfIdle, drainQueuedSends: noop, paneWake: { settled: noop, accountReady: noop },
     recoverAccount, limitWaits: { deps: {}, held: () => false, cancel: noop, continuation: () => undefined, ...waits }, isPrivateWait: noop, routineTriggerIsUnattended: () => false, unattendedThreads: new Map(), wokenTurns: new Set(), clearUnattended: noop, resumePaneWakes: noop,
     crossChatPause: createCrossChatPause(), noteOwnerPrivateMessage: noop,
     keepGoing: { turnStarted: noop }, ensureChatLatency: noop, markChatLatency: noop, broadcast, dispatchKeys: new Map(),
     decodeCodexSelection, OFFICIAL_CODEX_PROVIDER, CODEX_ASTRA, isSendCancelled, takenBack, startedTurn, rootForStart: noop, peerReplyComm: new Map(),
-    taskPacketForWrite: store.taskPacket.bind(store), persistTaskPacket: store.writeTaskPacket.bind(store), coldLoad: load, promptChat: loadsWhole(load),
-    roomTaskThreads: () => new Set(), joinedRoomThreads: new Set(), hasPeerWatch: () => false, instanceConfigs: () => ({ claude: { environment: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000" } } }), heldQuestions: new Map(),
+    taskPacketForWrite: store.taskPacket.bind(store), persistTaskPacket: store.writeTaskPacket.bind(store), coldLoad: load, promptChat: loadsWhole(load), skipOutside, threadVersion,
+    roomTaskThreads: () => new Set(), joinedRoomThreads: new Set(), turnAudience, roomBotIds: () => new Set(), hasPeerWatch: () => false, instanceConfigs: () => ({ claude: { environment: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000" } } }), heldQuestions: new Map(),
     closeMergedAsks: () => ({ shown: (value: unknown) => value }), paneDeliveries: new PaneDeliveries(store), planPaneDelivery,
     holdOtherNotes, webhookWork, randomUUID, profileSyncSettings: { deviceId: "home" }, threadSyncV2: { letIn }, privateChat: { queuedSends: () => queued }, voiceRequests: new VoiceRequests(() => {}), isBusyRejection: () => false,
     engineReady: () => startup(), isStatusTurn, asksNudge, composeUserTurnPrompt, decodeInjectId: noop, summaryBuild, inlineSummarizer, inlineDeadlineMs,
@@ -386,7 +388,9 @@ it.each(["stop", "epoch", "send ID", "recall", "branch", "normal"])("inline summ
     store.appendMessage(threadId, { role: "user", kind: "text", text: `go ${i}` });
     store.appendMessage(threadId, { role: "bot", kind: "text", text });
   }
+  const generating = deferred<void>();
   const generate = vi.fn(() => new Promise<string>((resolve) => {
+    generating.resolve();
     setTimeout(() => resolve("SUMMARY\nKeep the earlier decisions."), 8_000);
   }));
   f.engine.generateText = generate;
@@ -395,6 +399,7 @@ it.each(["stop", "epoch", "send ID", "recall", "branch", "normal"])("inline summ
   if (action === "recall") f.recall.mockReturnValueOnce(recall.promise);
   try {
     const sent = f.send();
+    await Promise.race([generating.promise, sent.then(() => { throw new Error("expected an inline summary"); })]);
     await vi.advanceTimersByTimeAsync(8_001);
     expect(generate).toHaveBeenCalledTimes(2);
     if (action === "recall") {

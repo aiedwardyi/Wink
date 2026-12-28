@@ -57,8 +57,8 @@ Test-Path release\win-unpacked\resources\ui\index.html     # built UI
 Get-Content release\win-unpacked\resources\app-update.yml  # feed config
 ```
 
-- Missing `server/index.js` → `utilityProcess.fork` fails → the "Couldn't start the
-  bot server" page.
+- Missing `server/index.js` → `utilityProcess.fork` fails → the "Wink couldn't start"
+  page.
 - Missing `ui/index.html` → server has nothing to serve → black window.
 - `app-update.yml` must point at `aiedwardyi/orbit-releases` and, while the
   build is unsigned, **must not contain `publisherName`** — electron-updater would

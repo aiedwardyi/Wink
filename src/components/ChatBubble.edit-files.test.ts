@@ -13,6 +13,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 class FakeEventSource {
   static last: FakeEventSource | null = null;
+  onopen: (() => void) | null = null;
   onmessage: ((event: { data: string; lastEventId: string }) => void) | null = null;
   close = vi.fn();
   constructor() {
@@ -64,6 +65,7 @@ async function mount(text = sent.text) {
   const root = createRoot(host);
   await act(async () => root.render(createElement(I18nProvider, null, createElement(StoreProvider, null, createElement(ChatView, { bot })))));
   await act(async () => {
+    FakeEventSource.last?.onopen?.();
     FakeEventSource.last?.onmessage?.({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "e:1" }), lastEventId: "e:1" });
   });
   unmount = async () => {

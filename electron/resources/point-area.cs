@@ -252,11 +252,15 @@ static partial class PointAsk {
                     submit(rect, end);
                     motion.Start();
                     break;
+                case Trigger.Hide:
+                    Trigger.FreeWheel();
+                    motion.Reset();
+                    Trigger.Outline = IntPtr.Zero;
+                    SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x97);
+                    Application.ExitThread();
+                    return;
                 case Trigger.Scroll:
-                    if (Trigger.Excluded(m.WParam.ToInt32(), m.LParam.ToInt32())) return;
-                    goto case Trigger.Fade;
-                case Trigger.Fade:
-                    if (closing) return;
+                    if (closing || Trigger.Excluded(m.WParam.ToInt32(), m.LParam.ToInt32())) return;
                     goto case Trigger.Clear;
                 case Trigger.Clear:
                     ended |= m.Msg == Trigger.Clear;
@@ -268,6 +272,7 @@ static partial class PointAsk {
                     motion.Restart();
                     break;
                 case Frame:
+                    if (!motion.IsRunning) return;
                     double t = Math.Min(1, motion.Elapsed.TotalMilliseconds / (closing ? 100 : 140));
                     double k = Math.Pow(1 - t, 3);
                     opacity = (int)(closing ? from * k : 142 + 113 * k);
@@ -282,7 +287,7 @@ static partial class PointAsk {
                     break;
                 default: base.WndProc(ref m); return;
             }
-            Task.Run(() => { DwmFlush(); PostMessage(Handle, Frame, 0, 0); });
+            Task.Run(() => { Trigger.DwmFlush(); PostMessage(Handle, Frame, 0, 0); });
         }
 
         public void Dispose() {
@@ -344,12 +349,10 @@ static partial class PointAsk {
                 using (seen.Image) {
                     try {
                         var labels = new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(settings);
-                        var hit = new Hit { Process = pid };
-                        if (pid != 0) Describe(hit);
                         var pictures = AreaPictures(seen.Image, screen, rect, window, pid, seen.Bounds, scale,
                             ColorTranslator.FromHtml(labels["accent"]), seen.Covers);
                         WritePictures(pictures, caption.Length > 0 ? caption.ToString() : labels["untitled"],
-                            "", "", hit.App, hit.Icon == null ? null : Convert.ToBase64String(Png(hit.Icon)));
+                            "", "");
                     } catch (Exception) { Trigger.Line("{\"type\":\"failed\"}"); }
                 }
             });

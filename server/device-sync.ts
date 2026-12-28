@@ -45,8 +45,11 @@ const deviceSchema = z.object({
   /** Proven relay labels of the members who may make bots work in the groups this PC hosts. */
   memberLabels: z.array(z.string().regex(LABEL_RE)).optional().catch(undefined),
   load: pcLoadSchema.optional().catch(undefined),
-  /** Bots this PC starts on GitHub activity, by start key, with since when. */
+  /** Watch keys carry their start time, confirmations and reviewed events carry zero. */
   prStarts: z.record(z.string().regex(/^[0-9a-f]{16}$/), z.number().int().nonnegative()).optional().catch(undefined),
+  prOwners: z.record(z.string().regex(/^[0-9a-f]{16}$/), z.object({
+    deviceId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/), from: z.number().int().nonnegative(),
+  })).optional().catch(undefined),
 }).refine((device) => device.host || (device.syncWriter && device.syncKey));
 
 export type DeviceRecord = z.infer<typeof deviceSchema>;
@@ -76,7 +79,7 @@ export function namedDevicePeers<T extends { name: string; host: string }>(peers
 }
 
 export function writeDeviceRecord(folder: string, record: Omit<DeviceRecord, "lastSeen">, now: number): void {
-  const parsed = deviceSchema.parse({ deviceId: record.deviceId, name: record.name, host: record.host, relayHost: record.relayHost, syncRelayHost: record.syncRelayHost, lastSeen: now, laptop: record.laptop, chatSync: record.chatSync, machine: record.machine, loadKey: record.loadKey, syncWriter: record.syncWriter, syncKey: record.syncKey, removed: record.removed && Object.keys(record.removed).length ? record.removed : undefined, memberLabels: record.memberLabels?.length ? record.memberLabels : undefined, load: record.load, prStarts: record.prStarts });
+  const parsed = deviceSchema.parse({ deviceId: record.deviceId, name: record.name, host: record.host, relayHost: record.relayHost, syncRelayHost: record.syncRelayHost, lastSeen: now, laptop: record.laptop, chatSync: record.chatSync, machine: record.machine, loadKey: record.loadKey, syncWriter: record.syncWriter, syncKey: record.syncKey, removed: record.removed && Object.keys(record.removed).length ? record.removed : undefined, memberLabels: record.memberLabels?.length ? record.memberLabels : undefined, load: record.load, prStarts: record.prStarts, prOwners: record.prOwners });
   const directory = join(folder, DEVICE_DIR);
   mkdirSync(directory, { recursive: true });
   writeFileAtomic(join(directory, `${parsed.deviceId}.json`), `${JSON.stringify(parsed, null, 2)}\n`);

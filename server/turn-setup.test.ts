@@ -4,6 +4,7 @@ import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 
 import { renderSkillInstructions } from "./skill-library.ts";
+import { mayUseTool } from "./tool-access.ts";
 import { TurnWatchdog } from "./turn-watchdog.ts";
 import { workspaceDir } from "./workspace.ts";
 
@@ -21,9 +22,9 @@ function nodes<T extends ts.Node>(guard: (node: ts.Node) => node is T): T[] {
 
 describe("turn setup", () => {
   it.each([
-    ["direct", 0, 0, true], ["peer", 0, 1, true], ["room", 1, 0, true], ["peer room", 1, 1, true],
-    ["unsupported", 0, 0, false], ["unsupported room", 1, 1, false],
-  ] as const)("mounts agents by capability for %s turns", (_, index, depth, capable) => {
+    ["direct", 0, 0, true, false], ["peer", 0, 1, true, false], ["room", 1, 0, true, false], ["peer room", 1, 1, true, false],
+    ["unsupported", 0, 0, false, false], ["unsupported room", 1, 1, false, false], ["reply-only room", 1, 0, true, true],
+  ] as const)("mounts agents by capability for %s turns", (_, index, depth, capable, replyOnly) => {
     const mounts = nodes(ts.isIfStatement).filter((node) => node.thenStatement.getText(source).includes("integrations.agents = agentsIntegration("));
     expect(mounts).toHaveLength(2);
     const integration = nodes(ts.isFunctionDeclaration).find((node) => node.name?.text === "agentsIntegration")!;
@@ -35,9 +36,9 @@ describe("turn setup", () => {
       { token: () => "fixture-token" }, { prompt: () => "" }, 4,
     );
     const integrations: Record<string, { env: Record<string, string> }> = {};
-    const run = new Function("integrations", "instance", "bot", "threadId", "commsDepth", "hop", "MAX_COMMS_DEPTH", "agentsIntegration", "searchable", "works", "readOnly", "handoff", "importMemory", "opts", "guestReadOnly", "ownerSearchListed", "notOwnerChats", "session", mounts[index]!.getText(source));
-    run(integrations, { adapter: { capabilities: { agentsMcp: capable } } }, { id: "peer" }, "peer-thread", depth, depth, 4, agentsIntegration, false, true, false, null, { tool: false }, {}, false, () => false, () => new Set());
-    if (capable) expect(integrations.agents?.env).toMatchObject({
+    const run = new Function("integrations", "instance", "bot", "threadId", "commsDepth", "hop", "MAX_COMMS_DEPTH", "agentsIntegration", "searchable", "works", "readOnly", "handoff", "importMemory", "opts", "guestReadOnly", "ownerSearchListed", "notOwnerChats", "replyOnly", "token", "roomToken", "role", "mayUseTool", mounts[index]!.getText(source));
+    run(integrations, { adapter: { capabilities: { agentsMcp: capable } } }, { id: "peer" }, "peer-thread", depth, depth, 4, agentsIntegration, false, true, false, null, { tool: false }, {}, false, () => false, () => new Set(), replyOnly, undefined, undefined, "owner", mayUseTool);
+    if (capable && !replyOnly) expect(integrations.agents?.env).toMatchObject({
       OMB_BOT_ID: "peer", OMB_THREAD_ID: "peer-thread", OMB_COMMS_TOKEN: "fixture-token", OMB_TURN_DEPTH: String(depth), OMB_MAX_COMMS_DEPTH: "4",
     });
     else expect(integrations.agents).toBeUndefined();
@@ -53,9 +54,9 @@ describe("turn setup", () => {
     const guest = nodes(ts.isVariableDeclaration).find((node) => node.name.getText(source) === "guestReadOnly")!;
     const integrations: Record<string, { env: Record<string, string> }> = {};
     const agentsIntegration = (...args: unknown[]) => ({ env: args[4] ? { OMB_READ_ONLY_TURN: "1" } : {} });
-    new Function("integrations", "instance", "bot", "threadId", "hop", "agentsIntegration", "searchable", "works", "handoff", "guestAsked", "session",
+    new Function("integrations", "instance", "bot", "threadId", "hop", "agentsIntegration", "searchable", "works", "handoff", "guestAsked", "replyOnly", "roomToken", "role",
       `const guestReadOnly = ${guest.initializer!.getText(source)}; ${room.getText(source)}`)(
-      integrations, { adapter: { capabilities: { agentsMcp: true } } }, { id: "b", autoApprove }, "t", 0, agentsIntegration, false, works, null, guestAsked);
+      integrations, { adapter: { capabilities: { agentsMcp: true } } }, { id: "b", autoApprove }, "t", 0, agentsIntegration, false, works, null, guestAsked, false, "room", guestAsked ? "shared" : "owner");
     expect(integrations.agents?.env.OMB_READ_ONLY_TURN === "1").toBe(readOnly);
   });
 
@@ -93,11 +94,11 @@ describe("turn setup", () => {
     const declarations = nodes(ts.isVariableDeclaration);
     const gate = declarations.filter((node) => node.name.getText(source) === "canMessage")[index];
     const coordination = nodes(ts.isCallExpression).filter((node) => node.expression.getText(source) === "chiefOfStaffSystemPrompt")[index]!;
-    const evaluate = new Function("integrations", "commsDepth", "hop", "MAX_COMMS_DEPTH", "works", "readOnly", `const canMessage = ${gate?.initializer?.getText(source) ?? "Boolean(integrations.agents)"}; return ${coordination.arguments[2]!.getText(source)};`);
-    expect(evaluate({ agents: {} }, 0, 0, 4, true, false)).toBe(true);
-    expect(evaluate({ agents: {} }, 1, 1, 4, true, false)).toBe(true);
-    expect(evaluate({ agents: {} }, 4, 4, 4, true, false)).toBe(false);
-    expect(evaluate({ agents: {} }, 0, 0, 4, false, true)).toBe(false);
+    const evaluate = new Function("integrations", "commsDepth", "hop", "MAX_COMMS_DEPTH", "works", "readOnly", "role", "mayUseTool", `const canMessage = ${gate?.initializer?.getText(source) ?? "Boolean(integrations.agents)"}; return ${coordination.arguments[2]!.getText(source)};`);
+    expect(evaluate({ agents: {} }, 0, 0, 4, true, false, "owner", mayUseTool)).toBe(true);
+    expect(evaluate({ agents: {} }, 1, 1, 4, true, false, "owner", mayUseTool)).toBe(true);
+    expect(evaluate({ agents: {} }, 4, 4, 4, true, false, "owner", mayUseTool)).toBe(false);
+    expect(evaluate({ agents: {} }, 0, 0, 4, false, true, "readOnly", mayUseTool)).toBe(false);
   });
 
   // The proxy keeps the short tool list exactly when this is true, and the prompt drops the matching guidance.
@@ -157,13 +158,14 @@ describe("turn setup", () => {
   it("reminds of finished helpers only in a turn the owner's side asked for", () => {
     const [own, room] = nodes(ts.isVariableDeclaration).filter((node) => node.name.getText(source) === "finishedPanes")
       .map((node) => new Function("scope", `with (scope) { return ${node.initializer!.getText(source)}; }`));
-    const told = (turn: typeof own, scope: { webhook?: boolean; guestStartedTurn?: (botId: string, threadId: string) => boolean; integrations?: { terminal?: string }; commsDepth?: number; opts?: { peerForum: { scope?: string } } } = {}) => turn!({
+    const told = (turn: typeof own, scope: { webhook?: boolean; forGuests?: boolean; guestStartedTurn?: (botId: string, threadId: string) => boolean; integrations?: { terminal?: string }; commsDepth?: number; opts?: { peerForum: { scope?: string } } } = {}) => turn!({
       integrations: { terminal: "pane" }, terminalBridgeAccess: null, bot: { id: "bot" }, threadId: "chat", webhook: false, commsDepth: 0, opts: undefined,
-      guestStartedTurn: () => false, finishedPanesNotice: () => "told", ...scope,
+      guestStartedTurn: () => false, finishedPanesNotice: () => "told", forGuests: false, ...scope,
     }) === "told";
     for (const turn of [own, room]) {
       expect(told(turn)).toBe(true);
       expect(told(turn, { webhook: true })).toBe(false);
+      expect(told(turn, { forGuests: true })).toBe(false);
       expect(told(turn, { guestStartedTurn: (botId: string, threadId: string) => botId === "bot" && threadId === "chat" })).toBe(false);
       expect(told(turn, { integrations: {} })).toBe(false);
     }
@@ -182,7 +184,7 @@ describe("turn setup", () => {
     }).outputText;
     const dispatchAdapterTurn = vi.fn(async () => true);
     const snapshot = vi.fn(() => new Promise(() => {}));
-    const run = new Function("deps", `return (async () => { let watch, registration; const webhook = false; const { checkpoints, checkpointCwd, bot, threadId, checkPreparation, rewound, watchdog, turnRegistry, verifyDoc, text, commsDepth, rootId, dispatchAdapterTurn, turnStartedByUser, opts, integrations, importOpen, isUnattended, resumedLine } = deps; ${script} })();`);
+    const run = new Function("deps", `return (async () => { let watch, registration; const webhook = false, taskOnly = false; const { checkpoints, checkpointCwd, bot, threadId, checkPreparation, rewound, watchdog, turnRegistry, verifyDoc, text, commsDepth, rootId, dispatchAdapterTurn, turnStartedByUser, opts, integrations, importOpen, isUnattended, resumedLine } = deps; ${script} })();`);
     const pending = run({
       checkpoints: { snapshot }, checkpointCwd: "/project", bot: { id: "bot" }, threadId: "thread",
       checkPreparation: vi.fn(), rewound: false, watchdog: { watch: vi.fn() }, turnRegistry: { prepare: vi.fn() }, verifyDoc: { fixTurn: () => undefined }, text: "", commsDepth: 0, rootId: null, dispatchAdapterTurn, turnStartedByUser: () => true, opts: undefined, integrations: {}, importOpen: false, isUnattended: () => false, resumedLine: () => undefined,
@@ -210,7 +212,7 @@ describe("turn setup", () => {
     const update = new Promise<void>((resolve) => { updated = resolve; });
     const run = new Function("scope", `return (async () => { with (scope) { ${script} } })();`);
     const turn = run({
-      watch: undefined, registration: undefined, webhook: false, bot: { id: "bot" }, threadId: "thread", checkPreparation: vi.fn(), rewound: false, watchdog, turnRegistry: { prepare: vi.fn() },
+      watch: undefined, registration: undefined, webhook: false, taskOnly: false, bot: { id: "bot" }, threadId: "thread", checkPreparation: vi.fn(), rewound: false, watchdog, turnRegistry: { prepare: vi.fn() },
       verifyDoc: { fixTurn: () => undefined }, text: "", commsDepth: 0, rootId: null, dispatchAdapterTurn: (_threadId: string, send: () => Promise<void>) => update.then(send),
       turnStartedByUser: () => true, opts: undefined, integrations: {}, importOpen: false, isUnattended: () => false, resumedLine: () => undefined,
     });

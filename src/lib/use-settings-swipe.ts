@@ -1,10 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
-import { lockAxis, reducedMotion, SWIPE_MOTION_MS, SWIPE_SLOP, SWIPE_SPRING, SWIPE_VELOCITY, swipeBlocked, type SwipeAxis } from "./phone-swipe";
+import { lockAxis, reducedMotion, SWIPE_MOTION_MS, SWIPE_SLOP, SWIPE_SPRING, SWIPE_VELOCITY, type SwipeAxis } from "./phone-swipe";
+import { settingsSwipeBlocked } from "./swipe-motion";
 
 type Drag = { x: number; y: number; lastX: number; lastT: number; velocity: number; axis: SwipeAxis; width: number; reduced: boolean };
-
-// Settings accepts starts at either edge, unlike chat navigation.
-export const settingsSwipeBlocked = (target: Element) => Boolean(target.closest('[role="slider"], .dial-stage, [data-mi-zoom]')) || swipeBlocked(target, window.innerWidth / 2);
 
 export function useSettingsSwipe(ref: RefObject<HTMLElement | null>, enabled: boolean, page: string | false, back: () => void): void {
   const latest = useRef(back);

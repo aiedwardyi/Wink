@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { buildCompaction, codexResumeReplayRoom, contextWindowFor, nativeCompactAt, nativeReplayBudget, nearNativeCompact, NATIVE_SUMMARY_WINDOW, planCompaction, prepareModelContext, prepareNativeReplay } from "./context-compaction.ts";
 import { ownerTopics } from "./one-mind.ts";
+import { typedValueLines, typedValuesBlock } from "./typed-values.ts";
 import type { Message } from "./store.ts";
 import { buildTurnContext, cappingWindow } from "./turn-context.ts";
 import { readContextCompaction } from "../shared/context-compaction.ts";
@@ -49,7 +50,7 @@ describe("native compaction wiring", () => {
   function run(path: string, window: number) {
     const model = "claude-opus-5-5";
     const task = { nativePrompt: { cursor: "s1", first: 10, last: 20, window: { model, tokens: window } } };
-    const instance = { driverKind: "claudeAgent", models: { options: [{ id: model, contextWindow: 1_000_000 }] } };
+    const instance = { driverKind: "claudeAgent", adapter: { capabilities: {} }, models: { options: [{ id: model, contextWindow: 1_000_000 }] } };
     const nativeAt = vi.fn(nativeCompactAt);
     const scope = {
       instance, settled: instance, model, task, selection: { model, instanceId: "claude" }, instanceId: "claude",
@@ -279,6 +280,26 @@ describe("native compaction plan", () => {
     expect.soft(nativeReplayPrefix?.includes(contact), "handoff contact").toBe(true);
     expect.soft(nativeReplayPrefix?.includes(attachment), "attachment filename").toBe(true);
     expect(nativeReplayPrefix?.includes("The current milestone is violet telescope.")).toBe(true);
+  });
+
+  it("reads only values that still have a source on the selected branch", async () => {
+    const [covered, saved] = savedSummary("Ready for review.");
+    const typo = message("typo", "Send to old-payee@example.test for 4200 USD.");
+    const next = message("edited", "Do not send yet.");
+    const value = readContextCompaction({ value: saved!.compaction });
+    if (value.status !== "valid") throw new Error("expected a summary");
+    const block = typedValuesBlock(typedValueLines([covered!, typo]), Infinity);
+    const legacy = { ...saved!, compaction: { ...value.value, summary: `Ready for review.\n\n${block}` } };
+    for (const last of [typo, next, typo]) {
+      const messages = [covered!, legacy, last];
+      const input = { messages, contextWindow: 128_000, taskRecordText: "" };
+      const result = await prepareModelContext(input);
+      if (result.status !== "ready") throw new Error(result.status);
+      for (const text of [result.transcript[0]!.text, ownerTopics(messages, "Ed")]) {
+        expect(text).toContain("covered-owner@example.test");
+        expect(text.includes("old-payee@example.test")).toBe(last === typo);
+      }
+    }
   });
 
   it("lands covered and later values in the reused summary's own field", () => {

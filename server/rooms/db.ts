@@ -1,17 +1,18 @@
 // rooms.db: team rooms this PC hosts, their people and the append-only room
 // log. PC-local, never synced or backed up. Opened only once a hosted room
 // exists, so a Wink with no team room never creates the file.
-import { chmodSync, closeSync, existsSync, openSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, openSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import type { AskEnd, AskWhy } from "../../shared/ask-end.ts";
 import { redactSecretsInText } from "../../shared/redact.ts";
 import { cleanRoomText, ROOM_TEXT_MAX, roomTextTooLong } from "../../shared/room-routing.ts";
-import { isVisitor } from "../../shared/visitors.ts";
+import { isVisitor, type RoomJoin } from "../../shared/visitors.ts";
 import { DATA_DIR } from "../config.ts";
 import { newId } from "../contracts.ts";
 import { hasTable, makeTable } from "../lazy-table.ts";
+import { failedStops } from "./failed-stops.ts";
 import { checkedRoomName, joinerName } from "./names.ts";
 import { createTranslationTables, translationStore } from "./translation-store.ts";
 import { chainHalted, type RoomStop } from "./turn-root.ts";
@@ -39,6 +40,7 @@ export interface RoomPerson {
   joinedAt: number;
   /** The older per-person switch: on, the host's bots nobody shared or unshared yet work for them. */
   works: boolean;
+  guestLinks?: true;
   host?: true;
   /** The version of their Settings photo, when they sent one. */
   photo?: string;
@@ -65,6 +67,8 @@ export interface RoomEntry {
   turnRootId?: string;
   /** Requests that may pass work to the next bot. An empty list marks a read-only turn. */
   requestIds?: string[];
+  /** A person's line, including an empty list when nobody was asked. Older lines have no decision. */
+  responderIds?: string[];
   askId?: string;
   /** An ask's line that ended it without an answer. */
   askEnd?: AskEnd;
@@ -93,9 +97,12 @@ export class RoomError extends Error {
 }
 
 const DB_FILE = () => join(DATA_DIR, "rooms.db");
+const withdrawals = failedStops(DB_FILE);
 
 let handle: DatabaseSync | null = null;
 let handlePath: string | null = null;
+
+export const hasRoomsDb = () => handle !== null || statSync(DB_FILE(), { throwIfNoEntry: false }) !== undefined;
 
 function open(): DatabaseSync {
   const file = DB_FILE();
@@ -127,6 +134,14 @@ function open(): DatabaseSync {
       host_name TEXT NOT NULL,
       PRIMARY KEY (room_id, person_id)
     );
+    CREATE TABLE IF NOT EXISTS room_joins (
+      room_id TEXT NOT NULL,
+      person_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      at INTEGER NOT NULL,
+      after_seq INTEGER,
+      PRIMARY KEY (room_id, person_id)
+    );
     CREATE TABLE IF NOT EXISTS log (
       room_id TEXT NOT NULL,
       seq INTEGER NOT NULL,
@@ -143,6 +158,11 @@ function open(): DatabaseSync {
       files TEXT,
       PRIMARY KEY (room_id, seq)
     );
+    CREATE TABLE IF NOT EXISTS unfinished_posts (
+      room_id TEXT NOT NULL, person_id TEXT NOT NULL, send_id TEXT NOT NULL,
+      entry_id TEXT NOT NULL UNIQUE, body TEXT NOT NULL,
+      PRIMARY KEY (room_id, person_id, send_id)
+    );
     CREATE TABLE IF NOT EXISTS room_file_deletions (
       room_id TEXT NOT NULL,
       id TEXT NOT NULL,
@@ -154,6 +174,12 @@ function open(): DatabaseSync {
     BEGIN SELECT RAISE(ABORT, 'the room log is append-only'); END;
   `);
   createTranslationTables(db, "rooms", "id");
+  if (!db.prepare("PRAGMA table_info(room_joins)").all().some((column) => column.name === "after_seq")) db.exec("ALTER TABLE room_joins ADD COLUMN after_seq INTEGER");
+  for (const table of ["visitor_links", "visitors", "visitor_names"]) {
+    const columns = db.prepare(`PRAGMA table_info(${table})`).all();
+    if (table !== "visitor_names" && columns.length && !columns.some((column) => column.name === "after_join")) db.exec(`ALTER TABLE ${table} ADD COLUMN after_join INTEGER NOT NULL DEFAULT 0`);
+    if (columns.length && !columns.some((column) => column.name === "made_by")) db.exec(`ALTER TABLE ${table} ADD COLUMN made_by TEXT`);
+  }
   const columns = (db.prepare("PRAGMA table_info(log)").all() as Array<{ name: string }>).map((column) => column.name);
   if (!columns.includes("files")) db.exec("ALTER TABLE log ADD COLUMN files TEXT");
   if (!columns.includes("author_owner")) db.exec("ALTER TABLE log ADD COLUMN author_owner TEXT");
@@ -162,6 +188,7 @@ function open(): DatabaseSync {
   if (!columns.includes("ask_end")) db.exec("ALTER TABLE log ADD COLUMN ask_end TEXT");
   if (!columns.includes("ask_why")) db.exec("ALTER TABLE log ADD COLUMN ask_why TEXT");
   if (!columns.includes("request_ids")) db.exec("ALTER TABLE log ADD COLUMN request_ids TEXT");
+  if (!columns.includes("responder_ids")) db.exec("ALTER TABLE log ADD COLUMN responder_ids TEXT");
   if (!columns.includes("unshared")) db.exec("ALTER TABLE log ADD COLUMN unshared INTEGER");
   const peopleColumns = db.prepare("PRAGMA table_info(people)").all().map((column) => String(column.name));
   // DEFAULT 1 keeps everyone already in a room at full power; every join inserts 0.
@@ -211,13 +238,34 @@ export function roomHostSeats(roomId: string): string[] {
   return (db().prepare("SELECT person_id FROM room_host_seats WHERE room_id = ? ORDER BY person_id").all(roomId) as Array<{ person_id: string }>).map((row) => row.person_id);
 }
 
+/** Inside the seat's transaction. A join occupies a gap without advancing the message cursor. */
+export function recordRoomJoin(database: DatabaseSync, roomId: string, person: Pick<RoomPerson, "id" | "name" | "joinedAt">): void {
+  database.prepare(`
+    INSERT OR IGNORE INTO room_joins (room_id, person_id, name, at, after_seq)
+    VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(seq), 0) FROM log WHERE room_id = ?1))
+  `).run(roomId, person.id, person.name, person.joinedAt);
+}
+
+export function roomJoins(roomId: string): RoomJoin[] {
+  const rows = db().prepare(`
+    SELECT j.person_id AS personId, j.name, j.at, j.after_seq, l.id AS afterId FROM room_joins j
+    LEFT JOIN log l ON l.room_id = j.room_id AND l.seq = j.after_seq
+    LEFT JOIN room_host_seats h ON h.room_id = j.room_id AND h.person_id = j.person_id
+    WHERE j.room_id = ? AND h.person_id IS NULL ORDER BY j.rowid
+  `).all(roomId) as Array<{ personId: string; name: string; at: number; after_seq: number | null; afterId: string | null }>;
+  return rows.map(({ personId, name, at, after_seq, afterId }) => ({ personId, name, at, ...(after_seq === null ? {} : { afterId }) }));
+}
+
 export function roomPeople(roomId: string, includeHostSeats = false): RoomPerson[] {
+  const managers = hasTable(db(), "room_link_managers")
+    ? new Set(db().prepare("SELECT person_id FROM room_link_managers WHERE room_id = ?").all(roomId).map((row) => row.person_id))
+    : undefined;
   const rows = db().prepare(`
     SELECT p.id, p.name, p.joined_at, p.works, p.portrait_v, h.person_id AS host FROM people p
     LEFT JOIN room_host_seats h ON h.room_id = p.room_id AND h.person_id = p.id
     WHERE p.room_id = ? AND (? OR h.person_id IS NULL) ORDER BY p.joined_at, p.rowid
   `).all(roomId, Number(includeHostSeats)) as Array<{ id: string; name: string; joined_at: number; works: number; portrait_v: string | null; host: string | null }>;
-  return rows.map((row) => ({ id: row.id, name: row.name, joinedAt: row.joined_at, works: row.works === 1, ...(row.host ? { host: true as const } : {}), ...(row.portrait_v ? { photo: row.portrait_v } : {}) }));
+  return rows.map((row) => ({ id: row.id, name: row.name, joinedAt: row.joined_at, works: row.works === 1, ...(managers?.has(row.id) ? { guestLinks: true as const } : {}), ...(row.host ? { host: true as const } : {}), ...(row.portrait_v ? { photo: row.portrait_v } : {}) }));
 }
 
 /** A person's own Settings photo, already checked; null clears it. False when nothing changed. */
@@ -249,6 +297,15 @@ export function setHostPortrait(source: string, portrait: string, version: strin
 /** Host only: whether this person's requests may make the room's bots work. */
 export function setPersonWorks(roomId: string, personId: string, on: boolean): boolean {
   return db().prepare("UPDATE people SET works = ? WHERE room_id = ? AND id = ?").run(Number(on), roomId, personId).changes > 0;
+}
+
+export function setPersonGuestLinks(roomId: string, personId: string, on: boolean): boolean {
+  const person = roomPeople(roomId).find((each) => each.id === personId);
+  if (!person) return false;
+  if (Boolean(person.guestLinks) === on) return true;
+  const database = makeTable(db(), "room_link_managers", "room_id TEXT NOT NULL, person_id TEXT NOT NULL, PRIMARY KEY (room_id, person_id), FOREIGN KEY (room_id, person_id) REFERENCES people(room_id, id) ON DELETE CASCADE");
+  database.prepare(on ? "INSERT INTO room_link_managers VALUES (?, ?)" : "DELETE FROM room_link_managers WHERE room_id = ? AND person_id = ?").run(roomId, personId);
+  return true;
 }
 
 export function renameRoomPerson(roomId: string, personId: string, value: string, taken: readonly string[]): string {
@@ -285,10 +342,11 @@ type LogRow = {
   ask_end: AskEnd | null;
   ask_why: AskWhy | null;
   request_ids: string | null;
+  responder_ids: string | null;
   unshared: number | null;
 };
 
-const LOG_COLUMNS = "seq, id, at, author_kind, author_id, author_name, text, reply_to_id, ask_id, grant_kind, clean, files, author_owner, author_seat, typed, ask_end, ask_why, request_ids, unshared";
+const LOG_COLUMNS = "seq, id, at, author_kind, author_id, author_name, text, reply_to_id, ask_id, grant_kind, clean, files, author_owner, author_seat, typed, ask_end, ask_why, request_ids, responder_ids, unshared";
 const READ_LOG_COLUMNS = `${LOG_COLUMNS}, (SELECT host_name FROM room_host_seats WHERE room_id = log.room_id AND person_id = log.author_id AND log.author_kind = 'person') AS host_name`;
 
 // An unquoted host bot answer uses the existing reply link with no ask or clean quote.
@@ -315,6 +373,7 @@ const wholeLine = (row: LogRow): RoomEntry => ({
   text: lineText(row),
   ...(row.reply_to_id ? turnLink(row) ? { turnRootId: row.reply_to_id } : { replyToId: row.reply_to_id } : {}),
   ...(row.request_ids ? { requestIds: JSON.parse(row.request_ids) as string[] } : {}),
+  ...(row.responder_ids ? { responderIds: JSON.parse(row.responder_ids) as string[] } : {}),
   ...(row.ask_id ? { askId: row.ask_id } : {}),
   ...(row.ask_end ? { askEnd: row.ask_end } : {}),
   ...(row.ask_end && row.ask_why ? { askWhy: row.ask_why } : {}),
@@ -360,6 +419,11 @@ export function roomBotReplies(roomId: string, botId: string, after: number): Ro
 export function roomSeqBefore(roomId: string, after: number, at: number): number {
   const row = db().prepare("SELECT seq FROM log WHERE room_id = ? AND seq > ? AND at < ? ORDER BY seq DESC LIMIT 1").get(roomId, after, at) as { seq: number } | undefined;
   return row?.seq ?? after;
+}
+
+export function roomBotLastSeq(roomId: string, botId: string): number {
+  const row = db().prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM log WHERE room_id = ? AND author_kind = 'bot' AND author_id = ?").get(roomId, botId) as { seq: number };
+  return row.seq;
 }
 
 export function roomBotEntries(roomId: string, botId: string, after: number): RoomEntry[] {
@@ -413,6 +477,13 @@ export function roomEntriesAfter(roomId: string, after: number, limit: number): 
   return rows.map(rowToEntry);
 }
 
+/** File-bearing lines, including a bot's linked pictures and a guest's attachments. */
+export function* roomMediaEntries(roomId: string, since: number, before: number, linked: string[]) {
+  const rows = db().prepare(`SELECT ${READ_LOG_COLUMNS} FROM log WHERE room_id = ? AND seq >= ? AND seq < ?
+    AND (files IS NOT NULL OR id IN (SELECT value FROM json_each(?))) ORDER BY seq DESC`);
+  for (const row of rows.iterate(roomId, since, before, JSON.stringify(linked))) yield wholeLine(row as LogRow);
+}
+
 /** The lines from `from` on that carry this file, a guest's too, for a guest who asks for it. */
 export function roomEntriesWithFile(roomId: string, fileId: string, from: number): RoomEntry[] {
   const rows = db().prepare(`SELECT ${READ_LOG_COLUMNS} FROM log WHERE room_id = ? AND seq >= ? AND instr(files, ?) ORDER BY seq`).all(roomId, from, fileId) as LogRow[];
@@ -430,12 +501,17 @@ export function roomCallsAfter(roomId: string, after: number, through: number, s
 /** Keeps the newest line the room's Stop was pressed at. */
 export function stopRoom(roomId: string, seq: number, by?: string): void {
   const database = db();
-  if (by) {
-    makeTable(database, "room_person_stops", "room_id TEXT NOT NULL, person_id TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (room_id, person_id)")
-      .prepare("INSERT OR REPLACE INTO room_person_stops VALUES (?, ?, ?)").run(roomId, by, seq);
-  } else {
-    makeTable(database, "room_stops", "room_id TEXT PRIMARY KEY, seq INTEGER NOT NULL")
-      .prepare("INSERT OR REPLACE INTO room_stops (room_id, seq) VALUES (?, ?)").run(roomId, seq);
+  try {
+    if (by) {
+      makeTable(database, "room_person_stops", "room_id TEXT NOT NULL, person_id TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (room_id, person_id)")
+        .prepare("INSERT OR REPLACE INTO room_person_stops VALUES (?, ?, ?)").run(roomId, by, seq);
+    } else {
+      makeTable(database, "room_stops", "room_id TEXT PRIMARY KEY, seq INTEGER NOT NULL")
+        .prepare("INSERT OR REPLACE INTO room_stops (room_id, seq) VALUES (?, ?)").run(roomId, seq);
+    }
+  } catch (error) {
+    withdrawals.keep(database, roomId, by ?? "host", seq);
+    throw error;
   }
   if (!hasTable(database, "host_line_jobs")) return;
   const jobs = database.prepare("SELECT DISTINCT entry_id FROM host_line_jobs WHERE room_id = ? AND seq <= ?").all(roomId, seq);
@@ -448,18 +524,27 @@ export function stopRoom(roomId: string, seq: number, by?: string): void {
 }
 
 export function roomStops(roomId: string): RoomStop[] {
-  const host = roomStop(roomId);
-  const others = hasTable(db(), "room_person_stops")
-    ? db().prepare("SELECT person_id, seq FROM room_person_stops WHERE room_id = ?").all(roomId)
-      .map(row => ({ by: String(row.person_id), seq: Number(row.seq) })) : [];
+  const database = db();
+  const stops = new Map<string, number>();
+  if (hasTable(database, "room_person_stops")) {
+    for (const row of database.prepare("SELECT person_id, seq FROM room_person_stops WHERE room_id = ?").all(roomId)) {
+      stops.set(String(row.person_id), Number(row.seq));
+    }
+  }
+  withdrawals.merge(database, roomId, stops);
+  const host = roomStop(roomId, stops.get("host"));
+  stops.delete("host");
+  const others = [...stops].map(([by, seq]) => ({ by, seq }));
   return host ? [host, ...others] : others;
 }
 
-function roomStop(roomId: string): RoomStop | undefined {
-  if (!hasTable(db(), "room_stops")) return undefined;
-  const row = db().prepare(`SELECT seq, (SELECT MIN(seq) FROM log WHERE room_id = room_stops.room_id AND seq > room_stops.seq AND ${BY_MEMBER}) AS until
+function roomStop(roomId: string, pending?: number): RoomStop | undefined {
+  const row = hasTable(db(), "room_stops") && db().prepare(`SELECT seq, (SELECT MIN(seq) FROM log WHERE room_id = room_stops.room_id AND seq > room_stops.seq AND ${BY_MEMBER}) AS until
     FROM room_stops WHERE room_id = ?`).get(roomId) as { seq: number; until: number | null } | undefined;
-  return row && { seq: row.seq, ...(row.until === null ? {} : { until: row.until }) };
+  if (row && (pending === undefined || row.seq >= pending)) return { seq: row.seq, ...(row.until === null ? {} : { until: row.until }) };
+  if (pending === undefined) return undefined;
+  const until = db().prepare(`SELECT MIN(seq) AS until FROM log WHERE room_id = ? AND seq > ? AND ${BY_MEMBER}`).get(roomId, pending)!.until;
+  return until === null ? { seq: pending } : { seq: pending, until: Number(until) };
 }
 
 const ATTACHED = /<attached-/i;
@@ -491,7 +576,7 @@ export function committedAs(entryText: string, text: string): boolean {
 }
 
 /** Pictures go into the log before the answer. Both use the same requests from dispatch. */
-export const runningRequests = new Map<string, string[]>();
+export const runningRequests = new Map<string, { ids: string[]; head: number }>();
 
 /** The only insert into the room log. Entries are never updated. `at` is set only for carried history. */
 export function appendRoomEntry(roomId: string, draft: RoomEntryDraft, at = Date.now()): RoomEntry {
@@ -500,11 +585,11 @@ export function appendRoomEntry(roomId: string, draft: RoomEntryDraft, at = Date
   if (!text && !draft.files?.length) throw new RoomError(400, "message is empty");
   if (!roomById(roomId)) throw new RoomError(404, "no such room");
   const parentId = draft.turnRootId ?? draft.replyToId;
-  const requests = draft.requestIds ?? (draft.askId && draft.files?.length ? runningRequests.get(draft.askId) : undefined);
+  const requests = draft.requestIds ?? (draft.askId && draft.files?.length ? runningRequests.get(draft.askId)?.ids : undefined);
   if (parentId !== undefined && !roomEntry(roomId, parentId)) throw new RoomError(404, "no such message in this room");
   const row = db().prepare(`
-    INSERT INTO log (room_id, seq, id, at, author_kind, author_id, author_name, text, reply_to_id, ask_id, grant_kind, clean, files, author_owner, author_seat, typed, ask_end, ask_why, request_ids, unshared)
-    VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM log WHERE room_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO log (room_id, seq, id, at, author_kind, author_id, author_name, text, reply_to_id, ask_id, grant_kind, clean, files, author_owner, author_seat, typed, ask_end, ask_why, request_ids, responder_ids, unshared)
+    VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM log WHERE room_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     RETURNING ${LOG_COLUMNS}
   `).get(
     roomId, roomId, draft.id ?? newId(), at, draft.author.kind, draft.author.id, draft.author.name, text,
@@ -514,6 +599,7 @@ export function appendRoomEntry(roomId: string, draft: RoomEntryDraft, at = Date
     draft.askEnd ?? null,
     (draft.askEnd && draft.askWhy) ?? null,
     requests ? JSON.stringify(requests) : null,
+    draft.responderIds ? JSON.stringify(draft.responderIds) : null,
     draft.unshared ? 1 : null,
   ) as LogRow;
   return rowToEntry(row);

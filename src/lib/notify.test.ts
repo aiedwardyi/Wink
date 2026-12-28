@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { applyLocale } from "./i18n";
 
-import { showPointThread } from "./point-stream";
 import {
   buildNotificationOptions,
   buildTerminalNotification,
@@ -51,6 +51,45 @@ function installIconRaster(fetchIcon: typeof fetch) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("desktop notifications", () => {
+  it("uses the joined room's bell for a question sent to its owner", async () => {
+    const native = vi.fn();
+    vi.stubGlobal("window", { ogb: { showNotification: native } });
+    vi.stubGlobal("localStorage", { getItem: (key: string) => key === "openmausbot.roomAlertsOn.v1" ? '["joined:on"]' : null });
+    for (const threadId of ["joined:off", "joined:on"]) {
+      showNotification({ ...frame, kind: "question", threadId, botId: threadId, icon: "" }, vi.fn());
+    }
+    await Promise.resolve();
+    expect(native.mock.calls.map(([notice]) => notice.threadId)).toEqual(["joined:on"]);
+  });
+
+  it("drops an alert read while the desktop was loading its face", async () => {
+    const native = vi.fn();
+    vi.stubGlobal("window", { ogb: { showNotification: native } });
+    installIconRaster(async () => new Response(null, { status: 404 }));
+    let unread = true;
+    showNotification(frame, vi.fn(), null, undefined, () => unread);
+    unread = false;
+    showNotification({ ...frame, threadId: "new" }, vi.fn());
+    await vi.waitFor(() => expect(native).toHaveBeenCalled());
+    expect(native.mock.calls.map(([payload]) => payload.threadId)).toEqual(["new"]);
+  });
+
+  it("honors a group muted in another window while its icon loads", async () => {
+    let rooms = '["g1","g2"]';
+    const native = vi.fn();
+    vi.stubGlobal("localStorage", { getItem: (key: string) => key === "openmausbot.roomAlertsOn.v1" ? rooms : null });
+    vi.stubGlobal("window", { ogb: { showNotification: native } });
+    let finish!: (response: Response) => void;
+    const icon = new Promise<Response>(resolve => { finish = resolve; });
+    installIconRaster(() => icon);
+    showNotification(frame, vi.fn(), null, "g1");
+    showNotification({ ...frame, threadId: "t2" }, vi.fn(), null, "g2");
+    rooms = '["g2"]';
+    finish(new Response(null, { status: 404 }));
+    await vi.waitFor(() => expect(native).toHaveBeenCalled());
+    expect(native.mock.calls.map(([payload]) => payload.threadId)).toEqual(["t2"]);
+  });
+
   it("silences bot and room toasts on this device and restores each room's bell", async () => {
     const { notices } = installNotification("granted");
     const native = vi.fn();
@@ -85,6 +124,15 @@ describe("desktop notifications", () => {
     showNotification(frame, vi.fn());
     expect(requestPermission).not.toHaveBeenCalled();
     expect(notices).toHaveLength(0);
+  });
+
+  it("does not leave the bot switch waiting on the installed Samsung app", () => {
+    const { requestPermission } = installNotification("default");
+    requestPermission.mockReturnValue(new Promise(() => {}));
+    vi.stubGlobal("navigator", { userAgent: "Android SamsungBrowser/31.0" });
+    window.matchMedia = (query) => ({ matches: query === "(display-mode: standalone)" }) as MediaQueryList;
+    expect(requestNotificationPermission()).toBeNull();
+    expect(requestPermission).not.toHaveBeenCalled();
   });
 
   it("requests permission through the explicit settings action", async () => {
@@ -219,6 +267,19 @@ describe("desktop notifications", () => {
     expect(notices).toHaveLength(0);
   });
 
+  it.each(["group-2", "joined:r"].flatMap((chat) => ["wink-day", "wink"].map((skin) => [chat, skin] as const)))("uses the guest mark in this PC's language in %s on %s", async (chat, skin) => {
+    const showNotificationOnPc = vi.fn();
+    vi.stubGlobal("document", { documentElement: { dataset: { skin } }, hasFocus: () => false });
+    vi.stubGlobal("window", { ogb: { showNotification: showNotificationOnPc } });
+    vi.stubGlobal("localStorage", { getItem: (key: string) => (key === "openmausbot.roomAlertsOn.v1" ? JSON.stringify([chat]) : null) });
+    for (const locale of ["ko", "en"] as const) {
+      applyLocale(locale);
+      showNotification({ ...frame, kind: "room", botId: chat, body: "(Guest) Kim: hi", bodyKo: "(손님) Kim: hi", icon: "" }, vi.fn());
+    }
+    await vi.waitFor(() => expect(showNotificationOnPc).toHaveBeenCalledTimes(2));
+    expect(showNotificationOnPc.mock.calls.map(([payload]) => payload.body)).toEqual(["(손님) Kim: hi", "(Guest) Kim: hi"]);
+  });
+
   it("keeps a room quiet on this device until its bell is on", async () => {
     installNotification("granted");
     const showNative = vi.fn();
@@ -245,29 +306,6 @@ describe("desktop notifications", () => {
 
     await vi.waitFor(() => expect(showNative).toHaveBeenCalledTimes(2));
     expect(showNative.mock.calls.map(([payload]) => payload.threadId)).toEqual(["thread-2", "thread-3"]);
-  });
-
-  it("stays quiet about the answer the question box is showing", async () => {
-    installNotification("granted");
-    const showNative = vi.fn();
-    vi.stubGlobal("window", { focus: vi.fn(), ogb: { showNotification: showNative } });
-    const hide = showPointThread("thread-1");
-
-    showNotification(frame, vi.fn());
-    showNotification({ ...frame, kind: "question" }, vi.fn());
-    showNotification({ ...frame, kind: "routine-failed" }, vi.fn());
-    showNotification({ ...frame, openTerminal: true }, vi.fn());
-    showNotification({ ...frame, threadId: "thread-2" }, vi.fn());
-    hide();
-    showNotification(frame, vi.fn());
-
-    await vi.waitFor(() => expect(showNative.mock.calls.length).toBeGreaterThan(3));
-    expect(showNative.mock.calls.map(([payload]) => [payload.threadId, payload.title, payload.openTerminal ?? false, payload.body])).toEqual([
-      ["thread-1", "Maus finished", false, "Maus stopped before finishing. You can send it again."],
-      ["thread-1", "Maus finished", true, "All done"],
-      ["thread-2", "Maus finished", false, "All done"],
-      ["thread-1", "Maus finished", false, "All done"],
-    ]);
   });
 
   it("carries the terminal session to the native toast", async () => {

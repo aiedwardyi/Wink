@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { spawn as spawnPty } from "node-pty";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { I18nProvider, persistPreference } from "@/lib/i18n";
 import type { InstanceInfo } from "@/state/store";
 import { EngineRow, EnginesSettings } from "./EnginesSettings";
@@ -428,31 +428,41 @@ describe("Mac first launch", () => {
     vi.useRealTimers();
     const b = bridge(0);
     await b.install("claude");
-    const pty = spawnPty(shell, process.platform === "darwin" ? ["-f", "-i"] : ["--noprofile", "--norc", "-i"], {
-      cols: 160, env: { ...process.env, TERM: "dumb", HISTFILE: "/dev/null", PS1: "ready> " },
+    const script = [
+      "export PATH=/usr/bin:/bin",
+      "curl() { echo waiting-$$ >&2; read -r line; return 22; }",
+      "claude() { return 22; }",
+      installerScript(b.dispatchScript),
+    ].join("\n");
+    const pty = spawnPty(shell, process.platform === "darwin" ? ["-f", "-i"] : ["--noprofile", "--norc", "--noediting", "-i"], {
+      cols: 160, env: { ...process.env, TERM: "dumb", HISTFILE: "/dev/null", PS1: "ready> ", INSTALL_SCRIPT: script },
     });
-    let output = "";
     let exited = false;
-    pty.onExit(() => { exited = true; });
-    pty.onData((data) => { output += data; });
-    const waitFor = (text: string) => vi.waitFor(() => expect(output).toContain(text), { timeout: 5000 });
-    try {
-      await waitFor("ready>");
-      pty.write("export PATH=/usr/bin:/bin; curl() { echo waiting-$$ >&2; read -r line; return 22; }; claude() { return 22; }\r");
-      pty.write(installerScript(b.dispatchScript).replaceAll("\n", "\r") + "\r");
-      await vi.waitFor(() => expect(output).toMatch(/waiting-\d+/), { timeout: 5000 });
-      output = "";
-      pty.write("\x03");
-      await waitFor("ready>");
-      pty.write("echo interrupted-$?\r");
-      await waitFor("interrupted-130");
-      await b.install("claude");
-      await b.install("claude");
-      expect(b.calls).toEqual(["dispatch", "dispatch", "focus"]);
-    } finally {
-      pty.write("exit\r");
-      await vi.waitFor(() => expect(exited).toBe(true), { timeout: 3000 }).catch(() => pty.kill());
-    }
+    const closed = new Promise<void>((resolve) => pty.onExit(() => { exited = true; resolve(); }));
+    onTestFinished(() => { if (!exited) pty.kill(); });
+    const shows = async (pattern: RegExp, input?: string) => {
+      let output = "";
+      const matched = new Promise<void>((resolve) => {
+        const listener = pty.onData((data) => {
+          output += data;
+          if (!pattern.test(output)) return;
+          listener.dispose();
+          resolve();
+        });
+      });
+      if (input) pty.write(input);
+      await Promise.race([matched, closed]);
+      expect(output).toMatch(pattern);
+    };
+    await shows(/ready>/);
+    await shows(/waiting-\d+/, 'eval "$INSTALL_SCRIPT"\r');
+    await shows(/ready>/, "\x03");
+    await shows(/interrupted-130/, "echo interrupted-$?\r");
+    await b.install("claude");
+    await b.install("claude");
+    expect(b.calls).toEqual(["dispatch", "dispatch", "focus"]);
+    pty.write("exit\r");
+    await closed;
   });
 
   it("Try Again starts a fresh install after the shell fails and leaves its tab open", async () => {

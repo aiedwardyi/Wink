@@ -30,7 +30,7 @@ function ToolRows({ rows, onPick }: { rows: readonly ToolRow[]; onPick: (tool: P
         const Icon = TOOL_ICON[tool];
         const dim = Boolean(off) || open;
         return (
-          <button key={tool} type="button" role="menuitem" data-pane-tool={tool} aria-disabled={dim || undefined} title={off} onClick={() => { if (!dim) onPick(tool); }} className={cn(ROW, dim ? "cursor-default opacity-45" : MENU_ITEM_HOVER)}>
+          <button key={tool} type="button" role="menuitem" data-pane-tool={tool} data-list-press={tool} aria-disabled={dim || undefined} title={off} onClick={() => { if (!dim) onPick(tool); }} className={cn(ROW, dim ? "cursor-default opacity-45" : MENU_ITEM_HOVER)}>
             <Icon size={16} aria-hidden className="shrink-0 text-ink-secondary" />
             <span className="flex-1">{t(TOOL_LABEL[tool])}</span>
             <kbd className="pl-6 font-sans text-[12px] text-ink-secondary pointer-coarse:hidden">{tool === "terminal" ? `${window.ogb?.platform === "darwin" ? "⌘" : "Ctrl+"}\`` : shortcutLabel(tool)}</kbd>
@@ -346,12 +346,12 @@ export function PaneTabs({ row, threadId, tabs, active, rail = false, onOpen, on
         const Icon = tab.icon;
         const on = tab.key === active;
         return (
-          <div key={tab.key} data-pane-tab={tab.key} data-selected={on || undefined} className={rail ? "pane-rail-item" : "show-pane-tab"} onPointerDown={down(tab)} onPointerMove={move} onPointerUp={() => finish(true)} onTouchEnd={(event) => { if (held.current) event.preventDefault(); held.current = false; }} onPointerCancel={() => finish(false)} onPointerLeave={() => { if (!drag.current?.ghost) finish(false); }} onMouseDown={(event) => { if (event.button === 1) event.preventDefault(); }} onAuxClick={(event) => { if (event.button !== 1) return; event.preventDefault(); event.stopPropagation(); setMenu(null); onClose(tab, index); }} onContextMenu={(event) => { if (isTouchPrimary() || drag.current?.ghost) return; event.preventDefault(); event.stopPropagation(); const opener = event.currentTarget.querySelector<HTMLElement>('[role="tab"]') ?? event.currentTarget; setMenu({ threadId, key: tab.key, x: event.clientX, y: event.clientY, opener }); }}>
-            <button type="button" role="tab" aria-selected={on} title={rail || typeof tab.entry === "string" ? tab.name : tab.entry.path} data-tip-key={typeof tab.entry === "string" ? shortcutLabel(tab.entry) : undefined} onClick={() => onOpen(tab.entry)} onKeyDown={(event) => nudge(event, index)}>
+          <div key={tab.key} data-pane-tab={tab.key} data-list-press={tab.key} data-selected={on || undefined} className={rail ? "pane-rail-item" : "show-pane-tab"} onPointerDown={down(tab)} onPointerMove={move} onPointerUp={() => finish(true)} onTouchEnd={(event) => { if (held.current) event.preventDefault(); held.current = false; }} onPointerCancel={() => finish(false)} onPointerLeave={() => { if (!drag.current?.ghost) finish(false); }} onMouseDown={(event) => { if (event.button === 1) event.preventDefault(); }} onAuxClick={(event) => { if (event.button !== 1) return; event.preventDefault(); event.stopPropagation(); setMenu(null); onClose(tab, index); }} onContextMenu={(event) => { if (isTouchPrimary() || drag.current?.ghost) return; event.preventDefault(); event.stopPropagation(); const opener = event.currentTarget.querySelector<HTMLElement>('[role="tab"]') ?? event.currentTarget; setMenu({ threadId, key: tab.key, x: event.clientX, y: event.clientY, opener }); }}>
+            <button type="button" role="tab" data-list-press={tab.key} aria-selected={on} title={rail || typeof tab.entry === "string" ? tab.name : tab.entry.path} data-tip-key={typeof tab.entry === "string" ? shortcutLabel(tab.entry) : undefined} onClick={() => onOpen(tab.entry)} onKeyDown={(event) => nudge(event, index)}>
               <Icon size={rail ? 17 : 13} aria-hidden className="shrink-0" />
               <span className={rail ? "sr-only" : undefined}>{tab.name}</span>
             </button>
-            <button type="button" data-tab-close className="show-pane-tab-close" aria-label={t("show.closeTab", { name: tab.name })} title={t("show.closeTab", { name: tab.name })} onClick={() => onClose(tab, index)}><X size={rail ? 10 : 12} /></button>
+            <button type="button" data-tab-close data-list-press={tab.key} className="show-pane-tab-close" aria-label={t("show.closeTab", { name: tab.name })} title={t("show.closeTab", { name: tab.name })} onClick={() => onClose(tab, index)}><X size={rail ? 10 : 12} /></button>
           </div>
         );
       })}

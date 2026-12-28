@@ -87,8 +87,9 @@ async function render(bot: Bot, instances: InstanceInfo[], request: typeof fetch
   applyLocale("en");
   applySkin("precision");
   vi.stubGlobal("fetch", request);
-  let stream: { onmessage?: (event: MessageEvent) => void };
+  let stream: { onopen?: () => void; onmessage?: (event: MessageEvent) => void };
   vi.stubGlobal("EventSource", class {
+    onopen?: () => void;
     onmessage?: (event: MessageEvent) => void;
     constructor() { stream = this; }
     close() {}
@@ -116,11 +117,12 @@ async function render(bot: Bot, instances: InstanceInfo[], request: typeof fetch
   await show(bot);
   await act(async () => {
     store.dispatch({ type: "instances", instances });
-    store.dispatch({ type: "connected", value: true });
+    stream!.onopen!();
     store.dispatch({ type: "hydrate", bots: [bot], groups: [], sidebarOrder: { sectionOrder: [], itemOrder: {} } });
   });
   const ping = () => stream.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ kind: "ping", now: Date.now() }) }));
-  return { host, dispatch: store!.dispatch, show, ping };
+  const open = () => act(async () => stream.onopen!());
+  return { host, dispatch: store!.dispatch, show, ping, open };
 }
 
 const ready = { ...base, snapshot: main.snapshot };
@@ -447,13 +449,13 @@ describe("actionable chat notices", () => {
     let edits = 0;
     const request = vi.fn<typeof fetch>(async url => String(url).endsWith("/messages/q/edit") && edits++ ? Response.json({}) : new Promise<Response>(() => {}));
     const current = failed(error("limit", { engineId: "claude", usageLimit: { resetsAt: null } }));
-    const { host, dispatch } = await render(current, [ready, codex], request);
+    const { host, open } = await render(current, [ready, codex], request);
     const retry = () => act(async () => [...notice(host)!.querySelectorAll("button")].find(b => b.textContent === "Retry")!.click());
     await retry();
     await retry();
     expect(edits).toBe(1);
     await act(async () => vi.advanceTimersByTime(60_000));
-    await act(async () => dispatch({ type: "connected", value: true }));
+    await open();
     await retry();
     expect(edits).toBe(2);
   });
@@ -523,6 +525,14 @@ describe("actionable chat notices", () => {
     expect(handoff.querySelector("button")).toBeNull();
     expect(notice(host)).toBeNull();
     expect(writes().filter(([url]) => /messages|interrupt|usage-wait/.test(String(url)))).toEqual([]);
+  });
+
+  it("offers the other model on the same account when the plan ends", async () => {
+    const row = error("plan", { engineId: "claude", usageLimit: { resetsAt: null, planModel: true } });
+    const models = { default: "claude-sonnet-5-6", options: [{ id: "claude-sonnet-5-6", label: "Sonnet" }] };
+    const { host } = await render(failed(row), [{ ...ready, models }]);
+    expect(notice(host)?.textContent).toContain("Choose model");
+    expect(host.textContent).not.toContain("Retry");
   });
 
   it("offers Usage when no other AI is available and retires the bar at the reported reset", async () => {

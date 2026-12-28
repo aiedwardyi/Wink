@@ -58,6 +58,8 @@ export interface RelayLimits {
   roomCodeLookupsPerIpPerMin: number;
   roomCodeLookupsPerIpPerHour: number;
   roomCodeLookupsPerHour: number;
+  /** GET /v1/links/<name>/<tag> that found nothing, per source IP. */
+  linkMissesPerIpPerHour: number;
   /** POST /v1/stats, when the stats block is set. */
   statsPerIpPerHour: number;
   /** GET /v1/stats/day/<date>. */
@@ -100,6 +102,7 @@ export const DEFAULT_LIMITS: Readonly<RelayLimits> = Object.freeze({
   roomCodeLookupsPerIpPerMin: 10,
   roomCodeLookupsPerIpPerHour: 30,
   roomCodeLookupsPerHour: 20_000,
+  linkMissesPerIpPerHour: 60,
   statsPerIpPerHour: 120,
   statsReadsPerIpPerMin: 30,
 });
@@ -130,6 +133,12 @@ export class RateLimiter {
 
   static perHour(n: number, now?: () => number): RateLimiter {
     return new RateLimiter(n / 3600, n, now);
+  }
+
+  /** What take would say, at no cost. */
+  has(key: string): boolean {
+    const bucket = this.buckets.get(key);
+    return !bucket || Math.min(this.burst, bucket.tokens + (this.now() - bucket.at) * this.ratePerMs) >= 1;
   }
 
   take(key: string): boolean {

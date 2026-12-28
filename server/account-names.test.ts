@@ -15,7 +15,7 @@ function fixture() {
   mkdirSync(dir, { recursive: true });
   const bases: InstanceConfigMap = { claude: { driver: "claudeAgent" }, codex: { driver: "codex" } };
   const accounts = new AccountService(dir, () => bases);
-  const names = createAccountNames(dir);
+  const names = createAccountNames(dir, () => bases);
   const file = join(dir, "account-names.json");
   const sync = () => names.sync(accounts.list());
   return { dir, file, bases, accounts, names, sync };
@@ -100,6 +100,26 @@ describe("account names", () => {
     expect(f.names.get("claude-work")?.number).toBe(2);
     expect(f.names.get(account.id)?.number).toBe(3);
     expect(f.names.get("claude-off")).toBeNull();
+  });
+
+  it("keeps the number and nickname of an AI that is switched off, and forgets one that is removed", async () => {
+    const f = fixture();
+    f.bases["claude-work"] = { driver: "claudeAgent" };
+    f.sync();
+    f.names.setNickname("claude", "Studio");
+    const kept = f.names.get("claude");
+    f.bases.claude = { driver: "claudeAgent", enabled: false };
+    f.sync();
+    const restarted = createAccountNames(f.dir, () => f.bases);
+    const added = await f.accounts.add("claude-work");
+    restarted.sync(f.accounts.list());
+    expect(restarted.get(added.id)?.number).toBe(3);
+    f.bases.claude = { driver: "claudeAgent" };
+    restarted.sync(f.accounts.list());
+    expect(restarted.get("claude")).toEqual(kept);
+    delete f.bases.claude;
+    restarted.sync(f.accounts.list());
+    expect(restarted.get("claude")).toBeNull();
   });
 
   it("never renumbers on Main change, list order or another account's removal", async () => {

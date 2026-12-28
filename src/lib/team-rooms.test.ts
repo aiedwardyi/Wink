@@ -266,6 +266,13 @@ describe("sending to a room", () => {
     expect(await sendToRoom("/api/rooms/r1", "hi", [], "send-0123456789abcdef")).toEqual({ key: "teamRoom.sendFailed" });
   });
 
+  it.each([502, 503, 504])("keeps a joined group's file when the relay answers %i for the missing PC", async (status) => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: "offline" }, { status })));
+    const signal = new AbortController().signal;
+    const result = await sendToRoom("/api/joined/rooms/r9", "look", [file("a.png", "image/png")], "send-0123456789abcdef", undefined, undefined, { signal });
+    expect(result).toMatchObject({ lost: true, reached: false });
+  });
+
   it("words a group send refused over the host's file as a teammate's upload", async () => {
     const refused = (status: number, body: object) => {
       vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(body), { status })));

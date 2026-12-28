@@ -22,6 +22,7 @@ const { PhoneAccess } = await import("../phone-access.ts");
 const { TestCa } = await import("../phone-relay/testing/pki.ts");
 const { isRelayRequest, markRelaySocket } = await import("../phone-relay/via.ts");
 const { configureRoomAsks } = await import("../rooms/asks.ts");
+const { saveGroupPlan } = await import("../group-steps.ts");
 const { recentRoomEntries } = await import("../rooms/db.ts");
 const { configureRoomDoor, handleRoomDoor } = await import("../rooms/door.ts");
 const { createInvite } = await import("../rooms/invites.ts");
@@ -65,7 +66,13 @@ const actions: Record<string, (ask: URLSearchParams) => unknown> = {
   delete: () => store.deleteGroup(group.id),
   say: (ask) => says(ask.get("text") ?? "hello", ask.get("to") ?? undefined),
   bot: (ask) => botSays(ask.get("text") ?? "done", ask.get("to") ?? undefined),
+  react: (ask) => void store.toggleReaction(group.threadId, store.messagesFor(group.threadId).findLast((row) => row.roomEntryId)!.id, ask.get("emoji") ?? "👍", "user"),
   busy: (ask) => void store.patchGroup(group.id, { busyBotId: ask.get("on") === "0" ? undefined : scout.id }),
+  // /plan?goal=The menu&steps=*Collect the dishes|>Draw it|Print it
+  plan: (ask) => saveGroupPlan(group.threadId, scout.id, Date.now(), {
+    goal: ask.get("goal") ?? undefined,
+    plan: ask.get("steps")?.split("|").map((step) => ({ step: step.replace(/^[*>]/, ""), status: step.startsWith("*") ? "done" : step.startsWith(">") ? "active" : "pending" })),
+  }, undefined, group, store),
   rename: (ask) => void store.patchGroup(group.id, { name: ask.get("text") ?? "Menu" }),
   code: () => { const { invite, secret } = createInvite(roomId, "Mina", ["Edward"]); return `wkr1:${host}:${invite.id}.${secret}`; },
   guests: () => roomVisitors(roomId),

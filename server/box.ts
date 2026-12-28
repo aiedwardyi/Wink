@@ -22,6 +22,7 @@ const TRIAL_BOX_TTL_SECONDS = 2 * 60 * 60;
 function boxFetch(cfg: AppConfig, path: string, opts: RequestInit = {}) {
   return fetch(`${BOX_API}${path}`, {
     ...opts,
+    signal: opts.signal ?? AbortSignal.timeout(20_000),
     headers: {
       authorization: `Bearer ${cfg.box?.token}`,
       "content-type": "application/json",
@@ -32,9 +33,20 @@ function boxFetch(cfg: AppConfig, path: string, opts: RequestInit = {}) {
 
 async function boxJson(cfg: AppConfig, path: string, opts: RequestInit = {}) {
   const res = await boxFetch(cfg, path, opts);
-  const body: any = await res.json().catch(() => null);
+  // A list that stalls halfway must not read as "no computer yet": that makes a second one.
+  const body: any = await res.json().catch((error) => {
+    if (error?.name === "TimeoutError") throw error;
+    return null;
+  });
   return { ok: res.ok && body?.ok !== false, status: res.status, body };
 }
+
+/** For the polls below: an answer that stalls counts as none, so they go on inside their own budget. */
+const boxPoll = (cfg: AppConfig, path: string, opts?: RequestInit): Promise<{ body: any }> =>
+  boxJson(cfg, path, opts).catch((error) => {
+    if (error?.name === "TimeoutError") return { body: null };
+    throw error;
+  });
 
 // deterministic per-bot name; the hash kills truncated-uuid collisions
 async function boxNameFor(botId: string) {
@@ -69,7 +81,7 @@ export async function runCommand(cfg: AppConfig, boxId: string, command: string,
 async function mintDesktopUrl(cfg: AppConfig, boxId: string, { vncBudgetMs = 60_000 } = {}) {
   const t0 = Date.now();
   while (Date.now() - t0 < vncBudgetMs) {
-    const { body } = await boxJson(cfg, `/boxes/${boxId}/desktop?vnc=1`, { method: "POST" });
+    const { body } = await boxPoll(cfg, `/boxes/${boxId}/desktop?vnc=1`, { method: "POST" });
     const url = body?.desktopUrl ?? body?.url;
     if (url) return url;
     if (!body?.provisioning) break;
@@ -82,12 +94,12 @@ async function mintDesktopUrl(cfg: AppConfig, boxId: string, { vncBudgetMs = 60_
 async function waitReady(cfg: AppConfig, boxId: string, budgetMs = 90_000) {
   const t0 = Date.now();
   while (Date.now() - t0 < budgetMs) {
-    const { body } = await boxJson(cfg, `/boxes/${boxId}`);
+    const { body } = await boxPoll(cfg, `/boxes/${boxId}`);
     const state = body?.box?.state;
     if (READY.has(state)) return body.box;
     if (state === "error") return null;
     // an archiving box can't resume until the snapshot lands — nudge after
-    if (state === "archived") await boxJson(cfg, `/boxes/${boxId}/resume`, { method: "POST" });
+    if (state === "archived") await boxPoll(cfg, `/boxes/${boxId}/resume`, { method: "POST" });
     await new Promise((r) => setTimeout(r, 2500));
   }
   return null;
@@ -191,6 +203,8 @@ async function createBox(cfg: AppConfig) {
   const request = (ttlSeconds: number) =>
     boxJson(cfg, "/boxes", {
       method: "POST",
+      // A create cut short leaves a paid computer nobody knows of, so it gets the whole wait.
+      signal: AbortSignal.timeout(90_000),
       // The computer needs the user's desktop session, not the account
       // owner's host credentials. Keep provider-side env injection off so
       // API keys cannot silently appear inside the guest.
@@ -313,6 +327,7 @@ const PANEL_WIDTH = 1024;
 const SHOT_CMD = [
   "export DISPLAY=${DISPLAY:-:0}",
   `f=${PANEL_PATH}`,
+  'rm -f "$f" 2>/dev/null || true',
   'w=$(xdotool getdisplaygeometry 2>/dev/null | cut -d" " -f1)',
   'case "$w" in ""|*[!0-9]*) w=0;; esac',
   'scrot -o -q 70 "$f" 2>/dev/null || import -window root -quality 70 "$f" 2>/dev/null || ffmpeg -y -f x11grab -i "$DISPLAY" -frames:v 1 -q:v 7 "$f" >/dev/null 2>&1',

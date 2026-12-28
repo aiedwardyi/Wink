@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { isInstanceId, type AccountService } from "./accounts.ts";
 import { writeFileAtomic } from "./atomic.ts";
+import type { InstanceConfigMap } from "./contracts.ts";
 
 type Engine = "claude" | "codex" | "grok" | "gemini";
 export const ENGINE_OF: Record<string, Engine> = { claudeAgent: "claude", codex: "codex", grokAgent: "grok", antigravityAgent: "gemini" };
@@ -59,7 +60,8 @@ export function displayNameFor(nameOf: ((id: string, engine: string) => string) 
   return nameOf ? displayedByNameOf.get(nameOf)?.(id) : undefined;
 }
 
-export function createAccountNames(dataDir: string): AccountNames {
+/** `bases` tells an AI that is switched off, which keeps its name, from one that is gone. */
+export function createAccountNames(dataDir: string, bases: () => InstanceConfigMap = () => ({})): AccountNames {
   const file = join(dataDir, "account-names.json");
   let state: State = { version: 1, accounts: {} };
   let rows: ReadonlyArray<Pick<AccountRow, "id" | "of">> = [];
@@ -107,7 +109,8 @@ export function createAccountNames(dataDir: string): AccountNames {
       const ordered = [...supported.filter((row) => row.id === row.of), ...supported.filter((row) => row.id !== row.of)];
       const engineOf = (row: AccountRow): Engine => ENGINE_OF[row.driverKind];
       const accounts = { ...state.accounts };
-      for (const id of Object.keys(accounts)) if (!supported.some((row) => row.id === id && engineOf(row) === accounts[id].engine)) delete accounts[id];
+      const known = bases();
+      for (const id of Object.keys(accounts)) if (known[id]?.enabled !== false && !supported.some((row) => row.id === id && engineOf(row) === accounts[id].engine)) delete accounts[id];
       for (const row of ordered) {
         const engine = engineOf(row);
         const previous = Object.hasOwn(accounts, row.id) ? accounts[row.id] : undefined;

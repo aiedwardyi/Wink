@@ -20,9 +20,24 @@ export function helperArgv(command) {
 
 const nativeArg = value => '"' + value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1") + '"';
 
-export function helperScript(run, [program, ...args], profile) {
-  if (!/^[a-f0-9-]{36}$/.test(run)) throw new Error("Invalid helper run");
+/** A worker's program and arguments as the two PowerShell literals startScript takes. */
+export function startLiterals([program, ...args]) {
   const executable = /\.exe$/i.test(program) ? program : program + ".exe";
+  return [quoteWindows(executable), quoteWindows(args.map(nativeArg).join(" "))];
+}
+
+/** Starts a program in this console. Windows PowerShell's & splits an argument that holds double quotes. */
+export const startScript = (program, args) => [
+  "$info = New-Object System.Diagnostics.ProcessStartInfo",
+  "$info.UseShellExecute = $false",
+  "$info.WorkingDirectory = (Get-Location).ProviderPath",
+  `$info.Arguments = ${args}`,
+  `$info.FileName = (Get-Command -Name ${program} -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source`,
+  "$child = [Diagnostics.Process]::Start($info)",
+].join("\n");
+
+export function helperScript(run, argv, profile) {
+  if (!/^[a-f0-9-]{36}$/.test(run)) throw new Error("Invalid helper run");
   return [
     "$ErrorActionPreference = 'Stop'",
     "if (!$env:ORBIT_MSG_AUTH -or !$env:ORBIT_URL) { throw 'Missing pane mailbox' }",
@@ -54,31 +69,7 @@ export function helperScript(run, [program, ...args], profile) {
     ] : []),
     "  return $false",
     "}",
-    "$info = New-Object System.Diagnostics.ProcessStartInfo",
-    "$info.UseShellExecute = $false",
-    "$info.WorkingDirectory = (Get-Location).ProviderPath",
-    `$info.Arguments = ${quoteWindows(args.map(nativeArg).join(" "))}`,
-    ...(program === "claude" ? [
-      // The remote PC may have only an npm shim. Resolve its target without interpreting the batch file.
-      "$exe = Get-Command claude.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1",
-      "if ($exe) { $info.FileName = $exe.Source } else {",
-      "  $shim = (Get-Command claude.cmd -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source",
-      "  $dir = Split-Path -Parent $shim",
-      String.raw`  $targets = [regex]::Matches([IO.File]::ReadAllText($shim), '(?i)"%~?dp0%?[\\/]?([^"\r\n]+\.(?:[cm]?js|exe))"')`,
-      "  foreach ($match in $targets) {",
-      "    $file = Join-Path $dir $match.Groups[1].Value",
-      "    if (!(Test-Path -LiteralPath $file -PathType Leaf) -or (Split-Path -Leaf $file) -eq 'node.exe') { continue }",
-      "    if ([IO.Path]::GetExtension($file) -eq '.exe') { $info.FileName = $file; break }",
-      "    $node = Join-Path $dir 'node.exe'",
-      "    if (!(Test-Path -LiteralPath $node -PathType Leaf)) { $node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }",
-      "    $info.FileName = $node",
-      `    $info.Arguments = '"' + $file + '" ' + $info.Arguments`,
-      "    break",
-      "  }",
-      "  if (!$info.FileName) { throw 'Cannot resolve shared worker command' }",
-      "}",
-    ] : [`$info.FileName = (Get-Command -Name ${quoteWindows(executable)} -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source`]),
-    "$child = [Diagnostics.Process]::Start($info)",
+    startScript(...startLiterals(argv)),
     "if (!$child) { throw 'Worker failed to start' }",
     "$started = Send-HelperReceipt 'start'",
     "while (!$child.WaitForExit(30000)) { if ($started) { $null = Send-HelperReceipt 'pulse' } else { $started = Send-HelperReceipt 'start' } }",

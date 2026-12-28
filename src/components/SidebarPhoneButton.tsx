@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Plus, Smartphone } from "lucide-react";
 
 import { cn } from "@/lib/cn";
+import { t as translate, useI18n, type Translate } from "@/lib/i18n";
 import type { Action } from "@/state/store";
 import type { SidebarDensity } from "@/lib/sidebar-preferences";
 import { companionBridge, type CompanionState } from "./PhoneSetupFlow";
@@ -36,19 +37,20 @@ export interface SidebarPhoneStatus {
 export function deriveSidebarPhoneStatus(
   snapshot: SidebarPhoneSnapshot | null | undefined,
   now: number,
+  t: Translate = translate,
 ): SidebarPhoneStatus {
   if (snapshot === undefined) {
-    return { kind: "checking", label: "Checking phone status", pairedCount: 0, connectedCount: 0 };
+    return { kind: "checking", label: t("sidebarPhone.checking"), pairedCount: 0, connectedCount: 0 };
   }
   if (snapshot === null) {
-    return { kind: "unavailable", label: "Phone status unavailable", pairedCount: 0, connectedCount: 0 };
+    return { kind: "unavailable", label: t("sidebarPhone.unknown"), pairedCount: 0, connectedCount: 0 };
   }
 
   const pairedCount = snapshot.devices.length;
   if (snapshot.error) {
     return {
       kind: "unavailable",
-      label: "Phone status unavailable",
+      label: t("sidebarPhone.unknown"),
       pairedCount,
       connectedCount: 0,
     };
@@ -56,13 +58,13 @@ export function deriveSidebarPhoneStatus(
   if (!snapshot.enabled) {
     return {
       kind: "unavailable",
-      label: "Phone access off",
+      label: t("sidebarPhone.off"),
       pairedCount,
       connectedCount: 0,
     };
   }
   if (!pairedCount) {
-    return { kind: "unpaired", label: "Pair a phone", pairedCount: 0, connectedCount: 0 };
+    return { kind: "unpaired", label: t("sidebarPhone.pair"), pairedCount: 0, connectedCount: 0 };
   }
 
   if (Array.isArray(snapshot.connectedDeviceIds)) {
@@ -70,15 +72,15 @@ export function deriveSidebarPhoneStatus(
     const connectedCount = snapshot.devices.filter((device) => live.has(device.id)).length;
     if (connectedCount) {
       const label = pairedCount === 1
-        ? "Phone connected"
+        ? t("sidebarPhone.connected")
         : connectedCount === pairedCount
-          ? `${pairedCount} phones connected`
-          : `${connectedCount} of ${pairedCount} phones connected`;
+          ? t("sidebarPhone.allConnected", { total: pairedCount })
+          : t("sidebarPhone.someConnected", { count: connectedCount, total: pairedCount });
       return { kind: "connected", label, pairedCount, connectedCount };
     }
     return {
       kind: "disconnected",
-      label: pairedCount === 1 ? "Phone paired — not connected" : `${pairedCount} phones paired — none connected`,
+      label: pairedCount === 1 ? t("sidebarPhone.notConnected") : t("sidebarPhone.noneConnected", { total: pairedCount }),
       pairedCount,
       connectedCount: 0,
     };
@@ -92,18 +94,18 @@ export function deriveSidebarPhoneStatus(
   }).length;
   if (recentCount) {
     const label = pairedCount === 1
-      ? "Phone active recently"
+      ? t("sidebarPhone.recent")
       : recentCount === pairedCount
-        ? `${pairedCount} phones active recently`
-        : `${recentCount} of ${pairedCount} phones active recently`;
+        ? t("sidebarPhone.allRecent", { total: pairedCount })
+        : t("sidebarPhone.someRecent", { count: recentCount, total: pairedCount });
     return { kind: "recent", label, pairedCount, connectedCount: 0 };
   }
 
   return {
     kind: "stale",
     label: pairedCount === 1
-      ? "Phone paired — not recently active"
-      : `${pairedCount} phones paired — none recently active`,
+      ? t("sidebarPhone.notRecent")
+      : t("sidebarPhone.noneRecent", { total: pairedCount }),
     pairedCount,
     connectedCount: 0,
   };
@@ -118,6 +120,7 @@ export const phoneSettingsAction = (): ToggleAppSettingsAction => ({
 });
 
 function useSidebarPhoneStatus(): SidebarPhoneStatus {
+  const { t } = useI18n();
   const [snapshot, setSnapshot] = useState<SidebarPhoneSnapshot | null>();
 
   useEffect(() => {
@@ -150,7 +153,7 @@ function useSidebarPhoneStatus(): SidebarPhoneStatus {
     };
   }, []);
 
-  return deriveSidebarPhoneStatus(snapshot, Date.now());
+  return deriveSidebarPhoneStatus(snapshot, Date.now(), t);
 }
 
 export function SidebarPhoneStatusButton({

@@ -1,16 +1,18 @@
 // Big files from any device land on this PC's disk in resumable 8 MiB chunks, never in a sync folder.
+import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
   createReadStream,
   createWriteStream,
   existsSync,
+  linkSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
   statfsSync,
   statSync,
   truncateSync,
@@ -18,13 +20,14 @@ import {
   writeFileSync,
 } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { homedir } from "node:os";
+import { homedir, uptime } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative } from "node:path";
 import { Writable } from "node:stream";
 import { finished, pipeline } from "node:stream/promises";
 
 import { writeFileAtomic } from "./atomic.ts";
 import { sendJson } from "./compression.ts";
+import { scrubbedEnv } from "./config.ts";
 
 export const UPLOAD_CHUNK_BYTES = 8 * 1024 ** 2;
 
@@ -42,6 +45,9 @@ interface UploadRecord {
   lastModified: number;
   createdAt: number;
   touchedAt: number;
+  uptime?: number;
+  publishing?: string;
+  moving?: boolean;
   path?: string;
   doneAt?: number;
 }
@@ -165,24 +171,42 @@ function candidateName(name: string, n: number): string {
   return `${name.slice(0, name.length - ext.length)} (${n})${ext}`;
 }
 
-// A rename on Windows overwrites, so the name is claimed with an exclusive create and the part renamed over that placeholder.
-function claimFinalPath(dir: string, part: string, name: string): string {
+// Node's rename replaces a file that appeared after the name check. Both paths are on the same volume.
+function moveExclusive(part: string, candidate: string): boolean {
+  const env = scrubbedEnv(process.env);
+  if (process.platform !== "win32") {
+    execFileSync("/bin/mv", [process.platform === "linux" ? "-nT" : "-n", part, candidate], { env, windowsHide: true });
+    return !existsSync(part);
+  }
+  try {
+    execFileSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+      "try { [IO.File]::Move($env:UPLOAD_PART, $env:UPLOAD_TARGET) } catch { exit 1 }"], {
+      windowsHide: true, stdio: "ignore", env: { ...env, UPLOAD_PART: part, UPLOAD_TARGET: candidate },
+    });
+    return true;
+  } catch (error) {
+    if (existsSync(part) && lstatSync(candidate, { throwIfNoEntry: false })) return false;
+    throw error;
+  }
+}
+
+// Keep the part until the receipt is durable. Its file id identifies our own link after a cut.
+function claimFinalPath(dir: string, part: string, name: string, remember: (path: string, moving?: true) => void): string {
   for (let n = 1; ; n++) {
     const candidate = join(dir, candidateName(name, n));
     if (relative(dir, candidate) !== basename(candidate)) throw new Error("upload name escapes its folder");
+    if (existsSync(candidate)) continue;
+    remember(candidate);
     try {
-      closeSync(openSync(candidate, "wx"));
+      linkSync(part, candidate);
+      return candidate;
     } catch (error) {
       if (errorCode(error) === "EEXIST") continue;
-      throw error;
+      if (!["EPERM", "EINVAL", "ENOSYS", "ENOTSUP", "EXDEV"].includes(errorCode(error) ?? "")) throw error;
     }
-    try {
-      renameSync(part, candidate);
-    } catch (error) {
-      tryUnlink(candidate);
-      throw error;
-    }
-    return candidate;
+    // A copy can leave half a file in Downloads. The part already lives on this volume.
+    remember(candidate, true);
+    if (moveExclusive(part, candidate)) return candidate;
   }
 }
 
@@ -197,6 +221,7 @@ function markOfTheWeb(path: string): void {
 
 export function createUploads(options: UploadsOptions) {
   const now = options.now ?? Date.now;
+  const elapsed = options.now ?? (() => Math.floor(uptime() * 1000));
   const statfs = options.statfs ?? statfsSync;
   const inFlight = new Set<string>();
 
@@ -204,14 +229,37 @@ export function createUploads(options: UploadsOptions) {
   const recordPath = (id: string) => join(sessionsDir(), `${id}.json`);
   const partPath = (id: string) => join(sessionsDir(), `${id}.part`);
 
-  const load = (id: string): UploadRecord | null => {
+  const read = (id: string): UploadRecord | null => {
     try {
       return JSON.parse(readFileSync(recordPath(id), "utf8")) as UploadRecord;
     } catch {
       return null;
     }
   };
-  const save = (id: string, record: UploadRecord) => writeFileAtomic(recordPath(id), JSON.stringify(record));
+  const save = (id: string, record: UploadRecord) => writeFileAtomic(recordPath(id), JSON.stringify({ ...record, uptime: elapsed() }));
+  const finish = (id: string, record: UploadRecord, path: string) => {
+    const { publishing: _publishing, moving: _moving, ...rest } = record;
+    const done = { ...rest, path, doneAt: now() };
+    save(id, done);
+    tryUnlink(partPath(id));
+    return done;
+  };
+  const load = (id: string) => {
+    const record = read(id);
+    const target = record?.publishing;
+    if (!record || !target || !existsSync(target)) return record;
+    const final = lstatSync(target, { bigint: true });
+    if (!final.isFile() || Number(final.size) !== record.size) return record;
+    const part = partPath(id);
+    if (record.moving) {
+      if (existsSync(part)) return record;
+    } else {
+      if (!existsSync(part)) return record;
+      const source = lstatSync(part, { bigint: true });
+      if (!source.ino || source.dev !== final.dev || source.ino !== final.ino) return record;
+    }
+    return finish(id, record, target);
+  };
   const sessions = (): [string, UploadRecord][] => {
     let names: string[];
     try {
@@ -316,9 +364,9 @@ export function createUploads(options: UploadsOptions) {
     const offset = sizeOf(part);
     if (offset < record.size) return json(res, 200, { offset });
     const dir = options.dir();
-    const done: UploadRecord = { ...record, path: claimFinalPath(dir, part, safeUploadName(record.name)), doneAt: now() };
-    markOfTheWeb(done.path!);
-    save(id, done);
+    markOfTheWeb(part);
+    const path = claimFinalPath(dir, part, safeUploadName(record.name), (publishing, moving) => save(id, { ...record, publishing, moving }));
+    const done = finish(id, record, path);
     json(res, 200, { offset, done: true, ...doneBody(done) });
   }
 
@@ -368,7 +416,9 @@ export function createUploads(options: UploadsOptions) {
   function sweep(): void {
     for (const [id, record] of sessions()) {
       if (inFlight.has(id)) continue;
-      const age = now() - (record.path ? (record.doneAt ?? 0) : record.touchedAt);
+      const up = elapsed();
+      const age = record.uptime !== undefined && up >= record.uptime ? up - record.uptime
+        : Math.min(up, now() - (record.path ? (record.doneAt ?? 0) : record.touchedAt));
       if (age >= IDLE_MS) remove(id);
     }
   }

@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import type { IncomingMessage, Server, ServerResponse } from "node:http";
+import { Server, type IncomingMessage, type ServerResponse } from "node:http";
 import { Duplex, duplexPair, finished } from "node:stream";
 import { connect, type TLSSocket } from "node:tls";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -188,12 +188,14 @@ describe("relay ingress", () => {
 
   it("cuts a phone that never finishes its request headers", async () => {
     const clock = new FakeClock();
-    const servers = new Set<Server>();
+    let server: Server | undefined;
     const ingress = new RelayIngress({
       host: HOST,
       clock,
       handler: function (this: Server, req: IncomingMessage, res: ServerResponse) {
-        servers.add(this);
+        server = this;
+        this.headersTimeout = 200;
+        this.requestTimeout = 300;
         res.end(`ok ${req.url}`);
       },
     });
@@ -203,17 +205,14 @@ describe("relay ingress", () => {
     ingress.accept(pcEnd, Buffer.alloc(0), "203.0.113.9");
     await once(tls, "secureConnect");
     expect(await get(tls, "/warm")).toBe("ok /warm");
-    expect(servers.size).toBe(1);
-    // Node arms these only on a listening server; the ingress server never listens.
-    for (const server of servers) {
-      server.headersTimeout = 200;
-      server.requestTimeout = 300;
-    }
+    expect(server).toBeInstanceOf(Server);
     tls.write(`GET /slow HTTP/1.1\r\nhost: ${HOST}\r\n`);
     await new Promise<void>((resolve) => setImmediate(resolve));
-    clock.advance(60_000);
-    const cut = await Promise.race([closed(pcEnd).then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1_000))]);
-    expect(cut).toBe(true);
+    expect(clock.nextAt).toBe(clock.now() + 200);
+    clock.advance(199);
+    expect(pcEnd.destroyed).toBe(false);
+    clock.advance(1);
+    await closed(pcEnd);
     tls.destroy();
   });
 
@@ -428,7 +427,7 @@ describe("relay ingress", () => {
     tls.destroy();
   });
 
-  it("tells the browsers of guests and strangers to hang up once there are many, never one with a key", async () => {
+  it("closes crowded guest connections and honors a keyed client's choice to stay or close", async () => {
     const ingress = new RelayIngress({
       host: HOST,
       clock: new FakeClock(),
@@ -440,11 +439,11 @@ describe("relay ingress", () => {
     ingress.setCertificate(certA.keyPem, certA.certPem);
     open.push(ingress);
     let address = 0;
-    const joins = async (path: string) => {
+    const joins = async (path: string, headers?: Record<string, string>) => {
       const { pcEnd, tls } = phonePipe();
       ingress.accept(pcEnd, Buffer.alloc(0), `203.0.113.${address++}`);
       await once(tls, "secureConnect");
-      return { pcEnd, tls, says: /^connection: (.*)$/im.exec((await ask(tls, path)).head)?.[1] };
+      return { pcEnd, tls, says: /^connection: (.*)$/im.exec((await ask(tls, path, headers)).head)?.[1] };
     };
     const phone = await joins("/key");
     const first = await Promise.all(Array.from({ length: STRANGERS_KEPT }, () => joins("/guest")));
@@ -452,6 +451,9 @@ describe("relay ingress", () => {
     const more = await joins("/guest");
     expect(more.says).toBe("close");
     await closed(more.pcEnd);
+    const single = await joins("/key", { connection: "close" });
+    expect(single.says).toBe("close");
+    await closed(single.pcEnd);
     const news = await joins("/key");
     const late = joins("/guest");
     expect([news.says, (await late).says]).toEqual(["keep-alive", "close"]);

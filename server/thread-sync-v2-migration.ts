@@ -6,9 +6,7 @@ import { z } from "zod";
 import { isConflictNotice } from "../shared/sync-notice.ts";
 import { withoutTaker } from "./line-taker.ts";
 import { messageDatabase, withMessageTransaction } from "./message-db.ts";
-import { mapRow } from "./room-thread-sync.ts";
-import { redactBotAuthored, type Message } from "./store.ts";
-import { fileSchema, shared } from "./thread-sync.ts";
+import type { Message } from "./store.ts";
 import { createSyncEngine, syncContentHash } from "./thread-sync-v2-engine.ts";
 import { readLegacyFields } from "./thread-sync-v2-json.ts";
 import type { LegacyField } from "./thread-sync-v2-json.ts";
@@ -133,9 +131,8 @@ export function createThreadMigration(options: SyncOptions, engine: ReturnType<t
     };
   }
 
-  function project(scope: SyncScope, message: Message, source?: number): Message[] {
+  function parentOf(scope: SyncScope, parent: Message["parentId"], source?: number) {
     const visited = new Set<string>();
-    let parent = message.parentId;
     while (parent && !visited.has(parent)) {
       visited.add(parent);
       const row = source === undefined
@@ -146,9 +143,7 @@ export function createThreadMigration(options: SyncOptions, engine: ReturnType<t
       if (!isConflictNotice(prior)) break;
       parent = prior.parentId;
     }
-    const projected = withoutTaker(redactBotAuthored({ ...message, parentId: parent }));
-    if (projected.kind === "screen" && projected.image) projected.hasImage = true;
-    return shared({ title: "", createdAt: 0, messages: [projected], activeLeafId: null }).messages;
+    return parent;
   }
 
   function recover(scope: SyncScope, mutations: SyncRecovery[]): void {
@@ -162,7 +157,7 @@ export function createThreadMigration(options: SyncOptions, engine: ReturnType<t
   }
 
   function head(scope: SyncScope, value: string | null, source?: number): string | null {
-    return project(scope, { id: "head", at: 0, kind: "text", role: "user", parentId: value }, source)[0].parentId ?? null;
+    return parentOf(scope, value, source) ?? null;
   }
 
   function localRecovery(scope: SyncScope, value: Message): SyncRecovery {
@@ -228,6 +223,7 @@ export function createThreadMigration(options: SyncOptions, engine: ReturnType<t
   }
 
   async function ingest(scope: SyncScope, source: { id: number; path: string }): Promise<void> {
+    const { fileSchema } = await import("./thread-sync.ts");
     const id = source.id;
     let reader = readers.get(String(id));
     if (!reader) {
@@ -327,11 +323,21 @@ export function createThreadMigration(options: SyncOptions, engine: ReturnType<t
         const hashedLeft = db.prepare("SELECT 1 FROM sync_v2_sources WHERE thread = ? AND done = 0 AND hash IS NOT NULL LIMIT 1").get(scope.threadId);
         if (!snapshotLeft && !hashedLeft && unhashed(scope).length) await retryUnhashed(scope);
         else {
+          // A first folder check needs no store or room code until it actually recovers old rows.
+          const { redactBotAuthored } = await import("./store.ts");
+          const { shared } = await import("./thread-sync.ts");
+          const mapRow = botIds && (await import("./room-thread-sync.ts")).mapRow;
+          const project = (message: Message, source?: number): Message[] => {
+            const parentId = parentOf(scope, message.parentId, source);
+            const projected = withoutTaker(redactBotAuthored({ ...message, parentId }));
+            if (projected.kind === "screen" && projected.image) projected.hasImage = true;
+            return shared({ title: "", createdAt: 0, messages: [projected], activeLeafId: null }).messages;
+          };
           withMessageTransaction(() => {
             const page = db.prepare("SELECT rowid AS cursor, json FROM sync_v2_snapshot WHERE thread = ? AND rowid > ? ORDER BY rowid LIMIT 126").all(scope.threadId, current.cursor);
             const legacy = { sourceHash: syncContentHash({ device: options.deviceId, thread: scope.threadId }) };
-            const local = (json: string): Message => botIds ? mapRow(JSON.parse(json), (botId) => botIds[botId]) : JSON.parse(json);
-            const mutations: SyncRecovery[] = page.flatMap((row) => project(scope, local(String(row.json))).map((value) => localRecovery(scope, value)));
+            const local = (json: string): Message => botIds && mapRow ? mapRow(JSON.parse(json), (botId) => botIds[botId]) : JSON.parse(json);
+            const mutations: SyncRecovery[] = page.flatMap((row) => project(local(String(row.json))).map((value) => localRecovery(scope, value)));
             if (!current.cursor && page.length) mutations.unshift(
               { kind: "metadata", value: JSON.parse(current.metadata), legacy },
               { kind: "head", value: head(scope, JSON.parse(current.head)), legacy: { ...legacy, source: "main" } },
@@ -342,7 +348,7 @@ export function createThreadMigration(options: SyncOptions, engine: ReturnType<t
               const source = db.prepare("SELECT * FROM sync_v2_sources WHERE thread = ? AND done = 0 AND hash IS NOT NULL ORDER BY id LIMIT 1").get(scope.threadId);
               if (!source) {
                 if (!unhashed(scope).length) db.prepare("UPDATE sync_v2_migration SET phase = 'done' WHERE thread = ?").run(scope.threadId);
-              } else recoverSource(scope, source);
+              } else recoverSource(scope, source, project);
             }
             crashAt("outbox", crash);
           });
@@ -357,7 +363,7 @@ export function createThreadMigration(options: SyncOptions, engine: ReturnType<t
     return progress(scope);
   }
 
-  function recoverSource(scope: SyncScope, source: Record<string, string | number | bigint | Uint8Array | null>): void {
+  function recoverSource(scope: SyncScope, source: Record<string, string | number | bigint | Uint8Array | null>, project: (message: Message, id: number) => Message[]): void {
     const id = Number(source.id);
     const field = (key: string, child = "") => db.prepare("SELECT json FROM sync_v2_source_fields WHERE source = ? AND key = ? AND child = ?").get(id, key, child)?.json;
     const legacy = { sourceHash: String(source.hash) };
@@ -370,7 +376,7 @@ export function createThreadMigration(options: SyncOptions, engine: ReturnType<t
     const page = db.prepare("SELECT rowid AS cursor, json FROM sync_v2_source_fields WHERE source = ? AND key = 'messages' AND child != '' AND rowid > ? ORDER BY rowid LIMIT 126").all(id, Number(source.cursor));
     const mutations: SyncRecovery[] = [];
     for (const row of page) {
-      for (const value of project(scope, JSON.parse(String(row.json)), id)) {
+      for (const value of project(JSON.parse(String(row.json)), id)) {
         const stamp = field("stamps", value.id);
         const origin = field("origins", value.id) ?? field("writerDeviceId");
         const provenance: SyncRecovery["legacy"] = { ...legacy };

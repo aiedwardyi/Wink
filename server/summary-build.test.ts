@@ -86,12 +86,16 @@ function setup(generateText?: (prompt: string, opts?: { signal?: AbortSignal }) 
 }
 
 function deferred() {
+  let started: (() => void) | undefined;
+  const nextCall = () => new Promise<void>((resolve) => { started = resolve; });
   const calls: Array<{ prompt: string; signal?: AbortSignal; resolve: (text: string) => void; reject: (error: Error) => void }> = [];
   const generateText = (prompt: string, opts?: { signal?: AbortSignal }) =>
     new Promise<string>((resolve, reject) => {
       calls.push({ prompt, signal: opts?.signal, resolve, reject });
+      started?.();
+      started = undefined;
     });
-  return { calls, generateText };
+  return { calls, generateText, nextCall };
 }
 
 const tick = () => vi.advanceTimersByTimeAsync(0);
@@ -101,7 +105,7 @@ async function lastRepair(events?: Store) {
   const { prepared } = await sendPrepares("t", "send", { summarize: undefined });
   if (prepared.status !== "ready" || !isFallbackSummary(prepared.compaction!.summary)) throw new Error("the fixture did not land a fallback");
   threads.get("t")!.push({ id: "fallback", at: 2_000, role: "bot", kind: "compaction", compaction: prepared.compaction! });
-  const { calls, generateText } = deferred();
+  const { calls, generateText, nextCall } = deferred();
   const summarize = vi.fn(async () => "SUMMARY\nbuilt");
   const busy = () => state.busy;
   const repair = createSummaryRepair({
@@ -128,11 +132,13 @@ async function lastRepair(events?: Store) {
   }
   threads.get("t")!.push(...overBudgetThread("b"));
   await vi.advanceTimersByTimeAsync(60 * MINUTE);
+  const started = nextCall();
   settle("t");
   await tick();
+  await started;
   expect(calls).toHaveLength(3);
   expect(summarize).not.toHaveBeenCalled();
-  return { threads, appended, state, calls, summarize, build, repair, settle, sendPrepares };
+  return { threads, appended, state, calls, nextCall, summarize, build, repair, settle, sendPrepares };
 }
 
 const quiet = () => vi.advanceTimersByTimeAsync(2_000);
@@ -232,6 +238,44 @@ describe("summary build after settle", () => {
     expect(generateText).not.toHaveBeenCalled();
     expect(appended).toEqual([]);
     expect(clone).not.toHaveBeenCalled();
+  });
+
+  it("can drop a long chat during planning before starting a summary call", async () => {
+    vi.useRealTimers();
+    const summarize = vi.fn(async () => "SUMMARY\nbuilt");
+    const { threads, build } = setup(summarize);
+    threads.set("t", overBudgetThread("a", 1_024));
+    build.onSettled("bot", "t");
+    const removed = new Promise<void>((resolve) => setImmediate(() => {
+      build.forgetThread("t");
+      resolve();
+    }));
+    await Promise.all([removed, build.idle()]);
+    expect(summarize).not.toHaveBeenCalled();
+  });
+
+  it("checks a long prefix in batches before building a summary", async () => {
+    vi.useRealTimers();
+    const { threads, store, build, appended } = setup(async () => "SUMMARY\nbuilt");
+    let reads = 0;
+    let most = 0;
+    const rows = overBudgetThread("a", 1_024).map((row) => ({
+      ...row,
+      get pinned() {
+        if (!reads) setImmediate(() => { reads = 0; });
+        most = Math.max(most, ++reads);
+        return false;
+      },
+    }));
+    const path = rows.slice();
+    Object.freeze(path);
+    threads.set("t", rows);
+    store.activePath = () => path;
+    build.onSettled("bot", "t");
+    await build.idle();
+    expect(appended).toHaveLength(1);
+    expect(most).toBeGreaterThan(0);
+    expect(most).toBeLessThanOrEqual(512);
   });
 
   it("uses the settled branch's row references across queued writes and rejects a stale summary", async () => {
@@ -411,7 +455,7 @@ describe("summary build after settle", () => {
 
   it.each(["running", "held", "given up"])("forgets a deleted chat's repair and fallback budget (%s)", async (when) => {
     const store = new Store(() => ({ instanceId: "codex", model: "gpt-5.5" }));
-    const { threads, state, calls, repair, build, appended } = await lastRepair(store);
+    const { threads, state, calls, nextCall, repair, build, appended } = await lastRepair(store);
     state.busy = true;
     if (when === "held") calls[2]!.resolve("SUMMARY\nheld");
     if (when === "given up") calls[2]!.reject(new Error("unavailable"));
@@ -421,8 +465,10 @@ describe("summary build after settle", () => {
     calls[2]!.resolve("SUMMARY\nlate");
     await repair.idle();
     expect(repair.gaveUp(threads.get("t")!)).toBe(false);
+    const started = nextCall();
     repair.onSettled("bot", "t");
     await tick();
+    await started;
     expect(appended).toHaveLength(0);
     expect(calls).toHaveLength(4);
     repair.dispose();
@@ -766,7 +812,7 @@ describe("summary build after settle", () => {
   });
 
   it("keeps append grace while inspecting a held build until its replacement lands", async () => {
-    const { calls, generateText } = deferred();
+    const { calls, generateText, nextCall } = deferred();
     const { threads, state, build, appended } = setup(generateText);
     const rows = overBudgetThread("a");
     threads.set("t", rows);
@@ -778,8 +824,12 @@ describe("summary build after settle", () => {
     build.allowAppend("t");
     state.holdForReplay = false;
     rows.push(...overBudgetThread("b"));
-    build.onSettled("bot", "t");
-    await tick();
+    const startBuild = () => {
+      const started = nextCall();
+      build.onSettled("bot", "t");
+      return started;
+    };
+    await startBuild();
     rows.push(message("later", "delivered during handoff"));
     calls[1]!.resolve("SUMMARY\nreplacement");
     await build.idle();
@@ -787,8 +837,7 @@ describe("summary build after settle", () => {
     expect(appended[0]!.compaction.summary).toContain("replacement");
 
     rows.push(...overBudgetThread("c"));
-    build.onSettled("bot", "t");
-    await tick();
+    await startBuild();
     rows.push(message("moved", "no handoff"));
     calls[2]!.resolve("SUMMARY\nstale");
     await build.idle();
@@ -1708,6 +1757,7 @@ describe("summary build after settle", () => {
     threads.set("t", messages);
 
     build.onSettled("bot", "t");
+    await build.idle();
     await quiet();
     await build.idle();
 
@@ -1724,6 +1774,7 @@ describe("summary build after settle", () => {
       threads.get("t")!.push(...nativeTurn(id, harbor(9_000)));
       state.nativePrompt = { last, growth };
       build.onSettled("bot", "t");
+      await build.idle();
       await quiet();
       await build.idle();
       return appended.length;
@@ -2011,8 +2062,9 @@ describe("summary build wiring", () => {
 
   it("builds first in the main fold, settles before prepare, and disposes on shutdown", () => {
     expect(index).toMatch(/summaryBuild\.onSettled\(bot\.id, event\.threadId\);\s*summaryRepair\.onSettled\(bot\.id, event\.threadId\);/);
-    expect(index).toContain("const sessionResumes = !webhook && planSummaryGrace(graceInputs).safe;");
-    expect(index).toContain("plan: grace ? planBeforeSummary : undefined,");
+    expect(index).toContain("const sessionResumes = !taskOnly && planSummaryGrace(graceInputs).safe;");
+    expect(index).toContain("plan: grace || samePlan ? planBeforeSummary : undefined,");
+    expect(index).toContain("inlineNotes === notesBeforeSummary && plannedAt === threadVersion(threadId)");
     expect(index).toContain("const summarySkipped = !codexHistory && sessionResumes && (summaryBuild.inflight(threadId) || fitsOnNativePrompt(planBeforeSummary));");
     expect(index).toContain("grace: graceInputs, onWait: onSummaryWait");
     expect(index.split("90_000, () => summarizesOnEstimate(planBeforeSummary), {")).toHaveLength(3);
@@ -2030,7 +2082,9 @@ describe("summary build wiring", () => {
     const sends = index.split("summarize: inlineSummarizer(summaryInstance(instance, model), waitedMs, ownsSend),");
     expect(sends).toHaveLength(2);
     expect(sends[0]!.lastIndexOf("const summaryWaitMs = deferSummary || codexHistory ? 0 : await summaryBuild.settle(")).toBeGreaterThan(sends[0]!.lastIndexOf("async function startClaimedTurn("));
-    expect(index).toContain("summarize: instance.generateText ? (prompt) => instance.generateText!(prompt) : undefined,");
+    const room = index.slice(index.indexOf("  const roomStopped = "), index.indexOf("  if (roomStopped()) return false;"));
+    expect(room).toContain("return instance.generateText!(prompt);");
+    expect(room).toContain("deadlineMs: instance.textTimeoutMs ?? null,");
   });
 
   it("the 1:1 compact log reports the deadline the inline call gets", () => {

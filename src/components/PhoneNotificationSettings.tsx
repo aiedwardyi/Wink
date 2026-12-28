@@ -1,6 +1,7 @@
 import { fallbackError } from "@/lib/error-text";
 import { useState } from "react";
 
+import { FRONT_DOOR, relaySignInSite } from "@/lib/devices-setup";
 import { useI18n } from "@/lib/i18n";
 import { allNotificationsOn, setAllNotifications, useAllNotificationsOn, usePhoneAlerts } from "@/lib/room-alerts";
 import { checkWebPush, disableWebPush, enableWebPush, syncWebPushRooms, testWebPush, webPushSupported } from "@/lib/web-push";
@@ -36,6 +37,13 @@ export function AllNotificationsRow() {
   );
 }
 
+export function SamsungAlertHint() {
+  const { t } = useI18n();
+  const site = relaySignInSite();
+  const address = site === `https://${FRONT_DOOR}` || site === "https://wink.edwardyi.dev" ? FRONT_DOOR : location.origin;
+  return <span className="wrap-anywhere">{t("settings.phoneNotifications.state.samsung", { address })}</span>;
+}
+
 export function PhoneNotificationSettings() {
   const { t } = useI18n();
   const { state: app } = useStore();
@@ -62,7 +70,7 @@ export function PhoneNotificationSettings() {
   const wait = permission === "granted" ? "connecting" : "question";
   const note = state === "off" && failed ? { kind: "error", message: fallbackError(failed.cause, t("settings.phoneNotifications.enableError")) }
     : state === "off" && wishes.length ? { kind: "ok", message: t(`settings.phoneNotifications.wait.${wait}`) }
-    : own;
+    : state === "samsung" ? null : own;
   const button = "rounded-lg bg-control px-3 py-2 text-[13px] text-ink hover:bg-raised-hover disabled:cursor-not-allowed disabled:opacity-50";
   return (
     <div>
@@ -72,7 +80,7 @@ export function PhoneNotificationSettings() {
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <span data-web-push-state={state} className="min-w-0 flex-1 text-[13px] text-ink-secondary">
-          {state === "on" && !on ? t("settings.phoneNotifications.paused") : t(`settings.phoneNotifications.state.${state}`)}
+          {state === "samsung" ? <SamsungAlertHint /> : state === "on" && !on ? t("settings.phoneNotifications.paused") : t(`settings.phoneNotifications.state.${state}`)}
         </span>
         {state === "off" ? (
           <button

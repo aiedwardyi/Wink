@@ -386,6 +386,25 @@ describe("Usage desk", () => {
     expect(row("claude")?.getAttribute("aria-label") ?? "", "labels keep the board name").not.toContain("wonikyi");
   });
 
+  it("keeps Switch for a free account that still has Luna", async () => {
+    accountOf(server.board, CODEX_2).signIn = "free";
+    await mount();
+    expect(useButton(CODEX_2)).toBeTruthy();
+  });
+
+  it.each(["en", "ko"] as const)("links the payment label only when the account supplied a billing page (%s)", async locale => {
+    const paymentUrl = "https://claude.ai/settings/billing";
+    Object.assign(accountOf(server.board, "claude"), { signIn: "payment-due", paymentUrl });
+    accountOf(server.board, "codex").signIn = "payment-due";
+    await mount({ locale });
+    const label = locale === "en" ? "Payment due" : "결제 필요";
+    const link = row("claude")?.querySelector("[data-row-status] a");
+    expect(link?.getAttribute("href")).toBe(paymentUrl);
+    expect(text(link)).toBe(label);
+    expect(text(row("codex")?.querySelector("[data-row-status]"))).toBe(label);
+    expect(row("codex")?.querySelector("[data-row-status] a")).toBeNull();
+  });
+
   it("holds the check until the board confirms the new Main", async () => {
     const post = deferred<unknown>();
     server.post = () => post.promise;
@@ -570,6 +589,33 @@ describe("Usage desk", () => {
     const store = readFileSync(resolve(process.cwd(), "src/state/store.tsx"), "utf8");
     expect(store).toMatch(/case "usage\.board":\s*usageBoardFrame\(frame\.revision\)/);
     expect(store).toContain("usageBoardReconnected()");
+  });
+
+  it("takes the new host's full reading on reconnect even when its clock is behind", async () => {
+    server.reply = () => ({ ...fresh(), revision: 90, cursor: "old-90" });
+    await mount();
+    server.reply = () => ({ ...fresh(), revision: 3, cursor: "new-3" });
+    const { usageBoardReconnected, usageBoardState, usageBoardFrame } = await client();
+    await act(async () => { usageBoardReconnected(); await vi.advanceTimersByTimeAsync(0); });
+    expect(usageBoardState().board?.revision).toBe(3);
+    await act(async () => { usageBoardFrame(4); await vi.advanceTimersByTimeAsync(0); });
+    expect(boardGets().at(-1)).toBe("GET /api/usage/board?cursor=new-3");
+  });
+
+  it.each([44, 46])("keeps the newer reading across windows when this reply is revision %s", async revision => {
+    const late = deferred<UsageBoard>();
+    server.reply = () => late.promise;
+    await mount();
+    const current = { ...fresh(), revision: 45 };
+    localStorage.setItem(BOARD, JSON.stringify(current));
+    await act(async () => { late.resolve({ ...fresh(), revision }); await vi.advanceTimersByTimeAsync(0); });
+    expect(JSON.parse(localStorage.getItem(BOARD)!).revision).toBe(Math.max(45, revision));
+  });
+
+  it.each([{}, { accounts: [{ id: "old", signIn: "verify" }], events: [null] }])("ignores an incomplete cached engine on startup (%j)", async engine => {
+    localStorage.setItem(BOARD, JSON.stringify({ version: 1, engines: [engine] }));
+    vi.resetModules();
+    expect((await client()).usageBoardState().board).toBeNull();
   });
 
   it("paints Usage from cache while the board is 500 ms late", async () => {
@@ -779,6 +825,29 @@ describe("Usage desk", () => {
     expect(left("muse", "seven_day")).toBe("80% left");
     expect(q("[role=alert]")).toBeNull();
     expect(q("[data-usage-refresh]")?.hasAttribute("disabled")).toBe(false);
+  });
+
+  it.each(["changed", "closed", "checking"])("keeps a pending Muse check with the login refreshed (%s)", async stage => {
+    server.board.engines.push(museEngine(usageBoardNow - 2 * 60 * MIN));
+    await mount();
+    const api = h.api;
+    const reply = deferred<unknown>();
+    h.api = async (path, init) => {
+      if (path === "/api/usage/refresh/muse?fresh=1") return stage === "checking" ? { status: "no_observation" } : reply.promise;
+      if (path === "/api/usage/check/muse" && stage === "checking") return reply.promise;
+      return api(path, init);
+    };
+    await click(q("[data-usage-refresh]"));
+    if (stage === "closed") await unmount();
+    h.state.instances = instancesFor(server.board).map(each => each.instanceId === "muse"
+      ? { ...each, snapshot: { ...each.snapshot, account: "new@example.test" } } : each);
+    if (stage !== "closed") await rerender();
+    await act(async () => {
+      reply.resolve(stage === "checking" ? { status: "auth_error", error: "Sign in" } : { status: "no_observation" });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    if (stage === "checking") expect(q("[role=alert]")).toBeNull();
+    else expect(server.calls).not.toContain("POST /api/usage/check/muse");
   });
 
   it("spends no Muse turn when manual refresh returns a fresh reading", async () => {
@@ -1462,6 +1531,32 @@ describe("Usage desk", () => {
     accountOf(server.board, "muse").signIn = "ready";
     await act(async () => { boardClient.usageBoardReconnected(); await vi.advanceTimersByTimeAsync(0); });
     expect(row("muse")?.querySelector("[data-account-bars]")).not.toBeNull();
+  });
+
+  it("drops the previous login's Verify action and payment warning before the new board arrives", async () => {
+    const gemini = accountOf(server.board, "gemini");
+    gemini.signIn = "verify";
+    gemini.verifyUrl = "https://accounts.google.com/old";
+    gemini.poolWindows = [{ ...UNUSED, id: "gemini:five_hour", usedPercent: 95 }];
+    const paymentUrl = "https://claude.ai/settings/billing";
+    Object.assign(accountOf(server.board, "claude"), { signIn: "payment-due", paymentUrl });
+    await mount();
+    expect(row("gemini")?.querySelector("[data-verify]")).not.toBeNull();
+    const reply = deferred<UsageBoard>();
+    server.reply = () => reply.promise;
+    h.state.instances = instancesFor(server.board).map(each => ({ ...each, snapshot: { ...each.snapshot, account: "new@example.test" } }));
+    await rerender();
+    expect(text(row("gemini"))).toContain("new@example.test");
+    expect(row("gemini")?.querySelector("[data-verify]")).toBeNull();
+    const board = (await client()).usageBoardState().board!;
+    expect(accountOf(board, "gemini").poolWindows).toBeUndefined();
+    expect(accountOf(board, "gemini").verifyUrl).toBeUndefined();
+    expect(accountOf(board, "claude").signIn).not.toBe("payment-due");
+    expect(accountOf(board, "claude").paymentUrl).toBeUndefined();
+    expect(localStorage.getItem(BOARD) ?? "").not.toContain(paymentUrl);
+    expect(localStorage.getItem(BOARD) ?? "").not.toContain(gemini.verifyUrl);
+    await act(async () => { reply.resolve(fresh()); await vi.advanceTimersByTimeAsync(0); });
+    expect(left("claude")).toBe("34% left");
   });
 
   it.each(["en", "ko"] as const)("clears swapped usage and pace before painting the new email (%s)", async (locale) => {

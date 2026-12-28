@@ -32,6 +32,7 @@ vi.mock("@/lib/transcript-window", async (importOriginal) => {
 
 class FakeEventSource {
   static last: FakeEventSource | null = null;
+  onopen: (() => void) | null = null;
   onmessage: ((event: { data: string; lastEventId: string }) => void) | null = null;
   close = vi.fn();
   constructor() {
@@ -170,6 +171,7 @@ async function mount(view: "chat" | "room", pages = false) {
   const root = createRoot(host);
   await act(async () => root.render(createElement(StoreProvider, null, createElement(Live))));
   await act(async () => {
+    FakeEventSource.last!.onopen!();
     FakeEventSource.last!.onmessage!({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "c1" }), lastEventId: "" });
   });
   unmount = async () => {
@@ -535,6 +537,13 @@ describe("paged transcripts", () => {
     expect(host.querySelector("[data-worker-run] [data-worker-state]")?.getAttribute("data-worker-state")).toBe("done");
     const strip = host.querySelector<HTMLButtonElement>("[data-show-pane-button]")!;
     expect(strip.closest("[class*='@container/chathead']")).not.toBeNull();
+    if (!chat) {
+      expect(strip.getAttribute("aria-label")).toBe("Side pane");
+      await act(async () => store.dispatch({
+        type: "setTerminalPanes", panes: {},
+        threads: { [threadId]: [{ sessionId: "bbbbbbbb-1", label: "CURRENT | Grok", botId: "a" }] },
+      }));
+    }
     // JOB's launch is only on the jumped page. Chat still lists it: one live pane starts with its pane id. A room lists active workers under their bot in Members.
     expect(strip.getAttribute("aria-label")).toBe(chat
       ? "1 working, 0 waiting, 0 failed, 1 done. Show workers"
@@ -1421,6 +1430,30 @@ describe("paged transcripts", () => {
     expect(host.querySelector('[data-mid="m580"]')).not.toBeNull();
     expect(place("m585")).toBe(-4);
     expect(calls.filter((call) => call.includes("around="))).toEqual([]);
+  });
+
+  it.each(["chat", "room"] as const)("holds the line in a %s when a reconnect replaces the page under the reader", async (view) => {
+    const thread = rows(0, 900);
+    const page = (end: number) => {
+      const messages = thread.slice(end - 200, end);
+      return view === "chat" ? { bots: [bot(messages, true)], groups: [] } : { bots: [], groups: [room(messages, true)] };
+    };
+    pagedServer(view === "chat" ? "thread-a" : "thread-g", thread, page(600));
+    const host = await mount(view);
+    const { scroller, place } = layOut(host);
+    await act(async () => { scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true })); });
+    await act(async () => {
+      scroller.scrollTop += place("m585")! + 4;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    expect(place("m585")).toBe(-4);
+    const reading = host.querySelector('[data-mid="m585"]')!;
+    for (const end of [605, 780, 900]) {
+      await act(async () => store.dispatch({ type: "hydrate", ...page(end), computerControl: {}, sidebarOrder: [] } as never));
+      await act(async () => vi.advanceTimersByTimeAsync(50));
+      expect(place("m585"), `through row ${end - 1}`).toBe(-4);
+      expect(reading.isConnected, `keep measured row through ${end - 1}`).toBe(true);
+    }
   });
 
   it("refetches an open jump window after a snapshot so its reactions stay", async () => {

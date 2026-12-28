@@ -18,6 +18,7 @@ async function main(): Promise<void> {
     revokedLabelsFile: config.revokedLabelsFile,
     acme: config.acme,
     google: config.google,
+    guestSite: config.guestSite,
     teamOwnerEmail: config.teamOwnerEmail,
     stats: config.stats,
     gts: await loadGts(config),

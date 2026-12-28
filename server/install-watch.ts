@@ -134,6 +134,7 @@ export async function endInstaller(child: ChildProcess, began: number, closed: P
       return;
     }
     if (!left.length) return;
+    let news = false;
     for (const { id } of left) {
       try {
         process.kill(id, "SIGKILL");
@@ -141,8 +142,11 @@ export async function endInstaller(child: ChildProcess, began: number, closed: P
         // Not allowed: it still runs, and may start more. Any other error: already gone.
         if (error instanceof Error && "code" in error && error.code === "EPERM") continue;
       }
+      news ||= !ended.has(id);
       ended.set(id, Date.now());
     }
+    // Only programs that Windows does not let go are left, and each look is a whole process list.
+    if (!news) await new Promise((resolve) => setTimeout(resolve, SAMPLE_MS));
   }
 }
 

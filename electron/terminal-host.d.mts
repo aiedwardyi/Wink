@@ -11,6 +11,7 @@ export interface TerminalHostRun {
 }
 
 export interface TerminalHost {
+  previewProcess(project: { botId: string; cwd: string; pid: number }): Promise<string | undefined>;
   openForBot(
     botId: string,
     input?: { command?: string; label?: string; cwd?: string },
@@ -19,7 +20,7 @@ export interface TerminalHost {
     botId: string,
     input: { sessionId: string; generation: number; text: string; enter?: boolean; paste?: boolean; threadId?: string },
     options?: { person?: boolean; typed?: boolean; gone?: () => boolean },
-  ): Promise<{ sessionId: string; generation: number; undrawn?: boolean; untilEnter?: number }>;
+  ): Promise<{ sessionId: string; generation: number; hold?: string; note?: string; undrawn?: boolean | "typed"; submittedAt?: number; untilEnter?: number }>;
   livePanesForAccount(accountId: string, engine?: string): { count: number; unknown: number; generations: Record<string, number> };
   liveAccountRuns(filter?: { botId?: string; engine?: string }): TerminalHostRun[];
   dispose(): Promise<void>;

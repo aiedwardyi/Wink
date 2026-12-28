@@ -2,6 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { DATA_DIR } from "./config.ts";
+import * as mdb from "./message-db.ts";
 import { messageDatabase, withMessageTransaction } from "./message-db.ts";
 import { Store, type Message } from "./store.ts";
 import { createThreadSyncV2Store } from "./thread-sync-v2-store.ts";
@@ -93,3 +94,85 @@ it("yields between merge writes without searching the loaded transcript for each
     await sync.close();
   }
 }, 120_000);
+
+it.each(["bin", "reply", "mail", "rejected"])("gives other chats a turn and shows the whole chat at once after a %s restore", async (how) => {
+  const folder = mkdtempSync(join(DATA_DIR, "folder-"));
+  const store = new Store(() => ({ instanceId: "test", model: "test" }));
+  const bot = store.createBot({}, { seedMessages: false });
+  const { threadId } = bot;
+  const target = { botId: bot.id, botSyncId: "bot" };
+  const sync = createThreadSyncV2Store({
+    store, dataDir: DATA_DIR, deviceId: "home", folder: () => folder, enabled: () => true,
+    target: (id) => id === threadId ? target : null, bots: () => [target], running: () => false,
+    project: (message) => message, imported: () => {}, maintenance: () => {},
+  })!;
+  const spare = store.createTask(bot.id, "Other")!;
+  store.removeSyncedTask(bot.id, threadId, true);
+  const db = messageDatabase();
+  const size = 300;
+  const shown = new Set<number>();
+  let wrote = 0;
+  let during = 0;
+  const lookups = vi.spyOn(mdb, "readMessage");
+  const read = () => {
+    if (store.taskByThread(bot.id, threadId)) shown.add(store.activePath(threadId).length);
+  };
+  const off = store.onChange(read);
+  try {
+    withMessageTransaction(() => {
+      const keep = db.prepare("INSERT INTO sync_v2_frontier VALUES (?, ?, ?, 'other', ?, ?)");
+      const record = (seq: number, kind: string, rowId: string, value: unknown) => keep.run(threadId, kind, rowId, seq,
+        JSON.stringify({ seq, seen: { other: seq - 1 }, kind, rowId, baseStamp: null, value }));
+      record(1, "metadata", "", { title: "Saved", createdAt: 1 });
+      for (let i = 1; i <= size; i++) {
+        const id = "m" + i;
+        const comm = how === "mail" ? { groupId: "dm", withBotId: "peer", withName: "Peer", withColor: "blue", peer: "reply", taskId: id, mailKey: id, state: "done" } : undefined;
+        record(i + 1, "row", id, { id, parentId: i === 1 ? null : "m" + (i - 1), role: "bot", kind: comm ? "activity" : "text", text: id, at: i, comm });
+      }
+      record(size + 2, "head", "", "m" + size);
+      if (how === "reply" || how === "rejected") {
+        db.prepare("UPDATE sync_v2_store SET deleted = 1 WHERE threadId = ?").run(threadId);
+        db.prepare("INSERT INTO sync_v2_changes(thread, kind, row_id, json, conflict) VALUES (?, 'head', '', ?, 0)").run(threadId, JSON.stringify("m" + size));
+      }
+    });
+    db.function("wrote_row", () => {
+      if (++wrote === 1) setImmediate(() => {
+        during = wrote;
+        store.appendMessage(spare.threadId, { role: "user", kind: "text", text: "Here" });
+        read();
+      });
+      if (wrote === size) lookups.mockClear();
+      return null;
+    });
+    db.exec("CREATE TEMP TRIGGER count_restore AFTER INSERT ON messages WHEN new.id LIKE 'm%' BEGIN SELECT wrote_row(); END");
+    if (how === "rejected") {
+      db.exec("CREATE TEMP TRIGGER reject_cursor BEFORE UPDATE OF cursor ON sync_v2_store WHEN NEW.cursor > OLD.cursor BEGIN SELECT RAISE(ABORT, 'cursor rejected'); END");
+      await expect(sync.pull(threadId)).rejects.toThrow("cursor rejected");
+      expect(wrote).toBe(size);
+      expect(shown.size).toBe(0);
+      expect(db.prepare("SELECT id FROM messages WHERE thread_id = ?").all(threadId)).toEqual([]);
+      expect(store.activePath(spare.threadId).at(-1)?.text).toBe("Here");
+      return;
+    }
+    if (how === "reply") await sync.pull(threadId);
+    else await sync.rebuild(bot.id);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    read();
+    expect(wrote).toBe(size);
+    expect.soft(during).toBeGreaterThan(0);
+    expect.soft(during).toBeLessThan(size);
+    expect([...shown]).toEqual([size]);
+    expect(store.activeLeaf(threadId)).toBe("m" + size);
+    if (how === "mail") {
+      expect(store.taskByThread(bot.id, threadId)?.mailUnread).toHaveLength(size);
+      expect(lookups.mock.calls.length).toBeLessThan(size);
+    }
+  } finally {
+    lookups.mockRestore();
+    off();
+    db.exec("DROP TRIGGER IF EXISTS reject_cursor");
+    db.exec("DROP TRIGGER IF EXISTS count_restore");
+    await sync.close();
+    store.flushSaves();
+  }
+});

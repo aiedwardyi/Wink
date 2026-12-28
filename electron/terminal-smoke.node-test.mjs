@@ -59,7 +59,9 @@ test("closing a bot pane stops a hidden process it started and spares an older o
     const match = output.match(/SLEEPER=(\d+)/);
     if (match) ready(Number(match[1]));
   } };
-  const host = createTerminalHost({ authorize() {}, resolveCwd: async () => os.tmpdir(), owner: () => owner, processes: paneProcesses });
+  let closed;
+  const paneCleanup = { start() {}, opened() {}, closed(session) { closed = session; }, dispose() {} };
+  const host = createTerminalHost({ authorize() {}, resolveCwd: async () => os.tmpdir(), owner: () => owner, processes: paneProcesses, paneCleanup });
   t.after(() => host.dispose());
   const node = process.execPath;
   const command = process.platform === "win32"
@@ -68,10 +70,9 @@ test("closing a bot pane stops a hidden process it started and spares an older o
   const pane = await host.openForBot("leftover", { label: "LEFT-1", command });
   sleeper = await started;
   assert.equal(alive(sleeper), true);
-  const closedAt = Date.now();
   await host.closeForBot("leftover", pane.sessionId);
-  while (alive(sleeper) && Date.now() - closedAt < 5000) await new Promise((resolve) => setTimeout(resolve, 100));
-  t.diagnostic(`sleeper gone after ${Date.now() - closedAt} ms`);
+  assert.equal(closed.id, pane.sessionId);
+  await closed.swept;
   assert.throws(() => process.kill(sleeper, 0), { code: "ESRCH" });
   assert.equal(alive(older.pid), true);
 });

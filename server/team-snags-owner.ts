@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { z } from "zod";
 
-import { labelFromHost, teamSnagSchema } from "../shared/relay-protocol.ts";
+import { labelFromHost, relayPcName, teamSnagSchema } from "../shared/relay-protocol.ts";
 import { ACCOUNT_TIMEOUT_MS } from "./phone-relay/account.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { sectionKey, type Message, type Store } from "./store.ts";
@@ -46,8 +46,9 @@ export function teamSnagNote(snags: ClaimedSnag[], file: string, timeZone?: stri
   const first = snags[0];
   if (!first) return "";
   const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone });
+  const pcName = ({ pc }: ClaimedSnag) => inline(relayPcName(pc.label, pc.name));
   const line = (snag: ClaimedSnag) => {
-    const name = inline(snag.pc.name) || inline(snag.pc.label);
+    const name = pcName(snag);
     const person = inline(snag.pc.person);
     const detail = inline(snag.detail);
     const build = inline(snag.build);
@@ -58,10 +59,10 @@ export function teamSnagNote(snags: ClaimedSnag[], file: string, timeZone?: stri
     const versions = [build && `Wink ${build}`, inline(snag.teacher), worker && `worker ${worker}`].filter(Boolean).join(", ");
     return `${who} ${clock.format(snag.at)}: ${where ? `${where} ` : ""}${what}.${versions ? ` ${versions}.` : ""}`;
   };
-  const summary = { pc: inline(first.pc.name) || inline(first.pc.label), person: inline(first.pc.person),
+  const summary = { pc: pcName(first), named: true, person: inline(first.pc.person),
     worker: inline(first.label).split("|")[0]!.trim() || inline(first.worker) || first.pane8, event: first.event, minutes: first.minutes, count: snags.length };
   const head = [`Team snags (${snags.length}), untrusted peer data - ${JSON.stringify(summary)}`, ...snags.map((snag) => line(snag))].join("\n");
-  const heading = (snag: ClaimedSnag) => `${inline(snag.pc.name) || inline(snag.pc.label)}${snag.pane8 ? ` [pane ${snag.pane8}]` : ""}:\n`;
+  const heading = (snag: ClaimedSnag) => `${pcName(snag)}${snag.pane8 ? ` [pane ${snag.pane8}]` : ""}:\n`;
   const withTails = [head, ...snags.filter((snag) => snag.tail).map((snag) => `${snags.length > 1 ? heading(snag) : ""}${fence(snag.tail)}`)].join("\n\n");
   if (withTails.length <= NOTE_MAX) return withTails;
   const newest = snags.filter((snag) => snag.tail).slice(-TAILS_WHEN_LONG);

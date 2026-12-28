@@ -3,7 +3,7 @@ import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PHONE_QUERY } from "@/lib/phone-swipe";
-import { closeShow, showPane, showWorkers } from "@/lib/show-pane";
+import { closeAllTabs, closeShow, showMedia, showPane, showWorkers } from "@/lib/show-pane";
 import * as questions from "../shared/open-question";
 import * as groupJobs from "@/lib/group-jobs";
 import * as paneTabs from "./components/PaneTabs";
@@ -394,7 +394,9 @@ describe.each(["group", "joined"] as const)("%s room pane history", (side) => {
 });
 
 /** What a Members row says: its word, else the hint on its face, else nothing. */
-const botSign = (row: Element | null | undefined) => row?.querySelector("[data-worker-state]")?.textContent ?? row?.querySelector<HTMLElement>("[role=img][title]")?.title ?? "";
+const botSign = (row: Element | null | undefined) => row?.querySelector("[data-worker-state]")?.textContent
+  ?? row?.closest("[data-member-card]")?.querySelector("[data-member=person] [data-worker-state]")?.textContent
+  ?? row?.querySelector<HTMLElement>("[role=img][title]")?.title ?? "";
 const peopleBots = () => [...document.querySelectorAll("[data-people-list] [data-member=bot]")].map(row => [row.querySelector(".font-medium")?.textContent, Boolean(row.textContent?.includes("Lead"))]);
 
 it.each(["host", "joined"])("keeps open %s People in sync with Workers across duplicate status IDs", async side => {
@@ -682,7 +684,7 @@ describe("Team rooms for the host", () => {
     expect(list.querySelector("[data-group-invite]") !== null).toBe(owner);
     const edward = people.find((row) => row.textContent?.includes("Edward"))!;
     expect(edward).toBeTruthy();
-    expect(edward.firstElementChild?.firstElementChild?.textContent).toBe("E");
+    expect(edward.querySelector(".member-face")?.textContent).toBe("E");
   });
 
   it("reads joined lines only on an active room and clears the row on every client frame", async () => {
@@ -846,6 +848,37 @@ describe("Team rooms for the host", () => {
     expect(main.textContent).not.toMatch(/Nova|Find in conversation|approve|hold|level/i);
   });
 
+  it.each([false, true])("updates open Media when a file and a newer plain line arrive together, owner=%s", async (owner) => {
+    const match = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => query === "(prefers-reduced-motion: reduce)" ? { matches: true } as MediaQueryList : match(query));
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("show-media-scroll") ? 412 : 0; });
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("show-media-scroll") ? 600 : 0; });
+    const base = joinedView("joined", "live");
+    const me = owner ? { id: "p-eddie", name: "Edward", host: true } : base.me;
+    const entries = [{ ...joinedEntries[0]!, files: [] as typeof joinedEntries[0]["files"] }];
+    const files = [] as Array<typeof joinedEntries[0]["files"][0] & { sender: string; at: number }>;
+    const view = () => ({ ...base, me, lastEntry: entries.at(-1), state: { ...base.state, me, ...(owner ? { removed: [] } : {}) } });
+    await boot({ route: (call) => {
+      if (call.path === "/api/bots?messages=200") return reply({ bots: [nova], groups: [] });
+      if (call.path === "/api/joined/rooms") return reply({ rooms: [view()] });
+      if (call.path === "/api/joined/rooms/r9") return reply({ room: { ...view(), entries } });
+      if (call.path === "/api/joined/rooms/r9/files" || call.path === "/api/joined/rooms/r9/owner") return reply({ files, used: 0, capacity: 10000, error: null });
+    } });
+    await sendFrame({ kind: "hello", resumed: false, cursor: "c0" });
+    await act(async () => store.dispatch!({ type: "select", id: "joined:r9" }));
+    onTestFinished(() => closeAllTabs("joined:r9"));
+    await act(async () => showMedia("joined:r9"));
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await vi.waitFor(() => expect($("[data-show-media]")?.textContent).toContain("No files yet"));
+    const photo = joinedEntries[0]!.files[0]!;
+    entries.push({ ...joinedEntries[0]!, id: "j2", seq: 2, text: "Map", files: [photo] });
+    entries.push({ ...entries[0]!, id: "j3", seq: 3, text: "Got it." });
+    files.push({ ...photo, sender: "Edward", at: entries[0]!.at });
+    await joinedFrame("r9");
+    await vi.waitFor(() => expect(document.querySelector("[data-mid=j3]")?.textContent).toContain("Got it."));
+    await vi.waitFor(() => expect($("[data-media-grid] img")?.getAttribute("src")).toBe(`/api/joined/rooms/r9/files/${photo.id}/thumb`));
+  });
+
   it("opens the room's Media from the header's tool list and shuts it again", async () => {
     const id = "F".repeat(24);
     // the sidebar folds for the pane, and happy-dom reports a canceled fold as unhandled
@@ -854,7 +887,14 @@ describe("Team rooms for the host", () => {
     // happy-dom has no layout, and Media draws only the cells that fit its measured pane
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("show-media-scroll") ? 412 : 0; });
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("show-media-scroll") ? 600 : 0; });
-    await boot({ groups: [teamRoom()], route: (call) => call.path === "/api/rooms/r1/files" ? Response.json({ files: [{ id, name: "map.png", type: "image/png", bytes: 2048, at: 1, sender: "Edward" }], used: 0, capacity: 1, error: null }) : undefined });
+    const files = [{ id, name: "map.png", type: "image/png", bytes: 2048, at: 1, sender: "Edward" }];
+    const groups = [teamRoom()];
+    await boot({ groups, route: (call) => {
+      if (call.path === "/api/bots?messages=200") return reply({ bots: [nova], groups });
+      if (call.path === "/api/rooms/r1/files") return reply({ files, used: 0, capacity: 1, error: null });
+      return undefined;
+    } });
+    await sendFrame({ kind: "hello", resumed: false, cursor: "c0" });
     await act(async () => store.dispatch!({ type: "select", id: "g1" }));
     await click(button("Side pane"));
     // the header opens the group's Workers; Media is one pick away
@@ -863,6 +903,11 @@ describe("Team rooms for the host", () => {
     await click($("[data-pane-add]"));
     await click(await found(() => $("[data-pane-tool=media]")));
     await vi.waitFor(() => expect($("[data-media-grid] img")?.getAttribute("src")).toBe(`/api/rooms/r1/files/${id}/preview`));
+    files.pop();
+    await sendFrame({ kind: "room.files", roomId: "r2" });
+    expect($("[data-media-grid] img")).not.toBeNull();
+    await sendFrame({ kind: "room.files", roomId: "r1" });
+    await vi.waitFor(() => expect($("[data-media-grid] img")).toBeNull());
     await click(button("Side pane"));
     await vi.waitFor(() => expect($("[data-show-media]")).toBeNull());
   });
@@ -1170,7 +1215,7 @@ describe("Team rooms for a teammate", () => {
     expect([...document.querySelectorAll<HTMLInputElement>("[data-join-boxes] input")].map((box) => box.value).join("")).toBe("ABCDEF");
   });
 
-  it("walks connecting, live, offline, removed and left, sending only while live", async () => {
+  it("sends live, holds an offline line and shows when access ends", async () => {
     let view = joinedView("joined", "connecting");
     await boot({
       route: (call) => {
@@ -1213,7 +1258,7 @@ describe("Team rooms for a teammate", () => {
     expect(status()).toBe("Unavailable. Edward is offline.");
     await type(main().querySelector("textarea")!, "held");
     await enter(main().querySelector("textarea")!);
-    expect(asked("POST", "/api/joined/rooms/r9/send")).toHaveLength(1);
+    expect(asked("POST", "/api/joined/rooms/r9/send").map((call) => call.body)).toMatchObject([{ text: "on my way" }, { text: "held" }]);
 
     view = joinedView("removed", null);
     await joinedFrame("r9");
@@ -1232,7 +1277,7 @@ describe("Team rooms for a teammate", () => {
     await joinedFrame("r9");
     await vi.waitFor(() => expect(phase()).toBe("left"));
     expect(status()).toBe("You left this group.");
-    expect(asked("POST", "/api/joined/rooms/r9/send")).toHaveLength(1);
+    expect(asked("POST", "/api/joined/rooms/r9/send")).toHaveLength(2);
   });
 
   it("never offers bot features or owner screens in a joined room", async () => {

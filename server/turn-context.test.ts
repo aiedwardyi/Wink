@@ -46,6 +46,24 @@ const transcript = [
 ];
 
 describe("buildTurnContext", () => {
+  it("replaces a repeated list only in the session that holds the earlier one", () => {
+    const record = seedTaskResumePacket({ botId: "b", threadId: "t", text: "Set the table", messageId: "m", now: 1, turnsAtWrite: 1 });
+    const done = { id: "A1", ask: "Print place cards", status: "done" as const, at: 1, changedAt: 2 };
+    const next = { ...done, id: "A2", ask: "Check seating", status: "open" as const };
+    const text = "What is the status of all open asks?";
+    const base = { text, currentRequestText: text, transcript, fresh: false, rewound: false, driverKind: "codex", replaysNatively: false, taskRecord: { ...record, asks: [done, next] }, asksText: asksBlock([done, next], 2, true) };
+    const turn = buildTurnContext(base);
+    expect(turn.turnText).toContain("replaces every older list");
+    expect(turn.turnText).not.toContain("Print place cards");
+    expect(buildTurnContext({ ...base, asksText: "", taskRecord: { ...record, asks: [done] } }).turnText).toContain("No open or parked asks");
+    expect(buildTurnContext({ ...base, text: "Continue", asksText: "" }).turnText).toBe("Continue");
+    const partial = buildTurnContext({ ...base, text: "A note arrived", taskRecord: { ...record, asks: [next, { ...next, id: "A3" }] } });
+    expect(partial.turnText).not.toContain("replaces every older list");
+    expect(buildTurnContext({ ...base, fresh: true }).turnText).not.toContain("replaces every older list");
+    expect(buildTurnContext({ ...base, driverKind: "claudeAgent" }).turnText).not.toContain("replaces every older list");
+    expect(buildTurnContext({ ...base, currentRequestText: "Go", asksText: "A2 reminder" }).turnText).not.toContain("replaces every older list");
+  });
+
   it("passes text through untouched on a plain resumed turn", () => {
     const out = buildTurnContext({ text: "hi", transcript, rewound: false, fresh: false, replaysNatively: false });
     expect(out).toEqual({ turnText: "hi", resume: true });
@@ -407,6 +425,21 @@ describe("buildTurnContext", () => {
     expect(text.endsWith("continue")).toBe(true);
   });
 
+  it.each([false, true])("keeps approvals and evidence references from another engine, recovering %s", recovering => {
+    const note = 'Allow the terminal MCP server to run tool "terminal_spawn"?';
+    const record = {
+      goal: "Check it", nextAction: "", completed: [], plan: [],
+      evidence: [{ kind: "tool", ref: "m1", note: "mcp__agents__board_search" }, { kind: "tool", ref: "m2", note: "Read" }],
+      blockers: [{ kind: "approval", request: true, note }],
+    };
+    const regular = taskRecordBlock(record, 6000, { recovering });
+    expect(regular).toContain(note);
+    expect(regular).toContain("mcp__agents__board_search");
+    const text = taskRecordBlock(record, 6000, { recovering, ownTools: true });
+    for (const word of ["tool: m1", "m2 (Read)", "Allow", "terminal"]) expect(text).toContain(word);
+    expect(text).not.toMatch(/terminal_spawn|board_search/);
+  });
+
   it("bounds the task record while retaining every continuity field", () => {
     const secret = `sk-${"q".repeat(32)}`;
     const text = taskRecordBlock({
@@ -455,6 +488,14 @@ describe("asks in the task record", () => {
     const out = buildTurnContext({ ...plain, ...boundary, taskRecordText: taskRecordBlock(record, 6_000, { now }) });
     expect(out.turnText).toContain(`Blockers: 0 total; none\n${stale}`);
     expect(out.turnText).not.toContain("Drop the old skin");
+  });
+
+  it("keeps the end of an interrupted request in the recovery record", () => {
+    const request = `Start with teal. ${"Keep it plain. ".repeat(80)}Switch to amber.`;
+    const sent = taskRecordBlock(record, 1_024, { recovering: true, latestUserText: request, unsettledRequest: request });
+    for (const label of ["Current request", "Unfinished request"]) {
+      expect(sent.split("\n").find((line) => line.startsWith(label))).toContain("Switch to amber.");
+    }
   });
 
   it("keeps the asks in the record after a stop", () => {
@@ -955,6 +996,18 @@ describe("countLastTurnToolRounds", () => {
 });
 
 describe("countSessionToolRounds", () => {
+  it("counts the tools on a known path without reading the chat again", () => {
+    let reads = 0;
+    const messages = Object.freeze([
+      { get id() { reads++; return "u"; }, role: "user", kind: "text" },
+      { id: "t", kind: "activity", tool: { ok: true } },
+    ]);
+    expect(countSessionToolRounds(messages)).toBe(1);
+    reads = 0;
+    expect(countSessionToolRounds(messages, new Set(["t"]))).toBe(0);
+    expect(reads).toBe(0);
+  });
+
   it("counts settled tools after the latest compaction marker", () => {
     const messages = [
       { id: "old", kind: "activity" as const, tool: { name: "Read", ok: true } },

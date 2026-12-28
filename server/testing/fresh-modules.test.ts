@@ -24,11 +24,11 @@ afterEach(() => {
 
 async function boot() {
   freshModules();
-  const { closeMessageDb, messageDatabase } = await import("../message-db.ts");
+  const { closeMessageDb, replaceThread } = await import("../message-db.ts");
   const { chatListPage } = await import("../cold-thread.ts");
-  messageDatabase();
+  replaceThread("thread", [{ id: "line", at: 1, role: "user", kind: "text", text: "Hello", parentId: null }], "line");
   const read = vi.fn(() => chatListPage({ loaded: () => false }, "thread", 1));
-  await read();
+  expect((await read())?.messages.map(row => row.id)).toEqual(["line"]);
   closeMessageDb();
   copies.push(new WeakRef(chatListPage));
 }

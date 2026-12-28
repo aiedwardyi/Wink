@@ -160,9 +160,10 @@ it("discards a rolled back mail patch and recovers a committed one before openin
     expect(store.taskByThread(from.id, threadId)).toEqual(before);
     expect(messageDatabase().prepare("SELECT * FROM pending_sync_tasks").all()).toEqual([]);
     vi.spyOn(store, "saveBots").mockImplementationOnce(() => { throw new Error("interrupted save"); });
-    expect(patch).toThrow("interrupted save");
+    patch();
     expect(changed).toHaveReturnedWith(true);
-    expect(events).not.toHaveBeenCalled();
+    expect(events).toHaveBeenCalled();
+    expect(messageDatabase().prepare("SELECT * FROM pending_sync_tasks").all()).toHaveLength(1);
     closeMessageDb();
     const reopened = new Store(() => ({ instanceId: "claude", model: "fake" }));
     expect(reopened.taskByThread(from.id, threadId)).toMatchObject({ title: "Updated", resumeCursors: {}, mailUnread: [row.id] });

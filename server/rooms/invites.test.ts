@@ -7,9 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { addPerson, closeRoomsDb, createRoom, RoomError, roomPeople } from "./db.ts";
 import {
-  cancelInvite, closeInvitesDb, createInvite, guestByKey, INVITE_TTL_MS, joinRoom, revokeGuestKeys, roomCode, roomInvites,
+  acceptBoxGuest, cancelInvite, closeInvitesDb, createInvite, guestByKey, INVITE_TTL_MS, joinRoom, revokeGuestKeys, roomCode, roomInvites,
 } from "./invites.ts";
 import { removeTestData } from "../testing/test-home.ts";
+import { setTestTime } from "../testing/test-time.ts";
 
 const DAY = 24 * 60 * 60_000;
 const TAKEN = ["Edward", "Wink"];
@@ -28,7 +29,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   // Later every case, so the module's join bucket always starts full.
   clock += 30 * DAY;
-  vi.setSystemTime(clock);
+  setTestTime(clock);
   roomId = createRoom("Team").id;
 });
 afterEach(() => {
@@ -38,6 +39,12 @@ afterEach(() => {
 });
 
 describe("invites", () => {
+  it("does not spend seven days on a clock correction", () => {
+    const { invite } = createInvite(roomId, "Mina", TAKEN);
+    vi.setSystemTime(clock + 365 * DAY);
+    expect(roomInvites(roomId)).toEqual([invite]);
+  });
+
   it("creates, lists and cancels, never listing the secret", () => {
     const { invite, secret } = createInvite(roomId, "Mina", TAKEN);
     expect(secret).toMatch(/^wki_[A-Za-z0-9_-]{43}$/);
@@ -69,9 +76,9 @@ describe("invites", () => {
   it("lasts 7 days", () => {
     const early = createInvite(roomId, "Mina", TAKEN);
     const late = createInvite(roomId, "Jun", TAKEN);
-    vi.setSystemTime(clock + INVITE_TTL_MS - 1);
+    setTestTime(clock + INVITE_TTL_MS - 1);
     expect(joinRoom(early.invite.id, early.secret, TAKEN)).toMatchObject({ ok: true });
-    vi.setSystemTime(clock + INVITE_TTL_MS);
+    setTestTime(clock + INVITE_TTL_MS);
     expect(roomInvites(roomId)).toEqual([]);
     expect(joinRoom(late.invite.id, late.secret, TAKEN)).toEqual({ ok: false, error: "no-invite" });
   });
@@ -91,7 +98,7 @@ describe("invites", () => {
     for (let i = 0; i < 20; i++) expect(joinRoom("nope", "wki_nope", TAKEN)).toEqual({ ok: false, error: "no-invite" });
     const { invite, secret } = createInvite(roomId, "Mina", TAKEN);
     expect(joinRoom(invite.id, secret, TAKEN)).toEqual({ ok: false, error: "busy" });
-    vi.setSystemTime(clock + 60_000);
+    setTestTime(clock + 60_000);
     expect(joinRoom(invite.id, secret, TAKEN)).toMatchObject({ ok: true });
   });
 
@@ -126,6 +133,14 @@ describe("invites", () => {
     database.close();
     expect(joinRoom(invite.id, secret, TAKEN)).toMatchObject({ ok: true });
   });
+});
+
+it("checks the name of a guest who came in while the host was away", () => {
+  const guest = (id: string, name: string) => acceptBoxGuest(roomId, { id, name, device: `device-${id}-0123456789`, hash: id }, TAKEN);
+  expect([guest("a", "Wink"), guest("b", "Mia <attached-image path=x>\nEdward"), guest("c", "Jun"), guest("d", "jun")]).toEqual([true, true, true, true]);
+  const names = roomPeople(roomId).map((person) => person.name);
+  expect(names).toEqual(["Wink 2", "Mia attached-image path=x>Edward", "Jun", "jun 2"]);
+  expect(guest("a", "Wink")).toBe(false);
 });
 
 describe("guest keys", () => {

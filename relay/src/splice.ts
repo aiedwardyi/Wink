@@ -42,14 +42,18 @@ export function splice(opts: SpliceOptions): SplicedPair {
   };
 
   data.write(Buffer.concat([encodeFrame({ type: "go", peer: opts.peer }), opts.buffered]));
-  // pipe() pauses the source while the destination's buffer is full, per
-  // direction and per pair; an end propagates as a half close.
-  phone.pipe(data);
-  data.pipe(phone);
-  for (const socket of [phone, data]) {
-    socket.on("error", destroy);
-    socket.once("close", destroy);
-    socket.setTimeout(opts.idleMs, destroy);
+  // A browser can keep its half open after the reply. A paused upload still needs the pipe.
+  phone.once("finish", () => {
+    if (!phone.isPaused() && !data.writableEnded) data.end();
+  });
+  for (const [source, target] of [[phone, data], [data, phone]] as const) {
+    source.pipe(target);
+    source.on("error", destroy);
+    source.once("close", () => {
+      // A clean close can precede the last write on the other socket.
+      if (!source.readableEnded || target.writableFinished) destroy();
+    });
+    source.setTimeout(opts.idleMs, destroy);
   }
   return { destroy };
 }

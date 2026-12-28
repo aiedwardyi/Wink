@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { NeedsTurn, type ProviderInstance } from "../contracts.ts";
+import { textUsageError } from "../drivers/rate-limits.ts";
 import { COUNCIL_SYSTEM, councilPrompt, quickTextFor, readVerdict, shortAnswer, verdictPrompt } from "./council.ts";
 
 const engine = (generateText: ProviderInstance["generateText"], driverKind = "claudeAgent") => {
@@ -27,7 +28,9 @@ describe("a short answer", () => {
 
   it("goes to the normal turn at a used-up plan, and fails on anything else", async () => {
     const fail = (message: string) => engine(async () => { throw new Error(message); }).instance;
-    expect(await shortAnswer(fail("You've hit your usage limit"), "big", "?", open)).toEqual({ turn: "asked", limit: true });
+    const limited = engine(async () => { throw textUsageError({ resetsAt: null }); });
+    expect(await shortAnswer(limited.instance, "big", "?", open)).toEqual({ turn: "asked", limit: true });
+    expect(await shortAnswer(fail("You've hit your usage limit"), "big", "?", open)).toEqual({ end: "failed" });
     expect(await shortAnswer(fail("timed out"), "big", "?", open)).toEqual({ end: "failed" });
     expect(await shortAnswer(engine(async () => "  ").instance, "big", "?", open)).toEqual({ end: "failed" });
   });

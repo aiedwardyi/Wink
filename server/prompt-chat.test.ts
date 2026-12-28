@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { WARM_ROW_CAP } from "./cold-thread.ts";
 import { applySyncedRows, insertMessage, messageDatabase, onKeptPath, promptRowsFor } from "./message-db.ts";
-import { promptChat, savePromptRows } from "./prompt-chat.ts";
+import { promptChat, saveNextPrompt, savePromptRows } from "./prompt-chat.ts";
+import { sortRows } from "../shared/path-rows.ts";
 import { Store, type Message } from "./store.ts";
 import { countRows } from "./testing/count-rows.ts";
 import { madeUpChat } from "./testing/made-up-chats.ts";
@@ -26,6 +27,68 @@ function longChat(covered = 3) {
   const sent = store.appendMessage(threadId, { role: "user", kind: "text", text: "now" });
   return { threadId, rows, summary, sent, turn: { sent: sent.id, skip: new Set<string>(), task: tasks![0]!, packet: null } };
 }
+
+it("skips a cold chat, a chat without summaries and a cut already kept on an earlier turn", () => {
+  const store = fresh();
+  const { threadId } = store.createBot({}, { seedMessages: false });
+  const rows = Array.from({ length: WARM_ROW_CAP + 1 }, (_, i) => ({ ...line("m" + i, "m" + (i - 1)), parentId: i ? "m" + (i - 1) : null }));
+  applySyncedRows(threadId, rows, rows.at(-1)!.id);
+  const warm = fresh();
+  const cold = fresh();
+  saveNextPrompt(cold, threadId);
+  expect(cold.loaded(threadId)).toBe(false);
+  const messages = warm.messagesFor(threadId);
+  sortRows(messages, 0);
+  warm.activePath(threadId);
+  warm.appendMessage(threadId, { role: "bot", kind: "text", text: "new" });
+  const project = vi.spyOn(warm, "activePath");
+  let reads = 0;
+  for (const row of messages) {
+    const { kind, id } = row;
+    Object.defineProperties(row, { kind: { get() { reads++; return kind; } }, id: { get() { reads++; return id; } } });
+  }
+  saveNextPrompt(warm, threadId);
+  expect.soft(reads).toBeLessThan(10);
+  expect.soft(project).not.toHaveBeenCalled();
+  warm.appendMessage(threadId, { role: "bot", kind: "compaction", compaction: { v: 1, summary: "Kept", coveredThroughId: "m4", firstKeptId: null, contextWindow: 200_000, estimatedTokensBefore: 1_000, sourceMessageCount: 5 } });
+  saveNextPrompt(warm, threadId);
+  expect(promptRowsFor(threadId)).toBe("m4");
+  warm.appendMessage(threadId, { role: "bot", kind: "text", text: "done" });
+  warm.activePath(threadId);
+  reads = 0;
+  saveNextPrompt(warm, threadId);
+  expect(reads).toBeLessThan(10);
+  for (const compaction of [{}, { v: 1, summary: "Lost", coveredThroughId: "other", firstKeptId: null, contextWindow: 200_000, estimatedTokensBefore: 1_000, sourceMessageCount: 5 }]) {
+    warm.appendMessage(threadId, { role: "bot", kind: "compaction", compaction });
+    warm.activePath(threadId);
+    reads = 0;
+    saveNextPrompt(warm, threadId);
+    expect.soft(reads).toBeLessThan(10);
+    expect(promptRowsFor(threadId)).toBe("m4");
+  }
+});
+
+it.each(["sibling", "missing root"])("does not keep searching an incomplete branch (%s)", (kind) => {
+  const { threadId } = fresh().createBot({}, { seedMessages: false });
+  const rows = Array.from({ length: WARM_ROW_CAP + 1 }, (_, i) => ({ ...line("m" + i, "m" + (i - 1)), parentId: i ? "m" + (i - 1) : null }));
+  if (kind === "missing root") rows[0]!.parentId = "not-yet";
+  applySyncedRows(threadId, [...rows, line("sibling", "m4")], rows.at(-1)!.id);
+  const store = fresh();
+  const messages = store.messagesFor(threadId);
+  sortRows(messages, 0);
+  store.appendMessage(threadId, { role: "bot", kind: "compaction", compaction: { v: 1, summary: "Other", coveredThroughId: kind === "sibling" ? "sibling" : "m4", firstKeptId: null, contextWindow: 200_000, estimatedTokensBefore: 1_000, sourceMessageCount: 5 } });
+  saveNextPrompt(store, threadId);
+  let reads = 0;
+  for (const row of messages) {
+    const { kind, id } = row;
+    Object.defineProperties(row, { kind: { get() { reads++; return kind; } }, id: { get() { reads++; return id; } } });
+  }
+  store.appendMessage(threadId, { role: "bot", kind: "text", text: "done" });
+  store.activePath(threadId);
+  reads = 0;
+  saveNextPrompt(store, threadId);
+  expect(reads).toBeLessThan(10);
+});
 
 type Change = (store: Store, chat: ReturnType<typeof longChat>) => unknown;
 const KEEPS: Record<string, Change> = {
@@ -182,8 +245,8 @@ describe("the rows a turn's start reads of a long chat", () => {
     const files = [server, join(server, "../shared")].flatMap((dir) => readdirSync(dir).filter((name) => /(?<!\.test)\.ts$/.test(name)).map((name) => join(dir, name)));
     const kinds = files.flatMap((file) => [...readFileSync(file, "utf8").matchAll(/(?:const (\w+) = |^)rowKind\((\w*)/gm)].map(([, name, of]) => name ?? of));
     expect(kinds.sort(), "a new kind of row: when a turn's start looks for it above the newest summary, savePromptRows keeps it and made-up-chats.ts makes it").toEqual([
-      "asksOrAnswers", "hasSendId", "isAskUserCard", "isCompactionRow", "isNoteRow", "isOptionsRow", "isQuestionCard", "isReacted", "isRoomEcho", "isRoutineRow",
-      "isTaskReply", "isTurnRow", "isTypedRow", "mayKeep", "namesCard", "namesFiles", "namesRow", "strays", "workerEvent",
+      "asksOrAnswers", "hasSendId", "isAskUserCard", "isCompactionRow", "isContextNote", "isNoteRow", "isOptionsRow", "isQuestionCard", "isQuickRow", "isReacted", "isRoomEcho", "isRoutineRow", "isSettledTool",
+      "isSummaryRow", "isTaskReply", "isTurnRow", "isTypedRow", "mayKeep", "namesCard", "namesFiles", "namesRow", "outside", "strays", "workerEvent",
     ]);
   });
 });

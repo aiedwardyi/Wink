@@ -13,6 +13,7 @@ import type { Message } from "@/state/store";
 import { ARRIVAL_GLOW_ANIMATION } from "@/lib/arrival-glow";
 import { CARD_BUTTON } from "@/lib/button-style";
 import { DEMO_CHIP } from "@/lib/chip-style";
+import { choiceLabel } from "@/lib/choice-label";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { EASE_SOFT, EASE_STANDARD, MOTION_LARGE_MS } from "@/lib/motion";
@@ -71,11 +72,6 @@ const CHOICE_ROW = cn(CHIP, "relative block w-full min-w-0 px-9 py-[7px] text-ce
 const CHOICE_PAIR = cn(CHIP, "relative flex min-w-max flex-1 items-center justify-center gap-1.5 px-3.5 py-[7px] pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-[5px]");
 const CHOICE_NUMBER = "absolute left-[7px] top-[8px] flex size-[18px] items-center justify-center rounded-full border border-hairline bg-card text-[11px] font-semibold leading-none tabular-nums text-ink-secondary before:content-[attr(data-choice-number)]";
 const RECOMMENDED_CHIP = cn(DEMO_CHIP, "inline-flex h-[18px] shrink-0 bg-card px-2 align-[1px] text-[11px] text-success ring-1 ring-inset ring-success/35");
-// a bot marks its own pick "(my pick)"; the card shows a Recommended chip and still answers with the bot's own words
-const PICK = /\s*\((?:my pick|recommended)\)\s*/i;
-function choiceLabel(choice: string): { text: string; recommended: boolean } {
-  return PICK.test(choice) ? { text: choice.replace(PICK, " ").trim(), recommended: true } : { text: choice, recommended: false };
-}
 // a click's detail counts the presses; Enter and Space give 0
 const byKeyboard = (event: MouseEvent) => event.detail === 0;
 
@@ -95,6 +91,7 @@ export interface QuestionHead {
 export const PendingQuestionPanel = memo(function PendingQuestionPanel({
   message,
   head,
+  showDetails = false,
   askerName,
   count,
   index = count - 1,
@@ -109,6 +106,7 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
 }: {
   message: Message;
   head?: QuestionHead;
+  showDetails?: boolean;
   askerName: string;
   /** open questions in this chat */
   count: number;
@@ -295,7 +293,7 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
     region.current = card;
     return lifted ? fitTall(card) : fitChoices(card);
     // a phone's rows and a desktop's pills are different lists, so crossing the breakpoint fits the new one
-  }, [lifted, phone]);
+  }, [lifted, phone, showDetails]);
   // the card grows from where it was on the clock its swipe lands on (useSheetSwipe), so its top edge never moves back
   useLayoutEffect(() => {
     const card = region.current;
@@ -461,8 +459,8 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
               })} className={cn(onJump && "cursor-pointer", head ? "mt-3.5" : "mt-1.5", head?.quote && "border-l-2 border-accent/50 pl-2.5 [word-break:keep-all]", "min-h-[1lh] overflow-y-auto whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-ink data-[cut]:[mask-image:linear-gradient(to_bottom,black_60%,transparent)]", phone && "data-[cut]:[mask-image:linear-gradient(to_bottom,black_calc(100%_-_1lh),transparent)]")}>{card.subtitle}</div>
               {head?.under && <div data-card-part="" className="mt-1 shrink-0 break-words text-[12px] leading-relaxed text-ink-secondary [word-break:keep-all]">{head.under}</div>}
               {head && <div data-card-part="" className={cn("shrink-0 leading-relaxed", head.quote ? "mt-2.5 text-[13.5px] font-medium text-ink" : "mt-0.5 text-[12px] text-ink-secondary")}>{head.why}</div>}
-              {phone
-                ? <ChoiceRows options={options} details={card.details} icons={head?.icons} onPick={onPick} className={cn(lifted && "max-h-[40dvh] overflow-y-auto")} />
+              {phone || showDetails
+                ? <ChoiceRows options={options} details={card.details} wrapDetails={showDetails} icons={head?.icons} onPick={onPick} className={cn(lifted && "max-h-[40dvh] overflow-y-auto")} />
                 : <AskChoices options={options} icons={head?.icons} onPick={onPick} className={cn(lifted && "max-h-[40dvh] overflow-y-auto")} />}
             </div>
           </div>
@@ -730,7 +728,7 @@ export function useChoiceFocusAcrossWidth(phone: boolean, region: RefObject<HTML
 }
 
 /** A phone card's choices as numbered rows across the card, each with the one-line detail the bot sent for it. */
-export function ChoiceRows({ options, details, icons, onPick, className }: { options: string[]; details?: string[]; icons?: ReactNode[]; onPick: (choice: string) => void; className?: string }) {
+export function ChoiceRows({ options, details, wrapDetails, icons, onPick, className }: { options: string[]; details?: string[]; wrapDetails?: boolean; icons?: ReactNode[]; onPick: (choice: string) => void; className?: string }) {
   const { t } = useI18n();
   if (!options.length) return null;
   const pair = Boolean(icons) && options.length === 2;
@@ -747,7 +745,7 @@ export function ChoiceRows({ options, details, icons, onPick, className }: { opt
               <span className="min-w-0 break-words font-medium leading-5">{text}</span>
               {recommended && <span className={RECOMMENDED_CHIP}>{t("ask.recommended")}</span>}
             </span>
-            {detail && <span title={detail} className="block truncate text-[12px] leading-4 text-[color-mix(in_srgb,var(--color-ink-secondary)_85%,var(--color-ink))]">{detail}</span>}
+            {detail && <span title={detail} className={cn("block text-[12px] leading-4 text-[color-mix(in_srgb,var(--color-ink-secondary)_85%,var(--color-ink))]", wrapDetails ? "whitespace-normal break-words [word-break:keep-all]" : "truncate")}>{detail}</span>}
           </button>
         );
       })}

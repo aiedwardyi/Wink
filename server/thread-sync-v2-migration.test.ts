@@ -8,12 +8,13 @@ import { z } from "zod";
 
 import { DATA_DIR } from "./config.ts";
 import { closeMessageDb, messageDatabase } from "./message-db.ts";
-import type { Message } from "./store.ts";
+import { Store, type Message } from "./store.ts";
 import type { MigrationArgs } from "./testing/thread-sync-v2-migration-pc.ts";
 import { removeTestData, testHome } from "./testing/test-home.ts";
 import { createSyncEngine } from "./thread-sync-v2-engine.ts";
 import { createThreadMigration, type MigrationCrash, type MigrationProgress } from "./thread-sync-v2-migration.ts";
-import type { SyncApplyResult, SyncFlushResult, SyncState, SyncVersion } from "./thread-sync-v2.ts";
+import { createThreadSyncV2Store } from "./thread-sync-v2-store.ts";
+import { ThreadSyncV2, type SyncApplyResult, type SyncFlushResult, type SyncState, type SyncVersion } from "./thread-sync-v2.ts";
 
 const roots: string[] = [];
 const clients: Array<{ close(): Promise<void> }> = [];
@@ -206,6 +207,41 @@ describe("migration start-up", () => {
     vi.restoreAllMocks();
     closeMessageDb();
     removeTestData(DATA_DIR);
+  });
+
+  it("finds a new chat while an old chat is still answering", async () => {
+    const folder = temp();
+    const store = new Store(() => ({ instanceId: "test", model: "test" }));
+    const bot = store.createBot({}, { seedMessages: false });
+    const old = bot.threadId;
+    store.appendMessage(old, { role: "user", kind: "text", text: "local" });
+    const target = { botId: bot.id, botSyncId: "bot" };
+    let busy = true;
+    const sync = createThreadSyncV2Store({
+      store, dataDir: DATA_DIR, deviceId: "b", folder: () => folder, enabled: () => true,
+      target: id => store.taskByThread(bot.id, id) ? target : null, bots: () => [target],
+      running: id => busy && id === old, project: message => message, imported: () => {}, maintenance: () => {},
+    })!;
+    const peer = new ThreadSyncV2({ folder, dataDir: temp(), deviceId: "a" });
+    const fresh = { botSyncId: "bot", threadId: "new" };
+    try {
+      await peer.commit(fresh, [
+        { kind: "metadata", value: { title: "New", createdAt: 1 } },
+        { kind: "row", value: row("ready") }, { kind: "head", value: "ready" },
+      ]);
+      await peer.flush(fresh);
+      await sync.poll();
+      expect(sync.migrationStatus().completed).toBe(0);
+      expect(store.activePath("new").map(message => message.text)).toEqual(["ready"]);
+      busy = false;
+      await sync.poll();
+      expect(sync.migrationStatus().completed).toBe(1);
+      expect(store.activePath(old).map(message => message.text)).toEqual(["local"]);
+    } finally {
+      await sync.close();
+      await peer.close();
+      store.flushSaves();
+    }
   });
 
   it("finds legacy heads without scanning every synced row under the write lock", () => {

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 
 import { useI18n } from "@/lib/i18n";
-import { leaveSignedOut, sessionState, sessionStreamLive, signedOutLanding } from "@/lib/signed-out";
+import { ServerError } from "@/lib/server-error-text";
+import { leaveSignedOut, sessionState, sessionStreamLive, SIGNED_OUT, signedOutLanding } from "@/lib/signed-out";
 import { api, useStore } from "@/state/store";
 import { AccountRow } from "./AccountRow";
 
@@ -31,8 +32,9 @@ export function BrowserAccount({ site, className }: { site: string; className?: 
     const confirmation = new AbortController();
     try {
       await api("/api/phone/sign-out", { method: "POST" });
-      return leaveSignedOut(true);
-    } catch {
+      return leaveSignedOut();
+    } catch (error) {
+      if (error instanceof ServerError && error.status === 401 && error.code === SIGNED_OUT) return;
       const live = sessionStreamLive(confirmation.signal);
       const probe = new AbortController();
       const state = await Promise.race([sessionState(probe), live]);

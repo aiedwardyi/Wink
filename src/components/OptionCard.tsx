@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { X } from "lucide-react";
 import { useStoreDispatch, type Message } from "@/state/store";
+import { isImeKey } from "@/lib/composer-enter";
 import { useI18n } from "@/lib/i18n";
 import { QuestionChoiceCard } from "./QuestionChoiceCard";
 
@@ -66,7 +67,7 @@ export function OptionCard({
           value={custom}
           onChange={(e) => setCustom(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.nativeEvent.isComposing) answer(custom);
+            if (e.key === "Enter" && !isImeKey(e.nativeEvent)) answer(custom);
           }}
           placeholder={t("chat.ownAnswer")}
           className="w-full max-w-[560px] rounded-lg border border-hairline/40 bg-inset px-3 py-2.5 text-[13px] text-ink placeholder:text-ink-secondary focus:border-hairline focus:outline-none max-md:text-[16px]"

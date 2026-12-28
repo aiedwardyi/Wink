@@ -26,7 +26,7 @@ const load = <T extends Parameters<typeof ownLineDeps>[0]>(name: string, deps: T
   return new Function(...Object.keys(scope), js(source(name)) + "\nreturn " + name + ";")(...Object.values(scope));
 };
 const claimed = source("runClaimedGroupMemberTurn");
-const chain = claimed.slice(claimed.indexOf("  if ((vote || !isCancelled?.()) && replyText.trim()"), claimed.lastIndexOf("  return true;"));
+const chain = claimed.slice(claimed.indexOf("  if (!replyOnly && (vote || !isCancelled?.()) && replyText.trim()"), claimed.lastIndexOf("  return true;"));
 
 const NAMES = ["Ann", "Bee", "Cee"];
 const orders = [[0, 1], [1, 0], [0, 2], [2, 0], [1, 2], [2, 1], [0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
@@ -53,11 +53,12 @@ function crew(hosted: boolean) {
   const working: { name: string; end: () => void }[] = [];
   let tags: (name: string) => string[] = () => [];
   const nothing = () => {};
+  const tagsOf = vi.fn(freshReplyTags);
   const handoff = new Function("store", "groupResponders", "runGroupMemberTurn", "enqueueDrainedRoomTurn", "groupLines", "args", js(`
     const { group, groupId, threadId, bot, hop, spoken, published, isCancelled, dispatchedInstructionId, rootId, asked, turn, messagesAtStart, freshReplyTags } = args;
     let { replyText } = args;
     const { answerId } = asked, continuation = undefined, vote = undefined;
-    const works = true, webhook = false, unshared = false, awaited = (id) => ">" + id;
+    const replyOnly = false, works = true, webhook = false, unshared = false, awaited = (id) => ">" + id;
     return (async () => { ${chain} return true; })();
   `));
   const operationDeps = {
@@ -90,7 +91,7 @@ function crew(hosted: boolean) {
       const answerId = hosted ? recentRoomEntries(roomId!, 5).findLast((entry) => entry.author.id === botId)?.id : undefined;
       return handoff(store, groupResponders, run, enqueue, ownLineDeps({ store }).groupLines, {
         group: store.group(groupId), groupId, threadId, bot, hop, spoken, replyText, published, isCancelled, dispatchedInstructionId, rootId, turn,
-        messagesAtStart: since, freshReplyTags, asked: { askId: askId ?? chainAsk?.askId, answerId },
+        messagesAtStart: since, freshReplyTags: tagsOf, asked: { askId: askId ?? chainAsk?.askId, answerId },
       });
     },
     queueBusyRoomMember: load("queueBusyRoomMember", { queueRoomParticipation, store, broadcast: nothing, publicGroupState: (value: GroupRecord) => value }),
@@ -115,7 +116,7 @@ function crew(hosted: boolean) {
     await new Promise((resolve) => setImmediate(resolve));
   };
   return {
-    working, settle, failed,
+    working, settle, failed, tagsOf,
     waiting: () => operations.size,
     answer: (next: typeof tags) => { tags = next; },
     stop: () => { for (const operation of operations) operation.cancelled = true; },
@@ -193,6 +194,7 @@ for (const hosted of [false, true]) for (const people of [2, 3]) {
       else if (stopped) expect([what, ...await answersFresh(room)]).toEqual([what, ...NAMES, 0]);
       if (stuck.length) break;
     }
+    expect(room.tagsOf).toHaveBeenCalled();
     expect(stuck).toEqual([]);
     expect(room.failed).not.toHaveBeenCalled();
   }, 60_000);

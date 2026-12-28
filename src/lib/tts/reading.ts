@@ -1,5 +1,9 @@
 import type { Message } from "@/state/store-types";
 import { speakable } from "../../../server/tts/speech-text";
+import { MAX_FAILURES } from "../big-upload";
+
+/** Stays under the 30 s after which the PC drops a reading nobody asks for. */
+const RETRY_MS = [1000, 2000, 4000, 8000];
 
 export interface Reading {
   thread: string;
@@ -133,7 +137,7 @@ export function playReading(item: Reading) {
     closeReading();
     show({ ...failed, error: problem(reason), paused: true });
   }
-  let position = 0, reconnecting = false, seeking = false;
+  let position = 0, reconnecting = false, seeking = false, failures = 0;
   let duration: number | undefined;
   seekTo = (seconds: number) => {
     if (audio !== player || !state?.ready) return;
@@ -157,11 +161,13 @@ export function playReading(item: Reading) {
     timer = window.setTimeout(poll, 1000);
   }
   async function poll(start = false) {
+    let wait = 350;
     try {
       const response = await fetch(url + (start ? "&start&wait" : "&status&wait"), { cache: "no-store" });
       const info = await response.json();
       if (audio !== player) return;
       if (info.error || !response.ok) return fail(info.error);
+      failures = 0;
       if (info.length) {
         duration = info.duration;
         reconnecting = false;
@@ -180,8 +186,12 @@ export function playReading(item: Reading) {
         return;
       }
       update({ progress: info.progress });
-    } catch { /* Retry on the same reading after a connection change. */ }
-    if (audio === player) timer = window.setTimeout(poll, 350);
+    } catch {
+      // One that plays already keeps its place until the PC is back.
+      if (++failures >= MAX_FAILURES && !state?.ready) return fail("failed");
+      wait = RETRY_MS[Math.min(failures, RETRY_MS.length) - 1]!;
+    }
+    if (audio === player) timer = window.setTimeout(poll, wait);
   }
   player.onseeking = () => {
     if (audio !== player || !state?.ready) return;

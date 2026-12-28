@@ -12,6 +12,11 @@ export function projectFolder(bot: Bot | undefined, threadId = bot?.threadId) {
   return taskFolder === undefined ? bot?.cwd ?? bot?.rememberedProjectCwd : taskFolder;
 }
 
+export function chatFolder(bot: Bot) {
+  const pinned = bot.tasks?.find((task) => task.threadId === bot.threadId)?.cwd;
+  return (pinned === undefined ? bot.cwd : pinned) ?? bot.workspaceDir;
+}
+
 export function folderFilePath(folder: string | null | undefined, path: string) {
   return (folder ?? ".").replaceAll("\\", "/").replace(/\/$/, "") + "/" + path;
 }

@@ -74,6 +74,12 @@ vi.mock("./EnginesSettings", () => ({
   EnginesSettings: () => null,
 }));
 
+// Static markup has no viewport to bring the featured tiles into view.
+vi.mock("./ShowCard", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./ShowCard")>()),
+  useSeen: () => true,
+}));
+
 vi.mock("./UsageSection", () => ({
   UsageSection: () => null,
 }));

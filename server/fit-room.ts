@@ -1,6 +1,7 @@
 import { tooLongLine } from "../shared/too-long.ts";
-import { clipText, estimateContextTokens, nativeReplayBudget } from "./context-compaction.ts";
+import { clipText, clipTextHead, estimateContextTokens, nativeReplayBudget } from "./context-compaction.ts";
 import { GLIMMER_CHAT_SHARE } from "./drivers/local-inject.ts";
+import { REPLY_MARKER } from "./turn-context.ts";
 
 // Jennova's first request in a real chat: 62,500 bytes were 17,458 tokens, and 13,129 of them her CLI's own text and tools.
 const BYTES_PER_TOKEN = 3.5;
@@ -31,6 +32,7 @@ export interface StartText extends Room {
   /** Notes and message: nothing from here on gives way. Without it the last question in the history is the message. */
   prompt?: string;
   history: () => Line[];
+  nativeHistory?: boolean;
   files?: string;
   /** the task record and the asks, as they stand in the text */
   record: string[];
@@ -38,6 +40,8 @@ export interface StartText extends Room {
 
 export interface FittedText {
   text: string;
+  nativeHistory?: { before: string; lines: readonly Line[] };
+  itemTokens?: number;
   fallback?: string;
   overhead?: number;
   /** tokens past the share that a note may take to go whole */
@@ -57,27 +61,37 @@ export function alongside<T extends { text?: string }>(lines: T[], message: stri
 }
 
 /** The last question and answer first, then as many lines before them as fit. */
-function newest(lines: readonly Line[], max: number, message: boolean): string {
+function newest(lines: readonly Line[], max: number, message: boolean, fitted?: (lines: Line[]) => void): string {
   const all = lines.map((line) => line.text).join("\n");
-  if (bytes(all) <= max) return all;
+  if (!fitted && bytes(all) <= max) return all;
+  const itemBytes = (text: string) => fitted ? Math.ceil(replayItemTokens([{ text }]) * BYTES_PER_TOKEN) : 0;
   const kept = new Map<number, string>();
   let left = max - OMITTED_BYTES;
   const keep = (at: number, text: string) => {
     if (!text) return;
     kept.set(at, text);
-    left -= bytes(text) + 1;
+    left -= bytes(text) + itemBytes(text) + 1;
   };
   const question = lines.findLastIndex((line) => line.role === "user");
   const answer = lines.findLastIndex((line) => line.role === "assistant");
-  if (question >= 0) keep(question, message ? lines[question]!.text : clip(lines[question]!.text, Math.max(left / 2, left - bytes(lines[answer]?.text ?? "") - 1)));
-  if (answer >= 0) keep(answer, clip(lines[answer]!.text, left - 1));
+  if (question >= 0) {
+    const room = Math.max(left / 2, left - bytes(lines[answer]?.text ?? "") - 1);
+    const text = lines[question]!.text;
+    const label = /^(?:-- [^\n]+ --\n)?User: /.exec(text)?.[0] ?? "";
+    if (message || bytes(text) <= room) keep(question, text);
+    else if (room > bytes(label)) keep(question, label + clipTextHead(text.slice(label.length), Math.floor((room - bytes(label)) / 3)));
+  }
+  if (answer >= 0) keep(answer, clip(lines[answer]!.text, left - itemBytes(lines[answer]!.text) - 1));
   for (let at = lines.length - 1; at >= 0; at--) {
     if (kept.has(at)) continue;
-    if (bytes(lines[at]!.text) >= left) break;
+    if (bytes(lines[at]!.text) + itemBytes(lines[at]!.text) >= left) break;
     keep(at, lines[at]!.text);
   }
   const gone = lines.length - kept.size;
-  return [...(gone ? [`[Wink omitted ${gone} history items]`] : []), ...[...kept].sort(([a], [b]) => a - b).map(([, text]) => text)].join("\n");
+  const selected = [...kept].sort(([a], [b]) => a - b).map(([index, text]) => ({ ...lines[index]!, text }));
+  if (gone && selected.length) selected[0]!.text = `[Wink omitted ${gone} history items]\n${selected[0]!.text}`;
+  fitted?.(selected);
+  return selected.length ? selected.map((line) => line.text).join("\n") : `[Wink omitted ${gone} history items]`;
 }
 
 // what waits on the user, what is being built, this chat's other asks, then parked ones and other chats'
@@ -112,36 +126,75 @@ export function fewerAsks(text: string, max: number): string {
     : line]).join("\n");
 }
 
-function fit({ prompt, history, files = "", record }: StartText, body: string, room: number): string {
-  if (bytes(body) <= room) return body;
-  const end = prompt === undefined ? -1 : body.lastIndexOf(prompt);
+const replyBoundary = "\n\n" + REPLY_MARKER + "\n\n";
+
+function historyAt({ prompt, files, record }: StartText, body: string, joined: string): number {
+  if (!joined) return -1;
+  const exchange = "\n\n" + joined + replyBoundary + (prompt ?? "");
+  let at = body.indexOf(exchange);
+  // A goal can quote the entire exchange, and a later note can quote it again.
+  for (const part of [...record, files]) {
+    if (at < 0 || !part || !part.includes(exchange)) continue;
+    const from = body.indexOf(part);
+    if (from >= 0 && from <= at && at < from + part.length) at = body.indexOf(exchange, from + part.length);
+  }
+  return at;
+}
+
+function fit(start: StartText, body: string, room: number, fitted?: (lines: Line[]) => void): string {
+  if (!fitted && bytes(body) <= room) return body;
+  const { prompt, history, files = "", record } = start;
+  const lines = history();
+  const joined = lines.map((line) => line.text).join("\n");
+  const at = fitted ? historyAt(start, body, joined) : -1;
+  const boundary = at >= 0 ? at + 2 + joined.length : -1;
+  let extra = at >= 0 ? Math.ceil(replayItemTokens(lines) * BYTES_PER_TOKEN) : 0;
+  if (bytes(body) + extra <= room) return body;
+  const end = boundary >= 0 ? boundary : prompt === undefined ? -1 : body.lastIndexOf(prompt);
   let head = end < 0 ? body : body.slice(0, end);
   const tail = body.slice(head.length);
   const give = (part: string, less: (max: number) => string) => {
-    const from = part ? head.indexOf(part) : -1;
-    const over = bytes(head) + bytes(tail) - room;
+    const from = boundary >= 0 && head.endsWith(part) ? head.length - part.length : part ? head.indexOf(part) : -1;
+    const over = bytes(head) + bytes(tail) + extra - room;
     if (from < 0 || over <= 0) return part;
     const smaller = less(bytes(part) - over);
     head = head.slice(0, from) + smaller + head.slice(from + part.length);
     return smaller;
   };
-  const lines = history();
   const message = prompt === undefined;
-  const pair = give(lines.map((line) => line.text).join("\n"), (max) => newest(lines, Math.max(max, PAIR_BYTES), message));
+  const capture = fitted && ((rows: Line[]) => {
+    extra = Math.ceil(replayItemTokens(rows) * BYTES_PER_TOKEN);
+    fitted(rows);
+  });
+  const pair = give(joined, (max) => newest(lines, Math.max(max + extra, PAIR_BYTES), message, capture));
   give(files, () => "");
   const asks = record.map((part) => give(part, (max) => fewerAsks(part, max)));
   for (const part of asks) give(part, (max) => clip(part, Math.max(max, RECORD_BYTES)));
-  give(pair, () => newest(lines, 0, message));
+  give(pair, () => newest(lines, 0, message, capture));
   return head + tail;
+}
+
+/** The body already pays for the joined text. Charge the remaining per-message cost. */
+export function replayItemTokens(lines: Array<{ text: string }>): number {
+  return estimateContextTokens(lines) - Math.floor(bytes(lines.map((line) => line.text).join("\n")) / 3);
 }
 
 /** The one sum for every way a turn starts. Past the room, old history gives way first, then the files, then the asks. */
 export function fitRoom(start: StartText): FittedText {
   const room = textRoom(start);
   const fresh = textRoom({ ...start, held: undefined });
+  let kept: Line[] | undefined;
+  const capture = start.nativeHistory ? (lines: Line[]) => { kept = lines; } : undefined;
   // any other engine shortens a session it resumes by itself
-  const text = start.held !== undefined && !start.ownTools ? start.text : fit(start, start.text, room);
-  const fallback = start.fallback && fit(start, start.fallback, fresh);
+  const text = start.held !== undefined && !start.ownTools ? start.text : fit(start, start.text, room, capture);
+  const fallback = start.fallback && fit(start, start.fallback, fresh, capture);
+  if (start.nativeHistory) {
+    const lines = kept ?? start.history();
+    const body = fallback ?? text;
+    const joined = lines.map((line) => line.text).join("\n");
+    const at = historyAt(start, body, joined);
+    if (at >= 0) return { text, fallback, itemTokens: replayItemTokens(lines), nativeHistory: { before: body.slice(0, at), lines } };
+  }
   if (!start.ownTools) return { text, fallback };
   // so the notes are measured against the same room
   const overhead = nativeReplayBudget(start.window) - estimateContextTokens([{ text: start.system }]) - Math.ceil(Math.min(room, fallback ? fresh : room) / 3) - 32;

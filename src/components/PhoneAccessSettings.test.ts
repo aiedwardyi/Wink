@@ -227,6 +227,28 @@ describe("PhoneAccessSettings", () => {
     await act(async () => off.root.unmount());
   });
 
+  it.each(["setup", "enroll"])("keeps another code entered during %s", async (path) => {
+    const relay = status({ available: true, state: path === "setup" ? "off" : "enrolling", host: null, lastError: "test" });
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    serve({
+      "GET /api/phone-relay/status": () => relay,
+      "GET /api/phone/devices": () => ({ phones: [] }),
+      [`POST /api/phone-relay/${path}`]: () => pending.then(() => relay),
+    });
+    const { host, root } = await renderView();
+    const input = () => host.querySelector<HTMLInputElement>("[data-phone-access-setup] input")!;
+    try {
+      await act(async () => type(input(), "first"));
+      await act(async () => click(button(host, "Set Up")));
+      await act(async () => type(input(), "second"));
+      await act(async () => finish());
+      expect(input().value).toBe("second");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("shows why the relay client could not start next to a setup code box", async () => {
     const CODE = "wks1:wink.test:wki1.invite.sig";
     const setup = vi.fn(() => status({ state: "reconnecting", host: null, base: "wink.test" }));
@@ -346,6 +368,34 @@ describe("PhoneAccessSettings", () => {
     expect(enroll).toHaveBeenCalledWith({ method: "POST", body: JSON.stringify({ invite: "wki1.invite.sig" }) });
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("This setup code was already used. Ask for a new one.");
     await act(async () => root.unmount());
+  });
+
+  it.each(["phone", "friend"])("offers Devices in chat when %s cannot connect", async (kind) => {
+    const starter = { kind, ready: vi.fn(), close: vi.fn() };
+    const onNoRelay = vi.fn();
+    serve({ "GET /api/phone-relay/status": () => status({ enabled: false, configured: false, available: false, state: "off" }) });
+    const { root } = await renderView({ starter, onNoRelay });
+    expect(onNoRelay).toHaveBeenCalledOnce();
+    expect(starter.ready).not.toHaveBeenCalled();
+    expect(starter.close).toHaveBeenCalledWith("This PC can't connect.");
+    await act(async () => root.unmount());
+  });
+
+  it.each(["phone", "friend"])("releases %s on a failed connection and waits through the first connection", async (kind) => {
+    vi.useFakeTimers();
+    const starter = { kind, ready: vi.fn(), close: vi.fn() };
+    let relay = status({ state: "reconnecting" });
+    serve({ "GET /api/phone-relay/status": () => relay });
+    const { root } = await renderView({ starter });
+    try {
+      expect(starter.close).not.toHaveBeenCalled();
+      relay = status({ state: "reconnecting", lastError: "connection to relay closed", nextRetryAt: Date.now() + 9_500 });
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+      expect(starter.close).toHaveBeenCalledWith("Can't connect. Trying again in 7s");
+      expect(starter.ready).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 
   it("shows the relay's own error when no known problem explains it", async () => {

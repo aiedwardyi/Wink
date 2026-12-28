@@ -1,3 +1,4 @@
+import type { AutomaticCapability } from "../server/automatic-selection.ts";
 import type { ModelSelection } from "../server/contracts.ts";
 
 // Explicit, never an allowlist: unknown kinds keep their old behavior.
@@ -17,6 +18,17 @@ export const RETIRED_PICKER_MODEL_IDS: readonly string[] = ["claude-fable-5", "g
 export const RETIRED_GEMINI_FLASH_IDS: readonly (readonly [from: string, to: string])[] = ["3.7", "3.6", "3.5"].flatMap((version) =>
   ["high", "medium", "low"].map((effort) => [`gemini-${version}-flash-${effort}`, `gemini-3.8-flash-${effort}`] as const),
 );
+
+export function modelRequirements(bot: { approvePeerComms?: boolean; composio?: boolean; computer?: string; autoReview?: string }): AutomaticCapability[] {
+  const required: AutomaticCapability[] = [];
+  // A Chief without peer tools can still work alone. Only an explicit peer approval needs those tools.
+  if (bot.approvePeerComms === true) required.push("agentsMcp");
+  if (bot.composio === true) required.push("composioMcp");
+  if (bot.computer === "cloud") required.push("computerMcp");
+  if (bot.computer === "local") required.push("localComputerMcp");
+  if (bot.autoReview === "shadow" || bot.autoReview === "enforce") required.push("approvalReview");
+  return required;
+}
 
 export function isRetiredEngineKind(kind?: string): boolean {
   return kind !== undefined && RETIRED_ENGINE_KINDS.has(kind);

@@ -1,5 +1,5 @@
 // Uploaded images and documents become files every CLI engine can open by path.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
@@ -55,10 +55,10 @@ export async function receiveAttachment(req: IncomingMessage): Promise<SavedAtta
     }
     ext = extname(name);
     if (!DOCUMENT_EXTENSIONS.has(ext.toLowerCase())) {
-      throw Object.assign(new Error("unsupported document type"), { status: 400 });
+      throw Object.assign(new Error("unsupported document type"), { status: 400, code: "unsupported_type" });
     }
   } else if (!extensionForMime(mime)) {
-    throw Object.assign(new Error("content-type must be an image type or a supported document name must be provided"), { status: 400 });
+    throw Object.assign(new Error("content-type must be an image type or a supported document name must be provided"), { status: 400, code: "unsupported_type" });
   }
   const limit = name === undefined ? IMAGE_MAX_BYTES : DOCUMENT_MAX_BYTES;
   const kind = name === undefined ? "image" : "document";
@@ -84,15 +84,11 @@ export async function receiveAttachment(req: IncomingMessage): Promise<SavedAtta
       settled = true;
       try {
         const bytes = Buffer.concat(chunks);
-        if (name === undefined) {
-          resolve(saveImage(bytes, mime));
-        } else {
-          ensureAttachmentsDir();
-          const path = join(ATTACHMENTS_DIR, `${randomUUID()}${ext}`);
-          writeFileSync(path, bytes, { mode: 0o600, flag: "wx" });
-          resolve({ path, name, mime: "application/octet-stream", bytes: received });
-        }
+        const id = req.headers["x-attachment-id"];
+        const path = saveBytes(bytes, ext || extensionForMime(mime)!, Array.isArray(id) ? undefined : id);
+        resolve({ path, ...(name && { name }), mime: name ? "application/octet-stream" : mime, bytes: received });
       } catch (error) {
+        if (error instanceof Error && "code" in error && error.code === "ENOSPC") Object.assign(error, { status: 507 });
         reject(error);
       }
     });
@@ -103,9 +99,19 @@ export async function receiveAttachment(req: IncomingMessage): Promise<SavedAtta
   });
 }
 
-/** Persist one image and return its path. The UUID filename means the name
- * is never attacker-controlled and never collides; the extension preserves
- * the format the sender claimed. */
+function saveBytes(bytes: Buffer, ext: string, id?: string): string {
+  ensureAttachmentsDir();
+  // A lost reply can be followed by a restart. Only the same pick with the same bytes gets its file back.
+  const key = id ? createHash("sha256").update(id).update("\0").update(bytes).digest("hex").slice(0, 36) : randomUUID();
+  const path = join(ATTACHMENTS_DIR, key + ext);
+  if (id && storedAttachment(path)) {
+    if (readFileSync(path).equals(bytes)) return path;
+    return saveBytes(bytes, ext);
+  }
+  writeFileSync(path, bytes, { mode: 0o600, flag: "wx" });
+  return path;
+}
+
 export function saveImage(bytes: Buffer, mime: string): SavedAttachment {
   const ext = extensionForMime(mime);
   if (!ext) throw Object.assign(new Error("unsupported image type"), { status: 400 });
@@ -113,10 +119,7 @@ export function saveImage(bytes: Buffer, mime: string): SavedAttachment {
   if (bytes.byteLength > IMAGE_MAX_BYTES) {
     throw Object.assign(new Error(`image exceeds ${IMAGE_MAX_BYTES} bytes`), { status: 413 });
   }
-  ensureAttachmentsDir();
-  const name = `${randomUUID()}${ext}`;
-  const path = join(ATTACHMENTS_DIR, name);
-  writeFileSync(path, bytes, { mode: 0o600, flag: "wx" });
+  const path = saveBytes(bytes, ext);
   return { path, mime: mime.split(";")[0]!.trim().toLowerCase(), bytes: bytes.byteLength };
 }
 

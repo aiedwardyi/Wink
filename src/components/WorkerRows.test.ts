@@ -427,8 +427,7 @@ describe("WorkerPage", () => {
   });
 
   const HELPERS = [["DREAM-NEXT-B-357 | Sonnet 5.6 | high", "Office West", true], ["DREAM-NEXT-B-357 | Sonnet 5.6 | high", "Office East", true], ["Review | GPT-6.3 Astra | high", "Office West", true], ["Review | GPT-6.3 Astra | high", "Office East", true], ["KIT | Opus 5.6 | max", "Gaming-Laptop", false]] as const;
-  /** The PC of every row in both lists, top to bottom. */
-  const PCS = [...HELPERS.map(([, pc]) => pc), "Studio PC", ...HELPERS.map(([, pc]) => pc)];
+  const PCS = ["Studio PC", ...HELPERS.map(([, pc]) => pc)];
   /** Window and list: the whole window on a phone, else the pane beside the chat. */
   const WIDTHS = [[320, 320], [360, 360], [390, 390], [400, 400], [768, 380], [1440, 500], [1440, 586]] as const;
   /** The same helpers in a bot's list and under their bot in a group, where one more is still to start. */
@@ -456,7 +455,7 @@ describe("WorkerPage", () => {
         // A small size is measured in whole pixels, so take it a hundred times as large. The line letters stand on is painted on a whole pixel.
         pen.font = `${fontWeight} ${parseFloat(fontSize) * 100}px ${fontFamily}`;
         const letters = pen.measureText(el.textContent!);
-        const line = Math.round(text.top + Math.round(letters.fontBoundingBoxAscent / 100));
+        const line = from.top + Math.round(text.top - from.top + Math.round(letters.fontBoundingBoxAscent / 100));
         return { left: text.left, right: Math.min(text.right, box.right), top: line - letters.actualBoundingBoxAscent / 100, bottom: line + letters.actualBoundingBoxDescent / 100 };
       };
       return [...list.querySelectorAll("li:not([data-room-bot]):has(> * > [data-worker-state])")].map((li) => {
@@ -497,7 +496,7 @@ describe("WorkerPage", () => {
       expect(rest.slice(0, 2)).toEqual(rest.slice(2));
       return rest;
     };
-    const rows = tab.locator(".show-pane:nth-child(-n+2) li:not([data-room-bot]):has(> * > [data-worker-state]) > *");
+    const rows = tab.locator(".show-pane:nth-child(2) [data-member-worker] > *");
     /** The PC of each row once `show` was done to it, while all else in the lists stands as at rest. */
     const each = async (show: (at: number) => Promise<void>, rest: Awaited<ReturnType<typeof read>>) => {
       const seen = [];
@@ -506,17 +505,29 @@ describe("WorkerPage", () => {
         // a row that opens goes back from its press first
         seen.push(await vi.waitFor(async () => {
           const now = await read();
-          const { pc } = now.flat()[at]!;
-          expect(now).toEqual(rest.map((list) => list.map((row) => row === rest.flat()[at] ? { ...row, pc } : row)));
+          const { pc } = now[1]![at]!;
+          expect(now).toEqual(rest.map((list) => list.map((row) => row === rest[1]![at] ? { ...row, pc } : row)));
           return pc;
         }, { timeout: 5_000 }));
       }
       return seen;
     };
-    return { tab, rows, open, each };
+    return { tab, rows, open, each, read };
   };
 
-  it.skipIf(!PLAYWRIGHT)("names the whole PC of the helper under the mouse or the keyboard's focus, and nothing else in the list moves", { timeout: 120_000 }, async () => {
+  it.skipIf(!PLAYWRIGHT)("keeps Workers rows still and shows no PC name on hover", async () => {
+    const { tab, open, read } = await paintLists();
+    const pane = tab.locator("[data-worker-list]").first();
+    for (const width of WIDTHS) {
+      await tab.mouse.move(1, 1590);
+      const rest = await open(width);
+      await pane.locator("li").first().hover();
+      expect(await pane.locator("[data-job-pc]").count()).toBe(0);
+      expect(await read()).toEqual(rest);
+    }
+  });
+
+  it.skipIf(!PLAYWRIGHT)("shows a helper's whole PC in Members on hover or keyboard focus without moving the list", { timeout: 120_000 }, async () => {
     const { tab, rows, open, each } = await paintLists();
     const seen = [];
     for (const width of WIDTHS) {
@@ -546,13 +557,14 @@ describe("WorkerPage", () => {
     expect(seen).toEqual(WIDTHS.map((width) => ({ width, byTap: PCS.map((pc) => pc === "Gaming-Laptop" ? null : pc) })));
   });
 
-  it("lets the focus reach a helper that opens nothing, for its PC", () => {
+  it("lets focus reveal a PC on a helper that opens nothing only in Members", () => {
     const lists = (named: boolean) => {
       const host = document.createElement("div");
       host.innerHTML = bothLists(named);
-      return [...host.querySelectorAll("li:not([data-room-bot]) > div:has(> [data-worker-state])")].map((row) => row.getAttribute("tabindex"));
+      expect(host.querySelector("[data-worker-list] [data-job-pc], [data-worker-list] li > div[tabindex]")).toBeNull();
+      return [...host.querySelectorAll("[data-member-worker] > div")].map((row) => row.getAttribute("tabindex"));
     };
-    expect([lists(true), lists(false)]).toEqual([Array(9).fill("0"), Array(9).fill(null)]);
+    expect([lists(true), lists(false)]).toEqual([Array(5).fill("0"), Array(5).fill(null)]);
   });
 
   it.each(["chat", "group"] as const)("lists a %s's workers as flat rows with a hairline between them, not in slots", async (kind) => {

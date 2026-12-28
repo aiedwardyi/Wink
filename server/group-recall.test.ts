@@ -5,7 +5,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { estimateContextTokens } from "./context-compaction.ts";
 import { groupSearch } from "./group-recall.ts";
-import { messageDatabase, recallHitsOn } from "./message-db.ts";
+import { applySyncedRows, messageDatabase, recallHitsOn } from "./message-db.ts";
 import { myChatsRoute, ownerSearchOpen, type GroupSearch, type RoomReads, type SearchGrant } from "./one-mind.ts";
 import { listenLocal } from "./phone-relay/testing/net.ts";
 import { addPerson, closeRoomsDb, createRoom, roomPeople } from "./rooms/db.ts";
@@ -88,6 +88,35 @@ afterAll(() => {
 });
 
 describe("group lines in a 1:1 search", () => {
+  it("finds a Korean noun with its particle in a group", async () => {
+    const { threadId } = store.createGroup("Team", [rag.id]);
+    ownerLine(threadId, "보고서를 둘째 서랍에 넣었어");
+    expect(await search("내 보고서")).toContain("둘째 서랍");
+  });
+
+  it.each(["Mina", null])("follows a legacy group when the newest row synced first (head %s)", async (head) => {
+    const { threadId } = store.createGroup("Team", [rag.id]);
+    const row = (id: string, at: number): Message => ({ id, at, role: "user", kind: "text", text: `zarnix ${id}` });
+    applySyncedRows(threadId, [row("Mina", 3), row("Lee", 2), row("Jun", 1)], head);
+    store = new Store(() => ({ instanceId: "claude", model: "opus" }));
+    const text = await search("zarnix");
+    expect(store.activePath(threadId).map((message) => message.id)).toEqual(["Jun", "Lee", "Mina"]);
+    for (const name of ["Mina", "Jun", "Lee"]) expect.soft(text).toContain(name);
+  });
+
+  it("keeps edits and lines taken back out of a group's hits and its count", async () => {
+    const { threadId } = store.createGroup("Team", [rag.id]);
+    const old = ownerLine(threadId, "zarnix Dana");
+    botLine(threadId, rag, "zarnix goes to Dana");
+    store.branchMessage(threadId, old.id, "zarnix Mina");
+    store.appendMessage(threadId, { role: "user", kind: "text", text: "zarnix Jun", takenBack: true });
+    const text = await search("zarnix");
+    expect(text).toContain("zarnix Mina");
+    expect.soft(text).not.toContain("Dana");
+    expect.soft(text).not.toContain("Jun");
+    expect(await search("more-groups:1 zarnix")).not.toContain("From the group");
+  });
+
   it("finds what anyone said in a plain local group, after the 1:1's own hits", async () => {
     const scout = store.createBot({ name: "Scout" }, { seedMessages: false });
     const group = store.createGroup("Launch", [rag.id, scout.id]);
@@ -146,7 +175,7 @@ describe("group lines in a 1:1 search", () => {
     saveMyRoomBot("r2", "tb-rag", rag.id);
     writeRoomEntry(store, group, { author: { kind: "host", id: "host", name: "Edward" }, text: "the ibex build is red" });
     addJoinedEntries("r2", [joinedLine(1, "The ibex import dropped 12 rows", SCOUT)]);
-    for (let seq = 2; seq < 8; seq++) {
+    for (let seq = 2; seq < 80; seq++) {
       writeRoomEntry(store, group, { author: kim, text: "ibex build qorvex", typed: "" });
       addJoinedEntries("r2", [joinedLine(seq, "ibex import qorvex", kim)]);
     }

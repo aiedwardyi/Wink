@@ -141,3 +141,59 @@ it.each([
     Reflect.deleteProperty(window, "ogb");
   }
 });
+
+describe("a question answered aloud on a group call", () => {
+  const question = { id: "q1", role: "bot", kind: "options", at: 1, card: { title: "Question", subtitle: "Which region?", requestId: "r1" } };
+  const room = { ...group, threadId: "t1", defaultResponder: { kind: "everyone" }, messages: [question] } as unknown as Group;
+  let hear: (line: { text: string; partial: boolean }) => void = () => {};
+  let spoken: string[] = [];
+  const pass = () => act(() => vi.advanceTimersByTimeAsync(200));
+  const show = async (next: Group) => {
+    await act(async () => root!.render(createElement(I18nProvider, null, createElement(GroupCallOverlay, { group: next, members: [] }))));
+    await pass();
+  };
+  const say = async (text: string) => { await act(async () => hear({ text, partial: false })); await pass(); };
+  const sent = () => mock.dispatched as { type: string; message?: string; text?: string; onError?: (error: string) => void }[];
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    spoken = [];
+    vi.spyOn(speaker, "speak").mockImplementation(async (line) => { spoken.push(line); });
+    Object.assign(window, { ogb: { onSpeechTranscript: (cb: typeof hear) => { hear = cb; return () => {}; }, onSpeechEnd: () => () => {}, speechStart: async () => {}, speechStop: async () => {} } });
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    startCall(room.id);
+    await show(room);
+  });
+  afterEach(async () => {
+    await act(async () => root?.unmount());
+    root = null;
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    Reflect.deleteProperty(window, "ogb");
+  });
+
+  it("says when the answer could not be saved, and takes the next words for it", async () => {
+    await say("Europe");
+    await act(async () => sent().at(-1)!.onError?.("Wink is offline."));
+    await pass();
+    expect(spoken.at(-1)).toBe("I couldn't save that answer: Wink is offline. Please try again.");
+    await say("America");
+    expect(sent().map(({ type, message }) => [type, message])).toEqual([["decideRequest", "Europe"], ["decideRequest", "America"]]);
+  });
+
+  it("is not asked again when somebody writes before the answer is saved", async () => {
+    await say("Europe");
+    await show({ ...room, messages: [...room.messages, { id: "m2", role: "bot", kind: "text", text: "Done.", at: 2 }] } as Group);
+    expect(spoken).toEqual(["A group member asks: Which region?", "Done."]);
+  });
+
+  it("is asked again once an approval that came up in between is answered", async () => {
+    const approval = { id: "a1", role: "bot", kind: "options", at: 2, card: { title: "Allow", subtitle: "Run it?", requestId: "p1", tool: "Bash", options: ["Allow", "Deny"] } };
+    await show({ ...room, messages: [question, approval] } as unknown as Group);
+    await say("yes");
+    await show(room);
+    expect(spoken.at(-1)).toBe("A group member asks: Which region?");
+    await say("Europe");
+    expect(sent().at(-1)).toMatchObject({ requestId: "r1", behavior: "answer", message: "Europe" });
+  });
+});

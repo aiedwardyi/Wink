@@ -153,6 +153,14 @@ it("keeps saving in every tab of one sign-in, also in two that opened at the sam
   expect(kept()).toEqual(all);
 });
 
+it("makes random ids on a plain HTTP page, where the browser has none", async () => {
+  vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
+  await openTab();
+  const ids = Array.from({ length: 50 }, () => crypto.randomUUID());
+  expect(new Set(ids).size).toBe(ids.length);
+  for (const id of ids) expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+});
+
 it("saves as before when storage has no room for the page's own mark", async () => {
   let full = true;
   const tab = await openTab((storage) => {

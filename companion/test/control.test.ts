@@ -118,7 +118,7 @@ describe("origins the control server will change state for", () => {
     // than a page on the internet does.
     const { status } = await ask("POST", "/pairing", { origin: `http://127.0.0.1:${port}` });
     expect(status).toBe(201);
-    expect((await ask("GET", "/state")).body.pairing).not.toBeNull();
+    expect((await ask("GET", "/state")).body.pairing.remainingMs).toBeGreaterThan(0);
     await ask("DELETE", "/pairing", { origin: `http://127.0.0.1:${port}` });
 
     // A different loopback port is a different origin. So is the same port

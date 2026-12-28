@@ -89,7 +89,7 @@ async function start() {
   };
 }
 
-const Bot = z.object({ id: z.string(), busy: z.boolean().optional(), messages: z.array(z.object({ kind: z.string(), noteType: z.string().optional() })) });
+const Bot = z.object({ id: z.string(), busy: z.boolean().optional(), messages: z.array(z.object({ kind: z.string(), noteType: z.string().optional(), quiet: z.boolean().optional() })) });
 
 it("sends a worker spawn held on the playbook even when a plain spawn passes later in the turn", async () => {
   const api = await start();
@@ -108,5 +108,5 @@ it("sends a worker spawn held on the playbook even when a plain spawn passes lat
   expect((await spawn(id, "npm run dev")).hold).toBeUndefined();
   await api("POST", `/api/bots/${id}/interrupt`);
   await until(id, false);
-  await expect.poll(async () => (await bot(id)).messages.filter((message) => message.noteType === "held-spawn")).toHaveLength(1);
+  await expect.poll(async () => (await bot(id)).messages.filter((message) => message.noteType === "held-spawn")).toMatchObject([{ quiet: true }]);
 }, 120_000);

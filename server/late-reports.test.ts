@@ -122,6 +122,13 @@ it("delivers a queued final report even if this pane has a newer request", async
   expect(f.counts()).toEqual({ pings: 1, attention: 1, arrived: 1 });
 });
 
+it("keeps a signed turn end after the clock moved back", async () => {
+  const f = await fixture();
+  const sentAt = Date.now() + 8 * 86_400_000;
+  await postPaneNote(f.mailbox, f.scope, "Completed checks", fetch, { messageId: randomUUID(), sentAt, turnEnded: true });
+  expect(f.notes()[0]?.queuedReport).toMatchObject({ sentAt, turnEnded: true });
+});
+
 it("accepts a deferred turn end only from the host and retains one receipt after restart", async () => {
   let identity: MailboxIdentity | undefined;
   const f = await fixture(async (_scope, _text, original) => { identity = original; return true; });

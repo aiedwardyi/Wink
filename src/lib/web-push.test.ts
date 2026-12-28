@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { addPushSubscription, loadPushSubscriptions, pushSubscriptionSchema } from "../../server/web-push.ts";
 import { readWebPushState, syncWebPushRooms } from "./web-push";
+import { applyLocale } from "./i18n";
 
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
 const ANDROID = "Mozilla/5.0 (Linux; Android 15; SM-S928N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36";
@@ -28,12 +29,13 @@ it("syncs the device mute with the existing subscription without changing the ro
   vi.stubGlobal("navigator", { serviceWorker: { getRegistration: async () => ({ pushManager }) } });
   const storage = new Map([["openmausbot.roomAlertsOn.v1", JSON.stringify(["group-1"])]]);
   vi.stubGlobal("localStorage", { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) });
-  for (const value of ["off", "on"]) {
+  for (const [value, locale] of [["off", "ko"], ["on", "en"]] as const) {
+    applyLocale(locale);
     storage.set("omb-all-notifications", value);
     await syncWebPushRooms();
     const [path, init] = post.mock.lastCall!;
     expect(path).toBe("/api/web-push/subscribe");
-    expect(JSON.parse(String(init?.body))).toEqual({ ...subscription.toJSON(), on: ["group-1"], muted: value === "off", sent: expect.any(Number) });
+    expect(JSON.parse(String(init?.body))).toEqual({ ...subscription.toJSON(), on: ["group-1"], muted: value === "off", locale, sent: expect.any(Number) });
   }
 });
 

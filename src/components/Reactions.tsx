@@ -51,9 +51,13 @@ export function ReactionBar({ threadId, message, onPick }: { threadId: string; m
     // buttons are no longer inside the anchor, and a document-wide selector
     // would answer for every other rail on screen too - pressing another
     // message's trigger has to close this one.
-    const onDown = (e: MouseEvent) => {
+    const onDown = (e: Event) => {
       const target = e.target as Node;
       if (anchorRef.current?.contains(target) || pickerRef.current?.contains(target)) return;
+      if (e.type === "touchend") {
+        if (!e.cancelable) return; // a swipe
+        e.preventDefault(); // or the same tap presses what lies below
+      }
       setPickerOpen(false);
     };
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && closeAndRefocus();
@@ -63,10 +67,12 @@ export function ReactionBar({ threadId, message, onPick }: { threadId: string; m
     // rather than stealing activation.
     const onBlur = () => closeAndRefocus();
     window.addEventListener("mousedown", onDown);
+    window.addEventListener("touchend", onDown, { passive: false });
     window.addEventListener("keydown", onKey);
     window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("touchend", onDown);
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("blur", onBlur);
     };
@@ -219,6 +225,8 @@ export function ReactionBar({ threadId, message, onPick }: { threadId: string; m
   );
 }
 
+export const hasReactions = (message: Pick<Message, "reactions" | "visitorMarks">) => Boolean(message.reactions?.length || message.visitorMarks?.length);
+
 export function ReactionChips({
   threadId,
   message,
@@ -241,13 +249,13 @@ export function ReactionChips({
 }) {
   const { t } = useI18n();
   const dispatch = useStoreDispatch();
-  const reactions = message.reactions ?? [];
-  if (!reactions.length) return null;
+  if (!hasReactions(message)) return null;
   // group identical emoji into one chip with a count
+  const guests = new Map((message.visitorMarks ?? []).map((mark) => [mark.id, `${mark.name} (${t("guestLink.tag")})`]));
   const grouped = new Map<string, string[]>();
-  for (const r of reactions) grouped.set(r.emoji, [...(grouped.get(r.emoji) ?? []), r.by]);
+  for (const r of [...(message.reactions ?? []), ...(message.visitorMarks ?? []).map(({ emoji, id }) => ({ emoji, by: id }))]) grouped.set(r.emoji, [...(grouped.get(r.emoji) ?? []), r.by]);
   const nameOf = (by: string) =>
-    by === "user" ? t("chat.you") : (names?.get(by) ?? members?.find((b) => b.id === by)?.name ?? t("chrome.aBot"));
+    guests.get(by) ?? (by === "user" ? t("chat.you") : (names?.get(by) ?? members?.find((b) => b.id === by)?.name ?? t("chrome.aBot")));
   return (
     <div
       data-message-reactions

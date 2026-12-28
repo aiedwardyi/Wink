@@ -3,9 +3,16 @@
 import { describe, expect, it } from "vitest";
 
 import { buildNotification, summarize } from "./notify.ts";
-import { pingForMailbox } from "./phone-ping.ts";
+import { pingForMailbox, pingForNotification } from "./phone-ping.ts";
 
 const bot = { id: "bot-1", name: "Scout", threadId: "thread-1" };
+
+it("tells a closed phone which safety check stopped the alarm without the raw message", () => {
+  const frame = buildNotification("routine-failed", bot, "thread-1", "sensitive", { safetyRefusal: "Grok" })!;
+  const ping = pingForNotification(frame);
+  expect(ping?.message).toContain("Grok's safety check");
+  expect(ping?.message).not.toContain("sensitive");
+});
 
 it("keeps routine exception details out of notifications", () => {
   expect(buildNotification("routine-failed", bot, "thread-1", "spawn failed: ENOENT C:\\private\\engine")?.body)
@@ -13,6 +20,11 @@ it("keeps routine exception details out of notifications", () => {
 });
 
 describe("buildNotification", () => {
+  it("keeps the reply time and the exact request for a later read or answer", () => {
+    expect(buildNotification("done", bot, bot.threadId, "Ready", { replyAt: 42 })).toMatchObject({ replyAt: 42 });
+    expect(buildNotification("approval", bot, bot.threadId, "Allow?", { cardId: "req" })).toMatchObject({ cardId: "req" });
+  });
+
   it("names the bot and carries the detail, per kind", () => {
     expect(buildNotification("approval", bot, "thread-1", "rm -rf ./build")).toMatchObject({
       kind: "approval",

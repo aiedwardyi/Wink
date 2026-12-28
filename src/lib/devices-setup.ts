@@ -17,6 +17,9 @@ export function engineSignInFlow(login: { args: string[]; deviceArgs?: string[];
   return { device, computerOnly: elsewhere && !login?.deviceArgs, deviceFlow: elsewhere || deviceOnly };
 }
 
+// The sign-in page lists only PCs on its own relay base.
+export const FRONT_DOOR = "app.getwink.dev";
+
 /** The sign-in site a relay browser signs out to; null in the desktop app and its PC windows, on the tailnet and on this PC. */
 export function relaySignInSite(): string | null {
   const pc = /^[a-z2-7]{16}\.(.+)$/.exec(location.hostname);

@@ -54,6 +54,20 @@ async function openRejoin() {
 }
 
 describe("Rejoin", () => {
+  it("does not open the room after its menu was closed", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    let answer!: (response: Response) => void;
+    vi.stubGlobal("fetch", () => new Promise<Response>((resolve) => { answer = resolve; }));
+    const group = { id: "joined:r1", name: "Launch" } as Group;
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(TeamRoomSidebarActions, { group, onClose: () => {} }))));
+    await act(async () => [...document.querySelectorAll("button")].find((b) => b.textContent === "Rejoin")!.click());
+    await act(async () => root.unmount());
+    store.dispatch.mockClear();
+    await act(async () => answer(Response.json({ room: { roomId: "r1", status: "joined" } })));
+    expect(store.dispatch).not.toHaveBeenCalledWith({ type: "select", id: group.id });
+  });
+
   it("waits for all eight typed characters before it sends", async () => {
     const ui = await openRejoin();
     await ui.type("ABCD2345");

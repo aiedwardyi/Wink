@@ -12,6 +12,19 @@ import { catalogModelLabel } from "./model-chip";
 const RETIRED_KINDS = ["grok", "geminiAgent", "kimiAgent", "droidAgent", "cursorAgent", "qwenAgent", "hermesAgent", "openai-compat", "piAgent", "minimax", "opencodeGo"];
 
 describe("picker catalogs", () => {
+  it("leaves a saved Gemini tier out when no plan offers it", () => {
+    const instance: InstanceInfo = {
+      instanceId: "gemini", driverKind: "antigravityAgent", displayName: "Gemini",
+      snapshot: { state: "available", authenticated: true },
+      pickerSnapshot: { state: "available", authenticated: true },
+      models: STATIC_ANTIGRAVITY_MODELS, capabilities: {},
+      pickerModels: { default: "gemini-4-neon-low", options: [{ id: "gemini-4-neon-low", label: "Neon" }] },
+    };
+    const selection = { instanceId: "gemini", model: "gemini-4-carbon-high" };
+    const [row] = pickerRows([instance], selection);
+    expect(row.cells.flatMap(cell => cell.options.map(option => option.id))).not.toContain(selection.model);
+  });
+
   it("offers exactly five effort levels for GPT-6.3 Astra", () => {
     const instance: InstanceInfo = {
       instanceId: "codex", driverKind: "codex", displayName: "Codex",
@@ -231,6 +244,24 @@ describe("picker catalogs", () => {
       expect(movePicker(rows, current, key)).toEqual(current);
       expect(movePicker([], current, key)).toEqual(current);
     }
+  });
+
+  it("offers one Astra, GPT-6.2 only while no sign-in lists 6.3, and an older Luna only to a bot that is on it", () => {
+    const cells = (ids: string[], model = ids[0]!) => {
+      const models = { default: ids[0]!, options: ids.map((id) => ({ id, label: id })) };
+      const instance: InstanceInfo = {
+        instanceId: "codex", driverKind: "codex", displayName: "OpenAI",
+        snapshot: { state: "available" }, pickerSnapshot: { state: "available" }, models, pickerModels: models,
+      };
+      return pickerRows([instance], { instanceId: "codex", model })[0]!.cells.map((cell) => cell.options[0]!.id + (cell.offList ? " (current)" : ""));
+    };
+    const today = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"];
+    const listed = ["gpt-6.3-astra", "gpt-6.2-astra", ...today.slice(1), "gpt-5.6-luna"];
+    expect(cells(listed)).toEqual(today);
+    expect(cells(listed, "gpt-5.6-luna")).toEqual([...today, "gpt-5.6-luna (current)"]);
+    expect(cells(listed.slice(1))).toEqual(["gpt-6.2-astra", ...today.slice(1)]);
+    expect(cells(["gpt-6-luna", "gpt-5.6-luna"])).toEqual(["gpt-6-luna"]);
+    expect(cells(["gpt-6-luna"], "gpt-6.2-astra")).toEqual(["gpt-6-luna"]);
   });
 
   it("leaves the full driver catalog intact while keeping only the requested models", () => {

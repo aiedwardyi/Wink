@@ -65,6 +65,40 @@ it("keeps account confirmation in Korean and owns focus above the Connected Apps
   }
 });
 
+it("keeps the new account label while another one connects", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  Object.defineProperty(window, "ogb", { configurable: true, value: { openExternal: vi.fn() } });
+  let finish!: (reply: { url: string }) => void;
+  const pending = new Promise<{ url: string }>((resolve) => { finish = resolve; });
+  api.mockImplementation(async (path: string) => {
+    if (path.endsWith("/catalog")) return { configured: true, mode: "managed", cards: [{ slug: "gmail", label: "Gmail", blurb: "Mail", logo: null, domain: null }] };
+    if (path.endsWith("/authorize")) return pending;
+    return { authoritative: true, services: { gmail: { connected: true, accounts: [{ id: "ca_work", alias: "work", status: "ACTIVE" }] } } };
+  });
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const field = () => host.querySelector<HTMLInputElement>('input[aria-label="Label for another Gmail account"]');
+  const write = (text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field(), text);
+    field()!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  try {
+    await act(async () => root.render(createElement(PluginsPanel)));
+    await act(async () => host.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1]!.click());
+    await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Add account")!.click());
+    await write("Personal");
+    await act(async () => { field()!.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    await write("Office");
+    await act(async () => finish({ url: "https://example.invalid/" }));
+    expect(field()?.value).toBe("Office");
+  } finally {
+    Reflect.deleteProperty(window, "ogb");
+    await act(async () => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
 it.each(["live", "offline"])("rechecks disk inventory after a failed preload with a %s result", async (result) => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.resetModules();

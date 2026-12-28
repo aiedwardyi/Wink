@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { steadyNow } from "../shared/steady-time.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import type { DelegationReceipt } from "./delegations.ts";
@@ -12,8 +13,8 @@ const MAX_AGE = 48 * 60 * 60 * 1000;
 let receipts: DelegationReceipt[] = [];
 const open = (row: DelegationReceipt, now: number) => !!row.state && !terminalMailState(row.state) || !!row.late && now < row.late.until;
 
-export function recordDelegationReceipt(receipt: Omit<DelegationReceipt, "finishedAt"> & { finishedAt?: number }): void {
-  const now = Date.now();
+export function recordDelegationReceipt(receipt: Omit<DelegationReceipt, "finishedAt"> & { finishedAt?: number }, failed?: (error: unknown) => void): void {
+  const now = steadyNow();
   const existing = findDelegationReceipt(receipt.id);
   const next: DelegationReceipt = { ...existing, ...receipt, finishedAt: receipt.finishedAt ?? now };
   if (!receipt.state) next.state = receipt.status === "denied" ? "refused" : receipt.status === "error" || receipt.status === "busy_gave_up" ? "failed" : receipt.status === "queued" ? "ready" : receipt.status;
@@ -27,7 +28,8 @@ export function recordDelegationReceipt(receipt: Omit<DelegationReceipt, "finish
   try {
     writeFileAtomic(FILE, JSON.stringify(receipts, null, 2), { mode: 0o600 });
   } catch (error) {
-    console.error("delegations: could not persist receipts", error);
+    if (failed) failed(error);
+    else console.error("delegations: could not persist receipts", error);
   }
 }
 
@@ -75,7 +77,7 @@ export function loadDelegationReceipts(): void {
       const parsed = receiptSchema.safeParse(value);
       if (!parsed.success) continue;
       const row = parsed.data;
-      if (open(row, Date.now()) || Date.now() - row.finishedAt <= MAX_AGE) receipts.push(row);
+      if (open(row, steadyNow()) || steadyNow() - row.finishedAt <= MAX_AGE) receipts.push(row);
     }
   } catch {}
 }

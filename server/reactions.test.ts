@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { mayUseTool } from "./tool-access.ts";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -264,13 +265,14 @@ describe("reaction plumbing", () => {
   it("marks reactions delivered only once the engine accepts the prompt", () => {
     expect(indexSource.match(/delivered: (task|store\.taskByThread\(bot\.id, threadId\)\?)\.reactionsDelivered/g)).toHaveLength(1);
     expect(botChatSource.match(/delivered: (task|store\.taskByThread\(bot\.id, threadId\)\?)\.reactionsDelivered/g)).toHaveLength(1);
-    expect(indexSource).toContain("paneDeliveries.complete(event.threadId, event.turnId, !superseded && !disowned && (event.promptAccepted || event.ok && !interrupted));");
-    expect(indexSource).toContain("store.markReactionsDelivered(bot.id, threadId, reactionsSeen);");
+    expect(indexSource).toContain('live.driverKind === "codex" ? markDelivered : undefined');
+    expect(indexSource).toContain("paneDeliveries.complete(event.threadId, event.turnId, delivered,");
+    expect(indexSource).toContain("store.markReactionsDelivered(botId, threadId, reactionsSeen);");
     expect(indexSource).toContain("const reactionsSeen = userTurnReactionKeys(turnOpts);");
   });
 
   it("marks a steer's reactions only once the model took the steer in", () => {
-    expect(botChatSource).toMatch(/\.steer\(threadId, peerInput\?\.prompt \?\? prompt, \(taken(?:, \w+)*\) => \{[^]*?\s+if \(taken\) \{\s+store\.addReactionsDelivered\(bot\.id, threadId, reactions\);[^]*?\}, \{ fromUser: true/);
+    expect(botChatSource).toMatch(/\.steer\(threadId, peerInput\?\.prompt \?\? prompt, \(taken(?:, \w+)*\) => \{[^]*?\s+if \(taken\) \{\s+store\.addReactionsDelivered\(bot\.id, threadId, reactions\);[^]*?\}, \{ fromUser: human \|\| adapter\.provider !== "codex", peerTurn:/);
     expect(botChatSource.match(/store\.addReactionsDelivered\(/g)).toHaveLength(1);
     expect(indexSource.match(/store\.markReactionsDelivered\(/g)).toHaveLength(1);
   });
@@ -397,8 +399,7 @@ describe("bot self-reactions", () => {
   });
 
   it("tells a read-only room turn it can react, since react is mounted there and a reaction is not a write", () => {
-    const agentsProxySource = readFileSync(join(here, "drivers/agents-proxy.ts"), "utf8");
-    expect(agentsProxySource).toMatch(/READ_ONLY_TOOLS = new Set\([^)]*"react"/);
+    expect(mayUseTool("readOnly", "react")).toBe(true);
     expect(indexSource).not.toMatch(/(canMessage|fullTools) && reactionToolGuidance\(\)/);
   });
 

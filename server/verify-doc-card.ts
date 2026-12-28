@@ -34,11 +34,19 @@ export function redactVerifyDoc(value: unknown): VerifyDocData | undefined {
   return out;
 }
 
+/** The card's "Not checked" rows, in the card's words. */
+const skipped = (card: VerifyCardData) => [
+  card.notChecked?.length ? `pages ${card.notChecked.join(", ")}` : "",
+  card.doc?.cut ? `the last ${card.doc.cut.toLocaleString("en")} characters, over the size limit` : "",
+  card.doc?.uncompared ? WORDS.names : "",
+].filter(Boolean).map(part => ` Not checked: ${part}.`).join("");
+
 export function docCardText(card: VerifyCardData): string {
   if (card.status === "preparing" || card.status === "running" || card.status === "waiting") return `Live Verify is checking ${card.site}.`;
   if (card.status !== "completed") return `Live Verify could not finish checking ${card.site}.`;
-  const total = card.doc?.findingTotal ?? 0;
+  const total = card.doc?.findingTotal ?? 0, rest = skipped(card);
+  if (!total && rest) return `Live Verify checked ${card.site}${card.fixed ? `: fixed ${plural(card.fixed, "problem")}` : ", but not all of it"}.${rest}`;
   if (!total) return card.fixed ? `Live Verify checked ${card.site}: fixed ${plural(card.fixed, "problem")}, none left.` : `Live Verify checked ${card.site}: no problems found.`;
   const by = VERIFY_DOC_KINDS.flatMap(kind => card.doc?.by?.[kind] ? [`${card.doc.by[kind]} ${WORDS[kind]}`] : []).join(", ");
-  return `Live Verify checked ${card.site}: ${card.fixed ? `fixed ${plural(card.fixed, "problem")}, ${total} left` : plural(total, "problem")}${by ? ` (${by})` : ""}.`;
+  return `Live Verify checked ${card.site}: ${card.fixed ? `fixed ${plural(card.fixed, "problem")}, ${total} left` : plural(total, "problem")}${by ? ` (${by})` : ""}.${rest}`;
 }

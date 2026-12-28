@@ -8,6 +8,17 @@ const { en, ko } = catalogs;
 const both = (Object.keys(en) as (keyof typeof en)[]).map((key) => [key, en[key], ko[key]] as const);
 
 describe("the guest page's words", () => {
+  it("explains which marks to leave out of a name", () => {
+    expect(en.nameBad).toMatch(/parentheses.*slash/i);
+    expect(ko.nameBad).toMatch(/괄호.*슬래시/);
+    expect(en.nameBad).toMatch(/emoji/i);
+    expect(ko.nameBad).toContain("이모지");
+    for (const mark of ["@", ":", "*", "#", "_"]) {
+      expect(en.nameBad).toContain(mark);
+      expect(ko.nameBad).toContain(mark);
+    }
+  });
+
   it.each(both)("%s fills the same places in both languages", (_key, english, korean) => {
     expect(korean).toBeTruthy();
     expect(places(korean)).toEqual(places(english));

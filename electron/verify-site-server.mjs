@@ -190,7 +190,7 @@ async function startLoopbackServer(root, site) {
     if (status === 200 && /^(?:text\/(?:html|css)|application\/xhtml\+xml)(?:;|$)/i.test(headers["content-type"])) {
       for (const url of fontStylesheets(bytes)) if (!fontUrls.includes(url)) fontUrls.push(url);
     }
-    return { status, headers, bytes: status === 403 ? Buffer.alloc(0) : bytes };
+    return { status, headers, bytes: headers["x-orbit-verify-blocked"] ? Buffer.alloc(0) : bytes };
   }
   const server = createServer((req, res) => {
     const reply = (status, headers = {}, bytes) => res.writeHead(status, { "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-orbit-verify-loopback": "1", ...headers }).end(req.method === "HEAD" ? undefined : bytes);

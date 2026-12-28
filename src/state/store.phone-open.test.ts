@@ -6,9 +6,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ReconnectingCue } from "@/components/ReconnectingCue";
 import { applyLocale } from "@/lib/i18n";
 import { afterFirstList } from "@/lib/first-list";
+import { landOnSearchHit } from "@/lib/focus-message";
 import { lastMemory, rememberMemory } from "@/lib/memory-last";
 import { SNAPSHOT_CACHE_KEY } from "./snapshot-cache";
-import { StoreProvider, useStore, useStreaming, type Bot, type Message, type TaskResumePacket } from "./store";
+import { openNotificationTarget, StoreProvider, useStore, useStreaming, type Bot, type Message, type TaskResumePacket } from "./store";
 
 class FakeEventSource {
   static last: FakeEventSource;
@@ -73,6 +74,112 @@ afterEach(async () => {
 });
 
 describe("phone cold open", () => {
+  it.each(["copy", "group"])("keeps a later pick when a %s finishes creating", async (kind) => {
+    await mount();
+    await hello();
+    await finish(0, "s:1");
+    let answer!: (response: Response) => void;
+    fetchMock.mockImplementation((url: string) => url === "/api/groups" || url === "/api/bots"
+      ? new Promise<Response>((resolve) => { answer = resolve; })
+      : Promise.resolve(Response.json({ bot: bot("copy") })));
+    await act(async () => store.dispatch(kind === "copy" ? { type: "duplicateBot", botId: "b1" } : { type: "createGroup", memberIds: ["b1"] }));
+    await act(async () => store.dispatch({ type: "select", id: "b2" }));
+    await act(async () => answer(Response.json(kind === "copy" ? { bot: bot("copy") } : { group: { id: "room", threadId: "room", name: "Room", messages: [], memberIds: ["b1"] } })));
+    expect(store.state.selectedId).toBe("b2");
+    expect(kind === "copy" ? store.state.bots.some(b => b.id === "copy") : store.state.groups.some(g => g.id === "room")).toBe(true);
+  });
+
+  it.each(["search", "bot reload", "group reload", "group change", "group deletion"])("drops a late task reply after a newer live change (%s)", async (change) => {
+    await mount();
+    await hello();
+    const group = { id: "g1", name: "Room", threadId: "tg", memberIds: ["b1"], messages: [] };
+    const list = { bots: [bot()], groups: [group], cursor: "s:1" };
+    await act(async () => requests[0]!(Response.json(list)));
+    const room = change.startsWith("group");
+    const target = { ...(room ? group : bot()), threadId: "other", messages: [message("m2")] };
+    let answer!: (response: Response) => void;
+    fetchMock.mockImplementation((url: string) => url.endsWith("/tasks/other")
+      ? new Promise<Response>((resolve) => { answer = resolve; })
+      : Promise.resolve(Response.json(list)));
+    let landed: Promise<boolean> | undefined;
+    await act(async () => {
+      if (change === "search") {
+        landed = landOnSearchHit({ botId: "b1", threadId: "other", messageId: "m2", onActivePath: true, name: "Scout", role: "user", kind: "text", at: 2, snippet: "m2", matchStart: 0, matchLength: 2 }, store.state, store.dispatch);
+      } else if (room) store.dispatch({ type: "switchGroupTask", groupId: "g1", threadId: "other" });
+      else store.dispatch({ type: "switchTask", botId: "b1", threadId: "other" });
+    });
+    await emit(room ? { kind: "group", group: target } : { kind: "bot", bot: target });
+    const current = () => (room ? store.state.groups : store.state.bots)[0]?.threadId;
+    expect(current()).toBe("other");
+    if (change.endsWith("reload")) await act(async () => store.dispatch({ type: "hydrate", bots: list.bots, groups: store.state.groups.map(g => ({ ...g, ...group })), sidebarOrder: { sectionOrder: [], itemOrder: {} } }));
+    else if (change === "group deletion") await emit({ kind: "group.deleted", groupId: "g1" });
+    else await emit(room ? { kind: "group", group } : { kind: "bot", bot: bot() });
+    const expected = change === "group deletion" ? undefined : room ? "tg" : "tb1";
+    expect(current()).toBe(expected);
+    await act(async () => {
+      answer(Response.json(room ? { group: target } : { bot: target }));
+      if (landed) await landed;
+    });
+    expect(current()).toBe(expected);
+    if (landed) expect(await landed).toBe(false);
+  });
+
+  it("remembers a pick made on cached rows before the first reply", async () => {
+    window.location.href = "https://phone.example/";
+    localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({ bots: [bot(), bot("b2")], groups: [], selectedId: "b1" }));
+    await mount();
+    expect(store.state.bots).toHaveLength(2);
+    await act(async () => store.dispatch({ type: "select", id: "b2" }));
+    await act(async () => root.unmount());
+    host.remove();
+    await mount();
+    expect(store.state.selectedId).toBe("b2");
+  });
+
+  it.each(["another window", "no cache"])("reloads the chat this window chose with %s", async (cache) => {
+    await mount();
+    await hello();
+    await finish(0, "s:1");
+    await act(async () => store.dispatch({ type: "select", id: "b2" }));
+    await act(async () => root.unmount());
+    host.remove();
+    localStorage.removeItem(SNAPSHOT_CACHE_KEY);
+    await mount(cache === "another window");
+    expect(store.state.selectedId).toBe("b2");
+    await hello();
+    await finish(0, "s:1");
+    expect(store.state.selectedId).toBe("b2");
+  });
+
+  it("keeps earlier rows on a same-chat alert when the replay has expired", async () => {
+    await mount();
+    await hello();
+    const answer = (at: number, rows: Message[]) => act(async () =>
+      requests[at](Response.json({ bots: [{ ...bot("b1", rows), hasMore: true }], groups: [], cursor: `s:${at + 1}` })));
+    await answer(0, [message("m2"), message("m3")]);
+    await act(async () => store.dispatch({ type: "olderMessages", threadId: "tb1", before: "m2", messages: [message("m1")], hasMore: false }));
+    await act(async () => window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true })));
+    await hello("s:2");
+    await act(async () => openNotificationTarget(store.dispatch, { botId: "b1", threadId: "tb1" }, store.state, false, "tb1"));
+    await answer(1, [message("m3"), message("m4")]);
+    expect(store.state.bots[0]!.messages.map(row => row.id)).toEqual(["m1", "m2", "m3", "m4"]);
+    expect(store.state.bots[0]!.pageHead).toBe("m3");
+    expect(store.state.bots[0]!.hasMore).toBe(false);
+  });
+
+  it("honors an alert after the missed switch lands but before React paints it", async () => {
+    await mount();
+    await hello();
+    await finish(0, "s:1");
+    await act(async () => {
+      const old = store.state;
+      const moved = { ...bot(), threadId: "other", tasks: [{ threadId: "tb1", title: "Work", createdAt: 1 }] };
+      store.dispatch({ type: "botPatched", bot: moved });
+      openNotificationTarget(store.dispatch, { botId: "b1", threadId: "tb1" }, old, false, "tb1");
+    });
+    expect(asked.filter(url => url.includes("/tasks/"))).toEqual(["/api/bots/b1/tasks/tb1"]);
+  });
+
   const snapshot = (index: number, cursor: string, busy: boolean) => act(async () =>
     requests[index](Response.json({ bots: [{ ...bot(), busy }], groups: [], cursor })));
 

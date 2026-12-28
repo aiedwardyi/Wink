@@ -10,6 +10,7 @@ import { pathSince } from "./bot-chat-routes.ts";
 import { startQueuedTurn, writeChatError } from "./chat-error.ts";
 import { rootForStart } from "./comms-root.ts";
 import { applySyncedRows } from "./message-db.ts";
+import { joinQueuedAnswer } from "./owed-reply.ts";
 import { watchPeerTurn } from "./peer-takeover.ts";
 import { applyPendingModel } from "./pending-model.ts";
 import { _resetPeerUserReplies, beginPeerUserReply, cancelPeerUserReplies, drainPeerUserReplies, settlePeerUserReplies } from "./peer-user-reply.ts";
@@ -20,6 +21,7 @@ import {
   cancelSteeredMessage,
   continueQueuedDrainIfIdle,
   drainSteeredMessages,
+  hasQueuedPrivateSends,
   hasQueuedSendBefore,
   queueMark,
   queueSteeredMessage,
@@ -144,6 +146,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
     groups: [],
     patchBot: (_id: string, patch: Partial<BotRecord>) => Object.assign(bot, patch),
     messagesFor: () => messages,
+    unansweredAsks: () => [],
     loaded: () => true,
     onActivePath: (_threadId: string, ids: Iterable<string>) => new Set(ids),
     activePathBack: () => messages.toReversed(),
@@ -224,7 +227,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
   drainQueuedSends = load("drainQueuedSends", {
     roomReplies: { wake: noop }, ownerPosts: { deliver: noop },
     myRoomBotTurns: { drain: noop },
-    taskResumes, store, drainPeerUserReplies, drainSteeredMessages, continueQueuedDrainIfIdle, startTurn, botHasActiveTurn,
+    taskResumes, store, drainPeerUserReplies, joinQueuedAnswer, hasQueuedPrivateSends, drainSteeredMessages, continueQueuedDrainIfIdle, startTurn, botHasActiveTurn,
     startQueuedTurn, writeChatError, terminalBridgeAccess: null, isSendCancelled: () => false,
     markChatLatency: noop, drainWaitingOn: noop, commsBus: {}, approvalBus: {}, runDelegatedTurn: noop, roomLanes: { free: () => false },
   });
@@ -364,7 +367,7 @@ it.each(["a waiting line", "its error row"])("goes on when %s cannot be written"
   const handoffs = vi.fn();
   const drain = load("drainQueuedSends", {
     roomReplies: { wake: noop }, ownerPosts: { deliver: noop }, myRoomBotTurns: { drain: roomDrain }, taskResumes: { settled: noop, blocksQueuedSend: () => false },
-    drainPeerUserReplies: noop, startTurn: noop, botHasActiveTurn: () => false, terminalBridgeAccess: null, roomLanes: { free: () => false },
+    drainPeerUserReplies: noop, joinQueuedAnswer, hasQueuedPrivateSends, startTurn: noop, botHasActiveTurn: () => false, terminalBridgeAccess: null, roomLanes: { free: () => false },
     store: { appendMessage: full }, writeChatError: () => true, isSendCancelled: () => false, markChatLatency: noop,
     startQueuedTurn: async () => { throw new Error("no engine"); },
     continueQueuedDrainIfIdle: (_store: { appendMessage(): void }, _bot: string, next: () => void) => { if (next.name !== "drainQueuedSends") next(); },
@@ -648,7 +651,7 @@ describe("interrupt ownership", () => {
       node.forEachChild(visit);
     }
     visit(room);
-    const javascript = ts.transpileModule(`const roomThreadId = threadId, slot = threadId, workers = { delivered: () => false }, deliverWake = undefined, member = undefined, restNote = undefined, ownWords = false; const bind = ${binding.getText(parsed)};`, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+    const javascript = ts.transpileModule(`const roomThreadId = threadId, slot = threadId, instance = { driverKind: "claudeAgent" }, markDelivered = () => {}, member = undefined; const bind = ${binding.getText(parsed)};`, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
     new Function("bindInterruptedTurn", "threadId", "bot", "epoch", "currentTurnEpoch", "isCancelled", "liveTurnIdByThread", "settledTurnIdByThread", "reply", "markMailRead", "store", "roomMail", "accountNote", "releaseStarting", "boardTurnStarted", "turnKey", "askPrs", "closes", "stampShownAsks", "sentContext", `${javascript}\nreturn bind;`)(
       f.bind, threadId, { id: "bot-1" }, 0, () => (replaced ? 1 : 0), () => replaced, f.liveTurnIdByThread, f.settledTurnIdByThread, { claim: () => {} }, () => {}, {}, [], { commit: () => {} }, () => {}, () => {}, "bot-1", { closing: () => {} }, { ids: [] }, () => {}, "",
     )({ turnId });

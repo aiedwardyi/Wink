@@ -1,8 +1,10 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { BriefcaseBusiness, ChevronRight, FolderInput, Pencil, RotateCcw, Trash2 } from "lucide-react";
 import { sameName, validName, type BinItem } from "../../shared/folders-pane";
+import { isImeKey } from "@/lib/composer-enter";
 import { binItems, byName, copyDropped, dateText, deleteEntry, fileType, folderTree, moveEntry, nameOf, parentOf, pathText, renameEntry, restoreEntry, sizeText, within, type Dropped } from "@/lib/folders-pane";
 import { CARD_BUTTON } from "@/lib/button-style";
+import { useSavedField } from "@/lib/saved-field";
 import { useI18n } from "@/lib/i18n";
 import { serverWords } from "@/lib/server-error-text";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -51,11 +53,13 @@ const depth = (folder: string) => folder ? folder.split("/").length : 0;
 export function EditDialog({ edit, botId, botName, names, onDone, onCancel }: { edit: Edit; botId: string; botName: string; names: Names; onDone: (path: string | null, done: Done) => void; onCancel: () => void }) {
   const { t } = useI18n();
   const id = useId();
-  const name = nameOf(edit.path);
+  const [renamed, setRenamed] = useState<string>();
+  const name = nameOf(renamed ?? edit.path);
   const from = parentOf(edit.path);
   const cut = !edit.dir && name.lastIndexOf(".") > 0 ? name.lastIndexOf(".") : name.length;
   const ext = name.slice(cut);
-  const [stem, setStem] = useState(name.slice(0, cut));
+  const fileName = useSavedField(`rename:${botId}:${renamed ?? edit.path}`);
+  const stem = fileName.draft ?? name.slice(0, cut);
   const [to, setTo] = useState(edit.to);
   const [folders, setFolders] = useState<string[] | null>(null);
   const [failed, setFailed] = useState<Problem | null>(null);
@@ -95,22 +99,34 @@ export function EditDialog({ edit, botId, botName, names, onDone, onCancel }: { 
     ready &&= to !== undefined && !blocked(to);
     if (ready && to !== undefined && clash(to, name)) problem = "folders.inUse";
   }
+  ready &&= !problem && (!failed || failed === "folders.failed");
   problem ??= failed;
-  ready &&= !problem;
 
   const apply = async () => {
     if (!ready) return;
+    const done = fileName.begin();
+    if (!done) return;
+    const submitted = fileName.capture();
     setBusy(true);
     try {
-      if (edit.kind === "rename") onDone((await renameEntry(botId, edit.path, next)).path, "folders.renamed");
-      else if (edit.kind === "move" && to !== undefined) onDone((await moveEntry(botId, edit.path, to)).path, "folders.moved");
+      if (edit.kind === "rename") {
+        const saved = fileName.receipt();
+        const { path } = await renameEntry(botId, renamed ?? edit.path, next);
+        if (!saved(() => onDone(path, "folders.renamed"))) {
+          fileName.move(`rename:${botId}:${path}`);
+          setRenamed(path);
+          setBusy(false);
+        }
+      } else if (edit.kind === "move" && to !== undefined) onDone((await moveEntry(botId, edit.path, to)).path, "folders.moved");
       else {
         await deleteEntry(botId, edit.path);
         onDone(null, "folders.binned");
       }
     } catch (error) {
-      setFailed(problemOf(error));
+      submitted.settle(() => setFailed(problemOf(error)));
       setBusy(false);
+    } finally {
+      done();
     }
   };
 
@@ -124,7 +140,11 @@ export function EditDialog({ edit, botId, botName, names, onDone, onCancel }: { 
       danger={edit.kind === "delete"}
       confirmDisabled={!ready}
       onConfirm={() => void apply()}
-      onCancel={onCancel}
+      onCancel={() => {
+        fileName.change(null);
+        if (renamed) onDone(renamed, "folders.renamed");
+        else onCancel();
+      }}
     >
       <div className="folders-edit">
         <Subject name={name} dir={edit.dir} where={pathText(botName, from)} />
@@ -137,9 +157,9 @@ export function EditDialog({ edit, botId, botName, names, onDone, onCancel }: { 
               value={stem}
               autoComplete="off"
               spellCheck={false}
-              onChange={(event) => { setStem(event.target.value); setFailed(null); }}
+              onChange={(event) => { fileName.change(event.target.value); setFailed(null); }}
               onKeyDown={(event) => {
-                if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+                if (event.key !== "Enter" || isImeKey(event.nativeEvent)) return;
                 event.preventDefault();
                 void apply();
               }}
@@ -171,11 +191,12 @@ export function EditDialog({ edit, botId, botName, names, onDone, onCancel }: { 
 export function BinDialog({ botId, botName, onRestored, onCancel }: { botId: string; botName: string; onRestored: (path: string) => void; onCancel: () => void }) {
   const { t, locale } = useI18n();
   const [items, setItems] = useState<BinItem[] | null>(null);
+  const [failed, setFailed] = useState<Problem | null>(null);
   const [warn, setWarn] = useState<Record<string, "folders.restoreTaken" | "folders.restoreGone" | Problem>>({});
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     let live = true;
-    binItems(botId).then((all) => live && setItems(all), () => live && setItems([]));
+    binItems(botId).then((all) => live && setItems(all), (error) => live && setFailed(problemOf(error)));
     return () => { live = false; };
   }, [botId]);
   const restore = async (item: BinItem) => {
@@ -191,6 +212,7 @@ export function BinDialog({ botId, botName, onRestored, onCancel }: { botId: str
   return (
     <ConfirmDialog title={<span className="folders-title"><Trash2 size={19} aria-hidden="true" />{t("folders.bin")}</span>} cancelLabel={t("folders.close")} onCancel={onCancel}>
       <div className="folders-bin-list">
+        {failed && <p className="folders-warning" role="alert">{t(failed)}</p>}
         {items?.length === 0 && <p className="folders-message">{t("folders.binEmpty")}</p>}
         {items?.map((item) => (
           <div key={item.id} className="folders-bin-row">

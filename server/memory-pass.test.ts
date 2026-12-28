@@ -6,6 +6,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SignInRequired } from "./drivers/engine-errors.ts";
+import { textUsageError } from "./drivers/rate-limits.ts";
 import { auditPrompt } from "../shared/github-prompt.ts";
 
 import {
@@ -372,7 +374,7 @@ describe("memory pass", () => {
   it("makes five settlements cost one attempt on a limited account", async () => {
     const limits: RateLimitsMap = new Map();
     const own = { instanceId: "acct-live", enabled: true, driverKind: "codex", generateText: vi.fn(async () => {
-      throw new Error("HTTP 429");
+      throw textUsageError({ resetsAt: null });
     }) };
     pass.dispose();
     pass = createMemoryPass({ store, dataDir, enabled: () => true, busy: () => false,
@@ -389,7 +391,7 @@ describe("memory pass", () => {
   it("makes five settlements cost one attempt on a signed-out account until a fresh probe", async () => {
     const signedOut = new Set<string>();
     const own = { instanceId: "acct-live", enabled: true, driverKind: "antigravityAgent", generateText: vi.fn(async () => {
-      throw new Error("UNAUTHENTICATED (code 401): Sign in again.");
+      throw new SignInRequired("UNAUTHENTICATED (code 401): Sign in again.");
     }) };
     pass.dispose();
     pass = createMemoryPass({ store, dataDir, enabled: () => true, busy: () => false,
@@ -2403,7 +2405,7 @@ describe("memory pass", () => {
 
   it("skips quietly when Claude is missing or signed out", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    generate.mockRejectedValue(new Error("Not logged in - Please run /login"));
+    generate.mockRejectedValue(new SignInRequired("Not logged in - Please run /login"));
     say("t1", "i'm 38");
     await settle("t1", 3 * MINUTE);
     say("t1", "i can't read korean");
@@ -3392,7 +3394,7 @@ describe("note generator", () => {
 
     it("holds notes after a limit with no reset time only for the shortest window", async () => {
       const limits = usage();
-      await expect(noteGenerator([], undefined, own(new Error("xAI HTTP 429: Too Many Requests")), limits)?.("notes", new AbortController().signal)).rejects.toThrow();
+      await expect(noteGenerator([], undefined, own(textUsageError({ resetsAt: null })), limits)?.("notes", new AbortController().signal)).rejects.toThrow();
       expect(limits.limits.get("grok")?.noteLimit).toEqual({ resetsAt: now + 5 * HOUR });
       expect(noteGenerator([], undefined, own(), limits)).toBeNull();
       vi.spyOn(Date, "now").mockReturnValue(now + 5 * HOUR);
@@ -3566,7 +3568,7 @@ describe("notes on the bot's own engine", () => {
 
 describe("signed-out note helpers", () => {
   const FAKE_AGY = join(dirname(fileURLToPath(import.meta.url)), "testing", "fake-agy-cli.ts");
-  const cliHelper = (name: string, stderr: string) => {
+  const cliHelper = (name: "Grok" | "Muse", stderr: string) => {
     const text = createCliText({ name, model: "text", timeoutMs: 30_000, parse: (stdout) => stdout,
       command: async () => ({ cli: process.execPath, args: ["-e", `process.stderr.write(${JSON.stringify(stderr)});process.exit(1)`], env: { ...process.env } }) });
     return { instanceId: name, driverKind: `${name.toLowerCase()}Agent`, enabled: true, generateText: text.generateText, dispose: async () => text.dispose() };
@@ -3590,7 +3592,7 @@ describe("signed-out note helpers", () => {
     ["Grok", "HTTP 401 Unauthorized: session expired"],
     ["Gemini", "Unauthorized (code 401)"],
     ["Gemini", "UNAUTHENTICATED (code 401): Sign in again."],
-  ])("makes five settlements cost one %s attempt: %s", async (engine, text) => {
+  ] as const)("makes five settlements cost one %s attempt: %s", async (engine, text) => {
     vi.spyOn(console, "info").mockImplementation(() => {});
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const helper = engine === "Gemini" ? await geminiHelper(text) : cliHelper(engine, text);

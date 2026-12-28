@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
+import { checkFolder, type FolderCheck } from "../folder-check.ts";
 import { cachedSignIn } from "./auth-status.ts";
 import { runKeyringTool, type KeyringExec } from "./os-keyring.ts";
 
@@ -430,6 +431,15 @@ const loggedSignIns = (env: Env) => logNames(env).flatMap((name) => {
 /** Per hold file, how often a chat, Sign In or Sign Out settled its sign-in: a run that started before that says nothing about it. */
 const settled = new Map<string, number>();
 
+export function helperLogs(input: Extract<FolderCheck, { logs: string }>) {
+  const home = { HOME: input.logs };
+  const run = { HOME: input.run };
+  if (input.before && !waitedForSignIn(run, input.before, input.owner)) return;
+  const before = input.before ?? logNames(run);
+  const event = latestLogEvent(home, true);
+  return { before, event, account: readAntigravityAccount(home), logged: input.held ? loggedSignIns(home) : undefined };
+}
+
 /** Stops work nobody pressed once such a run opened Google's page and nobody finished it, until anything about the sign-in saved
  * for that home differs. `path` is the only record, so entries on one home agree. Unknown means run. */
 export function antigravitySignInHold(path: string, env: () => Env, usesGoogle: () => boolean, keyringNames: () => Promise<string[]>) {
@@ -438,9 +448,9 @@ export function antigravitySignInHold(path: string, env: () => Env, usesGoogle: 
   const end = () => {
     try { rmSync(path, { force: true }); } catch (error) { failed(error); }
   };
-  const begin = (keyring: string[]) => {
+  const begin = (keyring: string[], logged = loggedSignIns(env())) => {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    writeFileSync(path, JSON.stringify({ saved: savedSignIn(env()), keyring, logged: loggedSignIns(env()) }));
+    writeFileSync(path, JSON.stringify({ saved: savedSignIn(env()), keyring, logged }));
   };
   const settle = () => {
     settled.set(path, (settled.get(path) ?? 0) + 1);
@@ -449,7 +459,9 @@ export function antigravitySignInHold(path: string, env: () => Env, usesGoogle: 
   const unchanged = async () => {
     try {
       const held = JSON.parse(readFileSync(path, "utf8")) as { saved: string; keyring: string[]; logged: string[] };
-      const logged = loggedSignIns(env());
+      const home = dirname(geminiDir(env()));
+      const logged = (await checkFolder({ logs: home, run: home, held: true }))?.logged;
+      if (!logged) return false;
       // an old log that was cleaned up is no change: only a new entry or a missing last one is
       return savedSignIn(env()) === held.saved && logged.at(-1) === held.logged.at(-1) && logged.every((entry) => held.logged.includes(entry)) &&
         (await names()).every((name) => held.keyring.includes(name));
@@ -476,25 +488,30 @@ export function antigravitySignInHold(path: string, env: () => Env, usesGoogle: 
         return held;
       });
     },
-    /** Call before a run nobody pressed, with agy's home for it; call what it returns once that run failed. */
-    watch(run: Env, folder?: string): () => Promise<void> {
+    /** Only logs opened during this run can put background work on hold. */
+    async watch(run: Env, folder?: string) {
       // only a run in agy's own home can have changed the saved sign-in itself
-      const now = () => JSON.stringify([settled.get(path), latestLogEvent(env(), true), logDir(run) !== logDir(env()) && savedSignIn(env())]);
+      const now = (event: LogEvent | undefined) => JSON.stringify([settled.get(path), event, logDir(run) !== logDir(env()) && savedSignIn(env())]);
+      const skip = { failed: async () => {}, account: undefined };
       try {
-        if (!usesGoogle()) return async () => {};
-        const before = logNames(run);
-        const started = now();
-        return async () => {
+        if (!usesGoogle()) return skip;
+        const folders = { logs: dirname(geminiDir(env())), run: dirname(geminiDir(run)) };
+        const logs = await checkFolder(folders);
+        if (!logs) return skip;
+        const started = now(logs.event);
+        const onFailure = async () => {
           try {
-            if (!waitedForSignIn(run, before, folder)) return;
+            if (!await checkFolder({ ...folders, before: logs.before, owner: folder })) return;
             const keyring = await names();
-            if (now() === started) begin(keyring);
+            const checked = await checkFolder({ ...folders, held: true });
+            if (checked?.logged && now(checked.event) === started) begin(keyring, checked.logged);
           } catch (error) {
             failed(error);
           }
         };
+        return { failed: onFailure, account: logs.account };
       } catch {
-        return async () => {};
+        return skip;
       }
     },
   };

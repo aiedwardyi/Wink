@@ -9,7 +9,7 @@ import { homedir } from "node:os";
 import { basename, join, sep } from "node:path";
 import { parse } from "smol-toml";
 import { z } from "zod";
-import { CODEX_ASTRA, currentModel, replacedModelLabel, savedModel } from "../../shared/replaced-models.ts";
+import { CODEX_ASTRA, currentModel, PREVIOUS_CODEX_ASTRA, replacedModelLabel, savedModel } from "../../shared/replaced-models.ts";
 import { canonicalAccountHome, type AccountContext } from "../account-policy.ts";
 import { CODEX_CREDIT_ID } from "../codex-credit.ts";
 import { DATA_DIR } from "../config.ts";
@@ -205,9 +205,13 @@ export function readCodexAppServerModelCatalog(
         }
 
         const page = message.result;
-        if (Array.isArray(page?.data)) models.push(...page.data);
-        const cursor = typeof page?.nextCursor === "string" && page.nextCursor ? page.nextCursor : null;
-        if (cursor && !cursors.has(cursor)) {
+        const cursor = page?.nextCursor;
+        if (!Array.isArray(page?.data) || (cursor != null && (typeof cursor !== "string" || cursors.has(cursor)))) {
+          finish(null);
+          return;
+        }
+        models.push(...page.data);
+        if (cursor) {
           cursors.add(cursor);
           requestModels(cursor);
           continue;
@@ -217,7 +221,7 @@ export function readCodexAppServerModelCatalog(
         const seen = new Set<string>();
         let defaultModel: string | null = null;
         for (const row of models) {
-          if (row.hidden === true || typeof row.id !== "string" || !MODEL_ID.test(row.id) || seen.has(row.id)) continue;
+          if (!row || row.hidden === true || typeof row.id !== "string" || !MODEL_ID.test(row.id) || seen.has(row.id)) continue;
           seen.add(row.id);
           options.push({
             id: row.id,
@@ -396,24 +400,19 @@ async function probeProviderModels(
   }
 }
 
-/** Keep Astra in the compact picker's suggested rows during rollout. */
-export function withSuggestedCodexAstra(catalog: ModelCatalog): ModelCatalog {
-  const live = catalog.options.find((option) => option.id === CODEX_ASTRA.id);
-  const row = live && live.label !== "GPT-6.3-Astra" ? live : CODEX_ASTRA;
-  return { ...catalog, options: [row, ...catalog.options.filter((option) => option.id !== CODEX_ASTRA.id)] };
-}
-
 /** A live catalog can still list an id Wink replaced; show the replacement, once, under a live row's own label when it has one. */
 export function withCurrentCodexModels(catalog: ModelCatalog): ModelCatalog {
+  const previous = catalog.options.some(row => row.id === PREVIOUS_CODEX_ASTRA.id) && !catalog.options.some(row => row.id === CODEX_ASTRA.id);
+  const current = (model: string) => (previous ? savedModel : currentModel)("codex", model);
   const listed = new Set<string>();
   const options = catalog.options.flatMap((option) => {
     if (option.custom) return [option];
-    const id = currentModel("codex", option.id);
+    const id = current(option.id);
     if (listed.has(id) || (id !== option.id && catalog.options.some((other) => other.id === id))) return [];
     listed.add(id);
     return [id === option.id ? option : { id, label: replacedModelLabel("codex", id) ?? id }];
   });
-  return { default: currentModel("codex", catalog.default), options };
+  return { default: current(catalog.default), options };
 }
 
 const cachedModels = z.object({ models: z.array(z.unknown()) });
@@ -458,7 +457,7 @@ export async function readCodexModelCatalog(
   policy?: CodexCatalogPolicy,
 ): Promise<ModelCatalog> {
   const advertised = cli ? await readCodexAppServerModelCatalog(cli, env, 8_000, policy) : null;
-  const catalog = advertised ? withSuggestedCodexAstra(withCurrentCodexModels(advertised)) : STATIC_CODEX_MODELS;
+  const catalog = advertised ? withCurrentCodexModels(advertised) : STATIC_CODEX_MODELS;
   if (policy?.account) {
     // accountLaunch has already replaced CODEX_HOME in the CLI environment.
     const home = policy.baseHome ?? codexHome({ ...env, CODEX_HOME: process.env.CODEX_HOME });

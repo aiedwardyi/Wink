@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type WheelEvent } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type WheelEvent } from "react";
 import { createPortal } from "react-dom";
 import { Activity, Download, ExternalLink, Folder, Maximize2, Minimize2, RefreshCw, Users, X } from "lucide-react";
 import { fileText } from "../../shared/file-text";
@@ -10,13 +10,13 @@ import { focusComposerIfAllowed } from "@/lib/focus-composer";
 import { pageTheme } from "@/lib/page-theme";
 import { openLosesSignIn, openOutside, saveFile } from "@/lib/open-file";
 import { usePaneWidth } from "@/lib/pane-width";
-import { closeAllTabs, closeOtherTabs, closeTab, elsewhereOf, elsewhereSrc, linkedFileSrc, linkedFolder, PANE_TOOLS, rowOf, showItem, showName, showGroupTab, tabKey, takeFolder, usePanePulse, usePaneTabs, useGroupTab, useWorkerFocus, watchFile, watchFolder, type FolderListing, type PaneEntry, type ShowItem } from "@/lib/show-pane";
-import { hapticTick } from "@/lib/phone-swipe";
+import { closeAllTabs, closeOtherTabs, closeTab, elsewhereOf, elsewhereSrc, linkedFileSrc, linkedFolder, PANE_TOOLS, rowOf, showItem, showName, showGroupTab, tabKey, takeFolder, usePanePulse, usePaneTabs, useGroupTab, useWorkerFocus, watchFile, watchFolder, type FolderListing, type KeptTab, type PaneEntry, type ShowItem } from "@/lib/show-pane";
+import { neighborId } from "@/lib/phone-swipe";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useSkin } from "@/lib/skins";
 import { lazyView } from "@/lib/stale-build";
-import { useSettingsSwipe } from "@/lib/use-settings-swipe";
-import { canWatch, closePane, closeVerifyWatch, openPaneTool } from "@/lib/verify-watch";
+import { useTabSwipe } from "@/lib/use-tab-swipe";
+import { canWatch, closePane, closeVerifyWatch, openPaneTool, verifyCardAction } from "@/lib/verify-watch";
 import { GroupActivity } from "./GroupActivity";
 import { PaneEdge } from "./PaneEdge";
 import { FILE_ICON, PaneTabs, PaneToolList, PaneToolMenu, railKeyDown, TOOL_ICON, TOOL_LABEL, type TabView, type ToolRow } from "./PaneTabs";
@@ -31,6 +31,7 @@ import { listedFor, PeoplePage, useSharedWorkers, WorkerPage } from "./WorkerRow
 import "./VerifyWatch.css";
 import "./ShowPane.css";
 import "./PaneTray.css";
+import "./MemberCard.css";
 
 const ShowPdf = lazy(() => import("./ShowPdf"));
 const CodePane = lazyView(() => import("./CodePane").then((m) => ({ default: m.CodePane })));
@@ -41,6 +42,7 @@ const TEXT_MAX = 1_000_000;
 const TAB_FADE = 24;
 
 interface ShowPaneProps {
+  details?: { open: boolean; toggle: (open: boolean) => void; content: ReactNode };
   item?: ShowItem;
   watch?: { card: VerifyCardData; threadId: string; live: boolean };
   /** the Media tab is open */
@@ -87,7 +89,7 @@ function endHeldEscape() {
   window.addEventListener("keyup", take, true);
 }
 
-export const ShowPane = memo(function ShowPane({ item, watch, media = false, check = false, map = false, workers = false, timeline = false, folders = false, terminal = false, shell, tools = false, profileName, botId, botName, folder, card, source, hidden, closing = false }: ShowPaneProps) {
+export const ShowPane = memo(function ShowPane({ details, item, watch, media = false, check = false, map = false, workers = false, timeline = false, folders = false, terminal = false, shell, tools = false, profileName, botId, botName, folder, card, source, hidden, closing = false }: ShowPaneProps) {
   const { t } = useI18n();
   const phone = useIsPhone();
   const [maximized, setMaximized] = useState(false);
@@ -96,8 +98,6 @@ export const ShowPane = memo(function ShowPane({ item, watch, media = false, che
   const [pulsed, setPulsed] = useState(pulses);
   const crew = useSharedWorkers(source?.threadId);
   const hasWorkers = Boolean(crew && (crew.onOpenTerminal || crew.jobs || listedFor(crew).length > 0));
-  // A group joined on another PC has only its Workers and the files opened from it here; its Media stays on the host.
-  const joined = Boolean(source?.joined);
   const tab = tools ? "tools" : terminal ? "terminal" : workers && source ? "workers" : map ? "map" : folders ? "folders" : timeline ? "timeline" : media && source ? "media" : watch && (check || !item) ? "check" : item ? "show" : "tools";
   const checkable = Boolean(watch) || canWatch(card, phone);
   const threadId = source?.threadId ?? item?.threadId ?? watch?.threadId;
@@ -109,7 +109,12 @@ export const ShowPane = memo(function ShowPane({ item, watch, media = false, che
   const groupTab = useGroupTab(threadId);
   const onActivity = groupTab === "activity" && (!crew || Boolean(crew.jobs));
   const onMembers = people && (groupTab === "people" || (tab === "workers" && !onActivity));
-  const covered = onMembers || onActivity;
+  const onDetails = phone && Boolean(details?.open);
+  const [detailsThread, setDetailsThread] = useState<string>();
+  if (onDetails && threadId !== detailsThread) setDetailsThread(threadId);
+  const withDetails = phone && details && threadId && detailsThread === threadId;
+  const covered = onDetails || onMembers || onActivity;
+  const selected = onDetails ? "details" : onActivity ? "activity" : onMembers ? "people" : active;
   const activityTab = threadId && crew?.jobs && (
     <div data-pane-activity className={rail ? "pane-rail-item" : "show-pane-tab"} data-selected={onActivity || undefined}>
       <button type="button" role="tab" aria-selected={onActivity} title={t("show.activity")} onClick={() => showGroupTab(threadId, "activity")}>
@@ -125,7 +130,7 @@ export const ShowPane = memo(function ShowPane({ item, watch, media = false, che
     </div>
   );
   // Today's rules for when a tool is there: Workers with helpers (1:1/DM only; groups use Members), Check with a check, Map and Timeline in a bot chat.
-  const there = (entry: PaneEntry) => entry === "workers" && people ? false : joined ? typeof entry !== "string" || entry === "workers" : entry === "workers" ? Boolean(source && (hasWorkers || tab === "workers")) : entry === "media" ? Boolean(source) : entry === "check" ? checkable : entry === "map" || entry === "timeline" || entry === "folders" ? Boolean(source && botId) : entry === "terminal" ? Boolean(source && botId && !phone) : true;
+  const there = (entry: PaneEntry) => entry === "workers" ? !people && Boolean(source && (hasWorkers || tab === "workers")) : entry === "media" ? Boolean(source) : entry === "check" ? checkable : entry === "map" || entry === "timeline" || entry === "folders" ? Boolean(source && botId) : entry === "terminal" ? Boolean(source && botId && !phone) : true;
   const shown = opened.filter(there);
   if (activeEntry && !(people && activeEntry === "workers") && !shown.some((entry) => tabKey(entry) === active)) shown.push(activeEntry);
   const parts = (entry: ShowItem) => entry.path.replace(/[\\/]+$/, "").split(/[\\/]/);
@@ -145,13 +150,22 @@ export const ShowPane = memo(function ShowPane({ item, watch, media = false, che
   // A tool this chat kind never has is left out; one it can have but has nothing for yet is dim, so the list keeps one shape.
   const rows: ToolRow[] = PANE_TOOLS.flatMap((tool): ToolRow[] =>
     tool === "workers" ? (!people && source && (!source.roomId || crew?.jobs) ? [{ tool, off: hasWorkers ? undefined : t("show.toolOff.workers") }] : [])
-    : joined ? []
     : tool === "check" ? [{ tool, off: checkable ? undefined : t("show.toolOff.check") }]
     : tool === "media" ? (source ? [{ tool }] : [])
     : tool === "terminal" ? (source && botId && (!phone || crew?.onOpenTerminal) ? [{ tool }] : [])
     : source && botId ? [{ tool }] : []);
+  const selectDetails = () => {
+    if (onDetails) return;
+    closePane();
+    details?.toggle(true);
+  };
+  const dismiss = useCallback(() => {
+    closePane();
+    if (onDetails) details?.toggle(false);
+  }, [onDetails, details]);
   const open = (entry: PaneEntry) => {
     if (!threadId) return;
+    if (onDetails) details?.toggle(false);
     if (phone && entry === "terminal") {
       crew?.onOpenTerminal?.();
       closePane();
@@ -181,11 +195,23 @@ export const ShowPane = memo(function ShowPane({ item, watch, media = false, che
   // Each tab opened while the pane is up stays mounted behind the open one, so going back to it never reloads.
   const [kept, setKept] = useState<{ threadId?: string; entries: readonly PaneEntry[] }>({ entries: [] });
   let keep = kept.threadId === threadId ? kept.entries.filter((entry) => tabKey(entry) === active || opened.some((tab) => tabKey(tab) === tabKey(entry))) : [];
-  if (activeEntry && !keep.some((entry) => tabKey(entry) === active)) keep = [...keep, activeEntry];
+  if (activeEntry && (!phone || !covered) && !keep.some((entry) => tabKey(entry) === active)) keep = [...keep, activeEntry];
   if (kept.threadId !== threadId || keep.map(tabKey).join("\n") !== kept.entries.map(tabKey).join("\n")) setKept({ threadId, entries: keep });
-  const hides = (entry: PaneEntry) => covered || tabKey(entry) !== active || undefined;
+  const keys = views.map(view => view.key);
+  if (withDetails) keys.unshift("details");
+  if (activityTab) keys.push("activity");
+  if (peopleTab) keys.push("people");
+  const swipe = phone && !hidden && !closing && selected && keys.includes(selected) ? selected : null;
+  const before = swipe && neighborId(keys, swipe, -1);
+  const after = swipe && neighborId(keys, swipe, 1);
+  const beside = (key: string) => key === before || key === after;
+  const hides = (key: string): KeptTab | undefined => key === selected ? undefined : key === before ? -1 : key === after ? 1 : true;
+  const checkPage = watch ?? (beside("check") && card && threadId ? { card, threadId, live: verifyCardAction(card, !card.doc) === "live" } : undefined);
+  const members = onMembers || beside("people");
   const hasTimeline = keep.includes("timeline");
-  const preloadTimeline = phone && !hidden && !closing && shown.includes("timeline");
+  for (const view of views) {
+    if (beside(view.key) && !keep.some(entry => tabKey(entry) === view.key)) keep = [...keep, view.entry];
+  }
   const [said, setSaid] = useState("");
   // Folders puts its Recycle Bin button in the head, beside Maximize.
   const [binSlot, setBinSlot] = useState<HTMLSpanElement | null>(null);
@@ -193,7 +219,7 @@ export const ShowPane = memo(function ShowPane({ item, watch, media = false, che
   const [viewSlot, setViewSlot] = useState<HTMLSpanElement | null>(null);
   const onFolders = tab === "folders" && !covered;
   const [paneWidth, setPaneWidth] = usePaneWidth();
-  const order = views.map((view) => view.key).join("\n");
+  const order = keys.join("\n");
   const ref = useRef<HTMLElement>(null);
   const strip = useRef<HTMLDivElement>(null);
   const column = useRef<HTMLDivElement>(null);
@@ -222,7 +248,7 @@ export const ShowPane = memo(function ShowPane({ item, watch, media = false, che
   }, [fadeRow]);
   useLayoutEffect(() => {
     if (phone) placePhoneTab();
-  }, [phone, active, onActivity, onMembers, order, placePhoneTab]);
+  }, [phone, selected, order, placePhoneTab]);
   useLayoutEffect(() => {
     const row = strip.current;
     if (!phone || !row) return;
@@ -232,7 +258,7 @@ export const ShowPane = memo(function ShowPane({ item, watch, media = false, che
     observer?.observe(row);
     for (const button of row.querySelectorAll("button")) observer?.observe(button);
     return () => { observer?.disconnect(); row.removeEventListener("scrollend", settle); };
-  }, [phone, order, Boolean(activityTab), Boolean(peopleTab), placePhoneTab]);
+  }, [phone, order, placePhoneTab]);
 
   // A crowded rail scrolls, so the open tab (or People) stays in view like on the phone strip.
   const placeRailTab = useCallback(() => {
@@ -267,12 +293,18 @@ export const ShowPane = memo(function ShowPane({ item, watch, media = false, che
     if (row && !event.deltaX) slide(row, event.deltaY);
   };
 
-  // A phone sheet goes off to the right like Bot Details; the tab row, the Timeline canvas and the Media thumb keep their own drags.
-  useSettingsSwipe(ref, phone && !closing, false, () => {
-    hapticTick();
-    // the swipe already settled offscreen; do not replay the entrance
-    if (ref.current) ref.current.style.animation = "none";
-    closePane();
+  useTabSwipe(ref, swipe && JSON.stringify([threadId, before, swipe, after]), step => {
+    const page = ref.current?.querySelector<HTMLElement>(":scope > .verify-watch-frame:not([data-kept])");
+    if (!page || !threadId) return;
+    const key = step === 1 ? after : before;
+    if (!key) return onDetails && step === -1 ? undefined : { page };
+    const next = ref.current?.querySelector<HTMLElement>(`:scope > [data-kept="${step}"]`);
+    const entry = views.find(view => view.key === key)?.entry;
+    return { page, next, open: () => {
+      if (key === "details") selectDetails();
+      else if (key === "people" || key === "activity") showGroupTab(threadId, key);
+      else if (entry) open(entry);
+    } };
   });
 
   useEffect(() => {
@@ -282,7 +314,7 @@ export const ShowPane = memo(function ShowPane({ item, watch, media = false, che
       if (expanded) { event.preventDefault(); setMaximized(false); }
       else {
         event.preventDefault();
-        closePane();
+        dismiss();
         if (event.target instanceof HTMLIFrameElement) {
           endHeldEscape();
           focusComposerIfAllowed(document, {});
@@ -291,30 +323,33 @@ export const ShowPane = memo(function ShowPane({ item, watch, media = false, che
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [closing, expanded]);
+  }, [closing, expanded, dismiss]);
 
   const menuRows = rows.map((row) => views.some((view) => view.key === row.tool) ? { ...row, open: true } : row);
   const title = onActivity ? { name: t("show.activity"), icon: Activity } : onMembers ? { name: t("show.members"), icon: Users } : views.find((view) => view.key === active);
   const roster = useMemo(
-    () => onMembers ? crew?.readRoster?.() : undefined,
+    () => members ? crew?.readRoster?.() : undefined,
     // Worker updates can replace the source without changing the roster.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [onMembers, threadId, crew?.rosterVersion],
+    [members, threadId, crew?.rosterVersion],
   );
   const memberWorkers = useMemo(
-    () => onMembers ? activeMemberWorkers(crew) : undefined,
+    () => members ? activeMemberWorkers(crew) : undefined,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [onMembers, crew?.runs, crew?.livePanes, crew?.paneLabels, crew?.waitForLive, crew?.helpers, crew?.onOpenTerminalPane],
+    [members, crew?.runs, crew?.livePanes, crew?.paneLabels, crew?.waitForLive, crew?.helpers, crew?.onOpenTerminalPane],
   );
   const workerFocus = useWorkerFocus(threadId);
   const pane = (
-    <aside ref={ref} style={{ "--pane-width": paneWidth ? `${paneWidth}px` : undefined, "--dock": dock.current ? `${dock.current}px` : undefined } as CSSProperties} className={cn("verify-watch show-pane max-md:animate-panel-in md:animate-panel-slide md:*:animate-fade-in", pulses !== pulsed && "arrival-glow")} onAnimationEnd={(event) => { if (event.animationName === "arrival-glow-once") setPulsed(pulses); }} data-verify-watch data-side-panel="" data-tab={onActivity ? "activity" : onMembers ? "people" : tab} data-rail={rail || undefined} data-people={onMembers || undefined} data-own-drop={(onFolders && !phone) || undefined} data-wide="" data-closing={closing || undefined} inert={closing || undefined}>
+    <aside ref={ref} style={{ "--pane-width": paneWidth ? `${paneWidth}px` : undefined, "--dock": dock.current ? `${dock.current}px` : undefined } as CSSProperties} className={cn("verify-watch show-pane max-md:animate-panel-in md:animate-panel-slide md:*:animate-fade-in", pulses !== pulsed && "arrival-glow")} onAnimationEnd={(event) => { if (event.animationName === "arrival-glow-once") setPulsed(pulses); }} data-verify-watch data-side-panel="" data-tab={onDetails ? "details" : onActivity ? "activity" : onMembers ? "people" : tab} data-rail={rail || undefined} data-people={onMembers || undefined} data-own-drop={(onFolders && !phone) || undefined} data-wide="" data-closing={closing || undefined} inert={closing || undefined}>
       {!phone && !expanded && !closing && <PaneEdge pane={ref} width={paneWidth} onWidth={setPaneWidth} />}
       <div className="show-pane-head orbit-page-header">
         {rail && title && <span className="pane-rail-title"><title.icon size={16} aria-hidden /><span className="truncate">{title.name}</span></span>}
         {rail && tab === "map" && !covered && <span ref={setViewSlot} className="contents" />}
-        {!rail && threadId && (views.length > 0 || activityTab || peopleTab) && <div className="show-pane-row" onWheel={wheel}>
+        {!rail && threadId && (withDetails || views.length > 0 || activityTab || peopleTab) && <div className="show-pane-row" onWheel={wheel}>
           <div ref={strip} role="tablist" data-no-swipe className="show-pane-tabs" onScroll={(event) => fadeRow(event.currentTarget)} onKeyDown={(event) => railKeyDown(event, true)}>
+            {withDetails && <div className="show-pane-tab" data-selected={onDetails || undefined}>
+              <button type="button" role="tab" aria-selected={onDetails} onClick={selectDetails}><span>{t("bot.details")}</span></button>
+            </div>}
             <PaneTabs row={strip} threadId={threadId} tabs={views} active={covered ? null : active} onOpen={open} onClose={close} onCloseOthers={closeOthers} onCloseAll={closeAll} onSay={setSaid} />
             {activityTab}
             {peopleTab}
@@ -326,24 +361,25 @@ export const ShowPane = memo(function ShowPane({ item, watch, media = false, che
         <span className="show-pane-holder">
           {onFolders && <span ref={setBinSlot} className="contents" />}
           {!phone && <button type="button" className="verify-watch-icon" onClick={() => setMaximized(!maximized)} aria-label={t(expanded ? "show.restore" : "show.maximize")} title={t(expanded ? "show.restore" : "show.maximize")}>{expanded ? <Minimize2 size={18} /> : <Maximize2 size={18} />}</button>}
-          {!phone && (source?.threadId || item?.threadId || watch?.threadId) ? <ShowPaneButton threadId={(source?.threadId || item?.threadId || watch?.threadId)!} workers={crew} inPane /> : <button type="button" className="verify-watch-icon" onClick={closePane} aria-label={t("show.close")} title={t("show.close")}><X size={18} /></button>}
+          {!phone && (source?.threadId || item?.threadId || watch?.threadId) ? <ShowPaneButton threadId={(source?.threadId || item?.threadId || watch?.threadId)!} workers={crew} inPane /> : <button type="button" className="verify-watch-icon" onClick={dismiss} aria-label={t("show.close")} title={t("show.close")}><X size={18} /></button>}
         </span>
       </div>
+      {withDetails && <div className="verify-watch-frame show-details" data-kept={hides("details")} inert={!onDetails}>{details.content}</div>}
       {keep.map((entry) => typeof entry === "string" ? null : entry.kind === "folder"
-        ? <ShowFolder key={`${entry.threadId}:${entry.src ?? entry.path}`} item={entry} maximized={expanded} kept={hides(entry)} />
-        : <ShowFrame key={`${entry.threadId}:${entry.src ?? entry.path}`} item={entry} maximized={expanded} kept={hides(entry)} />)}
-      {watch && (watch.card.doc
-        ? <VerifyDocWatchFrame key={`${watch.card.runId}:${watch.live}`} {...watch} hidden={hidden || Boolean(hides("check"))} closing={closing} hosted={{ maximized: expanded }} kept={hides("check")} onClose={closeVerifyWatch} />
-        : <VerifyWatchFrame key={`${watch.card.runId}:${watch.live}`} {...watch} hidden={hidden || Boolean(hides("check"))} closing={closing} hosted={{ maximized: expanded }} kept={hides("check")} onClose={closeVerifyWatch} />)}
+        ? <ShowFolder key={`${entry.threadId}:${entry.src ?? entry.path}`} item={entry} maximized={expanded} kept={hides(tabKey(entry))} />
+        : <ShowFrame key={`${entry.threadId}:${entry.src ?? entry.path}`} item={entry} maximized={expanded} kept={hides(tabKey(entry))} />)}
+      {checkPage && (checkPage.card.doc
+        ? <VerifyDocWatchFrame key={`${checkPage.card.runId}:${checkPage.live}`} {...checkPage} hidden={hidden || Boolean(hides("check"))} closing={closing} hosted={{ maximized: expanded }} kept={hides("check")} onClose={closeVerifyWatch} />
+        : <VerifyWatchFrame key={`${checkPage.card.runId}:${checkPage.live}`} {...checkPage} hidden={hidden || Boolean(hides("check"))} closing={closing} hosted={{ maximized: expanded }} kept={hides("check")} onClose={closeVerifyWatch} />)}
       {tab === "tools" && !covered && <PaneToolList rows={rows} onPick={open} />}
       {keep.includes("media") && source && <ShowMedia key={`${source.threadId}:${source.roomId}`} source={source} maximized={expanded} kept={hides("media")} />}
       {!people && keep.includes("workers") && <WorkerPage source={crew} maximized={expanded} kept={hides("workers")} onClose={phone ? closePane : stay} />}
-      {keep.includes("map") && botId && <CodePane key={`${botId}:${folder ?? ""}`} botId={botId} botName={botName} threadId={threadId} project={folder} maximized={expanded} active={tab === "map" && !covered && !hidden && !closing} kept={hides("map")} viewSlot={viewSlot} />}
-      {keep.includes("folders") && botId && <FoldersSlot key={`folders:${botId}:${folder ?? ""}`} botId={botId} botName={botName ?? ""} project={folder} maximized={expanded} active={onFolders && !hidden && !closing} kept={hides("folders")} binSlot={onFolders ? binSlot : null} />}
-      {(hasTimeline || preloadTimeline) && botId && source && <TimelinePane key={botId} botId={botId} threadId={source.threadId} project={folder} maximized={expanded} closing={closing} profileName={profileName} kept={hides("timeline")} preloading={!hasTimeline} />}
-      {keep.includes("terminal") && shell && !phone && <TerminalSlot shell={shell} maximized={expanded} kept={hides("terminal")} />}
-      {onActivity && crew?.jobs && !hidden && !closing && <GroupActivity key={threadId} source={crew.jobs} maximized={expanded} onClose={phone ? closePane : stay} />}
-      {onMembers && roster && <PeoplePage roster={roster} workers={memberWorkers} focusWorker={memberWorkers ? workerFocus : undefined} target={crew?.peopleTarget} onMention={crew?.onMention} onClose={phone ? closePane : stay} maximized={expanded} />}
+      {keep.includes("map") && botId && <CodePane key={`${botId}:${folder ?? ""}`} botId={botId} botName={botName} threadId={threadId} project={folder} maximized={expanded} active={hides("map") !== true && !hidden && !closing} kept={hides("map")} viewSlot={viewSlot} />}
+      {keep.includes("folders") && botId && <FoldersSlot key={`folders:${botId}:${folder ?? ""}`} botId={botId} botName={botName ?? ""} project={folder} maximized={expanded} active={hides("folders") !== true && !hidden && !closing} kept={hides("folders")} binSlot={onFolders ? binSlot : null} />}
+      {keep.includes("timeline") && botId && source && <TimelinePane key={botId} botId={botId} threadId={source.threadId} project={folder} maximized={expanded} closing={closing} profileName={profileName} kept={hides("timeline")} preloading={!hasTimeline} />}
+      {keep.includes("terminal") && shell && !phone && <TerminalSlot shell={shell} maximized={expanded} kept={covered || tab !== "terminal" || undefined} />}
+      {(onActivity || beside("activity")) && crew?.jobs && !hidden && !closing && <GroupActivity kept={hides("activity")} key={threadId} source={crew.jobs} maximized={expanded} onClose={phone ? closePane : stay} />}
+      {members && roster && <PeoplePage kept={hides("people")} roster={roster} workers={memberWorkers} focusWorker={onMembers && memberWorkers ? workerFocus : undefined} target={onMembers ? crew?.peopleTarget : undefined} onMention={crew?.onMention} onClose={phone ? closePane : stay} maximized={expanded} />}
       {rail && threadId && (
         <div ref={column} role="tablist" aria-orientation="vertical" className="pane-rail" onKeyDown={railKeyDown}>
           <PaneTabs rail row={column} threadId={threadId} tabs={views} active={covered ? null : active} onOpen={open} onClose={close} onCloseOthers={closeOthers} onCloseAll={closeAll} onSay={setSaid} />
@@ -381,7 +417,7 @@ function TerminalSlot({ shell, maximized, kept }: { shell: { box: HTMLElement; p
 /** Which state of its file the server has now, undefined when it did not answer. */
 const fileMark = (src: string) => fetch(src, { headers: { Range: "bytes=0-0" } }).then((res) => res.headers.get("x-file-mark"), () => undefined);
 
-function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boolean; kept?: boolean }) {
+function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boolean; kept?: KeptTab }) {
   const { t } = useI18n();
   const src = item.src ?? linkedFileSrc(item.threadId, item.path);
   const opens = !openLosesSignIn(src, item.src ? undefined : item.path);
@@ -503,7 +539,7 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
   const save = () => runAction((onError) => saveFile(src, name, item.src ? undefined : item.path, kitSrc, onError));
 
   return (
-    <div className="verify-watch-frame show-frame" data-kind={item.kind} data-maximized={maximized || undefined} data-kept={kept}>
+    <div className="verify-watch-frame show-frame" data-kind={item.kind} data-maximized={maximized || undefined} data-kept={kept} inert={kept ? true : undefined}>
       <div className="verify-watch-bar show-frame-bar">
         <Icon size={14} aria-hidden="true" className="show-frame-icon" />
         <span className="show-frame-name" title={item.path}>{name}</span>
@@ -528,7 +564,7 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
 }
 
 /** A linked folder through the Media list: pictures step with the arrows, a page or PDF shows here, the rest download. */
-const ShowFolder = memo(function ShowFolder({ item, maximized, kept }: { item: ShowItem; maximized: boolean; kept?: boolean }) {
+const ShowFolder = memo(function ShowFolder({ item, maximized, kept }: { item: ShowItem; maximized: boolean; kept?: KeptTab }) {
   const { t } = useI18n();
   const [listing, setListing] = useState<FolderListing | null>(() => takeFolder(item));
   const [failed, setFailed] = useState(false);
@@ -563,7 +599,7 @@ const ShowFolder = memo(function ShowFolder({ item, maximized, kept }: { item: S
   }) ?? null, [item.threadId, item.src, listing]);
 
   return (
-    <div className="verify-watch-frame show-frame show-media" data-kind="folder" data-maximized={maximized || undefined} data-kept={kept} aria-busy={!files && !failed || undefined}>
+    <div className="verify-watch-frame show-frame show-media" data-kind="folder" data-maximized={maximized || undefined} data-kept={kept} inert={kept ? true : undefined} aria-busy={!files && !failed || undefined}>
       <div className="verify-watch-bar show-frame-bar">
         <Folder size={14} aria-hidden="true" className="show-frame-icon" />
         <span className="show-frame-name" title={item.path}>{name}</span>

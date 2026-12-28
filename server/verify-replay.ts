@@ -2,6 +2,7 @@ import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:
 import { join } from "node:path";
 
 import { chunk, decodeChunks, REPLAY_LIMIT } from "../electron/verify-replay.mjs";
+import { steadyNow } from "../shared/steady-time.ts";
 import { DATA_DIR } from "./config.ts";
 
 export const VERIFY_REPLAYS_DIR = join(DATA_DIR, "verify-replays");
@@ -16,7 +17,7 @@ async function readIndex(root: string): Promise<Index> {
   catch { return {}; }
 }
 
-export async function pruneReplays(root = VERIFY_REPLAYS_DIR, now = Date.now(), limit = 200 * 1024 * 1024): Promise<Map<string, string[]>> {
+export async function pruneReplays(root = VERIFY_REPLAYS_DIR, now = steadyNow(), limit = 200 * 1024 * 1024): Promise<Map<string, string[]>> {
   const index = await readIndex(root), files = [];
   for (const thread of await readdir(root, { withFileTypes: true }).catch(() => [])) {
     if (!thread.isDirectory() || !id(thread.name)) continue;
@@ -140,7 +141,7 @@ export async function replayThread(value: string, root = VERIFY_REPLAYS_DIR): Pr
   return key ? key.slice(0, key.indexOf("/")) : null;
 }
 
-const playable = (info: { mtimeMs: number; size: number }) => Date.now() - info.mtimeMs <= 7 * 86400_000 && info.size <= REPLAY_LIMIT;
+const playable = (info: { mtimeMs: number; size: number }) => steadyNow() - info.mtimeMs <= 7 * 86400_000 && info.size <= REPLAY_LIMIT;
 
 export async function readReplay(threadId: string, value: string, root = VERIFY_REPLAYS_DIR): Promise<Buffer | null> {
   if (!id(threadId) || !runId(value)) return null;

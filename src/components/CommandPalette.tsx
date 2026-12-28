@@ -14,7 +14,7 @@ import { usePresence } from "@/lib/use-presence";
 import { switchVia, trackFeature, trackScreen } from "@/lib/usage-stats";
 import { isPhone } from "@/lib/phone-swipe";
 import { KEY_CHIP, SHORTCUTS, shortcutLabel, sidebarBotIds } from "@/lib/shortcuts";
-import { composerEnterIntent } from "@/lib/composer-enter";
+import { isImeKey } from "@/lib/composer-enter";
 import { serverWords } from "@/lib/server-error-text";
 import { ErrorDetails } from "./ErrorDetails";
 
@@ -200,7 +200,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
       setCursor(entries.length ? (selected - 1 + entries.length) % entries.length : 0);
     } else if (e.key === "Enter") {
       // a Korean syllable's confirm-Enter is not a pick
-      if (composerEnterIntent(e, { composing: false, justEnded: false }) === "none") return;
+      if (isImeKey(e.nativeEvent)) return;
       // a tabbed-to button presses itself
       if ((e.target as HTMLElement).closest("button")) return;
       e.preventDefault();
@@ -217,6 +217,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   const row = (key: string, index: number, onPick: () => void, children: React.ReactNode, twoLine = false) => (
     <button
       key={key}
+      data-list-press={key}
       ref={index === selected ? selectedRef : undefined}
       onClick={onPick}
       // mousemove, not mouseenter: rows shifting under a resting pointer

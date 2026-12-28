@@ -239,6 +239,39 @@ function botImported(botId: string): boolean {
   return savedLines(readOrEmpty(botImportFile(botId))).some((line) => TAG.test(line));
 }
 
+// Only the fact of dismissal travels. The thread that must stay empty belongs to this PC.
+export function syncStartCard(folder: string | null, dataDir = DATA_DIR, received?: () => void) {
+  const local = join(dataDir, "about-you", "start-card-closed");
+  if (!folder) return local;
+  try {
+    const shared = join(folder, "memory", "start-card-closed");
+    if (existsSync(local)) {
+      if (!existsSync(shared)) {
+        mkdirSync(join(folder, "memory"), { recursive: true });
+        writeFileAtomic(shared, "");
+      }
+    } else if (existsSync(shared)) {
+      closeStartCard("", null, dataDir);
+      received?.();
+    }
+  } catch {
+    // The local dismissal still holds while the sync folder is offline.
+  }
+  return local;
+}
+
+export function startCard(threadId: string, folder: string | null, dataDir = DATA_DIR, received?: () => void) {
+  const local = syncStartCard(folder, dataDir, received);
+  if (!existsSync(local)) return "show";
+  return readFileSync(local, "utf8") === threadId ? "here" : "closed";
+}
+
+export function closeStartCard(threadId: string, folder: string | null, dataDir = DATA_DIR) {
+  mkdirSync(join(dataDir, "about-you"), { recursive: true, mode: 0o700 });
+  writeFileAtomic(join(dataDir, "about-you", "start-card-closed"), threadId, { mode: 0o600 });
+  syncStartCard(folder, dataDir);
+}
+
 export function importDeclined(): boolean {
   return existsSync(declinedFile());
 }
@@ -365,8 +398,8 @@ export function day(ms: number): string {
 }
 
 export const aboutYouRoutes = {
-  get(res: ServerResponse, botId?: string) {
-    return json(res, 200, { sources: aboutYouSources(), declined: importDeclined(), imported: Boolean(botId && botImported(botId)) });
+  get(res: ServerResponse, botId?: string, card?: ReturnType<typeof startCard>) {
+    return json(res, 200, { startCard: card, sources: aboutYouSources(), declined: importDeclined(), imported: Boolean(botId && botImported(botId)) });
   },
   decline(res: ServerResponse) {
     declineImport();

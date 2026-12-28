@@ -26,6 +26,7 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { isImeKey } from "@/lib/composer-enter";
 import { conversationPreview } from "@/lib/conversation-preview";
 import { EASE_STANDARD, MOTION_FAST_MS, MOTION_LARGE_MS } from "@/lib/motion";
 import {
@@ -52,10 +53,12 @@ import { updaterActions, useUpdaterState } from "@/lib/updater";
 import { aiUpdateKey, showUpdates, useAiUpdates, winkUpdateKey } from "@/lib/ai-updates";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { useSidebarViewportWidth } from "@/lib/sidebar-viewport";
+import { watchRowMotion } from "@/lib/chat-switch-diag";
 import { cn } from "@/lib/cn";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
 import { showBotMenuCopy, showNewMenuExport, showPhoneDrawerCollapse, showSidebarPhone } from "@/lib/friends-chrome";
+import { useSavedField } from "@/lib/saved-field";
 import { nextRename } from "@/lib/rename";
 import { downloadAllBots } from "@/lib/team-files";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
@@ -64,7 +67,7 @@ import { TeamLibraryPanel, type TeamImportResult } from "./TeamLibraryPanel";
 import { GroupWizard } from "./GroupWizard";
 import { SidebarBotListItem, SidebarGroupListItem, useSidebarOrder, useSidebarRooms, type ListedBot, type ListedGroup } from "./SidebarRooms";
 import { confirmRoomDelete, TeamRoomDialogs, TeamRoomMenuItems, TeamRoomSidebarActions } from "./TeamRoomMenu";
-import { joinedRoomIdOf } from "@/lib/team-rooms";
+import { canEditRoom, joinedRoomIdOf, ownerAction, ownerProblem } from "@/lib/team-rooms";
 import { ConfirmDialog } from "./ConfirmDialog";
 import {
   displaySidebarWidth,
@@ -108,6 +111,7 @@ import {
   type SidebarOrder,
 } from "@/lib/sidebar-order";
 import { useSidebarDragScroll } from "@/lib/use-sidebar-drag-scroll";
+import { useSidebarLayout } from "@/lib/use-sidebar-layout";
 import { useTouchDrag, type TouchDropMark } from "@/lib/use-touch-drag";
 import { useListMenuDismiss } from "@/lib/use-hold-menu";
 import { CREATED_SECTION_LIMIT } from "../../shared/section-names";
@@ -260,12 +264,15 @@ function RoomContextMenu({
   const { t } = useI18n();
   const { rooms, dispatch } = useSidebarRooms();
   const group = useStoreSelect((store) => store.groups.find((g) => g.id === menu.groupId)) ?? rooms.find((g) => g.id === menu.groupId);
-  const joined = joinedRoomIdOf(menu.groupId) !== null;
+  const joinedId = joinedRoomIdOf(menu.groupId);
+  const room = useJoinedRooms().find((each) => each.roomId === joinedId);
+  const editable = !joinedId || canEditRoom(room);
   const [renaming, setRenaming] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const [menuHeight, setMenuHeight] = useState(240);
   const renameRef = useRef<HTMLInputElement>(null);
-  const [draft, setDraft] = useState(group?.name ?? "");
+  const rename = useSavedField(`group:${menu.groupId}:name`);
+  const draft = rename.draft ?? group?.name ?? "";
 
   useLayoutEffect(() => {
     if (menuRef.current) setMenuHeight(Math.max(240, menuRef.current.offsetHeight + 12));
@@ -278,12 +285,21 @@ function RoomContextMenu({
   useListMenuDismiss("[data-room-menu]", "[data-sidebar-list]", closing, onClose);
 
   if (!group) return null;
+  const cancelRename = () => {
+    rename.change(null);
+    onClose();
+  };
   const saveRename = () => {
+    if (rename.saving) return;
     const name = nextRename(group.name, draft);
+    rename.change(name);
+    if (name && joinedId) {
+      return rename.save(() => ownerAction(joinedId, { name }), onClose).catch((cause) => rename.setError(t(ownerProblem(cause))));
+    }
     if (name) dispatch({ type: "patchGroup", groupId: group.id, patch: { name } });
     onClose();
   };
-  const top = Math.min(menu.y, window.innerHeight - menuHeight);
+  const top = Math.max(8, Math.min(menu.y, window.innerHeight - menuHeight));
   const left = Math.min(menu.x, window.innerWidth - 240);
   return createPortal(
     <div
@@ -291,8 +307,8 @@ function RoomContextMenu({
       data-room-menu
       data-closing={closing || undefined}
       inert={closing}
-      style={{ top, left }}
-      className="animate-pop-in fixed z-40 w-[228px] overflow-hidden rounded-xl border border-hairline/50 bg-card py-1.5 shadow-2xl shadow-black/60"
+      style={{ top, left, maxHeight: window.innerHeight - 16 }}
+      className="animate-pop-in fixed z-40 w-[228px] overflow-y-auto rounded-xl border border-hairline/50 bg-card py-1.5 shadow-2xl shadow-black/60"
     >
       <button
         onClick={() => {
@@ -304,7 +320,7 @@ function RoomContextMenu({
         {group.pinned ? <PinOff size={16} className="text-ink-secondary" /> : <Pin size={16} className="text-ink-secondary" />}
         {group.pinned ? t("chrome.unpin") : t("chrome.pin")}
       </button>
-      {!joined && (renaming ? (
+      {editable && (renaming ? (
         <div className="flex items-center gap-1 px-2 py-1">
           <input
             ref={renameRef}
@@ -313,22 +329,22 @@ function RoomContextMenu({
             maxLength={100}
             aria-label={t("chrome.renameChannel", { name: group.name })}
             onFocus={(event) => event.currentTarget.select()}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => rename.change(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+              if (event.key === "Enter" && !isImeKey(event.nativeEvent)) {
                 event.preventDefault();
-                saveRename();
+                void saveRename();
               }
               if (event.key === "Escape") {
                 event.preventDefault();
-                onClose();
+                cancelRename();
               }
             }}
-            className="min-w-0 flex-1 rounded-lg bg-raised px-2 py-1.5 text-[14px] text-ink focus:outline-none focus:ring-1 focus:ring-accent"
+            className="min-w-0 flex-1 rounded-lg bg-raised px-2 py-1.5 text-[14px] text-ink focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
           />
           <button
             type="button"
-            onClick={saveRename}
+            onClick={() => void saveRename()}
             aria-label={t("chrome.saveChannelName")}
             title={t("room.save")}
             className="flex size-8 shrink-0 items-center justify-center rounded-lg text-ink-secondary hover:bg-raised hover:text-ink"
@@ -337,7 +353,7 @@ function RoomContextMenu({
           </button>
           <button
             type="button"
-            onClick={onClose}
+            onClick={cancelRename}
             aria-label={t("chrome.cancelChannelRename")}
             title={t("settings.browserProfiles.cancel")}
             className="flex size-8 shrink-0 items-center justify-center rounded-lg text-ink-secondary hover:bg-raised hover:text-ink"
@@ -347,16 +363,14 @@ function RoomContextMenu({
         </div>
       ) : (
         <button
-          onClick={() => {
-            setDraft(group.name);
-            setRenaming(true);
-          }}
+          onClick={() => setRenaming(true)}
           className={cn("flex w-full items-center gap-3 px-3.5 py-2 text-left text-[14px] text-ink", MENU_ITEM_HOVER)}
         >
           <Pencil size={16} className="text-ink-secondary" />
           {t("chrome.renameChannel", { name: group.name })}
         </button>
       ))}
+      {rename.error && <div role="alert" className="px-3.5 py-2 text-[12.5px] text-danger">{rename.error}</div>}
       <button
         onClick={() => {
           onClose();
@@ -369,7 +383,7 @@ function RoomContextMenu({
       </button>
 
       <TeamRoomSidebarActions group={group} onClose={onClose} />
-      {!joined && <button
+      {editable && <button
         onClick={() => {
           confirmRoomDelete(group);
           onClose();
@@ -525,6 +539,12 @@ function BotContextMenu({
   const { t } = useI18n();
   const { state, dispatch } = useStore();
   const bot = state.bots.find((b) => b.id === menu.botId);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [menuHeight, setMenuHeight] = useState(380);
+
+  useLayoutEffect(() => {
+    if (menuRef.current) setMenuHeight(Math.max(380, menuRef.current.offsetHeight + 8));
+  }, [bot, t]);
 
   useListMenuDismiss("[data-bot-menu]", "[data-sidebar-list]", closing, onClose);
 
@@ -539,7 +559,7 @@ function BotContextMenu({
       ? t("chrome.keepOneBot")
       : t("chrome.archiveHint");
   // keep the menu on-screen near the click
-  const top = Math.max(8, Math.min(menu.y, window.innerHeight - 380));
+  const top = Math.max(8, Math.min(menu.y, window.innerHeight - menuHeight));
   const left = Math.min(menu.x, window.innerWidth - 300);
 
   const item = (
@@ -574,11 +594,12 @@ function BotContextMenu({
 
   return createPortal(
     <div
+      ref={menuRef}
       data-bot-menu
       data-closing={closing || undefined}
       inert={closing}
-      style={{ top, left }}
-      className="animate-pop-in fixed z-40 w-[280px] overflow-hidden rounded-xl border border-hairline/50 bg-card py-1.5 shadow-2xl shadow-black/60"
+      style={{ top, left, maxHeight: window.innerHeight - 16 }}
+      className="animate-pop-in fixed z-40 w-[280px] overflow-y-auto rounded-xl border border-hairline/50 bg-card py-1.5 shadow-2xl shadow-black/60"
     >
       {[
         item(
@@ -800,6 +821,7 @@ export const Sidebar = memo(function Sidebar({
   const resizeFrom = useRef<{ x: number; width: number; collapsed: boolean; query: string } | null>(null);
   const [resizing, setResizing] = useState(false);
   const asideRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => watchRowMotion(asideRef.current), []);
   const sidebarGhostRef = useRef<HTMLDivElement>(null);
   const shownSidebarWidth = useRef(0);
   const shownSidebarSide = useRef(sidebarSide);
@@ -1281,13 +1303,13 @@ export const Sidebar = memo(function Sidebar({
     priorityByKey[item.key] = sidebarPriorityFor(item.bot ?? item.group!);
   }
   const priorityPartition = partitionSidebarItemKeys(sectionOrder, orderedKeysBySection, priorityByKey, currentSidebarOrder.pinnedOrder);
-  const priorityItemsByTier: Record<SidebarPriority, SidebarItem[]> = {
+  const tiers: Record<SidebarPriority, SidebarItem[]> = {
     chief: priorityPartition.chief.map((key) => itemByKey.get(key)).filter((item): item is SidebarItem => Boolean(item)),
     pinned: priorityPartition.pinned.map((key) => itemByKey.get(key)).filter((item): item is SidebarItem => Boolean(item)),
   };
-  const orderedItemsBySection = new Map<string, SidebarItem[]>();
+  const bySection = new Map<string, SidebarItem[]>();
   for (const id of allSectionIds) {
-    orderedItemsBySection.set(
+    bySection.set(
       id,
       (priorityPartition.regular[id] ?? [])
         .map((key) => itemByKey.get(key))
@@ -1297,11 +1319,15 @@ export const Sidebar = memo(function Sidebar({
   const draggingItem = drag ? itemByKey.get(drag.from) : undefined;
   const draggingPriority = draggingItem && priorityByKey[draggingItem.key];
   const showEmptyDropTarget = q.length === 0 && draggingItem && draggingPriority !== "chief";
-  const sectionIds = sectionOrder.filter((id) =>
-    (orderedItemsBySection.get(id)?.length ?? 0) > 0 ||
+  const sections = sectionOrder.filter((id) =>
+    (bySection.get(id)?.length ?? 0) > 0 ||
     (showEmptyDropTarget && (id === UNASSIGNED_SECTION_ID || id === draggingItem.sectionId)) ||
     (q.length === 0 && extraSectionIds.includes(id)),
   );
+  // Only a folded section changes which rows it shows when the selection changes.
+  const foldedPick = useStoreSelect((store) => !q && collapsedSections.size ? store.selectedId : "");
+  const list = useSidebarLayout({ tiers, bySection, sections, selected: foldedPick, empty: !matchingKeys.size }, q, density, collapsedSections, Boolean(drag || draggingSectionId));
+  const { tiers: priorityItemsByTier, bySection: orderedItemsBySection, sections: sectionIds, selected, empty } = list.layout;
   const sectionsReorderable = density !== "icons" && q.length === 0 && sectionIds.length > 1;
   const rowsReorderable = q.length === 0;
   const loneUnassigned = sectionIds.length === 1
@@ -1319,7 +1345,7 @@ export const Sidebar = memo(function Sidebar({
       : sectionIds.flatMap((id) =>
           sectionCollapsed(id)
             ? (orderedItemsBySection.get(id) ?? [])
-                .filter((item) => item.id !== state.selectedId)
+                .filter((item) => item.id !== selected)
                 .map((item) => item.id)
             : [],
         ),
@@ -1673,7 +1699,9 @@ export const Sidebar = memo(function Sidebar({
   };
   const reselect = useCallback(() => rowLatest.current.onClose(), []);
   const openAttention = useCallback((attention: TerminalAttention) => rowLatest.current.onTerminalAttention?.(attention), []);
-  const renderItem = (item: SidebarItem) => item.kind === "group" ? (
+  const renderItem = (item: SidebarItem) => !itemByKey.has(item.key) ? (
+    <div key={item.key} aria-hidden style={{ height: list.heights?.get(item.id) }} />
+  ) : item.kind === "group" ? (
     <SidebarGroupListItem
       key={item.key}
       id={item.id}
@@ -1990,14 +2018,14 @@ export const Sidebar = memo(function Sidebar({
       )}
 
       {/* Bot list */}
-      <div ref={listRef} data-sidebar-list className={cn("min-w-0 flex-1 overflow-x-hidden overflow-y-auto", density === "icons" ? "px-0" : "px-2")}>
+      <div ref={listRef} data-sidebar-list {...list.events} className={cn("min-w-0 flex-1 overflow-x-hidden overflow-y-auto", density === "icons" ? "px-0" : "px-2")}>
         <div className="flex flex-col gap-0.5" onDropCapture={(event) => {
           if (!drag || !(event.dataTransfer.types?.includes("Files") || event.dataTransfer.files?.length)) return;
           event.preventDefault();
           event.stopPropagation();
           resetRowDrag();
         }}>
-          {matchingBots.length === 0 && visibleGroups.length === 0 && q && q.length < MIN_QUERY && (
+          {empty && q && q.length < MIN_QUERY && (
             <div className="px-3 py-6 text-center text-[13px] text-ink-secondary">{t("palette.noMatch", { query })}</div>
           )}
           {(["chief", "pinned"] as const).map((tier) => {
@@ -2015,8 +2043,8 @@ export const Sidebar = memo(function Sidebar({
             const sectionItems = orderedItemsBySection.get(id) ?? [];
             const lone = id === UNASSIGNED_SECTION_ID && loneUnassigned;
             const collapsed = sectionCollapsed(id);
-            const hiddenItems = collapsed ? sectionItems.filter((item) => item.id !== state.selectedId) : [];
-            const shownItems = collapsed ? sectionItems.filter((item) => item.id === state.selectedId) : sectionItems;
+            const hiddenItems = collapsed ? sectionItems.filter((item) => item.id !== selected) : [];
+            const shownItems = collapsed ? sectionItems.filter((item) => item.id === selected) : sectionItems;
             return (
               <div
                 key={id}

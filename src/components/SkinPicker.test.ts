@@ -240,6 +240,17 @@ describe("featured themes", () => {
     expect(names()).not.toContain("Wink");
   });
 
+  it("shows the chosen theme only once as More folds away", async () => {
+    await mount("precision-arcade");
+    const more = document.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    await act(async () => more.click());
+    await act(async () => tiles().find((tile) => tile.dataset.skinTile === "lagoon")!.click());
+    await act(async () => more.click());
+    expect(document.querySelector("[data-fold=closing]")).not.toBeNull();
+    expect(new Set(names()).size).toBe(OFFERED_SKINS.length);
+    expect(tiles().filter((tile) => tile.getAttribute("aria-pressed") === "true")).toHaveLength(1);
+  });
+
   it.each(["wink-black", "pewter"] as const)("applies %s and shows it up front while on", async (id) => {
     await mount(id);
     expect(document.documentElement.dataset.skin).toBe(id);
@@ -581,6 +592,18 @@ describe("Moving tiles", () => {
     });
     return notify;
   };
+
+  it("keeps the names and space for offscreen themes without building every miniature on open", async () => {
+    const notify = observed();
+    await open();
+    const last = document.querySelector<HTMLButtonElement>('[data-skin-tile="ledger"]')!;
+    expect(last.textContent).toContain("Ledger");
+    expect(last.querySelector("[data-mini-thread]")).toBeNull();
+    const place = [...notify.keys()].find((node) => last.contains(node))!;
+    await act(async () => notify.get(place)!(true));
+    expect(last.querySelector("[data-mini-thread]")).not.toBeNull();
+    expect(document.querySelector('[data-skin-tile="ledger"]')).toBe(last);
+  });
 
   it("only holds graphics contexts for visible tiles and restarts them on return", async () => {
     const notify = observed();

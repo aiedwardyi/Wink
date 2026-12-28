@@ -44,7 +44,7 @@ if (process.argv[2] === "update") {
   if (!reply.exitCode) fs.writeFileSync(flag, "");
   process.stdout.write(reply.stdout, () => process.stderr.write(reply.stderr, () => process.exit(reply.exitCode)));
 } else if (fs.existsSync(flag)) require(${JSON.stringify(fake)});
-else process.stderr.write(${JSON.stringify(noAcp.stderr)}, () => process.exit(${noAcp.exitCode}));
+else process.stderr.write(process.env.FAKE_AGY_DIAGNOSTIC || ${JSON.stringify(noAcp.stderr)}, () => process.exit(${noAcp.exitCode}));
 `);
 
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -77,6 +77,12 @@ describe("agy sign-in helper", () => {
     const result = await run(mode, { FAKE_AGY_REFUSE: mode === "login" ? "authenticate" : "logout" });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("refused");
+  });
+
+  it("leaves agy alone when a different failure quotes the old command error", async () => {
+    const result = await run("login", { OMB_AGY_CLI: `"${process.execPath}" "${oldAgy}"`, FAKE_AGY_DIAGNOSTIC: 'File error: unexpected argument "acp".' });
+    expect(result.status).toBe(1);
+    expect(result.calls).toEqual(["acp"]);
   });
 
   it.each([["login", "authenticate"], ["logout", "logout"]])("updates an agy older than 1.5, then runs %s over ACP", async (mode, method) => {

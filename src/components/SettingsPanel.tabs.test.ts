@@ -90,7 +90,7 @@ function touch(type: string, x: number, y = 200, target: Element = panel(), dt =
 }
 
 const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
-const release = async () => { await act(async () => { touch("touchend", 0); }); await act(async () => { await vi.advanceTimersByTimeAsync(SWIPE_MOTION_MS); }); };
+const release = async () => { await act(async () => { touch("touchend", 0); }); await finishPasses(); await act(async () => { await vi.advanceTimersByTimeAsync(SWIPE_MOTION_MS); }); };
 const finishPasses = () => act(async () => { for (const each of passes) each.finish(); await vi.advanceTimersByTimeAsync(0); });
 const open = async (of = bot) => { await act(async () => root.render(createElement(Harness, { of }))); await settle(); };
 const toMemory = async () => { await act(async () => tab(1).click()); await settle(); await finishPasses(); };

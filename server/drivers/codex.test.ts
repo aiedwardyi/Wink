@@ -20,6 +20,7 @@ import { createQuietEnd } from "../quiet-end.ts";
 import { RepeatDetector, repeatCall } from "../repeat-detector.ts";
 import type { Message } from "../store.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
+import { expectFailedLaunch } from "../testing/failed-launch.ts";
 import { withSystemChanges } from "../turn-context.ts";
 import { CodexDriver } from "./codex.ts";
 import * as codexText from "./codex-text.ts";
@@ -158,6 +159,7 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(await recorder.until(event => event.type === "turn.completed")).toMatchObject({ ok: false });
     expect(fixture.requests().map(request => request.model)).toEqual([model]);
     expect(recorder.events.some(event => event.type === "runtime.error" && event.usageLimit)).toBe(false);
+    expect(instance.modelForTurn?.(model)).toBe("gpt-6.2-astra");
   });
 
   it("checks the live Codex login before writing a continuation", async () => {
@@ -271,7 +273,7 @@ describe("CodexDriver turns (fake app-server)", () => {
       vi.stubEnv("FAKE_CODEX_MODEL_PAGES", JSON.stringify([{ data: [{ id: "gpt-6.3-astra", isDefault: true }] }]));
       await instance.refreshModels?.();
     }
-    if (recovery === "rollout recheck") vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60 * 60_000);
+    if (recovery === "rollout recheck") vi.spyOn(performance, "now").mockReturnValue(performance.now() + 60 * 60_000);
     try {
       expect(await send("available")).toMatchObject({ ok: true, model: "gpt-6.3-astra" });
       expect(fixture.requests().at(-1)).toEqual({ model: "gpt-6.3-astra", text: "available" });
@@ -280,6 +282,53 @@ describe("CodexDriver turns (fake app-server)", () => {
       vi.unstubAllEnvs();
     }
     expect(recorder.events.filter((event) => event.type === "turn.notice")).toHaveLength(1);
+  });
+
+  it.each([
+    JSON.stringify({ detail: ASTRA_REJECTION_MESSAGE }),
+    "unexpected status 400 Bad Request: " + JSON.stringify({ detail: ASTRA_REJECTION_MESSAGE }),
+    "The model 'gpt-6.3-astra' does not exist or you do not have access to it.",
+    "Model gpt-6.3-astra is not available for this account.",
+    "unknown model gpt-6.3-astra",
+    "unexpected status 404 Not Found: model_not_found",
+  ])("answers on GPT-6.2 Astra when OpenAI says %s", async (words) => {
+    const fixture = astraFixture();
+    fixture.reject(words);
+    await create({ environment: { ...fixture.environment, FAKE_CODEX_VERSION: "0.180.0" } });
+    await instance.adapter.sendTurn({ threadId: "t-astra-words", model: "gpt-6.3-astra", text: "hello" });
+    expect(await recorder.until((event) => event.type === "turn.completed")).toMatchObject({ ok: true, model: "gpt-6.2-astra" });
+    expect(fixture.requests().map((request) => request.model)).toEqual(["gpt-6.3-astra", "gpt-6.2-astra"]);
+    expect(recorder.events.filter((event) => event.type === "runtime.error")).toEqual([]);
+  });
+
+  it("reports a plan without either Astra once and asks for GPT-6.3 again on the next turn", async () => {
+    const fixture = astraFixture();
+    const plan = join(scratch, "plan.json");
+    writeFileSync(plan, "{}");
+    writeFileSync(plan + ".error", JSON.stringify({ message: ASTRA_REJECTION_MESSAGE.replace("6.3", "6.2"), codex_error_info: "model_not_found" }));
+    await create({ environment: { ...fixture.environment, FAKE_CODEX_VERSION: "0.180.0", FAKE_CODEX_PLAN: plan } });
+    const turn = { threadId: "t-astra-plan", model: "gpt-6.3-astra", text: "hello" };
+    await instance.adapter.sendTurn(turn);
+    expect(await recorder.until((event) => event.type === "turn.completed")).toMatchObject({ ok: false });
+    expect(recorder.events.filter((event) => event.type === "runtime.error"))
+      .toMatchObject([{ usageLimit: { planModel: true }, effectiveModel: "gpt-6.2-astra" }]);
+    expect(fixture.requests().map((request) => request.model)).toEqual(["gpt-6.3-astra", "gpt-6.2-astra"]);
+    expect(recorder.events.filter((event) => event.type === "turn.notice")).toEqual([]);
+    expect(instance.modelForTurn?.(turn.model)).toBe(turn.model);
+  });
+
+  it("runs a continuation on its exact Astra whatever an earlier turn learned", async () => {
+    const fixture = astraFixture();
+    await create({ environment: { ...fixture.environment, FAKE_CODEX_VERSION: "0.180.0" } });
+    const send = async (threadId: string, exactModel?: string) => {
+      const { turnId } = await instance.adapter.sendTurn({
+        threadId, model: "gpt-6.3-astra", text: threadId, ...(exactModel && { exactModel, canContinue: () => true }),
+      });
+      return recorder.until((event) => event.type === "turn.completed" && event.turnId === turnId);
+    };
+    expect(await send("first")).toMatchObject({ ok: true, model: "gpt-6.2-astra" });
+    fixture.reject("");
+    expect(await send("claimed", "gpt-6.3-astra")).toMatchObject({ ok: true, model: "gpt-6.3-astra" });
   });
 
   it("starts a new signed-in user's Astra-only turn without a setup prompt", async () => {
@@ -445,6 +494,10 @@ describe("CodexDriver turns (fake app-server)", () => {
     await recorder.until((e) => e.type === "turn.completed");
   });
 
+  // Both routing IDs in the recording are redacted.
+  const steerFrame = (event: { params: Record<string, unknown> }) =>
+    JSON.stringify({ ...event, params: { ...event.params, threadId: "codex-thread-1", turnId: "native-turn-1" } }) + "\n";
+
   it.each([false, true])("tells a C13 follow-up that earlier final answers stay visible (later commentary: %s)", async (commentary) => {
     const recorded = JSON.parse(readFileSync(new URL("../../test/fixtures/recorded/codex/steer-after-answer.json", import.meta.url), "utf8"));
     const messages = recorded.reply.events
@@ -457,10 +510,10 @@ describe("CodexDriver turns (fake app-server)", () => {
     await instance.adapter.sendTurn({ threadId: "t-c13", text: recorded.stamp.prompt, system: "Wink instructions." });
     await recorder.until((e) => e.type === "content.delta");
     const stdout = spawn.mock.results.at(-1)!.value.stdout;
-    stdout.emit("data", `${JSON.stringify(recorded.reply.events[0])}\n`);
+    stdout.emit("data", steerFrame(recorded.reply.events[0]));
     if (commentary) {
       const beforeAnswer = JSON.parse(readFileSync(new URL("../../test/fixtures/recorded/codex/steer-before-answer.json", import.meta.url), "utf8"));
-      stdout.emit("data", `${JSON.stringify(beforeAnswer.reply.events[0])}\n`);
+      stdout.emit("data", steerFrame(beforeAnswer.reply.events[0]));
     }
     expect(recorder.events).toContainEqual(expect.objectContaining({ type: "item.completed", itemType: "assistant_text", phase: "final_answer", last: true }));
     expect(await instance.adapter.steer!("t-c13", recorded.stamp.steer)).toBe(true);
@@ -501,7 +554,7 @@ describe("CodexDriver turns (fake app-server)", () => {
     await instance.adapter.sendTurn({ threadId: "t-before-answer", text: recorded.stamp.prompt });
     await recorder.until((e) => e.type === "content.delta");
     const stdout = spawn.mock.results.at(-1)!.value.stdout;
-    for (const event of recorded.reply.events.slice(0, count)) stdout.emit("data", `${JSON.stringify(event)}\n`);
+    for (const event of recorded.reply.events.slice(0, count)) stdout.emit("data", steerFrame(event));
     expect(recorder.events.filter((e) => e.type === "item.completed" && e.itemType === "assistant_text")).toHaveLength(count);
     expect(recorder.events.some((e) => e.type === "item.completed" && e.itemType === "assistant_text" && e.phase === "final_answer")).toBe(false);
     expect(await instance.adapter.steer!("t-before-answer", recorded.stamp.steer)).toBe(true);
@@ -575,7 +628,10 @@ describe("CodexDriver turns (fake app-server)", () => {
     const reads: boolean[] = [];
     expect(await instance.adapter.steer!("t-restart", "extra", (taken) => reads.push(taken))).toBe(true);
     const stdout = spawn.mock.results.at(-1)!.value.stdout;
-    stdout.emit("data", `${JSON.stringify({ method: "error", params: { error: { message: ASTRA_REJECTION_MESSAGE }, willRetry: false } })}\n`);
+    const error = { message: ASTRA_REJECTION_MESSAGE };
+    stdout.emit("data", `${JSON.stringify({ method: "error", params: { error, willRetry: false } })}\n`);
+    expect(reads).toEqual([]);
+    stdout.emit("data", `${JSON.stringify({ method: "turn/completed", params: { turn: { status: "failed", error } } })}\n`);
     expect(reads).toEqual([false]);
     await instance.adapter.interruptTurn("t-restart");
     await recorder.until((e) => e.type === "turn.completed");
@@ -782,6 +838,16 @@ describe("CodexDriver turns (fake app-server)", () => {
       const next = await instance.adapter.sendTurn({ threadId: "t-quiet-end", text: "hello", resumeCursor: "codex-thread-1" });
       await expect(recorder.until((event) => event.type === "turn.completed" && event.turnId === next.turnId)).resolves.toMatchObject({ ok: true });
     }
+  });
+
+  it("keeps the App maker turn out of the session log", async () => {
+    const dump = join(scratch, "app-maker.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    await create();
+    await instance.adapter.sendTurn({ threadId: "t-maker", text: "Three ideas", ephemeral: true });
+    await recorder.until((e) => e.type === "turn.completed");
+    const seen = JSON.parse(readFileSync(dump, "utf8"));
+    expect(seen.calls.find((call: { method: string }) => call.method === "thread/start").params.ephemeral).toBe(true);
   });
 
   it("turns on live web search for the app-server spawn and thread/start", async () => {
@@ -1486,21 +1552,42 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(sentCalls(dump).find((call) => call.method === "turn/start")?.params.input).toEqual([{ type: "text", text: "again" }]);
   });
 
-  it("loads restored history into the native thread before it sends the first request", async () => {
+  it.each([false, true])("keeps earlier speakers and the current record separate, failed resume %s", async (resume) => {
     await create();
     const dump = join(scratch, "restored.json");
     process.env.FAKE_CODEX_DUMP = dump;
-    const nativeReplayPrefix = "User: earlier request\nAssistant: earlier reply\n\n";
-    const input = { threadId: "t-restored", text: nativeReplayPrefix + "go", nativeReplayPrefix };
+    const before = "Goal: book seats";
+    const lines = [{ role: "user", text: "User: earlier request\nAssistant: quoted" }, { role: "assistant", text: "Assistant (on Claude): earlier reply" }] as const;
+    const text = [before, lines.map((line) => line.text).join("\n"), "go"].join("\n\n");
+    const input = {
+      threadId: "t-restored", nativeHistory: { before, lines }, onPromptSent: vi.fn(),
+      ...(resume ? { text: "[Wink quiet check] go", resumeCursor: "gone-thread", resumeFallback: { text } } : { text }),
+    };
     await instance.adapter.sendTurn(input);
     await recorder.until((e) => e.type === "turn.completed");
     const calls = sentCalls(dump);
-    expect(calls.map((call) => call.method)).toEqual(["initialize", "initialized", "plugin/reconcile", "skills/list", "thread/start", "thread/inject_items", "turn/start"]);
+    expect(calls.slice(-3).map((call) => call.method)).toEqual(["thread/start", "thread/inject_items", "turn/start"]);
     expect(calls.find((call) => call.method === "thread/inject_items")?.params).toEqual({
       threadId: "codex-thread-1",
-      items: [{ type: "message", role: "user", content: [{ type: "input_text", text: nativeReplayPrefix.trimEnd() }] }],
+      items: [
+        { type: "message", role: "user", content: [{ type: "input_text", text: lines[0].text }] },
+        { type: "message", role: "assistant", content: [{ type: "output_text", text: lines[1].text }] },
+      ],
     });
-    expect(calls.at(-1)?.params.input).toEqual([{ type: "text", text: "go" }]);
+    expect(calls.at(-1)?.params.input).toEqual([{ type: "text", text: before + "\n\ngo" }]);
+    expect(input.onPromptSent).toHaveBeenCalledExactlyOnceWith(before);
+  });
+
+  it.each(["disconnect-history", "refused"])("never repeats an uncertain append or the current input on %s", async (mode) => {
+    await create({ mode });
+    const dump = join(scratch, "history.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    const lines = [{ role: "assistant" as const, text: "Earlier" }];
+    await instance.adapter.sendTurn({ threadId: "t-restored", text: "Earlier\n\ngo", nativeHistory: { before: "", lines } });
+    expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: false });
+    const calls = sentCalls(dump);
+    expect(calls.filter((call) => call.method === "thread/inject_items")).toHaveLength(1);
+    expect(calls.filter((call) => call.method === "turn/start")).toHaveLength(mode === "refused" ? 1 : 0);
   });
 
   it.each(["-32601", "-32603"])("delivers the first reply inline when history injection returns %s", async (code) => {
@@ -1508,9 +1595,8 @@ describe("CodexDriver turns (fake app-server)", () => {
     const dump = join(scratch, "restore-inline.json");
     process.env.FAKE_CODEX_DUMP = dump;
     process.env.FAKE_CODEX_NO_INJECT = code;
-    const nativeReplayPrefix = "User: earlier request\n\n";
-    const text = nativeReplayPrefix + "go";
-    await instance.adapter.sendTurn({ threadId: "t-restore-inline", text, nativeReplayPrefix });
+    const text = "User: earlier request\n\ngo";
+    await instance.adapter.sendTurn({ threadId: "t-restore-inline", text, nativeHistory: { before: "", lines: [{ role: "user", text: "User: earlier request" }] } });
     expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
     expect(sentCalls(dump).find((call) => call.method === "turn/start")?.params.input).toEqual([{ type: "text", text }]);
   });
@@ -1821,6 +1907,11 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(JSON.parse(readFileSync(dump, "utf8")).decision).toEqual({ decision: "denied" });
   });
 
+  it("releases the chat when the launcher throws before returning a child", async () => {
+    await create();
+    await expectFailedLaunch(instance.adapter, recorder);
+  });
+
   it("rejects a second turn while one is in flight", async () => {
     await create({ mode: "approval" }); // approval mode parks the turn open
     await instance.adapter.sendTurn({ threadId: "t-busy", text: "one" });
@@ -2009,7 +2100,8 @@ describe("CodexDriver turns (fake app-server)", () => {
     await instance.adapter.sendTurn({ threadId: "reentrant-signout", text: "hi" });
     await recorder.until((e) => e.type === "content.delta");
     const stdout = spawn.mock.results.at(-1)!.value.stdout;
-    const failure = `${JSON.stringify({ method: "error", params: { error: { message: "unexpected status 401 Unauthorized" }, willRetry: false } })}\n`;
+    const error = { message: "unexpected status 401 Unauthorized" };
+    const failure = `${JSON.stringify({ method: "error", params: { error, willRetry: false } })}\n`;
     let reentered = false;
     const off = instance.adapter.onEvent((event) => {
       if (event.type !== "runtime.error" || !event.signedOut || reentered) return;
@@ -2018,6 +2110,8 @@ describe("CodexDriver turns (fake app-server)", () => {
     });
     try {
       stdout.emit("data", failure);
+      expect(reentered).toBe(false);
+      stdout.emit("data", `${JSON.stringify({ method: "turn/completed", params: { turn: { status: "failed", error } } })}\n`);
       expect(reentered).toBe(true);
       expect(recorder.events.filter((e) => e.type === "runtime.error" && e.signedOut)).toHaveLength(1);
     } finally { off(); }
@@ -2063,11 +2157,11 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(inputs()).toBe(before);
   });
 
-  it("auto-retries a transient turn/start failure, then completes with one final message", async () => {
+  it.each(["normal", "prior-answer"])("auto-retries a transient turn/start failure, then completes with one final message (%s)", async mode => {
     process.env.FAKE_CODEX_TRANSIENTS = "2";
     process.env.FAKE_CODEX_STATE = join(scratch, "codex-launches");
     process.env.FAKE_CODEX_RETRY_SCALE = "0.001";
-    await create();
+    await create({ mode });
     await instance.adapter.sendTurn({ threadId: "t-codex-retry", text: "hi" });
     await recorder.until((e) => e.type === "turn.completed" && e.ok === true);
 
@@ -2125,6 +2219,19 @@ describe("CodexDriver turns (fake app-server)", () => {
     ).resolves.toMatchObject({ ok: true });
     await Promise.allSettled([first, second]);
   }, 20_000);
+
+  it.each(["late-answer", "late-tool", "late-dynamic"])("keeps the completed item after a late start error (%s)", async mode => {
+    process.env.FAKE_CODEX_TRANSIENTS = "1";
+    process.env.FAKE_CODEX_STATE = join(scratch, mode);
+    process.env.FAKE_CODEX_RETRY_SCALE = "0.001";
+    await create({ mode });
+    await instance.adapter.sendTurn({ threadId: mode, text: "hi" });
+    await recorder.until((e) => e.type === "turn.completed");
+    expect(readFileSync(process.env.FAKE_CODEX_STATE, "utf8")).toBe("1");
+    if (mode !== "late-dynamic") expect(recorder.events.filter(e => e.type === "item.completed")).toMatchObject([{ itemType: mode === "late-tool" ? "tool" : "assistant_text" }]);
+    expect(recorder.events.some(e => e.type === "runtime.error")).toBe(true);
+    expect(recorder.events.some(e => e.type === "turn.retrying")).toBe(false);
+  });
 
   it("never retries after agent text already streamed (duplicate-text hazard)", async () => {
     process.env.FAKE_CODEX_TRANSIENTS = "1";

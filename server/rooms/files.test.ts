@@ -10,9 +10,9 @@ import { removeTestData, testHome } from "../testing/test-home.ts";
 
 import { attachmentExists, ATTACHMENTS_DIR, readAttachment } from "../attachments.ts";
 import { DATA_DIR } from "../config.ts";
-import { appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries } from "./db.ts";
+import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries } from "./db.ts";
 import { FILE_PATH, fileIdsOf, fileRoute } from "./file-routes.ts";
-import { ownRoomFiles, ROOM_DISK_BYTES, roomFileCheck, saveRoomStream, sweepRoomFiles } from "./files.ts";
+import { deletedRoomFiles, keepLinkedRoomFiles, listRoomFiles, ownRoomFiles, ROOM_DISK_BYTES, roomFileCheck, roomFilesState, saveRoomStream, sweepRoomFiles, sweepRoomFilesOnStart } from "./files.ts";
 import { moveRoomFiles, roomFilesRoot } from "./files-folder.ts";
 
 const disk = vi.hoisted(() => ({ shortWrites: false, failSync: null as { path: string; code: string } | null }));
@@ -127,6 +127,103 @@ const exec = (sql: string, ...values: Array<string | number>) => {
     db.close();
   }
 };
+
+it("sends missed deletions to the host, including a new room with a smaller count", () => {
+  const room = createRoom("Team").id;
+  exec(`WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i < 5001)
+    INSERT INTO room_file_deletions SELECT ?, 'file-' || i FROM ids`, room);
+  expect(roomFilesState(room).deleted).toHaveLength(5001);
+  expect(roomFilesState(room, 0).deleted).toHaveLength(5001);
+  expect(deletedRoomFiles(room).ids).toHaveLength(5000);
+  expect(roomFilesState(room, 5001).deleted).toHaveLength(0);
+  exec("INSERT INTO room_file_deletions VALUES (?, 'last')", room);
+  expect(roomFilesState(room, 5001)).toEqual({ deleted: ["last"], count: 5002, error: null });
+  exec("DELETE FROM room_file_deletions WHERE room_id = ? AND id != 'last'", room);
+  expect(roomFilesState(room, 5002)).toEqual({ deleted: ["last"], count: 1, error: null });
+  expect(roomFilesState(room, 1).deleted).toEqual([]);
+});
+
+const fileId = (n: number) => `f${String(n).padStart(23, "0")}`;
+const putFile = (room: string, n: number, owner: string, at = 1) =>
+  exec("INSERT INTO room_files (room_id, id, owner, name, type, bytes, sha256, at) VALUES (?, ?, ?, 'pic.png', 'image/png', 1000, ?, ?)", room, fileId(n), owner, "0".repeat(64), at);
+const postFiles = (room: string, name: string, ...ids: number[]) =>
+  appendRoomEntry(room, { author: { kind: "person", id: "former", name }, text: "사진", files: ids.map(n => ({ id: fileId(n), name: "pic.png", type: "image/png", bytes: 1000, sha256: "0".repeat(64) })) });
+
+// A single SQL statement can still visit each attachment once per result.
+function countFileReads() {
+  const prepare = DatabaseSync.prototype.prepare;
+  const ids: string[] = [];
+  vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql: string) {
+    if (sql.includes("json_each")) this.function("json_extract", (value, path) => {
+      expect(path).toBe("$.id");
+      const { id } = JSON.parse(String(value));
+      ids.push(id);
+      return id;
+    });
+    return prepare.call(this, sql);
+  });
+  return ids;
+}
+
+it("reads each file reference once for past senders and keeps the first name in this room", () => {
+  const room = createRoom("Team").id;
+  const other = createRoom("Other").id;
+  const mina = addPerson(room, "민아", ["Edward"]);
+  listRoomFiles(room, "Edward");
+  for (const [i, owner] of ["host", mina.id, "gone", "visitor-one", "visitor-two", "gone", "left"].entries()) putFile(room, i, owner);
+  postFiles(other, "Other", 2);
+  postFiles(room, "Original", 1, 2);
+  postFiles(room, "손님", 3);
+  postFiles(room, "Later", 2, 5);
+  const reads = countFileReads();
+  const { files, used } = listRoomFiles(room, "Edward", true);
+  expect(files.map(({ id, sender }) => [id, sender])).toEqual([
+    [fileId(6), "left"], [fileId(5), "Later"], [fileId(3), "손님"],
+    [fileId(2), "Original"], [fileId(1), "민아"], [fileId(0), "Edward"],
+  ]);
+  expect(files[0]).toMatchObject({ owner: "left", bytes: 1000, at: 1, sha256: "0".repeat(64) });
+  expect(used).toBe(7000);
+  expect(reads.sort()).toEqual([1, 2, 2, 3, 5].map(fileId));
+});
+
+it("sweeps old uploads once across rooms without losing posts, links or either kind of group picture", () => {
+  const a = createRoom("A").id;
+  const b = createRoom("B").id;
+  const local = "local-private";
+  listRoomFiles(a, "Edward");
+  const groups = [{ id: "team", hosted: { roomId: a }, picture: fileId(3) }, { id: "private", picture: fileId(0) }];
+  for (const room of [a, b, local]) {
+    mkdirSync(roomDir(room), { recursive: true });
+    for (let i = 0; i < 6; i++) {
+      putFile(room, i, "host", i === 5 ? Date.now() : 1);
+      writeFileSync(join(roomDir(room), fileId(i)), room);
+    }
+  }
+  postFiles(a, "민아", 0, 1);
+  postFiles(a, "Jun", 1);
+  postFiles(b, "Mina", 3);
+  keepLinkedRoomFiles(a, [fileId(2)]);
+  keepLinkedRoomFiles(b, [fileId(0)]);
+  const reads = countFileReads();
+  sweepRoomFiles(groups);
+  for (const [room, ids] of [[a, [0, 1, 2, 3, 5]], [b, [0, 3, 5]], [local, [0, 5]]] as const) {
+    expect(rows(room).map(row => row.id).sort()).toEqual(ids.map(fileId));
+    expect(readdirSync(roomDir(room)).sort()).toEqual(ids.map(fileId));
+    for (const id of ids) expect(readFileSync(join(roomDir(room), fileId(id)), "utf8")).toBe(room);
+  }
+  expect(reads.sort()).toEqual([0, 1, 1, 3].map(fileId));
+});
+
+it.each(["missing", "unreadable", "loaded"] as const)("sweeps on start only against a group list it could read (%s)", (groupsFile) => {
+  const room = "local-private";
+  listRoomFiles(createRoom("A").id, "Edward");
+  mkdirSync(roomDir(room), { recursive: true });
+  putFile(room, 0, "host", 1);
+  writeFileSync(join(roomDir(room), fileId(0)), "picture");
+  sweepRoomFilesOnStart({ groupsFile, groups: [] });
+  expect(rows(room).map(row => row.id)).toEqual(groupsFile === "loaded" ? [] : [fileId(0)]);
+  expect(existsSync(join(roomDir(room), fileId(0)))).toBe(groupsFile !== "loaded");
+});
 
 describe("room file types", () => {
   it("are sniffed from the bytes, never the name or the declared type", async () => {
@@ -278,7 +375,7 @@ describe("room file limits", () => {
 
   it("allow several full messages of uploads per person per 10 minutes", async () => {
     const room = createRoom("Team").id;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now());
     try {
       for (let i = 0; i < 200; i++) expect((await upload(room, Buffer.from(`note ${i}`), {}, "p1")).status).toBe(200);
       expect(await upload(room, Buffer.from("one more"), {}, "p1")).toMatchObject({ status: 429, json: { error: "too many files at once, try again in a few minutes" } });

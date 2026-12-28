@@ -3,11 +3,13 @@ import { join } from "node:path";
 import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from "node:http";
 import { createServer as createHttpsServer, request as httpsRequest, type Server } from "node:https";
 import { createConnection, createServer as createTcpServer, type Server as TcpServer, type Socket } from "node:net";
+import { DatabaseSync } from "node:sqlite";
 import { PassThrough, Readable } from "node:stream";
 import { createSecureContext, type SecureContext, type TLSSocket } from "node:tls";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
+import { RoomBoxStore } from "../../relay/src/room-box.ts";
 import { PHONE_RELAY_OFF } from "../../shared/relay-protocol.ts";
 import { DATA_DIR } from "../config.ts";
 import { groupSearch } from "../group-recall.ts";
@@ -21,6 +23,7 @@ import { ensureWorkspace } from "../workspace.ts";
 import { PhoneAccess } from "../phone-access.ts";
 import { localIdForSyncId } from "../profile-sync.ts";
 import { httpsRequest as relayRequest } from "../phone-relay/https.ts";
+import { loadOrCreateIdentity } from "../phone-relay/store.ts";
 import { loopbackLookup } from "../phone-relay/testing/fake-relay.ts";
 import { listenLocal } from "../phone-relay/testing/net.ts";
 import { TestCa } from "../phone-relay/testing/pki.ts";
@@ -28,7 +31,7 @@ import { isRelayRequest, markRelaySocket } from "../phone-relay/via.ts";
 import { Store, type BotRecord, type Message } from "../store.ts";
 import { asksWork, closeAsksDb, configureRoomAsks, holdForOwner, readOnlyAskTurn, roomAskDeps, roomAskHooks, roomAsks, startAsk, stopRoomAsks, type HostedGroup, type RoomAsk } from "./asks.ts";
 import { appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, roomEntry, roomPeople, ROOM_TEXT_MAX, setPersonWorks } from "./db.ts";
-import { configureRoomDoor, handleRoomDoor, hostNameChanged, ownerAsksChanged, removeRoomPerson, removeRoomTeamBot, shareRoomBot } from "./door.ts";
+import { configureRoomDoor, handleRoomDoor, hostNameChanged, ownerAsksChanged, removeRoomPerson, removeRoomTeamBot, roomBoxesConnected, shareRoomBot } from "./door.ts";
 import { ENDED_FLUSH_MS, hostSteps } from "./door-streams.ts";
 import { hostedRoomView } from "./guards.ts";
 import { copyRoomFile, listRoomFiles } from "./files.ts";
@@ -37,16 +40,23 @@ import { GuestClient } from "./guest-client.ts";
 import * as invites from "./invites.ts";
 import { barRoomPerson, closeInvitesDb, createInvite, revokeGuestKeys, roomCode } from "./invites.ts";
 import { joinedRoute } from "./joined-routes.ts";
-import { addJoinedEntries, closeJoinedDb, joinedCode, joinedCursor, joinedEntries, joinedEntry, joinedKey, joinedRoom, nextBotAnswer, resetJoined, saveJoined, saveMyRoomBot } from "./joined.ts";
+import { addJoinedEntries, closeJoinedDb, joinedBox, joinedCode, joinedCursor, joinedDbFile, joinedEntries, joinedEntry, joinedFile, joinedKey, joinedRoom, keepJoinedPost, nextBotAnswer, resetJoined, saveJoined, saveMyRoomBot } from "./joined.ts";
+import type { BoxTransport } from "./room-box.ts";
 import { publishTurnAnswer } from "./multiplayer.ts";
 import { createPeopleOnlyRoom, setPeopleOnly } from "./people-only.ts";
 import { MyRoomBotTurns } from "./my-room-bots.ts";
 import { hostedSend, liveBotChain, stopBotChain } from "./send.ts";
 import { addTeamBot, removeTeamBot, teamBots } from "./team-bots.ts";
+import { addVisitor, makeVisitorLink } from "./visitors.ts";
 import { postFiles } from "../testing/post-files.ts";
 import { removeTestData, testHome } from "../testing/test-home.ts";
+import { setTestTime } from "../testing/test-time.ts";
 
 const BASE = "wink.test";
+const primary = join(testHome(), "primary");
+mkdirSync(primary, { recursive: true });
+const identity = loadOrCreateIdentity(primary);
+const boxHost = `${identity.label}.${BASE}`;
 /** The entry an older guest build accepts. */
 const olderEntry = z.object({
   seq: z.number().int().positive(),
@@ -133,7 +143,7 @@ beforeAll(async () => {
   const ca = await TestCa.create();
   caPem = ca.certPem;
   const contexts = new Map<string, SecureContext>();
-  for (const name of [HOST, MOVED, `relay.${MOVED_BASE}`]) {
+  for (const name of [HOST, MOVED, `relay.${MOVED_BASE}`, boxHost]) {
     const { keyPem, certPem } = await ca.issue(name);
     contexts.set(name, createSecureContext({ key: keyPem, cert: certPem }));
   }
@@ -194,7 +204,7 @@ beforeEach(() => {
   loseBotReceipt = false;
   refusePicture = undefined;
   vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
-  vi.setSystemTime(Date.now() + (skew += 2 * 60_000));
+  setTestTime(Date.now() + (skew += 2 * 60_000));
   close();
   removeTestData(DATA_DIR);
   mkdirSync(DATA_DIR, { recursive: true });
@@ -292,6 +302,84 @@ async function joinedTeam(name = "Mina") {
 }
 
 describe("teammate and the real door", () => {
+  it("keeps other people's joins on the teammate's PC without a new chat line or alert", async () => {
+    const { c, roomId } = await joinedTeam();
+    const before = c.room(roomId)!;
+    guestAlert.mockClear();
+    makeVisitorLink(roomId);
+    const { visitor } = addVisitor(roomId, "June");
+    hostNameChanged();
+    await until(() => Boolean(c.room(roomId)?.state?.visitors));
+    const after = c.room(roomId)!;
+    expect(after.state?.joins).toMatchObject([{ personId: visitor.id, name: "June", afterId: before.lastEntry!.id }]);
+    expect(after.unread).toBe(before.unread);
+    expect(texts(roomId)).toEqual(["welcome"]);
+    expect(guestAlert).not.toHaveBeenCalled();
+    expect(joinedRoom(roomId)?.state?.joins).toEqual(after.state?.joins);
+  });
+
+  it("hands the box to the ordinary stream on return and never posts there while live", async () => {
+    served = boxHost;
+    const dir = join(testHome(), "writer");
+    mkdirSync(dir, { recursive: true });
+    const relay = new RoomBoxStore(":memory:", Date.now, () => hop.up);
+    const watchers = new Set<() => void>();
+    const calls: string[] = [];
+    const transport = (): BoxTransport => ({
+      async call(request) {
+        const result = relay.apply(request);
+        calls.push(request.action.kind);
+        if (request.action.kind === "post" && result.status === 200) for (const changed of watchers) changed();
+        return result;
+      },
+      watch(_request, changed, signal) {
+        watchers.add(changed);
+        signal.addEventListener("abort", () => watchers.delete(changed));
+        changed();
+      },
+    });
+    configureRoomDoor({ store, hostName: () => "Edward", boxes: { dir: primary, host: () => boxHost, transport } });
+    const group = teamRoom();
+    const { roomId } = group.hosted;
+    const code = roomCode(roomId);
+    roomBoxesConnected(boxHost);
+    const c = client = new GuestClient({
+      bases: () => [BASE], joiner: () => ({ name: "Mina", device }),
+      boxes: { dir, host: () => null, transport },
+      https: { ca: caPem, lookup: loopbackLookup, port: hop.port },
+    });
+    try {
+      c.start();
+      const result = await c.join(`wkr1:${boxHost}:${code.id}.${code.secret}`);
+      expect(result.ok).toBe(true);
+      await live(c, roomId);
+      expect(joinedBox(roomId)?.pk).toBe(identity.pk);
+      const before = calls.length;
+      expect((await c.send(roomId, "at home")).ok).toBe(true);
+      expect(calls).toHaveLength(before);
+      hop.up = false;
+      roomBoxesConnected(null);
+      hop.drop();
+      await until(() => c.room(roomId)?.link === "offline");
+      expect((await c.send(roomId, "while away")).ok).toBe(true);
+      await until(() => c.room(roomId)?.entries.at(-1)?.text === "while away");
+      const provisional = c.room(roomId)!.entries.at(-1)!;
+      expect(c.room(roomId)?.outbox).toBeUndefined();
+      expect(calls.filter((kind) => kind === "post")).toHaveLength(1);
+      expect(recentRoomEntries(roomId, 10).some((entry) => entry.text === provisional.text)).toBe(false);
+      hop.up = true;
+      roomBoxesConnected(boxHost);
+      await live(c, roomId);
+      await until(() => !c.room(roomId)?.outbox?.length);
+      expect(c.room(roomId)?.entries.filter((entry) => entry.text === provisional.text)).toMatchObject([{ id: provisional.id }]);
+      expect(recentRoomEntries(roomId, 10).filter((entry) => entry.text === provisional.text)).toMatchObject([{ id: provisional.id }]);
+    } finally {
+      c.stop();
+      configureRoomDoor(null);
+      relay.close();
+    }
+  });
+
   it("loads more than 200 teammate bots live and on a fresh join", async () => {
     const { c, group, roomId } = await joinedTeam();
     for (let i = 0; i < 205; i++) addTeamBot(roomId, `p${Math.floor(i / 5)}`, `Bot ${i}`, "teal", []);
@@ -313,6 +401,74 @@ describe("teammate and the real door", () => {
     const { id, secret } = invites.ownerRoomCode(roomId, device);
     return `wkr1:${HOST}:${id}.${secret}`;
   }
+
+  it("opens a guest's words far up on the owner's other PC after an update, once the host comes back", async () => {
+    const { roomId } = teamRoom().hosted;
+    const old = teammate();
+    expect((await old.seat(ownerCode(roomId), roomId)).ok).toBe(true);
+    await live(old, roomId);
+    old.stop();
+    const author = { kind: "person" as const, id: `visitor-${"k".repeat(22)}`, name: "Kim (guest)" };
+    const file = { id: "f".repeat(24), name: "menu.pdf", type: "application/pdf", bytes: 7, sha256: "0".repeat(64) };
+    const line = appendRoomEntry(roomId, { author, text: "test from Kim", typed: "", files: [file] });
+    const home = { kind: "host" as const, id: "host", name: "Edward" };
+    appendRoomEntry(roomId, { author: home, text: "test from Home", replyToId: line.id });
+    const page = await snapshotFor(roomId, joinedKey(roomId)!.key);
+    const before = olderEntry.extend({ typed: z.string().optional() }).array().parse(page.entries);
+    addJoinedEntries(roomId, before, 2);
+    const later = Array.from({ length: 210 }, (_, i) => appendRoomEntry(roomId, { author: home, text: `later ${i}` }));
+    addJoinedEntries(roomId, later, 212);
+    expect(old.room(roomId, 212)?.entries[0]?.text).toBe("A guest wrote here. Update Wink to read it.");
+    expect(old.read(roomId, 212)).toMatchObject({ ok: true, value: { unread: 0 } });
+    closeJoinedDb();
+    const db = new DatabaseSync(joinedDbFile());
+    db.exec("DROP TABLE IF EXISTS stand_ins");
+    db.close();
+
+    vi.setSystemTime(Date.now() + 7 * 86_400_000);
+    hop.up = false;
+    const updated = teammate();
+    updated.start();
+    await until(() => updated.room(roomId)?.link === "offline");
+    hop.up = true;
+    await live(updated, roomId);
+    await expect.poll(() => updated.room(roomId, 212)?.entries[0]?.text).toBe("test from Kim");
+    const view = updated.room(roomId, 212)!;
+    expect(view.entries.slice(0, 2)).toMatchObject([{ seq: 1, id: line.id, author, files: [file] }, { seq: 2, replyToId: line.id, text: "test from Home" }]);
+    expect(joinedFile(roomId, file.id)).toEqual(file);
+    expect(joinedEntry(roomId, line.id)).toEqual(line);
+    expect([view.entries.length, view.unread, joinedCursor(roomId)]).toEqual([212, 0, 212]);
+    expect(guestAlert).not.toHaveBeenCalled();
+  });
+
+  it("carries the decision made before the other owner PC shared the group", async () => {
+    const bot = store.patchBot(store.createBot().id, { name: "Wink" })!;
+    const group = store.createGroup("Crew", [bot.id], false, undefined, undefined, { roomId: createRoom("Crew").id }) as HostedGroup;
+    const { roomId } = group.hosted;
+    const c = teammate();
+    expect((await c.seat(ownerCode(roomId), roomId)).ok).toBe(true);
+    await live(c, roomId);
+    const line: Message = { id: "before-sharing-local", role: "user", kind: "text", at: 1, text: "@Wink check", responderIds: [] };
+    expect(await c.carry(roomId, group.id, group.threadId, [line])).toBe(true);
+    expect(recentRoomEntries(roomId, 1)[0]?.responderIds).toEqual([]);
+  });
+
+  it("carries the next missing owner line after the first was taken back", async () => {
+    const group = teamRoom();
+    const { roomId } = group.hosted;
+    const c = teammate();
+    expect((await c.seat(ownerCode(roomId), roomId)).ok).toBe(true);
+    await live(c, roomId);
+    const first: Message = { id: "first-local-message", role: "user", kind: "text", at: 1, text: "take this back" };
+    const next = { ...first, id: "next-local-message", at: 2, text: "keep this" };
+    const sendId = `carry-${first.id}`;
+    keepJoinedPost(roomId, { sendId, text: first.text! });
+    expect(c.changePost(roomId, sendId).ok).toBe(true);
+    const carry = () => c.carry(roomId, group.id, group.threadId, [first, next]);
+    expect(await carry()).toBe(true);
+    expect(await carry()).toBe(true);
+    expect(recentRoomEntries(roomId, 10).map((row) => row.text)).toEqual([next.text]);
+  });
 
   it("carries only missing owner lines into the same shared task once", async () => {
     const group = teamRoom();
@@ -800,10 +956,10 @@ describe("teammate and the real door", () => {
     const sent = await c.send(roomId, "from Mina");
     expect(sent).toMatchObject({ ok: true, value: { text: "from Mina", author: { kind: "person", name: "Mina" } } });
     const again = await c.send(roomId, "from Mina", undefined, sent.sendId);
-    expect(again).toMatchObject({ ok: true, value: { seq: sent.ok ? sent.value.seq : -1 } });
+    expect(again).toMatchObject({ ok: true, value: { seq: sent.ok ? sent.value?.seq : -1 } });
     expect(recentRoomEntries(roomId, 10).map((entry) => entry.text)).toEqual(["welcome", "from host", "from Mina"]);
-    const reply = await c.send(roomId, "re", sent.ok ? sent.value.id : undefined);
-    expect(reply).toMatchObject({ ok: true, value: { replyToId: sent.ok ? sent.value.id : "" } });
+    const reply = await c.send(roomId, "re", sent.ok ? sent.value?.id : undefined);
+    expect(reply).toMatchObject({ ok: true, value: { replyToId: sent.ok ? sent.value?.id : "" } });
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(seqs(roomId)).toEqual([1, 2, 3, 4]);
   });
@@ -820,6 +976,7 @@ describe("teammate and the real door", () => {
     const { c, roomId } = await joinedTeam();
     const results = await Promise.all(["one", "two", "three", "four"].map((text) => c.send(roomId, text)));
     expect(results.every((result) => result.ok)).toBe(true);
+    await until(() => texts(roomId).includes("four"));
     expect(recentRoomEntries(roomId, 10).map((entry) => entry.text)).toEqual(["welcome", "one", "two", "three", "four"]);
   });
 
@@ -863,15 +1020,143 @@ describe("teammate and the real door", () => {
     expect(recentRoomEntries(roomId, 10).map((entry) => entry.text)).toEqual(["welcome", "on my way"]);
   });
 
-  it("fails a send while the host is offline and never sends it later", async () => {
+  it("keeps lines through a writer restart and sends them in order ahead of the next live line", async () => {
     const { c, roomId } = await joinedTeam();
     hop.up = false;
     hop.drop();
-    const failed = await c.send(roomId, "lost");
-    expect(failed).toMatchObject({ ok: false, status: 503, error: "unavailable", sendId: expect.any(String) });
+    await until(() => c.room(roomId)?.link === "offline");
+    const first = await c.send(roomId, "one");
+    await c.send(roomId, "two");
+    await c.send(roomId, "one", undefined, first.sendId);
+    c.stop();
+    closeJoinedDb();
+    const again = teammate();
+    expect(again.room(roomId)?.outbox?.map((line) => line.text)).toEqual(["one", "two"]);
+    expect(recentRoomEntries(roomId, 10).map((entry) => entry.text)).toEqual(["welcome"]);
+    hop.up = true;
+    again.start();
+    await live(again, roomId);
+    await again.send(roomId, "three");
+    await until(() => texts(roomId).includes("three"));
+    expect(recentRoomEntries(roomId, 10).map((entry) => entry.text)).toEqual(["welcome", "one", "two", "three"]);
+    await until(() => !again.room(roomId)?.outbox?.length);
+  });
+
+  it("delivers an owner's tag from another PC just once when the group wakes", async () => {
+    const bot = store.patchBot(store.createBot().id, { name: "Wink" })!;
+    const group = store.createGroup("Crew", [bot.id], false, undefined, undefined, { roomId: createRoom("Crew").id }) as HostedGroup;
+    const { roomId } = group.hosted;
+    const c = teammate();
+    expect((await c.seat(ownerCode(roomId), roomId)).ok).toBe(true);
+    await live(c, roomId);
+    hop.up = false;
+    hop.drop();
+    await until(() => c.room(roomId)?.link === "offline");
+    const sent = await c.send(roomId, "@Wink check", undefined, undefined, [], [bot.id]);
+    expect(roomAsks(roomId, ["queued"])).toEqual([]);
     hop.up = true;
     await live(c, roomId);
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await until(() => texts(roomId).includes("@Wink check"));
+    await c.send(roomId, "@Wink check", undefined, sent.sendId, [], [bot.id]);
+    expect(texts(roomId)).toEqual(["@Wink check"]);
+    expect(roomAsks(roomId, ["queued"])).toMatchObject([{ botId: bot.id }]);
+  });
+
+  it.each(["before", "after"])("keeps one line and one bot request across a cut %s writing the host's chat", async (when) => {
+    const bot = store.patchBot(store.createBot().id, { name: "Wink" })!;
+    const group = store.createGroup("Crew", [bot.id], false, undefined, undefined, { roomId: createRoom("Crew").id }) as HostedGroup;
+    const { roomId } = group.hosted;
+    const c = teammate();
+    await c.join(codeFor(group, "Mina"));
+    await live(c, roomId);
+    const append = store.appendMessage.bind(store);
+    const cut = vi.spyOn(store, "appendMessage").mockImplementationOnce((threadId, row) => {
+      if (when === "after") append(threadId, row);
+      throw Object.assign(new Error("unavailable"), { status: 503 });
+    });
+    await c.send(roomId, "@Wink check");
+    cut.mockRestore();
+    await until(() => roomAsks(roomId, ["queued"]).length > 0);
+    expect(recentRoomEntries(roomId, 10).map((entry) => entry.text)).toEqual(["@Wink check"]);
+    expect(store.messagesFor(group.threadId).map((row) => row.text)).toEqual(["@Wink check"]);
+    expect(roomAsks(roomId, ["queued"])).toMatchObject([{ botId: bot.id }]);
+  });
+
+  it("keeps a send when the stream still looks live but the group's PC has gone silent", async () => {
+    const { c, roomId } = await joinedTeam();
+    hop.up = false;
+    expect(c.room(roomId)?.link).toBe("live");
+    const result = await joinedRoute("POST", `/api/joined/rooms/${roomId}/send`, c, async () => ({ text: "still here" }));
+    expect(result?.status).toBe(202);
+    expect(c.room(roomId)?.outbox).toMatchObject([{ text: "still here" }]);
+    const waiting = c.room(roomId)!.outbox![0]!;
+    expect(c.changePost(roomId, waiting.sendId, "updated").ok).toBe(true);
+    hop.up = true;
+    await until(() => texts(roomId).includes("updated"));
+    expect(texts(roomId)).toEqual(["welcome", "updated"]);
+  });
+
+  it.each(["owner", "member"])("drops a removed person pick when a waiting %s reply is edited back to a bot", async (role) => {
+    const bot = store.patchBot(store.createBot().id, { name: "Writer" })!;
+    const group = store.createGroup("Crew", [bot.id], false, undefined, undefined, { roomId: createRoom("Crew").id }) as HostedGroup;
+    const { roomId } = group.hosted;
+    const question = appendRoomEntry(roomId, { author: { kind: "bot", id: bot.id, name: bot.name }, text: "What should I check?" });
+    const c = teammate();
+    if (role === "owner") {
+      const { id, secret } = invites.ownerRoomCode(roomId, device);
+      expect((await c.seat("wkr1:" + HOST + ":" + id + "." + secret, roomId)).ok).toBe(true);
+    } else expect((await c.join(codeFor(group, "Mina"))).ok).toBe(true);
+    await live(c, roomId);
+    hop.up = false;
+    hop.drop();
+    await until(() => c.room(roomId)?.link === "offline");
+    const post = await c.send(roomId, "@Edward what next?", question.id, undefined, undefined, ["host"]);
+    expect(c.changePost(roomId, post.sendId!, "Check the map.")).toMatchObject({ ok: true });
+    const kept = await c.send(roomId, "@Edward hello", question.id, undefined, undefined, ["host"]);
+    expect(c.changePost(roomId, kept.sendId!, "@Edward still for you").ok).toBe(true);
+    hop.up = true;
+    await live(c, roomId);
+    await until(() => !c.room(roomId)?.outbox);
+    expect(texts(roomId)).toEqual([question.text, "Check the map.", "@Edward still for you"]);
+    expect(roomAsks(roomId, ["queued"]).map((ask) => roomEntry(roomId, ask.entryId)?.text)).toEqual(["Check the map."]);
+  });
+
+  it("edits in place, takes a line back and ignores a phone repeating its original post", async () => {
+    const { c, roomId } = await joinedTeam();
+    hop.up = false;
+    hop.drop();
+    await until(() => c.room(roomId)?.link === "offline");
+    const post = (text: string) => c.send(roomId, text, undefined, text.repeat(6));
+    await post("one");
+    await post("two");
+    await post("three");
+    const change = (id: string, text?: string) => joinedRoute(text ? "PATCH" : "DELETE", `/api/joined/rooms/${roomId}/outbox/${id.repeat(6)}`, c, async () => ({ text }));
+    expect((await change("one", "first"))?.status).toBe(200);
+    expect((await change("two"))?.status).toBe(200);
+    await post("two");
+    await post("one");
+    expect(c.room(roomId)?.outbox?.map((line) => line.text)).toEqual(["first", "three"]);
+    hop.up = true;
+    await until(() => texts(roomId).includes("three"));
+    expect(texts(roomId)).toEqual(["welcome", "first", "three"]);
+    expect((await change("three"))?.status).toBe(409);
+    hop.up = false;
+    hop.drop();
+    await until(() => c.room(roomId)?.link === "offline");
+    await post("one");
+    expect(c.room(roomId)?.outbox).toBeUndefined();
+  });
+
+  it("keeps refused words on a removed seat without posting them", async () => {
+    const { c, roomId } = await joinedTeam();
+    hop.up = false;
+    hop.drop();
+    await until(() => c.room(roomId)?.link === "offline");
+    await c.send(roomId, "private");
+    removeRoomPerson(roomId, roomPeople(roomId)[0]!.id);
+    hop.up = true;
+    await until(() => c.room(roomId)?.status === "removed");
+    expect(c.room(roomId)?.outbox).toMatchObject([{ text: "private", failed: true }]);
     expect(recentRoomEntries(roomId, 10).map((entry) => entry.text)).toEqual(["welcome"]);
   });
 
@@ -2014,9 +2299,16 @@ describe("post_to_group into a joined room", () => {
     const me = c.room(roomId)!.me.id;
     const source = hostedSend(group, { kind: "person", id: me }, "@RAG check the list").entry;
     stopBotChain(roomId);
-    expect((await c.postBot(roomId, roomBotId, "@Scout help", undefined, false, undefined, false, source.id)).ok).toBe(true);
+    const post = await c.postBot(roomId, roomBotId, "@Scout help", undefined, false, undefined, false, source.id);
+    if (!post.ok) throw new Error(post.error);
+    expect(post.value).not.toBeNull();
+    expect(roomAsks(roomId, ["queued"])).toEqual([]);
+    expect(roomAskDeps().dispatch).not.toHaveBeenCalled();
+    expect((await c.botSend(roomId, roomBotId, "Done", source.id)).ok).toBe(true);
     stopRoomAsks(roomId);
-    expect(roomAsks(roomId, ["queued"])).toMatchObject([{ botId: bot.id }]);
+    const ask = { botId: bot.id, entryId: post.value!.id, asker: { kind: "person", id: me } };
+    expect(roomAsks(roomId, ["queued"])).toMatchObject([ask]);
+    expect(roomAskDeps().dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(ask));
     stopRoomAsks(roomId, `person:${me}`);
     expect(roomAsks(roomId, ["queued"])).toEqual([]);
   });

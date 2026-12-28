@@ -9,7 +9,7 @@ import type { InstanceInfo } from "@/state/store";
 import { usageInstances } from "@/state/usage-instances";
 
 const { mockState, mockApi, settle, pendingPaths } = vi.hoisted(() => {
-  const pending = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
+  const pending: { path: string; resolve: (value: unknown) => void; reject: (error: Error) => void }[] = [];
   const state: { instances: InstanceInfo[]; bots: never[]; appSettingsSection: string; config: unknown } = {
     instances: [], bots: [], appSettingsSection: "account", config: null,
   };
@@ -18,12 +18,14 @@ const { mockState, mockApi, settle, pendingPaths } = vi.hoisted(() => {
     mockApi: vi.fn((path: string): Promise<unknown> => {
       if (path === "/api/accounts") return Promise.resolve({ accounts: [] });
       if (path.startsWith("/api/usage/board")) return new Promise(() => {});
-      return new Promise((resolve, reject) => pending.set(path, { resolve, reject }));
+      return new Promise((resolve, reject) => pending.push({ path, resolve, reject }));
     }),
-    pendingPaths: () => [...pending.keys()],
-    settle: (path: string, outcome: "ok" | "fail" | Record<string, unknown>) => {
-      const entry = pending.get(path);
-      pending.delete(path);
+    pendingPaths: () => pending.map(entry => entry.path),
+    settle: (path: string, outcome: "ok" | "fail" | Record<string, unknown>, latest = false) => {
+      const matches = (entry: { path: string }) => entry.path === path;
+      const index = latest ? pending.findLastIndex(matches) : pending.findIndex(matches);
+      if (index === -1) return;
+      const [entry] = pending.splice(index, 1);
       if (outcome === "fail") return entry?.reject(new Error("offline"));
       if (typeof outcome === "object") return entry?.resolve(outcome);
       const observedAt = new Date().toISOString();
@@ -132,6 +134,20 @@ describe("Usage auto refresh", () => {
     expect(refreshed()).toEqual([path, path]);
   });
 
+  it.each([true, false])("keeps a running read and its cooldown when the same login reopens (ok=%s)", async ok => {
+    const path = "/api/usage/refresh/claude";
+    mockState.instances = [engine("claude", "claudeAgent", "Claude")];
+    await open();
+    await open(createElement("div"));
+    await open();
+    await act(async () => {
+      settle(path, ok ? { status: "fresh", report: freshReading() } : { error: "offline", retryInMs: 600_000 });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    if (ok) expect(mockState.instances[0].rateLimits).toBeDefined();
+    expect(refreshed()).toEqual([path]);
+  });
+
   it("uses the remaining age when the host returns a still-fresh cached reading", async () => {
     const path = "/api/usage/refresh/claude";
     mockState.instances = [engine("claude", "claudeAgent", "Claude")];
@@ -193,8 +209,12 @@ describe("Usage auto refresh", () => {
     await open();
     mockState.instances = mockState.instances.map((instance) => ({ ...instance, snapshot: { ...instance.snapshot, account: "new@example.test" } }));
     await open();
-    await act(async () => { settle("/api/usage/refresh/grok", { report: reading(minutesAgo(0), 100) }); });
+    const path = "/api/usage/refresh/grok";
+    expect(refreshed()).toEqual([path, path]);
+    await act(async () => { settle(path, { report: reading(minutesAgo(0), 100) }); });
     expect(mockState.instances[0].rateLimits).toBeUndefined();
+    await act(async () => { settle(path, { report: reading(minutesAgo(0), 15) }); });
+    expect(mockState.instances[0].rateLimits?.windows[0].usedPercent).toBe(15);
   });
 
   it("leaves background checks off when Settings opens on another tab", async () => {
@@ -350,6 +370,48 @@ describe("Usage auto refresh", () => {
       expect(refreshed()).toEqual([path]);
       await act(async () => { settle(path, "ok"); });
       expect(button()!.disabled).toBe(false);
+    });
+
+    it("leaves the new login free to refresh while the previous manual check runs", async () => {
+      const login = (account: string) => [engine("claude", "claudeAgent", "Claude", {
+        snapshot: { state: "available", authenticated: true, account }, rateLimits: freshReading(),
+      })];
+      mockState.instances = login("old@example.test");
+      await open(quick());
+      await act(async () => { button()!.click(); });
+      mockState.instances = login("new@example.test");
+      await open(quick());
+      expect(button()!.disabled).toBe(false);
+      await act(async () => { button()!.click(); });
+      const path = "/api/usage/refresh/claude?fresh=1";
+      expect(refreshed()).toEqual([path, path]);
+      await act(async () => settle(path, { status: "no_observation" }));
+      expect(button()!.disabled).toBe(true);
+      await act(async () => settle(path, { report: reading(minutesAgo(0), 15) }));
+      expect(button()!.disabled).toBe(false);
+    });
+
+    it.each(["old first", "new first"])("refreshes the new login while the previous check is still running (%s)", async (order) => {
+      const path = "/api/usage/refresh/claude";
+      const login = (account: string) => [engine("claude", "claudeAgent", "Claude", { snapshot: { state: "available", authenticated: true, account } })];
+      mockState.instances = login("old@example.test");
+      await open(quick());
+      mockState.instances = login("new@example.test");
+      await open(quick());
+      await act(async () => { button()!.click(); });
+      const old = () => act(async () => settle(path, { report: reading(minutesAgo(0), 100) }));
+      const current = () => act(async () => settle(path, { report: reading(minutesAgo(0), 12) }, true));
+      if (order === "old first") {
+        await old();
+        expect(mockState.instances[0].rateLimits).toBeUndefined();
+        expect(button()!.disabled).toBe(true);
+        await current();
+      } else {
+        await current();
+        await old();
+      }
+      expect(mockState.instances[0].rateLimits?.windows[0].usedPercent).toBe(12);
+      expect(refreshed()).toEqual([path, path]);
     });
 
     it("stays at one in-flight check and pauses while hidden", async () => {

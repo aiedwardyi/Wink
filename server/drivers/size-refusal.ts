@@ -33,7 +33,7 @@ export function settleSizeRefusals(adapter: ProviderAdapter): void {
     if (!turn || turnId !== turn.id) return tell(event);
     if (acts(event)) turn.ran = true;
     if (event.type === "session.started") turn.resumed = event.sessionId === turn.input?.resumeCursor;
-    if (event.type === "runtime.error" && saysTooLong(event.message)) {
+    if (event.type === "runtime.error" && !event.safetyRefusal && saysTooLong(event.message)) {
       turn.refused = true;
       return;
     }

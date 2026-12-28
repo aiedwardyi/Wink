@@ -1,16 +1,18 @@
-import { Download, FileText } from "lucide-react";
+import { Download, FileText, Globe } from "lucide-react";
 import { memo, useMemo, useState } from "react";
-import type { VisitorFile, VisitorState } from "../../shared/visitors";
+import { isMedia, type VisitorFile, type VisitorState } from "../../shared/visitors";
 import type { Row } from "./feed";
 import { besideWords, Markdown, Plain } from "./Markdown";
+import { Marks } from "./Marks";
+import { PageLine, usePage } from "./pages";
 import { Face, isPicture, Picture, useBlobUrl } from "./parts";
+import { Player } from "./Player";
 import type { LinkState, OutFile, Outgoing, Room } from "./room";
 import type { Shown } from "./Viewer";
-import { locale, say } from "./words";
+import { say, times } from "./words";
 
-const tag = locale === "ko" ? "ko-KR" : navigator.language;
-const clock = new Intl.DateTimeFormat(tag, { hour: "numeric", minute: "2-digit" });
-const day = new Intl.DateTimeFormat(tag, { weekday: "short", month: "short", day: "numeric" });
+export const clock = times({ hour: "numeric", minute: "2-digit" });
+const day = times({ weekday: "short", month: "short", day: "numeric" });
 
 const midnight = (at: Date) => new Date(at.getFullYear(), at.getMonth(), at.getDate()).getTime();
 
@@ -27,15 +29,16 @@ function size(bytes: number): string {
 
 function FileCard({ file, room }: { file: VisitorFile; room: Room }) {
   const [failed, setFailed] = useState(false);
+  const page = usePage(file);
   if (file.deleted) return <p className="file file-gone">{say("fileGone")}</p>;
   return (
-    <button type="button" className="file" aria-label={say("download", { name: file.name })} onClick={() => {
+    <button type="button" className="file" aria-label={page ? file.name : say("download", { name: file.name })} onClick={page ?? (() => {
       setFailed(false);
       room.openFile(file.id).then((url) => location.assign(url), () => setFailed(true));
-    }}>
+    })}>
       <FileText size={20} aria-hidden />
       <span><b>{file.name}</b><small>{failed ? say("downloadFailed") : size(file.bytes)}</small></span>
-      <Download size={17} aria-hidden />
+      {page ? <Globe size={17} aria-hidden /> : <Download size={17} aria-hidden />}
     </button>
   );
 }
@@ -52,12 +55,14 @@ export const Line = memo(function Line({ row, state, room, onShow }: { row: Extr
       {(line.text || line.quote) && (
         <div className="bubble">
           {line.quote && <blockquote className="quote"><b>{line.quote.name}</b><span>{line.quote.text}</span></blockquote>}
-          {line.text && (kind === "bot" ? <Markdown text={line.text} files={line.files} room={room} onShow={onShow} /> : <p className="plain"><Plain text={line.text} /></p>)}
+          {line.text && <PageLine.Provider value={line.id}>{kind === "bot" ? <Markdown text={line.text} files={line.files} room={room} onShow={onShow} /> : <p className="plain"><Plain text={line.text} /></p>}</PageLine.Provider>}
         </div>
       )}
       {files.length > 0 && <div className="files">{files.map((file) => isPicture(file)
         ? <Picture key={file.id} file={file} room={room} onShow={onShow} />
+        : isMedia(file) ? <Player key={file.id} file={file} room={room} size={size(file.bytes)}><FileCard file={file} room={room} /></Player>
         : <FileCard key={file.id} file={file} room={room} />)}</div>}
+      <Marks lineId={line.id} room={room} />
       {last && <time dateTime={new Date(line.at).toISOString()}>{clock.format(line.at)}</time>}
     </article>
   );

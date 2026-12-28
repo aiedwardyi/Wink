@@ -1,6 +1,7 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { groupPlanSchema, localPlanSchema, type GroupPlan } from "../shared/group-steps.ts";
+import { steadyNow } from "../shared/steady-time.ts";
 import { readJsonFile, writeFileAtomic } from "./atomic.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { TASK_STATE_DIR, type TaskResumePacket } from "./task-state.ts";
@@ -69,8 +70,8 @@ export function sharedPlan(plan: GroupPlan): GroupPlan {
 export function putPlan(thread: string, plan: GroupPlan, group?: GroupRecord, store?: Pick<Store, "emit">): boolean {
   const plans = savedPlans(thread);
   const old = plans.find(p => p.botId === plan.botId);
-  if (old && (old.updatedAt > plan.updatedAt || JSON.stringify(old) === JSON.stringify(plan))) return false;
-  const next = [...plans.filter(p => p !== old), plan];
+  if (old && (old.updatedAt > plan.updatedAt || JSON.stringify({ ...old, savedAt: undefined }) === JSON.stringify(plan))) return false;
+  const next = [...plans.filter(p => p !== old), { ...plan, savedAt: steadyNow() }];
   mkdirSync(TASK_STATE_DIR, { recursive: true });
   writeFileAtomic(path(thread), JSON.stringify(next), { mode: 0o600 });
   cache.set(thread, next);

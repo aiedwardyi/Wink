@@ -26,6 +26,13 @@ const held = () => mdb.messageDatabase().prepare("SELECT post FROM owner_posts O
 const texts = () => store.messagesFor(bot.threadId).filter((row) => row.kind === "text").map((row) => row.text);
 
 describe("a message left in the 1:1", () => {
+  it("leaves the database alone at startup when no messages have ever waited", () => {
+    const db = mdb.messageDatabase();
+    const before = db.prepare("PRAGMA schema_version").get();
+    createOwnerPosts({ store, sideThreads, writing: () => false }).deliver();
+    expect(db.prepare("PRAGMA schema_version").get()).toEqual(before);
+  });
+
   it("is one ordinary bot row that turns the chat unread, and the next turn is told", () => {
     const { post } = createOwnerPosts({ store, sideThreads, writing: () => false });
     store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "hi" });
@@ -218,7 +225,7 @@ describe("the post_to_owner route", () => {
 
   it("refuses a run started from outside, by its own session's token", async () => {
     const { callers } = new WebhookSessions();
-    const session = webhookSession(bot.id, "t");
+    const session = webhookSession(bot.id, "t", "t", { role: "webhookTask" });
     // SAFETY: naming a caller never reads the session's engine, which is all this leaves out.
     callers.helpers.set(`Bearer ${session.token}`, { ...session, requests: new Set(), background: false } as never);
     const refused = await send({ caller: () => callers.resolve(`Bearer ${session.token}`) });

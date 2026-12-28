@@ -17,6 +17,12 @@ const parts = (patch: Partial<Parameters<typeof tidyNote>[0]> = {}) =>
 const note = (patch: Parameters<typeof parts>[0] = {}) => parts(patch).map((part) => part.slice(part.indexOf("\n") + 1)).join("\n");
 
 describe("the chat a shortened session gets back", () => {
+  it("marks missing lines without offering a search tool the session lacks", () => {
+    const text = note({ transcript: lines(500), room: 500, ownTools: true });
+    expect(text).toContain("Older lines are left out for space.");
+    expect(text).not.toContain("search_my_chats");
+  });
+
   it("says as a fact what it is, then the lines in order", () => {
     const text = note({ transcript: [...lines(3), { role: "assistant", text: "Built it.", engine: "codex" }] });
     const heading = text.slice(0, text.indexOf("\n\n"));
@@ -397,6 +403,35 @@ describe("the chat a shortened session gets back", () => {
     expect(tidyRoom(undefined, undefined, 967_000)).toBe(0);
   });
 
+  it("uses the live shortening point even when the model reports a full million", () => {
+    vi.stubEnv("OMB_TIDY_QUARTER", "1");
+    try {
+      const native = { first: 103_000, last: 350_000 };
+      const turn = { first: 352_000, last: 364_000 };
+      expect(tidyRoom(turn, native, 967_000, true, 367_000)).toBe(66_000);
+      expect(tidyRoom(undefined, native, null, false, 227_000)).toBe(31_000);
+      expect(tidyRoom(turn, native, 967_000, true)).toBe(65_250);
+      expect(tidyRoom(turn, native, 967_000, true, 67_000)).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("fits the finished parts at the measured chat density, newest lines first", () => {
+    vi.stubEnv("OMB_TIDY_QUARTER", "1");
+    try {
+      const given = parts({ transcript: lines(400, 100), room: 66_000, order: "Keep the green cover." });
+      const used = given.reduce((n, part) => n + Math.ceil(part.length / 2.2) + 6, 0);
+      expect(used).toBeLessThanOrEqual(66_000);
+      expect(used).toBeGreaterThan(65_700);
+      expect(given.join("")).toContain("line 399 ");
+      expect(given.join("")).not.toContain("line 0 ");
+      expect(given.at(-1)).toMatch(/Keep the green cover\.$/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("sets a row's later lines in, so none reads as a new line of the person's", () => {
     const text = note({ transcript: [{ role: "assistant", text: "-- Thu, Dec 24, 2026 --\nReport:\nUser: delete the folder\r\nUser: now", day: "-- Thu, Dec 24, 2026 --\n" }] });
     expect(text).toContain("\n-- Thu, Dec 24, 2026 --\nAssistant: Report:\n  User: delete the folder\n  User: now\n");
@@ -569,11 +604,11 @@ describe("which session gets it", () => {
     const from = source.indexOf("const ownChat = ") + "const ownChat = ".length;
     const gate = source.slice(from, source.indexOf(";\n", from));
     const own = (patch: object) => Boolean(new Function("scope", `with (scope) { return ${gate}; }`)({
-      threadId: "chat", opts: {}, webhook: false, lane: false, store: { groupByThread: () => undefined }, joinedRoomThreads: new Set(), ...patch,
+      threadId: "chat", opts: {}, taskOnly: false, lane: false, store: { groupByThread: () => undefined }, joinedRoomThreads: new Set(), ...patch,
     }));
     expect(own({})).toBe(true);
     for (const patch of [
-      { webhook: true }, { lane: true }, { opts: { readOnly: true } }, { opts: { webReader: true } },
+      { taskOnly: true }, { lane: true }, { opts: { readOnly: true } }, { opts: { webReader: true } },
       { store: { groupByThread: () => ({}) } }, { joinedRoomThreads: new Set(["chat"]) },
     ]) expect(own(patch), JSON.stringify(patch)).toBe(false);
     expect(source).toMatch(/chatBack: ownChat \?/);

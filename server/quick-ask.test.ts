@@ -1,18 +1,21 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { createBotChatRoutes } from "./bot-chat-routes.ts";
 import { DATA_DIR } from "./config.ts";
 import { prepareModelContext, routineCardsSinceLastUserTurn } from "./context-compaction.ts";
-import type { RuntimeEvent } from "./contracts.ts";
+import type { ProviderInstance, RuntimeEvent } from "./contracts.ts";
+import { CodexDriver } from "./drivers/codex.ts";
 import { endsNoteWindow } from "./pane-wake.ts";
 import { watchPeerTurn } from "./peer-takeover.ts";
 import { _resetPeerUserReplies, drainPeerUserReplies, persistPeerUserReply, settlePeerUserReplies } from "./peer-user-reply.ts";
-import { quickAnswersSinceLastUserTurn, quickAnswersTaken, quickAskThreads, recoverQuickAsks, routesAck, routesQuick, type QuickGate } from "./quick-ask.ts";
+import { quickAnswersSinceLastUserTurn, quickAnswersTaken, quickAskThreads, recoverQuickAsks, routesAck, routesQuick, type QuickAsk, type QuickGate } from "./quick-ask.ts";
 import { bootRowsNow } from "./testing/boot-rows.ts";
+import { recordEvents } from "./testing/events.ts";
 import { CLAIM_LOG, claimLogIdle } from "./claim-check.ts";
 import { coldQuickAsks } from "./cold-thread.ts";
 import { createStartupTiming } from "./startup-timing.ts";
@@ -38,6 +41,7 @@ vi.mock("./steer-queue.ts", async (importOriginal) => {
 afterEach(() => {
   queueFails.on = false;
   _resetSteerQueue();
+  _resetPeerUserReplies();
   vi.restoreAllMocks();
 });
 
@@ -55,7 +59,7 @@ const releaseAndSettle = async (release: () => void, ready?: () => void) => {
   await new Promise((resolve) => setTimeout(resolve, 20));
 };
 
-function harness(opts: { busy?: boolean; consumed?: boolean; queueing?: boolean; result?: QuickResult; quick?: boolean; taken?: boolean; restart?: (store: Store, threadId: string) => void } = {}) {
+function harness(opts: { instance?: ProviderInstance; botCaller?: boolean; busy?: boolean; consumed?: boolean; queueing?: boolean; result?: QuickResult; quick?: boolean; taken?: boolean; restart?: (store: Store, threadId: string) => void } = {}) {
   const selection = { instanceId: "claude", model: "opus", effort: "max" as const };
   let store = new Store(() => selection);
   const bot = store.createBot({}, { seedMessages: false });
@@ -74,7 +78,7 @@ function harness(opts: { busy?: boolean; consumed?: boolean; queueing?: boolean;
   const instance = { instanceId: "claude", driverKind: "claudeAgent", adapter, generateText: vi.fn(async () => "") };
   let release: () => void = () => {};
   const gate = new Promise<void>((resolve) => (release = resolve));
-  const ask = vi.fn(async () => {
+  const ask = vi.fn<QuickAsk>(async () => {
     await gate;
     return opts.result ?? ANSWER;
   });
@@ -82,7 +86,8 @@ function harness(opts: { busy?: boolean; consumed?: boolean; queueing?: boolean;
   const startTurn = vi.fn(async () => ({}));
   const noop = () => {};
   const routes = createBotChatRoutes({
-    cfg: {}, threadSyncGate: { enabled: false }, store, registry: new Map([["claude", instance]]),
+    cfg: {}, threadSyncGate: { enabled: false }, store, registry: new Map([["claude", opts.instance ?? instance]]),
+    botCaller: () => opts.botCaller,
     wireBot: () => ({}), wireTask: () => ({}),
     sendSequencer: new SendSequencer(), startTurn, noteTalked: noop, pullSyncedThread: noop, resolveReplyTarget: () => undefined,
     ensureChatLatency: noop, markChatLatency: noop, broadcast: noop, clearUnattended: noop, resumePaneWakes: noop,
@@ -419,6 +424,26 @@ describe("quick route", () => {
     expect(rows[0]!.queued).toBeUndefined();
   });
 
+  it.each(["alarm", "helper", "other PC", "call", "peer", "ordinary"])("answers a line taken in a %s turn that ends with only tools", async kind => {
+    const h = harness({ consumed: true, quick: false });
+    const { threadId } = h.bot;
+    const end = kind === "peer" ? watchPeerTurn(threadId) : undefined;
+    try {
+      h.store.appendMessage(threadId, { role: "bot", kind: "note", text: kind });
+      const call = kind === "call" ? { id: "c-0123456789ab", ask: true } : undefined;
+      const text = "Move the second take";
+      expect((await h.send({ text, call })).data).toMatchObject({ steered: true });
+      h.store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: kind === "ordinary" ? "Edit" : "no_reply_needed", ok: true } });
+      settlePeerUserReplies(threadId);
+      h.store.setActivity(h.bot.id, "idle");
+      const reply = vi.fn(async () => {});
+      drainPeerUserReplies(h.store, h.startTurn, () => false, null, reply);
+      expect(h.steer).toHaveBeenCalledOnce();
+      expect(h.startTurn).not.toHaveBeenCalled();
+      expect(reply).toHaveBeenCalledExactlyOnceWith(h.bot.id, expect.stringContaining(text), expect.objectContaining({ threadId }));
+    } finally { end?.(); }
+  });
+
   it("leaves a send in a peer-watched turn to the bot's own tagged line, with no reply beside it", async () => {
     const h = harness({ result: { route: "answer", text: "Got it, switching.", ms: 4 } });
     const end = watchPeerTurn(h.bot.threadId);
@@ -453,6 +478,24 @@ describe("quick route", () => {
     expect(h.steer).not.toHaveBeenCalled();
     const retry = await h.send({ text: QUESTION, sendId: "send-quick-0000000001" });
     expect(retry.data).toMatchObject({ quick: true, message: { id: ask!.id } });
+  });
+
+  it("hands a question over once when saving its read mark fails", async () => {
+    const h = harness({ consumed: true, result: { route: "handoff", ms: 3 } });
+    const patch = h.store.patchMessage.bind(h.store);
+    let failed = false;
+    vi.spyOn(h.store, "patchMessage").mockImplementation((threadId, id, change) => {
+      if (change.steered && !failed) {
+        failed = true;
+        throw new Error("disk full");
+      }
+      return patch(threadId, id, change);
+    });
+    await h.send({ text: QUESTION });
+    await h.settled();
+    expect(failed).toBe(true);
+    expect(h.steer).toHaveBeenCalledTimes(1);
+    expect(h.startTurn).not.toHaveBeenCalled();
   });
 
   it("hands off down today's steer, flipping the ask row", async () => {
@@ -824,7 +867,7 @@ describe("one fast reply covers every unanswered line of the busy turn", () => {
   }
   const replied = (h: ReturnType<typeof harness>) =>
     h.rows().flatMap((row) => (row.role === "bot" && row.quick?.state === "answer" ? [row.quick.askId!, ...(row.quick.covers ?? [])] : []));
-  const helperInput = (h: ReturnType<typeof harness>, call: number) => (h.ask.mock.calls[call] as unknown[])[2] as { text: string; earlier?: string[] };
+  const helperInput = (h: ReturnType<typeof harness>, call: number) => h.ask.mock.calls[call]![2];
 
   it.each([["a question", GITHUB]])("two lines in one busy turn both get answered, in one reply, when the second is %s", async (_kind, text) => {
     const h = harness({ consumed: true, result: { route: "answer", text: "Doubles get blocked; the shot needs the file list closed.", ms: 4 } });
@@ -879,6 +922,66 @@ describe("one fast reply covers every unanswered line of the busy turn", () => {
     expect(h.ask).toHaveBeenCalledTimes(2);
     expect([helperInput(h, 0).earlier, helperInput(h, 1).earlier]).toEqual([[ACCOUNT.replace(/\s+/g, " ")], undefined]);
     expect(replied(h).filter((id) => id === account.id)).toHaveLength(1);
+  });
+
+  it.each([1, 2])("tells the helper which line is left after answer %d", async answered => {
+    const h = harness({ consumed: true });
+    const end = watchPeerTurn(h.bot.threadId);
+    _resetPeerUserReplies();
+    try {
+      const lines = [STATEMENT, ACCOUNT];
+      for (const text of lines) await h.send({ text });
+      persistPeerUserReply(h.store, {
+        eventId: "reply", provider: "fake", createdAt: new Date().toISOString(),
+        threadId: h.bot.threadId, type: "item.completed", itemType: "assistant_text", text: `<user${answered}>Done.</user${answered}>`,
+      });
+      await h.send({ text: GITHUB });
+      await h.settled();
+      const input = helperInput(h, 0);
+      expect(input.earlier).toBeUndefined();
+      expect(input.notes).not.toContain(lines[answered - 1]!.replace(/\s+/g, " "));
+      expect(input.notes).toContain(JSON.stringify(lines[2 - answered]!.replace(/\s+/g, " ")));
+    } finally {
+      end();
+      _resetPeerUserReplies();
+    }
+  });
+
+  it("tells the helper the bot is working on the open line without asking it to answer twice", async () => {
+    const h = harness({ consumed: true });
+    const end = watchPeerTurn(h.bot.threadId);
+    try {
+      await h.send({ text: STATEMENT });
+      h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: "Hidden", summarized: true });
+      await h.send({ text: GITHUB });
+      await h.settled();
+      const input = helperInput(h, 0);
+      expect(input.notes).toContain(STATEMENT);
+      expect(input.notes).toMatch(/working on|in progress/);
+      expect(input.earlier).toBeUndefined();
+      expect(h.rows().at(-1)?.quick?.covers).toBeUndefined();
+    } finally {
+      end();
+      _resetPeerUserReplies();
+    }
+  });
+
+  it("leaves an explicit reply out of the helper's open lines", async () => {
+    const h = harness({ consumed: true });
+    await h.send({ text: STATEMENT });
+    h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: "Done.", replyToId: h.rows().at(-1)!.id });
+    await h.send({ text: GITHUB });
+    await h.settled();
+    expect(JSON.stringify(helperInput(h, 0))).not.toContain(STATEMENT);
+  });
+
+  it("keeps answered lines out of the helper's open questions", async () => {
+    const h = harness({ consumed: true });
+    await h.send({ text: STATEMENT });
+    h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: "That works." });
+    await h.send({ text: GITHUB });
+    await h.settled();
+    expect(JSON.stringify(helperInput(h, 0))).not.toContain(STATEMENT);
   });
 
   it("covers no line the bot took", async () => {
@@ -1181,6 +1284,75 @@ describe("boot recovery", () => {
     h.release();
     expect(_queuedCount(other.threadId)).toBe(1);
     expect(h.store.row(other.threadId, other.ask.id)?.quick).toEqual({ state: "handoff" });
+  });
+});
+
+describe("the working bot answers the person itself", () => {
+  it("retains the bot caller when a send starts idle but could join a running turn", async () => {
+    const h = harness({ busy: false, botCaller: true });
+    await h.send({ text: QUESTION });
+    expect(h.startTurn).toHaveBeenCalledWith(h.bot.id, QUESTION, expect.objectContaining({ botCaller: true }));
+  });
+
+  it.each(["typed", "spoken", "choice", "two lines", "bot caller"])("answers once and continues in the same turn (%s)", async kind => {
+    const cli = fileURLToPath(new URL("./testing/fake-codex-app-server.ts", import.meta.url));
+    chmodSync(cli, 0o755);
+    const dump = join(DATA_DIR, "requests.json");
+    const fixture = join(DATA_DIR, "answer.json");
+    const answer = kind === "choice" ? "I'll use blue." : "Port 8787.";
+    const work = { id: "build", type: "commandExecution", command: "build" };
+    writeFileSync(fixture, JSON.stringify([
+      { method: "item/completed", params: { item: { id: "answer", type: "agentMessage", phase: "commentary", text: answer } } },
+      { method: "item/started", params: { item: work } },
+      { method: "item/completed", params: { item: { ...work, status: "completed" } } },
+    ]));
+    const reads = kind === "two lines" ? [["accept", "read:0"], ["accept", "read:1", "done"]] : [["accept", "read:0", "done"]];
+    const instance = await CodexDriver.create({
+      instanceId: "codex", displayName: "Codex", enabled: true, config: { cli, fullAuto: false },
+      environment: {
+        FAKE_CODEX_MODE: "steer", FAKE_CODEX_DUMP: dump, FAKE_CODEX_TOOL_FIXTURE: fixture,
+        FAKE_CODEX_STEERS: JSON.stringify(reads),
+        FAKE_CODEX_MESSAGES: JSON.stringify([{ phase: "final_answer", text: "Settings built." }]),
+      },
+    });
+    onTestFinished(() => instance.dispose());
+    const h = harness({ instance, botCaller: kind === "bot caller" });
+    const { threadId } = h.bot;
+    const recorded = recordEvents(instance.adapter);
+    const { turnId } = await instance.adapter.sendTurn({ threadId, text: "build the settings page" });
+    await recorded.until(e => e.type === "content.delta");
+    const card = kind === "choice" && h.store.appendMessage(threadId, {
+      role: "bot", kind: "options", card: { title: "Color?", subtitle: "", options: ["Blue", "Red"], askUser: true },
+    });
+    const text = card ? "Blue" : QUESTION;
+    const extra = kind === "spoken" ? { sendId: "openai-1234567890", call: { id: "c-0123456789ab", order: true } }
+      : card ? { cardId: card.id } : { sendId: "send-test-1234567890" };
+    expect((await h.send({ text, ...extra })).data).toMatchObject({ steered: true });
+    if (kind === "two lines") await h.send({ text: "그리고 제목은 설정으로 해 줘." });
+    await recorded.until(e => e.type === "turn.completed");
+    const { calls }: { calls: { method: string; params: { input: { text: string }[] } }[] } = JSON.parse(readFileSync(dump, "utf8"));
+    const prompts = calls.flatMap(call => call.method === "turn/steer" ? call.params.input.map(i => i.text) : []);
+    expect(prompts).toHaveLength(reads.length);
+    expect(prompts[0]).toContain(text);
+    if (kind === "two lines") expect(prompts[1]).toContain("설정으로");
+    expect(recorded.events.filter(e => e.type === "turn.started")).toHaveLength(1);
+    expect(recorded.events.filter(e => e.type === "item.started" || e.type === "item.completed")).toMatchObject([
+      { turnId, itemType: "assistant_text", phase: "commentary", text: answer },
+      { turnId, type: "item.started", title: "build" }, { turnId, type: "item.completed", itemType: "tool" },
+      { turnId, itemType: "assistant_text", phase: "final_answer", text: "Settings built." },
+    ]);
+    expect(recorded.events.flatMap(e => e.type === "content.delta" ? [e.delta] : []).join("")).not.toContain("Answer it now");
+    expect(h.ask).not.toHaveBeenCalled();
+    expect(h.startTurn).not.toHaveBeenCalled();
+    expect(h.rows().filter(row => row.role === "user").map(row => row.text)).toContain(text);
+    if (kind === "bot caller") {
+      expect(prompts).toEqual([text]);
+      return;
+    }
+    for (const prompt of prompts) {
+      expect.soft(prompt).toContain("then continue your work. In your final reply say only what is new.");
+      expect(prompt.split("Answer it now")).toHaveLength(2);
+    }
   });
 });
 

@@ -55,6 +55,10 @@ export function siteKey(hostname: string): string {
 
 const isLinkedIn = (hostname: string) => siteKey(hostname) === "linkedin.com" || siteKey(hostname) === "lnkd.in";
 
+const CUT: Record<Exclude<Hop["truncated"], false>, string> = { over: "page over 2 MB, read the first 2 MB", dropped: "the connection broke off", stalled: "the page stopped sending or was too slow" };
+/** Why a body is only half of its page, or null; past the size cap its first 2 MB count as the page. */
+const brokeOff = ({ truncated }: Hop) => (truncated && truncated !== "over" ? CUT[truncated] : null);
+
 /** Per-site politeness: at most SITE_BUDGET requests a minute, and a 429 pauses the site for 10 minutes. */
 class SiteGate {
   private hits = new Map<string, number[]>();
@@ -92,8 +96,8 @@ class SiteGate {
   }
 }
 
-/** `borrowed`: another bot's reader or search found it (remember), never Wink's own fetch. */
-type Step = { ok: boolean; route: string; text: string; tried: string[]; final?: boolean; keep?: boolean; searchOnly?: boolean; first?: string; borrowed?: boolean };
+/** `half`: the page broke off; kept only to stand in when reading it anew brings nothing. `borrowed`: another bot's reader or search found it (remember), never Wink's own fetch. */
+type Step = { ok: boolean; route: string; text: string; tried: string[]; final?: boolean; keep?: boolean; half?: boolean; searchOnly?: boolean; first?: string; borrowed?: boolean };
 type Got = { hop: Hop; url: URL } | { error: string; final?: boolean; gated?: boolean; searchOnly?: boolean };
 /** `site`: every hop must stay on this site (siteKey). */
 type GetOpts = { admitted?: Set<string>; body?: Buffer; deadline?: AbortSignal; robots?: boolean; site?: string };
@@ -242,6 +246,8 @@ export function createWebReader(deps: WebReaderDeps = {}) {
       gate.pause(caption.url.hostname);
       return { ok: false, route: "youtube", text: "", meta, stop: true, tried: [`${label}: HTTP 429, youtube.com paused for 10 min, no retry`] };
     }
+    const broke = caption.hop.status === 200 && brokeOff(caption.hop);
+    if (broke) return { ok: false, route: "youtube", text: "", meta, tried: [`${label}: ${broke}`] };
     const transcript = caption.hop.status === 200 ? captionText(caption.hop.body.toString("utf8")) : "";
     if (!transcript) return { ok: false, route: "youtube", text: "", meta, keep: true, tried: [`${label}: YouTube sent no caption text (HTTP ${caption.hop.status}; it can require a token plain reads don't have)`] };
     return { ok: true, route: "youtube-captions", text: `${head}\n\nTranscript (${track.languageCode ?? "?"}${track.kind === "asr" ? ", auto-generated" : ""}):\n${transcript}`, keep: true, tried: [`${label}: ok, ${transcript.length.toLocaleString("en-US")} chars`] };
@@ -354,9 +360,11 @@ export function createWebReader(deps: WebReaderDeps = {}) {
         return `${label}: HTTP 429, githubusercontent.com paused for 10 min, no retry`;
       }
       if (got.hop.status !== 200) return `${label}: HTTP ${got.hop.status}`;
+      const broke = brokeOff(got.hop);
+      if (broke) return `${label}: ${broke}`;
       if (got.hop.body.subarray(0, 8_000).includes(0)) return `${label}: not a text file`;
       const text = `# ${gh.name}: ${gh.path}\n\n${bodyText(got.hop.body, got.hop.headers["content-type"])}`;
-      return { ok: true, route: "github:file", text, tried: [`${label}: ok, ${text.length.toLocaleString("en-US")} chars`], keep: true };
+      return { ok: true, route: "github:file", text, tried: [`${label}: ok, ${text.length.toLocaleString("en-US")} chars${got.hop.truncated ? ` (${CUT.over})` : ""}`], keep: true };
     }
     const label = "step 1 GitHub API";
     const first = await githubJson(gh.kind === "repo" ? gh.repo : gh.kind === "issue" ? gh.issue : gh.releases, label, deadline, admitted);
@@ -387,16 +395,20 @@ export function createWebReader(deps: WebReaderDeps = {}) {
     const admitted = new Set<string>();
     const tried: string[] = [];
     let last: Step = { ok: false, route: "arxiv", text: "", tried: [] };
+    let half: Step | undefined;
     for (const [kind, url] of ax.reads) {
+      // Half of the full text says more than the abstract.
+      if (half && kind === "abstract") continue;
       last = await fetchPage(url, deadline, admitted, `step 1 arXiv ${kind}`);
       tried.push(...last.tried);
       if (last.ok) {
         const text = kind === "abstract" ? `${last.text}\n\n[No HTML full text found. The PDF: ${ax.pdf.href}]` : last.text;
         return { ...last, route: `arxiv:${kind.toLowerCase()}`, text, tried };
       }
+      if (last.half) half ??= last;
       if (last.searchOnly || deadline.aborted) break;
     }
-    return { ...last, tried };
+    return { ...(half ?? last), tried };
   }
 
   async function fetchPage(url: URL, deadline: AbortSignal, admitted?: Set<string>, label = "step 2 fetch"): Promise<Step> {
@@ -408,7 +420,11 @@ export function createWebReader(deps: WebReaderDeps = {}) {
     const html = type.includes("html") || (!type && /^\s*<(!doctype|html|head|body)/i.test(sniff));
     // The server writes Content-Type, so only a plain media type is ever shown to the bot.
     const shownType = /^[a-z0-9][a-z0-9.+-]{0,39}\/[a-z0-9][a-z0-9.+-]{0,79}$/.test(type) ? type : "unknown type";
-    const tried = (note: string) => [`${label}: ${note}${hop.truncated ? " (page over 2 MB, read the first 2 MB)" : ""}`];
+    // A page that came up to its </html> is whole, however its connection ended.
+    const broke = html && /<\/html>/i.test(hop.body.subarray(-1_000).toString("latin1")) ? null : brokeOff(hop);
+    const cut = broke ?? (hop.truncated === "over" ? CUT.over : "");
+    const tried = (note: string) => [`${label}: ${note}${cut && ` (${cut})`}`];
+    const half = (text: string): Step => ({ ok: false, route: "fetch:meta", text: `[Partial: only the start of the page was readable.]\n\n${markPage(text)}`, tried: tried(`only ${text.length.toLocaleString("en-US")} chars`), keep: true, half: true });
     if (hop.status === 429) {
       gate.pause(landed.hostname);
       return { ok: false, route: "fetch", text: "", tried: tried(`HTTP 429, ${siteKey(landed.hostname)} paused for 10 min, no retry`) };
@@ -417,11 +433,12 @@ export function createWebReader(deps: WebReaderDeps = {}) {
     const body = bodyText(hop.body, hop.headers["content-type"]);
     const page = html ? htmlToText(body) : null;
     const challenge = html && page ? challengeReason(body, landed, page.text, url) : null;
-    if (challenge) return { ok: false, route: "fetch", text: "", tried: tried(`${challenge} (HTTP ${hop.status})`), keep: true };
+    if (challenge) return { ok: false, route: "fetch", text: "", tried: tried(`${challenge} (HTTP ${hop.status})`), keep: !broke };
     if (hop.status < 200 || hop.status >= 300) return { ok: false, route: "fetch", text: "", tried: tried(`HTTP ${hop.status}`), keep: hop.status < 500 };
     if (page) {
       const heading = page.title ? `# ${page.title}\n\n` : "";
       const { text } = page;
+      if (broke && text) return half(heading + text);
       if (text.length >= 200) return { ok: true, route: "fetch", text: heading + text, tried: tried(`ok, ${text.length.toLocaleString("en-US")} chars`), keep: true };
       // Short text may be the whole page or what it shows until the real page loads ("Loading", "Please stand by."), with
       // or without scripts, and its words can't tell which. So whatever was found is kept, labeled partial (a title and
@@ -431,18 +448,20 @@ export function createWebReader(deps: WebReaderDeps = {}) {
         const [what, note] = text
           ? ["a short text, the whole page or what it shows before it loads, was", `only ${text.length.toLocaleString("en-US")} chars`]
           : page.description ? ["the page's title and summary were", "title and summary only"] : ["the page's title was", "title only"];
-        return { ok: false, route: "fetch:meta", text: `[Partial: only ${what} readable.]\n\n${markPage(found)}`, tried: tried(note), keep: true };
+        return { ok: false, route: "fetch:meta", text: `[Partial: only ${what} readable.]\n\n${markPage(found)}`, tried: tried(note), keep: !broke };
       }
-      return { ok: false, route: "fetch", text: "", tried: tried("empty JavaScript page (no readable text without a browser)"), keep: true };
+      return { ok: false, route: "fetch", text: "", tried: tried(broke ? "nothing readable" : "empty JavaScript page (no readable text without a browser)"), keep: !broke };
     }
     if (type === "application/pdf" || sniff.startsWith("%PDF")) {
       const { text, error } = await pdfToText(hop.body, deadline);
+      if (broke && text) return half(text);
       if (text) return { ok: true, route: "fetch:pdf", text, tried: tried(`PDF, ${text.length.toLocaleString("en-US")} chars`), keep: true };
       if (deadline.aborted) return { ok: false, route: "fetch:pdf", text: "", tried: tried(`PDF not parsed within ${deadlineMs / 1000} s`) };
-      const why = hop.truncated ? "PDF cut off at 2 MB, and a PDF needs its whole file" : error ? `PDF not read: ${error}` : "PDF with no extractable text (scanned or unusual fonts)";
-      return { ok: false, route: "fetch:pdf", text: "", tried: tried(why), keep: true };
+      const why = broke ? "PDF cut off, and a PDF needs its whole file" : hop.truncated ? "PDF cut off at 2 MB, and a PDF needs its whole file" : error ? `PDF not read: ${error}` : "PDF with no extractable text (scanned or unusual fonts)";
+      return { ok: false, route: "fetch:pdf", text: "", tried: tried(why), keep: !broke };
     }
     if (/^text\/|json|xml|javascript|csv|yaml|markdown/.test(type)) {
+      if (broke) return half(body);
       return { ok: true, route: "fetch", text: body, tried: tried(`ok, ${shownType}`), keep: true };
     }
     return { ok: false, route: "fetch", text: `Not a text page (${shownType}).`, tried: tried(`not a text page (${shownType}, ${Math.round(hop.body.length / 1024)} KB)`), final: true, keep: true };
@@ -507,8 +526,9 @@ export function createWebReader(deps: WebReaderDeps = {}) {
     } else {
       const hit = cache.get(key);
       const fresh = hit && now() - hit.at < CACHE_MS;
+      const half = fresh && hit.step.half;
       const skip = opts.pane && fresh && hit.step.borrowed;
-      if (fresh && !skip) {
+      if (fresh && !half && !skip) {
         step = { ...hit.step, tried: [`step 0 cache: read ${Math.round((now() - hit.at) / 60_000)} min ago`, ...hit.step.tried] };
       } else {
         const started = now();
@@ -518,6 +538,7 @@ export function createWebReader(deps: WebReaderDeps = {}) {
           inflight.set(key, pending);
         }
         step = await pending;
+        if (half && !step.text) step = { ...step, route: hit.step.route, text: hit.step.text };
         // A step-4 answer remembered while this read ran is newer: it stays.
         if (step.keep && !opts.guest && !skip && (cache.get(key)?.at ?? -Infinity) < started) store(key, step);
       }
@@ -616,6 +637,7 @@ export function webReadRoute(
   guestTurn: (botId: string, threadId: string) => boolean = () => false,
   now: () => number = Date.now,
   turn: (botId: string, threadId: string) => { turnId: string; contextWindow?: number } | undefined = () => undefined,
+  readByGuests: (botId: string, threadId: string) => boolean = () => false,
 ) {
   const roomReads = new Map<string, number[]>();
   // `offered`: what a read that offered a borrowed reader charged, by URL; the reader's answer carries that text again.
@@ -637,8 +659,9 @@ export function webReadRoute(
     const body = ((await readBody(req)) ?? {}) as { url?: unknown; own_tool_failed?: unknown; no_reader?: unknown; remember?: { route?: unknown; text?: unknown; first?: unknown } };
     const url = typeof body.url === "string" ? body.url : "";
     const guest = guestTurn(source.botId, source.threadId);
+    const noReader = guest || readByGuests(source.botId, source.threadId);
     const remember = body.remember && typeof body.remember.text === "string" ? body.remember : undefined;
-    if (remember && guest) return json(res, 403, { error: "a guest turn can't add pages to the shared cache" });
+    if (remember && noReader) return json(res, 403, { error: "a guest turn can't add pages to the shared cache" });
     if (guest) {
       const at = now();
       const recent = (roomReads.get(source.threadId) ?? []).filter((t) => at - t < 60_000);
@@ -679,7 +702,7 @@ export function webReadRoute(
       const hold = Math.min(stop - reply.spent - reply.held, PART_TOKENS);
       reply.held += hold;
       try {
-        read = await reader.read(url, { ownToolFailed: body.own_tool_failed === true, callerBotId: source.botId, guest: guest || body.no_reader === true });
+        read = await reader.read(url, { ownToolFailed: body.own_tool_failed === true, callerBotId: source.botId, guest: noReader || body.no_reader === true });
       } finally {
         reply.held -= hold;
       }

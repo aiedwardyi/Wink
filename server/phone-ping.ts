@@ -2,11 +2,12 @@
 import { summarize, type Notification } from "./notify.ts";
 import { noteLead, parsePaneNote } from "../shared/pane-note.ts";
 import { redactSecretsInText } from "./redact.ts";
+import { steadyNow } from "../shared/steady-time.ts";
 
 const PHONE_PING_DONE_MIN_MS = 60_000;
 const PHONE_PING_REPEAT_MS = 10_000;
 
-export type PhonePing = { title: string; message: string; icon: string; tags?: string[]; priority?: number };
+export type PhonePing = { title: string; message: string; messageKo?: string; icon: string; tags?: string[]; priority?: number; safetyRefusal?: Notification["safetyRefusal"] };
 
 export type PingRoutine = { name: string; unattended: boolean };
 
@@ -16,6 +17,7 @@ export function pingForNotification(notification: Notification, turnMs?: number,
   const unattended = routine?.unattended === true;
   if (notification.kind === "done" && !unattended && !(turnMs !== undefined && turnMs >= PHONE_PING_DONE_MIN_MS)) return null;
   const ping: PhonePing = { title: notification.title, message: notification.body, icon: notification.icon };
+  if (notification.safetyRefusal) ping.safetyRefusal = notification.safetyRefusal;
   if (unattended && notification.kind !== "routine-failed") {
     ping.title = `${notification.botName}'s alarm “${routine.name}” ${notification.kind === "done" ? "finished" : "needs you"}`;
   }
@@ -35,16 +37,15 @@ export function pingForMailbox(botName: string, text: string, icon: string): Pho
   return { title: `${botName}: worker ${status}`, message: summarize(sentence ? `${who} ${status}: ${sentence}` : `${who} ${status}.`), icon, tags: ["warning"] };
 }
 
-/** True when this bot/title/message triple has not pinged within the window,
- * so distinct events (two different FAIL reports) both get through while an
- * exact repeat still collapses. */
-export function createPingLimiter(windowMs = PHONE_PING_REPEAT_MS, now: () => number = Date.now) {
+/** A muted chat can reach this check first. Only repeats in the same chat count. */
+export function createPingLimiter(windowMs = PHONE_PING_REPEAT_MS, now: () => number = steadyNow) {
   const last = new Map<string, number>();
-  return (botId: string, title: string, message: string): boolean => {
+  return ({ botId, threadId, cardId }: Pick<Notification, "botId" | "threadId" | "cardId">, title: string, message: string): boolean => {
     const at = now();
+    const key = `${botId}\n${threadId}\n${cardId ?? `\n${title}\n${message}`}`;
+    const previous = last.get(key);
+    if (previous !== undefined && at - previous < windowMs) return false;
     for (const [key, sent] of last) if (at - sent >= windowMs) last.delete(key);
-    const key = `${botId}\n${title}\n${message}`;
-    if (last.has(key)) return false;
     last.set(key, at);
     return true;
   };

@@ -15,7 +15,7 @@ import { useSpinUntilTurnEnds } from "@/lib/use-spin-until-turn-ends";
 import { ordered, useUsageDrag } from "@/lib/use-usage-drag";
 import { useVisibleClock } from "@/lib/use-visible-clock";
 import { useStore } from "@/state/store";
-import { refreshUsage, useAutoRefresh, useRefreshKey, useRefreshPending } from "@/lib/usage-auto-refresh";
+import { useAutoRefresh, useManualRefresh, useRefreshKey } from "@/lib/usage-auto-refresh";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { AccountGroup, AccountRow, ENGINE_DRIVER, engineName, Hero, mainFailedText, OrderFailed, type Clock } from "./UsageDesk";
 import { usageAccounts } from "./usage-layout";
@@ -100,7 +100,8 @@ export function UsageQuickView({ engine, account, board, state, anchor, onClose,
   const drag = useUsageDrag([engine]);
   const accountOrder = drag.orders[engine.base];
   const shown = new Set(usageAccounts(engine).map((each) => each.id));
-  const refreshing = [...useRefreshPending()].some((id) => shown.has(id));
+  const { pending, refresh: refreshUsage } = useManualRefresh();
+  const refreshing = [...pending].some((id) => shown.has(id));
   const spin = useSpinUntilTurnEnds(refreshing);
   const [refreshFailed, setRefreshFailed] = useState(false);
   const [museAuthFailed, setMuseAuthFailed] = useState(false);
@@ -109,7 +110,7 @@ export function UsageQuickView({ engine, account, board, state, anchor, onClose,
     trackFeature("usage.refresh");
     setRefreshFailed(false);
     setMuseAuthFailed(false);
-    const outcome = await refreshUsage(store.instances, board, dispatch, shown);
+    const outcome = await refreshUsage(board, shown);
     setMuseAuthFailed(outcome.museAuthFailed);
     setRefreshFailed(outcome.failed);
   };

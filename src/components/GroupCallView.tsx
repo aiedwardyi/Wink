@@ -95,7 +95,7 @@ function GroupCall({ group, members }: { group: Group; members: Bot[] }) {
     routine: boolean;
     submitted: boolean;
   } | null>(null);
-  const askedQuestion = useRef<{ requestId: string; member?: Bot } | null>(null);
+  const askedQuestion = useRef<{ requestId: string; member?: Bot; submitted: boolean } | null>(null);
   const phaseRef = useRef<Phase>(initialPhase);
   const alive = useRef(true);
   const sayGeneration = useRef(0);
@@ -266,8 +266,8 @@ function GroupCall({ group, members }: { group: Group; members: Bot[] }) {
       }
 
       const openQuestion = askedQuestion.current;
-      if (openQuestion) {
-        askedQuestion.current = null;
+      if (openQuestion && !openQuestion.submitted) {
+        openQuestion.submitted = true;
         allowBargeIn.current = false;
         dispatch({
           type: "decideRequest",
@@ -275,6 +275,16 @@ function GroupCall({ group, members }: { group: Group; members: Bot[] }) {
           requestId: openQuestion.requestId,
           behavior: "answer",
           message: said,
+          onError: (error: string) => {
+            if (!alive.current || currentCall() !== group.id || askedQuestion.current !== openQuestion) return;
+            openQuestion.submitted = false;
+            const detail = error.trim().slice(0, 240);
+            enqueueSpeech(
+              `I couldn't save that answer${detail ? `: ${detail}` : "."} Please try again.`,
+              openQuestion.member,
+              true,
+            );
+          },
         });
         move("working");
         return;
@@ -327,6 +337,8 @@ function GroupCall({ group, members }: { group: Group; members: Bot[] }) {
     let resumeAfterRoutine = false;
     if (askedApproval.current && approval?.requestId !== askedApproval.current.requestId) {
       resumeAfterRoutine = askedApproval.current.routine && askedApproval.current.submitted;
+      // Its spoken answer closed the microphone: a question that still waits is asked again.
+      if (!approval && askedApproval.current.submitted && askedQuestion.current?.submitted === false) askedQuestion.current = null;
       askedApproval.current = null;
     }
     if (askedQuestion.current && question?.card?.requestId !== askedQuestion.current.requestId) {
@@ -356,7 +368,7 @@ function GroupCall({ group, members }: { group: Group; members: Bot[] }) {
 
     if (question?.card?.requestId && askedQuestion.current?.requestId !== question.card.requestId) {
       const member = members.find((candidate) => candidate.id === question.from?.botId);
-      askedQuestion.current = { requestId: question.card.requestId, member };
+      askedQuestion.current = { requestId: question.card.requestId, member, submitted: false };
       spokenIds.current.add(question.id);
       const name = member?.name ?? question.from?.name ?? "A group member";
       const detail = question.card.subtitle.trim();
@@ -397,7 +409,7 @@ function GroupCall({ group, members }: { group: Group; members: Bot[] }) {
       if (
         (phaseRef.current === "listening" || phaseRef.current === "sending") &&
         !askedApproval.current &&
-        !askedQuestion.current &&
+        askedQuestion.current?.submitted !== false &&
         !allowBargeIn.current
       ) {
         move("working");
@@ -409,7 +421,7 @@ function GroupCall({ group, members }: { group: Group; members: Bot[] }) {
     if (
       (phaseRef.current === "working" || phaseRef.current === "sending") &&
       !askedApproval.current &&
-      !askedQuestion.current
+      askedQuestion.current?.submitted !== false
     ) {
       scheduleListen();
     }

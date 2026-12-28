@@ -61,6 +61,7 @@ export interface LiveSyncWireHost {
   /** The running chat sync store, or null while chat sync is off. */
   sync(): LiveSyncStore | null;
   isThreadEligible(threadId: string): boolean;
+  onDecision?: LiveSyncReceiverOptions["onDecision"];
   preview(frame: PeerPreviewBroadcast): void;
   /** The existing Drive pull for one chat. */
   pull(threadId: string): void;
@@ -84,6 +85,7 @@ export interface LiveSyncWireHost {
 
 export interface LiveSyncWire {
   cardClaims?: CardClaims;
+  decide(peer: string, threadId: string, cardId: string, behavior: "allow" | "deny"): ReturnType<LiveSyncFeed["sendDecision"]>;
   handle(req: IncomingMessage, res: ServerResponse): Promise<void>;
   /** Answers a linked file or folder from the PC that has it; false, with nothing sent, when that PC gave none. */
   askLink(deviceId: string, req: IncomingMessage, res: ServerResponse, ask: PeerAsk, redirect: (to: string) => boolean): Promise<boolean | null>;
@@ -336,6 +338,7 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
         busyHere: (threadId) => host.sync()?.running?.(threadId) ?? false,
         onProgress,
         onCard: cardClaims?.receive,
+        onDecision: host.onDecision,
         onMissing: (frame) => {
           if (frame.kind === "missing.ask") feed?.answerMissing(device.deviceId, frame);
           else if (entry) answered(device.deviceId, entry, frame);
@@ -430,6 +433,10 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
 
   return {
     cardClaims,
+    decide(peer, threadId, cardId, behavior) {
+      if (!feed || context !== contextKey() || peers.get(peer)?.receiver.state() !== "connected") return "offline";
+      return feed.sendDecision(peer, { v: LIVE_SYNC_PROTOCOL_VERSION, kind: "card.decision", source: host.deviceId(), threadId, cardId, behavior });
+    },
     async handle(req, res) {
       // Another PC sends no Origin; a page in a browser always does.
       if (req.headers.origin !== undefined) return refuseLiveSync(res);

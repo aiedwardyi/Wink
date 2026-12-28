@@ -3,10 +3,11 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { applyLocale } from "@/lib/i18n";
-import { forgetMedia } from "@/lib/media-index";
+import { forgetMedia, heldMedia } from "@/lib/media-index";
 import { PHONE_QUERY } from "@/lib/phone-swipe";
 import { closeShow, showMedia, useMediaThread } from "@/lib/show-pane";
 import type { MediaSource } from "@/lib/show-media";
+import { roomFileRemoved } from "./RoomMedia";
 import { ShowPane } from "./ShowPane";
 
 vi.mock("./ShowPdf", () => ({ default: () => null }));
@@ -84,6 +85,58 @@ it("right-click on a room file deletes it after the same confirm, and Media list
   expect(host.querySelector("[data-media-kinds]")).toBeNull();
   expect(host.querySelectorAll("[data-media-file]")).toHaveLength(0);
   expect(host.querySelectorAll("[data-media-grid] button")).toHaveLength(1);
+});
+
+it.each(["host", "joined"])("a file list from before a delete cannot put it back on the %s PC", async (side) => {
+  const source: MediaSource = side === "host" ? roomSource : { ...roomSource, threadId: "joined:r1", joined: true, filesMark: "before" };
+  let finish!: (reply: Response) => void;
+  const first = new Promise<Response>((resolve) => { finish = resolve; });
+  const read = vi.fn().mockReturnValueOnce(first).mockResolvedValueOnce(Response.json({ ...room, files: [] }));
+  vi.stubGlobal("fetch", read);
+  await open(source);
+  if (side === "host") await act(async () => roomFileRemoved("r1"));
+  else await open({ ...source, filesMark: "after" });
+  await act(async () => finish(Response.json(room)));
+  await settle();
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(host.querySelector("[data-media-grid] img")).toBeNull();
+  expect(heldMedia(source.threadId, "r1")?.files).toEqual([]);
+});
+
+it("shows the owner's saved list without Delete when the group's PC is offline", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => url.endsWith("/owner")
+    ? Response.json({ error: "unavailable" }, { status: 503 })
+    : Response.json(room)));
+  await open({ ...roomSource, threadId: "joined:r1", joined: true, filesMark: "offline" });
+  expect(host.querySelector("[data-media-grid] img")?.getAttribute("src")).toBe(`/api/joined/rooms/r1/files/${photo.id}/thumb`);
+  await filesTab();
+  rightClick(fileRow("plan.pdf"));
+  await settle();
+  expect(items()).not.toContain("Delete");
+});
+
+it("lists the group's Media on the owner's other PC and confirms before deleting there", async () => {
+  const actions: unknown[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (url !== "/api/joined/rooms/r1/owner") return Response.json({}, { status: 404 });
+    const change = JSON.parse(String(init?.body));
+    actions.push(change);
+    if (change.files) return Response.json(room);
+    room.files = [photo];
+    return Response.json({ ok: true });
+  }));
+  await open({ ...roomSource, threadId: "joined:r1", joined: true });
+  expect(host.querySelector("[data-media-grid] img")?.getAttribute("src")).toBe(`/api/joined/rooms/r1/files/${photo.id}/thumb`);
+  await filesTab();
+  rightClick(fileRow("plan.pdf"));
+  await settle();
+  await act(async () => item("Delete").click());
+  expect(document.body.textContent).toContain("Delete this file for everyone?");
+  expect(actions).toEqual([{ files: true }]);
+  await act(async () => confirmButton().click());
+  await settle();
+  expect(actions).toEqual([{ files: true }, { deleteFile: plan.id }, { files: true }]);
+  expect(host.querySelector("[data-media-file]")).toBeNull();
 });
 
 it("a hold on a room picture opens the menu, and the lift does not open the picture", async () => {
@@ -267,7 +320,7 @@ it("keeps the menu retryable when clipboard access fails", async () => {
 it("doesn't let a late desktop lookup reveal a previously opened tile", async () => {
   let resolve!: (path: string) => void;
   const localMediaFile = vi.fn().mockImplementationOnce(() => new Promise<string>((done) => { resolve = done; })).mockResolvedValueOnce("C:\\w\\plan.pdf");
-  window.ogb = { localMediaFile, showInFolder: vi.fn() } as unknown as typeof window.ogb;
+  window.ogb = { localMediaFile, showInFolder: vi.fn(async () => {}) } as unknown as typeof window.ogb;
   await open(roomSource);
   rightClick(host.querySelector("[data-media-grid] button")!);
   await settle();

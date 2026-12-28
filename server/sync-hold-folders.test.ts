@@ -156,7 +156,7 @@ describe("sends while a chat catches up", () => {
     const listing = (md5Checksum: string) => new Map([[h.headPath, [{
       id: "head", name: "head.json", md5Checksum, createdTime: "2026-10-25T00:00:00Z", modifiedTime: "2026-10-25T00:00:00Z", trashed: false,
     }]]]);
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     syncHold.feed(h.folder, listing("a".repeat(32)), ids);
     syncHold.pulled(h.folder, { botSyncId: "bot", threadId: "thread" }, [{ path: h.headPath, hash: "b".repeat(32), writer: "peer", lastSeq: 0, seen: {} }]);
     expectHeld(await h.send());
@@ -170,7 +170,7 @@ describe("sends while a chat catches up", () => {
     const first = await h.listed();
     first.release();
     await first.pass;
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     await h.sync.pull("thread");
     const held = await h.send();
     expectHeld(held);
@@ -236,7 +236,7 @@ describe("sends while a chat catches up", () => {
 
   it("holds a changed peer again after a busy turn outlives the deadline", async () => {
     const h = await boot();
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     h.deliverHead();
     expectHeld(await h.send());
     h.store.patchBot(h.bot.id, { busy: true });

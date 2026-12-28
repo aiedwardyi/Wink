@@ -36,6 +36,13 @@ async function listeners(port: number, exec: ExecText): Promise<Listener[] | nul
   });
 }
 
+// No HTTP probe before the desktop knows which project owns the listener.
+export async function previewPid(port: number, exec: ExecText = execText) {
+  const found = await listeners(port, exec);
+  const pid = found?.[0]?.pid;
+  return pid && Number.isSafeInteger(pid) && pid > 0 && found!.every((row) => row.pid === pid) ? pid : undefined;
+}
+
 const ask = (address: string, { host, port }: LocalPage, path: string) => new Promise<IncomingMessage | null>((resolve, reject) => {
   const req = request({ host: address, port, path, headers: { host: `${host}:${port}`, accept: "text/html" }, agent: false, setHost: false }, resolve).on("error", () => resolve(null));
   req.setTimeout(SILENT_MS, () => { reject(new Error("silent")); req.destroy(); }).end();
