@@ -1,4 +1,4 @@
-import { isReply, isShownMessage, readBoundary, type CountedMessage } from "./shown-message";
+import { isLateNote, isNewReply, isReply, isShownMessage, readBoundary, type CountedMessage } from "./shown-message";
 import { isWakeCard } from "../../shared/routine-run";
 import { listedGroups } from "./sidebar-order";
 import type { Bot, Group, Message } from "../state/store-types";
@@ -33,6 +33,15 @@ export function collapsedUnreadCount(
   );
 }
 
+/** New replies among these rows: each answer, and one for a turn that wrote only working notes. */
+function newReplies(rows: ReadonlyArray<CountedMessage & { replyTurnId?: string }>, places: number[]): number {
+  const replies = places.filter((at) => isReply(rows[at]!));
+  const answers = replies.filter((at) => isNewReply(rows[at]!));
+  const answered = new Set(answers.map((at) => rows[at]!.replyTurnId));
+  const noted = replies.filter((at) => !isNewReply(rows[at]!) && !answered.has(rows[at]!.replyTurnId) && !isLateNote(rows, at));
+  return answers.length + new Set(noted.map((at) => rows[at]!.replyTurnId)).size;
+}
+
 /** Older snapshots can claim an unread solely for a hidden wake. Keep other unread reasons intact. */
 export function groupUnreadCount(group: CountedRoom): number {
   if (!group.unread) return 0;
@@ -40,7 +49,7 @@ export function groupUnreadCount(group: CountedRoom): number {
   let wake = false;
   let shown = false;
   let own = false;
-  let replies = 0;
+  const unread: number[] = [];
   const earlier = group.earlierReplies;
   const start = group.hasMore && earlier?.count && earlier.readAt === group.readAt ? messages.findIndex(row => row.id === earlier.before) : -1;
   for (let i = messages.length - 1; i >= Math.max(0, start); i--) {
@@ -51,7 +60,7 @@ export function groupUnreadCount(group: CountedRoom): number {
       if (group.readAt === undefined) break;
       // A run can finish after the read marker while its card stays anywhere before it.
       if (message.kind !== "routine.run" || (message.routineRun?.finishedAt ?? 0) <= group.readAt) continue;
-    } else if (!own && isReply(message)) replies += 1;
+    } else if (!own) unread.push(i);
     if (isWakeCard(message)) {
       wake = true;
       continue;
@@ -61,6 +70,7 @@ export function groupUnreadCount(group: CountedRoom): number {
     if (message.kind === "activity" && !message.comm && message.tool?.ok !== false && !message.tool?.name.startsWith("error:")) continue;
     shown = true;
   }
+  let replies = newReplies(messages, unread);
   if (!own && earlier && start >= 0) {
     replies += earlier.count;
     shown = true;
@@ -72,7 +82,7 @@ export function groupUnreadCount(group: CountedRoom): number {
 export function unreadReplyCount(
   unread: boolean | undefined,
   readAt: number | undefined,
-  messages: ReadonlyArray<CountedMessage>,
+  messages: ReadonlyArray<CountedMessage & { replyTurnId?: string }>,
   unreadFromId?: string,
   { readThrough, earlierReplies: earlier }: Pick<Bot, "readThrough" | "earlierReplies"> = {},
 ): number {
@@ -83,7 +93,7 @@ export function unreadReplyCount(
   const manual = marked >= 0 || (start >= 0 && unreadFromId && page?.unreadFromId === unreadFromId);
   // Older records have only a time. A later send from a slow PC cannot move your first read line.
   const first = !manual && !page && readThrough === undefined && readAt !== undefined ? messages.find(row => readBoundary(row) && readBoundary(row, readAt)) : undefined;
-  let count = page && start >= 0 ? page.count : 0;
+  const unreadAt: number[] = [];
   for (let i = messages.length - 1; i >= Math.max(0, start); i--) {
     const message = messages[i];
     if (!manual) {
@@ -91,9 +101,9 @@ export function unreadReplyCount(
       if ((readAt === undefined || message === first) && readBoundary(message)) break;
       if (readAt !== undefined && readBoundary(message, readAt)) continue;
     }
-    if (isReply(message)) count += 1;
+    unreadAt.push(i);
   }
-  return Math.max(1, count);
+  return Math.max(1, (page && start >= 0 ? page.count : 0) + newReplies(messages, unreadAt));
 }
 
 /** Replies can share a millisecond or arrive out of order. Older windows still use readAt. */

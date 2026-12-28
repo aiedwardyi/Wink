@@ -200,7 +200,7 @@ describe("turnAudience", () => {
           if (skipped.length === 1) whileWriting?.();
           return { status: "ready", transcript: [] };
         },
-        cardContinuation: "a wake", askedLines: [], follows: [], riders: [], instance: { adapter: { capabilities: {} } }, selection: {}, closes: { notes: () => [] },
+        cardContinuation: "a wake", groupTaskResumes: new Map(), spoken: new Set(), askedLines: [], follows: [], riders: [], instance: { adapter: { capabilities: {} } }, selection: {}, closes: { notes: () => [] },
         rowsFor: (_bot: string, rows: unknown) => rows, roomTurnMessages: (_room: string, rows: unknown) => rows, roomWorkerDelivery: () => ({ text: [] }), isOwedReply: () => false, currentTurnEpoch: () => 0, epoch: 0,
         ...Object.fromEntries(["vote", "turnRootId", "shownTaskRecord", "hostShutdownStarted", "isCancelled", "turnKey", "modelContextWindow", "recovering", "userName", "taskRecordToFlush", "member", "excludeIds", "onDispatchError", "PANE_WAKE_PROMPT", "typed", "requestId", "lead", "authority", "chainAnswer", "guest"].map((name) => [name, undefined])),
         ...nothing("asksHeardBy taskRecordBlock isStatusTurn lastUserInstruction oneLineName logSummaryCall appendDispatchError mailForTurn asksNudge replayMessageText inertMentions memberClosedAskNotes asksWork hopStarts askAnswer askFromHost persistTaskPacket stampTaskResumePacket taskPacketForWrite"),

@@ -26,7 +26,7 @@ import { currentCall, deferCallCleanup, endCall, startCall, useOnCall } from "@/
 import { speaker } from "@/lib/tts";
 import { useSpeech } from "@/lib/tts/useSpeech";
 import { usePushToTalk } from "@/lib/push-to-talk";
-import { isShownMessage } from "@/lib/shown-message";
+import { isHeldInCall, isShownMessage } from "@/lib/shown-message";
 import { MausAvatar } from "./Avatar";
 import { isRoutineApproval, pendingApprovals, spokenApprovalPrompt } from "./PendingApproval";
 import { CARD_BUTTON } from "@/lib/button-style";
@@ -461,7 +461,7 @@ function Call({ bot }: { bot: Bot }) {
       void sayThenListen(`${bot.name} asks: ${detail}${/[.!?]$/.test(detail) ? "" : "."}${choices}`);
       return;
     }
-    const fresh = messages.filter((m) => !spokenIds.current.has(m.id) && isShownMessage(m));
+    const fresh = messages.filter((m) => !spokenIds.current.has(m.id) && isShownMessage(m) && !isHeldInCall(messages, m, Boolean(bot.busy)));
     if (!fresh.length) return;
     // only the newest of each kind matters: a burst of tool chips should
     // not queue thirty seconds of narration behind the actual answer

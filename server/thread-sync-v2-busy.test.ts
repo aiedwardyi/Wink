@@ -37,19 +37,18 @@ async function hides(pc: TwoPc, count: number): Promise<string[]> {
   return names("Hidden", count);
 }
 
-/** Two other PCs wrote 1,000 updates each, which came in here while a turn ran. */
-async function piles(home: TwoPc): Promise<string[]> {
+async function piles(home: TwoPc, count: number): Promise<string[]> {
   const laptop = twoPc("laptop", HIGH);
   const third = twoPc("third", MIDDLE);
   const start = await home.call<LivePacketBatch>("packets");
   for (const [pc, name] of [[laptop, "Laptop"], [third, "Third"]] as const) {
     await pc.call("still");
     await pc.call("ingest", { batch: start });
-    await pc.call("batch", { role: "bot", text: name, count: 500 });
+    await pc.call("batch", { role: "bot", text: name, count });
   }
   await home.call("live", { value: true });
   for (const pc of [laptop, third]) await takes(home, pc);
-  return [...names("Laptop", 500), ...names("Third", 500)];
+  return [...names("Laptop", count), ...names("Third", count)];
 }
 
 async function turn(pc: TwoPc, name: string): Promise<string[]> {
@@ -61,12 +60,13 @@ async function turn(pc: TwoPc, name: string): Promise<string[]> {
 }
 
 describe("a chat that is never idle", () => {
-  it("starts a person's turn at once after a restart, and shows the other PCs' lines before the next one nobody waits for", { timeout: 120_000 }, async () => {
+  it.each([4, 500])("starts a person's turn at once after a restart, then shows all %i lines from each PC together", { timeout: 120_000 }, async count => {
     const home = twoPc("home", LOW);
     await home.call("still");
     await home.call("append", { text: "Start", at: T });
-    const waiting = await piles(home);
+    const waiting = await piles(home, count);
     await home.call("restart");
+    expect(await lines(home)).toEqual(["Start"]);
     const own = await turn(home, "first");
     expect((await lines(home)).slice(-2)).toEqual(own);
     await home.call("letIn");

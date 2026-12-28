@@ -7,7 +7,9 @@ import { location, parseSource, readSource, runCheck, testFile, trackedFiles, wa
 // Each screen uses the shared parts in docs/ui-kit.md; a hand-rolled copy drifts from the rest of the app.
 const allowedUrl = new URL("./ui-kit.json", import.meta.url);
 const uiFile = /^(?:src\/.+\.(?:tsx?|css)|server\/steer-queue\.ts)$/;
-const rules = ["motion", "back", "menu", "button", "pill", "switch", "segmented", "select", "press", "focus", "row", "link", "keys", "dispatch", "engines", "has", "tabs", "follow", "saved-field", "list", "clipboard"];
+const rules = ["text", "motion", "back", "menu", "button", "pill", "switch", "segmented", "select", "press", "focus", "row", "link", "keys", "dispatch", "engines", "has", "tabs", "follow", "saved-field", "list", "clipboard"];
+// The sizes the app's words have, in px (docs/ui-kit.md#text-sizes).
+const textSizes = [10, 10.5, 11, 11.5, 12, 12.5, 13, 13.5, 14, 15, 16, 17, 18, 20, 22, 24, 28];
 const tokenFiles = new Set(["src/motion.css", "src/lib/motion.ts", "src/lib/motion-character.ts", "src/lib/phone-swipe.ts"]);
 // Filters, tabs, chips and page actions keep the full round; a text button in any other file is on a card, notice or pop-up.
 const pillPages = /^src\/components\/(?:BoardView|JumpToLatest|ModelIndexPhone|PluginsPanel|Reactions|Sidebar|SidebarConversations|TeamLibraryPanel)\.tsx$/;
@@ -15,6 +17,7 @@ const pillPages = /^src\/components\/(?:BoardView|JumpToLatest|ModelIndexPhone|P
 const fix = {
   "saved-field": "use useSavedField from src/lib/saved-field.ts or capture the edit with saveField and apply the answer through .settle()",
   list: "add data-list-press={item.id} to the button so a moving row can only open the item pressed",
+  text: `write one fixed size the app has (${textSizes.join(", ")}px): 14px or 13px for a name, 12.5px for a status, 12px for a second line, 10.5px for a chip. A narrow pane moves its words, it never resizes them (docs/ui-kit.md#text-sizes)`,
   motion: "use the --motion-* and --ease-* tokens or animate-* classes from src/motion.css, or MOTION_*_MS and EASE_* from src/lib/motion.ts (docs/ui-kit.md#motion)",
   back: "use <BackButton> from src/components/BackButton.tsx (docs/ui-kit.md#back)",
   menu: "use MENU_CLASS from src/components/MessageMenu.tsx for the panel and MENU_ITEM_HOVER from src/lib/menu-style.ts for its rows (docs/ui-kit.md#menus)",
@@ -61,6 +64,34 @@ export function rawMotion(value) {
   const plain = stripVars(value);
   if (/\binfinite\b/.test(plain)) return false;
   return easing.test(plain) || [...plain.matchAll(time)].some((match) => Number(match[1]) * (match[2] === "s" ? 1000 : 1) >= 1);
+}
+
+// What is wrong with a text size, or "" for one the app has. `set` holds the variables the file sets itself, checked where they are set.
+export function oddText(value, set = new Set(), byPane = false) {
+  const size = value.replace(/!\s*important/i, "").trim();
+  if (/^(?:inherit|1em|100%|0(?:px)?)$/i.test(size)) return "";
+  if (/\d(?:cq|[sld]?v)(?:w|h|i|b|min|max)\b/i.test(size)) return "follows the width of the pane or window";
+  if (size.includes("(") && !(/^var\(--[\w-]+\)$/.test(size) && set.has(size.slice(4, -1)))) return "is worked out, not fixed";
+  if (/^[\d.]+(?:em|rem|%)$/i.test(size)) return "follows the text around it";
+  if (!size.includes("(") && !textSizes.includes(Number(/^([\d.]+)px$/i.exec(size)?.[1]))) return "is not one the app has";
+  return byPane ? "changes with the width of the pane" : "";
+}
+
+// The size stands before the line height; font: inherit has none.
+function fontSize(font) {
+  const size = topLevel(font.trim(), (char) => /\s/.test(char)).find((part) => /^(?:[\d.]+(?:[a-z]|%)|(?:var|calc|min|max|clamp)\()/i.test(part));
+  return size ? topLevel(size, (char) => char === "/")[0] : "inherit";
+}
+
+const namedSizes = { xs: 12, sm: 14, base: 16, lg: 18, xl: 20, "2xl": 24, "3xl": 30, "4xl": 36, "5xl": 48, "6xl": 60, "7xl": 72, "8xl": 96, "9xl": 128 };
+
+function oddTextClass(token) {
+  const name = utility(token);
+  if (/^\[zoom:(?!1\])/.test(name)) return "is scaled by zoom";
+  const named = /^text-(xs|sm|base|lg|xl|[2-9]xl)(?:\/|$)/.exec(name);
+  const own = /^(?:text-\[(?:length:(.+?)|((?:[\d.]|calc\(|min\(|max\(|clamp\().*?))\](?:\/.+)?|\[font-size:(.+)\]|text-\(length:(.+)\))$/.exec(name);
+  const size = named ? `${namedSizes[named[1]]}px` : own?.slice(1).find(Boolean)?.replaceAll("_", " ");
+  return size ? oddText(size, undefined, topLevel(token, (char) => char === ":").slice(0, -1).some((variant) => variant.startsWith("@"))) : "";
 }
 
 // Tailwind variants end at the last colon outside brackets.
@@ -191,6 +222,15 @@ function cssHits(file, text) {
       if (wideHas(selector)) hits.push({ rule: "has", line: plain.slice(0, start).split("\n").length, what: `:has() rule whose subject names no class or attribute: ${selector.trim().replace(/\s+/g, " ")}`, fix: fix.has });
     }
   }
+  const panes = [...plain.matchAll(/@container\b[^{;]*\{/g)].map((match) => [match.index, match.index + match[0].length + cssBlock(plain, match.index + match[0].length).length]);
+  const sizes = [...plain.matchAll(/(?<![\w-])(--[\w-]+|font|font-size|zoom)\s*:([^;{}]*)/g)].map((match) => ({ at: match.index, name: match[1], value: match[1] === "font" ? fontSize(match[2]) : match[2].trim() }));
+  const set = new Set(sizes.map((size) => size.name));
+  const read = new Set(["font", "font-size"]);
+  for (const name of read) for (const size of sizes) if (size.name === name && /^var\(--[\w-]+\)$/.test(size.value)) read.add(size.value.slice(4, -1));
+  for (const { at, name, value } of sizes) {
+    const odd = name === "zoom" ? !/^(?:1|100%|normal)$/.test(value) && "is scaled by zoom" : read.has(name) && oddText(value, set, panes.some(([from, to]) => from < at && at < to));
+    if (odd) hits.push({ rule: "text", line: plain.slice(0, at).split("\n").length, what: `text ${name === "zoom" ? "in an element with zoom: " : "size "}${value} ${odd}`, fix: fix.text });
+  }
   for (const match of plain.matchAll(/(?<![\w-])(--[\w-]+|(?:transition|animation)(?:-duration|-delay|-timing-function)?)\s*:([^;{}]*)/g)) {
     if (!rawMotion(match[2])) continue;
     hits.push({ rule: "motion", line: plain.slice(0, match.index).split("\n").length, what: `raw ${match[1]} value`, fix: fix.motion });
@@ -201,6 +241,13 @@ function cssHits(file, text) {
 const nameOf = (name) => (name && (ts.isIdentifier(name) || ts.isStringLiteral(name)) ? name.text : "");
 const textOf = (node) => (ts.isStringLiteralLike(node) ? node.text : ts.isTemplateExpression(node) ? [node.head.text, ...node.templateSpans.map((span) => span.literal.text)].join(" ") : undefined);
 const motionProp = /^(?:transition|animation)(?:-?(?:duration|delay|timing-?function))?$/i;
+const literal = (value) => (value && ts.isJsxExpression(value) ? value.expression : value);
+// The value a style property gets: in an object, on el.style or through setProperty().
+const styleSet = (node, prop) =>
+  ts.isPropertyAssignment(node) && prop.test(nameOf(node.name)) ? node.initializer
+    : ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(node.left) && nameOf(node.left.expression.name) === "style" && prop.test(node.left.name.text) ? node.right
+      : ts.isCallExpression(node) && nameOf(node.expression.name) === "setProperty" && node.arguments[0] && prop.test(textOf(node.arguments[0]) ?? "") ? node.arguments[1]
+        : undefined;
 const words = (text) => new Set(text.split(/[\s"'\x60]+/));
 // "Option A" is also a choice name, so Option with a space counts only when it ends the text.
 const keyLabel = /(?<![\w-])(?:(?:Alt|Ctrl|Cmd)(?:[ +]Shift)?[ +]|Option(?:\+Shift)?\+)(?:[A-Z0-9\x60]|Enter)(?![\w-])|(?<![\w-])Option(?: Shift)? (?:[A-Z0-9\x60]|Enter)\s*$/;
@@ -281,9 +328,11 @@ function tsHits(file, text) {
   const source = parseSource(file, text);
   const icons = new Map();
   const consts = new Map();
+  const styles = new Set();
   let chatList = false;
   walk(source, (node) => {
     if (ts.isJsxAttribute(node) && nameOf(node.name) === "data-orbit-transcript") chatList = true;
+    if (ts.isJsxAttribute(node) && nameOf(node.name) === "style") styles.add(literal(node.initializer)?.getText());
     if (ts.isImportDeclaration(node) && node.moduleSpecifier.text === "lucide-react" && node.importClause?.namedBindings && ts.isNamedImports(node.importClause.namedBindings)) {
       for (const item of node.importClause.namedBindings.elements) icons.set(item.name.text, (item.propertyName ?? item.name).text.replace(/^Lucide/, "").replace(/Icon$/, ""));
     }
@@ -310,6 +359,12 @@ function tsHits(file, text) {
   const claim = (node) => walk(node, (child) => done.add(child));
   walk(source, (node) => {
     if (done.has(node)) return;
+    const size = styleSet(node, /^font-?size$/i) ?? (ts.isJsxAttribute(node) && nameOf(node.name) === "fontSize" ? literal(node.initializer) : undefined);
+    const oddSize = size && oddText(ts.isNumericLiteral(size) ? `${size.text}px` : ts.isStringLiteralLike(size) ? size.text : "calc()");
+    if (oddSize) hit("text", node, `text size ${size.getText()} ${oddSize}`);
+    const zoom = styleSet(node, /^zoom$/);
+    const inStyle = !ts.isPropertyAssignment(node) || styles.has(node.parent.getText()) || styles.has(nameOf(ts.findAncestor(node, ts.isVariableDeclaration)?.name));
+    if (zoom && inStyle && zoom.getText() !== "1") hit("text", node, `text in an element with zoom: ${zoom.getText()} is scaled by zoom`);
     if (dispatchOnly(node)) hit("dispatch", node, "useStore() read only for dispatch");
     if (file !== "src/lib/clipboard.ts" && ts.isCallExpression(node) && /\bclipboard\??\.write(?:Text)?$/.test(node.expression.getText().replace(/\s/g, ""))) hit("clipboard", node, "a clipboard write by hand");
     // A hook or helper can hold the chat list too, so a move to the end counts in every file.
@@ -326,10 +381,7 @@ function tsHits(file, text) {
       hit("motion", node, "raw animation duration");
       return;
     }
-    const styleValue = ts.isPropertyAssignment(node) && motionProp.test(nameOf(node.name)) ? node.initializer
-      : ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(node.left) && nameOf(node.left.expression.name) === "style" && motionProp.test(node.left.name.text) ? node.right
-        : ts.isCallExpression(node) && nameOf(node.expression.name) === "setProperty" && node.arguments[0] && motionProp.test(textOf(node.arguments[0]) ?? "") ? node.arguments[1]
-          : undefined;
+    const styleValue = styleSet(node, motionProp);
     if (motion && styleValue && textOf(styleValue) !== undefined) {
       if (rawMotion(textOf(styleValue))) {
         hit("motion", styleValue, "raw transition or animation value");
@@ -343,6 +395,10 @@ function tsHits(file, text) {
       if ([...tokens].some((token) => /(?:\bfocus(?:-within)?(?:\/\w+)?:|\[[^\]]*:focus\b)/.test(token) && ringClass(token))) hit("focus", node, "pointer focus ring");
       const wide = [...tokens].find(wideHasClass);
       if (wide) hit("has", node, `class ${wide} restyles every element under its :has()`);
+      for (const token of tokens) {
+        const odd = oddTextClass(token);
+        if (odd) hit("text", node, `text size ${token} ${odd}`);
+      }
       if (motion && [...tokens].some(rawClass)) hit("motion", node, "raw duration, delay or easing class");
       if (keys && !shortcutAttr(node) && keyText(node)) hit("keys", node, "hand-written shortcut keys");
       if ([...tokens].some((name) => /(?:^|[:-])active:\S/.test(name))) hit("press", node, "hand-rolled press state");
@@ -354,7 +410,6 @@ function tsHits(file, text) {
     if (keys && ts.isJsxText(node) && keyLabel.test(node.text.replace(/\s+/g, " "))) hit("keys", node, "hand-written shortcut keys");
     if (!ts.isJsxOpeningElement(node) && !ts.isJsxSelfClosingElement(node)) return;
     const attr = (name) => node.attributes.properties.find((prop) => ts.isJsxAttribute(prop) && nameOf(prop.name) === name)?.initializer;
-    const literal = (value) => (value && ts.isJsxExpression(value) ? value.expression : value);
     const roleValue = literal(attr("role"));
     const role = roleValue && ts.isStringLiteralLike(roleValue) ? roleValue.text : "";
     const className = literal(attr("className"));
@@ -400,6 +455,8 @@ export function uiKitHits(file, text) {
   return tsHits(file, text);
 }
 
+// A text size that stays says why, beside how many there are.
+const limitOf = (entry) => entry?.hits ?? entry ?? 0;
 const readAllowed = () => JSON.parse(readFileSync(allowedUrl, "utf8"));
 const uiFiles = () => trackedFiles(uiFile).filter((file) => !testFile.test(file));
 
@@ -414,15 +471,17 @@ export function checkUiKit(files = uiFiles(), read = readSource, allowed = readA
   const out = [];
   for (const [rule, byFile] of Object.entries(found)) {
     for (const [file, hits] of Object.entries(byFile)) {
-      const limit = allowed[rule]?.[file] ?? 0;
+      const limit = limitOf(allowed[rule]?.[file]);
       if (hits.length <= limit) continue;
       const note = limit ? ` (one of ${hits.length}; ui-kit.json allows ${limit})` : "";
       for (const hit of hits) out.push(`${file}:${hit.line}: ${hit.what}${note}; ${hit.fix}`);
     }
   }
   for (const [rule, byFile] of Object.entries(allowed)) {
-    for (const [file, limit] of Object.entries(byFile)) {
+    for (const [file, entry] of Object.entries(byFile)) {
+      const limit = limitOf(entry);
       const count = found[rule]?.[file]?.length ?? 0;
+      if (rule === "text" && !entry.why) out.push(`${file}: ui-kit.json gives no reason for its own text size; add "why"`);
       if (count < limit) out.push(`${file}: ui-kit.json allows ${limit} ${rule} hits but the file has ${count}; run node scripts/check-ui-kit.mjs --lower`);
     }
   }
@@ -435,9 +494,9 @@ function lower() {
   const found = scan(uiFiles(), readSource);
   const next = {};
   for (const rule of rules) {
-    for (const [file, limit] of Object.entries(allowed[rule] ?? {})) {
-      const count = Math.min(limit, found[rule]?.[file]?.length ?? 0);
-      if (count) (next[rule] ??= {})[file] = count;
+    for (const [file, entry] of Object.entries(allowed[rule] ?? {})) {
+      const count = Math.min(limitOf(entry), found[rule]?.[file]?.length ?? 0);
+      if (count) (next[rule] ??= {})[file] = entry.why ? { ...entry, hits: count } : count;
     }
   }
   writeFileSync(allowedUrl, `${JSON.stringify(next, null, 2)}\n`);

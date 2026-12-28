@@ -5,7 +5,7 @@ import { Worker } from "node:worker_threads";
 
 import { chained, type OffscreenChat, type Tail } from "./chat-tail.ts";
 import type { MediaPage, TailRead, TailReply, TailRequest } from "./cold-thread-worker.ts";
-import { committedRead, keyUnread, linesUpOn, messageDatabase, messageDbFile, messageTransactionEnd, noQuickAsks, noteKeys, onMessageChange, pageVersion, readMessage, rowCursor, scanThreadRows, searchMessages, sentByKey, stampSearchBlock, storedHead, storedHeadOn, threadPageBeforeOn, threadVersion, unfilledRows, type FindPlace, type ListStep, type PromptRows, type RecallBranch, type RecallHits, type RecallRead, type SearchHit, type ThreadRows } from "./message-db.ts";
+import { committedRead, keyUnread, linesUpOn, messageDatabase, messageDbFile, messageTransactionEnd, noQuickAsks, noteKeys, onMessageChange, onStoredPath, pageVersion, readMessage, rowCursor, scanThreadRows, searchMessages, sentByKey, stampSearchBlock, storedHead, storedHeadOn, threadPageBeforeOn, threadVersion, unfilledRows, type FindPlace, type ListStep, type PromptRows, type RecallBranch, type RecallHits, type RecallRead, type SearchHit, type ThreadRows } from "./message-db.ts";
 import { paneReason, type PaneLine } from "../shared/pane-note.ts";
 import { keepParents, pathRows, placed, rowKind, sortRows } from "../shared/path-rows.ts";
 import type { GroupRead } from "./group-lines.ts";
@@ -33,7 +33,6 @@ function startReader(): Read {
   const source = new URL("./cold-thread-worker.ts", import.meta.url);
   const entry = existsSync(source) ? source : new URL("./cold-thread-worker.js", import.meta.url);
   const worker = new Worker(entry, { execArgv: entry.pathname.endsWith(".ts") ? ["--experimental-strip-types"] : [] });
-  worker.unref();
   const waiting = new Map<number, { resolve: (value: TailReply<TailRead>) => void; reject: (error: Error) => void }>();
   let next = 0;
   worker.on("message", (reply: { id: number; value?: TailReply<TailRead>; error?: string }) => {
@@ -42,6 +41,8 @@ function startReader(): Read {
     if (reply.value) wait?.resolve(reply.value);
     else wait?.reject(new Error(reply.error));
   });
+  // A message listener holds this thread again, so let go after it.
+  worker.unref();
   const read: Read = <R extends TailRead>(request: R) => new Promise<TailReply<R>>((resolve, reject) => {
     const id = ++next;
     // SAFETY: the worker answers each request with the reply its kind names.
@@ -135,13 +136,13 @@ export async function chatListPage(
   // While a writer is still deciding, only the worker's connection sees the committed rows.
   if (held?.key !== key && !messageDatabase().isTransaction) {
     const current = pageVersion(threadId);
-    if (current?.rows !== version.rows || current.leaf !== version.leaf) return null;
-    if (list.offscreen?.readAt !== offscreen?.readAt || list.offscreen?.unread !== offscreen?.unread) return null;
+    if (!current) return null;
+    const moved = current.file !== version.file || current.leaf !== version.leaf || list.offscreen?.readAt !== offscreen?.readAt || list.offscreen?.unread !== offscreen?.unread;
     // An edit from a different connection can keep both the last rowid and the head.
-    if (current.file !== version.file || tail.activeLeafId !== current.leaf) tail = pageOn(messageDatabase(), request);
+    if (moved || tail.activeLeafId !== current.leaf) tail = pageOn(messageDatabase(), { ...request, list: { offscreen } });
     const pictures = tail.messages.some(row => row.png) || tail.lines?.some(row => row.png);
     if (offscreen || (!flat && tail.hasMore)) {
-      if (pictures || current.file !== version.file) listed.delete(offscreen ?? store);
+      if (pictures || moved) listed.delete(offscreen ?? store);
       else listed.set(offscreen ?? store, { key, tail: copyPage(tail) });
     }
   }
@@ -473,26 +474,20 @@ export async function* picturePages(threadId: string, since: number) {
 /** sentFileIdsOn, read on the builder: it goes through every line of the chat since then. */
 export const sentFileIds = (threadId: string, since: number) => (builder ??= startReader())({ threadId, sentFiles: since });
 
-/** A branch switch changes the head without touching any message. */
-export function recallCurrent(threadId: string): () => boolean {
-  const head = storedHead(threadId);
-  const version = threadVersion(threadId);
-  return () => head === storedHead(threadId) && version === threadVersion(threadId);
-}
-
 /** The newest lines that hold `query`; with a `phrase`, `query` is its noun and must stand as a word unless the line holds the phrase. */
 export async function roomTextHits(threadId: string, query: string, limit: number, phrase?: string, branch?: RecallBranch): Promise<SearchHit[]> {
   await committed();
   return (scans ??= startReader())({ threadId, find: { query, limit, skip: [], forBot: { phrase, branch } } });
 }
 
-export async function visibleNotes(threadId: string, ids: string[], branch?: RecallBranch): Promise<Set<string>> {
+/** Which of `ids` the chat shows, asked again at each `has`: a chat that only grew keeps them, one switched to another version does not. */
+export async function visibleNotes(threadId: string, ids: string[], branch?: RecallBranch): Promise<Pick<ReadonlySet<string>, "has">> {
   await committed();
   const head = branch?.head === undefined ? storedHead(threadId) : branch.head;
   if (!head) return new Set();
-  const current = recallCurrent(threadId);
-  const [shown] = await (scans ??= startReader())({ paths: [{ threadId, head, ids, version: threadVersion(threadId), branch }] });
-  return new Set(current() ? shown : []);
+  const [rows] = await (scans ??= startReader())({ paths: [{ threadId, head, ids, version: threadVersion(threadId), branch }] });
+  const shown = new Set(rows);
+  return { has: (id) => shown.has(id) && onStoredPath(threadId, [head], head).has(head) };
 }
 
 /** search_my_chats' hits in one chat, read on the scan worker; a failed read throws, never falling back to the thread that serves the app. */

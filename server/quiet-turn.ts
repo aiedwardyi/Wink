@@ -1,6 +1,7 @@
 // A turn that called no_reply_needed ends silent. Text the model still writes
 // after it is a slip, unless the user wrote to that turn and must get a reply.
 import type { RuntimeEvent } from "./contracts.ts";
+import { onlyReads } from "./drivers/builtin-ops.ts";
 import type { Message } from "./store.ts";
 import { webhookWork } from "./webhook-work.ts";
 import { isVoiceLine } from "../shared/live-call.ts";
@@ -9,10 +10,10 @@ import { takenBack } from "../shared/open-question.ts";
 // Claude names it mcp__agents__no_reply_needed, Codex bare; a shell command quoting it must not match.
 export const QUIET_TOOL = /^(?:(?:mcp[_./:]+)?agents[_./:]+)?no_reply_needed$/;
 
-/** A turn's rows without words that still answered: it chose to stay silent or left a card, or it did something with a tool and ended `ok`. */
-export const choseSilence = (rows: readonly Message[], ok: boolean): boolean => rows.some((m) =>
+/** A step that only looks does no job, so the room still waits for words. */
+export const choseSilence = (rows: readonly Message[], ok: boolean, countWork = false): boolean => rows.some((m) =>
   m.kind === "connector" || m.kind === "secret" || m.card?.askUser ||
-  Boolean(m.tool && m.tool.ok !== false && (ok || QUIET_TOOL.test(m.tool.name))));
+  Boolean(m.tool && m.tool.ok !== false && (QUIET_TOOL.test(m.tool.name) || (ok && (countWork || (!m.tool.approval && !onlyReads(m.tool.verb ?? m.tool.name)))))));
 
 export const failedRow = (m: Message) => m.kind === "activity" && Boolean(m.tool?.name.startsWith("error:"));
 

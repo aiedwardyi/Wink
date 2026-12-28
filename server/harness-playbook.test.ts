@@ -60,6 +60,13 @@ describe("harness playbook", () => {
     expect(body).not.toContain("remote-hosts.json");
   });
 
+  it("has a second agent check a change blind, only once work goes to workers", () => {
+    const audits = harnessPlaybookBody().replace(/\s+/g, " ").split("## Audit cards")[1]?.split(" ## ")[0];
+    expect(audits).toContain("A second agent checks a change blind: its card has the goal as written before the build,");
+    expect(audits).toContain("Never the maker's report, a suspected cause or the result you hope for.");
+    expect(harnessPlaybookPrompt(true)).not.toContain("blind");
+  });
+
   it("does not cap bots to a few live panes", () => {
     expect(harnessPlaybookBody()).not.toMatch(/at most a few live panes/i);
   });
@@ -585,7 +592,7 @@ describe("harness playbook", () => {
 
   it("stays within its size budget", () => {
     const prompt = loadHarnessPlaybook(undefined, join("D:", "wt"), "win32").replace(/\r\n/g, "\n");
-    expect(Buffer.byteLength(prompt, "utf8")).toBeLessThanOrEqual(18019);
+    expect(Buffer.byteLength(prompt, "utf8")).toBeLessThanOrEqual(18226);
   });
 
   it("fills the worktree path from the configured root", () => {

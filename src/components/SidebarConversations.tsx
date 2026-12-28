@@ -20,6 +20,7 @@ import { type SidebarDensity } from "@/lib/sidebar-preferences";
 import { sidebarPriorityFor } from "@/lib/sidebar-order";
 import { sidebarConversationRowTone } from "@/lib/sidebar-row";
 import { BOT_DRAG_TYPE } from "@/lib/use-sidebar-drag-scroll";
+import { useSidebarChoices } from "@/lib/use-sidebar-layout";
 import { chatNeedsYou } from "@/lib/open-question";
 import { routineRinging, unseenWakeChat } from "@/lib/routine-ring";
 import { formatCollapsedUnreadBadge, groupUnreadCount, unreadReplyCount } from "@/lib/unread";
@@ -638,6 +639,7 @@ function ArchivedBotsPanel({
   const { t } = useI18n();
   const dispatch = useStoreDispatch();
   const bots = useStoreSelect((state) => state.bots.filter((bot) => bot.hidden), sameFaces);
+  const choices = useSidebarChoices(bots, (bot) => bot.id);
   const dialogRef = useRef<HTMLDivElement>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [restoringAll, setRestoringAll] = useState(false);
@@ -741,15 +743,16 @@ function ArchivedBotsPanel({
           <div className="mb-3 text-[12px] font-medium text-ink-secondary">
             {t("chrome.archivedCount", { count: bots.length })}
           </div>
-          <div className={cn("grid grid-cols-1 gap-x-8", bots.length >= 2 && "md:grid-cols-2")}>
-            {bots.map((bot) => (
-              <div key={bot.id} className="flex min-h-[82px] items-center gap-3 border-b border-hairline/35 px-1 py-3">
+          <div {...choices.events} className={cn("grid grid-cols-1 gap-x-8", choices.items.length >= 2 && "md:grid-cols-2")}>
+            {choices.items.map((bot) => (
+              <div key={bot.id} className={cn("flex min-h-[82px] items-center gap-3 border-b border-hairline/35 px-1 py-3", choices.missing(bot) && "invisible")}>
                 <BotAvatar bot={bot} state="happy" size={42} animated={false} />
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[14px] font-medium text-ink">{bot.name}</div>
                   <div className="mt-0.5 truncate text-[12.5px] text-ink-secondary">{bot.title || t("chrome.botFallback")}</div>
                 </div>
                 <button
+                  data-list-press={bot.id}
                   onClick={() => void restore(bot)}
                   disabled={restoringAll || Boolean(busyId)}
                   className="flex min-w-[78px] items-center justify-center gap-1.5 rounded-full bg-raised px-3.5 py-2 text-[12.5px] text-ink hover:bg-raised-hover disabled:opacity-40"
@@ -792,6 +795,7 @@ function RecentlyDeletedPanel({
   const [everyPc, setEveryPc] = useState(false);
   const [error, setError] = useState("");
   const busy = Boolean(busyId) || emptying;
+  const choices = useSidebarChoices(bots, (bot) => bot.id);
 
   useEffect(() => {
     let live = true;
@@ -900,9 +904,9 @@ function RecentlyDeletedPanel({
               </button>
             )}
           </div>
-          <div className={cn("grid grid-cols-1 gap-x-8", bots.length >= 2 && "md:grid-cols-2")}>
-            {bots.map((bot) => (
-              <div key={bot.id} className="flex min-h-[82px] items-center gap-3 border-b border-hairline/35 px-1 py-3">
+          <div {...choices.events} className={cn("grid grid-cols-1 gap-x-8", choices.items.length >= 2 && "md:grid-cols-2")}>
+            {choices.items.map((bot) => (
+              <div key={bot.id} className={cn("flex min-h-[82px] items-center gap-3 border-b border-hairline/35 px-1 py-3", choices.missing(bot) && "invisible")}>
                 <BotAvatar bot={bot} state="happy" size={42} animated={false} />
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[14px] font-medium text-ink">{bot.name}</div>
@@ -911,6 +915,7 @@ function RecentlyDeletedPanel({
                   </div>
                 </div>
                 <button
+                  data-list-press={bot.id}
                   onClick={() => void restore(bot)}
                   disabled={busy}
                   className="flex min-w-[78px] shrink-0 items-center justify-center gap-1.5 rounded-full bg-raised px-3.5 py-2 text-[12.5px] text-ink hover:bg-raised-hover disabled:opacity-40"

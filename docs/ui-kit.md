@@ -2,6 +2,21 @@
 
 Every screen builds from these parts. A new surface extends the nearest one instead of copying its classes. `pnpm check:ui-kit` (first step of `pnpm lint`, and in CI) fails on a hand-rolled copy and names the part to use. Copies that predate it are counted per file in `scripts/ui-kit.json`; counts only go down, so after removing one run `node scripts/check-ui-kit.mjs --lower`.
 
+## Text sizes
+
+| Size | When |
+|---|---|
+| 14px, 13px | A name: 14px in the bot list and a settings row, 13px in a denser list. A button is 13px. |
+| 12.5px | A status ("Working since 14:54"), a segmented choice. |
+| 12px | The second line under a name, a hint, a time. |
+| 10.5px, 10px | A chip. |
+| 15px | A pane's title, the words of a chat. |
+| 16px to 28px | A page's title, one big number. |
+
+The app has 10, 10.5, 11, 11.5, 12, 12.5, 13, 13.5, 14, 15, 16, 17, 18, 20, 22, 24 and 28px. Take the size of the nearest list, never of a drawing: one made large to be read is not at the app's scale. A pane that gets narrower wraps, moves or hides words, and keeps their size, so Ctrl + and Ctrl - scale every list alike.
+
+Lint `text`: another size, `em`, `rem` or `%`, a container or window unit, `clamp()`, `max()` or `calc()`, `zoom`, or a size set inside `@container`. An older one stays in `scripts/ui-kit.json` with its reason (`why`).
+
 ## Motion
 
 | Part | File | When |

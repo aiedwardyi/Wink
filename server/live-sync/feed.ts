@@ -113,6 +113,8 @@ export interface LiveSyncFeed {
   sendCard(deviceId: string, frame: LiveCardFrame): boolean;
   sendDecision(deviceId: string, frame: LiveCardDecision): "forwarded" | "offline" | "forbidden";
   sendMissing(deviceId: string, frame: LiveMissingFrame): boolean;
+  /** Whether that PC's way back is open, the only way it hears a question. */
+  canAsk(deviceId: string): boolean;
   /** Sends the PC the first page of this PC's own packets it asked for, or says there is none. */
   answerMissing(deviceId: string, ask: LiveMissingAsk): void;
   recheckEligibility(): number;
@@ -125,6 +127,7 @@ interface QueuedFrame {
   sse: string;
   bytes: number;
   threadId?: string;
+  through?: LiveThreadProgress;
   previewKey?: string;
   delta?: LiveSyncDeltaFrame;
   clear?: LiveSyncPreviewClearFrame;
@@ -614,7 +617,8 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
       packets,
     };
     const encoded = encodeSse(frame, cursor);
-    return { kind: "packets", sse: encoded.sse, bytes: encoded.bytes, threadId: range.threadId };
+    const through = { threadId: range.threadId, botSyncId: range.botSyncId, seen: { [range.writerId]: frame.lastSeq } };
+    return { kind: "packets", sse: encoded.sse, bytes: encoded.bytes, threadId: range.threadId, through };
   }
 
   function flushDirtyThreads(): void {
@@ -777,14 +781,20 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
     if (missing) missingClients.set(session.peerDeviceId, client);
     if (previous) closeClient(previous);
 
+    let replay: QueuedFrame[] = [];
+    if (resumed && offered) {
+      const saved = new Set(missing ? firstHeader(req.headers["x-wink-live-saved"])?.split(",") : []);
+      replay = replayBuffer.filter(({ seq, frame }) => seq > offered.seq
+        && (frame.kind !== "packets" || !saved.has(String(seq - offered.seq)))).map((slot) => slot.frame);
+      // Let the window hold each chat together before the first replayed packet lands.
+      const goals = new Map<string, LiveThreadProgress>();
+      for (const { through } of replay) if (through) goals.set(through.threadId, through);
+      if (goals.size) hello.progress = [...goals.values()];
+    }
     const encodedHello = encodeSse(hello);
     enqueue(client, { kind: "hello", sse: encodedHello.sse, bytes: encodedHello.bytes });
     client.progress = progress;
-    if (resumed && offered) {
-      const saved = new Set(missing ? firstHeader(req.headers["x-wink-live-saved"])?.split(",") : []);
-      client.replay = replayBuffer.filter(({ seq, frame }) => seq > offered.seq
-        && (frame.kind !== "packets" || !saved.has(String(seq - offered.seq)))).map((slot) => slot.frame);
-    }
+    client.replay = replay;
     if (!client.draining && client.queue.length === 0) pump(client);
     scheduleHeartbeat(client);
     if (missing && !client.closed) options.missingPeer?.(session.peerDeviceId, true);
@@ -827,6 +837,7 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
       return sendTo(client, frame) ? "forwarded" : "offline";
     },
     sendMissing: (deviceId, frame) => sendTo(missingClients.get(deviceId), frame),
+    canAsk: (deviceId) => missingClients.has(deviceId),
     answerMissing(deviceId, { threadId, first, last }) {
       const client = missingClients.get(deviceId);
       if (!client) return;

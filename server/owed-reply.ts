@@ -4,10 +4,10 @@ import { writeChatError } from "./chat-error.ts";
 import { hasTable, makeTable } from "./lazy-table.ts";
 import { messageDatabase } from "./message-db.ts";
 import { lineDigest, owedLines } from "./owed-lines.ts";
-import { isOrder, nominate } from "./quick-route.ts";
+import { plainQuestion } from "./quick-route.ts";
 import { linkedAnswerText } from "./replies.ts";
 import type { StartedTurn } from "./send-receipt.ts";
-import { isSendCancelled, markSendCancelled } from "./steer-queue.ts";
+import { isSendCancelled, markSendCancelled, waitingSends } from "./steer-queue.ts";
 import type { Message, Store } from "./store.ts";
 import type { TerminalBridgeAccess } from "./terminal-snapshot.ts";
 
@@ -80,7 +80,7 @@ export function waitingForAnswer(threadId: string, botId: string): string[] {
   return [...waiting.values()].filter(line => line.threadId === threadId && line.botId === botId).map(line => line.lineId);
 }
 
-const followUp = (text: string) => !isOrder(text) && (nominate(text) === "quick" || /^[?？]+$/u.test(text.trim()));
+const nudge = (text: string) => /^[?？]+$/u.test(text.trim());
 
 export function answering(threadId: string, question?: string, botId?: string): boolean {
   let digest: string | undefined;
@@ -90,7 +90,7 @@ export function answering(threadId: string, question?: string, botId?: string): 
     digest ??= lineDigest(question);
     if (line.digest === digest) return true;
   }
-  return digest !== undefined && question !== undefined && followUp(question);
+  return digest !== undefined && question !== undefined && (nudge(question) || plainQuestion(question));
 }
 
 export function bindOwedReply(threadId: string, turnId?: string): void {
@@ -118,7 +118,7 @@ function prepareAnswer(store: ReplyStore, batch: Owed[], joined?: Message) {
   if (!lines.length) return;
   const words = lines.map(row => row.answersCard ? linkedAnswerText(path, path.length, row.answersCard, row.text!, id => store.row?.(threadId, id)) : row.text!);
   if (joined?.text && !lines.some(line => line.text === joined.text)) {
-    if (!followUp(joined.text)) return;
+    if (!nudge(joined.text)) return;
     oweReply(botId, threadId, joined);
     const line = waiting.get(joined.id)!;
     batch.push(line);
@@ -147,10 +147,21 @@ function prepareAnswer(store: ReplyStore, batch: Owed[], joined?: Message) {
   return { prompt: head + "\n" + JSON.stringify(words), opts, done };
 }
 
+const privateBatch = (botId: string, threadId: string) => [...waiting.values()].filter(line => !line.groupId && line.threadId === threadId && line.botId === botId && !line.sending);
+
+// A new turn's ordinary reply would otherwise close the older line too.
+export function answerBeforeQueue(botId: string, threadId: string): boolean {
+  const batch = privateBatch(botId, threadId);
+  if (!batch.length) return false;
+  const next = waitingSends()[threadId]?.[0];
+  if (!next || nudge(next.text)) return false;
+  const digest = lineDigest(next.text);
+  return !batch.some(line => line.digest === digest);
+}
+
 export function joinQueuedAnswer(store: ReplyStore, botId: string, threadId: string, message: Message) {
   if (!waiting.size || !message.text || message.answersCard || message.call || message.replyToId || message.pasted?.length) return;
-  const batch = [...waiting.values()].filter(line => !line.groupId && line.threadId === threadId && line.botId === botId && !line.sending);
-  return prepareAnswer(store, batch, message);
+  return prepareAnswer(store, privateBatch(botId, threadId), message);
 }
 
 export function drainOwedReplies(store: ReplyStore, start: AnswerStart, busy: (botId: string, threadId: string) => boolean, started: Set<string>, access: TerminalBridgeAccess | null): void {

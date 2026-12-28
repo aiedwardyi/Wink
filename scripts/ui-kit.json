@@ -1,4 +1,122 @@
 {
+  "text": {
+    "src/components/ActivityCard.tsx": {
+      "hits": 1,
+      "why": "a wide card puts the numbers in line with their labels at 15px"
+    },
+    "src/components/Avatar.tsx": {
+      "hits": 1,
+      "why": "the letters fill the face at any size"
+    },
+    "src/components/BoardView.tsx": {
+      "hits": 5,
+      "why": "Forum posts and tabs at 14.5px, an open title at 16.5px on a phone, older than this rule"
+    },
+    "src/components/ChatMarkdown.tsx": {
+      "hits": 5,
+      "why": "headings grow with the chat theme's own letters"
+    },
+    "src/components/CodePane.css": {
+      "hits": 1,
+      "why": "a pull request's second line shows only in a narrow pane"
+    },
+    "src/components/ComposerAttachments.tsx": {
+      "hits": 1,
+      "why": "the kind of file on its card at 9.5px, older than this rule"
+    },
+    "src/components/CouncilCard.tsx": {
+      "hits": 2,
+      "why": "the answer and five names are a size larger on a wide card, older than this rule"
+    },
+    "src/components/FoldersPane.css": {
+      "hits": 3,
+      "why": "6.7px is drawn on a file's picture; names and dates are a size smaller in a narrow pane, older than this rule"
+    },
+    "src/components/GroupActivity.css": {
+      "hits": 1,
+      "why": "the title on a Plan card at 14.5px, older than this rule"
+    },
+    "src/components/MemoryMap.css": {
+      "hits": 3,
+      "why": "one big number per memory, drawn thin"
+    },
+    "src/components/ModelChart.css": {
+      "hits": 7,
+      "why": "the full-window model chart is drawn as a poster, with its own captions, title and numbers"
+    },
+    "src/components/ModelDial.css": {
+      "hits": 28,
+      "why": "the model dial is drawn once and scaled to the window; --floor keeps its words at 12px"
+    },
+    "src/components/ModelDial.tsx": {
+      "hits": 1,
+      "why": "the scale of the model dial, see ModelDial.css"
+    },
+    "src/components/ModelDividers.tsx": {
+      "hits": 1,
+      "why": "11px written as 0.6875rem"
+    },
+    "src/components/ModelIndexPhone.tsx": {
+      "hits": 2,
+      "why": "the picked model's score at 21px and the chart's captions at 9.5px, older than this rule"
+    },
+    "src/components/ModelIndexSection.tsx": {
+      "hits": 1,
+      "why": "the chart's captions at 9.5px, older than this rule"
+    },
+    "src/components/ModelPicker.css": {
+      "hits": 2,
+      "why": "notes inside the small model tiles at 9px, older than this rule"
+    },
+    "src/components/Onboarding.tsx": {
+      "hits": 1,
+      "why": "signs drawn behind the card, not words"
+    },
+    "src/components/PromptBanner.tsx": {
+      "hits": 2,
+      "why": "signs drawn as a picture, not words"
+    },
+    "src/components/QuickModelPicker.css": {
+      "hits": 1,
+      "why": "the tag beside a model's name at 9.5px, older than this rule"
+    },
+    "src/components/QuorumRow.tsx": {
+      "hits": 1,
+      "why": "the big numbers are a size larger on a wide card, older than this rule"
+    },
+    "src/components/SidebarConversations.tsx": {
+      "hits": 2,
+      "why": "the unread count on a face and the terminal sign have room for 9px"
+    },
+    "src/components/UsageDesk.tsx": {
+      "hits": 1,
+      "why": "how much is left, the one big number of Usage"
+    },
+    "src/glass/glass.css": {
+      "hits": 14,
+      "why": "the glasses show one line at a time in front of the eye, with sizes of their own"
+    },
+    "src/guest/guest.css": {
+      "hits": 4,
+      "why": "letters in a 16px face, and headings as in the app's chat"
+    },
+    "src/guest/plan-view.css": {
+      "hits": 1,
+      "why": "a step's title as on the app's Plan card"
+    },
+    "src/point.css": {
+      "hits": 1,
+      "why": "the point box over other windows at 16.5px, older than this rule"
+    },
+    "src/skins/fresh-dark.css": {
+      "hits": 2,
+      "why": "each chat theme has its own letters"
+    },
+    "src/styles.css": {
+      "hits": 7,
+      "why": "each chat theme has its own letters, and a bot's headings follow them"
+    }
+  },
   "motion": {
     "src/components/MemoryGroups.tsx": 1,
     "src/components/MemoryMap.css": 1,

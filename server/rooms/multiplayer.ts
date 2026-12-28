@@ -5,6 +5,7 @@ import { ownerSaidYesLine } from "../owner-search.ts";
 import { choseSilence, failedRow } from "../quiet-turn.ts";
 import { lineWords } from "../replies.ts";
 import { diesAtRestart, fromMember, oneLineName } from "../../shared/room-routing.ts";
+import { answerRows, isShortVersion } from "../../src/lib/shown-message.ts";
 import type { BotRecord, Message, Store } from "../store.ts";
 import { askById, askRequests, roomAskDeps, settleAsk, type HostedGroup, type RoomAsk } from "./asks.ts";
 import { botShares, hostBotAccess } from "./bot-sharing.ts";
@@ -126,9 +127,20 @@ export function handoffText(rows: Message[]): string | undefined {
   if (answers.length !== rows.length) return botRoomText(answers.map(row => row.text).join("\n\n"));
 }
 
+const SHOWS = [/https?:\/\/[^\s<>()\]]*[^\s<>()\].,;:!?'"]/g, /\]\(([^)\s]+)\)/g, /\b[\w-]+(?:\.[\w-]+)*\.[A-Za-z]\w{1,4}\b/g];
+/** The links, link or image targets and file names a row shows. */
+const shows = (row: Message) => SHOWS.flatMap((pattern) => [...row.text!.matchAll(pattern)].map((match) => match[1] ?? match[0]));
+
+/** What a turn says to other people: its answer, and a working note only for a link or file name that stands nowhere else. */
+export function rowsForOthers(rows: Message[]): Message[] {
+  const answer = answerRows(rows);
+  const shown = new Set(answer.flatMap(shows));
+  return rows.toReversed().filter((row) => answer.includes(row) || !isShortVersion(row) && shows(row).filter((part) => !shown.has(part) && shown.add(part)).length).toReversed();
+}
+
 /** What a settled turn says to the room, the words of it that are the bot's answer, its first row, and the last one, which its entry links to. */
 export function turnAnswer(store: Pick<Store, "messagesFor">, threadId: string, botId: string, since: number) {
-  const rows = store.messagesFor(threadId).slice(since).filter((message) => shown(message, botId));
+  const rows = rowsForOthers(store.messagesFor(threadId).slice(since).filter((message) => shown(message, botId)));
   const handoff = handoffText(rows);
   return { handoff, text: botRoomText(rows.map((row) => row.text).join("\n\n")), said: rows.flatMap((row) => row.replySource && isAnswer(row) ? row.text : []).join("\n"), first: rows[0], row: rows.at(-1) };
 }

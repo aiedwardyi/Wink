@@ -114,6 +114,24 @@ export interface SyncChange {
   choicesMerged?: true;
 }
 
+export interface SyncPlacement {
+  rows: Array<Partial<Message> & { id: string; parentId: string | null }>;
+  end?: string;
+  leaf: string | null;
+  shown: Set<string>;
+}
+
+export interface SyncMovePage {
+  changes: SyncChange[];
+  moved: Array<{ id: string; from: string }>;
+  parents: Record<string, string | null>;
+}
+
+export interface SyncResolutions {
+  rows: Array<{ message: Message; origin?: string }>;
+  end?: string;
+}
+
 export type SettledQuestions = Map<string, { card: OptionCardData; reply?: string }>;
 
 /** This PC's branch that another PC's head hid; with neither reason it can join, if it also began soon after a wake. */
@@ -172,12 +190,14 @@ export type SyncRequest =
   | { method: "split"; args: [SyncScope, string, string] }
   | { method: "unseen"; args: [SyncScope, string | null, SyncHiddenEnd[], (string | null)?] }
   | { method: "merge"; args: [SyncScope, string, string[], string | null] }
+  | { method: "alongside"; args: [SyncScope, SyncMovePage] }
+  | { method: "conflicts"; args: [SyncScope, number, number, string | null] }
   | { method: "leftLines"; args: [SyncScope, string | null] }
   | { method: "legacyThreads"; args: [string] }
   | { method: "migrate"; args: [SyncScope, MigrationCrash?, boolean?, Record<string, string>?] }
   | { method: "close"; args: [] };
 
-type SyncResponse = SyncApplyResult | SyncFlushResult | ThreadRowPage | SyncVariant[] | SyncState | SyncChange[] | SettledQuestions | MigrationProgress | SyncSplit | SyncUnseen | SyncMerge | SyncLeftLines | string[] | boolean | undefined;
+type SyncResponse = SyncApplyResult | SyncFlushResult | ThreadRowPage | SyncVariant[] | SyncState | SyncChange[] | SettledQuestions | MigrationProgress | SyncSplit | SyncUnseen | SyncMerge | SyncPlacement | SyncResolutions | SyncLeftLines | string[] | boolean | undefined;
 
 export class ThreadSyncV2 {
   private worker: Worker;
@@ -304,6 +324,14 @@ export class ThreadSyncV2 {
   /** Time-ordered merge for concurrent multi-PC bot/routine branches under `main` and `others`. */
   merge(scope: SyncScope, main: string, others: string[], own: string | null): Promise<SyncMerge | undefined> {
     return this.request({ method: "merge", args: [scope, main, others, own] });
+  }
+
+  alongside(scope: SyncScope, page: SyncMovePage): Promise<SyncPlacement> {
+    return this.request({ method: "alongside", args: [scope, page] });
+  }
+
+  conflicts(scope: SyncScope, after: number, through: number, leaf: string | null): Promise<SyncResolutions> {
+    return this.request({ method: "conflicts", args: [scope, after, through, leaf] });
   }
 
   /** The lines plain appends left off the path to `leaf`, and the join that brings them back. */

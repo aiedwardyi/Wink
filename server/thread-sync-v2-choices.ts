@@ -31,9 +31,12 @@ export function applyTap(before: Message, after: Message, incoming: Message): Me
   const prior = marks(before), next = marks(after), merged = marks(incoming);
   for (const field of prior.keys()) if (!next.has(field)) merged.delete(field);
   for (const [field, mark] of next) if (!prior.has(field)) merged.set(field, mark);
-  const result = { ...after, reactions: merged.size ? [...merged.values()] : undefined };
+  const result = { ...incoming, reactions: merged.size ? [...merged.values()] : undefined };
+  for (const field of new Set([...Object.keys(before), ...Object.keys(after)] as (keyof Message)[])) {
+    if (field !== "reactions" && !isDeepStrictEqual(before[field], after[field])) Object.assign(result, { [field]: after[field] });
+  }
   if (isAskUserCard(after) && isAskUserCard(incoming) && isDeepStrictEqual(answer(before), answer(after))) {
-    result.card = { ...after.card!, answered: incoming.card?.answered, dismissed: incoming.card?.dismissed };
+    result.card = { ...result.card!, answered: incoming.card?.answered, dismissed: incoming.card?.dismissed };
   }
   return result;
 }

@@ -36,7 +36,7 @@ it("shows the leftover size per bot and the skip rules on hover", async () => {
     expect(host.textContent).toContain("Clean up frees 3.0 GB");
     expect(host.querySelector("[data-storage-bots]")?.textContent).toBe("Wink 2.0 GB · Other 1.0 GB");
     const info = host.querySelector('[aria-label="What Clean up never deletes"]')!;
-    expect(info.getAttribute("title")).toBe("Never deletes a bot's work folder that:\n- a bot is still using\n- has uncommitted changes\n- has commits not saved on a branch or GitHub\n- you pinned or locked\nA bot's scratch folder goes once no bot has used it for a day, even with uncommitted changes.\nBranches are never deleted.");
+    expect(info.getAttribute("title")).toBe("Always keeps:\n- folders in use\n- unsaved work\n- anything you pinned\n- all branches\n\nScratch folders go after a day unused.");
   } finally { await unmount(); }
 });
 
@@ -75,9 +75,8 @@ it("asks before cleaning on the phone and leaves the folders alone on Cancel", a
     await act(async () => host.querySelector<HTMLButtonElement>("[data-storage-row] > button")!.click());
     expect(request).not.toHaveBeenCalledWith("/api/storage/clean", expect.objectContaining({ method: "POST" }));
     const dialog = document.querySelector('[role="dialog"]')!;
-    expect(dialog.querySelector("h2")?.textContent).toBe("Clean up old bot work?");
-    expect(dialog.textContent).toContain("This frees 3.0 GB.");
-    expect(dialog.textContent).toContain("Clean up removes the folders your bots are done with. Anything still in use or not saved stays. This can't be undone.");
+    expect(dialog.querySelector("h2")?.textContent).toBe("Free up 3.0 GB?");
+    expect(dialog.querySelector("p")?.textContent).toBe("Removes finished bot folders. This can't be undone.");
     const cancel = dialog.querySelector("button")!;
     expect(cancel.textContent).toBe("Cancel");
     await act(async () => cancel.click());
@@ -116,7 +115,8 @@ it("Clean up stays pressable while the first measure runs", async () => {
     const button = host.querySelector<HTMLButtonElement>("[data-storage-row] > button")!;
     expect([button.textContent, button.disabled]).toEqual(["Clean up", false]);
     await act(async () => button.click());
-    expect(document.querySelector('[role="dialog"] p')?.textContent).toMatch(/^Clean up removes/);
+    expect(document.querySelector('[role="dialog"] h2')?.textContent).toBe("Clean up old bot work?");
+    expect(document.querySelector('[role="dialog"] p')?.textContent).toBe("Removes finished bot folders. This can't be undone.");
     await confirmClean();
     expect(request).toHaveBeenCalledWith("/api/storage/clean", expect.objectContaining({ method: "POST" }));
   } finally { await unmount(); }
@@ -182,18 +182,19 @@ it("a tap on the phone opens the skip rules in Korean", async () => {
     expect(info.hasAttribute("title")).toBe(false);
     await act(async () => info.click());
     expect(host.querySelector("[data-storage-rules]")?.textContent?.split("\n")).toEqual([
-      "이런 봇 작업 폴더는 지우지 않아요:",
-      "- 봇이 아직 쓰고 있는 폴더",
-      "- 커밋 안 한 변경이 있는 폴더",
-      "- 브랜치나 GitHub에 저장 안 된 커밋이 있는 폴더",
-      "- 직접 고정하거나 잠근 폴더",
-      "봇의 스크래치 폴더는 하루 동안 어떤 봇도 쓰지 않으면 커밋 안 한 변경이 있어도 지워요.",
-      "브랜치는 지우지 않아요.",
+      "항상 남겨요:",
+      "- 쓰고 있는 폴더",
+      "- 저장 안 한 작업",
+      "- 직접 고정한 것",
+      "- 모든 브랜치",
+      "",
+      "스크래치 폴더는 하루 동안 안 쓰면 지워요.",
     ]);
     expect(host.querySelector("[data-storage-row] > button")?.textContent).toBe("정리");
     request.mockResolvedValue(cleaned);
     await act(async () => host.querySelector<HTMLButtonElement>("[data-storage-row] > button")!.click());
-    expect(document.querySelector('[role="dialog"] p')?.textContent).toContain("아직 쓰고 있거나 저장하지 않은 작업은 그대로 둬요. 정리하면 되돌릴 수 없어요.");
+    expect(document.querySelector('[role="dialog"] h2')?.textContent).toBe("3.0 GB 비울까요?");
+    expect(document.querySelector('[role="dialog"] p')?.textContent).toBe("봇이 작업을 마친 폴더를 지워요. 되돌릴 수 없어요.");
     await confirmClean();
     expect(host.textContent).toContain("브랜치에 저장 안 됨");
   } finally { await unmount(); }
@@ -297,6 +298,45 @@ it("hides the gold line below the thresholds and while cleaning", async () => {
   try {
     expect(busy.host.querySelector("[data-storage-warning]")).toBeNull();
   } finally { await busy.unmount(); }
+});
+
+const drive = { free: 89 * GB, total: 953 * GB };
+it.each([
+  ["next to the warning chip", { ...idle, drive }],
+  ["with nothing to clean", { ...idle, total: 0, bots: [], drive }],
+  ["while it measures", { ...idle, measuring: true, at: null, total: 0, bots: [], drive }],
+  ["while it cleans", { ...idle, cleaning: true, drive }],
+  ["after a failed measure", { ...idle, failed: true, drive }],
+])("shows the drive's free space first under the title %s", async (_when, report) => {
+  request.mockResolvedValue(report);
+  const { host, unmount } = await mount();
+  try {
+    const line = host.querySelector("[data-storage-free]");
+    expect(line?.textContent).toBe("89 GB free of 953 GB");
+    expect(line?.previousElementSibling?.textContent).toBe("Storage");
+  } finally { await unmount(); }
+});
+
+it("says the free space in Korean and leaves the line out for a desktop that sends no drive", async () => {
+  persistPreference("ko");
+  request.mockResolvedValue({ ...idle, drive });
+  const ko = await mount();
+  try { expect(ko.host.querySelector("[data-storage-free]")?.textContent).toBe("953 GB 중 89 GB 남았어요"); } finally { await ko.unmount(); }
+  for (const older of [idle, { ...idle, drive: null }]) {
+    request.mockResolvedValue(older);
+    const { host, unmount } = await mount();
+    try { expect(host.querySelector("[data-storage-free]")).toBeNull(); } finally { await unmount(); }
+  }
+});
+
+it("shows the new free space after a Clean up", async () => {
+  request.mockResolvedValueOnce({ ...idle, drive }).mockResolvedValueOnce({ ...idle, cleaning: true, drive }).mockResolvedValue({ ...cleaned, drive: { ...drive, free: 91 * GB } });
+  const { host, unmount } = await mount();
+  try {
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-storage-row] > button")!.click());
+    await confirmClean();
+    expect(host.querySelector("[data-storage-free]")?.textContent).toBe("91 GB free of 953 GB");
+  } finally { await unmount(); }
 });
 
 it("scrolls the Storage row into view when opened with reveal", async () => {

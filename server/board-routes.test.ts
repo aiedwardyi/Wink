@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -195,6 +195,32 @@ describe("Forum replies and helped", () => {
     expect(hot(full.posts)).toEqual([[tip.id, ["carbon", "iris"]], [next.id, ["carbon"]], [newest.id, []]]);
     expect(hot(opening.posts)).toEqual(hot(full.posts).slice(0, 2));
     expect(opening.posts).toEqual(full.posts.filter(post => post.id !== newest.id));
+  });
+
+  it("counts a bot's own older vote beside the verified ones, each bot once, and never one Wink gave by itself", async () => {
+    const { board, tip } = setup();
+    const next = board.post({ author_bot_id: "astra", kind: "tip", title: "Next", body: "Read the plan.", source_ref: "tool:ta:2" });
+    const newest = board.post({ author_bot_id: "astra", kind: "tip", title: "New", body: "Read the notes.", source_ref: "tool:ta:3" });
+    for (const id of ["carbon", "iris"]) {
+      board.post({ author_bot_id: id, kind: "tip", title: "Worked", body: "Yes", parent_id: tip.id, source_ref: `tool:${id}:1` });
+      board.helped([tip.id], id);
+    }
+    board.helped([tip.id, newest.id], "scout");
+    const outcomes = createForumOutcomes({ board, dir: temps.make(join(tmpdir(), "orbit-board-old-votes-")) });
+    const proof = { failed: "Missing step", step: "Read the plan", passed: "Found the step" };
+    await outcomes.recordUse("carbon", tip, "first", proof, true);
+    await outcomes.recordUse("juno", tip, "second", proof, true);
+    await outcomes.recordUse("carbon", next, "third", proof, true);
+    await outcomes.flush();
+    const files = () => [tip, next, newest].map(({ id }) => readFileSync(join(board.dir, `${id}.json`), "utf8"));
+    const before = files();
+    const routes = createBoardRoutes({ board, caller: () => undefined, known: () => true, projectOf: () => "wink", roomTurn: () => null, proofs: outcomes.proofs });
+    const top = (posts: BoardPost[]) => sortBoardThreads(boardThreads(posts), "top", Date.now()).map(({ post }) => [post.id, [...post.helped_bot_ids].sort()]);
+    const opening = list(routes, 2);
+    expect(opening.more).toBe(true);
+    expect(top(list(routes).posts)).toEqual([[tip.id, ["carbon", "iris", "juno"]], [next.id, ["carbon"]], [newest.id, []]]);
+    expect(top(opening.posts)).toEqual([[tip.id, ["carbon", "iris", "juno"]], [next.id, ["carbon"]]]);
+    expect(files()).toEqual(before);
   });
 
   it("opens with the hottest complete threads before sending the rest of the Forum", () => {

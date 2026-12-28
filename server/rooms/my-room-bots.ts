@@ -20,7 +20,7 @@ import { hearsAtWork, hearsStarted, meetsAtWork, roomAtWork } from "./at-work.ts
 import type { GuestClient, JoinedLink, PostedLines } from "./guest-client.ts";
 import { dropMyBotJob, dropMyYes, holdMyBotAsk, joinedBotReplies, joinedEntries, joinedEntry, joinedLinks, joinedRoom, joinedRooms, joinedSpoken, joinedStops, joinedTeamEntries, joinedVisitorLine, joinedWorks, keepMyBotJob, myAnswerWaits, myBotAsks, myBotJobLines, myBotJobs, myRoomBots, myYeses, sentLine, setMyRoomBotTurn, stopJoinedRoom, threadRoom, type JoinedEntry, type JoinedFile, type JoinedRoom, type JoinedState, type MyRoomBot } from "./joined.ts";
 import { joinedBotShared, memberLineMay, memberLineWorks } from "./member-access.ts";
-import { collabLine, handoffText, LINKED_FILES_LINE, REACH_LINE } from "./multiplayer.ts";
+import { collabLine, handoffText, LINKED_FILES_LINE, REACH_LINE, rowsForOthers } from "./multiplayer.ts";
 import { FILES_LINE, missingFiles } from "./shared-links.ts";
 import { aboutGuest, chainHalted, membersBegan, roomTurnRoot, type RoomStop } from "./turn-root.ts";
 import { guestsNote, quotedGuest } from "./visitor-prompt.ts";
@@ -899,7 +899,7 @@ export class MyRoomBotTurns {
     const stopped = this.stopped.delete(threadId) || run.stopped;
     try {
       const rows = this.deps.messagesFor(threadId).slice(run.since);
-      const answers = rows.filter((message) => shown(message, run.moved || Boolean(plan)));
+      const answers = rowsForOthers(rows.filter((message) => shown(message, run.moved || Boolean(plan))));
       if (stopped || (!ok && !(plan && answers.length))) {
         this.end(run, stopped ? "cancelled" : "failed", { why, rows, usedUp: plan });
         return this.set(run.roomId, run.id, stopped ? undefined : { error: "failed" });

@@ -1,7 +1,8 @@
 import { tooLongLine } from "../shared/too-long.ts";
 import { clipText, clipTextHead, estimateContextTokens, nativeReplayBudget } from "./context-compaction.ts";
 import { GLIMMER_CHAT_SHARE } from "./drivers/local-inject.ts";
-import { REPLY_MARKER } from "./turn-context.ts";
+import { replayExchanges } from "./replay-exchanges.ts";
+import { REPLY_MARKER, type ReplayMessage } from "./turn-context.ts";
 
 // Jennova's first request in a real chat: 62,500 bytes were 17,458 tokens, and 13,129 of them her CLI's own text and tools.
 const BYTES_PER_TOKEN = 3.5;
@@ -31,7 +32,7 @@ export interface StartText extends Room {
   fallback?: string;
   /** Notes and message: nothing from here on gives way. Without it the last question in the history is the message. */
   prompt?: string;
-  history: () => Line[];
+  history: () => ReplayMessage[];
   nativeHistory?: boolean;
   files?: string;
   /** the task record and the asks, as they stand in the text */
@@ -61,10 +62,25 @@ export function alongside<T extends { text?: string }>(lines: T[], message: stri
 }
 
 /** The last question and answer first, then as many lines before them as fit. */
-function newest(lines: readonly Line[], max: number, message: boolean, fitted?: (lines: Line[]) => void): string {
+function newest(lines: readonly ReplayMessage[], max: number, message: boolean, fitted?: (lines: Line[]) => void): string {
   const all = lines.map((line) => line.text).join("\n");
   if (!fitted && bytes(all) <= max) return all;
   const itemBytes = (text: string) => fitted ? Math.ceil(replayItemTokens([{ text }]) * BYTES_PER_TOKEN) : 0;
+  const mixed = lines.some(row => row.helper) && lines.some(row => row.role === "user" && !row.helper);
+  if (mixed) {
+    const gap = (count: number) => `[Wink omitted ${count} history items]`;
+    const selected = replayExchanges(lines, {
+      room: max + 1, line: (_, text) => text, cost: text => bytes(text) + (/^\[Wink omitted \d+ history items\]$/.test(text) ? 0 : itemBytes(text)) + 1,
+      gap,
+    });
+    if (selected) {
+      const text = selected.kept.map(row => row.text).join("\n");
+      if (bytes(text) + (fitted ? Math.ceil(replayItemTokens(selected.kept) * BYTES_PER_TOKEN) : 0) <= max) {
+        fitted?.(selected.kept);
+        return text;
+      }
+    }
+  }
   const kept = new Map<number, string>();
   let left = max - OMITTED_BYTES;
   const keep = (at: number, text: string) => {
@@ -72,23 +88,31 @@ function newest(lines: readonly Line[], max: number, message: boolean, fitted?: 
     kept.set(at, text);
     left -= bytes(text) + itemBytes(text) + 1;
   };
-  const question = lines.findLastIndex((line) => line.role === "user");
-  const answer = lines.findLastIndex((line) => line.role === "assistant");
+  // The person's last words and their answer do not fit whole: both are cut, and no report takes their place.
+  const cut = mixed && !message;
+  const question = lines.findLastIndex((line) => line.role === "user" && !(cut && line.helper));
+  const answer = lines.findLastIndex((line) => line.role === "assistant" && !(cut && line.helper));
   if (question >= 0) {
-    const room = Math.max(left / 2, left - bytes(lines[answer]?.text ?? "") - 1);
+    // a cut line can cost one token more than the whole one
+    const items = cut ? 2 * itemBytes("") + 3 * Math.ceil(BYTES_PER_TOKEN) : 0;
+    const room = Math.max(left / 2, left - bytes(lines[answer]?.text ?? "") - items - 1);
     const text = lines[question]!.text;
     const label = /^(?:-- [^\n]+ --\n)?User: /.exec(text)?.[0] ?? "";
     if (message || bytes(text) <= room) keep(question, text);
     else if (room > bytes(label)) keep(question, label + clipTextHead(text.slice(label.length), Math.floor((room - bytes(label)) / 3)));
   }
   if (answer >= 0) keep(answer, clip(lines[answer]!.text, left - itemBytes(lines[answer]!.text) - 1));
+  if (cut && answer > question && !kept.has(answer)) {
+    fitted?.([]);
+    return `[Wink omitted ${lines.length} history items]`;
+  }
   for (let at = lines.length - 1; at >= 0; at--) {
     if (kept.has(at)) continue;
     if (bytes(lines[at]!.text) + itemBytes(lines[at]!.text) >= left) break;
     keep(at, lines[at]!.text);
   }
   const gone = lines.length - kept.size;
-  const selected = [...kept].sort(([a], [b]) => a - b).map(([index, text]) => ({ ...lines[index]!, text }));
+  const selected = [...kept].sort(([a], [b]) => a - b).map(([index, text]) => ({ role: lines[index]!.role, text }));
   if (gone && selected.length) selected[0]!.text = `[Wink omitted ${gone} history items]\n${selected[0]!.text}`;
   fitted?.(selected);
   return selected.length ? selected.map((line) => line.text).join("\n") : `[Wink omitted ${gone} history items]`;
@@ -189,7 +213,7 @@ export function fitRoom(start: StartText): FittedText {
   const text = start.held !== undefined && !start.ownTools ? start.text : fit(start, start.text, room, capture);
   const fallback = start.fallback && fit(start, start.fallback, fresh, capture);
   if (start.nativeHistory) {
-    const lines = kept ?? start.history();
+    const lines = kept ?? start.history().map(({ role, text }) => ({ role, text }));
     const body = fallback ?? text;
     const joined = lines.map((line) => line.text).join("\n");
     const at = historyAt(start, body, joined);

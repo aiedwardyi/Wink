@@ -120,7 +120,7 @@ import { useFocusMessage } from "@/lib/focus-message";
 import { createEarlierWindow, screenImageUrl, useEarlierPage, useForwardWindow, useJumpWindow, useOlderMessages, useThreadMessage, useTranscriptHead } from "@/lib/message-pages";
 import { activityVisibleInChat, busyRetryLabel, groupActivityRuns, isCommsNotice, isServerLine, itemMatchesFind, localizeServerLine, sameNotices, shownRunStep, type LinkedApproval, type TranscriptItem } from "@/lib/activity-runs";
 import { chatTranscriptRows, messageVisible } from "@/lib/chat-transcript";
-import { isShownMessage } from "@/lib/shown-message";
+import { isShownMessage, isWorkingNote } from "@/lib/shown-message";
 import { importOfferId } from "@/lib/import-links";
 import { focusComposerOnActivation, focusComposerOnSend, shouldFocusComposerOnTranscriptClick } from "@/lib/focus-composer";
 import { MemoryCleanSave } from "./MemoryTidyLine";
@@ -763,7 +763,7 @@ const MessagesList = memo(function MessagesList({
     let comm: Message["comm"];
     for (const message of transcript) {
       if (message.role === "user") comm = message.from ? message.comm : undefined;
-      else if (message.kind === "text" && isShownMessage(message) && message.text?.trim()) {
+      else if (message.kind === "text" && isShownMessage(message) && !isWorkingNote(message) && message.text?.trim()) {
         // a stamped reply labels itself; either way the ask is answered once
         if (comm && !stampedReplyComm(message)) replies.set(message.id, comm);
         comm = undefined;
@@ -1031,17 +1031,19 @@ export function PinnedBanner({
   bot,
   pinnedId,
   messages,
+  drawn,
   onJump,
   onUnpin,
 }: {
   bot: Pick<Bot, "name" | "threadId" | "hasMore">;
   pinnedId?: string;
   messages: Message[];
+  drawn?: Message[];
   onJump: (messageId: string) => void;
   onUnpin: () => void;
 }) {
   const { t } = useI18n();
-  const held = useMemo(() => pinnedId ? messages.find((m) => m.id === pinnedId) : undefined, [messages, pinnedId]);
+  const held = useMemo(() => pinnedId ? messages.find((m) => m.id === pinnedId) ?? drawn?.find((m) => m.id === pinnedId) : undefined, [messages, drawn, pinnedId]);
   const pinned = useThreadMessage(
     bot.threadId,
     bot.hasMore ? pinnedId : undefined,
@@ -1308,8 +1310,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
   );
   const typedLines = useTypedLines(bot.threadId);
   const drawn = useMemo(
-    () => jump.messages ? listed : withTypedRows(listed, typedLines, messages, startIndex > 0 || Boolean(bot.hasMore), laterCount > 0),
-    [jump.messages, listed, typedLines, messages, startIndex, bot.hasMore, laterCount],
+    () => jump.messages ? listed : withTypedRows(listed, typedLines, messages, startIndex > 0 || Boolean(bot.hasMore), laterCount > 0, bot.messages),
+    [jump.messages, listed, typedLines, messages, startIndex, bot.hasMore, laterCount, bot.messages],
   );
   // busy-gated so an entry stranded by a server restart shows nothing
   const sendsNext = composerIsBusy(Boolean(bot.busy), accepted) || waitingAccepted(accepted).length > 0;
@@ -1619,8 +1621,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
   // viewport to the end. Re-pinning only arms future content; Jump to latest
   // and this effect on new rows do the scrolling. The one exception is the
   // user's own send, which re-anchors via onSend even from scrollback.
-  // Each scrollHeight read lays out the transcript: commits pin once per frame, streamed text via the resize observer.
   const pinFrame = useRef(0);
+  const previousPage = useRef({ length: messages.length, last: lastMessage?.id });
   const pinBottom = useCallback(() => {
     cancelAnimationFrame(pinFrame.current);
     pinFrame.current = 0;
@@ -1631,11 +1633,13 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     previousScrollTop.current = scrollToFollowBottom(el);
   }, []);
   useLayoutEffect(() => {
-    if (transcriptWindow.size !== undefined) pinBottom();
-  }, [bot.id, bot.threadId, pinBottom, windowSize, transcriptWindow.size, startIndex]);
-  useEffect(() => {
-    if (!pinFrame.current) pinFrame.current = requestAnimationFrame(pinBottom);
-  }, [pinBottom, bot.id, messages.length, bot.busy, composerDock.pad]);
+    // A replacement page must be at the bottom before paint. Single arrivals share one layout per frame.
+    const previous = previousPage.current;
+    const replaced = previous.last !== lastMessage?.id && messages.length !== previous.length + 1;
+    previousPage.current = { length: messages.length, last: lastMessage?.id };
+    if (replaced || transcriptWindow.size !== undefined) pinBottom();
+    else if (!pinFrame.current) pinFrame.current = requestAnimationFrame(pinBottom);
+  }, [bot.id, bot.threadId, pinBottom, windowSize, transcriptWindow.size, startIndex, messages.length, lastMessage?.id, bot.busy, composerDock.pad]);
   useEffect(() => () => cancelAnimationFrame(pinFrame.current), []);
 
   // Late layout, images and viewport changes fire no scroll event, so the pill and fill read geometry here too.
@@ -1944,6 +1948,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
         bot={bot}
         pinnedId={bot.pinnedMessageId}
         messages={messages}
+        drawn={drawn}
         onJump={(messageId) =>
           dispatch({ type: "focusMessage", threadId: bot.threadId, messageId })
         }

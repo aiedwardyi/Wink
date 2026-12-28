@@ -54,6 +54,7 @@ function textCatalog(env: Record<string, string | undefined>, model: string, cwd
 interface AstraAttempt {
   model: string;
   rejected(userAgent?: string): void;
+  unavailable(): void;
   succeeded(actualModel: string): void;
 }
 
@@ -184,7 +185,7 @@ function openTextHost(cli: string, env: Record<string, string | undefined>, home
 
 export function createCodexText(
   cli: string, childEnv: () => Record<string, string | undefined>, defaultModel: () => string,
-  account?: AccountContext, beginAstra?: () => AstraAttempt,
+  account?: AccountContext, beginAstra?: (requested: string, exact?: string) => AstraAttempt,
   owner?: { engine: string; instanceId: string; incarnation: string },
 ) {
   const kept = owner && createKeptText<ReturnType<typeof openTextHost>>(owner.engine, owner.instanceId, owner.incarnation);
@@ -223,8 +224,8 @@ export function createCodexText(
     try {
       const { env, home, cwd } = await launch(selection, Math.max(0, Math.min(2_000, timeoutMs)));
       if (controller.signal.aborted || Date.now() >= deadline) throw controller.signal.reason ?? new Error("Codex text timed out");
-      if (selection.model === CODEX_ASTRA.id && selection.modelProvider === "openai") {
-        astra = beginAstra?.();
+      if (selection.modelProvider === "openai" && (selection.model === CODEX_ASTRA.id || selection.model === PREVIOUS_CODEX_ASTRA.id)) {
+        astra = beginAstra?.(selection.model, selection.model === PREVIOUS_CODEX_ASTRA.id ? selection.model : undefined);
         if (astra) selection.model = astra.model;
       }
       const spec: TextSpec = { saved: model, model: selection.model!, modelProvider: selection.modelProvider, system: opts?.system, effort: quick?.effort };
@@ -242,9 +243,12 @@ export function createCodexText(
       return result;
     } catch (error) {
       const remaining = deadline - Date.now();
-      if (selection.model === CODEX_ASTRA.id && selection.modelProvider === "openai" && error instanceof Error && codexRejectedAstra(error.cause)) {
-        astra?.rejected(served.userAgent);
-        if (remaining > 0 && !controller.signal.aborted) return generateText(prompt, { ...opts, timeoutMs: remaining, model: PREVIOUS_CODEX_ASTRA.id });
+      if (selection.modelProvider === "openai" && (error instanceof PlanModelError || (error instanceof Error && codexRejectedAstra(error.cause)))) {
+        if (selection.model === PREVIOUS_CODEX_ASTRA.id) astra?.unavailable();
+        if (selection.model === CODEX_ASTRA.id) {
+          astra?.rejected(served.userAgent);
+          if (remaining > 0 && !controller.signal.aborted) return generateText(prompt, { ...opts, timeoutMs: remaining, model: PREVIOUS_CODEX_ASTRA.id });
+        }
       }
       if (quick && error instanceof Error && (error.message === "Codex text model catalog unavailable" || ("code" in error && error.code === "ENOENT"))) throw new NeedsTurn(error.message);
       throw error;

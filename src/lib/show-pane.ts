@@ -79,7 +79,7 @@ let terminal: string | null = null;
 let folders: string | null = null;
 // Activity is a session pick only. Older builds discard all saved tabs on an unknown name.
 const activityPicks = new Set<string>();
-let groupTab: { threadId: string; tab: "people" | "activity" } | null = null;
+let groupTab: { threadId: string; tab: "people" | "activity"; guestLink?: boolean } | null = null;
 let workerFocus: { threadId: string; workerId?: string; seq: number } | null = null;
 let workerFocusSeq = 0;
 const last = new Map<string, ShowItem>();
@@ -275,6 +275,26 @@ export function showGroupTab(threadId: string, tab: "people" | "activity") {
 export function openGroupPeople(threadId: string) {
   if (!paneOpen(threadId)) openWorkers(threadId);
   showGroupTab(threadId, "people");
+}
+
+/** Opens Members at this group's guest link. */
+export function openGuestLink(threadId: string) {
+  openGroupPeople(threadId);
+  groupTab = { threadId, tab: "people", guestLink: true };
+  emit();
+}
+
+/** Runs `show` once for each `openGuestLink`, also for the one that opened the tab. */
+export function useGuestLinkAsk(threadId: string, show: () => void) {
+  useEffect(() => {
+    const take = () => {
+      if (groupTab?.threadId !== threadId || !groupTab.guestLink) return;
+      groupTab.guestLink = false;
+      show();
+    };
+    take();
+    return subscribe(take);
+  }, [threadId]);
 }
 
 export const groupTabThread = () => groupTab?.threadId;

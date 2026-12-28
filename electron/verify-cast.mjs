@@ -3,7 +3,8 @@ import { VERIFY_GEOMETRY } from "./verify-protocol.mjs";
 // A JPEG at most this size is ~187 KiB base64 (x 4/3), under the link's 192 KiB frame cap.
 const FRAME_BYTES = 140 * 1024;
 
-export function startCast({ cdp, page, tile, started, frame }) {
+// held: draws from the start, but hands out no picture until show(), except a shot().
+export function startCast({ cdp, page, tile, started, frame, held = false }) {
   let stopped = false, received = false, capturing = false, wanted = false, retry = null, last = -Infinity;
   const timers = new Set();
   const { cssW, cssH, dpr } = VERIFY_GEOMETRY[tile], size = { maxWidth: cssW * dpr, maxHeight: cssH * dpr };
@@ -20,13 +21,13 @@ export function startCast({ cdp, page, tile, started, frame }) {
     return null;
   };
   const emit = data => {
-    if (stopped || !data || Date.now() - last < 250) return;
+    if (stopped || held || !data || Date.now() - last < 250) return;
     last = Date.now();
     frame({ tile, ms: Math.max(0, Date.now() - started), data });
   };
   // A frame too big for the link is replaced by a capture once the throttle allows, even after accepted frames.
   const fallback = () => {
-    if (stopped || !wanted || capturing || retry || !page.capturePage) return;
+    if (stopped || held || !wanted || capturing || retry || !page.capturePage) return;
     const wait = last + 250 - Date.now();
     if (wait > 0) { retry = setTimeout(() => { retry = null; fallback(); }, wait); return; }
     wanted = false;
@@ -37,7 +38,9 @@ export function startCast({ cdp, page, tile, started, frame }) {
   };
   const off = cdp.on("Page.screencastFrame", ({ data, sessionId }) => {
     if (stopped) return;
-    if (data.length <= FRAME_BYTES * 4 / 3) {
+    if (held) {
+      // Only drawn, not shown.
+    } else if (data.length <= FRAME_BYTES * 4 / 3) {
       received = true;
       try { emit(data); } catch {}
     } else {
@@ -52,6 +55,7 @@ export function startCast({ cdp, page, tile, started, frame }) {
   });
   void cdp.send("Page.startScreencast", { format: "jpeg", quality: 70, ...size }).catch(() => {});
   return {
+    show() { held = false; },
     readerStop() {
       if (stopped || received || capturing || !page.capturePage || Date.now() - last < 250) return;
       capturing = true;

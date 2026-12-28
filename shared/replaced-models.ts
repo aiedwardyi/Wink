@@ -18,6 +18,9 @@ export interface ReplacedModel {
 export const CODEX_ASTRA = { id: "gpt-6.3-astra", label: "GPT-6.3 Astra" } as const;
 export const PREVIOUS_CODEX_ASTRA = { id: "gpt-6.2-astra", label: "GPT-6.2 Astra" } as const;
 
+/** Codex's own list writes "GPT-6.1-Sol" beside "GPT-6.1 Terra"; Wink shows the second spelling. */
+export const spacedModelLabel = (label: string) => label.replace(/^(GPT-\d+(?:\.\d+)*)-(?=[A-Z])/, "$1 ");
+
 function geminiTierLabel(family: string, effort: string): string {
   return `${family} (${effort[0]!.toUpperCase()}${effort.slice(1)})`;
 }

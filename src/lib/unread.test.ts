@@ -69,6 +69,31 @@ describe("an older line of another PC between unread replies", () => {
     expect(unreadReplyCount(true, 1, [...messages, file])).toBe(2);
   });
 
+  it.each(["commentary", "summary"] as const)("counts a turn's %s lines and its answer as one new reply", (replySource) => {
+    const note = (at: number): Message => ({ ...row(at), replySource, replyTurnId: "t" });
+    const messages: Message[] = [note(2), note(3), { ...row(4), replySource: "final_answer", replyTurnId: "t" }];
+    expect.soft(groupUnreadCount({ unread: true, readAt: 1, messages })).toBe(1);
+    expect.soft(unreadReplyCount(true, 1, messages)).toBe(1);
+    expect(unreadReplyCount(true, 1, messages.slice(0, 2))).toBe(1);
+  });
+
+  it("counts each turn that wrote only working notes, and no note after a read answer", () => {
+    const said = (at: number, replyTurnId: string, replySource: Message["replySource"] = "commentary"): Message => ({ ...row(at), replySource, replyTurnId });
+    const messages = [said(2, "a"), said(3, "a"), said(4, "b")];
+    expect.soft(groupUnreadCount({ unread: true, readAt: 1, messages })).toBe(2);
+    expect.soft(unreadReplyCount(true, 1, messages)).toBe(2);
+    const late = [said(2, "a", "final_answer"), said(3, "a"), said(4, "b", "final_answer")];
+    expect.soft(groupUnreadCount({ unread: true, readAt: 2, messages: late })).toBe(1);
+    expect(unreadReplyCount(true, 2, late)).toBe(1);
+  });
+
+  it("tells a line to another bot from one a running turn takes", () => {
+    const said = (at: number, replyTurnId: string, replySource: Message["replySource"] = "commentary"): Message => ({ ...row(at), replySource, replyTurnId });
+    const count = (line: Message) => groupUnreadCount({ unread: true, readAt: 3, messages: [said(2, "a", "final_answer"), line, said(4, "a"), said(5, "b", "final_answer")] });
+    expect.soft(count(row(3, true))).toBe(1);
+    expect(count({ ...row(3, true), steered: true })).toBe(2);
+  });
+
   it("stops at your read line even when an older reply comes first", () => {
     const messages = [row(5), row(20), row(21), row(6, true), row(25)];
     expect(unreadReplyCount(true, 10, messages)).toBe(1);

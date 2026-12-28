@@ -389,7 +389,7 @@ describe("side pane", () => {
     await act(async () => people.click());
     const list = await until(() => watchPanel()?.querySelector("[data-people-list]"));
     const rows = [...list!.querySelectorAll<HTMLElement>("[data-member]")];
-    expect(rows.map((row) => [row.dataset.member, row.querySelector(".truncate.font-medium")?.textContent, row.querySelector<HTMLElement>('[role="img"][title]')?.title])).toEqual([["person", "Host", "Online"], ["bot", "Juno", undefined], ["bot", "Scout", "Working"]]);
+    expect(rows.map((row) => [row.dataset.member, row.querySelector(".member-name, .truncate.font-medium")?.textContent, row.querySelector<HTMLElement>('[role="img"][title]')?.title])).toEqual([["person", "Host", "Online"], ["bot", "Juno", undefined], ["bot", "Scout", "Working"]]);
     expect(rows.map((row) => row.textContent!.includes("Lead"))).toEqual([false, true, false]);
     const card = rows[0]!.closest("[data-member-card]")!;
     const toggleBots = rows[0]!.querySelector("[data-member-toggle]")!;
@@ -397,8 +397,8 @@ describe("side pane", () => {
     expect(toggleBots.getAttribute("aria-controls")).toBe(bots.id);
     expect(toggleBots.getAttribute("aria-expanded")).toBe("true");
     expect([...bots.children]).toEqual(rows.slice(1));
-    expect(rows.map((row) => row.children.length)).toEqual([2, 1, 1]);
-    expect(rows.filter((row) => /(^|\s)(bg-|rounded|shadow)/.test(row.firstElementChild!.className))).toEqual([]);
+    expect(rows.map((row) => row.children.length)).toEqual([2, 4, 4]);
+    expect(rows.filter((row) => /(^|\s)(bg-|rounded|shadow)/.test(row.className))).toEqual([]);
     expect(people.getAttribute("aria-selected")).toBe("true");
     expect(watchPanel()!.querySelector(".pane-rail-title")?.textContent).toBe("Members");
     await act(async () => pane.showMedia("gt1"));

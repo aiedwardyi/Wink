@@ -15,7 +15,7 @@ function same(a: Target, b?: Target) {
 
 let press: Press | undefined;
 
-export function cancelListPress() {
+function cancelListPress() {
   press = undefined;
 }
 

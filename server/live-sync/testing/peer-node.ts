@@ -155,6 +155,14 @@ const hellos: LiveSyncHelloFrame[] = [];
 const rejections: Array<{ reason: string; status: number }> = [];
 const commitEvents: RecordedCommitEvent[] = [];
 const piles: string[] = [];
+const pages: number[] = [];
+const shown: string[] = [];
+store.onChange(change => {
+  if (change.type === "message" && !change.beside && change.message.text) shown.push(change.message.text);
+}, threadId => {
+  pages.push(messageCount(threadId));
+  for (const row of store.activePath(threadId)) if (row.text) shown.push(row.text);
+});
 const previews: RecordedPreview[] = [];
 const peerPorts = new Map<string, number>();
 let wire: LiveSyncWire | null = null;
@@ -174,7 +182,7 @@ const sync = createThreadSyncV2Store({
   maintenance: () => {},
   catchingUp: (threadId) => piles.push(threadId),
   away: (writerId) => wire?.away(writerId) ?? true,
-  landed: (threadId) => wire?.landed(threadId),
+  landed: (threadId, needed) => wire?.landed(threadId, needed),
   onLocalCommit: (commit) => {
     if (!autoBroadcastCommits) return;
     if (wire) wire.localCommit(commit);
@@ -255,6 +263,7 @@ let pendingClaims = 0;
 let strayReplies = 0;
 let blocked = false;
 let gate: Promise<void> | undefined;
+let heldWriter: string | undefined;
 let release: (() => void) | undefined;
 async function waitAtGate() {
   if (!gate) return;
@@ -287,8 +296,8 @@ if (init.wired) {
     workspaceId: () => workspaceId,
     devices: () => listDevices(deviceFolder, init.deviceId, Date.now()),
     sync: () => gate ? { ...watched, async ingestLivePackets(input) {
-      await waitAtGate();
-      return sync.ingestLivePackets(input);
+      if (!heldWriter || input.writerId === heldWriter) await waitAtGate();
+      return watched.ingestLivePackets(input);
     } } : watched,
     isThreadEligible: (threadId) => Boolean(store.taskByThread(bot.id, threadId)),
     store,
@@ -361,7 +370,9 @@ function snapshot(threadId: string): PeerSnapshot {
     port,
     messageCount: Number(db.prepare("SELECT COUNT(*) AS n FROM messages WHERE thread_id = ?").get(threadId)!.n),
     packetCount: Number(db.prepare("SELECT COUNT(*) AS n FROM sync_v2_packets WHERE thread = ?").get(threadId)!.n),
-    pendingCount: Number(db.prepare("SELECT COUNT(*) AS n FROM sync_v2_packets WHERE thread = ? AND applied = 0").get(threadId)!.n),
+    pendingCount: Number(db.prepare(`SELECT
+      (SELECT COUNT(*) FROM sync_v2_packets WHERE thread = ?1 AND applied = 0) +
+      (SELECT COUNT(*) FROM sync_v2_changes WHERE thread = ?1 AND cursor > (SELECT cursor FROM sync_v2_store WHERE threadId = ?1)) AS n`).get(threadId)!.n),
     changeCount: Number(db.prepare("SELECT COUNT(*) AS n FROM sync_v2_changes WHERE thread = ?").get(threadId)!.n),
     quarantineCount: Number(db.prepare("SELECT COUNT(*) AS n FROM sync_v2_quarantine WHERE thread = ?").get(threadId)!.n),
     headCount: Number(db.prepare("SELECT COUNT(*) AS n FROM sync_v2_heads WHERE thread = ?").get(threadId)!.n),
@@ -416,6 +427,7 @@ parentPort!.on("message", async ({ id, method, args = {} }: { id: number; method
         frozen = args.running ?? true;
         break;
       case "hold":
+        heldWriter = args.writerId;
         gate = new Promise<void>(resolve => { release = resolve; });
         break;
       case "release":
@@ -531,6 +543,16 @@ parentPort!.on("message", async ({ id, method, args = {} }: { id: number; method
         break;
       case "count":
         value = messageCount(threadId);
+        break;
+      case "beforeSend":
+        await wire!.waitForChat(threadId);
+        value = messageCount(threadId);
+        break;
+      case "pages":
+        value = pages;
+        break;
+      case "shown":
+        value = shown;
         break;
       case "answered":
         value = answered;
@@ -686,6 +708,12 @@ parentPort!.on("message", async ({ id, method, args = {} }: { id: number; method
       case "settle":
         value = await sync.settle(threadId);
         break;
+      case "settleCue": {
+        const done = sync.settle(threadId);
+        value = piles.includes(threadId) && sync.piled(threadId);
+        await done;
+        break;
+      }
       case "flush":
         value = await sync.flush(threadId);
         break;

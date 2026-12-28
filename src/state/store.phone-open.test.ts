@@ -8,6 +8,7 @@ import { applyLocale } from "@/lib/i18n";
 import { afterFirstList } from "@/lib/first-list";
 import { landOnSearchHit } from "@/lib/focus-message";
 import { lastMemory, rememberMemory } from "@/lib/memory-last";
+import { buffersForTurn } from "@/lib/turn-stage";
 import { SNAPSHOT_CACHE_KEY } from "./snapshot-cache";
 import { openNotificationTarget, StoreProvider, useStore, useStreaming, type Bot, type Message, type TaskResumePacket } from "./store";
 
@@ -87,6 +88,28 @@ describe("phone cold open", () => {
     await act(async () => answer(Response.json(kind === "copy" ? { bot: bot("copy") } : { group: { id: "room", threadId: "room", name: "Room", messages: [], memberIds: ["b1"] } })));
     expect(store.state.selectedId).toBe("b2");
     expect(kind === "copy" ? store.state.bots.some(b => b.id === "copy") : store.state.groups.some(g => g.id === "room")).toBe(true);
+  });
+
+  it.each(["bot", "group"])("keeps a %s opened after a list request until a newer list confirms deletion", async (kind) => {
+    await mount();
+    await hello();
+    await finish(0, "s:1");
+    await hello("s:2");
+    if (kind === "bot") {
+      await act(async () => store.dispatch({ type: "botAdded", bot: bot("new") }));
+    } else {
+      await act(async () => store.dispatch({ type: "groupPatched", group: { id: "new", threadId: "tnew", memberIds: ["b1"], messages: [] } }));
+      await act(async () => store.dispatch({ type: "select", id: "new" }));
+    }
+    expect(store.state.selectedId).toBe("new");
+    await finish(1, "s:2");
+    expect(store.state.selectedId).toBe("new");
+    const rows = () => kind === "bot" ? store.state.bots : store.state.groups;
+    expect(rows().filter(row => row.id === "new")).toHaveLength(1);
+    await hello("s:3");
+    await finish(2, "s:3");
+    expect(store.state.selectedId).toBe("b1");
+    expect(rows().some(row => row.id === "new")).toBe(false);
   });
 
   it.each(["search", "bot reload", "group reload", "group change", "group deletion"])("drops a late task reply after a newer live change (%s)", async (change) => {
@@ -340,6 +363,25 @@ describe("phone cold open", () => {
     await emit({ kind: "message", seq: 7, threadId: "tb1", message: message("m7") }, "s:7");
     expect(store.state.bots[0]!.messages.map((row) => row.id)).toEqual(["m1", "m6", "m7"]);
     expect(stream.streaming.tb1).toBe("Hi");
+  });
+
+  const text = (threadId: string, streamKind = "assistant_text") => ({ kind: "runtime", event: { type: "content.delta", threadId, turnId: "t", streamKind, delta: "Hi" } });
+  const room = { id: "g1", name: "Room", threadId: "tg", memberIds: ["b1"], messages: [message("m2")] };
+  it.each([
+    ["thought before a line", "tb1", [text("tb1", "reasoning_text"), { kind: "message", threadId: "tb1", message: { ...message("m6"), steered: true } }]],
+    ["reply in a chat that just opened", "t9", [{ kind: "bot", bot: { ...bot("b1", [message("m3")]), threadId: "t9" } }, text("t9")]],
+    ["reply in a new group", "tg", [{ kind: "group", group: room }, text("tg")]],
+    ["reply before a line in a group that just got busy", "tg", [{ kind: "group", group: { ...room, busyBotId: "b1" } }, text("tg"), { kind: "message", threadId: "tg", message: message("m6") }]],
+  ])("keeps a %s when all of it was missed", async (_, threadId, frames) => {
+    await mount();
+    await hello();
+    await finish(0, "s:1");
+    await act(async () => { FakeEventSource.last.onerror!(); await vi.advanceTimersByTimeAsync(5_000); });
+    await emit({ kind: "hello", resumed: true, cursor: `s:${1 + frames.length}` });
+    for (const [i, frame] of frames.entries()) await emit({ ...frame, seq: 2 + i }, `s:${2 + i}`);
+    const owner = [...store.state.bots, ...store.state.groups].find((chat) => chat.threadId === threadId)!;
+    const { streaming, reasoning } = buffersForTurn(stream, threadId, owner.messages.at(-1)!.id);
+    expect(streaming ?? reasoning).toBe("Hi");
   });
 
   it("loads the list again when the server cannot send what came since", async () => {

@@ -8,12 +8,13 @@ import { readContextCompaction } from "../shared/context-compaction.ts";
 import { saidWords } from "../shared/github-prompt.ts";
 import { shownAnswer, takenBack } from "../shared/open-question.ts";
 import { pathRows, rowKind } from "../shared/path-rows.ts";
+import { answerRows } from "../src/lib/shown-message.ts";
 import { estimateContextTokens, fittingHead, isFallbackSummary, paneNoteText } from "./context-compaction.ts";
 import { newId, type RuntimeEvent } from "./contracts.ts";
 import { json, readBody } from "./http-helpers.ts";
-import { hitKey, recallCurrent, recallInChat, replyInChat, roomTextHits, visibleNotes } from "./cold-thread.ts";
+import { hitKey, recallInChat, replyInChat, roomTextHits, visibleNotes } from "./cold-thread.ts";
 import { lineAuthor, type GroupLine, type People } from "./group-lines.ts";
-import { lastMessageAt, messageTransactionEnd, threadEdits, type RecallHits, type SearchHit } from "./message-db.ts";
+import { bestRows, lastMessageAt, messageTransactionEnd, readMessage, type RecallHit, type RecallHits, type SearchHit } from "./message-db.ts";
 import { isNotesThread } from "./notes-thread.ts";
 import { clean, cleanExcerpt, loneNoun, searchNoun, searchWord, withNouns } from "./recall-row.ts";
 import { askedOwnerLine, chainShutLine, guestShutLine } from "./owner-search.ts";
@@ -53,8 +54,7 @@ const NOTE_CHARS = 8_000;
 const MODEL_EVENTS: ReadonlySet<string> = new Set(["content.delta", "item.started", "item.completed"]);
 
 type Chats = Pick<BotRecord, "threadId" | "tasks">;
-type RecallStore = Pick<Store, "row"> & Partial<Pick<Store, "recallBranch">>;
-const searching = new Set<{ threadId: string; current: () => boolean }>();
+type RecallStore = Partial<Pick<Store, "recallBranch">>;
 
 export const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text);
 const said = (message: Message) => message.kind === "text" && !message.summarized && !takenBack(message) && Boolean(message.text?.trim());
@@ -78,7 +78,8 @@ export function ownerSearchOpen(bot: Chats, threadId: string, skip: ReadonlySet<
 export function around(text: string, needle: string, chars: number, terms: readonly string[] = needle.split(/\s+/)): string {
   if (text.length <= chars) return text.replace(/\s+/g, " ").trim();
   const lower = text.toLowerCase();
-  const words = [...new Set((terms.length ? terms : [needle]).map((term) => searchNoun(term.toLowerCase())).filter(Boolean))];
+  const phrase = needle.toLowerCase();
+  const words = phrase.includes(" ") && lower.includes(phrase) ? [phrase] : [...new Set((terms.length ? terms : [needle]).map((term) => searchNoun(term.toLowerCase())).filter(Boolean))];
   const matches = words.map((word) => ({ word, at: lower.indexOf(word) })).filter(({ at }) => at >= 0);
   let first = 0;
   let last = 0;
@@ -164,19 +165,15 @@ export async function searchOwnerChats(store: RecallStore, threads: readonly str
   // one clock for every chat: the worker reads them in turn
   const until = Date.now() + SCAN_MS;
   const from = readOn?.word === "more" ? readOn.from : 0;
-  const checks = (readOn?.word === "more-groups" ? [] : threads).map((threadId) => ({ threadId, current: recallCurrent(threadId) }));
-  for (const check of checks) searching.add(check);
-  const chats = Promise.all(checks.map(async ({ threadId }) =>
+  const chats = Promise.all((readOn?.word === "more-groups" ? [] : threads).map(async (threadId) =>
     ({ threadId, ...await recallInChat(threadId, { phrase, terms, branch: store.recallBranch?.(threadId), limit: from + LINES, before: before?.threadId === threadId ? before.id : undefined, until }) })));
   // asked for after the 1:1's chats, so on the one clock the 1:1 is read first
   const inGroups = readOn?.word === "more" ? undefined : groups?.({ query: q, phrase, terms, until, from: readOn?.from }, owner).catch((error) => {
     console.error("group search failed; the answer holds the 1:1 only", error);
     return null;
   });
-  const [scans, found] = await Promise.all([chats, inGroups]).finally(() => {
-    for (const check of checks) searching.delete(check);
-  });
-  const reads = scans.filter((_, at) => checks[at]!.current());
+  const [reads, found] = await Promise.all([chats, inGroups]);
+  const line = await foundLines(store, reads.flatMap(({ threadId, hits }) => hits.map((hit) => ({ threadId, ids: [hit.messageId, hit.cardId, hit.replyId] }))));
   // a chat out of time was read back to its stop: past the latest stop no chat is read whole, so a miss there is never "no match"
   const through = Math.max(...reads.map((read) => read.through ?? -Infinity));
   const range = scanRange(through);
@@ -186,15 +183,14 @@ export async function searchOwnerChats(store: RecallStore, threads: readonly str
   let next = from;
   for (const hit of reads.flatMap((read) => read.hits.map((hit) => ({ ...hit, threadId: read.threadId }))).sort((a, b) => b.score - a.score || b.at - a.at).slice(from, from + LINES)) {
     next++;
-    const row = store.row(hit.threadId, hit.messageId);
-    if (row && (takenBack(row) || row.summarized)) continue;
-    const card = hit.cardId ? store.row(hit.threadId, hit.cardId) : undefined;
+    const row = line(hit.threadId, hit.messageId);
+    const card = line(hit.threadId, hit.cardId);
+    const reply = line(hit.threadId, hit.replyId);
     const question = card?.card?.subtitle && cleanExcerpt(card.card.subtitle);
-    if (row && card && question && !takenBack(card) && !card.summarized) {
+    if (row && card && question) {
       // Older cards kept the answer only on the card. A tap on a staying card has its own row.
       const recorded = !card.card!.staysOpen && !card.card!.answeredBy && !hit.linked ? card.card!.answered : undefined;
       const answer = row.id !== card.id ? shownAnswer(row) : recorded;
-      const reply = hit.replyId ? store.row(hit.threadId, hit.replyId) : undefined;
       const lower = question.toLowerCase();
       const heard = answer && clean(answer).toLowerCase();
       // the searched words stand in the answer, maybe past its first ones: show that part
@@ -212,7 +208,6 @@ export async function searchOwnerChats(store: RecallStore, threads: readonly str
     const lower = text ? text.toLowerCase() : "";
     const needle = lower.includes(phrase) ? q : terms.find((term) => lower.includes(term));
     if (!row || !text || !needle) continue;
-    const reply = hit.replyId ? store.row(hit.threadId, hit.replyId) : undefined;
     blocks.push({ next, text: redactRoomMemory([
       `- ${new Date(row.at).toISOString().slice(0, 10)}, ${speaker(row, owner)}: ${around(text, needle, HIT_CHARS, terms)}`,
       ...(reply?.text ? [`  ${speaker(reply, owner)} replied: ${clip(clean(reply.text), REPLY_CHARS)}`] : []),
@@ -257,16 +252,14 @@ const COMMON_KO = /^(?:그|이|저|것|거|수|때|등|및|나|내|너|저희|�
 const tellingWords = (query: string) => [...new Set(query.toLowerCase().split(/\s+/).map((word) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "").replaceAll("’", "'").replace(/'s$/, "")))]
   .filter((word) => word.length > 1 && !COMMON.has(word) && !COMMON_KO.test(word));
 
-/** An answer can arrive during a search. Keep the match only if every line is unchanged and still on the selected branch. */
-function roomMatch(store: RecallStore, threadId: string) {
-  const current = recallCurrent(threadId);
-  const edits = threadEdits(threadId);
-  return async (ids: string[]) => {
-    if (current()) return current;
-    if (!edits || edits !== threadEdits(threadId)) return () => false;
-    const selected = recallCurrent(threadId);
-    const shown = await visibleNotes(threadId, ids, store.recallBranch?.(threadId));
-    return () => selected() && ids.every((id) => shown.has(id));
+/** The lines a search found, as they stand when they are read: a chat can be written to while it is searched. None for one withdrawn, or no longer in the version shown. */
+export async function foundLines(store: RecallStore, found: ReadonlyArray<{ threadId: string; ids: ReadonlyArray<string | undefined> }>): Promise<(threadId: string, id?: string) => Message | undefined> {
+  const chats = new Map<string, string[]>();
+  for (const { threadId, ids } of found) chats.set(threadId, [...(chats.get(threadId) ?? []), ...ids.filter((id) => id !== undefined)]);
+  const shown = new Map(await Promise.all([...chats].map(async ([threadId, ids]) => [threadId, await visibleNotes(threadId, ids, store.recallBranch?.(threadId))] as const)));
+  return (threadId, id) => {
+    const row = id !== undefined && shown.get(threadId)?.has(id) ? readMessage(threadId, id) : undefined;
+    return row && !takenBack(row) && !row.summarized ? row : undefined;
   };
 }
 
@@ -276,13 +269,17 @@ async function holdsAnswer(store: RecallStore, threads: readonly string[], query
   if (!terms.length) return false;
   // a Korean word stands with its particle on, so a lone one is looked for as it is
   const phrase = terms.length === 1 && /[^\x00-\x7f]/.test(terms[0]!) ? terms[0]! : query.toLowerCase();
-  const reads = await Promise.all(threads.map(async (id) => {
-    const check = roomMatch(store, id);
-    const { hits } = await recallInChat(id, { phrase, terms, branch: store.recallBranch?.(id), limit: 1, until: Infinity });
-    const hit = hits.find((row) => terms.length < 2 || row.score >= 2);
-    return hit && check(hit.cardId ? [hit.messageId, hit.cardId] : [hit.messageId]);
-  }));
-  return reads.some((current) => current?.());
+  const enough = (hits: readonly RecallHit[]) => hits.find((row) => terms.length < 2 || row.score >= 2);
+  const found = (await Promise.all(threads.map(async (threadId) => {
+    const hit = enough((await recallInChat(threadId, { phrase, terms, branch: store.recallBranch?.(threadId), limit: 1, until: Infinity })).hits);
+    return hit ? [{ threadId, ids: [hit.messageId, hit.cardId] }] : [];
+  }))).flat();
+  const line = await foundLines(store, found);
+  return found.some(({ threadId, ids }) => {
+    const text = ids.map((id) => line(threadId, id)).map((row) => row?.text ?? row?.card?.subtitle ?? "").join("\n");
+    // an edit can have taken the words away
+    return enough(bestRows([[0, 0, "", text]], { phrase, terms, limit: 1, until: Infinity }, () => ({ messageId: "" })).best);
+  });
 }
 
 /** A room turn's search results, as rooms always had them: up to six long hits under the private header, read on the scan worker. */
@@ -292,22 +289,19 @@ export async function searchOwnerChatsFromRoom(store: RecallStore, threads: read
   const head = `[Private: from your 1:1 with ${owner}. Share only what this task needs.]`;
   const q = query.trim().replace(/\s+/g, " ").slice(0, QUERY_CHARS);
   const lines: string[] = [];
-  const checks = new Map(threads.map((id) => [id, roomMatch(store, id)]));
+  const words = withNouns(q.toLowerCase().split(" ").filter(searchWord), searchNoun);
   const hits = await roomHits(store, threads, q);
   const replies = await Promise.all(hits.map((hit) => hit.role === "user" ? replyInChat(hit.threadId, hit.row, store.recallBranch?.(hit.threadId)) : undefined));
-  const checked = await Promise.all(hits.map((hit, at) => {
-    const reply = replies[at];
-    return checks.get(hit.threadId)?.(reply ? [hit.messageId, reply] : [hit.messageId]);
-  }));
+  const line = await foundLines(store, hits.map(({ threadId, messageId }, at) => ({ threadId, ids: [messageId, replies[at]] })));
   for (const [at, hit] of hits.entries()) {
-    if (!checked[at]?.()) continue;
-    const row = store.row(hit.threadId, hit.messageId);
-    if (!row?.text || takenBack(row) || row.summarized) continue;
+    const row = line(hit.threadId, hit.messageId);
+    const lower = row?.text?.toLowerCase();
+    // an edit can have taken the words away
+    if (!row?.text || ![q.toLowerCase(), ...words].some((word) => lower!.includes(word))) continue;
     const text = saidWords(shownAnswer(row));
-    lines.push(`- ${new Date(row.at).toISOString().slice(0, 10)}, ${speaker(row, owner)}: ${around(text, q, ROOM_HIT_CHARS, withNouns(q.split(" ").filter(searchWord), searchNoun))}`);
+    lines.push(`- ${new Date(row.at).toISOString().slice(0, 10)}, ${speaker(row, owner)}: ${around(text, q, ROOM_HIT_CHARS, words)}`);
     if (row.role !== "user") continue;
-    const replyId = replies[at];
-    const reply = replyId ? store.row(hit.threadId, replyId) : undefined;
+    const reply = line(hit.threadId, replies[at]);
     if (reply?.text) lines.push(`  ${speaker(reply, owner)} replied: ${clip(reply.text.replace(/\s+/g, " ").trim(), ROOM_REPLY_CHARS)}`);
   }
   if (!lines.length || (askOwner && !(await holdsAnswer(store, threads, q)))) return `${head}\nNo match for ${JSON.stringify(q)}.`;
@@ -452,7 +446,7 @@ export function writeRoomEcho(
 
 /** The echo row itself: also for a room on another PC, whose answers are rows of a task here. `guest`: the turn read what somebody outside the team wrote, and that stays in the room. */
 export function roomEchoRow(group: Pick<GroupRecord, "id" | "name">, asked: { name: string; text: string } | undefined, answers: readonly Message[], guest = false): Omit<Message, "id" | "at"> {
-  const answer = answers.map((message) => message.text!.trim()).join("\n\n");
+  const answer = answerRows(answers).map((message) => message.text!.trim()).join("\n\n");
   const text = guest ? `In ${JSON.stringify(group.name)} you answered a guest's line.` : [
     `In ${JSON.stringify(group.name)}${asked?.text.trim() ? `, ${asked.name} said: ${JSON.stringify(clip(asked.text.trim(), ECHO_ASK))}` : ""}`,
     `You answered: ${JSON.stringify(clip(answer, ECHO_ANSWER))}`,
@@ -549,7 +543,7 @@ export interface SearchGrant {
 }
 
 export interface MyChatsDeps {
-  store: RecallStore & Pick<Store, "bot" | "groupByThread" | "appendMessage">;
+  store: RecallStore & Pick<Store, "row" | "bot" | "groupByThread" | "appendMessage">;
   caller(header: string | string[] | undefined): { botId: string; threadId: string } | undefined;
   /** The search the turn dispatched last on that bot's chat was given, with the row of the ask it answers; none for a teammate bot's ask. */
   grant(source: { botId: string; threadId: string }): SearchGrant | undefined;
@@ -620,14 +614,11 @@ export async function myChatsRoute(req: IncomingMessage, res: ServerResponse, de
   if (askOwner?.asked()) return askedFirst();
   // a room is a shared screen: the query names the owner's private chat, so the chip stays in the 1:1
   if (room) return json(res, 200, { text });
-  // This activity extends the same branch. Only advance searches still on that branch before the write.
-  const beside = [...searching].filter((check) => check.threadId === source.threadId && check.current());
   deps.store.appendMessage(source.threadId, {
     role: "bot",
     kind: "activity",
     from: { botId: bot.id, name: bot.name, color: bot.color },
     tool: { name: `${SEARCH_CHIP}${query}`, ok: true },
   });
-  for (const check of beside) check.current = recallCurrent(source.threadId);
   return json(res, 200, { text });
 }

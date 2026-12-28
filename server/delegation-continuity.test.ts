@@ -116,7 +116,7 @@ it("knows a reply was read before the lines had keys, with its chat not loaded",
 
 it("keeps a queued id when tool detail capture is disabled", async () => {
   const task = delegate();
-  expect(await replay()).toEqual([{ role: "assistant", text: `[1 tool call: delegate_bot 1 (task ${task.id.slice(0, 8)} -> @Pokkey)]` }]);
+  expect(await replay()).toEqual([{ role: "assistant", helper: true, text: `[1 tool call: delegate_bot 1 (task ${task.id.slice(0, 8)} -> @Pokkey)]` }]);
 });
 
 it("keeps only the five newest delegations in a tool rollup", async () => {

@@ -10,7 +10,7 @@ import { pathSince } from "./bot-chat-routes.ts";
 import { startQueuedTurn, writeChatError } from "./chat-error.ts";
 import { rootForStart } from "./comms-root.ts";
 import { applySyncedRows } from "./message-db.ts";
-import { joinQueuedAnswer } from "./owed-reply.ts";
+import { answerBeforeQueue, joinQueuedAnswer } from "./owed-reply.ts";
 import { watchPeerTurn } from "./peer-takeover.ts";
 import { applyPendingModel } from "./pending-model.ts";
 import { _resetPeerUserReplies, beginPeerUserReply, cancelPeerUserReplies, drainPeerUserReplies, settlePeerUserReplies } from "./peer-user-reply.ts";
@@ -227,7 +227,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
   drainQueuedSends = load("drainQueuedSends", {
     roomReplies: { wake: noop }, ownerPosts: { deliver: noop },
     myRoomBotTurns: { drain: noop },
-    taskResumes, store, drainPeerUserReplies, joinQueuedAnswer, hasQueuedPrivateSends, drainSteeredMessages, continueQueuedDrainIfIdle, startTurn, botHasActiveTurn,
+    taskResumes, store, drainPeerUserReplies, answerBeforeQueue, joinQueuedAnswer, hasQueuedPrivateSends, drainSteeredMessages, continueQueuedDrainIfIdle, startTurn, botHasActiveTurn,
     startQueuedTurn, writeChatError, terminalBridgeAccess: null, isSendCancelled: () => false,
     markChatLatency: noop, drainWaitingOn: noop, commsBus: {}, approvalBus: {}, runDelegatedTurn: noop, roomLanes: { free: () => false },
   });
@@ -367,7 +367,7 @@ it.each(["a waiting line", "its error row"])("goes on when %s cannot be written"
   const handoffs = vi.fn();
   const drain = load("drainQueuedSends", {
     roomReplies: { wake: noop }, ownerPosts: { deliver: noop }, myRoomBotTurns: { drain: roomDrain }, taskResumes: { settled: noop, blocksQueuedSend: () => false },
-    drainPeerUserReplies: noop, joinQueuedAnswer, hasQueuedPrivateSends, startTurn: noop, botHasActiveTurn: () => false, terminalBridgeAccess: null, roomLanes: { free: () => false },
+    drainPeerUserReplies: noop, answerBeforeQueue, joinQueuedAnswer, hasQueuedPrivateSends, startTurn: noop, botHasActiveTurn: () => false, terminalBridgeAccess: null, roomLanes: { free: () => false },
     store: { appendMessage: full }, writeChatError: () => true, isSendCancelled: () => false, markChatLatency: noop,
     startQueuedTurn: async () => { throw new Error("no engine"); },
     continueQueuedDrainIfIdle: (_store: { appendMessage(): void }, _bot: string, next: () => void) => { if (next.name !== "drainQueuedSends") next(); },

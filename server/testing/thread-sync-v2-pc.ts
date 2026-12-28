@@ -223,8 +223,9 @@ parentPort!.on("message", async ({ id, method, args = {} }: { id: number; method
       case "race": live = false; runningCalls = 0; startAt = args.count ?? 3; break;
       case "raceHead": {
         live = false;
-        const heads = messageDatabase().prepare("SELECT 1 FROM sync_v2_changes WHERE thread = ? AND kind = 'head' AND json_extract(json, '$') = ? LIMIT 1 OFFSET ?");
-        startOnHead = () => Boolean(heads.get(threadId, args.id!, args.after!));
+        const heads = messageDatabase().prepare(`SELECT 1 FROM sync_v2_changes c JOIN sync_v2_store s ON s.threadId = c.thread
+          WHERE c.thread = ? AND c.cursor <= s.cursor AND c.kind = 'head' AND json_extract(c.json, '$') = ? LIMIT 1 OFFSET ?`);
+        startOnHead = () => Boolean(heads.get(threadId, args.id!, args.after! - 1));
         break;
       }
       case "flush": value = await sync?.flush(threadId); break;

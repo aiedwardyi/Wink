@@ -19,6 +19,7 @@
   --tray-face: var(--color-panel);
 }
 .show-pane[data-tab="map"] { --tray-face: var(--tray-well); }
+.show-pane[data-people] { --tray-face: var(--color-app); --tray-well: var(--color-app); }
 .show-pane:has(> .verify-watch-frame:not([data-kept]) > :is(.verify-watch-bar, .code-bar)) { --tray-face: var(--tray-plate-top); }
 .verify-watch.show-pane { border-left-color: var(--tray-edge); background: linear-gradient(180deg, var(--tray-bay-top), var(--tray-bay) 75%); }
 /* The narrow overlay keeps its own shadow. The shadow ends above the composer's mask, which would cut it. */
@@ -95,7 +96,7 @@
 .show-workers-title { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .show-workers-title > h2 { flex: none; font-size: 15px; font-weight: 600; line-height: 1.25; letter-spacing: -.01em; }
 .show-workers-title > p { color: var(--color-ink-secondary); font-size: 12px; line-height: 1.3; font-variant-numeric: tabular-nums; }
-.show-workers > ul, .show-people-scroll, .show-workers-empty { background: var(--tray-recess); }
+.show-workers > ul, .show-workers-empty { background: var(--tray-recess); }
 /* Each row is its li's only child, so its own last:border-b-0 would hide every hairline. */
 .show-workers > ul > li:not(:last-child) > .border-b { border-bottom-width: 1px; }
 .show-workers > ul > li > button:focus-visible { outline-offset: -2px; }
@@ -109,7 +110,7 @@
 [data-skin="code-review"] .show-workers [data-tag-fit]:is([data-worker-state="waiting"], [data-worker-state="helpers"], [data-worker-state="blocked"]) { color: #885d04; }
 [data-skin="code-review"] .show-workers [data-tag-fit][data-worker-state="done"] { color: #187733; }
 [data-skin="github-dimmed"] .show-workers [data-tag-fit]:is([data-worker-state="waiting"], [data-worker-state="helpers"], [data-worker-state="blocked"]) { color: #cc952b; }
-:is([data-skin="gruvbox"], [data-skin="github-dimmed"], [data-skin="code-review"], [data-skin="nord"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="dracula"], [data-skin="terminal-dracula"], [data-skin="messenger"], [data-skin="astra"], [data-skin="blueprint-gray"]) .show-workers [data-bot-shared] { color: color-mix(in oklab, var(--color-accent-text) 60%, var(--color-ink)); }
+:is([data-skin="code-review"], [data-skin="wink-day"], [data-skin="snow"]) .show-workers [data-bot-shared] { color: color-mix(in oklab, var(--color-accent-text) 60%, var(--color-ink)); }
 @media (prefers-reduced-motion: no-preference) { .show-workers [data-tag-fit][data-worker-state="working"] > [data-worker-mark] > * { animation: worker-breathe 2.4s ease-in-out infinite; } }
 @keyframes worker-breathe { 50% { opacity: .4; } }
 

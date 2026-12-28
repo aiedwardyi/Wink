@@ -40,8 +40,10 @@ import {
   _queuedCount,
   _resetSteerQueue,
   waitingSends,
+  withQueuedSend,
   type SteerStore,
 } from "./steer-queue.ts";
+import { syncHold } from "./sync-hold.ts";
 import { foldPeerQueuedSends } from "./peer-user-reply.ts";
 import { Store, type BotRecord, type Message } from "./store.ts";
 import { startQueuedTurn } from "./chat-error.ts";
@@ -318,6 +320,31 @@ describe("steer-queue module", () => {
     queueSteeredMessage(bot.id, bot.threadId, "after", { after: true, waited: true, actedAt: 1_000, sendSeq: 4 });
     drainSteeredMessages(store, vi.fn());
     expect(store.messages[0]).toMatchObject({ text: "after", actedAt: 1_000, waited: true, sendSeq: 4 });
+  });
+
+  it("keeps a line being sent now before the one typed after it", async () => {
+    const bot = fakeBot("bot-now", "thread-now", false);
+    const sendId = "send_1234567890123456";
+    const first = queueSteeredMessage(bot.id, bot.threadId, "Blue", { after: true, sendId, sendSeq: 1 });
+    await withQueuedSend(bot.id, bot.threadId, first.id, sendId, async () => {
+      queueSteeredMessage(bot.id, bot.threadId, "Actually red", { sendSeq: 2 });
+      return { ok: true, queued: true } as const;
+    });
+    const read: string[] = [];
+    for (let turn = 0; turn < 2; turn++) drainSteeredMessages(fakeStore([bot]), (_bot, _thread, prompt) => { read.push(prompt); });
+    expect(read.join("\n").split("\n")).toEqual(["Blue", "Actually red"]);
+  });
+
+  it("lets a typed line pass only the ones put behind the reply, never an earlier one without a number", () => {
+    const bot = fakeBot("bot-n", "thread-n", false);
+    const store = fakeStore([bot]);
+    queueSteeredMessage(bot.id, bot.threadId, "behind", { after: true });
+    queueSteeredMessage(bot.id, bot.threadId, "from the phone");
+    queueSteeredMessage(bot.id, bot.threadId, "behind too", { after: true });
+    queueSteeredMessage(bot.id, bot.threadId, "typed", { sendSeq: 1 });
+    const read: string[] = [];
+    for (let turn = 0; turn < 4; turn++) drainSteeredMessages(store, (_bot, _thread, prompt) => { read.push(prompt); });
+    expect(read).toEqual(["behind", "from the phone", "typed", "behind too"]);
   });
 
   it("does not append a queued user message until drain", () => {
@@ -874,11 +901,12 @@ describe("steer-queue module", () => {
     expect(_queuedCount(bot.threadId)).toBe(2);
   });
 
-  it("a steering engine's turn takes a send whose sync hold has passed", () => {
+  it("a steering engine's turn takes a held send when sync is off", () => {
     const bot = fakeBot("bot-fold-synced", "thread-fold-synced", false);
     const store = fakeStore([bot]);
     queueSteeredMessage(bot.id, bot.threadId, "line 1", { syncUntil: 1 });
     queueSteeredMessage(bot.id, bot.threadId, "line 2", { syncUntil: 1 });
+    syncHold.initialize(() => {}, () => false);
     const folds: string[][] = [];
     drainSteeredMessages(store, (botId, threadId) => {
       folds.push(foldPeerQueuedSends(store as never, botId, threadId, queueMark(), true));

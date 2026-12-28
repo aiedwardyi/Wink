@@ -374,7 +374,52 @@ describe("live-sync two-loopback-PC integration", () => {
     expect(afterDrive.activePath).toEqual((await a.snapshot()).activePath);
   });
 
-  it("defers projection while B is busy during simultaneous writes, then settles and preserves both histories", async () => {
+  const packets = (pc: PeerHandle) => pc.call<{ writerId: string; packets: RawSyncPacket[] }>("localPackets");
+
+  it("keeps both lines when B sends before showing the join it received from A", async () => {
+    const { a, b } = await setupSeededPair({ autoBroadcastCommits: false });
+    await b.call("append", { text: "First on B", at: 2000 });
+    await a.call("append", { text: "First on A", at: 3000 });
+    await a.call("ingest", await packets(b));
+    expect((await a.snapshot()).activePath.map(row => row.text)).toEqual(["Seed message", "First on B", "First on A"]);
+
+    await b.call("stage", await packets(a));
+    await b.call("applyPending");
+    expect((await b.snapshot()).activePath.at(-1)?.text).toBe("First on B");
+    await b.call("append", { text: "Next on B", at: 4000 });
+    await b.call("pull");
+    await a.call("ingest", await packets(b));
+    await b.call("ingest", await packets(a));
+    const { activePath } = await a.snapshot();
+    expect(activePath.map(row => row.text).sort()).toEqual(["First on A", "First on B", "Next on B", "Seed message"]);
+    expect((await b.snapshot()).activePath).toEqual(activePath);
+  });
+
+  it("keeps an independent question out of the running question's versions until the paths join", async () => {
+    const { a, b } = await setupSeededPair({ autoBroadcastCommits: false });
+    const seed = (await b.snapshot()).leaf;
+    await a.call("append", { text: "On A", at: 2000 });
+    await b.call("append", { text: "On B", at: 3000 });
+    await b.call("setRunning", { running: true });
+    await b.call("ingest", await packets(a));
+    await a.call("append", { role: "bot", text: "A replies", at: 4000 });
+    await b.call("ingest", await packets(a));
+    const busy = await b.snapshot();
+    expect(busy.activePath.at(-1)?.text).toBe("On B");
+    expect(busy.rows.filter(row => row.parentId === seed).map(row => row.text)).toEqual(["On B"]);
+    expect(busy.rows.map(row => row.text)).toContain("A replies");
+
+    await b.call("append", { role: "bot", text: "B replies", at: 5000 });
+    await b.call("setRunning", { running: false });
+    await b.call("settle");
+    await a.call("ingest", await packets(b));
+    await b.call("ingest", await packets(a));
+    const { activePath } = await b.snapshot();
+    expect(activePath.map(row => row.text).sort()).toEqual(["A replies", "B replies", "On A", "On B", "Seed message"]);
+    expect((await a.snapshot()).activePath).toEqual(activePath);
+  });
+
+  it("saves simultaneous writes beside B's running turn, then settles and preserves both histories", async () => {
     const { a, b } = await setupSeededPair();
     const seedLeaf = (await a.snapshot()).leaf;
     await b.call("connect", { peerDeviceId: "pc-a", peerWriterId: a.info.writerId, peerUrl: a.url });
@@ -383,13 +428,12 @@ describe("live-sync two-loopback-PC integration", () => {
     await b.call("setRunning", { running: true });
     const msgA = await a.call<{ message: Message }>("append", { role: "user", text: "Written on A", at: 4000, parentId: seedLeaf });
 
-    // Wait for B to stage A's packets while busy, without projecting the row into messages.
     await vi.waitFor(async () => {
       const snap = await b.snapshot();
-      expect(snap.pendingCount).toBeGreaterThan(0);
+      expect(snap.allIds).toContain(msgA.message.id);
     });
     const busySnap = await b.snapshot();
-    expect(busySnap.allIds).not.toContain(msgA.message.id);
+    expect(busySnap.leaf).toBe(seedLeaf);
 
     // Meanwhile B appends its own message from the same seed parent.
     const msgB = await b.call<{ message: Message }>("append", { role: "user", text: "Written on B", at: 4100, parentId: seedLeaf });
@@ -1060,6 +1104,50 @@ describe("live chat sync through the app's wired entry points", () => {
       expect({ pending: snap.pendingCount, quarantined: snap.quarantineCount, twice: snap.allIds.length - new Set(snap.allIds).size }).toEqual({ pending: 0, quarantined: 0, twice: 0 });
     };
 
+    it.each(["never opens", "drops", "stays down through a replay"])("shows C's lines when the link back to A %s", async link => {
+      const { a, b, peer } = await wiredPair();
+      const c = await peer(tempDir("live-wired-c-"), "pc-c", "5b000000-0000-4000-8000-000000000000");
+      await c.call("driveSync");
+      await c.call("pull");
+      await a.call("append", { text: "Waiting on A" });
+      if (link === "drops") await b.call("hold", { writerId: a.info.writerId });
+      else await b.call("cut");
+      await b.call("setPeerPort", { peerDeviceId: "pc-c", port: c.info.port });
+      await c.call("setPeerPort", { peerDeviceId: "pc-b", port: b.info.port });
+      for (const pc of [a, b, c]) await pc.call("publishRecord");
+      for (const pc of [a, b, c]) await pc.call("recheck");
+      await vi.waitFor(async () => expect((await b.snapshot()).wirePeers.map(p => p.state)).toEqual(["connected", "connected"]));
+      await b.call("pull");
+      expect(await b.call("behind")).toBe(true);
+      if (link === "drops") {
+        await vi.waitFor(async () => expect(await a.call("answered")).toHaveLength(1));
+        await b.call("cut");
+        expect(await b.call("beforeSend")).toBe(1);
+      } else if (link === "stays down through a replay") {
+        await a.call("cut");
+        await vi.waitFor(async () => expect((await b.snapshot()).wirePeers.find(peer => peer.deviceId === "pc-a")?.state).not.toBe("connected"));
+        await a.call("append", { text: "Replayed on A" });
+        await a.call("cut", { running: false });
+        await vi.waitFor(async () => expect((await b.snapshot()).pendingCount).toBeGreaterThan(0));
+        expect(await b.call("behind")).toBe(true);
+      }
+
+      await c.call("append", { text: "C asks" });
+      await c.call("append", { role: "bot", text: "C answers" });
+      await holds(b, 3);
+      await b.call("pull");
+      await b.call("settle");
+      expect(await texts(b)).toEqual(["Seed message", "C asks", "C answers"]);
+      expect(await b.call("shown")).toEqual(expect.arrayContaining(["C asks", "C answers"]));
+      if (link === "drops") await b.call("release");
+      await a.call("flush");
+      await a.call("driveSync");
+      await b.call("driveSync");
+      await b.call("pull");
+      expect(await b.call("behind")).toBe(false);
+      await clean(b);
+    });
+
     it("come over the link after a drop while the other PC's turn still runs", { timeout: 90_000 }, async () => {
       const { a, b } = await wiredPair();
       await online([a, b]);
@@ -1163,11 +1251,14 @@ describe("live chat sync through the app's wired entry points", () => {
       await online([a, b]);
       await b.call("setRunning", { running: true });
       await a.call("appendMany", { text: "Waiting", count: 400 });
-      await vi.waitFor(async () => expect((await b.snapshot()).pendingCount).toBeGreaterThanOrEqual(400), { timeout: 10_000 });
+      await holds(b, 401);
+      expect((await b.snapshot()).activePath.map(row => row.text)).toEqual(["Seed message"]);
       expect({ behind: await b.call("behind"), piles: await b.call("piles") }).toEqual({ behind: false, piles: [] });
       await b.call("setRunning", { running: false });
       await a.call("append", { text: "Last" });
-      await holds(b, 402);
+      await vi.waitFor(async () => expect(await b.call("pages")).toContain(402), { timeout: 10_000 });
+      expect((await b.snapshot()).activePath.at(-1)?.text).toBe("Last");
+      await clean(b);
       expect(await b.call("piles")).toEqual(["thread-shared"]);
       expect(await b.call("behind")).toBe(false);
     });
@@ -1188,6 +1279,36 @@ describe("live chat sync through the app's wired entry points", () => {
       const count = await b.call<number>("count", { threadId });
       if (reply) expect(count).toBeGreaterThanOrEqual(4);
       else expect(count).toBe(0);
+    });
+
+    it("releases a waiting send and the next one when a missed page fills the disk", async () => {
+      const { a, b } = await wiredPair();
+      await a.call("appendMany", { text: "x".repeat(8900), count: 4 });
+      await b.call("fillDisk");
+      await b.call("hold");
+      await online([a, b]);
+      await vi.waitFor(async () => expect(await a.call("answered")).toHaveLength(1));
+      expect(await b.call("behind")).toBe(true);
+
+      const sent: number[] = [];
+      const send = () => b.call<number>("beforeSend").then(count => sent.push(count));
+      const first = send();
+      await b.call("release");
+      await vi.waitFor(async () => expect(await b.call("full")).toBe(true));
+      expect(await b.call("behind")).toBe(false);
+      const next = send();
+      try {
+        await vi.waitFor(() => expect(sent).toEqual([1, 1]));
+      } finally {
+        await b.call("freeDisk");
+        await b.call("append", { text: "Space again" });
+        await Promise.all([first, next]);
+      }
+      await Promise.all([holds(a, 6), holds(b, 6)]);
+      await vi.waitFor(async () => {
+        await clean(b);
+        expect(await texts(b)).toEqual(await texts(a));
+      });
     });
 
     it("saves the page held on a full disk once a local write succeeds", async () => {

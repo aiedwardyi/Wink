@@ -65,16 +65,16 @@ it.each(surfaces)("keeps a guest's words as text with web links only: %s", async
 });
 
 it("marks the group's name while guests can read, with how many are here, and says it to a screen reader", async () => {
-  await render(createElement(RoomTitle, { name: "Haru", guests: { since: 4, here: 2 } }));
+  await render(createElement(RoomTitle, { threadId: "t1", name: "Haru", guests: { since: 4, here: 2 } }));
   expect(host.querySelector("[data-guests-read]")!.textContent).toBe("Guests can read · 2");
-  expect(host.querySelector("button")!.getAttribute("aria-label")).toBe("Haru, Guests can read, 2 here now, Open group details");
-  await render(createElement(RoomTitle, { name: "Haru", guests: { since: 4, here: 0 } }));
+  expect([...host.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"))).toEqual(["Haru, Open group details", "Guests can read, 2 here now"]);
+  await render(createElement(RoomTitle, { threadId: "t1", name: "Haru", guests: { since: 4, here: 0 } }));
   expect(host.querySelector("[data-guests-read]")!.textContent).toBe("Guests can read");
 });
 
 it("leaves the title as it was with no guest link", async () => {
-  await render(createElement(RoomTitle, { name: "Haru" }));
+  await render(createElement(RoomTitle, { threadId: "t1", name: "Haru" }));
   expect(host.querySelector("[data-guests-read]")).toBeNull();
   expect(host.querySelector("button")!.getAttribute("aria-label")).toBe("Haru, Open group details");
-  expect([...host.querySelector("button")!.children].map((child) => child.tagName)).toEqual(["SPAN", "svg"]);
+  expect([...host.querySelector("[data-room-title]")!.children].map((child) => child.tagName)).toEqual(["BUTTON", "SPAN", "svg"]);
 });

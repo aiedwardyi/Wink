@@ -86,15 +86,13 @@ describe("orbit ring presence", () => {
     vi.unstubAllGlobals();
   });
 
-  it("keeps a still ring under reduced motion where nothing else says working", () => {
-    reducedMotion(true);
-    const ring = (orbitRing: boolean | "still") => renderToStaticMarkup(createElement(BotAvatar, { bot: { name: "A", color: "pink" }, size: 22, orbitRing })).includes("data-orbit-ring");
-    expect([ring(true), ring("still")]).toEqual([false, true]);
+  it("omits the ring on a bot's face under reduced motion", () => {
+    const ring = (still: boolean) => {
+      reducedMotion(still);
+      return renderToStaticMarkup(createElement(BotAvatar, { bot: { name: "A", color: "pink" }, size: 22, orbitRing: true })).includes("data-orbit-ring");
+    };
+    expect([ring(false), ring(true)]).toEqual([true, false]);
     vi.unstubAllGlobals();
-    const css = readFileSync(join(process.cwd(), "src/styles.css"), "utf8");
-    const reduced = css.slice(css.indexOf("  .orbit-ring { display: none; }")).split("\n}")[0]!;
-    expect(reduced).toContain("[data-member] .orbit-ring { display: block; }");
-    expect(reduced).toContain("[data-member] .orbit-ring-spin { animation: none; }");
   });
 
   it("rings the working-row bot avatar on its own shape", () => {

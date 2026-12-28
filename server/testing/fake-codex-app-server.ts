@@ -32,6 +32,7 @@
 //   FAKE_CODEX_NO_INJECT  thread/inject_items fails, like a CLI without it
 //   FAKE_CODEX_CONFIG  JSON config that config/read answers
 //   FAKE_CODEX_MODELS_AFTER  path: model/list answers once this file exists
+//   FAKE_CODEX_LOG_OPENED  the turn log also says which turns opened a session
 //   thread/fork answers a new thread id and echoes `ephemeral`; the params land in the dump's calls
 //
 // Keep this file dependency-free — it runs as a bare `node` subprocess.
@@ -47,6 +48,7 @@ const mode = process.env.FAKE_CODEX_MODE ?? "happy";
 const astraRejection = process.env.FAKE_CODEX_ASTRA_REJECTION;
 const version = process.env.FAKE_CODEX_VERSION ?? "0.147.0";
 let selectedModel: string | undefined;
+let opened = false;
 let thread: { sandbox?: string; developerInstructions?: string } | undefined;
 
 if (process.argv[2] === "--version") {
@@ -267,6 +269,7 @@ process.stdin.on("data", (chunk) => {
         break;
       case "thread/start": {
         selectedModel = msg.params?.model;
+        opened = true;
         const ready = () => out({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "codex-thread-1" }, model: astraRejection || process.env.FAKE_CODEX_PROFILES ? selectedModel : "fake-codex-model" } });
         const gate = process.env.FAKE_CODEX_THREAD_GATE;
         if (!gate) ready();
@@ -316,6 +319,7 @@ process.stdin.on("data", (chunk) => {
           if (step === "accept") out({ jsonrpc: "2.0", id: msg.id, result: { turnId: "native-turn-1" } });
           else if (step === "reject") out({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "no active turn to steer" } });
           else if (step === "work") notify("item/agentMessage/delta", { delta: text });
+          else if (step === "other-work") notify("item/agentMessage/delta", { delta: "Still checking the first file" });
           else if (step === "done") setTimeout(finishTurn, 30);
           else if (step === "fail") setTimeout(() => notify("turn/completed", { turn: { status: "failed", error: { message: "stream closed" } } }), 30);
           else if (step === "exit") setTimeout(() => process.exit(1), 30);
@@ -327,7 +331,8 @@ process.stdin.on("data", (chunk) => {
         const history = injected.get(msg.params.threadId) ?? [];
         injected.delete(msg.params.threadId);
         if (process.env.FAKE_CODEX_TURN_LOG) {
-          appendFileSync(process.env.FAKE_CODEX_TURN_LOG, JSON.stringify({ model: selectedModel, text: msg.params?.input?.[0]?.text, ...(history.length && { history }) }) + "\n");
+          appendFileSync(process.env.FAKE_CODEX_TURN_LOG, JSON.stringify({ model: selectedModel, text: msg.params?.input?.[0]?.text, ...(history.length && { history }), ...(process.env.FAKE_CODEX_LOG_OPENED && opened && { opened }) }) + "\n");
+          opened = false;
         }
         const refuse = process.env.FAKE_CODEX_REFUSE;
         if (mode === "refused" || (refuse && msg.params?.input?.[0]?.text?.includes(refuse))) {

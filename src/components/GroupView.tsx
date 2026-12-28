@@ -1668,7 +1668,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
         )}
       >
         <div className="flex min-w-[4.5rem] flex-1 items-center gap-2">
-          <RoomTitle name={group.name} picture={<RoomPicture key={group.id} src={picture} />} guests={group.visitors} />
+          <RoomTitle name={group.name} threadId={group.threadId} picture={<RoomPicture key={group.id} src={picture} />} guests={group.visitors} />
         </div>
         <div data-no-swipe className="flex min-w-0 items-center gap-1.5 max-md:gap-1">
           {showChannelCallControl() && <GroupCallButton group={group} members={members} />}

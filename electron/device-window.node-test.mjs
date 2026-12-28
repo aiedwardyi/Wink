@@ -12,10 +12,11 @@ import vm from "node:vm";
 import { contextMenuTemplate } from "./context-menu.mjs";
 import { translate } from "./i18n.mjs";
 import { saveImageCopy } from "./open-file.mjs";
+import { loadOrCreateIdentity } from "../server/phone-relay/store.ts";
 import { tailscaleCommands } from "../shared/tailscale-commands.mjs";
 
 const require = createRequire(import.meta.url);
-const { DEVICE_WINDOW_PARTITION, PHONE_COOKIE, relayHandOff, relayHandOffReady, deviceConnectingPage, deviceLinkPage, deviceLinkedFileName, devicePickTarget, deviceTailnet, deviceUnreachablePage, deviceWindowName, deviceWindowTitle, deviceWindowUrl, normalizedHost, openOrFocus, readyRelayDeviceUrl, relayDeviceUrl, saveDeviceLinkedFile, selfHostFromStatus, tailnetFromStatus, watchDeviceLoad } = require("./device-window.cjs");
+const { ownRelayLabel, DEVICE_WINDOW_PARTITION, PHONE_COOKIE, relayHandOff, relayHandOffReady, deviceConnectingPage, deviceLinkPage, deviceLinkedFileName, devicePickTarget, deviceTailnet, deviceUnreachablePage, deviceWindowName, deviceWindowTitle, deviceWindowUrl, normalizedHost, openOrFocus, readyRelayDeviceUrl, relayDeviceUrl, saveDeviceLinkedFile, selfHostFromStatus, tailnetFromStatus, watchDeviceLoad } = require("./device-window.cjs");
 const { revealWindow } = require("./window-state.cjs");
 const { sameDesktopViewerOrigin } = require("./desktop-viewer.cjs");
 const { nativePageLook } = require("./skin-overlay.cjs");
@@ -953,7 +954,7 @@ function tailnetRoute(answer, env = {}, platform = "win32") {
   });
   const lookup = vm.runInContext(`${slice("let cachedTailnet", "// The PC's login cookie")}\nlocalTailnet`, context);
   const route = vm.runInContext(`${slice("async function openDeviceWindow(", "  const url = ")}  return relayPc ? "relay" : "tailnet";\n}\nopenDeviceWindow`, context);
-  return { calls, lookup, route };
+  return { calls, lookup, route, self: () => vm.runInContext("cachedSelfHost", context) };
 }
 
 test("a PC with both addresses takes its relay once Tailscale stops while Wink runs", async () => {
@@ -967,6 +968,16 @@ test("a PC with both addresses takes its relay once Tailscale stops while Wink r
     on = true;
     assert.equal(await pc.route("home.tail1234.ts.net", "Home", RELAY_PC), "tailnet");
   }
+});
+
+test("this PC's own row still brings its window to the front after Tailscale stops", async () => {
+  let on = true;
+  const running = JSON.stringify({ BackendState: "Running", Self: { DNSName: "work.tail1234.ts.net." } });
+  const pc = tailnetRoute(() => (on ? [null, running] : [new Error("Tailscale is not running"), ""]));
+  await pc.lookup();
+  on = false;
+  await pc.route("home.tail1234.ts.net", "Home", RELAY_PC);
+  assert.equal(devicePickTarget("https://work.tail1234.ts.net/", "tail1234.ts.net", pc.self()), "self");
 });
 
 test("a tailnet-only PC keeps the tailnet found earlier", async () => {
@@ -1027,7 +1038,8 @@ function homeWindowOnWork({ relayPc = "", origin = "https://home.tail1234.ts.net
     devicePickTarget,
     relayDeviceUrl,
     base: "wink.test",
-    ownRelayHost: async () => ownRelay,
+    ownRelayLabel: () => ownRelay.split(".")[0],
+    process: { env: { OMB_DATA_DIR: "data" } },
     safeExternalUrl: (target) => target,
     shell: { openExternal: async (target) => void calls.external.push(target) },
     activateMainWindow: () => void calls.focused++,
@@ -1421,11 +1433,23 @@ test("picking PCs in a relay PC's window follows the PC menu rules, never the br
   const laptop = `${LABEL.replace("a", "l")}.wink.test`;
   const { calls, go } = homeWindowOnWork({ relayPc: RELAY_PC, origin: `https://${RELAY_PC}/`, tailnet: "", ownRelay: work });
   assert.equal(go(`https://${work}/`), true);
+  assert.equal(calls.focused, 1, "this PC is known without asking its server");
   assert.equal(go(`https://${laptop}/`), true);
   await new Promise(setImmediate);
   assert.equal(calls.focused, 1);
   assert.deepEqual(calls.opened.map(([host]) => host), [laptop]);
   assert.deepEqual(calls.external, []);
+});
+
+test("this PC's relay label from its own key is the one the relay gave it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wink-label-"));
+  try {
+    assert.equal(ownRelayLabel(dir), "", "a PC never on a relay has none");
+    const { label } = loadOrCreateIdentity(dir);
+    assert.equal(ownRelayLabel(dir), label);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 /** A loopback that hands over `code` at once, or never. */

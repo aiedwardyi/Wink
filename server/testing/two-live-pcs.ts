@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync } from "node:fs";
 import { connect, createServer, type AddressInfo, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
@@ -133,7 +133,22 @@ export async function livePair() {
     await connected();
     return a;
   };
-  return { a, b, cut: line.cut, connected, reopened };
+  const copyFolder = () => cpSync(join(root, "pc-a-folder"), join(root, "pc-b-folder"), { recursive: true });
+  const third = async () => {
+    const c = livePc(root, "pc-c", "40000000-0000-4000-8000-000000000000");
+    const { port } = await c.call<{ port: number }>("info");
+    await c.call("publishRecord");
+    await c.call("setPeerPort", { peerDeviceId: "pc-a", port: onA.port });
+    await c.call("setPeerPort", { peerDeviceId: "pc-b", port: onB.port });
+    for (const pc of [a, b]) await pc.call("setPeerPort", { peerDeviceId: "pc-c", port });
+    for (const pc of [a, b, c]) await pc.call("recheck");
+    await vi.waitFor(async () => {
+      for (const pc of [a, b, c]) expect((await pc.snapshot()).wirePeers.map(peer => peer.state)).toEqual(["connected", "connected"]);
+      expect(rowTexts(await c.snapshot())).toEqual(["Asked on A"]);
+    }, { timeout: 10_000 });
+    return c;
+  };
+  return { a, b, cut: line.cut, connected, reopened, copyFolder, third };
 }
 
 const turn = { threadId: "thread-shared", turnId: "turn-1" };

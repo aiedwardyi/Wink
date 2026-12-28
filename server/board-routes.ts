@@ -201,7 +201,7 @@ export function createBoardRoutes(deps: BoardRouteDeps) {
       const verified = deps.proofs;
       const posts = verified ? list.map((post) => {
         const proofs = verified(post);
-        return { ...post, proofs, helped_bot_ids: [...new Set(proofs.map(({ botId }) => botId))] };
+        return { ...post, proofs, helped_bot_ids: [...new Set([...post.helped_bot_ids, ...proofs.map(({ botId }) => botId)])] };
       }) : list;
       if (Number.isSafeInteger(first) && first > 0 && first < posts.length) {
         const opening = sortBoardThreads(boardThreads(posts), "hot", Number.isSafeInteger(now) ? now : Date.now()).slice(0, first);

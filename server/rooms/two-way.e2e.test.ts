@@ -1753,12 +1753,17 @@ describe("a bot shared with everyone in the group", () => {
   }, 120_000);
 
   it("on Ask too: it answers read-only, and may still look", async () => {
+    await fromOtherPc(true);
     await a.set({ autoApprove: false });
-    await groupTurn(a, benSays, async (held) => {
-      await opened(a, held);
-      expect((await a.tool(held, "post-to-owner", { text: "no" })).status).toBe(403);
-    });
-    await a.set({ autoApprove: true });
+    try {
+      await groupTurn(a, benSays, async (held) => {
+        expect(held.readOnly).toBe(true);
+        await opened(a, held);
+        expect((await a.tool(held, "post-to-owner", { text: "no" })).status).toBe(403);
+      });
+    } finally {
+      await a.set({ autoApprove: true });
+    }
   }, 60_000);
 
   it("turned off while it answers: the next look is refused, and later turns are read-only", async () => {
@@ -1816,7 +1821,7 @@ describe("a PC that closes the normal way while its bot answers", () => {
     ["a member's PC", b, adaSays, false],
   ] as const)("%s: the half answer is told once as stopped, and a whole one before it is not", async (_name, side, says, halfShows) => {
     // the page shows the newest lines only, so count from a line, not from a length
-    let last = (await entries()).at(-1)!.id;
+    let last = (await entries()).at(-1)?.id;
     const since = async () => {
       const lines = await entries();
       return lines.slice(lines.findIndex((entry) => entry.id === last) + 1).filter((entry) => entry.author.name === side.botName).map((entry) => entry.text);

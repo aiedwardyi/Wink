@@ -2,11 +2,13 @@ const WEB_TLDS = new Set("com net org io co kr dev app me so gg tv xyz us uk jp 
 const WEB_LINK = /https?:\/\/[^\s<>"`]+|(?<![\p{L}\p{N}_@./\\-])(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?\.)+[\p{L}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?(?::\d{1,5})?(?:[/?#][^\s<>"`]+)?/giu;
 
 const HOST_THEN_KOREAN = /^((?:https?:\/\/)?[^/?#]*?(?:\.[a-z]{2,}|:\d{1,5}))\p{sc=Hangul}[^a-z/?#]*(?:[/?#].*)?$/iu;
-const PATH_THEN_KOREAN = /^((?:https?:\/\/)?[^/?#]+\/(?:.*[\w-])?)(?:에서|에는|에도|에|으로|로|을|를|은|는|이|가|와|과|도|의|처럼|같은|같이|이랑|랑|하고|부터|까지|보다|만|입니다|이에요|예요|인데|이고|이요|요)$/iu;
+const PATH_THEN_KOREAN = /^((?:https?:\/\/)?[^/?#]+\/(?:.*[\w-])?)(?:에서|에는|에도|에|으로|을|를|은|는|이|와|의|처럼|같은|같이|이랑|랑|하고|부터|까지|보다|입니다|이에요|예요|인데|이고|이요|요)$/iu;
+// 종로3가, 제1과 and 5만 are whole names: these end one only behind a last word with no Korean in it.
+const PATH_THEN_NAME_END = /^((?:https?:\/\/)?[^/?#]+\/(?:(?:.*[/?#&=._+-])?[^/?#&=._+\p{sc=Hangul}-]*[\w-])?)(?:가|과|도|로|만)$/iu;
 
 function trimLink(value: string): string {
   // Korean writes its particles right behind a word, also behind an address.
-  let text = value.replace(/[.,;:!?']+$/, "").replace(HOST_THEN_KOREAN, "$1").replace(PATH_THEN_KOREAN, "$1");
+  let text = value.replace(/[.,;:!?']+$/, "").replace(HOST_THEN_KOREAN, "$1").replace(PATH_THEN_KOREAN, "$1").replace(PATH_THEN_NAME_END, "$1");
   const balance: Record<string, number> = { ")": 0, "]": 0, "}": 0 };
   const pairs: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
   for (const char of text) {

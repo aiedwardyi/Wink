@@ -31,7 +31,7 @@ it("reads the selected chat between files of another chat", async () => {
   }
 });
 
-async function joining(fetchChat?: (threadId: string) => Promise<void> | undefined) {
+async function joining(fetchChat?: (threadId: string) => Promise<void> | undefined, openThread?: () => string) {
   const folder = temp();
   const other = pc(folder, "home");
   await other.call("batch", { count: 205, text: "away" });
@@ -42,7 +42,7 @@ async function joining(fetchChat?: (threadId: string) => Promise<void> | undefin
   const sync = createThreadSyncV2Store({
     store, dataDir: DATA_DIR, deviceId: "here", folder: () => folder, enabled: () => true,
     target: id => store.taskByThread(bot.id, id) ? target : null, bots: () => [target],
-    running: () => false, project: message => message, maintenance: () => {}, fetchChat,
+    running: () => false, project: message => message, maintenance: () => {}, fetchChat, openThread,
     imported: id => store.followNewestTask(id),
   })!;
   return { store, bot, sync, other, folder };
@@ -99,6 +99,72 @@ it("publishes a local line while another chat is still downloading", async () =>
     release();
     await sync.close();
   }
+});
+
+it("lands a downloaded line before a turn while another chat still holds the poll", async () => {
+  const { store, bot, sync, folder } = await joining();
+  const remote = new ThreadSyncV2({ folder, dataDir: temp(), deviceId: "away" });
+  const scope = { botSyncId: "bot", threadId: bot.threadId };
+  let reached!: () => void, release!: () => void;
+  const reading = new Promise<void>(done => { reached = done; });
+  const ready = new Promise<void>(done => { release = done; });
+  const pull = ThreadSyncV2.prototype.pull;
+  const held = vi.spyOn(ThreadSyncV2.prototype, "pull").mockImplementation(async function(this: ThreadSyncV2, task) {
+    if (task.threadId === "thread") {
+      reached();
+      await ready;
+    }
+    return pull.call(this, task);
+  });
+  const poll = sync.poll();
+  let arrived: Promise<void> | undefined;
+  try {
+    await Promise.race([reading, poll]);
+    await remote.commit(scope, [
+      { kind: "row", value: { id: "late", role: "user", kind: "text", text: "one more line", at: Date.now(), parentId: null } },
+      { kind: "head", value: "late" },
+    ]);
+    await remote.flush(scope);
+    arrived = sync.downloaded(scope.threadId);
+    await sync.letIn(scope.threadId);
+    expect(store.activeLeaf(scope.threadId)).toBe("late");
+    expect(store.taskByThread(bot.id, "thread")).toBeUndefined();
+  } finally {
+    release();
+    held.mockRestore();
+    await Promise.all([poll, arrived]);
+    await Promise.all([sync.close(), remote.close()]);
+  }
+});
+
+it("takes one background download at a time but lets the open chat, a selection and a send through", async () => {
+  const { store, bot, sync } = await joining(undefined, () => "open");
+  const chats = ["first", "waiting", "selected", "thread", "open"];
+  for (const threadId of chats) store.adoptSyncedTask(bot.id, { threadId, title: threadId, createdAt: 1 }, [], null);
+  let release!: () => void;
+  const ready = new Promise<void>(done => { release = done; });
+  const reads = new Set<string>();
+  const pull = ThreadSyncV2.prototype.pull;
+  const held = vi.spyOn(ThreadSyncV2.prototype, "pull").mockImplementation(async function(this: ThreadSyncV2, task) {
+    reads.add(task.threadId);
+    if (task.threadId === "first") await ready;
+    return pull.call(this, task);
+  });
+  const downloads = chats.map(id => sync.downloaded(id));
+  try {
+    await Promise.all([sync.pull("selected"), sync.letIn("thread"), downloads.at(-1)]);
+    expect(store.messagesFor("thread")).toHaveLength(205);
+    const line = store.appendMessage("thread", { role: "user", kind: "text", text: "from here" });
+    expect(line.parentId).toBe(store.messagesFor("thread").at(-2)!.id);
+    expect(await sync.settle("thread")).toBe("written");
+    expect(reads).toEqual(new Set(["first", "selected", "thread", "open"]));
+  } finally {
+    release();
+    await Promise.all(downloads);
+    held.mockRestore();
+    await sync.close();
+  }
+  expect(reads).toContain("waiting");
 });
 
 it("reads a named first task before a sibling when both have incoming lines", async () => {

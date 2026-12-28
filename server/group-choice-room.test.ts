@@ -65,7 +65,9 @@ function fixture(names = ["Unit1", "Unit2", "Unit3"], steer = vi.fn(async () => 
     groupQueues: queue, roomTurnStillAssigned: load("roomTurnStillAssigned", { store }),
     runGroupMemberTurn: async (_group: string, _thread: string, botId: string) => { calls.push(store.bot(botId)!.name); return true; },
   });
+  const syncSettled = vi.fn(async () => {});
   const routes = createGroupRoutes({
+    syncSettled,
     store, groupIsWorking: () => false, userName: () => "host", sendSequencer: new SendSequencer(),
     checkedGroupResponder: load("checkedGroupResponder", {}),
     instanceForBot: () => ({ adapter: { capabilities: { queueing: true }, steer } }),
@@ -95,8 +97,19 @@ function fixture(names = ["Unit1", "Unit2", "Unit3"], steer = vi.fn(async () => 
     return rows().findLast(m => m.role === "user")!;
   };
   const settle = (q: Message, choice = "Yes") => routes.settleQuestion(store.group(id)!, q.id, { choice });
-  return { store, members, group, threadId, rows, card, from, calls, recorded, response, request, post, tap, settle, rule, steer };
+  return { store, members, group, threadId, rows, card, from, calls, recorded, response, request, post, tap, settle, rule, steer, syncSettled };
 }
+
+it.each([["hello", 202], ["changed", 409]] as const)("checks a send that arrived during catch-up before posting %s", async (text, status) => {
+  const f = fixture();
+  const sendId = "group-send-000001";
+  f.syncSettled.mockImplementationOnce(async () => {
+    f.store.appendMessage(f.threadId, { role: "user", kind: "text", sendId, text: "hello" });
+  });
+  expect(await f.post(text, { sendId })).toBe(status);
+  expect(f.rows().filter(row => row.sendId === sendId)).toMatchObject([{ text: "hello" }]);
+  expect(f.calls).toEqual([]);
+});
 
 it.each([false, true])("answers with the member shown at Send even if another window picked a different one (working: %s)", async (working) => {
   const f = fixture(["Ada", "Maple"]);

@@ -30,7 +30,7 @@ export function useBotsDraft() {
 }
 export type BotsDraft = ReturnType<typeof useBotsDraft>;
 
-export const ADD_BOT_BUTTON = cn(CARD_BUTTON, "member-action border border-hairline bg-raised/50 text-ink hover:bg-control");
+export const ADD_BOT_BUTTON = cn(CARD_BUTTON, "member-action bg-ink/5 text-ink hover:bg-control");
 
 /** Host "+ Add bot" action and inline picker (with "+ New bot"), used in the side pane People tab. */
 export function HostAddBot({ group, draft, className }: { group: Group; draft?: BotsDraft; className?: string }) {
@@ -107,7 +107,7 @@ export function HostAddBot({ group, draft, className }: { group: Group; draft?: 
         }}
         className={ADD_BOT_BUTTON}
       >
-        <Plus size={15} aria-hidden className="shrink-0" />
+        <Plus size={14} aria-hidden className="shrink-0" />
         <span>{t("groupWizard.addBot")}</span>
       </button>
       {adding && (

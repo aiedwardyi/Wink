@@ -50,6 +50,21 @@ describe("conversationPreview after first-turn ignore", () => {
     expect(conversationPreview(bot([{ ...vote, vote: undefined }]))).toBe("Train\n\nIt is calmer.");
   });
 
+  it("shows a turn's answer, never a working note written after it", () => {
+    const said = (id: string, replySource: Message["replySource"], parentId: string | null, replyTurnId = "t"): Message => ({ id, parentId, role: "bot", kind: "text", at: 3, text: id, replySource, replyTurnId });
+    const messages = [said("first note", "commentary", null), said("answer", "final_answer", "first note"), said("late note", "commentary", "answer")];
+    expect(conversationPreview(bot(messages))).toBe("answer");
+    expect(roomConversationPreview({ messages })).toBe("answer");
+    expect(conversationPreview(bot([...messages, said("next turn", "commentary", "late note", "u")]))).toBe("next turn");
+  });
+
+  it("shows the working note that answers a line sent while the turn still ran", () => {
+    const said = (id: string, parentId: string | null, replySource: Message["replySource"]): Message => ({ id, parentId, role: "bot", kind: "text", at: 3, text: id, replySource, replyTurnId: "t" });
+    const messages: Message[] = [said("Done", null, "final_answer"), { id: "u", parentId: "Done", role: "user", kind: "text", text: "Which file?", steered: true, at: 4 }, said("report.pdf", "u", "commentary")];
+    expect.soft(conversationPreview(bot(messages))).toBe("report.pdf");
+    expect(roomConversationPreview({ messages })).toBe("report.pdf");
+  });
+
   it("does not keep the unanswered question after the quiz is ignored", () => {
     const dismissed: Message = { ...quiz, card: { ...quizCard, dismissed: true } };
     expect(conversationPreview(bot([dismissed]))).toBe("");

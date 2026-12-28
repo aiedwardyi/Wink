@@ -1,6 +1,7 @@
 import type { Message } from "@/state/store";
 import { chatNeedsYou, isSentByPerson } from "./open-question";
 import { userSectionId } from "./sidebar-layout";
+import { joinedRoomIdOf } from "./team-rooms";
 import { isUnassignedSection } from "../../shared/section-names";
 
 export type SidebarItemKind = "bot" | "group";
@@ -357,6 +358,11 @@ export type SidebarStartupGroup = {
   pinned?: boolean;
 };
 
+/** Groups joined on another PC stand after this PC's own chats, wherever nothing else places them. */
+export function joinedLast<T extends { id: string }>(items: readonly T[]): T[] {
+  return [...items].sort((a, b) => Number(joinedRoomIdOf(a.id) !== null) - Number(joinedRoomIdOf(b.id) !== null));
+}
+
 /** Every listed chat in the order the sidebar renders it, before search or folded sections:
  * chief tier, then pinned tier, then each section's regular items. Mirrors Sidebar.tsx. */
 export function sidebarOrderedItems(
@@ -364,7 +370,7 @@ export function sidebarOrderedItems(
   groups: readonly SidebarStartupGroup[],
   order: SidebarOrder,
 ): { kind: SidebarItemKind; id: string }[] {
-  const items = [
+  const items = joinedLast([
     ...listedGroups(groups).map((group) => ({
       key: sidebarItemKey("group", group.id),
       kind: "group" as const,
@@ -381,7 +387,7 @@ export function sidebarOrderedItems(
         sectionId: sectionIdFor(bot.section),
         priority: sidebarPriorityFor(bot),
       })),
-  ];
+  ]);
   const itemByKey = new Map(items.map((item) => [item.key, item]));
   const itemsBySection: SidebarItemOrder = {};
   for (const item of items) (itemsBySection[item.sectionId] ??= []).push(item.key);

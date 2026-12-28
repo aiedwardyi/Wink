@@ -35,7 +35,7 @@ export function seed<T>(make: (store: Store) => T, environment = {}): T {
   return made;
 }
 
-export async function boot(exitAt?: string) {
+export async function boot(exitAt?: string, waitFor: "health" | "exit" = "health") {
   const base = `http://127.0.0.1:${18_800 + Math.floor(Math.random() * 10_000)}`;
   let stderr = "";
   const started = child = spawnHarness(process.execPath, [...exitAt ? ["--import", new URL("./exit-at-hook.ts", import.meta.url).href] : [], join(root, "server", "index.ts")], {
@@ -53,6 +53,7 @@ export async function boot(exitAt?: string) {
     return { status: res.status, body: await res.json() };
   };
   await vi.waitFor(async () => {
+    if (waitFor === "exit") return expect(started.signalCode ?? started.exitCode).not.toBeNull();
     if (started.exitCode !== null) throw new Error(`server exited: ${stderr.slice(-4000)}`);
     expect((await call("GET", "health")).status).toBe(200);
   }, { timeout: 60_000, interval: 50 });

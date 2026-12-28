@@ -668,7 +668,7 @@ describe("message menu in 1:1 chats", () => {
     expect(messageMenu()).toBeNull();
   });
 
-  it("does not open a chat with the press that closes the message menu", async () => {
+  it("opens another chat with the press that closes the message menu", async () => {
     const host = await mountChat(bot([botMsg("b1", "hello")]));
     const row = host.appendChild(document.createElement("button"));
     row.dataset.listPress = "another";
@@ -685,8 +685,7 @@ describe("message menu in 1:1 chats", () => {
     await rightClick(host.querySelector('[data-mid="b1"] [data-orbit-message-content]')!);
     expect(messageMenu()).not.toBeNull();
     await press();
-    expect(open).not.toHaveBeenCalled();
-    await press();
+    expect(messageMenu()).toBeNull();
     expect(open).toHaveBeenCalledOnce();
   });
 

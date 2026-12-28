@@ -92,6 +92,8 @@ const crowding = (tight) => {
   };
   const all = (selector) => [...document.querySelectorAll(selector)];
   const wrong = [];
+  const status = document.querySelector("[data-catching-up]");
+  if (!status?.offsetHeight || shown(status).height < shown(status).whole - 0.5) wrong.push("the catching-up line is cut");
   const [bar, text, send] = ["[data-usage-meter]", "[data-orbit-composer]", "[data-orbit-composer-frame] button.bg-accent:last-of-type"].map((selector) => document.querySelector(selector));
   const extras = all('[data-attachment-tray] img, [data-orbit-composer-frame] button:has(> svg.lucide-x)');
   for (const [name, part] of [["bar", bar], ["text", text]]) {
@@ -167,7 +169,7 @@ const unreadable = () => {
   });
 };
 
-/** Each bot of the Members list: the letters of its name that can be read, whether its status stands beside the name, and what lies over another part or past the row. */
+/** Each bot of the Members list: the letters of its name that can be read, whether its status stands beside the name, and what lies over another part or past the row. A model that finds no room wraps out of sight, the dots wait for the pointer. */
 const botRows = () => [...document.querySelectorAll("[data-room-bot]")].map((row) => {
   const box = (el) => el.getBoundingClientRect();
   const name = [...row.querySelectorAll("span.font-medium")].find((el) => el.firstChild?.nodeType === Node.TEXT_NODE);
@@ -183,12 +185,12 @@ const botRows = () => [...document.querySelectorAll("[data-room-bot]")].map((row
   const end = box(name).right + 0.5;
   const letters = right(text.length) <= end ? text.length : [...text.data].filter((_, i) => right(i + 1) + pen.measureText("…").width <= end).length;
   const status = row.querySelector("[data-worker-state]");
-  const parts = { name, model: row.querySelector("[data-bot-model-line]"), status, shared: row.querySelector("[data-bot-shared]"), more: row.querySelector("[data-member-more]") };
-  const shown = Object.entries(parts).filter(([, el]) => el);
+  const parts = { name, model: row.querySelector("[data-bot-model-line]"), status, shared: row.querySelector("[data-bot-shared]") };
+  const shown = Object.entries(parts).filter(([, el]) => el?.checkVisibility() && box(el).top < box(el.parentElement).bottom);
   const over = shown.flatMap(([a, x], i) => shown.slice(i + 1).filter(([, y]) => Math.min(box(x).right, box(y).right) - Math.max(box(x).left, box(y).left) > 0.5 && Math.min(box(x).bottom, box(y).bottom) - Math.max(box(x).top, box(y).top) > 0.5).map(([b]) => a + " over " + b));
   const past = shown.filter(([, el]) => box(el).right > box(row).right + 0.5 || box(el).bottom > box(row).bottom + 0.5).map(([part]) => part + " past the row");
   const middle = box(name).top + box(name).height / 2;
-  return { name: text.data, readable: letters >= Math.min(8, text.length) ? "yes" : letters + " letters", status: status && (box(status).top < middle && box(status).bottom > middle ? "beside" : "below"), wrong: [...over, ...past] };
+  return { name: text.data, readable: letters >= Math.min(3, text.length) ? "yes" : letters + " letters", status: status && (box(status).top < middle && box(status).bottom > middle ? "beside" : "below"), wrong: [...over, ...past] };
 });
 
 describe.skipIf(!process.env.PLAYWRIGHT)("the question card in a real layout", { timeout: 60_000 }, () => {
@@ -213,6 +215,7 @@ describe.skipIf(!process.env.PLAYWRIGHT)("the question card in a real layout", {
               return res.end(shell);
             }
             if (req.url === "/api/attachments") return res.end('{"path":"shop.png","mime":"image/png","bytes":70}');
+            if (req.url.startsWith("/api/catching-up/")) return res.end('{"catchingUp":true}');
             if (req.url.startsWith("/api/")) return res.end(server);
             next();
           });
@@ -326,7 +329,7 @@ describe.skipIf(!process.env.PLAYWRIGHT)("the question card in a real layout", {
     await page.close();
   });
 
-  it.each([[350, "en"], [300, "en"], [350, "ko"], [300, "ko"]])("in a Members list of %i px in %s a bot with a model, a Shared tag and a status keeps its name readable", async (width, locale) => {
+  it.each([[350, "en"], [300, "en"], [350, "ko"], [300, "ko"]])("in a Members list of %i px in %s a bot with a model, a Shared tag and a status keeps them on one line and the start of its name in sight", async (width, locale) => {
     const page = await open(1440, false, { locale });
     const away = { modelText: "Opus 5.5", shared: true, unreachablePc: "Ann Smith" };
     await page.evaluate(([width, away]) => window.members(width, [
@@ -335,8 +338,7 @@ describe.skipIf(!process.env.PLAYWRIGHT)("the question card in a real layout", {
     ]), [width, away]);
     await page.locator("[data-room-bot]").nth(4).waitFor();
     const rows = await page.evaluate(botRows);
-    expect(rows.map(({ name, readable, wrong }) => ({ name, readable, wrong }))).toEqual(["Bookkeeping", "Scout", "가게 예약 담당자 봇", "Scout", "Scout"].map((name) => ({ name, readable: "yes", wrong: [] })));
-    expect(rows[3].status).toBe("below");
+    expect(rows).toEqual(["Bookkeeping", "Scout", "가게 예약 담당자 봇", "Scout", "Scout"].map((name, i) => ({ name, readable: "yes", status: i < 4 ? "beside" : null, wrong: [] })));
     await page.close();
   });
 

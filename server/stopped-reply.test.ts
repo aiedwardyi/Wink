@@ -91,6 +91,12 @@ describe("turnEndRow", () => {
     expect(turnEndRow([...rows, row("s1", { text: "Half", stopped: true, askEnd: "cancelled" })], turn)?.id).toBe("s1");
   });
 
+  it("is the answer, not a working note after it, and the last note of a turn without one", () => {
+    const rows = [row("n1", { text: "Looking.", replySource: "commentary" }), row("r1", { text: "Done.", replySource: "final_answer" }), row("n2", { text: "Tidying.", replySource: "commentary" })];
+    expect(turnEndRow(rows, turn)?.id).toBe("r1");
+    expect(turnEndRow([rows[0]!, rows[2]!], turn)?.id).toBe("n2");
+  });
+
   it("skips other bots, other lines, hidden notes and blank rows, and falls back to a picture", () => {
     const rows = [
       row("p1", { kind: "screen" }),

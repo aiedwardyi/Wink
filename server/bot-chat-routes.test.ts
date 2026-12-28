@@ -20,6 +20,7 @@ import { SendSequencer } from "./send-idempotency.ts";
 import { _resetSteerQueue, cancelSteeredMessage, drainSteeredMessages, foldQueuedSends, initializeSteerQueue, markSendRunning, queuedSteeredMessage, queueSteeredMessage, waitingSends, withQueuedSend } from "./steer-queue.ts";
 import { Store, type Message } from "./store.ts";
 import { syncHold } from "./sync-hold.ts";
+import { deferred } from "./testing/fragile.ts";
 import { evalSlice, sliceBetween } from "./testing/source-slice.ts";
 import { createThreadSyncV2Store } from "./thread-sync-v2-store.ts";
 import { TurnGaps } from "./turn-gap.ts";
@@ -287,6 +288,23 @@ it("places a first send after the line its own pull brought to the empty chat", 
   expect(store.messagesFor(first)).toEqual([]);
 });
 
+it("keeps later posts behind the first line's import", async () => {
+  const store = new Store(selection);
+  const bot = store.createBot({}, { seedMessages: false });
+  let resume!: () => void;
+  const first = new Promise<void>(resolve => { resume = resolve; });
+  const pull = vi.fn().mockImplementationOnce(async () => {
+    await first;
+    store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "earlier" });
+  });
+  const screen = client(store, bot.id, bot.threadId, undefined, pull);
+  const posts = ["first", "second", "third"].map(text => screen.post({ text, sendId: randomUUID() }));
+  await new Promise<void>(resolve => setImmediate(resolve));
+  resume();
+  await Promise.all(posts);
+  expect(store.activePath(bot.threadId).map(row => row.text)).toEqual(["earlier", "first", "second", "third"]);
+});
+
 it("keeps a first send with the newest task when two arrive together", async () => {
   const store = new Store(selection);
   const bot = store.createBot({});
@@ -347,13 +365,23 @@ function atWork(store: Store, threadId: string, onStop = () => {}, queuePressure
   const started: string[] = [];
   const frames: Array<{ kind: string; sends?: Array<{ text: string; answersCard?: string }> }> = [];
   const bot = store.botByThread(threadId)!;
-  const steer = vi.fn(async () => true);
+  const steer = vi.fn(async (_thread: string, _text: string, _consumed: (taken: boolean) => void) => true);
+  /** The engine keeps the next line until it says whether it read it and the hand-over ends. */
+  const hold = () => {
+    const offered = deferred<(taken: boolean) => void>();
+    const over = deferred<boolean>();
+    steer.mockImplementationOnce((_thread, _text, consumed) => {
+      offered.resolve(consumed);
+      return over.promise;
+    });
+    return { offered: offered.promise, over };
+  };
   let working = true;
   const deps = {
-    store, cfg: {}, continuations: undefined, routines: { activeRunForBot: () => null }, turnStartClaims: new Map(), taskResumes: { forgetThread() {} },
-    botHasActiveTurn: () => working, onStop, resolveReplyTarget: (thread: string, id: string) => store.row(thread, id),
+    store, cfg: {}, cardClaims: undefined, continuations: undefined, routines: { activeRunForBot: () => null }, turnStartClaims: new Map(), taskResumes: { forgetThread() {} },
+    botHasActiveTurn: () => working, onStop, dispatchedAt: () => 1, resolveReplyTarget: (thread: string, id?: string) => (id ? store.row(thread, id) : undefined),
     instanceForBot: () => ({ adapter: { capabilities: { queueing: true }, steer, interruptTurn: async () => { working = false; } } }),
-    startTurn: async (_bot: string, text: string) => { started.push(text); },
+    startTurn: async (_bot: string, text: string) => { started.push(text); return {}; },
     drainQueuedSends: () => { while (!working && waitingSends()[threadId]?.length) drainSteeredMessages(store, (_bot, _thread, prompt) => { started.push(prompt); }); },
     broadcast: (frame: (typeof frames)[number]) => { frames.push(frame); }, releaseInterruptedBot: () => { store.setActivity(bot.id, "idle"); },
     paneNoteTurnThreads: new Set(), busyResumeThreads: new Set(), reportTurnThreads: new Set(), sendSequencer: new SendSequencer(), clientMessage: (m: Message) => m, quick: undefined, queuePressure,
@@ -366,7 +394,7 @@ function atWork(store: Store, threadId: string, onStop = () => {}, queuePressure
     expect(res.writeHead).toHaveBeenCalledWith(expect.toSatisfy((code: number) => code < 300), expect.anything());
     return JSON.parse(String(res.end.mock.calls[0]![0])) as { returned?: Array<{ text: string }> };
   };
-  return { started, frames, call, steer, stillEnding: () => { working = true; } };
+  return { started, frames, call, steer, hold, stillEnding: () => { working = true; } };
 }
 
 it("drops a busy send stopped before it reached the bot", async () => {
@@ -378,6 +406,38 @@ it("drops a busy send stopped before it reached the bot", async () => {
   expect(await call("send", { text: "Blue", sendId: randomUUID() })).toMatchObject({ cancelled: true });
   expect(steer).not.toHaveBeenCalled();
   expect(store.messagesFor(threadId).map((message) => message.text)).toEqual(["Red"]);
+});
+
+it("gives back a line without a send id once when Stop comes during its Send now", async () => {
+  const store = new Store(selection);
+  const { id, threadId } = store.createBot({}, { seedMessages: false });
+  const { call, hold } = atWork(store, threadId);
+  store.setActivity(id, "working", threadId);
+  await call("send", { text: "Blue", deliver: "after" });
+  const line = hold();
+  const sent = call("send", { text: "Blue", queueId: waitingSends()[threadId]![0]!.queueId });
+  (await line.offered)(false);
+  const { returned } = await call("interrupt", { threadId });
+  line.over.resolve(false);
+  await sent;
+  expect(returned?.map(({ text }) => text)).toEqual(["Blue"]);
+});
+
+it("gives back a line the bot dropped when Stop comes before the hand-over is over", async () => {
+  const store = new Store(selection);
+  const { id, threadId } = store.createBot({}, { seedMessages: false });
+  store.appendMessage(threadId, { role: "user", kind: "text", text: "Red" });
+  const { call, hold, started } = atWork(store, threadId);
+  store.setActivity(id, "working", threadId);
+  const line = hold();
+  const sent = call("send", { text: "Blue", sendId: randomUUID() });
+  (await line.offered)(false);
+  const { returned } = await call("interrupt", { threadId });
+  line.over.resolve(false);
+  expect(await sent).toMatchObject({ cancelled: true });
+  expect(returned?.map((back) => back.text)).toEqual(["Blue"]);
+  expect(waitingSends()[threadId]).toBeUndefined();
+  expect(started).toEqual([]);
 });
 
 it("interrupts the turn and reports a failed Stop save without releasing the waiting send", async () => {
@@ -1010,7 +1070,81 @@ it.each(["Send now", "drain"])("keeps a sync-held answer on its original card th
   }).toEqual({ linked: true, lunch: "Yes", dinner: undefined });
 });
 
+const moments = ["before the hand-over", "during it", "after it", "after Stop"] as const;
+const plays = moments.flatMap((next) => moments.flatMap((again) => (["read", "dropped", "held"] as const).flatMap((outcome) => [1, 2].map((windows) => ({ next, again, outcome, windows })))));
+
+it.each(plays)("keeps two lines and a repeat once and in order (next $next, repeat $again, bot $outcome, windows $windows)", async ({ next, again, outcome, windows }) => {
+  const store = new Store(selection);
+  const { id, threadId } = store.createBot({}, { seedMessages: false });
+  store.appendMessage(threadId, { role: "user", kind: "text", text: "Red" });
+  const { call, steer, started } = atWork(store, threadId);
+  store.setActivity(id, "working", threadId);
+  const offered: string[] = [];
+  const read: string[] = [];
+  const unsaid: Array<() => void> = [];
+  const over = deferred<void>();
+  let said = false;
+  steer.mockImplementation(async (_thread, text, consumed) => {
+    offered.push(text);
+    const say = () => {
+      if (outcome === "read") read.push(text);
+      if (outcome !== "held") consumed(outcome === "read");
+    };
+    if (said) say();
+    else unsaid.push(say);
+    await over.promise;
+    return outcome === "read";
+  });
+  const first = { text: "Blue", sendId: randomUUID(), sendSeq: 1 };
+  // the phone sends no number
+  const second = { text: "Green", sendId: randomUUID(), ...(windows === 1 ? { sendSeq: 2 } : {}) };
+  const sends: Array<Promise<unknown>> = [];
+  let returned: Array<{ text: string }> = [];
+  for (const moment of moments) {
+    if (moment === "before the hand-over") sends.push(call("send", first));
+    if (moment === "during it") await vi.waitFor(() => expect(offered[0]).toBe("Blue"));
+    if (moment === "after it") {
+      said = true;
+      for (const say of unsaid) say();
+      if (outcome === "read") over.resolve();
+    }
+    if (moment === "after Stop") {
+      returned = (await call("interrupt", { threadId })).returned ?? [];
+      over.resolve();
+    }
+    if (again === moment) sends.push(call("send", first));
+    if (next !== moment) continue;
+    sends.push(call("send", second));
+    if (moment !== "after Stop") await vi.waitFor(() => expect(offered).toEqual(["Blue", "Green"]));
+  }
+  await Promise.all(sends);
+  const waiting = waitingSends()[threadId] ?? [];
+  expect([...read, ...[...returned, ...waiting].map((line) => line.text), ...started]).toEqual(["Blue", "Green"]);
+});
+
 describe("a send repeated after its answer was lost", () => {
+  it.each(["line", "answer"])("lets the next line through while the first %s is still being handed over", async (kind) => {
+    const store = new Store(selection);
+    const { id, threadId } = store.createBot({}, { seedMessages: false });
+    store.appendMessage(threadId, { role: "user", kind: "text", text: "Red" });
+    const { call, steer, hold } = atWork(store, threadId);
+    const cardId = kind === "answer" ? store.appendMessage(threadId, question("Book lunch?")).id : undefined;
+    store.setActivity(id, "working", threadId);
+    const first = hold();
+    const line = { text: "Yes", sendId: randomUUID(), cardId };
+    const sends = [call("send", line)];
+    await first.offered;
+    sends.push(call("send", line), call("send", { text: "Next", sendId: randomUUID(), deliver: "after" }));
+    try {
+      await vi.waitFor(() => expect(waitingSends()[threadId]?.map((held) => held.text)).toEqual(["Next"]));
+    } finally {
+      first.over.resolve(true);
+      await Promise.allSettled(sends);
+    }
+    expect(steer).toHaveBeenCalledOnce();
+    expect(store.messagesFor(threadId).filter((row) => row.role === "user").map((row) => row.text)).toEqual(["Red", "Yes"]);
+  });
+
   it.each([-60_000, 60_000])("is saved and started once below a line stamped %i ms from this clock", async (offset) => {
     const writer = new Store(selection);
     const { id, threadId } = writer.createBot({}, { seedMessages: false });

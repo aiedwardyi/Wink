@@ -258,6 +258,8 @@ export interface Message {
    * model saw it mid-turn, so the transcript marks it — a reader should
    * know the reply above it may already account for this line */
   steered?: boolean;
+  /** Only a confirmed read keeps a steer out of the interrupted request. */
+  steerRead?: true;
   /** A line sent while the bot worked that the bot answers in its own reply: that bot's id. Kept on the row so a restart still knows, and no fast reply covers the line too. */
   takenBy?: string;
   /** Quick helper rows: an ask sent while the bot worked, its answer, or an ask handed to the bot. A receipt is the fixed line under an order and answers nothing. An answer's covers are earlier lines of the same busy turn it also replies to. */
@@ -694,7 +696,7 @@ interface SyncTaskUpdate {
 type ShowHistory = (threadId: string) => void | Promise<void>;
 
 export type StoreChange =
-  | { type: "message"; threadId: string; message: Message; imported?: true; branched?: true }
+  | { type: "message"; threadId: string; message: Message; imported?: true; branched?: true; beside?: true }
   | { type: "message.patch"; threadId: string; message: Message; imported?: true; moved?: true }
   | { type: "thread"; threadId: string; activeLeafId: string }
   | { type: "thread.deleted"; threadId: string }
@@ -1037,7 +1039,7 @@ export class Store {
   private readonly stagedPackets = new WeakMap<TaskResumePacket, TaskResumePacket>();
   private defaultSelection: () => ModelSelection;
   private listeners = new Set<(change: StoreChange, history?: string) => void>();
-  private histories = new Map<string, { batch: boolean; pending: Set<ShowHistory> }>();
+  private histories = new Map<string, { depth: number; pending: Set<ShowHistory> }>();
   private followed = new WeakMap<BotRecord, { first: string; threadId: string }>();
   private writeListeners = new Set<(threadId: string) => void>();
   private syncWrite?: (threadId: string, mutations: SyncMutation[], write: () => void) => void;
@@ -1505,7 +1507,7 @@ export class Store {
   onChange(listener: (change: StoreChange) => void, history?: ShowHistory): () => void {
     const receive = (change: StoreChange, threadId?: string) => {
       const entry = threadId ? this.histories.get(threadId) : undefined;
-      if (entry?.batch && history) {
+      if (entry && history) {
         entry.pending.add(history);
         // An edit can belong to an older page the window already holds.
         if (change.type !== "message.patch") return;
@@ -1518,11 +1520,14 @@ export class Store {
 
   /** Only the window takes a page at the end. Other listeners still see each committed change. */
   beginHistory(threadId: string, batch = true): () => Promise<void> {
-    const pending = new Set<ShowHistory>();
-    this.histories.set(threadId, { batch, pending });
+    if (!batch) return async () => {};
+    const entry = this.histories.get(threadId) ?? { depth: 0, pending: new Set<ShowHistory>() };
+    entry.depth++;
+    this.histories.set(threadId, entry);
     return async () => {
+      if (--entry.depth) return;
       this.histories.delete(threadId);
-      for (const show of pending) {
+      for (const show of entry.pending) {
         try {
           await show(threadId);
         } catch (error) {
@@ -1938,14 +1943,10 @@ export class Store {
     return rows as Message[];
   }
 
-  /** A copied value needs its source on the path. Other cold rows take one key read. */
+  /** One row by id: the cached copy when the thread is loaded, else a key read. */
   row(threadId: string, messageId: string): Message | undefined {
     const t = this.threads.peek(threadId);
-    const row = t ? t.messages.findLast((m) => m.id === messageId) : mdb.readMessage(threadId, messageId);
-    if (!row || !copiedValues(row)) return row;
-    const path = this.activePath(threadId);
-    const at = rowPlace(path, messageId);
-    return at === undefined ? row : path[at];
+    return t ? t.messages.findLast((m) => m.id === messageId) : mdb.readMessage(threadId, messageId);
   }
 
   /** A routine run's card: the cached copy when the thread is loaded, else an index read. */
@@ -3484,6 +3485,19 @@ export class Store {
       const show = write(db);
       mdb.afterMessageCommit(() => publish(show));
     }, publish));
+  }
+
+  saveBeside(threadId: string, rows: Message[]): void {
+    this.commitSyncImport((db) => {
+      const { events } = this.writeSyncPage(threadId, rows.map(value => ({ cursor: 0, kind: "row", rowId: value.id, value, conflict: false })), db);
+      return () => {
+        this.updateSyncCache(threadId, events, undefined);
+        for (const event of events) if (event.type === "message") {
+          this.indexMail(threadId, event.message);
+          this.emit({ ...event, beside: true });
+        }
+      };
+    });
   }
 
   writeSyncPage(threadId: string, changes: SyncChange[], db: DatabaseSync, undo?: Array<string | Message>) {

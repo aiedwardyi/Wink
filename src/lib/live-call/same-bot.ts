@@ -2,7 +2,7 @@
 import { toUtterances } from "../../../server/tts/speech-text.ts";
 import { IN_FLIGHT_MS, SAME_BOT_SEND_PREFIX, callPace, isVoiceLine, spokenText, type CallPrefs } from "../../../shared/live-call";
 import { activeLocale } from "@/lib/i18n";
-import { isShownMessage } from "@/lib/shown-message";
+import { answerRows, askedFrom, isShownMessage, isWorkingNote } from "@/lib/shown-message";
 import type { Message } from "@/state/store-types";
 import { wasTaken } from "./active";
 import { MAX_RECONNECTS, MIC_ERRORS, MIC_MISSING, openCall, READY_MS, VOICE_OUT, type CallAudioPort, type CallEntry, type CallState, type Posted } from "./controller";
@@ -456,7 +456,7 @@ export class SameBotCall {
     if (this.ended) return;
     let ours = false;
     const asked: string[] = [];
-    for (const message of messages) {
+    for (const [at, message] of messages.entries()) {
       if (message.role === "user") {
         ours = Boolean(message.sendId && this.sends.has(message.sendId));
         if (ours) asked.push(message.sendId!);
@@ -465,6 +465,7 @@ export class SameBotCall {
       if (!isShownMessage(message)) continue;
       for (const sendId of asked.splice(0)) this.waiting.delete(sendId);
       if (!ours || message.role !== "bot" || message.kind !== "text" || isVoiceLine(message) || !message.text?.trim() || this.readIds.has(message.id)) continue;
+      if (isWorkingNote(message) && !answerRows(messages.slice(askedFrom(messages, at)).filter((row) => row.replyTurnId === message.replyTurnId)).includes(message)) continue;
       this.readIds.add(message.id);
       this.read(message.text);
     }

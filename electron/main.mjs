@@ -125,7 +125,7 @@ const { createDisplayMediaGuard, invokeDisplayMediaCallback, selectCaptureSource
 );
 const { STAGE_PREFIX: APPIMAGE_CUA_STAGE_PREFIX } = require("./cua-linux-bundle.cjs");
 const { desktopViewerWindowOptions, sameDesktopViewerOrigin } = require("./desktop-viewer.cjs");
-const { DEVICE_WINDOW_PARTITION, PHONE_COOKIE, relayHandOff, relayHandOffReady, deviceConnectingPage, startDeviceWindow, deviceLinkPage, devicePickTarget, deviceTailnet, deviceUnreachablePage, deviceWindowName, deviceWindowTitle, deviceWindowUrl, normalizedHost, openOrFocus, readyRelayDeviceUrl, relayDeviceUrl, saveDeviceLinkedFile, selfHostFromStatus, tailnetFromStatus, watchDeviceLoad } = require("./device-window.cjs");
+const { DEVICE_WINDOW_PARTITION, PHONE_COOKIE, relayHandOff, relayHandOffReady, deviceConnectingPage, startDeviceWindow, deviceLinkPage, devicePickTarget, deviceTailnet, deviceUnreachablePage, deviceWindowName, deviceWindowTitle, deviceWindowUrl, normalizedHost, openOrFocus, ownRelayLabel, readyRelayDeviceUrl, relayDeviceUrl, saveDeviceLinkedFile, selfHostFromStatus, tailnetFromStatus, watchDeviceLoad } = require("./device-window.cjs");
 const { handleDeviceLinkedFile, keepFrames, openElsewhereFile, openPeerLinkedFile } = require("./linked-file-window.cjs");
 const { setDevicePermissions } = require("./device-permissions.cjs");
 const { setMainPermissions } = require("./main-permissions.cjs");
@@ -280,6 +280,8 @@ if (process.platform === "linux") {
 
 // The GPU's VP9 decoder fails full-range clips (ffmpeg's default from screenshots) with a decode error; software VP9 plays them.
 app.commandLine.appendSwitch("disable_accelerated_vp9_decode");
+// Chromium otherwise backs off draft writes to about once a minute.
+app.commandLine.appendSwitch("enable-aggressive-domstorage-flushing");
 
 // Windows toasts are silent without an AppUserModelID that matches the
 // Start Menu shortcut electron-builder writes (appId). Set it before any
@@ -1272,7 +1274,8 @@ async function localTailnet(fresh = false) {
   for (const command of tailscaleCommands(process.platform)) {
     const status = await tailscaleStatus(command);
     cachedTailnet = tailnetFromStatus(status, fromHost);
-    cachedSelfHost = fromHost ? normalizedHost(configuredHost) : selfHostFromStatus(status);
+    // A stopped Tailscale can answer nothing; the name found before is still this PC's.
+    cachedSelfHost = fromHost ? normalizedHost(configuredHost) : selfHostFromStatus(status) || cachedSelfHost;
     if (cachedTailnet) break;
   }
   return cachedTailnet;
@@ -1290,10 +1293,6 @@ async function deviceData(path, origin, ms = 2000) {
   } catch {
     return null;
   }
-}
-
-async function ownRelayHost() {
-  return (await deviceData("/api/phone-relay/status"))?.host;
 }
 
 async function listedDeviceName(origin, ...hosts) {
@@ -1525,7 +1524,7 @@ async function openDeviceWindow(rawHost, rawName, relayHost, pickerOrigin) {
       routeWindowZoomKeys(event, input, win.webContents);
     });
     keepFrames(win.webContents, () => url.origin);
-    win.webContents.on("will-navigate", async (event, target) => {
+    win.webContents.on("will-navigate", (event, target) => {
       if (linkedFile(target)) {
         event.preventDefault();
         return;
@@ -1538,10 +1537,8 @@ async function openDeviceWindow(rawHost, rawName, relayHost, pickerOrigin) {
       if (sameDesktopViewerOrigin(target, url.origin)) return;
       event.preventDefault();
       // The PC menu jumps in place; from here this PC is the main window and another PC gets its own.
-      const pc = devicePickTarget(target, tailnet, cachedSelfHost, base);
+      const pc = devicePickTarget(target, tailnet, cachedSelfHost, base, ownRelayLabel(process.env.OMB_DATA_DIR || path.join(app.getPath("home"), ".orbit")));
       if (pc === "self") return activateMainWindow();
-      // Over the relay the menu names this PC by its own relay host.
-      if (pc && relayDeviceUrl(pc, base) && await ownRelayHost() === pc) return activateMainWindow();
       if (pc) return void openDeviceWindow(pc, "", "", url.origin);
       const open = safeExternalUrl(target);
       if (open) void shell.openExternal(open);

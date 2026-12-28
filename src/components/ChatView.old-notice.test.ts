@@ -157,8 +157,8 @@ it.each(views)("jumps to an old line and back to the latest one of a %s", async 
 });
 
 describe("two versions of a line, the first below old notices only this PC has", () => {
-  const first: Message = { id: "first", at: 6, role: "user", kind: "text", text: "Six apricots.", parentId: "n2" };
-  const second: Message = { ...first, id: "second", at: 9, text: "Seven apricots.", parentId: "answer" };
+  const first: Message = { id: "first", at: 6, role: "user", kind: "text", text: "Six apricots.", parentId: "n2", sendId: "send-six" };
+  const second: Message = { ...first, id: "second", at: 9, text: "Seven apricots.", parentId: "answer", sendId: "send-seven" };
   const [six, seven] = [first, second].map((line): Message => ({ id: `${line.id}-answer`, at: line.at + 1, role: "bot", kind: "text", text: "Ordered.", parentId: line.id }));
   const thread = [...chain("chat", [ask, answer, ...notices.slice(0, 2)]), first, six!, second, seven!];
   const step = (host: HTMLElement, title: string) => act(async () => host.querySelector<HTMLElement>(`button[title="${title}"]`)!.click());

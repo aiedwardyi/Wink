@@ -155,7 +155,7 @@ it("keeps a confirmed close when the HTTP reply gets lost", async () => {
   expect(host.querySelector("[data-import-row]")).toBeNull();
 });
 
-it("leaves a dismissed chat empty, with the old import row in the next bot", async () => {
+it("shows the bot after its start card is closed, with the old import row in the next bot", async () => {
   const about = { sources: [], declined: false };
   const post = vi.fn(() => Response.json({}));
   const current = { ...bot([]), id: "start", threadId: "start-thread" };
@@ -163,9 +163,11 @@ it("leaves a dismissed chat empty, with the old import row in the next bot", asy
   await press(host, "[data-start-card] .whats-new-x");
   expect(post).toHaveBeenCalledWith("/api/about-you/start-card?bot=start&thread=start-thread");
   expect(host.querySelector("[data-import-row]")).toBeNull();
+  expect(host.textContent).toContain("Send a message to start the conversation.");
   await unmount?.();
   const again = await mount(current, { ...about, startCard: "here" });
   expect(again.querySelector("[data-import-row]")).toBeNull();
+  expect(again.textContent).toContain("Send a message to start the conversation.");
   await unmount?.();
   const next = await mount({ ...bot([]), id: "after" }, { ...about, startCard: "closed" });
   expect(next.querySelector("[data-import-card]")).not.toBeNull();

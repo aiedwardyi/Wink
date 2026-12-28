@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 
 import type { Message } from "./store.ts";
-import { answers, api, held, home, idle, inApp, letGo, newBot, prompts, until } from "./testing/report-wake-host.ts";
+import { answers, api, end, held, home, idle, inApp, letGo, newBot, prompts, until } from "./testing/report-wake-host.ts";
 
 let seq = 0;
 const words = "The left take.";
@@ -48,7 +48,7 @@ async function duet(hold = false) {
     writeFileSync(gate + ".read", "");
     return async () => { writeFileSync(gate, ""); await idle(); };
   };
-  return { id, mate, threadId, text, send, rows, row, sent, finish, running };
+  return { id, mate, threadId, text, send, rows, row, sent, release, finish, running };
 }
 
 it("answers a line the engine read during another bot's request exactly once", async () => {
@@ -81,8 +81,34 @@ it.each(["fast", "receipt", "reaction", "alarm", "note", "wrong tag", "edit", "d
   expect(visible).toHaveLength(["edit", "delete", "stop", "reaction"].includes(kind) ? 0 : 1);
 });
 
+it.each([
+  ["Can you verify the fix visually?", false], ["Was the bass louder too?", false], ["Which one?", false],
+  ["Can you verify the fix visually?", true],
+] as const)("answers the earlier line once before a normal turn for %s (answer running %s)", async (next, running) => {
+  const h = await duet(running);
+  const release = running ? await h.running() : h.release;
+  const name = "next" + seq;
+  expect(await h.send(next + " hold:" + name, !running)).toMatchObject({ queued: true });
+  const done = release();
+  const work = await held(name);
+  const requests = h.sent().filter(text => text.includes(next));
+  expect(requests).toHaveLength(1);
+  expect(only(requests[0]!)).toBe(false);
+  expect(work.env.OMB_THREAD_ID).toBe(h.threadId);
+  expect(work.env.OMB_READ_ONLY_TURN).toBeUndefined();
+  const owed = h.sent().filter(only);
+  expect(owed).toHaveLength(1);
+  expect(owed[0]!.split(h.text)).toHaveLength(2);
+  expect(replies(await h.rows()).map(row => row.text)).toEqual([words]);
+  answers("Checked.");
+  await end(work);
+  await done;
+  expect(replies(await h.rows()).map(row => row.text)).toEqual([words, "Checked."]);
+});
+
 for (const when of ["waiting", "running"]) {
-  it.each(["???", question, "Was the bass louder too?"])("answers both lines once while " + when + " for %s", async line => {
+  const lines = when === "waiting" ? ["???", question] : ["???", question, "Was the bass louder too?"];
+  it.each(lines)("answers both lines once while " + when + " for %s", async line => {
     const h = await duet(when === "running");
     if (when === "running") {
       const finish = await h.running();

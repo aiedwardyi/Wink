@@ -225,7 +225,7 @@ const activityTab = async ()=>{
   const tab=$('[data-pane-activity] > [role=tab]')
   if(tab&&!$('[data-activity-list]'))await click(tab)
 }
-const labels = ()=>[...document.querySelectorAll('[data-people-list] [data-member=bot]')].map(row=>row.querySelector('[data-worker-state]')?.textContent??row.closest('[data-member-card]')?.querySelector('[data-member=person] [data-worker-state]')?.textContent??row.querySelector<HTMLElement>('[role=img][title]')?.title??'')
+const labels = ()=>[...document.querySelectorAll('[data-people-list] [data-member=bot]')].map(row=>row.querySelector<HTMLElement>('[data-worker-state]')?.title.split(' since ')[0]??'')
 const peopleTab = ()=>click($('[data-pane-people] > [role=tab]'))
 const trace=(tag:string, data:unknown)=>console.log("PROOF "+tag+" "+JSON.stringify(data))
 const motion=(phone=false)=>{

@@ -38,8 +38,10 @@ export function createChatSnapshotLoad<T extends { cursor?: string }>(fetchSnaps
 
 const SNAPSHOT_FRAME_KINDS = new Set(["bot", "group", "thread", "message", "message.patch", "bot.deleted", "group.deleted", "bots.order", "bots.sections", "groups.order", "task.packet"]);
 
+export const isChatFrame = (frame: { kind: string }) => SNAPSHOT_FRAME_KINDS.has(frame.kind);
+
 export function chatFrameAfterSnapshot(frame: { kind: string; seq?: number }, cursor?: string): boolean {
-  if (!cursor || !Number.isSafeInteger(frame.seq) || !SNAPSHOT_FRAME_KINDS.has(frame.kind)) return true;
+  if (!cursor || !Number.isSafeInteger(frame.seq) || !isChatFrame(frame)) return true;
   // Pending chat frames share the hello generation and may already be in the snapshot.
   return !snapshotCoversHello(cursor, `${cursor.slice(0, cursor.lastIndexOf(":"))}:${frame.seq}`);
 }

@@ -116,7 +116,7 @@ export function useImportOffer(botId: string, threadId: string, fresh: boolean):
     });
   };
   return {
-    offer: fresh ? closed ? null : offer : false,
+    offer: fresh ? closed ? false : offer : false,
     start: fresh && !closed && !!start,
     close: () => { setOffer(false); setClosed(true); },
     dismiss,

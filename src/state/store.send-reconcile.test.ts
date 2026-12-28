@@ -7,7 +7,7 @@ import { withAcceptedMessages } from "@/lib/send-accept";
 import { askUserStatus } from "@/lib/open-question";
 import { reloadHeld } from "@/lib/reload-hold";
 import { composeMessage } from "@/lib/composer-attachments";
-import { botDraftId, draftPicks, getDraftAttachments, rememberQueuedDraft, replyDraft, storedDraft, takeQueuedDraft } from "@/lib/drafts";
+import { botDraftId, draftPicks, endEdit, getDraftAttachments, rememberQueuedDraft, replyDraft, setDraft, startEdit, storedDraft, takeQueuedDraft, typeEdit } from "@/lib/drafts";
 import { ConnectionError } from "@/lib/error-text";
 import { api, StoreProvider, useStore, type Bot, type Group, type Message, type OptionCardData } from "./store";
 
@@ -207,6 +207,35 @@ it.each(["dismissal", "linked answer", "missed patch"])("settles a stale room ch
   expect(store.state.acceptedSends[group.threadId]).toBeUndefined();
 });
 
+it.each(["send", "sendGroup"] as const)("keeps a %s visible below the lines that arrive during catch-up", async type => {
+  const old = { id: "old", at: 1, role: "bot", kind: "text", text: "Yesterday" } as Message;
+  let finish!: (response: Response) => void;
+  const post = vi.fn((_init?: RequestInit) => new Promise<Response>(done => { finish = done; }));
+  await mount(() => Response.json({}), post, [{ ...bot, busy: false, messages: [old], activeLeafId: old.id }], [{ ...group, busyBotId: undefined, messages: [old] }]);
+  const send = { text: "While waiting", catchingUp: true };
+  await act(async () => store.dispatch(type === "send" ? { type, botId: bot.id, ...send } : { type, groupId: group.id, ...send }));
+  const threadId = type === "send" ? bot.threadId : group.threadId;
+  expect(store.state.acceptedSends[threadId]?.[0]?.text).toBe(send.text);
+  await vi.waitFor(() => expect(post).toHaveBeenCalledOnce());
+  const body = JSON.parse(String(post.mock.calls[0]![0]?.body));
+  await act(async () => finish(Response.json({ ok: true, threadId, message: { ...accepted(threadId), sendId: body.sendId, text: send.text } })));
+  expect(body).not.toHaveProperty("sentAfterId");
+});
+
+it("keeps a group reply being written above the line sent under it during catch-up", async () => {
+  const asked = { id: "q1", at: 1, role: "user", kind: "text", text: "Order six apricots" } as Message;
+  const post = vi.fn(async (_init?: RequestInit) => Response.json({ ok: true, threadId: group.threadId }));
+  await mount(() => Response.json({}), post, [bot], [{ ...group, messages: [asked] }]);
+  const event = { threadId: group.threadId, turnId: "turn-1", createdAt: new Date().toISOString() };
+  await act(async () => {
+    liveFrame(JSON.stringify({ kind: "runtime", event: { ...event, type: "turn.started" } }));
+    liveFrame(JSON.stringify({ kind: "runtime", event: { ...event, type: "content.delta", streamKind: "assistant_text", delta: "Six apricots are on their" } }));
+  });
+  await act(async () => store.dispatch({ type: "sendGroup", groupId: group.id, text: "And a cake", catchingUp: true }));
+  await vi.waitFor(() => expect(post).toHaveBeenCalledOnce());
+  expect(JSON.parse(String(post.mock.calls[0]![0]?.body)).sentAfterId).toBe("stream:turn-1:q1");
+});
+
 it("leaves a group card open when the single choice send is refused", async () => {
   const ask = { id: "ask", at: 1, role: "bot", kind: "options", from: { botId: bot.id, name: "Bot", color: "green" }, card: { title: "Q", subtitle: "Swap?", options: ["Yes, swap"], askUser: true } } as Message;
   let release!: (response: Response) => void;
@@ -352,6 +381,109 @@ describe("send reject after the server accepted", () => {
     snapshot.queued = { [threadId]: [again, { ...first, text: "the green folder" }] };
     await hear({ kind: "hello", resumed: false, cursor: "c2" });
     await vi.waitFor(() => expect(words()).toEqual(["the line before", "the green folder"]));
+  });
+
+  describe("a waiting line and a fresh list", () => {
+    const threadId = bot.threadId;
+    const line = (queueId: string, sendSeq: number) => ({ queueId, sendId: `send-${queueId}`, text: `words ${queueId}`, sendSeq });
+    const [q1, q2, q3] = [line("q1", 1), line("q2", 2), line("q3", 3)];
+    const waiting = () => store.state.pendingQueued[threadId]?.map(({ queueId }) => queueId);
+    const askAgain = () => act(async () => FakeEventSource.last!.onmessage!({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "c2" }), lastEventId: "" }));
+
+    async function hold(lines: object[]) {
+      const snapshot: { queued: object; botsUnreadable?: boolean } = { queued: { [threadId]: lines } };
+      const fetch = await mount(() => Response.json({ messages: [] }), undefined, [bot], [group], snapshot);
+      return { snapshot, fetch, lists: store.state.snapshots };
+    }
+
+    it.each([
+      { name: "none", told: {}, left: undefined },
+      { name: "the others", told: { [threadId]: [q3, q1] }, left: ["q1", "q3"] },
+    ])("keeps only what the list names: $name", async ({ told, left }) => {
+      const { snapshot, lists } = await hold([q1, q2, q3]);
+      expect(waiting()).toEqual(["q1", "q2", "q3"]);
+      snapshot.queued = told;
+      await askAgain();
+      await vi.waitFor(() => expect(store.state.snapshots).toBe(lists + 1));
+      expect(waiting()).toEqual(left);
+    });
+
+    it("keeps a line typed after the list was asked for", async () => {
+      const { snapshot, fetch, lists } = await hold([q1]);
+      snapshot.queued = {};
+      const answer = fetch.getMockImplementation()!;
+      let release!: () => void;
+      const asked = new Promise<void>(done => { release = done; });
+      fetch.mockImplementation(async (url, init) => {
+        const response = await answer(url, init);
+        if (url === "/api/bots?messages=200") await asked;
+        return response;
+      });
+      await askAgain();
+      await act(async () => store.dispatch({ type: "pendingQueued", threadId, ...q2 }));
+      expect(waiting()).toEqual(["q1", "q2"]);
+      await act(async () => release());
+      await vi.waitFor(() => expect(store.state.snapshots).toBe(lists + 1));
+      expect(waiting()).toEqual(["q2"]);
+    });
+
+    it("hears the updates after one that throws while the list loads", async () => {
+      const { fetch, lists } = await hold([q1]);
+      const reported: unknown[] = [];
+      const answer = fetch.getMockImplementation()!;
+      let release!: () => void;
+      const asked = new Promise<void>(done => { release = done; });
+      fetch.mockImplementation(async (url, init) => {
+        if (url === "/api/bots?messages=200") await asked;
+        return answer(url, init);
+      });
+      await askAgain();
+      await act(async () => {
+        liveFrame(JSON.stringify({ kind: "queue.cancelled", botId: bot.id, sends: 5 }));
+        liveFrame(JSON.stringify({ kind: "queue.waiting", botId: bot.id, threadId, queued: [q1, q2] }));
+      });
+      const later = globalThis.queueMicrotask;
+      vi.spyOn(globalThis, "queueMicrotask").mockImplementation(run => later(() => { try { run(); } catch (error) { reported.push(error); } }));
+      await act(async () => release());
+      await vi.waitFor(() => expect(store.state.snapshots).toBe(lists + 1));
+      expect(waiting()).toEqual(["q1", "q2"]);
+      expect(reported).toEqual([expect.any(TypeError)]);
+    });
+
+    it("keeps every line while the PC cannot read its bots", async () => {
+      const { snapshot, lists } = await hold([q1]);
+      Object.assign(snapshot, { queued: {}, botsUnreadable: true });
+      await askAgain();
+      await vi.waitFor(() => expect(store.state.snapshots).toBe(lists + 1));
+      expect(waiting()).toEqual(["q1"]);
+    });
+
+    it("moves words typed in a dropped line's editor to the box", async () => {
+      const { snapshot } = await hold([q1]);
+      typeEdit(startEdit(threadId, { id: "q1", role: "user", kind: "text", text: q1.text }), "words I still need", []);
+      snapshot.queued = {};
+      await askAgain();
+      await vi.waitFor(() => expect(waiting()).toBeUndefined());
+      expect(storedDraft(botDraftId(bot.id, threadId))).toBe("words I still need");
+    });
+
+    it.each([
+      { name: "its send id", rows: [{ sendId: q1.sendId }] },
+      { name: "its queue id and 64 newer ones", rows: [{ queueId: "q1" }, ...Array.from({ length: 64 }, (_, i) => ({ queueId: `later-${i}` }))] },
+    ])("keeps a correction out of the box when its line was delivered: the chat has $name", async ({ rows }) => {
+      const { snapshot, lists } = await hold([q1]);
+      const box = botDraftId(bot.id, threadId);
+      setDraft(localStorage, box, "another line");
+      const edit = startEdit(threadId, { id: "q1", sendId: q1.sendId, role: "user", kind: "text", text: q1.text });
+      typeEdit(edit, "half a correction", []);
+      const messages = rows.map((row, i) => ({ id: `m${i}`, at: i + 1, role: "user", kind: "text", text: q1.text, ...row }));
+      Object.assign(snapshot, { queued: {}, bots: [{ ...bot, messages }] });
+      await askAgain();
+      await vi.waitFor(() => expect(store.state.snapshots).toBe(lists + 1));
+      expect(waiting()).toBeUndefined();
+      expect(storedDraft(box)).toBe("another line");
+      endEdit(edit);
+    });
   });
 
   it("releases the held draft when the bot POST and recovery both fail", async () => {

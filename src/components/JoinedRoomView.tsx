@@ -266,7 +266,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
     <main data-team-room="joined" data-team-room-phase={phase ?? "gone"} data-scene={scene} className="relative flex h-full min-w-0 flex-1 flex-col bg-app">
       {scene && <ChatScene scene={scene} skin={skin} working={working} threadId={base} hidden={hidden} sendRef={sceneSend} />}
       <div className={cn("flex min-h-[3.25rem] items-center justify-between px-5 py-3", sidebarOnRight ? DRAWER_HEADER_RIGHT : DRAWER_HEADER_LEFT)}>
-        <RoomTitle name={name} picture={<RoomPicture src={picture} retry={room?.link} />} guests={room?.state?.visitors} disabled={!room?.state} />
+        <RoomTitle name={name} threadId={joinedSelection(roomId)} picture={<RoomPicture src={picture} retry={room?.link} />} guests={room?.state?.visitors} disabled={!room?.state} />
         {room && joined && (
           <div data-no-swipe className="flex shrink-0 items-center gap-1">
             <ShowPaneButton threadId={joinedSelection(roomId)} workers={workers} />

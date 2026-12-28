@@ -116,12 +116,12 @@ describe("notify toast age gate", () => {
     await mount();
     const done = { kind: "notify", at: Date.now(), notification };
     const bot = botOf("b1", []);
-    await resume("s:8");
-    await act(async () => {
-      frame(done, 3);
-      frame({ kind: "bot", bot: { ...bot, notifications: false } }, 4);
-    });
+    await resume("s:4");
+    await act(async () => frame(done, 3));
     expect(showNotification).not.toHaveBeenCalled();
+    await act(async () => frame({ kind: "bot", bot: { ...bot, notifications: false } }, 4));
+    expect(showNotification).not.toHaveBeenCalled();
+    await resume("s:8");
     await act(async () => {
       frame({ kind: "bot", bot: { ...bot, notifications: true } }, 5);
       frame(done, 6);
@@ -190,7 +190,7 @@ describe("notify toast age gate", () => {
 
   it("stays quiet for a replayed frame from before frames carried a time", async () => {
     await mount();
-    await resume("s:100");
+    await resume("s:90");
     await notify(undefined, "s:90");
     expect(vi.mocked(showNotification)).not.toHaveBeenCalled();
   });
@@ -204,7 +204,7 @@ describe("notify toast age gate", () => {
 
   it("still toasts a fresh replayed frame", async () => {
     await mount();
-    await resume("s:100");
+    await resume("s:90");
     await notify(Date.now(), "s:90");
     expect(vi.mocked(showNotification)).toHaveBeenCalledOnce();
   });
@@ -242,7 +242,7 @@ describe("group question alerts", () => {
 
   it("keeps a direct question quiet when the answer and alert reach the window together", async () => {
     await mount();
-    await resume("s:6");
+    await resume("s:5");
     const threadId = notification.threadId;
     const direct = { ...ask, from: undefined };
     await act(async () => {
@@ -266,8 +266,9 @@ describe("group question alerts", () => {
       type: "olderMessages", threadId: room.threadId, before: linked.id, hasMore: true,
       messages: [ask, answer, ...history],
     }));
-    await resume("s:16");
+    await resume("s:3");
     await act(async () => frame(alert(live[0].id), 3));
+    await resume("s:16");
     const rows = group().messages;
     const middle = rows[2000];
     const read = vi.fn(() => middle);
@@ -291,7 +292,7 @@ describe("group question alerts", () => {
     const messages = [ask, next];
     await mount([{ ...room, messages }]);
     await act(async () => store.dispatch({ type: "select", id: "b1" }));
-    await resume("s:12");
+    await resume("s:6");
     await act(async () => {
       frame(alert(ask.id), 3);
       frame({ kind: "message", message: answer, imported: true }, 4);
@@ -300,12 +301,14 @@ describe("group question alerts", () => {
     });
     expect(group().messages.filter(row => row.id === answer.id)).toHaveLength(1);
     expect(openQuestions(group()).map(card => card.id)).toEqual([next.id]);
+    await resume("s:9");
     await act(async () => {
       frame({ kind: "message.patch", message: { ...answer, text: "Two", answersCard: next.id } }, 7);
       frame(alert(next.id), 8);
       frame(alert(ask.id), 9);
     });
     expect(openQuestions(group()).map(card => card.id)).toEqual([ask.id]);
+    await resume("s:12");
     await act(async () => {
       frame({ kind: "group", group: { ...room, messages: [dismissed, next] } }, 10);
       frame(alert(ask.id), 11);
@@ -319,8 +322,9 @@ describe("group question alerts", () => {
 
   it("refreshes off-page links after an edit, the last history page and a deletion", async () => {
     await mount([{ ...room, messages: [answer], hasMore: true }]);
-    await resume("s:10");
+    await resume("s:3");
     await act(async () => frame(alert(ask.id), 3));
+    await resume("s:6");
     await act(async () => {
       frame({ kind: "message.patch", message: { ...answer, answersCard: "other" } }, 4);
       frame(alert(ask.id), 5);
@@ -330,7 +334,9 @@ describe("group question alerts", () => {
     await act(async () => store.dispatch({
       type: "olderMessages", threadId: room.threadId, before: answer.id, hasMore: false, messages: [dismissed],
     }));
+    await resume("s:7");
     await act(async () => frame(alert(ask.id), 7));
+    await resume("s:10");
     await act(async () => {
       frame({ kind: "group", group: { ...room, messages: [dismissed] } }, 8);
       frame(alert("other"), 9);

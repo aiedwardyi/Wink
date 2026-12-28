@@ -5,9 +5,10 @@
 // once by a browser Google sign-in that hands this app a code on its own
 // loopback, which it claims with a key that never leaves this process.
 
-const { generateKeyPairSync, randomBytes, sign } = require("node:crypto");
+const { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign } = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
+const path = require("node:path");
 const { finished } = require("node:stream/promises");
 const { desktopViewerUrl, sameDesktopViewerOrigin } = require("./desktop-viewer.cjs");
 const { handOffPage, tabMain, tabLayout, tabHeadingFont, tabBodyFont } = require("./tab-page.cjs");
@@ -52,7 +53,7 @@ function tailnetFromStatus(json, configuredTailnet = "") {
 }
 
 /** A PC window's jump to a PC's root on this tailnet or the team relay: "self" for this PC, else that PC's host; null for any other link. */
-function devicePickTarget(target, tailnet, selfHost, teamRelay) {
+function devicePickTarget(target, tailnet, selfHost, teamRelay, selfLabel) {
   let url;
   try {
     url = new URL(target);
@@ -60,7 +61,7 @@ function devicePickTarget(target, tailnet, selfHost, teamRelay) {
     return null;
   }
   if (url.protocol !== "https:" || url.port || url.username || url.password || url.pathname !== "/" || url.search || url.hash) return null;
-  if (relayDeviceUrl(url.hostname, teamRelay)) return url.hostname;
+  if (relayDeviceUrl(url.hostname, teamRelay)) return url.hostname.split(".")[0] === selfLabel ? "self" : url.hostname;
   const host = normalizedHost(url.hostname);
   if (!host || !tailnet || host.slice(host.indexOf(".") + 1) !== tailnet) return null;
   return host === selfHost ? "self" : host;
@@ -92,6 +93,17 @@ function relayDeviceUrl(rawHost, teamRelay) {
   const base = teamRelayBase(teamRelay);
   if (!base || Object.prototype.toString.call(rawHost) !== "[object String]" || !rawHost.endsWith(`.${base}`)) return "";
   return RELAY_LABEL_RE.test(rawHost.slice(0, -base.length - 1)) ? `https://${rawHost}/pair?g=1` : "";
+}
+
+/** This PC's relay label from its own key, as labelForPublicKey in shared/relay-protocol.ts makes it; "" before it ever joined a relay. */
+function ownRelayLabel(dataDir) {
+  try {
+    const key = createPublicKey(fs.readFileSync(path.join(dataDir, "phone-relay", "identity.pem"))).export({ type: "spki", format: "der" }).subarray(-32);
+    const bits = [...createHash("sha256").update(key).digest().subarray(0, 10)].map((byte) => byte.toString(2).padStart(8, "0")).join("");
+    return bits.match(/.{5}/g).map((five) => "abcdefghijklmnopqrstuvwxyz234567"[parseInt(five, 2)]).join("");
+  } catch {
+    return "";
+  }
 }
 
 async function readyRelayDeviceUrl(rawHost, teamRelay, request = fetch) {
@@ -490,4 +502,4 @@ function watchDeviceLoad(webContents, options) {
   };
 }
 
-module.exports = { DEVICE_WINDOW_PARTITION, PHONE_COOKIE, relayHandOff, relayHandOffReady, deviceConnectingPage, startDeviceWindow, deviceLinkPage, deviceLinkedFileName, devicePickTarget, deviceUnreachablePage, watchDeviceLoad, deviceTailnet, deviceWindowName, deviceWindowTitle, deviceWindowUrl, normalizedHost, openOrFocus, readyRelayDeviceUrl, relayDeviceUrl, saveDeviceLinkedFile, selfHostFromStatus, tailnetFromStatus };
+module.exports = { DEVICE_WINDOW_PARTITION, PHONE_COOKIE, relayHandOff, relayHandOffReady, deviceConnectingPage, startDeviceWindow, deviceLinkPage, deviceLinkedFileName, devicePickTarget, deviceUnreachablePage, watchDeviceLoad, deviceTailnet, deviceWindowName, deviceWindowTitle, deviceWindowUrl, normalizedHost, openOrFocus, ownRelayLabel, readyRelayDeviceUrl, relayDeviceUrl, saveDeviceLinkedFile, selfHostFromStatus, tailnetFromStatus };

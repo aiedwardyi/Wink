@@ -17,7 +17,7 @@ export function queuePressure(asks: ReadonlyArray<WaitingAsk>, now: number): boo
   return open.length >= 2 || open.some((ask) => now - (ask.at ?? now) >= QUEUE_PRESSURE_WAIT_MS);
 }
 
-const visibleReply = (message: Message) => message.role === "bot" && message.kind === "text" && Boolean(message.text?.trim()) && !message.quick && !message.roomEcho && !message.summarized && !isVoiceLine(message);
+const visibleReply = (message: Message) => message.role === "bot" && message.kind === "text" && Boolean(message.text?.trim()) && !message.quick && !message.roomEcho && !message.summarized && message.replySource !== "summary" && !isVoiceLine(message);
 
 /** The owner's own lines since the bot's last visible reply and since `since`, then the sends still queued. */
 export function waitingAsks(path: ReadonlyArray<Message>, waiting: ReadonlyArray<WaitingAsk>, since: number): WaitingAsk[] {

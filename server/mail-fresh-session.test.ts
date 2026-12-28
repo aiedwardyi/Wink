@@ -117,7 +117,7 @@ it.each([[false, false], [true, false], [false, true]])("delivers a full reply o
       currentTurnEpoch: () => 1, epoch: 1, lane: false, beside: false, waitClaim: undefined, turnKey: sender.id, claimMark: queueMark(), isSendCancelled: () => false,
       clearUnattended: () => {}, resumePaneWakes: () => {}, ownerChats: () => [], myRoomBotTurns: { workerAsk: () => undefined },
       crossChatPause: { orderOf: () => undefined, pauseFor: () => null, noteFor: () => null, noteTurnDispatched: () => {} },
-      rewound: false, recovering: false, unsettled: "", recoveryLatestUserText: text,
+      rewound: false, recovering: false, unsettled: "", recoveryLatestUserText: text, requeued: false,
       registration: undefined, continuation: undefined, opts: {}, cfg: {}, reactions: {}, guestSessions: new GuestSessions(), joinedRoomThreads: new Set(), threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, modelContextWindow: 200_000, closes: { notes: () => [] },
       taskRecord: undefined, durableTaskRecordText: "",
       watch: undefined, watchdog: { watch() {} }, providerReload: { started: () => instance }, aboutYouPrompt: () => "", roomTaskThreads: () => new Set(), notOwnerChats: () => new Set(), privateWorkspace: false, opensHostFiles: () => false, LIMIT_TRACK_DRIVERS: [],

@@ -3808,6 +3808,34 @@ test("measure reports drive free and total bytes for the worktree root, walking 
   assert.equal((await cleanup.measure()).drive, null);
 });
 
+test("the first storage answer after a start already carries the drive", async (t) => {
+  const f = fixture(t);
+  const worker = createPaneCleanupWorker({ home: f.home, tempRoot: f.tempRoot, worktreeRoot: f.worktreeRoot, dataDir: path.join(f.home, ".orbit"), instance: "app", warn: (error) => f.warnings.push(error) });
+  t.after(() => worker.dispose());
+  const { drive } = await worker.storage();
+  assert.ok(drive?.total > 0 && drive.free >= 0);
+});
+
+test("a drive read is fresh without a new measure, and a drive that does not answer holds nobody", async (t) => {
+  const f = fixture(t);
+  const promises = await import("node:fs/promises");
+  let answer = async () => ({ bsize: 1, blocks: 1000, bavail: 80 });
+  t.mock.method(promises.default, "statfs", () => answer());
+  const { at } = await f.cleanup.measure();
+  answer = async () => ({ bsize: 1, blocks: 1000, bavail: 70 });
+  await f.cleanup.readDrive();
+  const { drive, measuring, at: still } = f.cleanup.storage();
+  assert.deepEqual([drive, measuring, still], [{ free: 70, total: 1000 }, false, at]);
+
+  let wake;
+  answer = () => new Promise((resolve) => { wake = resolve; });
+  await f.cleanup.readDrive();
+  assert.deepEqual(f.cleanup.storage().drive, { free: 70, total: 1000 });
+  wake({ bsize: 1, blocks: 1000, bavail: 60 });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(f.cleanup.storage().drive, { free: 60, total: 1000 });
+});
+
 for (const mode of ["clean", "sweep"]) {
   test(`${mode} reopens a sole local branch byte for byte`, async (t) => {
     const f = fixture(t);

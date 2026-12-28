@@ -20,9 +20,10 @@ export function notePeerRead(row: Message, taskId: string) {
 }
 
 export const ENGINE_SUMMARY_PREFIX = "[Engine summary of a mid-turn note, not shown to the user; the exact words were not kept] ";
+export const SHORT_VERSION_PREFIX = "[Engine summary] ";
 
 export function summaryLabel(message: Message): string {
-  if (message.replySource === "summary") return message.summarized ? ENGINE_SUMMARY_PREFIX : "[Engine summary] ";
+  if (message.replySource === "summary") return message.summarized ? ENGINE_SUMMARY_PREFIX : SHORT_VERSION_PREFIX;
   if (!message.summarized) return "";
   if (message.replySource === "commentary") return "[Hidden commentary] ";
   if (message.replySource) return "[Hidden partial reply] ";
@@ -36,7 +37,7 @@ export function* duplicateReplies(rows: readonly Message[], exclude: ReadonlySet
   for (let i = 0; i < rows.length; i++) {
     if (i && i % 256 === 0) yield;
     const row = rows[i]!;
-    if (!row.replyTurnId || !row.text || row.role !== "bot" || row.kind !== "text" || row.replySource === "summary" || exclude.has(row.id)) continue;
+    if (!row.replyTurnId || !row.text || row.role !== "bot" || row.kind !== "text" || exclude.has(row.id)) continue;
     let texts = last.get(row.replyTurnId);
     if (!texts) last.set(row.replyTurnId, (texts = new Map()));
     const previous = texts.get(row.text);

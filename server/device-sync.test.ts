@@ -24,7 +24,7 @@ import {
   scanDevices,
   writeDeviceRecord,
 } from "./device-sync.ts";
-import { osMachineId, readOsMachineId } from "./machine-id.ts";
+import { osMachineId, readBootId, readOsMachineId } from "./machine-id.ts";
 import { memoryJobMachine } from "./memory-sync.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
 import { testHome } from "./testing/test-home.ts";
@@ -230,6 +230,19 @@ describe("relay presence", () => {
       expect(first).not.toBe(machineKey("/b/.orbit", id));
       osAnswers("");
       expect(machineKey("/a/.orbit", await readOsMachineId())).toBeUndefined();
+    } finally {
+      os.mockRestore();
+      query.mockRestore();
+    }
+  });
+
+  it("reads the Windows boot number when available and leaves older systems on uptime", async () => {
+    const os = vi.mocked(platform).mockReturnValue("win32");
+    const query = osAnswers("    BootId    REG_DWORD    0x12a\r\n");
+    try {
+      expect(await readBootId()).toBe("0x12a");
+      osAnswers("");
+      expect(await readBootId()).toBeUndefined();
     } finally {
       os.mockRestore();
       query.mockRestore();

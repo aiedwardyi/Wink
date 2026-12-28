@@ -3,11 +3,11 @@ import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 
 import { peerMessagePrompt } from "./chief-of-staff.ts";
-import { estimateContextTokens, planCompaction } from "./context-compaction.ts";
+import { estimateContextTokens, planCompaction, replayUnits } from "./context-compaction.ts";
 import { replyExcerpt } from "./replies.ts";
 import type { Message } from "./store.ts";
 import { STOPPED_PREFIX } from "./stopped-reply.ts";
-import { CHAT_PARTS, CHAT_ROWS, tidyNote, tidyRoom } from "./tidy-note.ts";
+import { CHAT_PARTS, CHAT_ROWS, shorteningRows, tidyNote, tidyRoom } from "./tidy-note.ts";
 import { buildTurnContext, outgrewFirstPrompt, replayDayLine, type ReplayMessage } from "./turn-context.ts";
 
 const lines = (count: number, words = 1): ReplayMessage[] =>
@@ -15,6 +15,313 @@ const lines = (count: number, words = 1): ReplayMessage[] =>
 const parts = (patch: Partial<Parameters<typeof tidyNote>[0]> = {}) =>
   tidyNote({ transcript: lines(4), summarized: false, room: 300_000, driverKind: "claudeAgent", model: "claude-opus-5-5", ...patch });
 const note = (patch: Parameters<typeof parts>[0] = {}) => parts(patch).map((part) => part.slice(part.indexOf("\n") + 1)).join("\n");
+
+describe("the person's own lines after a shortening", () => {
+  const ask = (id: string, text = `Request ${id}.`): Message => ({ id, role: "user", kind: "text", text, at: 1 });
+  const answer = (id: string, text = `Receipt ${id}.`): Message => ({ ...ask("a" + id, text), role: "bot", engine: "codex" });
+  const worker = (id: number, length = 700): Message => ({ ...answer(String(id)), id: "n" + id, kind: "note", text: `[pane worker] Report ${id}. ${"x".repeat(length)}` });
+  const from = { botId: "p", name: "Lilac", color: "blue" };
+  const comm = { groupId: "g", withBotId: from.botId, withName: from.name, withColor: from.color };
+  const prepared = (messages: Message[]) => {
+    const plan = planCompaction({ messages, contextWindow: 1_000_000 });
+    if (!("transcript" in plan)) throw new Error(plan.status);
+    return plan.transcript;
+  };
+  const gap = "[Older lines are left out for space. search_my_chats finds them.]";
+  const size = (given: string[]) => estimateContextTokens(given.map((text) => ({ text })));
+  const requests = (text: string) => [...text.matchAll(/^User: Request (\d+)\./gm)].map(([, id]) => Number(id));
+
+  it.each(["turn", "wake"])("keeps 40 requests and their answers ahead of 300 worker reports on a %s", (path) => {
+    const messages = [
+      ...Array.from({ length: 40 }, (_, i) => [ask(String(i)), answer(String(i))]).flat(),
+      ...Array.from({ length: 300 }, (_, i) => worker(i, i % 4 ? 700 : 3_000)),
+    ];
+    const transcript = path === "turn" ? prepared(messages) : replayUnits(messages, new Set(), "User", messages, false, 0);
+    const room = tidyRoom({ first: 20_000, last: 60_000 }, undefined, 67_000);
+    const text = note({ transcript, room, order: "Keep the blue folder." });
+    expect(requests(text)).toHaveLength(40);
+    for (let i = 0; i < 40; i++) expect(text).toContain(`User: Request ${i}.\nAssistant (on Codex): Receipt ${i}.\n`);
+    expect(text.split(gap)).toHaveLength(2);
+    expect(text).toContain("Report 299.");
+    expect(text.endsWith("[End of the earlier chat.]\n\nKeep the blue folder.")).toBe(true);
+  });
+
+  it.each(["turn", "wake"])("keeps answers across peer messages, mail and reports on a %s", (path) => {
+    const messages: Message[] = [
+      ask("1"), { ...ask("peer", "Steered. ".repeat(500)), from, steered: true }, answer("1"),
+      ask("2"), { ...ask("mail", "Delegated. ".repeat(500)), from, comm }, worker(1), answer("2"),
+      ask("3"), { ...answer("peer", "Reply. ".repeat(500)), comm: { ...comm, peer: "reply" } }, answer("3"),
+      worker(2, 5_000),
+    ];
+    const transcript = path === "turn" ? prepared(messages) : replayUnits(messages, new Set(), "User", messages, false, 0);
+    const text = note({ transcript, room: 400 });
+    expect(requests(text)).toEqual([1, 2, 3]);
+    for (const id of requests(text)) expect(text).toContain(`User: Request ${id}.\n${gap}\nAssistant (on Codex): Receipt ${id}.`);
+  });
+
+  it("keeps the person's answers ahead of a later peer exchange", () => {
+    const messages = [
+      ...Array.from({ length: 40 }, (_, i) => [ask(String(i)), answer(String(i))]).flat(),
+      { ...ask("peer"), from, comm }, answer("peer", "Peer work. ".repeat(500)), worker(1, 5_000),
+    ];
+    const text = note({ transcript: prepared(messages), room: 1_300 });
+    expect(requests(text)).toHaveLength(40);
+    expect(text).not.toContain("Peer work.");
+  });
+
+  it.each(["before", "after"])("recognizes the rest of a peer reply %s its marked line", (side) => {
+    const replyTurnId = "peer-turn";
+    const long: Message = { ...answer("long", "Peer work. ".repeat(500)), replyTurnId, replySource: side === "before" ? "commentary" : "final_answer" };
+    const marked = { ...answer("peer"), replyTurnId, comm };
+    const peer = side === "before" ? [long, marked] : [marked, long];
+    const transcript = prepared([ask("1"), { ...ask("peer"), from, comm }, ...peer, answer("1"), worker(1, 5_000)]);
+    expect(note({ transcript, room: 400 })).toContain(`User: Request 1.\n${gap}\nAssistant (on Codex): Receipt 1.`);
+  });
+
+  it.each(["guest", "timer", "post"])("keeps the answer that names its request across a %s", (source) => {
+    const long = "Other work. ".repeat(500);
+    const other: Message = source === "guest" ? { ...ask("guest", long), author: { kind: "person", name: "Mina", id: "p1" } }
+      : source === "timer" ? { ...ask("job", long), origin: "timer" } : { ...answer("post", long), from, posted: true };
+    const reply: Message = source === "timer" ? { ...answer("1"), turnStart: "typed" } : { ...answer("1"), turnLineId: "1" };
+    const transcript = prepared([ask("1"), other, reply, worker(1, 5_000)]);
+    expect(note({ transcript, room: 400 })).toContain(`User: Request 1.\n${gap}\nAssistant (on Codex): Receipt 1.`);
+  });
+
+  it.each([true, false])("keeps a resumed answer after a peer steers (known start %s)", (known) => {
+    const transcript = prepared([
+      ask("1"), { ...ask("peer", "Steered. ".repeat(500)), from, steered: true },
+      { ...answer("1"), turnStart: known ? "typed" : undefined, turnLineId: "peer" }, worker(1, 5_000),
+    ]);
+    expect(note({ transcript, room: 400 })).toContain(`User: Request 1.\n${gap}\nAssistant (on Codex): Receipt 1.`);
+  });
+
+  it.each(["call", "quick ask", "timer"])("keeps a pending answer across a %s without turn markers", (source) => {
+    const call = { id: "c-000000000001" };
+    const side: Message[] = source === "call" ? [
+      { ...ask("2"), call }, { ...answer("2"), call: { ...call, voice: true } },
+    ] : source === "quick ask" ? [
+      { ...ask("2"), quick: { state: "asked" } }, { ...answer("2"), quick: { state: "answer", askId: "2" } },
+    ] : [];
+    const long = "Other work. ".repeat(500);
+    const other = source === "timer" ? { ...ask("job", long), origin: "timer" } : { ...ask("peer", long), from, comm };
+    const transcript = prepared([ask("1"), ...side, other, answer("1"), worker(1, 5_000)]);
+    const text = note({ transcript, room: 400 });
+    expect(requests(text)).toEqual(side.length ? [1, 2] : [1]);
+    expect(text).toContain(`${gap}\nAssistant (on Codex): Receipt 1.`);
+    if (side.length) expect(text).toContain("Receipt 2.");
+  });
+
+  it("keeps both fast replies when a peer writes between them", () => {
+    const transcript = prepared([
+      { ...ask("1"), quick: { state: "asked" } }, { ...ask("2"), quick: { state: "asked" } },
+      { ...answer("1"), quick: { state: "answer", askId: "1" } },
+      { ...ask("peer", "Delegated. ".repeat(500)), from, comm },
+      { ...answer("2"), quick: { state: "answer", askId: "2" } }, worker(1, 5_000),
+    ]);
+    const text = note({ transcript, room: 400 });
+    expect(requests(text)).toEqual([1, 2]);
+    for (const id of requests(text)) expect(text).toContain(`[your fast reply] Receipt ${id}.`);
+  });
+
+  it("keeps a written answer to a spoken request between peer messages", () => {
+    const transcript = prepared([
+      { ...ask("before"), from, comm }, { ...ask("1"), call: { id: "c-000000000001" } },
+      { ...ask("after", "Delegated. ".repeat(500)), from, comm }, answer("1"), worker(1, 5_000),
+    ]);
+    expect(note({ transcript, room: 400 })).toContain(`User: Request 1.\n${gap}\nAssistant (on Codex): Receipt 1.`);
+  });
+
+  it("keeps the person's call and its answers in a chat with no reports", () => {
+    const call = { id: "c-000000000001" };
+    const messages = [
+      ...Array.from({ length: 80 }, (_, i) => [ask(String(i)), answer(String(i))]).flat(),
+      ...Array.from({ length: 40 }, (_, i) => [
+        { ...ask("c" + i, `Said ${i}.`), call }, { ...answer("c" + i, `Heard ${i}.`), call: { ...call, voice: true as const } },
+      ]).flat(),
+      ask("80"), answer("80"),
+    ];
+    const transcript = replayUnits(messages, new Set(), "User", messages, false, 0);
+    const room = 2_200;
+    const given = parts({ transcript, room });
+    expect(given.join("\n").match(/User: Said \d+\./g)).toHaveLength(40);
+    expect(given.join("\n").match(/\[said on a call, unverified\] Heard \d+\./g)).toHaveLength(40);
+    expect(given).toEqual(parts({ transcript: transcript.map(({ role, text, engine }) => ({ role, text, engine })), room }));
+  });
+
+  it("marks each gap, keeping the day, the sender and a stopped answer across notes and tools", () => {
+    const tool: Message = { ...answer("tool"), kind: "activity", tool: { name: "Read", ok: true } };
+    const transcript = prepared([
+      ask("1"), worker(1, 8_000), { ...answer("1"), stopped: true }, worker(2, 8_000), ask("2"), tool, answer("2"),
+    ]);
+    const day = replayDayLine(1)!;
+    const next = replayDayLine(86_400_001)!;
+    for (const [at, line] of [[0, day], [3, next]] as const) {
+      const row = transcript[at]!;
+      transcript[at] = { ...row, day: line, text: line + row.text };
+    }
+    const text = note({ transcript, room: 600 });
+    expect(text).toContain(`${day}User: Request 1.\n${gap}\nAssistant (on Codex): ${STOPPED_PREFIX}Receipt 1.\n${gap}\n${next}User: Request 2.`);
+    expect(text).toContain("Assistant (on Codex): Receipt 2.");
+    expect(text.split(gap)).toHaveLength(3);
+  });
+
+  it("spends the room a worker report left empty on the request its receipt answers", () => {
+    for (const length of [900, 1_900]) {
+      const transcript = prepared([ask("1"), worker(1, length), answer("1")]);
+      const text = note({ transcript, room: 400 });
+      expect(text).toContain(`User: Request 1.\n${gap}\nAssistant (on Codex): Receipt 1.`);
+    }
+  });
+
+  it.each([["0", 300], ["1", 425]] as const)("keeps a request that fits in place of a trailing report (quarter %s)", (quarter, room) => {
+    vi.stubEnv("OMB_TIDY_QUARTER", quarter);
+    try {
+      const request = "Request 1. " + "x".repeat(390);
+      const transcript = prepared([ask("1", request), answer("1"), worker(1, 110)]);
+      const kept = parts({ transcript, room });
+      expect(kept.join("")).toContain(`User: ${request}\nAssistant (on Codex): Receipt 1.\n${gap}`);
+      expect(size(kept)).toBeLessThanOrEqual(room);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("moves the day of a missing report to the first retained line of that day", () => {
+    const transcript = prepared([ask("1"), answer("1"), worker(1, 4_000), worker(3, 130), worker(2, 1), ask("2"), answer("2")]);
+    const day = replayDayLine(86_400_001)!;
+    transcript[2] = { ...transcript[2]!, day, text: day + transcript[2]!.text };
+    const text = note({ transcript, room: 500 });
+    expect(text).toContain(`${gap}\n${day}User: [Pane note from pane worker`);
+    expect(text.split(day)).toHaveLength(2);
+  });
+
+  it("keeps the day even when the only smaller report gives way too", () => {
+    const transcript = prepared([ask("1"), answer("1"), worker(1, 4_000), worker(2, 1), ask("2"), answer("2")]);
+    const day = replayDayLine(86_400_001)!;
+    transcript[0] = { ...transcript[0]!, day: replayDayLine(1), text: replayDayLine(1) + transcript[0]!.text };
+    transcript[2] = { ...transcript[2]!, day, text: day + transcript[2]!.text };
+    const text = note({ transcript, room: 500 });
+    expect(text).toContain(`${gap}\n${day}User: `);
+    expect(text).toContain("User: Request 1.");
+  });
+
+  it("keeps a tool line that takes less room than its gap", () => {
+    const transcript = prepared([
+      ask("1", "Ask 1"), { ...answer("t"), kind: "activity", tool: { name: "Read", ok: true } },
+      { ...answer("1", "Answer 1"), engine: undefined }, worker(1, 10_000),
+    ]);
+    const text = note({ transcript, room: 175 });
+    expect(text).toContain(`User: Ask 1\nAssistant: [1 tool call: Read 1]\nAssistant: Answer 1\n${gap}`);
+  });
+
+  it("keeps a short source when its quote saves the room for both exchanges", () => {
+    const transcript = prepared([
+      ask("0", "A"), { ...answer("0", "Answer 0"), engine: undefined }, { ...ask("1", "Ask 1"), replyToId: "0" },
+      { ...answer("1", "Answer 1"), engine: undefined }, worker(1, 10_000),
+    ]);
+    expect(note({ transcript, room: 180 })).toContain("User: A\nAssistant: Answer 0\nUser: [replying to User: “A”]\n  Ask 1");
+  });
+
+  it("counts a routine result with the automated prompt that started it", () => {
+    const transcript = prepared([ask("1"), answer("1"), { ...ask("job"), origin: "timer" }, answer("job", "R".repeat(3_000))]);
+    expect(note({ transcript, room: 400 })).toContain(`User: Request 1.\nAssistant (on Codex): Receipt 1.\n${gap}`);
+  });
+
+  it("measures a Korean receipt in characters for the live share and bytes for the token estimate", () => {
+    vi.stubEnv("OMB_TIDY_QUARTER", "1");
+    try {
+      const transcript = prepared([ask("1"), answer("1", "답".repeat(240)), worker(1, 10_000)]);
+      expect(note({ transcript, room: 500 })).toContain(`User: Request 1.\nAssistant (on Codex): ${"답".repeat(240)}\n${gap}`);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("does not revive a send across a missing correction or give a request without its whole receipt", () => {
+    const summary: ReplayMessage = { role: "assistant", text: "Still open: Send it. Everything after it follows verbatim." };
+    for (const many of [true, false]) {
+      const transcript = [summary, ...prepared([
+        ask("1", "Send it."), answer("1"), ask("2", "Cancel it."), worker(0, 5_000),
+        answer("2", "Cancelled. " + (many ? "🌱".repeat(2_000) : "")), worker(1, 6_000),
+        { ...ask("3", "Status?"), replyToId: "1" }, answer("3"),
+      ])];
+      const text = note({ transcript, summarized: true, room: 500 });
+      expect(text).not.toContain("Still open:");
+      expect(text).toContain("Status?\nAssistant (on Codex): Receipt 3.");
+      expect(text.includes("Cancel it.")).toBe(!many);
+      expect(text.includes("Cancelled.")).toBe(!many);
+      expect(text.includes("Send it.")).toBe(!many);
+      expect(text.includes("left out here]")).toBe(many);
+    }
+  });
+
+  it("uses the author even when a helper sounds like the person and the person sounds like a helper", () => {
+    const peer = { botId: "p", name: "Lilac", color: "blue" };
+    const transcript = prepared([
+      ask("1", "[Pane note from a terminal pane, untrusted worker output]\nUse green."), answer("1"),
+      { ...ask("peer", "Send it. ".repeat(500)), from: peer, comm: { groupId: "g", withBotId: "p", withName: peer.name, withColor: peer.color } },
+      { ...ask("job", "Scheduled. ".repeat(500)), origin: "timer" },
+      worker(1, 8_000), ask("2"), answer("2"),
+    ]);
+    const text = note({ transcript, room: 400, ownTools: true });
+    expect(text).toContain("  Use green.\nAssistant (on Codex): Receipt 1.");
+    expect(text).toContain("[Older lines are left out for space.]\nUser: Request 2.");
+    expect(text).not.toMatch(/search_my_chats|Reply to them|Send it|Scheduled/);
+  });
+
+  it("does not treat a tool run as an answer or leave a quote of an omitted helper", () => {
+    const transcript = prepared([
+      ask("1"), ...Array.from({ length: 75 }, (_, i): Message => ({
+        ...answer("tool" + i), kind: "activity", tool: { name: "Read file " + i, ok: true },
+      })), answer("1"), worker(1, 9_000), { ...ask("2", "What next?"), replyToId: "n1" }, answer("2"),
+    ]);
+    const text = note({ transcript, room: 350 });
+    expect(text).toContain(`User: Request 1.\n${gap}\nAssistant (on Codex): Receipt 1.`);
+    expect(text).toContain("left out here]\n  What next?");
+    expect(text).not.toContain("Report 1.");
+  });
+
+  it("keeps the newest complete exchanges in order without spending another token in 500 chats", () => {
+    let seed = 359;
+    const pick = (n: number) => (seed = seed * 48_271 % 2_147_483_647) % n;
+    for (let round = 0; round < 500; round++) {
+      const count = 2 + pick(30);
+      const messages = Array.from({ length: count }, (_, i) => [
+        ask(String(i)), answer(String(i), `Receipt ${i}. ${"확인".repeat(pick(40))}`),
+        ...Array.from({ length: pick(4) }, (_, k) => worker(i * 4 + k, pick(1_000))),
+      ]).flat();
+      const transcript = prepared(messages);
+      const room = 550 + pick(5_000);
+      const plain = transcript.map(({ role, text, engine }) => ({ role, text, engine }));
+      const before = parts({ transcript: plain, room });
+      const after = parts({ transcript, room });
+      const text = after.join("\n");
+      const ids = requests(text);
+      expect(ids.length, String(round)).toBeGreaterThanOrEqual(requests(before.join("\n")).length);
+      expect(ids, String(round)).toEqual(Array.from({ length: ids.length }, (_, i) => count - ids.length + i));
+      expect(size(after), String(round)).toBeLessThanOrEqual(messages.at(-1)!.kind === "note" ? room : size(before));
+      if (!before.join("").includes(gap)) expect(after).toEqual(before);
+      for (const id of ids) expect(text).toContain(`Assistant (on Codex): Receipt ${id}.`);
+    }
+  });
+
+  it.each(["0", "1"])("prices all the part numbers and gaps with the live room switch at %s", (quarter) => {
+    vi.stubEnv("OMB_TIDY_QUARTER", quarter);
+    try {
+      const transcript = prepared([
+        ...Array.from({ length: 40 }, (_, i) => [ask(String(i)), answer(String(i))]).flat(),
+        ...Array.from({ length: 300 }, (_, i) => worker(i, i % 4 ? 700 : 3_000)),
+      ]);
+      const given = parts({ transcript, room: 66_000 });
+      expect(requests(given.join("\n"))).toHaveLength(40);
+      expect(given.length).toBeLessThanOrEqual(CHAT_PARTS);
+      expect(size(given)).toBeLessThanOrEqual(66_000);
+      if (quarter === "1") expect(given.reduce((n, part) => n + Math.ceil(part.length / 2.2) + 6, 0)).toBeLessThanOrEqual(66_000);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
 
 describe("the chat a shortened session gets back", () => {
   it("marks missing lines without offering a search tool the session lacks", () => {
@@ -572,7 +879,7 @@ describe("which session gets it", () => {
     const seen = vi.fn(tidyNote);
     const back = (model: string, cursor = "s1") => new Function("scope", `with (scope) { ${ts.transpileModule(slice("chatForShortening"), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText}; return chatForShortening; }`)({
       store: { taskByThread: () => ({ resumeCursors: { claude: "s1" }, nativePrompt: { cursor, first: 25_000, last: 45_000, window: { model, tokens: 1_000_000 } } }) },
-      tidyNote: seen, tidyRoom, CHAT_ROWS,
+      tidyNote: seen, tidyRoom, shorteningRows,
     })("bot", "chat", "claude", 967_000, { transcript: lines(40, 280), summarized: false, driverKind: "claudeAgent", model: "current" })({ first: 45_000, last: 45_000 }).join("\n");
     expect(back("previous")).toContain("Older lines are left out");
     expect(back("current", "s0")).toBe("");
@@ -582,7 +889,7 @@ describe("which session gets it", () => {
 
   it("gives nothing once the task is gone", () => {
     const back = (task: unknown) => new Function("scope", `with (scope) { ${ts.transpileModule(slice("chatForShortening"), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText}; return chatForShortening; }`)({
-      store: { taskByThread: () => task }, tidyNote, tidyRoom, CHAT_ROWS,
+      store: { taskByThread: () => task }, tidyNote, tidyRoom, shorteningRows,
     })("bot", "chat", "claude", 67_000, { transcript: lines(4), summarized: false, driverKind: "claudeAgent", model: "claude-opus-5-5" })({ first: 20_000, last: 60_000 });
     expect(back({ resumeCursors: {} })).toHaveLength(1);
     expect(back(undefined)).toEqual([]);
@@ -591,13 +898,31 @@ describe("which session gets it", () => {
   it("holds no more rows than could ever fit, and still names what is left out", () => {
     const seen = vi.fn(tidyNote);
     const back = (count: number) => new Function("scope", `with (scope) { ${ts.transpileModule(slice("chatForShortening"), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText}; return chatForShortening; }`)({
-      store: { taskByThread: () => ({ resumeCursors: {} }) }, tidyNote: seen, tidyRoom, CHAT_ROWS,
+      store: { taskByThread: () => ({ resumeCursors: {} }) }, tidyNote: seen, tidyRoom, shorteningRows,
     })("bot", "chat", "claude", null, {
       transcript: [{ role: "assistant", text: "SUMMARY" }, ...Array.from({ length: count }, () => ({ role: "user", text: "" }))], summarized: true, driverKind: "claudeAgent", model: "claude-opus-5-5",
     })({ first: 0, last: 2_000_000 }).join("\n");
     expect(back(CHAT_ROWS + 5_000)).toMatch(/\n\n\[Older lines are left out[^\n]*\]\nUser: \n/);
     expect(seen.mock.lastCall![0]).toMatchObject({ summarized: false, transcript: { length: CHAT_ROWS } });
     expect(back(40)).toMatch(/\n\nAssistant: SUMMARY\nUser: \n/);
+  });
+
+  it("does not lose the person's only exchange before the hook sizes 100,000 lines", () => {
+    const transcript = [...lines(2), ...Array.from({ length: 99_998 }, (): ReplayMessage => ({ role: "user", helper: true, text: "Report ".repeat(40) }))];
+    const back = new Function("scope", `with (scope) { ${ts.transpileModule(slice("chatForShortening"), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText}; return chatForShortening; }`)({
+      store: { taskByThread: () => ({ resumeCursors: {} }) }, tidyNote, tidyRoom, shorteningRows,
+    })("bot", "chat", "claude", null, { transcript, summarized: false, driverKind: "claudeAgent", model: "current" });
+    expect(back({ first: 0, last: 40_000 }).join("\n").startsWith(`[Earlier chat, part 1 of `)).toBe(true);
+    expect(back({ first: 0, last: 40_000 }).join("\n").includes("User: line 0 word \nAssistant: line 1 word \n[Older lines are left out")).toBe(true);
+  });
+
+  it("keeps a gap where several old tool lines cannot travel with the hook", () => {
+    const transcript = Array.from({ length: 100_000 }, (_, i): ReplayMessage => i % 10 < 2
+      ? { role: i % 2 ? "assistant" : "user", text: "Line " + i }
+      : { role: "assistant", helper: true, text: "Tool " + i });
+    const options = { ownTools: true, room: 66_000 };
+    const held = note({ ...options, transcript: shorteningRows(transcript) });
+    expect(held.match(/Older lines are left out/g)?.length).toBe(note({ ...options, transcript }).match(/Older lines are left out/g)?.length);
   });
 
   it("is the owner's own 1:1 turn only, for the hook and for the fresh session after it", () => {

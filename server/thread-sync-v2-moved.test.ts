@@ -5,9 +5,10 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi, type Mock } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
-import { messageDatabase } from "./message-db.ts";
+import { messageDatabase, withMessageTransaction } from "./message-db.ts";
 import { Store, type Message } from "./store.ts";
 import { createThreadSyncV2Store } from "./thread-sync-v2-store.ts";
+import { ThreadSyncV2, type SyncVersion } from "./thread-sync-v2.ts";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -70,3 +71,93 @@ it("reads about as many rows as a page moves, in a chat of any length", async ()
   // the drive is not waited for in any of the commits
   expect(long).toMatchObject({ inCommits: [0, 0], after: 40_000 });
 }, 180_000);
+
+async function crossedReplies(writeDuringLook: boolean) {
+  const folder = join(DATA_DIR, "folder");
+  mkdirSync(folder, { recursive: true });
+  const store = new Store(() => ({ instanceId: "test", model: "test" }));
+  const bot = store.createBot({}, { seedMessages: false });
+  const { threadId } = bot;
+  const target = { botId: bot.id, botSyncId: "bot" };
+  const sync = createThreadSyncV2Store({
+    store, dataDir: DATA_DIR, deviceId: "home", folder: () => folder, enabled: () => true, target: () => target, bots: () => [target],
+    running: () => false, project: (message) => message, imported: () => {}, maintenance: () => {},
+  })!;
+  const worker = new ThreadSyncV2({ dataDir: DATA_DIR, deviceId: "home", folder, staged: true });
+  const db = messageDatabase();
+  const expected: string[] = [];
+  const moves: SyncVersion[] = [];
+  const home = sync.writerId;
+  const turn = () => Number(db.prepare("SELECT seq FROM sync_v2_progress WHERE thread = ? AND writer = ?").get(threadId, home)!.seq);
+  const packet = db.prepare("INSERT INTO sync_v2_packets VALUES (?, ?, ?, ?, ?, ?)");
+  const add = (writer: string, version: SyncVersion, applied = 1) => {
+    const json = JSON.stringify(version);
+    packet.run(threadId, writer, version.seq, json, createHash("sha256").update(json).digest("hex"), applied);
+  };
+  try {
+    await worker.pull({ botSyncId: "bot", threadId: "warm" });
+    withMessageTransaction(() => {
+      const text = "old tool output ".repeat(256);
+      const old = writeDuringLook ? 0 : 12_000;
+      for (let seq = 1; seq <= old; seq++) {
+        const value = { id: "old-" + seq, at: seq, role: "bot", kind: "text", text };
+        add("old", { seq, seen: { old: seq - 1 }, kind: "row", rowId: value.id, value, baseStamp: null, origin: "old" });
+      }
+      let seq = 0;
+      for (let i = 0; i < (writeDuringLook ? 1 : 32); i++) {
+        const at = Date.now() + i * 4;
+        const root = store.appendMessage(threadId, { at, role: "user", kind: "text", text: "question" });
+        const fork = turn();
+        const left = store.appendMessage(threadId, { at: at + 1, role: "bot", kind: "text", text: "home" });
+        const right: Message = { id: "right-" + i, at: at + 2, parentId: root.id, role: "bot", kind: "text", text: "laptop" };
+        const last = store.appendMessage(threadId, { at: at + 3, role: "bot", kind: "text", text: "continued" });
+        expected.push(root.id, left.id, right.id, last.id);
+        const answer: SyncVersion = { seq: ++seq, seen: { [home]: fork, peer: seq - 1 }, kind: "row", rowId: right.id, value: right, baseStamp: null, origin: "peer" };
+        add("peer", answer);
+        add("peer", { seq: ++seq, seen: { [home]: fork, peer: seq - 1 }, kind: "head", rowId: "", value: right.id, baseStamp: fork + ":" + home });
+        db.prepare("INSERT INTO sync_v2_frontier VALUES (?, 'row', ?, 'peer', ?, ?)").run(threadId, right.id, answer.seq, JSON.stringify(answer));
+        store.saveBeside(threadId, [right]);
+        moves.push({ seq: 0, seen: {}, kind: "row", rowId: last.id, value: { ...last, parentId: right.id }, baseStamp: (turn() - 1) + ":" + home, origin: "home" });
+      }
+      db.prepare("INSERT INTO sync_v2_progress VALUES (?, 'peer', ?)").run(threadId, seq);
+      for (const move of moves) add("peer", { ...move, seen: { [home]: turn(), peer: seq }, seq: ++seq }, 0);
+    });
+    let pull: Promise<unknown> | undefined;
+    db.function("pull_beside", () => {
+      pull ??= worker.pull({ botSyncId: "bot", threadId: "other" }).catch((error: Error) => error.message);
+      return null;
+    });
+    db.exec("CREATE TEMP TRIGGER pull_beside BEFORE UPDATE ON messages BEGIN SELECT pull_beside(); END");
+    if (writeDuringLook) {
+      const compare = ThreadSyncV2.prototype.alongside;
+      vi.spyOn(ThreadSyncV2.prototype, "alongside").mockImplementationOnce(async function(this: ThreadSyncV2, ...args) {
+        expect(db.isTransaction).toBe(false);
+        const plan = await compare.apply(this, args);
+        const latest = store.appendMessage(threadId, { role: "user", kind: "text", text: "one more thing" });
+        expected.push(latest.id);
+        return plan;
+      });
+    }
+    const exec = db.exec.bind(db);
+    let start = 0, longest = 0;
+    vi.spyOn(db, "exec").mockImplementation((sql) => {
+      exec(sql);
+      if (sql === "BEGIN IMMEDIATE") start = performance.now();
+      if (sql === "COMMIT") longest = Math.max(longest, performance.now() - start);
+    });
+    const reads = vi.spyOn(db, "prepare");
+    await sync.pull(threadId);
+    if (writeDuringLook) expect(vi.mocked(ThreadSyncV2.prototype.alongside).mock.calls.length).toBeGreaterThan(1);
+    const scans = reads.mock.calls.filter(([sql]) => /FROM sync_v2_packets WHERE thread = \? AND json_extract/.test(sql));
+    expect.soft(scans.length, `Longest write held the server for ${Math.round(longest)} ms`).toBe(0);
+    expect(await pull).toMatchObject({ rejected: 0 });
+    expect(store.activePath(threadId).map(row => row.id)).toEqual(expected);
+  } finally {
+    await worker.close();
+    await sync.close();
+  }
+}
+
+it("keeps a pull free to write while placing replies below two PCs' answers", () => crossedReplies(false), 60_000);
+
+it("checks the order again when a local question lands during the comparison", () => crossedReplies(true), 60_000);

@@ -145,7 +145,7 @@ describe("a row from A so long that it comes in pieces, while B is busy and the 
     await vi.waitFor(async () => expect(typing(await b.snapshot())).toEqual([expect.stringMatching(/^Never/)]));
     const question = "A long line of the question.\n".repeat(10_000);
     await a.call("append", { role: "user", text: question });
-    await vi.waitFor(async () => expect((await b.snapshot()).pendingCount).toBeGreaterThanOrEqual(4), { timeout: 6_000 });
+    await vi.waitFor(async () => expect(await rowNamed(b, question)).toBeDefined(), { timeout: 6_000 });
     await cut();
     await connected();
     await b.call("setRunning", { running: false });
@@ -164,7 +164,7 @@ describe("a row from A so long that it comes in pieces, while B is busy and the 
     await vi.waitFor(async () => expect(typing(await b.snapshot())).toEqual([expect.stringMatching(/^A long line/)]));
     await saves(a, answer);
     await ends(a);
-    await vi.waitFor(async () => expect((await b.snapshot()).pendingCount).toBeGreaterThanOrEqual(4), { timeout: 6_000 });
+    await vi.waitFor(async () => expect(await rowNamed(b, answer)).toBeDefined(), { timeout: 6_000 });
     await cut();
     await connected();
     expect(typing(await b.snapshot())).toEqual([expect.stringMatching(/^A long line/)]);

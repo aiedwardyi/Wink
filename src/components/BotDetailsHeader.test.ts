@@ -209,11 +209,11 @@ const botWithUsage = {
 describe("ChatView mid-turn sends", () => {
   it("streams the live reply above the label and gives placeholders no transcript controls", async () => {
     const { ChatView } = await import("./ChatView");
-    // u0 is an edited-away version of u1, so u1 carries the branch switcher
+    // u1 asks u0 again, so u1 carries the branch switcher
     const bot: Bot = {
       ...botWithUsage, busy: true, activeLeafId: "u1",
       messages: [
-        { id: "u0", role: "user", kind: "text", text: "Earlier prompt", at: 0 },
+        { id: "u0", role: "user", kind: "text", text: "First prompt", at: 0 },
         { id: "u1", role: "user", kind: "text", text: "First prompt", at: 1 },
       ],
     };

@@ -9,7 +9,7 @@ import { homedir } from "node:os";
 import { basename, join, sep } from "node:path";
 import { parse } from "smol-toml";
 import { z } from "zod";
-import { CODEX_ASTRA, currentModel, PREVIOUS_CODEX_ASTRA, replacedModelLabel, savedModel } from "../../shared/replaced-models.ts";
+import { CODEX_ASTRA, currentModel, PREVIOUS_CODEX_ASTRA, replacedModelLabel, savedModel, spacedModelLabel } from "../../shared/replaced-models.ts";
 import { canonicalAccountHome, type AccountContext } from "../account-policy.ts";
 import { CODEX_CREDIT_ID } from "../codex-credit.ts";
 import { DATA_DIR } from "../config.ts";
@@ -225,7 +225,7 @@ export function readCodexAppServerModelCatalog(
           seen.add(row.id);
           options.push({
             id: row.id,
-            label: typeof row.displayName === "string" && row.displayName.trim() ? row.displayName : row.id,
+            label: typeof row.displayName === "string" && row.displayName.trim() ? spacedModelLabel(row.displayName) : row.id,
           });
           if (row.isDefault === true) defaultModel = row.id;
         }

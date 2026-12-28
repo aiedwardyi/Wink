@@ -325,6 +325,17 @@ describe("this PC's bot in a joined room", () => {
     expect(deps.client.botSend.mock.calls[0]?.[9]).toEqual({ handoff: "@Lake go" });
   });
 
+  it("sends the answer without the notes its bot wrote while it worked", async () => {
+    const turns = new MyRoomBotTurns(deps);
+    turns.sent(ROOM, line(peter, "@Pete-Coder check"));
+    await settle();
+    thread.push({ id: "n", at: 1, role: "bot", kind: "text", text: "I'll open the price list first.", replySource: "commentary" });
+    thread.push({ id: "s", at: 2, role: "bot", kind: "text", text: "Compared both lists.", replySource: "summary" });
+    thread.push({ id: "a", at: 3, role: "bot", kind: "text", text: "It is 20.", replySource: "final_answer" });
+    await turns.settled("task-1", true);
+    expect(deps.client.botSend.mock.calls[0]?.[2]).toBe("It is 20.");
+  });
+
   it("names the seat whose line started the running turn", async () => {
     deps.hasTask = (_botId, threadId) => threadId === "task-1";
     deps.client.botSend.mockImplementation(async () => ({ ok: true, value: { seq } }));
@@ -882,6 +893,7 @@ describe("a request of this PC's bot that ends without words", () => {
   it.each([
     ["it chose not to reply", { kind: "activity", text: "", tool: { name: "mcp__agents__no_reply_needed", ok: true } }],
     ["it only reacted", { kind: "activity", text: "", tool: { name: "react", ok: true } }],
+    ["it did the job with a tool", { kind: "activity", text: "", tool: { name: "node make-alarm.mjs 17:00", verb: "Bash", ok: true } }],
     ["it left a card", { kind: "connector", text: "" }],
   ])("tells the group nothing when %s", async (_name, row) => {
     const turns = new MyRoomBotTurns(deps);

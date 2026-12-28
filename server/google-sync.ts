@@ -87,6 +87,7 @@ type Options = {
   kindsReady?: () => boolean;
   /** Pulls a chat whose peer head a pass just downloaded. */
   pull?: (threadId: string) => void | Promise<void>;
+  catchingUp?: (threadId: string) => void;
   /** A pass just downloaded pictures/<name>. */
   picture?: (name: string) => void;
   /** A peer's presence record just landed in the local mirror. */
@@ -181,15 +182,19 @@ export function createGoogleSync(options: Options) {
   let soon = false;
   let stopped = false;
   let chatFirst = true;
+  let listed = false;
+  // Listed, but not yet compared with the files here.
+  let sorting = false;
   // Peer files the open-or-wake catch-up still lacks; null until its first listing.
   let behind: ReadonlySet<string> | null = null;
   const missing = new Map<string, number>();
   const missingByBot = new Map<string, number>();
   const pulling = new Map<string, number>();
+  const importing = new Map<string, number>();
   const requested = new Set<{ threadId: string; botSyncId?: string; background: boolean; done(): void }>();
-  function readyChats(finished = false): void {
+  function readyChats(passEnded = false): void {
     for (const chat of requested) {
-      if (!finished) {
+      if (!passEnded) {
         if (!behind) continue;
         if (chat.botSyncId && lacks(chat.threadId)) delete chat.botSyncId;
         if (chat.botSyncId ? missingByBot.get(chat.botSyncId) : lacks(chat.threadId)) continue;
@@ -339,6 +344,8 @@ export function createGoogleSync(options: Options) {
       if (lateTick(due, ms, now())) {
         chatFirst = true;
         behind = null;
+        listed = false;
+        syncHold.google(mirrorPath());
       }
       void run(ms === passMs && !chatFirst && !catching && (options.kindsReady?.() ?? false));
     }, ms);
@@ -399,12 +406,16 @@ export function createGoogleSync(options: Options) {
   function pull(threadId: string): void {
     handedOn.delete(threadId);
     const pulled = options.pull?.(threadId);
-    if (!pulled || !chatFirst) return;
-    pulling.set(threadId, (pulling.get(threadId) ?? 0) + 1);
+    if (!pulled) return;
+    const counts = chatFirst ? [importing, pulling] : [importing];
+    for (const count of counts) count.set(threadId, (count.get(threadId) ?? 0) + 1);
     void pulled.finally(() => {
-      const left = (pulling.get(threadId) ?? 1) - 1;
-      if (left) pulling.set(threadId, left);
-      else pulling.delete(threadId);
+      for (const count of counts) {
+        const left = (count.get(threadId) ?? 1) - 1;
+        if (left) count.set(threadId, left);
+        else count.delete(threadId);
+      }
+      syncHold.wake();
     });
   }
 
@@ -415,7 +426,6 @@ export function createGoogleSync(options: Options) {
     // A republish that ends mid-pass may have written files after the scan.
     const busy = options.republishing?.() ?? false;
     const uploads = now() >= uploadAt;
-    let listed = false;
     try {
       options.prepare();
       if (catching && !total) {
@@ -430,22 +440,27 @@ export function createGoogleSync(options: Options) {
         openThread: chatFirst ? options.openThread?.() : null,
         progress: catching ? count => { done = count; } : undefined,
         preferred: chatFirst ? () => [...requested].findLast(chat => !chat.background) : undefined,
-        behind: (paths, landed) => {
+        behind: (paths, done, refused) => {
           behind = paths;
-          if (!landed) { missing.clear(); missingByBot.clear(); }
-          for (const path of landed ? [landed] : paths) {
+          sorting = false;
+          if (!done) { missing.clear(); missingByBot.clear(); }
+          for (const path of done ? [done] : paths) {
             if (!path.startsWith("threads-v2")) continue;
             const [, bot, thread] = path.split("/");
-            missing.set(thread, (missing.get(thread) ?? 0) + (landed ? -1 : 1));
-            missingByBot.set(bot, (missingByBot.get(bot) ?? 0) + (landed ? -1 : 1));
+            missing.set(thread, (missing.get(thread) ?? 0) + (done ? -1 : 1));
+            missingByBot.set(bot, (missingByBot.get(bot) ?? 0) + (done ? -1 : 1));
           }
           if (bound.phase === "ready") readyChats();
-          const threadId = landed?.split("/")[2];
-          if (threadId && handedOn.has(threadId) && !lacks(threadId)) pull(threadId);
+          const threadId = done?.startsWith("threads-v2") && done.split("/")[2];
+          if (!threadId) return;
+          if (refused) syncHold.refused(bound.mirrorPath, threadId);
+          if (lacks(threadId)) return;
+          if (handedOn.has(threadId)) pull(threadId);
+          syncHold.wake();
         },
         listed: (files) => {
-          listed = true;
-          syncHold.feed(bound.mirrorPath, runnable() ? files : null, ids);
+          sorting = listed = !!files && !!runnable();
+          if (files && listed) syncHold.feed(bound.mirrorPath, files, ids);
         },
         downloaded: (path) => {
           if (path.startsWith("pictures/")) options.picture?.(path.slice("pictures/".length));
@@ -458,9 +473,8 @@ export function createGoogleSync(options: Options) {
       }).syncOnce().finally(() => {
         for (const threadId of handedOn) pull(threadId);
       });
-      if (!listed) syncHold.google(bound.mirrorPath);
     } catch (error) {
-      if (!listed) syncHold.google(bound.mirrorPath);
+      listed = false;
       const offline = error instanceof GoogleAccountError || (error instanceof DriveClientError && (error.status === 0 || error.status >= 500 || error.status === 429));
       problem = offline ? "offline" : "error";
       if (!offline) log(`[google-sync] pass stopped: ${error instanceof DriveMirrorError ? error.problem : error instanceof Error ? error.message : String(error)}`);
@@ -468,7 +482,8 @@ export function createGoogleSync(options: Options) {
     }
     problem = null;
     if (summary.uploaded.length) options.uploaded?.();
-    if (bound.phase === "ready" && summary.retryAfterMs === null && !summary.failed.some((path) => path.startsWith("threads-v2"))) chatFirst = false;
+    if (summary.retryAfterMs !== null) listed = false;
+    else if (bound.phase === "ready" && !summary.failed.some(path => path.startsWith("threads-v2"))) chatFirst = false;
     if (!summary.driveFull) {
       fullStrikes = 0;
       uploadAt = 0;
@@ -504,6 +519,8 @@ export function createGoogleSync(options: Options) {
     if (running) return running;
     const bound = runnable();
     if (!bound) {
+      listed = false;
+      readyChats(true);
       syncHold.google(mirrorPath());
       schedule(0);
       return Promise.resolve();
@@ -517,10 +534,14 @@ export function createGoogleSync(options: Options) {
       try {
         delay = await pass(bound, quiet);
       } catch (error) {
+        listed = false;
         problem = "error";
         log(`[google-sync] pass failed: ${error instanceof Error ? error.message : String(error)}`);
       }
+      if (!listed) behind = null;
       if (bound.phase === "ready") readyChats(true);
+      sorting = false;
+      syncHold.wake();
       running = null;
       schedule(again && !rateLimited ? 0 : delay);
       again = false;
@@ -572,6 +593,9 @@ export function createGoogleSync(options: Options) {
     if (was !== undefined && signedIn && signedIn !== was) {
       starting = autoStart().catch((error) => log(`[google-sync] auto start failed: ${error instanceof Error ? error.message : String(error)}`));
     }
+    listed = false;
+    behind = null;
+    readyChats(true);
     syncHold.google(mirrorPath());
     catching = runnable() !== null;
     total = 0;
@@ -589,12 +613,21 @@ export function createGoogleSync(options: Options) {
     },
     start,
     kick,
+    /** Whether Drive still has files of this chat for this PC, or their import runs; undefined for a folder Drive sync does not keep. */
+    arriving: (folder: string, threadId: string) => binding.kind !== "ok" || !samePath(folder, binding.binding.mirrorPath) ? undefined
+      : listed && (sorting || lacks(threadId) || handedOn.has(threadId) || importing.has(threadId)),
+    canWait(folder: string): boolean {
+      return binding.kind !== "ok" || !samePath(folder, binding.binding.mirrorPath) || listed;
+    },
+    /** A send waits only for files Drive listed; a background pull also waits for the listing. */
     fetchChat(threadId: string, botSyncId?: string, background = false): Promise<void> | undefined {
-      if (!catchUp() || !(running || soon)) return;
-      if (behind && !botSyncId && !lacks(threadId)) return;
+      if (!catchUp() || !(running || (background && soon))) return;
+      if (behind ? !lacks(threadId) && !(botSyncId && missingByBot.get(botSyncId)) : !background) return;
       return new Promise<void>((done) => {
-        requested.add({ threadId, botSyncId, background, done });
+        const chat = { threadId, botSyncId, background, done };
+        requested.add(chat);
         readyChats();
+        if (!background && requested.has(chat)) options.catchingUp?.(threadId);
       });
     },
     /** Another PC uploaded: one pass now, or one more after the running one. A rate-limit wait stands. */
@@ -608,7 +641,7 @@ export function createGoogleSync(options: Options) {
     catchingUp(threadId: string): boolean | null {
       if (pulling.has(threadId) && runnable()) return true;
       if (!catchUp()) return false;
-      return handedOn.has(threadId) || behind && lacks(threadId);
+      return handedOn.has(threadId) || behind && (lacks(threadId) || [...requested].some(chat => !chat.background && chat.threadId === threadId));
     },
     /** False while this PC's copy of that PC's presence record may be stale. */
     deviceKnown: (deviceId: string) => !catchUp() || (behind !== null && !behind.has(`devices/${deviceId}.json`)),
@@ -625,12 +658,15 @@ export function createGoogleSync(options: Options) {
       catching = runnable() !== null;
       chatFirst = true;
       behind = null;
+      listed = false;
+      syncHold.google(mirrorPath());
       void kick();
     },
     stop(): void {
+      stopped = true;
+      listed = false;
       readyChats(true);
       syncHold.google(mirrorPath());
-      stopped = true;
       soon = false;
       unsubscribe();
       clearTimeout(timer);
