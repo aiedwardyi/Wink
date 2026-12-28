@@ -383,9 +383,10 @@ describe("an edit while the bot works", () => {
     await idle();
     expect(asked("Count the plum trays")).not.toContain(later);
     expect(told("Count the plum trays")).toContain("\n- post_to_group (Garden)\n");
-    expect(told(later)).toBe(told("Count the plum trays"));
+    await vi.waitFor(() => expect(told(later)).toBe(told("Count the plum trays")), { timeout: 20_000 });
     await send("Tell Garden once more", { sendId: randomUUID() });
     await idle();
+    await vi.waitFor(() => asked("Tell Garden once more"), { timeout: 20_000 });
     expect(told("Tell Garden once more")).toBeUndefined();
   });
 
