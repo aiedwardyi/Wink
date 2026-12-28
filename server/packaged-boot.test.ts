@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -33,5 +33,15 @@ describe("packaged boot listens before importing the fat harness", () => {
     expect(index).toContain("preissuedCommsToken");
     expect(index).toMatch(/COMMS_TOKEN_RE\s*=\s*\/\^\[a-f0-9\]\{48\}\$/);
     expect(index).toMatch(/preissuedCommsToken[\s\S]*\? preissuedCommsToken[\s\S]*: randomBytes\(24\)/);
+  });
+
+  it("has one listener on the desktop port, so nothing swallows the Google sign-in that waits there", () => {
+    const listeners = readdirSync(here, { recursive: true, encoding: "utf8" })
+      .filter((file) => /(?<!\.test)\.ts$/.test(file) && !file.includes("node_modules"))
+      .filter((file) => {
+        const code = readFileSync(join(here, file), "utf8");
+        return /\bprocess\b[^;]*\bparentPort\b/.test(code) && /\.(on|once|addListener)\(\s*["']message["']/.test(code);
+      });
+    expect(listeners, "Hand the message on from index.ts, like applyMediaThumbMessage").toEqual(["index.ts"]);
   });
 });
