@@ -103,6 +103,7 @@ import { followTurnSteps, type LiveTurns } from "./rooms/steps.ts";
 import { GuestSessions } from "./rooms/guest-sessions.ts";
 import { hostFileRoute } from "./rooms/file-routes.ts";
 import { roomFile, sweepRoomFilesOnStart } from "./rooms/files.ts";
+import { applyMediaThumbMessage } from "./rooms/media-thumb.ts";
 import { joinedFileRoute } from "./rooms/joined-files.ts";
 import { roomPage } from "./rooms/live-page.ts";
 import { peopleRoute } from "./rooms/people-routes.ts";
@@ -845,6 +846,7 @@ utilityParentPort?.on("message", (event) => {
     return;
   }
   if (applyGoogleAccountMessage(message, googleAccount)) return;
+  if (applyMediaThumbMessage(message)) return;
   try {
     composio.applyManagedBrokerMessage(message);
   } catch (error) {

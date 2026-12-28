@@ -4,19 +4,19 @@ import { createRequire } from "node:module";
 import type { RoomFile } from "./db.ts";
 
 const SIZE = 320;
-type Port = {
-  postMessage(value: unknown): void;
-  on(event: "message", listener: (event: { data: { type: string; id: number; png?: Uint8Array } }) => void): void;
-};
+type Port = { postMessage(value: unknown): void };
 const desktop = (process as NodeJS.Process & { parentPort?: Port }).parentPort;
 const pending = new Map<number, (png: Buffer | null) => void>();
 let next = 0;
 
-desktop?.on("message", ({ data }) => {
-  if (data?.type !== "room-thumb") return;
+/** index.ts hands these on: the first listener on the desktop port gets everything that waited there, the Google sign-in too. */
+export function applyMediaThumbMessage(message: unknown): boolean {
+  const data = message as { type?: string; id: number; png?: Uint8Array } | null | undefined;
+  if (data?.type !== "room-thumb") return false;
   pending.get(data.id)?.(data.png ? Buffer.from(data.png) : null);
   pending.delete(data.id);
-});
+  return true;
+}
 
 export async function mediaThumb(file: RoomFile, path: string): Promise<Buffer | null> {
   if (!file.type.startsWith("image/") || file.deleted) return null;

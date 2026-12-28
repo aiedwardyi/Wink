@@ -2,6 +2,11 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.359] - 2026-12-28
+
+### Fixed
+- Chats and notes sync between your PCs again. In 1.0.358, Google Drive sync did not start after the update.
+
 ## [1.0.358] - 2026-12-28
 
 ### Added
