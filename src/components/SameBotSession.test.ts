@@ -91,9 +91,11 @@ const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
 let root: Root;
 let host: HTMLElement;
 let dispatch!: ReturnType<typeof useStore>["dispatch"];
+let hydrated = false;
 function Chat() {
   const store = useStore();
   dispatch = store.dispatch;
+  hydrated = store.state.hydrated;
   return createElement(ChatView, { bot: store.state.bots.find((bot) => bot.id === atlas.id) ?? atlas });
 }
 async function mount(answer?: "bot" | "gemini", initial = atlas) {
@@ -111,7 +113,7 @@ async function mount(answer?: "bot" | "gemini", initial = atlas) {
   root = createRoot(host);
   await act(async () => root.render(createElement(I18nProvider, null, createElement(StoreProvider, null, createElement(Chat), createElement(CallHostSlot)))));
   await act(async () => fakes.sse!.onmessage?.({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "qa:1" }), lastEventId: "qa:1" }));
-  await vi.waitFor(() => expect(posts.some(({ path }) => path.startsWith("/api/bots?"))).toBe(true));
+  await vi.waitFor(() => expect(hydrated).toBe(true));
   await act(async () => fakes.sse!.onmessage?.({ data: JSON.stringify({ kind: "config", cursor: "qa:2", ...current }), lastEventId: "qa:2" }));
 }
 

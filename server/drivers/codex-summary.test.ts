@@ -106,6 +106,32 @@ describe.each(["0.177.0", "0.177.3"])("Astra text generation with Codex %s", (ve
     expect(instance.modelForTurn?.(current)).toBe(previous);
   });
 
+  const lacksModel = "This model is not available on your current plan.";
+
+  it("writes on 6.2 when the refusal of 6.3 names no model", async () => {
+    await create(current);
+    writeFileSync(join(scratch, "rejection"), lacksModel);
+    await expect(instance.generateText!("title", { model: current })).resolves.toBe("done from fake codex");
+    expect(requests()).toEqual([{ model: current, text: "title" }, { model: previous, text: "title" }]);
+  });
+
+  it.each([
+    ["both at once", false, current],
+    ["6.2 later", true, current],
+    ["explicit 6.2 later", true, previous],
+    ["qualified 6.2 later", true, "openai::" + previous],
+  ] as const)("lets the chat ask for 6.3 again after a helper was refused %s", async (_case, answered, model) => {
+    await create(current, { FAKE_CODEX_PROFILES: "1" });
+    const plan = join(scratch, "plan");
+    writeFileSync(plan, "{}");
+    writeFileSync(join(scratch, "fixture.json"), JSON.stringify({ FAKE_CODEX_PLAN: plan }));
+    if (answered) await instance.generateText!("earlier", { model: current });
+    writeFileSync(`${plan}.error`, JSON.stringify({ message: lacksModel, codexErrorInfo: "badRequest" }));
+    await expect(summaryInstance(instance, model).generateText!("title")).rejects.toThrow("Codex text");
+    expect(requests().at(-1)).toEqual({ model: previous, text: "title" });
+    expect(instance.modelForTurn?.(current)).toBe(current);
+  });
+
   it("starts explicit 6.2 directly with legacy Astra metadata", async () => {
     await create("gpt-6-astra");
     await expect(summaryInstance(instance, previous).generateText!("explicit-6.2")).resolves.toBe("done from fake codex");

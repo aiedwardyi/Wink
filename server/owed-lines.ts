@@ -23,6 +23,20 @@ interface Turn {
 export const lineDigest = (text: string) => createHash("sha256").update(text).digest("hex");
 export const hasWords = (text?: string) => Boolean(text && /[^\s\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(text));
 
+const isReply = (row: Message) => row.role === "bot" && row.kind === "text" && !row.summarized && row.replySource !== "summary" && !row.comm && !row.roomEcho && !isVoiceLine(row) && hasWords(row.text);
+
+/** Undefined for a plain reply, which names no line. */
+function namedLines(row: Message) {
+  if (row.quick) return row.quick.state === "answer" && !row.quick.receipt ? [row.quick.askId, ...row.quick.covers ?? []] : [];
+  return row.replyToId ? [row.replyToId] : undefined;
+}
+
+/** Lines the turn that read them may still answer. A reaction or a reply that names no line does not close one. */
+export function answerableLines(rows: readonly Message[]): Set<string> {
+  const named = new Set(rows.flatMap(row => isReply(row) ? namedLines(row) ?? [] : []));
+  return new Set(rows.filter(row => !row.takenBack && !row.stopped && !named.has(row.id)).map(row => row.id));
+}
+
 /** Only local reads can open a question. A reply arriving from any PC can close it. */
 export function owedLines(rows: readonly Message[], turns: readonly Turn[]) {
   const open = new Map<string, { botId: string; input: Input }>();
@@ -43,13 +57,10 @@ export function owedLines(rows: readonly Message[], turns: readonly Turn[]) {
       (read.input.text === undefined || read.input.text === row.text) &&
       (!read.input.digest || read.input.digest === lineDigest(row.text!))) pending.set(row.id, read.botId);
     boundaries.delete(row.id);
-    if (row.role !== "bot" || row.kind !== "text" || row.summarized || row.replySource === "summary" || row.comm || row.roomEcho || isVoiceLine(row) || !hasWords(row.text)) continue;
-    if (row.quick) {
-      if (row.quick.state !== "answer" || row.quick.receipt) continue;
-      if (row.quick.askId) closed.add(row.quick.askId);
-      for (const id of row.quick.covers ?? []) closed.add(id);
-    } else if (row.replyToId) {
-      closed.add(row.replyToId);
+    if (!isReply(row)) continue;
+    const named = namedLines(row);
+    if (named) {
+      for (const id of named) if (id) closed.add(id);
     } else {
       for (const [id, botId] of pending) {
         if (row.from && (row.from.botId !== botId || /(?:^|\s)@\S/u.test(row.text!))) continue;

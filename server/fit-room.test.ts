@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
+import { planCompaction } from "./context-compaction.ts";
 import { alongside, fewerAsks, fitRoom, refusedLine, textRoom, type StartText } from "./fit-room.ts";
 import { finalPaneDelivery, planPaneDelivery } from "./pane-delivery.ts";
 import type { Message } from "./store.ts";
 import { asksBlock, type TaskAsk } from "./task-asks.ts";
-import { memoryBlock, REPLY_MARKER, taskRecordBlock, type TaskRecordContext } from "./turn-context.ts";
+import { memoryBlock, REPLY_MARKER, replayLine, taskRecordBlock, type TaskRecordContext } from "./turn-context.ts";
 
 const now = Date.parse("2026-12-26T09:00:00Z");
 const day = 24 * 60 * 60_000;
@@ -32,6 +33,107 @@ const start = (change: Partial<StartText> = {}): StartText => ({
   window: WINDOW, ownTools: true, system: "", text: text(change.prompt), prompt: MESSAGE, history: () => lines, files, record: [record], ...change,
 });
 const rows = (body: string, status: string) => body.match(new RegExp(`^- A\\d+ ${status}\\b`, "gm"))?.length ?? 0;
+
+it.each([false, true])("keeps the person's exchanges on a fresh start and a refused resume, native history %s", (nativeHistory) => {
+  const messages: Message[] = [
+    { id: "a", at: 1, role: "user", kind: "text", text: "Hold the draft." },
+    { id: "b", at: 2, role: "bot", kind: "text", text: "Held." },
+    { id: "c", at: 3, role: "bot", kind: "note", text: "[pane helper] " + DOCK.repeat(200) },
+    { id: "d", at: 4, role: "user", kind: "text", text: "Cancel it." },
+    { id: "e", at: 5, role: "bot", kind: "text", text: "Cancelled." },
+    { id: "f", at: 6, role: "bot", kind: "note", text: "[pane helper] " + DOCK.repeat(200) },
+  ];
+  const plan = planCompaction({ messages, contextWindow: 100_000 });
+  if (!("transcript" in plan)) throw new Error(plan.status);
+  const history = () => plan.transcript.map(row => ({ ...row, text: replayLine(row) }));
+  const text = ["Earlier chat", history().map(row => row.text).join("\n"), REPLY_MARKER, MESSAGE].join("\n\n");
+  const input = start({ window: 2_048, nativeHistory, ownTools: false, history, text, record: [], files: "" });
+  const sent = fitRoom(input);
+  const fallback = fitRoom({ ...input, held: 1_000, fallback: text, text: MESSAGE });
+  expect(sent.text).toContain("User: Hold the draft.\nAssistant: Held.\n[Wink omitted 1 history items]\nUser: Cancel it.\nAssistant: Cancelled.\n[Wink omitted 1 history items]");
+  expect(sent.text).not.toContain(DOCK);
+  expect(sent.text.endsWith(`\n\n${REPLY_MARKER}\n\n${MESSAGE}`)).toBe(true);
+  expect(fallback.text).toBe(MESSAGE);
+  expect(fallback.fallback).toBe(sent.text);
+  if (nativeHistory) {
+    expect(sent.nativeHistory?.lines.map(row => row.role)).toEqual(["user", "assistant", "user", "assistant"]);
+    expect(fallback.nativeHistory).toEqual(sent.nativeHistory);
+    const whole = fitRoom({ ...input, window: WINDOW });
+    expect(whole.nativeHistory?.lines).toEqual(history().map(({ role, text }) => ({ role, text })));
+  }
+});
+
+it.each([false, true])("cuts a receipt that cannot fit whole and never shows its request alone, native history %s", (nativeHistory) => {
+  const history = () => [
+    { role: "user" as const, text: "User: Send it." },
+    { role: "assistant" as const, text: "Assistant: Waiting." },
+    { role: "user" as const, helper: true as const, text: "User: [Pane note from worker]\n" + DOCK.repeat(200) },
+    { role: "user" as const, text: "User: Cancel it." },
+    { role: "assistant" as const, text: "Assistant: Cancelled. " + "🌱".repeat(6_000) },
+  ];
+  const text = ["Earlier chat", history().map(row => row.text).join("\n"), REPLY_MARKER, MESSAGE].join("\n\n");
+  const sent = fitRoom(start({ window: 2_048, nativeHistory, ownTools: false, history, text, record: [], files: "" }));
+  expect(sent.text).toMatch(/\[Wink omitted 3 history items\]\nUser: Cancel it\.\nAssistant: Cancelled\. 🌱/);
+  expect(sent.text).not.toContain("Send it.");
+  if (nativeHistory) expect(sent.nativeHistory?.lines.map(row => row.role)).toEqual(["user", "assistant"]);
+  const none = fitRoom(start({ window: 60, nativeHistory, ownTools: false, history, text, record: [], files: "" }));
+  expect(none.text).toBe(["Earlier chat", "[Wink omitted 5 history items]", REPLY_MARKER, MESSAGE].join("\n\n"));
+  expect(none.nativeHistory).toBeUndefined();
+});
+
+it.each([false, true])("keeps the end of a long request with its short receipt beside an older helper note, native history %s", (nativeHistory) => {
+  const history = () => [
+    { role: "assistant" as const, helper: true as const, text: "Assistant: [pane worker] Draft ready." },
+    { role: "user" as const, text: "User: " + "Draft wording. ".repeat(1_300) + "Correction, hold all invitations." },
+    { role: "assistant" as const, text: "Assistant: Held." },
+    { role: "user" as const, helper: true as const, text: "User: [Pane note from worker]\n" + DOCK.repeat(200) },
+  ];
+  const text = ["Earlier chat", history().map(row => row.text).join("\n"), REPLY_MARKER, MESSAGE].join("\n\n");
+  const sent = fitRoom(start({ window: 2_048, nativeHistory, ownTools: false, history, text, record: [], files: "" }));
+  expect(sent.text).toContain("Correction, hold all invitations.\nAssistant: Held.");
+  expect(sent.text).not.toContain(DOCK);
+  expect(size(sent.text)).toBeLessThanOrEqual(textRoom({ window: 2_048, ownTools: false, system: "" }));
+});
+
+it.each([false, true])("keeps a reply when the source and quote together do not fit, native history %s", (nativeHistory) => {
+  const history = () => [
+    { role: "user" as const, id: "a", text: "User: " + "A".repeat(nativeHistory ? 6_700 : 6_800) },
+    { role: "assistant" as const, text: "Assistant: Received." },
+    { role: "user" as const, replyToId: "a", text: `User: [replying to User: “${"A".repeat(220)}”]\nHow many?`, withoutQuote: "User: [replying to an older line of User, left out here]\nHow many?" },
+    { role: "assistant" as const, text: "Assistant: Seven." },
+    { role: "user" as const, helper: true as const, text: "User: [Pane note from worker]\n" + DOCK.repeat(200) },
+  ];
+  const text = ["Earlier chat", history().map(row => row.text).join("\n"), REPLY_MARKER, MESSAGE].join("\n\n");
+  const sent = fitRoom(start({ window: 2_048, nativeHistory, ownTools: false, history, text, record: [], files: "" }));
+  expect(sent.text.includes("left out here]\nHow many?\nAssistant: Seven.")).toBe(true);
+});
+
+it("charges the shorter quote when its source also fits on restart", () => {
+  const history = () => [
+    { role: "user" as const, helper: true as const, text: "User: " + DOCK.repeat(200) },
+    { role: "user" as const, id: "a", text: "User: A" },
+    { role: "assistant" as const, text: "Assistant: Answer 0" },
+    ...[1, 2, 3].flatMap(i => [
+      { role: "user" as const, replyToId: "a", text: `User: [replying to User: “A”]\nAsk ${i}`, withoutQuote: `User: [replying to an older line of User, left out here]\nAsk ${i}` },
+      { role: "assistant" as const, text: "Assistant: " + (i === 3 ? "B".repeat(6_840) : "Answer " + i) },
+    ]),
+  ];
+  const text = ["Earlier chat", history().map(row => row.text).join("\n"), REPLY_MARKER, MESSAGE].join("\n\n");
+  const sent = fitRoom(start({ window: 2_048, ownTools: false, history, text, record: [], files: "" }));
+  expect(sent.text.match(/User: /g)).toHaveLength(7);
+  expect(sent.text.includes("left out here")).toBe(false);
+});
+
+it("keeps the last line as the message when the history carries it", () => {
+  const history = () => [...[1, 2].flatMap(i => [
+    { role: "user" as const, text: "User: Ask " + i },
+    { role: "assistant" as const, text: "Assistant: Answer " + i },
+    { role: "user" as const, helper: true as const, text: "User: " + DOCK.repeat(200) },
+  ]), { role: "user" as const, text: "User: Ask 3" }];
+  const text = ["Earlier chat", history().map(row => row.text).join("\n")].join("\n\n");
+  const sent = fitRoom(start({ window: 2_048, ownTools: false, history, text, record: [], files: "", prompt: undefined }));
+  expect(sent.text.match(/Ask \d/g)).toEqual(["Ask 1", "Ask 2", "Ask 3"]);
+});
 
 it("ignores a quoted reply marker in a goal and charges only the history that still fits", () => {
   const history = () => Array.from({ length: 48 }, () => Array.from({ length: 6 }, (_, i) =>

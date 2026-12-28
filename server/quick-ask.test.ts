@@ -1294,7 +1294,7 @@ describe("the working bot answers the person itself", () => {
     expect(h.startTurn).toHaveBeenCalledWith(h.bot.id, QUESTION, expect.objectContaining({ botCaller: true }));
   });
 
-  it.each(["typed", "spoken", "choice", "two lines", "bot caller"])("answers once and continues in the same turn (%s)", async kind => {
+  it.each(["typed", "spoken", "choice", "two lines", "bot caller", "stop"])("answers once in the same turn (%s)", async kind => {
     const cli = fileURLToPath(new URL("./testing/fake-codex-app-server.ts", import.meta.url));
     chmodSync(cli, 0o755);
     const dump = join(DATA_DIR, "requests.json");
@@ -1324,7 +1324,7 @@ describe("the working bot answers the person itself", () => {
     const card = kind === "choice" && h.store.appendMessage(threadId, {
       role: "bot", kind: "options", card: { title: "Color?", subtitle: "", options: ["Blue", "Red"], askUser: true },
     });
-    const text = card ? "Blue" : QUESTION;
+    const text = card ? "Blue" : kind === "stop" ? "Stop." : QUESTION;
     const extra = kind === "spoken" ? { sendId: "openai-1234567890", call: { id: "c-0123456789ab", order: true } }
       : card ? { cardId: card.id } : { sendId: "send-test-1234567890" };
     expect((await h.send({ text, ...extra })).data).toMatchObject({ steered: true });
@@ -1350,7 +1350,7 @@ describe("the working bot answers the person itself", () => {
       return;
     }
     for (const prompt of prompts) {
-      expect.soft(prompt).toContain("then continue your work. In your final reply say only what is new.");
+      expect.soft(prompt).toContain("then continue unless they asked you to stop or pause. In your final reply say only what is new.");
       expect(prompt.split("Answer it now")).toHaveLength(2);
     }
   });

@@ -24,6 +24,35 @@ export function museUpdate(dir: string, version: string): string {
   return exe;
 }
 
+/** A stand-in for Meta's installer that acts as its launcher does: exit 0 and nothing installed while the number in the lock runs, or for 30 seconds after,
+ * and the whole download held in memory, noted in .in-memory, unless its output is a console. Returns the command that runs it. */
+export function museInstaller(dir: string, version: string): string {
+  const script = join(dir, "..", "fake-install.ps1");
+  writeFileSync(script, [
+    `Set-Location '${dir}'`,
+    "$lock = '.muse-update-lock'; $holder = Get-Content \"$lock/pid\" -ErrorAction Ignore",
+    "$alive = $holder -and (Get-Process -Id $holder -ErrorAction Ignore)",
+    "if (!$alive -and (Test-Path $lock) -and ([DateTime]::UtcNow - (Get-Item $lock).CreationTimeUtc).TotalSeconds -ge 30) { Remove-Item $lock -Recurse -Force }",
+    "if (Test-Path $lock) { exit 0 }",
+    "if ([Console]::IsOutputRedirected) { Set-Content .in-memory 1 }",
+    "if (Test-Path .refuse) { [Console]::Error.WriteLine('muse: not enough space'); exit 4 }",
+    `Set-Content .muse-version '${version}'`,
+  ].join("\r\n"));
+  return `powershell -NoProfile -ExecutionPolicy Bypass -File "${script}"`;
+}
+
+/** Run by node with the folder and a version: Meta's own hidden update, which holds the lock until its input ends. */
+export const MUSE_HIDDEN_UPDATE = `
+  const { mkdirSync, rmSync, writeFileSync } = require("node:fs"), [dir, version] = process.argv.slice(1), lock = dir + "/.muse-update-lock";
+  mkdirSync(lock);
+  writeFileSync(lock + "/pid", process.pid + "\\n");
+  console.log("locked");
+  process.stdin.resume().on("end", () => {
+    writeFileSync(dir + "/.muse-version", version);
+    rmSync(lock, { recursive: true });
+  });
+`;
+
 export function fakeMuseInstall(dir: string, run: string, version = "1.4.18-R1.1"): { cli: string; exe: string } {
   writeFileSync(
     join(dir, "muse.cmd"),

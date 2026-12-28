@@ -454,6 +454,7 @@ export class LimitWaits {
           if (!slot.keyMode && !candidate && !unlisted) {
             unlisted = slot;
             choice = pick.selection;
+            if (!rejected && row.selection.mode !== "automatic" && rotation.hasModelList?.(slot.id) === false) break;
           }
           continue;
         }
@@ -501,7 +502,7 @@ export class LimitWaits {
         : target === unlisted || rotation.offers?.(target.id, selection.model) !== false;
       if (!offered()) continue;
       if (!await rotation.verify(target)) {
-        if (recovery) continue;
+        if (recovery || target === unlisted) continue;
         return stop();
       }
       if (!guard(target)) return stop();
@@ -509,7 +510,11 @@ export class LimitWaits {
       const unspent = () => !exhaustedWindow(windows(), this.now());
       const capacity = target === fallback ? () => true : reserve?.available ?? (recovery || target.engine === "claude" || target.engine === "codex"
         ? await checkCapacity(target, selection, target === unlisted) : unspent() ? unspent : undefined);
-      if (!guard(target)) return stop();
+      if (!guard(target)) {
+        // tried ahead of a listed one, so its sign-in must not end the search
+        if (target === unlisted) continue;
+        return stop();
+      }
       if (!capacity || !offered()) {
         if (target.engine !== "claude" && target.engine !== "codex") {
           chain.earliestReset = foldReset(chain.earliestReset, resetFromWindows(windows(), undefined, this.now()), this.now());
@@ -836,24 +841,27 @@ export class LimitWaits {
       if (this.store.get(row.id) !== row || this.faulted.has(row.id) || !this.valid(row) || this.currentFor(row.botId, row.selection.instanceId, row)?.busy) continue;
       if (!this.sameLogin(row)) { this.save({ ...row, state: "manual" }); continue; }
       const report = "report" in result ? result.report : undefined;
-      const windows = report?.windows.filter((window) => applicable(window.id, row.selection.model)) ?? [];
+      const selection = rotation && slot?.engine === "codex" && !slot.keyMode &&
+        row.effectiveModel === PREVIOUS_CODEX_ASTRA.id && row.selection.model === CODEX_ASTRA.id
+        ? waitChoice(rotation, slot.id, row.selection).selection : row.selection;
+      const windows = report?.windows.filter((window) => applicable(window.id, selection.model)) ?? [];
       const observed = Date.parse(report?.observedAt ?? "");
       const spent = windows.filter((window) => window.usedPercent >= 100);
       // A stored reading can only veto: one as recent as the wait's own read with an applicable window spent blocks it.
       const stored = "stored" in result ? result.stored : undefined;
       const vetoed = spent.length === 0 && Date.parse(stored?.observedAt ?? "") >= observed
-        && Boolean(stored?.windows.some((window) => applicable(window.id, row.selection.model) && window.usedPercent >= 100));
+        && Boolean(stored?.windows.some((window) => applicable(window.id, selection.model) && window.usedPercent >= 100));
       // Older Claude waits assumed both standard windows, even on weekly-only plans.
       const required = report?.singleWindow && (slot?.engine === "claude" || (slot?.engine === "codex" && report.planType === "free"))
         ? row.requiredWindows.filter(id => !standard.includes(id)) : row.requiredWindows;
       const fresh = !("error" in result && result.error) && !vetoed && observed >= since && observed <= this.usageNow()
-        && complete(report) && required.filter((id) => applicable(id, row.selection.model)).every((id) => windows.some((window) => window.id === id))
+        && complete(report) && required.filter((id) => applicable(id, selection.model)).every((id) => windows.some((window) => window.id === id))
         && windows.every((window) => Number.isFinite(window.usedPercent) && window.usedPercent >= 0);
       const evidence = { ...row, requiredWindows: fresh ? [...new Set([...required, ...windows.map((window) => window.id)])] : row.requiredWindows };
-      if (fresh && !planIncludesModel(report?.planType, row.selection.model, rotation?.planCatalog?.(row.selection.instanceId))) {
+      if (fresh && !planIncludesModel(report?.planType, selection.model, rotation?.planCatalog?.(selection.instanceId))) {
         this.scan({ ...row, refused: row.selection.instanceId, planModel: true }, {});
       } else if (fresh && spent.length === 0) {
-        const claimed = { ...evidence, state: "dispatching" as const, attempts: row.attempts + 1 };
+        const claimed = { ...evidence, selection, state: "dispatching" as const, attempts: row.attempts + 1 };
         if (this.save(claimed)) void this.dispatch(claimed);
       } else if (fresh && spent.length && spent.every((window) => window.resetsAt !== null && window.resetsAt + MARGIN > this.now())) {
         const resetsAt = Math.max(...spent.map((window) => window.resetsAt!));

@@ -32,6 +32,7 @@ import App from "../App";
 import { HOLD_MS } from "./MessageMenu";
 import { buildPeopleRoster } from "./WorkerRows";
 
+const NAME = ".member-name, .truncate.font-medium";
 const CODE = `wkr1:host.example.test:inv_group.wki_${"A".repeat(43)}`;
 
 class FakeEventSource {
@@ -274,7 +275,7 @@ async function openPeopleTab() {
 }
 
 async function openGroupDetails() {
-  await click(await found(() => $("main [data-room-title]")));
+  await click(await found(() => $("main [data-room-title] > button")));
   await act(async () => { await vi.dynamicImportSettled(); });
   return found(() => $("aside[data-room-details]"));
 }
@@ -299,7 +300,7 @@ describe("Members in all three group kinds and on a phone", () => {
     const list = await openPeopleTab();
     const members = [...list.querySelectorAll<HTMLElement>("[data-member]")];
     expect(members.map((row) => row.dataset.member)).toEqual(["person", "bot", "bot", "person", "bot"]);
-    expect(members.map((row) => row.querySelector(".truncate.font-medium")?.textContent)).toEqual(["Edward", "Scout", "Juno", "Mina", "Atlas"]);
+    expect(members.map((row) => row.querySelector(NAME)?.textContent)).toEqual(["Edward", "Scout", "Juno", "Mina", "Atlas"]);
     const header = list.querySelector(".verify-watch-bar")!;
     expect(header.textContent).toContain("Launch Crew5 here");
     expect(header.querySelector("[data-room-add-bot]")).not.toBeNull();
@@ -338,7 +339,7 @@ describe("Members in all three group kinds and on a phone", () => {
     const list = await openPeopleTab();
     const members = [...list.querySelectorAll<HTMLElement>("[data-member]")];
     expect(members.map((row) => row.dataset.member)).toEqual(["person", "person", "bot"]);
-    expect(members.map((row) => row.querySelector(".truncate.font-medium")?.textContent)).toEqual(["Edward", "Mina", "Mochi"]);
+    expect(members.map((row) => row.querySelector(NAME)?.textContent)).toEqual(["Edward", "Mina", "Mochi"]);
     expect(members[0]!.closest("[data-member-card]")!.querySelector("[data-member-toggle]")).toBeNull();
     expect(list.querySelector(".verify-watch-bar [data-room-add-bot]")).not.toBeNull();
     expect(list.querySelector(".verify-watch-bar [data-group-invite]")).not.toBeNull();
@@ -351,7 +352,7 @@ describe("Members in all three group kinds and on a phone", () => {
     const list = await openPeopleTab();
     const members = [...list.querySelectorAll<HTMLElement>("[data-member]")];
     expect(members.map((row) => row.dataset.member)).toEqual(["person", "person", "bot", "person", "bot"]);
-    expect(members.map((row) => row.querySelector(".truncate.font-medium")?.textContent)).toEqual(["Ben", "Edward", "Pixel", "Mina", "Mochi"]);
+    expect(members.map((row) => row.querySelector(NAME)?.textContent)).toEqual(["Ben", "Edward", "Pixel", "Mina", "Mochi"]);
     expect(members[1]!.textContent).toContain("Host");
     const addBtn = list.querySelector<HTMLButtonElement>(".verify-watch-bar [data-add-my-bot]");
     expect(list.querySelector("[data-group-invite]")).toBeNull();
@@ -373,8 +374,26 @@ describe("Members in all three group kinds and on a phone", () => {
     const oldList = await openPeopleTab();
     const oldMembers = [...oldList.querySelectorAll<HTMLElement>("[data-member]")];
     expect(oldMembers.map((row) => row.dataset.member)).toEqual(["person", "person", "bot", "person"]);
-    expect(oldMembers.map((row) => row.querySelector(".truncate.font-medium")?.textContent)).toEqual(["Ben", "Edward", "Pixel", "Mina"]);
+    expect(oldMembers.map((row) => row.querySelector(NAME)?.textContent)).toEqual(["Ben", "Edward", "Pixel", "Mina"]);
     expect(oldList.querySelector("[data-add-my-bot]")).toBeNull();
+  });
+
+  it("opens Members at the guest link from the title's Guests can read, and not Group details", async () => {
+    await boot({ groups: [sharedGroup({ visitors: { since: 1, here: 2 } })], route: (call) => (call.path.endsWith("/guest-link") ? reply({ on: true, open: true, guests: [] }) : undefined) });
+    await act(async () => store.dispatch!({ type: "select", id: "g-shared" }));
+    const chip = await found(() => $("main [data-room-title] [data-guests-read]"));
+    const details = () => $("aside[data-room-details]:not([data-closing])");
+    await click(chip);
+    const row = await found(() => $("[data-people-list] [data-guest-link-row]"));
+    expect([row.getAttribute("aria-expanded"), details()]).toEqual(["true", null]);
+    await click(row);
+    expect(row.getAttribute("aria-expanded")).toBe("false");
+    await click(chip);
+    expect(row.getAttribute("aria-expanded")).toBe("true");
+    await openGroupDetails();
+    await click(chip);
+    expect(details()).toBeNull();
+    expect((await found(() => $("[data-people-list] [data-guest-link-row]"))).getAttribute("aria-expanded")).toBe("true");
   });
 
   it("shows People tab on phone (390 px) with a small ... menu for Remove instead of inline Remove buttons", async () => {
@@ -391,6 +410,31 @@ describe("Members in all three group kinds and on a phone", () => {
     expect(menu.textContent).toContain("Remove");
     await click(menu.querySelector('[data-menu-action="remove"]'));
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Remove");
+  });
+});
+
+describe("the guest link", () => {
+  const managing = joinedRoomView(true);
+  const mine = { ...managing, state: { ...managing.state, people: managing.state.people.map((person) => ({ ...person, guestLinks: person.id === "p-ben" })) } };
+  const owned = { ...managing, state: { ...managing.state, me: { id: "p-ben", host: true, guestLinks: true } } };
+  const kinds = [
+    ["a group nobody was invited to", "g-shared", { groups: [sharedGroup({ hosted: undefined, room: undefined })] }],
+    ["a shared group", "g-shared", { groups: [sharedGroup()] }],
+    ["a group without bots", "g-team", { groups: [hostedTeamRoom()] }],
+    ["a joined group, for a member who may manage it", "joined:r-joined", { joinedRooms: [mine] }],
+    ["a joined group, for its owner on another PC", "joined:r-joined", { joinedRooms: [owned] }],
+  ] satisfies [string, string, Parameters<typeof boot>[0]][];
+
+  it.each(kinds.flatMap(([kind, id, held]) => (["desktop", "phone"] as const).map((screen) => [kind, screen, id, held] as const)))("is in Members and not in Group details: %s, %s", async (_, screen, id, held) => {
+    await boot({ ...held, phone: screen === "phone", reducedMotion: true });
+    await act(async () => store.dispatch!({ type: "select", id }));
+    const details = await openGroupDetails();
+    expect(details.querySelector("[data-guest-link], [data-guest-link-row]")).toBeNull();
+    expect(details.textContent).not.toContain("Guest link");
+    await click(details.querySelector('[aria-label="Close group details"]'));
+    const list = await openPeopleTab();
+    await click(list.querySelector("[data-guest-link-row]"));
+    expect(list.querySelector("[data-guest-create]")!.textContent).toBe("Create link");
   });
 });
 
@@ -832,19 +876,19 @@ describe("People tab: shared, working and online at a glance", () => {
     return el && { word: el.textContent, hint: el.title, button: Boolean(el.closest("button")) };
   };
   const shared = { word: "Shared", hint: "Shared with everyone", button: false };
-  /** What a row says with its face, and with words after its name. */
+  /** What a row says with its face or its spinner, and with words at its end. */
   const signs = (row: Element) => {
     const face = row.querySelector<HTMLElement>('[role="img"][title]');
     return {
       face: face && [face.title, face.getAttribute("aria-label")],
-      ring: Boolean(row.querySelector("[data-orbit-ring]")), dot: Boolean(row.querySelector("[data-online]")),
+      spins: Boolean(row.querySelector(".animate-spin")), dot: Boolean(row.querySelector("[data-online]")),
       words: [...row.querySelectorAll("[data-worker-state], [data-bot-shared]")].map((el) => el.textContent),
     };
   };
-  const quiet = { face: null, ring: false, dot: false, words: [] as string[] };
-  const working = { ...quiet, face: ["Working", "Working"], ring: true };
+  const quiet = { face: null, spins: false, dot: false, words: [] as string[] };
+  const working = { ...quiet, face: ["Working since 20:41", "Working since 20:41"], spins: true };
   const online = { ...quiet, face: ["Online", "Online"], dot: true };
-  const people = (list: Element) => Object.fromEntries([...list.querySelectorAll('[data-member="person"]')].map((row) => [row.querySelector(".truncate.font-medium")?.textContent, signs(row)]));
+  const people = (list: Element) => Object.fromEntries([...list.querySelectorAll('[data-member="person"]')].map((row) => [row.querySelector(NAME)?.textContent, signs(row)]));
   const open = async (id: string) => {
     await act(async () => store.dispatch!({ type: "select", id }));
     if (id.startsWith("joined:")) await found(() => $('[data-team-room="joined"][data-team-room-phase="live"]'));
@@ -852,19 +896,17 @@ describe("People tab: shared, working and online at a glance", () => {
   };
   const share = (ids: string[], more = {}) => ({ ...sharedGroup().room!, shared: ids, ...more }) as Group["room"];
 
-  it.each([["en", "2 bots shared", "Can't reach Mina's PC"], ["ko", "봇 2개 공유됨", "Mina 님 PC 연결 안 됨"]] as const)("summarizes a whole card once in %s, even when both notes apply", async (locale, count, away) => {
+  it.each([["en", "2 bots", "Can't reach Mina's PC", "Shared"], ["ko", "봇 2개", "Mina 님 PC 연결 안 됨", "공유됨"]] as const)("says both notes on each bot's own row in %s, and what a folded person hides once", async (locale, count, away, word) => {
     const teamBots = ["Atlas", "Milo"].map((name) => ({ id: name, name, owner: "p-mina", color: "teal" }));
     await boot({ groups: [sharedGroup({ room: share(["Atlas", "Milo"], { teamBots, online: [] }) })], locale });
     const list = await open("g-shared");
     const card = botRow(list, "Milo").closest("[data-member-card]")!;
     const header = card.querySelector('[data-member="person"]')!;
-    expect(header.textContent).toContain(count);
-    expect(header.textContent).toContain(away);
-    expect(list.textContent!.split(away)).toHaveLength(2);
-    expect(card.querySelectorAll("[data-bot-shared]")).toHaveLength(1);
-    expect(card.querySelector("[data-room-bot] [data-bot-shared]")).toBeNull();
+    expect([header, botRow(list, "Atlas"), botRow(list, "Milo")].map((row) => signs(row).words)).toEqual([[], [away, word], [away, word]]);
+    await click(header.querySelector("[data-member-toggle]"));
+    expect(signs(header).words).toEqual([away]);
     await act(async () => store.dispatch!({ type: "groupPatched", group: { id: "g-shared", room: share(["Atlas"], { teamBots }) } }));
-    expect(header.textContent).not.toContain(count);
+    expect(header.querySelector(".member-end")?.textContent).toBe(count);
     expect(list.textContent).not.toContain(away);
     expect(tag(list, "Atlas")).toBeTruthy();
     expect(tag(list, "Milo")).toBeNull();
@@ -890,12 +932,13 @@ describe("People tab: shared, working and online at a glance", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(botRow(list, "Scout").closest("[hidden]")?.id).toBe(toggle.getAttribute("aria-controls"));
     const header = toggle.closest("[data-member]")!;
-    expect(header.querySelector("[data-worker-state]")?.textContent).toBe("Working");
-    expect(header.querySelector("[data-bot-shared]")?.textContent).toBe("2 bots shared");
+    expect(signs(header)).toMatchObject({ face: ["Online", "Online"], spins: true, words: [""] });
+    expect(header.querySelector("[data-worker-state]")?.getAttribute("aria-label")).toBe("Working");
     expect(botRow(list, "Atlas")).toBeTruthy();
     await click(toggle);
     expect(botRow(list, "Scout").closest("[hidden]")).toBeNull();
-    expect(list.querySelector("[data-bot-shared]")!.textContent).toBe("2 bots shared");
+    expect(signs(header).words).toEqual([]);
+    expect(["Scout", "Juno"].map((name) => tag(list, name))).toEqual([shared, shared]);
   });
 
   it.each([["desktop", {}], ["phone", { phone: true }], ["touch screen", { touch: true }]] as const)("tags every shared bot the same on a %s, mine or a teammate's, and shows nothing on a private one", async (_, device) => {
@@ -931,28 +974,27 @@ describe("People tab: shared, working and online at a glance", () => {
     expect([...menu.querySelectorAll("button")].map((item) => item.textContent?.trim())).toEqual(["Message", "Share with everyone", "Remove"]);
   });
 
-  it.each([false, true])("shows the working ring and start time, less motion = %s, and says nothing on an idle bot", async (reducedMotion) => {
+  it.each([false, true])("shows the spinner and start time, less motion = %s, and says nothing on an idle bot", async (reducedMotion) => {
     const since = new Date(2026, 11, 27, 20, 41).getTime();
     await boot({ groups: [sharedGroup({ room: share(["tb-atlas"], { working: [{ id: "tb-atlas", since }] }) })], reducedMotion });
     const list = await open("g-shared");
-    expect(["Scout", "Atlas"].map((name) => signs(botRow(list, name)))).toEqual([quiet, { ...working, words: ["Working", "Shared"] }]);
-    expect(botRow(list, "Atlas").querySelector("time")?.textContent).toBe("since 20:41");
-    const name = botRow(list, "Atlas").querySelector(".truncate.font-medium");
+    expect(["Scout", "Atlas"].map((name) => signs(botRow(list, name)))).toEqual([quiet, { ...working, words: ["20:41", "Shared"] }]);
+    expect(botRow(list, "Atlas").querySelector("time")?.dateTime).toBe(new Date(since).toISOString());
+    const name = botRow(list, "Atlas").querySelector(NAME);
     await act(async () => store.dispatch!({ type: "groupPatched", group: { id: "g-shared", room: share(["tb-atlas"], { working: [] }) } }));
     expect(signs(botRow(list, "Atlas"))).toEqual({ ...quiet, words: ["Shared"] });
-    expect(botRow(list, "Atlas").querySelector(".truncate.font-medium") === name).toBe(true);
+    expect(botRow(list, "Atlas").querySelector(NAME) === name).toBe(true);
   });
 
-  it("keeps requests and queue states on bots while shared and away notes move to the right person", async () => {
+  it("keeps requests, queue states, shared and away notes on the bot they belong to", async () => {
     const room = share(["scout", "juno", "tb-atlas"], { online: [], working: [{ id: "tb-atlas", since: 1 }] });
     const asks = { id: "ask", role: "bot", kind: "options", at: 1, from: { botId: "scout", name: "Scout", color: "blue" }, card: { requestId: "req", tool: "Read", title: "Approval", subtitle: "Review", options: ["Allow", "Deny"] } };
     await boot({ groups: [sharedGroup({ room, messages: [asks], waitingBotIds: ["juno"] } as Partial<Group>)] });
     const list = await open("g-shared");
     expect(["Scout", "Juno", "Atlas"].map((name) => signs(botRow(list, name)))).toEqual([
-      { ...quiet, words: ["Needs someone"] }, { ...quiet, words: ["Queued"] }, { ...quiet, words: ["Shared"] },
+      { ...quiet, words: ["Needs someone", "Shared"] }, { ...quiet, words: ["Queued", "Shared"] }, { ...quiet, words: ["Can't reach Mina's PC", "Shared"] },
     ]);
-    expect(people(list).Edward?.words).toEqual(["2 bots shared"]);
-    expect(people(list).Mina?.words).toEqual(["Can't reach Mina's PC"]);
+    expect([people(list).Edward?.words, people(list).Mina?.words]).toEqual([[], []]);
   });
 
   it("marks who is online with a dot on the face, and nobody who is away", async () => {
@@ -971,10 +1013,10 @@ describe("People tab: shared, working and online at a glance", () => {
   });
 
   it("says it in Korean", async () => {
-    await boot({ groups: [sharedGroup({ room: share(["juno", "tb-atlas"], { working: [{ id: "tb-atlas", since: 1 }] }) })], locale: "ko" });
+    await boot({ groups: [sharedGroup({ room: share(["juno", "tb-atlas"], { working: [{ id: "tb-atlas", since: new Date(2026, 11, 27, 20, 41).getTime() }] }) })], locale: "ko" });
     const list = await open("g-shared");
     expect(tag(list, "Juno")).toEqual({ ...shared, word: "공유됨", hint: "모두와 함께 쓰는 봇" });
-    expect(signs(botRow(list, "Atlas")).face).toEqual(["작업 중", "작업 중"]);
+    expect(signs(botRow(list, "Atlas")).face).toEqual(["작업 중 20:41부터", "작업 중 20:41부터"]);
     expect(people(list).Mina?.face).toEqual(["온라인", "온라인"]);
   });
 });
@@ -983,7 +1025,7 @@ describe("People tab: each person's Settings photo", () => {
   const V = "AbCdEfGhIjKlMnOp";
   const W = "QrStUvWxYz012345";
   const photoOf = (list: Element, name: string) =>
-    [...list.querySelectorAll<HTMLElement>('[data-member="person"]')].find((row) => row.querySelector(".truncate.font-medium, .truncate")?.textContent === name)?.querySelector("img")?.getAttribute("src") ?? null;
+    [...list.querySelectorAll<HTMLElement>('[data-member="person"]')].find((row) => row.querySelector(NAME)?.textContent === name)?.querySelector("img")?.getAttribute("src") ?? null;
   const setAvatar = (avatarUrl?: string) => act(async () => {
     store.dispatch!({ type: "configStatus", config: { features: {}, profile: { name: "Edward", ...(avatarUrl ? { avatarUrl } : {}) } } as never });
   });
@@ -1002,7 +1044,7 @@ describe("People tab: each person's Settings photo", () => {
     expect(photoOf(list, "Mina")).toBe(`/api/room-photos/r-joined/p-mina?v=${V}`);
     expect(photoOf(list, "Ivy")).toBeNull();
     const mina = list.querySelector<HTMLImageElement>(`img[src="/api/room-photos/r-joined/p-mina?v=${V}"]`)!;
-    expect([mina.width, mina.height, mina.className.includes("rounded-full")]).toEqual([24, 24, true]);
+    expect([mina.width, mina.height, mina.className.includes("rounded-full")]).toEqual([22, 22, true]);
     // a picture that cannot load (an older host) falls back to initials
     await act(async () => { mina.dispatchEvent(new Event("error")); });
     expect(photoOf(list, "Mina")).toBeNull();
@@ -1110,13 +1152,13 @@ describe("People tab: each bot's model", () => {
     const roster = buildPeopleRoster({
       name: "Studio", directory: [], instances: [], t,
       room: {
-        bots: [{ id: "h-pixel", name: "Pixel", color: "blue", model: OPUS }, { id: "tb-mochi", name: "Mochi", color: "pink", owner: "p-mina", model: SOL }, { id: "tb-old", name: "Old", color: "blue", owner: "p-mina" }],
+        bots: [{ id: "h-pixel", name: "Pixel", color: "blue", model: OPUS }, { id: "tb-mochi", name: "Mochi", color: "pink", owner: "p-mina", model: SOL }, { id: "tb-old", name: "Old", color: "blue", owner: "p-mina" }, { id: "tb-astra", name: "Astra", color: "blue", owner: "p-mina", model: { kind: "codex", label: "GPT-6.3-Astra" } }],
         people: [{ id: "p-ben", name: "Ben" }, { id: "p-mina", name: "Mina" }], host: "Edward", me: { id: "p-ben", name: "Ben" },
         working: [], online: ["p-mina"], live: true,
       } as never,
     });
     const bots = Object.fromEntries(roster.bots.map((bot) => [bot.id, [bot.modelDriverKind, bot.modelText]]));
-    expect(bots).toEqual({ "h-pixel": ["claudeAgent", "Claude Opus 5.5"], "tb-mochi": ["codex", "GPT-6.2 Sol"], "tb-old": [undefined, null] });
+    expect(bots).toEqual({ "h-pixel": ["claudeAgent", "Claude Opus 5.5"], "tb-mochi": ["codex", "GPT-6.2 Sol"], "tb-old": [undefined, null], "tb-astra": ["codex", "GPT-6.3 Astra"] });
   });
 
   it("sends each of your bots' engine and model name to the groups it is in, again when it changes, and never the account, effort or instructions", async () => {

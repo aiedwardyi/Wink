@@ -110,7 +110,12 @@ export function StorageRow({ reveal = false }: { reveal?: boolean }) {
               <Info size={13} />
             </button>
           </div>
-          <div className="mt-1 text-[12px] text-ink-secondary">
+          {report?.drive && (
+            <div data-storage-free className="mt-1 text-[12px] text-ink">
+              {t("settings.storage.driveFree", { free: formatCardSize(report.drive.free), total: formatCardSize(report.drive.total) })}
+            </div>
+          )}
+          <div className={`${report?.drive ? "mt-0.5" : "mt-1"} text-[12px] text-ink-secondary`}>
             {broken ? t("settings.storage.failed")
               : waiting ? t("settings.storage.measuring")
               : empty ? t("settings.storage.nothing")
@@ -133,11 +138,8 @@ export function StorageRow({ reveal = false }: { reveal?: boolean }) {
         </button>
       </div>
       <Presence open={asking}>
-        {(leaving) => <ConfirmDialog closing={leaving} title={t("settings.storage.confirmTitle")}
-          body={<>
-            {measured && !empty && <>{t("settings.storage.confirmSize", { size: formatSize(report.total) })}<br /></>}
-            {t("settings.storage.confirmBody")}
-          </>}
+        {(leaving) => <ConfirmDialog closing={leaving} title={measured && !empty ? t("settings.storage.confirmTitleSize", { size: formatSize(report.total) }) : t("settings.storage.confirmTitle")}
+          body={t("settings.storage.confirmBody")}
           confirmLabel={t("settings.storage.clean")} confirmDisabled={busy || leaving}
           onConfirm={() => { setAsking(false); void clean(); }} onCancel={() => { cleanResult.current?.("cancelled"); setAsking(false); }} />}
       </Presence>

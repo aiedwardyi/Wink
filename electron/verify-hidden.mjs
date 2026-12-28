@@ -23,6 +23,23 @@ const locate = `where => {
   return node;
 }`;
 
+// Ends the page's opening the way Playwright's animations: "disabled" does, but leaves endless animations and a page's own clock (over 5 s) running.
+// Two frames let a reveal at a new scroll spot, or a step that follows an ended one, start; the rounds are capped for a page that always starts another.
+// An image that just came into view is left out of the picture until it is decoded.
+const endOpening = `(async fresh => {
+  for (let round = 0; round < 4; round++) {
+    let ended = 0;
+    for (const a of document.getAnimations()) {
+      if (a.playState !== "running" || !(a.effect?.getComputedTiming().endTime <= 5000)) continue;
+      try { a.finish(); ended++; } catch {}
+    }
+    if (!ended && (round || !fresh)) return;
+    const shown = [...document.images].filter(img => { const r = img.getBoundingClientRect(); return img.complete && img.naturalWidth && r.bottom > 0 && r.top < innerHeight; });
+    await Promise.all(shown.map(img => img.decode().catch(() => {})));
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  }
+})`;
+
 export function runHiddenVerify(input) {
   const started = Date.now(), adapters = {}, disposers = [], problems = [], notChecked = new Set(), details = [];
   const counts = { planned: 0, completed: 0, passed: 0, failed: 0, blocked: 0, notRun: 0 };
@@ -44,6 +61,16 @@ export function runHiddenVerify(input) {
     if (!casts[tile] || shots.has(`${tile}:${y}`)) return;
     shots.add(`${tile}:${y}`);
     await race(Promise.race([casts[tile].shot().catch(() => {}), new Promise(resolve => setTimeout(resolve, SHOT_MS))]));
+  }
+  const unsettled = new Set();
+  // fresh: the page just loaded, scrolled or was clicked, so its reveals may not have started yet.
+  // Only a filmed page: a hidden one draws about once a second until something films it.
+  async function settle(tile, fresh = false) {
+    if (!casts[tile] || unsettled.has(tile)) return;
+    await race(adapters[tile].ev(`${endOpening}(${fresh})`)).catch(error => {
+      if (runFailure || fatal.has(error.code)) throw fault(runFailure ?? error.code);
+      unsettled.add(tile);
+    });
   }
   const emit = value => {
     const event = { ...value, seq: seq + 1, emittedAt: performance.timeOrigin + performance.now() }, size = Buffer.byteLength(JSON.stringify(event));
@@ -134,16 +161,15 @@ export function runHiddenVerify(input) {
     await race(cdp.send("Emulation.setDeviceMetricsOverride", { width: geometry.cssW, height: geometry.cssH, deviceScaleFactor: geometry.dpr, mobile: geometry.mobile, scale: 1 }));
     if (tile === "phone") await race(cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 }));
     await race(page.loadURL(input.url));
-    if (input.frame) {
-      casts[tile] = startCast({ cdp, page, tile, started, frame: input.frame });
-      casts[tile].readerStop();
-    }
+    if (input.frame) casts[tile] = startCast({ cdp, page, tile, started, frame: input.frame, held: true });
     try { await race(cdp.ev("(() => { void document.body.offsetWidth; return document.fonts.ready.then(() => true); })()")); }
     catch (error) {
       if (runFailure || fatal.has(error.code)) throw fault(runFailure ?? error.code);
       notChecked.add(`fonts (${tile})`);
     }
+    await settle(tile, true);
     await shot(tile, 0);
+    casts[tile]?.show();
     return { cdp, events, loads, aborted, blocked, requests, hmr };
   }
   async function head(urls) {
@@ -193,6 +219,7 @@ export function runHiddenVerify(input) {
         try {
           for (const type of ["mousePressed", "mouseReleased"]) await race(cdp.send("Input.dispatchMouseEvent", { type, x: point.x, y: point.y, button: "left", clickCount: 1 }));
         } finally { await cdp.ev("lv.allow(false)").catch(() => {}); }
+        await settle(tile, true);
         casts[tile]?.readerStop();
       }
     } catch (error) {
@@ -218,6 +245,7 @@ export function runHiddenVerify(input) {
       });
       if (forms) notChecked.add("form delivery");
       const looked = [];
+      await settle(tile);
       for (const rule of rules) {
         if (tile === "desktop" && rule === scrollRule) continue;
         if (guard.layout && (rule === detailsRule || rule === wrapsRule || tile === "phone" && (rule === scrollRule || rule === menuRule))) { notChecked.add(`phone layout (${guard.layout})`); continue; }
@@ -255,38 +283,54 @@ export function runHiddenVerify(input) {
       });
       let y = viewport?.y ?? 0, lastTarget = y;
       // Pages often fill in after the opening shot; picture what the rules just measured.
-      if (stops.length) { shots.delete(`${tile}:${y}`); await shot(tile, y); }
-      // Content can move between measuring and that picture (a banner loads and pushes an image down), so measure again from the layout it shows.
+      if (stops.length) { shots.delete(`${tile}:${y}`); await settle(tile); await shot(tile, y); }
+      // Content can move between measuring and a picture (a banner loads and pushes an image down), so measure again from the layout it shows.
       // An element that is no longer drawn (a carousel hid it) has an empty box, so its stop keeps the box it was measured at.
-      const wheres = [...new Set(stops.filter(stop => stop.element.at && stop.element.box).map(stop => stop.element.where))];
-      const now = wheres.length && await race(cdp.ev(`((wheres, locate) => ({ at: wheres.map(where => { const node = locate(where); if (!node) return null; const r = node.getBoundingClientRect(); return r.width && r.height ? [r.x, r.y + scrollY] : null; }), maxScroll: Math.max(0, document.documentElement.scrollHeight - innerHeight) }))(${JSON.stringify(wheres)}, ${locate})`)).catch(error => {
-        if (runFailure || fatal.has(error.code)) throw fault(runFailure ?? error.code);
-        return null;
-      });
-      if (Array.isArray(now?.at)) {
+      const follow = async list => {
+        const wheres = [...new Set(list.filter(stop => stop.element.at && stop.element.box).map(stop => stop.element.where))];
+        const now = wheres.length && await race(cdp.ev(`((wheres, locate) => ({ at: wheres.map(where => { const node = locate(where); if (!node) return null; const r = node.getBoundingClientRect(); return r.width && r.height ? [r.x, r.y + scrollY] : null; }), maxScroll: Math.max(0, document.documentElement.scrollHeight - innerHeight) }))(${JSON.stringify(wheres)}, ${locate})`)).catch(error => {
+          if (runFailure || fatal.has(error.code)) throw fault(runFailure ?? error.code);
+          return null;
+        });
+        if (!Array.isArray(now?.at)) return;
         const moved = new Map(wheres.map((where, index) => [where, now.at[index]]));
-        for (const { element } of stops) {
+        for (const { element } of list) {
           const at = element.at && element.box && moved.get(element.where);
-          if (at) element.box = [element.box[0] + at[0] - element.at[0], element.box[1] + at[1] - element.at[1], element.box[2], element.box[3]];
+          if (!at) continue;
+          element.box = [element.box[0] + at[0] - element.at[0], element.box[1] + at[1] - element.at[1], element.box[2], element.box[3]];
+          element.at = at;
         }
+        return now;
+      };
+      const now = await follow(stops);
+      if (now) {
         if (viewport && Number.isFinite(now.maxScroll)) viewport.maxScroll = now.maxScroll;
         stops.sort((a, b) => docY(a.element) - docY(b.element));
       }
+      const targetOf = element => {
+        const step = Math.max(1, viewport.height - 120);
+        return Math.min(viewport.maxScroll, Math.max(0, Math.floor(Math.max(0, docY(element) - 80) / step) * step));
+      };
       const failed = new Set();
-      for (const { look, element } of stops) {
+      for (const [index, stop] of stops.entries()) {
+        const { look, element } = stop;
         if (failed.has(look)) continue;
         try {
           const { rule, remaining } = look;
           if (element.box && viewport) {
-            const documentY = docY(element), height = viewport.height;
-            const target = Math.min(viewport.maxScroll, Math.max(0, Math.floor(Math.max(0, documentY - 80) / Math.max(1, height - 120)) * Math.max(1, height - 120)));
+            const target = stop.target ?? targetOf(element);
             if (target !== lastTarget) {
               flushChecks();
               y = await race(cdp.ev(`(() => { scrollTo({ top: ${target}, behavior: "instant" }); void document.body.offsetWidth; return scrollY; })()`));
               lastTarget = target;
-              emit({ kind: "scroll", tile, y }); await shot(tile, y);
+              emit({ kind: "scroll", tile, y });
+              await settle(tile, true); await shot(tile, y);
+              // A reveal moves what it shows, so the boxes at this stop come from its picture; the stop itself stays.
+              const here = stops.slice(index).filter(other => other.element.box && targetOf(other.element) === target);
+              for (const other of here) other.target = target;
+              await follow(here);
             }
-            element.box = [element.box[0], documentY - y, element.box[2], element.box[3]];
+            element.box = [element.box[0], docY(element) - y, element.box[2], element.box[3]];
             element.scrollY = y;
           }
           const found = remaining.filter(row => row.where === element.where && (!element.rule || element.rule === row.rule) && element.bad !== false);

@@ -257,8 +257,21 @@ describe("an edit while the bot works", () => {
     await idle();
   });
 
-  it("asks the next line again, once, after the corrected one and before the line behind it", async () => {
+  it("asks the next line again together with the corrected one, once, before the line behind the reply", async () => {
+    const { first, second, third } = await threeLines("joins");
+    expect((await edit(first.id, "First. hold:joins-again partial:Again")).status).toBe(202);
+    await vi.waitFor(() => expect(asked("First. hold:joins-again")).toContain(second.text), { timeout: 10_000 });
+    const waiting = (await api("GET", "/api/bots")).body.queued[threadId];
+    expect(waiting.map((line: any) => [line.text, line.sendId])).toEqual([[third.text, third.sendId]]);
+    for (const hold of ["joins-again", "joins-2", "joins-3"]) release(hold);
+    await vi.waitFor(async () => expect((await shown()).map((row) => row.role)).toEqual(["user", "user", "bot", "user", "bot"]), { timeout: 20_000 });
+    await idle();
+    expect(await users()).toEqual(["First. hold:joins-again partial:Again", second.text, third.text]);
+  });
+
+  it("asks the next line again, once, after the corrected one and before the line behind it when another model answers it", async () => {
     const { first, second, third } = await threeLines("next");
+    await api("PATCH", `/api/bots/${id}`, { modelSelection: { instanceId: "claude", model: "claude-other" } });
     expect((await edit(first.id, "First. hold:next-again partial:Again")).status).toBe(202);
     const waiting = (await api("GET", "/api/bots")).body.queued[threadId];
     expect(waiting.map((line: any) => [line.text, line.sendId])).toEqual([[second.text, second.sendId], [third.text, third.sendId]]);
@@ -383,10 +396,9 @@ describe("an edit while the bot works", () => {
     await idle();
     expect(asked("Count the plum trays")).not.toContain(later);
     expect(told("Count the plum trays")).toContain("\n- post_to_group (Garden)\n");
-    await vi.waitFor(() => expect(told(later)).toBe(told("Count the plum trays")), { timeout: 20_000 });
+    expect(told(later)).toBe(told("Count the plum trays"));
     await send("Tell Garden once more", { sendId: randomUUID() });
     await idle();
-    await vi.waitFor(() => asked("Tell Garden once more"), { timeout: 20_000 });
     expect(told("Tell Garden once more")).toBeUndefined();
   });
 

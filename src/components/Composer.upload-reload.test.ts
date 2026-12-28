@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { createHash } from "node:crypto";
-import { act, createElement } from "react";
+import { act, createElement, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -8,7 +8,7 @@ import { dropUpload, uploadJobs } from "@/lib/big-upload";
 import { fileAttachment, uploadAttachment } from "@/lib/composer-attachments";
 import { getDraftAttachments, setDraftAttachments, unconfirmedSends } from "@/lib/drafts";
 import { onHoldReleased, reloadHeld } from "@/lib/reload-hold";
-import { StoreProvider, type Bot } from "@/state/store";
+import { StoreProvider, useStoreSelect, type Bot } from "@/state/store";
 
 import { Composer } from "./Composer";
 
@@ -37,6 +37,13 @@ afterEach(async () => {
 async function mountComposer(props: Parameters<typeof Composer>[0] = {}) {
   let answer!: () => void;
   const uploaded = new Promise<void>((resolve) => (answer = resolve));
+  let ready!: () => void;
+  const engineReady = new Promise<void>((resolve) => (ready = resolve));
+  function Engines() {
+    const known = useStoreSelect((state) => state.instances.some((instance) => instance.instanceId === props.bot?.modelSelection.instanceId));
+    useEffect(() => { if (known) ready(); }, [known]);
+    return null;
+  }
   const fetch = vi.fn(async (url: string, init?: RequestInit) => {
     if (url === "/api/instances") return Response.json({ instances: [{ instanceId: "inst", capabilities: { images: true } }] });
     if (!String(url).includes("/api/attachments")) return Response.json({ error: "not in this test" }, { status: 404 });
@@ -49,14 +56,14 @@ async function mountComposer(props: Parameters<typeof Composer>[0] = {}) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
-  await act(async () => root.render(createElement(StoreProvider, null, createElement(Composer, props))));
+  await act(async () => root.render(createElement(StoreProvider, null, createElement(Engines), createElement(Composer, props))));
   unmount = async () => {
     await act(async () => root.unmount());
     host.remove();
   };
   const uploads = () => fetch.mock.calls.filter(([url]) => String(url).includes("/api/attachments")).length;
   const signals = () => fetch.mock.calls.flatMap(([url, init]) => String(url).includes("/api/attachments") ? [init?.signal] : []);
-  return { host, answer, uploads, signals };
+  return { host, answer, uploads, signals, engineReady };
 }
 
 const image = () => new File([new Uint8Array([1, 2, 3])], "shot.png", { type: "image/png" });
@@ -156,13 +163,13 @@ describe("picture still uploading", () => {
 
   it("goes along with its line when the PC is out of reach, and the line waits instead of the box", async () => {
     const bot: Bot = { id: "b1", threadId: "t1", name: "Bot", title: "", description: "", notifications: false, color: "blue", unread: false, busy: false, messages: [], modelSelection: { instanceId: "inst", model: "m" } };
-    const { host, uploads } = await mountComposer({ bot });
+    const { host, uploads, engineReady } = await mountComposer({ bot });
     const live = FakeEventSource.last!;
     await act(async () => {
       live.onopen!();
       live.onmessage!({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "c1" }), lastEventId: "" });
     });
-    await vi.waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => url === "/api/instances")).toBe(true));
+    await engineReady;
     await act(async () => live.onerror!());
     const box = host.querySelector("textarea")!;
     await act(async () => intakes[1]![1](host));

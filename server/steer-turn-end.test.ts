@@ -1,14 +1,21 @@
 // A line sent in the moment a turn ends: the engine says "I have it" and the turn is over before that answer is back.
+import { readFileSync, writeFileSync } from "node:fs";
 import { IncomingMessage, ServerResponse } from "node:http";
 import { Socket } from "node:net";
+import { join } from "node:path";
 
 import { afterEach, expect, it, vi } from "vitest";
 import { createBotChatRoutes } from "./bot-chat-routes.ts";
+import * as cold from "./cold-thread.ts";
+import { DATA_DIR } from "./config.ts";
+import { syncedRow, withoutTaker } from "./line-taker.ts";
+import { createQueuePressure, QUEUE_PRESSURE_WORKER_NOTE } from "./queue-pressure.ts";
 import { cancelQuickAsks } from "./quick-ask.ts";
 import { SendSequencer } from "./send-idempotency.ts";
-import { _resetSteerQueue, cancelQueuedSends, drainSteeredMessages, waitingSends } from "./steer-queue.ts";
+import { _resetSteerQueue, cancelQueuedSends, cancelSteeredMessage, drainSteeredMessages, initializeSteerQueue, rewordQueuedSend, waitingSends } from "./steer-queue.ts";
 import { Store, type Message } from "./store.ts";
 import { syncHold } from "./sync-hold.ts";
+import { unsettledRequest } from "./task-recovery-flush.ts";
 
 afterEach(() => {
   _resetSteerQueue();
@@ -16,10 +23,10 @@ afterEach(() => {
 });
 
 const selection = () => ({ instanceId: "claude", model: "opus", effort: "max" as const });
-type Consumed = (taken: boolean) => void;
+type Consumed = (taken: boolean, afterReply?: boolean, unproven?: boolean) => void;
 
 /** One bot in the middle of a turn, and the app's POST /api/bots/:id/messages. */
-function chat(steer: (store: Store, botId: string, text: string, consumed: Consumed) => Promise<boolean>, extra: Partial<Parameters<typeof createBotChatRoutes>[0]> = {}) {
+function chat(steer: (store: Store, botId: string, text: string, consumed: Consumed) => Promise<boolean>, extra: Partial<Parameters<typeof createBotChatRoutes>[0]> = {}, provider = "claudeAgent") {
   type Deps = Parameters<typeof createBotChatRoutes>[0];
   const store = new Store(selection);
   const { id: botId, threadId } = store.createBot({}, { seedMessages: false });
@@ -40,8 +47,9 @@ function chat(steer: (store: Store, botId: string, text: string, consumed: Consu
     ensureChatLatency: noop, markChatLatency: noop, clientMessage: (m) => m, startTurn,
     instanceForBot: () => ({
       adapter: {
-        provider: "claudeAgent",
+        provider,
         capabilities: { queueing: true, steerConsumed: true },
+        interruptTurn: async () => {},
         steer: async (_thread: string, text: string, consumed: Consumed) => {
           const taken = await steer(store, botId, text, consumed);
           if (taken) handed.push(`running turn: ${text.split("\n").at(-1)}`);
@@ -52,7 +60,7 @@ function chat(steer: (store: Store, botId: string, text: string, consumed: Consu
     ...extra,
   };
   const routes = createBotChatRoutes(deps as Deps);
-  async function post(body: { text: string; sendId: string; queueId?: string; deliver?: "after" }) {
+  async function post(body: { text: string; sendId?: string; queueId?: string; deliver?: "after" }) {
     const req = new IncomingMessage(new Socket());
     req.push(Buffer.from(JSON.stringify({ threadId, ...body })));
     req.push(null);
@@ -68,10 +76,40 @@ function chat(steer: (store: Store, botId: string, text: string, consumed: Consu
     return { status: res.statusCode, ...data };
   }
   const rows = (text: string) => store.messagesFor(threadId).filter((row) => row.role === "user" && row.text === text);
-  return { store, botId, threadId, handed, post, rows, drain };
+  return { store, botId, threadId, handed, post, rows, drain, routes };
 }
 
 const line = { text: "use the blue logo", sendId: "send-turn-end-0000000001" };
+
+it.each([["note", true], ["note", false], ["receipt", true], ["receipt", false]] as const)("only this chat's Stop cancels a line waiting for the %s (stopped here: %s)", async (when, here) => {
+  const steer = vi.fn(async () => true);
+  const stopped: string[] = [];
+  const stop = async () => {
+    const req = new IncomingMessage(new Socket());
+    req.push(null);
+    const res = new ServerResponse(req);
+    vi.spyOn(res, "end").mockReturnValue(res);
+    await app.routes.interrupt(req, res, ["", app.botId] as unknown as RegExpMatchArray);
+    expect(res.statusCode).toBe(200);
+  };
+  const stops = async () => {
+    if (here) await stop();
+    app.store.setActivity(app.botId, "working", other.threadId);
+    await stop();
+  };
+  const noop = () => {};
+  const app = chat(steer, {
+    routines: { activeRunForBot: () => null } as never, taskResumes: { forgetThread: noop } as never, turnStartClaims: new Map(),
+    onStop: (_bot, id) => stopped.push(id), dispatchedAt: () => 1, bumpTurnEpoch: () => 1,
+    markThreadInterrupted: noop, flushInterruptedTask: () => null, releaseInterruptedBot: noop, closeOpenApprovals: noop,
+    queuePressure: { note: async () => { if (when === "note") await stops(); return null; } },
+  });
+  const other = app.store.createTask(app.botId, "Other", false)!;
+  const lookup = when === "receipt" ? vi.spyOn(cold, "sentRow").mockImplementationOnce(async () => { await stops(); return undefined; }) : undefined;
+  const sent = await app.post(line).finally(() => lookup?.mockRestore());
+  expect(stopped).toEqual(here ? [app.threadId, other.threadId] : [other.threadId]);
+  expect({ sent, calls: steer.mock.calls.length }).toMatchObject(here ? { sent: { cancelled: true }, calls: 0 } : { sent: { steered: true }, calls: 1 });
+});
 
 it.each([false, true])("rejects a late acknowledgement after deletion even with an early read (%s)", async (read) => {
   const app = chat(async (store, botId, _text, consumed) => {
@@ -228,6 +266,145 @@ it("leaves a dropped line that waits in the chat alone on Stop, not in the box t
 });
 
 const correction = { text: "actually red", sendId: "send-turn-end-0000000002" };
+
+function restart(store: Store) {
+  store.flushSaves();
+  _resetSteerQueue();
+  const next = new Store(selection);
+  initializeSteerQueue(next);
+  return next;
+}
+
+it("ignores a stale pending receipt for a typed line already read", async () => {
+  const app = await takenLine();
+  const file = join(DATA_DIR, "queued-sends.json");
+  const pending = readFileSync(file);
+  app.late(true);
+  writeFileSync(file, pending);
+  const next = restart(app.store);
+  expect(next.messagesFor(app.threadId).filter(row => row.sendId === line.sendId)).toMatchObject([{ steered: true, steerRead: true }]);
+  expect(waitingSends()[app.threadId]).toBeUndefined();
+});
+
+it("keeps a line without a send ID between the two orders when a worker note rides with it", async () => {
+  const prompts: string[] = [];
+  const drops: Consumed[] = [];
+  const app = chat(async (_store, _id, text, consumed) => {
+    prompts.push(text);
+    drops.push(consumed);
+    return true;
+  }, {
+    quitting: () => true,
+    queuePressure: createQueuePressure({
+      turn: () => ({ botId: app.botId, turnId: "turn", helperHint: true }), startedAt: () => 0,
+      room: () => false, workerReady: () => true, livePanes: async () => 1,
+      messages: id => app.store.activePath(id), waiting: () => [],
+    }),
+  });
+  const middle = { text: "Add blue to the list" };
+  for (const item of [line, middle, correction]) expect((await app.post(item)).steered).toBe(true);
+  expect(prompts.map(text => text.includes(QUEUE_PRESSURE_WORKER_NOTE))).toEqual([false, true, false]);
+  for (const drop of drops) drop(false);
+  const next = restart(app.store);
+  const run = vi.fn();
+  for (const _ of prompts) drainSteeredMessages(next, run);
+  expect(run.mock.calls.map(call => call[2])).toEqual([line.text, middle.text, correction.text]);
+});
+
+it.each(["before", "after", "never"] as const)("keeps one copy through two restarts (read relative to the write: %s)", async when => {
+  let report!: Consumed;
+  const app = chat(async (_store, _id, _text, consumed) => {
+    report = consumed;
+    if (when === "before") report(true);
+    return true;
+  });
+  const { threadId } = app;
+  const start = app.store.appendMessage(threadId, { role: "user", kind: "text", text: "start" });
+  await app.post(line);
+  if (when === "after") report(true);
+  const next = restart(restart(app.store));
+  const rows = next.activePath(threadId);
+  const sent = rows.find(row => row.sendId === line.sendId)!;
+  const prompt = unsettledRequest({ instructionId: start.id }, rows);
+  const run = vi.fn();
+  drainSteeredMessages(next, run);
+  drainSteeredMessages(restart(next), run);
+  expect([prompt, ...run.mock.calls.map(call => call[2])]).toEqual(when === "never" ? ["start", line.text] : ["start"]);
+  expect(next.activePath(threadId).filter(row => row.sendId === line.sendId)).toHaveLength(1);
+  if (when !== "never") {
+    expect(withoutTaker(sent).steerRead).toBeUndefined();
+    expect(syncedRow(withoutTaker(sent), sent).steerRead).toBe(true);
+  }
+});
+
+it.each(["codex", "grokAgent"])("recognizes what %s can confirm as the app closes", async provider => {
+  const app = chat(async (_store, _id, _text, consumed) => {
+    consumed(true, provider === "grokAgent", true);
+    return true;
+  }, { quitting: () => true }, provider);
+  expect((await app.post(line)).steered).toBe(true);
+  const run = vi.fn();
+  drainSteeredMessages(restart(app.store), run);
+  expect(run.mock.calls.map(call => call[2])).toEqual(provider === "codex" ? [line.text] : []);
+});
+
+it("keeps a read that beats a failed chat write across a crash", async () => {
+  const app = chat(async (_store, _id, _text, consumed) => { consumed(true); return true; });
+  vi.spyOn(app.store, "appendMessage").mockImplementationOnce(() => { throw new Error("disk full"); });
+  expect((await app.post(line)).status).toBe(500);
+  const next = restart(app.store);
+  expect(waitingSends()[app.threadId]).toBeUndefined();
+  expect(next.activePath(app.threadId).filter(row => row.text === line.text)).toHaveLength(1);
+});
+
+it("keeps a late read when the row could not be updated", async () => {
+  const app = await takenLine();
+  vi.spyOn(app.store, "patchRow").mockImplementationOnce(() => { throw new Error("disk full"); });
+  app.late(true);
+  const next = restart(app.store);
+  expect(waitingSends()[app.threadId]).toBeUndefined();
+  expect(next.activePath(app.threadId).filter(row => row.text === line.text)).toMatchObject([{ steerRead: true }]);
+});
+
+it("keeps the earlier request when a later unread line is withdrawn", async () => {
+  const app = chat(async () => true);
+  const { threadId } = app;
+  const start = app.store.appendMessage(threadId, { role: "user", kind: "text", text: "start" });
+  await app.post(line);
+  expect(cancelSteeredMessage(app.botId, line.sendId, app.store)).toEqual({ cancelled: true });
+  const next = restart(app.store);
+  expect(unsettledRequest({ instructionId: start.id }, next.activePath(threadId))).toBe("start");
+});
+
+it("keeps an unread line with the request it joined after Stop", async () => {
+  const app = chat(async () => true);
+  const { threadId } = app;
+  const start = app.store.appendMessage(threadId, { role: "user", kind: "text", text: "start" });
+  await app.post(line);
+  expect(cancelQueuedSends(app.botId, threadId, app.store)).toEqual([]);
+  const next = restart(app.store);
+  expect(unsettledRequest({ instructionId: start.id }, next.activePath(threadId))).toBe(`start | ${line.text}`);
+});
+
+it.each(["cancel", "Stop", "edit"])("respects %s during recovery of a line still inside the engine", async action => {
+  const app = await takenLine();
+  const { botId, threadId } = app;
+  let store = app.store;
+  if (action === "cancel") expect(cancelSteeredMessage(botId, line.sendId, store)).toEqual({ cancelled: true });
+  if (action === "Stop") expect(cancelQueuedSends(botId, threadId, store)).toEqual([]);
+  if (action === "edit") {
+    store = restart(store);
+    const held = waitingSends()[threadId]?.[0];
+    expect(held).toBeDefined();
+    expect(rewordQueuedSend(store, botId, threadId, held!.queueId, correction.text, undefined, () => correction.text)).toBe(true);
+  } else app.late(false);
+  const next = restart(store);
+  const run = vi.fn();
+  drainSteeredMessages(next, run);
+  expect(run.mock.calls.map(call => call[2])).toEqual(action === "edit" ? [correction.text] : []);
+  const rows = next.activePath(threadId).filter(row => row.sendId === line.sendId);
+  expect(rows).toMatchObject([action === "edit" ? { text: correction.text } : action === "cancel" ? { takenBack: true } : { stopped: true }]);
+});
 
 it("puts a dropped line back before a correction that waits for the next turn", async () => {
   const app = await takenLine();

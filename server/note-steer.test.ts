@@ -677,8 +677,28 @@ describe("steering into the Codex driver (fake app-server)", () => {
     expect(await wakes()).toEqual(how === "unread" ? [[line]] : []);
   });
 
-  it.each([["steer", "done"], ["steer", "fail"], ["steer-quiet", "done"]])("counts acceptance on an older Codex that names no reads, so nothing comes twice (%s, %s)", async (mode, how) => {
-    const { events, reads, report, wakes, working } = await liveTurn([["accept", "work", how]], { FAKE_CODEX_READS: "none", FAKE_CODEX_MODE: mode });
+  it.each([[], ["other-work"], ["work"]])("wakes once after a failed turn without a read on an older server (%#)", async (...output) => {
+    const { reads, report, wakes, working } = await liveTurn([["accept", ...output, "fail"]], { FAKE_CODEX_READS: "none" });
+    await working();
+    const { line, arrived } = report("tests pass");
+    await arrived;
+    expect(reads).toEqual([false]);
+    expect(await wakes()).toEqual([[line]]);
+  });
+
+  it("keeps a helper note pending when an older server only accepts the write", async () => {
+    const { adapter, bot, accepted, reads, delivered, report, working } = await liveTurn([["accept"], ["accept", "work", "done"]], { FAKE_CODEX_READS: "none" });
+    await working();
+    const { arrived } = report("tests pass");
+    await vi.waitFor(() => expect(accepted).toEqual([true]));
+    expect(reads).toEqual([]);
+    expect(delivered()).toBeUndefined();
+    await adapter.steer!(bot.threadId, "and the docs");
+    await arrived;
+  });
+
+  it.each(["steer", "steer-quiet"])("settles a report once when an older server finishes the turn (%s)", async mode => {
+    const { events, reads, report, wakes, working } = await liveTurn([["accept", "work", "done"]], { FAKE_CODEX_READS: "none", FAKE_CODEX_MODE: mode });
     if (mode === "steer") await working();
     else await events.until((event) => event.type === "thread.token-usage.updated");
     await report("tests pass").arrived;

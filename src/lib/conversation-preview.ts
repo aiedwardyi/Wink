@@ -8,7 +8,7 @@ import { attachedFilePreview, linkWords } from "@/lib/composer-attachments";
 import { t, type Translate } from "@/lib/i18n";
 import { notePreview } from "@/lib/pane-note";
 import { cardOutcome } from "@/lib/routine-card";
-import { isShownMessage } from "@/lib/shown-message";
+import { isLateNote, isShownMessage } from "@/lib/shown-message";
 import { previewMessages, type Bot, type Group } from "@/state/store";
 import { parsePaneNote } from "../../shared/pane-note";
 import { visitorName } from "../../shared/visitors";
@@ -57,7 +57,7 @@ export function conversationPreview(
   const visible = previewMessages(bot);
   for (let i = visible.length - 1; i >= 0; i--) {
     const text = messagePreview(visible[i], translate, showToolCalls);
-    if (text) return text;
+    if (text && !isLateNote(visible, i)) return text;
   }
   return "";
 }
@@ -81,7 +81,7 @@ export function roomConversationPreview(
   for (let i = group.messages.length - 1; i >= 0; i--) {
     const last = group.messages[i];
     const text = messagePreview(last, translate, showToolCalls);
-    if (!text) continue;
+    if (!text || isLateNote(group.messages, i)) continue;
     if (last.author?.kind === "person") return translate("chrome.speakerPrefix", { name: visitorName(last.author), text });
     if (last.role === "user") return translate("chrome.youPrefix", { text });
     return last.from ? translate("chrome.speakerPrefix", { name: last.from.name, text }) : text;

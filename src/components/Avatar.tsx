@@ -148,8 +148,8 @@ export type BotAvatarProps = Omit<MausAvatarProps, "color" | "mascotStyle"> & {
     /** a room bot's picture from another PC: a teammate's bot's small copy, or this PC's address for a host bot's */
     portrait?: string;
   };
-  /** Working-row only. Other call sites leave this off. "still" keeps the ring, unturned, under less motion. */
-  orbitRing?: boolean | "still";
+  /** Working-row only. Other call sites leave this off. */
+  orbitRing?: boolean;
 };
 
 const useAvatarRound = () => useSyncExternalStore(subscribeAvatarRound, avatarRound, avatarRound);
@@ -265,7 +265,6 @@ export function BotAvatar({ bot, size = 44, label, orbitRing = false, ...mascotP
   if (!orbitRing) return face;
   return (
     <OrbitRingFrame
-      still={orbitRing === "still"}
       style={workingRingStyle({
         size,
         crop: profile.avatarCrop,
@@ -350,13 +349,13 @@ export function InitialsAvatar({
 }
 
 /** A person in a member list. The green dot is cut out of the face, so its edge is whatever lies behind the row. */
-export function PersonFace({ name, imageUrl, online = false }: { name: string; imageUrl?: string; online?: boolean }) {
+export function PersonFace({ name, imageUrl, online = false, size = 24 }: { name: string; imageUrl?: string; online?: boolean; size?: number }) {
   const { t } = useI18n();
   const hint = online ? t("team.online") : undefined;
   return (
     <span role={hint && "img"} aria-label={hint} title={hint} className="member-face relative flex shrink-0 *:pointer-events-none">
-      <span className={online ? "flex mask-[radial-gradient(circle_at_21px_21px,transparent_5.5px,#000_6px)]" : "flex"}>
-        <InitialsAvatar initials={profileInitials({ name })} imageUrl={imageUrl} size={24} tone="bg-control" />
+      <span className={online ? "flex mask-[radial-gradient(circle_at_calc(100%_-_3px)_calc(100%_-_3px),transparent_5.5px,#000_6px)]" : "flex"}>
+        <InitialsAvatar initials={profileInitials({ name })} imageUrl={imageUrl} size={size} tone="bg-control" />
       </span>
       {online && <span data-online className="absolute -bottom-px -right-px size-2 rounded-full bg-success" />}
     </span>

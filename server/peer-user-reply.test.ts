@@ -137,6 +137,38 @@ describe("peer user replies", () => {
     expect(answer).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["a reaction", {}, "No, 2 tests fail."],
+    ["a late reply of another turn", {}, "No, 2 tests fail."],
+    ["only a picture", { text: '<attached-image path="C:/pics/build.png" />' }, "No, 2 tests fail."],
+    ["a take back", { takenBack: true }, ""],
+    ["a stop", { stopped: true }, ""],
+  ] as const)("shows and saves the same tagged answer once after %s", (kind, props, shown) => {
+    const line = joined("Is the build green?", props);
+    if (kind === "a reaction") store.toggleReaction(bot.threadId, line.id, "👀", bot.id);
+    if (kind === "a late reply of another turn") store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "The import is done." });
+    const before = texts();
+    const item = text("<user1>No, 2 tests fail.</user1>");
+    expect(peerUserRuntime(item, store)).toMatchObject({ text: shown });
+    persistPeerUserReply(store, item);
+    expect(peerUserRuntime(item, store)).toMatchObject({ text: "" });
+    persistPeerUserReply(store, item);
+    finish();
+    drain();
+    expect(texts().slice(before.length).map(row => row.text)).toEqual(shown ? [shown] : []);
+    expect(answer).not.toHaveBeenCalled();
+  });
+
+  it("asks for no words when a reaction was the only reply", () => {
+    const { message } = user();
+    store.toggleReaction(bot.threadId, message.id, "👀", bot.id);
+    persistPeerUserReply(store, text("For my teammate."));
+    finish();
+    drain();
+    expect(work).not.toHaveBeenCalled();
+    expect(answer).not.toHaveBeenCalled();
+  });
+
   it("does not count an echo from a room as a reply to the person", () => {
     joined();
     finish();
@@ -170,6 +202,17 @@ describe("peer user replies", () => {
     expect(answer).toHaveBeenCalledOnce();
     expect(answer.mock.calls[0]![1]).toContain("stage");
     expect(answer.mock.calls[0]![1]).not.toContain("truck");
+  });
+
+  it.each([
+    ["Can you verify the fix visually?", false], ["Can you take a screenshot?", false],
+    ["Can you explain why?", true], ["어느 브랜치인가요?", true],
+  ] as const)("only joins a plain question to a running answer: %s", (line, joins) => {
+    end();
+    joined();
+    finish();
+    drain();
+    expect(answering(bot.threadId, line)).toBe(joins);
   });
 
   it("keeps the rest of a batch if an answer arrives during preparation", async () => {
@@ -332,10 +375,10 @@ describe("peer user replies", () => {
     expect(answer).not.toHaveBeenCalled();
   });
 
-  it("keeps a queued question when the first gets a late answer before dispatch", () => {
+  it("keeps a queued nudge when the first gets a late answer before dispatch", () => {
     const first = joined();
     finish();
-    const next = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "When does the gate close?" });
+    const next = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "???" });
     const batch = joinQueuedAnswer(store, bot.id, bot.threadId, next)!;
     store.patchMessage(bot.threadId, first.id, { reactions: [{ by: bot.id, emoji: "👍" }] });
     expect(batch.opts.answerPending()).toBe(false);

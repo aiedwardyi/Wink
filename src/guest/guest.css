@@ -96,6 +96,7 @@ a { color: inherit; }
   border-radius: 8px;
   background: var(--accent);
   color: var(--accent-ink);
+  font-size: 14px;
   font-weight: 600;
   box-shadow: 0 6px 20px color-mix(in srgb, var(--accent) 30%, transparent);
 }
@@ -164,7 +165,7 @@ a { color: inherit; }
 .door > :not(.door-mark, .language) { width: 100%; max-width: var(--column, 22rem); animation: arrive var(--motion-large) var(--ease-standard) both; }
 .door > :nth-child(4) { animation-delay: calc(var(--motion-fast) / 2); }
 .door > :nth-child(n + 5) { animation-delay: var(--motion-fast); }
-.door h1 { font-size: clamp(30px, 9.4vw, 42px); line-height: 1.16; letter-spacing: -0.022em; font-weight: 700; text-wrap: balance; }
+.door h1 { font-size: 28px; line-height: 1.16; letter-spacing: -0.022em; font-weight: 700; text-wrap: balance; }
 .door h1 span { display: block; margin-bottom: 8px; font-size: 16px; line-height: 1.5; letter-spacing: 0; font-weight: 400; color: var(--ink-secondary); }
 .door form {
   display: grid;
@@ -182,7 +183,7 @@ a { color: inherit; }
 .field input { display: block; width: 100%; height: 48px; padding: 0 14px; border: 0; border-radius: inherit; background: none; color: var(--ink); font-size: 17px; }
 .door input:focus-visible { outline-offset: -1px; }
 .door .quiet { font-size: 14px; line-height: 1.5; color: var(--ink-secondary); text-wrap: balance; text-shadow: 0 0 8px var(--app), 0 0 3px var(--app); }
-.door-words { font-size: 19px; line-height: 1.5; font-weight: 600; text-wrap: balance; }
+.door-words { font-size: 18px; line-height: 1.5; font-weight: 600; text-wrap: balance; }
 .wink-card {
   display: grid;
   gap: 6px;

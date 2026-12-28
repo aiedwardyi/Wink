@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { ArrowLeftRight, Check, Laptop, Monitor, Pencil, Plus } from "lucide-react";
 
 import { isImeKey } from "@/lib/composer-enter";
-import { leaveFor } from "@/lib/back-navigation";
+import { inPcWindow, leaveFor } from "@/lib/back-navigation";
 import { onThisPc } from "@/lib/devices-setup";
 import { useSavedField } from "@/lib/saved-field";
 import { useI18n, type LocaleId } from "@/lib/i18n";
@@ -362,7 +362,11 @@ export function DeviceSwitcher({
                       if (device.current) return close();
                       // A browser sent to an offline PC lands on a raw error, so say so in place.
                       if (!deviceWindow && device.offline) return setOfflineNote(t("chrome.deviceOfflineNote", { name: device.name }));
-                      if (!deviceWindow) return navigate(`https://${device.host}/`);
+                      if (!deviceWindow) {
+                        navigate(`https://${device.host}/`);
+                        if (inPcWindow()) close();
+                        return;
+                      }
                       void deviceWindow.open(device.host, device.name, device.relayHost).then((opened) => {
                         if (!opened) dispatch({ type: "toggleAppSettings", open: true, section: "companion" });
                       }).catch(() => {});

@@ -43,10 +43,9 @@ function InviteRow({ busy, compact, onInvite }: { busy: boolean; compact?: boole
         data-group-invite
         onClick={onInvite}
         disabled={busy}
-        className={cn(CARD_BUTTON, "member-action bg-accent/15 text-accent-text hover:bg-accent/20 disabled:opacity-40")}
+        className={cn(CARD_BUTTON, "member-action bg-ink text-app hover:opacity-80 disabled:opacity-40")}
       >
-        <UserPlus size={15} aria-hidden className="shrink-0" />
-        <span>{t("teamRoom.invite")}</span>
+        {t("teamRoom.invite")}
       </button>
     );
   }
@@ -141,7 +140,7 @@ export function HostInviteCode({ group, autoFetch = true, compact = false }: { g
   return (
     <>
       {!code && !(autoFetch && shared && busy) && <InviteRow busy={busy} compact={compact} onInvite={() => void invite(true)} />}
-      {code && <div className={cn(compact ? "px-3 py-2" : "mt-3")}><RoomCode key={code.code} {...code} shared={sharedBots.map((bot) => bot.name)} /></div>}
+      {code && <div className={cn(compact ? "py-2" : "mt-3")}><RoomCode key={code.code} {...code} shared={sharedBots.map((bot) => bot.name)} /></div>}
       {codeChanged && <p role="status" className="mt-1 px-3 text-[12.5px] text-ink-secondary">{t("teamRoom.codeChanged")}</p>}
       {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{t(problem)}</p>}
       {problem === "teamRoom.phoneOff" && (
@@ -198,7 +197,7 @@ export function JoinedInviteCode({ room, compact = false }: { room: JoinedView; 
   return (
     <>
       {!code && <InviteRow busy={inviting} compact={compact} onInvite={() => void invite()} />}
-      {code && <div className={cn(compact ? "px-3 py-2" : "mt-3")}><RoomCode key={code.code} {...code} shared={sharedBots.map((bot) => bot.name)} /></div>}
+      {code && <div className={cn(compact ? "py-2" : "mt-3")}><RoomCode key={code.code} {...code} shared={sharedBots.map((bot) => bot.name)} /></div>}
       {codeChanged && <p role="status" className="mt-1 px-3 text-[12.5px] text-ink-secondary">{t("teamRoom.codeChanged")}</p>}
       {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{t(problem)}</p>}
     </>

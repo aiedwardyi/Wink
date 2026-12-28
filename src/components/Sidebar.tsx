@@ -94,6 +94,7 @@ import {
 import {
   canMoveToSection,
   listedGroups,
+  joinedLast,
   moveSidebarItem,
   moveSidebarItemWithinTier,
   normalizeSidebarOrder,
@@ -111,7 +112,7 @@ import {
   type SidebarOrder,
 } from "@/lib/sidebar-order";
 import { useSidebarDragScroll } from "@/lib/use-sidebar-drag-scroll";
-import { useSidebarLayout } from "@/lib/use-sidebar-layout";
+import { useSidebarChoices, useSidebarLayout, type HeldSidebarLayout } from "@/lib/use-sidebar-layout";
 import { useTouchDrag, type TouchDropMark } from "@/lib/use-touch-drag";
 import { useListMenuDismiss } from "@/lib/use-hold-menu";
 import { CREATED_SECTION_LIMIT } from "../../shared/section-names";
@@ -254,11 +255,13 @@ function RoomContextMenu({
   menu,
   closing,
   onClose,
+  onReplace,
   onMoveToSection,
 }: {
   menu: { groupId: string; x: number; y: number };
   closing: boolean;
   onClose: () => void;
+  onReplace: () => void;
   onMoveToSection: (groupId: string) => void;
 }) {
   const { t } = useI18n();
@@ -312,6 +315,7 @@ function RoomContextMenu({
     >
       <button
         onClick={() => {
+          onReplace();
           dispatch({ type: "patchGroup", groupId: group.id, patch: { pinned: !group.pinned } });
           onClose();
         }}
@@ -440,6 +444,7 @@ function SectionPicker({
       ...extraSections,
     ]),
   ].filter((section) => sectionIdFor(section) !== UNASSIGNED_SECTION_ID);
+  const choices = useSidebarChoices(sections, (section) => section);
 
   const assign = (section: string) => {
     onAssign(userSectionName(sectionIdFor(section)) ?? "");
@@ -460,15 +465,17 @@ function SectionPicker({
       <div className="px-3.5 pb-1 text-[10px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
         {t("chrome.moveToContext")}
       </div>
-      {sections.length > 0 && (
-        <div className="flex min-h-0 flex-col gap-0.5 overflow-y-auto px-1.5 py-1">
-          {sections.map((section) => (
+      {choices.items.length > 0 && (
+        <div {...choices.events} className="flex min-h-0 flex-col gap-0.5 overflow-y-auto px-1.5 py-1">
+          {choices.items.map((section) => (
             <button
               key={section}
+              data-list-press={section}
               onClick={() => assign(section)}
               className={cn(
                 "flex w-full shrink-0 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px]",
                 section === current ? "bg-raised text-ink" : cn("text-ink", MENU_ITEM_HOVER),
+                choices.missing(section) && "invisible",
               )}
             >
               <span className="truncate">{section}</span>
@@ -527,12 +534,15 @@ function BotContextMenu({
   menu,
   closing,
   onClose,
+  onReplace,
   onMoveToSection,
   onDeleteRequest,
 }: {
   menu: MenuState;
   closing: boolean;
   onClose: () => void;
+  /** The choice gives the row another place: end the hold that keeps rows still under the mouse. */
+  onReplace: () => void;
   onMoveToSection: (botId: string) => void;
   onDeleteRequest: (bot: Bot) => void;
 }) {
@@ -605,12 +615,18 @@ function BotContextMenu({
         item(
           bot.pinned ? <PinOff size={16} className="text-ink-secondary" /> : <Pin size={16} className="text-ink-secondary" />,
           bot.pinned ? t("chrome.unpin") : t("chrome.pin"),
-          () => dispatch({ type: "updateBot", botId: bot.id, patch: { pinned: !bot.pinned } }),
+          () => {
+            onReplace();
+            dispatch({ type: "updateBot", botId: bot.id, patch: { pinned: !bot.pinned } });
+          },
         ),
         item(
           <Crown size={16} className={bot.chiefOfStaff ? "text-accent" : "text-ink-secondary"} />,
           bot.chiefOfStaff ? t("chrome.removeChief") : t("chrome.makeChief"),
-          () => dispatch({ type: "updateBot", botId: bot.id, patch: { chiefOfStaff: !bot.chiefOfStaff } }),
+          () => {
+            onReplace();
+            dispatch({ type: "updateBot", botId: bot.id, patch: { chiefOfStaff: !bot.chiefOfStaff } });
+          },
           { hint: !bot.chiefOfStaff && !canCoordinate ? t("chrome.cannotContactTeammates") : undefined },
         ),
         item(<FolderPlus size={16} className="text-ink-secondary" />, t("chrome.moveToSection"), () => {
@@ -633,6 +649,7 @@ function BotContextMenu({
           <Archive size={16} className="text-ink-secondary" />,
           t("chrome.archive"),
           () => {
+            onReplace();
             dispatch({ type: "updateBot", botId: bot.id, patch: { hidden: true } });
             const next = activeBots.find((candidate) => candidate.id !== bot.id);
             if (state.selectedId === bot.id && next) dispatch({ type: "select", id: next.id });
@@ -653,7 +670,7 @@ export const Sidebar = memo(function Sidebar({
   onClose,
   onOverlayChange,
   onTerminalAttention,
-  folded = false,
+  folded: paneFolded = false,
   onUnfold,
 }: {
   open: boolean;
@@ -672,7 +689,7 @@ export const Sidebar = memo(function Sidebar({
   const importReturnRef = useRef<HTMLButtonElement>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Bot | null>(null);
-  const [drag, setDrag] = useState<{ kind: SidebarItemKind; from: string; over: string | null } | null>(null);
+  const [drag, setDrag] = useState<{ kind: SidebarItemKind; from: string; over: string | null; away?: boolean } | null>(null);
   const [itemSectionDropTarget, setItemSectionDropTarget] = useState<string | null>(null);
   const { sidebarOrder, sidebarOrderRef, saveOrder } = useSidebarOrder();
   const [draggingSectionId, setDraggingSectionId] = useState<string | null>(null);
@@ -737,6 +754,8 @@ export const Sidebar = memo(function Sidebar({
   const toast = usePresence(teamFeedback);
   const [query, setQuery] = useState("");
   const [savedCollapsed, setSidebarCollapsed] = useState(() => loadSidebarCollapsed());
+  const held = useRef<HeldSidebarLayout<SidebarRows> | null>(null);
+  const folded = held.current?.layout.paneFolded ?? paneFolded;
   // the phone drawer has no unfold button, so a fold saved in landscape waits for the wide layout
   const phone = useIsPhone();
   const sidebarCollapsed = (savedCollapsed && (!phone || showPhoneDrawerCollapse())) || folded;
@@ -1064,8 +1083,13 @@ export const Sidebar = memo(function Sidebar({
     searchInputRef.current?.focus();
   }, [sidebarCollapsed]);
 
+  const unfold = () => {
+    list.clear();
+    if (!paneFolded) list.redraw();
+    onUnfold?.();
+  };
   const toggleCollapsed = () => {
-    if (folded) return onUnfold?.();
+    if (folded) return unfold();
     if (sidebarCollapsed) focusSearchAfterExpand.current = true;
     const next = { width: sidebarWidthRef.current, collapsed: !sidebarCollapsed };
     applySidebarLayout(next);
@@ -1243,9 +1267,17 @@ export const Sidebar = memo(function Sidebar({
     bot?: ListedBot;
     group?: ListedGroup;
   };
+  type SidebarRows = {
+    tiers: Record<SidebarPriority, SidebarItem[]>;
+    bySection: Map<string, SidebarItem[]>;
+    sections: string[];
+    selected: string;
+    empty: boolean;
+    paneFolded: boolean;
+  };
   const activeBots = state.bots.filter((bot) => !bot.hidden);
   const listed = state.groups;
-  const items: SidebarItem[] = [
+  const items: SidebarItem[] = joinedLast([
     ...listed.map((group) => ({
       key: sidebarItemKey("group", group.id),
       kind: "group" as const,
@@ -1264,8 +1296,7 @@ export const Sidebar = memo(function Sidebar({
       sectionName: bot.section?.trim() ?? "",
       bot,
     })),
-  ];
-  items.sort((a, b) => Number(joinedRoomIdOf(a.id) !== null) - Number(joinedRoomIdOf(b.id) !== null));
+  ]);
   const itemByKey = new Map(items.map((item) => [item.key, item]));
   const naturalItemsBySection: Record<string, string[]> = {};
   for (const item of items) (naturalItemsBySection[item.sectionId] ??= []).push(item.key);
@@ -1326,7 +1357,9 @@ export const Sidebar = memo(function Sidebar({
   );
   // Only a folded section changes which rows it shows when the selection changes.
   const foldedPick = useStoreSelect((store) => !q && collapsedSections.size ? store.selectedId : "");
-  const list = useSidebarLayout({ tiers, bySection, sections, selected: foldedPick, empty: !matchingKeys.size }, q, density, collapsedSections, Boolean(drag || draggingSectionId));
+  const layout = { tiers, bySection, sections, selected: foldedPick, empty: !matchingKeys.size, paneFolded: folded };
+  const dragPhase = drag?.away || drag?.over || itemSectionDropTarget || sectionDropTarget ? "over" : drag || draggingSectionId ? "start" : null;
+  const list = useSidebarLayout(asideRef, held, layout, q, density, collapsedSections, sidebarOrder, dragPhase);
   const { tiers: priorityItemsByTier, bySection: orderedItemsBySection, sections: sectionIds, selected, empty } = list.layout;
   const sectionsReorderable = density !== "icons" && q.length === 0 && sectionIds.length > 1;
   const rowsReorderable = q.length === 0;
@@ -1463,6 +1496,7 @@ export const Sidebar = memo(function Sidebar({
   const pinnedOrderWithout = (key: string) => sidebarOrderRef.current.pinnedOrder?.filter((candidate) => candidate !== key);
   const assignSection = (kind: SidebarItemKind, id: string, section: string) => {
     const key = sidebarItemKey(kind, id);
+    list.clear();
     if (!moveToSection(kind, id, section) || !sidebarOrderRef.current.pinnedOrder?.includes(key)) return;
     commitSidebarOrder(
       { ...sidebarOrderRef.current, pinnedOrder: pinnedOrderWithout(key) },
@@ -1768,6 +1802,7 @@ export const Sidebar = memo(function Sidebar({
   return (
     <aside
       ref={asideRef}
+      {...list.events}
       aria-label={t("chrome.navAria")}
       data-phone-drawer
       className={cn(
@@ -1983,7 +2018,7 @@ export const Sidebar = memo(function Sidebar({
           <button
             type="button"
             onClick={() => {
-              if (folded) onUnfold?.();
+              if (folded) unfold();
               const next = { width: sidebarWidthRef.current, collapsed: false };
               applySidebarLayout(next);
               persistSidebarLayout(next);
@@ -2018,7 +2053,9 @@ export const Sidebar = memo(function Sidebar({
       )}
 
       {/* Bot list */}
-      <div ref={listRef} data-sidebar-list {...list.events} className={cn("min-w-0 flex-1 overflow-x-hidden overflow-y-auto", density === "icons" ? "px-0" : "px-2")}>
+      <div ref={listRef} data-sidebar-list onDragOver={(event) => {
+        if (drag && !drag.away && !isSidebarRowEvent(event)) setDrag((current) => current && { ...current, away: true });
+      }} className={cn("min-w-0 flex-1 overflow-x-hidden overflow-y-auto", density === "icons" ? "px-0" : "px-2")}>
         <div className="flex flex-col gap-0.5" onDropCapture={(event) => {
           if (!drag || !(event.dataTransfer.types?.includes("Files") || event.dataTransfer.files?.length)) return;
           event.preventDefault();
@@ -2154,6 +2191,7 @@ export const Sidebar = memo(function Sidebar({
           menu={menuPresence.value}
           closing={menuPresence.closing}
           onClose={() => setMenu(null)}
+          onReplace={list.clear}
           onMoveToSection={(botId) => menu && setSectionPicker({ botId, x: menu.x, y: menu.y })}
           onDeleteRequest={(bot) => setDeleteTarget(bot)}
         />
@@ -2167,6 +2205,7 @@ export const Sidebar = memo(function Sidebar({
           onConfirm={() => {
             if (deleteTarget) {
               const { id, name } = deleteTarget;
+              list.clear();
               dispatch({ type: "deleteBot", botId: id, onDeleted: () => setTeamFeedback({ error: false, text: t("chrome.botTrashed", { name }), restoreBotId: id }) });
             }
             setDeleteTarget(null);
@@ -2190,6 +2229,7 @@ export const Sidebar = memo(function Sidebar({
           menu={roomMenuPresence.value}
           closing={roomMenuPresence.closing}
           onClose={() => setRoomMenu(null)}
+          onReplace={list.clear}
           onMoveToSection={(groupId) => roomMenu && setRoomSectionPicker({ groupId, x: roomMenu.x, y: roomMenu.y })}
         />
       )}

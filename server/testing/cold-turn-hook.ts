@@ -11,8 +11,10 @@ import { Worker } from "node:worker_threads";
 import { coldLoad } from "../cold-thread.ts";
 import type { ProviderInstance } from "../contracts.ts";
 import { ClaudeDriver } from "../drivers/claude.ts";
+import { storedHead } from "../message-db.ts";
 import { startupTiming } from "../startup-timing.ts";
 import { Store } from "../store.ts";
+import { typedValueLines, typedValuesBlock } from "../typed-values.ts";
 
 const log = process.env.COLD_TURN_LOG!;
 const gates = process.env.COLD_TURN_GATES!;
@@ -21,12 +23,38 @@ const loading = new Set<string>();
 const held: Array<{ threadId: string; read: () => void }> = [];
 let store: Store | undefined;
 
-const unload = (threadId: string) => {
+const unload = (threadId: string, start = true) => {
   // SAFETY: threads is Store's chat cache; dropping an entry is what a trim does to an idle chat.
   (store as unknown as { threads: { delete(threadId: string): void } }).threads.delete(threadId);
   loading.add(threadId);
-  void coldLoad(store!, threadId);
+  if (start) void coldLoad(store!, threadId);
   write({ unloaded: threadId });
+};
+
+const summaries = new Set<string>();
+const setSyncWriter = Store.prototype.setSyncWriter;
+Store.prototype.setSyncWriter = function (writer) {
+  setSyncWriter.call(this, writer);
+  if (!writer) return;
+  store = this;
+  process.on("message", ({ summary: threadId }: { summary?: string }) => {
+    if (!threadId) return;
+    summaries.add(threadId);
+    const source = this.appendMessage(threadId, { role: "user", kind: "text", text: "Send to jane@example.test." });
+    const answer = this.appendMessage(threadId, { role: "bot", kind: "text", text: "Ready." });
+    const block = typedValuesBlock(typedValueLines([source]), Infinity);
+    const saved = this.appendCompaction(threadId, {
+      v: 1, summary: `A flower shop.\n\n${block}`, coveredThroughId: answer.id, firstKeptId: null,
+      contextWindow: 200_000, estimatedTokensBefore: 1_000, sourceMessageCount: 2,
+    });
+    if (threadId !== "loaded") unload(threadId, threadId === "loading");
+    this.onChange(change => {
+      if (change.type === "message" && change.threadId === threadId && change.message.sendId) {
+        write({ sent: change.message.id, cached: this.activeLeaf(threadId), saved: storedHead(threadId) });
+      }
+    });
+    write({ summary: threadId, id: saved.id, loaded: this.loaded(threadId), block });
+  });
 };
 
 const post = Worker.prototype.postMessage;
@@ -91,7 +119,7 @@ ClaudeDriver.create = async (input) => {
   });
   const sendTurn = instance.adapter.sendTurn.bind(instance.adapter);
   instance.adapter.sendTurn = (turn) => {
-    unload(turn.threadId);
+    if (!summaries.has(turn.threadId)) unload(turn.threadId);
     return sendTurn(turn);
   };
   return instance;

@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AnimationEvent as ReactAnimationEvent } from "react";
 
-import { isLiveArrival, isReply } from "@/lib/shown-message";
+import { isLiveArrival, isReply, isShortVersion } from "@/lib/shown-message";
 
 /** Keyframes name in styles.css; the end handler ignores other animations. */
 export const ARRIVAL_GLOW_ANIMATION = "arrival-glow-once";
@@ -82,6 +82,7 @@ export interface ArrivalFrame {
     text?: string;
     roomFiles?: readonly unknown[];
     summarized?: boolean;
+    replySource?: string;
     routineRun?: { runId: string; status: string; wake?: boolean };
   } | null;
 }
@@ -103,7 +104,7 @@ export function arrivalChatForFrame(frame: ArrivalFrame, chats: ArrivalChats): s
   if (!chats.hydrated) return null;
   if (!frame || !isLiveArrival(frame)) return null;
   const message = frame.message;
-  if (message?.role !== "bot" || !isReply(message)) return null;
+  if (message?.role !== "bot" || !isReply(message) || isShortVersion(message)) return null;
   return arrivalOwner(frame.threadId, chats)?.id ?? null;
 }
 

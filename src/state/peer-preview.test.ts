@@ -14,6 +14,16 @@ const delta = (offset: number, text: string): PeerPreviewFrame => ({
 const tail = () => "q1";
 
 describe("another PC's answer in this PC's live row", () => {
+  it("uses the saved row for actions beside a running turn, then shows it only once", () => {
+    const row = { id: "saved", role: "bot" as const, kind: "text" as const, text: "Finished", at: 2 };
+    const live = { ...empty, signal: { t1: "started" as const } };
+    const peers = withTurnsHere(applyPeerPreviewFrame(createPeerPreviewState(), delta(0, "Fin"), "q1"), live);
+    const ended = applyPeerPreviewFrame(peers, { kind: "peer.preview", threadId: "t1", ended: { source: "pc-a", threadId: "t1", row: row.id } }, "q1");
+    const lines = withPeerPreviews(live, ended, tail).beside?.t1;
+    expect(withTypedRows([], lines, [], false, false, [row])).toEqual([row]);
+    expect(withTypedRows([row], lines, [row], false, false, [row])).toEqual([row]);
+  });
+
   it("types into the same live row this PC's own answers use, without this PC waiting", () => {
     let peers = applyPeerPreviewFrame(createPeerPreviewState(), delta(0, "Hel"), "q1");
     peers = applyPeerPreviewFrame(peers, delta(3, "lo"), "q1");

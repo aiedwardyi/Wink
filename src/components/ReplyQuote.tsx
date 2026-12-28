@@ -16,7 +16,7 @@ export function ReplyQuote({
   onClear,
   compact = false,
 }: {
-  message: Message;
+  message: Message | undefined;
   fallbackName?: string;
   onJump?: () => void;
   onClear?: () => void;
@@ -27,8 +27,8 @@ export function ReplyQuote({
     <QuoteRow
       data-reply-quote=""
       icon={<MessageSquareReply size={compact ? 12 : 14} className="shrink-0 text-accent" />}
-      label={t("chat.replyingTo", { name: replyAuthor(message, fallbackName) })}
-      text={replySnippet(message.text ?? "")}
+      label={message ? t("chat.replyingTo", { name: replyAuthor(message, fallbackName) }) : t("chat.reply")}
+      text={replySnippet(message?.text ?? "")}
       jump={onJump && { onClick: onJump, title: t("chat.jumpToOriginal") }}
       onClear={onClear}
       clearLabel={t("chat.cancelReply")}

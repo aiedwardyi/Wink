@@ -1516,6 +1516,19 @@ describe("paged transcripts", () => {
     expect(calls.filter((call) => call.includes("around="))).toEqual([]);
   });
 
+  it("pins a replacement page before it can show the old scroll position", async () => {
+    const thread = Array.from({ length: 40 }, (_, i) => chained(i));
+    const old = thread.slice(0, 20);
+    pagedServer("thread-a", old, { bots: [bot(old, false)], groups: [] });
+    const host = await mount("chat");
+    await vi.waitFor(() => expect(host.textContent).toContain("row 19;"));
+    const scroller = host.querySelector("[data-orbit-transcript]") as HTMLElement;
+    await act(async () => vi.advanceTimersByTimeAsync(50));
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => host.querySelectorAll("[data-mid]").length * 10 });
+    await snapshot([bot(thread, false)]);
+    expect(scroller.scrollTop).toBe(400);
+  });
+
   it("pins a chat to the bottom once per frame however many rows land in it", async () => {
     const thread = Array.from({ length: 20 }, (_, i) => chained(i));
     pagedServer("thread-a", thread, { bots: [bot(thread, false)], groups: [] });
@@ -1858,16 +1871,21 @@ describe("open window and jump pill", () => {
     const target = () => scroller.querySelector('[data-mid="m30"]');
     let landed = false;
     Object.defineProperty(scroller, "scrollTop", { configurable: true, get: () => 0, set: () => (landed ||= Boolean(target())) });
-    const atMount: boolean[] = [];
-    const observer = new MutationObserver(() => target() && atMount.push(landed));
+    const atMount = deferred<boolean>();
+    const observer = new MutationObserver(() => {
+      if (target()) atMount.resolve(landed);
+    });
     observer.observe(scroller, { childList: true, subtree: true });
     // outside act, React commits and runs passive effects in separate tasks, as in a browser
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
-    store.dispatch({ type: "focusMessage", threadId, messageId: "m30" });
-    await vi.waitFor(() => expect(flashed(host, "m30")).toBe(true));
-    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-    await vi.waitFor(() => expect(atMount[0]).toBe(true));
-    observer.disconnect();
+    try {
+      store.dispatch({ type: "focusMessage", threadId, messageId: "m30" });
+      expect(await atMount.promise).toBe(true);
+      expect(flashed(host, "m30")).toBe(true);
+    } finally {
+      observer.disconnect();
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    }
   });
 
   it("shows the active task's pinned folder in the Terminal footer", async () => {

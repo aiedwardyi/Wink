@@ -2,6 +2,32 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.360] - 2026-12-29
+
+### Added
+- Storage shows how much space is free on your drive.
+- The Forum list stops at 20 posts, with Show more for the rest.
+
+### Changed
+- What a bot writes while it works stays in the chat. Only a line it repeats is hidden.
+- An edited message takes the place of the old one.
+- Members is one short line per person and bot again.
+- The Clean up question is shorter, and the guest link stands only in Members.
+
+### Fixed
+- Chats keep syncing after Wink has been open for a while. One file Drive refuses no longer holds back the rest.
+- When two PCs write in one chat, both lines and both answers stay together in more cases.
+- A click in the chat list opens the chat you point at, also when the list is moving.
+- A line you type while a bot works reaches it once and in order, also after Stop, Continue, a model switch or a restart.
+- Wink waits for missed messages only when some are on the way, and shows it in the chat.
+- Bots' upvotes count again in the Forum.
+- Alarms ring on time after a reboot, sleep or a change of time zone.
+- Live Verify looks at a page once its opening animation is over.
+- File names in ChatGPT's replies are links again.
+- A draft stays when Wink closes suddenly.
+- Bots find what was said in a group while other chats are being saved.
+- The Meta engine updates on a PC with little free memory.
+
 ## [1.0.359] - 2026-12-28
 
 ### Fixed

@@ -261,7 +261,7 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
       currentTurnEpoch: () => 1, epoch: 1, lane: false, beside: false, turnKey: bot.id, claimMark: queueMark(), isSendCancelled: () => false,
       clearUnattended: () => {}, resumePaneWakes: () => {}, ownerChats: () => [], mayUseTool, role: "readOnly", taskOnly: false, privateHelper: false, guestRoster: undefined, myRoomBotTurns: { workerAsk: () => undefined },
       crossChatPause: { orderOf: () => undefined, pauseFor: () => null, noteFor: () => null, noteTurnDispatched: () => {} },
-      registration: undefined, rewound: false, recovering: rec.recovering, unsettled: rec.unsettled, recoveryLatestUserText: rec.recoveryLatestUserText,
+      registration: undefined, rewound: false, recovering: rec.recovering, unsettled: rec.unsettled, unsettledLines, messagesBeforeSummary: rec.messagesBeforeSummary, recoveryLatestUserText: rec.recoveryLatestUserText, requeued: false,
       continuation: undefined, registry: { get: () => undefined, accountSnapshot: () => undefined }, opts, GROUP_REPLY_LINE, cfg: {}, reactions: {}, guestSessions: ref.sessions, joinedRoomThreads: new Set([threadId]), searchedSessions: ref.searched, joinedMaySearch: () => false, threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, modelContextWindow: 200_000, closes: { notes: () => [] },
       taskRecord: rec.taskRecord ?? undefined, durableTaskRecordText: rec.durableTaskRecordText,
       watch: undefined, watchdog: { watch() {} }, providerReload: { started: () => instance }, aboutYouPrompt: () => "", roomTaskThreads: () => new Set([threadId]), notOwnerChats: () => new Set([threadId]), importPins: { forTurn: () => false }, privateWorkspace: false, opensHostFiles: () => false,

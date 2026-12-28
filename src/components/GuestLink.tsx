@@ -1,20 +1,21 @@
-// The link a guest reads along with in a browser, for Members and Group details alike.
-import { useEffect, useRef, useState } from "react";
-import { ChevronDown, Eye } from "lucide-react";
+// The link a guest reads along with in a browser, in the Members tab.
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Link } from "lucide-react";
 
 import { PRIMARY_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { useSavedField } from "@/lib/saved-field";
 import { endGuestLink, makeGuestLink, readGuestLink, removeGuest, type GuestLinkAnswer } from "@/lib/guest-link";
 import { useI18n, type MessageKey } from "@/lib/i18n";
-import { turnOnPhoneAccess, type JoinedView } from "@/lib/team-rooms";
+import { revealInPane } from "@/lib/reveal-on-open";
+import { useGuestLinkAsk } from "@/lib/show-pane";
+import { joinedSelection, turnOnPhoneAccess, type JoinedView } from "@/lib/team-rooms";
 import { usePresence } from "@/lib/use-presence";
 import { useStoreDispatch, type Group } from "@/state/store";
 import { GUEST_SITE, LINK_NAME_MAX, linkName } from "../../shared/link-name";
 import type { VisitorLinkView, VisitorsHere } from "../../shared/visitors";
 
 import { PersonFace } from "./Avatar";
-import { DETAILS_BOX, DETAILS_ROW } from "./BotDetailsRows";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Fold } from "./Fold";
 import { RoomCode } from "./RoomCode";
@@ -55,48 +56,42 @@ function LinkName({ name, onName }: { name: string; onName: (name: string) => vo
 export const canManageGuestLink = (room: JoinedView) =>
   room.status === "joined" && (ownsGroup(room) || room.state?.people.some((person) => person.id === room.me.id && person.guestLinks));
 
-export function JoinedGuestLink({ room, compact }: { room: JoinedView; compact?: boolean }) {
+export function JoinedGuestLink({ room }: { room: JoinedView }) {
   if (!canManageGuestLink(room)) return null;
-  const group = { id: room.roomId, joined: room.roomId, owner: ownsGroup(room), visitors: room.state?.visitors };
-  return compact ? <GuestLinkRow key={group.id} group={group} /> : <div className="mt-4"><HostGuestLink group={group} /></div>;
+  return <HostGuestLink group={{ id: room.roomId, joined: room.roomId, owner: ownsGroup(room), visitors: room.state?.visitors }} />;
 }
 
-/** `compact`: the Members pane keeps it to one row until it is opened or a link is on. */
-export function HostGuestLink({ group, compact = false }: { group: LinkGroup; compact?: boolean }) {
-  const { t } = useI18n();
-  if (compact) return <GuestLinkRow key={group.id} group={group} />;
-  return (
-    <div className={DETAILS_BOX}>
-      <div className={DETAILS_ROW}>
-        <div className="text-[14px] font-medium text-ink">{t("guestLink.title")}</div>
-        <p className={HINT}>{t("guestLink.what")}</p>
-        <GuestLink key={group.id} group={group} />
-      </div>
-    </div>
-  );
+/** One row until it is opened or a link is on. */
+export function HostGuestLink({ group }: { group: LinkGroup }) {
+  return <GuestLinkRow key={group.id} group={group} />;
 }
 
 function GuestLinkRow({ group }: { group: LinkGroup }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(Boolean(group.visitors));
+  const [asks, setAsks] = useState(0);
+  const box = useRef<HTMLDivElement>(null);
+  const show = (next: boolean) => {
+    setAsks((count) => count + 1);
+    setOpen(next);
+  };
+  useGuestLinkAsk("joined" in group ? joinedSelection(group.joined) : group.threadId, () => show(true));
+  useLayoutEffect(() => (asks && open ? revealInPane(box.current) : undefined), [asks, open]);
   return (
-    <>
+    <div ref={box}>
       <button
         type="button"
         data-guest-link-row
         aria-expanded={open}
-        onClick={() => setOpen(!open)}
-        className="flex min-h-[36px] w-full items-center gap-2 px-3 py-1 text-left hover:bg-raised/50"
+        onClick={() => show(!open)}
+        className="flex min-h-[40px] w-full items-center gap-4 border-t border-(--member-line) px-[13px] py-2.5 text-left text-[13px] text-ink-secondary hover:bg-raised/50"
       >
-        <Eye size={15} aria-hidden className="shrink-0 text-accent-text" />
-        <span className="min-w-0 flex-1">
-          <span className="block text-[13.5px] font-medium text-accent-text">{t("guestLink.title")}</span>
-          <span className="block text-[12px] text-ink-secondary">{t("guestLink.what")}</span>
-        </span>
-        <ChevronDown size={15} aria-hidden className={cn("shrink-0 text-ink-secondary transition-transform motion-reduce:transition-none", open && "rotate-180")} />
+        <span className="min-w-0 flex-1">{t("guestLink.what")}</span>
+        <Link size={14} aria-hidden className="-mr-2.5 shrink-0 text-ink" />
+        <span className="shrink-0 text-ink">{t("guestLink.title")}</span>
       </button>
-      <Fold open={open}><div className="px-3 pb-2"><GuestLink group={group} /></div></Fold>
-    </>
+      <Fold open={open}><div className="px-[13px] pb-3"><GuestLink group={group} /></div></Fold>
+    </div>
   );
 }
 
@@ -211,7 +206,7 @@ function GuestLink({ group }: { group: LinkGroup }) {
                     onClick={() => setAsking({ id: guest.id, name: guest.name })}
                     disabled={busy}
                     aria-label={t("guestLink.remove", { name: guest.name })}
-                    className="shrink-0 rounded-md px-2 py-1 text-[12px] font-medium text-accent-text hover:bg-raised disabled:opacity-40 pointer-coarse:min-h-11 pointer-coarse:px-3"
+                    className="-mr-2 shrink-0 rounded-md px-2 py-1 text-[12px] font-medium text-accent-text hover:bg-raised disabled:opacity-40 pointer-coarse:-mr-3 pointer-coarse:min-h-11 pointer-coarse:px-3"
                   >
                     {t("teamRoom.remove")}
                   </button>}

@@ -42,7 +42,7 @@ import { nextTurnOrigins, noteRoomStep, stepClock, turnOriginRow, TurnSteps } fr
 import { appSettingsNavigation } from "@/lib/settings-chrome";
 import { createBotPatchQueue, type GroupUpdatePatch, type LanePlace } from "./bot-patch-queue";
 import { createViewedReplies } from "./viewed-replies";
-import { canPrefetchChat, chatFrameAfterSnapshot, createChatSnapshotLoad, firstChatPeripherals, reconcileCoveredChatFrame, scheduleDeferredInstancesLoad } from "./first-chat-snapshot";
+import { canPrefetchChat, chatFrameAfterSnapshot, createChatSnapshotLoad, firstChatPeripherals, isChatFrame, reconcileCoveredChatFrame, scheduleDeferredInstancesLoad } from "./first-chat-snapshot";
 import { readSnapshotCache, writeSnapshotCache } from "./snapshot-cache";
 import { questionWaiting, usePendingAlerts } from "./group-question-alerts";
 import { alertWasRead } from "../../shared/alert";
@@ -64,7 +64,7 @@ import { closeGroupArchive, groupArchiveThread, groupTaskTicket, prependGroupArc
 import { firstBotsHeader, noteCacheLoaded } from "@/lib/cold-open-timing";
 import { noteDispatch, reportChatSwitch, watchChatInput } from "@/lib/chat-switch-diag";
 import { watchListPress } from "@/lib/list-press";
-import { LIVE_EVENTS_WAKE_QUIET_MS, openLiveEvents, snapshotCoversHello } from "@/lib/live-events";
+import { LIVE_EVENTS_WAKE_QUIET_MS, openLiveEvents, runOrReport, snapshotCoversHello } from "@/lib/live-events";
 import { relaySignInSite } from "@/lib/devices-setup";
 import { leaveSignedOut, sessionLive, sessionState } from "@/lib/signed-out";
 import { statsSwitchMoved, trackReplyText, trackStream } from "@/lib/usage-stats";
@@ -82,7 +82,7 @@ import { ConnectionError } from "@/lib/error-text";
 import { hapticTick } from "@/lib/phone-swipe";
 import { savingBotFields, savingGroupName } from "@/lib/saved-field";
 import { bulletinSaved } from "@/lib/room-bulletin";
-import { isLiveArrival, isReply, withoutNotices, type CountedMessage } from "@/lib/shown-message";
+import { isLiveArrival, isReply, isShortVersion, withoutNotices, type CountedMessage } from "@/lib/shown-message";
 import { arrivalChatForFrame, arrivalChatForRoutinePatch, noteArrival } from "@/lib/arrival-glow";
 import {
   acceptedSendPaint,
@@ -102,6 +102,7 @@ import {
   sendAnchor,
   settleAcceptedSend,
   shouldDropQueueChip,
+  streamAnchor,
   withAcceptedMessages,
   type AcceptedSend,
 } from "@/lib/send-accept";
@@ -176,7 +177,7 @@ export function buzzOnReply(
   buzz: () => void = hapticTick,
 ): void {
   if (!pageVisible || !isLiveArrival(frame)) return;
-  if (frame.message?.role !== "bot" || !isReply(frame.message)) return;
+  if (frame.message?.role !== "bot" || !isReply(frame.message) || isShortVersion(frame.message)) return;
   if (visibleNotificationThread(state) === frame.threadId) buzz();
 }
 
@@ -273,7 +274,8 @@ function stampSend(state: AppState, send: Extract<Action, { type: "send" }>, sta
   const at = send.actedAt ?? held?.at ?? Math.max(threadSendClock(state, threadId, messages), stamps.times.get(threadId) ?? 0);
   const knownSeq = nextSendSeq(bot?.threadId === threadId ? bot.messages : undefined, state.acceptedSends[threadId], state.pendingQueued[threadId]);
   // null means "first line of the chat", so an unloaded transcript sends no anchor and falls back to time order
-  const anchor = !messages || (bot?.hasMore && !messages.length) ? undefined : sendAnchor(messages, stream, threadId, send.after);
+  const seen = !messages || (bot?.hasMore && !messages.length) ? undefined : sendAnchor(messages, stream, threadId, send.after);
+  const anchor = send.catchingUp && !streamAnchor(seen) ? undefined : seen;
   return {
     ...send,
     ...reserveSend(stamps, threadId, at, knownSeq, send.sendSeq ?? held?.sendSeq, send.after || held?.waited || held?.reason === "sync"),
@@ -288,6 +290,7 @@ function stampGroupSend(state: AppState, send: Extract<Action, { type: "sendGrou
   const messages = group?.threadId === threadId ? group.messages : undefined;
   const at = (releasingHold ? undefined : send.actedAt) ?? Math.max(threadSendClock(state, threadId, messages), stamps.times.get(threadId) ?? 0);
   const waited = releasingHold ? undefined : send.waited;
+  const seen = group?.hosted ? undefined : !releasingHold && send.sentAfterId !== undefined ? send.sentAfterId : sendAnchor(messages ?? [], stream, threadId);
   const responder = send.joiningBotId ? { kind: "member" as const, botId: send.joiningBotId } : send.responder;
   return {
     ...send,
@@ -296,7 +299,7 @@ function stampGroupSend(state: AppState, send: Extract<Action, { type: "sendGrou
     responder: group?.dm ? undefined : responder ?? (send.resend || send.cardId || send.questionId || send.pickOf ? undefined : group?.defaultResponder),
     // the list on screen now: by the time the line arrives, another one may offer the same words
     pickOf: send.pickOf ?? (send.resend || send.waited || send.cardId || send.questionId || send.replyToId ? undefined : pickedList(withAcceptedMessages(messages ?? [], state.acceptedSends[threadId]), send.text, Boolean(send.mentionIds?.length))?.id),
-    sentAfterId: group?.hosted ? undefined : !releasingHold && send.sentAfterId !== undefined ? send.sentAfterId : sendAnchor(messages ?? [], stream, threadId),
+    sentAfterId: send.catchingUp && !streamAnchor(seen) ? undefined : seen,
   };
 }
 
@@ -542,9 +545,13 @@ function reduceAction(state: AppState, action: Action): AppState {
         state.selectedId && (action.botsUnreadable || hasChat(action, state.selectedId))
           ? state.selectedId
           : preferredStartupSelectionId(action.bots, action.groups, action.sidebarOrder);
-      const pendingQueued = { ...state.pendingQueued };
-      for (const [threadId, entries] of Object.entries(action.queued ?? {})) {
-        const waiting = withWaiting(state, threadId, entries);
+      const pendingQueued: AppState["pendingQueued"] = {};
+      // a PC that cannot read its bots leaves their waiting lines out of the list
+      const listed = action.botsUnreadable ? undefined : action.queued;
+      for (const threadId of Object.keys({ ...state.pendingQueued, ...action.queued })) {
+        const told = action.queued?.[threadId] ?? [];
+        const waiting = withWaiting(state, threadId, told)
+          .filter(({ queueId }) => !listed || !action.heldAtAsk?.has(queueId) || told.some((entry) => entry.queueId === queueId));
         if (waiting.length) pendingQueued[threadId] = waiting;
       }
       const hydrated = reconcileSnapshotQueues(
@@ -1704,6 +1711,7 @@ const StoreContext = createContext<Store | null>(null);
 type StoreActions = Omit<Store, "state" | "turnOrigin">;
 const StoreActionsContext = createContext<StoreActions | null>(null);
 const ConnectedContext = createContext(true);
+export const CatchingUpContext = createContext(false);
 
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 
@@ -1715,8 +1723,11 @@ function tracedReducer(state: AppState, action: Action): AppState {
 }
 
 // Other chats come back as a short tail; ChatView pages the rest in when one opens.
-const chatList = async (open: string, signal?: AbortSignal) =>
-  api(`/api/bots?messages=${MESSAGE_PAGE}`, { signal, headers: { "x-open-chat": open, "x-worker-status": "later", ...firstBotsHeader() } });
+const chatList = async ({ selectedId, bots, groups }: AppState, signal?: AbortSignal) => {
+  const idsAtAsk = new Set([...bots, ...groups].map((chat) => chat.id));
+  const snapshot = await api(`/api/bots?messages=${MESSAGE_PAGE}`, { signal, headers: { "x-open-chat": selectedId, "x-worker-status": "later", ...firstBotsHeader() } });
+  return { ...snapshot, idsAtAsk };
+};
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   useLayoutEffect(watchChatInput, []);
@@ -1725,7 +1736,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const latest = useRef(confirmed);
   const stateListeners = useRef(new Set<(state: AppState) => void>());
   // Asked before the first drawing, which takes longer than the ask on a cold start.
-  const [firstList] = useState(() => canPrefetchChat(window.location) ? firstListAsked(chatList(confirmed.selectedId).catch(() => null)) : undefined);
+  const [firstList] = useState(() => canPrefetchChat(window.location) ? firstListAsked(chatList(confirmed).catch(() => null)) : undefined);
   // Keep receiving changes behind a pending deletion. A refusal reveals the latest
   // row in its own place, unless another window already deleted it.
   const [deleting, setDeleting] = useState<Extract<Action, { type: "deleteBot" | "groupDeleted" }>[]>([]);
@@ -1918,6 +1929,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [chatToSync]);
   const pendingNotificationSwitch = useRef<Extract<Action, { type: "notificationSwitchPending" }> | null>(null);
   const streamCurrent = useRef(false);
+  const [catchingUp, setCatchingUp] = useState(() => Boolean(confirmed.bots.length || confirmed.groups.length));
   const pendingTaskResumes = useRef(new Map<string, ResumeClick>());
   const listCurrent = useRef(false);
   // per-frame stream-delta batching (see the "runtime" SSE case); stream
@@ -1952,7 +1964,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     for (const [threadId, held] of settling.current) {
       if (deltaBuffer.current.has(threadId)) continue;
       settling.current.delete(threadId);
-      for (const replay of held) replay();
+      for (const replay of held) runOrReport(replay);
     }
   };
   // `reason` is what ended the stream, not just that it ended: only a turn
@@ -2026,11 +2038,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
     for (const listener of stateListeners.current) listener(stateRef.current);
   }, [state, origins]);
+  // Not stateRef: it waits for a drawing, and a replay hands on many frames before one.
   const lastMessageIdFor = (threadId: string): string => {
     if (streamTails.current[threadId]) return streamTails.current[threadId];
-    const bot = stateRef.current.bots.find((candidate) => candidate.threadId === threadId);
+    const bot = latest.current.bots.find((candidate) => candidate.threadId === threadId);
     if (bot) return visibleMessages(bot).at(-1)?.id ?? "";
-    const group = stateRef.current.groups.find((candidate) => candidate.threadId === threadId);
+    const group = latest.current.groups.find((candidate) => candidate.threadId === threadId);
     return withoutNotices(group?.messages ?? []).at(-1)?.id ?? "";
   };
   peerTail.current = (threadId) => lastMessageIdFor(threadId) || undefined;
@@ -2049,7 +2062,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const carriesStream = workerEvent(message) || message.quick?.state === "answer" ||
       (message.kind === "activity" && message.tool?.ok === undefined) || carriesReply(message) ||
       // a bot beside the main one, or a line for it, leaves the main bot's live text alone
-      message.roomReplyId || (message.role === "user" && stateRef.current.groups.some((group) => group.threadId === threadId && mainSpeakerId(group)));
+      message.roomReplyId || (message.role === "user" && latest.current.groups.some((group) => group.threadId === threadId && mainSpeakerId(group)));
     const fromTail = carriesStream ? lastMessageIdFor(threadId) : undefined;
     rawDispatch({ type: "messageAdded", threadId, message, workerPermissions });
     noteStreamTail(threadId, message.id);
@@ -2080,13 +2093,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         entries.push([threadId, d]);
       }
     }
-    if (entries.length) {
+    // Read now: rows later in the same replay turn move the tail before React runs the update.
+    const current = entries.filter(([threadId, d]) => d.tail === lastMessageIdFor(threadId));
+    if (current.length) {
       setStream((prev) => {
         let next = prev;
-        for (const [threadId, d] of entries) {
-          const tail = lastMessageIdFor(threadId);
-          if (d.tail !== tail) continue;
-          next = writeStreamDelta(next, threadId, d, currentTurnId(next, threadId, tail));
+        for (const [threadId, d] of current) {
+          next = writeStreamDelta(next, threadId, d, currentTurnId(next, threadId, d.tail));
           if (paragraphs && d.streaming !== undefined) {
             const whole = now === undefined || document.visibilityState !== "visible" || !(threadId in liveTurns.current);
             next = {
@@ -3711,7 +3724,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
     let alive = true;
     const prefetchAbort = new AbortController();
-    const snapshots = createChatSnapshotLoad(() => chatList(stateRef.current.selectedId, prefetchAbort.signal), () => alive, firstList);
+    const snapshots = createChatSnapshotLoad(async () => {
+      const heldAtAsk = new Set(Object.values(latest.current.pendingQueued).flat().map(({ queueId }) => queueId));
+      return { ...await chatList(stateRef.current, prefetchAbort.signal), heldAtAsk };
+    }, () => alive, firstList);
     let prefetchStarted = Boolean(firstList);
     let snapshotBoundary: string | undefined;
     let appliedSnapshot: Pick<AppState, "bots" | "groups"> & { cursor?: string } = { bots: [], groups: [] };
@@ -3817,7 +3833,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         rehydrateRequested = false;
         if (!snapshot) throw new Error("Chat snapshot unavailable");
         appliedSnapshot = { ...snapshot, groups: snapshot.groups ?? [] };
-        const { bots, groups, queued, turnSteps } = snapshot;
+        const { selectedId } = latest.current;
+        // A list requested before the open chat was created cannot confirm its deletion.
+        if (selectedId && !snapshot.idsAtAsk.has(selectedId) && !hasChat(appliedSnapshot, selectedId)) {
+          const bot = latest.current.bots.find((row) => row.id === selectedId);
+          const group = latest.current.groups.find((row) => row.id === selectedId);
+          if (bot) appliedSnapshot.bots = [bot, ...appliedSnapshot.bots];
+          if (group) appliedSnapshot.groups = [group, ...appliedSnapshot.groups];
+        }
+        const { bots, groups } = appliedSnapshot;
+        const { queued, turnSteps, heldAtAsk } = snapshot;
+        const held = latest.current.pendingQueued;
         // The snapshot covers every queue, but only the bot's current task has a transcript.
         reconcileTaskCards.current = queued ? ({ threadId, messages, hasMore }) => {
           if (messages) reconcileCards({ threadId, messages, hasMore }, queued[threadId] ?? []);
@@ -3830,8 +3856,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           botsUnreadable: snapshot.botsUnreadable,
           createdSections: snapshot.createdSections,
           queued,
+          heldAtAsk,
           sidebarOrder: loadSidebarOrder(),
         });
+        const { pendingQueued, consumedQueueIds } = latest.current;
+        for (const bot of bots) for (const { threadId } of [bot, ...bot.tasks ?? []]) for (const line of held[threadId] ?? []) {
+          const delivered = bot.messages?.some((m) => m.queueId === line.queueId || (line.sendId && m.sendId === line.sendId));
+          if (!delivered && !consumedQueueIds[line.queueId] && !pendingQueued[threadId]?.some(({ queueId }) => queueId === line.queueId)) returnLineEdit(botDraftId(bot.id, threadId), threadId, line);
+        }
         const workerStatus = partByKey.get("workerStatus")!;
         void loadPeripheral(workerStatus).catch((error) => schedulePeripheralRetry(workerStatus, error));
         retryAvatars();
@@ -3928,7 +3960,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         for (const frame of pendingFrames.splice(0)) {
           // the stream sends it again once it opens from the older list
           if (older && frame.seq !== undefined) continue;
-          if (chatFrameAfterSnapshot(frame, appliedSnapshot.cursor)) handleFrame(frame);
+          if (chatFrameAfterSnapshot(frame, appliedSnapshot.cursor)) runOrReport(() => handleFrame(frame));
           else { covered.push(frame); reconcileCoveredChatFrame(frame, clearStream, clearReasoning, botPatchQueue.cancel); }
         }
         const receipt = viewedReplies.current.coveredPatch({ ...stateRef.current, ...appliedSnapshot }, covered, document.visibilityState === "visible" && document.hasFocus());
@@ -3992,6 +4024,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           window.dispatchEvent(new CustomEvent("orbit:catching-up", { detail: frame.threadId }));
           break;
         case "peer.preview":
+          if (frame.saved) rawDispatch({ type: "messageAdded", threadId: frame.threadId, message: frame.saved, imported: true });
           peerPreviews.frame(frame);
           break;
         case "devices":
@@ -4305,8 +4338,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     };
     document.addEventListener("freeze", yieldLines);
     const stopLive = openLiveEvents({
+      batchReplayFrom: frame => isChatFrame(frame) || frame.kind === "runtime" || frame.kind === "notify" || frame.kind === "peer.preview",
       onCurrent: (current) => {
         streamCurrent.current = current;
+        if (alive) setCatchingUp(!current);
         if (current) openPendingNotification();
       },
       wakeQuietMs: window.ogb ? 0 : LIVE_EVENTS_WAKE_QUIET_MS,
@@ -4617,7 +4652,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               <StoreActionsContext.Provider value={actions}>
                 <ConnectedContext.Provider value={state.connected}>
                   <ReconnectingCueProvider connected={state.connected} hasConnected={state.hasConnected} chatOpen={Boolean(shownChat) || (chatOnScreen && joinedRoomIdOf(state.selectedId) !== null)}>
-                    {children}
+                    <CatchingUpContext.Provider value={catchingUp}>{children}</CatchingUpContext.Provider>
                   </ReconnectingCueProvider>
                 </ConnectedContext.Provider>
               </StoreActionsContext.Provider>

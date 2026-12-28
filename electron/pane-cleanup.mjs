@@ -4,6 +4,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 import { checkoutIds, checkoutPaths, checkoutProof, ignoredFile, ignoredFiles, indexState, verifiedRemoval } from "./pane-cleanup-git.mjs";
 import { forgetMissing, primaryRoot, refreshUnwatched, resolveLink, scanPackages } from "./pane-cleanup-links.mjs";
@@ -30,6 +31,8 @@ const PRESS_QUIET_MS = 10 * 60_000;
 const hurried = (context) => context.press && process.platform === "win32";
 // A size older than this is measured again when Settings asks.
 const MEASURE_MS = 10 * 60_000;
+// A sleeping or unreachable drive must not hold the page: past this it gets the last number, and the late one on its next ask.
+const DRIVE_WAIT_MS = 500;
 // Why Clean up left a folder, in the words Settings shows; anything else is "unsure".
 const REASONS = { ignored: "dirty", "in progress": "dirty", busy: "inUse", recent: "inUse", written: "inUse", dirty: "dirty", unpushed: "unpushed", pinned: "pinned", locked: "pinned", "keep name": "pinned", "primary checkout": "pinned" };
 const REASON_ORDER = ["inUse", "dirty", "unpushed", "pinned", "unsure"];
@@ -1769,6 +1772,11 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       }
     }
   };
+  let reading = null;
+  const readDrive = () => {
+    reading ??= measureDrive().then((drive) => { report = { ...report, drive }; }).finally(() => { reading = null; });
+    return Promise.race([reading, sleep(DRIVE_WAIT_MS, undefined, { ref: false })]);
+  };
   const snapshot = () => ({ ...report, measuring: !!measuring, cleaning: !!cleaning });
   // Closed rows through the sweep's own checks now, with no slice budget: every one, or only what a measure named. Null when a press overtakes a measure.
   const pass = async (context, only, overtaken = () => false) => {
@@ -2010,6 +2018,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       if (!measuring && !cleaning && (report.at === null || now() - report.at > MEASURE_MS)) void measure();
       return snapshot();
     },
+    readDrive,
     measure,
     clean,
     flush: () => tail,
@@ -2109,6 +2118,7 @@ if (!isMainThread && workerData?.paneCleanup) {
     else if (type === "flush") await cleanup.flush();
     // Clean up answers at once; Settings asks again until it is done.
     else if (type === "clean") void cleanup.clean(at);
+    else if (type === "storage") await cleanup.readDrive();
     const value = type === "saved" ? await cleanup.saved(cwd) : ["storage", "clean"].includes(type) ? cleanup.storage() : undefined;
     if (id) parentPort.postMessage({ type: "done", id, value });
   });

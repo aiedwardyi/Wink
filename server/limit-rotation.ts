@@ -124,7 +124,7 @@ export function astraBackups(slots: Login[], model: string | null | undefined, c
     const listed = listedAstra(catalog, slot.id);
     return listed === CODEX_ASTRA.id ? 0 : listed ? 1 : 2;
   };
-  return slots.toSorted((a, b) => rank(a) - rank(b));
+  return slots.map(slot => ({ slot, rank: rank(slot) })).sort((a, b) => a.rank - b.rank).map(item => item.slot);
 }
 
 export function waitChoice(catalog: Catalog, id: string, selection: ModelSelection) {

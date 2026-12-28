@@ -38,6 +38,24 @@ it("records through the existing adapter and holds acks to four fps", async () =
   vi.useRealTimers();
 });
 
+it("keeps its pictures back until shown, except a shot", async () => {
+  const events = new EventEmitter(), frame = vi.fn(), image = { getSize: () => ({ width: 1280, height: 720 }), resize: () => ({ toJPEG: () => Buffer.from([255, 216, 255, 217]) }) };
+  const cdp = { send: vi.fn(async () => {}), on: (name, cb) => { events.on(name, cb); return () => events.off(name, cb); } };
+  const cast = startCast({ cdp, page: { capturePage: async () => image }, tile: "desktop", started: Date.now(), frame, held: true });
+  expect(cdp.send).toHaveBeenCalledWith("Page.startScreencast", expect.anything());
+  events.emit("Page.screencastFrame", { data: "/9j/2Q==", sessionId: 1 });
+  events.emit("Page.screencastFrame", { data: "A".repeat(200 * 1024), sessionId: 2 });
+  await new Promise(setImmediate);
+  expect(frame).not.toHaveBeenCalled();
+  await cast.shot();
+  expect(frame).toHaveBeenCalledTimes(1);
+  cast.show();
+  cast.readerStop();
+  await new Promise(setImmediate);
+  expect(frame).toHaveBeenCalledTimes(1);
+  cast.stop();
+});
+
 it("uses nonblocking JPEG fallback only without screencast frames", async () => {
   const frame = vi.fn(), capturePage = vi.fn(async () => ({ getSize: () => ({ width: 1280, height: 720 }), resize: () => ({ toJPEG: () => Buffer.from([255, 216, 255, 217]) }) }));
   const cast = startCast({ cdp: { send: async () => {}, on: () => () => {} }, page: { capturePage }, tile: "phone", started: Date.now(), frame });

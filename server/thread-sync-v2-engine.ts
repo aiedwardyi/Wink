@@ -204,6 +204,7 @@ export function createSyncEngine(input: SyncOptions) {
   // ids are JSON text, so a lone surrogate or a number from another build still names the row SQLite would find
   type Ancestry = { mark: number; seen: SyncSeen; parents: Map<string, string[]>; depths: Map<string, number> };
   const ancestries = new Map<string, Ancestry>();
+  const beside = new Map<string, { seen: SyncSeen; heads: SyncVariant[] }>();
   const sql = (text: string): StatementSync => {
     let statement = statements.get(text);
     if (!statement) {
@@ -691,7 +692,20 @@ export function createSyncEngine(input: SyncOptions) {
         return base ? [{ writerId: writer, version: JSON.parse(base.json) }] : [];
       });
     }
+    // A join can retire the end still on screen without naming it as its base.
+    if (shown) for (const [writer, seq] of Object.entries(seen(scope.threadId))) {
+      const choice = newestHead(scope, writer, "choice", 0, seq);
+      if (choice?.version.value === shown) return choice;
+    }
     return heads[0];
+  }
+
+  // A turn before the rest of the chat lands still answers the last line shown before restart.
+  function resumeBeside(scope: SyncScope, shown: string | null): void {
+    const head = headBehind(scope, shown);
+    if (head && head.version.value === shown) {
+      beside.set(scope.threadId, { seen: { ...head.version.seen, [head.writerId]: head.version.seq }, heads: [head] });
+    }
   }
 
   /** `shown` is the end a line written here was put below. */
@@ -709,8 +723,11 @@ export function createSyncEngine(input: SyncOptions) {
         const rowId = mutation.kind === "row" ? mutation.value.id : "";
         if (recovery && sql("SELECT 1 FROM sync_v2_content WHERE thread = ? AND kind = ? AND row_id = ? AND hash = ?")
           .get(scope.threadId, mutation.kind, rowId, contentHash(mutation))) continue;
-        const choices = mutation.kind === "row" ? kept(scope, "row", rowId) : undefined;
-        const current = mutation.kind === "head" && shown !== undefined ? headBehind(scope, shown) : (choices ?? variants(scope, mutation.kind, rowId))[0];
+        const choices = mutation.kind === "head" ? undefined : kept(scope, mutation.kind, rowId);
+        const turn = beside.get(scope.threadId);
+        const current = mutation.kind === "head" && shown !== undefined
+          ? turn?.heads.find(item => item.version.value === shown) ?? headBehind(scope, shown)
+          : (choices ?? variants(scope, mutation.kind, rowId))[0];
         let origin: string | undefined;
         if (mutation.kind === "row" && choices) {
           const { reactions: _reactions, parentId: _parentId, ...content } = mutation.value;
@@ -727,6 +744,15 @@ export function createSyncEngine(input: SyncOptions) {
           seq, seen: recovery ? {} : { ...context }, kind: mutation.kind, rowId,
           baseStamp: !recovery && current ? stamp(current.writerId, current.version.seq) : null, value: mutation.value,
         };
+        // A change during a turn only saw the path this turn started on. A deletion covers every line saved here.
+        if (turn && !recovery && mutation.kind !== "delete") {
+          if (mutation.kind === "head") turn.heads.unshift({ writerId, version });
+          version.seen = { ...turn.seen, [writerId]: seq - 1 };
+          // What this replaces can be newer than the turn.
+          for (const old of choices ?? (current ? [current] : [])) for (const [writer, through] of Object.entries({ ...old.version.seen, [old.writerId]: old.version.seq })) {
+            version.seen[writer] = Math.max(version.seen[writer] ?? 0, through);
+          }
+        }
         if (recovery && "legacy" in mutation) version.legacy = mutation.legacy;
         if (origin) version.origin = origin;
         validateVersion(version);
@@ -736,6 +762,8 @@ export function createSyncEngine(input: SyncOptions) {
           sql("INSERT INTO sync_v2_packets(thread, writer, seq, json, hash, applied) VALUES (?, ?, ?, ?, ?, 1)").run(scope.threadId, writerId, packet.seq, json, hash(json));
           advance(scope, writerId, packet, result);
         }
+        // an older name can still wait here for the end of the turn
+        if (mutation.kind === "metadata") sql("UPDATE sync_v2_changes SET json = ? WHERE thread = ? AND kind = 'metadata'").run(JSON.stringify(mutation.value), scope.threadId);
         seq += packets.length;
         context[writerId] = seq - 1;
         // the next line saved in the same go is below this one
@@ -1261,7 +1289,7 @@ export function createSyncEngine(input: SyncOptions) {
     return !files.size;
   }
 
-  function drain(scope: SyncScope, result: SyncApplyResult, limit = Infinity, preview?: (version: SyncVersion) => void): boolean {
+  function drain(scope: SyncScope, result: SyncApplyResult, limit = Infinity, preview?: (version: SyncVersion) => void, accept?: (version: SyncVersion) => boolean): SyncSeen | undefined {
     // Seek past each writer on the pending index. DISTINCT would scan the whole backlog on every page.
     const writers: string[] = [];
     for (;;) {
@@ -1271,6 +1299,7 @@ export function createSyncEngine(input: SyncOptions) {
       writers.push(next.writer);
     }
     const progress = preview && seen(scope.threadId);
+    const needed: SyncSeen = {};
     for (;;) {
       let advanced = 0;
       for (const writer of writers) {
@@ -1281,7 +1310,14 @@ export function createSyncEngine(input: SyncOptions) {
         const visit = () => {
           for (const row of page) {
             const packet: SyncPacket = JSON.parse(row.json);
-            if (packet.seq !== expected || Object.entries(packet.seen).some(([peer, seq]) => (context[peer] ?? 0) < seq)) break;
+            if (packet.seq !== expected) break;
+            let blocked = false;
+            for (const [peer, seq] of Object.entries(packet.seen)) {
+              if ((context[peer] ?? 0) >= seq) continue;
+              needed[peer] = Math.max(needed[peer] ?? 0, seq);
+              blocked = true;
+            }
+            if (blocked) break;
             let version: SyncVersion | undefined;
             try {
               if (packet.kind !== "fragment") version = packet;
@@ -1292,6 +1328,7 @@ export function createSyncEngine(input: SyncOptions) {
               result.rejected++;
               break;
             }
+            if (version && accept && !accept(version)) break;
             if (preview) {
               if (version) preview(version);
               result.applied++;
@@ -1309,13 +1346,47 @@ export function createSyncEngine(input: SyncOptions) {
         else withMessageTransaction(visit);
         if (result.applied >= limit) {
           if (!preview) reconcilePendingHead(scope);
-          return false;
+          return;
         }
       }
       if (!advanced) break;
     }
     if (!preview) reconcilePendingHead(scope);
-    return !result.applied && writers.length > 0;
+    if (!result.applied && writers.length) return needed;
+  }
+
+  /** Record new lines now. The chat takes the new head, edits and deletions only after the turn. */
+  function readBeside(scope: SyncScope, save: (rows: Message[]) => void): boolean {
+    const { threadId } = scope;
+    const turn = beside.get(threadId) ?? { seen: seen(threadId), heads: variants(scope, "head") };
+    const rows = new Map<string, Message>();
+    const stored = (id: string) => rows.has(id) || Boolean(sql("SELECT 1 FROM messages WHERE thread_id = ? AND id = ?").get(threadId, id));
+    // A question awaiting the join can already have a reply to show.
+    const known = (id: string) => stored(id) || Boolean(sql(`SELECT 1 FROM sync_v2_frontier
+      WHERE thread = ? AND kind = 'row' AND row_id = ? AND json_extract(json, '$.value.role') = 'user'`).get(threadId, id));
+    const result = emptyResult();
+    withMessageTransaction(() => {
+      drain(scope, result, 128, undefined, version => {
+        if (version.legacy) return false;
+        if (version.kind === "metadata") return true;
+        if (version.kind === "head") return typeof version.value === "string" && known(version.value);
+        if (version.kind !== "row") return false;
+        // Leave edits in the change log without holding up later answers from this writer.
+        if (stored(version.rowId)) return true;
+        if (version.baseStamp) return false;
+        // SAFETY: drain only visits complete, validated versions.
+        const row = visibleRow(previewVersion(version).value as Message);
+        if (!row.parentId || !known(row.parentId)) return false;
+        // Two questions below one answer look like versions until their paths join.
+        if (row.role === "user" && row.kind === "text" && sql(`SELECT 1 FROM messages WHERE thread_id = ?
+          AND json_extract(json, '$.parentId') = ? AND role = 'user' AND kind = 'text'`).get(threadId, row.parentId)) return true;
+        rows.set(row.id, row);
+        return true;
+      });
+      if (rows.size) save([...rows.values()]);
+    });
+    if (result.applied) beside.set(threadId, turn);
+    return result.applied === 128;
   }
 
   function settledQuestions(scope: SyncScope, after: number) {
@@ -1531,8 +1602,9 @@ export function createSyncEngine(input: SyncOptions) {
   function applyPending(scope: SyncScope) {
     scopeDir(scope);
     const result = emptyResult();
-    const blocked = drain(scope, result, 128);
-    return { ...result, blocked };
+    const needed = drain(scope, result, 128);
+    if (!result.applied) beside.delete(scope.threadId);
+    return { ...result, blocked: Boolean(needed), needed };
   }
 
   function threads(botSyncId: string): string[] {
@@ -1567,5 +1639,5 @@ export function createSyncEngine(input: SyncOptions) {
   }
 
   const recover = (scope: SyncScope, mutations: SyncRecovery[], crash?: string) => commit(scope, mutations, crash, undefined, true);
-  return { writerId, commit, recover, flush, relay, pull, pullFiles, localPackets, missingPackets, piled, ingestLivePackets, state, deletion, movedSend, pendingDeletion, seen, variants, rowOrigin, automatic, choiceHeads, needsHeadLook, mayFork, lookHeads, changes, settledQuestions, applyPending, threads, recoveryRows, rebind };
+  return { writerId, commit, recover, flush, relay, pull, pullFiles, localPackets, missingPackets, piled, ingestLivePackets, state, deletion, movedSend, pendingDeletion, seen, variants, rowOrigin, automatic, choiceHeads, needsHeadLook, mayFork, lookHeads, changes, settledQuestions, resumeBeside, readBeside, applyPending, threads, recoveryRows, rebind };
 }

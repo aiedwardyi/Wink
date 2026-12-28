@@ -682,6 +682,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
         sendId ? `group:${group.id}:${threadId}:${sendId}` : undefined,
         JSON.stringify([text, replyTo?.id, answers, answered]),
         () => answering(threadId, cardId, answered, cardId || pick || quoted || own >= 0 ? undefined : text, async (remote) => {
+          if (own < 0) await deps.syncSettled?.(threadId);
           if (sendId) {
             const accepted = acceptedSendMatch(store.messagesFor(threadId), sendId, text, replyTo?.id);
             if (accepted.kind === "conflict" || (accepted.kind === "match" && accepted.message.answersCard !== answers)) {
@@ -691,7 +692,6 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
               return { ok: true as const, threadId, message: withoutTaker(accepted.message), idle: idle() };
             }
           }
-          await deps.syncSettled?.(threadId);
           if (deps.roomBoxReady && group.hosted && !await deps.roomBoxReady(group as HostedGroup)) throw Object.assign(new Error("unavailable"), { status: 503 });
           const human = !(req && deps.botCaller?.(req));
           const roomFiles = group.hosted ? await hostRoomFiles(group as HostedGroup, text, sendId, (!answers || worded) && human, attached) : undefined;

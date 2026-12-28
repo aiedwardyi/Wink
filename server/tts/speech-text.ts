@@ -76,7 +76,7 @@ export function speakable(input: string, preserveBreaks = false): string {
   // images before links — the syntax differs by one character
   text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g, (_m, alt: string) => mention(alt ? `. (image: ${alt}) ` : ". (an image) "));
   // [label](url) → label; a bare url becomes a noun rather than an alphabet soup
-  text = text.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+  text = text.replace(/\[((?:\\.|[^\]\\])+)\]\([^)]*\)/g, (_m, label: string) => label.replace(/\\([^\p{L}\p{N}\s])/gu, "$1"));
   text = text.replace(/<https?:\/\/[^>\s]+>/g, " a link ");
   text = text.replace(/\bhttps?:\/\/\S+/g, " a link ");
 

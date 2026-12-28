@@ -1,43 +1,46 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 
 import { afterFirstList } from "@/lib/first-list";
-import { api } from "@/state/store";
+import { api, CatchingUpContext } from "@/state/store";
 
 export const CATCHING_UP_POLL_MS = 2_000;
 
 /** Whether this PC is still pulling what the chat missed; polls only until the server says it caught up. */
 export function useCatchingUp(threadId: string | null): boolean {
-  const [catchingUp, setCatchingUp] = useState(false);
+  const replaying = useContext(CatchingUpContext);
+  const [catchingUp, setCatchingUp] = useState(replaying);
   useEffect(() => {
-    setCatchingUp(false);
+    setCatchingUp(replaying);
     if (!threadId) return;
     let live = true;
     let asking = false;
     let again = false;
+    let polling = replaying;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const check = () => {
       if (asking) return;
       asking = true;
       clearTimeout(timer);
       afterFirstList(() => api(`/api/catching-up/${encodeURIComponent(threadId)}`))
-        .then((body: { catchingUp: boolean | null }) => {
+        .then((body: { catchingUp: boolean | null; driveState?: string }) => {
           if (!live || again) return;
-          setCatchingUp(body.catchingUp === true);
-          if (body.catchingUp !== false) timer = setTimeout(check, CATCHING_UP_POLL_MS);
+          polling = body.catchingUp !== false;
+          setCatchingUp(body.catchingUp === true || (body.catchingUp === null && body.driveState === "syncing"));
         })
-        .catch(() => {
-          if (live && !again) setCatchingUp(false);
-        })
+        .catch(() => {})
         .finally(() => {
           asking = false;
-          if (!again || !live) return;
-          again = false;
-          check();
+          if (!live) return;
+          if (again) {
+            again = false;
+            check();
+          } else if (polling) timer = setTimeout(check, CATCHING_UP_POLL_MS);
         });
     };
     const onPile = (event: Event) => {
       // SAFETY: The store dispatches this event with a thread id.
       if ((event as CustomEvent<string>).detail !== threadId) return;
+      polling = true;
       setCatchingUp(true);
       again = asking;
       check();
@@ -55,5 +58,5 @@ export function useCatchingUp(threadId: string | null): boolean {
       window.removeEventListener("orbit:catching-up", onPile);
     };
   }, [threadId]);
-  return catchingUp;
+  return Boolean(threadId && (replaying || catchingUp));
 }

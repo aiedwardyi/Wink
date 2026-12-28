@@ -14,7 +14,7 @@ export function sameTyped(a: readonly PeerPreview[] | undefined, b: readonly Pee
 }
 
 /** The mounted rows with typed ones placed by time; a line whose saved row is in `shown` is that row now. */
-export function withTypedRows(mounted: Message[], lines: readonly PeerPreview[] | undefined, shown: readonly Message[], older: boolean, newer: boolean): Message[] {
+export function withTypedRows(mounted: Message[], lines: readonly PeerPreview[] | undefined, shown: readonly Message[], older: boolean, newer: boolean, saved: readonly Message[] = shown): Message[] {
   const typed = lines?.filter((line) => !line.row || !shown.some((row) => row.id === line.row));
   if (!typed?.length) return mounted;
   const after = new Map<number, Message[]>();
@@ -26,7 +26,8 @@ export function withTypedRows(mounted: Message[], lines: readonly PeerPreview[] 
     const timed = mounted.findLastIndex((row, i) => (follow < 0 || i < follow) && row.at <= line.at);
     const at = Math.max(timed, question, mounted.findLastIndex((row) => row.replyTurnId === line.turnId));
     if ((at < 0 && older) || (at === mounted.length - 1 && newer)) continue;
-    const row: Message = { id: typedId(line), role: "bot", kind: "text", text: line.text, at: line.at, streamWhole: 0, placeholder: true, peerTyped: line.ended ? "ended" : "typing" };
+    const landed = line.row && saved.find((row) => row.id === line.row);
+    const row: Message = landed || { id: typedId(line), role: "bot", kind: "text", text: line.text, at: line.at, streamWhole: 0, placeholder: true, peerTyped: line.ended ? "ended" : "typing" };
     after.set(at, [...(after.get(at) ?? []), row]);
   }
   return [...(after.get(-1) ?? []), ...mounted.flatMap((row, i) => [row, ...(after.get(i) ?? [])])];

@@ -138,7 +138,8 @@ describe("RoomToolChip", () => {
         if (locale === "en") expect.soft(reason.textContent).toBe(english);
         else {
           expect.soft(reason.textContent).toContain(`${time} 초기화`);
-          expect.soft(reason.textContent).not.toMatch(/[a-z]/i);
+          // some Node builds write AM and PM in a Korean time
+          expect.soft(reason.textContent?.replace(time, "")).not.toMatch(/[a-z]/i);
         }
       }
     });

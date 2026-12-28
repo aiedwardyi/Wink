@@ -73,6 +73,34 @@ async function hide() {
 }
 
 describe("chat catch-up on return", () => {
+  it("shows the whole replay at once, and what had come when the first connection breaks halfway", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    await mount(async () => Response.json({ bots: [botOf("b1", [text("b1", 0)])], groups: [], cursor: "stream00:1" }));
+    await hello();
+    const wake = async (shown: number) => {
+      await hide();
+      vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+      await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+      expect(FakeEventSource.last!.url).toBe("/api/events?since=stream00%3A" + shown);
+      await act(async () => FakeEventSource.last!.onmessage!({
+        data: JSON.stringify({ kind: "hello", resumed: true, cursor: "stream00:4" }), lastEventId: "",
+      }));
+    };
+    const line = (i: number) => act(async () => FakeEventSource.last!.onmessage!({
+      data: JSON.stringify({ kind: "message", threadId: "t-b1", message: text("b1", i) }), lastEventId: `stream00:${i + 1}`,
+    }));
+    const lines = (...ids: number[]) => ids.map(i => text("b1", i));
+    await wake(1);
+    await line(1);
+    expect(store.state.bots[0].messages).toEqual(lines(0));
+    await wake(2);
+    expect(store.state.bots[0].messages).toEqual(lines(0, 1));
+    await line(2);
+    expect(store.state.bots[0].messages).toEqual(lines(0, 1));
+    await line(3);
+    expect(store.state.bots[0].messages).toEqual(lines(0, 1, 2, 3));
+  });
+
   it.each(["offline", "during hydration", "during hydration and covered by the snapshot"])(
     "refreshes an open Timeline for a pick saved %s",
     async (when) => {

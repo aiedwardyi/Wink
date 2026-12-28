@@ -76,7 +76,7 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
   const busyResumeThreads = new Set<string>();
   const scope = {
     ...queue, mentionPlaces, placedMentions, isAppMakerSend, askCard, isAskUserCard, shownAnswer, askUserCardPatchSchema, cardIdSchema, cardPrompt, choiceLabel, settledAsk, acceptedSendMatch, parsePasted, parseSendId, sendFingerprint, steersSend, switchHeld, onceStored, sendPostReceipt, parseCallTag, serverClockCap, serverSendClock,
-    store, startTurn, deps: { dispatchedAt: () => 1 }, latestStop: new WeakMap(), sendSequencer: new SendSequencer(), cardAnswers: createCardAnswers(), preflights: new WeakSet(), landing: new Set<string>(), m: ["", bot.id], req: {}, res: {},
+    store, startTurn, deps: { dispatchedAt: () => 1 }, latestStop: new WeakMap(), turn: { enter: noop, leave: noop }, sendSequencer: new SendSequencer(), cardAnswers: createCardAnswers(), preflights: new WeakSet(), landing: new Set<string>(), m: ["", bot.id], req: {}, res: {},
     readBody: async () => ({}), json: (_res: unknown, status: number, body: unknown) => ({ status, body }),
     noteTalked: noop, noteSendLocale: noop, threadSyncGate: { enabled: false }, pullSyncedThread: noop, quickAskRecovery, coldLoad, coldLoading, coldNewestStamp, sentRow,
     ensureChatLatency: noop, markChatLatency: noop, resolveReplyTarget: (_thread: string, id?: string) => messages.find((m) => m.id === id),
@@ -427,8 +427,8 @@ describe("a line sent as the turn ends", () => {
   }
   const line = { text: "one more thing", sendId: "send-turn-end-000001" };
 
-  it.each([true, false])("keeps an unconfirmed handoff visible without replay after reopening (Send now: %s)", async (promote) => {
-    const h = ending();
+  it.each([[true, true], [true, false], [false, true], [false, false]])("replays an unconfirmed handoff after reopening only if the engine reports reads (Send now: %s, reports: %s)", async (promote, reports) => {
+    const h = ending({}, reports);
     const body = promote ? h.hold("uncertain") : line;
     void h.post(body);
     await h.steering();
@@ -438,9 +438,9 @@ describe("a line sent as the turn ends", () => {
     reopened.bot.busy = false;
     reopened.drain();
     await reopened.post({ text: body.text, sendId: body.sendId });
-    expect(reopened.drainRun).not.toHaveBeenCalled();
+    expect(reopened.drainRun).toHaveBeenCalledTimes(reports ? 1 : 0);
     expect(reopened.startTurn).not.toHaveBeenCalled();
-    expect(reopened.messages).toMatchObject([{ text: body.text, stopped: true }]);
+    expect(reopened.messages.map(({ text, stopped }) => ({ text, stopped }))).toEqual([{ text: body.text, stopped: reports ? undefined : true }]);
   });
 
   it.each([true, false])("stays off the engine if the handoff cannot be saved (Send now: %s)", async (promote) => {
@@ -561,6 +561,75 @@ describe("a line sent as the turn ends", () => {
     expect(h.startTurn).not.toHaveBeenCalled();
   });
 
+  it.each([[true, true], [true, false], [false, true], [false, false]])("gives an accepted line to the engine once when it is sent again before the read (Send now: %s, read: %s)", async (promote, read) => {
+    const h = ending();
+    const body = promote ? h.hold("again") : line;
+    const append = vi.spyOn(h.store, "appendMessage").mockImplementationOnce(() => { throw new Error("disk full"); });
+    const sent = h.post(body);
+    await h.steering();
+    h.finish.resolve(true);
+    await expect(sent).rejects.toThrow("disk full");
+    append.mockRestore();
+    expect((await h.post(body)).body).toMatchObject({ steered: true });
+    h.consumed(read);
+    for (let turn = 0; turn < 3; turn++) {
+      h.bot.busy = false;
+      h.drain();
+    }
+    expect(h.steer).toHaveBeenCalledOnce();
+    expect(h.drainRun).toHaveBeenCalledTimes(read ? 0 : 1);
+    expect(h.messages.map(row => row.text)).toEqual([body.text]);
+  });
+
+  it.each([true, false])("queues an accepted line once when its save failed and the engine drops it (Send now: %s)", async promote => {
+    const h = ending();
+    const body = promote ? h.hold("dropped") : line;
+    const append = vi.spyOn(h.store, "appendMessage").mockImplementationOnce(() => { throw new Error("disk full"); });
+    const sent = h.post(body);
+    await h.steering();
+    h.finish.resolve(true);
+    await expect(sent).rejects.toThrow("disk full");
+    append.mockRestore();
+    h.consumed(false);
+    expect(queue._queuedCount(h.bot.threadId)).toBe(1);
+  });
+
+  it.each([true, false])("sends an accepted line once after a restart when it was sent again before the read (Send now: %s)", async promote => {
+    const h = ending();
+    const body = promote ? h.hold("restart") : line;
+    const append = vi.spyOn(h.store, "appendMessage").mockImplementationOnce(() => { throw new Error("disk full"); });
+    const sent = h.post(body);
+    await h.steering();
+    h.finish.resolve(true);
+    await expect(sent).rejects.toThrow("disk full");
+    append.mockRestore();
+    await h.post(body);
+    queue._resetSteerQueue();
+    queue.initializeSteerQueue({ ...h.store, onChange: () => () => {} });
+    for (let turn = 0; turn < 2; turn++) {
+      h.bot.busy = false;
+      h.drain();
+    }
+    expect(h.drainRun).toHaveBeenCalledOnce();
+    expect(h.messages.map(row => row.text)).toEqual([body.text]);
+  });
+
+  it.each([true, false])("gives the words back when an accepted line whose save failed is cancelled (Send now: %s)", async promote => {
+    const h = ending();
+    const body = promote ? h.hold("cancelled") : line;
+    const append = vi.spyOn(h.store, "appendMessage").mockImplementationOnce(() => { throw new Error("disk full"); });
+    const sent = h.post(body);
+    await h.steering();
+    h.finish.resolve(true);
+    await expect(sent).rejects.toThrow("disk full");
+    append.mockRestore();
+    expect(queue.cancelSteeredMessage(h.bot.id, body.sendId, h.store)).toMatchObject({ cancelled: true, send: { text: body.text } });
+    h.consumed(false);
+    h.bot.busy = false;
+    h.drain();
+    expect(h.drainRun).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])("preserves an unread line even when the chat is still full at the drop (Send now: %s)", async promote => {
     const h = ending();
     const body = promote ? h.hold("unread") : line;
@@ -674,6 +743,88 @@ describe("a line sent as the turn ends", () => {
     expect(h.messages.map((row) => row.text)).toEqual([line.text]);
   });
 
+  it.each(["dropped", "restarted", "restarted twice"])("goes before the lines put behind the reply when it was not read (%s)", async (how) => {
+    const h = ending();
+    for (const text of ["export", "archive"]) h.hold(text);
+    h.finish.resolve(true);
+    await h.post(line);
+    await h.post({ text: "and this", sendId: "send-turn-end-000002" });
+    if (how === "dropped") for (const call of h.steer.mock.calls) (call[2] as Consumed)(false);
+    else for (let start = 0; start < (how === "restarted" ? 1 : 2); start++) {
+      queue._resetSteerQueue();
+      queue.initializeSteerQueue({ ...h.store, onChange: () => () => {} });
+    }
+    for (let turn = 0; turn < 5; turn++) {
+      h.bot.busy = false;
+      h.drain();
+    }
+    const order = [line.text, "and this", "export", "archive"];
+    expect(h.drainRun.mock.calls.map((call) => call[2])).toEqual(order);
+    expect(h.messages.map((row) => row.text)).toEqual(order);
+  });
+
+  it("keeps the order of the chat through a restart when Send now followed a typed line", async () => {
+    const h = ending();
+    const first = h.hold("export");
+    h.finish.resolve(true);
+    await h.post(line);
+    await h.post(first);
+    expect(h.messages.map((row) => row.text)).toEqual([line.text, "export"]);
+    queue._resetSteerQueue();
+    queue.initializeSteerQueue({ ...h.store, onChange: () => () => {} });
+    for (let turn = 0; turn < 3; turn++) {
+      h.bot.busy = false;
+      h.drain();
+    }
+    expect(h.drainRun.mock.calls.map((call) => call[2])).toEqual([line.text, "export"]);
+  });
+
+  function reopen(h: ReturnType<typeof ending>) {
+    queue._resetSteerQueue();
+    queue.initializeSteerQueue({ ...h.store, findLastOnPath: (_thread, matches) => h.messages.findLast(matches), onChange: () => () => {} });
+  }
+
+  it("keeps two typed lines in order through a restart when only the second came back", async () => {
+    const h = ending();
+    h.finish.resolve(true);
+    await h.post(line);
+    await h.post({ text: "and this", sendId: "send-turn-end-000002" });
+    (h.steer.mock.calls[1]![2] as Consumed)(false);
+    reopen(h);
+    for (let turn = 0; turn < 3; turn++) {
+      h.bot.busy = false;
+      h.drain();
+    }
+    expect(h.drainRun.mock.calls.map((call) => call[2])).toEqual([line.text, "and this"]);
+  });
+
+  it.each([[false, false], [false, true], [true, true]])("puts a line the engine declined before the ones put behind the reply (unread line above: %s, restarted: %s)", async (above, restarted) => {
+    const h = ending();
+    h.hold("export");
+    h.finish.resolve(true);
+    if (above) await h.post(line);
+    h.steer.mockResolvedValueOnce(false);
+    expect((await h.post({ text: "and this", sendId: "send-turn-end-000002", sendSeq: 3 })).body.queued).toBe(true);
+    if (restarted) reopen(h);
+    for (let turn = 0; turn < 4; turn++) {
+      h.bot.busy = false;
+      h.drain();
+    }
+    expect(h.drainRun.mock.calls.map((call) => call[2])).toEqual([...(above ? [line.text] : []), "and this", "export"]);
+  });
+
+  it("takes the unread line above along when Send now is pressed on one behind the reply", async () => {
+    const h = ending();
+    const first = h.hold("export");
+    h.hold("archive");
+    h.finish.resolve(true);
+    await h.post(line);
+    h.consumed(false);
+    h.steer.mockResolvedValueOnce(false);
+    await h.post(first);
+    expect(queue.foldQueuedSends(h.store, h.bot.id, h.bot.threadId, 0, undefined, true)).toEqual([line.text, "export"]);
+  });
+
   it.each([true, false])("keeps its row when the bot tells only after the turn is over, taken: %s", async (taken) => {
     const h = ending({ promptWithReply: (text: string, quoted?: Message) => (quoted ? `re ${quoted.text}: ${text}` : text) });
     h.messages.push({ id: "quoted", role: "bot", kind: "text", text: "earlier", at: 0 });
@@ -724,6 +875,27 @@ describe("a line sent as the turn ends", () => {
     h.drain();
     expect(h.drainRun).not.toHaveBeenCalled();
     expect(h.messages.map((row) => row.text)).toEqual([line.text]);
+  });
+
+  it.each([["call order", "another chat"], ["call order", "this chat"], ["typed line", "another chat"], ["typed line", "this chat"]])("runs an unread %s once after Stop in %s only if that is not its own chat", async (kind, where) => {
+    const latestStop = new WeakMap();
+    const h = ending({ latestStop });
+    const call = kind === "call order" ? { id: "c-0123456789ab", order: true } : undefined;
+    const sent = h.post({ ...line, call });
+    await h.steering();
+    h.finish.resolve(true);
+    const { body } = await sent;
+    const stopped = where === "this chat" ? h.bot.threadId : "other";
+    latestStop.set(h.bot, { stopped });
+    queue.cancelQueuedSends(h.bot.id, stopped, h.store);
+    h.consumed(false);
+    for (let turn = 0; turn < 2; turn++) {
+      h.bot.busy = false;
+      h.drain();
+    }
+    expect(h.drainRun).toHaveBeenCalledTimes(where === "this chat" ? 0 : 1);
+    expect(h.messages.map(({ id, text, call }) => ({ id, text, call }))).toEqual([{ id: body.message.id, text: line.text, call }]);
+    expect(h.messages[0]!.stopped).toBe(where === "this chat" ? true : undefined);
   });
 
   it("goes nowhere when Stop comes while the turn's end is still being saved", async () => {
@@ -802,8 +974,8 @@ describe("Send now across model switches", () => {
   const gemini = { instanceId: "gemini", model: "gemini-3-pro" };
   const other = { ...gemini, instanceId: "gemini-second" };
 
-  function chat() {
-    const h = harness();
+  function chat(extra?: Record<string, unknown>) {
+    const h = harness(undefined, true, extra);
     const { bot, store, messages } = h;
     const send = async (text: string, selection: BotRecord["modelSelection"], after = false) => {
       bot.pendingModelSelection = selection;
@@ -933,6 +1105,83 @@ describe("Send now across model switches", () => {
     expect(h.drain()).toEqual({ selection: gemini, prompts: ["Fourth"] });
     expect(h.drain().prompts).toEqual(["Last"]);
     h.finish(["First", "Second", "Third", "Fourth", "Last"]);
+  });
+
+  it.each([true, false])("gives the new model every line typed during the switch in its first turn, reload=%s", async reload => {
+    const h = chat();
+    for (const text of ["One", "Two", "Three"]) await h.send(text, claude);
+    expect(queue.waitingSends().thread).toMatchObject([{ waited: true }, { waited: true }, { waited: true }]);
+    if (reload) {
+      queue._resetSteerQueue();
+      queue.initializeSteerQueue({ ...h.store, onChange: () => () => {} });
+    }
+    expect(h.drain()).toEqual({ selection: claude, prompts: ["One", "Two", "Three"] });
+    expect((await h.post({ text: "Four" })).body).toMatchObject({ steered: true });
+    h.finish(["One", "Two", "Three", "Four"]);
+  });
+
+  it("gives Claude every line typed while Gemini works, and Gemini one line a turn", async () => {
+    const capabilities = { queueing: true, interruptOnSend: false };
+    const h = chat({
+      instanceForBot: () => ({ adapter: { capabilities, steer: vi.fn(async () => true) } }),
+      deps: { dispatchedAt: () => 1, registry: new Map([["gemini", { adapter: { capabilities: { interruptOnSend: true } } }]]) },
+    });
+    for (const text of ["One", "Two"]) await h.send(text, gemini);
+    expect(h.drain()).toEqual({ selection: gemini, prompts: ["One"] });
+    expect(h.drain().prompts).toEqual(["Two"]);
+    Object.assign(capabilities, { queueing: false, interruptOnSend: true });
+    for (const text of ["Three", "Four"]) await h.send(text, claude);
+    expect(h.drain()).toEqual({ selection: claude, prompts: ["Three", "Four"] });
+    h.finish(["One", "Two", "Three", "Four"]);
+  });
+
+  it("keeps a send-after typed during the switch out of the first turn, and later lines behind the one it holds", async () => {
+    const h = chat();
+    await h.send("One", claude);
+    await h.send("After", claude, true);
+    await h.send("Two", claude);
+    expect(h.drain()).toEqual({ selection: claude, prompts: ["One"] });
+    await h.send("Three", claude);
+    expect(h.steer).not.toHaveBeenCalled();
+    expect(h.drain().prompts).toEqual(["After", "Two", "Three"]);
+    h.finish(["One", "After", "Two", "Three"]);
+  });
+
+  it("lets a plain line join the new model's turn while only a send-after waits", async () => {
+    const h = chat();
+    await h.send("One", claude);
+    await h.send("After", claude, true);
+    expect(h.drain()).toEqual({ selection: claude, prompts: ["One"] });
+    expect((await h.post({ text: "Two" })).body).toMatchObject({ steered: true });
+    expect(h.drain().prompts).toEqual(["After"]);
+    h.finish(["One", "Two", "After"]);
+  });
+
+  it("gives a request said during the switch its own turn", async () => {
+    const h = chat();
+    await h.send("One", claude);
+    await h.post({ text: "Said", sendId: "openai-switch-said-0001", call: { id: "c-0123456789ab", order: true } });
+    expect(h.drain()).toEqual({ selection: claude, prompts: ["One"] });
+    expect(h.drain().prompts).toEqual(["Said"]);
+    h.finish(["One", "Said"]);
+  });
+
+  it("sends the new model edited words and leaves out a line taken back during the switch", async () => {
+    const h = chat();
+    await h.send("One", claude);
+    const edited = await h.send("Two", claude);
+    const gone = await h.send("Three", claude);
+    expect(queue.rewordQueuedSend({ ...h.store, patchTogether: vi.fn() }, "bot", "thread", edited.queueId, "Second", undefined, () => "Second")).toBe(true);
+    expect(queue.cancelSteeredMessage("bot", gone.queueId).cancelled).toBe(true);
+    expect(h.drain()).toEqual({ selection: claude, prompts: ["One", "Second"] });
+    h.finish(["One", "Second"]);
+  });
+
+  it("hands every line typed during the switch back on Stop", async () => {
+    const h = chat();
+    for (const text of ["One", "Two", "Three"]) await h.send(text, claude);
+    expect(queue.cancelQueuedSends("bot", "thread").map(line => line.text)).toEqual(["One", "Two", "Three"]);
+    h.finish([]);
   });
 
   it("leaves a sync hold ahead of the promotion and drains after cancellation", async () => {

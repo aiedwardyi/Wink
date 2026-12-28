@@ -1,6 +1,6 @@
 import type { MausMotion } from "@/lib/mascot";
 import type { NotificationTarget } from "@/lib/notify";
-import { isLiveArrival, isShownMessage } from "@/lib/shown-message";
+import { isLiveArrival, isShortVersion, isShownMessage } from "@/lib/shown-message";
 import { canAnswerBotCard, canAnswerCard, updateOpenRequests, type CardAnswerGate } from "@/lib/open-question";
 import { joinedRoomIdOf } from "@/lib/team-rooms";
 import { routineChatOnScreen, unseenWakeChat } from "@/lib/routine-ring";
@@ -156,8 +156,8 @@ export function visibleNotificationThread(
 }
 
 /** A reply pulled from another PC is history, not a fresh answer; a stopped one was cut off on purpose. */
-export function autoSpeaks(frame: { imported?: boolean; replayed?: boolean; message?: { role?: string; text?: string; summarized?: boolean; stopped?: boolean } }): boolean {
-  return isLiveArrival(frame) && !frame.message?.stopped && Boolean(frame.message?.text?.trim() && isShownMessage(frame.message));
+export function autoSpeaks(frame: { imported?: boolean; replayed?: boolean; message?: { role?: string; text?: string; summarized?: boolean; replySource?: string; stopped?: boolean } }): boolean {
+  return isLiveArrival(frame) && !frame.message?.stopped && Boolean(frame.message?.text?.trim() && isShownMessage(frame.message) && !isShortVersion(frame.message));
 }
 
 /** A conversation on an unfocused or hidden window is not being read, even

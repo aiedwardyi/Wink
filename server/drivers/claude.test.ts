@@ -831,7 +831,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
   const narrationPart1 = `https://example.com/a/${"a".repeat(478)}`;
   const narrationPart2 = "b".repeat(200);
   const narrationNotice = (summary: string) =>
-    `[Wink note, not from the user] Your last message between tool calls was long, so the user never saw it; the engine kept only this summary: "${summary}". If it answered the user, send that answer again now in one short line. If it held anything else they need (links, numbers, commands, steps), send just that now in one short line, or put it in your final reply. Otherwise ignore this note and don't mention it.`;
+    `[Wink note, not from the user] Your last message between tool calls was long, so the user sees only this short version of it: "${summary}". If it left out anything they need (an answer, links, numbers, commands, steps), send just that now in one short line, or put it in your final reply. Otherwise ignore this note and don't mention it.`;
   const armSteerLog = () => {
     process.env.FAKE_CLAUDE_STEER_LOG = join(scratch, "steers.json");
   };
@@ -847,7 +847,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     await recorder.until((e) => e.type === "turn.completed");
 
     const quoted = `${narrationPart1} / ${narrationPart2}`.slice(0, 600);
-    expect(readSteers().join("\n")).toContain("If it answered the user, send that answer again now");
+    expect(readSteers().join("\n")).toContain("If it left out anything they need (an answer, links,");
     expect(readSteers()).toEqual([narrationNotice(quoted)]);
     expect(quoted).toContain("https://example.com/a/");
     expect(quoted.endsWith("b".repeat(97))).toBe(true);
@@ -3559,6 +3559,18 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       vi.useRealTimers();
       vi.restoreAllMocks();
       delete process.env.FAKE_CLAUDE_EAGER_INIT;
+    });
+
+    it("writes the chat before lines typed while a prepared session accepts its system prompt", async () => {
+      await create("happy", { FAKE_CLAUDE_PROMPT_LOG: join(scratch, "prompts.jsonl") });
+      await instance.prepare!(undefined, { ...focus, fresh: {} });
+      const start = instance.adapter.sendTurn({ ...focus, system: "Test chat", text: "earlier chat\nfirst" });
+      await recorder.until(event => event.type === "turn.started");
+      const later = ["second", "third"].map(text => instance.adapter.steer!(focus.threadId, text));
+      await start;
+      expect(await Promise.all(later)).toEqual([true, true]);
+      await vi.waitFor(() => expect(prompts()).toHaveLength(3));
+      expect(prompts().map(prompt => prompt.text)).toEqual(["earlier chat\nfirst", "second", "third"]);
     });
 
     it("re-opens the closed session before Send and hands it to the next turn", async () => {

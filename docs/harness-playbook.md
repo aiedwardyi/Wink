@@ -153,6 +153,9 @@ The exact shape of its final message, plus one line: what it reused.
 ## Audit cards
 
 - Ask the auditor to walk the user's first real session end to end.
+- A second agent checks a change blind: its card has the goal as written before the build,
+  the user's words, the old and new code. Never the maker's report, a suspected cause
+  or the result you hope for.
 - Each walk logs every snag to one shared findings list; the next walk reads it
   and covers only screens changed since, unless the user asks for more.
 - Probe scripts read PORT, HOME and ROOT from env, so a fix branch re-checks

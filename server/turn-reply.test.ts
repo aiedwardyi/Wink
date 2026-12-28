@@ -61,12 +61,17 @@ describe("ownTurnReply", () => {
     expect(r.reply.claim("failed")).toMatchObject({ turnId: "failed", ok: false });
   });
 
-  it("marks an engine summary in the collected reply", () => {
+  it("hands on the short version of a note with the rest of the reply", () => {
     const r = rig([]);
-    r.event("mine", { type: "item.completed", itemType: "assistant_text", text: "Checking the logs.", summarized: true });
-    r.event("mine", { type: "item.completed", itemType: "assistant_text", text: "All clear." });
+    const say = (text: string, summarized?: true) => r.event("mine", { type: "item.completed", itemType: "assistant_text", text, summarized });
+    say("Checking the logs.", true);
+    say("Reading the config.", true);
+    expect(r.text()).toBe("[Engine summary] Checking the logs.\n[Engine summary] Reading the config.");
+    say("All clear.");
+    say("Tidying up.", true);
+    say("Nothing else to do.");
     r.event("mine", { type: "turn.completed", ok: true });
-    expect(r.text()).toBe("[Engine summary of a mid-turn note, not shown to the user; the exact words were not kept] Checking the logs.\nAll clear.");
+    expect(r.text()).toBe("[Engine summary] Checking the logs.\n[Engine summary] Reading the config.\nAll clear.\n[Engine summary] Tidying up.\nNothing else to do.");
   });
 
   it("adopts its turn from the first fresh text", () => {
@@ -94,51 +99,36 @@ describe("ownTurnReply", () => {
 });
 
 describe("turnSummaries", () => {
-  it("shows a turn's summaries when it wrote no other text", () => {
-    const summaries = turnSummaries();
-    summaries.note("t1", "turn-1", "s1", true);
-    summaries.note("t1", "turn-1", "s2", true);
-    expect(summaries.settle("t1", "turn-1")).toEqual(["s1", "s2"]);
-    expect(summaries.settle("t1", "turn-1")).toEqual([]);
-  });
-
-  it("keeps summaries hidden once the turn wrote plain text", () => {
-    const summaries = turnSummaries();
-    summaries.note("t1", "turn-1", "s1", true);
-    summaries.note("t1", "turn-1", "r1", false);
-    summaries.note("t1", "turn-1", "s2", true);
-    expect(summaries.settle("t1", "turn-1")).toEqual([]);
-  });
-
-  it("keeps a quiet turn's summaries hidden", () => {
-    const summaries = turnSummaries();
-    summaries.note("t1", "turn-1", "s1", true);
-    expect(summaries.settle("t1", "turn-1", true)).toEqual([]);
-    summaries.note("t1", "turn-2", "s2", true);
-    expect(summaries.settle("t1", "turn-2")).toEqual(["s2"]);
-  });
+  const hiding = () => {
+    const hidden: string[] = [];
+    return { hidden, summaries: turnSummaries((_threadId, ids) => hidden.push(...ids)) };
+  };
 
   it("never lets an older turn's completion settle the next turn", () => {
-    const summaries = turnSummaries();
-    summaries.note("t1", "old", "r0", false);
-    summaries.note("t1", "new", "s1", true);
-    expect(summaries.settle("t1", "old")).toEqual([]);
-    expect(summaries.settle("t1", "new")).toEqual(["s1"]);
+    const { hidden, summaries } = hiding();
+    summaries.note("t1", "old", "r0", answer);
+    summaries.note("t1", "new", "r1", answer);
+    summaries.note("t1", "new", "r2", answer);
+    summaries.settle("t1", "old");
+    expect(hidden).toEqual([]);
+    summaries.settle("t1", "new");
+    expect(hidden).toEqual(["r1"]);
   });
 
   it("keeps threads apart", () => {
-    const summaries = turnSummaries();
-    summaries.note("t1", "a", "s1", true);
-    summaries.note("t2", "b", "r1", false);
-    expect(summaries.settle("t2", "b")).toEqual([]);
-    expect(summaries.settle("t1", "a")).toEqual(["s1"]);
+    const { hidden, summaries } = hiding();
+    summaries.note("t1", "a", "r1", answer);
+    summaries.note("t2", "b", "r2", answer);
+    summaries.settle("t2", "b");
+    summaries.settle("t1", "a");
+    expect(hidden).toEqual([]);
   });
 
   const answer = "The build passed on all three PCs and the release notes are in the docs folder.";
   const settled = (texts: Array<string | undefined>) => {
     const hidden: string[] = [];
-    const summaries = turnSummaries((_threadId, ids, restated) => hidden.push(...ids.map((id) => (restated ? id : `commentary:${id}`))));
-    texts.forEach((text, i) => summaries.note("t1", "turn-1", `r${i}`, false, undefined, text));
+    const summaries = turnSummaries((_threadId, ids) => hidden.push(...ids));
+    texts.forEach((text, i) => summaries.note("t1", "turn-1", `r${i}`, text ?? ""));
     summaries.settle("t1", "turn-1");
     return hidden;
   };
@@ -148,7 +138,12 @@ describe("turnSummaries", () => {
     expect(settled([answer, answer, answer])).toEqual(["r0", "r1"]);
   });
 
+  it("hides an exact repeat after a plain Done heading", () => {
+    expect(settled([answer, `Done.\n\n${answer}`])).toEqual(["r0"]);
+  });
+
   it.each([
+    ["I checked", "I never checked"],
     ["Jo sent Li", "Li sent Jo"],
     ["Sam sent Jo", "Sam sent Ty"],
     ["I approved", "I did not approve"],
@@ -247,16 +242,6 @@ describe("turnSummaries", () => {
     expect(settled(["Checking the logs.", "Checking the logs."])).toEqual([]);
   });
 
-  it("hides a restated commentary row once, as restated", () => {
-    const hidden: Array<[string[], true | undefined]> = [];
-    const summaries = turnSummaries((_threadId, ids, restated) => hidden.push([ids, restated]));
-    summaries.note("t1", "turn-1", "c0", false, "commentary", answer);
-    summaries.note("t1", "turn-1", "c1", false, "commentary", "Checking the logs.");
-    summaries.note("t1", "turn-1", "f0", false, "final_answer", answer);
-    summaries.settle("t1", "turn-1");
-    expect(hidden).toEqual([[["c1"], undefined], [["c0"], true]]);
-  });
-
   it("counts only content words", () => {
     expect(settled(["Done, I moved the old notes into the archive for you.", "Done. I think the old plan is all for you, and it is still on the list, into next week."])).toEqual([]);
   });
@@ -291,60 +276,18 @@ describe("turnSummaries", () => {
     expect(settled([`${long} It took 14 minutes.`, `${ask} Took 14 minutes.`])).toEqual(["r0"]);
   });
 
-  it("keeps a final answer whose restatement is commentary the final hides", () => {
-    const hidden: Array<[string[], true | undefined]> = [];
-    const summaries = turnSummaries((_threadId, ids, restated) => hidden.push([ids, restated]));
-    summaries.note("t1", "turn-1", "f0", false, "final_answer", answer);
-    summaries.note("t1", "turn-1", "c0", false, "commentary", `${answer} Checking the logs.`);
-    summaries.settle("t1", "turn-1");
-    expect(hidden).toEqual([[["c0"], undefined]]);
+  it("keeps every working note after the answer and hides only what a later line repeats", () => {
+    expect(settled(["Checking the logs.", "Yes, the phone build is out.", "Up at https://wink.dev/notes", "All done: https://wink.dev/notes"])).toEqual([]);
+    expect(settled(["Checking the logs.", answer, "Almost there.", answer])).toEqual(["r1"]);
   });
 
-  const folded = (...rows: Array<[phase: "commentary" | "partial_answer" | "final_answer", text: string]>) => {
+  it("lets a line that always stays neither hide a repeat nor be hidden", () => {
     const hidden: string[] = [];
     const summaries = turnSummaries((_threadId, ids) => hidden.push(...ids));
-    rows.forEach(([phase, text], i) => summaries.note("t1", "turn-1", `r${i}`, false, phase, text));
+    summaries.note("t1", "turn-1", "c0", answer);
+    summaries.note("t1", "turn-1", "f0", answer, true);
     summaries.settle("t1", "turn-1");
-    return hidden.sort();
-  };
-
-  it("keeps a working note with a link, a file name or a picture the turn shows nowhere later", () => {
-    for (const only of ["https://wink.dev/notes", "[the notes](/files/notes)", "D:\\wink\\docs\\report.html", "`report.html`", "![chart](/api/attachments/chart.png)"]) {
-      expect(folded(["commentary", `Here it is: ${only}`], ["commentary", "Checking the logs."], ["final_answer", "All done."])).toEqual(["r1"]);
-    }
-  });
-
-  it("folds a working note whose link, file name or picture a later shown line has", () => {
-    expect(folded(["commentary", "Up at https://wink.dev/notes."], ["final_answer", "All done: [notes](https://wink.dev/notes)"])).toEqual(["r0"]);
-    expect(folded(["commentary", "Writing docs/report.html now."], ["final_answer", "Open D:\\wink\\docs\\report.html."])).toEqual(["r0"]);
-    expect(folded(["commentary", "![chart](/api/attachments/chart.png)"], ["partial_answer", "![the chart](/api/attachments/chart.png)"], ["final_answer", "All done."])).toEqual(["r0"]);
-  });
-
-  it("does not take a longer link or another file for the one a working note has", () => {
-    expect(folded(["commentary", "Up at https://wink.dev/notes"], ["final_answer", "See https://wink.dev/notes-old"])).toEqual([]);
-    expect(folded(["commentary", "Wrote chat.test.ts"], ["final_answer", "Wrote chat.test.tsx"])).toEqual([]);
-  });
-
-  it("shows a link of several working notes once, in the last of them", () => {
-    expect(folded(["commentary", "Building https://wink.dev/notes"], ["commentary", "Built https://wink.dev/notes"], ["final_answer", "All done."])).toEqual(["r0"]);
-  });
-
-  it("folds a working note with only code, a folder or either/or as before", () => {
-    expect(folded(["commentary", "Running `pnpm test` in server/drivers, and/or 1.0.352, e.g. now."], ["final_answer", "All done."])).toEqual(["r0"]);
-  });
-
-  it("folds a working note whose link is in a line that always stays", () => {
-    const hidden: string[] = [];
-    const summaries = turnSummaries((_threadId, ids) => hidden.push(...ids));
-    summaries.note("t1", "turn-1", "c0", false, "commentary", `${answer} https://wink.dev/notes`);
-    summaries.note("t1", "turn-1", "f0", false, "final_answer", `${answer} https://wink.dev/notes`, true);
-    summaries.note("t1", "turn-1", "f1", false, "final_answer", `${answer} https://wink.dev/notes`);
-    summaries.settle("t1", "turn-1");
-    expect(hidden).toEqual(["c0"]);
-  });
-
-  it("folds a line that a kept working note repeats", () => {
-    expect(folded(["commentary", answer], ["commentary", `${answer} https://wink.dev/notes`], ["final_answer", "All done."])).toEqual(["r0"]);
+    expect(hidden).toEqual([]);
   });
 
   it("keeps a row noted without text", () => {

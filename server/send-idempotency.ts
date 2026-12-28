@@ -66,6 +66,7 @@ export class SendSequencer {
     key: string | undefined,
     fingerprint: string,
     work: () => Promise<T>,
+    onJoin?: () => void,
   ): Promise<T> {
     if (!key) return work();
     const existing = this.inFlight.get(key);
@@ -73,6 +74,7 @@ export class SendSequencer {
       if (existing.fingerprint !== fingerprint) {
         throw Object.assign(new Error("sendId already belongs to another message"), { status: 409 });
       }
+      onJoin?.();
       // SAFETY: one key identifies one HTTP endpoint receipt, so every
       // coalesced caller has the same result contract as the owner.
       return existing.result as Promise<T>;
@@ -87,6 +89,8 @@ export class SendSequencer {
     return current;
   }
 }
+
+export type KeyedTurn = { enter: (key: string) => Promise<void>; leave: () => void };
 
 /** Runs work for one key at a time; a later caller starts once the earlier one settles. */
 export class KeyedTurns {
@@ -105,6 +109,19 @@ export class KeyedTurns {
       if (this.tails.get(key) === tail) this.tails.delete(key);
     });
     return current;
+  }
+
+  /** Work that learns its key late and can let the next caller in before it settles. */
+  async hold<T>(work: (turn: KeyedTurn) => Promise<T>): Promise<T> {
+    let leave = () => {};
+    const enter = (key: string) => new Promise<void>((entered) => {
+      void this.run(key, () => new Promise<void>((done) => { leave = done; entered(); }));
+    });
+    try {
+      return await work({ enter, leave: () => leave() });
+    } finally {
+      leave();
+    }
   }
 }
 

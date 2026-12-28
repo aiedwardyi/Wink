@@ -14,6 +14,22 @@ describe("ui kit gate", () => {
   });
 
   it.each([
+    ["text", ".tab > ul { font-size: clamp(14px, 3.3cqw, 18px); }", css],
+    ["text", ".name { font: 600 4vw/1.2 var(--font); }", css],
+    ["text", ".name { font-size: 1.1em; }", css],
+    ["text", ".name { font-size: 19px !important; }", css],
+    ["text", ".card { --name: max(12px, .82em); } .name { font-size: var(--name); }", css],
+    ["text", ".name { font-size: var(--set-in-code); }", css],
+    ["text", ".face { zoom: 1.55; }", css],
+    ["text", "@container members (max-width: 490px) { .name { font-size: 13px; } }", css],
+    ["text", `export const A = () => <b className="${"text"}-[19px]">Mira</b>;`, tsx],
+    ["text", `export const A = () => <b className="md:${"text"}-[length:clamp(14px,3cqw,18px)]">Mira</b>;`, tsx],
+    ["text", `export const A = () => <b className="@[30rem]/card:${"text"}-[13px]">Mira</b>;`, tsx],
+    ["text", `export const A = () => <b className="${"text"}-3xl/9">Mira</b>;`, tsx],
+    ["text", "export const A = ({ width }) => <b style={{ fontSize: width / 20 }}>Mira</b>;", tsx],
+    ["text", "export const A = () => <svg><text fontSize={7}>Mira</text></svg>;", tsx],
+    ["text", "const look = { zoom: 1.2 }; export const A = () => <b style={look}>Mira</b>;", tsx],
+    ["text", 'el.style.fontSize = "3vw";', tsx],
     ["focus", ".row:focus { outline: 2px solid blue; }", css],
     ["focus", ".row:focus { OUTLINE: 2px solid red; }", css],
     ["focus", ".row:focus-within { outline: 0.125rem solid red; }", css],
@@ -148,6 +164,12 @@ describe("ui kit gate", () => {
     ['export const land = (row) => row.closest("[data-orbit-transcript]").scrollTo({ top: row.offsetTop });', "src/lib/fixture.ts"],
     ['import { useCopyText } from "@/lib/clipboard"; export const A = ({ text }) => { const copyText = useCopyText(); return <button onClick={() => void copyText(text)} />; };', tsx],
     ["export const paste = () => navigator.clipboard.readText();", "src/lib/fixture.ts"],
+    [".name { font-size: 12.5px; } .line { font: 500 12px/1.5 var(--mono); } .field { font: inherit; } .old { font-size: 0; }", css],
+    [".card { --name: 13px; } .name { font-size: var(--name) !important; }", css],
+    ["@container members (max-width: 490px) { .name { white-space: normal; } }", css],
+    [`export const A = () => <b className="text-[13px] ${"text"}-[#fff] ${"text"}-[var(--ink)] max-md:${"text"}-base ${"text"}-xs/5">Mira</b>;`, tsx],
+    ["export const A = () => <b style={{ fontSize: 13 }}>Mira</b>;", tsx],
+    ["export const view = { zoom: 2 };", "src/lib/fixture.ts"],
   ])("accepts the shared part: %s", (source, file) => {
     expect(uiKitHits(file, source)).toEqual([]);
   });
@@ -199,6 +221,14 @@ describe("ui kit gate", () => {
     const errors = checkUiKit([tsx], () => `${back}\n${back}`, { back: { [tsx]: 1 } });
     expect(errors).toHaveLength(2);
     expect(errors[1]).toContain(`${tsx}:2: hand-rolled back button (one of 2; ui-kit.json allows 1)`);
+  });
+
+  it("names the sizes the app has, and keeps an old text size only with its reason", () => {
+    const own = () => ".name { font-size: 19px; }";
+    expect(checkUiKit([css], own, {})[0]).toMatch(/^src\/components\/Fixture\.css:1: text size 19px is not one the app has; write one fixed size the app has \(10, .*12\.5, .*28px\).*docs\/ui-kit\.md#text-sizes/);
+    expect(checkUiKit([css], own, { text: { [css]: { hits: 1, why: "drawn on a picture" } } })).toEqual([]);
+    expect(checkUiKit([css], own, { text: { [css]: 1 } })).toEqual([`${css}: ui-kit.json gives no reason for its own text size; add "why"`]);
+    expect(checkUiKit([css], () => "", { text: { [css]: { hits: 1, why: "drawn on a picture" } } })[0]).toContain("allows 1 text hits but the file has 0");
   });
 
   it("fails the gate when a listed file has fewer hits than its entry permits, or is gone", () => {

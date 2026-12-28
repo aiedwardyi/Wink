@@ -356,14 +356,15 @@ describe("chat list page from a thread's tail", () => {
     return vi.spyOn(Worker.prototype, "postMessage");
   }
 
-  it.each([true, false])("leaves a page edited during the worker read to the store (offscreen %s)", async (offscreen) => {
+  it.each([true, false])("reads a page edited during the worker read again without loading the chat (offscreen %s)", async (offscreen) => {
     const { threadId } = fresh().createBot({}, { seedMessages: false });
     const line: Message = { id: "first", role: "user", kind: "text", at: 1, text: "before", parentId: null };
     applySyncedRows(threadId, [line], line.id);
     const store = fresh();
     const chat = offscreen ? {} : undefined;
     const post = onPageRead(() => updateMessage(threadId, { ...line, text: "after" }));
-    expect(await chatListPage(store, threadId, 200, chat)).toBeNull();
+    expect((await chatListPage(store, threadId, 200, chat))?.messages[0]?.text).toBe("after");
+    expect(store.loaded(threadId)).toBe(false);
     expect(reads(post)).toBe(1);
     vi.restoreAllMocks();
     expect((await chatListPage(store, threadId, 200, chat))?.messages[0]?.text).toBe("after");
@@ -382,7 +383,7 @@ describe("chat list page from a thread's tail", () => {
     branchedRows(threadId);
     const store = fresh();
     const post = onPageRead(() => applySyncedRows(threadId, [], "m12"));
-    if (page === "list") expect(await chatListPage(store, threadId, 30)).toBeNull();
+    if (page === "list") expect(await chatListPage(store, threadId, 30)).toEqual(fullPage(threadId, 30));
     else expect(await coldMessagePage(store, threadId, null, 30, true)).toEqual(fullPage(threadId, 30));
     expect(reads(post)).toBe(1);
     expect(store.loaded(threadId)).toBe(false);
@@ -445,6 +446,19 @@ describe("chat list page from a thread's tail", () => {
     applySyncedRows(threadId, rows, "m6");
     const page = await chatListPage(fresh(), threadId, 2, { unread: true, readAt: 10 });
     expect(await earlierReplies(threadId, page!.messages, 10, undefined, { readThrough: "m1" })).toEqual({ before: "m5", readAt: 10, count: 2 });
+  });
+
+  it("leaves working notes above the page out of the earlier count, also when one is the mark", async () => {
+    const { threadId } = fresh().createBot({}, { seedMessages: false });
+    const rows: Message[] = [20, 21, 22, 23].map((at, i) => ({
+      id: "m" + i, parentId: i ? "m" + (i - 1) : null, role: "bot", kind: "text", text: "ok", at, replySource: i === 1 ? "final_answer" : "commentary",
+    }));
+    applySyncedRows(threadId, rows, "m3");
+    expect(await earlierReplies(threadId, rows.slice(3), 10, undefined, { readThrough: null })).toEqual({ before: "m3", readAt: 10, count: 1 });
+    expect(await earlierReplies(threadId, rows.slice(3), 19, undefined, { unreadFromId: "m0" })).toEqual({ before: "m3", readAt: 19, count: 1, unreadFromId: "m0" });
+    const group = fresh().createGroup("Notes", []);
+    applySyncedRows(group.threadId, rows, "m3");
+    expect((await earlierReplies(group.threadId, rows.slice(3), 10, group)).count).toBe(1);
   });
 
   it("stops the earlier count at a manually marked reply even when the clock goes back", async () => {

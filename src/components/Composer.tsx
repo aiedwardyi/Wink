@@ -140,6 +140,7 @@ import { MOTION_LARGE_MS } from "@/lib/motion";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { useCatchingUp } from "@/lib/use-catching-up";
 import type { RoomAway } from "@/lib/group-jobs";
+import { useThreadMessage } from "@/lib/message-pages";
 import { ReplyQuote } from "./ReplyQuote";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Bubble, versionProps } from "./ChatBubble";
@@ -332,6 +333,8 @@ export function Composer({
   // offers members plus @everyone; explicit mentions override the room's
   // configured default responder.
   const threadId = group?.threadId ?? bot?.threadId ?? room?.base ?? "";
+  const savedReply = !room && threadId && !replyTo ? replyDraft(threadId) : undefined;
+  const quote = useThreadMessage(threadId, savedReply, replyTo ?? undefined);
   const acceptedSends = state.acceptedSends[threadId];
   const busy = composerIsBusy(group ? Boolean(group.working) : Boolean(bot?.busy), acceptedSends);
   const chain = group?.botChain || room?.chain;
@@ -743,7 +746,7 @@ export function Composer({
   const draftRefusalGone = refused !== undefined &&
     (!carriesPicture("", attachments) || imageTargetsSupport(text, refused.after, replyTo ?? null, picks) === "supported");
   const shownImageNotice = draftRefusalGone ? null : visibleComposerNotice(imageNotice, threadId);
-  const catchingUp = useCatchingUp(!preview && bot && !group ? threadId : null);
+  const catchingUp = useCatchingUp(!preview && (bot || group) ? threadId : null);
   const showImageSupportNotice = (support: ReturnType<typeof imageTargetsSupport>, draft?: { after: boolean }) => {
     const text = imageSupportNotice(support, {
       unsupported: t("composer.imageUnsupported"),
@@ -1274,6 +1277,7 @@ export function Composer({
         type: "sendGroup",
         groupId: group.id,
         text: t,
+        catchingUp,
         responder: group.defaultResponder,
         joiningBotId: busy ? roomSteers(t, replyTo ?? null, mentionIds)?.id : undefined,
         sendId: sentDraft.sendId,
@@ -1291,6 +1295,7 @@ export function Composer({
         type: "send",
         botId: bot.id,
         text: t,
+        catchingUp,
         sendId: sentDraft.sendId,
         mentionIds,
         mentionAt: sentDraft.mentionAt,
@@ -1585,7 +1590,7 @@ export function Composer({
                 )}
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[14px] font-medium text-ink">{peer.label ?? peer.name}</span>
-                  {peer.bot && <BotModelLine bot={peer.bot} />}
+                  {peer.bot && <BotModelLine bot={peer.bot} dot />}
                 </span>
                 <span className="shrink-0 text-xs text-ink-secondary">{peer.person ? t("composer.person") : away?.ids.has(peer.id) ? t("chrome.deviceOffline") : peer.bot || peer.agent ? t("composer.agent") : t("composer.channel")}</span>
               </button>
@@ -1631,7 +1636,7 @@ export function Composer({
             {row.text}
           </p>
         ))}
-        {catchingUp && (
+        {catchingUp && !linkDown && (
           <p data-catching-up role="status" className="mb-1.5 px-1 text-[12px] text-ink-secondary">
             {t("composer.catchingUp")}
           </p>
@@ -1829,7 +1834,7 @@ export function Composer({
             localFile={room ? roomPicture : undefined}
             onDropFiles={(files) => void holdReload(pickFiles(files, performance.now(), focusAfterDrop))}
             dropLabel={room ? t("teamRoom.dropToAttach") : undefined}
-            quote={replyTo && <ReplyQuote message={replyTo} fallbackName={room ? replyTo.author?.name : bot?.name} onClear={onClearReply && (() => {
+            quote={(replyTo || savedReply) && <ReplyQuote message={quote} fallbackName={room ? replyTo?.author?.name : bot?.name} onClear={onClearReply && (() => {
               onClearReply();
               focusComposerOnSend(inputRef.current);
             })} />}
@@ -1991,7 +1996,7 @@ export function Composer({
               send(enter === "send-after");
             }
             if (e.key === "Escape" && recording) setRecording(false);
-            else if (e.key === "Escape" && replyTo && onClearReply && !composingRef.current && !e.nativeEvent.isComposing && !e.defaultPrevented) {
+            else if (e.key === "Escape" && (replyTo || savedReply) && onClearReply && !composingRef.current && !e.nativeEvent.isComposing && !e.defaultPrevented) {
               // stopPropagation keeps one press from also closing a window or document listener's panel
               e.preventDefault();
               e.stopPropagation();

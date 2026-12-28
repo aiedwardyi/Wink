@@ -29,6 +29,10 @@ describe("speakable", () => {
     );
   });
 
+  it("says a linked file's name with its brackets", () => {
+    expect(speakable(String.raw`Saved [plan \[2\].pdf](<C:\My Files\plan [2].pdf>) now`)).toBe("Saved plan [2].pdf now");
+  });
+
   it("turns a bare URL into a noun", () => {
     expect(speakable("Deployed to https://openmausbot.example.com/status now")).toBe(
       "Deployed to a link now",

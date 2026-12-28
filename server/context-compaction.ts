@@ -23,7 +23,8 @@ import {
   rowCompaction,
   type ContextCompactionV1,
 } from "../shared/context-compaction.ts";
-import { VOICE_SAID, VOICE_UNHEARD, wasTyped } from "../shared/live-call.ts";
+import { isVoiceLine, VOICE_SAID, VOICE_UNHEARD, wasTyped } from "../shared/live-call.ts";
+import { webhookWork } from "../shared/open-question.ts";
 import { parsePaneNote } from "../shared/pane-note.ts";
 import { isRoutineRow, pathPlaces, placesBack, rowKind } from "../shared/path-rows.ts";
 import { parseWorkerLaunch, workerTimeline } from "../src/lib/worker-runs.ts";
@@ -850,6 +851,55 @@ function routineRunText(card: RoutineRunCardData): string | null {
   return `[Routine card] ${replyExcerpt(redactSecretsInText(line), CARD_TEXT_CHARS)}${result}${failed}`;
 }
 
+const replayHelper = { typed: false, spoken: false, answer: false, own: false, peer: true, report: true };
+
+function replayKinds(peerTurns: ReadonlySet<string>, linked: boolean) {
+  const turnLines = linked ? new Set<string>() : undefined;
+  let turn: "typed" | "spoken" | "answered" | "alarm" | "other" = "answered";
+  return (message: Message): keyof typeof replayHelper => {
+    switch (message.kind) {
+      case "text": {
+        const waiting = turn === "typed" || turn === "spoken";
+        if (message.role === "user") {
+          const peer = message.from || message.comm;
+          if (peer || message.origin || !typedByHost(message)) {
+            // A resumed turn can point at the last steer, even one from another bot.
+            if (waiting && peer && message.steered) turnLines?.add(message.id);
+            if (!message.steered && !waiting) turn = !peer && message.origin ? "alarm" : "other";
+            return peer ? "peer" : "report";
+          }
+          turnLines?.add(message.id);
+          const kind = isVoiceLine(message) ? "spoken" : "typed";
+          if (message.quick?.state !== "asked" && turn !== "typed") turn = kind;
+          return kind;
+        }
+        if (message.comm || message.posted || (message.turnStart !== "typed" && message.replyTurnId && peerTurns.has(message.replyTurnId))) return "peer";
+        if (webhookWork(message)) return "report";
+        if (message.quick) return "answer";
+        if (isVoiceLine(message)) {
+          if (turn === "spoken") turn = "answered";
+          return "answer";
+        }
+        const own = message.turnStart ? message.turnStart === "typed"
+          : message.turnLineId ? turnLines?.has(message.turnLineId) : turn !== "other" && turn !== "alarm";
+        if (!own) return message.turnStart || turn === "alarm" ? "own" : "report";
+        if (waiting && !message.summarized &&
+          (!message.replySource || message.replySource === "answer" || message.replySource === "final_answer")) turn = "answered";
+        return "answer";
+      }
+      case "options": return "answer";
+      case "activity":
+      case "note":
+      case "routine.run":
+      case "screen":
+      case "connector":
+      case "secret":
+      case "compaction":
+      case "launch": return "report";
+    }
+  };
+}
+
 export function replayUnits(...args: Parameters<typeof replaySteps>): ReplayUnit[] {
   return finish(replaySteps(...args));
 }
@@ -871,13 +921,15 @@ function* replaySteps(
   // A lazy stand-in for the full map: get() finds rows on demand, values() yields only speakers (all reactorName reads).
   if (startIndex !== undefined) {
     const get = messagesById.get.bind(messagesById);
-    const lookedUp = new Set<string>();
+    const walked = new Set<string>();
+    let next = referenceMessages.length;
     let roster: Map<string, Message> | undefined;
     messagesById.get = (id) => {
-      if (!lookedUp.has(id)) {
-        lookedUp.add(id);
-        const target = referenceMessages.findLast((message) => message.id === id);
-        if (target && included(target)) messagesById.set(id, target);
+      while (next && !walked.has(id)) {
+        const row = referenceMessages[--next]!;
+        if (walked.has(row.id)) continue;
+        walked.add(row.id);
+        if (included(row)) messagesById.set(row.id, row);
       }
       return get(id);
     };
@@ -905,13 +957,18 @@ function* replaySteps(
   }
   const rows = from ? messages.slice(from) : messages;
   const ownerPosts = new Set<string>();
+  const peerTurns = new Set<string>();
   let hasCalls = false;
   let hasReplies = false;
+  let linked = false;
   for (let index = 0; index < rows.length; index++) {
     if (index && index % 256 === 0) yield;
     const row = rows[index]!;
     hasCalls ||= Boolean(row.tool || row.comm);
     hasReplies ||= Boolean(row.replyTurnId);
+    linked ||= Boolean(row.turnLineId);
+    // Only the first visible reply to a peer carries the channel.
+    if (row.comm && row.role === "bot" && row.kind === "text" && row.replyTurnId) peerTurns.add(row.replyTurnId);
     if (row.roomEcho?.post) ownerPosts.add(row.roomEcho.post);
   }
   const delegations = hasCalls ? yield* delegationSteps(rows, referenceMessages, excludeIds) : undefined;
@@ -989,10 +1046,31 @@ function* replaySteps(
   };
   const units: ReplayUnit[] = [];
   const full = summaryBatch();
+  const kind = replayKinds(peerTurns, linked);
   for (let index = 0; index < rows.length && from + index <= endIndex; index++) {
     const row = rows[index]!;
-    units.push(...read(row, from + index));
+    for (const unit of read(row, from + index)) {
+      const said = kind(row);
+      if (replayHelper[said]) unit.helper = true;
+      if (said === "own") unit.report = true;
+      units.push(unit);
+    }
     if (full(row.text)) yield;
+  }
+  let since = true;
+  let asked = false;
+  for (let index = units.length - 1; index >= 0; index--) {
+    const unit = units[index]!;
+    if (unit.report) {
+      if (!since && !asked) {
+        delete unit.report;
+        unit.helper = true;
+      }
+      asked = false;
+    } else if (unit.turn && !unit.helper) {
+      since = false;
+      asked = true;
+    }
   }
   if (!includeSpeakers) return units;
   // in a group only the host's own lines may name a file with @
@@ -1060,9 +1138,11 @@ function* foldToolRuns(units: ReplayUnit[], includeSpeakers: boolean): Generator
   return folded;
 }
 
-function replayMessage({ id, replyToId, withoutQuote, atomic, role, text, engine, speaker, day, ownerPost }: ReplayUnit): ReplayMessage {
+function replayMessage({ id, replyToId, withoutQuote, atomic, role, helper, report, text, engine, speaker, day, ownerPost }: ReplayUnit): ReplayMessage {
   const message: ReplayMessage = { role, text };
   if (!atomic) message.id = id;
+  if (helper) message.helper = true;
+  if (report) message.report = true;
   if (replyToId) message.replyToId = replyToId;
   if (withoutQuote) message.withoutQuote = withoutQuote;
   if (engine) message.engine = engine;

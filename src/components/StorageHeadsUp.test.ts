@@ -480,8 +480,8 @@ it("asks before cleaning and shows old work, not free space, on an almost-full d
     await askToClean();
     expect(storageCalls()).toEqual([{ url: "/api/storage", method: "GET" }]);
     const dialog = document.querySelector('[role="dialog"]')!;
-    expect(dialog.querySelector("h2")?.textContent).toBe("Clean up old bot work?");
-    expect(dialog.textContent).toContain("This frees 2.0 GB.");
+    expect(dialog.querySelector("h2")?.textContent).toBe("Free up 2.0 GB?");
+    expect(dialog.querySelector("p")?.textContent).toBe("Removes finished bot folders. This can't be undone.");
     await act(async () => {
       if (dismiss === "Escape") window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
       else dialog.parentElement!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));

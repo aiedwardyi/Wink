@@ -14,7 +14,7 @@ import { saveOnStartup } from "./save-defer.ts";
 import type { GithubProblem, RoutineRequestOperation, RoutineRequestSchedule } from "../shared/routine-request.ts";
 import { githubPrompt, githubTask } from "../shared/github-prompt.ts";
 import { githubSchedule } from "./github-schedule.ts";
-import { GithubReader, claimGithubEvents, githubProblem, githubSlowdown, reviewedKey, commitOf, pullOf, type GithubOptions, type GithubStart, type PullEvent, type PullRead } from "./routine-github.ts";
+import { GithubReader, claimGithubEvents, githubProblem, githubSlowdown, reviewedKeys, commitOf, pullOf, type GithubOptions, type GithubStart, type PullEvent, type PullRead } from "./routine-github.ts";
 import { isRoutineRow, pathRows } from "../shared/path-rows.ts";
 import type { RoutineRunCardData } from "../shared/routine-run.ts";
 import { activeRunForRoutine, runThread } from "../shared/working-thread.ts";
@@ -198,7 +198,7 @@ interface GithubFile {
 
 interface RoutineFile {
   version: 1;
-  clock?: { at: number; uptime: number; zone: string };
+  clock?: { at: number; uptime: number; zone: string; bootId?: string };
   /** The chats of runs that left the history: they stay routine chats, never the owner's own. */
   pastThreads?: string[];
   routines: StoredRoutine[];
@@ -221,6 +221,7 @@ export interface RoutineManagerOptions {
   file?: string;
   now?: () => number;
   uptime?: () => number;
+  bootId?: string;
   /** Keyed frames only: every payload on this bus is `{ kind, … }`, which
    * is what lets the server number and replay them. */
   emit?: (payload: Record<string, unknown>) => void;
@@ -458,7 +459,7 @@ export class RoutineManager {
   private readonly file: string;
   private readonly now: () => number;
   private readonly uptime?: () => number;
-  private observeClock?: () => boolean;
+  private observeClock?: () => number | undefined;
   private zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   private readonly options: RoutineManagerOptions;
   private routines: Routine[] = [];
@@ -547,47 +548,46 @@ export class RoutineManager {
       const at = wall();
       const boot = at - elapsed;
       const minute = at - at % 60_000;
-      const dueNow = () => this.routines.some(({ enabled, schedule, nextRunAt }) => {
+      const overnight = clock && clock.at < new Date(boot).setHours(0, 0, 0, 0);
+      const dueNow = () => this.routines.some(({ enabled, schedule, nextRunAt, wake }) => {
         if (!enabled || !nextRunAt || nextRunAt > at) return false;
+        if (overnight && (wake || at - nextRunAt <= CATCH_UP_MS)) return true;
         if (schedule.type === "interval") return runsOn(schedule, at) && (at - nextRunAt) % (schedule.minutes * 60_000) < 60_000;
         return nextOccurrence(schedule, minute - 1) === minute;
       });
-      // A second boot can have accumulated more uptime than the first before the next alarm.
+      // Time and uptime alone can look identical after a reboot and a forward clock jump.
+      const sameBoot = clock?.bootId && options.bootId ? clock.bootId === options.bootId : undefined;
       const continuous = clock && Number.isFinite(clock.at) && clock.uptime >= 0 && clock.uptime <= elapsed &&
-        !(boot > clock.at && (boot < next() || dueNow()));
+        (sameBoot ?? !(boot > clock.at && (boot < next() || dueNow())));
       const original = clock && continuous ? clock.at - clock.uptime : boot;
       let origin = original;
       this.now = () => origin + up();
-      let correction: number | undefined;
+      let correction = boot < original ? { base: boot, at, startup: true } : undefined;
       this.observeClock = () => {
         const elapsed = up();
         const at = wall();
         const due = next();
         // A jump across a deadline is not elapsed time. A correction seen before it can carry us to it.
         const previous = origin;
+        let since = at;
         const matches = (base: number) => Math.round((at - elapsed - base) / 1000) === 0;
         if (matches(original)) origin = original;
-        else if (correction !== undefined && matches(correction)) origin = correction;
-        correction = at < due && origin + elapsed < due ? at - elapsed : undefined;
-        return Math.round((origin - previous) / 1000) !== 0;
+        else if (correction && matches(correction.base)) {
+          const from = correction.at;
+          // Startup and the first sweep can be adjacent. Only a deadline between the two clocks needs deciding then.
+          if (!correction.startup || origin + elapsed >= due || this.routines.some(r => (this.earlierRun(r, from) ?? Infinity) <= at)) {
+            origin = correction.base;
+            if (origin < previous) since = from;
+          }
+        }
+        correction = at < due && origin + elapsed < due ? { base: at - elapsed, at, startup: false } : undefined;
+        return Math.round((origin - previous) / 1000) !== 0 ? since : undefined;
       };
     } else this.now = wall;
     this.github = new GithubReader(options.github?.gh, this.now);
     this.zone = clock?.zone ?? this.zone;
-    // A schedule saved by an older PC can already have advanced through a future day.
     const now = this.now();
-    for (const routine of this.routines) {
-      const schedule = routine.schedule;
-      if (!routine.enabled || !routine.nextRunAt || routine.nextRunAt <= now || (schedule.type !== "interval" && schedule.type !== "daily")) continue;
-      const ahead = this.runs.findLast(run => run.routineId === routine.id && !run.manual && run.scheduledFor > now && run.createdAt > now);
-      if (!ahead) continue;
-      if (schedule.type === "daily") routine.nextRunAt = nextOccurrence(schedule, now - 1);
-      else {
-        const step = schedule.minutes * 60_000;
-        const due = ahead.scheduledFor - Math.floor((ahead.scheduledFor - now) / step) * step;
-        routine.nextRunAt = nextOccurrence(schedule, due - step);
-      }
-    }
+    for (const routine of this.routines) routine.nextRunAt = this.earlierRun(routine, now) ?? routine.nextRunAt;
     try {
       const raw = readFileSync(this.githubFile, "utf8");
       const disk = JSON.parse(raw) as GithubFile;
@@ -1342,27 +1342,55 @@ export class RoutineManager {
     return "start";
   }
 
+  private earlierRun(routine: Routine, now: number, today = now) {
+    const { schedule, nextRunAt } = routine;
+    if (!routine.enabled || !nextRunAt || nextRunAt <= now || (schedule.type !== "interval" && schedule.type !== "daily")) return;
+    const last = this.runs.findLast(run => run.routineId === routine.id && !run.manual);
+    if (routine.updatedAt <= today && !(last && last.scheduledFor > today && last.createdAt > today)) return;
+    const minute = now - now % 60_000;
+    let due;
+    if (schedule.type === "daily") due = nextOccurrence(schedule, minute - 1);
+    else {
+      const step = schedule.minutes * 60_000;
+      const slot = nextRunAt - Math.floor((nextRunAt - minute) / step) * step;
+      due = nextOccurrence(schedule, slot - step);
+    }
+    if (due && due < nextRunAt && due !== last?.scheduledFor) return due;
+  }
+
   async tick(): Promise<void> {
     if (this.stopped) return;
     // A sweep awaiting a start still owns the queue, but must not block expiry.
     const dispatch = !this.ticking;
     this.ticking = true;
     try {
-      let changed = dispatch && Boolean(this.observeClock?.());
+      const corrected = dispatch ? this.observeClock?.() : undefined;
+      let changed = corrected !== undefined;
       const now = this.now();
+      if (corrected !== undefined) for (const routine of this.routines) {
+        const due = this.earlierRun(routine, corrected, now);
+        if (!due) continue;
+        routine.nextRunAt = due;
+        this.emitRoutine(routine);
+      }
       const overdue = this.runs.filter((run) => expired(run, now));
       if (overdue.length) await Promise.all(overdue.map((run) => this.cancelRun(run.id)));
       if (!dispatch) return;
       const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
       if (this.zone !== zone) {
         const previousDate = new Intl.DateTimeFormat("en-CA", { timeZone: this.zone });
-        const today = new Intl.DateTimeFormat("en-CA").format(now);
+        const localDate = new Intl.DateTimeFormat("en-CA");
+        const today = localDate.format(now);
         this.zone = zone;
         for (const routine of this.routines) {
           if (!routine.enabled || routine.schedule.type !== "daily") continue;
           const last = this.runs.findLast(run => run.routineId === routine.id && !run.manual);
           const rang = last && previousDate.format(last.scheduledFor) === today;
-          routine.nextRunAt = nextOccurrence(routine.schedule, rang ? new Date(now).setHours(23, 59, 59, 999) : now - now % 60_000 - 1);
+          const due = nextOccurrence(routine.schedule, now - CATCH_UP_MS - 1);
+          const pending = due && due <= now && routine.nextRunAt && previousDate.format(routine.nextRunAt) === localDate.format(due);
+          const from = rang ? new Date(now).setHours(23, 59, 59, 999) : now - now % 60_000 - 1;
+          const next = !rang && pending ? due : nextOccurrence(routine.schedule, from);
+          routine.nextRunAt = next && next === last?.scheduledFor ? nextOccurrence(routine.schedule, next) : next;
           this.emitRoutine(routine);
           changed = true;
         }
@@ -1840,7 +1868,7 @@ export class RoutineManager {
         if (patch.cardMessageId) this.trimRuns();
         else if (run.github) {
           const syncId = this.options.github?.syncId?.(run.botId);
-          if (syncId) for (const id of run.github.events ?? []) this.githubReviewed[reviewedKey(syncId, id)] = 0;
+          if (syncId) for (const key of (run.github.events ?? []).flatMap(id => reviewedKeys(syncId, id))) this.githubReviewed[key] = 0;
         }
       });
       return;
@@ -1853,7 +1881,7 @@ export class RoutineManager {
     this.saveGithub();
     this.write(this.file, JSON.stringify({
       version: 1,
-      clock: this.uptime && { at: this.now(), uptime: this.uptime(), zone: this.zone },
+      clock: this.uptime && { at: this.now(), uptime: this.uptime(), zone: this.zone, bootId: this.options.bootId },
       ...(this.pastThreads.length && { pastThreads: this.pastThreads }),
       routines: this.routines.filter((routine) => routine.schedule.type !== "github"),
       runs,

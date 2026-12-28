@@ -234,7 +234,7 @@ describe("sends while a chat catches up", () => {
     expect(h.startTurn).toHaveBeenCalledTimes(2);
   });
 
-  it("holds a changed peer again after a busy turn outlives the deadline", async () => {
+  it("keeps waiting for a changed peer across a busy turn", async () => {
     const h = await boot();
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     h.deliverHead();
@@ -243,14 +243,17 @@ describe("sends while a chat catches up", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(h.run).not.toHaveBeenCalled();
     const { syncHold } = await import("./sync-hold.ts");
-    expect(syncHold.until("thread")).toBeUndefined();
+    expect(syncHold.until("thread")).toBe("caught-up");
     const head: SyncHead = JSON.parse(h.head);
     head.generation++;
     writeFileSync(join(h.folder, h.headPath), JSON.stringify(head));
     h.store.patchBot(h.bot.id, { busy: false });
     await h.sync.pull("thread");
-    expect(h.run).toHaveBeenCalledTimes(1);
-    h.store.patchBot(h.bot.id, { busy: false });
-    expectHeld(await h.send("changed while busy", "sync-hold-busy-change-0001"));
+    expect(h.run).not.toHaveBeenCalled();
+    vi.useRealTimers();
+    h.deliverSegment();
+    await h.sync.pull("thread");
+    await vi.waitFor(() => expect(h.run).toHaveBeenCalledTimes(1));
+    expect(h.run.mock.calls[0]![3]?.parentId).toBe("peer-tip");
   });
 });

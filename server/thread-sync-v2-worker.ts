@@ -57,6 +57,8 @@ async function dispatch(request: SyncRequest & { id: number }): Promise<void> {
       case "offPath": value = offPath(messageDatabase(), ...request.args); break;
       case "split": value = (await import("./thread-sync-v2-split.ts")).findSplit(messageDatabase(), engine, { writer, deviceId: options.deviceId }, ...request.args); break;
       case "unseen": value = (await import("./thread-sync-v2-split.ts")).findUnseen(messageDatabase(), engine, { writer, deviceId: options.deviceId }, ...request.args); break;
+      case "alongside": value = (await import("./thread-sync-v2-split.ts")).findAlongside(messageDatabase(), engine, ...request.args); break;
+      case "conflicts": value = (await import("./thread-sync-v2-split.ts")).findConflicts(messageDatabase(), engine, ...request.args); break;
       case "leftLines": value = (await import("./thread-sync-v2-split.ts")).findLeftLines(messageDatabase(), engine, ...request.args); break;
       case "merge": value = (await import("./thread-sync-v2-split.ts")).findConcurrentMerge(messageDatabase(), engine, { writer }, ...request.args); break;
       case "legacyThreads": value = migration.discover(...request.args); break;

@@ -328,11 +328,8 @@ export function StorageHeadsUp({ aiChecked = true }: { aiChecked?: boolean }) {
         </UpdateCard>
       )}
       <Presence open={asking}>
-        {(leaving) => <ConfirmDialog closing={leaving} title={t("settings.storage.confirmTitle")}
-          body={<>
-            {report && report.at !== null && !report.failed && report.total > 0 && <>{t("settings.storage.confirmSize", { size: formatCardSize(report.total) })}<br /></>}
-            {t("settings.storage.confirmBody")}
-          </>}
+        {(leaving) => <ConfirmDialog closing={leaving} title={report && report.at !== null && !report.failed && report.total > 0 ? t("settings.storage.confirmTitleSize", { size: formatCardSize(report.total) }) : t("settings.storage.confirmTitle")}
+          body={t("settings.storage.confirmBody")}
           confirmLabel={t("settings.storage.clean")} confirmDisabled={state === "cleaning" || leaving}
           onConfirm={() => { setAsking(false); void clean(); }} onCancel={() => { cleanResult.current?.("cancelled"); setAsking(false); }} />}
       </Presence>

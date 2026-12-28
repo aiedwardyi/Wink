@@ -11,6 +11,22 @@ export const answerOf = (file: string, args: string[], timeout = 1_000) => new P
   new Worker(ASK, { eval: true, workerData: [file, args, { encoding: "utf8", timeout, windowsHide: true }] }).once("message", resolve).once("error", reject);
 });
 
+export async function readBootId(): Promise<string | undefined> {
+  try {
+    switch (platform()) {
+      case "win32":
+        return (await answerOf("reg.exe", ["query", "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters", "/v", "BootId", "/reg:64"]))
+          .match(/\bBootId\s+REG_DWORD\s+(0x[0-9a-f]+)/i)?.[1];
+      case "darwin":
+        return (await answerOf("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"])).trim() || undefined;
+      case "linux":
+        return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() || undefined;
+    }
+  } catch {
+    return undefined;
+  }
+}
+
 export async function readOsMachineId(): Promise<string | undefined> {
   let value: string | undefined;
   try {

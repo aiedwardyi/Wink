@@ -252,6 +252,32 @@ it.each([claude, others[2]!])("keeps each model switch with the message it answe
   expect(wire.every(r => !r.prompt.includes("turnModel"))).toBe(true);
 });
 
+it.each([{ source: codex, next: claude }, { source: claude, next: codex }])("answers three lines typed while $source.instanceId works in the first turn of $next.instanceId", async ({ source, next }) => {
+  const bot = await create(source);
+  const [first, ...typed] = [ticket(), ticket(), ticket(), ticket()];
+  const before = receipts().length;
+  const from = stream.frames.length;
+  try {
+    if (source === codex) {
+      gate("tool");
+      await post(bot, "messages", { text: first });
+      await toolStarted(bot, from);
+    } else await held(bot, first);
+    await pick(bot, next);
+    for (const text of typed) expect(await post(bot, "messages", { text })).toMatchObject({ queued: true, waited: true });
+  } finally {
+    rmSync(file("tool"), { force: true });
+    gate(first);
+  }
+  await vi.waitFor(async () => expect((await read(bot)).messages.filter(m => m.role === "user")).toHaveLength(4), { timeout: 12_000 });
+  const state = await idle(bot);
+  const wire = receipts().slice(before);
+  expect(wire.map(r => r.reply.split(" by ")[1])).toEqual([source.instanceId, next.instanceId]);
+  expect(typed.some(text => wire[0]!.prompt.includes(text))).toBe(false);
+  expect(wire[1]!.prompt.match(new RegExp(typed.join("|"), "g"))).toEqual(typed);
+  expect(state.messages.filter(m => m.role === "user").map(m => m.text.split(" ")[0])).toEqual([first, ...typed]);
+});
+
 it("delivers every queued request once across streamed text, tools and effort changes", async () => {
   let random = seed;
   const draw = (n: number) => {

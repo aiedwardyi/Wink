@@ -1293,7 +1293,7 @@ describe("room header", () => {
   it("opens Room details from the name", async () => {
     joined.dispatched.length = 0;
     await render();
-    await act(async () => host.querySelector<HTMLButtonElement>("[data-room-title]")!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-room-title] > button")!.click());
     expect(joined.dispatched).toEqual([{ type: "toggleSettings", open: true }]);
   });
 });

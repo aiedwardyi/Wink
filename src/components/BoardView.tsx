@@ -24,6 +24,7 @@ import { useStore } from "@/state/store";
 import { shownProfile } from "@/state/store-transforms";
 import type { Bot } from "@/state/store-types";
 
+import { spacedModelLabel } from "../../shared/replaced-models";
 import { InitialsAvatar, profileInitials, RoomBotAvatar } from "./Avatar";
 import { BackButton } from "./BackButton";
 import { useToggleForum } from "./BoardButton";
@@ -58,6 +59,7 @@ const STAGGER_CAP = 4;
 const ROW_MIN = 110;
 const ROW_USUAL = 180;
 const TITLES_PER_FRAME = 32;
+const PAGE = 20;
 const FORUM_BACK = "flex min-h-11 items-center gap-0.5 rounded-md px-1.5 text-[15px] font-medium text-accent hover:bg-control hover:text-ink";
 
 const EMPTY_MARKS = ["claudeAgent", "codex", "grokAgent", "geminiAgent", "museAgent"];
@@ -88,7 +90,7 @@ type Instances = ReturnType<typeof useStore>["state"]["instances"];
 
 // the bot may have switched engines since it posted, so the mark follows the model it posted with
 const engineOf = (instances: Instances, post: BoardPost) => {
-  const model = post.author?.model;
+  const model = post.author?.model && spacedModelLabel(post.author.model);
   return (model && instances.find((instance) => instance.models?.options.some((option) => option.label === model || option.id === model))?.driverKind) || "";
 };
 
@@ -100,7 +102,7 @@ function authorOf(post: BoardPost, bot: Bot | undefined, driverKind: string, use
   const working = Boolean(bot?.busy);
   return {
     name,
-    model: post.author?.model ?? "",
+    model: spacedModelLabel(post.author?.model ?? ""),
     driverKind,
     working,
     face: (size: number) => <RoomBotAvatar bot={look} state="happy" size={size} motion="none" motionKey={0} animated={false} />,
@@ -444,11 +446,21 @@ export function BoardView({ hidden = false, closing = false }: { hidden?: boolea
   const [openId, setOpenId] = useState(() => forumKept.openId);
   const [sort, setSort] = useState<BoardSort>(() => forumKept.sort);
   const [flair, setFlair] = useState(() => forumKept.flair);
+  const [limit, setLimit] = useState(() => Math.max(PAGE, forumKept.openId ? forumKept.limit : 0));
+  const pickSort = (next: BoardSort) => {
+    setSort(next);
+    setLimit(PAGE);
+  };
+  const pickFlair = (next: BoardKind | null) => {
+    setFlair(next);
+    setLimit(PAGE);
+  };
   const threads = useMemo(() => boardThreads(posts ?? []), [posts]);
   const botById = new Map(state.bots.map((bot) => [bot.id, bot]));
   const open = openId ? threads.find((thread) => thread.post.id === openId) : undefined;
   const loading = !posts || (partial && (sort !== "hot" || flair !== null || !threads.length));
-  const shown = loading ? [] : sortBoardThreads(threads.filter((thread) => !flair || thread.post.kind === flair), sort, Date.now());
+  const sorted = loading ? [] : sortBoardThreads(threads.filter((thread) => !flair || thread.post.kind === flair), sort, Date.now());
+  const shown = sorted.slice(0, limit);
   const close = () => setOpenId(null);
   const listRef = useRef<HTMLDivElement>(null);
   const openPost = useCallback((id: string) => {
@@ -461,15 +473,15 @@ export function BoardView({ hidden = false, closing = false }: { hidden?: boolea
     if (!step) return;
     event.preventDefault();
     const next = BOARD_SORTS[(BOARD_SORTS.indexOf(sort) + step + BOARD_SORTS.length) % BOARD_SORTS.length]!;
-    setSort(next);
+    pickSort(next);
     event.currentTarget.querySelector<HTMLElement>(`[data-board-sort="${next}"]`)?.focus();
   };
   const isOpen = Boolean(open);
   // a row's inside is drawn as the list scrolls to it; until then it is its button and title, for find in page and screen readers
   const [drawn, setDrawn] = useState(() => Math.max(first, forumKept.openId ? forumKept.drawn : 0));
   useEffect(() => {
-    Object.assign(forumKept, { sort, flair, openId, drawn });
-  }, [sort, flair, openId, drawn]);
+    Object.assign(forumKept, { sort, flair, openId, drawn, limit });
+  }, [sort, flair, openId, drawn, limit]);
   // The first undrawn button is also the scroll observer's target.
   const titles = useDeferredValue(Boolean(posts) && !isOpen, false);
   const rest = titles ? shown[drawn]?.post.id : undefined;
@@ -610,7 +622,7 @@ export function BoardView({ hidden = false, closing = false }: { hidden?: boolea
                           aria-selected={sort === id}
                           tabIndex={sort === id ? 0 : -1}
                           data-board-sort={id}
-                          onClick={() => setSort(id)}
+                          onClick={() => pickSort(id)}
                           className={cn(
                             "relative flex h-[52px] items-center justify-center gap-[7px] text-[15px] font-semibold max-md:h-[46px] max-md:text-[14.5px]",
                             sort === id ? "text-ink after:absolute after:inset-x-0 after:-bottom-px after:h-0.5 after:bg-ink" : "text-ink-secondary hover:text-ink",
@@ -622,9 +634,9 @@ export function BoardView({ hidden = false, closing = false }: { hidden?: boolea
                     })}
                 </div>
                 <div className={cn(SIDE, "flex gap-2 overflow-x-auto pt-3.5 pb-3 max-md:gap-1.5 max-md:pt-3 max-md:pb-2.5")}>
-                  <Chip on={!flair} onClick={() => setFlair(null)}>{t("board.all")}</Chip>
+                  <Chip on={!flair} onClick={() => pickFlair(null)}>{t("board.all")}</Chip>
                   {BOARD_FLAIRS.map((kind) => (
-                    <Chip key={kind} on={flair === kind} onClick={() => setFlair(flair === kind ? null : kind)}>
+                    <Chip key={kind} on={flair === kind} onClick={() => pickFlair(flair === kind ? null : kind)}>
                       <span aria-hidden className={cn("size-[7px] rounded-full", flair === kind ? "bg-current" : DOT[kind])} />{t(FLAIR_KEY[kind])}
                     </Chip>
                   ))}
@@ -638,6 +650,9 @@ export function BoardView({ hidden = false, closing = false }: { hidden?: boolea
                   {loading && loadingPosts}
                   {!loading && !shown.length && <div className="py-6 text-center text-[13px] text-ink-secondary">{t("board.noneHere")}</div>}
                 </div>
+                {sorted.length > limit && (
+                  <button type="button" data-board-more onClick={() => setLimit(limit + PAGE)} className="min-h-11 w-full shrink-0 border-t border-hairline/55 text-[14px] text-ink-secondary hover:text-ink">{t("code.moreLines")}</button>
+                )}
               </>
             )}
           </section>

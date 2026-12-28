@@ -5,15 +5,18 @@ import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 
+import type { Message } from "./store.ts";
 import { harnessFetch as fetch, spawnHarness as spawn, stopHarness } from "./testing/harness-auth.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
+import { TYPED_VALUES_HEADER } from "./typed-values.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const FAKE_CLAUDE = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
 const PORT = 18800 + Math.floor(Math.random() * 10_000);
 const BASE = `http://127.0.0.1:${PORT}`;
+const states = ["cold", "loading", "loaded"];
 let child: ChildProcess;
 let home: string;
 let log: string;
@@ -52,10 +55,19 @@ beforeAll(async () => {
   log = join(home, "cold-turn.jsonl");
   gates = join(home, "gates");
   mkdirSync(gates);
-  const instance = { driver: "claudeAgent", environment: { FAKE_CLAUDE_MODE: "narration-plain" }, config: { cli: `"${process.execPath}" "${FAKE_CLAUDE}"`, permissionMode: "bypassPermissions" } };
+  const instance = { driver: "claudeAgent", environment: { FAKE_CLAUDE_MODE: "narration-plain", FAKE_CLAUDE_PROMPT_LOG: join(home, "prompts") }, config: { cli: `"${process.execPath}" "${FAKE_CLAUDE}"`, permissionMode: "bypassPermissions" } };
   const steer = { ...instance, environment: { FAKE_CLAUDE_MODE: "slow", FAKE_CLAUDE_SLOW_UNTIL_STEER: "1" } };
   writeFileSync(join(home, ".orbit", "config.json"), JSON.stringify({ instances: { claude: instance, other: instance, steer } }));
-  child = spawn(process.execPath, ["--import", pathToFileURL(join(SERVER_DIR, "testing", "cold-turn-hook.ts")).href, join(SERVER_DIR, "index.ts")], {
+  writeFileSync(join(home, ".orbit", "profile-sync.json"), JSON.stringify({
+    workspaceId: "shop", deviceId: "here", folder: null, botMap: Object.fromEntries(states.map(id => [id, id])),
+  }));
+  writeFileSync(join(home, ".orbit", "bots.json"), JSON.stringify(states.map(threadId => ({
+    id: threadId, name: threadId, threadId, color: "white", createdAt: 1, notifications: false, computer: "off", resumeCursors: {},
+    tasks: [{ threadId, title: threadId, createdAt: 1, resumeCursors: {} }],
+    modelSelection: { instanceId: "claude", model: "claude-fake" },
+  }))));
+  const hooks = ["clock-hook.ts", "cold-turn-hook.ts"].flatMap(name => ["--import", pathToFileURL(join(SERVER_DIR, "testing", name)).href]);
+  child = spawn(process.execPath, [...hooks, join(SERVER_DIR, "index.ts")], {
     cwd: join(SERVER_DIR, ".."),
     env: {
       ...Object.fromEntries(["PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "ComSpec", "TEMP", "TMP"]
@@ -65,6 +77,8 @@ beforeAll(async () => {
       APPDATA: join(home, "AppData", "Roaming"),
       LOCALAPPDATA: join(home, "AppData", "Local"),
       OMB_PORT: String(PORT),
+      OMB_THREAD_SYNC_V2: "1",
+      CLOCK_FILE: join(home, "clock"),
       COLD_TURN_LOG: log,
       COLD_TURN_GATES: gates,
     },
@@ -82,6 +96,43 @@ afterAll(async () => {
   await stopHarness(child);
   removeTestData(home);
 });
+
+it.each(states)("answers both sends after a synced summary with a saved contact (%s)", async (threadId) => {
+  child.send({ summary: threadId });
+  await waitFor(() => entries().some(entry => entry.summary === threadId), "the summary");
+  const summary = entries().find(entry => entry.summary === threadId)!;
+  expect(summary.block).toContain(TYPED_VALUES_HEADER);
+  expect(summary.loaded).toBe(threadId === "loaded");
+  const from = entries().length;
+  const chat = async () => (await api("GET", "/api/bots?messages=200")).body.bots.find((row: any) => row.id === threadId);
+  const clock = join(home, "clock");
+  onTestFinished(() => writeFileSync(clock, ""));
+  const start = Date.now();
+  const send = async (n: number, sentAfterId: string): Promise<Message> => {
+    const text = `Add ${threadId}-MARK${n}`;
+    const actedAt = start + (n - 1) * 5000;
+    writeFileSync(clock, `=${actedAt}`);
+    const result = await api("POST", `/api/bots/${threadId}/messages`, { text, threadId, sendId: `send-${threadId}-line-${n}`, sentAfterId, sendSeq: n, actedAt });
+    expect(result).toMatchObject({ status: 202, body: { message: { text, sentAfterId } } });
+    writeFileSync(join(gates, threadId), "");
+    await vi.waitFor(async () => expect((await chat()).busy).toBe(false), { timeout: 30_000 });
+    return result.body.message;
+  };
+  const first = await send(1, summary.id);
+  expect(first.parentId).toBe(summary.id);
+  expect.soft(entries().find(entry => entry.sent === first.id)).toMatchObject({ cached: first.id, saved: first.id });
+  expect.soft(wholeReads(threadId, from)).toEqual([]);
+  expect.soft(entries().filter(entry => entry.started === threadId)).toHaveLength(1);
+  const second = await send(2, first.id);
+  expect(second.at - first.at).toBe(5000);
+  expect.soft(second.parentId).not.toBe(first.parentId);
+  const messages: Message[] = (await chat()).messages;
+  const rows = messages.slice(messages.findIndex(row => row.id === summary.id) + 1);
+  expect.soft(rows.map(row => row.parentId)).toEqual([summary.id, ...rows.slice(0, -1).map(row => row.id)]);
+  expect.soft(rows.filter(row => row.role === "user" || row.text === "plain reply").map(row => row.text)).toEqual([first.text, "plain reply", second.text, "plain reply"]);
+  const prompts = readFileSync(join(home, "prompts"), "utf8").trim().split("\n").map(line => JSON.parse(line).text);
+  expect(prompts.flatMap(text => text.match(new RegExp(`Add ${threadId}-MARK[12]`, "g")) ?? [])).toEqual([first.text, second.text]);
+}, 60_000);
 
 it("runs a turn on a chat Map is still loading without reading it whole, and the load lands with the turn's rows", async () => {
   const bot = await turnWhileLoading();

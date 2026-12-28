@@ -209,6 +209,7 @@ describe.skipIf(!process.env.PLAYWRIGHT)("words typed during a save", () => {
       await page.getByRole("checkbox").first().click();
       await twice(page.getByRole("button", { name: "Create", exact: true }));
     } else if (view === "link") {
+      await page.locator("[data-guest-link-row]").click();
       await page.locator("[data-guest-link-name] input").fill("club");
       await twice(page.locator("[data-guest-create]"));
     } else if (view === "rename") {
@@ -604,6 +605,7 @@ describe.skipIf(!process.env.PLAYWRIGHT)("words typed during a save", () => {
 
   it("keeps edits to the name of a guest link", async () => {
     await open("link");
+    await page.locator("[data-guest-link-row]").click();
     const input = page.locator("[data-guest-link-name] input");
     await input.fill("club");
     await page.locator("[data-guest-create]").click();

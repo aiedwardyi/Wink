@@ -11,7 +11,6 @@ import { EXTENDED_REACTIONS } from "../../shared/reactions";
 import type { Message } from "@/state/store";
 import { useI18n } from "@/lib/i18n";
 import { isBottomFollowScroll } from "@/lib/bottom-follow";
-import { cancelListPress } from "@/lib/list-press";
 import { cn } from "@/lib/cn";
 import { useCopyText } from "@/lib/clipboard";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
@@ -338,7 +337,6 @@ function useMenuDismiss(ref: React.RefObject<HTMLDivElement | null>, opener: HTM
     const onDown = (e: Event) => {
       if (e.target instanceof Element && ref.current?.contains(e.target)) return;
       if (e.type === "touchstart") pressNothing(e.target);
-      cancelListPress();
       onClose();
     };
     const onKey = (e: KeyboardEvent) => {

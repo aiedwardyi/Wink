@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const store = vi.hoisted(() => ({ api: vi.fn(), dispatch: vi.fn(), useStoreDispatch: () => store.dispatch }));
 vi.mock("@/state/store", () => store);
 
+import { leaveFor } from "@/lib/back-navigation";
+import pkg from "../../package.json";
 import { I18nProvider } from "@/lib/i18n";
 import { YourDevices } from "./DeviceRows";
 import type { PcLoad } from "./PcLoadBars";
@@ -372,6 +374,32 @@ describe("DeviceSwitcher", () => {
     expect(host.querySelector("ul")?.className).toContain("absolute");
     await act(async () => click(document.querySelector("[data-device-id=work]")!));
     expect(navigate).toHaveBeenCalledWith("https://work.tail1234.ts.net/");
+  });
+
+  // The packaged app names itself after package.json, not after productName.
+  it.each([
+    ["this PC", "home", pkg.name, true],
+    ["another PC", "laptop", pkg.name, true],
+    ["another PC, in another app's browser", "laptop", "Code", false],
+  ])("jumps at once and shuts the menu only in a PC window: %s", async (_label, id, app, stays) => {
+    setPhone(false);
+    const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue(`Mozilla/5.0 (Windows NT 10.0) ${app}/1.0.357 Chrome/138.0.0.0 Electron/38.0.0 Safari/537.36`);
+    const replace = vi.spyOn(window.location, "replace").mockImplementation(() => {});
+    const leave = vi.fn();
+    window.addEventListener("orbit:leave", leave);
+    try {
+      const { host } = await renderView([device("work", { current: true }), device("home"), device("laptop")], vi.fn(leaveFor));
+      const button = host.querySelector("button[aria-expanded]")!;
+      await act(async () => click(button));
+      await act(async () => click(document.querySelector(`[data-device-id=${id}]`)!));
+      expect(replace.mock.calls).toEqual(stays ? [[`https://${id}.tail1234.ts.net/`]] : []);
+      expect(leave).toHaveBeenCalledTimes(stays ? 0 : 1);
+      expect(button.getAttribute("aria-expanded")).toBe(String(!stays));
+    } finally {
+      window.removeEventListener("orbit:leave", leave);
+      replace.mockRestore();
+      agent.mockRestore();
+    }
   });
 
   it("leaves the sidebar to the phone header", async () => {

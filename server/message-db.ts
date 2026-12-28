@@ -21,6 +21,7 @@ import { Worker } from "node:worker_threads";
 import { askStates, isOpenRequest, shownAnswer, takenBack, webhookWork } from "../shared/open-question.ts";
 import { linkOldLines, roomOrder, type RoomLine } from "../shared/room-order.ts";
 import { termVerb } from "../shared/tool-verb.ts";
+import { answerRows, isNewReply, isWorkingNote } from "../src/lib/shown-message.ts";
 
 import { canWait } from "./chat-tail.ts";
 import { DATA_DIR } from "./config.ts";
@@ -952,12 +953,6 @@ export function rowsVersion(other?: number): string | undefined {
   const database = db();
   if (database.isTransaction && (!transaction || transaction.effects.length)) return undefined;
   return `${opened}:${undone}:${other ?? database.version.get()!.data_version}`;
-}
-
-/** An append keeps older rows intact. Edits, removals and writes through other connections do not. */
-export function threadEdits(threadId: string): string | undefined {
-  const version = rowsVersion();
-  return version && `${version}:${changes.get(threadId) ?? 0}`;
 }
 
 export function workerPosition(threadId: string, leaf: string, database = db()) {
@@ -2457,10 +2452,11 @@ export function recallHitsOn(handle: DatabaseSync, threadId: string, { before, .
   rows.setReturnArrays(true);
   const read = handle.prepare(
     "SELECT id, json_extract(json, '$.summarized') IS 1 OR json_extract(json, '$.takenBack') IS 1 AS hidden, json_extract(json, '$.from') IS NOT NULL AS sent, CASE WHEN kind = 'options' THEN id ELSE json_extract(json, '$.answersCard') END AS cardId, " +
-      "json_extract(json, '$.card.answered') IS NOT NULL OR json_extract(json, '$.card.dismissed') IS 1 AS closed, json_extract(json, '$.card.answeredBy') AS answeredBy FROM messages WHERE rowid = ?",
+      "json_extract(json, '$.card.answered') IS NOT NULL OR json_extract(json, '$.card.dismissed') IS 1 AS closed, json_extract(json, '$.card.answeredBy') AS answeredBy, " +
+      "json_extract(json, '$.replySource') AS replySource, json_extract(json, '$.replyTurnId') AS turnId FROM messages WHERE rowid = ?",
   );
   // SAFETY: These are the names and types of the SELECT list above.
-  const rowAt = (row: number) => read.get(row) as { id: string; hidden: number; sent: number; cardId: string | null; closed: number; answeredBy: string | null };
+  const rowAt = (row: number) => read.get(row) as { id: string; hidden: number; sent: number; cardId: string | null; closed: number; answeredBy: string | null; replySource?: string; turnId: string | null };
   // SAFETY: This SELECT list is rowid, at, role, a non-null text and the card column, read as arrays.
   const found = rows.iterate(threadId) as unknown as Iterable<[number, number, string, string, string | null]>;
   // newest first, so a card's newest answer is read before the card
@@ -2499,22 +2495,26 @@ export function recallHitsOn(handle: DatabaseSync, threadId: string, { before, .
       }
     }
     if (newest !== undefined) [hit.messageId, row, ask] = [rowAt(newest).id, newest, true];
-    const replyId = ask ? replyIdOn(handle, threadId, row, path, cursor) : undefined;
+    const note = ask ? undefined : rowAt(row);
+    const replyId = !note || (note.turnId && isWorkingNote(note)) ? replyIdOn(handle, threadId, row, path, cursor, note) : undefined;
     if (hit.cardId === hit.messageId && linked.has(hit.cardId)) hit.linked = true;
     return replyId ? { ...hit, replyId } : hit;
   });
   return through === undefined ? { hits, total, open } : { hits, total, open, through };
 }
 
-/** The bot's answer to the ask at `row`: its next turn past any tool rows, unless someone spoke first. Read by rowid, so a reply a page of tool rows away is found in a chat no store holds. */
-export function replyIdOn(handle: DatabaseSync, threadId: string, row: number, path = recallPathOn(handle, threadId), before?: number): string | undefined {
+/** The bot's answer to the ask at `row`: its next turn past any tool rows, unless someone spoke first. Read by rowid, so a reply a page of tool rows away is found in a chat no store holds. For the working `note` at `row` it is the answer of its own turn. */
+export function replyIdOn(handle: DatabaseSync, threadId: string, row: number, path = recallPathOn(handle, threadId), before?: number, note?: { turnId: string | null }): string | undefined {
   const next = handle.prepare(
-    "SELECT id, role FROM messages WHERE thread_id = ? AND rowid > ? AND rowid <= ? AND json_extract(json, '$.takenBack') IS NOT 1 AND (role = 'user' OR (role = 'bot' AND kind = 'text' AND trim(ifnull(text, '')) != '' " +
+    "SELECT rowid AS row, id, role, kind, text, ifnull(json_extract(json, '$.replySource'), '') AS replySource, json_extract(json, '$.replyTurnId') AS turnId FROM messages WHERE thread_id = ? AND rowid > ? AND rowid <= ? AND json_extract(json, '$.takenBack') IS NOT 1 AND (role = 'user' OR (role = 'bot' AND kind = 'text' AND trim(ifnull(text, '')) != '' " +
       "AND json_extract(json, '$.summarized') IS NOT 1)) ORDER BY rowid LIMIT 1",
   );
-  // SAFETY: This SELECT list is id and role.
-  const reply = path.next(next, row, before) as { id: string; role: string } | undefined;
-  return reply?.role === "bot" ? reply.id : undefined;
+  // SAFETY: These are the names and types of the SELECT list above.
+  const after = (at: number) => path.next(next, at, before) as { row: number; id: string; role: string; kind: string; text: string; replySource: string; turnId: string | null } | undefined;
+  const turn: Array<NonNullable<ReturnType<typeof after>>> = [];
+  // another bot's lines can stand between a turn's notes and its answer
+  for (let said = after(row); said?.role === "bot"; said = !turn.length || isWorkingNote(turn.at(-1)!) ? after(said.row) : undefined) if (said.turnId === (note ?? turn[0] ?? said).turnId) turn.push(said);
+  return (note ? turn.find(isNewReply) : answerRows(turn)[0])?.id;
 }
 
 /** Test/shutdown hook — closes the handle so a wiped DATA_DIR starts clean. */

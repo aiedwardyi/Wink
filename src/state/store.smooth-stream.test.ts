@@ -300,6 +300,19 @@ describe("live reply typing", () => {
     expect(store.state.bots[0].messages.map((m) => m.id)).toEqual(["u1", "a1", "n1"]);
   });
 
+  it("lands the frames held behind a typing reply after one that throws", async () => {
+    await typingBurst();
+    await settle();
+    await emit({ kind: "queue.cancelled", threadId: "t1", sends: 5 } as Frame);
+    await emit({ kind: "message", threadId: "t1", message: { id: "n1", parentId: "a1", at: 3, role: "bot", kind: "note", text: "after" } });
+    const reported: unknown[] = [];
+    const later = globalThis.queueMicrotask;
+    vi.spyOn(globalThis, "queueMicrotask").mockImplementation(run => later(() => { try { run(); } catch (error) { reported.push(error); } }));
+    await advance(1_100);
+    expect(store.state.bots[0]!.messages.map(({ id }) => id)).toEqual(["u1", "a1", "n1"]);
+    expect(reported).toEqual([expect.any(TypeError)]);
+  });
+
   it("settles at once when nothing is left to type", async () => {
     await live();
     await delta("Hi");
@@ -370,10 +383,12 @@ describe("live reply typing", () => {
     await setVisible(true);
     await emit({ kind: "hello", resumed: true, cursor: "s:4" });
     await delta(BURST, "s:3");
-    expect(shown()).toBe(6 + BURST.length);
+    expect(shown()).toBe(6);
+    await delta("!", "s:4");
+    expect(shown()).toBe(7 + BURST.length);
     await delta(BURST, "s:5");
     await advance(16);
-    expect(shown()).toBeLessThan(6 + 2 * BURST.length);
+    expect(shown()).toBeLessThan(7 + 2 * BURST.length);
   });
 
   it("lands the backlog whole when the window comes back", async () => {

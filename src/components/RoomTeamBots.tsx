@@ -63,7 +63,7 @@ export function JoinedAddBot({ room, draft, className }: { room: JoinedView; dra
         onClick={() => setPicking(!picking)}
         className={ADD_BOT_BUTTON}
       >
-        <Plus size={15} aria-hidden className="shrink-0" />
+        <Plus size={14} aria-hidden className="shrink-0" />
         <span>{t("groupWizard.addBot")}</span>
       </button>
       {picking && (

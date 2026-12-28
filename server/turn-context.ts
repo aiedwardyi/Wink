@@ -22,6 +22,10 @@ export interface ReplayMessage {
   replyToId?: string;
   withoutQuote?: string;
   role: "user" | "assistant";
+  /** A report, tool or automated prompt can have either role. */
+  helper?: true;
+  /** The bot's own words in a turn a note or an alarm woke, while they are what the person read last. */
+  report?: true;
   text: string;
   engine?: string;
   speaker?: { botId: string; name: string };

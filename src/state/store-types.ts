@@ -793,6 +793,8 @@ export type Action =
       createdSections?: string[];
       computerControl?: Record<string, { held: boolean; helpReason: string | null }>;
       queued?: AppState["pendingQueued"];
+      /** queueIds held when the list was asked for: only these can be gone from it. */
+      heldAtAsk?: ReadonlySet<string>;
       sidebarOrder: SidebarOrder;
     }
   | { type: "createdSections"; names: string[] }
@@ -817,6 +819,7 @@ export type Action =
     }
   | {
       type: "sendGroup";
+      catchingUp?: boolean;
       groupId: string;
       text: string;
       /** The choice in this window when the person pressed Send. */
@@ -888,6 +891,7 @@ export type Action =
   | { type: "select"; id: string; reveal?: boolean; openWake?: true; searchLanding?: { threadId: string; request: AbortController } }
   | {
       type: "send";
+      catchingUp?: boolean;
       mentionIds?: string[];
       mentionAt?: number[];
       botId: string;

@@ -4,14 +4,16 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "@/lib/i18n";
-import type { Bot } from "@/state/store";
+import type { AppState, Bot } from "@/state/store";
 
+const state = vi.hoisted((): Pick<AppState, "instances"> => ({ instances: [] }));
 vi.mock("@/state/store", async (original) => ({
   ...await original<typeof import("@/state/store")>(),
-  useStore: () => ({ state: { instances: [] } }),
+  useStore: () => ({ state }),
 }));
 
 import { BotPickerList } from "./BotPickerList";
+import { ProviderBrandMark } from "./ProviderIcons";
 
 const bots = (count: number) => Array.from({ length: count }, (_, index) => ({
   id: `b${index}`, threadId: `t${index}`, name: `Bot ${index}`, title: "", description: "", notifications: true, color: "green", unread: false,
@@ -36,6 +38,18 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  state.instances = [];
+});
+
+it.each(["codex", "claudeAgent"])("shows the real icon of %s by the model, no colored dot", async (driverKind) => {
+  state.instances = [{ instanceId: "codex-1", driverKind, displayName: "Engine", snapshot: { state: "available" }, models: { default: "m", options: [{ id: "m", label: "Some model" }] } }];
+  await render(1);
+  const line = host.querySelector("[data-bot-model-line]")!;
+  expect(line.textContent).toBe("Some model");
+  const plain = (markup: string) => markup.replace(/(mark)[Rr]\w+/g, "$1");
+  const icon = plain(line.firstElementChild!.outerHTML);
+  await act(async () => root.render(createElement(ProviderBrandMark, { driverKind, size: 14, className: "shrink-0" })));
+  expect(icon).toBe(plain(host.innerHTML));
 });
 
 describe("BotPickerList filter", () => {
