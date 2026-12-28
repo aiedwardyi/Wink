@@ -1665,9 +1665,18 @@ describe("what a host bot's turn leaves the group", () => {
     expect(botEntries()).toEqual([expect.objectContaining({ text: askEndLine(end, "Wink"), turnRootId: root.id, askEnd, askWhy })]);
   });
 
+  it("posts an end line when the bot only read a file", () => {
+    const { root } = hostLine();
+    const since = rows();
+    botRow("", { kind: "activity", tool: { name: "Read", ok: true } });
+    publishSilentEnd(store, group, group.threadId, bot, since, root.id, "failed");
+    expect(botEntries().map(row => row.text)).toEqual(["Wink couldn't finish this."]);
+  });
+
   it.each([
     ["chose not to reply", { kind: "activity", text: "", tool: { name: "mcp__agents__no_reply_needed", ok: true } }],
     ["only reacted", { kind: "activity", text: "", tool: { name: "react", ok: true } }],
+    ["did the job with a tool", { kind: "activity", text: "", tool: { name: "node make-alarm.mjs 17:00", verb: "Bash", ok: true } }],
     ["left a question", { kind: "options", text: "", card: { title: "Which?", options: ["A", "B"], askUser: {} } }],
     ["already sent a picture or a line", { kind: "screen", text: "", roomEntryId: "shown" }],
   ])("is nothing when it %s", (_name, row) => {

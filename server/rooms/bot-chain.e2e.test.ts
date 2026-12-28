@@ -74,7 +74,7 @@ beforeAll(async () => {
   });
   writeFileSync(join(home, ".orbit", "config.json"), JSON.stringify({ instances: {
     handoff: instance({ FAKE_CLAUDE_REPLY_FIXTURE: script("handoff.json", "@Beta over to you") }), claude: instance({}),
-    hidden: instance({ FAKE_CLAUDE_REPLY_FIXTURE: recorded("hidden.json", [...step("msg-1", { type: "thinking", thinking: "Maybe @Beta should look at this", signature: "sig" }, [0]), says("msg-2", "All done."), done]) }),
+    noted: instance({ FAKE_CLAUDE_REPLY_FIXTURE: recorded("noted.json", [...step("msg-1", { type: "thinking", thinking: "Maybe @Beta should look at this", signature: "sig" }, [0]), says("msg-2", "All done."), done]) }),
     failed: instance({ FAKE_CLAUDE_REPLY_FIXTURE: recorded("failed.json", [says("msg-1", "@Beta over to you"), { type: "result", subtype: "error_during_execution", is_error: true, errors: ["The request was not valid."], total_cost_usd: 0 }]) }),
     parts: instance({ FAKE_CLAUDE_REPLY_FIXTURE: recorded("parts.json", [...step("msg-1", { type: "text", text: "**@Beta** takes the map." }), says("msg-2", "@Gamma takes the table."), done]) }),
     poster: instance({ FAKE_CLAUDE_REPLY_FIXTURE: script("post.json", "Posted."), FAKE_CLAUDE_HOLD_DIR: home, FAKE_CLAUDE_SPAWN_LOG: join(home, "poster.log") }),
@@ -131,22 +131,22 @@ it("publishes one entry with no reply link for a teammate bot an answer @-mentio
 }, 90_000);
 
 it.each([
-  ["hidden", "working notes", true, { text: "All done." }],
-  ["hidden", "working notes", false, { text: "All done." }],
-  ["failed", "an answer that failed", true, { text: "@Beta over to you", typed: "@" }],
-  ["failed", "an answer that failed", false, { text: "@Beta over to you" }],
-])("a tag in %s (%s) starts no bot (hosted: %s)", async (instanceId, _what, hosted, line) => {
+  ["noted", "the short version of a note", true, { text: "All done." }, ["Maybe @Beta should look at this"]],
+  ["noted", "the short version of a note", false, { text: "All done." }, ["Maybe @Beta should look at this"]],
+  ["failed", "an answer that failed", true, { text: "@Beta over to you", typed: "@" }, []],
+  ["failed", "an answer that failed", false, { text: "@Beta over to you" }, []],
+])("a tag in %s (%s) starts no bot (hosted: %s)", async (instanceId, _what, hosted, line, notes) => {
   const alpha = await newBot(instanceId, "Alpha");
   const beta = await newBot("claude", "Beta");
   const { id, hosted: team } = (await api("POST", "/api/groups", { name: "Quiet", memberIds: [alpha, beta], ...(hosted && { hosted }) })).body.group;
   const room = async () => (await api("GET", "/api/bots?messages=200")).body.groups.find((g: any) => g.id === id);
   const said = async () => (await room()).messages.filter((row: any) => row.from && row.kind === "text" && !row.summarized);
   expect((await api("POST", `/api/groups/${id}/messages`, { text: "@Alpha start" })).status).toBe(202);
-  await waitFor(async () => (await said()).length > 0 && !(await room()).working, "Alpha's turn");
+  await waitFor(async () => (await said()).length > notes.length && !(await room()).working, "Alpha's turn");
   // Beta answers its own line only: a turn the tag started would stand before it
   expect((await api("POST", `/api/groups/${id}/messages`, { text: "@Beta hello" })).status).toBe(202);
-  await waitFor(async () => (await said()).length > 1 && !(await room()).working, "Beta's turn");
-  expect((await said()).map((row: any) => [row.from.name, row.text])).toEqual([["Alpha", line.text], ["Beta", "hello from fake claude"]]);
+  await waitFor(async () => (await said()).length > notes.length + 1 && !(await room()).working, "Beta's turn");
+  expect((await said()).map((row: any) => [row.from.name, row.text])).toEqual([...[...notes, line.text].map((text) => ["Alpha", text]), ["Beta", "hello from fake claude"]]);
   if (hosted) expect((await roomEntries(team.roomId)).filter((entry) => entry.author.name === "Alpha")).toMatchObject([line]);
 }, 90_000);
 

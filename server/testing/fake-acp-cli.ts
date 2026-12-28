@@ -497,6 +497,8 @@ function handle(msg: any) {
         if (runningPromptId === undefined) {
           runningPromptId = msg.id;
           out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "working" } } } });
+        } else if (mode === "steer-hold") {
+          break;
         } else if (mode === "steer-result-first") {
           // the queued prompt's result lands before its interjection notice
           result(msg.id, { stopReason: "cancelled", _meta: { promptId: "injected-1", completionKind: "removedFromQueue" } });

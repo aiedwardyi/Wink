@@ -1868,6 +1868,7 @@ describe("auto-speak", () => {
 
   it("never reads a summarized note aloud", () => {
     expect(autoSpeaks({ message: { role: "bot", text: "Checking the logs.", summarized: true } })).toBe(false);
+    expect(autoSpeaks({ message: { role: "bot", text: "Checking the logs.", replySource: "summary" } })).toBe(false);
   });
 
   it("stays quiet on a reply you stopped, still reads a finished one", () => {
@@ -1909,6 +1910,7 @@ describe("reply buzz", () => {
     buzzOnReply({ ...reply, message: { role: "bot", kind: "reasoning" } }, screen, true, buzz);
     buzzOnReply({ ...reply, imported: true }, screen, true, buzz);
     buzzOnReply({ ...reply, message: { role: "bot", kind: "text", summarized: true } }, screen, true, buzz);
+    buzzOnReply({ ...reply, message: { ...reply.message, replySource: "summary" } }, screen, true, buzz);
     expect(buzz).not.toHaveBeenCalled();
   });
 });

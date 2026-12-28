@@ -119,6 +119,7 @@ describe("arrivalChatForFrame", () => {
       { role: "bot", kind: "options", card: { askUser: true }, at: 5 },
       { role: "bot", kind: "screen", at: 5 },
       { role: "bot", kind: "text", summarized: true, at: 5 },
+      { ...liveBotText, replySource: "summary" },
     ];
     for (const message of kinds) {
       expect(arrivalChatForFrame(frame("closed-thread", message), chats()), JSON.stringify(message)).toBeNull();

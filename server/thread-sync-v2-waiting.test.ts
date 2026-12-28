@@ -9,7 +9,8 @@ import { gzipSync } from "node:zlib";
 import { beforeEach, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
-import { closeMessageDb, messageDatabase, withMessageTransaction } from "./message-db.ts";
+import { closeMessageDb, messageDatabase, messageDbFile, withMessageTransaction } from "./message-db.ts";
+import { openSearchIndex, searchIndexFile } from "./search-index.ts";
 import { Store, type Message } from "./store.ts";
 import { removeTestData } from "./testing/test-home.ts";
 import { createSyncEngine } from "./thread-sync-v2-engine.ts";
@@ -382,6 +383,14 @@ it.each(["page", "segment"] as const)("shows the page of new parents before rele
 
 it.each(["live", "during"] as const)("keeps a peer's queued line ahead of a send before or during a history read (%s)", async (action) => {
   await upgrade(150, action);
+});
+
+it("ends the history reader on a PC with a search index", async () => {
+  messageDatabase();
+  openSearchIndex(searchIndexFile(messageDbFile())).close();
+  const reader = new ThreadSyncV2({ dataDir: DATA_DIR, folder: join(DATA_DIR, "mirror"), deviceId: "here", staged: true });
+  await reader.lookHeads(scope);
+  await expect(reader.close()).resolves.toBeUndefined();
 });
 
 it("picks the same ends as a start that remembers nothing, whatever three PCs did", () => {

@@ -593,8 +593,9 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
           // SQLITE_FULL leaves the unsaved frame at the front of the queue until the database takes writes again.
           if (error instanceof Error && "errcode" in error && error.errcode === 13 && runGen === generation) {
             saving = null;
+            const writable = new Promise<void>((resolve) => { diskFull = resolve; });
             options.onError?.(error);
-            await new Promise<void>((resolve) => { diskFull = resolve; });
+            await writable;
             diskFull = undefined;
             if (runGen !== generation) return;
             if (!activeResponse) return scheduleReconnect(runGen);

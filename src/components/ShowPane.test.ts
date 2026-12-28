@@ -2543,7 +2543,7 @@ it("lists archived members in People exactly like Group Details", async () => {
   });
   await showWithCrew(team, { workers: true, source, hidden: false });
   await act(async () => host.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]")!.click());
-  const names = [...host.querySelectorAll("[data-member]")].map((row) => row.querySelector(".truncate.font-medium")?.textContent);
+  const names = [...host.querySelectorAll("[data-member]")].map((row) => row.querySelector(".member-name, .truncate.font-medium")?.textContent);
   expect(names).toEqual(["You", "Juno", "Scout", "Archive"]);
 });
 
@@ -2556,7 +2556,7 @@ it("lists a bot in People with its model, without a line from its instructions",
   await showWithCrew(team, { workers: true, source, hidden: false });
   await act(async () => host.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]")!.click());
   const row = host.querySelector('[data-member="bot"]')!;
-  expect(row.querySelector(".truncate.font-medium")?.textContent).toBe("Juno");
+  expect(row.querySelector(".member-name")?.textContent).toBe("Juno");
   expect(row.querySelector("[data-bot-model-line]")?.textContent).toContain("Opus");
   expect(host.querySelector("[data-people-list]")!.textContent).not.toContain("money coach");
 });

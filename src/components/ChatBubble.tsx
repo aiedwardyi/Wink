@@ -318,7 +318,7 @@ function OptionChips(props: Omit<ComponentProps<typeof ChatOptionChips>, "disabl
   return <ChatOptionChips {...props} disabled={!props.answeredText && busy} />;
 }
 
-/** "‹ 2/3 ›" under an edited message */
+/** "‹ 2/3 ›" under a message with another version behind it */
 function VersionSwitch({ botId, versionIndex, versionCount, prevVersionId, nextVersionId }: { botId: string } & ReturnType<typeof versionProps>) {
   const { t } = useI18n();
   const dispatch = useStoreDispatch();
@@ -352,21 +352,39 @@ function VersionSwitch({ botId, versionIndex, versionCount, prevVersionId, nextV
 }
 
 const userVersions = new WeakMap<Message[], Map<string | null, Message[]>>();
+const spokenBelow = new WeakMap<Message[], Set<string>>();
+
+/** An edit and a rerun are saved with none of these. */
+const sentByItself = (m: Message) => Boolean(m.sendId || m.queueId || m.from || m.comm || m.origin || m.webhook);
+
+/** The versions without those an edit replaced. All of them while a replaced one is open or has lines below it, or when a second line of its own is among them: nobody chose to leave that one. */
+function openVersions(versions: Message[], id: string, spoken?: Set<string>) {
+  if (versions.slice(1).some(sentByItself) || versions.slice(0, -1).some((m) => spoken?.has(m.id))) return versions;
+  // a rerun repeats the words of a version before it, and its first answer can stand above the last edit
+  const seen = new Map<string | undefined, number>();
+  const first = versions.map((m, i) => seen.get(m.text) ?? (seen.set(m.text, i), i));
+  const start = Math.min(...first.slice(first.findLastIndex((at, i) => at === i)));
+  return versions.findIndex((m) => m.id === id) < start ? versions : versions.slice(start);
+}
 
 /** Every fork a user message belongs to, oldest first, as primitives. */
 function versionProps(messages: Message[], message: Message) {
   let byParent = userVersions.get(messages);
   if (!byParent) {
     byParent = new Map();
+    const spoken = new Set<string>();
+    const parents = new Map(messages.map((m) => [m.id, m.parentId]));
     for (const m of withoutNotices(messages)) {
       if (m.role !== "user" || m.kind !== "text") continue;
       const parent = m.parentId ?? null;
       byParent.set(parent, [...(byParent.get(parent) ?? []), m]);
+      for (let up = m.parentId; up && !spoken.has(up); up = parents.get(up)) spoken.add(up);
     }
     for (const list of byParent.values()) list.sort((a, b) => a.at - b.at);
     userVersions.set(messages, byParent);
+    spokenBelow.set(messages, spoken);
   }
-  const versions = message.role === "user" && message.kind === "text" ? (byParent.get(message.parentId ?? null) ?? []) : [message];
+  const versions = message.role === "user" && message.kind === "text" ? openVersions(byParent.get(message.parentId ?? null) ?? [], message.id, spokenBelow.get(messages)) : [message];
   const index = versions.findIndex((v) => v.id === message.id);
   return {
     versionIndex: index,

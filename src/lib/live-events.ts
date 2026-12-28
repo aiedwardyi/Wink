@@ -56,6 +56,8 @@ export interface LiveEventsPlatform {
 
 export interface LiveEventsHandlers {
   onFrame: (frame: LiveFrame) => void;
+  /** Deliver from this frame through the replay boundary in one turn. */
+  batchReplayFrom?: (frame: LiveFrame) => boolean;
   /** Rebuild the consumer's complete snapshot after the server says its
    * replay gap cannot be filled. The transport commits the new cursor only
    * after this succeeds; false/rejection closes the stream and retries from
@@ -195,6 +197,11 @@ function browserPlatform(overrides: Partial<LiveEventsPlatform>): LiveEventsPlat
   };
 }
 
+/** One step of a batch: a throw still reaches the error reports, and the steps after it still run. */
+export function runOrReport(run: () => void) {
+  try { run(); } catch (error) { queueMicrotask(() => { throw error; }); }
+}
+
 /**
  * Open and supervise one live stream. The returned function owns all cleanup:
  * after it runs, no EventSource, reconnect timer, or browser listener remains.
@@ -266,6 +273,14 @@ export function openLiveEvents(
     }, wakeQuietMs);
   };
 
+  const replay: LiveFrame[] = [];
+  let replayCursor: string | undefined;
+  const showReplay = () => {
+    if (replayCursor) cursor = replayCursor;
+    replayCursor = undefined;
+    for (const frame of replay.splice(0)) runOrReport(() => handlers.onFrame(frame));
+  };
+
   const closeSource = () => {
     handlers.onCurrent?.(false);
     const current = source;
@@ -280,6 +295,7 @@ export function openLiveEvents(
     current.onerror = null;
     current.onmessage = null;
     current.close();
+    showReplay();
   };
 
   let connect: () => void;
@@ -322,6 +338,11 @@ export function openLiveEvents(
     lastHeardAt = platform.now();
     // A resumed hello's cursor is the newest frame the server replays.
     let replayedThrough = NaN;
+    const finishReplay = () => {
+      replayedThrough = NaN;
+      showReplay();
+      handlers.onCurrent?.(true);
+    };
     current.onopen = () => {
       if (stopped || source !== current) return;
       lastHeardAt = platform.now();
@@ -352,10 +373,7 @@ export function openLiveEvents(
         // proves the stream stayed usable, so only now forgive prior flaps.
         retryAttempt = 0;
         // Older servers count withheld screens in hello. A ping follows all replay writes without moving the cursor.
-        if (Number.isFinite(replayedThrough)) {
-          replayedThrough = NaN;
-          handlers.onCurrent?.(true);
-        }
+        if (Number.isFinite(replayedThrough)) finishReplay();
         return;
       }
 
@@ -419,6 +437,14 @@ export function openLiveEvents(
           }
         }
       } else if (event.lastEventId) {
+        const seq = cursorSeq(event.lastEventId);
+        if (seq <= replayedThrough && (replay.length || handlers.batchReplayFrom?.(frame))) {
+          replay.push({ ...frame, replayed: true });
+          replayCursor = event.lastEventId;
+          if (seq === replayedThrough) finishReplay();
+          return;
+        }
+        if (seq > replayedThrough) finishReplay();
         if (pendingSnapshot?.source === current) {
           pendingSnapshot.newestFrameCursor = event.lastEventId;
         } else {
@@ -429,11 +455,9 @@ export function openLiveEvents(
       // Hello is transport control, not application state. Consumers rebuild
       // through onSnapshotRequired and receive only numbered application data.
       if (frame.kind === "hello") return;
-      handlers.onFrame(cursorSeq(event.lastEventId) <= replayedThrough ? { ...frame, replayed: true } : frame);
-      if (cursorSeq(event.lastEventId) >= replayedThrough) {
-        replayedThrough = NaN;
-        handlers.onCurrent?.(true);
-      }
+      const shown = cursorSeq(event.lastEventId) <= replayedThrough ? { ...frame, replayed: true } : frame;
+      runOrReport(() => handlers.onFrame(shown));
+      if (cursorSeq(event.lastEventId) >= replayedThrough) finishReplay();
     };
   };
 
@@ -470,6 +494,7 @@ export function openLiveEvents(
     if (source) source.onopen = null;
     wakePending = false;
     lost = true;
+    showReplay();
     handlers.onLost?.();
   };
   const onReturn = () => {

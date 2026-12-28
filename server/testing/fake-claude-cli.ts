@@ -126,7 +126,7 @@
 //                      an expired login; stdin's end GETs <URL>/eof, and the
 //                      process exits only once that save is done
 //   FAKE_CLAUDE_EAGER_INIT  path; a session process prints `init` before any
-//                      stdin, then creates this file
+//                      stdin, then writes its pid here
 //   FAKE_CLAUDE_SPAWN_LOG  path; a session process appends {pid, argv} as a
 //                      JSON line when it starts, before any stdin
 //   FAKE_CLAUDE_HOLD_DIR  path. The last hold:<name> in a prompt writes
@@ -136,6 +136,8 @@
 //                      its last words, and the result waits for <dir>/<name>.
 //                      <name>.steps beside it (JSON {name, input, content,
 //                      is_error}[]) is played once before that hold.
+//                      <name>.stream, written while it holds, is one text delta and
+//                      <name>.say one whole message.
 //                      A summary:<name> in a one-shot helper's prompt waits the
 //                      same way, and the helper says <name>.say
 //   FAKE_CLAUDE_HOLD_TOOL  1: bracket a hold with a Read call and its result
@@ -195,9 +197,13 @@ if (argv[0] === "--version") {
   process.exit(0);
 }
 
+const answerAuth = async (body: string, code = 0) => {
+  await new Promise<void>((done) => process.stdout.write(body, () => done()));
+  process.exit(code);
+};
 const authFile = process.env.FAKE_CLAUDE_AUTH_FILE;
 if (argv[0] === "auth" && argv[1] === "status" && authFile && existsSync(authFile)) {
-  process.stdout.write(readFileSync(authFile, "utf8"), () => process.exit(0));
+  await answerAuth(readFileSync(authFile, "utf8"));
 } else if (argv[0] === "auth" && argv[1] === "status") {
   const auth = process.env.FAKE_CLAUDE_AUTH ?? "in";
   if (auth === "unsupported") {
@@ -209,9 +215,9 @@ if (argv[0] === "auth" && argv[1] === "status" && authFile && existsSync(authFil
     process.exit(0);
   }
   const loggedIn = auth === "in" || (auth === "inherited-api-key" && Boolean(process.env.ANTHROPIC_API_KEY));
-  process.stdout.write(
+  await answerAuth(
     JSON.stringify({ loggedIn, authMethod: loggedIn ? "claude.ai" : "none", apiProvider: "firstParty" }) + "\n",
-    () => process.exit(auth === "out" ? 1 : 0),
+    auth === "out" ? 1 : 0,
   );
 }
 
@@ -391,7 +397,7 @@ function meteredCost(cost: number) {
 if (process.env.FAKE_CLAUDE_SPAWN_LOG && argv[0] !== "auth") appendFileSync(process.env.FAKE_CLAUDE_SPAWN_LOG, JSON.stringify({ pid: process.pid, argv }) + "\n");
 if (process.env.FAKE_CLAUDE_EAGER_INIT) {
   out({ type: "system", subtype: "init", session_id: sessionId, model });
-  writeFileSync(process.env.FAKE_CLAUDE_EAGER_INIT, "");
+  writeFileAtomic(process.env.FAKE_CLAUDE_EAGER_INIT, String(process.pid));
 }
 
 // Ownership-race fixture: after accepting the first prompt, stop consuming
@@ -1014,6 +1020,19 @@ const playTurn = (prompt: JsonValue, held = false) => {
     // two bots held at one gate save here at the same moment, which a bare rename does not survive on Windows
     writeFileAtomic(gate + ".argv", JSON.stringify({ pid: process.pid, argv }));
     const poll = setInterval(() => {
+      if (steered.length && existsSync(gate + ".read-next")) {
+        out({ type: "system", subtype: "status", status: "requesting" });
+        steered.length = 0;
+        rmSync(gate + ".read-next");
+      }
+      if (existsSync(gate + ".stream")) {
+        out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: readFileSync(gate + ".stream", "utf8") } } });
+        rmSync(gate + ".stream");
+      }
+      if (existsSync(gate + ".say")) {
+        out({ type: "assistant", message: { id: "msg-say", role: "assistant", content: [{ type: "text", text: readFileSync(gate + ".say", "utf8") }] } });
+        rmSync(gate + ".say");
+      }
       if (!existsSync(gate)) return;
       clearInterval(poll);
       const late = steered;

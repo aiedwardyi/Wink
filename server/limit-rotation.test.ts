@@ -12,7 +12,7 @@ import { makeFakeDriver } from "./testing/fake-driver.ts";
 import { diagnostics, engines, reasons } from "./testing/plan-failures.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { subscriptionLabel } from "./limit-handoff.ts";
-import { alias, orderedLogins, permitted, successors, type Login, type Rotation } from "./limit-rotation.ts";
+import { alias, astraBackups, orderedLogins, permitted, successors, type Login, type Rotation } from "./limit-rotation.ts";
 import { hasCapacity, LimitWaits } from "./limit-wait.ts";
 import { LimitWaitStore, type LimitWait } from "./limit-wait-store.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
@@ -341,7 +341,12 @@ it("skips reserved, metered and spent helpers but keeps unrelated limits separat
   expect(calls).toEqual(["base", "last"]);
 });
 
-it.each([true, false])("answers a helper on the account's own listed 6.2 before another account's 6.3 (refused %s)", async refused => {
+it.each([
+  ["gpt-6.2-astra", "gpt-6.3-astra", true, "gpt-6.2-astra"],
+  ["gpt-6.2-astra", "gpt-6.3-astra", false, "gpt-6.2-astra"],
+  ["gpt-6.3-astra", "gpt-6.2-astra", true, "gpt-6.3-astra"],
+  ["gpt-6.2-astra", "gpt-6.3-astra", false, "gpt-6.3-astra"],
+] as const)("answers a quick group question on the listed model of each account (%s, %s, refused %s, asked %s)", async (first, backup, refused, requested) => {
   const h = fixture(["base", "next"]);
   const instances = new Map<string, ProviderInstance>();
   const calls: string[] = [];
@@ -350,12 +355,13 @@ it.each([true, false])("answers a helper on the account's own listed 6.2 before 
   for (const { id } of h.slots) {
     const { driver } = makeFakeDriver({ kind: "codex" });
     const instance = await driver.create({ instanceId: id, displayName: id, enabled: true, config: {}, environment: {} });
-    const model = id === "base" ? "gpt-6.2-astra" : "gpt-6.3-astra";
+    const model = id === "base" ? first : backup;
     instance.models.default = model;
     instance.models.options = [{ id: model, label: model }];
     Object.defineProperty(instance, "subscriptionModels", { value: new Set([model]) });
     instance.generateText = async (_, opts) => {
       const asked = opts?.model ?? opts?.quick?.model;
+      expect(opts?.quick).toEqual({ model: asked, effort: "high" });
       calls.push(id + "/" + asked);
       if (asked !== model || (refused && id === "base")) throw new PlanModelError("ended");
       return id;
@@ -363,8 +369,32 @@ it.each([true, false])("answers a helper on the account's own listed 6.2 before 
     instances.set(id, instance);
     plans.attach(instance);
   }
-  await expect(instances.get("base")!.generateText!("quick", { quick: { model: "gpt-6.2-astra" } })).resolves.toBe(refused ? "next" : "base");
-  expect(calls).toEqual(["base/gpt-6.2-astra", ...(refused ? ["next/gpt-6.3-astra"] : [])]);
+  await expect(instances.get("base")!.generateText!("quick", { quick: { model: requested, effort: "high" } })).resolves.toBe(refused ? "next" : "base");
+  expect(calls).toEqual(["base/" + first, ...(refused ? ["next/" + backup] : [])]);
+});
+
+it("checks the backup for 6.3 again while the group stays open", async () => {
+  const h = fixture(["base", "next"]);
+  const { main, instances } = await textAccounts(h, "codex", async () => { throw new PlanModelError("ended"); });
+  const backup = instances.get("next")!;
+  const previous = "gpt-6.2-astra";
+  const current = "gpt-6.3-astra";
+  backup.models.default = previous;
+  backup.models.options = [{ id: previous, label: previous }];
+  let listed = new Set([previous]);
+  Object.defineProperty(backup, "subscriptionModels", { get: () => listed });
+  backup.refreshModels = vi.fn(async () => {
+    listed = new Set([previous, current]);
+    backup.models.options = [...listed].map(id => ({ id, label: id }));
+  });
+  const asked = vi.spyOn(backup, "generateText");
+  const send = () => main.generateText!("quick", { quick: { model: current, effort: "high" } });
+  await expect(send()).resolves.toBe("quick");
+  vi.spyOn(performance, "now").mockReturnValue(performance.now() + 16 * 60_000);
+  await expect(send()).resolves.toBe("quick");
+  expect(backup.refreshModels).toHaveBeenCalledOnce();
+  await expect(send()).resolves.toBe("quick");
+  expect(asked.mock.calls.map(([, opts]) => [opts?.model, opts?.quick?.model])).toEqual([[previous, previous], [previous, previous], [current, current]]);
 });
 
 it("keeps a helper on the selected model until a different engine offers only Luna", async () => {
@@ -1134,6 +1164,75 @@ it.each([
   expect(h.handoff).not.toHaveBeenCalled();
 });
 
+it.each(["only 6.2", "both", "6.2 spent"])("checks the model that will resume after the account resets (%s)", async listed => {
+  const h = fixture(["base"]);
+  h.slots[0].engine = "codex";
+  const previous = "gpt-6.2-astra";
+  const selection = { instanceId: "base", model: "gpt-6.3-astra", mode: "pinned" as const };
+  h.rotation.offers = (_, model) => model === previous || listed === "both";
+  const waits = h.waits();
+  waits.track("bot", "bot-thread", selection, undefined, {}, h.slots[0]);
+  waits.bind("bot-thread", "original");
+  waits.failed("bot-thread", "original", { resetsAt: h.state.now + 3_600_000 }, "message", ["seven_day"], undefined, previous);
+  waits.settled("bot-thread", "original", false);
+  await flush();
+  h.state.now = waits.store.all()[0].nextCheckAt;
+  if (listed === "6.2 spent") h.usage.mockImplementationOnce(async () => {
+    const report = capacity(h.state.now);
+    report.windows.push({ id: previous + ":seven_day", usedPercent: 100, resetsAt: null });
+    return { report, retryAt: 0 };
+  });
+  await waits.tick();
+  if (listed === "6.2 spent") {
+    expect(h.dispatch).not.toHaveBeenCalled();
+    expect(waits.store.all()[0].state).toBe("waiting");
+  } else {
+    expect(h.dispatch.mock.calls.map(([row]) => row.selection.model)).toEqual([listed === "both" ? selection.model : previous]);
+  }
+});
+
+it.each([
+  { mode: "pinned", list: "unread", last: "gpt-6.2-astra", target: "next" },
+  { mode: "pinned", list: "unread", last: "gpt-6.3-astra", target: "next" },
+  { mode: "pinned", list: "excluded", last: "gpt-6.3-astra", target: "last" },
+  { mode: "automatic", list: "unread", last: "gpt-6.3-astra", target: "last" },
+] as const)("respects $mode account order with an $list list before $last", async ({ mode, list, last, target }) => {
+  const h = fixture();
+  for (const slot of h.slots) slot.engine = "codex";
+  const model = "gpt-6.3-astra";
+  h.rotation.hasModelList = id => id !== "next" || list !== "unread";
+  h.rotation.offers = (id, name) => id === "last" ? name === last : list !== "excluded" && name === model;
+  const waits = h.waits();
+  waits.track("bot", "bot-thread", { instanceId: "base", mode, model }, undefined, {}, h.slots[0]);
+  waits.bind("bot-thread", "turn");
+  waits.failed("bot-thread", "turn", { resetsAt: h.state.now + 60_000 }, "message", ["seven_day"]);
+  waits.settled("bot-thread", "turn", false);
+  await flush();
+  expect(h.usage.mock.calls.map(([row]) => row.selection.instanceId)).toEqual([target]);
+  expect(h.dispatch.mock.calls.map(([row]) => row.selection)).toEqual([{ instanceId: target, mode, model }]);
+  expect(astraBackups(h.slots.slice(1), model, h.rotation).map(slot => slot.id)).toEqual(["last", "next"]);
+});
+
+it.each(["check", "usage read"])("passes over a spare whose sign-in fails at the %s while its list loads", async (at) => {
+  const h = fixture();
+  for (const slot of h.slots) slot.engine = "codex";
+  const model = "gpt-6.3-astra";
+  h.rotation.hasModelList = id => id !== "next";
+  h.rotation.offers = (id, name) => id === "last" && name === model;
+  if (at === "check") h.verify.mockImplementation(async slot => slot.id !== "next");
+  else h.usage.mockImplementation(async row => {
+    if (row.selection.instanceId === "next") h.unpaid.add("next");
+    return { report: capacity(h.state.now), retryAt: 0 };
+  });
+  const waits = h.waits();
+  waits.track("bot", "bot-thread", { instanceId: "base", mode: "pinned", model }, undefined, {}, h.slots[0]);
+  waits.bind("bot-thread", "turn");
+  waits.failed("bot-thread", "turn", { resetsAt: h.state.now + 60_000 }, "message", ["seven_day"]);
+  waits.settled("bot-thread", "turn", false);
+  await flush();
+  expect(h.dispatch.mock.calls.map(([row]) => row.selection.instanceId)).toEqual(["last"]);
+});
+
 it.each(["refused", "unread", "cancelled"])("keeps the same reset across an unlisted Astra handoff (%s)", async outcome => {
   const h = fixture(["base", "next"]);
   for (const slot of h.slots) slot.engine = "codex";
@@ -1168,6 +1267,20 @@ it.each(["refused", "unread", "cancelled"])("keeps the same reset across an unli
   }
   expect(h.dispatch).toHaveBeenCalledTimes(outcome === "unread" ? 2 : 1);
   expect(h.writes).toEqual([]);
+});
+
+it("checks each backup once per sort and picks up a change of plan on the next sort", () => {
+  const { slots, rotation } = fixture(["base", "next", "last", "fourth", "fifth"]);
+  for (const slot of slots) slot.engine = "codex";
+  const current = "gpt-6.3-astra";
+  rotation.offers = (id, model) => id !== "next" || model === "gpt-6.2-astra";
+  const checked = rotation.runsPrevious = vi.fn((id: string) => id === "base");
+  const order = () => astraBackups(slots, current, rotation).map(slot => slot.id);
+  expect(order()).toEqual(["last", "fourth", "fifth", "base", "next"]);
+  expect(checked.mock.calls.flat().sort()).toEqual(slots.map(slot => slot.id).sort());
+  checked.mockReset().mockReturnValue(false);
+  expect(order()).toEqual(["base", "last", "fourth", "fifth", "next"]);
+  expect(checked).toHaveBeenCalledTimes(slots.length);
 });
 
 it("tries the refused account's listed 6.2 before an unlisted Astra backup", async () => {

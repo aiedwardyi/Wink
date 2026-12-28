@@ -342,7 +342,7 @@ describe("ChatView turn origin", () => {
   it("keeps the step time when dispatch and provider start also arrive on resume", async () => {
     await mount();
     await advance(45_000);
-    await frame({ kind: "hello", resumed: true, cursor: "s:3", now: Date.now() });
+    await frame({ kind: "hello", resumed: true, cursor: "s:2", now: Date.now() });
     await frame({ kind: "turn.dispatch", threadId: "t1", createdAt: iso(100_000) }, "s:1");
     expect(store.turnOrigin("t1", true)).toBe(100_000);
     await step({ type: "turn.started", createdAt: iso(101_000) }, "s:2");

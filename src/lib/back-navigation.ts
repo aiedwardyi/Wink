@@ -6,8 +6,12 @@ declare global {
   }
 }
 
-/** App rewinds its Back entries, then replaces this page with `url`. */
+/** Another PC's page in the app's own window. The app catches every jump to a PC there, so this page stays. */
+export const inPcWindow = () => !window.ogb && /\borbit-desktop\/.*\bElectron\//.test(navigator.userAgent);
+
+/** App rewinds its Back entries, then replaces this page with `url`; a page that stays keeps them. */
 export function leaveFor(url: string) {
+  if (inPcWindow()) return window.location.replace(url);
   window.dispatchEvent(new CustomEvent("orbit:leave", { detail: url }));
 }
 

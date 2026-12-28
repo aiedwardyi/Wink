@@ -155,7 +155,7 @@ export function lastUserInstruction(
   return null;
 }
 
-type RequestLine = { id: string; role: string; kind?: string; text?: string; steered?: boolean; guest?: boolean; call?: CallTag; from?: { botId: string } };
+type RequestLine = { id: string; role: string; kind?: string; text?: string; steered?: boolean; steerRead?: boolean; queued?: boolean; guest?: boolean; call?: CallTag; from?: { botId: string } };
 
 /** The lines of the request no completion settled, those steered into its turn too.
  *  Pass the packet from before this send: recording a send moves instructionId to it. */
@@ -167,7 +167,8 @@ export function unsettledLines<Line extends RequestLine>(
   // a settled packet reads no lines: a long chat's path is not copied for it
   if (!packet?.instructionId || packet.instructionId === packet.settledInstructionId) return [];
   const lines = messages.filter((message) =>
-    message.role === "user" && (message.kind === undefined || message.kind === "text") && message.text?.trim() && !isVoiceLine(message) && !skipIds?.has(message.id));
+    message.role === "user" && (message.kind === undefined || message.kind === "text") && message.text?.trim() && !isVoiceLine(message) &&
+    !takenBack(message) && !message.queued && !message.steerRead && !skipIds?.has(message.id));
   const index = lines.findIndex((line) => line.id === packet.instructionId);
   // Each local send records its instruction, so a later unsteered line synced in from another device.
   if (index < 0 || lines.slice(index + 1).some((line) => !line.steered)) return [];

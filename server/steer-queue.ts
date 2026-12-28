@@ -56,7 +56,7 @@ interface SteerItem {
   interruptDispatch?: number | null;
   selection?: ModelSelection;
   retryAccount?: RetryAccount;
-  syncUntil?: number;
+  syncUntil?: number | "caught-up";
   call?: CallTag;
   answersCard?: string;
   previousAnswers?: string[];
@@ -67,6 +67,7 @@ interface SteerItem {
   sentAfterId?: string | null;
   /** The row a line keeps while it waits again. */
   rowId?: string;
+  read?: "pending" | "confirmed";
 }
 
 /** A pending ask alone, or the exact answer a handoff follows. */
@@ -101,7 +102,8 @@ let unreadStops = false;
 const runningSendIds = new Map<string, { sendId?: string; queueId?: string; lineId?: string }>();
 const pendingDrainedSends = new Map<string, { botId: string; threadId: string; sendId?: string }>();
 const promoting = new Map<string, string>();
-type Handoff = { botId: string; threadId: string; item: SteerItem; taken: boolean; message?: Message };
+/** `held`: the engine accepted the line but has not said whether it read it. */
+type Handoff = { botId: string; threadId: string; item: SteerItem; taken: boolean; held?: boolean; message?: Message };
 const handoffs = new Map<string, Handoff>();
 /** Keep a send off the running queue until its owner and Stop record are known. */
 let unread: Array<{ botId: string; threadId: string; items: SteerItem[]; offeredTo?: string }> = [];
@@ -132,7 +134,7 @@ const savedQueueSchema = z.array(z.object({
     interruptDispatch: z.number().nullable().transform(() => null).optional(),
     retryAccount: z.object({ id: z.string(), generation: z.number().int().nonnegative() }).optional(),
     selection: z.object({ instanceId: z.string(), model: z.string(), effort: z.enum(EFFORT_LEVELS).optional(), mode: z.enum(["automatic", "pinned"]).optional() }).optional(),
-    syncUntil: z.number().finite().nonnegative().optional(),
+    syncUntil: z.union([z.literal("caught-up"), z.number().finite().nonnegative()]).optional(),
     call: z.object({ id: z.string(), voice: z.literal(true).optional(), order: z.literal(true).optional(), ask: z.literal(true).optional() }).optional(),
     answersCard: z.string().optional(),
     previousAnswers: z.array(z.string()).optional(),
@@ -142,6 +144,7 @@ const savedQueueSchema = z.array(z.object({
     sendSeq: z.number().int().positive().optional(),
     sentAfterId: z.string().nullable().optional(),
     rowId: z.string().optional(),
+    read: z.enum(["pending", "confirmed"]).optional(),
   })),
 }));
 
@@ -158,7 +161,7 @@ function saveQueuedSends(): void {
   mkdirSync(DATA_DIR, { recursive: true });
   writeFileAtomic(QUEUE_FILE, JSON.stringify(cancelledSendIds.size ? [...saved, { botId: "", threadId: "", items: [], cancelled: [...cancelledSendIds] }] : saved), { mode: 0o600 });
   unsavedStop = false;
-  syncHold.watch(pending);
+  syncHold.watch(pending.flatMap(({ threadId, items }) => items.flatMap((item) => "syncUntil" in item && item.syncUntil !== undefined ? [{ threadId, until: item.syncUntil }] : [])));
 }
 
 // The last queue file can still name these sends if its replacement fails.
@@ -197,8 +200,8 @@ function recorded(store: Partial<Pick<Store, "taskPacket">>, threadId: string, l
   }
 }
 
-export function initializeSteerQueue(store: Pick<Store, "bot" | "taskByThread" | "messagesFor" | "row" | "rowsFrom" | "activePathBack" | "patchMessage" | "appendMessage" | "onChange" | "activePath"> & Partial<Pick<Store, "botsFile" | "taskPacket" | "findLastOnPath">>, drain?: () => void, enabled?: () => boolean): void {
-  if (drain) syncHold.initialize(drain, enabled);
+export function initializeSteerQueue(store: Pick<Store, "bot" | "taskByThread" | "messagesFor" | "row" | "rowsFrom" | "activePathBack" | "patchMessage" | "appendMessage" | "onChange" | "activePath"> & Partial<Pick<Store, "botsFile" | "taskPacket" | "findLastOnPath">>, drain?: () => void, enabled?: () => boolean, arriving?: (folder: string, threadId: string) => boolean | undefined): void {
+  if (drain) syncHold.initialize(drain, enabled, arriving);
   let pending: z.infer<typeof savedQueueSchema>;
   try {
     pending = savedQueueSchema.parse(parseJson(readFileSync(QUEUE_FILE, "utf8")));
@@ -243,7 +246,8 @@ export function initializeSteerQueue(store: Pick<Store, "bot" | "taskByThread" |
     }
     if (entry.offeredTo) {
       for (const item of entry.items) {
-        if (!saveOnStartup(() => restoreHandoff(store, { botId: owner, threadId: entry.threadId, item, taken: false }))) {
+        const receipt = { botId: owner, threadId: entry.threadId, item, taken: item.read === "confirmed" };
+        if (!saveOnStartup(() => item.read === "pending" ? restoreUnread(store, receipt) : restoreHandoff(store, receipt))) {
           unread.push({ ...entry, items: [item] });
         }
       }
@@ -421,6 +425,20 @@ export function hasQueuedSwitch(bot: BotRecord, threadId: string, selection: Mod
   return false;
 }
 
+/** A line that waited out a switch and is still here goes before the ones typed after it. */
+export function hasWaitedLine(botId: string, threadId: string, place: number): boolean {
+  return Boolean(queues.get(entryKey(botId, threadId))?.items.some((item) => !isRoomItem(item) && item.seq < place && item.waited && !item.after && !isSendCancelled(item.sendId)));
+}
+
+/** A line the chat keeps where it was sent goes before the ones the person put behind the reply. */
+function insertSteer(botId: string, threadId: string, item: SteerItem) {
+  const entry = entryFor(botId, threadId);
+  const shown = !item.after && (item.rowId || (!item.waited && item.sendSeq));
+  const earlier = entry.items.findLastIndex((held) => !isRoomItem(held) && held.seq < item.seq && (!held.after || held.promoted || promoting.has(held.messageId)));
+  const later = entry.items.findIndex((held, at) => at > earlier && !isRoomItem(held) && (held.seq > item.seq || (shown && held.after && !held.promoted)));
+  queues.set(entryKey(botId, threadId), { ...entry, items: later < 0 ? [...entry.items, item] : entry.items.toSpliced(later, 0, item) });
+}
+
 /** Hold a mid-turn send off the transcript until drain. */
 export function queueSteeredMessage(
   botId: string,
@@ -435,7 +453,6 @@ export function queueSteeredMessage(
   const id = newId();
   const key = entryKey(botId, threadId);
   const previous = queues.get(key);
-  const entry = entryFor(botId, threadId);
   const item: SteerItem = {
     ...options,
     messageId: id,
@@ -444,8 +461,7 @@ export function queueSteeredMessage(
     prompt: options.prompt ?? text,
     waited: Boolean(options.waited || options.after),
   };
-  const later = entry.items.findIndex((held) => !isRoomItem(held) && held.seq > item.seq);
-  queues.set(key, { ...entry, items: later < 0 ? [...entry.items, item] : entry.items.toSpliced(later, 0, item) });
+  insertSteer(botId, threadId, item);
   try {
     saveQueuedSends();
   } catch (error) {
@@ -769,10 +785,12 @@ export function takeQueuedSteers(
     steerItems.push(item);
   }
   if (!steerItems.length) return [];
-  const through = steering ? steerItems.findLast(item => item.promoted)?.seq : undefined;
-  if (through === undefined && steerItems.some(item => item.seq <= since && (!steering || item.after))) return [];
-  if (through !== undefined && steerItems.some(item => item.seq <= through && item.after && !item.selection)) return [];
-  const taken = steerItems.filter(item => through === undefined ? !item.after : item.seq <= through);
+  const through = steering ? steerItems.findLastIndex(item => item.promoted) : -1;
+  // the lines before one put behind the reply join, that one stays
+  const behind = through < 0 ? steerItems.findIndex(item => item.seq <= since && (!steering || item.after)) : -1;
+  if (behind >= 0) steerItems.length = steering ? behind : 0;
+  if (steerItems.some((item, index) => index <= through && item.after && !item.selection)) return [];
+  const taken = steerItems.filter((item, index) => through < 0 ? !item.after : index <= through);
   const selected = new Set(taken);
   const held = entry.items.filter(item => isRoomItem(item) || (!selected.has(item) && !isSendCancelled(item.sendId)));
   if (held.length) queues.set(key, { botId, threadId, items: held });
@@ -888,7 +906,7 @@ export function bindQueuedInterrupt(botId: string, threadId: string, queueId: st
 
 export type SendPromotion = { interruptDispatch?: number | null; ownTurn: boolean; stale: boolean; retryAccount?: RetryAccount };
 
-/** Once the engine can read the line, a crash must leave its words, never another dispatch. */
+/** The chat can show a line before the engine reads it, or the read can beat the write. */
 export function beginSteer(botId: string, threadId: string, queueId: string | undefined, line: Partial<SteerItem> & { text: string }) {
   const messageId = queueId ?? newId();
   const item: SteerItem = { messageId, seq: queueSeq, prompt: line.text, ...line, waited: Boolean(line.waited) };
@@ -900,25 +918,47 @@ export function beginSteer(botId: string, threadId: string, queueId: string | un
     handoffs.delete(messageId);
     throw error;
   }
+  const finish = () => {
+    if (handoffs.delete(messageId)) saveQueueAfterAppend();
+  };
+  const leaveQueue = () => {
+    const key = entryKey(botId, threadId);
+    const entry = queueId && queues.get(key);
+    if (!entry) return;
+    entry.items = entry.items.filter(held => held.messageId !== queueId);
+    if (!entry.items.length) queues.delete(key);
+  };
   return {
     messageId,
     saved: () => receipt.message,
-    take() {
+    /** An engine that never reports a read has taken the line once it accepts it. */
+    accept() {
+      if (item.read) receipt.held = true;
+      else receipt.taken = true;
+      leaveQueue();
+    },
+    take(store?: Pick<Store, "patchRow">) {
       receipt.taken = true;
-      if (!queueId) return;
-      const key = entryKey(botId, threadId);
-      const entry = queues.get(key);
-      if (!entry) return;
-      entry.items = entry.items.filter(held => held.messageId !== queueId);
-      if (!entry.items.length) queues.delete(key);
-    },
-    recorded() {
-      if (handoffs.delete(messageId)) saveQueueAfterAppend();
-    },
-    requeue(store: CardStore, prompt: string, selection: ModelSelection | undefined, seq: number, retryAccount?: RetryAccount) {
-      if (!receipt.taken || !handoffs.delete(messageId)) return false;
+      if (item.read) item.read = "confirmed";
+      leaveQueue();
+      if (!receipt.message) return saveQueueAfterAppend();
       try {
-        queueSteeredMessage(botId, threadId, item.text, { ...item, prompt, selection, seq, retryAccount }, store);
+        store?.patchRow(threadId, receipt.message.id, { steerRead: true });
+      } catch {
+        // The receipt carries the read until the chat can be written.
+        return saveQueueAfterAppend();
+      }
+      finish();
+    },
+    recorded(message: Message) {
+      receipt.message = message;
+      item.rowId = message.id;
+      if (item.read !== "pending") finish();
+    },
+    requeue(store: CardStore) {
+      if (receipt.taken || !handoffs.delete(messageId)) return false;
+      try {
+        queueSteeredMessage(botId, threadId, item.text, { ...item, read: undefined }, store);
       } catch (error) {
         handoffs.set(messageId, receipt);
         throw error;
@@ -926,7 +966,7 @@ export function beginSteer(botId: string, threadId: string, queueId: string | un
       return true;
     },
     declined() {
-      if (!receipt.taken && handoffs.delete(messageId)) saveQueuedSends();
+      if (!receipt.taken) finish();
     },
   };
 }
@@ -942,31 +982,52 @@ function lastSend(store: Pick<SteerStore, "findLast" | "messagesFor">, threadId:
   return store.findLast ? store.findLast(threadId, matches) : store.messagesFor(threadId).findLast(matches);
 }
 
-function restoreHandoff(store: Pick<SteerStore, "messagesFor" | "findLast" | "appendMessage" | "row" | "patchMessage">, { threadId, item, taken }: Handoff) {
+function restoreUnread(store: CardStore & Pick<Store, "messagesFor"> & Partial<Pick<Store, "findLastOnPath">>, { botId, threadId, item }: Handoff) {
+  if (isSendCancelled(item.sendId) || isSendCancelled(item.messageId)) return;
+  const row = item.rowId ? store.row(threadId, item.rowId) : lastSend(store, threadId, row => row.queueId === item.messageId);
+  const below = new Set<string>();
+  if (row) {
+    if (row.steerRead || row.stopped || row.takenBack || row.text !== item.text || (row.queueId && row.queueId !== item.messageId)) return;
+    if (store.findLastOnPath && !store.findLastOnPath(threadId, message => message.id === row.id || !below.add(message.id))) return;
+    item.rowId = row.id;
+    store.patchMessage(threadId, row.id, { queueId: item.messageId, steered: undefined, queued: true, ...(row.quick && { quick: { state: "handoff" } }) });
+  } else if (item.rowId) return;
+  item.read = undefined;
+  trackQueuedCard(store, threadId, item);
+  // a Send now keeps the number it was typed with, though its row stands below lines typed later
+  const above = row && queues.get(entryKey(botId, threadId))?.items.findLast((held): held is SteerItem => !isRoomItem(held) && Boolean(held.rowId && !below.has(held.rowId)));
+  if (above) item.seq = Math.max(item.seq, above.seq);
+  insertSteer(botId, threadId, item);
+}
+
+function restoreHandoff(store: Pick<SteerStore, "messagesFor" | "findLast" | "appendMessage" | "row" | "patchMessage">, { threadId, item, taken, held }: Handoff) {
+  const reached = taken ? { steered: true, steerRead: true } as const : held ? { steered: true } as const : { stopped: true } as const;
   const { sendId, text, pasted, peerPicks, replyToId, call, answersCard, actedAt, sendSeq, sentAfterId } = item;
   if (item.rowId) {
     const ask = store.row(threadId, item.rowId);
+    if (taken && ask?.steered) return store.patchMessage(threadId, ask.id, { steerRead: true }) ?? undefined;
     if (ask?.quick?.state !== "asked") return ask ?? undefined;
-    return store.patchMessage(threadId, ask.id, { quick: { state: "handoff" }, ...(taken ? { steered: true } : { stopped: true }) }) ?? undefined;
+    return store.patchMessage(threadId, ask.id, { quick: { state: "handoff" }, ...reached }) ?? undefined;
   }
   // An older branch can have the same sendId. Only this handoff's row settles it.
   const existing = lastSend(store, threadId, row => row.queueId === item.messageId && row.sendId === sendId && !row.queued);
   return existing ?? store.appendMessage(threadId, {
     role: "user", kind: "text", text, sendId, queueId: item.messageId, pasted, peerPicks, replyToId, call, answersCard, actedAt, sendSeq, sentAfterId,
-    waited: waits(item), ...(taken ? { steered: true } : { stopped: true }),
+    waited: waits(item), ...reached,
   });
 }
 
 function recordTaken(store: SteerStore, receipt: Handoff) {
   receipt.message = restoreHandoff(store, receipt);
-  handoffs.delete(receipt.item.messageId);
+  if (receipt.taken) handoffs.delete(receipt.item.messageId);
+  else receipt.item.rowId = receipt.message?.id;
   saveQueueAfterAppend();
   return receipt.message;
 }
 
 export function takenSteer(store: SteerStore, botId: string, threadId: string, sendId: string) {
   for (const receipt of handoffs.values()) {
-    if (!receipt.taken || receipt.botId !== botId || receipt.threadId !== threadId || receipt.item.sendId !== sendId) continue;
+    if (!(receipt.taken || (receipt.held && !receipt.message)) || receipt.botId !== botId || receipt.threadId !== threadId || receipt.item.sendId !== sendId) continue;
     return recordTaken(store, receipt);
   }
 }
@@ -1096,9 +1157,16 @@ export function cancelSteeredMessage(botId: string, messageId: string, store?: S
     return { cancelled: false, running: true };
   }
   for (const receipt of handoffs.values()) {
-    if (receipt.botId === botId && receipt.taken && (receipt.item.sendId === messageId || receipt.item.messageId === messageId)) {
-      return { cancelled: false, running: true };
-    }
+    const { item } = receipt;
+    if (receipt.botId !== botId || (item.sendId !== messageId && item.messageId !== messageId)) continue;
+    if (receipt.taken || promoting.has(item.messageId)) return { cancelled: false, running: true };
+    if (!receipt.message && !receipt.held) continue;
+    const send = returnedSend(receipt.threadId, item, store, stopped);
+    handoffs.delete(item.messageId);
+    if (item.sendId) rememberCancelledSend(item.sendId);
+    rememberCancelledSend(item.messageId);
+    saveCancellation([item.messageId]);
+    return send ? { cancelled: true, send } : { cancelled: true };
   }
   for (const [key, entry] of queues) {
     if (entry.botId !== botId) continue;
@@ -1193,8 +1261,8 @@ export function editQueuedSends(store: SteerStore & CardStore, botId: string, th
 
 function returnedSend(threadId: string, item: SteerItem, store: SteerStore | undefined, stopped: boolean): ReturnedSend | undefined {
   item.releaseCard?.(item);
-  const row = store && waitingRow(store, threadId, item.messageId, item.rowId);
-  if (row && store.patchMessage(threadId, row.id, { quick: undefined, queued: undefined, stopped: true, ...(stopped ? {} : { takenBack: true }) })) return;
+  const row = store && (item.read === "pending" && item.rowId ? store.row(threadId, item.rowId) : waitingRow(store, threadId, item.messageId, item.rowId));
+  if (row && store.patchMessage(threadId, row.id, { quick: undefined, queued: undefined, stopped: true, ...(stopped ? {} : { steered: undefined, takenBack: true }) })) return;
   return { threadId, queueId: item.messageId, sendId: item.sendId, text: item.text, replyToId: item.replyToId, pasted: item.pasted, peerPicks: item.peerPicks, answersCard: item.answersCard };
 }
 
@@ -1243,7 +1311,7 @@ export function cancelQueuedSends(botId: string, threadId?: string, store?: Stee
     if (receipt.taken || receipt.botId !== botId || (threadId && receipt.threadId !== threadId)) continue;
     handoffs.delete(id);
     const { item } = receipt;
-    if (!item.rowId && !isSendCancelled(item.sendId)) returned.push({ ...item, threadId: receipt.threadId });
+    if ((!item.rowId || receipt.message) && !isSendCancelled(item.sendId) && !isSendCancelled(id)) returned.push({ ...item, threadId: receipt.threadId });
     if (item.sendId) rememberCancelledSend(item.sendId);
     rememberCancelledSend(id);
     cancelled.push(id);

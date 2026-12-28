@@ -57,6 +57,35 @@ it("goes on with the next Codex when its ChatGPT plan has ended", async () => {
   expect((await h.signIns()).find(account => account.id === "deskCodex")?.signIn).toBe("payment-due");
 }, 60_000);
 
+it("keeps the plan card while waiting for Main after the backup reports a paused subscription", async () => {
+  const message = "Your subscription is paused.";
+  const models = ["gpt-6.3-astra", "gpt-6.2-astra"];
+  const h = await chat("codex", {
+    astra: true, rejectAstra: false, codexLimit: true, codexModels: models, codexSlotModels: models,
+    codexSlotError: JSON.stringify({ message, codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 402 } } }),
+  });
+  const backup = h.codexSlot;
+  assert(backup);
+  await until(async () => {
+    expect(await h.signIns()).toContainEqual({ id: backup.id, signIn: "payment-due" });
+    expect((await h.current()).busy).toBeFalsy();
+    expect(await h.wait()).toBe("waiting");
+  });
+  const reset = JSON.parse(read(h.plan)).secondary.resetsAt * 1000;
+  const threadId = (await h.current()).threadId;
+  const page = await h.api("threads/" + threadId + "/messages");
+  expect(page).toMatchObject({
+    messages: expect.arrayContaining([expect.objectContaining({ tool: expect.objectContaining({
+      name: "error: " + message, usageLimit: expect.objectContaining({ resetsAt: reset }),
+    }) })]),
+  });
+  h.usage(1);
+  h.advance();
+  await until(async () => expect(await h.wait()).toBe("finished"));
+  expect((await h.rows()).filter(row => row.text === "done from fake codex")).toHaveLength(1);
+  expect(read(join(backup.home, "plan.json.turns")).split(marker)).toHaveLength(2);
+}, 60_000);
+
 it("keeps Codex's own line when nobody is left after its plan ended", async () => {
   const h = await chat("codex", { codexEnded: true });
   await until(async () => expect(h.turns()).toHaveLength(1));

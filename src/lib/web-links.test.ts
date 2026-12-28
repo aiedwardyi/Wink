@@ -18,6 +18,12 @@ it.each([
   ["harbor-cafe.com/menu를 봐주세요", "harbor-cafe.com/menu"],
 ])("also without https: %s", (text, words) => expect(opens(text)).toEqual([[words, `https://${words}`]]));
 
+it("keeps the final 가 in a map address ending in 종로3가", () => {
+  const path = "https://map.example.com/search/종로3가";
+  const query = "https://map.example.com/?q=종로3가";
+  expect(opens(`${path} ${query}`)).toEqual([[path, path], [query, query]]);
+});
+
 it("keeps Korean that is the address", () => {
   for (const href of ["https://ko.wikipedia.org/wiki/서울", "https://ko.wikipedia.org/wiki/은", "https://namu.wiki/w/K팝", "https://삼성.한국", "https://한글.com/메뉴", "https://example.com/?q=서울에서"]) expect(opens(`${href} 참고`)).toEqual([[href, href]]);
   expect(opens("보고서.md를 보세요, 010.1234을 누르세요")).toEqual([]);

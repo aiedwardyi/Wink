@@ -60,8 +60,7 @@ export function claimGithubEvents(directory: string, bot: string, watch: string,
     db.exec("BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS reviews (bot TEXT, event TEXT, watch TEXT, PRIMARY KEY (bot, event)) WITHOUT ROWID");
     const claim = db.prepare("INSERT OR IGNORE INTO reviews (bot, event, watch) VALUES (?, ?, ?)");
     const owner = db.prepare("SELECT watch FROM reviews WHERE bot = ? AND event = ?");
-    const mine = events.filter(({ id }) => {
-      const event = commitOf(id);
+    const mine = events.filter(({ id: event }) => {
       claim.run(bot, event, watch);
       return owner.get(bot, event)?.watch === watch;
     });
@@ -134,7 +133,9 @@ export function githubSlowdown(error: Error, now: number): number | undefined {
 export const githubStartKey = (botSyncId: string, { repo, event }: Pick<GithubStart, "repo" | "event">) =>
   createHash("sha256").update([botSyncId, repo, event].join("\0")).digest("hex").slice(0, 16);
 
-export const reviewedKey = (syncId: string, id: string) => createHash("sha256").update(["reviewed", syncId, commitOf(id)].join("\0")).digest("hex").slice(0, 16);
+/** 1.0.359 names only the commit. The third key says this PC names the outcome too, so a rerun still counts as new. */
+export const reviewedKeys = (syncId: string, id: string) => (commitOf(id) === id ? [id] : [id, commitOf(id), commitOf(id) + "/"])
+  .map(part => createHash("sha256").update(["reviewed", syncId, part].join("\0")).digest("hex").slice(0, 16));
 
 type ReviewDevice = Pick<DeviceListItem, "deviceId" | "current" | "prStarts" | "prOwners"> & Partial<Pick<DeviceListItem, "lastSeen" | "offline" | "unreachable">>;
 const reachable = (pc: ReviewDevice) => !pc.offline && !pc.unreachable;
@@ -199,8 +200,8 @@ export function startsAcrossPcs(pcs: {
         const owner = pcs.owner?.(syncId);
         const key = githubStartKey(syncId, start);
         if (start.id) {
-          const receipt = reviewedKey(syncId, start.id);
-          if (devices.some(pc => !pc.current && pc.prStarts?.[receipt] !== undefined)) return "reviewed";
+          const [exact, commit, exactly] = reviewedKeys(syncId, start.id);
+          if (devices.some(({ current, prStarts = {} }) => !current && (exact! in prStarts || (commit !== undefined && commit in prStarts && !(exactly! in prStarts))))) return "reviewed";
         }
         if (owner) {
           if (owner === pcs.own()) return false;
@@ -347,7 +348,7 @@ export class GithubReader {
       const add = (event: Watch["event"], id: string, at: number, extra: Record<string, string | (string | null | undefined)[] | null | undefined> = {}) => {
         if (!(at > (event === "checks" ? checksFrom : since)) || at <= (closed.get(repo + "/" + number) ?? -Infinity)) return;
         const data = JSON.stringify({
-          event, url: `https://github.com/${repo}/pull/${number}`, title: pr.title.slice(0, 500), ...extra,
+          event, url: `https://github.com/${repo}/pull/${number}`, title: watched ? pr.title.slice(0, 500) : undefined, ...extra,
         });
         result.push({ event, id: idOf(id), at, data: redactSecretsInText(data) });
       };

@@ -123,7 +123,8 @@ it("a waiting line Wink died on reaches the bot as unfinished with the one that 
   app = await boot();
   await vi.waitFor(async () => expect(await app.answers(id)).toBe(1), { timeout: 30_000, interval: 100 });
   await settled(app, id);
-  expect(prompts()).toEqual([expect.stringContaining("Unfinished request: Paint it red\nCurrent request: Frame it")]);
+  expect(prompts()).toEqual([expect.stringContaining("Unfinished request: Paint it red")]);
+  expect(prompts()[0]!.match(/Paint it red|Frame it/g)).toEqual(lines.slice(1));
   expect(offered(await app.record(id))).toBe(false);
   expect(await app.asked(id)).toEqual(lines);
 }, 240_000);

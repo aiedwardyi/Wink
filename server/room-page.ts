@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { linkOldLines, roomOrder, type RoomLine } from "../shared/room-order.ts";
 import { isConflictNotice } from "../shared/sync-notice.ts";
-import { isReply, readBoundary } from "../src/lib/shown-message.ts";
+import { isNewReply, isReply, readBoundary } from "../src/lib/shown-message.ts";
 import { canWait, listPage, type Tail } from "./chat-tail.ts";
 import type { TailRead } from "./cold-thread-worker.ts";
 import { activePathBackOn, linesUpOn, rowToMessage, startsRoomOn, threadPageBeforeOn, threadTailOn } from "./message-db.ts";
@@ -30,11 +30,11 @@ export function earlierRepliesOn(db: DatabaseSync, threadId: string, { before, r
       }
       above = true;
       if (direct.unreadFromId && isReply(row)) {
-        sinceMark++;
+        if (isNewReply(row)) sinceMark++;
         if (row.id === direct.unreadFromId) return { ...result, count: sinceMark, unreadFromId: row.id };
       }
       if (row.kind === "text" && !readBoundary(row, readAt)) {
-        if (isReply(row)) result.count++;
+        if (isNewReply(row)) result.count++;
         if (--left === 0) break;
       }
     }
@@ -48,7 +48,7 @@ export function earlierRepliesOn(db: DatabaseSync, threadId: string, { before, r
         if (readBoundary(row)) return result;
       } else if (row.kind === "text") {
         left--;
-        if (isReply(row)) result.count++;
+        if (isNewReply(row)) result.count++;
       }
     }
     if (!page.hasMore || !page.messages.length) break;

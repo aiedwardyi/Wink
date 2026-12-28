@@ -1227,6 +1227,7 @@ export function useComposerDraft(
       if (back !== undefined && typeof change === "function") setAttachments(change);
       else setAttachmentState(change);
     });
+    met.delete(ATTACHMENTS_KEY + id);
     setAttachmentState(getDraftAttachments(store, id));
     return () => {
       open.current = null;

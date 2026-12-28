@@ -122,6 +122,11 @@ for (const [name, before] of [["no page is laid out", () => {}], ["the first fra
   });
 }
 
+test("batches unsent drafts to disk every second from the first window", () => {
+  const flush = main.indexOf('app.commandLine.appendSwitch("enable-aggressive-domstorage-flushing")');
+  assert.ok(flush >= 0 && flush < main.indexOf("app.whenReady()"));
+});
+
 test("a page that is replaced before it is drawn is never shown, and the app's first frame shows the window", async () => {
   const { win, server } = mainStart();
   await win.layOut();

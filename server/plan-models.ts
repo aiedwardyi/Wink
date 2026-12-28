@@ -1,5 +1,7 @@
+import { ASTRA_ROLLOUT_RECHECK_MS } from "../shared/codex-astra.ts";
 import { providerDestination } from "../shared/local-models.ts";
 import { CODEX_ASTRA, currentModel, PREVIOUS_CODEX_ASTRA } from "../shared/replaced-models.ts";
+import { steadyNow } from "../shared/steady-time.ts";
 import type { ModelCatalog, ProviderInstance, ProviderSnapshot } from "./contracts.ts";
 import { PaymentRequired, PlanModelError } from "./drivers/engine-errors.ts";
 import { modelLimitReached } from "../shared/usage-limits.ts";
@@ -27,7 +29,7 @@ export function offeredDefault(id: string, catalog: ModelCatalog, offers?: Rotat
   return catalog.options.find(option => !option.custom && offers(id, option.id))?.id;
 }
 
-type PlanCatalog = { plan?: string; account?: string; ids?: ReadonlySet<string> };
+type PlanCatalog = { plan?: string; account?: string; ids?: ReadonlySet<string>; recheckAstraAt: number };
 
 export class PlanModels {
   private readonly sources: Sources;
@@ -41,7 +43,7 @@ export class PlanModels {
     const account = snapshot?.accountIdentity ?? snapshot?.account;
     const cached = this.catalogs.get(instance);
     if (cached && cached.account === account && cached.plan === plan) return cached;
-    const scope: PlanCatalog = { account, plan };
+    const scope: PlanCatalog = { account, plan, recheckAstraAt: steadyNow() + ASTRA_ROLLOUT_RECHECK_MS };
     this.catalogs.set(instance, scope);
     return scope;
   }
@@ -76,10 +78,18 @@ export class PlanModels {
     return this.sources.instance(id)?.modelForTurn?.(CODEX_ASTRA.id) === PREVIOUS_CODEX_ASTRA.id;
   }
 
-  private previousAstra(instance: ProviderInstance, model: string) {
-    if (instance.driverKind !== "codex" || currentModel("codex", bare(model)) !== CODEX_ASTRA.id) return false;
+  private listedAstra(instance: ProviderInstance, model: string) {
+    if (instance.driverKind !== "codex" || currentModel("codex", bare(model)) !== CODEX_ASTRA.id) return;
     const listed = instance.subscriptionModels;
-    return listed?.has(PREVIOUS_CODEX_ASTRA.id) && !listed.has(CODEX_ASTRA.id) && this.includes(instance, PREVIOUS_CODEX_ASTRA.id);
+    if (!listed?.has(PREVIOUS_CODEX_ASTRA.id) || listed.has(CODEX_ASTRA.id)) return;
+    const scope = this.scope(instance);
+    if (!planIncludesModel(scope.plan, PREVIOUS_CODEX_ASTRA.id, scope.ids)) return;
+    if (steadyNow() >= scope.recheckAstraAt) {
+      scope.recheckAstraAt = steadyNow() + ASTRA_ROLLOUT_RECHECK_MS;
+      // Only a new list moves the chat to 6.3: trying it on a message would cost the session.
+      void instance.refreshModels?.().catch(() => {});
+    }
+    return PREVIOUS_CODEX_ASTRA.id;
   }
 
   attach(instance: ProviderInstance) {
@@ -95,7 +105,7 @@ export class PlanModels {
     }
     if (provider === "codex") {
       const listed = (model: string) => {
-        const slot = this.previousAstra(instance, model) && this.sources.rotation().login(id);
+        const slot = this.listedAstra(instance, model) === PREVIOUS_CODEX_ASTRA.id && this.sources.rotation().login(id);
         return slot && !slot.keyMode ? PREVIOUS_CODEX_ASTRA.id : model;
       };
       const send = adapter.sendTurn.bind(adapter);
@@ -113,7 +123,7 @@ export class PlanModels {
     if (generate) instance.generateText = async (prompt, opts: Options = {}) => {
       const model = opts.model ?? opts.quick?.model ?? instance.textModel ?? opts.fallbackModel ?? instance.models.default;
       const rotation = this.sources.rotation();
-      const picked = !opts[sent] && this.previousAstra(instance, model) ? PREVIOUS_CODEX_ASTRA.id : model;
+      const picked = !opts[sent] && this.listedAstra(instance, model) === PREVIOUS_CODEX_ASTRA.id ? PREVIOUS_CODEX_ASTRA.id : model;
       const pastDue = rotation.pastDue?.(id);
       const login = rotation.login(id, pastDue);
       if (!login || login.keyMode || providerDestination(provider, model, instance.models) || !rotation.allowed(login)) return generate(prompt, opts);
@@ -122,7 +132,9 @@ export class PlanModels {
       let failure: unknown;
       if (opts[sent] || !pastDue) {
         try {
-          const answer = await generate(prompt, picked === model ? opts : { ...opts, model: picked });
+          const answer = await generate(prompt, picked === model ? opts : {
+            ...opts, model: picked, ...(opts.quick && { quick: { ...opts.quick, model: picked } }),
+          });
           if (pastDue && current()) this.sources.payment?.(id, null);
           return answer;
         } catch (error) {
@@ -146,10 +158,11 @@ export class PlanModels {
         const target = this.sources.instance(slot.id);
         if (!target?.generateText) continue;
         const preferred = target.textModel ?? target.models.default;
-        const chosen = original ? picked : slot.base === source.base ? currentModel(provider, model)
+        const astra = !original && slot.base === source.base ? this.listedAstra(target, model) : undefined;
+        const chosen = original ? picked : slot.base === source.base ? astra ?? currentModel(provider, model)
           : this.includes(target, preferred) ? preferred : offeredDefault(slot.id, target.models, rotation.offers);
         if (!chosen || providerDestination(target.driverKind, chosen, target.models)) continue;
-        if (!original && (!this.includes(target, chosen) || (chosen !== target.textModel && !listsModel(target.models, chosen)) ||
+        if (!original && (!this.includes(target, chosen) || (!astra && chosen !== target.textModel && !listsModel(target.models, chosen)) ||
             modelLimitReached(modelWindows(rotation.stored?.(slot.id), chosen), chosen, Date.now()))) continue;
         if (opts.signal?.aborted || !current()) throw opts.signal?.reason ?? failure;
         const options: Options = { ...opts, model: chosen, [sent]: true,

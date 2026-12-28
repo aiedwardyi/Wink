@@ -28,21 +28,31 @@ let instance: ProviderInstance;
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   await instance?.dispose();
   await awaitDyingAppServers();
 });
 
-async function ask({ start, steer, refused }: {
+async function ask({ start, steer, refused, overloaded }: {
   start?: (reply: { id: number; result: { turn: typeof turn } }) => object[];
   steer?: (id: number, clientId: string) => object[];
   refused?: boolean;
+  overloaded?: boolean;
 } = {}) {
   chmodSync(cli, 0o755);
   const refusal = join(testHome(), "refusal");
   if (refused) writeFileSync(refusal, astraRefusal);
+  const state = join(testHome(), "overload");
+  if (overloaded) {
+    vi.stubEnv("FAKE_CODEX_RETRY_SCALE", "0.001");
+    writeFileSync(state, "0");
+  }
   instance = await CodexDriver.create({
     instanceId: "codex-test", displayName: "Codex", enabled: true, config: { cli, fullAuto: false },
-    environment: { FAKE_CODEX_MODE: "steer-reject", ...(refused && { FAKE_CODEX_ASTRA_REJECTION: refusal, FAKE_CODEX_VERSION: "0.180.0" }) },
+    environment: {
+      FAKE_CODEX_MODE: "steer-reject", ...(refused && { FAKE_CODEX_ASTRA_REJECTION: refusal, FAKE_CODEX_VERSION: "0.180.0" }),
+      ...(overloaded && { FAKE_CODEX_TRANSIENTS: "1", FAKE_CODEX_STATE: state }),
+    },
   });
   const { adapter } = instance;
   const recorder = recordEvents(adapter);
@@ -62,7 +72,7 @@ async function ask({ start, steer, refused }: {
     });
     return child;
   });
-  const input: SendTurnInput = { threadId, text: "How many passed?", ...(refused && { model: CODEX_ASTRA.id }) };
+  const input: SendTurnInput = { threadId, text: "How many passed?", ...((refused || overloaded) && { model: CODEX_ASTRA.id }) };
   bindVoiceTurn(input, "bot", {
     id: "ask", at: 1, role: "user", kind: "text", text: input.text,
     sendId: "openai-1234567890", call: { id: "c-0123456789ab", order: true },
@@ -94,6 +104,12 @@ it("speaks the answer of GPT-6.2 Astra when the account has no GPT-6.3 yet", asy
   const { finish, recorder } = await ask({ refused: true });
   await finish(true);
   expect(recorder.events.find(e => e.type === "turn.completed")).toMatchObject({ model: PREVIOUS_CODEX_ASTRA.id });
+});
+
+it.each([false, true])("speaks the answer once after a 503 on a call (6.3 refused %s)", async refused => {
+  const { finish, recorder } = await ask({ refused, overloaded: true });
+  expect(recorder.events.filter(e => e.type === "turn.retrying")).toHaveLength(1);
+  await finish(true);
 });
 
 it.each(["before", "after"])("keeps the voice answer when matching commentary arrives %s the start reply", async order => {
@@ -198,8 +214,9 @@ it("marks a joined line as unproven when Codex names no reads", async () => {
   const { adapter, feed, recorder } = await ask({ start: reply => [started, reply, progress], steer: id => [{ id, result: { turnId: native.turnId } }] });
   const consumed = vi.fn();
   expect(await adapter.steer!(threadId, "Follow up", consumed)).toBe(true);
-  expect(consumed.mock.calls).toEqual([[true, undefined, true]]);
+  expect(consumed).not.toHaveBeenCalled();
   feed(final, done);
   await recorder.until(e => e.type === "turn.completed");
+  expect(consumed.mock.calls).toEqual([[true, undefined, true]]);
   recorder.stop();
 });

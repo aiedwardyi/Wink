@@ -512,7 +512,7 @@ describe("Google sync journeys", { timeout: 60_000 }, () => {
     }
   });
 
-  it("releases the requested chat after a failed download and gets its file on the next pass", async () => {
+  it("lets a send go once its download fails and brings the file on the next pass", async () => {
     const home = makePC("home", { bots: [bot("Counsel", { chats: ["thread-open"] })] });
     const laptop = makePC("laptop");
     await startOn(home);
@@ -547,14 +547,84 @@ describe("Google sync journeys", { timeout: 60_000 }, () => {
       await later;
       expect(tries).toBe(1);
       expect(ready).toBe(true);
-      expect(laptop.sync.fetchChat("thread-open")).toBeUndefined();
+      expect(laptop.sync.catchingUp("thread-open")).toBe(false);
     } finally {
       release();
       await laptop.sync.idle();
     }
     await settle(laptop);
     expect(tries).toBe(2);
+    expect(ready).toBe(true);
     expect(readFileSync(join(laptop.folder!, head), "utf8")).toBe("updated");
+  });
+
+  it("lets the chat use its local copy while the first listing is unanswered", async () => {
+    const laptop = makePC("laptop");
+    await startOn(laptop);
+    laptop.sync.stop();
+    let release!: () => void;
+    const listing = new Promise<void>(resolve => { release = resolve; });
+    laptop.sync = boot(laptop, { fetch: async (input, init) => {
+      await listing;
+      return driveA().fetch(input, init);
+    } });
+    laptop.sync.resume();
+    try {
+      expect(laptop.sync.fetchChat("thread-open")).toBeUndefined();
+    } finally {
+      release();
+      await laptop.sync.idle();
+    }
+  });
+
+  it("does not hold or announce a send while Drive has not answered", async () => {
+    const laptop = makePC("laptop");
+    await startOn(laptop);
+    laptop.sync.stop();
+    const catchingUp = vi.fn();
+    laptop.sync = boot(laptop, { catchingUp, fetch: () => Promise.resolve(new Response(null, { status: 503 })) });
+    laptop.sync.resume();
+    const poll = laptop.sync.fetchChat("thread-other", undefined, true);
+    expect(poll).toBeDefined();
+    expect(laptop.sync.fetchChat("thread-open")).toBeUndefined();
+    await laptop.sync.idle();
+    await poll;
+    expect(laptop.sync.catchingUp("thread-open")).toBeNull();
+    expect(laptop.sync.fetchChat("thread-open")).toBeUndefined();
+    expect(catchingUp).not.toHaveBeenCalled();
+  });
+
+  it("lets a waiting send go when the listed file will not download", async () => {
+    const home = makePC("home", { bots: [bot("Counsel", { chats: ["thread-open"] })] });
+    const laptop = makePC("laptop");
+    await startOn(home);
+    await startOn(laptop);
+    laptop.sync.stop();
+    const head = `threads-v2/${home.bots[0].syncId}/thread-open/${home.writerId}/head.json`;
+    write(home.folder!, head, JSON.stringify({ thread: "thread-open", cut: 2 }));
+    await settle(home);
+    const id = [...driveA().records.values()].find(({ file }) => decodeDrivePath(file.name) === head)!.file.id;
+    let reached!: () => void;
+    const reaching = new Promise<void>((done) => { reached = done; });
+    let release!: () => void;
+    const held = new Promise<void>((done) => { release = done; });
+    const catchingUp = vi.fn();
+    laptop.sync = boot(laptop, { catchingUp, fetch: async (input, init) => {
+      const { pathname, searchParams } = new URL(new Request(input, init).url);
+      if (!pathname.endsWith(`/${id}`) || searchParams.get("alt") !== "media") return driveA().fetch(input, init);
+      reached();
+      await held;
+      return new Response(null, { status: 403 });
+    } });
+    laptop.sync.resume();
+    await reaching;
+    const send = laptop.sync.fetchChat("thread-open");
+    expect(send).toBeDefined();
+    expect(catchingUp.mock.calls).toEqual([["thread-open"]]);
+    release();
+    await laptop.sync.idle();
+    await send;
+    expect(laptop.sync.fetchChat("thread-open")).toBeUndefined();
   });
 
   it("says only the chat still pulling what a day away missed is catching up", async () => {
@@ -592,6 +662,9 @@ describe("Google sync journeys", { timeout: 60_000 }, () => {
       expect(laptop.sync.catchingUp("thread-other")).toBe(false);
       expect(laptop.sync.fetchChat("thread-open")).toBeDefined();
       expect(laptop.sync.fetchChat("thread-other")).toBeUndefined();
+      const first = laptop.sync.fetchChat("thread-new", home.bots[0].syncId);
+      expect(first).toBeDefined();
+      expect.soft(laptop.sync.catchingUp("thread-new")).toBe(true);
       expect(scans).toBe(0);
     } finally {
       reads.mockRestore();
@@ -602,6 +675,7 @@ describe("Google sync journeys", { timeout: 60_000 }, () => {
     pulls[0]();
     await laptop.sync.idle();
     await vi.waitFor(() => expect(laptop.sync.catchingUp("thread-open")).toBe(false));
+    expect(laptop.sync.catchingUp("thread-new")).toBe(false);
 
     laptop.sync.resume();
     await laptop.sync.idle();

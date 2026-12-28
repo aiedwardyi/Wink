@@ -521,7 +521,7 @@ describe("a closing turn in index.ts", () => {
       ownerHandoff: false, deferSummary: false, ownsSend: () => true,
       task: { usage: { turns: 1 }, resumeCursors: {}, reactionsDelivered: undefined }, instanceId: "claude", model: "m", instance: {}, cfg: {}, reactions: {},
       skipTranscript: new Set(), hiddenIds: undefined, inlineNotes: null, nativeAt: null, ownTools: false, messagesBeforeSummary: [], planBeforeSummary: undefined, modelContextWindow: 200_000, catalogWindow: 200_000, selectionChanged,
-      storedTaskRecord: stored, closes: { ids: ["A1035"], shown, notes: () => [] }, taskRecord: shown(stored), durableTaskRecordText: "", recoveryLatestUserText: "go", sessionPrompt: undefined,
+      storedTaskRecord: stored, closes: { ids: ["A1035"], shown, notes: () => [] }, taskRecord: shown(stored), durableTaskRecordText: "", recoveryLatestUserText: "go", requeued: false, sessionPrompt: undefined,
       taskPacketForWrite: () => structuredClone(stored),
       persistTaskPacket: (packet: typeof stored) => { persisted.push(packet); return packet; },
       stampTaskResumePacket, taskRecordBlock,

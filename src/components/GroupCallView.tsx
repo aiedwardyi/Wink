@@ -13,7 +13,7 @@ import { normalizeState } from "@/lib/mascot";
 import { speaker } from "@/lib/tts";
 import { useSpeech } from "@/lib/tts/useSpeech";
 import { usePushToTalk } from "@/lib/push-to-talk";
-import { isShownMessage } from "@/lib/shown-message";
+import { isHeldInCall, isShownMessage } from "@/lib/shown-message";
 import { useStoreDispatch, type Bot, type Group, type Message } from "@/state/store";
 import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
@@ -382,7 +382,7 @@ function GroupCall({ group, members }: { group: Group; members: Bot[] }) {
       );
     }
 
-    const fresh = messages.filter((message) => !spokenIds.current.has(message.id) && isShownMessage(message));
+    const fresh = messages.filter((message) => !spokenIds.current.has(message.id) && isShownMessage(message) && !isHeldInCall(messages, message, Boolean(group.busyBotId)));
     if (!fresh.length) return;
     for (const message of fresh) spokenIds.current.add(message.id);
 

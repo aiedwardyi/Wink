@@ -1,7 +1,7 @@
 import { UserTagScanner, unwrapUserTags } from "../shared/user-tags.ts";
 import type { ProviderInstance, RuntimeEvent } from "./contracts.ts";
 import { startQueuedTurn, writeChatError } from "./chat-error.ts";
-import { hasWords, owedLines } from "./owed-lines.ts";
+import { answerableLines, hasWords, owedLines } from "./owed-lines.ts";
 import { _resetOwedReplies, answering, bindOwedReply, cancelOwedReplies, drainOwedReplies, finishOwedReply, oweReply, waitingForAnswer, type AnswerStart } from "./owed-reply.ts";
 import { hasPeerWatch } from "./peer-takeover.ts";
 import { linkedAnswerText } from "./replies.ts";
@@ -15,7 +15,9 @@ interface UserInput {
   botId: string;
   prompt: string;
   message?: Message;
+  // No later reply is owed. A reaction is enough for that, but only `closed` cuts a tagged answer.
   answered: boolean;
+  closed?: boolean;
   beforeRead?: () => string | undefined;
   afterId?: string;
   // Tags route the reply. Only the adapter knows whether it took the input.
@@ -157,14 +159,19 @@ function checkPriorAnswers(turn: SplitTurn, store?: Partial<Pick<Store, "activeP
   const botId = turn.inputs.values().next().value?.botId;
   if (!botId) return;
   const open = openPeerLines(turn.threadId, botId, rows);
-  for (const input of turn.inputs.values()) if (input.delivery !== "dropped" && input.message && !open.has(input.message.id)) input.answered = true;
+  const answerable = answerableLines(rows);
+  for (const input of turn.inputs.values()) {
+    if (input.delivery === "dropped" || !input.message) continue;
+    if (!open.has(input.message.id)) input.answered = true;
+    if (!answerable.has(input.message.id)) input.closed = true;
+  }
 }
 
 function answers(turn: SplitTurn, text: string) {
   const seen = new Set<number>();
   return splitText(text).users.filter(user => {
     const input = turn.inputs.get(user.id);
-    if (!input || input.answered || seen.has(user.id) || !hasWords(user.text)) return false;
+    if (!input || input.closed || seen.has(user.id) || !hasWords(user.text)) return false;
     seen.add(user.id);
     return true;
   });
@@ -221,7 +228,7 @@ export function persistPeerUserReply(
   for (const user of answers(turn, event.text)) {
     const input = turn.inputs.get(user.id)!;
     const message = store.appendMessage(event.threadId, { role: "bot", kind: "text", text: user.text, engine: event.provider, turnStart: "typed" });
-    input.answered = true;
+    input.answered = input.closed = true;
     turn.lastAnswerId = message.id;
     lastReply?.set(event.threadId, { text: user.text, messageId: message.id });
   }

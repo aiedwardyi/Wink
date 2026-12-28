@@ -282,6 +282,24 @@ describe("CodexDriver turns (fake app-server)", () => {
       vi.unstubAllEnvs();
     }
     expect(recorder.events.filter((event) => event.type === "turn.notice")).toHaveLength(1);
+
+    fixture.reject();
+    expect(await send("gone again")).toMatchObject({ ok: true, model: "gpt-6.2-astra" });
+    expect(recorder.events.filter((event) => event.type === "turn.notice")).toHaveLength(2);
+  });
+
+  it("names GPT-6.2 Astra once in an answer when the model list changes on the way", async () => {
+    const fixture = astraFixture();
+    await create({ mode: "steer", environment: { ...fixture.environment, FAKE_CODEX_VERSION: "0.180.0" } });
+    await instance.adapter.sendTurn({ threadId: "t-astra-list", model: "gpt-6.3-astra", text: "count" });
+    await recorder.until((event) => event.type === "content.delta");
+    vi.stubEnv("FAKE_CODEX_MODEL_PAGES", JSON.stringify([{ data: [{ id: "gpt-6.3-astra", isDefault: true }] }]));
+    await instance.refreshModels?.();
+    vi.unstubAllEnvs();
+    expect(instance.modelForTurn?.("gpt-6.3-astra")).toBe("gpt-6.3-astra");
+    expect(await instance.adapter.steer!("t-astra-list", "go on")).toBe(true);
+    expect(await recorder.until((event) => event.type === "turn.completed")).toMatchObject({ ok: true, model: "gpt-6.2-astra" });
+    expect(recorder.events.filter((event) => event.type === "turn.notice")).toHaveLength(1);
   });
 
   it.each([
@@ -618,6 +636,34 @@ describe("CodexDriver turns (fake app-server)", () => {
     await instance.adapter.interruptTurn("t-unanswered");
     expect(await unanswered).toBe(false);
     expect(reads).toEqual([]);
+  });
+
+  it("takes only the lines already read to 6.2 when 6.3 refuses before work", async () => {
+    const fixture = astraFixture();
+    fixture.reject("");
+    await create({ mode: "steer-quiet", environment: {
+      ...fixture.environment, FAKE_CODEX_VERSION: "0.180.0",
+      FAKE_CODEX_STEERS: JSON.stringify([["read:0", "accept"], ["read:1", "accept"], ["accept"]]),
+    } });
+    const spawn = vi.spyOn(procs, "spawnCli");
+    const threadId = "t-read-restart";
+    await instance.adapter.sendTurn({ threadId, text: "count red", model: "gpt-6.3-astra" });
+    await recorder.until(e => e.type === "thread.token-usage.updated");
+    const reads: boolean[] = [];
+    for (const text of ["only blue", "in July", "and August"]) {
+      expect(await instance.adapter.steer!(threadId, text, taken => reads.push(taken))).toBe(true);
+    }
+    expect(reads).toEqual([true, true]);
+    process.env.FAKE_CODEX_MODE = "bench-quiet";
+    const error = { message: ASTRA_REJECTION_MESSAGE };
+    const failed = { method: "turn/completed", params: { turn: { status: "failed", error } } };
+    spawn.mock.results.at(-1)!.value.stdout.emit("data", JSON.stringify(failed) + "\n");
+    expect(await recorder.until(e => e.type === "turn.completed")).toMatchObject({ ok: true, model: "gpt-6.2-astra" });
+    expect(reads).toEqual([true, true, false]);
+    expect(fixture.requests()).toEqual([
+      { model: "gpt-6.3-astra", text: "count red" },
+      { model: "gpt-6.2-astra", text: "count red\n\nonly blue\n\nin July" },
+    ]);
   });
 
   it("drops an accepted steer when the turn restarts on another model", async () => {

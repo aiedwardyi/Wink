@@ -60,7 +60,7 @@ it("redraws only the bot that starts working when the roster is rebuilt", async 
   await render([{ id: "b23" }]);
   expect(faces.mock.calls.map(([props]) => props.bot.name)).toEqual(["Bot 23"]);
   expect(heads.mock.calls.every(([props]) => props.name === "Person 3")).toBe(true);
-  expect(host.querySelector('[data-room-bot="b23"] [data-orbit-ring]')).not.toBeNull();
+  expect(host.querySelector('[data-room-bot="b23"] [data-worker-state="working"]')).not.toBeNull();
 });
 
 const pair = () => buildPeopleRoster({
@@ -103,8 +103,8 @@ it("refreshes a helper when its state changes under an unchanged bot", async () 
 
 it("identifies which of two identically named bots a helper belongs to", async () => {
   await act(async () => root.render(createElement(PeoplePage, { roster: pair(), workers: helpers("a", "b"), maximized: false })));
-  const names = [...host.querySelectorAll("[data-member-worker]")].map((row) => row.textContent);
-  expect(names).toEqual([expect.stringContaining("Scout (Astra) · deploy"), expect.stringContaining("Scout (Opus) · deploy")]);
+  const rows = [...host.querySelectorAll('[data-member="bot"], [data-member-worker]')].map((row) => row.textContent);
+  expect(rows).toEqual(["ScoutAstra", "deployWorking", "ScoutOpus", "deployWorking"]);
 });
 
 it("opens a folded card once when the requested worker arrives after the jump", async () => {

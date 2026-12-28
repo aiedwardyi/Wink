@@ -393,10 +393,8 @@ describe.each(["group", "joined"] as const)("%s room pane history", (side) => {
   });
 });
 
-/** What a Members row says: its word, else the hint on its face, else nothing. */
-const botSign = (row: Element | null | undefined) => row?.querySelector("[data-worker-state]")?.textContent
-  ?? row?.closest("[data-member-card]")?.querySelector("[data-member=person] [data-worker-state]")?.textContent
-  ?? row?.querySelector<HTMLElement>("[role=img][title]")?.title ?? "";
+/** What a Members row says at its end, a working one without its time. */
+const botSign = (row: Element | null | undefined) => row?.querySelector<HTMLElement>("[data-worker-state]")?.title.split(" since ")[0] ?? "";
 const peopleBots = () => [...document.querySelectorAll("[data-people-list] [data-member=bot]")].map(row => [row.querySelector(".font-medium")?.textContent, Boolean(row.textContent?.includes("Lead"))]);
 
 it.each(["host", "joined"])("keeps open %s People in sync with Workers across duplicate status IDs", async side => {
@@ -2162,7 +2160,7 @@ describe("Group Activity tab", () => {
     await click($("[data-pane-people] > [role=tab]"));
     const list = await found(() => $("[data-people-list]"));
     const bots = [...list.querySelectorAll<HTMLElement>('[data-member="bot"]')];
-    expect(bots.map((row) => row.querySelector(".truncate.font-medium")?.textContent)).toEqual(["Captain", "First"]);
+    expect(bots.map((row) => row.querySelector(".member-name")?.textContent)).toEqual(["Captain", "First"]);
     expect(bots.map((row) => row.textContent!.includes("Lead"))).toEqual([true, false]);
   });
 });

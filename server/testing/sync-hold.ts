@@ -108,7 +108,9 @@ export async function boot(google = false) {
   };
   const head = JSON.stringify(packet(2, 4));
   const deliverHead = () => write(headPath, head);
-  const deliverSegment = () => write("threads-v2/bot/thread/peer/seg-1-2.json.gz", gzipSync(JSON.stringify(packet(0, 2))));
+  const segmentPath = "threads-v2/bot/thread/peer/seg-1-2.json.gz";
+  const segment = gzipSync(JSON.stringify(packet(0, 2)));
+  const deliverSegment = () => write(segmentPath, segment);
   const send = (text = "new send", sendId = "sync-hold-send-0001", queueId?: string) => post({ text, sendId, queueId, threadId: "thread" });
   close = async () => {
     sync.stop();
@@ -117,7 +119,7 @@ export async function boot(google = false) {
     closeMessageDb();
     close = async () => {};
   };
-  return { dataDir, folder, store, bot, queue, sync, pull, run, contexts, startTurn, steer, drain, post, send, local, own, headPath, head, versions, deliverHead, deliverSegment, disable: () => { enabled = false; } };
+  return { dataDir, folder, store, bot, queue, sync, pull, run, contexts, startTurn, steer, drain, post, send, local, own, headPath, head, segmentPath, segment, versions, deliverHead, deliverSegment, disable: () => { enabled = false; } };
 }
 
 export async function googlePC(early?: Awaited<ReturnType<typeof boot>>) {
@@ -146,20 +148,23 @@ export async function googlePC(early?: Awaited<ReturnType<typeof boot>>) {
   }));
   const google = createGoogleSync({
     dataDir: h.dataDir, account, folder: () => h.folder, prepare: () => {}, unusedBots: () => [], activate: () => "workspace",
-    ownIds: () => ids, fetch, pull: () => { void h.sync.pull("thread"); }, log: () => {},
+    ownIds: () => ids, fetch, pull: () => h.sync.pull("thread").then(() => {}), log: () => {},
   });
+  const { syncHold } = await import("../sync-hold.ts");
+  const wire = () => syncHold.initialize(h.drain, () => google.canWait(h.folder), (folder, threadId) => google.arriving(folder, threadId));
   const finish = close;
   close = async () => { releaseDownload(); google.stop(); await google.idle(); await finish(); };
+  const upload = (path: string, bytes: string | Buffer) => drive.add(encodeDrivePath(path), { ph: drivePathHash(path) }, Buffer.from(bytes), [drive.root().id]);
   const listed = async (head = h.head) => {
     const gate = new Promise<void>((resolve) => { releaseDownload = resolve; });
     let downloading = false;
     drive.onDownload = async () => { downloading = true; await gate; };
-    const file = drive.add(encodeDrivePath(h.headPath), { ph: drivePathHash(h.headPath) }, Buffer.from(head), [drive.root().id]);
+    const file = upload(h.headPath, head);
     const pass = google.kick();
     await vi.waitFor(() => expect(downloading).toBe(true));
     return { pass, release: releaseDownload, file };
   };
-  return { ...h, google, account, drive, listed, fail: () => { failed = true; } };
+  return { ...h, google, account, drive, upload, listed, wire, fail: () => { failed = true; } };
 }
 
 export const expectHeld = (receipt: Awaited<ReturnType<Awaited<ReturnType<typeof boot>>["send"]>>) => {

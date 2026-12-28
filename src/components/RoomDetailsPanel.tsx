@@ -25,7 +25,6 @@ import { useStoreDispatch, type Group } from "@/state/store";
 
 import { DETAILS_BOX, DETAILS_INPUT, DETAILS_ROW, FitTextarea } from "./BotDetailsRows";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { HostGuestLink, JoinedGuestLink } from "./GuestLink";
 import { RenameActions } from "./RenameActions";
 import { AlertsRow, AutoTranslateRow } from "./RoomAlertsRow";
 import { RoomWhoAnswers } from "./RoomDetailsBots";
@@ -106,7 +105,6 @@ export function RoomDetailsPanel({ group, joinedId, closing = false }: { group?:
               <>
                 {canEditRoom(joined) ? <OwnerRoom room={joined} /> : <JoinedRoom room={joined} />}
                 <div className="mt-4"><JoinedInviteCode room={joined} /></div>
-                <JoinedGuestLink room={joined} />
               </>
             ), false)}
             {joined.status === "joined" && section("leave", t("teamRoom.leave"), <LeaveRoom roomId={joined.roomId} name={joined.state?.roomName ?? ""} />, false)}
@@ -265,7 +263,6 @@ function OwnerRoom({ group, room, phone }: { group: Group; phone: boolean; room?
         {phone && !isTeamRoom(group) && <SearchChatRow />}
       </div>
       {group && !group.dm && <div className="mt-4"><HostInviteCode group={group} /></div>}
-      {group && !group.dm && <div className="mt-4"><HostGuestLink group={group} /></div>}
     </>
   );
 }

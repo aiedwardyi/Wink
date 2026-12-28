@@ -97,6 +97,8 @@ describe("steerRoomSend", () => {
     settlePeerUserReplies(slot);
     drainPeerUserReplies(store, vi.fn(), () => false, null, reply);
     expect(await send("???")).toMatchObject({ text: "???" });
+    expect(await send("Was the bass louder too?")).toMatchObject({ steered: true });
+    expect(await send("@Scout Can you verify the fix visually?")).toBeNull();
     expect(await send("Update the settings page.")).toBeNull();
     settlePeerUserReplies(slot);
     drainPeerUserReplies(store, vi.fn(), () => false, null, reply);

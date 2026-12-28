@@ -83,8 +83,9 @@ export interface ForumKept {
   /** The row that opened the post, and the list's scroll then. */
   opener: { id: string; top: number } | null;
   drawn: number;
+  limit: number;
 }
-export const forumKept: ForumKept = { posts: null, partial: false, sort: "hot", flair: null, openId: null, opener: null, drawn: 0 };
+export const forumKept: ForumKept = { posts: null, partial: false, sort: "hot", flair: null, openId: null, opener: null, drawn: 0, limit: 0 };
 
 export interface BoardPostsView {
   posts: BoardPost[] | null;

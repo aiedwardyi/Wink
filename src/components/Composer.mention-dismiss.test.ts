@@ -135,7 +135,10 @@ describe("mention picker IME confirm", () => {
 });
 
 it("gets a group's bots ready once when a tag is typed, and not for plain words", async () => {
+  vi.mocked(api).mockResolvedValueOnce({ catchingUp: false });
   await mount({ group, members: [scout] });
+  expect(vi.mocked(api).mock.calls).toEqual([["/api/catching-up/room-thread"]]);
+  vi.mocked(api).mockClear();
   await type("hello");
   expect(api).not.toHaveBeenCalled();
   await type("hello @S");

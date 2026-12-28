@@ -5,7 +5,7 @@ import { PassThrough } from "node:stream";
 import { Window } from "happy-dom";
 import { afterEach, expect, it, vi } from "vitest";
 
-const f = vi.hoisted(() => ({ observations: [], failures: new Set(), commands: [], calls: [], events: {}, values: new Map(), targets: [], windows: new Map(), failInput: false, onClick: null, viewport: null, scrollFails: 0, remeasure: null }));
+const f = vi.hoisted(() => ({ observations: [], failures: new Set(), commands: [], calls: [], events: {}, values: new Map(), targets: [], windows: new Map(), failInput: false, onClick: null, viewport: null, scrollFails: 0, remeasure: null, pages: {} }));
 vi.mock("./verify-cdp.mjs", () => ({ attach: page => ({
   async send(method, params) {
     f.commands.push(method); f.calls.push({ tile: page.tile, method, params });
@@ -17,6 +17,7 @@ vi.mock("./verify-cdp.mjs", () => ({ attach: page => ({
   },
   on(name, handler) { (f.events[page.tile] ??= {})[name] = handler; return () => {}; },
   async ev(expression) {
+    if (expression.startsWith("(async fresh")) return f.pages[page.tile]?.run(expression);
     if (expression.startsWith("lv.allow(")) return f.windows.get(page.tile)?.eval(expression);
     if (expression.includes("document.fonts")) return true;
     if (expression.includes("!!document.querySelector")) return true;
@@ -25,7 +26,7 @@ vi.mock("./verify-cdp.mjs", () => ({ attach: page => ({
     if (expression.startsWith("((wheres, locate)")) return f.remeasure?.(page.tile, JSON.parse(/^\(\(wheres, locate\) => .*\)\((\[.*?\]), where =>/s.exec(expression)[1]), expression) ?? null;
     if (expression.startsWith("({ height: innerHeight")) return f.viewport ?? [...f.values.values()].find(v => v.viewport)?.viewport;
     if (expression.includes("scrollTo({ top:") && f.scrollFails-- > 0) throw new Error("Scroll failed");
-    if (expression.includes("scrollTo({ top:")) return Number(/top: (\d+)/.exec(expression)[1]);
+    if (expression.includes("scrollTo({ top:")) { f.pages[page.tile]?.scrolled?.(); return Number(/top: (\d+)/.exec(expression)[1]); }
     const rule = expression.includes('const rows = [], range') ? "wraps" : expression.includes('const rows = [], nodes') ? "details" : expression.includes('all("img[src]') ? "errors" : expression.includes('all("a[href]").filter(visible)') ? "links" : expression.includes("scrollWidth") ? "scroll" : expression.includes("const controls") ? "menu" : "copy";
     f.observations.push(`${page.tile}:${rule}`);
     if (f.failures.has(`${page.tile}:${rule}`)) throw new Error("Unsupported color or removed node");
@@ -38,7 +39,7 @@ import { runHiddenVerify } from "./verify-hidden.mjs";
 import { createVerifyFonts } from "./verify-fonts.mjs";
 import { siteRevision, startSiteServer } from "./verify-site-server.mjs";
 
-afterEach(async () => { vi.useRealTimers(); f.observations = []; f.failures.clear(); f.commands = []; f.calls = []; f.events = {}; f.values.clear(); f.targets = []; f.failInput = false; f.onClick = null; f.viewport = null; f.scrollFails = 0; f.remeasure = null; for (const window of f.windows.values()) await window.happyDOM.close(); f.windows.clear(); });
+afterEach(async () => { vi.useRealTimers(); f.observations = []; f.failures.clear(); f.commands = []; f.calls = []; f.events = {}; f.values.clear(); f.targets = []; f.failInput = false; f.onClick = null; f.viewport = null; f.scrollFails = 0; f.remeasure = null; f.pages = {}; for (const window of f.windows.values()) await window.happyDOM.close(); f.windows.clear(); });
 function input() {
   const aborter = new AbortController();
   const pages = Object.fromEntries(["desktop", "phone"].map(tile => [tile, Object.assign(new EventEmitter(), { tile, loadURL: vi.fn(async () => {}) })]));
@@ -378,6 +379,98 @@ it("keeps the measured box when a carousel hides that image before the picture",
   });
   expect((await runHiddenVerify(i).done).errorCode).toBeUndefined();
   expect(atCheck).toEqual({ desktop: [70, 150, 144, 64], phone: [70, 150, 144, 64] });
+});
+
+// Runs the real opening script against animations that only end when something ends them; next() is what the page does on each drawn frame.
+function animatedPage(tile, animations, next = () => {}) {
+  const page = f.pages[tile] = { animations, frames: 0, runs: 0, run(expression) {
+    page.runs++;
+    const document = { images: [], getAnimations: () => page.animations.filter(a => a.playState === "running") };
+    const draw = resolve => { page.frames++; queueMicrotask(() => { next(page); resolve(); }); };
+    return new Function("document", "requestAnimationFrame", "innerHeight", `return ${expression}`)(document, draw, 720);
+  } };
+  return page;
+}
+const animation = (endTime, onEnd = () => {}) => {
+  const a = { playState: "running", effect: { getComputedTiming: () => ({ endTime }) }, finish: vi.fn(() => { a.playState = "finished"; onEnd(); }) };
+  return a;
+};
+// A picture's third byte says whether every animation with an end had ended.
+function filmed(i) {
+  const pictures = { desktop: [], phone: [] };
+  const over = tile => f.pages[tile].animations.every(a => a.playState === "finished" || a.effect.getComputedTiming().endTime === Infinity);
+  for (const tile of ["desktop", "phone"]) i.pages[tile].capturePage = async () => {
+    const shown = over(tile) ? 1 : 0;
+    return { getSize: () => ({ width: 1280, height: 720 }), resize: () => ({ toJPEG: () => Buffer.from([255, 216, shown, 255, 217]) }) };
+  };
+  i.frame = ({ tile, data }) => pictures[tile].push(Buffer.from(data, "base64")[2]);
+  return pictures;
+}
+
+it("pictures and measures a page that fades in once its opening is over", async () => {
+  const text = top => ({ texts: [{ where: "button#start", text: "Start", box: [60, top, 135, 72], scrollY: 0 }], viewport: { y: 0, height: 720, maxScroll: 0 } });
+  f.values.set("copy", text(208));
+  const spins = [], i = input(), pictures = filmed(i), boxes = {};
+  let rising = 2;
+  for (const tile of ["desktop", "phone"]) {
+    const spin = animation(Infinity);
+    spins.push(spin);
+    animatedPage(tile, [animation(1200), animation(2080, () => { if (!--rising) f.values.set("copy", text(128)); }), spin]);
+  }
+  i.emit.mockImplementation(event => { for (const row of event.checks ?? []) if (row.where === "button#start") boxes[row.tile] ??= row.box[1]; });
+  expect((await runHiddenVerify(i).done).errorCode).toBeUndefined();
+  expect(pictures.desktop.length).toBeGreaterThan(1);
+  expect([...new Set([...pictures.desktop, ...pictures.phone])]).toEqual([1]);
+  expect(boxes).toEqual({ desktop: 128, phone: 128 });
+  for (const spin of spins) expect(spin.finish).not.toHaveBeenCalled();
+});
+
+it("leaves a page's own clock alone, also when little of it is left", async () => {
+  const clocks = [], i = input();
+  filmed(i);
+  for (const tile of ["desktop", "phone"]) {
+    const clock = Object.assign(animation(6000), { currentTime: 2000 });
+    clocks.push(clock);
+    animatedPage(tile, [clock]);
+  }
+  expect((await runHiddenVerify(i).done).errorCode).toBeUndefined();
+  for (const clock of clocks) expect(clock.finish).not.toHaveBeenCalled();
+});
+
+it("pictures what a scroll stop reveals at its end and points at where it ends up", async () => {
+  f.values.set("copy", { texts: [{ where: "p#far", text: "undefined", box: [1, 960, 30, 40], scrollY: 0, at: [1, 960] }], viewport: { y: 0, height: 720, maxScroll: 2000 } });
+  const i = input(), pictures = filmed(i), revealed = new Set();
+  for (const tile of ["desktop", "phone"]) {
+    let due = false;
+    const page = animatedPage(tile, [], () => { if (due) { due = false; page.animations.push(animation(800, () => revealed.add(tile))); } });
+    page.scrolled = () => { due = true; };
+  }
+  f.remeasure = (tile, wheres) => ({ at: wheres.map(() => [1, revealed.has(tile) ? 900 : 960]), maxScroll: 2000 });
+  const result = await runHiddenVerify(i).done;
+  expect(result.errorCode).toBeUndefined();
+  expect([...revealed].sort()).toEqual(["desktop", "phone"]);
+  expect([...new Set([...pictures.desktop, ...pictures.phone])]).toEqual([1]);
+  expect(result.issues.map(row => row.scrollY + row.box[1])).toEqual([900]);
+});
+
+it.each(["always starts another", "cannot be ended", "never draws"])("ends the check normally on a page whose animation %s", async kind => {
+  f.values.set("copy", { texts: [{ where: "p#card", text: "Ready", box: [1, 100, 30, 40], scrollY: 0 }], viewport: { y: 0, height: 720, maxScroll: 0 } });
+  const i = input();
+  filmed(i);
+  for (const tile of ["desktop", "phone"]) {
+    if (kind === "never draws") { f.pages[tile] = { runs: 0, animations: [], async run() { this.runs++; throw new Error("CDP timeout: Runtime.evaluate"); } }; continue; }
+    const page = animatedPage(tile, []);
+    const again = () => page.animations.push(kind === "cannot be ended" ? Object.assign(animation(3000), { finish() { throw new Error("InvalidStateError"); } }) : animation(2000, again));
+    again();
+  }
+  const result = await runHiddenVerify(i).done;
+  expect(result.errorCode).toBeUndefined();
+  expect(result.issues).toEqual([]);
+  expect(result.notChecked).toEqual(["form delivery"]);
+  for (const page of Object.values(f.pages)) {
+    if (kind === "never draws") expect(page.runs).toBe(1);
+    else expect(page.frames).toBeLessThanOrEqual(page.runs * 8);
+  }
 });
 
 it("checks every rule in one pass down the page, so the live view never climbs back up", async () => {

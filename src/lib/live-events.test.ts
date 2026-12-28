@@ -205,6 +205,122 @@ describe("live events supervisor", () => {
     stop();
   });
 
+  it.each([true, false])("loses only the replayed frame that throws, batched %s", (batched) => {
+    const test = harness();
+    const failure = new Error("bad frame");
+    const reported: unknown[] = [];
+    const report = (run: () => void) => { try { run(); } catch (error) { reported.push(error); } };
+    vi.spyOn(globalThis, "queueMicrotask").mockImplementation(report);
+    const seen: unknown[] = [];
+    const stop = openLiveEvents({
+      onFrame: (frame) => {
+        const { value } = frame as typeof frame & { value: number };
+        if (value === 2) throw failure;
+        seen.push(value);
+      },
+      batchReplayFrom: () => batched,
+      onSnapshotRequired: async () => true,
+      onCurrent: (current) => seen.push(current ? "ready" : "away"),
+    }, test.platform);
+    const send = (value: number) => report(() => test.sources[0].message({ kind: "message", value }, `run00000:${value}`));
+    test.sources[0].message({ kind: "hello", resumed: true, cursor: "run00000:3" });
+    for (const value of [1, 2, 3, 4]) send(value);
+    expect(seen).toEqual([1, 3, "ready", 4]);
+    expect(reported).toEqual([failure]);
+    stop();
+    vi.restoreAllMocks();
+  });
+
+  it("shows what a replay had brought when its connection breaks", async () => {
+    let es: any;
+    const h = {
+      onFrame: vi.fn(), onSnapshotRequired: async () => true,
+      batchReplayFrom: (f: { kind: string }) => f.kind === "message",
+    };
+    const stop = openLiveEvents(h, { createEventSource: () => { es = { close() {} }; return es; } });
+    const emit = (f: object, id?: string) => es.onmessage({ data: JSON.stringify(f), lastEventId: id });
+    emit({ kind: "hello", cursor: "s:10", resumed: false });
+    await Promise.resolve();
+    stop.reconnect();
+    emit({ kind: "hello", cursor: "s:12", resumed: true });
+    emit({ kind: "message" }, "s:11");
+    es.onerror();
+    stop();
+    expect(h.onFrame).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows what a replay had brought when the network goes", () => {
+    const test = harness();
+    const seen: unknown[] = [];
+    const stop = openLiveEvents({
+      onFrame: (frame) => seen.push((frame as typeof frame & { value: number }).value),
+      batchReplayFrom: () => true,
+      onSnapshotRequired: async () => true,
+    }, test.platform);
+    const [source] = test.sources;
+    source.message({ kind: "hello", resumed: true, cursor: "run00000:3" });
+    source.message({ kind: "message", value: 1 }, "run00000:1");
+    expect(seen).toEqual([]);
+    test.windowTarget.emit("offline");
+    expect(seen).toEqual([1]);
+    for (const value of [2, 3]) source.message({ kind: "message", value }, `run00000:${value}`);
+    expect(seen).toEqual([1, 2, 3]);
+    stop();
+  });
+
+  it.each([
+    { where: "before the first missed line", cuts: [0], hidden: false },
+    { where: "in the middle", cuts: [2], hidden: false },
+    { where: "after the last line, before the end sign", cuts: [3], hidden: false },
+    { where: "twice in a row", cuts: [1, 1], hidden: false },
+    { where: "while the page is hidden", cuts: [2], hidden: true },
+  ])("hands on each missed line once and in order when the link breaks $where", async ({ cuts, hidden }) => {
+    const test = harness();
+    const seen: unknown[] = [];
+    let caughtUp = false;
+    const stop = openLiveEvents({
+      onFrame: (frame) => seen.push((frame as typeof frame & { value: number }).value),
+      batchReplayFrom: () => true,
+      onSnapshotRequired: async () => true,
+      onCurrent: (current) => { caughtUp = current; },
+      retryMinMs: 10,
+      retryMaxMs: 10,
+    }, test.platform);
+    let shown = 10;
+    const resume = (through: number) => {
+      const source = test.sources.at(-1)!;
+      expect(source.url).toContain(`since=run00000%3A${shown}`);
+      source.message({ kind: "hello", resumed: true, cursor: "run00000:14" });
+      while (shown < through) source.message({ kind: "message", value: ++shown }, `run00000:${shown}`);
+      return source;
+    };
+    test.sources[0].message({ kind: "hello", resumed: false, cursor: "run00000:10" });
+    await vi.advanceTimersByTimeAsync(0);
+    test.windowTarget.emit("pageshow", { persisted: true });
+
+    for (const [index, count] of cuts.entries()) {
+      const source = resume(shown + count);
+      expect(seen).toHaveLength(shown - count - 10);
+      if (hidden) {
+        test.setVisible(false);
+        test.documentTarget.emit("visibilitychange");
+      }
+      source.error();
+      expect(seen).toEqual([11, 12, 13].slice(0, shown - 10));
+      expect(caughtUp).toBe(false);
+      if (hidden) {
+        test.setVisible(true);
+        test.documentTarget.emit("visibilitychange");
+      } else await vi.advanceTimersByTimeAsync(10);
+      expect(test.sources).toHaveLength(index + 3);
+    }
+
+    resume(13).message({ kind: "ping" });
+    expect(seen).toEqual([11, 12, 13]);
+    expect(caughtUp).toBe(true);
+    stop();
+  });
+
   it("marks the frames a resumed hello replays", () => {
     const test = harness();
     const frames: unknown[] = [];

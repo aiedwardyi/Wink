@@ -167,6 +167,13 @@ describe("ChatView note titles", () => {
 });
 
 describe("ChatView peer reply labels", () => {
+  it("labels the answer once, not the working note above it", async () => {
+    const answer: Message = { ...text("answer"), replySource: "final_answer", comm };
+    const { host } = await mount(bot([{ ...inbound }, { ...text("note"), replySource: "commentary" }, answer]));
+    expect(chips(host)).toHaveLength(1);
+    expect(host.querySelector('[data-mid="answer"]')?.contains(chips(host)[0]!)).toBe(true);
+  });
+
   it.each(["legacy", "linked"])("labels the first bubble of a saved %s exchange without changing its data", async (format) => {
     const messages = exchange();
     if (format === "linked") {

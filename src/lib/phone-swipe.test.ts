@@ -23,6 +23,7 @@ import {
 } from "./phone-swipe";
 import { useDrawerSwipe, usePhoneSwipe, useSheetSwipe } from "./use-phone-swipe";
 import { userSectionId } from "./sidebar-layout";
+import { joinedSelection } from "./team-rooms";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -172,6 +173,11 @@ describe("swipeChatIds", () => {
 
   it("lists bots and rooms in sidebar order with sections and tiers, skipping archived bots", () => {
     expect(swipeChatIds(bots, [{ id: "room" }], order, "a")).toEqual(["e", "b", "room", "a", "d", "c"]);
+  });
+
+  it("swipes to a pinned group of another PC last, where the list draws it", () => {
+    const pinned = [{ id: "wink", chiefOfStaff: true }, { id: "one", pinned: true }, { id: "two", pinned: true }];
+    expect(swipeChatIds(pinned, [{ id: joinedSelection("tk"), pinned: true }], { sectionOrder: [], itemOrder: {} }, "wink")).toEqual(["wink", "one", "two", joinedSelection("tk")]);
   });
 
   it("moves between archived bots from an archived bot", () => {

@@ -711,7 +711,7 @@ const NARRATION_NOTICE_MAX = 600;
 
 function narrationNotice(summary: string): string {
   const quoted = summary.slice(0, NARRATION_NOTICE_MAX);
-  return `[Wink note, not from the user] Your last message between tool calls was long, so the user never saw it; the engine kept only this summary: "${quoted}". If it answered the user, send that answer again now in one short line. If it held anything else they need (links, numbers, commands, steps), send just that now in one short line, or put it in your final reply. Otherwise ignore this note and don't mention it.`;
+  return `[Wink note, not from the user] Your last message between tool calls was long, so the user sees only this short version of it: "${quoted}". If it left out anything they need (an answer, links, numbers, commands, steps), send just that now in one short line, or put it in your final reply. Otherwise ignore this note and don't mention it.`;
 }
 
 const SHOWN_STEER_NOTE = "[Wink note: the user sent this while you were replying and saw what you showed so far; don't repeat it.]";
@@ -976,6 +976,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       turn: {
         turnId: string;
         settled: boolean;
+        opening?: Promise<boolean>;
         sawStreamDelta: boolean;
         usageFailure?: unknown;
         refusal?: boolean;
@@ -1512,6 +1513,28 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // A matching cursor still reuses (Stop / Continuity on uncompacted
       // threads) or --resumes after a contract change.
       // Callbacks below take a block's own `held`: one that used `live` would keep each replaced process in memory for as long as its successor.
+      const sendFirst = async (s: Session, deferred = false) => {
+        const current = s.turn!;
+        let ready!: (written: boolean) => void;
+        current.opening = new Promise<boolean>(resolve => { ready = resolve; });
+        let written = false;
+        try {
+          if (!relaunchOf) emit({ ...base(threadId, turnId), type: "turn.started" });
+          const initialized = !deferred || await initialize(s, threadId, hooks, turn.system);
+          if (s.turn !== current || current.settled || s.closing) return false;
+          if (!initialized) {
+            active.delete(threadId);
+            s.turn = null;
+            closeSession(threadId, "initialize refused");
+            throw new Error("claude session did not accept its system prompt");
+          }
+          written = await writeUser(s, threadId, turn.text, true, turn);
+          return written;
+        } finally {
+          delete current.opening;
+          ready(written);
+        }
+      };
       const live = sessions.get(threadId);
       const idle = !prepare && !turn.ephemeral && live && !live.turn && !live.closing && live.child.exitCode === null &&
         (sessionId === null ? live.systemDeferred === "new" : sessionId === live.sessionId) &&
@@ -1574,16 +1597,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           turnId,
           broker: live.broker,
         });
-        if (!relaunchOf) emit({ ...base(threadId, turnId), type: "turn.started" });
-        const initialized = !deferred || await initialize(live, threadId, hooks, turn.system);
-        if (live.turn?.turnId !== turnId) return { turnId };
-        if (!initialized) {
-          active.delete(threadId);
-          live.turn = null;
-          closeSession(threadId, "initialize refused");
-          throw new Error("claude session did not accept its system prompt");
-        }
-        const written = await writeUser(live, threadId, turn.text, true, turn);
+        const written = await sendFirst(live, deferred);
         if (live.turn?.turnId !== turnId) return { turnId };
         if (!written) {
           active.delete(threadId);
@@ -2666,12 +2680,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         if (active.get(threadId)?.turnId === turnId) active.delete(threadId);
       };
       active.set(threadId, { stop, turnId, broker });
-      if (!relaunchOf) emit({ ...base(threadId, turnId), type: "turn.started" });
 
       // prompt over stdin as a stream-json message — never argv (ARG_MAX).
       // stdin stays OPEN: that is what keeps the session alive for a
       // mid-turn steer or the next turn; closeSession() ends it.
-      if (!(await writeUser(session, threadId, turn.text, true, turn))) {
+      if (!(await sendFirst(session))) {
         if (session.turn?.turnId !== turnId) return { turnId };
         settle(false, "stdin_write_failed");
         closeSession(threadId, "stdin write failed");
@@ -2681,7 +2694,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     };
 
     /** Same stdin write and unsent-steer count as a user steer. */
-    const deliverSteer = (
+    const deliverSteer = async (
       s: Session,
       threadId: string,
       text: string,
@@ -2690,7 +2703,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       userText?: string,
     ): Promise<boolean> => {
       const turn = s.turn;
-      if (!turn || turn.settled || s.closing || s.child.exitCode !== null) return Promise.resolve(false);
+      if (turn?.opening && (!await turn.opening || s.turn !== turn)) return false;
+      if (!turn || turn.settled || s.closing || s.child.exitCode !== null) return false;
       turn.unsentSteers = (turn.unsentSteers ?? 0) + 1;
       const pending: Session["steerAcks"][number] = { ack: consumed, text: userText, restartText: turn.mergeGuard ? text : userText };
       if (consumed || pending.restartText !== undefined) s.steerAcks.push(pending);

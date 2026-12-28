@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { completedVoiceAnswer } from "../../server/testing/voice-answer";
-import { StoreProvider, type Bot } from "@/state/store";
+import { StoreProvider, useStoreSelect, type Bot } from "@/state/store";
 import { answerCall, answerOnThread, claimCall, dropCall, endTaken, placeCall, useActiveCall, useCallNote, useEndCallUnlessAllowed } from "@/lib/live-call/active";
 
 import { callAudio } from "@/lib/live-call/warm-audio";
@@ -59,9 +59,14 @@ async function mount(voiceCalls: boolean, openaiTrial = false) {
   document.body.append(host);
   const root = createRoot(host);
   mountedChat = root;
-  await act(async () => root.render(createElement(StoreProvider, null, createElement(ChatView, { bot: atlas }), createElement(CallHostSlot))));
+  let hydrated = false;
+  function Chat() {
+    hydrated = useStoreSelect((state) => state.hydrated);
+    return createElement(ChatView, { bot: atlas });
+  }
+  await act(async () => root.render(createElement(StoreProvider, null, createElement(Chat), createElement(CallHostSlot))));
   await act(async () => sse!.onmessage?.({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "qa:0" }), lastEventId: "qa:0" }));
-  await vi.waitFor(() => expect(posts.some((path) => path.startsWith("/api/bots?"))).toBe(true));
+  await vi.waitFor(() => expect(hydrated).toBe(true));
   await act(async () => sse!.onmessage?.({ data: JSON.stringify({ kind: "config", cursor: "qa:1", gemini: { configured: true }, features: { voiceCalls }, liveCall: { openaiTrial } }), lastEventId: "qa:1" }));
   return host;
 }

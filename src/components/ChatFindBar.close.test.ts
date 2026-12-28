@@ -56,7 +56,11 @@ async function mount(threadId: string) {
   root = createRoot(host);
   const show = (id: string) => root!.render(createElement(ChatFindBar, { threadId: id, initialQuery: "q", initialMessageId: "m99", onClose: () => {} }));
   await act(async () => show(threadId));
-  await act(async () => vi.waitFor(() => expect(api).toHaveBeenCalledTimes(2)));
+  await act(async () => {
+    await vi.waitFor(() => expect(api).toHaveBeenCalledTimes(2));
+    await vi.mocked(api).mock.results[1]!.value;
+  });
+  expect(mock.landed).toEqual(["m99"]);
   await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="find.older"]')!.click());
   return show;
 }

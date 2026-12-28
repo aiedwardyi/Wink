@@ -67,7 +67,7 @@ const realMatchMedia = window.matchMedia.bind(window);
 const reduceMotion = (reduce: boolean) => vi.spyOn(window, "matchMedia").mockImplementation((query) => Object.defineProperty(realMatchMedia(query), "matches", { value: reduce && query.includes("reduce") }));
 
 beforeEach(() => {
-  Object.assign(forumKept, { posts: null, partial: false, sort: "hot", flair: null, openId: null, opener: null, drawn: 0 });
+  Object.assign(forumKept, { posts: null, partial: false, sort: "hot", flair: null, openId: null, opener: null, drawn: 0, limit: 0 });
   localStorage.clear();
   host = document.createElement("div");
   document.body.append(host);
@@ -113,6 +113,7 @@ const typeIn = (input: HTMLInputElement, text: string) => act(async () => {
 });
 const box = (id: string) => host.querySelector<HTMLInputElement>(`[data-board-reply-box="${id}"] input`);
 const click = (selector: string) => act(async () => host.querySelector<HTMLElement>(selector)!.click());
+const showMore = () => click("[data-board-more]");
 const openRow = (id: string) => click(`[data-board-post="${id}"] > button`);
 const dialogButton = (label: string) => act(async () => [...document.body.querySelectorAll<HTMLButtonElement>("[role=dialog] button")].find((button) => button.textContent === label)!.click());
 const json = (body: { posts: BoardPost[] }) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
@@ -796,8 +797,35 @@ describe("Forum", () => {
     await scrollDown(1100);
     expect(drawnRows()).toEqual(all.slice(0, 18));
     await scrollDown(99_999);
-    expect(drawnRows()).toEqual(all);
+    expect(drawnRows()).toEqual(all.slice(0, 20));
     expect(host.querySelector("[data-board-rest]")).toBeNull();
+    await showMore();
+    await scrollDown(99_999);
+    expect(drawnRows()).toEqual(all.slice(0, 40));
+  });
+
+  it("ends at 20 posts with Show more, which adds 20 until the last one", async () => {
+    posts = Array.from({ length: 45 }, (_, i) => post(`p${i}`, { created_at: i + 1 }));
+    const all = posts.map((each) => each.id).reverse();
+    await render(BoardView);
+    expect(rows()).toEqual(all.slice(0, 20));
+    expect(host.querySelector("[data-board-more]")!.textContent).toBe("Show more");
+    await showMore();
+    expect(rows()).toEqual(all.slice(0, 40));
+    await showMore();
+    expect(rows()).toEqual(all);
+    expect(host.querySelector("[data-board-more]")).toBeNull();
+  });
+
+  it.each(["new", "top", "Stuck"])("starts at 20 posts again on %s", async (choice) => {
+    posts = Array.from({ length: 45 }, (_, i) => post(`p${i}`, { created_at: i + 1 }));
+    await render(BoardView);
+    await showMore();
+    if (choice === "Stuck") await act(async () => [...host.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")].find((chip) => chip.textContent === choice)!.click());
+    else await click(`[data-board-sort="${choice}"]`);
+    expect(rows()).toHaveLength(20);
+    await showMore();
+    expect(rows()).toHaveLength(40);
   });
 
   it("has every post's titled button in the page before its row is drawn, and keeps it then", async () => {
@@ -806,9 +834,10 @@ describe("Forum", () => {
     let next = 0;
     vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => { frames.set(++next, run); return next; });
     vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
-    const engines = vi.spyOn(mock.state.instances, "find");
     posts = Array.from({ length: 180 }, (_, i) => post(`p${i}`, { title: `Lantern ${i}`, created_at: i + 1, author: { name: "Astra", model: "model", color: "green", mascot_style: "" } }));
     await render(BoardView);
+    while (host.querySelector("[data-board-more]")) await showMore();
+    const engines = vi.spyOn(mock.state.instances, "find");
     const buttons = () => [...host.querySelectorAll<HTMLElement>("[data-board-list] [data-board-post] > button")];
     expect(buttons().length).toBeLessThan(posts.length);
     while (buttons().length < posts.length) {
@@ -842,6 +871,7 @@ describe("Forum", () => {
     vi.stubGlobal("innerHeight", 832);
     posts = Array.from({ length: 60 }, (_, i) => post(`p${i}`, { created_at: i + 1 }));
     await render(BoardView);
+    await showMore();
     await scrollDown(3000);
     const drawn = drawnRows();
     const list = () => host.querySelector<HTMLElement>("[data-board-view] .overflow-y-auto")!;
@@ -865,6 +895,7 @@ describe("Forum", () => {
     await openRow(drawn[17]!);
     await click("[data-back-button]");
     expect(drawnRows()).toEqual(drawn);
+    await showMore();
     await scrollDown(1100);
     expect(drawnRows()).toHaveLength(28);
   });
@@ -1598,7 +1629,7 @@ describe("Forum", () => {
     down = true;
     if (what === "refresh") await act(async () => window.dispatchEvent(new Event(BOARD_CHANGED_EVENT)));
     else {
-      await act(async () => { host.querySelector('[data-board-post="p5"] button')!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })); });
+      await act(async () => { host.querySelector('[data-board-post="p15"] button')!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })); });
       await act(async () => document.body.querySelector<HTMLButtonElement>("[data-menu-delete]")!.click());
       await dialogButton("Delete");
     }

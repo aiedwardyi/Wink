@@ -68,7 +68,7 @@ export interface DriveMirrorSummary {
 
 /** Local md5s by path, trusted while size and mtime hold; outlives one mirror so later passes skip rehashing. */
 export type DriveHashes = Map<string, { size: bigint; mtimeNs: bigint; md5: string }>;
-type Options = { owner: DriveOwner; mirrorPath: string; statePath: string; kindsPath?: string; allowKindRescan?: boolean; ownIds: DriveOwnIds; client: DriveClient; now?: () => number; uploads?: boolean; hashes?: DriveHashes; rateLimit?: { strikes: number }; chatFirst?: boolean; openThread?: string | null; preferred?: () => RequestedChat | undefined; bulk?: boolean; progress?: (done: number) => void; downloaded?: (path: string) => void; behind?: (paths: ReadonlySet<string>, landed?: string) => void; listed?: (files: ReadonlyMap<string, readonly DriveFile[]> | null) => void };
+type Options = { owner: DriveOwner; mirrorPath: string; statePath: string; kindsPath?: string; allowKindRescan?: boolean; ownIds: DriveOwnIds; client: DriveClient; now?: () => number; uploads?: boolean; hashes?: DriveHashes; rateLimit?: { strikes: number }; chatFirst?: boolean; openThread?: string | null; preferred?: () => RequestedChat | undefined; bulk?: boolean; progress?: (done: number) => void; downloaded?: (path: string) => void; behind?: (paths: ReadonlySet<string>, done?: string, refused?: boolean) => void; listed?: (files: ReadonlyMap<string, readonly DriveFile[]> | null) => void };
 const passes = new Set<string>();
 const samePath = (a: string, b: string) => process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
 const md5 = (bytes: Uint8Array) => createHash("md5").update(bytes).digest("hex");
@@ -910,7 +910,7 @@ export function createDriveMirror(options: Options) {
         const changed = error instanceof DriveMirrorError && error.problem === "content-changed";
         if (!changed && (!(error instanceof DriveClientError) || (error.status >= 200 && error.status < 300))) throw error;
         summary.failed.push(path);
-        if (chatPart(path)) landed(path);
+        if (behind.delete(path)) options.behind?.(behind, path, true);
       }
     }
     // One priority tier at a time; a throw still waits for the rest in flight so no save lands after the pass.

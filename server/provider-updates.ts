@@ -418,6 +418,12 @@ const windowsInstall = (command: string) => "try { [Console]::OutputEncoding = [
   command + "; $done = $? } finally { foreach ($e in $Error) { for ($x = $e.Exception; $x; $x = $x.InnerException) { " +
   "[Console]::Error.WriteLine('wink-error ' + $x.GetType().Name + ' ' + $x.HResult.ToString('X8') + $(if ($x -is [Net.WebException]) { ' ' + $x.Status })) } } }; if (!$done) { exit 1 }";
 
+/** With its output piped, Muse's launcher holds the whole download in memory, over 4 GB for 405 MB. In a hidden console of its own
+ * it writes straight to the disk, as in the updates Muse starts by itself. What it says of an error comes back through a file. */
+const inConsole = (command: string) => "$said = [IO.Path]::GetTempFileName(); try { " +
+  `$run = Start-Process cmd.exe ('/d /c chcp 65001 >nul & ${command.replaceAll("'", "''")} 2>"' + $said + '"') -WindowStyle Hidden -Wait -PassThru` +
+  " } finally { [Console]::Error.Write([IO.File]::ReadAllText($said)); Remove-Item $said }; if ($run.ExitCode) { exit $run.ExitCode }";
+
 /** Git's usual installer asks for an administrator, the portable one of the same release does not.
  * It counts only once the unpacked folder has its final name. A folder "Git" without Git is somebody else's and stays. */
 export const GIT_INSTALL = [
@@ -445,16 +451,40 @@ export const GIT_INSTALL = [
 export const GIT_BESIDE = `$beside = $true; ${GIT_INSTALL}`;
 
 /** Muse's launcher locks its folder while it downloads. Stopped, it leaves that lock, and the next install gives up on it without a word.
- * Only one made since this install began, by a process that no longer runs, is this install's own. */
-async function halfMuse(programs: string, at: number) {
+ * `left`: what a holder that no longer runs left behind, when it locked since `at`. */
+async function museLock(programs: string, at = 0): Promise<{ holder: number; left: string[] } | null> {
   const dir = join(programs, "muse"), lock = join(dir, ".muse-update-lock");
   const made = await stat(lock).catch(() => null);
-  if (!made || made.mtimeMs < at) return [];
-  const holder = Number(await readFile(join(lock, "pid"), "utf8").catch(() => ""));
+  if (!made || made.mtimeMs < at) return null;
+  const read = () => readFile(join(lock, "pid"), "utf8").then(Number, () => 0);
+  const holder = await read();
   const running = holder ? (await windowsProcesses()).get(holder) : undefined;
+  // Another launcher took the lock while the processes were read.
+  if (await read() !== holder) return museLock(programs, at);
   // Windows gives an ended process's number to a stranger.
-  if (running && running.born <= made.mtimeMs) return [];
-  return [...(holder ? [join(dir, `.muse-update.${holder}.exe`)] : []), lock];
+  if (running && running.born <= made.mtimeMs) return { holder, left: [] };
+  return { holder, left: [...(holder ? [join(dir, `.muse-update.${holder}.exe`)] : []), lock] };
+}
+
+const removeAll = async (paths: string[]) => {
+  for (const path of paths) await rm(path, { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
+};
+
+/** Frees Muse's lock for an install: a leftover one goes, an update that Muse runs by itself is waited for. */
+async function museTurn(signal?: AbortSignal) {
+  const programs = process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "Programs");
+  if (!programs) return;
+  // A lock without a number may be one just being made; the launcher settles that itself.
+  for (let lock; (lock = await museLock(programs).catch(() => null))?.holder;) {
+    const { holder, left } = lock;
+    if (left.length) return removeAll(left);
+    const ended = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+      `$ErrorActionPreference='Stop'; $p = Get-Process -Id ${holder} -ErrorAction SilentlyContinue; if ($p) { $p.WaitForExit() }`],
+    { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, signal });
+    // Only the waiting stops when nothing moves, never Muse's own update.
+    await waitForInstaller(ended, { start: (_pid, moved) => watchInstall("museAgent").start(holder, moved) })
+      .catch((error: InstallOutcome) => { throw Object.assign(error, error.stalled && { reason: "stopped" }); });
+  }
 }
 
 /** Its installer copies the program straight into place, and does nothing while any file is there, also half a one. */
@@ -471,9 +501,9 @@ export async function removeHalf(kind: string, { id, at, ended }: { id: string; 
   const programs = process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "Programs");
   let own: string[] = [];
   if (kind === "git") own = [join(tmpdir(), `Git-new-${id}.exe`), ...(programs ? [join(programs, `Git-new-${id}`)] : [])];
-  else if (kind === "museAgent" && process.platform === "win32" && programs) own = await halfMuse(programs, at).catch(() => []);
+  else if (kind === "museAgent" && process.platform === "win32" && programs) own = (await museLock(programs, at).catch(() => null))?.left ?? [];
   else if (kind === "antigravityAgent" && platform !== "win32") own = await halfAgy(at).catch(() => []);
-  for (const path of own) await rm(path, { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
+  await removeAll(own);
 }
 
 const watches = new Map<string, InstallWatch>();
@@ -513,6 +543,8 @@ export function stopInstallers() {
 
 export async function installProvider(kind: string, command: string, first?: FirstRun): Promise<InstallOutcome> {
   if (process.env.VITEST) throw new Error("Tests must supply a fake installer");
+  if (kind === "museAgent" && process.platform === "win32") await museTurn(first?.signal);
+  first?.signal.throwIfAborted();
   if (stopping) throw new Error("Wink is closing");
   const env = scrubbedEnv(process.env);
   env.PATH = augmentedPath();
@@ -526,7 +558,7 @@ export async function installProvider(kind: string, command: string, first?: Fir
   // updater as antigravity-auth-cli, without starting its sign-in flow.
   const launch = kind === "antigravityAgent" && !first ? resolveCli("agy", ["update"])
     : process.platform === "win32"
-      ? { command: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", windowsInstall(command)] }
+      ? { command: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", windowsInstall(kind === "museAgent" && !first ? inConsole(command) : command)] }
       : { command: "/bin/bash", args: ["-o", "pipefail", "-c", command] };
   const watch = watchInstall(kind);
   watches.set(kind, watch);

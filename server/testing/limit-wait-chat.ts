@@ -154,7 +154,7 @@ export async function chat(engine: "claude" | "codex" | "terminal", options: Cha
   if (rejectAstra) writeFileSync(join(codex, "reject"), rejectAstra === true ? astraRefusal : rejectAstra);
   usage(!options.availableCodex && ((engine === "codex" && !rejectAstra) || spent || options.codexLimit) ? 100 : 1);
   const codexCatalog = (home: string, models: string[]) => ({
-    FAKE_CODEX_VERSION: options.codexVersion ?? "0.180.0", FAKE_CODEX_TURN_LOG: join(home, "requests"),
+    FAKE_CODEX_VERSION: options.codexVersion ?? "0.180.0", FAKE_CODEX_TURN_LOG: join(home, "requests"), FAKE_CODEX_LOG_OPENED: "1",
     FAKE_CODEX_MODEL_PAGES: JSON.stringify([{ nextCursor: null, data: models.map((id, i) => ({ id, displayName: id, isDefault: !i })) }]),
   });
   let codexSlot;

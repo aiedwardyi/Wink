@@ -203,8 +203,6 @@ function rig(target: "bot" | "group") {
     && node.getText(parsed).startsWith("store.patchGroup(group.id, { busyBotId: groupLines.busy(roomThreadId),"))!;
   const decision = find(completed, (node) => ts.isVariableStatement(node)
     && node.declarationList.declarations.some((declaration) => declaration.name.getText(parsed) === "addedMessage"));
-  const summaries = find(completed, (node) => ts.isForOfStatement(node)
-    && node.getText(parsed).includes("turnSummary.settle"))!;
   const failed = fold.caseBlock.clauses.find((clause) => ts.isCaseClause(clause)
     && clause.expression.getText(parsed) === '"runtime.error"')!;
   const screen = find(completed, (node) => ts.isCallExpression(node)
@@ -223,7 +221,7 @@ function rig(target: "bot" | "group") {
     reportServerFailure: () => {}, terminalBridgeAccess: null, INCOMPLETE_LOG_MESSAGE: "internal log failure",
     ...turnReply, cfg, showToolCallsEnabled, joinedRoomThreads, routineRun: undefined, store, bot: { id: "bot-1" }, group: { id: "group-1" },
     askTexts: { started() {}, text() {} },
-    routineReportGroup: undefined, turnSummary: turnReply.turnSummaries(), limitWaits: { bind: () => {} }, keyModelMoves: new Map(),
+    routineReportGroup: undefined, limitWaits: { bind: () => {} }, keyModelMoves: new Map(),
     capturePictures: () => undefined, coldLoading: () => undefined,
     turnRegistry: { started() {} }, bindPeerTurn: () => {}, settleMovingTurn: () => {}, paneNoteTurnThreads: new Set<string>(), turnOwnerId: "bot-1",
     speaker: undefined, paneWake: { errorRow: (_owner: unknown, _thread: string, write: () => unknown) => write() },
@@ -266,13 +264,10 @@ function rig(target: "bot" | "group") {
     append(message: Omit<Message, "id" | "at">) {
       const full = { id: `message-${messages.length}`, at: 1, ...message };
       messages.push(full);
-      if (message.kind === "text") {
-        (deps.turnSummary as ReturnType<typeof turnReply.turnSummaries>).note("thread-1", `turn-${turn}`, full.id, Boolean(message.summarized));
-      }
     },
     settle(interrupted = false) {
       deps.verifyDisposition = { interrupted };
-      compile([summaries, decision, target === "bot" ? botUnread : groupUnread].filter(Boolean).map((node) => node!.getText(parsed)).join("\n"), deps);
+      compile([decision, target === "bot" ? botUnread : groupUnread].filter(Boolean).map((node) => node!.getText(parsed)).join("\n"), deps);
     },
     fail() {
       Object.assign(deps.event as object, { type: "runtime.error", message: "Engine could not start", setup: true });
@@ -300,7 +295,7 @@ const visible: Array<[string, Omit<Message, "id" | "at">]> = [
   ["connector card", { role: "bot", kind: "connector", connector: { slug: "github", label: "GitHub", description: "Connect", status: "required", resumeKey: "request-1" } }],
   ["credential card", { role: "bot", kind: "secret", secret: { target: "xaiApiKey", label: "API key", description: "Connect", placeholder: "Key", helpUrl: "https://example.com", requestKey: "request-1" } }],
   ["routine output", { role: "bot", kind: "routine.run", text: "Routine completed." }],
-  ["promoted summary", { role: "bot", kind: "text", text: "Checked the report.", summarized: true }],
+  ["short version of a note", { role: "bot", kind: "text", text: "Checked the report.", replySource: "summary" }],
   ["turn error", { role: "bot", kind: "activity", tool: { name: "error: turn failed", ok: false } }],
   ["peer reply", { role: "bot", kind: "activity", text: "The peer replied.", tool: { name: "Reply from @Peer" }, comm: { groupId: "peer-room", withBotId: "peer", withName: "Peer", withColor: "blue", peer: "reply" } }],
 ];
@@ -419,11 +414,11 @@ describe.each(["bot", "group"] as const)("%s turn unread", (target) => {
     expect(r.state.unread).toBe(true);
   });
 
-  it("keeps a pane-note turn with only an engine summary hidden and read", () => {
+  it("keeps a pane-note turn with only a short version read", () => {
     const r = rig(target);
     r.paneNote();
     r.start();
-    r.append({ role: "bot", kind: "text", text: "Checked the report.", summarized: true });
+    r.append({ role: "bot", kind: "text", text: "Checked the report.", replySource: "summary" });
     r.settle();
     expect(r.state.unread).toBe(false);
   });

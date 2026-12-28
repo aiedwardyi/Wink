@@ -21,7 +21,7 @@ const stalls: LoopStall[] = [];
 const listeners = new Set<(stall: LoopStall) => void>();
 let timer: ReturnType<typeof setInterval> | undefined;
 
-let request = "", slowest = 0, query = "";
+let request = "", slowest = 0, query = "", tickNumber = 0;
 
 export function noteLoopRequest(label: string): void {
   request = label;
@@ -33,7 +33,6 @@ function timed(ms: number, sql: () => string): void {
   query = sql();
 }
 
-// `iterate` stays as it is: timing each row would lengthen a long scan.
 function timeQueries(): void {
   for (const method of ["get", "all", "run"] as const) {
     // SAFETY: each wrapped method takes bound parameters and returns what the original returns.
@@ -48,6 +47,22 @@ function timeQueries(): void {
       }
     };
   }
+  // SAFETY: Both overloads forward their bound parameters to the same statement.
+  const iterate = StatementSync.prototype.iterate as (...args: unknown[]) => ReturnType<StatementSync["iterate"]>;
+  StatementSync.prototype.iterate = function (this: StatementSync, ...args: unknown[]) {
+    const rows = iterate.apply(this, args);
+    const statement = this;
+    // Include the time spent consuming rows, but never a wait across ticks.
+    return (function* () {
+      const tick = tickNumber;
+      const start = performance.now();
+      try {
+        return yield* rows;
+      } finally {
+        if (tick === tickNumber) timed(performance.now() - start, () => statement.sourceSQL);
+      }
+    })();
+  };
   const { exec } = DatabaseSync.prototype;
   DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
     const start = performance.now();
@@ -65,6 +80,7 @@ export function watchLoopStalls(): void {
   timeQueries();
   let tick = performance.now();
   timer = setInterval(() => {
+    tickNumber++;
     const late = performance.now() - tick - TICK_MS;
     tick += late + TICK_MS;
     const cause = [request, query && `${Math.round(slowest)} ms in ${query.replace(/\s+/g, " ").trim().slice(0, 110)}`].filter(Boolean).join(", ");

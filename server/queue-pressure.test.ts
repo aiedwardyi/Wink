@@ -59,11 +59,11 @@ describe("queue pressure rule", () => {
     expect(queuePressure([{ text, at: START }], START + 10 * 60 * SEC)).toBe(false);
   });
 
-  it("keeps the window open past a hidden summary row", () => {
+  it.each([{ summarized: true }, { replySource: "summary" }] as const)("keeps the window open past a summary row: %o", (mark) => {
     const path = [
       user("build the landing page", START),
       user("swap the logo", START + 10 * SEC, { steered: true }),
-      reply("Checking the header styles first.", START + 20 * SEC, { summarized: true }),
+      reply("Checking the header styles first.", START + 20 * SEC, mark),
       user("and the icons", START + 30 * SEC, { steered: true }),
     ];
     expect(waitingAsks(path, [], START).map((ask) => ask.text)).toEqual(["swap the logo", "and the icons"]);

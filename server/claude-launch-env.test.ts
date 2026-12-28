@@ -63,7 +63,7 @@ const SITES = {
   "server/page-serve.ts": { launches: 2 },
   "server/procs.ts": { launches: 7 },
   // The installer, what stops it, and the PATH edit: never an AI.
-  "server/provider-updates.ts": { launches: 3 },
+  "server/provider-updates.ts": { launches: 4 },
   "server/remote-access.ts": { launches: 1 },
   "server/reply-history.ts": { launches: 1 },
   "server/tailscale-setup.ts": { launches: 1 },

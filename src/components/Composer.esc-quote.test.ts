@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const h = vi.hoisted(() => ({ dictation: false, bots: new Array<Bot>() }));
+const h = vi.hoisted(() => ({ dictation: false, bots: new Array<Bot>(), dispatch: vi.fn<(action: Action) => void>() }));
 
 vi.mock("@/state/store", async (original) => ({
   ...await original<typeof import("@/state/store")>(),
@@ -11,7 +11,7 @@ vi.mock("@/state/store", async (original) => ({
   useStoreSelect: (select: (state: unknown) => unknown) => select({ bots: h.bots }),
   useStore: () => ({
     state: { acceptedSends: {}, bots: h.bots, composerFocusBotId: "", instances: [], pendingQueued: {} },
-    dispatch: vi.fn(),
+    dispatch: h.dispatch,
   }),
 }));
 vi.mock("./DesktopCapabilities", async (original) => {
@@ -19,7 +19,9 @@ vi.mock("./DesktopCapabilities", async (original) => {
   return { ...actual, useDesktopCapabilities: () => ({ capabilities: { host: { platform: "darwin" }, dictation: { available: h.dictation } }, ready: true }) };
 });
 
-import type { Bot, Group, Message } from "@/state/store";
+import { setDraft, useReplyDraft } from "@/lib/drafts";
+import type { Action, Bot, Group, Message } from "@/state/store";
+import { groupLineResponders } from "../../shared/room-routing";
 import { Composer } from "./Composer";
 
 const bot = (id: string): Bot => ({
@@ -59,6 +61,8 @@ afterEach(async () => {
   root = null;
   host = null;
   h.dictation = false;
+  window.localStorage.clear();
+  vi.unstubAllGlobals();
   delete (window as { ogb?: unknown }).ogb;
   cleanups.splice(0).forEach((off) => off());
   vi.clearAllMocks();
@@ -158,6 +162,39 @@ describe.each(["1:1", "group"] as const)("Escape in the %s box with a reply quot
     await escape();
     expect(quoteShown()).toBe(false);
   });
+});
+
+it.each([
+  ["Escape sends the next line to the usual bot", false, active.id],
+  ["a restored answer goes to the quoted bot", true, scout.id],
+] as const)("saved reply outside the loaded page: %s", async (_name, typed, expected) => {
+  vi.stubGlobal("localStorage", window.localStorage);
+  h.bots = [active, scout];
+  const room: Group = { ...group, threadId: `saved-${expected}`, hasMore: true, defaultResponder: { kind: "member", botId: active.id } };
+  const id = `group:${room.id}:${room.threadId}`;
+  const older = { ...quoted, from: { botId: scout.id, name: scout.name } };
+  const text = "Check the budget";
+  localStorage.setItem("omb-reply-drafts", JSON.stringify({ [room.threadId]: older.id }));
+  if (typed) setDraft(localStorage, id, text);
+  function Box() {
+    const draft = useReplyDraft(room.threadId, id, room.messages);
+    return createElement(Composer, { group: room, members: h.bots, replyTo: draft.replyTo, onClearReply: draft.clearReply, onConsumeReply: draft.consumeReply });
+  }
+  host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  await act(async () => root!.render(createElement(Box)));
+  if (typed) expect(box().value).toBe(text);
+  else {
+    expect.soft(host.querySelector("[data-reply-quote]")).not.toBeNull();
+    await escape();
+    expect(host.querySelector("[data-reply-quote]")).toBeNull();
+    await type(text);
+  }
+  await act(async () => box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true })));
+  const sent = h.dispatch.mock.calls.map(([action]) => action).find(action => action.type === "sendGroup")!;
+  const reply = sent.replyToId === older.id ? older : undefined;
+  expect(groupLineResponders(sent.text, h.bots, [], [], room.defaultResponder, reply, sent.mentionIds, sent.mentionAt).map(bot => bot.id)).toEqual([expected]);
+  expect(sent.replyToId).toBe(typed ? older.id : undefined);
 });
 
 describe("Escape in the box without a quote", () => {

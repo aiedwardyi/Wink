@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { LiveFrame } from "@/lib/live-events";
 import { sectionIdFor } from "@/lib/sidebar-order";
 import { saveCollapsedSections } from "@/lib/sidebar-preferences";
-import { StoreProvider, useStoreDispatch, type Action, type Bot, type Message } from "@/state/store";
+import { StoreProvider, useStoreDispatch, type Action, type Bot, type Group, type Message } from "@/state/store";
 
 import { Sidebar } from "./Sidebar";
 
@@ -32,6 +32,9 @@ const bot = (i: number): Bot => ({
   busy: false, activity: "idle", modelSelection: { instanceId: "inst", model: "m" },
   messages: [{ id: "m" + i, at: 1, role: "user", kind: "text", text: "Hello" }],
 });
+const group = (id: string): Group => ({
+  id, threadId: "t-" + id, name: "Room " + id, memberIds: ["b0"], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 1, setupCompletedAt: 1, messages: [],
+});
 // Frames as the server writes them; LiveFrame keeps only the transport fields.
 const line = (fields: { kind: "message"; threadId: string; message: Message }): LiveFrame => fields;
 
@@ -46,12 +49,16 @@ afterEach(async () => {
   localStorage.clear();
 });
 
-async function mount(open = false) {
+async function mount(open = false, groups: Group[] = []) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("EventSource", FakeEventSource);
-  vi.stubGlobal("fetch", vi.fn(async (path: string) => path === "/api/bots?messages=200"
-    ? Response.json({ bots: Array.from({ length: BOTS }, (_, i) => bot(i)), groups: [], computerControl: {} })
-    : new Response("{}", { status: 404 })));
+  vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === "/api/bots?messages=200") return Response.json({ bots: Array.from({ length: BOTS }, (_, i) => bot(i)), groups, computerControl: {} });
+    const id = path.split("/").at(-1)!;
+    if (init?.method !== "PATCH") return new Response("{}", { status: 404 });
+    const saved = JSON.parse(String(init.body));
+    return Response.json(path.startsWith("/api/groups/") ? { group: { ...group(id), ...saved } } : { bot: { ...bot(Number(id.slice(1))), ...saved } });
+  }));
   vi.spyOn(console, "warn").mockImplementation(() => {});
   let dispatch!: (action: Action) => void;
   function Probe() {
@@ -60,7 +67,8 @@ async function mount(open = false) {
   }
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
-  await act(async () => root.render(createElement(StoreProvider, null, createElement(Sidebar, { open, onClose: () => {} }), createElement(Probe))));
+  const render = (folded: boolean) => act(async () => root.render(createElement(StoreProvider, null, createElement(Sidebar, { open, folded, onClose: () => {} }), createElement(Probe))));
+  await render(false);
   unmount = async () => {
     await act(async () => root.unmount());
     host.remove();
@@ -74,7 +82,7 @@ async function mount(open = false) {
     await act(async () => change());
     return [...new Set(rows.drawn)].sort();
   };
-  return { host, emit, drawnBy, dispatch: (action: Action) => dispatch(action) };
+  return { host, emit, drawnBy, render, dispatch: (action: Action) => dispatch(action) };
 }
 
 it("draws only that bot's row again when a line lands in its chat", async () => {
@@ -101,6 +109,193 @@ it("draws only the row left and the row picked again on a bot switch", async () 
   const ui = await mount();
   await ui.drawnBy(() => ui.dispatch({ type: "select", id: "b2" }));
   expect(await ui.drawnBy(() => ui.dispatch({ type: "select", id: "b3" }))).toEqual(["b2", "b3"]);
+});
+
+it.each([true, false])("keeps the row under the mouse when the right pane changes folded to %s", async (folded) => {
+  vi.spyOn(HTMLElement.prototype, "animate").mockImplementation(() => new Animation());
+  const { host, render } = await mount();
+  await render(!folded);
+  const row = host.querySelector<HTMLElement>('[data-sidebar-row-id="b3"]')!;
+  const icons = () => !host.querySelector("[data-sidebar-search]");
+  expect(icons()).toBe(!folded);
+  await act(async () => row.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })));
+  await render(folded);
+  expect(icons()).toBe(!folded);
+  await act(async () => row.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, relatedTarget: document.body })));
+  expect(icons()).toBe(folded);
+});
+
+it.each(["left", "right"])("holds the first chat on the way to the %s sidebar and releases on a turn away", async (side) => {
+  const { host, dispatch } = await mount();
+  const list = host.querySelector<HTMLElement>("[data-sidebar-list]")!;
+  const left = side === "left";
+  vi.spyOn(list, "getBoundingClientRect").mockReturnValue(new DOMRect(left ? 0 : 800, 80, 300, 600));
+  const first = () => list.querySelector<HTMLElement>("[data-sidebar-row]")!;
+  const a = first();
+  const pin = (pinned: boolean) => act(async () => dispatch({ type: "botPatched", bot: { ...bot(3), pinned } }));
+  const move = (distance: number, step: number) => act(async () => {
+    document.body.dispatchEvent(new PointerEvent("pointermove", {
+      bubbles: true, pointerType: "mouse", clientX: left ? 300 + distance : 800 - distance, clientY: 120, movementX: left ? -step : step,
+    }));
+  });
+  await move(40, 60);
+  await pin(true);
+  await move(30, 10);
+  expect(first()).toBe(a);
+  await act(async () => a.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })));
+  expect(first()).toBe(a);
+  await act(async () => a.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, relatedTarget: document.body })));
+  expect(first().dataset.sidebarRowId).toBe("b3");
+  await move(40, 60);
+  await pin(false);
+  expect(first().dataset.sidebarRowId).toBe("b3");
+  await move(60, -20);
+  expect(first()).toBe(a);
+  await move(40, 60);
+  await pin(true);
+  await act(async () => document.body.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true })));
+  expect(first().dataset.sidebarRowId).toBe("b3");
+});
+
+it("keeps the search field in place through a click on the way into the sidebar", async () => {
+  const { host, render } = await mount();
+  const list = host.querySelector<HTMLElement>("[data-sidebar-list]")!;
+  vi.spyOn(list, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 80, 300, 600));
+  const search = host.querySelector<HTMLInputElement>("[data-sidebar-search] input")!;
+  await act(async () => search.dispatchEvent(new PointerEvent("pointermove", {
+    bubbles: true, pointerType: "mouse", clientX: 100, clientY: 60, movementX: -260,
+  })));
+  await render(true);
+  expect(search.isConnected).toBe(true);
+  await act(async () => search.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" })));
+  expect(search.isConnected).toBe(true);
+  await act(async () => {
+    search.focus();
+    search.click();
+  });
+  await act(async () => search.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "b" })));
+  expect(document.activeElement).toBe(search);
+  await act(async () => document.body.dispatchEvent(new PointerEvent("pointermove", {
+    bubbles: true, pointerType: "mouse", clientX: 500, clientY: 60, movementX: 400,
+  })));
+  expect(search.isConnected).toBe(false);
+});
+
+it("keeps a waiting pin behind a slipped press until the mouse actually leaves", async () => {
+  const { host, dispatch } = await mount();
+  const first = () => host.querySelector<HTMLElement>("[data-sidebar-row]")!;
+  const row = first();
+  vi.spyOn(document, "elementFromPoint").mockReturnValue(row);
+  const pointer = (type: string, relatedTarget: Element | null = null) => act(async () => {
+    row.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "mouse", relatedTarget }));
+  });
+  const dataTransfer = new DataTransfer();
+  const drag = (type: string) => act(async () => {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
+    row.dispatchEvent(event);
+  });
+  await pointer("pointerover");
+  await act(async () => dispatch({ type: "botPatched", bot: { ...bot(3), pinned: true } }));
+  expect(first()).toBe(row);
+  await drag("dragstart");
+  await pointer("pointercancel");
+  await pointer("pointerout");
+  expect(first()).toBe(row);
+  await drag("dragend");
+  await pointer("pointerover");
+  expect(first()).toBe(row);
+  await pointer("pointerout", document.body);
+  expect(first().dataset.sidebarRowId).toBe("b3");
+});
+
+it.each(["[data-sidebar-search] input", "[data-sidebar-update]", "[data-sidebar-resize]"])("keeps the row on a trip to %s and back", async (selector) => {
+  const { host, dispatch } = await mount();
+  const first = () => host.querySelector<HTMLElement>("[data-sidebar-row]")!;
+  const row = first();
+  const other = host.querySelector<HTMLElement>(selector)!;
+  await act(async () => row.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })));
+  await act(async () => dispatch({ type: "botPatched", bot: { ...bot(3), pinned: true } }));
+  await act(async () => row.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, relatedTarget: other })));
+  expect(first()).toBe(row);
+  await act(async () => other.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, relatedTarget: row })));
+  expect(first()).toBe(row);
+  await act(async () => row.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, relatedTarget: document.body })));
+  expect(first().dataset.sidebarRowId).toBe("b3");
+});
+
+it("unfolds immediately when the person presses Expand", async () => {
+  const { host, render } = await mount();
+  await render(true);
+  const list = host.querySelector<HTMLElement>("[data-sidebar-list]")!;
+  vi.spyOn(list, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 80, 64, 600));
+  const expand = host.querySelector<HTMLButtonElement>('button[title^="Expand sidebar"]')!;
+  await act(async () => expand.dispatchEvent(new PointerEvent("pointermove", {
+    bubbles: true, pointerType: "mouse", clientX: 30, movementX: -500,
+  })));
+  await act(async () => expand.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })));
+  await act(async () => expand.click());
+  await render(false);
+  expect(host.querySelector("[data-sidebar-search]")).not.toBeNull();
+});
+
+it.each([
+  ["pins a bot", "b3", ["Pin to top"], ["b3", "g1", "g2"]],
+  ["unpins a bot", "b3", ["Pin to top", "Unpin"], ["g1", "g2", "b0"]],
+  ["makes a Chief of Staff", "b3", ["Make Chief of Staff"], ["b3", "g1", "g2"]],
+  ["removes the Chief of Staff", "b3", ["Make Chief of Staff", "Remove Chief of Staff"], ["g1", "g2", "b0"]],
+  ["moves a bot to a section", "b3", ["Move to section", "Kitchen"], ["b3", "b9"]],
+  ["moves a bot to a new section", "b3", ["Move to section", "+Garden"], ["b3"]],
+  ["pins a group", "g2", ["Pin to top"], ["g2", "g1", "b0"]],
+  ["moves a group to a section", "g2", ["Move to", "Kitchen"], ["b9", "g2"]],
+  ["moves a group to a new section", "g2", ["Move to", "+Garden"], ["g2"]],
+])("%s at once from the menu while the mouse stays, and still holds news", async (_name, id, choices, shown) => {
+  const { host, emit, dispatch } = await mount(false, [group("g1"), group("g2")]);
+  await act(async () => dispatch({ type: "botPatched", bot: { ...bot(9), section: "Kitchen" } }));
+  const row = () => host.querySelector<HTMLElement>(`[data-sidebar-row-id="${id}"]`)!;
+  const ids = (within: Element) => [...within.querySelectorAll<HTMLElement>("[data-sidebar-row]")].map((each) => each.dataset.sidebarRowId);
+  const list = host.querySelector<HTMLElement>("[data-sidebar-list]")!;
+  const section = choices.at(-1)!.replace("+", "");
+  const place = () => choices[0]!.startsWith("Move")
+    ? ids(list.querySelector(`[data-sidebar-section-id="${sectionIdFor(section)}"]`) ?? document.createElement("div")).sort()
+    : ids(list).slice(0, 3);
+  await act(async () => row().dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })));
+  const press = (label: string) => act(async () => {
+    const menu = [...document.querySelectorAll<HTMLElement>("[data-bot-menu], [data-room-menu], [data-section-picker]")].findLast((each) => !each.dataset.closing)!;
+    if (!label.startsWith("+")) return [...menu.querySelectorAll("button")].find((button) => button.textContent?.startsWith(label))!.click();
+    const input = menu.querySelector("input")!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, label.slice(1));
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    menu.querySelector("form")!.requestSubmit();
+  });
+  for (const choice of choices) {
+    if (choice === choices[0] || !choices[0]!.startsWith("Move")) {
+      const pressed = row().querySelector<HTMLElement>("[data-list-press]") ?? row();
+      await act(async () => pressed.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 60, clientY: 200 })));
+    }
+    await press(choice);
+    if (choice === "Pin to top" || choice === "Make Chief of Staff") expect(ids(list)[0]).toBe(id);
+  }
+  expect(place()).toEqual(shown);
+  const settled = ids(list);
+  await act(async () => emit({ kind: "bots.order", botIds: [7, ...Array.from({ length: BOTS }, (_, i) => i).filter((i) => i !== 7)].map((i) => "b" + i) } as LiveFrame));
+  expect(ids(list)).toEqual(settled);
+  await act(async () => row().dispatchEvent(new PointerEvent("pointerout", { bubbles: true, relatedTarget: document.body })));
+  expect(ids(list)).not.toEqual(settled);
+});
+
+it("shows each Alt+Down move while the pointer stays over the list", async () => {
+  const { host } = await mount();
+  const list = host.querySelector<HTMLElement>("[data-sidebar-list]")!;
+  const order = () => [...list.querySelectorAll<HTMLElement>("[data-sidebar-row]")].slice(0, 3).map(row => row.dataset.sidebarRowId);
+  const first = list.querySelector<HTMLElement>('[data-sidebar-row-id="b0"] [role="button"]')!;
+  const down = () => act(async () => first.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowDown", altKey: true })));
+  await act(async () => first.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })));
+  expect(order()).toEqual(["b0", "b1", "b2"]);
+  await down();
+  expect(order()).toEqual(["b1", "b0", "b2"]);
+  await down();
+  expect(order()).toEqual(["b1", "b2", "b0"]);
 });
 
 it.each(["hover", "Shift", "search", "touch", "pen"])("holds places through a sync after %s and keeps the news live", async (change) => {

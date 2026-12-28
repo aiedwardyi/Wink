@@ -277,7 +277,7 @@ import { groupMentionTargets, tagTaken } from "./group-mentions.ts";
 import { onlyTyped, turnRegistry, unreadLines, type LiveTurn } from "./turn-registry.ts";
 import { bindPeerTurn, findDelegationReceipt, updateReceipt, _loadPending, discardDelegations, discardDelegationsFrom, discardOrphanedDelegations, settleOrphans, stopPeerTasks, drainDelegations, drainWaitingOn, failUnwatchedDelegation, finishDelegatedTurn, holdDelegationsForSend, passDelegations, type DelegatedTurn } from "./delegations.ts";
 import { hasPeerWatch, watchPeerTurn, peerInputJoined, takePeerReplyStamp } from "./peer-takeover.ts";
-import { isOwedReply, joinQueuedAnswer, recoverOwedReplies } from "./owed-reply.ts";
+import { answerBeforeQueue, isOwedReply, joinQueuedAnswer, recoverOwedReplies } from "./owed-reply.ts";
 import { cancelPeerUserReplies, drainPeerUserReplies, foldPeerQueuedSends, peerUserJoined, persistPeerUserReply, settlePeerUserReplies, showPeerUserRuntime, stripStrayUserTags, type TakenLine } from "./peer-user-reply.ts";
 import { peerTurnReplies, type PeerTurnReply } from "./peer-turn-reply.ts";
 import { waitForPeerReply, type AskReply } from "./ask-bot.ts";
@@ -605,7 +605,7 @@ import { dropPendingThreadPictures, pictureArrivals, publishUnsyncedPictures, pr
 import { createThreadSyncV2Store } from "./thread-sync-v2-store.ts";
 import { refuseLiveSync } from "./live-sync/auth.ts";
 import { keepSignedIn, liveSyncOwner, ownerMark } from "./live-sync/owner.ts";
-import { createLiveSyncWire, isLiveSyncPath } from "./live-sync/wire.ts";
+import { createLiveSyncWire, isLiveSyncPath, type PeerPreviewBroadcast } from "./live-sync/wire.ts";
 import { createThreadSyncV2Gate } from "./thread-sync-v2-gate.ts";
 import { disconnectSyncFolder, hasJoinedSync } from "./sync-history.ts";
 import { ensureSyncV2Identity } from "./thread-sync-v2-engine.ts";
@@ -651,7 +651,7 @@ import { openLinkNames } from "./rooms/visitors.ts";
 import { createGroupRoutes, duoGame, duoNote, roomSetupPending } from "./group-routes.ts";
 import { createInternalRoutes } from "./internal-routes.ts";
 import { createQueuePressure } from "./queue-pressure.ts";
-import { CHAT_ROWS, tidyNote, tidyRoom } from "./tidy-note.ts";
+import { shorteningRows, tidyNote, tidyRoom, wakeRows } from "./tidy-note.ts";
 import { createVerifySite, verifyBridgeClient, verifyDecisionRunId } from "./verify-site.ts";
 import { chatProject, removeTries, setTryChats, setTryContext } from "./tries.ts";
 import { createCommandTries } from "./tries-commands.ts";
@@ -665,7 +665,7 @@ import { LIVE_VERIFY_V0, VERIFY_ROUTES } from "../shared/live-verify.ts";
 import { keepErrorReports, reportServerFailure, turnOffErrorReports } from "./error-reports.ts";
 import { ERROR_SITES } from "../shared/error-report.mjs";
 import { writeChatError, usageError, startQueuedTurn, runtimeErrorTool } from "./chat-error.ts";
-import { safetyEngines } from "../shared/chat-error.ts";
+import { classifyChatError, safetyEngines } from "../shared/chat-error.ts";
 import { isVisitor } from "../shared/visitors.ts";
 import { clientUsageNote, usageAccountName, usagePc } from "./usage-pc.ts";
 import { requestError, unknownRoute } from "./request-error.ts";
@@ -689,7 +689,7 @@ import { roomTail } from "./rooms/voice-tail.ts";
 import { isVoiceLine, LIVE_VOICE, wasTyped, type CallTag } from "../shared/live-call.ts";
 import { signMember } from "../shared/relay-protocol.ts";
 import { createThreadRoutes } from "./thread-routes.ts";
-import { osMachineId } from "./machine-id.ts";
+import { osMachineId, readBootId } from "./machine-id.ts";
 import { startupTiming } from "./startup-timing.ts";
 import { currentTurnTrace, holdTurnTrace, observeTraceEvent, traceClaimedTurn, tracePart, turnMarksFor } from "./turn-timing.ts";
 import { observeLive } from "./side-live-state.ts";
@@ -702,6 +702,7 @@ const STATIC_DIR = process.env.OMB_STATIC_DIR || null;
 const MIME = EARLY_MIME;
 
 const serverStart = Math.floor(performance.timeOrigin);
+const systemBoot = readBootId();
 ensureDirs();
 const whatsNew = openWhatsNew(DATA_DIR, process.env.OMB_APP_VERSION ?? "", serverStart);
 // Set once the store loads; updater offers before that are covered by the boot check.
@@ -1566,7 +1567,7 @@ const teamReports = new TeamReports({
   },
   send: (report) => sendTeamReport({ dataDir: DATA_DIR, base: () => phoneAccess.base(), tokens: googleAccount }, report),
 });
-initializeSteerQueue(store, drainQueuedSends, () => threadSyncGate.enabled && profileSyncSettings.syncChats && !!profileSyncSettings.folder);
+initializeSteerQueue(store, drainQueuedSends, () => threadSyncGate.enabled && profileSyncSettings.syncChats && !!profileSyncSettings.folder && googleSync.canWait(profileSyncSettings.folder), (folder, threadId) => googleSync.arriving(folder, threadId));
 if (store.botsFile === "unreadable") console.warn("bot sync: bots.json is there but did not load; not syncing bots until it does");
 const limitWaitStore = new LimitWaitStore();
 const savedWaitKeys = (row: LimitWait) => {
@@ -2879,6 +2880,7 @@ store.onChange((change) => {
 store.onChange((change) => {
   switch (change.type) {
     case "message":
+      if (change.beside) break;
       if (!change.imported && endsNoteWindow(change.message) && store.botByThread(change.threadId)) paneWake.forgetThread(change.threadId);
       broadcast({
         kind: "message", threadId: change.threadId, message: chatRow(change.threadId, clientMessage)(change.message),
@@ -3145,7 +3147,9 @@ function publishSettledTurn(threadId: string): void {
 
 /** Runs before a route answers, so the user never types on a stale copy. */
 function pullSyncedThread(threadId: string): void | Promise<void> {
-  if (threadSyncGate.enabled) return threadSyncV2?.pull(threadId).catch((error) => console.warn("chat sync v2: pull failed", error));
+  if (threadSyncGate.enabled) return threadSyncV2?.pull(threadId)
+    .catch((error) => console.warn("chat sync v2: pull failed", error))
+    .then(() => liveSync.waitForChat(threadId));
   const target = threadSyncTarget(threadId);
   if (!target) return;
   try {
@@ -3223,7 +3227,7 @@ const liveSync = createLiveSyncWire({
     const instance = bot && botAccounts.instance(bot, threadId);
     await answerRequest(threadId, instance?.instanceId ?? "", card.requestId, behavior, undefined, bot ?? undefined, { cardId });
   },
-  preview: (frame) => broadcast(frame),
+  preview: (frame) => broadcast(savedPreview(frame)),
   pull: (threadId) => void pullSyncedThread(threadId),
   openThread: () => threadRoutes.openThread(),
   catchingUp: noteCatchingUp,
@@ -3259,6 +3263,12 @@ const roomThreads = createRoomThreads({
   },
 });
 
+function savedPreview(frame: PeerPreviewBroadcast) {
+  const id = "ended" in frame ? frame.ended.row : "delta" in frame && frame.delta.row;
+  const row = id && store.row(frame.threadId, id);
+  return row ? { ...frame, saved: chatRow(frame.threadId, clientMessage)(row) } : frame;
+}
+
 function threadSyncRunning(threadId: string): boolean {
   const group = store.groupByThread(threadId);
   return threadSyncHost(profileSyncSettings.folder ?? "").running(threadId) || Boolean(group?.threadId === threadId && groupIsWorking(group));
@@ -3273,7 +3283,7 @@ function initializeThreadSyncV2() {
     store,
     onLocalCommit: (commit) => liveSync.localCommit(commit),
     onPictures: () => void googleSync.kick(),
-    landed: (threadId) => liveSync.landed(threadId),
+    landed: (threadId, needed) => liveSync.landed(threadId, needed),
     // Files still on their way down from Drive are not missing.
     away: (writerId, threadId) => liveSync.away(writerId) && googleSync.catchingUp(threadId) === false,
     dataDir: DATA_DIR,
@@ -3293,7 +3303,11 @@ function initializeThreadSyncV2() {
     }),
     running: threadSyncRunning,
     catchingUp: noteCatchingUp,
-    fetchChat: (threadId, botSyncId, background) => googleSync.fetchChat(threadId, botSyncId, background),
+    fetchChat: (threadId, botSyncId, background) => {
+      const files = googleSync.fetchChat(threadId, botSyncId, background);
+      // A bot can give the sender a queue receipt while the download runs.
+      if (background || store.groupByThread(threadId) || !syncHold.until(threadId)) return files;
+    },
     openThread: () => threadRoutes.openThread(),
     project: clientMessage,
     imported: (botId, newer) => {
@@ -3695,6 +3709,7 @@ const googleSync = createGoogleSync({
   },
   republishing: () => threadSyncV2?.republishing() ?? false,
   kindsReady: () => googleKindsReady,
+  catchingUp: noteCatchingUp,
   pull: (threadId) => threadSyncGate.enabled
     ? threadSyncV2?.downloaded(threadId)?.catch((error) => console.warn("chat sync v2: pull failed", error))
     : pullSyncedThread(threadId),
@@ -4256,7 +4271,7 @@ function requestBehavior(value: unknown): "allow" | "deny" | "answer" | null {
 const lastReply = new Map<string, { text: string; messageId: string; at: number; progress?: boolean }>();
 const lastWords = lastWordsWatch((threadId, id) => store.patchRow(threadId, id, { lastWords: undefined }));
 const askTexts = askTurnTexts();
-const turnSummary = turnSummaries((threadId, ids, restated) => { for (const id of ids) store.patchRow(roomReplies.room(threadId), id, { summarized: true, restated }); });
+const turnSummary = turnSummaries((threadId, ids) => { for (const id of ids) store.patchRow(roomReplies.room(threadId), id, { summarized: true, restated: true }); });
 const unreadTurns = turnUnread(() => showToolCallsEnabled(cfg));
 
 const TASK_PACKET_FLUSH_MS = 30_000;
@@ -4438,7 +4453,8 @@ function oweChat(event: Extract<RuntimeEvent, { type: "session.compacted" }>) {
 }
 /** Kept by the driver for the whole turn: it must hold the chat only, not the turn that built it. */
 function chatForShortening(botId: string, threadId: string, instanceId: string, nativeAt: number | null, { transcript, summarized, ...engine }: Omit<Parameters<typeof tidyNote>[0], "room" | "order">, owner: boolean): SendTurnInput["chatBack"] {
-  const chat = { ...engine, transcript: transcript.slice(-CHAT_ROWS), summarized: summarized && transcript.length <= CHAT_ROWS };
+  const rows = shorteningRows(transcript);
+  const chat = { ...engine, transcript: rows, summarized: summarized && rows.length === transcript.length };
   return (prompt, reportedAt) => {
     const task = store.taskByThread(botId, threadId);
     if (!task) return [];
@@ -4450,7 +4466,7 @@ function chatOnWake(botId: string, threadId: string, instanceId: string, model: 
   return (prompt, reportedAt) => {
     if (!store.taskByThread(botId, threadId) || store.groupByThread(threadId) || joinedRoomThreads.has(threadId)) return [];
     const rows = store.activePath(threadId);
-    const transcript = replayUnits(rows, new Set(), cfg.profile?.name?.trim() || "User", rows, false, Math.max(0, rows.length - CHAT_ROWS)).filter((row) => row.text);
+    const transcript = wakeRows(rows.length, (start) => replayUnits(rows, new Set(), cfg.profile?.name?.trim() || "User", rows, false, start).filter((row) => row.text));
     return chatForShortening(botId, threadId, instanceId, null, { transcript, summarized: false, driverKind: "claudeAgent", model }, owner)!(prompt, reportedAt);
   };
 }
@@ -5939,16 +5955,13 @@ bus.subscribe((event: RuntimeEvent) => {
         if (persistPeerUserReply(store, event, lastReply)) break;
         // a peer turn's first shown text keeps its channel, so the Reply-to label survives a user row between ask and answer
         const stamp = takePeerReplyStamp(peerReplyComm, event.threadId, { text: event.text, summarized: event.summarized || event.phase === "commentary" });
-        // the line answering a direct steer stays shown and is never hidden as restated: the final does not repeat it
-        const anchor = event.summarized ? undefined : store.findLast(roomThreadId, (m) => !isVoiceLine(m) && (m.role === "user" || (m.role === "bot" && m.kind === "text")));
-        const steerReply = anchor?.role === "user" && anchor.steered && !anchor.queueId;
         const message = pushMessage(
           {
             role: "bot", kind: "text", text: event.text, engine: event.provider,
             ...(origin && { webhook: true }),
             replySource: event.summarized ? "summary" : event.phase ?? "answer",
             replyTurnId: event.turnId,
-            ...(event.summarized ? { summarized: true } : stamp ? { comm: stamp } : {}),
+            ...(stamp && { comm: stamp }),
           },
           event.last,
         );
@@ -5961,7 +5974,7 @@ bus.subscribe((event: RuntimeEvent) => {
         // just that something ended; an engine summary is not the bot's words
         if (!event.summarized) lastReply.set(event.threadId, { text: event.text, messageId: message.id, at: message.at, progress: event.phase === "commentary" || event.phase === "partial_answer" });
         if (!event.summarized && turnOwnerId) askTexts.text(turnOwnerId, roomThreadId, event.turnId, message.id, event.phase);
-        turnSummary.note(event.threadId, event.turnId, message.id, Boolean(event.summarized), steerReply && event.phase === "commentary" ? undefined : event.phase, event.text, Boolean(steerReply || stamp));
+        turnSummary.note(event.threadId, event.turnId, message.id, event.text, Boolean(stamp));
       } else if (event.itemType === "tool" && event.itemId) {
         const itemKey = `${event.threadId}:${event.itemId}`;
         const pending = toolMessageByItem.get(itemKey);
@@ -6470,6 +6483,10 @@ bus.subscribe((event: RuntimeEvent) => {
       const wake = speaker?.deliverWake || paneNoteTurnThreads.has(event.threadId);
       const row = paneWake.errorRow(wake ? turnOwnerId : undefined, event.threadId, errorId => {
         const previousId = (limit ? limitWaits.messageId(event.threadId, refused) : undefined) ?? errorId;
+        if (event.paymentDue && previousId && classifyChatError(event.message).kind === "unknown") {
+          const spent = store.row(roomThreadId, previousId)?.tool;
+          if (spent?.usageLimit) return store.patchRow(roomThreadId, previousId, { tool: { ...spent, name: tool.name } });
+        }
         return previousId
           ? store.patchRow(roomThreadId, previousId, { role: "bot", kind: "activity", tool })
           : pushMessage({ role: "bot", kind: "activity", tool });
@@ -6514,23 +6531,18 @@ bus.subscribe((event: RuntimeEvent) => {
       const settledReply = lastReply.get(event.threadId);
       const reply = settledReply?.text ?? "";
       lastReply.delete(event.threadId);
-      // summaries are hidden, so a turn that wrote nothing else shows them instead; a pane-note turn may end silent
-      for (const id of turnSummary.settle(event.threadId, event.turnId, paneNoteTurnThreads.has(event.threadId))) {
-        const row = store.row(roomThreadId, id);
-        if (!row) continue;
-        const pictures = row.pictures ?? capturePictures({ ...row, summarized: undefined });
-        store.patchRow(roomThreadId, id, { summarized: undefined, ...(pictures ? { pictures } : {}) });
-      }
+      turnSummary.settle(event.threadId, event.turnId);
       let turnRows: readonly Message[] = [];
       // Always consume the mark and collect rows for the cancellation stamp.
+      // a pane-note turn that left only a short version stays read
       const addedMessage = unreadTurns.settle(event.threadId, event.turnId, (start) =>
-        (turnRows = store.rowsSince(roomThreadId, start).filter(row => row.roomReplyId === member?.id)), turnOwnerId
+        (turnRows = store.rowsSince(roomThreadId, start).filter(row => row.roomReplyId === member?.id && (store.groupByThread(roomThreadId) || !threadSyncGate.enabled || !otherWriter(roomThreadId, row.id)))).filter(row => !paneNoteTurnThreads.has(event.threadId) || row.replySource !== "summary"), turnOwnerId
       ) && !verifyDisposition.interrupted;
       const groupTurn = roomTurnLines.get(event.threadId);
       const asked = !member && groupTurn?.turnLineId ? store.row(roomThreadId, groupTurn.turnLineId) : undefined;
       const voted = Boolean(asked?.council) && store.messagesFor(roomThreadId).some((row) => row.vote && row.turnLineId === asked!.id && row.from?.botId === groupTurn!.from.botId);
       const end = groupTurn && turnEndStamp(turnRows, groupTurn, stoppedTurnEnd(event), asked, voted);
-      const silent = verifyRoutine || paneNoteTurnThreads.has(event.threadId) || Boolean(groupSpeakers.get(event.threadId)?.deliverWake) || choseSilence(turnRows, event.ok);
+      const silent = verifyRoutine || paneNoteTurnThreads.has(event.threadId) || Boolean(groupSpeakers.get(event.threadId)?.deliverWake) || choseSilence(turnRows, event.ok, true);
       // a finished reply's state claims beside this turn's tool rows, log-only
       if (event.ok && !verifyDisposition.interrupted) {
         const said = turnRows.filter((row) => row.role === "bot" && row.kind === "text" && !row.summarized && !row.quick && !row.roomEcho && row.text?.trim());
@@ -7211,7 +7223,7 @@ function drainQueuedSends() {
   if (hostShutdownStarted) return;
   ownerPosts.deliver();
   roomReplies.wake();
-  drainPeerUserReplies(store, startTurn, (botId, threadId) => botHasActiveTurn(botId, threadId) || limitWaits.held(botId, threadId) || hasQueuedPrivateSends(botId) || !roomLanes.free(botId), terminalBridgeAccess, async (botId, prompt, { groupId, ...opts }) => {
+  drainPeerUserReplies(store, startTurn, (botId, threadId) => botHasActiveTurn(botId, threadId) || limitWaits.held(botId, threadId) || (hasQueuedPrivateSends(botId) && !answerBeforeQueue(botId, threadId)) || !roomLanes.free(botId), terminalBridgeAccess, async (botId, prompt, { groupId, ...opts }) => {
     if (!groupId) return startTurn(botId, prompt, opts);
     return enqueueDrainedRoomTurn(botId, opts.threadId, {
       groupId, hop: 0, instructionId: opts.excludeMessageIds[0], answerIds: opts.excludeMessageIds,
@@ -8300,7 +8312,9 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   // userMessage.id, so transcript lookup alone would show a prior user turn.
   // A Resume card carries no request of its own, so it falls back to the turn
   // the interruption cut short, unless the unsettled request already names it.
-  let recoveryLatestUserText = (opts?.cardContinuation ? "" : text.trim()) || (unsettled ? "" : latestUser?.text) || "";
+  // A queued turn already carries the exact request, including any quoted reply.
+  const requeued = opts?.owed && userMessage.queueId;
+  let recoveryLatestUserText = requeued ? "" : (opts?.cardContinuation ? "" : text.trim()) || (unsettled ? "" : latestUser?.text) || "";
   const statusTurn = commsDepth === 0 && isStatusTurn(text);
   const taskText = (record: typeof taskRecord) => record
     ? taskRecordBlock(
@@ -8378,7 +8392,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     messagesBeforeSummary = taskRows(chat.path());
     holdNotes?.(messagesBeforeSummary);
     unsettled = routineTurn || afterRefusal ? "" : unsettledRequest(priorTaskPacket, messagesBeforeSummary, skipTranscript);
-    recoveryLatestUserText = (opts?.cardContinuation ? "" : text.trim()) || (unsettled ? "" : lastUserInstruction(messagesBeforeSummary, skipTranscript)?.text) || "";
+    recoveryLatestUserText = requeued ? "" : (opts?.cardContinuation ? "" : text.trim()) || (unsettled ? "" : lastUserInstruction(messagesBeforeSummary, skipTranscript)?.text) || "";
     durableTaskRecordText = taskText(taskRecord);
     notesBeforeSummary = planNotes(messagesBeforeSummary);
     plannedAt = threadVersion(threadId);
@@ -8472,7 +8486,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         })) ?? storedTaskRecord;
       }
       taskRecord = closes.shown(storedTaskRecord);
-      recoveryLatestUserText = (opts?.cardContinuation ? "" : text.trim()) || (unsettled || (routineTurn && continuation) ? "" : lastUserInstruction(messages, skipTranscript)?.text) || "";
+      recoveryLatestUserText = requeued ? "" : (opts?.cardContinuation ? "" : text.trim()) || (unsettled || (routineTurn && continuation) ? "" : lastUserInstruction(messages, skipTranscript)?.text) || "";
       durableTaskRecordText = taskRecord
         ? taskRecordBlock(ownerHandoff ? handoffRecord(taskRecord, userMessage.id) : taskRecord, Math.max(512, Math.floor(modelContextWindow * 0.15) * 3),
             // A rotation packs the interrupted instruction (including attachment paths) as history.
@@ -8773,6 +8787,12 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   const order = orderEligible ? memoryPass.mainOrder(threadId) : "";
   let turnPrompt = orderPrompt([...turnNotes, ...recallNotes], currentPrompt, order);
   let turnTranscript = transcript;
+  const carried = unsettled && durableTaskRecordText.includes(unsettled) ? unsettledLines(priorTaskPacket, messagesBeforeSummary, skipTranscript) : [];
+  if (carried.length) {
+    // a request that answered something stays: only its history row shows what
+    const heard = new Set(carried.flatMap(row => row.steered || (requeued && !row.replyToId && !row.answersCard) ? [row.id] : []));
+    turnTranscript = transcript.filter(row => !row.id || !heard.has(row.id));
+  }
   // a room turn answers everyone there, so the owner's saved paths stay out
   const memoryText = !webhook && commsDepth === 0 && !notOwnerChats().has(threadId) ? freshSessionMemory(bot.id, threadId, taskRecord, activeMessages) : "";
   const elsewhereAsks = !webhook && commsDepth === 0 ? store.otherChatAsks(bot.id, threadId, notOwnerChats()) : [];
@@ -8820,7 +8840,12 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   let resumeFallback = buildResumeFallback(handoffFallback || ownerHandoff ? { ...fallbackInput, transcript: placeholder } : fallbackInput);
   const startText = (start: Pick<StartText, "system" | "text" | "fallback">): StartText => ({
     ...start, window: modelContextWindow, ownTools, held: start.fallback === undefined ? undefined : sessionPrompt?.last ?? modelContextWindow / 2, prompt: turnPrompt,
-    history: () => turnTranscript.map((message) => ({ role: message.role, text: replayLine(message, instance.driverKind, model) })),
+    history: () => turnTranscript.map((message) => {
+      const text = replayLine(message, instance.driverKind, model);
+      if (!ownChat) return { role: message.role, text };
+      const withoutQuote = message.withoutQuote && replayLine({ ...message, text: message.withoutQuote }, instance.driverKind, model);
+      return { ...message, text, withoutQuote };
+    }),
     nativeHistory: instance.driverKind === "codex",
     files: memoryText, record: [recordText ?? "", contextInput.asksText, durableTaskRecordText],
   });
@@ -9730,6 +9755,8 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       if (started.turnId && systemSeed) systemSeed.turnId = started.turnId;
       function markDelivered(started: { turnId: string }) {
         accountNote?.commit();
+        // Stop marked these unread, and history leaves such lines out
+        for (const row of carried) if (row.stopped) store.patchMessage(threadId, row.id, { stopped: undefined });
         const told = memoryNotes.length ? memoryLookup.accepted(botId, threadId) : [];
         restNote?.given();
         if (ownWords && userMessageId) restBack.look(botId, threadId, activeMessages, userMessageId, told);
@@ -9975,6 +10002,7 @@ const ownerRun = (run?: RoutineRun) => Boolean(run && !run.guest && !run.webhook
   && (run.wake ? run.asOwner : routines?.listRoutines().some((routine) => routine.id === run.routineId && !routine.requestedBy?.length)));
 
 routines = new RoutineManager({
+  bootId: await systemBoot,
   github: {
     device: memoryJobDevice,
     ...startsAcrossPcs({
@@ -12718,7 +12746,11 @@ const groupRoutes = createGroupRoutes({
       scheduleProfilePublish();
     },
   },
-  syncSettled: (threadId) => threadSyncGate.enabled ? syncHold.settle(threadId) : Promise.resolve(),
+  syncSettled: async (threadId) => {
+    if (!threadSyncGate.enabled || threadSyncRunning(threadId)) return;
+    await pullSyncedThread(threadId);
+    await syncHold.settle(threadId);
+  },
 });
 function joinedRoomBots(room: JoinedRoom) {
   return [...myRoomBots(room.roomId), ...syncedRoomBots(room, roomLocalBotId), ...myRoomBotTurns.claimedBots(room.roomId)];
@@ -13691,7 +13723,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         client.replayedThrough = lastSeq;
       } else {
         // a window that opens mid-answer picks up another PC's typing from the text so far
-        for (const preview of liveSync.previews()) res.write(`data: ${JSON.stringify(redactSecrets(preview))}\n\n`);
+        for (const preview of liveSync.previews()) res.write(`data: ${JSON.stringify(redactSecrets(savedPreview(preview)))}\n\n`);
         // a call that lost its connection for minutes still hears how its requests ended, and that it went on elsewhere
         for (const frame of [...voiceRequests.replay(), ...oneCall.replay()]) res.write(`data: ${JSON.stringify(frame)}\n\n`);
       }
@@ -14035,8 +14067,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (m && method === "GET") {
       const threadId = m[1];
       const drive = googleSync.catchingUp(threadId);
-      const live = () => !threadSyncRunning(threadId) && (liveSync.filling(threadId) || threadSyncV2?.piled(threadId));
-      return json(res, 200, { catchingUp: drive || live() || drive });
+      const live = () => !threadSyncRunning(threadId) && (liveSync.filling(threadId) || threadSyncV2?.piled(threadId) || syncHold.until(threadId) === "caught-up");
+      const catchingUp = drive || live() || drive;
+      return json(res, 200, { catchingUp, driveState: catchingUp === null ? googleSync.status().state : undefined });
     }
 
     // the pixels of one screen message, fetched only when something shows it

@@ -24,7 +24,6 @@ import { MspMuseAgentDriver } from "./drivers/msp/muse.ts";
 import { takePeerReplyStamp, watchPeerTurn } from "./peer-takeover.ts";
 import { persistPeerUserReply } from "./peer-user-reply.ts";
 import * as procs from "./procs.ts";
-import { ENGINE_SUMMARY_PREFIX } from "./replies.ts";
 import { captureReplyPictures } from "./reply-pictures.ts";
 import type { Message } from "./store.ts";
 import { recordEvents } from "./testing/events.ts";
@@ -63,7 +62,7 @@ const fold = required(find(parsed, (node) => ts.isSwitchStatement(node)
   && node.getText(parsed).includes("const settledReply = lastReply.get(event.threadId)")) as ts.SwitchStatement | undefined, "event.type switch");
 const clause = (type: string) => required(fold.caseBlock.clauses.find((node) => ts.isCaseClause(node) && node.expression.getText(parsed) === `"${type}"`), `${type} case`);
 const textRow = clause("item.completed");
-const settle = required(find(clause("turn.completed"), (node) => ts.isForOfStatement(node) && node.getText(parsed).includes("turnSummary.settle")), "turnSummary.settle loop");
+const settle = required(find(clause("turn.completed"), (node) => (ts.isExpressionStatement(node) || ts.isForOfStatement(node)) && node.getText(parsed).includes("turnSummary.settle")), "turnSummary.settle call");
 
 const isText = (e: RuntimeEvent): e is Extract<RuntimeEvent, { itemType: "assistant_text" }> =>
   e.type === "item.completed" && e.itemType === "assistant_text";
@@ -88,7 +87,8 @@ function chat(threadId: string, capturePictures?: (reply: Omit<Message, "id" | "
       patchRow,
     },
     pushMessage: (message: Omit<Message, "id" | "at">) => {
-      const row = { id: `message-${messages.length}`, at: 1, ...message } as Message;
+      const pictures = capturePictures?.(message);
+      const row = { id: `message-${messages.length}`, at: 1, ...message, ...(pictures && { pictures }) } as Message;
       messages.push(row);
       return row;
     },
@@ -107,7 +107,7 @@ function chat(threadId: string, capturePictures?: (reply: Omit<Message, "id" | "
   };
 }
 
-it("captures the picture when a summary-only reply becomes visible", () => {
+it("keeps the picture a short version shows", () => {
   const home = testHome();
   const attachmentsDir = join(home, "attachments");
   const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aB9sAAAAASUVORK5CYII=", "base64");
@@ -115,11 +115,8 @@ it("captures the picture when a summary-only reply becomes visible", () => {
   writeFileSync(source, bytes);
   const threadId = "summary-picture";
   const view = chat(threadId, (reply) => captureReplyPictures(reply, { baseDir: home, roots: [home], attachmentsDir }));
-  const turn = { threadId, turnId: "turn", provider: "claude", createdAt: new Date().toISOString() } as const;
   const text = "See [result](result.png) here.";
-  view.feed({ ...turn, type: "item.completed", itemType: "assistant_text", eventId: "reply", text, summarized: true });
-  expect(view.shown()).toEqual([]);
-  view.feed({ ...turn, type: "turn.completed", eventId: "done", ok: true });
+  view.feed({ threadId, turnId: "turn", provider: "claude", createdAt: new Date().toISOString(), type: "item.completed", itemType: "assistant_text", eventId: "reply", text, summarized: true });
   expect(view.shown()).toEqual([text]);
   const saved = view.messages[0]?.pictures?.["result.png"];
   expect(saved).toMatch(/^[a-f0-9]{40}\.png$/);
@@ -339,13 +336,14 @@ describe("a turn's commentary after its final answer", () => {
     }] : []);
   });
 
-  it("shows commentary live, then only the final answer once the turn completes", async () => {
+  it("keeps every line where it was written once the turn completes", async () => {
     const events = await codexTurn("t-final", [{ text: commentary, phase: "commentary" }, { text: final, phase: "final_answer" }]);
     const view = chat("t-final");
     for (const event of events.filter((e) => e.type !== "turn.completed")) view.feed(event);
     expect(view.shown()).toEqual([commentary, final]);
     view.feed(events.find((e) => e.type === "turn.completed")!);
-    expect(view.shown()).toEqual([final]);
+    expect(view.shown()).toEqual([commentary, final]);
+    expect(view.patches).toEqual([]);
   });
 
   it("keeps a commentary-only turn's rows", async () => {
@@ -357,35 +355,30 @@ describe("a turn's commentary after its final answer", () => {
     expect(view.patches).toEqual([]);
   });
 
-  it("keeps the one-line answer to a steered message after the final answer", async () => {
+  it("keeps the one-line answer to a message sent mid-turn, whichever way it reached the bot", async () => {
     const recorded = JSON.parse(readFileSync(new URL("../test/fixtures/recorded/codex/steer-reply-commentary.json", import.meta.url), "utf8"));
     const items: Array<{ text: string; phase: string }> = recorded.reply.events.map((event: { params: { item: { text: string; phase: string } } }) => event.params.item);
     expect(items.map((item) => item.phase)).toEqual(["commentary", "commentary", "final_answer"]);
-    for (const [threadId, queueId, shown] of [["t-steer", undefined, [recorded.stamp.steer, items[1].text, items[2].text]], ["t-folded", "queue-1", [recorded.stamp.steer, items[2].text]]] as const) {
+    const said = [items[0].text, recorded.stamp.steer, items[1].text, items[2].text];
+    for (const [threadId, receipt] of [
+      ["t-steer", {}],
+      ["t-typed", { sendId: "send", queueId: "receipt", steerRead: true }],
+      ["t-folded", { sendId: "send", queueId: "queue-1" }],
+    ] as const) {
       const events = await codexTurn(threadId, items);
       const view = chat(threadId);
       const [first, ...rest] = events.filter(isText);
       view.feed(first);
-      const steered: Message = { id: "user-b", at: 1, role: "user", kind: "text", text: recorded.stamp.steer, steered: true };
-      if (queueId) steered.queueId = queueId;
-      view.messages.push(steered);
+      view.messages.push({ id: "user-b", at: 1, role: "user", kind: "text", text: recorded.stamp.steer, steered: true, ...receipt });
       for (const event of rest) view.feed(event);
       view.feed(events.find((e) => e.type === "turn.completed")!);
-      expect(view.shown(), threadId).toEqual(shown);
+      expect(view.shown(), threadId).toEqual(said);
       await instance?.dispose();
       instance = undefined;
     }
   });
 
-  it("hides the next turn's commentary after a steer that got no reply", async () => {
-    const events = await codexTurn("t-stale", [{ text: commentary, phase: "commentary" }, { text: final, phase: "final_answer" }]);
-    const view = chat("t-stale");
-    view.messages.push({ id: "user-b", at: 1, role: "user", kind: "text", text: "also check the logs", steered: true }, { id: "user-c", at: 2, role: "user", kind: "text", text: "next question" });
-    for (const event of events) view.feed(event);
-    expect(view.shown()).toEqual(["also check the logs", "next question", final]);
-  });
-
-  it("gives a peer turn's Reply-to stamp to the final, not the hidden commentary", async () => {
+  it("gives a peer turn's Reply-to stamp to the final, not the commentary", async () => {
     const events = await codexTurn("t-peer", [{ text: commentary, phase: "commentary" }, { text: final, phase: "final_answer" }]);
     const view = chat("t-peer");
     const comm = { groupId: "peer-room", withBotId: "caller", withName: "Caller", withColor: "blue", peer: "reply" } as const;
@@ -419,11 +412,11 @@ describe("a turn's commentary after its final answer", () => {
       view.feed(e);
       replyText = added(replyText, reply.fold(e));
     }
-    expect(view.shown()).toEqual([partial, final]);
+    expect(view.shown()).toEqual([commentary, partial, "Still checking.", final]);
     expect(replyText).toBe(`\n${partial}\n${final}`);
   });
 
-  it("leaves Claude's narration events, rows and reply as they were", async () => {
+  it("keeps the short version of a long note where it was written", async () => {
     process.env.FAKE_CLAUDE_MODE = "narration-only";
     instance = await ClaudeDriver.create({ instanceId: "claude-test", displayName: "Claude", environment: {}, enabled: true, config: { cli: FAKE_CLAUDE, permissionMode: "acceptEdits" } });
     const events = await run("t-claude");
@@ -432,11 +425,12 @@ describe("a turn's commentary after its final answer", () => {
     expect(texts.some((e) => "phase" in e)).toBe(false);
     const view = chat("t-claude");
     for (const event of events) view.feed(event);
-    expect(view.shown()).toEqual(["final answer"]);
+    expect(view.shown()).toEqual(["only a summary", "final answer"]);
+    expect(view.messages.map((row) => row.replySource)).toEqual(["summary", "answer"]);
     expect(view.patches).toEqual([]);
     const reply = ownTurnReply(() => false);
     expect(events.map((event) => reply.fold(event)).filter(Boolean)).toEqual([
-      { text: `${ENGINE_SUMMARY_PREFIX}only a summary` },
+      { text: "[Engine summary] only a summary" },
       { text: "final answer" },
       "completed",
     ]);
@@ -598,12 +592,20 @@ describe("a final answer that restates a text from before a tool call", () => {
     expect(patches).toEqual([{ summarized: true, restated: true }]);
   });
 
-  it("keeps the line answering a steer the final restates", async () => {
+  it("shows a short version once when the final says it again", async () => {
+    const [note, answer, ...rest] = await claude();
+    const view = chat("t-claude");
+    const events = [note, answer, ...rest];
+    for (const event of events) view.feed(isText(event) && event.text === first ? { ...event, summarized: true } : event);
+    expect(view.shown()).toEqual([final]);
+  });
+
+  it("shows the line answering a steer once when the final restates it", async () => {
     const events = await claude();
     const view = chat("t-claude");
     view.messages.push({ id: "user-b", at: 1, role: "user", kind: "text", text: "how did it go?", steered: true });
     for (const event of events) view.feed(event);
-    expect(view.shown()).toEqual(["how did it go?", first, final]);
+    expect(view.shown()).toEqual(["how did it go?", final]);
   });
 
   it.each([

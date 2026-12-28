@@ -32,7 +32,7 @@ async function waitingPage(home: TwoPc, deleted = false) {
     after = batch.packets.at(-1)!.seq;
     await home.call("ingest", { batch });
   }
-  // Start the turn after the second page has been picked but before it lands.
+  // Start the turn once the first page has landed and the second still waits.
   await home.call("raceHead", { id: end.id, after: 128 });
   await home.call("pull");
   const db = new DatabaseSync(join(home.dataDir, "messages.db"), { readOnly: true });
@@ -165,8 +165,10 @@ it.each(["none", "current", "earlier"])("brings back a hidden turn on the first 
   await home.call("continuity");
   await home.call("open");
   const before = await home.snapshot();
-  expect(before.pending).toBe(repeated === "none" ? 0 : 128);
+  expect(before.pending).toBe(0);
   expect(visible(before).map((row) => row.text)).toEqual(["Start", ...notes, "Later"]);
+  // The ends that waited through the turn land first, the look needs the whole chat.
+  if (repeated === "current") await home.call("poll");
   await home.call("poll");
   const result = await home.snapshot();
   const shown = visible(result);

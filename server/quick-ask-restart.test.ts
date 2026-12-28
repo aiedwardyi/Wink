@@ -66,9 +66,9 @@ async function boot() {
     await routes.send(Readable.from([JSON.stringify(body)]) as IncomingMessage, res, ["", botId] as RegExpMatchArray);
     return out;
   }
-  // the bot's next queued turn starts and folds what may join it
-  const drain = () => queue.drainSteeredMessages(store, (botId: string, threadId: string, prompt: string, userMessage: Message | null) => {
-    const folded = foldPeerQueuedSends(store, botId, threadId, queue.queueMark(), true);
+  // the bot's next queued turn starts and folds what may join it: nothing that waited, on an engine that takes no line into a turn
+  const drain = (steering = true) => queue.drainSteeredMessages(store, (botId: string, threadId: string, prompt: string, userMessage: Message | null) => {
+    const folded = foldPeerQueuedSends(store, botId, threadId, queue.queueMark(), steering);
     dispatched.push({ threadId, prompt, id: userMessage?.id, folded });
     store.setActivity(botId, "working", threadId);
   });
@@ -164,7 +164,6 @@ it.each([
   await settle(before, threadId, HANDOFF, "handoff");
   if (direct) expect(before.row(threadId, HANDOFF)).toMatchObject({ steered: true });
   if (kind === "reply") before.store.appendMessage(threadId, { role: "bot", kind: "text", text: "The parser changed." });
-  if (kind === "waiting") expect((await before.send(bot.id, { text: "save the summary", deliver: "after" })).data.queued).toBe(true);
   const owned = before.store.activePath(threadId).filter((m) => m.takenBy === bot.id);
   expect(owned).toHaveLength(2);
   const oldMarks = upgraded ? owned.map((_m, at) => ({ emoji: OLD_MARKS[at]!, by: bot.id })) : [];
@@ -177,9 +176,9 @@ it.each([
   const after = await boot();
   const back = after.store.bot(bot.id)!;
   expect(back.busy).toBe(false);
-  after.drain();
+  after.drain(kind !== "waiting");
   await after.recoverQuickAsks(after.store, Promise.resolve([]));
-  after.drain();
+  after.drain(kind !== "waiting");
   // a new turn makes the bot busy again with no reply of its own in this chat yet
   if (direct) after.store.setActivity(bot.id, "working", "next-room");
   else expect(after.dispatched.filter((turn) => turn.threadId === threadId).map((turn) => [turn.prompt, turn.folded])).toEqual([[ORDER, kind === "fold" ? [HANDOFF] : []]]);
@@ -198,7 +197,7 @@ it.each([
   expect(answer.quick?.covers ?? []).toEqual([]);
   if (kind === "waiting") {
     after.store.setActivity(bot.id, "idle");
-    after.drain();
+    after.drain(false);
     const later = after.dispatched.filter((turn) => turn.threadId === threadId);
     expect(later.map((turn) => turn.prompt)).toEqual([ORDER, HANDOFF]);
     expect(later[1]!.id).toBe(taken.id);
@@ -216,7 +215,6 @@ it.each(["v1", "v2"] as const)("answers a handed-off question once after chat sy
   expect((await life.send(bot.id, { text: ORDER })).data.quick).toBe(true);
   expect((await life.send(bot.id, { text: HANDOFF })).data.quick).toBe(true);
   await settle(life, threadId, HANDOFF, "handoff");
-  expect((await life.send(bot.id, { text: "save the summary", deliver: "after" })).data.queued).toBe(true);
   const handed = life.row(threadId, HANDOFF)!;
   expect(handed.takenBy).toBe(bot.id);
   // what another device holds: no copy carries who took a line
@@ -239,7 +237,7 @@ it.each(["v1", "v2"] as const)("answers a handed-off question once after chat sy
   expect(answer.quick?.covers ?? []).toEqual([]);
   for (let turn = 0; turn < 2; turn++) {
     life.store.setActivity(bot.id, "idle");
-    life.drain();
+    life.drain(false);
   }
   const turns = life.dispatched.filter((turn) => turn.threadId === threadId);
   expect(turns.map((turn) => turn.prompt)).toEqual([ORDER, HANDOFF]);

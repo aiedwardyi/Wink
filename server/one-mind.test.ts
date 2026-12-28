@@ -1,17 +1,17 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
-import { StatementSync } from "node:sqlite";
+import { DatabaseSync, StatementSync } from "node:sqlite";
 import { Readable } from "node:stream";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi, type Mock } from "vitest";
 
 import { auditPrompt } from "../shared/github-prompt.ts";
 import { createBotChatRoutes } from "./bot-chat-routes.ts";
 import { estimateContextTokens, paneNotesForTurn, prepareModelContext } from "./context-compaction.ts";
 import type { RuntimeEvent } from "./contracts.ts";
-import { recallInChat, roomTextHits } from "./cold-thread.ts";
+import { recallInChat, roomTextHits, visibleNotes } from "./cold-thread.ts";
 import { DATA_DIR } from "./config.ts";
-import { insertMessage, messageDatabase, recallHitsOn, withMessageTransaction } from "./message-db.ts";
+import { insertMessage, messageDatabase, messageDbFile, recallHitsOn, withMessageTransaction } from "./message-db.ts";
 import { activeOwnerTopics, answerTaken, myChatsRoute, ownerChats, ownerSearchListed, ownerSearchOpen, ownerTopics, roomEchoesSinceLastUserTurn, roomEchoesTaken, roomEchoRow, searchOwnerChats, searchOwnerChatsFromRoom, type SearchGrant, writeOwnerPost, writeRoomEcho } from "./one-mind.ts";
 import { guestShutLine } from "./owner-search.ts";
 import type { HostedGroup } from "./rooms/asks.ts";
@@ -30,7 +30,7 @@ vi.mock("./message-db.ts", async (actual) => ({
 
 vi.mock("./cold-thread.ts", async (actual) => {
   const real = await actual<typeof import("./cold-thread.ts")>();
-  return { ...real, recallInChat: vi.fn(real.recallInChat), roomTextHits: vi.fn(real.roomTextHits) };
+  return { ...real, recallInChat: vi.fn(real.recallInChat), roomTextHits: vi.fn(real.roomTextHits), visibleNotes: vi.fn(real.visibleNotes) };
 });
 
 const CANARY = "canary-7f3e1b9d";
@@ -46,6 +46,19 @@ function world() {
     store.appendMessage(threadId, { role, kind: "text", text, ...(role === "bot" ? { from: { botId: rando.id, name: "Rando", color: "" } } : {}), ...extra });
   return { store, rando, other, say };
 }
+
+/** What the chat sync worker does: a save this process hears nothing about. */
+function onAnotherConnection(write: (db: DatabaseSync) => void) {
+  const db = new DatabaseSync(messageDbFile());
+  try {
+    write(db);
+  } finally {
+    db.close();
+  }
+}
+
+const editLine = (db: DatabaseSync, threadId: string, id: string, text: string) =>
+  expect(db.prepare("UPDATE messages SET text = ?1, json = json_set(json, '$.text', ?1) WHERE thread_id = ?2 AND id = ?3").run(text, threadId, id).changes).toBe(1);
 
 function myChats(store: Store, grant: () => SearchGrant | undefined = () => ({}), over: Partial<Parameters<typeof myChatsRoute>[2]> = {}) {
   return async (caller: { botId: string; threadId: string } | undefined, query = "starzum") => {
@@ -101,6 +114,31 @@ describe("search_my_chats", () => {
     const line = "Do not send the following until Mina signs off on the new schedule and confirms the cost of the zarnix shipment.";
     await edit(store, id, draft.id, `${"Earlier notes ".repeat(25)}\n${line}`);
     expect((await myChats(store)({ botId: id, threadId }, "zarnix shipment")).body.text).toContain(line);
+  });
+
+  it("finds a bot's answer past another bot's lines, and its first note when it only wrote notes", async () => {
+    const { store, rando, say } = world();
+    const { threadId } = rando;
+    const ask = (text: string, notes: string[], answer?: string) => {
+      say(threadId, "user", text);
+      for (const note of notes) say(threadId, "bot", note, { replySource: "commentary", replyTurnId: text });
+      say(threadId, "bot", "Another bot's line.", { replySource: "answer", replyTurnId: `${text} beside` });
+      if (answer) say(threadId, "bot", answer, { replySource: "final_answer", replyTurnId: text });
+    };
+    ask("Where is the zarnix?", ["Looking.", "Still looking."], "In the second drawer.");
+    ask("Where is the quillop?", ["Searching.", "Still searching."]);
+    for (const [search, said] of [[searchOwnerChats, "You replied:"], [searchOwnerChatsFromRoom, "You replied:"]] as const) {
+      expect(await search(store, [threadId], "zarnix", "Edward")).toContain(`${said} In the second drawer.`);
+      expect(await search(store, [threadId], "quillop", "Edward")).toContain(`${said} Searching.`);
+    }
+  });
+
+  it("shows the exact plan the owner approved after rejecting another one", async () => {
+    const { store, rando, say } = world();
+    say(rando.threadId, "user", `Plan A was rejected. ${"Earlier notes. ".repeat(50)}I approved Plan B. Use the teal header.`);
+    for (const search of [searchOwnerChats, searchOwnerChatsFromRoom]) {
+      expect(await search(store, [rando.threadId], "Plan B", "Edward")).toContain("I approved Plan B.");
+    }
   });
 
   it("shows the sentence with the most different words even when the first repeats", async () => {
@@ -419,6 +457,36 @@ describe("search_my_chats", () => {
     });
     expect(await searchOwnerChats(store, [threadId], "zarnix", "Edward")).not.toContain("Dana");
   });
+
+  it.each([["another chat", "zarnix Dana"], ["the line", "zarnix Mina"]])("shows a 1:1 line as the file has it when %s is saved beside the scan", async (saved, text) => {
+    const { store, rando, other, say } = world();
+    const line = say(rando.threadId, "user", "zarnix Dana");
+    const elsewhere = say(other.threadId, "user", "elsewhere");
+    const search = searchOwnerChats(store, [rando.threadId], "zarnix", "Edward");
+    onAnotherConnection((db) => saved === "the line" ? editLine(db, rando.threadId, line.id, "zarnix Mina") : editLine(db, other.threadId, elsewhere.id, "saved meanwhile"));
+    expect(await search).toContain(`Edward: ${text}`);
+  });
+
+  // a bot looks something up in the middle of its work: its steps and the person's next line land in the chat meanwhile
+  for (const from of ["its own chat", "a room", "a teammate's ask"]) {
+    it.each(["scan", "second look"])(`keeps what a search from ${from} found while the chat is written to beside its %s`, async (stage) => {
+      const { store, rando, say } = world();
+      const { threadId } = rando;
+      say(threadId, "user", "zarnix Dana");
+      const step = say(threadId, "bot", "Reading the file.");
+      const read = (stage === "second look" ? visibleNotes : from === "a room" ? roomTextHits : recallInChat) as Mock<(...args: unknown[]) => Promise<unknown>>;
+      const real = read.getMockImplementation()!;
+      read.mockImplementationOnce(async (...args) => {
+        const found = await real(...args);
+        store.patchMessage(threadId, step.id, { text: "Read the file." });
+        say(threadId, "user", "And the next one?");
+        return found;
+      });
+      const text = from === "its own chat" ? await searchOwnerChats(store, [threadId], "zarnix", "Edward")
+        : await searchOwnerChatsFromRoom(store, [threadId], "zarnix", "Edward", from === "a room" ? undefined : () => "asked");
+      expect(text).toContain(from === "a teammate's ask" ? "asked" : "Edward: zarnix Dana");
+    });
+  }
 
   it("expands only granted worker rows on the receiving owner's active branch", async () => {
     const { store, rando, say } = world();
@@ -825,6 +893,106 @@ describe("search_my_chats from a room", () => {
     if (!asks) expect(text).toBe(`[Private: from your 1:1 with Edward. Share only what this task needs.]\nNo match for ${JSON.stringify(query)}.`);
   });
 
+  for (const by of ["this connection", "another connection"]) for (const stage of ["starts", "ends"]) {
+    it.each(["nothing", "switch", "edit", "edit that keeps the word", "withdraw"])(`finds a line while other chats are saved as the scan ${stage}, unless ${by} changed it: %s`, async (change) => {
+      const { store, rando, other, say } = world();
+      const { threadId } = rando;
+      const old = say(threadId, "user", "zarnix Dana");
+      const elsewhere = say(other.threadId, "user", "elsewhere");
+      const text = change === "edit" ? "Mina" : "zarnix Mina";
+      const write = () => onAnotherConnection((db) => {
+        editLine(db, other.threadId, elsewhere.id, "saved meanwhile");
+        if (change === "nothing") return;
+        if (by === "this connection") {
+          if (change === "switch") store.branchMessage(threadId, old.id, "Mina");
+          else store.patchMessage(threadId, old.id, change === "withdraw" ? { takenBack: true } : { text });
+        } else if (change === "switch") {
+          db.prepare("INSERT INTO messages VALUES (?1, 'other-side', 1, 'user', 'text', 'Mina', json_object('id', 'other-side', 'at', 1, 'role', 'user', 'kind', 'text', 'text', 'Mina', 'parentId', NULL))").run(threadId);
+          db.prepare("UPDATE thread_state SET active_leaf_id = 'other-side' WHERE thread_id = ?").run(threadId);
+        } else if (change === "withdraw") db.prepare("UPDATE messages SET json = json_set(json, '$.takenBack', json('true')) WHERE thread_id = ? AND id = ?").run(threadId, old.id);
+        else editLine(db, threadId, old.id, text);
+      });
+      const read = vi.mocked(roomTextHits).getMockImplementation()!;
+      if (stage === "ends") vi.mocked(roomTextHits).mockImplementationOnce(async (...args) => {
+        const hits = await read(...args);
+        expect(hits.map((hit) => hit.messageId)).toEqual([old.id]);
+        write();
+        return hits;
+      });
+      const search = searchOwnerChatsFromRoom(store, [threadId], "zarnix", "Edward");
+      if (stage === "starts") write();
+      expect(await search).toContain(change === "nothing" ? "Edward: zarnix Dana" : change === "edit that keeps the word" ? "Edward: zarnix Mina" : 'No match for "zarnix".');
+    });
+  }
+
+  it("keeps a line when another chat is saved again while its branch is checked after a reply", async () => {
+    const { store, rando, other, say } = world();
+    const { threadId } = rando;
+    say(threadId, "user", "zarnix Dana");
+    const elsewhere = say(other.threadId, "user", "elsewhere");
+    const save = (text: string) => onAnotherConnection((db) => editLine(db, other.threadId, elsewhere.id, text));
+    const read = vi.mocked(roomTextHits).getMockImplementation()!;
+    vi.mocked(roomTextHits).mockImplementationOnce(async (...args) => {
+      const hits = await read(...args);
+      say(threadId, "bot", "Got it.");
+      return hits;
+    });
+    const check = vi.mocked(visibleNotes).getMockImplementation()!;
+    vi.mocked(visibleNotes).mockImplementationOnce(async (...args) => {
+      const shown = check(...args);
+      save("while it is checked");
+      const ids = await shown;
+      save("after it is checked");
+      return ids;
+    });
+    expect(await searchOwnerChatsFromRoom(store, [threadId], "zarnix", "Edward")).toContain("Edward: zarnix Dana");
+  });
+
+  // each read of the second look, the reply's own look at the branch left out; the line is read after the head, so only a switch comes too late there
+  for (const [read, nth, changes] of [["branch", 2, ["switch", "edit", "withdraw"]], ["head", 1, ["edit", "withdraw"]]] as const) {
+    it.each(changes)(`drops a line another connection changes right after ${read} read ${nth} of its second look: %s`, async (change) => {
+      const { store, rando, say } = world();
+      const { threadId } = rando;
+      const old = say(threadId, "user", "zarnix Dana");
+      const other = store.branchMessage(threadId, old.id, "Mina")!;
+      store.setActiveLeaf(threadId, old.id);
+      let reads = -1;
+      const seen = (kind: string) => {
+        if (reads < 0 || kind !== read || ++reads !== nth) return;
+        onAnotherConnection((db) => {
+          if (change === "switch") db.prepare("UPDATE thread_state SET active_leaf_id = ? WHERE thread_id = ?").run(other.id, threadId);
+          else if (change === "withdraw") db.prepare("UPDATE messages SET json = json_set(json, '$.takenBack', json('true')) WHERE thread_id = ? AND id = ?").run(threadId, old.id);
+          else editLine(db, threadId, old.id, "Mina");
+        });
+      };
+      const scan = vi.mocked(roomTextHits).getMockImplementation()!;
+      vi.mocked(roomTextHits).mockImplementationOnce(async (...args) => {
+        const hits = await scan(...args);
+        say(threadId, "bot", "Got it.");
+        reads = 0;
+        return hits;
+      });
+      const branch = store.recallBranch.bind(store);
+      store.recallBranch = (id) => {
+        const selected = branch(id);
+        seen("branch");
+        return selected;
+      };
+      const get = StatementSync.prototype.get;
+      const spy = vi.spyOn(StatementSync.prototype, "get").mockImplementation(function (this: StatementSync, ...args) {
+        const row = get.apply(this, args);
+        if (row && "kept" in row && args.some((value) => value === threadId)) seen("head");
+        return row;
+      });
+      try {
+        expect(await searchOwnerChatsFromRoom(store, [threadId], "zarnix", "Edward")).toContain('No match for "zarnix".');
+      } finally {
+        spy.mockRestore();
+      }
+      expect(reads).toBeGreaterThanOrEqual(nth);
+    });
+  }
+
   for (const stage of ["reading", "asking"]) {
     it.each(["reply", "switch", "edit", "withdraw"])("checks a room hit when the chat changes while " + stage + ": %s", async (change) => {
       const { store, rando, say } = world();
@@ -955,7 +1123,7 @@ describe("1:1 topics", () => {
     expect(new Store(selection).row(threadId, saved.id)?.compaction).toEqual(saved.compaction);
   });
 
-  it.each(["row", "lastCompaction"])("repairs a stale saved contact on the first %s read after restart", (read) => {
+  it.each(["room", "lastCompaction"])("repairs a stale saved contact on the first %s read after restart", (read) => {
     const { store, rando, say } = world();
     const { threadId } = rando;
     const covered = say(threadId, "user", "Ready.");
@@ -965,7 +1133,10 @@ describe("1:1 topics", () => {
       contextWindow: 128_000, estimatedTokensBefore: 1_000, sourceMessageCount: 1,
     });
     const cold = new Store(selection);
-    const row = read === "row" ? cold.row(threadId, saved.id) : cold.lastCompaction(threadId);
+    const view = read === "room" ? activeOwnerTopics(cold, rando, "Ed") : cold.lastCompaction(threadId);
+    expect(JSON.stringify(view)).toContain("Project Mercury.");
+    expect(JSON.stringify(view)).not.toContain("bob@example.test");
+    const row = new Store(selection).row(threadId, saved.id);
     expect(row?.id).toBe(saved.id);
     expect(JSON.stringify(row?.compaction)).not.toContain("bob@example.test");
   });
@@ -983,10 +1154,11 @@ describe("1:1 topics", () => {
     const db = messageDatabase();
     db.exec("CREATE TEMP TRIGGER full BEFORE UPDATE ON messages BEGIN SELECT RAISE(ABORT, 'full'); END");
     try {
-      for (const view of [cold.activePath(threadId), cold.messagesFor(threadId), cold.row(threadId, saved.id), cold.lastCompaction(threadId)]) {
+      for (const view of [activeOwnerTopics(cold, rando, "Ed"), cold.activePath(threadId), cold.messagesFor(threadId), cold.lastCompaction(threadId)]) {
         expect(JSON.stringify(view)).toContain("Project Mercury.");
         expect(JSON.stringify(view)).not.toContain("bob@example.test");
       }
+      expect(db.prepare("SELECT json FROM messages WHERE id = ?").get(saved.id)?.json).toContain("bob@example.test");
     } finally {
       db.exec("DROP TRIGGER full");
     }

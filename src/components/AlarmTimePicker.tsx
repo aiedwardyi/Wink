@@ -53,7 +53,7 @@ function Wheel({ label, value, min = 0, max, periods, onChange }: {
       {[-2, -1, 0, 1, 2].map(step => (
         <span key={step} aria-hidden="true" data-step={step} style={{ height: ROW }}
           className={cn("flex items-center justify-center text-ink-secondary",
-            Math.abs(step) === 2 ? "text-[17px] [@media(max-height:400px)]:hidden" : "text-[21px]",
+            Math.abs(step) === 2 ? "text-[17px] [@media(max-height:400px)]:hidden" : "text-[20px]",
             !step && "text-[28px] font-semibold text-accent-text")}>{show(value + step)}</span>
       ))}
     </div>
@@ -140,7 +140,7 @@ export function AlarmTimePicker({ label, time, display, twelve, className, onCha
                 {locale === "en" && half}
               </div>
             </div>
-            <button type="button" className={cn(CARD_BUTTON, PRIMARY_BUTTON, "mt-4 h-12 w-full text-[16px] font-semibold")}
+            <button type="button" className={cn(CARD_BUTTON, PRIMARY_BUTTON, "mt-4 h-12 w-full text-[14px] font-semibold")}
               onClick={() => { if (draft) onChange(draft); close(); }}>{t("workers.done")}</button>
           </div>
         </div>,

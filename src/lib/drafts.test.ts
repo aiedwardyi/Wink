@@ -347,11 +347,49 @@ it("calls no line gone on a read that was refused", async () => {
   expect([drafts.unconfirmedSend("other"), drafts.roomHoldGone(localStorage, "group", "other")]).toEqual([null, true]);
 });
 
+const chip = (name: string) => ({ kind: "file" as const, id: name, path: `/pc/${name}`, name, size: 4 });
+
+it.each([false, true])("does not bring back a removed file on a chat switch (newer file in another window: %s)", async (newer) => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const here = await page();
+  const other = await page();
+  const key = "omb-draft-attachments";
+  const attachElsewhere = (name: string) => {
+    const before = localStorage.getItem(key);
+    other.setDraftAttachments(localStorage, box, [chip(name)]);
+    here.draftChangedElsewhere(key, before, localStorage.getItem(key));
+  };
+  let chips: string[] = [];
+  let remove!: () => void;
+  const Box = () => {
+    const [, , files, setFiles] = here.useComposerDraft(box);
+    chips = files.map(file => file.id);
+    remove = () => setFiles(current => current.filter(file => file.id !== files[0].id));
+    return null;
+  };
+  const root = createRoot(document.createElement("div"));
+  const visit = () => act(async () => root.render(createElement(Box)));
+  await visit();
+  await act(async () => root.render(null));
+  attachElsewhere("notes.txt");
+  await visit();
+  expect(chips).toEqual(["notes.txt"]);
+  if (newer) {
+    attachElsewhere("budget.txt");
+    expect(here.getDraftAttachments(localStorage, box)).toEqual([chip("budget.txt")]);
+  }
+  await act(async () => remove());
+  expect(chips).toEqual([]);
+  await act(async () => root.render(null));
+  await visit();
+  expect(chips).toEqual(newer ? ["budget.txt"] : []);
+  await act(async () => root.unmount());
+});
+
 it.each(["Stop", "a refused room line", "a waiting line taken back"])("%s puts words back ahead of what this window's box holds, not another window's", async (way) => {
   const drafts = await page();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const line = { id: "q1", queueId: "q1", text: "asked" };
-  const chip = (name: string) => ({ kind: "file" as const, id: name, path: `/pc/${name}`, name, size: 4 });
   let words = "";
   let chips: string[] = [];
   let write!: (next: string) => void;

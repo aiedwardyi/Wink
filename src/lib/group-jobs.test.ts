@@ -416,7 +416,7 @@ describe("group activity over the frames the server sent", () => {
       store, group, verifyDisposition: { interrupted: true }, unreadTurns: turnUnread(), roomTurnLines: new Map([["t1", { from, turnLineId: "m1", ask: false }]]), turnEndStamp,
       stoppedTurnEnd: () => "cancelled", event: { threadId: "t1", turnId: "turn-1" }, roomThreadId: "t1", turnOwnerId: "pixel", member: undefined, roomHeld: false,
       summaryBuild: { onSettled() {} }, forumTurnWatcher: { turnStopped() {} },
-      groupSpeakers: new Map(), groupLines: { busy: () => null }, activeVpsThreads: new Map(), stopScreenPoller: () => {}, onRoomLane: () => false,
+      groupSpeakers: new Map(), groupLines: { busy: () => null }, activeVpsThreads: new Map(), stopScreenPoller: () => {}, onRoomLane: () => false, paneNoteTurnThreads: new Set(),
     };
     const run = (body: string) => evalSlice(deps, `{${body}}`, "serverStop deps in src/lib/group-jobs.test.ts");
     (deps.unreadTurns as ReturnType<typeof turnUnread>).start("t1", "turn-1", store.rowMark());

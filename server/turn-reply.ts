@@ -4,11 +4,10 @@
 import type { RuntimeEvent } from "./contracts.ts";
 import { isWakeCard } from "../shared/routine-run.ts";
 import { isReply } from "../src/lib/shown-message.ts";
-import { ENGINE_SUMMARY_PREFIX } from "./replies.ts";
+import { SHORT_VERSION_PREFIX } from "./replies.ts";
 import type { Message, RowMark } from "./store.ts";
 
 export type TurnReplyStep = { text: string; replace?: boolean } | "completed" | null;
-type Phase = Extract<RuntimeEvent, { itemType: "assistant_text" }>["phase"];
 
 export function ownTurnReply(stale: (threadId: string, turnId: string | undefined) => boolean) {
   let own: string | undefined;
@@ -39,7 +38,7 @@ export function ownTurnReply(stale: (threadId: string, turnId: string | undefine
       own ??= e.turnId;
       if (e.turnId && e.turnId !== own) return null;
       if (e.phase === "commentary" && final) return null;
-      const text = e.summarized ? `${ENGINE_SUMMARY_PREFIX}${e.text}` : e.text;
+      const text = e.summarized ? SHORT_VERSION_PREFIX + e.text : e.text;
       if (e.phase !== "commentary") retained.push(text);
       if (e.phase !== "final_answer" || final) return { text };
       final = true;
@@ -53,10 +52,6 @@ const COMMON = new Set("the and that have for not with you this but his from the
 const words = (text: string) => (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((word) => /^\p{N}+$/u.test(word) || /[가-힣]/u.test(word) || (word.length >= 3 && !COMMON.has(word)));
 // links, link or image targets, code, paths and file names
 const KEPT = /https?:\/\/[^\s<>()\]]*[^\s<>()\].,;:!?'"]|\]\([^)\s]+\)|```[\s\S]*?```|`[^`\n]+`|(?:[A-Za-z]:)?[\w.~-]*(?:[\\/][\w.~-]+)+|\b[\w-]+\.[A-Za-z]\w{1,4}\b/g;
-
-const SHOWS = [/https?:\/\/[^\s<>()\]]*[^\s<>()\].,;:!?'"]/g, /\]\(([^)\s]+)\)/g, /\b[\w-]+(?:\.[\w-]+)*\.[A-Za-z]\w{1,4}\b/g];
-/** The links, link or image targets and file names a text shows. */
-const shows = (text: string) => SHOWS.flatMap((pattern) => [...text.matchAll(pattern)].map((match) => match[1] ?? match[0]));
 
 type Said = { id: string; text: string; substantial?: boolean; sentences?: string[]; stays?: boolean };
 
@@ -99,7 +94,7 @@ function sentences(row: Said): string[] {
 /** Keep headings with their results. Links and timings may move to the end. */
 function restates(later: Said, earlier: Said): boolean {
   if (!(earlier.substantial ??= new Set(words(earlier.text)).size >= 8)) return false;
-  if (later.text === earlier.text || (earlier.text.endsWith("\n") && later.text.startsWith(earlier.text))) return true;
+  if (later.text.replace(/^Done\.\s+/, "") === earlier.text || later.text === earlier.text || (earlier.text.endsWith("\n") && later.text.startsWith(earlier.text))) return true;
   const after = sentences(later);
   const before = sentences(earlier);
   // A preface can deny or quote the entire earlier answer.
@@ -130,48 +125,23 @@ export function unrestated(texts: string[]): string[] {
   return texts.filter((_, i) => !rows.slice(i + 1).some((later) => restates(later, rows[i]!)));
 }
 
-/** Per thread, the turn's engine summaries. A turn that wrote no other text
- * shows them at its end, or it would look empty; one with a final answer
- * hides its commentary, except the last to show a link, file name or picture,
- * and a text a later one restates. */
-export function turnSummaries(hide?: (threadId: string, ids: string[], restated?: true) => void) {
-  const turns = new Map<string, { turnId?: string; ids: string[]; replied: boolean; commentary: string[]; final: boolean; said: Said[] }>();
+/** Per thread, what the turn said: a text a later one restates is hidden at its end. */
+export function turnSummaries(hide: (threadId: string, ids: string[]) => void) {
+  const turns = new Map<string, { turnId?: string; said: Said[] }>();
   return {
     /** `stays` for a row no restatement hides, or is hidden by. */
-    note(threadId: string, turnId: string | undefined, messageId: string, summarized: boolean, phase?: Phase, text?: string, stays?: boolean) {
+    note(threadId: string, turnId: string | undefined, messageId: string, text: string, stays?: boolean) {
       let turn = turns.get(threadId);
-      if (!turn || (turn.turnId && turnId && turn.turnId !== turnId)) turns.set(threadId, (turn = { turnId, ids: [], replied: false, commentary: [], final: false, said: [] }));
+      if (!turn || (turn.turnId && turnId && turn.turnId !== turnId)) turns.set(threadId, (turn = { turnId, said: [] }));
       turn.turnId ??= turnId;
-      if (summarized) turn.ids.push(messageId);
-      else turn.replied = true;
-      if (phase === "commentary") turn.commentary.push(messageId);
-      else if (phase === "final_answer") turn.final = true;
-      if (!summarized && text) turn.said.push({ ...said(text, messageId), stays });
+      if (text) turn.said.push({ ...said(text, messageId), stays });
     },
-    settle(threadId: string, turnId: string | undefined, quiet = false): string[] {
+    settle(threadId: string, turnId: string | undefined): void {
       const turn = turns.get(threadId);
-      if (!turn || (turn.turnId && turnId && turn.turnId !== turnId)) return [];
+      if (!turn || (turn.turnId && turnId && turn.turnId !== turnId)) return;
       turns.delete(threadId);
-      const hidden = new Set(turn.final ? turn.commentary : []);
-      const restated: string[] = [];
-      // commentary a final hides cannot stand in for an earlier row
-      const later: Said[] = [];
-      const shown = new Set<string>();
-      for (const row of turn.said.reverse()) {
-        const own = shows(row.text);
-        if (!row.stays && later.some((other) => !other.stays && restates(other, row))) {
-          restated.unshift(row.id);
-          if (hidden.delete(row.id)) continue;
-        } else if (hidden.has(row.id)) {
-          if (own.every((part) => shown.has(part))) continue;
-          hidden.delete(row.id);
-        }
-        later.push(row);
-        for (const part of own) shown.add(part);
-      }
-      if (hidden.size) hide?.(threadId, [...hidden]);
-      if (restated.length) hide?.(threadId, restated, true);
-      return turn.replied || quiet ? [] : turn.ids;
+      const restated = turn.said.filter((row, i) => !row.stays && turn.said.slice(i + 1).some((later) => !later.stays && restates(later, row)));
+      if (restated.length) hide(threadId, restated.map((row) => row.id));
     },
   };
 }

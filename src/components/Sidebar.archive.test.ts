@@ -275,6 +275,34 @@ describe("bot archive from its menu", () => {
     expect(sidebar).toContain('deleteReach === "every-pc" ? "chrome.deleteBotBodyAllPcs" : "chrome.deleteBotBody"');
   });
 
+  it("keeps the move destination under the pointer until it leaves", async () => {
+    bots = [bot("ada", "Ada", false), { ...bot("bo", "Bo", false), section: "Work" }];
+    const { root } = await renderSidebar();
+    try {
+      await openMenu("Ada");
+      await act(async () => buttonByText("Move to section").click());
+      const first = () => document.querySelector<HTMLButtonElement>("[data-section-picker] button")!;
+      const work = first();
+      expect(work.dataset.listPress).toBe("Work");
+      await act(async () => work.dispatchEvent(new window.PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })));
+      const refresh = (next: Bot[]) => act(async () => {
+        bots = next;
+        root.render(createElement(I18nProvider, null, createElement(Sidebar, { open: true, onClose: () => undefined })));
+      });
+      const withHome = [{ ...bot("max", "Max", false), section: "Home" }, ...bots];
+      await refresh(withHome);
+      expect(first()).toBe(work);
+      await refresh([bot("ada", "Ada", false)]);
+      expect(first()).toBe(work);
+      expect(work.classList.contains("invisible")).toBe(true);
+      await act(async () => work.parentElement!.dispatchEvent(new window.PointerEvent("pointerout", { bubbles: true, relatedTarget: document.body })));
+      await refresh(withHome);
+      expect(first().dataset.listPress).toBe("Home");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("hides Archived bots at zero, shows it at one, and restore unhides that bot", async () => {
     bots = [bot("ada", "Ada", false), bot("bo", "Bo", true)];
     const { root } = await renderSidebar();
@@ -292,6 +320,7 @@ describe("bot archive from its menu", () => {
       await act(async () => {
         buttonByText("Archived bots").click();
       });
+      expect(buttonByText("Restore").dataset.listPress).toBe("bo");
       await act(async () => {
         buttonByText("Restore").click();
       });
@@ -482,7 +511,8 @@ describe("Recently deleted", () => {
       expect(panel.textContent).toContain("12 deleted");
       expect(panel.textContent).toContain("23 days left");
       expect(panel.textContent).toContain("1 day left");
-      expect([...panel.querySelectorAll("button")].filter((node) => node.textContent === "Restore")).toHaveLength(12);
+      const restore = [...panel.querySelectorAll("button")].filter((node) => node.textContent === "Restore");
+      expect(restore.map((button) => button.dataset.listPress)).toEqual(trash.map((bot) => bot.id));
       const name = [...panel.querySelectorAll("div")].find((node) => node.textContent === long)!;
       expect(name.className).toContain("truncate");
     } finally {

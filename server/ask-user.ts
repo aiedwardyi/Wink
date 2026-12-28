@@ -326,7 +326,7 @@ export function askTurnTexts() {
     text(botId: string, threadId: string, turnId: string | undefined, messageId: string, phase?: string) {
       const turn = turns.get(key(botId, threadId));
       const same = turn && (!turn.turnId || !turnId || turn.turnId === turnId);
-      // commentary after the final answer is hidden
+      // a tap lands on the final answer, not on commentary after it
       if (same && turn.final && phase === "commentary") return;
       turns.set(key(botId, threadId), { turnId: (same && turn.turnId) || turnId, messageId, final: (same && turn.final) || phase === "final_answer" });
     },

@@ -55,8 +55,8 @@ const clickBotRemove = async (name: string) => {
   await act(async () => button(`More actions for ${name}`).click());
   await act(async () => document.querySelector<HTMLButtonElement>('[role="menu"]:not([data-closing]) [data-menu-action="remove"]')!.click());
 };
-const personNames = () => [...peopleRoot().querySelectorAll('[data-member="person"], [data-room-removed]')].flatMap((each) => each.querySelector(".truncate")?.textContent ?? []);
-const memberSequence = () => [...peopleRoot().querySelectorAll("[data-member], [data-room-removed]")].map((each) => each.getAttribute("data-room-bot") ?? each.querySelector(".truncate")?.textContent ?? "");
+const personNames = () => [...peopleRoot().querySelectorAll('[data-member="person"], [data-room-removed]')].flatMap((each) => each.querySelector(".member-name, .truncate")?.textContent ?? []);
+const memberSequence = () => [...peopleRoot().querySelectorAll("[data-member], [data-room-removed]")].map((each) => each.getAttribute("data-room-bot") ?? each.querySelector(".member-name, .truncate")?.textContent ?? "");
 const point = (target: Element, type: "pointerover" | "pointerout") => act(async () => target.dispatchEvent(new PointerEvent(type, { bubbles: true, relatedTarget: type === "pointerout" ? document.body : null })));
 const reducedMotion = () => vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(prefers-reduced-motion: reduce)", media: query, addEventListener() {}, removeEventListener() {} }));
 const bulletins = () => mock.dispatched.flatMap((action) => action.type === "patchGroup" && "bulletin" in action.patch ? [action.patch.bulletin] : []);
@@ -316,14 +316,14 @@ describe("Room details", () => {
       if (path === "/api/phone-relay" && method === "PUT") return (on = true), json({ enabled: true });
       return on ? json({ code: CODE }) : json({ error: "phone access is off" }, 409);
     });
-    expect(calls).toEqual([{ method: "POST", path: "/api/rooms/r1/invites" }, { method: "GET", path: "/api/rooms/r1/guest-link" }]);
+    expect(calls).toEqual([{ method: "POST", path: "/api/rooms/r1/invites" }]);
     expect(document.querySelector('[role="dialog"], [role="alertdialog"]')).toBeNull();
     await act(async () => section("room").querySelector<HTMLButtonElement>("[data-group-invite]")!.click());
     await settle();
     expect(document.body.textContent).toContain("Teammates join this group through this PC. This turns it on and makes the invite code.");
     await confirm("Turn On and Invite");
     await settle();
-    expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual(["POST /api/rooms/r1/invites", "GET /api/rooms/r1/guest-link", "POST /api/rooms/r1/invites", "PUT /api/phone-relay", "POST /api/rooms/r1/invites"]);
+    expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual(["POST /api/rooms/r1/invites", "POST /api/rooms/r1/invites", "PUT /api/phone-relay", "POST /api/rooms/r1/invites"]);
     expect(section("room").textContent).toContain(CODE.slice(0, 12));
     expect(section("room").querySelector('[role="alert"]')).toBeNull();
     expect(mock.dispatched).not.toContainEqual(expect.objectContaining({ type: "toggleAppSettings" }));
@@ -403,7 +403,7 @@ describe("Room details", () => {
 
   it("says why Invite has no code when the group is busy", async () => {
     await open({ group }, () => json({ error: "this group is working - finish that turn first" }, 409));
-    expect(calls).toEqual([{ method: "GET", path: "/api/rooms/group-1/guest-link" }]);
+    expect(calls).toEqual([]);
     await act(async () => section("room").querySelector<HTMLButtonElement>("[data-group-invite]")!.click());
     await settle();
     expect(section("room").querySelector('[role="alert"]')!.textContent).toBe("This group is working. Try again when it's done.");
@@ -427,7 +427,7 @@ describe("Room details", () => {
   it("waits for Invite while a shared room is missing, and shows the code once it comes back", async () => {
     const answer = () => json({ roomId: "r1", code: CODE, carried: 0, group: shared([]) });
     await open({ group: { ...group, hosted: { roomId: "r1" }, room: { missing: true } } }, answer);
-    expect(calls).toEqual([{ method: "GET", path: "/api/rooms/r1/guest-link" }]);
+    expect(calls).toEqual([]);
     expect(section("room").querySelector("[data-group-invite]")).not.toBeNull();
     await act(async () => root.render(createElement(I18nProvider, null, createElement(RoomDetailsPanel, { group: shared([]) }))));
     await settle();

@@ -61,7 +61,7 @@ function turnScope(accountNotices: ReturnType<typeof createAccountNotices>, disp
     routineCardsSinceLastUserTurn: () => [], quickAnswers: [], callLines: [], stoppedNotes: [], closedAsk: [], quickAnswersSinceLastUserTurn: () => [], roomEchoes: [], roomEchoesSinceLastUserTurn: () => [], turnOpts: {}, replaysTranscript: false, transcript: [], recycleDeferred: false, seed: {}, systemSeed: null,
     markMailRead: vi.fn(), markPaneMailRead: vi.fn(), askNotes: [], closes: { notes: () => [] },
     ownChat: true, commsDepth: 0, userMessage: {}, memoryPass: { mainOrder: () => "" }, orderPrompt,
-    memoryNotes: [], forumNotes: [], ownWords: false, restNote: undefined, memoryLookup: { accepted: vi.fn() }, boardRecall: { accepted: vi.fn() },
+    memoryNotes: [], forumNotes: [], ownWords: false, restNote: undefined, carried: [], memoryLookup: { accepted: vi.fn() }, boardRecall: { accepted: vi.fn() },
   };
 }
 

@@ -12,13 +12,13 @@ import { isPhone, PHONE_QUERY, PHONE_SHEET_MAX } from "@/lib/phone-swipe";
 import { groupRoster, keepOrder, rowKey, type RosterHead } from "@/lib/room-roster";
 import type { KeptTab } from "@/lib/show-pane";
 import { useBackLayer } from "@/lib/use-back-layer";
-import { cancelListPress } from "@/lib/list-press";
 import { useIsPhone, useSheetSwipe } from "@/lib/use-phone-swipe";
 import { usePresence } from "@/lib/use-presence";
 import { shownModelSelection, useStore, type Bot as DirectoryBot, type Group, type Message } from "@/state/store";
 import type { PaneNote } from "../../shared/pane-note";
 import type { BotAvatarCrop } from "../../shared/bot-avatar";
 import { sameModelSelection } from "../../shared/model-selection";
+import { spacedModelLabel } from "../../shared/replaced-models";
 import { isRealTime } from "../../shared/real-time";
 import { roomBotPc, roomBotReachable, type GroupJob, type GroupJobState, type GroupJobsInput, type GroupJobsSource, type JobBot } from "@/lib/group-jobs";
 import { listedRuns, listedSessionId, workerAnchors, type PaneLabel, type WorkerRun, type WorkerShownState } from "@/lib/worker-runs";
@@ -86,7 +86,7 @@ export function WorkerMark({ provider, compact = false, small = false }: { provi
 }
 
 // Drawn, not typed: text glyph shapes render differently per OS.
-function WorkerStatusMark({ state }: { state: WorkerShownState }) {
+export function WorkerStatusMark({ state }: { state: WorkerShownState }) {
   return (
     <span aria-hidden data-worker-mark className="flex size-3 shrink-0 items-center justify-center">
       {state === "working" ? <span className={cn("size-2 rounded-full", WORKER_STATUS.working.dot)} />
@@ -645,7 +645,7 @@ export function buildPeopleRoster(input: RosterInputs & { room: RosterRoom }): P
     return {
       id: bot.id, name: bot.name, owner: bot.owner ?? "host",
       avatar: { name: face.name, color: face.color ?? null, mascotStyle: face.mascotStyle ?? null, avatarUrl: known?.avatarUrl ?? null, avatarCrop: known?.avatarCrop ?? null, ...(!known && bot.portrait ? { portrait: bot.portrait } : {}) },
-      modelText: label ? compactSidebarModelLabel(label) : bot.model?.label ?? label,
+      modelText: label ? compactSidebarModelLabel(label) : bot.model ? spacedModelLabel(bot.model.label) : label,
       // another PC's bot: the engine and name its own PC sent
       modelDriverKind: label ? engine?.driverKind : bot.model?.kind,
       unreachablePc: roomBotReachable(bot, room) ? undefined : roomBotPc(bot, room) ?? "",
@@ -832,16 +832,15 @@ function PeopleListBody({ roster, workers, focusWorker, onMention, onClose, acti
     return { menuKey: key, label, open: menu?.key === key, phone, setMenu };
   };
 
-  const botProps = (bot: PeopleRosterBot, index: number, bots: PeopleRosterBot[]): MemberBotProps => {
+  const botProps = (bot: PeopleRosterBot): MemberBotProps => {
     const sameName = (botNameCounts.get(bot.name) ?? 0) > 1;
     const name = sameName && bot.modelText ? `${bot.name} (${bot.modelText})` : bot.name;
     const items = workersByBot.get(bot.id);
     return {
       bot,
-      wide: index % 2 === 0 && index === bots.length - 1,
       shared: Boolean(actions?.isShared?.(bot)),
       ...menuProps(`bot:${bot.id}`, name, botItems(bot, actions?.canShareBot?.(bot), actions?.canRemoveBot?.(bot))),
-      ...(items && { items, workerOwner: name, livePanes: workers?.livePanes, onOpenTerminalPane: workers?.onOpenTerminalPane, onClose }),
+      ...(items && { items, livePanes: workers?.livePanes, onOpenTerminalPane: workers?.onOpenTerminalPane, onClose }),
     };
   };
 
@@ -869,7 +868,7 @@ function PeopleListBody({ roster, workers, focusWorker, onMention, onClose, acti
         <div className="verify-watch-bar show-frame-bar" onClickCapture={(event) => {
           if (event.target instanceof Element && event.target.closest(".member-action")) event.currentTarget.parentElement!.scrollTop = 0;
         }}>
-          {roster.face ? <WorkerCrest face={roster.face} size={phone ? 36 : 44} /> : <span aria-hidden className="show-workers-crest"><Users size={20} /></span>}
+          {roster.face ? <WorkerCrest face={roster.face} size={28} /> : <span aria-hidden className="show-workers-crest"><Users size={15} /></span>}
           <div className="show-workers-title">
             <h2 className="show-frame-name" title={roster.name}>{roster.name}</h2>
             <p>{t("show.peopleHere", { count: roster.people.length + roster.bots.length })}</p>
@@ -879,11 +878,10 @@ function PeopleListBody({ roster, workers, focusWorker, onMention, onClose, acti
         <ul ref={listRef} aria-label={t("show.members")} {...hold}>
           {cards}
           {(roster.removed ?? []).map((person) => (
-            <li key={`removed:${person.id}`} data-room-removed className="border-t border-hairline/40">
-              <div className="flex min-h-[36px] items-center gap-2.5 px-3 py-1 text-[13.5px]">
-                <span className="pointer-events-none flex shrink-0">
-                  <InitialsAvatar initials={profileInitials({ name: person.name })} size={24} tone="bg-control" />
-                </span>
+            <li key={`removed:${person.id}`} data-room-removed>
+              <div className="member-row">
+                <span className="member-gap" />
+                <InitialsAvatar initials={profileInitials({ name: person.name })} size={22} tone="bg-control" />
                 <span className="min-w-0 flex-1 truncate text-ink-secondary">{person.name}</span>
                 {actions?.onLetBackIn && (
                   <button
@@ -891,7 +889,7 @@ function PeopleListBody({ roster, workers, focusWorker, onMention, onClose, acti
                     data-list-press={person.id}
                     onClick={() => actions.onLetBackIn?.(person)}
                     aria-label={t("teamRoom.letBackNamed", { name: person.name })}
-                    className="shrink-0 rounded-md px-2 py-1 text-[12px] font-medium text-accent-text hover:bg-raised"
+                    className="-mr-2 shrink-0 rounded-md px-2 py-1 text-[12px] font-medium text-accent-text hover:bg-raised"
                   >
                     {t("teamRoom.letBack")}
                   </button>
@@ -900,18 +898,18 @@ function PeopleListBody({ roster, workers, focusWorker, onMention, onClose, acti
             </li>
           ))}
           {((roster.strays?.length ?? 0) > 0 || strayWorkers.length > 0) && (
-            <>
-              <li className="border-t border-hairline/40 px-3 pb-0.5 pt-2 text-[12px] text-ink-secondary">{t("teamRoom.notInGroup")}</li>
-              {strays && strays.length > 0 && (
-                <li><ul className="member-bots">{strays.map((props) => <MemberBot key={props.bot.id} {...props} />)}</ul></li>
-              )}
-              <MemberWorkerRows items={strayWorkers} stray livePanes={workers?.livePanes ?? null} onOpenTerminalPane={workers?.onOpenTerminalPane} onClose={onClose} />
-            </>
+            <li>
+              <p className="px-[13px] py-1 text-[12px] text-ink-secondary">{t("teamRoom.notInGroup")}</p>
+              <ul>
+                {strays?.map((props) => <MemberBot key={props.bot.id} {...props} />)}
+                <MemberWorkerRows items={strayWorkers} stray livePanes={workers?.livePanes ?? null} onOpenTerminalPane={workers?.onOpenTerminalPane} onClose={onClose} />
+              </ul>
+            </li>
           )}
         </ul>
-        {actions?.footer && <div className="border-t border-hairline/40 py-0.5">{actions.footer}</div>}
-        {actions?.codeChanged && <p role="status" className="px-3 pb-2 text-[12.5px] text-ink-secondary">{t("teamRoom.codeChanged")}</p>}
-        {actions?.problem && <p role="alert" className="px-3 pb-2 text-[12.5px] text-danger">{typeof actions.problem === "string" ? t(actions.problem) : actions.problem.said}</p>}
+        {actions?.footer}
+        {actions?.codeChanged && <p role="status" className="px-[13px] py-2 text-[12.5px] text-ink-secondary">{t("teamRoom.codeChanged")}</p>}
+        {actions?.problem && <p role="alert" className="px-[13px] py-2 text-[12.5px] text-danger">{typeof actions.problem === "string" ? t(actions.problem) : actions.problem.said}</p>}
       </div>
       {actions?.dialogs}
       {menuPresence.mounted && menuPresence.value && (
@@ -973,7 +971,7 @@ function HostPeopleManageBody({ group, selfName, roster, workers, focusWorker, o
             <HostInviteCode group={group} autoFetch={false} compact />
           </>
         ),
-        footer: <HostGuestLink group={group} compact />,
+        footer: <HostGuestLink group={group} />,
         problem: manage.problem,
         codeChanged: manage.codeChanged,
         dialogs: manage.dialogs,
@@ -1017,7 +1015,7 @@ function JoinedPeopleManageBody({ room, roster, workers, focusWorker, onMention,
             <JoinedInviteCode room={room} compact />
           </>
         ) : undefined,
-        footer: hasFooter && <JoinedGuestLink room={room} compact />,
+        footer: hasFooter && <JoinedGuestLink room={room} />,
         problem: manage.problem,
         codeChanged: manage.codeChanged,
         dialogs: manage.dialogs,
@@ -1125,7 +1123,6 @@ export function WorkerChip({ name, runs, livePanes = null, paneLabels, endedPane
     const onDown = (event: MouseEvent) => {
       const target = event.target;
       if (target instanceof Node && rootRef.current?.contains(target)) return;
-      cancelListPress();
       setOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {

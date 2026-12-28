@@ -15,7 +15,7 @@ import { steersSend } from "./send-deliver.ts";
 import type { BotRecord, GroupRecord, Message, Store } from "./store.ts";
 
 export type RoomSteerDeps = {
-  store: Pick<Store, "bot" | "group" | "groupTaskByThread" | "appendMessage" | "activePath">;
+  store: Pick<Store, "bot" | "group" | "groupTaskByThread" | "appendMessage" | "activePath"> & Partial<Pick<Store, "patchRow">>;
   responder?: GroupRecord["defaultResponder"];
   instanceForBot?: (bot: BotRecord, threadId?: string) => ProviderInstance | null;
   userName: () => string;
@@ -97,7 +97,7 @@ export async function steerRoomSend(
     const marks = { steered: true, pasted, answersCard, actedAt, waited, sendSeq, sentAfterId, mentionIds, responderIds, askedBy: choiceAskerId } as const;
     row = current.hosted
       ? hostSend(current as HostedGroup, text, replyTo, sendId, roomFiles, marks).message
-      : store.appendMessage(threadId, { role: "user", kind: "text", text, replyToId: replyTo?.id, sendId, ...marks, takenBy: only.id });
+      : store.appendMessage(threadId, { role: "user", kind: "text", text, replyToId: replyTo?.id, sendId, ...marks, takenBy: only.id, steerRead: took || undefined });
     if (input?.accept(row)) drain?.();
     adopt();
     return row;
@@ -106,6 +106,7 @@ export async function steerRoomSend(
   const steered = await adapter.steer(slot, prompt, (read) => {
     dropped = !read;
     took = read;
+    if (read && row) store.patchRow?.(threadId, row.id, { steerRead: true });
     if (dropped && row) unread?.(only.id, row);
     if (row) adopt();
     // recorded at the read: the turn can answer and end before steer() resolves

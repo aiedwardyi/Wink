@@ -37,7 +37,7 @@ import { HOLD_MS } from "./MessageMenu";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { ShowPane } from "./ShowPane";
 import { ShowPaneButton } from "./ShowPaneButton";
-import { buildPeopleRoster, PeoplePage, useShareWorkers, type PeopleRoster, type PeopleRosterBot, type WorkerSource } from "./WorkerRows";
+import { buildPeopleRoster, JOB_LABEL, PeoplePage, useShareWorkers, type PeopleRoster, type PeopleRosterBot, type WorkerSource } from "./WorkerRows";
 
 class FakeEventSource {
   static all: FakeEventSource[] = [];
@@ -411,7 +411,6 @@ describe("Acceptance 2: Group workers as compact sub-rows under their bot, stray
     const underScout = items.slice(scoutIdx + 1, junoIdx);
     expect(underScout.map((li) => li.dataset.memberWorker)).toEqual(["helper:deploy", "helper:build"]);
     expect(underScout[0]!.textContent).toContain("deploy");
-    expect(underScout[0]!.textContent).toContain("Scout");
     expect(underScout[0]!.textContent).toContain("Studio PC");
     expect(underScout[0]!.textContent).toContain("Queued");
     expect(underScout[1]!.textContent).toContain("build");
@@ -481,7 +480,6 @@ describe("Acceptance 2: Group workers as compact sub-rows under their bot, stray
     expect(buildRow).not.toBeNull();
     expect(buildRow.previousElementSibling?.getAttribute("data-room-bot")).toBe("scout");
     expect(buildRow.textContent).toContain("BUILD");
-    expect(buildRow.textContent).toContain("Scout");
     await click(buildRow.querySelector("button"));
     expect(onOpenTerminalPane).toHaveBeenCalledWith("aaaaaaaa-1");
 
@@ -496,7 +494,7 @@ describe("Acceptance 2: Group workers as compact sub-rows under their bot, stray
     const orphanRow = list.querySelector<HTMLElement>('[data-member-worker="bbbbbbbb-1"]')!;
     expect(orphanRow).not.toBeNull();
     expect(list.textContent).toContain("Not in the group");
-    expect(orphanRow.previousElementSibling?.textContent).toContain("Not in the group");
+    expect(orphanRow.closest("ul")?.previousElementSibling?.textContent).toBe("Not in the group");
     await click(orphanRow.querySelector("button"));
     expect(onOpenTerminalPane).toHaveBeenCalledWith("bbbbbbbb-1");
 
@@ -699,7 +697,7 @@ describe("Acceptance 3: Real model icons (ProviderBrandMark) and modelDriverKind
       // Matches ProviderBrandMark from ProviderIcons.tsx
       const expectedHost = document.createElement("div");
       const expectedRoot = createRoot(expectedHost);
-      await act(async () => expectedRoot.render(createElement(ProviderBrandMark, { driverKind, size: 14, className: "shrink-0" })));
+      await act(async () => expectedRoot.render(createElement(ProviderBrandMark, { driverKind, size: 14 })));
       expect(plain(line.querySelector("svg")!.outerHTML)).toBe(plain(expectedHost.querySelector("svg")!.outerHTML));
       const expectedBrand = expectedHost.querySelector<HTMLElement>("[data-brand-mark]");
       if (expectedBrand) {
@@ -710,11 +708,29 @@ describe("Acceptance 3: Real model icons (ProviderBrandMark) and modelDriverKind
       await act(async () => expectedRoot.unmount());
     }
   });
+
+  it("says working with a spinner, queued and waiting in the words for jobs, each at the row's end", async () => {
+    const jobs = ["working", "queued", "waiting"] as const;
+    const bots = jobs.map((status): PeopleRosterBot => ({ id: status, owner: "host", name: status, avatar: { name: status, color: "blue" }, modelText: null, status, isLead: false }));
+    const roster: PeopleRoster = { name: "Launch Crew", people: [{ id: "host", name: "Mira", kind: "you", here: true, bots }], bots, removed: [] };
+    const list = document.body.appendChild(document.createElement("div"));
+    const drawn = createRoot(list);
+    await act(async () => drawn.render(createElement(PeoplePage, { roster, maximized: false })));
+    const ends = jobs.map((job) => list.querySelector(`[data-room-bot="${job}"] .member-end > [data-worker-state="${job}"]`)!);
+    expect(ends.map((status) => status.getAttribute("aria-label") ?? status.textContent)).toEqual(jobs.map((job) => translate("en", JOB_LABEL[job])));
+    expect(ends.map((status) => Boolean(status.querySelector(".animate-spin")))).toEqual([true, false, false]);
+    await act(async () => drawn.unmount());
+    list.remove();
+  });
 });
 
 // Layout, :hover and pointer vs keyboard focus need a real browser.
 describe.skipIf(!process.env.PLAYWRIGHT)("Members row in Chromium", () => {
-  async function openRoster(awayName?: string) {
+  /** Every bot shared, which only a real group's store says. */
+  const SHARED = `<div className="show-people-scroll"><ul>{roster.people.map((person) => <MemberCard key={person.id} person={person} folded={false} toggle={() => {}} {...menu} menuKey={person.id} label={person.name}
+    bots={person.bots.map((bot) => ({ bot, shared: true, ...menu, menuKey: bot.id, label: bot.name }))} />)}</ul></div>`;
+
+  async function openRoster(awayName?: string, tree = "<PeoplePage roster={roster} maximized={false} onMention={() => {}} />") {
     const require = createRequire(import.meta.url);
     const { chromium } = require(process.env.PLAYWRIGHT!);
     const browser = await chromium.launch({ headless: true, args: ["--mute-audio"] });
@@ -725,7 +741,7 @@ describe.skipIf(!process.env.PLAYWRIGHT)("Members row in Chromium", () => {
       room: {
         bots: [scout, juno, { id: "third", name: "세 번째", model: { kind: "codex", label: "GPT-6.3 Astra" } }, ...(awayName ? [{ id: "fourth", name: "Fourth", owner: "mina" }] : [])],
         people: [{ id: "mina", name: awayName ?? "Mina" }], online: awayName ? [] : ["mina"], host: "Edward", me: { id: "host", host: true },
-        working: [], needs: new Set(["scout"]), queued: ["juno"],
+        working: [{ id: "third", since: new Date(2026, 11, 27, 20, 41).getTime() }], needs: new Set(["scout"]), queued: ["juno"],
       },
       directory: [scout, juno], instances: INSTANCES, t: (key, vars) => translate("en", key, vars),
     });
@@ -733,8 +749,11 @@ describe.skipIf(!process.env.PLAYWRIGHT)("Members row in Chromium", () => {
     const bundle = await build({
       stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
         import { createRoot } from "react-dom/client";
+        import { MemberCard } from "./src/components/MemberCard";
+        import { ProviderBrandMark } from "./src/components/ProviderIcons";
         import { PeoplePage } from "./src/components/WorkerRows";
-        createRoot(document.querySelector("main")).render(<PeoplePage roster={${JSON.stringify(roster)}} maximized={false} onMention={() => {}} />);
+        const roster = ${JSON.stringify(roster)}, menu = { open: false, phone: false, setMenu() {} };
+        createRoot(document.querySelector("main")).render(${tree});
       ` },
       bundle: true, write: false, jsx: "automatic", loader: { ".svg": "text" },
       define: { "import.meta.env": "{}", "import.meta.glob": "Object" },
@@ -763,7 +782,7 @@ describe.skipIf(!process.env.PLAYWRIGHT)("Members row in Chromium", () => {
     return { page, row, more, opacity };
   }
 
-  it("keeps both columns and their status words fixed on hover", async () => {
+  it("keeps every status fixed on hover, all ending on one edge", async () => {
     const { page, row, opacity } = await openRoster();
     const edges = () => page.locator("[data-worker-state]").evaluateAll((els: Element[]) => els.map(el => el.getBoundingClientRect().right));
     await expect.poll(opacity).toBe("0");
@@ -771,28 +790,81 @@ describe.skipIf(!process.env.PLAYWRIGHT)("Members row in Chromium", () => {
     await row.hover();
     await expect.poll(opacity).toBe("1");
     expect(await edges()).toEqual(rest);
-    expect([rest.length, new Set(rest).size]).toEqual([2, 2]);
+    expect([rest.length, new Set(rest).size]).toEqual([3, 1]);
   });
 
-  it("fits two bots per row with names, models and states, and one last bot across both columns", async () => {
-    const { page } = await openRoster("디자인시스템개발팀김민서매니저프로젝트협업서비스운영팀");
-    for (const width of [300, 340, 390, 500, 600, 900]) {
-      const layout = await page.evaluate((px: number) => {
+  it("never puts a status on a second line, also beside Shared, a long name and a PC that is off", async () => {
+    const { page } = await openRoster("디자인시스템개발팀김민서매니저프로젝트협업서비스운영팀", SHARED);
+    for (const width of [300, 340, 390, 420, 590, 900]) {
+      const { rows, overflow } = await page.evaluate((px: number) => {
         const main = document.querySelector<HTMLElement>("main")!;
         main.style.width = `${px}px`;
-        const [first, second, last] = [...main.querySelectorAll<HTMLElement>("[data-room-bot]")];
-        const a = first!.getBoundingClientRect(), b = second!.getBoundingClientRect();
-        const fits = [...main.querySelectorAll<HTMLElement>("[data-bot-model-line], [data-bot-model-line] span, [data-worker-state], .truncate.font-medium")]
-          .every((el) => el.clientWidth >= el.scrollWidth && el.clientHeight >= el.scrollHeight);
-        const sameRow = a.top === b.top && Math.abs(a.right - b.left) < 1;
-        const c = last!.getBoundingClientRect();
-        const full = c.left === a.left && c.right === b.right && c.top >= a.bottom;
-        const model = first!.querySelector("[data-bot-model-line]")!.getBoundingClientRect();
-        const menu = first!.querySelector("[data-member-more]")!.getBoundingClientRect();
-        const clear = model.top >= menu.bottom || model.right <= menu.left;
-        return { fits, sameRow, overflow: main.scrollWidth > px, full, clear };
+        const middle = (box: DOMRect) => box.top + box.height / 2;
+        return { overflow: main.scrollWidth > px, rows: [...main.querySelectorAll('[data-member="bot"]')].map((row) => {
+          const box = row.getBoundingClientRect();
+          const tag = row.querySelector("[data-bot-shared]")!;
+          const parts = [".member-avatar", ".member-bot", "[data-worker-state]", ...(tag.checkVisibility() ? ["[data-bot-shared]"] : [])].map((part) => row.querySelector(part)!.getBoundingClientRect());
+          return {
+            high: box.height, oneLine: parts.every((part) => part.height <= 20 && Math.abs(middle(part) - middle(box)) <= 1),
+            clear: parts.every((part, i) => part.right <= (parts[i + 1]?.left ?? box.right)),
+            // in a narrow pane words take the room of the tag
+            tag: tag.checkVisibility() === (px > 400 || row.querySelector('[data-worker-state="working"]') !== null),
+          };
+        }) };
       }, width);
-      expect(layout, String(width)).toEqual({ fits: true, sameRow: true, overflow: false, full: true, clear: true });
+      expect(overflow, String(width)).toBe(false);
+      expect(rows, String(width)).toEqual(Array(4).fill({ high: 32, oneLine: true, clear: true, tag: true }));
+    }
+  });
+
+  it("stands the bots of every person on one left edge, and all rows end on one right edge", async () => {
+    const { page } = await openRoster("Mina", SHARED);
+    for (const width of [300, 340, 390, 420, 590, 900]) {
+      const edges = await page.evaluate((px: number) => {
+        document.querySelector<HTMLElement>("main")!.style.width = `${px}px`;
+        const all = (selector: string, side: "left" | "right") => [...new Set([...document.querySelectorAll(`[data-member="bot"] ${selector}`)].map((el) => el.getBoundingClientRect()[side]))];
+        return { faces: all(".member-avatar", "left"), names: all(".member-name", "left"), ends: all(".member-end", "right") };
+      }, width);
+      expect(edges, String(width)).toEqual({ faces: [64], names: [93], ends: [width - 13] });
+    }
+  });
+
+  it("paints each model's icon in its brand's own color, at rest and under the pointer", async () => {
+    const { page, row } = await openRoster(undefined, "<><p>{roster.bots.map((bot) => <ProviderBrandMark key={bot.id} driverKind={bot.modelDriverKind} size={14} />)}</p><PeoplePage roster={roster} maximized={false} onMention={() => {}} /></>");
+    const paint = (selector: string): Promise<string[]> => page.locator(`${selector} svg`).evaluateAll((marks: Element[]) => marks.map((mark) => {
+      const said = [mark, ...mark.querySelectorAll("*")].map((el) => { const { fill, stroke } = getComputedStyle(el); return [fill, stroke].join(); });
+      for (let el: Element | null = mark; el; el = el.parentElement) { const { opacity, filter } = getComputedStyle(el); said.push(opacity, filter); }
+      return [...new Set(said)].join(" ");
+    }));
+    const brands = await paint("p");
+    expect(brands[0]).toContain("rgb(217, 119, 87)");
+    expect(await paint("[data-bot-model-line]")).toEqual(brands);
+    await row.hover();
+    expect(await paint("[data-bot-model-line]")).toEqual(brands);
+  });
+
+  it("keeps the working spinner, standing still, when less motion is asked for", async () => {
+    const { page } = await openRoster();
+    const spinner = page.locator(".member-end .animate-spin");
+    const moves = () => spinner.evaluate((el: Element) => getComputedStyle(el).animationName);
+    expect(await moves()).toBe("spin");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    expect([await moves(), await spinner.isVisible()]).toEqual(["none", true]);
+  });
+
+  it("keeps the sizes of the picked picture at every width of the pane", async () => {
+    const { page } = await openRoster("Mina");
+    for (const width of [340, 420, 690, 1100]) {
+      const sizes = await page.evaluate((px: number) => {
+        document.querySelector<HTMLElement>("main")!.style.width = `${px}px`;
+        const size = (selector: string) => [...new Set([...document.querySelectorAll(selector)].map((el) => getComputedStyle(el).fontSize))].join();
+        const face = (selector: string) => [...new Set([...document.querySelectorAll(selector)].map((el) => Math.round(el.getBoundingClientRect().width)))].join();
+        return {
+          group: size("h2"), count: size(".show-workers-title p"), person: size('[data-member="person"] .member-name'), bot: size('[data-member="bot"] .member-name'),
+          model: size("[data-bot-model-line]"), status: size("[data-worker-state]"), personFace: face(".member-face"), botFace: face(".member-avatar"),
+        };
+      }, width);
+      expect(sizes, String(width)).toEqual({ group: "13px", count: "12px", person: "13px", bot: "13px", model: "13px", status: "13px", personFace: "22", botFace: "20" });
     }
   });
 
@@ -807,6 +879,19 @@ describe.skipIf(!process.env.PLAYWRIGHT)("Members row in Chromium", () => {
       expect(await more.getAttribute("aria-expanded")).toBe("false");
       await expect.poll(opacity).toBe("0");
     }
+  });
+
+  it("leaves the ⋯ of every row free to press, also on a phone", async () => {
+    const { page } = await openRoster("Mina");
+    const free = () => page.locator("[data-member-more]").evaluateAll((all: Element[]) => all.map((more) => {
+      const { left, top, width, height } = more.getBoundingClientRect();
+      return [more.getAttribute("aria-label"), more.contains(document.elementFromPoint(left + width / 2, top + height / 2))];
+    }));
+    const rows = ["Scout", "Juno", "세 번째", "Mina", "Fourth"].map((name) => [`More actions for ${name}`, true]);
+    expect(await free()).toEqual(rows);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator("main").evaluate((main: HTMLElement) => { main.style.width = "auto"; });
+    expect(await free()).toEqual(rows);
   });
 
   it("shows ⋯ on Tab and returns visible keyboard focus after Escape", async () => {
@@ -827,13 +912,13 @@ describe.skipIf(!process.env.PLAYWRIGHT)("Members row in Chromium", () => {
     const toggle = page.locator("[data-member-toggle]").first();
     // Your own name is no label for the chevron, so only the chevron's cover takes the press.
     await page.evaluate(() => {
-      const label = document.querySelector(".member-details > label")!;
+      const label = document.querySelector("label.member-caption")!;
       const name = document.createElement("span");
       name.className = label.className;
       name.append(...label.childNodes);
       label.replaceWith(name);
     });
-    const { x, y, width, height } = await page.locator(".member-head").first().boundingBox();
+    const { x, y, width, height } = await page.locator('[data-member="person"]').first().boundingBox();
     for (const open of ["false", "true"]) {
       await page.mouse.click(x + width * 0.6, y + height / 2, { delay: 150 });
       expect(await toggle.getAttribute("aria-expanded")).toBe(open);

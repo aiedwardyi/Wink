@@ -710,6 +710,20 @@ it("its own voice transcribed after the read ended is still its own, and what he
     expect(s.call.state().status).toBe("listening");
   });
 
+  it.each([[true, ["[READ]\nDone.", "[READ]\nSee report.pdf."]], [undefined, ["[READ]\nDone."]]])("reads a working note after the answer only as the reply to a line said into that turn (steered %s)", async (steered, texts) => {
+    const s = await started();
+    say(s, "is it finished");
+    say(s, "which file");
+    const turn = { replyTurnId: "t1" };
+    s.call.observe({ busy: false, messages: [
+      user("u1", "is it finished", s.ids[0]), bot("b1", "Done.", { ...turn, replySource: "final_answer" }),
+      { ...user("u2", "which file", s.ids[1]), steered }, bot("b2", "See report.pdf.", { ...turn, replySource: "commentary" }),
+    ] });
+    s.engine().events.answering();
+    s.engine().events.turnDone();
+    expect(s.engine().texts).toEqual(texts);
+  });
+
   it("forgets pending quiet when the call reconnects", async () => {
     const s = await started();
     s.audio.mic!(loudFrame());

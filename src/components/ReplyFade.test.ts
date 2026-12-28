@@ -226,7 +226,7 @@ describe("paragraph reply reveal", () => {
     await act(async () => document.dispatchEvent(new Event("visibilitychange")));
     visible.mockReturnValue("visible");
     await act(async () => document.dispatchEvent(new Event("visibilitychange")));
-    await emit({ kind: "hello", resumed: true, cursor: "s:4" });
+    await emit({ kind: "hello", resumed: true, cursor: "s:3" });
     await delta("Replayed unfinished", "s:3");
     expect(host.querySelector(".chat-md")?.textContent).toContain("Replayed unfinished");
     expect(animate).not.toHaveBeenCalled();

@@ -14,6 +14,7 @@ import { readVote } from "./rooms/verdict.ts";
 import type { Message } from "./store.ts";
 import { termVerb } from "../shared/tool-verb.ts";
 import { wasTyped } from "../shared/live-call.ts";
+import { isWorkingNote } from "../src/lib/shown-message.ts";
 
 /** Replay mark on a stopped row: the engine never finished it, so the next turn must not read it as a whole answer. */
 export const STOPPED_PREFIX = "[You were stopped mid-reply; the person saw only this part] ";
@@ -57,7 +58,8 @@ export function stoppedReplies(save: (threadId: string, row: StoppedRow, turnId?
 export function turnEndRow(rows: readonly Message[], turn: GroupTurn): Message | undefined {
   if (!turn.turnLineId) return undefined;
   const own = rows.filter((row) => row.role === "bot" && row.from?.botId === turn.from.botId && row.turnLineId === turn.turnLineId);
-  return own.findLast((row) => row.kind === "text" && row.text?.trim() && !row.quick && !row.comm && !row.summarized) ?? own.findLast((row) => row.kind === "screen");
+  const said = own.filter((row) => row.kind === "text" && row.text?.trim() && !row.quick && !row.comm && !row.summarized);
+  return said.findLast((row) => !isWorkingNote(row)) ?? said.at(-1) ?? own.findLast((row) => row.kind === "screen");
 }
 
 /** A completed group turn's stamp on its end row; `voted`: its bot has its answer to the question already. A cut turn ends as cut, so a line it posted before a tool never reads as its answer. */

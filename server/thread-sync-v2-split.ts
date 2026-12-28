@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 
@@ -10,11 +10,12 @@ import { askedBy, isAsk } from "./comm-pairs.ts";
 import { readMessage, rowToMessage } from "./message-db.ts";
 import type { Message } from "./store.ts";
 import { isBotInitiated } from "./thread-sync.ts";
-import { PATH_ROWS, pathHolds } from "./thread-sync-path.ts";
+import { PATH_ROWS, pathHolds, storedLeaf } from "./thread-sync-path.ts";
 import { visibleVersion } from "./thread-sync-v2-choices.ts";
 import type { createSyncEngine } from "./thread-sync-v2-engine.ts";
 import { loopFinder } from "./thread-sync-v2-loops.ts";
-import type { SyncHiddenEnd, SyncLeftLines, SyncMerge, SyncMergeRow, SyncScope, SyncSplit, SyncUnseen, SyncVariant, SyncVersion } from "./thread-sync-v2.ts";
+import type { SyncHiddenEnd, SyncLeftLines, SyncMerge, SyncMergeRow, SyncMovePage, SyncPlacement, SyncResolutions, SyncScope, SyncSplit, SyncUnseen, SyncVariant, SyncVersion } from "./thread-sync-v2.ts";
+import { redactToolMessage } from "./tool-detail.ts";
 
 const JOIN_TURNS = 3;
 
@@ -614,7 +615,7 @@ export function breakLoops(db: DatabaseSync, engine: ReturnType<typeof createSyn
 }
 
 /** The line below `to` down to `end`, and the one from `id` down to `leaf`, in one line by time: another PC put `id` below `to` and knew the first line. To put it back below that line would go on forever. `parents` are places not stored yet. */
-export function findSharedOrder(db: DatabaseSync, engine: ReturnType<typeof createSyncEngine>, task: SyncScope, id: string, to: string, end: string, leaf: string, parents: Record<string, string | null> = {}): { rows: Array<{ id: string; parentId: string }>; tip: string } | undefined {
+export function findSharedOrder(db: DatabaseSync, engine: ReturnType<typeof createSyncEngine>, task: SyncScope, id: string, to: string, end: string, leaf: string, parents: Record<string, string | null> = {}, trial?: MoveHistory): { rows: Array<{ id: string; parentId: string }>; tip: string } | undefined {
   const row = rowReader(db, task.threadId);
   const above = (at: string) => Object.hasOwn(parents, at) ? parents[at]! : row(at).parent;
   const line = (from: string, stop: string) => wayTo(above, from, stop)?.filter((at) => !row(at).notice).reverse();
@@ -627,7 +628,7 @@ export function findSharedOrder(db: DatabaseSync, engine: ReturnType<typeof crea
   const other = engine.variants(task, "row", end).find(({ writerId }) => writerId === by.writerId)?.version.value as Message | undefined;
   // The same PC can move a note to an edit and leave the answer on the original.
   if (other?.parentId && independent(other) && !line(other.parentId, to)) {
-    const joined = findConcurrentMerge(db, engine, { writer: by.writerId }, task, other.parentId, [end], null);
+    const joined = findConcurrentMerge(db, engine, { writer: by.writerId }, task, other.parentId, [end], null, trial);
     if (joined?.tip === end) return { rows: joined.rows.map(({ message }) => ({ id: message.id, parentId: message.parentId! })), tip: leaf };
   }
   if (!shown.some((other) => {
@@ -965,6 +966,91 @@ export function lowerPlace(db: DatabaseSync, engine: ReturnType<typeof createSyn
   return lowestPlace(db, task.threadId, id, engine.variants(task, "row", id).filter((item) => !item.version.legacy).map((item) => (item.version.value as Message).parentId ?? null), parents);
 }
 
+interface MoveHistory {
+  heads: SyncVariant[];
+  prior: Map<string, { role: string; parent: string | null; flat: number }>;
+  picks?: StatementSync;
+}
+
+/** Try the incoming page on the worker. Only the temporary rows change, so other chats can keep writing. */
+export function findAlongside(db: DatabaseSync, engine: ReturnType<typeof createSyncEngine>, task: SyncScope, { changes, moved, parents }: SyncMovePage): SyncPlacement {
+  const { threadId } = task;
+  const rows: SyncPlacement["rows"] = [];
+  let leaf = storedLeaf(db, threadId);
+  let end: string | undefined;
+  const aboveNotices = (id: string): string | null => {
+    const visited = new Set<string>();
+    let at: string | null = id;
+    while (at && !visited.has(at)) {
+      visited.add(at);
+      const message = readMessage(threadId, at);
+      if (!message || !isConflictNotice(message)) break;
+      at = message.parentId ?? null;
+    }
+    return at;
+  };
+  // Choosing a head can update sync_v2_looked. Finish that write before opening the snapshot.
+  const trial: MoveHistory = { heads: engine.variants(task, "head"), prior: new Map() };
+  db.exec("SAVEPOINT try_page");
+  try {
+    db.exec(`
+      CREATE TEMP TABLE trial (thread_id TEXT, id TEXT, at INTEGER, role TEXT, kind TEXT, text TEXT, json TEXT, PRIMARY KEY(thread_id, id));
+      CREATE TEMP VIEW messages AS
+        SELECT rowid, thread_id, id, at, role, kind, text, json FROM main.messages m
+          WHERE NOT EXISTS (SELECT 1 FROM trial t WHERE t.thread_id = m.thread_id AND t.id = m.id)
+        UNION ALL SELECT rowid, thread_id, id, at, role, kind, text, json FROM trial;
+    `);
+    let last = Number(db.prepare("SELECT MAX(rowid) AS last FROM main.messages").get()!.last ?? 0);
+    const save = db.prepare(`INSERT OR REPLACE INTO trial(rowid, thread_id, id, at, role, kind, text, json)
+      VALUES (COALESCE((SELECT rowid FROM messages WHERE thread_id = ?1 AND id = ?2), ?3), ?1, ?2, ?4, ?5, ?6, ?7, ?8)`);
+    const put = (source: Message) => {
+      const row = redactToolMessage(source);
+      trial.prior.delete(row.id);
+      save.run(threadId, row.id, ++last, row.at, row.role, row.kind, row.text ?? null, JSON.stringify(row));
+    };
+    for (const change of changes) {
+      // SAFETY: The engine validates message rows and heads before staging them.
+      if (change.kind === "row") put(change.value as Message);
+      else if (change.kind === "head") leaf = change.value as string | null;
+    }
+    for (const { id, from } of moved) {
+      const now = leaf;
+      if (from === now || pathHolds(db, threadId, now, new Set([from]))) continue;
+      const to = parents[id];
+      const above = aboveNotices(from)!;
+      // they hang below the row itself and move with it
+      if (pathHolds(db, threadId, above, new Set([id]))) continue;
+      let next: SyncPlacement["rows"];
+      if (to && pathHolds(db, threadId, above, new Set([to]))) {
+        const shared = now ? findSharedOrder(db, engine, task, id, to, above, aboveNotices(now)!, {}, trial) : undefined;
+        // the shown lines already hang below the row's new parent: they stay between the two
+        next = shared?.rows ?? [{ id, parentId: above }];
+        if (shared && shared.tip !== now) end = shared.tip;
+      } else {
+        const joined = findConcurrentMerge(db, engine, { writer: engine.writerId }, task, to ?? "", [above], null, trial);
+        if (!joined) continue;
+        next = [...joined.rows.map(({ message }) => ({ ...message, parentId: message.parentId ?? null })), { id, parentId: joined.tip }];
+      }
+      for (const row of next) put({ ...readMessage(threadId, row.id)!, ...row });
+      if (end !== undefined) leaf = end;
+      rows.push(...next);
+    }
+    const shown = new Set<string>();
+    for (const { from } of moved) if (pathHolds(db, threadId, leaf, new Set([from]))) shown.add(from);
+    return { rows, end, leaf, shown };
+  } finally {
+    db.exec("ROLLBACK TO try_page; RELEASE try_page");
+  }
+}
+
+export function findConflicts(db: DatabaseSync, engine: ReturnType<typeof createSyncEngine>, task: SyncScope, after: number, through: number, leaf: string | null): SyncResolutions {
+  const ids = new Set<string>();
+  const changes = db.prepare(`SELECT row_id AS id FROM sync_v2_changes WHERE thread = ? AND conflict = 1
+    AND cursor > ? AND cursor <= ? AND kind = 'row' ORDER BY cursor`);
+  for (const { id } of changes.iterate(task.threadId, after, through)) if (id) ids.add(String(id));
+  return findReparentConflictResolutions(db, engine, task, [...ids], leaf);
+}
+
 /** Auto-merges row frontier conflicts where one writer changed only `parentId` and the other patched only content. */
 export function findReparentConflictResolutions(
   db: DatabaseSync,
@@ -972,7 +1058,7 @@ export function findReparentConflictResolutions(
   task: SyncScope,
   rowIds: readonly string[],
   leaf: string | null,
-): { rows: Array<{ message: Message; origin?: string }>; end?: string } {
+): SyncResolutions {
   const resolved = new Map<string, { message: Message; origin?: string }>();
   const parents: Record<string, string | null> = {};
   let shown = leaf;
@@ -1072,6 +1158,7 @@ export function findConcurrentMerge(
   main: string,
   others: readonly string[],
   own: string | null,
+  trial?: MoveHistory,
 ): SyncMerge | undefined {
   const candidates = [...new Set(others)].filter((id) => id && id !== main).sort();
   if (!candidates.length) return undefined;
@@ -1255,7 +1342,7 @@ export function findConcurrentMerge(
     && !versionSaw(a.version, a.writer, b.writer, b.version.seq)
     && !versionSaw(b.version, b.writer, a.writer, a.version.seq);
 
-  const frontierHeads = engine.variants(task, "head").filter((item) => !item.version.legacy);
+  const frontierHeads = (trial?.heads ?? engine.variants(task, "head")).filter((item) => !item.version.legacy);
   const writerForHead = (headId: string): string | undefined => {
     const match = frontierHeads.find((item) => item.version.value === headId);
     if (match) return match.writerId;
@@ -1311,8 +1398,15 @@ export function findConcurrentMerge(
   /** Whether someone switched between the two lines: rows written below a pick hide it from isManualSwitch. */
   const picked = (a: ReadonlySet<string>, b: ReadonlySet<string>, fork: string | null, edit?: Creation): boolean => {
     const ids = JSON.stringify([...a, ...b]);
-    for (const row of db.prepare(`SELECT writer, seq, json FROM sync_v2_packets WHERE thread = ? AND json_extract(json, '$.kind') = 'head'
-      AND json_extract(json, '$.legacy') IS NULL AND json_extract(json, '$.value') IN (SELECT value FROM json_each(?))`).iterate(task.threadId, ids)) {
+    if (trial && !trial.picks) {
+      db.prepare(`CREATE TEMP TABLE picks AS SELECT writer, seq, json, json_extract(json, '$.value') AS id
+        FROM sync_v2_packets WHERE thread = ? AND json_extract(json, '$.kind') = 'head' AND json_extract(json, '$.legacy') IS NULL`).run(task.threadId);
+      db.exec("CREATE INDEX picks_by_id ON picks(id)");
+      trial.picks = db.prepare("SELECT writer, seq, json FROM picks WHERE id IN (SELECT value FROM json_each(?))");
+    }
+    const matches = trial?.picks?.iterate(ids) ?? db.prepare(`SELECT writer, seq, json FROM sync_v2_packets WHERE thread = ? AND json_extract(json, '$.kind') = 'head'
+      AND json_extract(json, '$.legacy') IS NULL AND json_extract(json, '$.value') IN (SELECT value FROM json_each(?))`).iterate(task.threadId, ids);
+    for (const row of matches) {
       // SAFETY: Stored head packets are validated SyncVersion JSON objects.
       const version = JSON.parse(String(row.json)) as SyncVersion & { value: string };
       const { value, baseStamp } = version;
@@ -1428,10 +1522,25 @@ export function findConcurrentMerge(
       while (at < line.length) yield line[at++]!;
     }
     const goesOn = (line: Message[], at: number) => turnGoesOn(above(line, at), below(line, at), (row) => creationOf(row.id)?.writer);
+    // A tool step can be megabytes. Only a user row can be the prompt above the fork.
+    const prior = db.prepare(`SELECT role, json_extract(json, '$.parentId') AS parent, json_type(json, '$.parentId') IS NULL AS flat
+      FROM messages WHERE thread_id = ? AND id = ?`);
+    const seen = new Set<string>();
     let top: Message | undefined;
-    for (const row of above([], 0)) if (isPrompt(row)) {
-      top = row;
-      break;
+    for (let id = fork; id && !seen.has(id);) {
+      seen.add(id);
+      // SAFETY: Columns select the role, nullable parent id and a missing-field flag.
+      const row = trial?.prior.get(id) ?? prior.get(task.threadId, id) as { role: string; parent: string | null; flat: number } | undefined;
+      if (!row) break;
+      trial?.prior.set(id, row);
+      if (row.role === "user") {
+        const entry = readEntry(id);
+        if (entry && !entry.notice && isPrompt(entry.message)) {
+          top = entry.message;
+          break;
+        }
+      }
+      id = row.flat || virtualParent.has(id) ? rawParentOf(id) ?? null : row.parent;
     }
     const asked = { a: top, b: top };
     /** Whether `row` waits for the turn that goes on in the other line: a prompt does, and what is older than the question there. */

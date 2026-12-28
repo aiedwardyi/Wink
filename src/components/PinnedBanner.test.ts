@@ -18,6 +18,25 @@ describe("PinnedBanner", () => {
     host.remove();
   });
 
+  it("shows a saved answer pinned beside the running turn", async () => {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    const question: Message = { id: "q", role: "user", kind: "text", text: "Question", at: 1 };
+    const answer: Message = { id: "a", role: "bot", kind: "text", text: "From the other PC", at: 2 };
+    await act(async () => {
+      root.render(createElement(PinnedBanner, {
+        bot: { name: "Bot", threadId: "t1", hasMore: false },
+        pinnedId: answer.id,
+        messages: [question],
+        drawn: [question, answer],
+        onJump: () => {},
+        onUnpin: () => {},
+      }));
+    });
+    expect(host.textContent).toContain(answer.text);
+  });
+
   it("strips pasted-text wrapper tags from the pinned message banner", async () => {
     host = document.createElement("div");
     document.body.append(host);

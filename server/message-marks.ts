@@ -69,6 +69,7 @@ const FIELDS = {
   queued: "how it reached the bot",
   queueId: "how it reached the bot",
   steered: "how it reached the bot",
+  steerRead: "how it reached the bot",
   takenBy: "how it reached the bot",
   toVisitor: "how it reached the bot",
   quick: "how it reached the bot",

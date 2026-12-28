@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { watchChatInput } from "./chat-switch-diag";
-import { cancelListPress, watchListPress } from "./list-press";
+import { watchListPress } from "./list-press";
 import { useBackLayer } from "./use-back-layer";
 
 const a = document.createElement("button");
@@ -66,13 +66,12 @@ it("accepts one complete press, and keyboard activation without a pointer", () =
   expect(pick).toHaveBeenCalledTimes(2);
 });
 
-it.each(["reused row", "moved", "clicked elsewhere", "cancelled", "menu", "blur", "two fingers", "unfocused", "dragged"])("ignores a press on a %s", (why) => {
+it.each(["reused row", "moved", "clicked elsewhere", "cancelled", "blur", "two fingers", "unfocused", "dragged"])("ignores a press on a %s", (why) => {
   if (why === "unfocused") vi.mocked(document.hasFocus).mockReturnValue(false);
   pointer("pointerdown");
   if (why === "reused row") a.dataset.listPress = "c";
   if (why === "moved") vi.mocked(document.elementFromPoint).mockReturnValue(b);
   if (why === "cancelled") pointer("pointercancel");
-  if (why === "menu") cancelListPress();
   if (why === "blur") window.dispatchEvent(new Event("blur"));
   if (why === "dragged") a.dispatchEvent(new Event("dragstart", { bubbles: true }));
   pointer("pointerup", a, why === "two fingers" ? 2 : 1);
@@ -89,7 +88,7 @@ it("rejects a row that moved under a still pointer before the press", () => {
   expect(pick).not.toHaveBeenCalled();
 });
 
-it.each([false, true])("uses an outside press only to dismiss a popup (desktop bridge %s)", async (bridge) => {
+it.each([false, true])("opens the pressed chat while a popup closes (desktop bridge %s)", async (bridge) => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   if (bridge) vi.stubGlobal("ogb", {});
   const root = createRoot(document.createElement("div"));
@@ -101,10 +100,6 @@ it.each([false, true])("uses an outside press only to dismiss a popup (desktop b
     await act(async () => root.render(createElement(Popup)));
     pointer("pointerdown");
     await act(async () => root.render(null));
-    pointer("pointerup");
-    click();
-    expect(pick).not.toHaveBeenCalled();
-    pointer("pointerdown");
     pointer("pointerup");
     click();
     expect(pick).toHaveBeenCalledOnce();
