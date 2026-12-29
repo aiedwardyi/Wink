@@ -389,7 +389,7 @@ it.each([["desktop", false], ["phone", true]])("shows live news on its row with 
   expect(row(4).textContent, "working mark gone").not.toContain("Working");
 
   await send(line({ kind: "message", threadId: "t5", message: { id: "w5", parentId: "m5", at: 2, role: "bot", kind: "launch", text: "Launched ALPHA | Model One | high\nSession: aaaaaaaa-1" } }));
-  await act(async () => dispatch({ type: "setBotTerminalPanes", botId: "b5", labels: ["ALPHA | Model One | high"] }));
+  await act(async () => dispatch({ type: "setTerminalPanes", panes: {}, threads: { b5: [{ sessionId: "aaaaaaaa-1", label: "ALPHA | Model One | high" }] } }));
   expect(row(5).querySelector("[data-sidebar-worker-status]")?.textContent, "worker row").toBe("1 worker");
 
   await send({ kind: "bots.order", botIds: [7, ...Array.from({ length: BOTS }, (_, i) => i).filter((i) => i !== 7)].map((i) => "b" + i) });

@@ -380,18 +380,18 @@ function PlanStep({ row, kind, when, selected, onPick }: { row: TaskRow; kind: S
       } : {})}
       className={cn(kind === "card" ? "activity-card" : "activity-row", kind === "old" && "plan-old", target && kind !== "card" && "hover:bg-raised/50", state === "ask" && "relative needs-you-glow")}>
       {kind === "card" ? <>
-        <Face owner={owner} size={32} live={state === "run"} />
+        <Face owner={owner} size={28} live={state === "run"} />
         <span className="min-w-0">{name}<span className="activity-who">{owner.name}</span></span>
         <span className="activity-time">{state === "ask" ? <><b>{said}</b>{when}</> : when}</span>
         <Swap name={`words ${row.key}`} value={`${state} ${words}`} className="activity-line">
           <span className="activity-words" data-state={state}>
-            {words && <><Icon size={15} aria-hidden /><span className={state === "ask" ? "line-clamp-2" : "truncate"}>{words}</span></>}{row.file && <FileChip name={row.file} />}
+            {words && <><Icon size={14} aria-hidden /><span className={state === "ask" ? "line-clamp-2" : "truncate"}>{words}</span></>}{row.file && <FileChip name={row.file} />}
           </span>
         </Swap>
       </> : kind === "old" ? <>
-        <Face owner={owner} size={16} />{name}{row.file && <FileChip name={row.file} />}<span className="activity-time">{when}</span>
+        <Face owner={owner} size={14} />{name}{row.file && <FileChip name={row.file} />}<span className="activity-time">{when}</span>
       </> : <>
-        <span className="min-w-0 flex-1">{name}<span className="activity-who"><Face owner={owner} size={16} />{owner.name}</span></span>
+        <span className="min-w-0 flex-1">{name}<span className="activity-who"><Face owner={owner} size={14} />{owner.name}</span></span>
         <span className="activity-time">{when}</span>
       </>}
       {!target && words !== said && <span className="sr-only">{said}</span>}
@@ -511,7 +511,7 @@ function Replies({ input, source, onClose }: Props & { input: GroupJobsInput }) 
           </ul>
         </section>
       ))}
-      {more && <button type="button" className="w-full py-3 text-[13px] text-accent-text hover:bg-raised/50" disabled={loading} onClick={() => void older()}>{t(failed ? "groupJobs.retry" : "groupJobs.older")}</button>}
+      {more && <button type="button" className="w-full py-3 text-[12px] text-accent-text hover:bg-raised/50" disabled={loading} onClick={() => void older()}>{t(failed ? "groupJobs.retry" : "groupJobs.older")}</button>}
     </div>
   );
 }
@@ -543,14 +543,14 @@ const ActivityItem = memo(function ActivityItem({ selected, time, onPick, ...job
         aria-disabled={!target || undefined} aria-label={[`${job.bot} ${words}`, text, ...brought, when].filter(Boolean).join(", ")} title={[`${job.bot} ${words}`, text].filter(Boolean).join("\n")}
         className={cn("activity-row", target && "hover:bg-raised/50")}
         onClick={() => target && onPick(job, target)}>
-        <Face owner={{ name: job.bot, bot: { id: job.botId, name: job.bot, color, mascotStyle, avatarUrl, avatarCrop, portrait } }} size={32} live={job.state === "working"} mark={kind === "ask" || kind === "done" ? kind : undefined} />
+        <Face owner={{ name: job.bot, bot: { id: job.botId, name: job.bot, color, mascotStyle, avatarUrl, avatarCrop, portrait } }} size={28} live={job.state === "working"} mark={kind === "ask" || kind === "done" ? kind : undefined} />
         <span className="min-w-0 flex-1">
           <span className="flex items-baseline gap-1">
             <strong className="activity-title truncate">{job.bot}</strong>{" "}
             <span className="activity-did max-w-[65%] shrink-0 truncate" data-state={kind}>{words}</span>
             <span className="activity-time">{when}</span>
           </span>
-          {step ? <span className="activity-who"><Icon size={15} aria-hidden /><span className="truncate">{step}</span></span> : text && <span className="activity-who line-clamp-2">{text}</span>}
+          {step ? <span className="activity-who"><Icon size={14} aria-hidden /><span className="truncate">{step}</span></span> : text && <span className="activity-who line-clamp-2">{text}</span>}
           {files.length > 0 && <Shots files={files} />}
         </span>
       </button>

@@ -32,7 +32,7 @@ export function BotModelLine({ bot, dot = false }: { bot: ModelBot; dot?: boolea
   const model = useBotModel(bot);
   if (!model?.text) return null;
   return (
-    <span data-bot-model-line className="flex min-w-0 items-center gap-1.5 text-[13px] text-ink-secondary">
+    <span data-bot-model-line className="flex min-w-0 items-center gap-1.5 text-[12px] text-ink-secondary">
       {dot || !model.driverKind
         ? <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: model.accent }} />
         : <ProviderBrandMark driverKind={model.driverKind} size={14} className="shrink-0" />}

@@ -141,11 +141,11 @@ it("takes the guest link from the host and keeps the member's key on this PC", a
   expect(seen[1]!.body).toBe(JSON.stringify({ action: "remove", guest: "visitor-one" }));
   route = (_req, res) => reply(res, 200, { on: true, url: url.replace(HOST, MOVED), guests: [] });
   expect((await c.guestLink("r1", "read")).ok).toBe(false);
-  const short = "https://getwink.dev/harbor-cafe#k7mq2x9p";
-  route = (_req, res) => reply(res, 200, { on: true, open: true, url, short, guests: [] });
-  expect(await c.guestLink("r1", "make", "harbor-cafe")).toMatchObject({ ok: true, value: { short } });
+  const shortUrl = "https://getwink.dev/harbor-cafe-k7mq2x9p";
+  route = (_req, res) => reply(res, 200, { on: true, open: true, url, shortUrl, guests: [] });
+  expect(await c.guestLink("r1", "make", "harbor-cafe")).toMatchObject({ ok: true, value: { shortUrl } });
   expect(seen.at(-1)!.body).toBe(JSON.stringify({ action: "make", name: "harbor-cafe" }));
-  route = (_req, res) => reply(res, 200, { on: true, url, short: "https://getwink.dev.evil.test/a#k7mq2x9p", guests: [] });
+  route = (_req, res) => reply(res, 200, { on: true, url, shortUrl: "https://getwink.dev.evil.test/a-k7mq2x9p", guests: [] });
   expect((await c.guestLink("r1", "read")).ok).toBe(false);
 });
 

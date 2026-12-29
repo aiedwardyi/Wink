@@ -49,6 +49,8 @@ export interface LiveEventsPlatform {
   createEventSource: (url: string) => LiveEventSourceLike;
   windowTarget?: ListenerTarget;
   documentTarget?: ListenerTarget;
+  /** The phone's network, where the browser tells it apart. */
+  network?: ListenerTarget & { type?: string };
   isVisible: () => boolean;
   isOnline: () => boolean;
   now: () => number;
@@ -73,6 +75,8 @@ export interface LiveEventsHandlers {
   onError?: () => void;
   /** The link went silent or offline: requests from before may never answer. Runs before the new stream needs a connection. */
   onSilent?: () => void;
+  /** The stream moves to a new connection though the old one still pinged: a phone may be on another network since. */
+  onMoved?: () => void;
   /** The server's clock off each hello and ping; undefined from a server that sends none. */
   onServerTime?: (now?: number) => void;
   screens?: boolean;
@@ -190,6 +194,8 @@ function browserPlatform(overrides: Partial<LiveEventsPlatform>): LiveEventsPlat
             removeEventListener: (type, listener) => browserDocument.removeEventListener(type, listener),
           }
         : undefined),
+    // SAFETY: lib.dom leaves out navigator.connection, which Android browsers have and others lack.
+    network: overrides.network ?? (globalThis.navigator as { connection?: LiveEventsPlatform["network"] } | undefined)?.connection,
     isVisible:
       overrides.isVisible ?? (() => !browserDocument || browserDocument.visibilityState === "visible"),
     isOnline: overrides.isOnline ?? (() => globalThis.navigator?.onLine !== false),
@@ -466,6 +472,7 @@ export function openLiveEvents(
     clearRetry();
     if (source) {
       closeSource();
+      handlers.onMoved?.();
       if (reportDisconnect) reportLost();
     }
     connect();
@@ -514,6 +521,15 @@ export function openLiveEvents(
       clearWakeQuiet();
     }
   };
+  // Android can move from Wi-Fi to mobile data without an "offline", and the old socket then only stays silent.
+  let network = platform.network?.type;
+  const onNetwork = () => {
+    const before = network;
+    network = platform.network?.type;
+    if (local || network === before) return;
+    onOffline();
+    recover(true);
+  };
   // A back/forward-cache restore keeps the old source object, but its socket
   // was dropped while the page sat in the cache.
   const onPageShow = (event?: { persisted?: boolean }) => {
@@ -529,6 +545,7 @@ export function openLiveEvents(
   platform.windowTarget?.addEventListener("focus", onFocus);
   platform.windowTarget?.addEventListener("pageshow", onPageShow);
   platform.documentTarget?.addEventListener("visibilitychange", onVisibilityChange);
+  platform.network?.addEventListener("change", onNetwork);
 
   const stop = () => {
     if (stopped) return;
@@ -542,6 +559,7 @@ export function openLiveEvents(
     platform.windowTarget?.removeEventListener("focus", onFocus);
     platform.windowTarget?.removeEventListener("pageshow", onPageShow);
     platform.documentTarget?.removeEventListener("visibilitychange", onVisibilityChange);
+    platform.network?.removeEventListener("change", onNetwork);
   };
   // a send that found nobody proves the link is gone before the stream notices
   const lose = () => {

@@ -54,18 +54,27 @@ describe("whole chat gate", () => {
     expect(check(source)).toEqual([]);
   });
 
-  it("fails the gate for a new file and for one more in a listed file, naming the way to do it", () => {
+  it("fails the gate for a new file and for one more in a listed caller, naming the way to do it", () => {
     const [error, ...more] = checkWholeChat([file], () => find, {});
     expect(more).toEqual([]);
     expect(error).toContain(`${file}:1: loads a whole chat to find one line`);
     expect(error).toContain("store.row(threadId, id)");
     expect(error).toContain("store.findLast");
-    expect(checkWholeChat([file], () => find, { [file]: 1 })).toEqual([]);
-    expect(checkWholeChat([file], () => `{ ${find} }\n{ ${find} }`, { [file]: 1 })).toHaveLength(2);
+    expect(checkWholeChat([file], () => find, { [file]: { "top level": 1 } })).toEqual([]);
+    expect(checkWholeChat([file], () => `{ ${find} }\n{ ${find} }`, { [file]: { "top level": 1 } })).toHaveLength(2);
   });
 
-  it("fails the gate when a listed file has fewer than its entry permits", () => {
-    expect(checkWholeChat([file], () => "", { [file]: 2 })).toEqual([`${file}: whole-chat-finds.json allows 2 but the file has 0; run node scripts/check-whole-chat.mjs --lower`]);
+  it("gives one caller's read to no other caller in the file", () => {
+    const source = `const routes = { closeCard: () => run(() => { ${find} }) }; class Chat { settle() { ${find} } }`;
+    expect(check(source).map(({ caller }) => caller)).toEqual(["closeCard", "settle"]);
+    expect(checkWholeChat([file], () => source, { [file]: { closeCard: 1, settle: 1 } })).toEqual([]);
+    expect(checkWholeChat([file], () => source, { [file]: { closeCard: 2 } })).toEqual([
+      expect.stringContaining("allows closeCard 2 but it has 1"), expect.stringContaining("settle may hold 0"),
+    ]);
+  });
+
+  it("fails the gate when a listed caller has fewer than its entry permits", () => {
+    expect(checkWholeChat([file], () => "", { [file]: { closeCard: 2 } })).toEqual([`${file}: whole-chat-finds.json allows closeCard 2 but it has 0; run node scripts/check-whole-chat.mjs --lower`]);
   });
 
   it("accepts the repository with only its listed ones", () => {

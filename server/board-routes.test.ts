@@ -11,6 +11,7 @@ import { BOARD_ROUTES, createBoardRoutes } from "./board-routes.ts";
 import { createForumOutcomes } from "./forum-use.ts";
 import { FORUM_THREADS, FORUM_VOTES } from "./forum-search.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
+import { searchClock } from "./testing/search-clock.ts";
 
 const temps = createTempDirs();
 afterAll(() => temps.remove());
@@ -38,20 +39,61 @@ describe("board_post", () => {
 
 describe("board_search", () => {
   const search = async (routes: ReturnType<typeof createBoardRoutes>, query: string) => {
+    let status = 0;
     let reply = "";
-    const res = { writeHead() {}, end(text: string) { reply = text; } } as unknown as ServerResponse;
+    const res = { writeHead(code: number) { status = code; }, end(text: string) { reply = text; } } as unknown as ServerResponse;
     const req = new EventEmitter() as IncomingMessage;
     req.headers = { authorization: "Bearer tok" };
     const pending = routes.search(req, res);
     req.emit("data", JSON.stringify({ query }));
     req.emit("end");
     await pending;
-    return JSON.parse(reply) as { count: number; total: number; text: string };
+    const body = JSON.parse(reply) as { count: number; total: number; text: string; error?: string };
+    return { ...body, status };
   };
 
-  it("names how many matches the top results left out", async () => {
+  const setup = () => {
+    searchClock();
     const board = createBoard({ dir: join(temps.make(join(tmpdir(), "orbit-board-search-")), "board"), pcId: () => "home" });
     const routes = createBoardRoutes({ board, caller: () => ({ botId: "astra", threadId: "ta" }), known: () => true, projectOf: () => "", roomTurn: () => null });
+    return { board, routes };
+  };
+
+  it.each([201, 4000])("shows the fix for the error at the end of a %i-character log", async (size) => {
+    const { board, routes } = setup();
+    const title = "ENOSPC writing the build cache";
+    const fix = "Delete stale build artifacts and retry.";
+    board.post({ author_bot_id: "mira", kind: "fix", title, body: fix, fix, source_ref: "fix:cache" });
+    const query = `\n${title}`.padStart(size, ".");
+    expect(await search(routes, query)).toMatchObject({
+      status: 200,
+      count: 1,
+      text: expect.stringContaining(fix),
+    });
+  });
+
+  const frames = Array.from({ length: 35 }, (_, i) => `    at processChunk${i} (C:\\repo\\src\\pipeline\\stage${i}.ts:${110 + i}:${11 + i})`).join("\n");
+  const words = (name: string) => Array.from({ length: 45 }, (_, i) => `${name}${String.fromCharCode(97 + (i % 26), 97 + Math.floor(i / 26))}`).join(" ");
+  it.each([
+    ["at the top of a long trace", (title: string) => `Error: ${title}\n${frames}`],
+    ["at the end of a long trace", (title: string) => `Build step failed:\n${frames}\nError: ${title}`],
+    ["in the middle of a long log", (title: string) => `${words("first")}\n${title}\n${words("last")}`],
+  ])("shows the fix for an error %s", async (_where, paste) => {
+    const { board, routes } = setup();
+    const fix = "Delete stale build artifacts and retry.";
+    board.post({ author_bot_id: "mira", kind: "fix", title: "ENOSPC writing the build cache", body: fix, fix, source_ref: "fix:cache" });
+    expect(await search(routes, paste("ENOSPC writing the build cache"))).toMatchObject({ count: 1, text: expect.stringContaining(fix) });
+  });
+
+  it("tells the bot a blank board search needs a query", async () => {
+    const { routes } = setup();
+    for (const query of ["", " \t\n "]) {
+      expect(await search(routes, query)).toMatchObject({ status: 400, error: "board_search needs a query" });
+    }
+  });
+
+  it("names how many matches the top results left out", async () => {
+    const { board, routes } = setup();
     for (const n of [1, 2, 3, 4, 5]) board.post({ author_bot_id: "astra", kind: "tip", title: `Codex usage limit ${n}`, body: "Codex usage limit", source_ref: `tip:${n}` });
     const five = await search(routes, "codex usage limit");
     expect(five.count).toBe(5);
@@ -682,4 +724,10 @@ describe("Forum replies and helped", () => {
     expect(BOARD_ROUTES.remove.startsWith("/api/internal/")).toBe(false);
     expect(Object.keys(createBoardRoutes({ board: setup().board, caller: () => undefined, known: () => false, projectOf: () => "", roomTurn: () => null })).sort()).toEqual(["list", "post", "remove", "reply", "search"]);
   });
+});
+
+it("lists a Forum reply above its answers when they were written in the same moment", () => {
+  const post = (id: string, parent_id: string | null, created_at: number) => ({ id, parent_id, created_at, helped_bot_ids: [] });
+  const posts = [post("second answer", "answer", 2), post("answer", "reply", 2), post("later reply", "top", 3), post("reply", "top", 2), post("top", null, 1)];
+  expect(boardThreads(posts)[0]!.replies.map(({ id }) => id)).toEqual(["reply", "answer", "second answer", "later reply"]);
 });

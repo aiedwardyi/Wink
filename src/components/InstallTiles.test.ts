@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 
 import type { InstanceInfo } from "@/state/store";
 import { startIdleMotion } from "@/lib/idle-motion";
+import { LATE_CLICK_MS } from "@/lib/use-hold-menu";
 import { applyLocale } from "@/lib/i18n";
 import { clipFacts } from "@/lib/testing/whats-new-clips";
 import * as usageStats from "@/lib/usage-stats";
@@ -145,6 +146,84 @@ describe("install tiles", () => {
     } finally {
       stop();
     }
+  });
+
+  it("keeps playing and moves on while the mouse rests on it", () => {
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: query === "(hover:hover) and (pointer:fine)", addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList);
+    const start = { onClose: vi.fn(), onSelect: vi.fn(), onStart: vi.fn(), busy: false };
+    act(() => root.render(createElement(FeatureTiles, { start, tiles: startTiles("en", false, true, false) })));
+    see();
+    const first = host.querySelector("video")!;
+    act(() => first.dispatchEvent(new Event("playing")));
+    act(() => host.querySelector(".start-card")!.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })));
+    expect(first.pause).not.toHaveBeenCalled();
+    expect(host.querySelector("[data-paused]")).toBeNull();
+    act(() => first.dispatchEvent(new Event("ended")));
+    expect(title()).toBe("Ask about anything on your screen");
+  });
+
+  describe("a press on its button", () => {
+    const button = () => host.querySelector<HTMLElement>(".whats-new-done")!;
+    const send = (event: Event, target: EventTarget = button()) => act(() => void target.dispatchEvent(event));
+    const pointer = (type: string, pointerType = "mouse", target?: EventTarget) => send(new PointerEvent(type, { bubbles: true, pointerType, relatedTarget: type === "pointerout" ? document.body : null }), target);
+    const click = (detail = 1) => send(new MouseEvent("click", { bubbles: true, detail }));
+    const end = () => act(() => void shown()!.parentElement!.querySelector("video")!.dispatchEvent(new Event("ended")));
+    const later = () => act(() => void vi.advanceTimersByTime(LATE_CLICK_MS));
+    let start: { onClose: () => void; onSelect: () => void; onStart: MockInstance; busy: boolean };
+    const started = () => start.onStart.mock.calls.map(([index]) => index);
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      start = { onClose: vi.fn(), onSelect: vi.fn(), onStart: vi.fn(), busy: false };
+      act(() => root.render(createElement(FeatureTiles, { start: start as never, tiles: startTiles("en", false, true, false) })));
+      see();
+    });
+    afterEach(() => void vi.useRealTimers());
+
+    it("starts the card it began on, though the mouse drifts off and back or clicks twice", () => {
+      const label = button().firstElementChild;
+      pointer("pointerdown");
+      pointer("pointerout");
+      later();
+      end();
+      expect(button().firstElementChild).toBe(label);
+      pointer("pointerup");
+      click();
+      end();
+      pointer("pointerdown");
+      later();
+      end();
+      pointer("pointerup");
+      click();
+      expect(started()).toEqual([0, 0]);
+    });
+
+    it.each([
+      ["a tap", () => { pointer("pointerdown", "touch"); pointer("pointerup", "touch"); pointer("pointerout", "touch"); end(); click(); }, [0]],
+      ["a click", () => { pointer("pointerdown"); pointer("pointerup"); click(); }, [0]],
+      ["a mouse let go elsewhere", () => { pointer("pointerdown"); pointer("pointerout"); pointer("pointerup", "mouse", document.body); }, []],
+      ["a finger that scrolls away", () => { pointer("pointerdown", "touch"); pointer("pointercancel", "touch"); }, []],
+      ["another window that takes the mouse", () => { pointer("pointerdown"); send(new Event("blur"), window); }, []],
+    ])("goes on to the next card after %s", (_name, touch, calls) => {
+      touch();
+      expect(started()).toEqual(calls);
+      later();
+      end();
+      click(0);
+      expect(started()).toEqual([...calls, 1]);
+    });
+
+    it("stays while the keyboard is on it", () => {
+      act(() => button().focus());
+      send(new KeyboardEvent("keydown", { bubbles: true, key: " " }));
+      later();
+      end();
+      click(0);
+      act(() => button().blur());
+      end();
+      click(0);
+      expect(started()).toEqual([0, 1]);
+    });
   });
 
   it("plays one tile at a time, moves on when its clip ends and loops back to the first", () => {

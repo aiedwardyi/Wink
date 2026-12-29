@@ -9,7 +9,7 @@ import { isEffortLevel, type ModelSelection } from "./contracts.ts";
 import { modelPickTime, sharedModelSelection, type PendingModelBot } from "./pending-model.ts";
 import { currentModelEffort } from "../shared/model-effort.ts";
 import { decodeCodexSelection, encodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
-import { botAvatarChoiceSchema, botAvatarCropSchema, EXTENDED_BOT_AVATAR_IDS, type BotAvatarCrop } from "../shared/bot-avatar.ts";
+import { botAvatarChoiceSchema, botAvatarCropSchema, LATER_AVATAR_IDS, type BotAvatarCrop } from "../shared/bot-avatar.ts";
 import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts";
 import { CODEX_ASTRA, PREVIOUS_CODEX_ASTRA, savedModel } from "../shared/replaced-models.ts";
 import { CREATED_SECTION_LIMIT, isUnassignedSection } from "../shared/section-names.ts";
@@ -492,9 +492,13 @@ export function parseSyncOperationText(text: string): ProfileSyncOperation {
 // Bot fields older builds reject travel in their own op, under an extension those builds never read.
 const OWN_OP_EXTENSIONS = { memoryNotes: "notes", projectNotes: "paths", pinnedMessageId: "pin", mascotStyle: "style", trashed: "trash", hidden: "archive" } as const;
 
-function ownOpFields(changes: Record<string, unknown>) {
-  return Object.entries(OWN_OP_EXTENSIONS).filter(([field]) => field in changes &&
-    (field !== "mascotStyle" || EXTENDED_BOT_AVATAR_IDS.has(String(changes[field]))));
+const laterAvatarEnding = (style: unknown) => Object.entries(LATER_AVATAR_IDS).find(([, ids]) => ids.some((id) => id === style))?.[0];
+
+function ownOpFields(changes: Record<string, unknown>): Array<[field: string, extension: string]> {
+  return Object.entries(OWN_OP_EXTENSIONS).flatMap(([field, extension]) => {
+    const own = !(field in changes) ? undefined : field === "mascotStyle" ? laterAvatarEnding(changes[field]) : extension;
+    return own ? [[field, own]] : [];
+  });
 }
 
 export function syncOperationFileName(operation: ProfileSyncOperation): string {
@@ -505,7 +509,7 @@ export function syncOperationFileName(operation: ProfileSyncOperation): string {
   return `${String(operation.sequence).padStart(12, "0")}-${safe(operation.deviceId)}-${safe(operation.operationId)}.${ext}`;
 }
 
-const isSyncOperationFile = (name: string) => /\.(?:json|notes|paths|pin|style|trash|archive|room|photo)$/.test(name);
+const isSyncOperationFile = (name: string) => /\.(?:json|notes|paths|pin|style|look|trash|archive|room|photo)$/.test(name);
 
 export function writeSyncOperation(folder: string, operation: ProfileSyncOperation): string {
   const parsed = parseSyncOperation(operation);

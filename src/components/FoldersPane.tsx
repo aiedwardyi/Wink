@@ -11,6 +11,7 @@ import { fresh, Kept, keptPane, stale, type Answer } from "@/lib/kept";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { ServerError } from "@/lib/server-error-text";
 import type { KeptTab } from "@/lib/show-pane";
+import { useBackLayer } from "@/lib/use-back-layer";
 import { useListMenuDismiss } from "@/lib/use-hold-menu";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useWhenHere } from "@/lib/use-when-back";
@@ -111,6 +112,12 @@ const FolderRow = memo(function FolderRow({ entry, path, level, hint, botName, p
     </div>
   );
 });
+
+/** Takes one press of Back while it is drawn. */
+function BackStep({ close }: { close: () => void }) {
+  useBackLayer(true, close);
+  return null;
+}
 
 interface Meta { pin: string | null; bin: number }
 /** null: a folder that could not be read. */
@@ -434,6 +441,8 @@ export const FoldersPane = keptPane(function FoldersPane({ botId, botName, proje
         setPointer(null);
       }}
     >
+      {phone && active && trail.map((_, at) => <BackStep key={at} close={back} />)}
+      {phone && active && searching && <BackStep close={clearSearch} />}
       <div className="folders-path">
         <button type="button" className="folders-ico" disabled={!searching && !trail.length} onClick={back} aria-label={t("folders.back")} title={t("folders.back")}><ArrowLeft size={16} aria-hidden="true" /></button>
         <button type="button" className="folders-ico folders-up" disabled={!searching && !folder} onClick={up} aria-label={t("folders.up")} title={t("folders.up")}><ArrowUp size={16} aria-hidden="true" /></button>
@@ -558,6 +567,7 @@ export const FoldersPane = keptPane(function FoldersPane({ botId, botName, proje
             menuKeyDown(menuRef, event);
           }}
         >
+          <BackStep close={closeMenu} />
           <button type="button" role="menuitem" className={MENU_ROW} onClick={() => manage("move", menuRow)}><FolderInput size={16} aria-hidden="true" />{t("folders.moveTo")}</button>
           <button type="button" role="menuitem" className={MENU_ROW} onClick={() => manage("rename", menuRow)}><Pencil size={16} aria-hidden="true" /><span className="flex-1">{t("folders.rename")}</span><kbd className="folders-key">F2</kbd></button>
           {!menuRow.entry.dir && <button type="button" role="menuitem" className={`${MENU_ROW} text-danger`} onClick={() => manage("delete", menuRow)}><Trash2 size={16} aria-hidden="true" /><span className="flex-1">{t("folders.delete")}</span><kbd className="folders-key">Del</kbd></button>}

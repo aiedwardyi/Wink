@@ -5,7 +5,9 @@ import path from "node:path";
 
 const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const namespaces = ["refs/heads", "refs/tags", "refs/remotes"];
-const localFiles = new Set(["HEAD", "index", "commondir", "gitdir", "logs", "refs", "COMMIT_EDITMSG", "ORIG_HEAD", "FETCH_HEAD"]);
+const localFiles = new Set(["HEAD", "index", "commondir", "gitdir", "logs", "refs", "config.worktree", "COMMIT_EDITMSG", "ORIG_HEAD", "FETCH_HEAD"]);
+// Git and a helper's start write these. Any other setting is somebody's own, and the saved branch does not hold it.
+const toolSetting = /^(?:core\.(?:bare|worktree|sparsecheckout(?:cone)?)|index\.sparse|(?:extensions|wink)\..+)$/;
 const refFormat = "--format=%(refname)%00%(symref)%00%(objectname)";
 
 async function directRef(git, common, ref) {
@@ -96,6 +98,13 @@ export async function checkoutProof(git, paths, base, norm, directory, absent, d
     if (item.isFile() && (item.name === "AUTO_MERGE" || item.name === "MERGE_RR" && !(await fsp.lstat(path.join(gitdir, item.name))).size)) continue;
     if (item.name === "locked") return { reason: "locked" };
     if (!localFiles.has(item.name) || (item.isSymbolicLink() && item.name !== "HEAD")) return { reason: "in progress" };
+    if (item.name === "config.worktree") {
+      const list = await git(common, ["config", "--file", path.join(gitdir, item.name), "--no-includes", "--null", "--list"]);
+      const settings = list.split("\0").filter(Boolean).map((row) => row.split(/\n([^]*)/));
+      // A helper's start names its hooks a second time.
+      const hooks = settings.find(([name]) => name === "wink.hooks")?.[1];
+      if (settings.some(([name, value]) => name === "core.hookspath" ? value !== hooks : !toolSetting.test(name))) return { reason: "in progress" };
+    }
     if (item.isDirectory()) {
       if (!["logs", "refs"].includes(item.name)) return { reason: "in progress" };
       for (const name of await fsp.readdir(path.join(gitdir, item.name))) {

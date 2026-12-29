@@ -27,15 +27,15 @@ import { workerRows } from "./thread-sync.ts";
 import { createThreadSyncV2Gate } from "./thread-sync-v2-gate.ts";
 import type { SyncChange } from "./thread-sync-v2.ts";
 import { clientUsageNote, usagePc } from "./usage-pc.ts";
-import { workerPage } from "./worker-permissions.ts";
+import { unreadWorkerPage, workerPage } from "./worker-permissions.ts";
 
-function pager() {
+function pager(openRecord?: (threadId: string) => { cursor: string; chat: object }) {
   vi.useFakeTimers();
   const messagePage = vi.fn(() => ({ messages: [], hasMore: true }));
   const route = createThreadRoutes({
     dataDir: DATA_DIR, store: { botByThread: () => ({}), groupByThread: () => undefined, loaded: () => true, messagesFor: () => [{ id: "cursor" }], oldFileWaits: () => false },
     threadSyncGate: { enabled: false }, pullSyncedThread: vi.fn(), DEFAULT_PAGE: 50,
-    pageSize: (raw: string | null) => raw === null ? undefined : Math.min(Number(raw), 200), messagePage, messageWindow: vi.fn(() => ({ messages: [], hasMore: false })),
+    pageSize: (raw: string | null) => raw === null ? undefined : Math.min(Number(raw), 200), messagePage, messageWindow: vi.fn(() => ({ messages: [], hasMore: false })), openRecord,
   } as unknown as Parameters<typeof createThreadRoutes>[0]);
   let body = "";
   const request = async (query: string) => {
@@ -44,10 +44,21 @@ function pager() {
     await route.listMessages(res, ["", "thread"] as RegExpMatchArray, new URL(`http://localhost/messages?${query}`));
     return status;
   };
-  return { request, messagePage, error: () => JSON.parse(body).error as string };
+  return { request, messagePage, body: () => JSON.parse(body), error: () => JSON.parse(body).error as string };
 }
 
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
+
+it("names the chat and the last frame before its newest page, and only there", async () => {
+  const seen: string[] = [];
+  const { request, messagePage, body } = pager((threadId) => { seen.push("record"); return { cursor: "s:7", chat: { threadId, activeLeafId: "end" } }; });
+  messagePage.mockImplementation(() => { seen.push("page"); return { messages: [], hasMore: true }; });
+  await request("limit=200");
+  expect(body()).toEqual({ messages: [], hasMore: true, cursor: "s:7", chat: { threadId: "thread", activeLeafId: "end" } });
+  await request("limit=200&before=cursor");
+  expect(body()).toEqual({ messages: [], hasMore: true });
+  expect(seen).toEqual(["record", "page", "page"]);
+});
 
 describe("older message batches", () => {
   it("returns five bounded pages in one request", async () => {
@@ -56,13 +67,19 @@ describe("older message batches", () => {
     expect(messagePage).toHaveBeenCalledExactlyOnceWith("thread", 1000, "cursor", null);
   });
 
+  it("reaches as far up from the end for a chat that was read further back", async () => {
+    const { request, messagePage } = pager();
+    expect(await request("limit=200&pages=2")).toBe(200);
+    expect(messagePage).toHaveBeenCalledExactlyOnceWith("thread", 400, null, null);
+  });
+
   it("keeps ordinary pages bounded", async () => {
     const { request, messagePage } = pager();
     expect(await request("limit=1000&before=cursor")).toBe(200);
     expect(messagePage).toHaveBeenCalledExactlyOnceWith("thread", 200, "cursor", null);
   });
 
-  it.each(["pages=0&before=cursor", "pages=6&before=cursor", "pages=1.5&before=cursor", "pages=no&before=cursor", "pages=5", "around=cursor&pages=5"])("rejects an invalid batch: %s", async (query) => {
+  it.each(["pages=0&before=cursor", "pages=6&before=cursor", "pages=1.5&before=cursor", "pages=no&before=cursor", "around=cursor&pages=5"])("rejects an invalid batch: %s", async (query) => {
     const { request, messagePage } = pager();
     expect(await request(query)).toBe(400);
     expect(messagePage).not.toHaveBeenCalled();
@@ -109,7 +126,7 @@ describe("pages of an unloaded chat", () => {
     const list = sliceBetween(source, "const open = req.headers[OPEN_CHAT_HEADER]", 'if (typeof open === "string")', "server/index.ts");
     const openChat = (open?: string, limit = 50) => evalSlice<Promise<{ messages: Message[]; hasMore: boolean }>>({
       store, threadId, limit, req: { headers: { open } }, OPEN_CHAT_HEADER: "open", chatListPage, lateWorkerStatus, clientMessage: undefined, messagePage: pages.messagePage,
-      chatRow: pages.slimChatRow, slimMessage: undefined, permissionSnapshot: () => ({}), usesRoomOrder,
+      chatRow: pages.slimChatRow, slimMessage: undefined, unreadWorkerPage, usesRoomOrder,
     }, ts.transpileModule(list, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText + 'return page({ id: "chat", threadId }, store.activeLeaf(threadId));', "chat list");
     return { store, threadId, rows, request, ended, route, pullSyncedThread, openChat };
   }
@@ -260,7 +277,7 @@ describe("pages of an unloaded chat", () => {
     expect(await request("limit=3&around=r2")).toMatchObject({ ids: ["r1", "r2", "r3"] });
     expect(await request("before=r1&around=r2")).toMatchObject({ status: 400 });
     expect(await request("limit=-1")).toMatchObject({ status: 400 });
-    expect(await request("pages=2")).toMatchObject({ status: 400 });
+    expect(await request("limit=2&pages=2")).toMatchObject({ ids: ["r397", "r398", "r399", "r400"], hasMore: true });
     expect(store.loaded(threadId)).toBe(false);
   });
 
@@ -757,6 +774,26 @@ describe("search", () => {
       expect(await search("q=orchard")).toEqual([]);
       expect(await search("q=lavender")).toMatchObject([{ threadId: group.threadId, snippet: "Plant lavender", matchStart: 6 }]);
     } finally { closeJoinedDb(); }
+  });
+
+  it.each([
+    ["lighthouse permit", "Opening context about the budget, invites and travel plans before the point itself. ".repeat(3) + "The Lighthouse access permit needs renewal.", "Lighthouse"],
+    ["등대 수리", "회의 안건과 주간 일정, 예산 검토 내용을 모두 확인한 뒤에 공유드립니다. ".repeat(4) + "등대 조명 수리 일정을 내일로 옮겼습니다.", "등대"],
+    ["permit renewal", "permit without any renewal", "renewal"],
+  ])("shows and marks a word of %s in a line that holds them apart", async (query, text, marked) => {
+    removeTestData(DATA_DIR);
+    const store = new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));
+    const bot = store.createBot({ name: "Live" }, { seedMessages: false });
+    store.appendMessage(bot.threadId, { role: "user", kind: "text", text, at: 1_000 });
+    const route = createThreadRoutes({ dataDir: DATA_DIR, store, clientMessage: (message: unknown) => message } as unknown as Parameters<typeof createThreadRoutes>[0]);
+    let body = "";
+    const res = { writeHead: () => {}, end: (reply: string) => { body = reply; } } as unknown as ServerResponse;
+
+    await route.search(res, new URL(`http://localhost/search?q=${encodeURIComponent(query)}`));
+
+    const [hit] = JSON.parse(body).hits as Array<{ snippet: string; matchStart: number; matchLength: number; matches: number }>;
+    expect(hit!.snippet.slice(hit!.matchStart, hit!.matchStart + hit!.matchLength)).toBe(marked);
+    expect(hit!.matches).toBe(0);
   });
 
   it("leaves out the threads it is told to hide", async () => {

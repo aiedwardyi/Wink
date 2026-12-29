@@ -10,7 +10,7 @@ import { latestMapFile, mapCommitBlob, mapCommitDiff, mapCommitFiles, mapFileDif
 import type { Store } from "./store.ts";
 import { DATA_DIR } from "./config.ts";
 import { terminalSnapshotResponse, type TerminalBridgeAccess } from "./terminal-snapshot.ts";
-import { paneLines, paneReason } from "../shared/pane-note.ts";
+import { newestPaneLines, paneLines, paneReason, type PaneLine } from "../shared/pane-note.ts";
 import { z } from "zod";
 import { watchMapPanes } from "./map-events.ts";
 import { createMapFlow, type MapGh } from "./map-pr.ts";
@@ -53,10 +53,13 @@ interface WatchedPane {
   refsOnly?: boolean;
 }
 
+interface PassNotes { since: number; threadId?: string; lines?: PaneLine[] }
+
 export interface MapPaneDeps {
   /** threadId is the task that asks; without one it is the bot's open task. */
   panes(botId: string, threadId?: string): Promise<MapPaneRecord[]>;
-  reason?(botId: string, pane: MapPaneRecord, editedAt: number, threadId?: string): Promise<string | undefined> | string | undefined;
+  /** `notes` is one object for all labels of a pass, whose oldest edit is `since`. */
+  reason?(botId: string, pane: MapPaneRecord, editedAt: number, threadId?: string, notes?: PassNotes): Promise<string | undefined> | string | undefined;
   subscribe(botId: string, listener: () => void, disconnected?: () => void, threadId?: string): () => void;
   gh?: MapGh;
   /** Where the last Git rows per checkout are kept across restarts. */
@@ -177,6 +180,7 @@ export function createMapPane(deps: MapPaneDeps) {
         let changed = resend;
         for (const [id, record] of panes) if (!ids.has(id)) { remove(record); panes.delete(id); fallback.delete(`${botId}:${id}`); changed = true; }
         const fresh: MapPaneRecord[] = [];
+        const notes: PassNotes = { since: Math.min(...[...panes.values()].map(({ worker }) => worker.editedAt)) };
         for (const pane of live) {
           const existing = panes.get(pane.sessionId);
           if (!existing) { fresh.push(pane); continue; }
@@ -188,7 +192,7 @@ export function createMapPane(deps: MapPaneDeps) {
             continue;
           }
           const { editedAt } = existing.worker;
-          const reason = await deps.reason?.(botId, existing.pane, editedAt, threadId);
+          const reason = await deps.reason?.(botId, existing.pane, editedAt, threadId, notes);
           // a refresh during the read moved the edit time and set its own reason
           if (existing.worker.editedAt === editedAt && reason !== existing.worker.reason) { existing.worker = { ...existing.worker, reason }; changed = true; }
         }
@@ -385,10 +389,16 @@ export function createWorkerMap(store: Store, access: () => TerminalBridgeAccess
       if (snapshot.status !== 200) throw new Error("Worker panes unavailable");
       return [...paneSchema.array().parse(snapshot.body.panes ?? []), ...self];
     },
-    reason: async (botId, pane, editedAt, asked) => {
+    reason: async (botId, pane, editedAt, asked, notes = { since: editedAt }) => {
       const threadId = chat(botId, asked) ?? "";
       const cold = await coldPaneReason(store, threadId, pane.sessionId, editedAt);
-      return cold === null ? paneReason(paneLines(store.messagesFor(threadId).toReversed(), editedAt, pane.sessionId), pane.sessionId, editedAt) : cold;
+      if (cold !== null) return cold;
+      if (!notes.lines || notes.threadId !== threadId || editedAt < notes.since) {
+        notes.since = Math.min(editedAt, notes.since);
+        notes.threadId = threadId;
+        notes.lines = newestPaneLines(paneLines(store.messagesFor(threadId).toReversed(), notes.since));
+      }
+      return paneReason(notes.lines, pane.sessionId, editedAt);
     },
     subscribe: (botId, listener, disconnected, asked) => {
       const stopPanes = watchMapPanes(access(), botId, listener, disconnected);

@@ -1,11 +1,42 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { ram, scarce } from "../testing/ram.ts";
 import { createWarmPool, type Lease, type WarmChild, type WarmPoolOptions, type WarmSession } from "./warm-pool.ts";
 
 const GiB = 1024 ** 3;
 const MiB = 1024 ** 2;
 const captured = { generation: 0, incarnation: "grok-1", identity: "auth-hash" };
 const key = (threadId: string, engine = "grokAgent") => ({ engine, instanceId: engine, threadId });
+
+describe("memory for ready engines", () => {
+  it("a Mac with reclaimable file cache can start an engine in the background", () => {
+    const f = fixture(ram("darwin", "cached"));
+    expect(f.pool.idleWarmAllowed("grokAgent")).toBe(true);
+    expect(f.reserve("review")).toMatchObject({ key: key("review") });
+  });
+
+  it("a ready Mac engine is still available after a minute with little free memory but plenty of file cache", () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    try {
+      const f = fixture(ram("darwin", "cached"));
+      // A handshake can start below the background limit, so admission cannot hide an eviction.
+      const lease = f.reserve("review", "grokAgent", "handshake");
+      ready(lease, child({ kind: "fresh" }, GiB));
+      f.pass(60_000);
+      expect(f.pool.take(key("review"), "fp", captured, undefined)).toHaveProperty("hit", lease);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a full Mac and low-memory Windows and Linux PCs still decline background engines", () => {
+    for (const [platform, state] of scarce) {
+      const f = fixture(ram(platform, state));
+      expect(f.pool.idleWarmAllowed("grokAgent"), platform).toBe(false);
+      expect(f.reserve("review"), platform).toBe("denied");
+    }
+  });
+});
 
 function fixture(options: Partial<WarmPoolOptions> = {}) {
   let now = 1_000_000;

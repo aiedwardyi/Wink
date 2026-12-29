@@ -150,6 +150,8 @@ export function filled(lines: ReadonlyArray<{ text: string; next: number }>, rea
   return fill(count, fitted(shown, Math.floor((RESULT_TOKENS - tokens(fill(count, shown.map(() => "")))) / count)));
 }
 
+import { localDay } from "./memory-desk.ts";
+
 /** The matching lines of the bot's groups, "" for none, and how far back a read out of time got; null when it is in no group. */
 export type GroupSearch = (words: { query: string; phrase: string; terms: string[]; until: number; from?: number }, owner: string) => Promise<{ text: string; through: number } | null>;
 
@@ -197,7 +199,7 @@ export async function searchOwnerChats(store: RecallStore, threads: readonly str
       const needle = heard && (heard.includes(phrase) ? q : terms.find((term) => heard.includes(term)));
       const answered = row.answersCard || card.card!.answeredBy === row.id;
       blocks.push({ next, text: redactRoomMemory([
-        `- ${new Date(card.at).toISOString().slice(0, 10)}, ${speaker(card, owner)} asked: ${around(question, lower.includes(phrase) ? q : "", HIT_CHARS, terms)}`,
+        `- ${localDay(card.at)}, ${speaker(card, owner)} asked: ${around(question, lower.includes(phrase) ? q : "", HIT_CHARS, terms)}`,
         ...(answer ? [`  ${row.id === card.id ? "Answered" : `${speaker(row, owner)} ${answered ? "answered" : "said next"}`}: ${needle ? around(cleanExcerpt(answer), needle, HIT_CHARS, terms) : clip(clean(answer), REPLY_CHARS)}`] : []),
         ...(reply?.text ? [`  ${speaker(reply, owner)} replied: ${clip(clean(reply.text), REPLY_CHARS)}`] : []),
       ].join("\n")) });
@@ -209,7 +211,7 @@ export async function searchOwnerChats(store: RecallStore, threads: readonly str
     const needle = lower.includes(phrase) ? q : terms.find((term) => lower.includes(term));
     if (!row || !text || !needle) continue;
     blocks.push({ next, text: redactRoomMemory([
-      `- ${new Date(row.at).toISOString().slice(0, 10)}, ${speaker(row, owner)}: ${around(text, needle, HIT_CHARS, terms)}`,
+      `- ${localDay(row.at)}, ${speaker(row, owner)}: ${around(text, needle, HIT_CHARS, terms)}`,
       ...(reply?.text ? [`  ${speaker(reply, owner)} replied: ${clip(clean(reply.text), REPLY_CHARS)}`] : []),
     ].join("\n")) });
   }
@@ -299,7 +301,7 @@ export async function searchOwnerChatsFromRoom(store: RecallStore, threads: read
     // an edit can have taken the words away
     if (!row?.text || ![q.toLowerCase(), ...words].some((word) => lower!.includes(word))) continue;
     const text = saidWords(shownAnswer(row));
-    lines.push(`- ${new Date(row.at).toISOString().slice(0, 10)}, ${speaker(row, owner)}: ${around(text, q, ROOM_HIT_CHARS, words)}`);
+    lines.push(`- ${localDay(row.at)}, ${speaker(row, owner)}: ${around(text, q, ROOM_HIT_CHARS, words)}`);
     if (row.role !== "user") continue;
     const reply = line(hit.threadId, replies[at]);
     if (reply?.text) lines.push(`  ${speaker(reply, owner)} replied: ${clip(reply.text.replace(/\s+/g, " ").trim(), ROOM_REPLY_CHARS)}`);

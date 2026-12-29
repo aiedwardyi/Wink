@@ -83,6 +83,11 @@ export function replayLine(message: ReplayMessage, driverKind?: string, model?: 
   return replayLabeled(message, `${message.role === "user" ? "User" : `Assistant${replayEngineTag(message.engine, driverKind, model)}`}: `);
 }
 
+/** A replay line sent as a message of its own. Its role names the speaker, and a model copies a label it reads in front of its own words. */
+export function replayItemText(line: string): string {
+  return line.replace(/^((?:\[Wink omitted \d+ history items\]\n)?(?:-- [^\n]+ --\n)?)(?:User|Assistant(?: (\(on \w+\)))?): /, (_, before: string, engine?: string) => before + (engine ? `${engine} ` : ""));
+}
+
 // Building the text a driver actually receives. Three situations force an
 // inline replay of the active branch: a rewind (the visible branch
 // changed), a fresh engine (this instance has no session here — the user

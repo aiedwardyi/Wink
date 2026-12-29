@@ -34,5 +34,7 @@ export function createTerminalHost(options: {
   workerAccountsEnabled?: boolean;
   setPriority?(): void;
   loadPty(): { spawn(...args: never[]): { onData(): void; onExit(): void; write(data: string): void; resize(): void; kill(): void } };
-  freeMemory(): number;
+  platform?: string;
+  freeMemory?(): number;
+  vmStat?(): string;
 }): TerminalHost;

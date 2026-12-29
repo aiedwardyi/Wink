@@ -112,6 +112,17 @@ describe("busy room Enter", () => {
     expect(getRoomHolds(localStorage, `group:${group.id}:${group.threadId}`)[0]).toMatchObject({ responder: group.defaultResponder });
   });
 
+  it("posts at once when the Ctrl at Enter is left over from a paste", async () => {
+    const ui = await mount([scout, pixel], room(scout.id, [scout.id, pixel.id]));
+    await act(async () => {
+      ui.box.dispatchEvent(new KeyboardEvent("keydown", { key: "Control", code: "ControlLeft", ctrlKey: true, bubbles: true }));
+      ui.box.dispatchEvent(new KeyboardEvent("keydown", { key: "v", code: "KeyV", ctrlKey: true, bubbles: true }));
+    });
+    await ui.send("also check the tests", { ctrlKey: true });
+    expect(ui.sent()).toEqual(["also check the tests"]);
+    expect(ui.holds()).toBe(0);
+  });
+
   it("posts a line for another bot at once, without a hold", async () => {
     const ui = await mount([scout, pixel], room(scout.id, [scout.id, pixel.id]));
     await ui.type("@Pixel take a look");

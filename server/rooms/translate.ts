@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { z } from "zod";
 
-import { leftUntranslated, needsTranslation } from "../../shared/message-language.ts";
+import { leftUntranslated, mayBeInBoth, needsTranslation, saysNothingNew } from "../../shared/message-language.ts";
 import type { BotAccounts } from "../bot-accounts.ts";
 import type { ProviderInstance } from "../contracts.ts";
 import { usageLimitFromError } from "../drivers/rate-limits.ts";
@@ -233,17 +233,23 @@ function translatedRoom(deps: RouteDeps, roomId: string, joined: boolean) {
         const key = `${joined ? "joined/" : "host/"}${roomId}/${id}/${cacheLang}`;
         const same = () => held() && entry(id)?.text === line.text;
         let unchanged = 0;
+        const both = line.author.kind === "bot" && mayBeInBoth(protectedNames.without(line.text));
+        /** The text to show, or throws UnusableAnswer. */
+        const usable = (answer: string, retried = false): string => {
+          const text = protectedNames.restore(answer, retried);
+          if (untranslated(text)) {
+            if (lettersOf(text) === lettersOf(line.text)) unchanged++;
+            throw new UnusableAnswer("untranslated");
+          }
+          return text;
+        };
         return [{
-          id, line, lang, saved, names: protectedNames, key, same,
+          id, line, lang, saved, names: protectedNames, key, same, both, usable,
           foreign: () => needsTranslation(protectedNames.without(line.text), lang),
-          /** The text to show, or throws UnusableAnswer. */
-          usable(answer: string, retried = false): string {
-            const text = protectedNames.restore(answer, retried);
-            if (untranslated(text)) {
-              if (lettersOf(text) === lettersOf(line.text)) unchanged++;
-              throw new UnusableAnswer("untranslated");
-            }
-            return text;
+          /** What Auto may show. A message that says it all in both languages is its own translation. */
+          usableByAuto(answer: string, retried = false): string {
+            const text = usable(answer, retried);
+            return both && saysNothingNew(protectedNames.without(text), protectedNames.without(line.text), lang) ? line.text : text;
           },
           /** The AI gave this line back as it was, also when asked again: saved as its own translation, so Auto leaves it. */
           asIs: () => store.saved(roomId, id, cacheLang)?.text === line.text,
@@ -284,7 +290,7 @@ function translateOne(ask: Ask, generate: Generator, auto?: (ask: Ask) => boolea
     if (auto && !stillWanted(ask, auto)) throw notFound();
     return generate(promptFor(ask.names.text, ask.lang), signal, {
       retryPrompt: ask.names.hasNames ? promptFor(ask.names.hiddenText, ask.lang, true) : undefined,
-      accept: ask.usable,
+      accept: auto ? ask.usableByAuto : ask.usable,
       tries,
     });
   }, (text) => {
@@ -306,7 +312,7 @@ async function translateSeveral(asks: readonly Ask[], generate: Generator, auto:
       accept: (answer) => {
         for (const [, index, text] of answer.matchAll(new RegExp(`<m_${mark}_(\\d+)>([\\s\\S]*?)</m_${mark}_\\1>`, "g"))) {
           const ask = due[Number(index)];
-          try { if (ask && text!.trim()) got.set(ask, ask.usable(text!.trim())); } catch { /* asked again on its own below */ }
+          try { if (ask && text!.trim()) got.set(ask, ask.usableByAuto(text!.trim())); } catch { /* asked again on its own below */ }
         }
         if (!got.size) throw new UnusableAnswer("untranslated");
         return answer;
@@ -385,7 +391,9 @@ export async function translateRoute(req: IncomingMessage, res: ServerResponse, 
     const cached = ask.saved();
     ask.show(true);
     if (!cached && !generate) { json(res, 503, { error: "translation unavailable" }); return true; }
-    json(res, 200, { text: cached?.text ?? await translateOne(ask, generate!) });
+    const text = cached?.text ?? await translateOne(ask, generate!);
+    // Auto was asking when the tap came, and left the line as it is
+    json(res, 200, { text: ask.both && text === ask.line.text ? await translateOne(ask, generate!, undefined, `tapped/${ask.key}`) : text });
   } catch (error) {
     const status = (error as { status?: number }).status;
     json(res, status === 400 || status === 413 || status === 404 ? status : 502, { error: status === 404 ? "not found" : status === 400 || status === 413 ? "bad request" : "translation failed" });

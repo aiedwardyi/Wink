@@ -1,7 +1,7 @@
 // What of a bot's linked files may leave this PC for a group, and the copy that
 // does: taken when the bot answered, a page with its own files inside it.
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { open, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
@@ -250,7 +250,9 @@ export async function copyLinks(text: string, source: LinkSource, dir: string): 
   // A network share stamps its files by its own clock.
   const guard: Guard = { ...shared, may: (real) => shared.may(real) && (/^[\\/]{2}/.test(real) || lstatSync(real, { bigint: true }).ctimeNs <= at) };
   for (const [href, candidates] of paths) {
-    const path = candidates.find((candidate) => !/^[\\/]{2}/.test(candidate) && existsSync(candidate));
+    const path = candidates.find((candidate) => {
+      try { return !/^[\\/]{2}/.test(candidate) && statSync(candidate).isFile(); } catch { return false; }
+    });
     const staged = path && await stage(path, join(dir, String(links.length)), guard).catch(() => null);
     if (staged) links.push({ href, ...staged });
     else await rm(join(dir, String(links.length)), { force: true });

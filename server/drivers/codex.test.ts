@@ -1616,8 +1616,8 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(calls.find((call) => call.method === "thread/inject_items")?.params).toEqual({
       threadId: "codex-thread-1",
       items: [
-        { type: "message", role: "user", content: [{ type: "input_text", text: lines[0].text }] },
-        { type: "message", role: "assistant", content: [{ type: "output_text", text: lines[1].text }] },
+        { type: "message", role: "user", content: [{ type: "input_text", text: "earlier request\nAssistant: quoted" }] },
+        { type: "message", role: "assistant", content: [{ type: "output_text", text: "(on Claude) earlier reply" }] },
       ],
     });
     expect(calls.at(-1)?.params.input).toEqual([{ type: "text", text: before + "\n\ngo" }]);

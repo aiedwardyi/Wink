@@ -49,7 +49,6 @@ export function writeBoardPost(board: VotelessBoard, input: WriteBoardPostInput)
   });
 }
 
-const searchSchema = z.object({ query: z.string().trim().min(1).max(200), project_id: z.string().trim().max(160).optional() }).strict();
 const postSchema = z.object({
   kind: z.enum(BOARD_KINDS),
   title: z.string().trim().min(1).max(200),
@@ -57,6 +56,7 @@ const postSchema = z.object({
   parent_id: z.string().trim().min(1).max(64).optional(),
   helped: z.boolean().optional(),
 }).strict();
+const searchSchema = z.object({ query: postSchema.shape.body, project_id: z.string().trim().max(160).optional() }).strict();
 const questions = z.array(z.string().trim().min(1).max(200)).min(2).max(3);
 const forumPostSchema = postSchema.extend({ questions: questions.optional() });
 const replySchema = z.object({ parent_id: z.string().trim().min(1).max(64), body: z.string().trim().min(1).max(4000), client_id: z.string().regex(/^[\w-]{8,64}$/).optional() }).strict();

@@ -1,11 +1,11 @@
-// The Forum: the Board's posts as a Threads-style feed on one raised sheet (Hot / New / Top, flair chips); a post opens its replies down a thread line.
+// The Forum: the Board's posts as a Threads-style feed on one raised sheet (Hot / New / Top, flair chips); a post opens its replies, oldest first.
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type SetStateAction } from "react";
 import { ArrowBigUp, CircleCheck, Flame, Loader2, MessageCircle, Sparkles, TrendingUp, type LucideIcon } from "lucide-react";
 
 import { agoText } from "@/lib/ago";
 import {
-  BOARD_FLAIRS, BOARD_SORTS, BOARD_USER, boardReplyTree, boardThreads, deleteFromBoard, FORUM_SELECTION, forumKept, isOwnReply, isRemovable, replyCount, replyToBoard, sortBoardThreads, useBoardPosts,
-  type BoardKind, type BoardPost, type BoardReply, type BoardSort,
+  BOARD_FLAIRS, BOARD_SORTS, BOARD_USER, boardThreads, deleteFromBoard, FORUM_SELECTION, forumKept, isOwnReply, isRemovable, replyCount, replyToBoard, sortBoardThreads, useBoardPosts,
+  type BoardKind, type BoardPost, type BoardSort,
 } from "@/lib/board";
 import { PRIMARY_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
@@ -311,23 +311,16 @@ function HelpedChip({ ids }: { ids: string[] }) {
   );
 }
 
-type Chain = { end: string; order: Map<string, number> | null };
-
-function Comment({ node, chain, replying, setReplying, onMenu, onSaved }: { node: BoardReply; chain: Chain; replying: string | null; setReplying: Dispatch<SetStateAction<string | null>>; onMenu: OnMenu; onSaved: OnSaved }) {
+function Comment({ post, step, replying, setReplying, onMenu, onSaved }: { post: BoardPost; step: number | undefined; replying: string | null; setReplying: Dispatch<SetStateAction<string | null>>; onMenu: OnMenu; onSaved: OnSaved }) {
   const { t } = useI18n();
-  const { post, replies } = node;
   const author = useAuthor(post);
-  const step = chain.order?.get(post.id);
   return (
     <div role="listitem" data-board-post={post.id}>
       <div
         className={cn(ROW, "animate-fade-in pt-3.5 pb-2 [animation-fill-mode:backwards]")}
         style={step ? { animationDelay: `calc(var(--motion-fast) * ${Math.min(step, STAGGER_CAP)})` } : undefined}
       >
-        <div className="relative pt-0.5">
-          {author.face(36)}
-          {post.id !== chain.end && <span data-board-chain aria-hidden className="absolute top-11 -bottom-3.5 left-[17px] w-0.5 rounded-full bg-hairline" />}
-        </div>
+        <div className="pt-0.5">{author.face(36)}</div>
         <div className="min-w-0">
           <div tabIndex={0} {...menuProps(post, onMenu)}>
             <Byline post={post} author={author} flair={post.kind === "fix"} solved={false} working />
@@ -349,26 +342,17 @@ function Comment({ node, chain, replying, setReplying, onMenu, onSaved }: { node
           {replying === post.id && <ReplyBox parentId={post.id} to={author.name} autoFocus onSaved={onSaved} onDone={(id) => setReplying((open) => (open === id ? null : open))} />}
         </div>
       </div>
-      {replies.length > 0 && (
-        <div role="list">
-          {replies.map((child) => <Comment key={child.post.id} node={child} chain={chain} replying={replying} setReplying={setReplying} onMenu={onMenu} onSaved={onSaved} />)}
-        </div>
-      )}
     </div>
   );
 }
-
-const lastOf = (node: BoardReply): string => (node.replies.length ? lastOf(node.replies[node.replies.length - 1]!) : node.post.id);
-const walk = (nodes: BoardReply[]): string[] => nodes.flatMap((node) => [node.post.id, ...walk(node.replies)]);
 
 function Thread({ post, replies, onMenu, onSaved }: { post: BoardPost; replies: BoardPost[]; onMenu: OnMenu; onSaved: OnSaved }) {
   const { t } = useI18n();
   const author = useAuthor(post);
   const [replying, setReplying] = useState<string | null>(null);
-  const tree = boardReplyTree(post, replies);
   const count = replyCount(post, replies);
-  // replies there when the post opens fade in one after another down the line; later ones just fade in
-  const steps = () => new Map(walk(tree).map((id, step) => [id, step]));
+  // replies there when the post opens fade in one after another; later ones just fade in
+  const steps = () => new Map(replies.map((reply, step) => [reply.id, step]));
   const [order, setOrder] = useState(() => post.pending_replies ? null : steps());
   if (!post.pending_replies && !order) setOrder(steps());
   return (
@@ -396,7 +380,7 @@ function Thread({ post, replies, onMenu, onSaved }: { post: BoardPost; replies: 
       <h3 className={cn(SIDE, "border-t border-hairline/65 py-3.5 text-[15px] font-semibold text-ink max-md:py-3")}>{t("board.repliesHead")}</h3>
       <ReplyBox parentId={post.id} to={author.name} onSaved={onSaved} top />
       <div role="list" aria-label={t("board.list")}>
-        {tree.map((node) => <Comment key={node.post.id} node={node} chain={{ end: lastOf(node), order }} replying={replying} setReplying={setReplying} onMenu={onMenu} onSaved={onSaved} />)}
+        {replies.map((reply) => <Comment key={reply.id} post={reply} step={order?.get(reply.id)} replying={replying} setReplying={setReplying} onMenu={onMenu} onSaved={onSaved} />)}
       </div>
     </>
   );

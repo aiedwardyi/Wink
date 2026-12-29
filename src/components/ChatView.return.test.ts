@@ -40,7 +40,7 @@ async function open(routineRuns: RoutineRun[] = []) {
     const path = String(url);
     if (init?.method === "POST") posts.push(path);
     const seen = routineRuns.find((run) => path === `/api/routine-runs/${run.id}/seen`);
-    if (seen) return Response.json({ run: { ...seen, seenAt: 9 } });
+    if (seen) return Response.json({ run: Object.assign(seen, { seenAt: 9 }) });
     if (path === "/api/bots?messages=200") return Response.json({ bots: [bot("a"), bot("b")], groups: [], computerControl: {} });
     if (path.startsWith("/api/routines")) return Response.json({ routines: [], runs: routineRuns });
     const page = path.match(/^\/api\/threads\/(thread-[ab])\/messages\?(?:around=(\w+)&limit=200|limit=200&before=(\w+).*)$/);

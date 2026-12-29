@@ -16,6 +16,7 @@ import {
   botNotifyIconPath,
   DEFAULT_MASCOT_STYLE,
   EXTENDED_BOT_AVATAR_IDS,
+  LATER_AVATAR_IDS,
   MASCOT_STYLE_ASSETS,
   MASCOT_STYLES,
   mascotStyleFromColor,
@@ -84,10 +85,12 @@ describe("mascot style ids", () => {
     expect(mascotStyleSchema.safeParse("cursor").success).toBe(false);
   });
 
-  it("keeps fifty-eight stable artwork ids and offers Wink, brand, then engine icons", () => {
-    expect(BOT_AVATAR_IDS).toEqual(Array.from({ length: 58 }, (_, index) => `icon-${String(index + 1).padStart(2, "0")}`));
-    expect(BOT_AVATAR_PICKER_ORDER).toEqual([...WINK_ICON_IDS, ...BOT_AVATAR_IDS.slice(49), ...BOT_AVATAR_IDS.slice(44, 49)]);
+  it("keeps sixty-eight stable artwork ids and offers Wink, brand, engine, then planet and helmet icons", () => {
+    expect(BOT_AVATAR_IDS).toEqual(Array.from({ length: 68 }, (_, index) => `icon-${String(index + 1).padStart(2, "0")}`));
+    expect(BOT_AVATAR_PICKER_ORDER).toEqual([...WINK_ICON_IDS, ...BOT_AVATAR_IDS.slice(49, 58), ...BOT_AVATAR_IDS.slice(44, 49), ...BOT_AVATAR_IDS.slice(58)]);
     expect([...EXTENDED_BOT_AVATAR_IDS]).toEqual(BOT_AVATAR_IDS.slice(35));
+    expect(LATER_AVATAR_IDS, "1.0.361 reads these and no others: give newer pictures an ending of their own, and add it where profile-sync.ts, drive-mirror.ts and google-sync.ts list the endings")
+      .toEqual({ style: BOT_AVATAR_IDS.slice(35, 58), look: BOT_AVATAR_IDS.slice(58, 68) });
     for (const id of BOT_AVATAR_IDS) {
       expect(botAvatarChoiceSchema.parse(id)).toBe(id);
       expect(BOT_AVATAR_ASSETS[id]).toMatch(new RegExp(`^${id}-`));

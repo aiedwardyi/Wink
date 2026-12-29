@@ -22,7 +22,7 @@ export function savedPictureName(pictures: Record<string, string> | undefined, h
 const CODE_OR_TARGET = /```[\s\S]*?(?:```|$)|`[^`\n]*`|\]\(((?:[^()<>\n]|\([^()<>\n]*\))+)(?=\))/g;
 const ABSOLUTE = /^(?:file:\/\/|[a-z]:[\\/]|\/)/i;
 const TITLED = /^\S+\s+(?:"[^"]*"|'[^']*'|\([^()]*\))$/;
-const RELATIVE_FILE = /^(?![a-z][\w+.-]*:)[^"]*\.(?=\w*[a-z])\w{1,10}(?:#[^\s#]*)?$/i;
+const RELATIVE_FILE = /^(?![a-z][\w+.-]*:)[^"]*\.(?=\w*[a-z])\w{1,10}(?::\d+){0,2}(?:[#?][^\s#]*)?$/i;
 
 /** Markdown ends a link's target at its first space, which left a bot's own path on screen as plain text; a local target with spaces gets the `<>` it needs. */
 export function spacedLinks(text: string): string {

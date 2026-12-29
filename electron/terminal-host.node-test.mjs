@@ -21,27 +21,16 @@ import { createRemoteHosts } from "./terminal-remote.mjs";
 import { installOrbitMsg, mailboxGrant, postPaneNote } from "./terminal-mailbox.mjs";
 import { spawnTerminalPty } from "./terminal-pty.mjs";
 import { paneTagged } from "./pane-reap.mjs";
+import { paneMailbox, terminalFakes } from "../server/testing/terminal-fakes.ts";
 
 function fixture(options = {}) {
-  const events = [];
-  const owner = { id: 1, mainFrame: { url: "http://127.0.0.1:8799/" }, getURL: () => "http://127.0.0.1:8799/", isDestroyed: () => false, send: (...args) => events.push(args) };
-  const event = { sender: owner, senderFrame: owner.mainFrame };
-  const children = [];
+  const { defaults, ...f } = terminalFakes();
   const host = createTerminalHost({
-    authorize: (caller) => { if (!trustedTerminalSender(caller, owner, "http://127.0.0.1:8799")) throw new Error("Untrusted"); },
-    resolveCwd: async () => os.tmpdir(),
-    platform: "linux",
-    env: { SHELL: "/bin/sh" },
-    loadPty: () => ({ spawn: (shell, args, options) => {
-      const child = { pid: 101 + children.length, shell, args, options, writes: [], sizes: [], killed: false, onData(cb) { this.data = cb; }, onExit(cb) { this.exit = cb; }, write(data) { this.writes.push(data); }, resize(...size) { this.sizes.push(size); }, kill() { this.killed = true; } };
-      children.push(child);
-      return child;
-    } }),
-    freeMemory: () => 1024 ** 4,
-    setPriority: () => {},
+    authorize: (caller) => { if (!trustedTerminalSender(caller, f.owner, "http://127.0.0.1:8799")) throw new Error("Untrusted"); },
+    ...defaults,
     ...options,
   });
-  return { host, event, owner, children, events, input: { botId: "bot-1", cols: 80, rows: 24 } };
+  return { host, ...f };
 }
 
 for (const failure of ["missing folder", "oversized prompt"]) {
@@ -2058,15 +2047,10 @@ test("exited panes do not hold global slots and reclaiming them emits terminal:c
 function stallFixture({ failures = 0, commandEcho = true, shellIntegration = false, ...options } = {}) {
   let owner;
   let clock = Date.UTC(2026, 9, 4);
-  let failing = failures;
-  const notes = [];
+  const { notes, ...mail } = paneMailbox(failures);
   const f = fixture({
     owner: () => owner,
-    mailbox: async () => ({ url: "http://127.0.0.1:9", token: "secret" }),
-    notePane: async (mail, scope, text) => {
-      if (failing-- > 0) throw new Error("connect ECONNREFUSED 127.0.0.1:9");
-      notes.push({ mail, scope, text });
-    },
+    ...mail,
     stallCheckMs: 5,
     now: () => clock,
     ...options,
@@ -3893,6 +3877,21 @@ test("FINISHED pending when the pane exits is still delivered", async (t) => {
   await f.advance(600_000);
   assert.equal(f.notes.length, 1);
 });
+
+for (const [platform, shell] of [["darwin", "zsh"], ["linux", "bash"]]) for (const exitCode of [9, 0]) {
+  test(`${shell} reports one result when the second line of a paste exits with code ${exitCode}`, async (t) => {
+    const f = stallFixture({ platform, env: { SHELL: `/bin/${shell}` }, commandEcho: false });
+    t.after(() => f.host.dispose());
+    const pane = await f.host.openForBot("bot-1", { label: "SCRIPT", command: "echo ready\nexec ./build" });
+    const start = `\x1b]133;C;${pane.sessionId};\x07`;
+    const child = f.children[0];
+    child.data(finishedMark(pane, 0) + start + "ready\r\n" + finishedMark(pane) + start);
+    child.exit({ exitCode });
+    await f.advance(10_000);
+    assert.equal(f.notes.length, 1);
+    assert.match(f.notes[0].text, exitCode ? /^EXITED: pane shell ended with code 9 / : /^FINISHED: /);
+  });
+}
 
 const DLL_INIT_FAILED = -1073741502;
 
@@ -6536,6 +6535,15 @@ describe("remote panes", () => {
     }
   });
 
+  test("a start line longer than the screen gets its start although the shell draws its prompt again under it", async (t) => {
+    const f = remoteFixture(t, { commandEcho: false });
+    const pane = await f.host.openForBot("bot-1", { host: "work", command: "claude 'Read card.md'" });
+    const child = f.children[0];
+    for (let row = 0; row < 3; row += 1) child.data(finishedMark(pane, 0));
+    child.data(startedMark(pane, child.writes[0]));
+    assert.match((await f.host.takeHostStart(ticketOf(child)))?.script ?? "none", /Read card\.md/);
+  });
+
   test("a start opened while signed in stays with that person through collection", async (t) => {
     let owner = "me";
     const own = () => ({ den: { enabled: true, device: "pc-1", root: "D:/work" } });
@@ -6590,7 +6598,7 @@ describe("remote panes", () => {
       const pane = await f.host.openForBot("bot-1", { host: "work", command: "claude hi" });
       const child = f.children.at(-1);
       child.data(finishedMark(pane, 0));
-      if (returned) child.data(finishedMark(pane, 0));
+      if (returned) child.data(finishedMark(pane, 1));
       assert.equal(Boolean(await f.host.takeHostStart(ticketOf(child))), !returned);
     }
   });

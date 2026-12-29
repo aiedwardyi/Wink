@@ -127,7 +127,7 @@ describe("the page asks for late status", () => {
   }
   let store: ReturnType<typeof useStore>;
   let unmount: (() => Promise<void>) | undefined;
-  const hello = () => act(async () => FakeEventSource.last.onmessage!({ data: JSON.stringify({ kind: "hello", resumed: false }), lastEventId: "" }));
+  const hello = (cursor = "s:1") => act(async () => FakeEventSource.last.onmessage!({ data: JSON.stringify({ kind: "hello", resumed: false, cursor }), lastEventId: "" }));
   const mount = async (respond: (path: string, headers: Record<string, string>) => object | undefined) => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubGlobal("EventSource", FakeEventSource);
@@ -162,7 +162,7 @@ describe("the page asks for late status", () => {
     let answered = 0;
     const seen: boolean[] = [];
     const asked = await mount((path, headers) => {
-      if (path.startsWith("/api/bots?")) return { bots: [headers["x-worker-status"] === "later" ? bot("other") : bot("other", server)], groups: [] };
+      if (path.startsWith("/api/bots?")) return { bots: [headers["x-worker-status"] === "later" ? bot("other") : bot("other", server)], groups: [], cursor: up ? "s:1" : "s:2" };
       if (path !== "/api/bots/worker-status" || !up) return undefined;
       answered += 1;
       return { threads: { "thread-other": { workerPermissions: server, open: [] } } };
@@ -171,7 +171,7 @@ describe("the page asks for late status", () => {
     expect(asked.filter((path) => path === "/api/bots/worker-status")).toHaveLength(1);
     // the reconnect lists the chats again; its first status reply is lost
     up = false;
-    await hello();
+    await hello("s:2");
     await vi.waitFor(() => expect(asked.filter((path) => path === "/api/bots/worker-status")).toHaveLength(2));
     seen.push(waits());
     up = true;

@@ -221,6 +221,11 @@
   content-visibility: auto;
 }
 
+/* Only Safari knows this property. It loses the reader's line when a guessed height turns real. */
+@supports (hanging-punctuation: first) {
+  [data-orbit-transcript] [data-settled] > * { content-visibility: visible; }
+}
+
 /* Compact tails are already windowed; estimated row heights would move their bottom. */
 [data-orbit-transcript][data-compact-transcript] [data-settled] > * {
   content-visibility: visible;

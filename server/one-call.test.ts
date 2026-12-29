@@ -102,6 +102,24 @@ it("hands on a call whose page went away, whichever comes first, its end or the 
   expect(movedOn.mock.calls.filter(([, to]) => to)).toEqual([]);
 });
 
+it.each(["its End", "the next call"])("a call hung up before it opened takes nothing over and keeps its line for the last words (known from %s)", from => {
+  const broadcast = vi.fn();
+  const movedOn = vi.fn();
+  const calls = new OneCall(broadcast, movedOn);
+  const hangUp = vi.fn();
+  calls.place()("c-phone");
+  const early = calls.place();
+  if (from === "its End") calls.ended("c-early", true);
+  const next = calls.place(from === "its End" ? undefined : "c-early");
+  expect(early("c-early", hangUp)).toBe(true);
+  expect(broadcast).not.toHaveBeenCalled();
+  expect(next("c-next")).toBe(true);
+  vi.runAllTimers();
+  expect(broadcast.mock.calls).toEqual([[taken("c-phone")]]);
+  expect(movedOn.mock.calls.filter(([, to]) => to)).toEqual([["c-phone", "c-next"]]);
+  expect(hangUp).not.toHaveBeenCalled();
+});
+
 it("takes nothing over from a call the person hung up, though its end comes late or never", () => {
   const movedOn = vi.fn();
   const calls = new OneCall(vi.fn(), movedOn);

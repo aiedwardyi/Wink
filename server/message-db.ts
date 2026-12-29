@@ -2216,6 +2216,8 @@ export function searchSnippet(haystack: string, needle: string): Pick<SearchHit,
   };
 }
 
+type SearchNeedle = string | { words: string };
+
 /** Case-insensitive substring search. Across chats, text messages rank
  * ahead of tool rows so a real line is not crowded out by newer paths that
  * repeat it; inside one chat (find bar) it stays newest first, so next and
@@ -2227,7 +2229,7 @@ export function searchSnippet(haystack: string, needle: string): Pick<SearchHit,
  * `skip` threads never count toward `limit`, and a scan throws once `dropped` says so.
  * With an `index`, a search over all chats scans only the rows it lacks. */
 export function searchMessages(
-  query: string,
+  query: SearchNeedle,
   limit = 40,
   threadId?: string,
   options: { before?: string; place?: FindPlace; chips?: boolean; skip?: ReadonlySet<string>; ids?: readonly string[] } = {},
@@ -2238,13 +2240,14 @@ export function searchMessages(
 /** searchMessages on `handle`; cold-thread-worker.ts runs every scan on its own handle, since a gigabyte of chats scans for seconds. */
 export function searchMessagesOn(
   handle: DatabaseSync,
-  query: string,
+  query: SearchNeedle,
   limit = 40,
   threadId?: string,
-  { before, place, chips = false, skip, ids, dropped, index, forBot }: { before?: string; place?: FindPlace; chips?: boolean; skip?: ReadonlySet<string>; ids?: readonly string[]; dropped?: () => boolean; index?: SearchIndex; forBot?: { phrase?: string; branch?: RecallBranch } } = {},
+  options: { before?: string; place?: FindPlace; chips?: boolean; skip?: ReadonlySet<string>; ids?: readonly string[]; dropped?: () => boolean; index?: SearchIndex; forBot?: { phrase?: string; branch?: RecallBranch } } = {},
 ): SearchHit[] {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return [];
+  const { before, place, chips = false, skip, ids, dropped, index, forBot } = options;
+  const phrase = (typeof query === "string" ? query : query.words).trim().toLowerCase();
+  if (!phrase) return [];
   const go = () => {
     if (dropped?.()) throw new Error("search dropped");
     return 1;
@@ -2253,6 +2256,8 @@ export function searchMessagesOn(
   if (dropped) handle.function("search_goes_on", go);
   // LIKE handles ASCII case. Use a literal run for the scan and check the full Unicode phrase on the visible row.
   const longest = (runs: string[]) => runs.reduce((best, run) => run.length > best.length ? run : best, "");
+  const words = typeof query === "string" ? undefined : phrase.split(/\s+/);
+  const needle = words ? longest(words) : phrase;
   const like = (text: string) => `%${text.replace(/([\\%_])/g, "\\$1")}%`;
   // The gate reads the shown fields as JSON without keys, so it can only match a run JSON never escapes.
   // oxlint-disable-next-line no-control-regex -- JSON escapes control characters
@@ -2343,19 +2348,26 @@ export function searchMessagesOn(
     const haystack = row.kind === "activity" ? activityHaystack(row.tool_json, row.text, chips)
       : textHaystack(row);
     const lower = haystack.toLowerCase();
-    if (!lower.includes(needle) || (forBot?.phrase && !lower.includes(forBot.phrase) && !hasNoun(lower, needle))) continue;
+    const exact = lower.includes(phrase);
+    if (!exact && !words?.every((word) => lower.includes(word))) continue;
+    if (forBot?.phrase && !lower.includes(forBot.phrase) && !hasNoun(lower, needle)) continue;
     const hit: SearchHit = {
       threadId: row.thread_id,
       messageId: row.id,
       at: row.at,
       role: row.role,
       kind: row.kind,
-      ...searchSnippet(haystack, needle),
+      ...searchSnippet(haystack, exact ? phrase : needle),
       row: Number(rowid),
     };
+    // The snippet marks a word, but matches counts copies of the whole phrase.
+    if (!exact) hit.matches = 0;
     if (row.from_name) hit.from = row.from_name;
     hits.push(hit);
     if (hits.length >= limit) break;
+  }
+  if (!hits.length && !threadId && !forBot && !words && /\s/.test(phrase)) {
+    return searchMessagesOn(handle, { words: phrase }, limit, threadId, options);
   }
   return hits;
 }

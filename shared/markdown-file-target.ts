@@ -19,8 +19,30 @@ export const decodeHref = (href: string): string => {
   }
 };
 
+const inName = (href: string) => href.replace(/[#?]|%(?![\da-f]{2})/gi, encodeURIComponent);
+const EXTENSION = /\.(?!v\d+$)\w*[a-z]\w*$/i;
+const NAME_GOES_ON = /^$|[\\/]|%5c|\.\w*[a-z]\w*(?::\d+){0,2}(?:[#?]|$)/i;
+
+/** The likeliest file of a link. A whole file name ends at the next # or ? (guide.html#install, README.md#package.json, Makefile#build); before a name's end those are part of it (C#/app.cs, "Invoice #12.pdf"). */
+export function fileHref(href: string): string {
+  for (const { index } of href.matchAll(/[#?]/g)) {
+    if (EXTENSION.test(href.slice(0, index)) || !NAME_GOES_ON.test(href.slice(index + 1))) return inName(href.slice(0, index));
+  }
+  return inName(href);
+}
+
+/** Every file a link may mean, the likeliest first. Only the PC that has the file can tell which. */
+export function linkNames(href: string): string[] {
+  // a section of the page it stands on
+  if (/^[#?]/.test(href)) return [];
+  const ends = [href.length, ...Array.from(href.matchAll(/[#?]/g), ({ index }) => index).reverse()];
+  const names = [fileHref(href), ...ends.map((end) => inName(href.slice(0, end)))];
+  return [...new Set([...names, ...names.map(withoutLine)])].filter(Boolean);
+}
+
 export const localFilePath = (href?: string): string | null => {
   if (!href) return null;
+  href = fileHref(href);
   // URL schemes are case-insensitive, so FILE:// is as valid as file://
   if (/^file:\/\//i.test(href)) {
     try {
@@ -29,7 +51,7 @@ export const localFilePath = (href?: string): string | null => {
       return null;
     }
   }
-  return absolutePath(decodeHref(href.replace(/[#?].*$/, "")));
+  return absolutePath(decodeHref(href));
 };
 
 // A bare relative target ("reps.py", "./notes.md", "..\x.txt") means a file in
@@ -37,19 +59,15 @@ export const localFilePath = (href?: string): string | null => {
 // server and open a second Orbit window. "C:foo" reads as a scheme and stays an
 // anchor, like any other non-file scheme.
 const SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
-export const isRelativeHref = (href: string): boolean => !SCHEME.test(href);
+export const withoutLine = (path: string) => path.replace(/([./\\][^:/\\]+):\d+(?::\d+)?$/, "$1");
+export const isRelativeHref = (href: string): boolean => !SCHEME.test(withoutLine(href));
 
 // Null when there is nothing to open: no known base, a #anchor / ?query, or a
 // target that climbs out of the bot's folder.
 export const resolveRelativePath = (href: string, base?: string | null): string | null => {
   const root = base ? absolutePath(base) : null;
   if (!root || /^[#?]/.test(href)) return null;
-  let rel = href.replace(/[#?].*$/, "");
-  try {
-    rel = decodeURIComponent(rel);
-  } catch {
-    /* keep the raw target */
-  }
+  const rel = decodeHref(fileHref(href));
   const win = WINDOWS_PATH.test(root);
   const drive = win ? `${root.slice(0, 2)}\\` : "/";
   const parts = root.slice(win ? 3 : 1).split(/[\\/]+/).filter(Boolean);

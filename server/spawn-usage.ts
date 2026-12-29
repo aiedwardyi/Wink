@@ -1,11 +1,11 @@
 // Usage left for the engine a terminal_spawn launches.
-import { modelBucket, percentLeft } from "../shared/usage-limits.ts";
+import { modelBucket, modelLimitReached, percentLeft } from "../shared/usage-limits.ts";
 import { modelReport } from "./limit-rotation.ts";
 import { modelWeek } from "./limit-wait.ts";
 import type { RateLimitsMap, RateLimitsReport } from "./rate-limits-store.ts";
 
 type Engine = { name: string; instanceId: string };
-type SpawnUsage = { line?: string; spent?: "five_hour" | "seven_day" };
+type SpawnUsage = { line?: string; spent?: "five_hour" | "seven_day" | "other" };
 export type SpawnAccount = { readonly id: string; readonly generation: number; readonly name: string };
 
 // First words of the terminal_spawn templates, each with its engine's default instance.
@@ -91,14 +91,15 @@ export function createSpawnUsage(deps: Deps) {
     const week = modelWeek(model);
     const weekly = live.filter(window => matches(window.id, "seven_day") || window.id === week)
       .sort((a, b) => b.usedPercent - a.usedPercent)[0];
-    if (!session && !weekly) return {};
+    const fresh = current !== undefined && at - Date.parse(current.observedAt) <= STALE_MS;
+    const spent: SpawnUsage["spent"] = !fresh ? undefined : weekly && weekly.usedPercent >= 100 ? "seven_day" : session && session.usedPercent >= 100 ? "five_hour"
+      : modelLimitReached(current.windows, model, at) ? "other" : undefined;
+    if (!session && !weekly) return { spent };
     const text = [
       session && `5h ${percentLeft(session)}%${session.resetsAt === null ? "" : ` (resets ${CLOCK.format(session.resetsAt)})`}`,
       weekly && `weekly ${percentLeft(weekly)}%`,
     ].filter(Boolean).join(", ");
     const name = deps.nameOf?.(engine.instanceId, engine.name) ?? engine.name;
-    const fresh = current !== undefined && at - Date.parse(current.observedAt) <= STALE_MS;
-    const spent: SpawnUsage["spent"] = !fresh ? undefined : weekly && weekly.usedPercent >= 100 ? "seven_day" : session && session.usedPercent >= 100 ? "five_hour" : undefined;
     return { line: `${name} usage left: ${text}.`, spent };
   };
 }

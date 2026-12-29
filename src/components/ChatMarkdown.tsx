@@ -20,7 +20,7 @@ import { PhoneVideo } from "./PhoneVideo";
 import { BADGE, ShowCard } from "./ShowCard";
 import { z } from "zod";
 
-import { sharedFileUrl } from "@/lib/chat-media";
+import { openedPath, sharedFileUrl } from "@/lib/chat-media";
 import { useCopyText } from "@/lib/clipboard";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { importOfferFence, isImportPrompt } from "@/lib/import-links";
@@ -36,7 +36,7 @@ import type { Message } from "@/state/store-types";
 import { cardFile } from "../../shared/file-cards";
 import { localPage } from "../../shared/local-page";
 import { unwrapUserTags } from "../../shared/user-tags";
-import { decodeHref, fileTarget, isRelativeHref, localFilePath, WINDOWS_PATH } from "../../shared/markdown-file-target";
+import { decodeHref, fileTarget, isRelativeHref, localFilePath, WINDOWS_PATH, withoutLine } from "../../shared/markdown-file-target";
 import { attachmentPictureName, savedPictureName, spacedLinks } from "../../shared/markdown-pictures";
 import { windowsPathLinks } from "../../shared/windows-path-links";
 import { remarkDateLines } from "@/lib/date-lines";
@@ -70,7 +70,7 @@ const highlightKey = (code: string, lang: string) => `${lang}:${hash(code)}`;
 // unknown scheme to it), and a blank href opened the app origin. Keep those
 // for links and pictures only; fileTarget never lets them into the DOM.
 const urlTransform = (url: string, key: string): string =>
-  (key === "href" || key === "src") && (/^file:/i.test(url) || WINDOWS_PATH.test(decodeHref(url))) ? url : defaultUrlTransform(url);
+  (key === "href" || key === "src") && (/^file:/i.test(url) || WINDOWS_PATH.test(decodeHref(url)) || isRelativeHref(url)) ? url : defaultUrlTransform(url);
 
 function remarkWindowsPaths(this: { data(): object }) {
   // SAFETY: remark-parse reads its mdast extensions from this list on the processor data.
@@ -520,9 +520,11 @@ function DesktopFileLink({ filePath, base, threadId, card, note, inline, picture
     return () => link?.removeAttribute("data-file-line");
   }, [terminal, text, children]);
 
-  // False when no other PC is named for the file, so the first reason stands.
-  const fromOtherPc = async (thread: string, here: () => boolean, hands?: FileHands) => {
+  // False when no other PC is named for the file, so the first reason stands. A link may also mean another file here than `path`.
+  const fromOtherPc = async (thread: string, here: () => boolean, hands: FileHands | undefined, path: string) => {
     const res = await fetch(linkedFileSrc(thread, filePath, row), { headers: { Range: "bytes=0-0" } }).catch(() => null);
+    const local = res && (res.ok || res.status === 416) ? openedPath(res, filePath) : path;
+    if (local !== path) return open(hands, here, local).then(() => true);
     const body = res && !res.ok ? missingFileSchema.safeParse(await res.json().catch(() => null)) : null;
     const deviceId = body?.success ? body.data.deviceId : undefined;
     const line = body?.success ? body.data.row : undefined;
@@ -534,7 +536,8 @@ function DesktopFileLink({ filePath, base, threadId, card, note, inline, picture
         if (!here()) return true;
         const opener = hands?.opener;
         const view: FileHands["view"] = hands?.view ?? (viewer && opener ? (media) => viewer.open(media, opener) : undefined);
-        openFile({ threadId: thread, path: filePath, src }, { ...hands, view, rest: () => void openOnPc("", thread, filePath, deviceId)?.catch((error: unknown) => setReason(error instanceof Error ? error.message : "That file could not be opened")) });
+        // that PC may keep it in another folder, so only the name is this link's
+        openFile({ threadId: thread, path: filePath.replace(/[^\\/]*$/, () => showName(openedPath(got, filePath))), src }, { ...hands, view, rest: () => void openOnPc("", thread, filePath, deviceId)?.catch((error: unknown) => setReason(error instanceof Error ? error.message : "That file could not be opened")) });
         return true;
       }
       // Asleep: the same wait again for a folder or the other way in finds nothing.
@@ -554,17 +557,18 @@ function DesktopFileLink({ filePath, base, threadId, card, note, inline, picture
     return true;
   };
 
-  const open = async (hands?: FileHands, here = takeTurn()) => {
+  const linePath = withoutLine(filePath);
+  const open = async (hands?: FileHands, here = takeTurn(), path = filePath) => {
     try {
       setReason("");
       setOnPc("");
       if (pictureSrc) return openFile({ threadId, path: filePath, src: pictureSrc, picture: true });
-      await openInApp(filePath, base);
+      await openInApp(path, base);
     } catch (error) {
       const message = error instanceof Error ? error.message : "That file could not be opened";
-      // A plain drive path is invalid only on a Mac or Linux desktop, where another PC wrote it.
-      const foreign = message === "That file path is invalid" && WINDOWS_PATH.test(filePath) && !filePath.slice(2).includes(":");
-      if ((foreign || message === "That file no longer exists") && threadId && (await fromOtherPc(threadId, here, hands))) return;
+      // A plain path is invalid where another kind of PC wrote it, or for its line number.
+      const foreign = message === "That file path is invalid" && !/^[\\/]{2}|:/.test(linePath.replace(/^[a-z]:/i, ""));
+      if ((foreign || message === "That file no longer exists") && threadId && (await fromOtherPc(threadId, here, hands, path))) return;
       setReason(message);
     }
   };
@@ -580,12 +584,14 @@ function DesktopFileLink({ filePath, base, threadId, card, note, inline, picture
   const tap = async (thread: string, hands: FileHands) => {
     const here = takeTurn();
     if (pictureSrc) return openFile({ threadId: thread, path: filePath, src: pictureSrc, picture: true }, hands);
-    if (desktop && fileOpen(filePath) === "download") return open(undefined, here);
+    if (desktop && linePath === filePath && fileOpen(filePath) === "download") return open(undefined, here);
     setReason("");
-    const res = await fetch(linkedFileSrc(thread, filePath), { headers: { Range: "bytes=0-0" } }).catch(() => null);
+    const src = linkedFileSrc(thread, filePath);
+    const res = await fetch(src, { headers: { Range: "bytes=0-0" } }).catch(() => null);
     if (!desktop && pcOffline(res)) return setReason("Your PC is offline");
     if (!res || (!res.ok && res.status !== 416)) return desktop ? open(hands, here) : setReason("That file no longer exists");
-    openFile({ threadId: thread, path: filePath }, { ...hands, rest: desktop ? () => void open(undefined, here) : undefined });
+    const path = openedPath(res, filePath);
+    openFile({ threadId: thread, path, ...(path !== filePath && { src }) }, { ...hands, rest: desktop ? () => void open(undefined, here, path) : undefined });
   };
 
   return (
@@ -632,7 +638,8 @@ function PhoneFile({
   const row = useContext(RowContext);
   const src = linkedFileSrc(threadId, filePath);
   const probe = linkedFileSrc(threadId, filePath, row);
-  const open = fileOpen(filePath);
+  const [path, setPath] = useState(filePath);
+  const open = fileOpen(path);
   const [phase, setPhase] = useState<"pending" | "local" | "remote" | "outside" | "offline" | "missing">("pending");
   const [remote, setRemote] = useState<{ name: string; host: string; deviceId: string; row?: string } | null>(null);
   const [asked, setAsked] = useState(false);
@@ -645,6 +652,7 @@ function PhoneFile({
       .then(async (res) => {
         if (!alive) return;
         if (res.ok || (res.status === 416 && res.headers.get("content-range") === "bytes */0")) {
+          setPath(openedPath(res, filePath));
           setPhase("local");
           return;
         }
@@ -684,7 +692,7 @@ function PhoneFile({
     );
   }
   // No extension reads as a folder, which the folder sheet lists instead.
-  const folder = !/\.\w+$/.test(showName(filePath));
+  const folder = !/\.\w+$/.test(showName(withoutLine(filePath)));
   if (phase === "missing" && folder) {
     return <LinkedFolderLink folderPath={filePath} threadId={threadId}>{children}</LinkedFolderLink>;
   }
@@ -732,9 +740,10 @@ function PhoneFile({
   }
   if (open === "audio") return <InlineAudio src={src} />;
   if (open === "video") return <PhoneVideo src={src} />;
-  if (!inline && (showKind(filePath) || cardFile(filePath))) return <ShowCard threadId={threadId} path={filePath} note={note} bare={pictured} />;
+  const file = { threadId, path, ...(path !== filePath && { src }) };
+  if (!inline && (showKind(path) || cardFile(path))) return <ShowCard threadId={threadId} path={path} note={note} bare={pictured} onOpen={path === filePath ? undefined : (hands) => openFile(file, hands)} />;
   return (
-    <button type="button" onClick={(event) => { const opener = event.currentTarget; openFile({ threadId, path: filePath }, { view: viewer ? (media) => viewer.open(media, opener) : undefined }); }} title={filePath} data-file-link className="break-words text-left text-accent underline decoration-accent/40 hover:decoration-accent">
+    <button type="button" onClick={(event) => { const opener = event.currentTarget; openFile(file, { view: viewer ? (media) => viewer.open(media, opener) : undefined }); }} title={filePath} data-file-link className="break-words text-left text-accent underline decoration-accent/40 hover:decoration-accent">
       {children}
     </button>
   );

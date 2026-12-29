@@ -26,7 +26,8 @@ export type UsageBoardEvent = {
 
 export type UsageBoardRun = { botId: string; bot: string; paneId: string; label: string; state: "busy" | "idle" | "limit" | "starting" };
 
-type UsageBoardBot = { botId: string; bot: string; busy: boolean };
+// `threads`: the chats a busy bot answers in on this account.
+type UsageBoardBot = { botId: string; bot: string; busy: boolean; threads?: string[] };
 
 export type UsageBoardAccount = {
   id: string;

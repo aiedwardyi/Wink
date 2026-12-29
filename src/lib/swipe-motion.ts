@@ -62,8 +62,18 @@ export function swipeBlocked(target: EventTarget | null, startX: number, win: ty
 // Settings accepts starts at either edge, unlike chat navigation.
 export const settingsSwipeBlocked = (target: Element) => Boolean(target.closest('[role="slider"], .dial-stage, [data-mi-zoom]')) || swipeBlocked(target, window.innerWidth / 2);
 
-export function slidePage(node: Element, from: number, to: number, opacity = 1) {
+/** Chromium starts a motion from the style it kept at the last one, so a page switched off behind a picture since then slides in dead to touch.
+ * A write to the page's own style makes it look again. */
+function dropKeptStyle({ style }: Partial<ElementCSSInlineStyle>) {
+  if (!style) return;
+  const { willChange } = style;
+  style.willChange = willChange === "auto" ? "" : "auto";
+  style.willChange = willChange;
+}
+
+export function slidePage(node: Element & Partial<ElementCSSInlineStyle>, from: number, to: number, opacity = 1) {
   if (reducedMotion() || !("animate" in node)) return;
+  dropKeptStyle(node);
   return node.animate(
     [{ transform: `translateX(${from}px)`, opacity }, { transform: `translateX(${to}px)`, opacity: 1 }],
     { duration: SWIPE_MOTION_MS, easing: SWIPE_SPRING },

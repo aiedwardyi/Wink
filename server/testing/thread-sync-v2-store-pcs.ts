@@ -1,10 +1,11 @@
-import { cpSync, existsSync, mkdtempSync, renameSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import { setSafeTimers } from "vitest/internal/browser";
 import type { Message } from "../store.ts";
+import { renameRetrying } from "../atomic.ts";
 import { DATA_DIR } from "../config.ts";
 import { CONFLICT_NOTICE, CONFLICT_NOTICE_V2 } from "../../shared/sync-notice.ts";
 import { writeDeviceRecord } from "../device-sync.ts";
@@ -227,9 +228,9 @@ export async function homeMoved([home, laptop]: readonly string[], shared?: (a: 
     async moveAhead(...turns: string[]) {
       const files = join(folder, "threads-v2", "bot", "thread", home);
       const later = join(temp(), "later");
-      renameSync(files, later);
+      renameRetrying(files, later);
       await this.move();
-      renameSync(later, files);
+      renameRetrying(later, files);
       await a.call("poll");
       await this.home(...turns);
     },

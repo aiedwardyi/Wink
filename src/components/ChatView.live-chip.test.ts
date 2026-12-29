@@ -72,8 +72,8 @@ let badgeOf: (botId: string) => string[] = () => [];
 let seedBadge: (panes: Record<string, string[]>) => void = () => {};
 function BadgeProbe() {
   const { state, dispatch } = useStore();
-  badgeOf = (botId) => state.terminalPanes[botId] ?? [];
-  seedBadge = (panes) => dispatch({ type: "setTerminalPanes", panes });
+  badgeOf = (botId) => state.terminalThreads?.[botId]?.map((pane) => pane.label) ?? [];
+  seedBadge = (panes) => dispatch({ type: "setTerminalPanes", panes, threads: Object.fromEntries(Object.entries(panes).map(([botId, labels]) => [botId, labels.map((label) => ({ sessionId: label.slice(2), label }))])) });
   return null;
 }
 
@@ -118,6 +118,16 @@ describe("worker chip liveness", () => {
       await vi.waitFor(() => expect(resolvers.has("chip-fresh")).toBe(true));
       expect(chipLabel(host)).toBe("Side pane");
       await answer(resolvers, "chip-fresh", ["f1ffffff-1", "f2ffffff-2"]);
+      await vi.waitFor(() => expect(chipLabel(host)).toBe("1 working, 0 waiting, 0 failed, 0 done. Show workers"));
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("counts the helpers an older PC lists by chat", async () => {
+    const { host, unmount } = await mountChat(bot("chip-old", "Old", [launch("l1", "O1", "o1oooooo-1")]));
+    try {
+      await act(async () => seedBadge({ "thread-chip-old": ["L-o1oooooo-1"] }));
       await vi.waitFor(() => expect(chipLabel(host)).toBe("1 working, 0 waiting, 0 failed, 0 done. Show workers"));
     } finally {
       await unmount();

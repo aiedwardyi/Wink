@@ -869,7 +869,7 @@ export class GuestClient {
       return reply;
     }
     const link = z.object({
-      on: z.boolean(), open: z.boolean().optional(), url: z.string().optional(), short: z.string().regex(GUEST_SHORT_LINK_RE).optional(), name: z.string().refine(isLinkName).optional().catch(undefined), madeAt: z.number().optional(),
+      on: z.boolean(), open: z.boolean().optional(), url: z.string().optional(), shortUrl: z.string().regex(GUEST_SHORT_LINK_RE).optional(), name: z.string().refine(isLinkName).optional().catch(undefined), madeAt: z.number().optional(),
       guests: z.array(z.object({ id, name: z.string(), joinedAt: z.number(), lastAt: z.number().optional(), here: z.boolean() })),
     }).safeParse(reply.value);
     if (!link.success) return unavailable();

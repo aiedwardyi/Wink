@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
+import { writeFileSync } from "node:fs";
 import { createServer, get } from "node:http";
+import { join } from "node:path";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -7,9 +9,11 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { botFiles, linkedFetch } from "../../server/testing/linked-fetch";
 import { spacedLinks } from "../../shared/markdown-pictures";
 import { ChatMarkdown, isRelativeHref, resolveRelativePath, settleStreamTail, streamBlocks, warmMarkdown } from "./ChatMarkdown";
 import { LinkedText } from "./LinkedText";
+import { linkedFileSrc, localLinks } from "@/lib/chat-media";
 import { applyLocale } from "@/lib/i18n";
 import { closeAllTabs, closeShow, followPane, lastShown, PANE_TABS_KEY, paneTabs, setFront, showItem, showMedia } from "@/lib/show-pane";
 import { applySkin } from "@/lib/skins";
@@ -1106,15 +1110,15 @@ describe("relative file links", () => {
     }
   });
 
-  describe("Windows paths as written", () => {
-    const open = async (text: string, streaming = false) => {
+  describe("local paths as written", () => {
+    const open = async (text: string, streaming = false, baseDir?: string) => {
       const openFile = vi.fn().mockResolvedValue(undefined);
       Object.defineProperty(window, "ogb", { configurable: true, value: { openFile } });
       const host = document.createElement("div");
       document.body.append(host);
       const root = createRoot(host);
       try {
-        await act(async () => root.render(createElement(ChatMarkdown, { text, streaming })));
+        await act(async () => root.render(createElement(ChatMarkdown, { text, streaming, baseDir })));
         for (const link of host.querySelectorAll<HTMLButtonElement>("[data-file-link]")) await act(async () => link.click());
         return { opened: openFile.mock.calls.map(([file]) => file), text: host.textContent };
       } finally {
@@ -1123,6 +1127,44 @@ describe("relative file links", () => {
         Reflect.deleteProperty(window, "ogb");
       }
     };
+
+    it("opens and lists whole file names with # or ? in the name or its folder", async () => {
+      const bill = "C:\\work\\C#\\Invoice #12.pdf";
+      const report = "보고서 최종 #2 (50%).pdf";
+      const draft = "/tmp/why?/draft?2.pdf";
+      const text = `[bill](<${bill}>) [report](<${report}>) [draft](file://${draft})`;
+      expect.soft((await open(text, false, "C:\\work")).opened).toEqual([bill, `C:\\work\\${report}`, draft]);
+      expect(localLinks(text)).toEqual([bill, draft]);
+    });
+
+    it("opens app.ts for a line or column but prefers a real file named app.ts:12", async () => {
+      const dir = botFiles({ "app.ts": "source" });
+      const file = join(dir, "app.ts");
+      const read = async (href: string) => {
+        const text = `[source](<${href}>)`;
+        const serve = linkedFetch(dir, text);
+        const { opened } = await open(text, false, dir);
+        return Promise.all(opened.map(async (path: string) => {
+          const res = await serve(linkedFileSrc("t1", path));
+          return [res.status, await res.text()];
+        }));
+      };
+      for (const href of ["app.ts:120", "app.ts:120:7", `${file}:120`, `${file}:120:7`]) {
+        expect.soft(await read(href), href).toEqual([[200, "source"]]);
+      }
+      if (process.platform !== "win32") {
+        writeFileSync(`${file}:12`, "named");
+        expect(await read(`${file}:12`)).toEqual([[200, "named"]]);
+      }
+    });
+
+    it("opens files without their sections, line fragments or queries and keeps an escaped #", async () => {
+      const text = "[guide](/tmp/guide.html#install) [code](/tmp/app.py#L3) [tab](file:///tmp/page.html?tab=2) [bill](/tmp/Invoice%20%2312.pdf)"
+        + " [route](/tmp/dist/index.html#/docs/start.md) [fresh](/tmp/style.css?v=1.0.3) [part](/tmp/notes.md#2.1) [zoom](/tmp/plan.pdf#page=3&zoom=1.5)";
+      const files = ["/tmp/guide.html", "/tmp/app.py", "/tmp/page.html", "/tmp/Invoice #12.pdf", "/tmp/dist/index.html", "/tmp/style.css", "/tmp/notes.md", "/tmp/plan.pdf"];
+      expect((await open(text)).opened).toEqual(files);
+      expect(localLinks(text)).toEqual(files);
+    });
 
     it("opens every backslash and punctuation pair with encoded URL delimiters, plain and in angle brackets", async () => {
       const files = [..."._-()[]#~!$&'+,;=@^`{}"].map((mark) => `C:\\Users\\me\\.orbit\\${mark}x\\clip.mp4`).concat("C:\\.hidden\\x.txt");
@@ -1308,6 +1350,20 @@ describe("relative file links", () => {
       }
     };
     const item = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("[data-file-menu] [role=menuitem]")].find((each) => each.textContent === name)!;
+
+    it.each(["Save as", "Show in folder"])("%s takes the same file as Open when both names exist on the Mac", async action => {
+      const exact = "/Users/me/notes.txt:12";
+      const files = new Map([["/Users/me/notes.txt", "other"], [exact, "requested"]]);
+      const used: string[] = [];
+      const take = async (path: string) => { used.push(files.get(path)!); };
+      const localMediaFile = async ({ path }: { path: string }) => files.has(path) ? path : null;
+      await rightClick({ platform: "darwin", localMediaFile, openFile: take, showInFolder: take, saveFile: take }, `[notes](${exact})`, undefined, async host => {
+        await act(async () => item("Open").click());
+        await act(async () => void host.querySelector("button")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+        await act(async () => item(action).click());
+        expect(used).toEqual(["requested", "requested"]);
+      });
+    });
 
     it("opens the app menu with the native menu's actions and keeps the browser menu away", async () => {
       const fileMenu = vi.fn();

@@ -8,7 +8,7 @@ const page = readFileSync(join(import.meta.dirname, "index.html"), "utf8");
 const LABEL = "abcdefghijklmnop";
 const PC = `https://${LABEL}.app.getwink.dev`;
 const RELAY = "https://relay.app.getwink.dev/v1/links/harbor-cafe/k7";
-const LINK = "/harbor-cafe#k7mq2x9p";
+const LINK = "/harbor-cafe-k7mq2x9p";
 const THERE = `${PC}${VISITOR_PAGE}#harbor-cafe.k7mq2x9p`;
 const away = "The PC behind this link is not answering. It may be asleep or off. This page comes back by itself.";
 
@@ -63,6 +63,16 @@ describe("a short link's page", () => {
     expect(gone).toHaveLength(1);
   });
 
+  it.each(["/harbor-cafe#k7mq2x9p", "/harbor-cafe/#k7mq2x9p", "/harbor-cafe-k7mq2x9p#", "/harbor-cafe-k7mq2x9p#top"])("goes to the same PC from %s", async (path) => {
+    await visit(path);
+    expect(gone).toEqual([THERE]);
+  });
+
+  it("takes the code after a # when the name itself ends like one", async () => {
+    await visit("/garden-thursday#k7mq2x9p");
+    expect(gone).toEqual([`${PC}${VISITOR_PAGE}#garden-thursday.k7mq2x9p`]);
+  });
+
   it("says that the PC may be asleep or off, and goes there by itself when it is back", async () => {
     answers = [answer(200, { label: LABEL, online: false }), online];
     await visit(LINK);
@@ -96,7 +106,7 @@ describe("a short link's page", () => {
     expect(gone).toEqual([THERE]);
   });
 
-  it.each(["/harbor-cafe", "/harbor-cafe#k7mq2x", "/privacy#k7mq2x9p", "/Harbor#k7mq2x9p", "/guest/#k7mq2x9p"])("asks nobody about %s", async (path) => {
+  it.each(["/harbor-cafe", "/harbor-cafe-k7mq2x", "/harbor-cafe#k7mq2x", "/privacy-k7mq2x9p", "/guest/k7mq2x9p", "/-k7mq2x9p"])("asks nobody about %s", async (path) => {
     await visit(path);
     expect([asked, gone]).toEqual([[], []]);
     expect(words()).toContain("This invitation link looks incomplete");

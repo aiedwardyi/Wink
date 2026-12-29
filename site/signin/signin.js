@@ -184,10 +184,15 @@
     } catch {}
   }
 
+  function pcName(label, name) {
+    const clean = name.trim();
+    return clean === label || clean.startsWith(`${label}.`) ? "" : clean;
+  }
+
   function heldName(label) {
     try {
       const held = sessionStorage.getItem(OPENING) || "";
-      return held.startsWith(`${label}:`) ? held.slice(label.length + 1) : "";
+      return held.startsWith(`${label}:`) ? pcName(label, held.slice(label.length + 1)) : "";
     } catch {
       return "";
     }
@@ -222,8 +227,8 @@
       if (Object.prototype.toString.call(row) !== "[object Object]") continue;
       const label = text(row.label);
       if (!LABEL_RE.test(label)) continue;
-      const name = text(row.name).trim();
-      pcs.push({ label, name: name || label });
+      const name = text(row.name);
+      pcs.push({ label, name: pcName(label, name) || "Wink" });
     }
     return pcs;
   }
@@ -675,11 +680,12 @@
       say(OFFLINE, "error");
       return;
     }
-    if (!listed.some((row) => row.label === pc) || (held && subject(pcToken) !== held)) {
+    const current = listed.find((row) => row.label === pc);
+    if (!current || (held && subject(pcToken) !== held)) {
       say(NOT_YOURS, "error");
       return;
     }
-    go(pc, `#g=${encodeURIComponent(pcToken)}`, name);
+    go(pc, `#g=${encodeURIComponent(pcToken)}`, current.name === "Wink" && name ? name : current.name);
   }
 
   function googleId() {

@@ -6,6 +6,7 @@ import { wasTyped } from "../shared/live-call.ts";
 import { steadyNow } from "../shared/steady-time.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
+import { applicable } from "./limit-wait.ts";
 import type { RateLimitsReport } from "./rate-limits-store.ts";
 import type { Message } from "./store.ts";
 import type { TaskResumePacket } from "./task-state.ts";
@@ -88,6 +89,7 @@ export interface KeepGoingDeps {
   recent?(threadId: string): Iterable<Message>;
   packet(threadId: string): TaskResumePacket | null;
   usage(botId: string): Promise<RateLimitsReport | null>;
+  model?(botId: string): string | undefined;
   /** Live worker panes; null when the terminal bridge could not say. */
   livePanes(botId: string): Promise<number | null>;
   dispatch(botId: string, prompt: string, options: KeepGoingTurnOptions): Promise<void>;
@@ -116,11 +118,11 @@ export function keepGoingPrompt(step: string): string {
   return `[Agentic Mode] Start the first pending step in this approved task you can do without the user (first pending: "${step}")${KEEP_GOING_TOOLS}`;
 }
 
-function usageSkip(report: RateLimitsReport | null, now: number): KeepGoingSkip | null {
+function usageSkip(report: RateLimitsReport | null, now: number, model = ""): KeepGoingSkip | null {
   if (!report || report.windows.length === 0) return "usage-unknown";
   const observed = Date.parse(report.observedAt);
   if (!Number.isFinite(observed) || now - observed > KEEP_GOING_USAGE_FRESH_MS) return "usage-stale";
-  return report.windows.every((window) => window.usedPercent < 100) ? null : "usage-low";
+  return report.windows.every((window) => window.usedPercent < 100 || (window.resetsAt !== null && window.resetsAt <= now) || !applicable(window.id, model)) ? null : "usage-low";
 }
 
 function moved(packet: TaskResumePacket | null, before: Receipt["before"]): boolean {
@@ -294,7 +296,7 @@ export class KeepGoing {
     if (this.bots[botId]?.on !== true || this.bots[botId]!.revision !== revision) return this.skip(botId, "off");
     const ready = this.gate(botId);
     if ("skipped" in ready) return this.skip(botId, ready.skipped);
-    const usage = usageSkip(report, this.now());
+    const usage = usageSkip(report, this.now(), this.deps.model?.(botId));
     if (usage) {
       if (usage === "usage-unknown" || usage === "usage-stale") this.pause(botId, usage);
       return this.skip(botId, usage);

@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 import { act, createElement, Fragment } from "react";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Window as DomWindow } from "happy-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { VerifyCardData } from "../../shared/live-verify";
@@ -11,7 +13,10 @@ import { useRightSlot, type SlotPanel } from "@/lib/right-slot";
 import { closeShow, closeTab, onTab, paneTabs, showCheck, showFolders, showItem, showMap, showMedia, showTimeline, tabKey, useCheckThread, useShowItem, useTimelineThread, type ShowItem } from "@/lib/show-pane";
 import { LIGHT_SKIN_IDS, SKIN_IDS } from "@/lib/skins";
 import { closeVerifyWatch, openVerifyWatch, togglePaneTool, toggleVerifyWatch, useVerifyWatch } from "@/lib/verify-watch";
+import { linkedFileGrant, PC_HOLDER } from "../../server/linked-files";
 import { applyPicks, parseTimeline } from "../../server/picks";
+import { botFiles, linkedFetch } from "../../server/testing/linked-fetch";
+import { setTestTime } from "../../server/testing/test-time";
 import { ShowPane, warmPaneTools } from "./ShowPane";
 import { paint, PLAYWRIGHT } from "./paint.test-dom";
 import { buildPeopleRoster, useShareWorkers, type PeopleRoster, type WorkerSource } from "./WorkerRows";
@@ -91,6 +96,84 @@ it("puts the desktop pane toggle after Maximize in the pane header", async () =>
   expect(toggle?.getAttribute("aria-pressed")).toBe("true");
   await act(async () => toggle?.click());
   expect(host.querySelector("[data-show-pane-button]")?.getAttribute("aria-pressed")).toBe("false");
+});
+
+it("keeps the page in place with its pictures, scripts and next page for hours, only while its pane is open", async () => {
+  // happy-dom can load a frame without going through the window's fetch.
+  const settings = (window as unknown as DomWindow).happyDOM.settings;
+  const disabled = settings.disableIframePageLoading;
+  settings.disableIframePageLoading = true;
+  const start = Date.UTC(2030, 0, 1);
+  vi.useFakeTimers({ now: start, toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  onTestFinished(() => { vi.useRealTimers(); settings.disableIframePageLoading = disabled; });
+  setTestTime(start);
+
+  const assets = { "logo.png": "pixels", "app.js": "window.ready = true;", "next.html": "<p>next</p>" };
+  const dir = botFiles({
+    "index.html": "<img src=\"logo.png\"><script src=\"app.js\"></script><a href=\"next.html\">Next</a>",
+    "idle.html": "<p>idle</p>",
+    ...assets,
+  });
+  const file = join(dir, "index.html");
+  const idle = join(dir, "idle.html");
+  const text = `[page](<${file}>) [idle](<${idle}>)`;
+  const app = linkedFetch(dir, text);
+  const page = linkedFetch(dir, text, { bearerOk: false, who: { from: "page" } });
+  const valid = (url: string) => linkedFileGrant("GET", new URL(url).pathname, (holder) => holder === PC_HOLDER);
+  const load = async (url: string) => {
+    const res = await page(url, { headers: { "sec-fetch-dest": "iframe" } });
+    expect([res.status, valid(url)]).toEqual([200, true]);
+  };
+  const dead = async (url: string) => {
+    expect([valid(url), (await page(url)).status]).toEqual([false, 404]);
+  };
+  const old = (await app(src(idle), { headers: { Range: "bytes=0-0" } })).url;
+  await load(old);
+
+  const pending: Promise<Response>[] = [];
+  vi.mocked(fetch).mockImplementation((url, init) => {
+    const reply = app(url, init);
+    pending.push(reply);
+    return reply;
+  });
+  const drain = async () => {
+    while (pending.length) await Promise.all(pending.splice(0));
+  };
+  await render({ item: item(file, "page"), hidden: false });
+  await act(drain);
+  const frame = host.querySelector("iframe")!;
+  expect(frame).not.toBeNull();
+  const address = frame.src;
+  await load(address);
+  await act(async () => { frame.dispatchEvent(new Event("load")); await drain(); });
+  const changed = vi.fn();
+  const watch = new MutationObserver(changed);
+  watch.observe(frame, { attributes: true, attributeFilter: ["src"] });
+  onTestFinished(() => watch.disconnect());
+
+  for (let minute = 1; minute <= 121; minute++) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+      setTestTime(start + minute * 60_000);
+      await drain();
+    });
+    if (minute === 61) await dead(old);
+  }
+
+  expect(host.querySelector("iframe")).toBe(frame);
+  expect(frame.src).toBe(address);
+  expect(changed).not.toHaveBeenCalled();
+  for (const [name, body] of Object.entries(assets)) {
+    const url = new URL(name, address).href;
+    const allowed = valid(url);
+    const res = await page(url);
+    expect.soft([allowed, res.status, await res.text()], name).toEqual([true, 200, expect.stringContaining(body)]);
+  }
+
+  await act(async () => root.render(null));
+  await drain();
+  await dead(address);
+  await dead(new URL("logo.png", address).href);
 });
 
 it("fits an image in the pane", async () => {

@@ -24,6 +24,7 @@ import { useI18n, type LocaleId, type MessageKey } from "@/lib/i18n";
 import { shortcutKeys } from "@/lib/shortcuts";
 import { LIGHT_SKIN_IDS, useSkin } from "@/lib/skins";
 import { trackButton, trackFeature } from "@/lib/usage-stats";
+import { LATE_CLICK_MS } from "@/lib/use-hold-menu";
 import { Still, useClipMotion, useSeen } from "./ClipPreview";
 import "./WhatsNewCard.css";
 
@@ -94,8 +95,25 @@ export function FeatureTiles({ tiles, start }: { tiles: FeatureTile[]; start?: S
   useEffect(() => {
     if (seen && motion === "play" && start) setWarm(true);
   }, [seen, motion, !!start]);
-  const [hover, setHover] = useState(false);
   const [focus, setFocus] = useState(false);
+  // A press holds its card until no click of it can come any more: a slow one or a double click starts what it began on.
+  const [held, setHeld] = useState(false);
+  useEffect(() => {
+    if (!held) return;
+    let over: ReturnType<typeof setTimeout> | undefined;
+    const down = () => clearTimeout(over);
+    const up = () => {
+      clearTimeout(over);
+      over = setTimeout(() => setHeld(false), LATE_CLICK_MS);
+    };
+    window.addEventListener("pointerdown", down, true);
+    for (const name of ["pointerup", "pointercancel", "blur"]) window.addEventListener(name, up);
+    return () => {
+      clearTimeout(over);
+      window.removeEventListener("pointerdown", down, true);
+      for (const name of ["pointerup", "pointercancel", "blur"]) window.removeEventListener(name, up);
+    };
+  }, [held]);
   const [turn, setTurn] = useState({ shown: 0, from: -1, dir: 1 });
   const { shown, from, dir } = turn;
   const next = (shown + 1) % tiles.length;
@@ -104,9 +122,10 @@ export function FeatureTiles({ tiles, start }: { tiles: FeatureTile[]; start?: S
   const fail = (src: string) => setFailed((old) => new Set(old).add(src));
   const [playing, setPlaying] = useState<{ src: string; seconds: number; waiting?: boolean }>();
   const clip = current.clip && !failed.has(current.clip) ? current.clip : undefined;
-  const paused = motion !== "play" || !seen || !!start && (hover || focus || start.busy || !!start.importing);
+  const paused = motion !== "play" || !seen || !!start && (held || focus || start.busy || !!start.importing);
   const videos = useRef<(HTMLVideoElement | null)[]>([]);
   const select = (index: number) => {
+    setHeld(false);
     if (index === shown) return;
     const forward = index === next || index > shown && !(shown === 0 && index === tiles.length - 1);
     setPlaying(undefined);
@@ -188,6 +207,7 @@ export function FeatureTiles({ tiles, start }: { tiles: FeatureTile[]; start?: S
         </div>
         {start ? (
           <button type="button" className="whats-new-done" aria-busy={start.busy} disabled={start.busy}
+            onPointerDown={() => setHeld(true)}
             onClick={() => { if (frame.current) start.onStart(shown, frame.current); }}>
             <span key={shown}>{current.action}</span>
           </button>
@@ -199,9 +219,7 @@ export function FeatureTiles({ tiles, start }: { tiles: FeatureTile[]; start?: S
   if (!start) return <section data-install-tiles="" className="whats-new install-tiles">{content}</section>;
   return (
     <div className="start-card" data-start-card="" data-importing={start.importing || undefined}
-      onPointerEnter={(event) => setHover(event.pointerType !== "touch" && window.matchMedia("(hover:hover) and (pointer:fine)").matches)}
-      onPointerLeave={() => setHover(false)}
-      onFocus={(event) => setFocus(event.target.matches(":focus-visible"))}
+      onFocus={(event) => setFocus(event.target.matches(":focus-visible"))} onKeyDown={() => setFocus(true)}
       onBlur={() => setFocus(false)}>
       <section className="whats-new install-tiles" style={style} data-turning={from >= 0 || undefined} data-paused={paused || !!clip && (!running || playing.waiting) || undefined}>
         <div ref={inside} className="start-inside">

@@ -63,6 +63,8 @@ export class AccountLifecycle {
   private drainTimer?: ReturnType<typeof setTimeout>;
   private retries = new Map<string, { delay: number; timer?: ReturnType<typeof setTimeout> }>();
   private disposed = false;
+  // The login each expired base held, null once a check read it signed out: its CLI can still call the dead one signed in.
+  private expired = new Map<string, string | null | undefined>();
   private stopProbed: () => void;
   // Sign-outs waiting on the login's check, for presses that join them.
   private endings = new Map<string, Promise<unknown>>();
@@ -84,9 +86,11 @@ export class AccountLifecycle {
     this.hooks = hooks;
     this.bots = bots;
     registry.onAccountIdentity((id, snapshot) => this.observe(id, snapshot));
-    registry.recheckSignedOut((id) => !accounts.drains[id] && !this.pending.has(id) && accounts.list().some((row) => row.id === id && row.userSignedOut));
+    registry.recheckSignedOut((id, found) => !accounts.drains[id] && !this.pending.has(id)
+      && (this.newLogin(id, found) || accounts.list().some((row) => row.id === id && row.userSignedOut)));
     // Any confirmed login on a base ends its user Sign Out, also one made outside Wink: when it expires later its Sign In row stays.
     this.stopProbed = registry.onProbed((id) => {
+      if (this.expired.has(id) && registry.accountSnapshot(id)?.authenticated === false) this.expired.set(id, null);
       if (accounts.isBase(id) && registry.accountAvailable(id, true)) void accounts.markSignedOut(id, false).catch(() => { console.error("Signed-in base could not be saved"); });
       const of = accounts.get(id)?.of ?? id;
       void this.foldBase(of).catch(() => { console.error("Main could not move to the account holding its login"); });
@@ -98,8 +102,10 @@ export class AccountLifecycle {
   get busy() { return this.mutations > 0 || this.jobs.size > 0 || this.accounts.signingOut.size > 0 || Object.values(this.accounts.drains).some((row) => row.phase !== "failed"); }
   settled(id: string) { return this.pending.get(id) ?? Promise.resolve(); }
   signInResult(id: string, owner: string) {
-    return this.results.get(id) ?? (this.pending.has(id) || this.unread.has(id) ? { ...this.registry.signInCapture(id, owner), state: "pending" as const }
-      : this.accounts.get(id)?.state === "ready" ? { state: "complete" as const } : undefined);
+    const account = this.accounts.get(id);
+    const settled = account?.state === "ready" ? !this.identityUnread(account) : account?.state === "stopped" && !this.registry.logins.state(id);
+    return this.results.get(id) ?? (this.pending.has(id) || (account?.state === "ready" && !settled) ? { ...this.registry.signInCapture(id, owner), state: "pending" as const }
+      : settled ? { state: "complete" as const } : undefined);
   }
 
   // undefined until restore can answer per account: before it starts, or while a drain may still move routing.
@@ -340,6 +346,8 @@ export class AccountLifecycle {
     const account = this.accounts.get(id);
     if (this.jobs.has(id) || this.pending.has(id) || this.registry.logins.state(id) === "pending" || this.accounts.drains[id] || (account && account.state !== "ready")) return;
     if (!account && this.registry.accountBlocked(id)) return;
+    const shown = this.registry.accountSnapshot(id);
+    if (!account) this.expired.set(id, shown?.authenticated === false ? null : shown?.account);
     this.registry.blockAccount(id, true);
     if (!account) {
       this.hooks.changed?.();
@@ -350,6 +358,12 @@ export class AccountLifecycle {
       if (this.jobs.has(id) || this.pending.has(id) || this.registry.logins.state(id) === "pending" || this.accounts.drains[id]) return;
       if (current?.generation === account.generation && current.state === "ready") await this.accounts.stop(id);
     }, false).catch(() => { console.error("Signed-out account could not be saved"); });
+  }
+
+  private newLogin(id: string, found?: ProviderSnapshot) {
+    if (!this.expired.has(id)) return false;
+    const held = this.expired.get(id);
+    return !found || held === null || Boolean(held && found.account && found.account !== held);
   }
 
   cancel(id: string, from?: SignInRequest) {
@@ -563,7 +577,9 @@ export class AccountLifecycle {
       await this.registry.cancelSignIn(id);
       await this.accounts.drain(id, drain.destinationId, "logout");
       return this.signOutThen(id, drain.loginHash, async (success) => {
-        if (success === "changed") {
+        // With nobody signed in there any more, the removal has nothing left to end.
+        const gone = success === "changed" && (await this.registry.get(id)?.snapshot({ refresh: true }).catch(() => undefined))?.authenticated === false;
+        if (success === "changed" && !gone) {
           // Not the login the row showed: the removal is dropped and the account is as before the press.
           await this.accounts.clearDrain(id);
           const account = this.accounts.get(id);
@@ -572,7 +588,7 @@ export class AccountLifecycle {
           void this.registry.retryAccount(id).catch(() => { console.error("Account check could not be refreshed"); });
           throw loginChanged();
         }
-        if (success !== true) {
+        if (success !== true && !gone) {
           await this.accounts.drain(id, drain.destinationId, "failed");
           throw signOutFailed("Sign-out did not finish; the account is stopped");
         }

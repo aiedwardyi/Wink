@@ -18,7 +18,7 @@ it.each(["en", "ko"] as const)("counts two working and one waiting, then restore
   const launches: Message[] = workers.map(([nick, session], index) => ({ id: `launch-${nick}`, at: index + 1, role: "bot", kind: "launch", text: `Launched ${nick} | Muse 1.3 | high\nSession: ${session}` }));
   const waiting: Message = { id: "waiting", at: 4, role: "bot", kind: "note", text: "[pane cccccccc] [GUIDE | Muse 1.3 | high] from Ada (ada): BLOCKED GUIDE branch=x sha=y dirty=no" };
   const bot = { id: "ada", name: "Ada", threadId: "thread", messages: [...launches, waiting], modelSelection: { instanceId: "muse", model: "muse-spark-1.3" } } as Bot;
-  store.state = { bots: [bot], instances: [{ instanceId: "muse", driverKind: "museAgent", models: { options: [{ id: "muse-spark-1.3", label: "Muse 1.3" }] } }], config: {}, terminalAttention: {}, terminalPanes: { ada: workers.map(([nick]) => `${nick} | Muse 1.3 | high`) }, routineRuns: [], selectedId: "ada" };
+  store.state = { bots: [bot], instances: [{ instanceId: "muse", driverKind: "museAgent", models: { options: [{ id: "muse-spark-1.3", label: "Muse 1.3" }] } }], config: {}, terminalAttention: {}, terminalThreads: { ada: workers.map(([nick, sessionId]) => ({ sessionId, label: `${nick} | Muse 1.3 | high` })) }, routineRuns: [], selectedId: "ada" };
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   const render = async () => { await act(async () => root.render(createElement(BotListItem, { bot, density: "comfortable", onMenu: () => {} }))); };
@@ -32,9 +32,23 @@ it.each(["en", "ko"] as const)("counts two working and one waiting, then restore
     await render();
     expect(host.querySelector("[data-sidebar-worker-status]")).toBeNull();
     expect(host.querySelector("[data-sidebar-model-label]")?.textContent).toContain("Muse 1.3");
-    store.state.terminalPanes = {};
+    store.state.terminalThreads = {};
     await render();
     expect(host.querySelector("[data-sidebar-model-label]")?.textContent).toContain("Muse 1.3");
+  } finally { await act(async () => root.unmount()); host.remove(); }
+});
+
+it.each([false, true])("reads a worker by thread only on older PCs (bot key present = %s)", async current => {
+  const label = "GUIDE | Muse 1.3 | high", sessionId = "cccccccc-1";
+  const launch: Message = { id: "launch", at: 1, role: "bot", kind: "launch", text: `Launched ${label}\nSession: ${sessionId}` };
+  const bot = { id: "ada", name: "Ada", threadId: "thread", messages: [launch], modelSelection: { instanceId: "muse", model: "muse-spark-1.3" } } as Bot;
+  const terminalThreads = { thread: [{ sessionId, label }], ...(current && { ada: [] }) };
+  store.state = { bots: [bot], instances: [], config: {}, terminalAttention: {}, terminalThreads, routineRuns: [], selectedId: "other" };
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(BotListItem, { bot, density: "comfortable", onMenu: () => {} })));
+    expect(host.querySelector("[data-sidebar-worker-status]")?.textContent).toBe(current ? undefined : "1 worker");
   } finally { await act(async () => root.unmount()); host.remove(); }
 });
 
@@ -42,13 +56,13 @@ it("says 7 workers with seven panes open", async () => {
   const nicks = Array.from({ length: 7 }, (_, i) => `W${i}`);
   const launches: Message[] = nicks.map((nick, index) => ({ id: `launch-${nick}`, at: index + 1, role: "bot", kind: "launch", text: `Launched ${nick} | Muse 1.3 | high\nSession: ${index}0000000-1` }));
   const bot = { id: "ada", name: "Ada", threadId: "thread", messages: launches, modelSelection: { instanceId: "muse", model: "muse-spark-1.3" } } as Bot;
-  store.state = { bots: [bot], instances: [], config: {}, terminalAttention: {}, terminalPanes: { ada: nicks.map((nick) => `${nick} | Muse 1.3 | high`) }, routineRuns: [], selectedId: "ada" };
+  store.state = { bots: [bot], instances: [], config: {}, terminalAttention: {}, terminalThreads: { ada: nicks.map((nick, index) => ({ sessionId: `${index}0000000-1`, label: `${nick} | Muse 1.3 | high` })) }, routineRuns: [], selectedId: "ada" };
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   try {
     await act(async () => root.render(createElement(BotListItem, { bot, density: "comfortable", onMenu: () => {} })));
     expect(host.querySelector("[data-sidebar-worker-status]")?.textContent).toBe("7 workers");
-    store.state.terminalThreads = { thread: [{ sessionId: "00000000-1", label: "W0" }], group: [{ sessionId: "10000000-1", label: "W1" }] };
+    store.state.terminalThreads = { ada: [{ sessionId: "00000000-1", label: "W0" }], group: [{ sessionId: "10000000-1", label: "W1" }] };
     await act(async () => root.render(createElement(BotListItem, { bot, density: "comfortable", onMenu: () => {} })));
     expect(host.querySelector("[data-sidebar-worker-status]")?.textContent).toBe("1 worker");
     store.state.terminalThreads = { group: [{ sessionId: "10000000-1", label: "W1" }] };

@@ -244,7 +244,7 @@ describe("page reload after the tab was discarded", () => {
     vi.restoreAllMocks();
 
     await mount(async () => Response.json({ bots: [botOf("b1", [text("b1", 0), text("b1", 1)])], groups: [], computerControl: {} }));
-    expect(store.state.bots[0].messages).toHaveLength(1);
+    expect(store.state.bots[0].messages).toHaveLength(2);
     await hello();
     await vi.waitFor(() => expect(store.state.bots[0].messages).toHaveLength(2));
     expect(store.state.hydrated).toBe(true);

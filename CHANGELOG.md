@@ -2,6 +2,38 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.361] - 2026-12-30
+
+### Added
+- Ten planet and helmet pictures in the avatar picker.
+
+### Changed
+- Plan, History, details and settings of a group use the same small text as the rest of the app.
+- A guest link explains itself in one short line.
+- The Forum lists replies by date, oldest first.
+
+### Fixed
+- The chat you had open on your phone comes back first after hours away, also while bots are working.
+- After you close a picture on your phone, the next chat answers touch and typing again.
+- After a lost connection or a move from Wi-Fi to mobile data, your phone gets the messages it missed, each one once.
+- A message you send just as your phone leaves Wi-Fi goes out over mobile data.
+- A tapped alert opens its chat, and Back in Files closes a menu or a folder first.
+- The menu you open by holding a bot or a group on your phone stays open when you let go.
+- The start cards keep playing while the mouse is on them.
+- A chat and the bot list stay where you leave them when you scroll back, swipe or pull the scrollbar.
+- A bot hears once when its helper finishes, fails or is closed by hand, and the list, the number and the phone agree.
+- Helpers start on your other PC again, and a Mac counts the memory it can lend them.
+- Auto translate leaves a message alone when it already comes in both languages.
+- The usage meter follows the account and model that answer the chat, and a new sign-in clears the old one's limit.
+- After a login expired, Wink notices when you sign in to another account outside it.
+- Links to files open when the name holds a # or ?, or a line number follows it.
+- When no line has your words side by side, Search finds the ones that hold them all.
+- Wink saves a backup before it restarts into a new version, and opens again when the installer cannot start.
+- Enter right after a paste joins the running answer, and words said just before End in a call are sent.
+- A ChatGPT bot no longer begins a reply with the word "Assistant:" after a long chat was shortened.
+- What the short version of a bot's working note leaves out comes once, in its final answer.
+- The version arrow answers at once in a long chat, and so does closing a question in a long group.
+
 ## [1.0.360] - 2026-12-29
 
 ### Added

@@ -519,8 +519,18 @@ it.each([
   expect(count()).toBe(done);
 });
 
+const sheet = (file: string) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), file), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+
+it("writes Plan and History as small as the Members list beside them, only the goal one size up", () => {
+  const sizes = (css: string) => [...css.matchAll(/([^{}]+)\{[^{}]*font-size:\s*([\d.]+)px/g)].map(([, name, px]) => ({ name: name!.trim(), px: Number(px) }));
+  const members = Number(/\.show-people-scroll > ul \{[^}]*font-size: ([\d.]+)px/.exec(sheet("MemberCard.css"))![1]);
+  const tabs = [...sizes(sheet("GroupActivity.css")), ...sizes(sheet("PaneTray.css")).filter(({ name }) => /activity/.test(name)), ...sizes(sheet("../guest/plan-view.css"))];
+  expect(tabs.length).toBeGreaterThan(20);
+  expect(tabs.filter(({ name, px }) => px > members + (/^\.(activity-head > h2|plan-head h3)$/.test(name) ? 1 : 0))).toEqual([]);
+});
+
 it("moves only transform, opacity and stroke offset", () => {
-  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "GroupActivity.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = sheet("GroupActivity.css");
   const moved = [...css.matchAll(/transition:([^;}]+)/g)].flatMap(([, list]) => list!.split(/,(?![^(]*\))/).map(part => part.trim().split(/\s/)[0]));
   const frames = [...css.matchAll(/@keyframes [\w-]+ \{([\s\S]*?\})\s*\}/g)].flatMap(([, body]) => [...body!.matchAll(/([a-z-]+):/g)].map(([, name]) => name));
   expect(moved.length).toBeGreaterThan(5);

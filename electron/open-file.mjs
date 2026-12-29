@@ -32,11 +32,14 @@ const isProgramFolder = async (folder, fsp, platform) => {
 // a colon past the drive names an alternate data stream.
 export async function resolveOpenTarget(rawPath, { base, fsp = fs.promises, platform = process.platform } = {}) {
   if (typeof rawPath !== "string" || !path.isAbsolute(rawPath)) throw new Error("That file path is invalid");
+  const withoutLine = rawPath.replace(/([./\\][^:/\\]+):\d+(?::\d+)?$/, "$1");
+  if (platform === "win32") rawPath = withoutLine;
   if (platform === "win32" && (/^[\\/]{2}/.test(rawPath) || rawPath.slice(2).includes(":"))) throw new Error("That file path is invalid");
   let filePath;
   try {
     filePath = await fsp.realpath(rawPath);
-  } catch {
+  } catch (error) {
+    if (error.code === "ENOENT" && rawPath !== withoutLine) return resolveOpenTarget(withoutLine, { base, fsp, platform });
     throw new Error("That file no longer exists");
   }
   if (base) {

@@ -10,6 +10,7 @@ import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
 
 import { cardFile } from "../shared/file-cards.ts";
+import { fileHref, linkNames, withoutLine } from "../shared/markdown-file-target.ts";
 import { markdownPictureTargets, spacedLinks } from "../shared/markdown-pictures.ts";
 import { webhookWork } from "../shared/open-question.ts";
 import { fromTeammate } from "../shared/room-routing.ts";
@@ -176,6 +177,7 @@ function decodeHref(href: string): string {
 }
 
 function localFilePath(href: string): string | null {
+  href = fileHref(href);
   if (/^file:\/\//i.test(href)) {
     try {
       return absolutePath(decodeURIComponent(new URL(href).pathname));
@@ -183,16 +185,13 @@ function localFilePath(href: string): string | null {
       return null;
     }
   }
-  return absolutePath(decodeHref(href.replace(/[#?].*$/, "")));
+  return absolutePath(decodeHref(href));
 }
 
 function resolveRelativePath(href: string, base: string): string | null {
   const root = absolutePath(base);
   if (!root || /^[#?]/.test(href)) return null;
-  let rel = href.replace(/[#?].*$/, "");
-  try {
-    rel = decodeURIComponent(rel);
-  } catch { /* keep the raw target */ }
+  const rel = decodeHref(fileHref(href));
   const win = WINDOWS_PATH.test(root);
   const drive = win ? `${root.slice(0, 2)}\\` : "/";
   const parts = root.slice(win ? 3 : 1).split(/[\\/]+/).filter(Boolean);
@@ -239,12 +238,15 @@ export function linkUrls(text: string, pages = false): string[] {
 function destPaths(dest: string, roots: readonly string[]): string[] {
   const local = localFilePath(dest);
   if (local) return [local];
-  return SCHEME.test(dest) ? [] : roots.flatMap((root) => resolveRelativePath(dest, root) ?? []);
+  return SCHEME.test(withoutLine(dest)) ? [] : roots.flatMap((root) => resolveRelativePath(dest, root) ?? []);
 }
+
+/** Every path the link may mean here, the one its chat asks for first. */
+const allPaths = (dest: string, roots: readonly string[]) => linkNames(dest).flatMap((name) => destPaths(name, roots));
 
 /** Where each link in `text` may lie on this PC, by the href its transcript shows. */
 export function linkPaths(text: string, roots: readonly string[]): Map<string, string[]> {
-  return new Map(markdownPictureTargets(text).map(({ href }) => [href, destPaths(href, roots)] as const).filter(([, paths]) => paths.length));
+  return new Map(markdownPictureTargets(text).map(({ href }) => [href, allPaths(href, roots)] as const).filter(([, paths]) => paths.length));
 }
 
 function nameForms(filePath: string): string[] {
@@ -389,6 +391,20 @@ function linkCandidates(options: ServeLinkedFileOptions, target: string, folder 
 
 const matches = (rows: LinkCandidate[]) => rows.flatMap((row) => row.match() ?? []);
 
+/** The file here that the same link means when the asked one is not: another reading of it, or of the folder that file lies in. */
+function otherReading(asked: string, rows: LinkCandidate[], inFolder: boolean): { path: string; real: string } | undefined {
+  let hit: LinkingRow | undefined;
+  for (const row of rows) if ((hit = row.match())) break;
+  const paths = hit ? allPaths(hit.link, hit.roots) : [];
+  for (const path of inFolder ? paths.flatMap((path) => [join(path, basename(asked)), withoutLine(join(path, basename(asked)))]) : paths) {
+    if (/^[\\/]{2}/.test(path)) continue;
+    try {
+      const real = realPath(path);
+      if (statSync(real).isFile()) return { path, real };
+    } catch { /* not this one */ }
+  }
+}
+
 /** Where a page another PC has was opened here, by its grant: its parts come from there too. */
 const away = new Map<string, { deviceId: string; row: string | null }>();
 
@@ -409,10 +425,7 @@ function sendElsewhere(res: ServerResponse, options: ServeLinkedFileOptions, hit
   const missing = (sent?: boolean | null) => sendJson(res, 404, hit ? { error: "not found", deviceId, silent: sent === null || undefined } : { error: "not found" });
   if (!hit) return missing();
   const mine = key || grant(options.threadId, asked, PC_HOLDER);
-  if (!key && /\.html?$/i.test(asked)) {
-    for (const old of away.keys()) if (!(Number.parseInt(old, 36) > steadyNow())) away.delete(old);
-    away.set(mine, { deviceId, row });
-  }
+  if (!key) away.set(mine, { deviceId, row });
   const page = `/api/threads/${encodeURIComponent(options.threadId)}/linked-file/${encodeURIComponent(asked)}/${mine}/`;
   const outside = key && URL.parse(url.searchParams.get("wink-to") ?? "")?.href;
   const redirect = (to: string) => key ? to === outside : to.startsWith(page) && URL.parse(to, url)?.pathname === to;
@@ -424,10 +437,14 @@ function ownPath(options: ServeLinkedFileOptions, asked: string): string {
   const { link, row } = peerAsk(options) ?? {};
   if (!link || localFilePath(link)) return asked;
   const name = asked.split(/[\\/]/).pop()!;
-  return [...options.messages(asked)].filter((message) => message.id === row)
-    .flatMap((message) => destPaths(link, options.rootsFor(message)))
-    .map((path) => path.split(/[\\/]/).pop() === name ? path : join(path, name))
-    .find((path) => existsSync(path)) ?? asked;
+  for (const root of [...options.messages(asked)].filter((message) => message.id === row).flatMap((message) => options.rootsFor(message))) {
+    const [path] = destPaths(link, [root]);
+    if (!path) continue;
+    const inside = path.split(/[\\/]/).pop() !== name;
+    const at = (one: string) => inside ? join(one, name) : one;
+    if (allPaths(link, [root]).some((one) => existsSync(at(one)) || existsSync(withoutLine(at(one))))) return at(path);
+  }
+  return asked;
 }
 
 function sendFile(req: IncomingMessage, res: ServerResponse, filePath: string, size: number, mime: string, attachment = false, scope?: string, body?: Buffer, name = basename(filePath)): void {
@@ -494,19 +511,38 @@ function grant(threadId: string, filePath: string, holder: string, expires = ste
   return `${expires.toString(36)}.${holder}.${createHmac("sha256", GRANT_KEY).update(`${threadId}\n${filePath}\n${holder}\n${expires}`).digest("base64url")}`;
 }
 
-function grantValid(threadId: string, filePath: string, value: string): boolean {
+function grantValid(threadId: string, filePath: string, value: string, renewing = false): boolean {
   const [stamp = "", holder = ""] = value.split(".");
   const expires = Number.parseInt(stamp, 36);
-  if (!(expires > steadyNow()) || ended.has(value) || !/^[\w-]{1,64}$/.test(holder)) return false;
+  if (!(renewing || Math.max(expires, renewed.get(value) ?? 0) > steadyNow()) || ended.has(value) || !/^[\w-]{1,64}$/.test(holder)) return false;
   const got = Buffer.from(value);
   const want = Buffer.from(grant(threadId, filePath, holder, expires));
   return got.length === want.length && timingSafeEqual(got, want);
 }
 
+/** Addresses an open pane asked to keep, and until when. */
+const renewed = new Map<string, number>();
+/** Closed for good: an address can be renewed long after its own hour, so none of these is forgotten. */
 const ended = new Set<string>();
 function endGrant(value: string): void {
-  for (const old of ended) if (!(Number.parseInt(old, 36) > steadyNow())) ended.delete(old);
+  renewed.delete(value);
+  away.delete(value);
   ended.add(value);
+}
+
+/** An open pane asks for one more hour for its page's address, also after a night asleep: who may ask may get a new one anyway. True when it answered. */
+function renewGrant(req: IncomingMessage, res: ServerResponse, id: string, path: string, holder: string): boolean {
+  const key = header(req.headers["x-page-grant"]);
+  if (!key) return false;
+  if (key.split(".")[1] !== holder || !grantValid(id, path, key, true)) {
+    sendJson(res, 404, { error: "not found" });
+    return true;
+  }
+  for (const [old, until] of renewed) if (!(until > steadyNow())) renewed.delete(old);
+  renewed.set(key, steadyNow() + GRANT_MS);
+  res.writeHead(204, { "cache-control": "no-store" });
+  res.end();
+  return true;
 }
 
 const pageWord = (key: string) => createHmac("sha256", GRANT_KEY).update(`word\n${key}`).digest("base64url");
@@ -524,14 +560,17 @@ function writtenLink(page: string, href: string): boolean {
   return [...page.matchAll(/https?:\/\/[^\s"'<>]+/gi)].some(([link]) => URL.parse(link.replaceAll("&amp;", "&"))?.href === href);
 }
 
+/** A closed pane ends its page's address, also one whose hour is over. True when it answered. */
+function endPage(res: ServerResponse, url: URL, key: string, genuine: boolean): boolean {
+  if (!url.searchParams.has("wink-end") || !genuine) return false;
+  endGrant(key);
+  res.writeHead(204, { "cache-control": "no-store" });
+  res.end();
+  return true;
+}
+
 /** What a page's address does besides showing the page. True when it answered. */
 function pageErrand(req: IncomingMessage, res: ServerResponse, url: URL, key: string, name: string, read: () => string): boolean {
-  if (url.searchParams.has("wink-end")) {
-    endGrant(key);
-    res.writeHead(204, { "cache-control": "no-store" });
-    res.end();
-    return true;
-  }
   const to = URL.parse(url.searchParams.get("wink-to") ?? "");
   if (to && /^https?:$/.test(to.protocol)) {
     // A link its script made may carry the page's address, so that address stops first.
@@ -542,7 +581,10 @@ function pageErrand(req: IncomingMessage, res: ServerResponse, url: URL, key: st
   }
   // A phone's address works from anywhere, and nothing holds a bare tab, so Wink's own page frames it there.
   if (header(req.headers["sec-fetch-dest"]) !== "document" || key.split(".")[1] === PC_HOLDER) {
-    if (!framed(req)) res.setHeader("x-page-word", pageWord(key));
+    if (!framed(req)) {
+      res.setHeader("x-page-word", pageWord(key));
+      res.setHeader("x-page-grant", key);
+    }
     return false;
   }
   const text = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
@@ -561,7 +603,9 @@ export async function serveSharedPage(req: IncomingMessage, res: ServerResponse,
   if (!/\.html?$/i.test(file.name)) return sendJson(res, 404, { error: "not found" });
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const [, , , key, rest = ""] = SHARED_PAGE.exec(url.pathname) ?? [];
+  if (key && endPage(res, url, key, grantValid(roomId, file.id, key, true))) return;
   if (key && !grantValid(roomId, file.id, key)) return sendJson(res, 404, { error: "not found" });
+  if (!key && renewGrant(req, res, roomId, file.id, holder)) return;
   const whole = file.bytes <= SHARED_PAGE_MAX ? await readFile(blob) : null;
   const site = whole && openSite(whole);
   const main = site?.at ?? file.name;
@@ -603,6 +647,7 @@ export function serveLinkedFile(req: IncomingMessage, res: ServerResponse, optio
     return;
   }
   let requested = url.searchParams.get("path") ?? "";
+  if (!scoped && renewGrant(req, res, options.threadId, requested, options.who.from === "phone" ? options.who.id : PC_HOLDER)) return;
   const peer = peerAsk(options);
   let key = "";
   let asset = "";
@@ -612,7 +657,8 @@ export function serveLinkedFile(req: IncomingMessage, res: ServerResponse, optio
       requested = decodeURIComponent(parts.shift() ?? "");
       key = parts.shift() ?? "";
       asset = parts.map(decodeURIComponent).join("/");
-      if (!key || !/\.html?$/i.test(requested) || !(peer ? key === peer.grant && !ended.has(key) : grantValid(options.threadId, requested, key)) || asset.split(/[\\/]/).some((part) => part.startsWith(".")) ||
+      if (key && endPage(res, url, key, peer ? key === peer.grant : grantValid(options.threadId, requested, key, true))) return;
+      if (!key || !(peer ? key === peer.grant && !ended.has(key) : grantValid(options.threadId, requested, key)) || asset.split(/[\\/]/).some((part) => part.startsWith(".")) ||
           /[\\:\0]/.test(asset) || asset.startsWith("/") || (asset !== "" && !asset.endsWith("/") && !(mediaType(asset) ?? assetType(asset)))) {
         sendJson(res, 404, { error: "not found" });
         return;
@@ -642,19 +688,21 @@ export function serveLinkedFile(req: IncomingMessage, res: ServerResponse, optio
     return;
   }
   const from = otherPc(req, options, url, key);
-  if (from) {
-    if (scoped && url.searchParams.has("wink-end") && pageErrand(req, res, url, key, "", () => "")) return;
-    return sendElsewhere(res, options, matches(rows), from, url, asked, key);
-  }
+  if (from) return sendElsewhere(res, options, matches(rows), from, url, asked, key);
+  const named = requested;
   let real: string | null = null;
+  let noFile = true;
   try {
     real = realPath(requested);
+    noFile = statSync(real).isDirectory() && listable(basename(real)) && !secretName(real);
   } catch (error) {
     if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
       sendJson(res, 404, { error: "not found" });
       return;
     }
   }
+  const other = noFile && otherReading(named, rows, Boolean(folder));
+  if (other) ({ path: requested, real } = other);
   if (!real) {
     const row = url.searchParams.get("row");
     // A missing file can come only from another PC. Check its links before naming it.
@@ -673,7 +721,7 @@ export function serveLinkedFile(req: IncomingMessage, res: ServerResponse, optio
   }
   const roots = matches(rows).flatMap((hit) => hit.roots);
   if (folder) {
-    const parent = folderGrant(folder, roots);
+    const parent = folderGrant(dirname(requested), roots);
     if (!parent || !samePath(dirname(real), parent) || !listable(basename(real))) {
       sendJson(res, 404, { error: "not found" });
       return;
@@ -685,6 +733,10 @@ export function serveLinkedFile(req: IncomingMessage, res: ServerResponse, optio
     try { file = statSync(real).isFile(); } catch { /* file disappeared */ }
     sendJson(res, 404, file ? { error: "not found", reason: "outside" } : { error: "not found" });
     return;
+  }
+  if (requested !== named) {
+    if (!listable(basename(real)) || secretName(real)) return sendJson(res, 404, { error: "not found" });
+    res.setHeader("x-file-path", encodeURIComponent(requested));
   }
   const html = /\.html?$/i.test(requested) && /\.html?$/i.test(real);
   let scopedBase = "";
@@ -721,7 +773,7 @@ export function serveLinkedFile(req: IncomingMessage, res: ServerResponse, optio
     return;
   }
   if (html && !scoped) {
-    res.writeHead(302, { location: `${prefix}${encodeURIComponent(asked)}/${peer?.grant ?? grant(options.threadId, requested, options.who.from === "phone" ? options.who.id : PC_HOLDER)}/${pageBase(real).at.split("/").map(encodeURIComponent).join("/")}`, "cache-control": "private, no-store" });
+    res.writeHead(302, { location: `${prefix}${encodeURIComponent(asked)}/${peer?.grant ?? grant(options.threadId, asked, options.who.from === "phone" ? options.who.id : PC_HOLDER)}/${pageBase(real).at.split("/").map(encodeURIComponent).join("/")}`, "cache-control": "private, no-store" });
     res.end();
     return;
   }
@@ -753,7 +805,7 @@ export function serveLinkedFolder(req: IncomingMessage, res: ServerResponse, opt
   const from = otherPc(req, options.who.from === "phone" ? { ...options, who: { from: "app" } } : options, url);
   if (from) return sendElsewhere(res, options, hits, from, url, asked);
   const roots = hits.flatMap((hit) => hit.roots);
-  const real = roots.length ? folderGrant(requested, roots) : null;
+  const real = roots.length ? [requested, ...hits.flatMap((hit) => allPaths(hit.link, hit.roots))].map((path) => folderGrant(path, roots)).find(Boolean) ?? null : null;
   let entries: Dirent[] | null = null;
   try {
     if (real) entries = readdirSync(real, { withFileTypes: true });
@@ -782,7 +834,7 @@ function safeScopedAsset(target: string, base: string, inRoot: boolean, roots: r
   } catch {
     return null;
   }
-  if (!insideRoot(resolved, [base]) || (inRoot && !insideRoot(resolved, roots)) || secretName(relative(base, resolved)) ||
+  if (!insideRoot(resolved, [base]) || (inRoot && !insideRoot(resolved, roots)) || secretName(resolved) ||
       relative(base, resolved).split(/[\\/]/).some((part) => (part.startsWith(".") && part !== ".pnpm") || (!inRoot && part.toLowerCase() === "appdata")) || (!inRoot && systemFolder(resolved))) {
     return null;
   }

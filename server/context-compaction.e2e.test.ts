@@ -1922,6 +1922,7 @@ describe("context compaction e2e", () => {
     expect(second.some((call) => call.method === "thread/resume")).toBe(false);
     const items = second.find((call) => call.method === "thread/inject_items")?.params.items;
     expect(items?.filter((item) => item.content[0]?.text.includes(request))).toMatchObject([{ role: "user" }]);
+    expect(items?.filter((item) => /^(?:-- .+ --\n)?(?:User|Assistant)/.test(item.content[0]!.text))).toEqual([]);
     const current = codexTurn(second, latest)?.prompt;
     expect(current).not.toContain(request);
     expect(current).not.toContain("Unfinished request");

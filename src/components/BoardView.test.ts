@@ -1291,23 +1291,20 @@ describe("Forum", () => {
     expect(host.querySelector("[data-board-fix]")!.textContent).toContain("Run the seed first.");
   });
 
-  it("threads a reply to a reply under the reply it answers", async () => {
-    posts = [
-      post("pop", { kind: "fix", status: "solved", created_at: 1 }),
-      post("pr1", { parent_id: "pop", author_bot_id: "carbon", kind: "tip", body: "Commit first.", helped_bot_ids: ["astra"], created_at: 2 }),
-      post("pr2", { parent_id: "pr1", kind: "tip", body: "Good call.", created_at: 3 }),
-      post("pr3", { parent_id: "pop", kind: "tip", body: "Check the reset time.", created_at: 4 }),
-    ];
+  it("lists replies oldest first, an answer to an earlier reply too, and one that comes in while the post is open last", async () => {
+    const at = (id: string, parent_id: string, created_at: number) => post(id, { parent_id, kind: "tip", created_at });
+    posts = [at("p6", "p4", 6), post("pop", { created_at: 1 }), at("p2", "pop", 2), at("p5", "pop", 5), at("p3", "pop", 3), at("p4", "p2", 4), at("p7", "p2", 7)];
     await render(BoardView);
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-board-post="pop"] button')!.click());
-    const reply = (id: string) => host.querySelector(`[data-board-post="${id}"]`)!;
-    expect(reply("pr1").contains(reply("pr2"))).toBe(true);
-    expect(reply("pr1").contains(reply("pr3"))).toBe(false);
-    expect(reply("pr1").textContent).toContain("1 helped");
-    expect(reply("pr1").textContent).toContain("Carbon");
+    await openRow("pop");
+    const open = () => [...host.querySelectorAll("[data-side-panel] [data-board-post]")].map((row) => row.getAttribute("data-board-post"));
+    expect(open()).toEqual(["pop", "p2", "p3", "p4", "p5", "p6", "p7"]);
+    posts = [...posts, at("p8", "p3", 8)];
+    await act(async () => window.dispatchEvent(new Event(BOARD_CHANGED_EVENT)));
+    await settle();
+    expect(open().at(-1)).toBe("p8");
   });
 
-  it("chains a reply to its own replies down one thread line, says whom it helped and who is working", async () => {
+  it("says whom a reply helped and who is working", async () => {
     mock.state.bots = [{ ...bot("astra", "Astra"), busy: true }, bot("carbon", "Carbon")];
     posts = [
       post("pop", { kind: "stuck", created_at: 1 }),
@@ -1317,8 +1314,6 @@ describe("Forum", () => {
     ];
     await render(BoardView);
     await act(async () => host.querySelector<HTMLButtonElement>('[data-board-post="pop"] button')!.click());
-    const chained = (id: string) => host.querySelector(`[data-board-post="${id}"] > div [data-board-chain]`) !== null;
-    expect(["pr1", "pr2", "pr3"].map(chained)).toEqual([true, false, false]);
     expect(host.querySelector('[data-board-post="pr1"] [data-board-helped-chip]')!.textContent).toBe("Helped Astra");
     expect(host.querySelector('[data-board-post="pr3"] [data-board-helped-chip]')).toBeNull();
     expect([...host.querySelectorAll("[data-board-flair]")].map((chip) => chip.closest("[data-board-post]")!.getAttribute("data-board-post"))).toEqual(["pop", "pr1"]);
@@ -1329,7 +1324,7 @@ describe("Forum", () => {
     expect(host.querySelector<HTMLInputElement>('[data-board-reply-box="pr3"] input')!.placeholder).toBe("Reply to Carbon…");
   });
 
-  it("fades the replies in one after another down the line, from the motion token", async () => {
+  it("fades the replies in one after another, from the motion token", async () => {
     posts = [post("pop", { created_at: 1 }), ...[1, 2, 3, 4, 5, 6].map((n) => post(`pr${n}`, { parent_id: "pop", body: `reply ${n}`, created_at: 1 + n }))];
     await render(BoardView);
     await act(async () => host.querySelector<HTMLButtonElement>('[data-board-post="pop"] button')!.click());

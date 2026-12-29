@@ -11,7 +11,7 @@ import { pinnedQuestion } from "@/lib/open-question";
 import { catalogModelLabel, chipPhoneName, modelChipText } from "@/lib/model-chip";
 import { isShownMessage } from "@/lib/shown-message";
 import { usageAccount } from "@/lib/accounts";
-import { percentLeft } from "../../shared/usage-limits.ts";
+import { modelWindows, percentLeft } from "../../shared/usage-limits.ts";
 import { useUsageBoard } from "@/lib/use-usage-board";
 import { useVisibleClock } from "@/lib/use-visible-clock";
 import { missingRow } from "@/state/row-places";
@@ -85,15 +85,17 @@ export function useModel(bot: Bot | undefined) {
 }
 
 /** The tightest window of the bot's engine, read like the desktop chat's usage line: "5h · 62% left". */
-function useUsageLeft(instanceId: string | undefined) {
+function useUsageLeft(bot: Bot | undefined) {
   const { t } = useI18n();
   const { state } = useStore();
   const board = useUsageBoard();
   const now = useVisibleClock();
+  const instanceId = bot?.modelSelection ? shownModelSelection(bot).instanceId : undefined;
+  const model = bot?.modelSelection ? shownModelSelection(bot).model : "";
   if (!instanceId) return null;
-  const target = meterTarget(board.board, state.instances, instanceId, board.status);
+  const target = meterTarget(board.board, state.instances, instanceId, board.status, `${bot?.id}:${bot?.threadId}:`);
   const engine = usageAccount(state.instances, instanceId);
-  const binding = lineFacts(meterWindows(target, engine?.rateLimits?.windows, now), target?.account.coverage ?? "unknown", t).binding;
+  const binding = lineFacts(meterWindows(target, modelWindows(engine?.rateLimits, model), now, model), target?.account.coverage ?? "unknown", t).binding;
   return binding ? shortLabel(binding, t) + " · " + t("usage.desk.windowLeft", { percent: percentLeft(binding) }) : null;
 }
 
@@ -139,7 +141,7 @@ export function GlassChat({ bot, ids, pressed, reading, handle }: { bot: Bot; id
   const { t } = useI18n();
   const dispatch = useStoreDispatch();
   const model = useModel(bot);
-  const usage = useUsageLeft(model.shown?.instanceId);
+  const usage = useUsageLeft(bot);
   const stream = useStreamSelect((s) => s.streaming[bot.threadId] ?? "");
   const list = replies(bot, stream, t);
   const [at, setAt] = useState<string | null>(null);

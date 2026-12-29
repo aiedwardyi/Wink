@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { isLinkName, linkName, SITE_PAGES } from "./link-name.ts";
+import { GUEST_SHORT_LINK_RE, isLinkName, linkName, readShortLink, shortLink, SITE_PAGES } from "./link-name.ts";
 import { TRUSTED_KOREAN, TRUSTED_WORDS } from "./trusted-words.ts";
 
 describe("the name in a guest link", () => {
@@ -67,5 +67,19 @@ describe("the name in a guest link", () => {
 
   it("takes only its own shape", () => {
     for (const bad of ["ab", "Harbor", "a--b", "-abc", "abc-", "a b c", "x".repeat(33), "카페", "abc/def", "abc.html"]) expect(isLinkName(bad), bad).toBe(false);
+  });
+});
+
+describe("the address of a guest link", () => {
+  it.each(["harbor-cafe", "group", "a-b-c", "menu-2027", "cafe-k7mq2x9p", "x".repeat(32)])("is read back as %s and its code", (name) => {
+    const link = shortLink(name, "k7mq2x9p");
+    expect(link).toMatch(GUEST_SHORT_LINK_RE);
+    expect(link).not.toContain("#");
+    expect(readShortLink(new URL(link).pathname)).toEqual({ name, code: "k7mq2x9p" });
+  });
+
+  it("is read as typed by hand, and only when it is whole", () => {
+    expect(readShortLink("/Harbor-Cafe-K7MQ2X9P/")).toEqual({ name: "harbor-cafe", code: "k7mq2x9p" });
+    for (const bad of ["/", "/harbor-cafe", "/harbor-cafe-k7mq2x", "/harbor-cafe-k7mq2x9pp", "/k7mq2x9p", "/-k7mq2x9p", "/ab-k7mq2x9p", "/privacy-k7mq2x9p", "/a/b-k7mq2x9p", "/harbor-cafe-k7mq2x90"]) expect(readShortLink(bad), bad).toBeNull();
   });
 });

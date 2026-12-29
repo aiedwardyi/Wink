@@ -21,7 +21,7 @@ const cover = () => document.querySelector<HTMLElement>("[data-overlay-cover]");
 
 beforeEach(async () => {
   // a phone that skips the warm-up still has to fetch the view on the first open
-  Object.defineProperty(navigator, "connection", { value: { saveData: true }, configurable: true });
+  Object.defineProperty(navigator, "connection", { value: Object.assign(new EventTarget(), { saveData: true }), configurable: true });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
   vi.stubGlobal("EventSource", class { onmessage = null; close() {} });

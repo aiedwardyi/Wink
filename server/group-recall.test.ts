@@ -4,9 +4,10 @@ import { DatabaseSync } from "node:sqlite";
 import ts from "typescript";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { recallInGroup } from "./cold-thread.ts";
+import { findInChat, findInChats, recallInGroup } from "./cold-thread.ts";
 import { estimateContextTokens } from "./context-compaction.ts";
 import { groupSearch } from "./group-recall.ts";
+import { localDay } from "./memory-desk.ts";
 import { applySyncedRows, messageDatabase, messageDbFile, recallHitsOn } from "./message-db.ts";
 import { myChatsRoute, ownerSearchOpen, type GroupSearch, type RoomReads, type SearchGrant } from "./one-mind.ts";
 import { listenLocal } from "./phone-relay/testing/net.ts";
@@ -15,6 +16,7 @@ import type { HostedGroup } from "./rooms/asks.ts";
 import { addJoinedEntries, closeJoinedDb, endJoined, joinedEntry, joinedRoom, saveJoined, saveMyRoomBot, setJoinedState, type JoinedEntry, type JoinedState } from "./rooms/joined.ts";
 import { writeRoomEntry } from "./rooms/mirror.ts";
 import { Store, type BotRecord, type GroupRecord, type Message } from "./store.ts";
+import { searchClock } from "./testing/search-clock.ts";
 import { turnStartedByUser } from "./turn-context.ts";
 
 vi.mock("./cold-thread.ts", async (actual) => {
@@ -92,6 +94,54 @@ beforeEach(() => {
 afterAll(() => {
   closeRoomsDb();
   closeJoinedDb();
+});
+
+describe("search across private chats and groups", () => {
+  const all = async (query: string) => {
+    const { hits } = await findInChats(store, query, 40, { skip: new Set<string>(), signal: new AbortController().signal });
+    return hits.map((hit) => hit.messageId);
+  };
+
+  it.each([
+    ["lighthouse permit renewal", "lighthouse access permit needs renewal", "renewal of the permit for the lighthouse"],
+    ["등대 수리", "등대 조명 수리 예정", "수리 목록에 등대 추가"],
+  ])("finds only lines with every word of %s, even apart or in reverse order", async (query, apart, reverse) => {
+    searchClock();
+    const team = store.createGroup("Team", [rag.id]);
+    const a = ownerLine(rag.threadId, apart);
+    const b = ownerLine(team.threadId, reverse);
+    const words = query.split(" ");
+    for (let missing = 0; missing < words.length; missing++) {
+      ownerLine(rag.threadId, words.filter((_, i) => i !== missing).join(" "));
+    }
+    expect((await all(query)).sort()).toEqual([a.id, b.id].sort());
+  });
+
+  it("keeps exact hits in order across chats and counts and pages only exact hits in an open chat", async () => {
+    searchClock();
+    const team = store.createGroup("Garden", [rag.id]);
+    const { threadId } = rag;
+    const query = "cedar gate";
+    const old = ownerLine(threadId, "Meet at the cedar gate");
+    ownerLine(threadId, "cedar by the gate");
+    vi.advanceTimersByTime(1);
+    const recent = ownerLine(threadId, "Cedar gate or cedar gate?");
+    vi.advanceTimersByTime(1);
+    const chip = botLine(threadId, rag, "", { kind: "activity", tool: { name: "Bash: cedar gate", ok: true } });
+    ownerLine(team.threadId, "gate made of cedar");
+
+    expect(await all(query)).toEqual([recent.id, old.id, chip.id]);
+    const page = (id: string, before?: string) => findInChat(id, query, 2, { skip: new Set<string>(), before });
+    expect(await page(threadId)).toMatchObject({
+      hits: [{ messageId: chip.id, matches: 1 }, { messageId: recent.id, matches: 2 }],
+      more: true,
+    });
+    expect(await page(threadId, recent.id)).toMatchObject({
+      hits: [{ messageId: old.id, matches: 1 }],
+      more: false,
+    });
+    expect(await page(team.threadId)).toMatchObject({ hits: [], more: false });
+  });
 });
 
 describe("group lines in a 1:1 search", () => {
@@ -178,13 +228,15 @@ describe("group lines in a 1:1 search", () => {
   });
 
   it("finds what anyone said in a plain local group, after the 1:1's own hits", async () => {
+    const day = "2099-01-02";
+    searchClock(`${day}T12:00:00Z`, "Asia/Seoul");
     const scout = store.createBot({ name: "Scout" }, { seedMessages: false });
     const group = store.createGroup("Launch", [rag.id, scout.id]);
     ownerLine(rag.threadId, "the falcon plan is mine to write");
     const alone = await search("falcon");
     ownerLine(group.threadId, "falcon ships on Friday");
+    vi.advanceTimersByTime(1);
     botLine(group.threadId, scout, "I moved the falcon notes to the wiki");
-    const day = new Date().toISOString().slice(0, 10);
     expect(alone).toBe(`${HEAD}\n- ${day}, Edward: the falcon plan is mine to write`);
     expect(await search("falcon")).toBe([
       alone, groupHead("Launch"),
@@ -211,7 +263,7 @@ describe("group lines in a 1:1 search", () => {
     const group = store.createGroup("Launch", [rag.id, scout.id]);
     store.appendMessage(group.threadId, { role: "user", kind: "text", text: "Re: “May I read the ibis salaries?”\nOnly the osprey ones", answersCard: "card" });
     ownerLine(group.threadId, "Re: “ibis” is my own quote\nthe jay list");
-    const day = new Date().toISOString().slice(0, 10);
+    const day = localDay(Date.now());
     expect(await search("osprey ones")).toContain(`${groupHead("Launch")}\n- ${day}, Edward: Only the osprey ones`);
     expect(await search("ibis salaries")).not.toContain("osprey");
     expect(await search("jay list")).toContain("Re: “ibis” is my own quote");
@@ -476,7 +528,7 @@ describe("who gets group lines", () => {
     const channel = store.createGroup("RAG and Scout", [rag.id], true);
     for (const { threadId } of [group, other, channel]) {
       expect(await search("kestrel", { threadId })).toBe(
-        `[Private: from your 1:1 with Edward. Share only what this task needs.]\n- ${new Date().toISOString().slice(0, 10)}, Edward: kestrel budget is private`);
+        `[Private: from your 1:1 with Edward. Share only what this task needs.]\n- ${localDay(Date.now())}, Edward: kestrel budget is private`);
     }
     expect(searched).toBe(false);
   });

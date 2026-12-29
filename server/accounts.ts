@@ -149,9 +149,11 @@ export class AccountService {
   drain(id: string, destinationId: string, phase: AccountDrain["phase"] = "draining", login?: string | null): Promise<void> {
     return this.change(() => {
       if (!isInstanceId(id) || !isInstanceId(destinationId) || id === destinationId) throw new AccountError("A different destination account id is required", 400);
+      // Without a login this only moves the phase: a retry still ends the login the first press showed.
+      const hash = login === undefined ? this.drains[id]?.loginHash : loginHash(login);
       this.commit({ ...this.state,
         accounts: this.state.accounts.map((row) => row.id === id ? { ...row, state: "stopped" } : row),
-        drains: { ...this.state.drains, [id]: { destinationId, phase, ...(login !== undefined && { loginHash: loginHash(login) }) } },
+        drains: { ...this.state.drains, [id]: { destinationId, phase, ...(hash && { loginHash: hash }) } },
       });
     });
   }

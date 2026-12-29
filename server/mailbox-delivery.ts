@@ -106,7 +106,7 @@ export async function receiveMailboxPost(req: IncomingMessage, deps: Dependencie
     row.mailbox = { key };
     // Compare the report with its follow-up, independent of the PC's time at delivery.
     if (input.messageId && ((kind === "report" && input.queued) || input.turnEnded) && sentAt !== undefined) {
-      const historical = supersededReport(source.threadId, deps.store.activeLeaf(source.threadId), scope.pane, sentAt);
+      const historical = supersededReport(source.threadId, deps.store.activeLeaf(source.threadId), scope.pane, sentAt, source.id);
       row.queuedReport = { sentAt, historical: historical || undefined, turnEnded: input.turnEnded };
       if (historical) kind = undefined;
     }
@@ -134,6 +134,6 @@ export async function receiveMailboxPost(req: IncomingMessage, deps: Dependencie
   // Asked on every delivery: the first reply may have been lost, and the helper has its next task since. An older chat branch may not show that task.
   const historical = input.kind === "report" && input.queued && sentAt !== undefined && (
     (result.id !== undefined && readMessage(source.threadId, result.id)?.queuedReport?.historical) ||
-    supersededReport(source.threadId, deps.store.activeLeaf(source.threadId), scope.pane, sentAt, result.id));
+    supersededReport(source.threadId, deps.store.activeLeaf(source.threadId), scope.pane, sentAt, source.id, result.id));
   return { status: 200, body: historical ? { ...result, historical } : result };
 }

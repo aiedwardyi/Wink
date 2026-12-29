@@ -12,6 +12,7 @@ interface ThreadPost {
 /** Top-level posts newest first, each with every post under it, replies to replies included, oldest first. */
 export function boardThreads<T extends ThreadPost>(posts: readonly T[]): Array<{ post: T; replies: T[] }> {
   const byId = new Map(posts.map((post) => [post.id, post]));
+  const depth = new Map<T, number>();
   const rootOf = (post: T) => {
     const seen = new Set<string>();
     let at = post;
@@ -19,6 +20,7 @@ export function boardThreads<T extends ThreadPost>(posts: readonly T[]): Array<{
       seen.add(at.id);
       at = up;
     }
+    depth.set(post, seen.size);
     return at;
   };
   const under = new Map<T, T[]>(posts.map((post) => [post, []]));
@@ -27,7 +29,8 @@ export function boardThreads<T extends ThreadPost>(posts: readonly T[]): Array<{
     if (root !== post) under.get(root)!.push(post);
     return root === post;
   }).sort((a, b) => b.created_at - a.created_at);
-  return roots.map((post) => ({ post, replies: under.get(post)!.sort((a, b) => a.created_at - b.created_at) }));
+  // in one and the same moment a reply still stands above its answers
+  return roots.map((post) => ({ post, replies: under.get(post)!.sort((a, b) => a.created_at - b.created_at || depth.get(a)! - depth.get(b)!) }));
 }
 
 const HOUR = 3_600_000;

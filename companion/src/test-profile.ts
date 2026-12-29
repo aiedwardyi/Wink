@@ -191,6 +191,18 @@ function assertOwnedDir(path: string, stat: DirectoryIdentity): void {
   }
 }
 
+// Windows keeps the files of a process that just ended for a moment.
+function removeFile(path: string): void {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return rmSync(path, { force: true });
+    } catch (error) {
+      if (process.platform !== "win32" || !/^(?:EPERM|EBUSY)$/.test((error as NodeJS.ErrnoException).code ?? "") || attempt === 20) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
+  }
+}
+
 // Recheck each directory before descent and unlink links without following them.
 function removeOwnedDir(path: string, stat: DirectoryIdentity, owned: Map<string, DirectoryIdentity>, keep = false): void {
   assertOwnedDir(path, stat);
@@ -203,7 +215,7 @@ function removeOwnedDir(path: string, stat: DirectoryIdentity, owned: Map<string
     else {
       assertOwnedDir(path, stat);
       if (entry.isSymbolicLink()) unlinkSync(child);
-      else rmSync(child, { force: true });
+      else removeFile(child);
     }
   }
   assertOwnedDir(path, stat);

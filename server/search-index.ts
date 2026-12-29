@@ -179,7 +179,6 @@ export class SearchIndex {
   private readonly messages: DatabaseSync;
   private readonly blocks: Array<{ block: number; text: number | null; tool: number | null }>;
   private readonly full: number;
-  private readonly held = new Map<number, Uint16Array | undefined>();
 
   constructor(file: string, messages: DatabaseSync) {
     this.messages = messages;
@@ -242,10 +241,10 @@ export class SearchIndex {
     return bits;
   }
 
-  private places(block: number, needle: string, text: boolean): Place[] {
+  private places(block: number, needle: string, text: boolean, held: Map<number, Uint16Array | undefined>): Place[] {
     // asked once for the texts and once for the tools
-    if (!this.held.has(block)) this.held.set(block, this.holding(block, needle));
-    const bits = this.held.get(block);
+    if (!held.has(block)) held.set(block, this.holding(block, needle));
+    const bits = held.get(block);
     if (!bits?.some(Boolean)) return [];
     const { texts, ats } = this.db.prepare("SELECT texts, ats FROM blocks WHERE block = ?").get(block)!;
     const kinds = words16(texts);
@@ -267,6 +266,7 @@ export class SearchIndex {
       const rows = scan(from, to);
       return { rows, head: rows.next() };
     });
+    const held = new Map<number, Uint16Array | undefined>();
     for (const text of [true, false]) {
       const kind = text ? "text" : "tool";
       const later = this.blocks.filter((entry) => entry[kind] !== null).sort((a, b) => a[kind]! - b[kind]!);
@@ -281,7 +281,7 @@ export class SearchIndex {
         const block = later.at(-1);
         if (block && (!best || block[kind]! >= best.at)) {
           later.pop();
-          const places = this.places(block.block, needle, text);
+          const places = this.places(block.block, needle, text, held);
           if (places.length) open.push({ places, next: 0 });
           continue;
         }

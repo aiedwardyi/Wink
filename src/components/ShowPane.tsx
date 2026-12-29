@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type WheelEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type WheelEvent } from "react";
 import { createPortal } from "react-dom";
 import { Activity, Download, ExternalLink, Folder, Maximize2, Minimize2, RefreshCw, Users, X } from "lucide-react";
 import { fileText } from "../../shared/file-text";
@@ -14,7 +14,7 @@ import { closeAllTabs, closeOtherTabs, closeTab, elsewhereOf, elsewhereSrc, link
 import { neighborId } from "@/lib/phone-swipe";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useSkin } from "@/lib/skins";
-import { lazyView } from "@/lib/stale-build";
+import { LazyFallback, lazyView } from "@/lib/stale-build";
 import { useTabSwipe } from "@/lib/use-tab-swipe";
 import { canWatch, closePane, closeVerifyWatch, openPaneTool, verifyCardAction } from "@/lib/verify-watch";
 import { GroupActivity } from "./GroupActivity";
@@ -33,12 +33,14 @@ import "./ShowPane.css";
 import "./PaneTray.css";
 import "./MemberCard.css";
 
-const ShowPdf = lazy(() => import("./ShowPdf"));
+const ShowPdf = lazyView(() => import("./ShowPdf"));
 const CodePane = lazyView(() => import("./CodePane").then((m) => ({ default: m.CodePane })));
 const FoldersSlot = lazyView(() => import("./FoldersPane").then((m) => ({ default: m.FoldersPane })));
 export const warmPaneTools = () => Promise.all([CodePane.preload(), FoldersSlot.preload()]);
 // Past this a text file is a log to open in an editor, not something to read in the pane.
 const TEXT_MAX = 1_000_000;
+/** A page's address is good for an hour, and its pane may stay open for days. */
+const PAGE_RENEW_MS = 20 * 60_000;
 const TAB_FADE = 24;
 
 interface ShowPaneProps {
@@ -485,6 +487,7 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
   useEffect(() => {
     if (item.kind !== "page") return;
     let alive = true;
+    let renew: number | undefined;
     fetch(src, { headers: { Range: "bytes=0-0" } })
       .then((res) => {
         if (!alive) return;
@@ -494,10 +497,12 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
           setKit(res.headers.has("x-page-kit"));
           mark.current = res.headers.get("x-file-mark");
           word.current = res.headers.get("x-page-word");
+          const key = res.headers.get("x-page-grant");
+          if (key) renew = window.setInterval(() => void fetch(src, { headers: { "x-page-grant": key } }).catch(() => {}), PAGE_RENEW_MS);
           setPageSrc(theme ? `${res.url}?${theme}` : res.url);
         }
       }, () => { if (alive) setFailed(true); });
-    return () => { alive = false; };
+    return () => { alive = false; window.clearInterval(renew); };
   }, [item.kind, src, loads, skin]);
 
   // Its frame cannot leave Wink, so a tapped link opens from here, and its Escape counts as one pressed on the frame; a page sending either itself does nothing. The address dies with the pane.
@@ -554,7 +559,7 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
           : item.kind === "image"
             ? <img src={src} alt={name} onLoad={() => setReady(true)} onError={() => setFailed(true)} />
             : item.kind === "pdf"
-              ? <Suspense fallback={null}><ShowPdf key={loads} src={src} onReady={() => setReady(true)} onFail={() => setFailed(true)} /></Suspense>
+              ? <LazyFallback.Provider value={null}><ShowPdf key={loads} src={src} onReady={() => setReady(true)} onFail={() => setFailed(true)} /></LazyFallback.Provider>
               : item.kind === "text"
                 ? text !== undefined && <pre>{text}</pre>
                 : pageSrc && <iframe ref={frame} key={loads} src={pageSrc} sandbox="allow-scripts" title={name} onLoad={() => setReady(true)} />}

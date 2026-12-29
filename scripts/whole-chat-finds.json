@@ -1,29 +1,114 @@
 {
-  "server/ask-user.ts": 3,
-  "server/bot-chat-routes.ts": 8,
-  "server/cold-thread.ts": 1,
-  "server/group-routes.ts": 7,
-  "server/index.ts": 12,
-  "server/internal-routes.ts": 1,
-  "server/live-call.ts": 1,
-  "server/live-sync/card-claims.ts": 2,
-  "server/memory-pass.ts": 1,
-  "server/one-mind.ts": 1,
-  "server/owed-echoes.ts": 1,
-  "server/quick-ask.ts": 5,
-  "server/room-steer.ts": 1,
-  "server/rooms/asks.ts": 1,
-  "server/rooms/door.ts": 4,
-  "server/rooms/file-routes.ts": 1,
-  "server/rooms/mirror.ts": 1,
-  "server/rooms/multiplayer.ts": 2,
-  "server/rooms/my-bot-questions.ts": 1,
-  "server/rooms/send.ts": 4,
-  "server/rooms/shared-links.ts": 2,
-  "server/steer-queue.ts": 2,
-  "server/store.ts": 4,
-  "server/team-reports.ts": 1,
-  "server/thread-routes.ts": 1,
-  "server/verify-site.ts": 5,
-  "server/voice-answer.ts": 1
+  "server/ask-user.ts": {
+    "postAskUser": 1,
+    "watchSkippedQuestions": 2
+  },
+  "server/bot-chat-routes.ts": {
+    "deliverBusy": 1,
+    "patchCard": 2,
+    "send": 5
+  },
+  "server/cold-thread.ts": {
+    "sentRow": 1
+  },
+  "server/group-routes.ts": {
+    "answering": 1,
+    "say": 3,
+    "choiceAsker": 1,
+    "closeCard": 1,
+    "settleQuestion": 1
+  },
+  "server/index.ts": {
+    "messagePage": 1,
+    "messageWindow": 1,
+    "top level": 1,
+    "ready": 1,
+    "runGroupMemberTurn": 1,
+    "runClaimedGroupMemberTurn": 5,
+    "saving": 1,
+    "over": 1
+  },
+  "server/internal-routes.ts": {
+    "connectorRequest": 1
+  },
+  "server/live-call.ts": {
+    "keep": 1
+  },
+  "server/live-sync/card-claims.ts": {
+    "choiceFor": 1,
+    "run": 1
+  },
+  "server/memory-pass.ts": {
+    "run": 1
+  },
+  "server/one-mind.ts": {
+    "readGroupLine": 1
+  },
+  "server/owed-echoes.ts": {
+    "tell": 1
+  },
+  "server/quick-ask.ts": {
+    "pending": 1,
+    "requeueDroppedAsk": 1,
+    "requeueDroppedCall": 1,
+    "answerWith": 1,
+    "land": 1
+  },
+  "server/room-steer.ts": {
+    "steerRoomSend": 1
+  },
+  "server/rooms/asks.ts": {
+    "configureRoomAsks": 1
+  },
+  "server/rooms/door.ts": {
+    "lineRow": 1,
+    "sentAlready": 1,
+    "mergeHostSeat": 1,
+    "post": 1
+  },
+  "server/rooms/file-routes.ts": {
+    "hostFileRoute": 1
+  },
+  "server/rooms/mirror.ts": {
+    "mirrorRoomEntry": 1
+  },
+  "server/rooms/multiplayer.ts": {
+    "publishTurnAnswer": 1,
+    "linkShortAnswers": 1
+  },
+  "server/rooms/my-bot-questions.ts": {
+    "find": 1
+  },
+  "server/rooms/send.ts": {
+    "hostedSend": 2,
+    "repeated": 1,
+    "captureHostBotPicture": 1
+  },
+  "server/rooms/shared-links.ts": {
+    "linkRoomFiles": 1,
+    "teamLinkedFiles": 1
+  },
+  "server/steer-queue.ts": {
+    "initializeSteerQueue": 1,
+    "lastSend": 1
+  },
+  "server/store.ts": {
+    "messagesFor": 1,
+    "findLastOnPath": 1,
+    "ensureSecretCard": 1,
+    "firstUserLine": 1
+  },
+  "server/team-reports.ts": {
+    "handle": 1
+  },
+  "server/thread-routes.ts": {
+    "listMessages": 1
+  },
+  "server/verify-site.ts": {
+    "cardFor": 2,
+    "handleDecision": 3
+  },
+  "server/voice-answer.ts": {
+    "voiceAnswer": 1
+  }
 }

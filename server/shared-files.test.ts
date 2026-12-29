@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { markdownPictureTargets } from "../shared/markdown-pictures.ts";
 import { DATA_DIR } from "./config.ts";
-import { SHARED_PAGE_MAX } from "./linked-files.ts";
+import { linkPaths, SHARED_PAGE_MAX } from "./linked-files.ts";
 import { selfContained } from "./page-files.ts";
 import { openSite, sitePage } from "./page-site.ts";
 import { PROFILE_SYNC_FORMAT, PROFILE_SYNC_WORKSPACE_FILE } from "./profile-sync.ts";
@@ -98,6 +98,48 @@ it("copies a file as it was when the bot answered, by an absolute or a relative 
   expect(byName!.uploadId).toBe(byPath!.uploadId);
   await staged!.done();
   expect(existsSync(byPath!.path)).toBe(false);
+});
+
+it.each([["README#app.ts", "README"], ["app.ts:120", "app.ts"]])("copies the file a bot linked as %s", async (href, name) => {
+  put(name);
+  const dir = mkdtempSync(join(root, "copies-"));
+  const links = await copyLinks(`[doc](${href})`, { botId: BOT, roots: [project] }, dir);
+  expect(links.map((link) => [link.href, link.name])).toEqual([[href, name]]);
+});
+
+it("copies only the first file a link can mean", async () => {
+  put("README");
+  put("README#app.ts");
+  expect(await names("README#app.ts")).toEqual(["README#app.ts"]);
+});
+
+it("copies the file when the shorter name is a folder", async () => {
+  put("notes.d/other.txt");
+  put("notes.d#1/a.txt");
+  expect(await names("notes.d#1/a.txt")).toEqual(["a.txt"]);
+});
+
+it.each([".env", "id_rsa", "opencode/auth.json", ".git/config"].flatMap((name) =>
+  ["#x", ":12", "?v=1"].map((end) => [name, end]),
+))("keeps %s%s here", async (name, end) => {
+  const path = put(name, "{}");
+  expect(await names(name + end, path + end)).toEqual([]);
+});
+
+it("never tries a second file when the first must stay here", async () => {
+  put("opencode/auth.json", "{}");
+  put("opencode/auth.json#x");
+  expect(await names("opencode/auth.json#x")).toEqual([]);
+});
+
+it("keeps a file outside the bot's folders here with a section, line or query", async () => {
+  const file = join(root, "outside.md");
+  writeFileSync(file, "words");
+  expect(await names(file + "#x", file + ":12", file + "?v=1")).toEqual([]);
+});
+
+it("leaves a web link with a line and a section on the web", () => {
+  expect(linkPaths("[code](https://example.org/app.ts:120#x)", [project]).size).toBe(0);
 });
 
 it("leaves out a file that changed between the answer and its copy, and shares the ones beside it", async () => {

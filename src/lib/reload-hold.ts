@@ -1,6 +1,9 @@
+import { RELOADS_ITSELF } from "../../shared/stale-reload.ts";
+
 let held = 0;
 let working = 0;
 const releaseListeners = new Set<() => void>();
+Object.assign(globalThis, { [RELOADS_ITSELF]: true });
 
 /** Keeps the update reload waiting until `work` settles, so a send or upload is not cut off. */
 export function holdReload<T>(work: Promise<T>): Promise<T> {

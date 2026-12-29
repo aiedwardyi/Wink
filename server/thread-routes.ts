@@ -32,6 +32,8 @@ type ThreadRouteDeps = {
   DEFAULT_PAGE: number;
   pageSize: (raw: string | null) => number | null | undefined;
   clientMessage: (message: Message) => Message;
+  /** The chat as the list names it, and the last frame before it. */
+  openRecord?: (threadId: string) => { cursor: string; chat: object } | undefined;
   slimChatRow: (threadId: string) => (message: Message) => Message | Record<string, unknown>;
   messagePage: (threadId: string, limit: number, before?: string | null, from?: string | null) => { messages: unknown[]; lines?: unknown[]; hasMore?: boolean };
   messageWindow: (threadId: string, messageId: string, limit: number) => { messages: unknown[]; hasMore: boolean } | null;
@@ -51,6 +53,7 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
     DEFAULT_PAGE,
     pageSize,
     clientMessage,
+    openRecord,
     slimChatRow,
     messagePage,
     messageWindow,
@@ -99,7 +102,7 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       const around = url.searchParams.get("around");
       const pages = Number(url.searchParams.get("pages") ?? 1);
       if (before && around) return json(res, 400, { error: "before and around cannot be combined" });
-      if (!Number.isInteger(pages) || pages < 1 || pages > 5 || (pages > 1 && !before)) return json(res, 400, { error: "invalid page count" });
+      if (!Number.isInteger(pages) || pages < 1 || pages > 5 || (pages > 1 && around)) return json(res, 400, { error: "invalid page count" });
       const v2 = threadSyncGate.enabled;
       if (!v2) pullSyncedThread(threadId);
       else {
@@ -108,6 +111,8 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
         if (limit === 0 && !before && !around) return json(res, 200, { messages: [], hasMore: Boolean(head) });
         if (around || !head) await pull;
       }
+      // taken before the page is read: a line meanwhile replays, and the client folds repeats by id
+      const record = before || around ? undefined : openRecord?.(threadId);
       // an unloaded chat pages off disk: loading a 234k-row chat for one page held this answer 5-7 s
       const count = (limit ?? DEFAULT_PAGE) * pages;
       const missing = url.searchParams.get("from");
@@ -120,7 +125,7 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
         : await coldPageBefore(store, threadId, before, count, from);
       if (owner()?.id !== chat.id) return json(res, 404, { error: "no such conversation" });
       if (cold === "missing") return json(res, 404, { error: "no such message" });
-      if (cold) return json(res, 200, { messages: cold.messages.map(slimChatRow(threadId)), lines: cold.lines?.map(slimChatRow(threadId)), hasMore: cold.hasMore });
+      if (cold) return json(res, 200, { messages: cold.messages.map(slimChatRow(threadId)), lines: cold.lines?.map(slimChatRow(threadId)), hasMore: cold.hasMore, ...record });
       if (around) {
         const window = messageWindow(threadId, around, count);
         return window ? json(res, 200, window) : json(res, 404, { error: "no such message" });
@@ -132,7 +137,7 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       if (before && rows.findLastIndex((msg) => msg.id === before) < 0) {
         return json(res, 404, { error: "no such message" });
       }
-      return json(res, 200, messagePage(threadId, count, before, missing));
+      return json(res, 200, { ...messagePage(threadId, count, before, missing), ...record });
     },
     turns: async (res: ServerResponse, m: RegExpMatchArray) => {
       const threadId = m[1];
@@ -249,7 +254,10 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
           if (!bot && !group) return null;
           const active = shown.has(hitKey(hit));
           const message = messageIn(hit.threadId, hit.messageId);
-          const snippet = message ? searchSnippet(searchHaystack(clientMessage(message), chips), needle) : {};
+          // words found apart: the line is shown around the one its hit marks, and holds no copy of the whole search
+          const apart = !hit.matches && { matches: 0 };
+          const marked = apart ? hit.snippet.slice(hit.matchStart, hit.matchStart + hit.matchLength).toLowerCase() : needle;
+          const snippet = message ? { ...searchSnippet(searchHaystack(clientMessage(message), chips), marked), ...apart } : {};
           if (bot) {
             const task = store.taskByThread(bot.id, hit.threadId);
             return { ...hit, ...snippet, botId: bot.id, name: bot.name, task: task?.title, onActivePath: active };

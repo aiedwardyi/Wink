@@ -566,7 +566,7 @@ export function createWorkerLaunch(options: {
     return { kind: "managed" as const, account: captured, executable: command.executable, args: policy.args,
       environment: policy.env, workerSettings, session, ...(creditKey ? { clearEnv: [CODEX_CREDIT_ENV] } : geminiKey ? { clearEnv: [GEMINI_KEY_ENV] } : {}),
       line: mainDown && !spared ? [`${command.name} Main is signed out, so this worker uses ${deps.nameOf?.(captured.id, command.name) ?? "your default account"}.`, usage.line].filter(Boolean).join(" ")
-        : spared && unpaid ? usage.line
+        : spared && (unpaid || checked?.spent === "other") ? usage.line
         : spared ? [`${deps.nameOf?.(initial.id, command.name) ?? `${command.name} Main`} has no usage left ${checked?.spent === "seven_day" ? "this week" : "in its 5-hour window"}, so this helper uses ${deps.nameOf?.(captured.id, command.name) ?? command.name}.`, usage.line].filter(Boolean).join(" ")
         : usage.line ?? (selected ? `Worker account: ${captured.name}.` : undefined) };
   };

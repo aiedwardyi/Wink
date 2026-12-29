@@ -1,13 +1,24 @@
 import { describe, expect, it } from "vitest";
 
 import type { Message } from "@/state/store";
-import { nextTurnOrigin, nextTurnOrigins, turnOriginRow, type TurnOriginState } from "./turn-origin";
+import { nextTurnOrigin, nextTurnOrigins, turnOriginRow, TurnSteps, type TurnOriginState } from "./turn-origin";
 
 const user: Message = { id: "u1", at: 90_000, role: "user", kind: "text", text: "Preview" };
 const idle: TurnOriginState = { active: false };
 const dispatched = () => nextTurnOrigin(idle, { type: "dispatch", turnKey: "pending", dispatchKey: "d1", now: 100_000 });
 
 describe("turn origin", () => {
+  it("an older answer of the PC does not end the piece of text that began since", () => {
+    const steps = new TurnSteps();
+    const at = Date.now() - 60_000;
+    const delta = { type: "content.delta", threadId: "t", streamKind: "assistant_text" };
+    steps.hear({ ...delta, createdAt: new Date(at + 10_000).toISOString() }, Date.now(), false);
+    const since = steps.since("t", 0);
+    steps.hydrate("t", [], undefined, { at, writing: false });
+    steps.hear({ ...delta, createdAt: new Date(at + 30_000).toISOString() }, Date.now(), false);
+    expect(steps.since("t", 0)).toBe(since);
+  });
+
   it("uses viewer receipt time for live dispatch", () => {
     expect(dispatched().origin).toEqual({ turnKey: "pending", originMs: 100_000, source: "dispatch" });
   });

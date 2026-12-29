@@ -149,6 +149,28 @@ it("lets other requests in while the open chat's helpers are read for the list",
   expect(wholeWalks(threads.waiting, 0)).toBe(0);
 }, 60_000);
 
+it("reads the open chat's helpers once for the list while another connection writes", async () => {
+  const quiet = await read<Bots>("/api/bots?messages=200", { [OPEN_CHAT_HEADER]: chats.long, [WORKER_STATUS_HEADER]: "later" });
+  const write = messageDatabase().prepare("UPDATE messages SET at = at + 1 WHERE thread_id = ?");
+  const sent = Date.now();
+  write.run(threads.room);
+  const writer = setInterval(() => write.run(threads.room), 1);
+  try {
+    const busy = await read<Bots>("/api/bots?messages=200", { [OPEN_CHAT_HEADER]: chats.long, [WORKER_STATUS_HEADER]: "later" });
+    expect(busy.bots.find((bot) => bot.id === chats.long)).toEqual(quiet.bots.find((bot) => bot.id === chats.long));
+    const { bots } = await read<Bots>("/api/bots?messages=200", { [OPEN_CHAT_HEADER]: chats.waiting, [WORKER_STATUS_HEADER]: "later" });
+    const settled = (row: string) => bots.find((bot) => bot.id === chats.waiting)!.messages.find(({ id }) => id.endsWith(row))!.workerPermissionSettled;
+    expect([settled("-590"), settled("-595")]).toEqual([true, undefined]);
+  } finally {
+    clearInterval(writer);
+  }
+  // SAFETY: main-sql-spy.ts writes one JSON record per line, a statement or a mark.
+  const reads = readFileSync(spyLog, "utf8").trim().split("\n").map((line) => JSON.parse(line) as SpyRow)
+    .flatMap((row) => "sql" in row && row.t >= sent && row.sql.includes("FROM worker_step_rows s") && row.params[0] === threads.long ? [row.params[1]] : []);
+  expect(reads).not.toEqual([]);
+  expect(reads.length).toBe(new Set(reads).size);
+}, 60_000);
+
 describe("late worker status", () => {
   it("answers the first chat list without reading an offscreen chat's helpers, then gives the page what the whole list has", async () => {
     const sent = Date.now();
