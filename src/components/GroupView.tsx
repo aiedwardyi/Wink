@@ -115,9 +115,11 @@ import { useFindCurrentId } from "@/lib/chat-find";
 import { useFocusMessage } from "@/lib/focus-message";
 import { createEarlierWindow, screenImageUrl, useEarlierPage, useForwardWindow, useJumpWindow, useOlderMessages, useThreadMessage, useTranscriptHead } from "@/lib/message-pages";
 import { useOlderOnScroll } from "@/lib/use-older-on-scroll";
-import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, keyLeavesBottom, newestBelowView, onStopFollow, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, wheelLeavesBottom, type TranscriptScroll } from "@/lib/bottom-follow";
+import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, keyLeavesBottom, newestBelowView, onStopFollow, readerLeavesBottom, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, wheelLeavesBottom, type TranscriptScroll } from "@/lib/bottom-follow";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
+import { holdUnderStrip } from "@/lib/hold-under-strip";
 import { CHAT_PEEK_WINDOW_SIZE, ChatPeekPart, peekRows, useChatPeekRows, useChatPeekSettled, useChatPreview } from "@/lib/chat-preview";
+import { useBackLayer } from "@/lib/use-back-layer";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { TRANSCRIPT_GAP, useComposerDockPad } from "@/lib/composer-dock";
 import { roomSendOrder, turnPresenceWaiting, withAcceptedMessages, withStreamingMessage } from "@/lib/send-accept";
@@ -497,7 +499,7 @@ export const Transcript = memo(function Transcript({
         const slot = !user && m.kind === "text" ? replySlot(group.threadId, m, transcript) : null;
         const worker = workerAt.get(m.id);
         // a worker's row moves to its newest note; a new key there would drop the row and build it again
-        const key = (slot && replyKey(slot, slots, m)) || (worker ? `worker:${worker.run.id}` : m.id);
+        const key = (slot && replyKey(slot, slots, m)) || (worker ? `worker:${worker.run.id}` : user && m.sendId && !slots.has(m.sendId) ? m.sendId : m.id);
         slots.add(key);
         const docked = dock && dock.slot === slot && m.id === dockTargetId ? dock : null;
         const said = shownAnswer(m);
@@ -821,6 +823,7 @@ function RoomSetup({ group, members }: { group: Group; members: Bot[] }) {
   const [leadPickerOpen, setLeadPickerOpen] = useState(false);
   const leadPickerRef = useRef<HTMLDivElement>(null);
   const selectedLead = members.find((member) => member.id === leadId) ?? members[0];
+  useBackLayer(leadPickerOpen, () => setLeadPickerOpen(false));
 
   useEffect(() => {
     if (!leadPickerOpen) return;
@@ -901,10 +904,10 @@ function RoomSetup({ group, members }: { group: Group; members: Bot[] }) {
     >
       <div className="rounded-t-3xl border-b border-hairline/40 bg-panel/70 px-5 py-5 sm:px-7">
         <div className="flex items-start gap-3">
-          <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-accent text-sm font-bold text-accent-ink">1</span>
+          <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-accent text-[13px] font-bold text-accent-ink">1</span>
           <div>
-            <h1 id="room-setup-title" className="text-xl font-semibold tracking-tight text-ink">{t("room.setupTitle", { name: group.name })}</h1>
-            <p className="mt-1 max-w-[560px] text-[13.5px] leading-relaxed text-ink-secondary">
+            <h1 id="room-setup-title" className="text-[15px] font-semibold text-ink">{t("room.setupTitle", { name: group.name })}</h1>
+            <p className="mt-1 max-w-[560px] text-[13px] leading-relaxed text-ink-secondary">
               {t("room.setupBody")}
             </p>
           </div>
@@ -1271,7 +1274,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   }, [hosted, group.messages, accepted, turn.replyTurnId]);
   const messages = ordered.messages;
   const presenceSpeaker = speaker ?? groupPresenceResponder(pending, group, members);
-  const jump = useJumpWindow(dispatch, transcriptKey, group.threadId, stored, null, state.olderPatches[group.threadId], state.snapshots, state.focusMessage);
+  const jump = useJumpWindow(dispatch, transcriptKey, group.threadId, stored, null, state.olderPatches[group.threadId], state.snapshots + state.pagesAhead, state.focusMessage);
   const older = state.olderPatches[group.threadId];
   const shown = useMemo(() => (jump.messages && !hosted ? roomSendOrder(roomRows({ messages: jump.messages, hasMore: true }, older).messages).messages : (jump.messages ?? messages)), [hosted, jump.messages, messages, older]);
   // A choice sent from a search result lands in the live tail, outside the displayed page.
@@ -1281,7 +1284,8 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     return linked.length ? [...shown, ...linked] : shown;
   }, [jump.messages, shown, messages]);
   const panes = state.terminalThreads?.[group.threadId];
-  const livePanes = useMemo(() => state.terminalThreads ? new Set(panes?.map(pane => pane.sessionId)) : null, [state.terminalThreads, panes]);
+  const panesKnown = Boolean(state.terminalThreads && !state.terminalThreadsPartial);
+  const livePanes = useMemo(() => panesKnown ? new Set(panes?.map(pane => pane.sessionId)) : null, [panesKnown, panes]);
   const paneLabels = useMemo(() => rosterLabels(panes), [panes]);
   const workers = useMemo(() => shownWorkers(heldWorkerRuns(group.messages, group.workerPermissions), livePanes), [group.messages, group.workerPermissions, livePanes]);
   const headerWorkers = useMemo(() => group.pageHead ? shownWorkers(paneWorkerRuns(group.messages, group), livePanes) : workers, [group.messages, group.pageHead, group.workerPermissions, livePanes, workers]);
@@ -1548,6 +1552,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     const observer = new ResizeObserver(() => {
       const el = scrollRef.current;
       if (el && followRef.current) scrollToFollowBottom(el);
+      if (el) holdUnderStrip(el, !followRef.current);
       // rows settling above the reader move the scroll too; only the reader's own move can reach the end
       if (el) previousScrollTop.current = el.scrollTop;
       measure();
@@ -1642,7 +1647,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
 
   // Own send re-anchors even from scrollback; incoming content never yanks.
   const jumpToLatest = () => {
-    closeJump();
+    jump.cancel();
     setBottomFollow(true);
     cancelEarlier();
     setTranscriptWindow({ key: transcriptKey, start: tailWindowStart(messages.length, TRANSCRIPT_TAIL_SIZE, renders), end: null });
@@ -1740,17 +1745,21 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
         }}
         onTouchMove={(e) => {
           const y = e.touches[0]?.clientY ?? 0;
-          if (y > touchY.current + 4) reaching.current = true;
-          else {
-            advanceLater(y < touchY.current - 4);
+          const turn = y - touchY.current;
+          if (turn > 4) reaching.current = true;
+          else if (turn <= 0) {
+            advanceLater(turn < -4);
             resumeFollow(atEnd());
           }
+          // a slow finger's small steps add up before the mark moves along
+          if (Math.abs(turn) > 4) touchY.current = y;
         }}
         onTouchEnd={() => (reaching.current = false)}
         onTouchCancel={() => (reaching.current = false)}
         onScroll={(e) => {
           isBottomFollowScroll(e.nativeEvent);
-          if (!preview && keyLeavesBottom(e)) breakFollow();
+          const left = readerLeavesBottom(e);
+          if (!preview && (keyLeavesBottom(e) || left)) breakFollow();
           const el = scrollRef.current;
           if (!el) return;
           const scrollTop = el.scrollTop;

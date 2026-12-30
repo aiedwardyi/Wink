@@ -144,8 +144,8 @@ it("badge number is every open worker, the same number the sidebar line says", a
   expect(runs.filter(({ state }) => state === "working")).toHaveLength(19);
   workers = { name: "Ada", runs, livePanes: new Set(runs.map(({ run }) => run.sessionId!)) };
   await render("b5");
-  const labels = Array.from({ length: 27 }, (_, i) => `W${i} | Opus 5.5 | high`);
-  expect(sidebarWorkerStatus(messages, labels, (key, vars) => translate("en", key, vars))).toBe("27 workers");
+  const panes = Array.from({ length: 27 }, (_, i) => ({ sessionId: `${pane(i)}-1`, label: `W${i} | Opus 5.5 | high` }));
+  expect(sidebarWorkerStatus(messages, panes, (key, vars) => translate("en", key, vars))).toBe("27 workers");
   expect(host.querySelector("[data-worker-badge]")?.textContent).toBe("27");
 });
 
@@ -216,7 +216,7 @@ it("shows the Working badge and sidebar line for an open pane whose run is past 
   workers = { name: "Ada", runs: [], livePanes: new Set(["00000009-1"]), paneLabels: new Map([["00000009-1", { label: "OLD | Opus 5.5 | high" }]]) };
   await render("b8");
   expect(host.querySelector("[data-worker-badge]")?.textContent).toBe("1");
-  expect(sidebarWorkerStatus([], ["OLD | Opus 5.5 | high"], (key, vars) => translate("en", key, vars))).toBe("1 worker");
+  expect(sidebarWorkerStatus([], [{ sessionId: "00000009-1", label: "OLD | Opus 5.5 | high" }], (key, vars) => translate("en", key, vars))).toBe("1 worker");
 });
 
 it.each([

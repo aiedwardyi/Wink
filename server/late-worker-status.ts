@@ -25,13 +25,14 @@ function workerChats(ids: readonly string[]) {
 }
 
 /** Worker status for the chats the chat list answered without it, read a few ms per turn
- * and true for the moment it returns. */
+ * and true for the moment it returns, or with `sinceAsked` for a moment since it was asked. */
 export async function lateWorkerStatus(
   threadIds: readonly string[],
   leafOf: (threadId: string) => string | null,
   pageSize: number,
   sliceMs = SLICE_MS,
   project: (threadId: string) => (row: Message) => Message = () => (row) => row,
+  sinceAsked = false,
 ): Promise<Map<string, LateWorkerStatus>> {
   const edited = new Set<string>();
   const stop = onMessageChange((threadId) => { edited.add(threadId); });
@@ -77,6 +78,7 @@ export async function lateWorkerStatus(
     return new Map(threadIds.map((threadId) => {
       if (!current.has(threadId)) return [threadId, { workerPermissions: [], open: [] }];
       const prior = walked.get(threadId);
+      if (prior && sinceAsked) return [threadId, prior.status];
       const leaf = leafOf(threadId);
       if (prior && !edited.has(threadId) && prior.key === keyOf(threadId, leaf)) return [threadId, prior.status];
       const settled = new Set<string>();

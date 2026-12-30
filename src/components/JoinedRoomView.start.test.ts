@@ -111,9 +111,8 @@ it("shows a group's saved lines after a failed first read and tells the start th
   await act(async () => root.render(createElement(StoreProvider, null, createElement(JoinedRoomView, { roomId: "r1" }))));
   await vi.waitFor(() => expect(answers).toHaveLength(2));
   expect(host.textContent).not.toContain("Hello all");
+  expect(vi.mocked(noteChatShown).mock.calls.flat().filter(Boolean)).toEqual([]);
   await act(async () => Stream.last.onopen!());
   await vi.waitFor(() => expect(host.textContent).toContain("Hello all"));
-  expect(vi.mocked(noteChatShown).mock.calls.flat().filter(Boolean)).toEqual([]);
-  await act(async () => Stream.last.onmessage!({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "s:1" }) }));
   await vi.waitFor(() => expect(noteChatShown).toHaveBeenCalledWith("r1"));
 });

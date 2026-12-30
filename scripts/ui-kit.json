@@ -32,10 +32,6 @@
       "hits": 3,
       "why": "6.7px is drawn on a file's picture; names and dates are a size smaller in a narrow pane, older than this rule"
     },
-    "src/components/GroupActivity.css": {
-      "hits": 1,
-      "why": "the title on a Plan card at 14.5px, older than this rule"
-    },
     "src/components/MemoryMap.css": {
       "hits": 3,
       "why": "one big number per memory, drawn thin"
@@ -99,10 +95,6 @@
     "src/guest/guest.css": {
       "hits": 4,
       "why": "letters in a 16px face, and headings as in the app's chat"
-    },
-    "src/guest/plan-view.css": {
-      "hits": 1,
-      "why": "a step's title as on the app's Plan card"
     },
     "src/point.css": {
       "hits": 1,

@@ -90,7 +90,7 @@ function pagedServer(threadId: string, thread: Message[], snapshot: { bots: Bot[
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     const path = String(url);
     calls.push(path);
-    if (path === "/api/bots?messages=200") return Response.json({ ...snapshot, computerControl: {} });
+    if (path === "/api/bots?messages=200") return Response.json({ ...snapshot, computerControl: {}, cursor: "s:1" });
     const page = path.match(new RegExp(`^/api/threads/${threadId}/messages\\?limit=(\\d+)&before=(\\w+)(?:&pages=(\\d+))?(?:&from=\\w+)?$`));
     if (page) {
       const stop = thread.findIndex((message) => message.id === page[2]);
@@ -172,7 +172,7 @@ async function mount(view: "chat" | "room", pages = false) {
   await act(async () => root.render(createElement(StoreProvider, null, createElement(Live))));
   await act(async () => {
     FakeEventSource.last!.onopen!();
-    FakeEventSource.last!.onmessage!({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "c1" }), lastEventId: "" });
+    FakeEventSource.last!.onmessage!({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "s:1" }), lastEventId: "" });
   });
   unmount = async () => {
     await act(async () => { root.unmount(); closeShow(); });

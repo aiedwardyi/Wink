@@ -257,7 +257,7 @@ const NOTICE = {
   en: { sent: "Sent", queued: "Queued", notSent: "Not sent", notConfirmed: "Not confirmed", callEnded: "Not sent (call ended)", reasons: {} as Record<string, string> },
   ko: { sent: "보냄", queued: "대기 중", notSent: "보내지 않음", notConfirmed: "확인 안 됨", callEnded: "보내지 않음 (통화 종료)", reasons: { expired: "시간 초과", cancelled: "취소됨", declined: "거절됨", "needs a yes": "확인 필요" } as Record<string, string> },
 };
-const notice = () => NOTICE[activeLocale() === "ko" ? "ko" : "en"];
+export const notice = () => NOTICE[activeLocale() === "ko" ? "ko" : "en"];
 
 /** "Sent: X", "Not sent: X (why)": how a result reads in the chat, in the app's language. */
 export function told(result: string, subject: string): string {

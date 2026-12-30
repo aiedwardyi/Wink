@@ -68,6 +68,17 @@ it("plays what was said while connecting, whole and in order, then hands over to
   expect(r.early.left).toBe(0);
 });
 
+it("tells words from a click, and forgets them once they are dropped", async () => {
+  const r = await rig();
+  r.hear(20, false);
+  r.hear(1, true);
+  expect(r.early.talked).toBe(false);
+  r.hear(1, true);
+  expect(r.early.talked).toBe(true);
+  r.early.direct();
+  expect(r.early.talked).toBe(false);
+});
+
 it("goes straight to the microphone when nothing was said", async () => {
   const r = await rig();
   r.hear(100, false);

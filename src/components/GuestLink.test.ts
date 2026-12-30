@@ -9,7 +9,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/lib/i18n";
 import { joinedSelection } from "@/lib/team-rooms";
 import type { Group } from "@/state/store";
-import { VISITOR_READERS } from "../../shared/visitor-words";
 import type { VisitorLinkView, VisitorsHere } from "../../shared/visitors";
 
 const dispatch = vi.hoisted(() => vi.fn());
@@ -22,6 +21,7 @@ import { HostGuestLink, JoinedGuestLink } from "./GuestLink";
 import { paint, PLAYWRIGHT } from "./paint.test-dom";
 
 const URL = `https://eddie.example/guest#AbCdEfGhIjKl.${"s".repeat(43)}`;
+const bare = (url: string) => url.slice("https://".length);
 const kim = { id: `visitor-${"k".repeat(22)}`, name: "Kim", joinedAt: 1, here: true };
 const lee = { id: `visitor-${"l".repeat(22)}`, name: "Lee", joinedAt: 2, here: false };
 const alone: Group = { id: "g1", threadId: "gt1", name: "Haru winter menu", memberIds: ["nova"], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 0, messages: [] };
@@ -106,28 +106,24 @@ describe("the guest link in Members", () => {
     await tap(button("Remove"));
     await tap(button("Remove", dialog()));
     expect(asked).toEqual(["GET /api/joined/rooms/r2/guest-link", `DELETE /api/joined/rooms/r2/guest-link/${kim.id}`]);
-    expect(host.textContent).toContain("No guests yet.");
+    expect(host.querySelector("[data-guest]")).toBeNull();
   });
 
   it("says what guests see before it is made, and asks only for the name of the link", async () => {
     await show(alone);
-    expect(host.textContent).toContain("Anyone with the link can read along in their browser, nothing to install.");
-    expect(host.textContent).toContain("Guests see everything written after you create the link, also what bots write.");
-    expect(host.textContent).toContain(VISITOR_READERS.en.team);
-    expect(host.textContent).not.toMatch(/from now on/i);
+    expect(host.textContent).toBe("Guest linkGuests see all new messages.Create link");
     expect(asked).toEqual(["GET /api/rooms/g1/guest-link"]);
     expect(host.querySelector("[data-guest-link-name]")).toBeNull();
   });
 
   it("shows the link as it will be, turns what is typed into a name, and makes the link with it", async () => {
-    const short = "https://getwink.dev/habeo-kape#k7mq2x9p";
+    const shortUrl = "https://getwink.dev/habeo-kape-k7mq2x9p";
     answers["GET /api/rooms/r1/guest-link"] = () => json({ ...OFF, name: "haru-winter-menu" });
-    answers["POST /api/rooms/r1/guest-link"] = () => json({ ...on(), short });
+    answers["POST /api/rooms/r1/guest-link"] = () => json({ ...on(), shortUrl });
     await show(shared);
     const line = host.querySelector("[data-guest-link-name]")!;
     const field = line.querySelector("input")!;
-    expect([line.textContent, field.value]).toEqual(["getwink.dev/#••••••••", "haru-winter-menu"]);
-    expect(host.textContent).toContain("Everyone who gets the link reads it.");
+    expect([line.textContent, field.value]).toEqual(["getwink.dev/-••••••••", "haru-winter-menu"]);
     const type = (words: string) => act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, words);
       field.dispatchEvent(new Event("input", { bubbles: true }));
@@ -141,9 +137,9 @@ describe("the guest link in Members", () => {
     expect(field.value).toBe("habeo-kape");
     await tap(button("Create link"));
     expect(bodies).toEqual([{ name: "habeo-kape" }]);
-    expect(host.querySelector("[data-room-code-text]")!.textContent).toBe(short);
+    expect(host.querySelector("[data-room-code-text]")!.textContent).toBe(bare(shortUrl));
     await tap(button("Copy"));
-    expect(copied).toEqual([short]);
+    expect(copied).toEqual([shortUrl]);
   });
 
   it("shares a group nobody was invited to first, then makes the link, copies it and still says who reads", async () => {
@@ -154,9 +150,7 @@ describe("the guest link in Members", () => {
     await tap(button("Create link"));
     expect(asked.filter((each) => !each.startsWith("GET"))).toEqual(["POST /api/groups/g1/share", "POST /api/rooms/r1/guest-link"]);
     expect(dispatch).toHaveBeenCalledWith({ type: "groupPatched", group: shared });
-    expect(host.querySelector("[data-room-code-text]")!.textContent).toBe(URL);
-    expect(host.textContent).toContain("No guests yet.");
-    expect(host.textContent).toContain(VISITOR_READERS.en.team);
+    expect(host.textContent).toBe(`Guest link${bare(URL)}CopyGuests see all new messages.End link`);
     await tap(button("Copy"));
     expect(copied).toEqual([URL]);
   });
@@ -170,7 +164,7 @@ describe("the guest link in Members", () => {
     expect(dialog().textContent).toContain("Guests reach this group through this PC.");
     expect(asked).toEqual(["GET /api/rooms/r1/guest-link", "POST /api/rooms/r1/guest-link"]);
     await tap(button("Turn On and Create"));
-    expect(host.querySelector("[data-room-code-text]")!.textContent).toBe(URL);
+    expect(host.querySelector("[data-room-code-text]")!.textContent).toBe(bare(URL));
   });
 
   it("says that this PC is not reachable when an open link comes without its address", async () => {
@@ -184,7 +178,7 @@ describe("the guest link in Members", () => {
     expect(host.querySelectorAll("[data-guest]")).toHaveLength(1);
     await tap(button("Turn On"));
     await tap(button("Turn On and Create"));
-    expect(host.querySelector("[data-room-code-text]")!.textContent).toBe(URL);
+    expect(host.querySelector("[data-room-code-text]")!.textContent).toBe(bare(URL));
   });
 
   it("shows who is here, and takes a guest out after a yes", async () => {
@@ -202,7 +196,7 @@ describe("the guest link in Members", () => {
     expect(host.querySelector("[data-room-code-text]")).toBeNull();
     answers["POST /api/rooms/r1/guest-link"] = () => json(on([lee]));
     await tap(button("Create new link"));
-    expect(host.querySelector("[data-room-code-text]")!.textContent).toBe(URL);
+    expect(host.querySelector("[data-room-code-text]")!.textContent).toBe(bare(URL));
   });
 
   it("does not bring a removed guest back with an answer that was asked before", async () => {
@@ -252,7 +246,7 @@ describe("the guest link in Members", () => {
   it("is one row that opens, and stands open while a link is on", async () => {
     await draw(alone);
     const row = host.querySelector("[data-guest-link-row]")!;
-    expect(row.textContent).toBe("Anyone with the link can read along in their browser, nothing to install.Guest link");
+    expect(row.textContent).toBe("Guest link");
     expect(host.querySelector("[data-guest-link]")).toBeNull();
     await tap(row);
     expect(button("Create link", host)).toBeTruthy();

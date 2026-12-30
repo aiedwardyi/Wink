@@ -108,6 +108,10 @@ export function forumTips(posts: BoardPost[], query: string, botId: string, proj
   const direct = byId.get(query);
   const answer = (post: BoardPost) => forumAnswer(post, (id) => byId.get(id));
   if (direct) return [{ post: answer(answers.get(query) ?? direct), kind: "Post" as const }];
+  const counts = new Map(asked.map((word) => [word, 0]));
+  const shared = (set: Set<string>) => set.size < asked.length
+    ? [...set].filter((word) => counts.has(word))
+    : asked.filter((word) => set.has(word));
   const rows = posts.map((source) => {
     // A parent can carry a copy of another bot's answer.
     const post = answers.get(source.id) ?? source;
@@ -116,21 +120,26 @@ export function forumTips(posts: BoardPost[], query: string, botId: string, proj
     const problem = words(source.title + "\n" + source.body.split(/\bFix\b[^:\n]{0,20}:/, 1)[0]);
     const all = words([...new Set([source.title, source.body, post.title, post.body, fix])].join("\n"));
     const questions = words(source.questions?.join("\n") ?? "");
+    for (const word of shared(all)) counts.set(word, counts.get(word)! + 1);
     return { source, post, title, problem, all, questions };
   });
   const keys = asked.filter(exact);
   const terms = asked.map((word) => {
-    const count = rows.filter(({ all }) => all.has(word)).length;
+    const count = counts.get(word)!;
     return { word, weight: 1 + Math.log((rows.length + 1) / (count + 1)), rare: count <= rows.length / 20 };
   });
   const total = terms.reduce((sum, term) => sum + term.weight, 0);
-  const hits = (set: Set<string>) => asked.filter((word) => set.has(word)).length;
+  const hits = (set: Set<string>) => shared(set).length;
+  const suffix = (word: string) => word.slice(word.lastIndexOf("."));
   const fallback = searchBoard(posts, { query, projectId, withoutRoom: true, limit: Infinity }, undefined, outcome);
   const order = new Map(fallback.map(({ id }, index) => [id, index]));
   const ranked = rows.flatMap(({ source, post, title, problem, all, questions }) => {
     const missing = keys.filter((word) => !all.has(word) && !questions.has(word));
     if (missing.some((word) => word.includes(":") || isSystemError(word))) return [];
-    if (missing.some((word) => word.includes(".") && [...all].some((other) => other.endsWith(word.slice(word.lastIndexOf(".")))))) return [];
+    if (missing.length) {
+      const endings = new Set(missing.filter((word) => word.includes(".")).map(suffix));
+      if (endings.size && [...all].some((word) => endings.has(suffix(word)))) return [];
+    }
     const held = terms.filter(({ word }) => all.has(word) || questions.has(word));
 
     const rare = held.some(({ word, rare }) => rare && (exact(word) || /[-_]/.test(word)));

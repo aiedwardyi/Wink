@@ -304,6 +304,18 @@ it("keeps the group's last question whole, as it is the message there", () => {
   expect(sent).toContain("(Reply as Bot)");
 });
 
+it("leaves an answer out when no word of it fits behind its label", () => {
+  const kept = new Set<boolean>();
+  for (let length = 6_950; length < 7_130; length++) {
+    const group = [`User: ${DOCK.repeat(300)}`, `User: ${"q".repeat(length)}`, `Assistant (on Claude): ${DOCK.repeat(100)}`].map((text, at) => ({ role: at < 2 ? "user" as const : "assistant" as const, text }));
+    const sent = fitRoom(start({ window: 2_048, ownTools: false, prompt: undefined, history: () => group, text: group.map((line) => line.text).join("\n"), record: [], files: "" })).text;
+    const answer = sent.split("q\n")[1];
+    if (answer !== undefined) expect(answer, String(length)).toMatch(/^Assistant \(on Claude\): T/);
+    kept.add(answer !== undefined);
+  }
+  expect(kept.size).toBe(2);
+});
+
 it("never saves a text cut for a small model as the chat's summary", () => {
   const reads = readFileSync(new URL("./index.ts", import.meta.url), "utf8").split("prepareModelContext({").slice(1);
   expect(reads.length).toBeGreaterThan(1);

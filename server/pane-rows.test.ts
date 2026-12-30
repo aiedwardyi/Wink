@@ -4,6 +4,7 @@ import { StatementSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 
+import { steadyNow } from "../shared/steady-time.ts";
 import { latestPaneRun, workerRuns } from "../src/lib/worker-runs.ts";
 import { DATA_DIR } from "./config.ts";
 import { commitLaunchNote } from "./launch-note.ts";
@@ -129,7 +130,7 @@ it("reads only one helper's rows for a line sent to it, in a chat of 10,000 rows
   expect((await terminalResumeResponse(context, id, { sessionId: pane }, bridge(pane))).status).toBe(201);
   expect(read.rows).toBeLessThan(200);
   store.activePath(threadId);
-  store.appendMessage(threadId, noteRow("again", pane, DONE));
+  store.appendMessage(threadId, noteRow("again", pane, DONE, { at: steadyNow() }));
   read.rows = 0;
   expect((await terminalResumeResponse(context, id, { sessionId: pane }, bridge(pane))).status).toBe(201);
   expect(read.rows).toBeLessThan(200);
@@ -152,7 +153,7 @@ it("never walks the chat's notes for a line sent to a helper, and looks once for
     return prepare(sql);
   });
   for (const [turn, pane] of [old, late, old].entries()) {
-    store.appendMessage(threadId, noteRow(`again${turn}`, pane, DONE));
+    store.appendMessage(threadId, noteRow(`again${turn}`, pane, DONE, { at: steadyNow() }));
     expect(await terminalResumeResponse({ store, access, credentials: requestCredentials(false, false, true, undefined) }, botId, { sessionId: pane }, bridge(pane))).toMatchObject({ status: 201 });
     const mine = store.activePath(threadId).filter((row) => row.text?.includes(pane.slice(0, 8)));
     expect(paneRows(threadId, store.activeLeaf(threadId)!, pane).map((row) => row.id)).toEqual(mine.map((row) => row.id));

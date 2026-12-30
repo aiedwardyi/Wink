@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Import } from "lucide-react";
 
 import { appMakerId, appMakerLine, duoLine } from "../../shared/start-cards";
@@ -14,12 +14,13 @@ import { serverErrorText, serverWords } from "@/lib/server-error-text";
 import { openFile } from "@/lib/open-file";
 import { openGroupPeople } from "@/lib/show-pane";
 import { LIGHT_SKIN_IDS, useSkin } from "@/lib/skins";
+import { LazyFallback, lazyView } from "@/lib/stale-build";
 import { trackButton, trackFeature } from "@/lib/usage-stats";
 import { api, useStoreDispatch, useStoreRead, useStoreSelect, type Bot, type Group, type InstanceInfo } from "@/state/store";
 import { ImportMemoryCard } from "./ImportMemoryCard";
 import { FeatureTiles } from "./InstallTiles";
 
-const StartAccess = lazy(() => import("./StartAccess"));
+const StartAccess = lazyView(() => import("./StartAccess"));
 
 const catalog = [
   {
@@ -147,13 +148,13 @@ export function StartCard({ bot, hidden, onClose, offerImport, closeImport }: Pr
       }
       const answer = await makeGuestLink(group, (shared) => dispatch({ type: "groupPatched", group: shared }));
       if ("problem" in answer) return finish(t(answer.problem));
-      const { url, short, madeAt } = answer.link;
+      const { url, shortUrl, madeAt } = answer.link;
       if (!url) return finish(t("teamRoom.phoneOff"));
       if (!here()) return finish();
       if (madeAt) dispatch({ type: "groupPatched", group: { id: group.id, visitors: { since: madeAt, here: 0 } } });
       dispatch({ type: "select", id: group.id });
       openGroupPeople(group.threadId);
-      if (await copyText(short ?? url)) window.dispatchEvent(new Event("orbit:guest-link-copied"));
+      if (await copyText(shortUrl ?? url)) window.dispatchEvent(new Event("orbit:guest-link-copied"));
       finish();
     } catch (error) {
       finish(serverErrorText(serverWords(error)));
@@ -200,7 +201,7 @@ export function StartCard({ bot, hidden, onClose, offerImport, closeImport }: Pr
   }, [engine, hidden]);
 
   const panel = access && (
-    <Suspense fallback={null}>
+    <LazyFallback.Provider value={null}>
       <StartAccess kind={access} bot={bot} close={finish} onNoRelay={() => setDevices(true)} ready={() => {
         if (!here()) return finish();
         if (access === "phone") setAccess("pair");
@@ -209,7 +210,7 @@ export function StartCard({ bot, hidden, onClose, offerImport, closeImport }: Pr
           void group(false);
         }
       }} />
-    </Suspense>
+    </LazyFallback.Provider>
   );
   if (access === "pair") return panel;
   return (

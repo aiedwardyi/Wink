@@ -2,10 +2,11 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 
+import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 
-/** Shows `short` when the relay minted one, else the long code. `label` and `hint` replace the group wording; `shared` names the bots anyone who joins can use. */
-export function RoomCode({ code, short, label, hint, shared = [] }: { code: string; short?: string; label?: string; hint?: string; shared?: readonly string[] }) {
+/** Shows `short` when the relay minted one, else the long code. `label` and `hint` replace the group wording; `shared` names the bots anyone who joins can use. A `link` stands alone. */
+export function RoomCode({ code, short, label, hint, link, shared = [] }: { code: string; short?: string; label?: string; hint?: string; link?: boolean; shared?: readonly string[] }) {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
@@ -27,10 +28,10 @@ export function RoomCode({ code, short, label, hint, shared = [] }: { code: stri
   return (
     <div className="flex flex-col gap-2">
       <div data-team-room-code className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-inset px-3 py-2">
-        <span className="shrink-0 text-[13px] font-medium text-ink">{label ?? t("teamRoom.inviteCode")}</span>
+        {!link && <span className="shrink-0 text-[13px] font-medium text-ink">{label ?? t("teamRoom.inviteCode")}</span>}
         {short
           ? <span data-room-code-text className="flex-1 select-all text-right font-mono text-[15px] tracking-[0.2em] text-ink">{short}</span>
-          : <span data-room-code-text className={`min-w-0 flex-1 select-all font-mono text-[11.5px] text-ink-secondary ${copyFailed ? "break-all" : "truncate text-right"}`}>{code}</span>}
+          : <span data-room-code-text className={cn("min-w-0 flex-1 select-all font-mono", link ? "text-[13px] text-ink" : "text-right text-[11.5px] text-ink-secondary", copyFailed ? "break-all text-left" : "truncate")}>{link ? code.replace("https://", "") : code}</span>}
         <button
           type="button"
           onClick={() => void copy()}
@@ -40,7 +41,7 @@ export function RoomCode({ code, short, label, hint, shared = [] }: { code: stri
           {copied ? t("teamRoom.copied") : t("teamRoom.copy")}
         </button>
       </div>
-      <p data-room-code-hint className="px-3 text-[12px] text-ink-secondary">{hint ?? t(short ? "teamRoom.shortCodeHint" : "teamRoom.codeHint")}{shared.length > 0 && ` ${t(shared.length === 1 ? "teamRoom.codeSharedOne" : "teamRoom.codeShared", { names: shared.join(", ") })}`}</p>
+      {!link && <p data-room-code-hint className="px-3 text-[12px] text-ink-secondary">{hint ?? t(short ? "teamRoom.shortCodeHint" : "teamRoom.codeHint")}{shared.length > 0 && ` ${t(shared.length === 1 ? "teamRoom.codeSharedOne" : "teamRoom.codeShared", { names: shared.join(", ") })}`}</p>}
     </div>
   );
 }

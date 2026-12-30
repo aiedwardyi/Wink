@@ -64,7 +64,7 @@ it("forwards a joined group's link actions to the host's PC", async () => {
   expect(client.guestLink).toHaveBeenLastCalledWith("r1", "make", "harbor-cafe");
 });
 
-const SHORT = /^https:\/\/getwink\.dev\/([a-z0-9-]+)#([2-9a-hj-np-z]{8})$/;
+const SHORT = /^https:\/\/getwink\.dev\/([a-z0-9-]+)-([2-9a-hj-np-z]{8})$/;
 /** A relay that takes short links, but for the tags `taken` says no to. */
 const relayWith = (taken: (tag: string) => boolean = () => false): ShortLinks => {
   const leads = () => openLinkNames().filter(({ tag }) => !taken(tag));
@@ -77,15 +77,15 @@ it("gives a new link the group's name, or the one the person chose", async () =>
   const path = () => `/api/rooms/${store.group(group.id)!.hosted?.roomId ?? group.id}/guest-link`;
   expect((await ask("GET", path()))!.body).toEqual({ on: false, name: "habeo-kape", guests: [] });
   const made = await ask("POST", path());
-  expect(SHORT.exec(made!.body.short!)?.[1]).toBe("habeo-kape");
+  expect(SHORT.exec(made!.body.shortUrl!)?.[1]).toBe("habeo-kape");
   expect(made!.body.url).toContain(`https://${HOST}/guest#`);
   expect(made!.body.name).toBeUndefined();
   wanted = "other";
   for (const method of ["GET", "POST"]) expect(await ask(method, path())).toEqual(made);
-  expect((await ask("DELETE", path()))!.body.short).toBeUndefined();
+  expect((await ask("DELETE", path()))!.body.shortUrl).toBeUndefined();
   wanted = "harbor-cafe";
   const next = await ask("POST", path());
-  expect(SHORT.exec(next!.body.short!)?.[1]).toBe("harbor-cafe");
+  expect(SHORT.exec(next!.body.shortUrl!)?.[1]).toBe("harbor-cafe");
   expect(openLinkNames().map(({ name }) => name)).toEqual(["harbor-cafe"]);
 });
 
@@ -95,7 +95,7 @@ it("never gives a link the name of a page of the site, or one that is no name", 
   const path = () => `/api/rooms/${store.group(group.id)!.hosted?.roomId ?? group.id}/guest-link`;
   for (const name of ["privacy", "signin", "Kb Bank", "kb-bank", "a", "../x", 7]) {
     wanted = name;
-    expect(SHORT.exec((await ask("POST", path()))!.body.short!)?.[1], String(name)).toBe("crew");
+    expect(SHORT.exec((await ask("POST", path()))!.body.shortUrl!)?.[1], String(name)).toBe("crew");
     await ask("DELETE", path());
   }
 });
@@ -106,12 +106,12 @@ it("takes the next two characters when somebody has these, and stays long when a
   const group = crew();
   const path = () => `/api/rooms/${store.group(group.id)!.hosted?.roomId ?? group.id}/guest-link`;
   const made = await ask("POST", path());
-  expect(SHORT.exec(made!.body.short!)?.[2]!.slice(0, 2)).not.toBe(first);
+  expect(SHORT.exec(made!.body.shortUrl!)?.[2]!.slice(0, 2)).not.toBe(first);
   expect(openLinkNames()).toHaveLength(1);
   await ask("DELETE", path());
   shortLinks = relayWith(() => true);
   const long = await ask("POST", path());
-  expect([long!.body.short, long!.body.url?.startsWith(`https://${HOST}/guest#`)]).toEqual([undefined, true]);
+  expect([long!.body.shortUrl, long!.body.url?.startsWith(`https://${HOST}/guest#`)]).toEqual([undefined, true]);
   expect(openLinkNames()).toEqual([]);
 });
 
@@ -124,18 +124,18 @@ it("ignores a late name conflict on a link the owner ended and replaced", async 
   await manageGuestLink(id, "end", deps);
   const next = await manageGuestLink(id, "make", deps, "second");
   first.resolve([]);
-  expect((await pending).short).toBe(next.short);
+  expect((await pending).shortUrl).toBe(next.shortUrl);
   expect(openLinkNames().map(({ name }) => name)).toEqual(["second"]);
 });
 
 it("keeps every short link working when the relay has no room for another", async () => {
   const deps = { relayHost: HOST, groupName: "Crew", short: relayWith() };
   const make = (name: string) => manageGuestLink(createRoom(name).id, "make", deps, name);
-  for (let i = 0; i < GUEST_LINKS_PER_PC; i++) expect((await make("crew-" + i)).short).toMatch(SHORT);
+  for (let i = 0; i < GUEST_LINKS_PER_PC; i++) expect((await make("crew-" + i)).shortUrl).toMatch(SHORT);
   const held = openLinkNames();
   const next = await make("another");
   expect(next.url).toContain("/guest#");
-  expect(next.short).toBeUndefined();
+  expect(next.shortUrl).toBeUndefined();
   expect(openLinkNames()).toEqual(held);
 });
 
@@ -148,7 +148,7 @@ it("makes today's long link when the relay is old, gone or silent", async () => 
     const path = `/api/rooms/${crew().id}/guest-link`;
     const made = await ask("POST", path);
     expect(made!.body.url!.split("#")[1]).toMatch(VISITOR_LINK_RE);
-    expect(made!.body.short).toBeUndefined();
+    expect(made!.body.shortUrl).toBeUndefined();
     expect(openLinkNames()).toEqual([]);
   }
   expect(relays[0]!.announceLinks).not.toHaveBeenCalled();

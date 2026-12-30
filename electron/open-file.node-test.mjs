@@ -5,6 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { after, before, describe, it } from "node:test";
 
+import { localMediaFile } from "./media-file.mjs";
 import { fileMenuFor, imageBytes, imageFetchFor, imageSaveName, openLocalFile, saveImageCopy, saveLocalFile, showLocalFile } from "./open-file.mjs";
 
 // Creating a symlink on Windows needs elevation or developer mode, so the
@@ -209,6 +210,48 @@ describe("open-file policy", () => {
 });
 
 describe("file link menu", () => {
+  for (const platform of ["darwin", "win32"]) {
+    it(`opens, shows and copies the same file for a line link on ${platform}`, async () => {
+      const base = file("app.ts"), real = await fs.promises.realpath(base);
+      const dest = path.join(dir, "copy.ts");
+      const dialog = { showSaveDialog: async () => ({ filePath: dest }) };
+      for (const link of [base + ":120", base + ":120:7"]) {
+        const fsp = { ...fs.promises, realpath: async p => {
+          if (p === link) throw Object.assign(new Error("missing"), { code: "ENOENT" });
+          return fs.promises.realpath(p);
+        } };
+        const shell = fakeShell(), options = { platform, shell, fsp, dialog, downloads: dir };
+        assert.equal(await localMediaFile({ path: link }, options), real);
+        await openLocalFile(link, options);
+        await showLocalFile(link, options);
+        await saveLocalFile(link, options);
+        assert.deepEqual(shell.calls, [["reveal", real], ["reveal", real]]);
+        assert.equal(fs.readFileSync(dest, "utf8"), "x");
+      }
+    });
+  }
+
+  it("uses the exact Mac name for all three actions and never substitutes a file on access denied", async () => {
+    const base = file("notes.txt"), exact = base + ":12", dest = path.join(dir, "copy.txt");
+    const named = file("named.txt");
+    fs.writeFileSync(named, "requested");
+    const shell = fakeShell();
+    const fsp = { ...fs.promises, realpath: async p => p === exact ? exact : fs.promises.realpath(p),
+      stat: p => fs.promises.stat(p === exact ? named : p), copyFile: (from, to) => fs.promises.copyFile(from === exact ? named : from, to) };
+    const options = { platform: "darwin", shell, fsp, downloads: dir, dialog: { showSaveDialog: async () => ({ filePath: dest }) } };
+    assert.equal(await localMediaFile({ path: exact }, options), exact);
+    await openLocalFile(exact, options);
+    await showLocalFile(exact, options);
+    await saveLocalFile(exact, options);
+    assert.deepEqual(shell.calls, [["reveal", exact], ["reveal", exact]]);
+    assert.equal(fs.readFileSync(dest, "utf8"), "requested");
+    fsp.realpath = async p => {
+      if (p === exact) throw Object.assign(new Error("denied"), { code: "EACCES" });
+      return fs.promises.realpath(p);
+    };
+    await assert.rejects(showLocalFile(exact, options));
+  });
+
   const menuFor = (p, overrides = {}) => {
     const calls = [];
     const options = {

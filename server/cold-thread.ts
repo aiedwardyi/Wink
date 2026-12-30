@@ -8,6 +8,7 @@ import type { MediaPage, TailRead, TailReply, TailRequest } from "./cold-thread-
 import { committedRead, keyUnread, linesUpOn, messageDatabase, messageDbFile, messageTransactionEnd, noQuickAsks, noteKeys, onMessageChange, onStoredPath, pageVersion, readMessage, rowCursor, scanThreadRows, searchMessages, sentByKey, stampSearchBlock, storedHead, storedHeadOn, threadPageBeforeOn, threadVersion, unfilledRows, type FindPlace, type ListStep, type PromptRows, type RecallBranch, type RecallHits, type RecallRead, type SearchHit, type ThreadRows } from "./message-db.ts";
 import { paneReason, type PaneLine } from "../shared/pane-note.ts";
 import { keepParents, pathRows, placed, rowKind, sortRows } from "../shared/path-rows.ts";
+import { isReply } from "../src/lib/shown-message.ts";
 import type { GroupRead } from "./group-lines.ts";
 import { joinedDbFile } from "./rooms/joined.ts";
 import { earlierRepliesOn, pageOn, roomPageOn, type RoomPlace } from "./room-page.ts";
@@ -75,14 +76,15 @@ const replyCounts = new WeakMap<OffscreenChat, { key: string; count: number }>()
 
 export async function earlierReplies(threadId: string, messages: Message[], readAt: number | undefined, group?: OffscreenChat, direct?: { readThrough?: string | null; unreadFromId?: string }) {
   const before = messages[0]!.id;
-  const seen = messages.filter(row => row.kind === "text" && row.at > (readAt ?? -Infinity)).length;
+  const fresh = messages.filter(row => row.kind === "text" && row.at > (readAt ?? -Infinity));
+  const seen = fresh.length;
   const page = direct && { ids: messages.map(row => row.id), readThrough: direct.readThrough, unreadFromId: direct.unreadFromId };
   await committed();
   const version = pageVersion(threadId);
   const key = JSON.stringify([threadId, before, readAt, seen, messages.length, version?.file, version?.leaf]);
   const held = group && replyCounts.get(group);
   if (version && held?.key === key) return { before, readAt, count: held.count };
-  const request = { before, readAt, seen, pageSize: messages.length, page };
+  const request = { before, readAt, seen, turns: fresh.filter(isReply).map(row => row.replyTurnId), pageSize: messages.length, page };
   const result = await (reader ??= startReader())({ threadId, earlierReplies: { ...request, leaf: version?.leaf } });
   if (messageDatabase().isTransaction) return result;
   const current = pageVersion(threadId);
@@ -295,7 +297,7 @@ type FindOptions = { chips?: boolean; skip: ReadonlySet<string> };
 export const hitKey = ({ threadId, messageId }: Pick<SearchHit, "threadId" | "messageId">) => `${threadId} ${messageId}`;
 
 /** A worker reads the chats as they stood when it began: `live` reads a hit's row edited or removed since again, as it stands now. */
-function watchHits(query: string, { chips, skip }: FindOptions) {
+function watchHits(query: Parameters<typeof searchMessages>[0], { chips, skip }: FindOptions) {
   const changed = new Set<string>();
   const stop = onMessageChange((threadId, messageId) => changed.add(hitKey({ threadId, messageId })));
   const live = (found: SearchHit[]) => found.flatMap((hit) => (
@@ -381,7 +383,12 @@ export async function findInChats(store: PathStore, query: string, limit: number
   const dropped = new Int32Array(new SharedArrayBuffer(4));
   const drop = () => void Atomics.store(dropped, 0, 1);
   signal.addEventListener("abort", drop);
-  const { live, stop } = watchHits(query, options);
+  const { live: current, stop } = watchHits({ words: query }, options);
+  const live = (found: SearchHit[]) => {
+    const hits = current(found);
+    const exact = hits.filter((hit) => hit.matches > 0);
+    return exact.length ? exact : hits;
+  };
   try {
     for (;;) {
       signal.throwIfAborted();

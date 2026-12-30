@@ -11,6 +11,7 @@ import { estimateContextTokens, paneNotesForTurn, prepareModelContext } from "./
 import type { RuntimeEvent } from "./contracts.ts";
 import { recallInChat, roomTextHits, visibleNotes } from "./cold-thread.ts";
 import { DATA_DIR } from "./config.ts";
+import { groupSearch } from "./group-recall.ts";
 import { insertMessage, messageDatabase, messageDbFile, recallHitsOn, withMessageTransaction } from "./message-db.ts";
 import { activeOwnerTopics, answerTaken, myChatsRoute, ownerChats, ownerSearchListed, ownerSearchOpen, ownerTopics, roomEchoesSinceLastUserTurn, roomEchoesTaken, roomEchoRow, searchOwnerChats, searchOwnerChatsFromRoom, type SearchGrant, writeOwnerPost, writeRoomEcho } from "./one-mind.ts";
 import { guestShutLine } from "./owner-search.ts";
@@ -22,6 +23,7 @@ import { Store, type Message } from "./store.ts";
 import { typedValueLines, typedValuesBlock } from "./typed-values.ts";
 import { rowCompaction } from "../shared/context-compaction.ts";
 import { removeRows } from "./testing/remove-rows.ts";
+import { searchClock } from "./testing/search-clock.ts";
 
 vi.mock("./message-db.ts", async (actual) => ({
   ...await actual<typeof import("./message-db.ts")>(),
@@ -95,6 +97,28 @@ function starzum() {
 const event = (threadId: string, type: string) => ({ type, threadId, eventId: "e", provider: "claude", createdAt: "" }) as unknown as RuntimeEvent;
 
 describe("search_my_chats", () => {
+  it.each([
+    ["Asia/Seoul", "2026-12-29T08:30:00+09:00", "2026-12-29"],
+    ["America/Los_Angeles", "2026-12-28T17:00:00-08:00", "2026-12-28"],
+  ])("shows the date in %s beside private and group lines wherever the bot asks", async (zone, stamp, day) => {
+    searchClock(stamp, zone);
+    const { store, rando, say } = world();
+    const team = store.createGroup("Garden", [rando.id]);
+    say(rando.threadId, "user", "marigold order");
+    say(team.threadId, "user", "marigold delivery");
+
+    // The scan worker checks its deadline against its own unfaked clock.
+    vi.setSystemTime(Date.UTC(2099, 0, 2));
+    const groups = groupSearch(store, { people: () => [], joined: () => null });
+    const ask = myChats(store, undefined, { groups });
+    const chat = await ask({ botId: rando.id, threadId: rando.threadId }, "marigold");
+    const room = await ask({ botId: rando.id, threadId: team.threadId }, "marigold");
+    const mine = `- ${day}, Edward: marigold order`;
+    expect.soft(chat.body.text).toContain(mine);
+    expect.soft(chat.body.text).toContain(`- ${day}, Edward: marigold delivery`);
+    expect(room.body.text).toContain(mine);
+  });
+
   it.each([
     ["chat", "zarnix report", "Do not, under any circumstances and whatever the client says in the Monday call, send the zarnix report to Harbor before Mina has signed off on the numbers, because the last one went out with the wrong totals and we had to apologise twice to their finance team for it.", "Do not"],
     ["chat", "zarnix pdf", `About zarnix: ${"The team met for a long while. ".repeat(10)}So the zarnix report goes out as PDF only if Mina approves.`, "only if Mina approves"],
@@ -818,6 +842,8 @@ describe("search_my_chats", () => {
 
 describe("search_my_chats from a room", () => {
   it("keeps the results rooms always had: six long hits, long replies, no budget, the room header and miss line", async () => {
+    const day = "2099-01-02";
+    searchClock(`${day}T12:00:00Z`, "America/Los_Angeles");
     const { store, rando, say } = world();
     vi.mocked(recallInChat).mockClear();
     const room = store.createGroup("Shared", [rando.id]);
@@ -830,7 +856,7 @@ describe("search_my_chats from a room", () => {
     const search = async (query: string) => (await myChats(store)({ botId: rando.id, threadId: room.threadId }, query)).body.text as string;
     const head = "[Private: from your 1:1 with Edward. Share only what this task needs.]";
     const six = await search("archiveword");
-    expect(six).toBe([head, ...[6, 5, 4, 3, 2, 1].map((entry) => `- ${new Date().toISOString().slice(0, 10)}, Edward: archiveword entry number ${entry}`)].join("\n"));
+    expect(six).toBe([head, ...[6, 5, 4, 3, 2, 1].map((entry) => `- ${day}, Edward: archiveword entry number ${entry}`)].join("\n"));
     expect(await search("heronfact")).toContain("the door code is 7731.");
     const reply = await search("ospreyask");
     expect(reply).toContain("You replied: The team reviewed");

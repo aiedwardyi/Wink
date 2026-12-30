@@ -7,6 +7,7 @@ import { DEVICE_DIR, listDevices, recordDeviceLoad, writeDeviceRecord } from "./
 import { checkedHosts, createOwnHosts, createPcLoadReceipts, createPcLoadSampler, loadRemoteHosts, PC_LOAD_STALE_MS, pcLoadText, spawnHostFor, type PcLoad } from "./pc-load.ts";
 import { soonAfterWake, wakeClock } from "./pc-wake.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
+import { ram, scarce } from "./testing/ram.ts";
 
 const temps = createTempDirs();
 afterAll(() => temps.remove());
@@ -18,6 +19,32 @@ const load = (cpu: number, at = NOW): PcLoad => ({ cpu, memUsed: 8 * GB, memTota
 const received = (cpu: number, receivedAt = NOW, at = receivedAt) => ({ ...load(cpu, at), receivedAt });
 
 describe("pc load sampler", () => {
+  function sampleRam(os: ReturnType<typeof ram>) {
+    let elapsed = 0;
+    const sampler = createPcLoadSampler({
+      ...os,
+      cpus: () => [core(elapsed / 2, elapsed / 2)],
+    }, () => NOW + elapsed, () => elapsed);
+    elapsed = 30_000;
+    return sampler.sample();
+  }
+
+  it("Mac load leaves reclaimable file cache out of used memory on both page sizes", () => {
+    for (const size of [4_096, 16_384]) {
+      expect(sampleRam(ram("darwin", "cached", size))).toMatchObject({
+        memTotal: 32 * GB, memUsed: 12 * GB,
+      });
+    }
+  });
+
+  it("a full Mac and Windows and Linux PCs still report memory in use from their free bytes", () => {
+    for (const [platform, state] of scarce) {
+      expect(sampleRam(ram(platform, state)), platform).toMatchObject({
+        memTotal: 32 * GB, memUsed: 32 * GB - 64 * 1024 ** 2,
+      });
+    }
+  });
+
   it("samples on the first read after an awake gap but drops an interval spanning a wake", () => {
     const start = Date.now() + 3_600_000;
     const tick = wakeClock(10_000);

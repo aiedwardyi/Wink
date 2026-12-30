@@ -61,11 +61,19 @@ export function alongside<T extends { text?: string }>(lines: T[], message: stri
   return lines.filter(({ text = "" }) => bytes(text) <= left && (left -= bytes(text)) >= 0);
 }
 
+const labelOf = (line: string) => /^(?:-- [^\n]+ --\n)?(?:User|Assistant(?: \(on \w+\))?): /.exec(line)?.[0] ?? "";
+
 /** The last question and answer first, then as many lines before them as fit. */
 function newest(lines: readonly ReplayMessage[], max: number, message: boolean, fitted?: (lines: Line[]) => void): string {
   const all = lines.map((line) => line.text).join("\n");
   if (!fitted && bytes(all) <= max) return all;
   const itemBytes = (text: string) => fitted ? Math.ceil(replayItemTokens([{ text }]) * BYTES_PER_TOKEN) : 0;
+  const size = (rows: Line[]) => bytes(rows.map((row) => row.text).join("\n")) + (fitted ? Math.ceil(replayItemTokens(rows) * BYTES_PER_TOKEN) : 0);
+  // Measured with the count it goes out with: one digit more can cost a token.
+  const counted = (rows: Line[]) => {
+    const gone = lines.length - rows.length;
+    return gone && rows.length ? [{ ...rows[0]!, text: `[Wink omitted ${gone} history items]\n${rows[0]!.text}` }, ...rows.slice(1)] : rows;
+  };
   const mixed = lines.some(row => row.helper) && lines.some(row => row.role === "user" && !row.helper);
   if (mixed) {
     const gap = (count: number) => `[Wink omitted ${count} history items]`;
@@ -74,10 +82,9 @@ function newest(lines: readonly ReplayMessage[], max: number, message: boolean, 
       gap,
     });
     if (selected) {
-      const text = selected.kept.map(row => row.text).join("\n");
-      if (bytes(text) + (fitted ? Math.ceil(replayItemTokens(selected.kept) * BYTES_PER_TOKEN) : 0) <= max) {
+      if (size(selected.kept) <= max) {
         fitted?.(selected.kept);
-        return text;
+        return selected.kept.map(row => row.text).join("\n");
       }
     }
   }
@@ -92,16 +99,23 @@ function newest(lines: readonly ReplayMessage[], max: number, message: boolean, 
   const cut = mixed && !message;
   const question = lines.findLastIndex((line) => line.role === "user" && !(cut && line.helper));
   const answer = lines.findLastIndex((line) => line.role === "assistant" && !(cut && line.helper));
+  const pair = [question, answer].filter((at) => at >= 0).sort((a, b) => a - b).map((at) => lines[at]!);
+  const whole = !cut && size(counted(pair)) <= max;
   if (question >= 0) {
     // a cut line can cost one token more than the whole one
-    const items = cut ? 2 * itemBytes("") + 3 * Math.ceil(BYTES_PER_TOKEN) : 0;
+    const items = cut || fitted ? 2 * itemBytes("") + 3 * Math.ceil(BYTES_PER_TOKEN) : 0;
     const room = Math.max(left / 2, left - bytes(lines[answer]?.text ?? "") - items - 1);
     const text = lines[question]!.text;
-    const label = /^(?:-- [^\n]+ --\n)?User: /.exec(text)?.[0] ?? "";
-    if (message || bytes(text) <= room) keep(question, text);
+    const label = labelOf(text);
+    if (message || whole || bytes(text) <= room) keep(question, text);
     else if (room > bytes(label)) keep(question, label + clipTextHead(text.slice(label.length), Math.floor((room - bytes(label)) / 3)));
   }
-  if (answer >= 0) keep(answer, clip(lines[answer]!.text, left - itemBytes(lines[answer]!.text) - 1));
+  if (answer >= 0) {
+    const said = lines[answer]!.text, label = labelOf(said);
+    const text = whole ? said : clip(said, left - itemBytes(said) - 1);
+    // a label with no word behind it is no answer
+    if (text === said || (text.startsWith(label) && text.length > label.length)) keep(answer, text);
+  }
   if (cut && answer > question && !kept.has(answer)) {
     fitted?.([]);
     return `[Wink omitted ${lines.length} history items]`;
@@ -111,11 +125,9 @@ function newest(lines: readonly ReplayMessage[], max: number, message: boolean, 
     if (bytes(lines[at]!.text) + itemBytes(lines[at]!.text) >= left) break;
     keep(at, lines[at]!.text);
   }
-  const gone = lines.length - kept.size;
-  const selected = [...kept].sort(([a], [b]) => a - b).map(([index, text]) => ({ role: lines[index]!.role, text }));
-  if (gone && selected.length) selected[0]!.text = `[Wink omitted ${gone} history items]\n${selected[0]!.text}`;
+  const selected = counted([...kept].sort(([a], [b]) => a - b).map(([index, text]) => ({ role: lines[index]!.role, text })));
   fitted?.(selected);
-  return selected.length ? selected.map((line) => line.text).join("\n") : `[Wink omitted ${gone} history items]`;
+  return selected.length ? selected.map((line) => line.text).join("\n") : `[Wink omitted ${lines.length} history items]`;
 }
 
 // what waits on the user, what is being built, this chat's other asks, then parked ones and other chats'

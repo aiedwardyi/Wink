@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { terminalPaneCountsGrant, terminalReadGrant, terminalSendGrant } from "./terminal-grant.ts";
 import { TERMINAL_KEYS } from "./terminal-keys.ts";
+import { steadyNow } from "../shared/steady-time.ts";
 
 export type TerminalBridgeAccess = { url: string; token: string };
 
@@ -154,6 +155,17 @@ export async function terminalStartResponse(
   return { status: 200, body: snapshotBody(bridgeSnapshotSchema.parse(await res.json().catch(() => ({})))) };
 }
 
+const entered = new Map<string, { submittedAt: number; answeredAt: number }>();
+
+/** When the pane's own process pressed Enter for the line a remote browser sent at `clickedAt`. */
+export function takeEntered(botId: string, sessionId: string, clickedAt: number): number | undefined {
+  const key = `${botId}\0${sessionId}`;
+  const sent = entered.get(key);
+  entered.delete(key);
+  // An older line's, whose follow-up never came, says nothing of this one.
+  return sent && sent.answeredAt >= clickedAt ? sent.submittedAt : undefined;
+}
+
 /** Sends a line from a remote browser with a send-only grant; answers the post-send snapshot. */
 export async function terminalSendResponse(
   access: TerminalBridgeAccess | null,
@@ -200,6 +212,8 @@ export async function terminalSendResponse(
     return { status: 502, body: { error: `terminal bridge: HTTP ${res.status}` } };
   }
   if (answer.undrawn) return { status: 504, body: { error: "Enter was pressed, the screen does not show yet that the program took the line" } };
+  const at = z.number().safeParse(answer.submittedAt);
+  if (at.success && "enter" in line) entered.set(`${botId}\0${sessionId}`, { submittedAt: at.data, answeredAt: steadyNow() });
   return { status: 200, body: snapshotBody(answer) };
 }
 

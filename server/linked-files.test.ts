@@ -7,6 +7,8 @@ import { pathToFileURL } from "node:url";
 
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { linkedFileSrc } from "../src/lib/chat-media.ts";
+import { linkedFetch } from "./testing/linked-fetch.ts";
 import { setTestTime } from "./testing/test-time.ts";
 
 import { DATA_DIR } from "./config.ts";
@@ -1689,6 +1691,60 @@ describe("linked files", () => {
     } finally {
       await homePc.close();
     }
+  });
+
+  it("finds the writing PC and serves the exact file here, to a phone and to the owner's other PC", async () => {
+    const root = temp("linked-names-");
+    const full = join(root, "C#", "notes.pdf");
+    const report = "보고서 최종 #2 (50%).pdf";
+    const bill = join(root, "Invoice #12.pdf");
+    const url = pathToFileURL(bill).href.replaceAll("%23", "#");
+    const cases: [LinkAsker, string, string][] = [
+      [APP, full, full],
+      [PHONE, report, join(root, report)],
+      [{ from: "pc", ask: { grant: "", row: "m1", link: url } }, url, bill],
+    ];
+    if (process.platform !== "win32") cases.push([PHONE, "why?/draft?2.pdf", join(root, "why?", "draft?2.pdf")]);
+
+    for (const [who, href, file] of cases) {
+      const text = `[open](<${href}>)`;
+      const src = linkedFileSrc("t1", file, "m1");
+      if (who.from === "pc") {
+        const away = linkedFetch(root, text, { own: true, deviceId: "away" });
+        const missing = await away(src);
+        expect.soft(await missing.json(), href).toMatchObject({ deviceId: "home" });
+      }
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, basename(file));
+      const read = linkedFetch(root, text, {
+        who, own: true, bearerOk: who.from !== "phone", phoneSession: who.from === "phone",
+      });
+      const res = await read(src);
+      expect.soft([res.status, await res.text()], href).toEqual([200, basename(file)]);
+    }
+  });
+
+  it("opens a linked folder's ordinary files but not unlinked, outside, hidden or sign-in files or Windows streams", async () => {
+    const dir = temp("linked-limits-");
+    const root = join(dir, "allowed");
+    const folder = join(root, "drawings");
+    const ok = join(folder, "ok.png");
+    const outside = join(dir, "outside.png");
+    const denied = [join(root, "other.png"), outside, join(folder, ".hidden.png"), join(folder, ".netrc")];
+    const links = [folder, outside];
+    mkdirSync(folder, { recursive: true });
+    for (const file of [ok, ...denied]) writeFileSync(file, "bytes");
+    if (process.platform === "win32") {
+      const streams = [`${ok}:hidden`, `${ok}::$DATA`];
+      writeFileSync(streams[0]!, "private");
+      denied.push(...streams);
+      links.push(...streams);
+    }
+    const text = links.map((path) => `[open](<${path}>)`).join(" ");
+    const read = linkedFetch(root, text, { who: APP, inFolders: true });
+    const open = (path: string) => read(linkedFileSrc("t1", path));
+    expect((await open(ok)).status).toBe(200);
+    for (const file of denied) expect((await open(file)).status, file).toBe(404);
   });
 
   it("serves a linked file whose link carries a line fragment", async () => {

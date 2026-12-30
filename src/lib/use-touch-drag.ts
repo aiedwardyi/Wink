@@ -5,6 +5,8 @@ import { guardMenuTouch, scrollsAnchor, type HoldMenu } from "./use-hold-menu";
 
 export const LONG_PRESS_MS = 400;
 export const LONG_PRESS_SLOP = 8;
+/** Under an open menu a row moves only once the finger has left it and come this far: a thumb rolls less when it lets go, and the middle of the next row is further. */
+export const MENU_SLOP = 24;
 const SCROLL_EDGE = 48;
 const SCROLL_STEP = 10;
 export const LIFT_SCALE = 1.03;
@@ -110,8 +112,10 @@ export function useTouchDrag(selector: string, targets: string, handlers: TouchD
   const [list, setList] = useState<HTMLElement | null>(null);
   const listRef = useCallback((node: HTMLElement | null) => setList(node), []);
   const latest = useRef(handlers);
+  const aimAgain = useRef(() => {});
   useLayoutEffect(() => {
     latest.current = handlers;
+    aimAgain.current();
   });
 
   useEffect(() => {
@@ -174,6 +178,10 @@ export function useTouchDrag(selector: string, targets: string, handlers: TouchD
       next?.[0].setAttribute("data-touch-drop", next[1]);
       current.marked = next;
       if (current.marker) draw(current.marker, next);
+    };
+    // the owner learns what it lifted only with its next render
+    aimAgain.current = () => {
+      if (press) press.dirty = true;
     };
     const release = () => {
       const done = press;
@@ -311,7 +319,12 @@ export function useTouchDrag(selector: string, targets: string, handlers: TouchD
     const onMove = (e: TouchEvent) => {
       const touch = e.touches[0];
       if (!press || !touch) return;
-      const far = Math.hypot(touch.clientX - press.x, touch.clientY - press.y) > LONG_PRESS_SLOP;
+      const dy = touch.clientY - press.y;
+      let far = Math.hypot(touch.clientX - press.x, dy) > LONG_PRESS_SLOP;
+      if (press.menu && !press.lifted && far) {
+        const row = press.pressed.getBoundingClientRect();
+        far = Math.abs(dy) > MENU_SLOP && (touch.clientY < row.top || touch.clientY > row.bottom);
+      }
       if (!press.lifted) {
         if (!press.menu) {
           if (far) release();

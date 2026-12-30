@@ -379,6 +379,7 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
         { type: "message", role: "user", content: [{ type: "input_text", text: expect.stringContaining("my dog is named Biscuit") }] },
         { type: "message", role: "user", content: [{ type: "input_text", text: expect.stringContaining("remember that") }] },
       ]));
+      expect(history.filter((item: { content: { text: string }[] }) => /^(?:-- .+ --\n)?(?:User|Assistant)/.test(item.content[0]!.text))).toEqual([]);
       const turnStart = switched.calls.find((call: { method: string }) => call.method === "turn/start");
       expect(turnStart.params.input[0].text).toMatch(/joining this conversation[\s\S]*what is my dog called\?/);
     },

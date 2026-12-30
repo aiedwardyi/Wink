@@ -31,6 +31,7 @@ import { createPeopleOnlyRoom } from "./people-only.ts";
 import { peopleRoute } from "./people-routes.ts";
 import { removeTestData } from "../testing/test-home.ts";
 import { evalSlice } from "../testing/source-slice.ts";
+import { unreadWorkerPage } from "../worker-permissions.ts";
 
 const COMMS = "c".repeat(48);
 const BOT = "Bearer bot-token";
@@ -133,7 +134,7 @@ beforeAll(async () => {
     isLoopbackHost: () => true, hostMatchesRemote: () => false, isAllowedOrigin: () => true, originAllowedByRemote: () => false, linkedFileGrant: () => null,
     peopleRoute, hostFileRoute, joinedRoute, joinedFileRoute, commsCallers: { resolve: (value: string) => value === BOT },
     traceOpenBots: () => {}, desktopRequest: () => false, pageSize: () => undefined, OPEN_CHAT_HEADER: "x-open-chat", offscreenLimit: () => 0,
-    MESSAGE_PAGE_MAX: 200, lateWorkerStatus: async () => {}, chatListPage: async () => null, usesRoomOrder,
+    MESSAGE_PAGE_MAX: 200, lateWorkerStatus: async () => {}, chatListPage: async () => null, unreadWorkerPage, usesRoomOrder,
     publicBotRecord: (bot: unknown) => bot, publicGroupState: (group: unknown) => group,
     messagePage: (id: string, limit: number) => {
       const rows = store.messagesFor(id);

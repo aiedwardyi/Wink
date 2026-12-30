@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { hapticTick } from "./phone-swipe";
 import { useListMenuDismiss } from "./use-hold-menu";
-import { LONG_PRESS_MS, useTouchDrag, type TouchDragHandlers } from "./use-touch-drag";
+import { LONG_PRESS_MS, MENU_SLOP, useTouchDrag, type TouchDragHandlers } from "./use-touch-drag";
 
 vi.mock("./phone-swipe", () => ({ hapticTick: vi.fn() }));
 
@@ -123,9 +123,9 @@ it("keeps the held menu when the browser takes the touch away", async () => {
     await act(async () => root.render(createElement(List, { handlers })));
     const row = host.querySelector<HTMLElement>("[data-row]")!;
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const touch = async (type: string, x = 100) => {
+    const touch = async (type: string, y = 100) => {
       const event = new Event(type, { bubbles: true, cancelable: true });
-      Object.defineProperty(event, "touches", { value: type === "touchcancel" ? [] : [{ clientX: x, clientY: 100 }] });
+      Object.defineProperty(event, "touches", { value: type === "touchcancel" ? [] : [{ clientX: 100, clientY: y }] });
       await act(async () => row.dispatchEvent(event));
     };
     await touch("touchstart");
@@ -137,7 +137,7 @@ it("keeps the held menu when the browser takes the touch away", async () => {
     // a row already on its way still goes back
     await touch("touchstart");
     await act(async () => void vi.advanceTimersByTime(LONG_PRESS_MS));
-    await touch("touchmove", 120);
+    await touch("touchmove", 101 + MENU_SLOP);
     expect(row.hasAttribute("data-touch-lifted")).toBe(true);
     await touch("touchcancel");
     expect(row.hasAttribute("data-touch-lifted")).toBe(false);

@@ -76,11 +76,11 @@ const grow = (by: number) => act(async () => {
 });
 /** The wheel turns over `over`, and the browser scrolls `moves` by as much. `at`: when, for turns with a pause between them. */
 const wheel = (over: Element, moves: HTMLElement, deltaY: number, deltaX = 0, at?: number) => act(async () => {
-  const event = new WheelEvent("wheel", { deltaY, deltaX, bubbles: true });
-  if (at !== undefined) Object.defineProperty(event, "timeStamp", { value: at });
+  const event = new WheelEvent("wheel", { deltaY, deltaX, bubbles: true }), scroll = new Event("scroll");
+  if (at !== undefined) for (const one of [event, scroll]) Object.defineProperty(one, "timeStamp", { value: at });
   over.dispatchEvent(event);
   moves.scrollTop += deltaY;
-  moves.dispatchEvent(new Event("scroll"));
+  moves.dispatchEvent(scroll);
 });
 
 afterEach(async () => {
@@ -193,6 +193,42 @@ describe.each(["chat", "group"] as const)("a %s at its newest message", (view) =
     await wheel(chat, chat, -2);
     await grow(80);
     expect(below(chat)).toBe(0);
+  });
+
+  it("stays there when a sideways swipe runs out before the chat has moved", async () => {
+    const chat = await mount(view);
+    for (let i = 0; i < 2; i++) await wheel(chat, chat, -6, 25);
+    await act(async () => {
+      for (const deltaY of [-5, -1]) chat.dispatchEvent(new WheelEvent("wheel", { deltaY, deltaX: 25, bubbles: true }));
+      chat.scrollTop -= 5;
+      chat.dispatchEvent(new Event("scroll"));
+    });
+    await grow(120);
+    expect(below(chat)).toBe(0);
+  });
+
+  it("stays there when a busy PC moves it late and once for three sideways turns", async () => {
+    const chat = await mount(view);
+    const at = (event: Event, value: number) => chat.dispatchEvent(Object.defineProperty(event, "timeStamp", { value }));
+    await act(async () => {
+      for (const deltaY of [4, -6, -6, -6]) at(new WheelEvent("wheel", { deltaY, deltaX: 25, bubbles: true }), 1_000);
+      chat.scrollTop -= 18;
+      at(new Event("scroll"), 3_000);
+    });
+    await grow(120);
+    expect(below(chat)).toBe(0);
+  });
+
+  it("holds the place the scrollbar was pulled to right after a sideways swipe", async () => {
+    const chat = await mount(view);
+    await act(async () => {
+      for (const deltaY of [-24, -1]) chat.dispatchEvent(new WheelEvent("wheel", { deltaY, deltaX: 75, bubbles: true }));
+      chat.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      chat.scrollTop -= 36;
+      chat.dispatchEvent(new Event("scroll"));
+    });
+    await grow(120);
+    expect(below(chat)).toBe(156);
   });
 
   it("stays there after a sideways swipe", async () => {

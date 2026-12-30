@@ -6,6 +6,8 @@ export type HoldMenu = {
 };
 
 const touchGuards = new WeakMap<Document, () => void>();
+/** A touch's click comes no later than this after the finger is up. */
+export const LATE_CLICK_MS = 1000;
 
 function swallow(event: Event) {
   if (event.cancelable) event.preventDefault();
@@ -35,13 +37,13 @@ export function guardMenuTouch(doc: Document, released = false): () => void {
     swallow(event);
     released = true;
     clearTimeout(timer);
-    timer = setTimeout(cleanup, 1000);
+    timer = setTimeout(cleanup, LATE_CLICK_MS);
   };
   for (const name of ["pointerdown", "touchstart"]) doc.addEventListener(name, start, { capture: true, passive: false });
   for (const name of ["pointerup", "pointercancel", "touchend", "touchcancel"]) doc.addEventListener(name, end, { capture: true, passive: false });
   for (const name of ["pointermove", "touchmove", "mousedown", "mouseup", "click", "contextmenu"]) doc.addEventListener(name, swallow, { capture: true, passive: false });
   doc.defaultView?.addEventListener("blur", cleanup);
-  if (released) timer = setTimeout(cleanup, 1000);
+  if (released) timer = setTimeout(cleanup, LATE_CLICK_MS);
   touchGuards.set(doc, cleanup);
   return cleanup;
 }

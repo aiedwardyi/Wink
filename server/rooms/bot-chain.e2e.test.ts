@@ -147,6 +147,7 @@ it.each([
   expect((await api("POST", `/api/groups/${id}/messages`, { text: "@Beta hello" })).status).toBe(202);
   await waitFor(async () => (await said()).length > notes.length + 1 && !(await room()).working, "Beta's turn");
   expect((await said()).map((row: any) => [row.from.name, row.text])).toEqual([...[...notes, line.text].map((text) => ["Alpha", text]), ["Beta", "hello from fake claude"]]);
+  expect((await room()).messages.filter((row: any) => row.role === "bot" && !row.from)).toEqual([]);
   if (hosted) expect((await roomEntries(team.roomId)).filter((entry) => entry.author.name === "Alpha")).toMatchObject([line]);
 }, 90_000);
 

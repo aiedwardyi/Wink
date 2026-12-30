@@ -51,6 +51,16 @@ const AVATAR_LABEL_KEYS: Partial<Record<BotAvatarChoice, MessageKey>> = {
   "icon-56": "bot.avatarCircuit",
   "icon-57": "bot.avatarGlass",
   "icon-58": "bot.avatarSakura",
+  "icon-59": "bot.avatarOrangePlanet",
+  "icon-60": "bot.avatarBluePlanet",
+  "icon-61": "bot.avatarGreenPlanet",
+  "icon-62": "bot.avatarMoon",
+  "icon-63": "bot.avatarVioletPlanet",
+  "icon-64": "bot.avatarOrangeHelmet",
+  "icon-65": "bot.avatarBlueHelmet",
+  "icon-66": "bot.avatarGreenHelmet",
+  "icon-67": "bot.avatarSilverHelmet",
+  "icon-68": "bot.avatarVioletHelmet",
 };
 
 export function BotProfileAvatarCard({

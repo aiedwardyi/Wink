@@ -212,7 +212,7 @@ function wiring(driverKind: string, rateLimitsByInstance: Map<string, RateLimits
   const routeAt = source.indexOf("const previous = rateLimitsByInstance.get(instanceId);", source.indexOf("/^\\/api\\/usage\\/(refresh|check)"));
   const route = source.slice(routeAt, source.indexOf("const newest = rateLimitsByInstance.get(instanceId);", routeAt));
   const scope = { registry: { get: () => ({ driverKind }) }, instanceConfigs: () => ({ claude: { config: {}, environment: { CLAUDE_CONFIG_DIR: dir } } }), cfg: {}, accounts: { snapshot: [] },
-    refreshUsage, z, liveRateLimits, rateLimitsByInstance, scheduleSaveRateLimits: () => {}, DATA_DIR: dir, usageBoard: { recordReport: () => {}, touch: () => {} } };
+    refreshUsage, z, liveRateLimits, rateLimitsByInstance, scheduleSaveRateLimits: () => {}, DATA_DIR: dir, usageBoard: { recordReport: () => {}, touch: () => {}, login: () => {} } };
   const compile = (javascript: string, ...names: string[]) => new Function(...Object.keys(scope), ...names, javascript).bind(null, ...Object.values(scope));
   return {
     usage: compile(`return (${usage})(row);`, "row") as ConstructorParameters<typeof LimitWaits>[0]["usage"],

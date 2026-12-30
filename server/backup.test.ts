@@ -10,7 +10,11 @@ import { removeTestData, testHome } from "./testing/test-home.ts";
 
 import type { Message } from "./store.ts";
 
-const copyPlan = vi.hoisted(() => ({ fail: null as string | null }));
+const copyPlan = vi.hoisted(() => ({
+  fail: null as string | null,
+  file: null as { path: string; code: string } | null,
+  blocked: null as string | null,
+}));
 const modes = vi.hoisted(() => new Map<string, number>());
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -28,7 +32,26 @@ vi.mock("node:fs", async (importOriginal) => {
       if (stat && modes.has(path)) Object.assign(stat, { mode: modes.get(path) });
       return stat;
     },
+    readdirSync: (...args: Parameters<typeof actual.readdirSync>) => {
+      if (copyPlan.blocked === args[0]) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      return actual.readdirSync(...args);
+    },
+    lstatSync: (...args: Parameters<typeof actual.lstatSync>) => {
+      const file = copyPlan.file;
+      if (file && file.path === args[0] && ["EACCES", "ENOENT"].includes(file.code)) throw Object.assign(new Error(file.code), file);
+      return actual.lstatSync(...args);
+    },
+    // A file another program holds can be neither copied nor read.
+    readFileSync: (...args: Parameters<typeof actual.readFileSync>) => {
+      const file = copyPlan.file;
+      if (file?.code === "EBUSY" && file.path === args[0]) throw Object.assign(new Error(file.code), { ...file, syscall: "open" });
+      return actual.readFileSync(...args);
+    },
     copyFileSync: (...args: Parameters<typeof actual.copyFileSync>) => {
+      const file = copyPlan.file;
+      if (file && file.path === args[0]) {
+        throw Object.assign(new Error(file.code), { ...file, syscall: "copyfile", dest: args[1] });
+      }
       if (copyPlan.fail) throw Object.assign(new Error(copyPlan.fail), { code: copyPlan.fail });
       return actual.copyFileSync(...args);
     },
@@ -88,6 +111,8 @@ function files(root: string): string[] {
 
 beforeEach(() => {
   copyPlan.fail = null;
+  copyPlan.file = null;
+  copyPlan.blocked = null;
 });
 
 afterEach(() => {
@@ -121,6 +146,114 @@ describe("backup place", () => {
 });
 
 describe("writeBackup", () => {
+  async function editedAtlas() {
+    seed();
+    const dir = join(temp(), "Wink Backups");
+    const at = 1_750_000_000_000;
+    await writeBackup({ ...options(dir, at), pauseMs: 0 });
+    const old = latestBackup(dir)!;
+    const desk = join(DATA_DIR, "workspaces", "atlas");
+    const file = join(desk, "memory", "tea.md");
+    // A different size rules out a hard link to the earlier copy.
+    writeFileSync(file, "oolong");
+    writeFileSync(join(desk, "notes.txt"), "edited draft");
+    appendMessage("t-atlas", msg("latest", "bring tea"));
+    return { file, old, next: { ...options(dir, at + 1), pauseMs: 0 } };
+  }
+
+  it("keeps the last readable note alongside the new chat and other edits", async () => {
+    const { file, next } = await editedAtlas();
+    copyPlan.file = { path: file, code: "EBUSY" };
+
+    const summary = await writeBackup(next);
+
+    expect(summary).toMatchObject({
+      chats: 3, rows: 10, bots: 1, rooms: 1, routines: 2,
+      files: 3, memoryFiles: 2, attachments: 1, skipped: 2,
+    });
+    const entries = listBackups(next.dir);
+    expect(entries).toHaveLength(2);
+    const entry = entries[0]!;
+    expect(entry.summary).toEqual(summary);
+    const bot = readBackupBot(entry.path, "atlas")!;
+    expect(bot.bot.name).toBe("Atlas");
+    expect(readBackupThread(entry.path, "t-atlas")?.messages).toContainEqual(msg("latest", "bring tea"));
+    expect(readBackupThread(entry.path, "t-room")?.messages).toHaveLength(3);
+    expect(readFileSync(join(bot.folder!, "notes.txt"), "utf8")).toBe("edited draft");
+    expect(readFileSync(join(bot.folder!, "MEMORY.md"), "utf8")).toContain("green tea");
+    expect(readFileSync(join(bot.folder!, "memory", "tea.md"), "utf8")).toBe("green");
+    expect(existsSync(join(bot.folder!, "movie.mp4"))).toBe(false);
+    expect(readFileSync(join(entry.path, "attachments", "cat.png"), "utf8")).toBe("png");
+  });
+
+  it("keeps a locked note through ten saves on the same day and takes the edit once unlocked", async () => {
+    const { file, next } = await editedAtlas();
+    copyPlan.file = { path: file, code: "EBUSY" };
+    const tea = () => listBackups(next.dir).map(({ path }) => readFileSync(join(path, "bots", "atlas", "memory", "tea.md"), "utf8"));
+    for (let i = 0; i < 10; i++) {
+      await writeBackup({ ...next, now: next.now + i });
+      expect(tea()).toEqual(["green", "green"]);
+    }
+    copyPlan.file = null;
+    await writeBackup({ ...next, now: next.now + 10 });
+    expect(tea()).toEqual(["oolong", "green"]);
+  });
+
+  it.each(["listing", "folder", "file"])("keeps the saved notes through a blocked %s", async (part) => {
+    const { file, next } = await editedAtlas();
+    const folder = join(DATA_DIR, "workspaces", "atlas", "memory");
+    if (part === "listing") copyPlan.blocked = folder;
+    else copyPlan.file = { path: part === "folder" ? folder : file, code: "EACCES" };
+    expect(await writeBackup(next)).toMatchObject({ files: 3, memoryFiles: 2, skipped: 2 });
+    const path = latestBackup(next.dir)!.path;
+    expect(readFileSync(join(path, "bots", "atlas", "memory", "tea.md"), "utf8")).toBe("green");
+  });
+
+  it("keeps only the saved settings when config cannot be read", async () => {
+    const { next } = await editedAtlas();
+    copyPlan.file = { path: join(DATA_DIR, "config.json"), code: "EBUSY" };
+    expect(await writeBackup(next)).toMatchObject({ skipped: 2 });
+    expect(JSON.parse(readFileSync(join(latestBackup(next.dir)!.path, "settings.json"), "utf8"))).toEqual({ profile: { name: "Ed" } });
+  });
+
+  it.each(["deleted", "removed after listing", "too large"])("leaves a previously saved note out when it is %s", async (change) => {
+    const { file, next } = await editedAtlas();
+    if (change === "deleted") unlinkSync(file);
+    else if (change === "removed after listing") copyPlan.file = { path: file, code: "ENOENT" };
+    else truncateSync(file, BACKUP_FILE_LIMIT);
+    await writeBackup(next);
+    expect(existsSync(join(latestBackup(next.dir)!.path, "bots", "atlas", "memory", "tea.md"))).toBe(false);
+  });
+
+  it("leaves the earlier backup intact when its copy also cannot be read", async () => {
+    const { old, next } = await editedAtlas();
+    copyPlan.blocked = join(DATA_DIR, "workspaces", "atlas", "memory");
+    copyPlan.file = { path: join(old.path, "bots", "atlas", "memory", "tea.md"), code: "EACCES" };
+    await expect(writeBackup(next)).rejects.toMatchObject({ code: "EACCES" });
+    expect(listBackups(next.dir)).toEqual([old]);
+  });
+
+  it("finishes the first backup with a locked note", async () => {
+    seed();
+    const dir = temp();
+    copyPlan.file = { path: join(DATA_DIR, "workspaces", "atlas", "MEMORY.md"), code: "EBUSY" };
+    expect(await writeBackup(options(dir))).toMatchObject({ files: 2, memoryFiles: 1, skipped: 2 });
+    expect(existsSync(join(latestBackup(dir)!.path, "bots", "atlas", "MEMORY.md"))).toBe(false);
+  });
+
+  it("A drive that fills up while saving a bot file leaves the earlier backup intact and no new one", async () => {
+    const { file, old, next } = await editedAtlas();
+    copyPlan.file = { path: file, code: "ENOSPC" };
+
+    const failure = await writeBackup(next).catch((error: unknown) => error);
+
+    expect(backupFailure(failure)).toBe("the disk is full");
+    expect(listBackups(next.dir)).toEqual([old]);
+    const bot = readBackupBot(old.path, "atlas")!;
+    expect(readFileSync(join(bot.folder!, "memory", "tea.md"), "utf8")).toBe("green");
+    expect(readFileSync(join(bot.folder!, "notes.txt"), "utf8")).toBe("draft");
+  });
+
   it("writes every chat, the lists, settings without keys, memory and small files, summary last", async () => {
     seed();
     const dir = join(temp(), "Wink Backups");

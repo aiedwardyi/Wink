@@ -1,9 +1,10 @@
 import { z } from "zod";
 import { commitLaunchNote, submittedAgo } from "./launch-note.ts";
+import { steadyNow } from "../shared/steady-time.ts";
 import type { requestCredentials } from "./phone-auth.ts";
 import { apiRequestAuthorized } from "./remote-access.ts";
 import type { Store } from "./store.ts";
-import type { TerminalBridgeAccess } from "./terminal-snapshot.ts";
+import { takeEntered, type TerminalBridgeAccess } from "./terminal-snapshot.ts";
 
 type TerminalResumeContext = {
   store: Pick<Store, "bot" | "activeLeaf" | "appendMessage">;
@@ -36,8 +37,9 @@ export async function terminalResumeResponse(
   if (!parsed.success) return { status: 400, body: { error: "sessionId is required" } };
   const { sessionId, submittedAgo, afterMessageId } = parsed.data;
   const threadId = bot.threadId;
+  const submittedAt = takeEntered(botId, sessionId, steadyNow() - submittedAgo);
   const note = await commitLaunchNote({
-    access: context.access, botId, threadId, submittedAgo, afterMessageId,
+    access: context.access, botId, threadId, ...(submittedAt === undefined ? { submittedAgo, afterMessageId } : { submittedAt }),
     activeLeaf: id => store.activeLeaf(id),
     appendMessage: (id, text, workerActivity, fields) => store.appendMessage(id, { role: "bot", kind: "launch", text, ...fields, workerActivity, origin: context.deviceId }),
     canResume: run => !!run && run.state !== "working" && store.bot(botId)?.threadId === threadId,

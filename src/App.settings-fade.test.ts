@@ -52,7 +52,7 @@ it.each([
   { bridge: "pointDevice", saveData: true },
 ])("first Settings click while boot requests are pending ($bridge, Save-Data $saveData)", async ({ bridge, saveData }) => {
   vi.stubGlobal(bridge, { platform: "win32", pointTarget: vi.fn(), deviceWindow: {} });
-  Object.defineProperty(navigator, "connection", { value: { saveData }, configurable: true });
+  Object.defineProperty(navigator, "connection", { value: Object.assign(new EventTarget(), { saveData }), configurable: true });
   await act(async () => root.render(createElement(App)));
   await act(async () => vi.dynamicImportSettled());
 

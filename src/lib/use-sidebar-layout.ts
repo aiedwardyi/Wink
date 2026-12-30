@@ -1,5 +1,7 @@
 import { useLayoutEffect, useRef, useState, type DragEvent, type PointerEvent, type RefObject } from "react";
 
+import { LATE_CLICK_MS } from "./use-hold-menu";
+
 export function useSidebarChoices<T>(items: T[], key: (item: T) => string) {
   const [held, setHeld] = useState<T[] | null>(null);
   const live = held && new Set(items.map(key));
@@ -65,6 +67,7 @@ function approaching(list: HTMLElement, event: globalThis.PointerEvent, held: bo
 /** Keep row positions while badges, messages and actions update. */
 export function useSidebarLayout<T>(aside: RefObject<HTMLElement | null>, held: RefObject<HeldSidebarLayout<T> | null>, layout: T, query: string, density: string, folded: Set<string>, order: object, dragging: "start" | "over" | null) {
   const over = useRef(new Map<number, HTMLElement>());
+  const fingers = useRef(new Set<() => void>());
   const [, draw] = useState(0);
   const current = held.current;
   const active = dragging !== "over" && current?.query === query && current.density === density && current.folded === folded && current.order === order ? current : null;
@@ -88,7 +91,8 @@ export function useSidebarLayout<T>(aside: RefObject<HTMLElement | null>, held: 
     draw((n) => n + 1);
   };
   const leave = (event: PointerEvent<HTMLElement>) => {
-    over.current.delete(event.pointerId);
+    // a finger "leaves" before its click lands
+    if (event.pointerType !== "touch") over.current.delete(event.pointerId);
     // A native drag sends pointercancel and pointerout even on the same row.
     if (!dragging) release();
   };
@@ -111,6 +115,47 @@ export function useSidebarLayout<T>(aside: RefObject<HTMLElement | null>, held: 
         over.current.set(event.pointerId, list);
         hold();
       } else if (over.current.delete(event.pointerId)) release();
+    }, options);
+    document.addEventListener("pointerdown", ({ pointerType, pointerId, target, clientX, clientY }) => {
+      if (pointerType !== "touch" || !(target instanceof Node && panel.contains(target))) return;
+      const press = new AbortController();
+      const during = { capture: true, signal: press.signal };
+      let tap = false;
+      const end = () => {
+        if (press.signal.aborted) return;
+        press.abort();
+        fingers.current.delete(up);
+        over.current.delete(pointerId);
+        release();
+      };
+      const up = () => { if (!tap) end(); };
+      fingers.current.add(up);
+      // while this finger is down a click is another one's
+      window.addEventListener("click", () => { if (tap) end(); }, during);
+      window.addEventListener("pointerup", (event) => {
+        if (event.pointerId !== pointerId) return;
+        // only a finger that stays in place gets a click after it is up
+        tap = Math.hypot(event.clientX - clientX, event.clientY - clientY) <= 10;
+        if (!tap) end();
+        // a press that opens or closes a menu gets none, and nothing tells
+        else setTimeout(end, LATE_CLICK_MS);
+      }, during);
+      // once the list scrolls the pointer is cancelled while the finger is still down
+      // Safari names the text under the finger, the pointer its element.
+      const here = ({ target: at }: { target: EventTarget | null }) => at instanceof Node && target.contains(at);
+      const lifted = (event: Event) => {
+        // SAFETY: touchend and touchcancel are TouchEvents; a bare EventTarget does not say so.
+        const touches = Array.from((event as TouchEvent).touches);
+        // the last finger can lift from a name that went away, where no other finger hears it
+        if (!touches.length) for (const each of fingers.current) each();
+        else if (here(event) && !touches.some(here)) up();
+      };
+      for (const type of ["touchend", "touchcancel"]) {
+        window.addEventListener(type, lifted, during);
+        target.addEventListener(type, lifted, during);
+      }
+      over.current.set(pointerId, list);
+      hold();
     }, options);
     document.addEventListener("pointermove", (event) => {
       if (over.current.size || event.pointerType !== "mouse" || event.buttons || !(event.movementX || event.movementY)) return;

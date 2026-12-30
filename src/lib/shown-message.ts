@@ -27,6 +27,24 @@ export const askedFrom = (rows: readonly CountedMessage[], at: number) => rows.f
 /** A working note whose turn has its answer above it, with no line steered in between. */
 export const isLateNote = (rows: readonly (CountedMessage & { replyTurnId?: string })[], at: number) => isWorkingNote(rows[at]!) && Boolean(rows[at]!.replyTurnId)
   && rows.slice(askedFrom(rows, at), at).some((row) => row.replyTurnId === rows[at]!.replyTurnId && isNewReply(row));
+/** New replies among these rows: each answer, and one for a turn that wrote only working notes, unless `counted` elsewhere. */
+export function newReplies(rows: ReadonlyArray<CountedMessage & { replyTurnId?: string }>, places: number[], counted: ReadonlyArray<string | undefined> = []): number {
+  const replies = places.filter((at) => isReply(rows[at]!));
+  const answers = replies.filter((at) => isNewReply(rows[at]!));
+  const answered = new Set([...counted, ...answers.map((at) => rows[at]!.replyTurnId)]);
+  const notes = new Set(replies.filter((at) => !answered.has(rows[at]!.replyTurnId)));
+  if (!notes.size) return answers.length;
+  // An answer outside the unread rows rules out later notes only until the next steer.
+  const earlier = new Set<string>();
+  const noted = new Set<string | undefined>();
+  rows.forEach((row, at) => {
+    const turn = row.replyTurnId;
+    if (notes.has(at) && (!turn || !earlier.has(turn))) noted.add(turn);
+    if (row.role === "user" && row.steered) earlier.clear();
+    else if (turn && isNewReply(row)) earlier.add(turn);
+  });
+  return answers.length + noted.size;
+}
 export const readBoundary = (message: CountedMessage, readAt?: number) => readAt === undefined
   ? message.role === "user" && message.author?.kind !== "person"
   : (message.at ?? Infinity) <= readAt;

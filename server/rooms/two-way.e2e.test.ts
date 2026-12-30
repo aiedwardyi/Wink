@@ -11,6 +11,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { restartLine } from "../../shared/ask-end.ts";
 import type { VisitorFrame } from "../../shared/visitors.ts";
+import { retryingBusy } from "../atomic.ts";
 import { lessonDay } from "../group-lessons.ts";
 import { askedOwnerLine, chainShutLine } from "../owner-search.ts";
 import { httpsRequest } from "../phone-relay/https.ts";
@@ -120,7 +121,7 @@ function pc(person: string, botName: string, secret: string) {
     },
     events: () => openSse(`${base}/api/events`),
     stop: () => stopHarness(child),
-    drop: () => removeTestData(home),
+    drop: () => retryingBusy(() => removeTestData(home)),
   };
   return self;
 }

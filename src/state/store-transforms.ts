@@ -28,8 +28,32 @@ export function terminalAttentionForBot(attention: TerminalAttentionMap, botId: 
   return latest;
 }
 
+/** A bot's open panes. An older PC still names them by its chat. */
+export const terminalPanesForBot = (threads: AppState["terminalThreads"], bot: Pick<Bot, "id" | "threadId">) => threads?.[bot.id] ?? threads?.[bot.threadId];
+
 export function terminalAttentionCount(attention: TerminalAttentionMap): number {
   return Object.keys(attention).length;
+}
+
+type RowLinks = { ids: Set<string>; parents: Set<string | null | undefined> };
+const linksOf = new WeakMap<readonly Message[], RowLinks>();
+
+function rowLinks(messages: readonly Message[]): RowLinks {
+  let links = linksOf.get(messages);
+  if (!links) linksOf.set(messages, links = { ids: new Set(messages.map((row) => row.id)), parents: new Set(messages.map((row) => row.parentId)) });
+  return links;
+}
+
+/** The new rows take the links along: missed rows land one by one, and each would read the whole chat for its own. */
+function handRowLinks(before: readonly Message[], after: readonly Message[], added?: Message) {
+  const links = linksOf.get(before);
+  if (!links) return;
+  linksOf.delete(before);
+  linksOf.set(after, links);
+  if (added) {
+    links.ids.add(added.id);
+    links.parents.add(added.parentId);
+  }
 }
 
 function messageIsAncestor(messages: readonly Message[], childId: string, ancestorId: string): boolean {
@@ -349,4 +373,4 @@ function claimCardAnswer(
   return true;
 }
 
-export { messageIsAncestor, holdStopping, rememberConsumedQueueId, reconcileSnapshotQueues, notificationOwner, notificationGroup, updateBot, withMascotMotion, patchCard, patchGroupCard, openOnboardingCard, dismissOnboardingCard, holdOlderPatch, keepNewestScreenFrames, cachedTail, applyAnswerCard, applyReopenCard, claimCardAnswer };
+export { messageIsAncestor, rowLinks, handRowLinks, holdStopping, rememberConsumedQueueId, reconcileSnapshotQueues, notificationOwner, notificationGroup, updateBot, withMascotMotion, patchCard, patchGroupCard, openOnboardingCard, dismissOnboardingCard, holdOlderPatch, keepNewestScreenFrames, cachedTail, applyAnswerCard, applyReopenCard, claimCardAnswer };

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { composerEnterIntent, isComposerEnterKey, isHangul } from "./composer-enter";
+import { composerEnterIntent, isComposerEnterKey, isHangul, modUsedAfter } from "./composer-enter";
 
 function enter(
   overrides: {
@@ -160,5 +160,41 @@ describe("composerEnterIntent", () => {
         idle,
       ),
     ).toBe("send");
+  });
+});
+
+describe("modUsedAfter", () => {
+  type Key = Parameters<typeof modUsedAfter>[0];
+  const ctrl: Key = { key: "Control", code: "ControlLeft", ctrlKey: true };
+  const v: Key = { key: "v", code: "KeyV", ctrlKey: true };
+  const used = (...keys: Key[]) => keys.reduce((was, key) => modUsedAfter(key, was), false);
+  const cmd: Key = { key: "Meta", code: "MetaLeft", metaKey: true };
+
+  it.each<[string, Key[]]>([
+    ["Ctrl+V", [ctrl, v]],
+    ["Ctrl held long before and after V", [ctrl, { ...ctrl, repeat: true }, v, { ...ctrl, repeat: true }]],
+    ["Cmd+V", [cmd, { key: "v", code: "KeyV", metaKey: true }]],
+    ["Ctrl+V on a Korean keyboard", [ctrl, { key: "Process", code: "KeyV", ctrlKey: true }]],
+    ["Ctrl+Shift+V", [ctrl, { key: "Shift", code: "ShiftLeft", ctrlKey: true }, { key: "V", code: "KeyV", ctrlKey: true }]],
+  ])("takes the Ctrl or Cmd of a paste: %s", (_name, keys) => {
+    expect(used(...keys)).toBe(true);
+    expect(composerEnterIntent(enter({ ctrlKey: true, keyCode: 13 }), { ...idle, modUsed: used(...keys) })).toBe("send");
+  });
+
+  it.each<[string, Key[]]>([
+    ["Ctrl alone", [ctrl]],
+    ["Ctrl pressed again after Ctrl+V", [ctrl, v, ctrl]],
+    ["Ctrl+Left", [ctrl, { key: "ArrowLeft", code: "ArrowLeft", ctrlKey: true }]],
+    ["Ctrl+Shift+Left", [ctrl, { key: "Shift", code: "ShiftLeft", ctrlKey: true }, { key: "ArrowLeft", code: "ArrowLeft", ctrlKey: true }]],
+    ["Cmd+Left", [cmd, { key: "ArrowLeft", code: "ArrowLeft", metaKey: true }]],
+    ["Ctrl+Z", [ctrl, { key: "z", code: "KeyZ", ctrlKey: true }]],
+    ["Ctrl+Left after Ctrl+V", [ctrl, v, { key: "ArrowLeft", code: "ArrowLeft", ctrlKey: true }]],
+    ["the other Ctrl after Ctrl+V", [ctrl, v, { ...ctrl, code: "ControlRight" }]],
+    ["Ctrl after typing", [{ key: "a", code: "KeyA" }, ctrl]],
+    ["a second Ctrl+Enter in one hold", [ctrl, { key: "Enter", code: "Enter", ctrlKey: true }]],
+    ["the Enter an IME takes first", [ctrl, { key: "Process", code: "Enter", ctrlKey: true }]],
+    ["a Ctrl an IME takes", [ctrl, v, { key: "Process", code: "ControlLeft", ctrlKey: true }]],
+  ])("leaves it for Ctrl+Enter: %s", (_name, keys) => {
+    expect(used(...keys)).toBe(false);
   });
 });

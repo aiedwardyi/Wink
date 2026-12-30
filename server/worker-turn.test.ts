@@ -43,7 +43,7 @@ it("sends a helper's news to the group only while its bot is in it, else to the 
   expect(paneRoom("b", "from-first", inRoom)).toBeUndefined();
   expect(chatPanes(counts, () => "second chat", inRoom)).toEqual({
     counts: { b: 1 }, panes: { b: ["first"] },
-    threads: { "second chat": [{ sessionId: "from-first", label: "first" }], group: [{ sessionId: "from-group", label: "second", botId: "b" }] },
+    threads: { b: [{ sessionId: "from-first", label: "first" }], "second chat": [{ sessionId: "from-first", label: "first" }], group: [{ sessionId: "from-group", label: "second", botId: "b" }] },
   });
   // the group was deleted, or its bot left
   groups.clear();
@@ -76,7 +76,7 @@ it("keeps the launch chat after release while the other turn can take over writi
   const live = { counts: { b: 2 }, panes: { b: ["same", "same"] }, sessions: { b: ["restarted", "private"] } };
   expect(chatPanes(live, () => "private", (_bot, chat) => chat === "room")).toEqual({
     counts: { b: 1 }, panes: { b: ["same"] },
-    threads: { room: [{ sessionId: "restarted", label: "same", botId: "b" }], private: [{ sessionId: "private", label: "same" }] },
+    threads: { room: [{ sessionId: "restarted", label: "same", botId: "b" }], b: [{ sessionId: "private", label: "same" }], private: [{ sessionId: "private", label: "same" }] },
   });
 });
 

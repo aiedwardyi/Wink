@@ -19,6 +19,8 @@ const SITES = {
   // Control requests only, never a model turn.
   "server/claude-usage-probe.ts": { launches: 1 },
   "companion/src/listener.ts": { launches: 1 },
+  // macOS's own memory count, never an AI.
+  "electron/available-memory.mjs": { launches: 1 },
   "electron/build-speech-helper.mjs": { launches: 4 },
   "electron/companion.mjs": { launches: 1 },
   "electron/cua.mjs": { launches: 2 },

@@ -1651,6 +1651,21 @@ describe("a user Sign Out removes the account from Usage and Connections", () =>
     expect(restarted.registry.accountBlocked(base)).toBe(false);
   });
 
+  it.each(["still there", "already gone"])("finishes a retried removal after a restart when its login is %s", async (login) => {
+    const f = await fixture(vi.fn());
+    const added = await f.add("codex");
+    f.statuses.set("codex", { state: "available", authenticated: true, account: "first@example.test" });
+    f.failLogout();
+    await expect(f.controller.remove("codex", added.id, undefined, "first@example.test")).rejects.toMatchObject({ code: "sign-out-failed" });
+    f.controller.dispose();
+    const restarted = await fixture(vi.fn(), false, false, f.dir);
+    restarted.statuses.set("codex", login === "still there" ? { state: "available", authenticated: true, account: "first@example.test" } : { state: "available", authenticated: false });
+    await restarted.controller.restore();
+    await expect(restarted.controller.remove("codex", added.id)).resolves.toEqual({ state: "removed", destinationId: added.id });
+    expect(restarted.statuses.get("codex")).toMatchObject({ authenticated: false });
+    expect(await listed(restarted, "codex")).toMatchObject({ connections: [added.id], mainId: added.id });
+  });
+
   it.each(["codex", "claude"])("takes a signed-out %s base off both lists, after a restart too, while another account is left", async (base) => {
     const f = await fixture(vi.fn());
     const added = await f.add(base);

@@ -1,7 +1,7 @@
 // The team's side of a group's guest link. A bot never makes a way in.
 import type { ServerResponse } from "node:http";
 
-import { GUEST_SITE, linkName, mayNameLink } from "../../shared/link-name.ts";
+import { linkName, mayNameLink, shortLink } from "../../shared/link-name.ts";
 import { LINK_TAG_TRIES, linkTag, type GuestLinkName } from "../../shared/relay-protocol.ts";
 import { VISITOR_PAGE, type GuestLinkAction, type VisitorLinkView } from "../../shared/visitors.ts";
 import { json } from "../http-helpers.ts";
@@ -66,7 +66,7 @@ function guestLinkView(roomId: string | undefined, { relayHost, groupName, short
   return {
     on: true,
     ...(link?.open && relayHost ? { url: `https://${relayHost}${VISITOR_PAGE}#${link.id}.${link.secret}` } : {}),
-    ...(named && relayHost && short?.linkLeads({ name: named.name, tag: named.code.slice(0, 2) }) ? { short: `${GUEST_SITE}/${named.name}#${named.code}` } : {}),
+    ...(named && relayHost && short?.linkLeads({ name: named.name, tag: named.code.slice(0, 2) }) ? { shortUrl: shortLink(named.name, named.code) } : {}),
     ...next,
     open: link?.open === true,
     ...(link ? { madeAt: link.madeAt } : {}),

@@ -177,8 +177,8 @@ export type GuestLinkAction = "read" | "make" | "end" | "remove";
 export interface VisitorLinkView {
   on: boolean;
   url?: string;
-  /** The same link by its short address, while the relay leads there. */
-  short?: string;
+  /** The same link by its short address, while the relay leads there. Not `short`: 1.0.360 refuses the whole answer when that has no #. */
+  shortUrl?: string;
   /** What a new link would be called; missing while there are no short ones. */
   name?: string;
   /** False once a guest was removed: those inside stay, a new link is needed for others. */

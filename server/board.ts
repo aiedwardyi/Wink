@@ -656,7 +656,7 @@ function boundedQuery(query: string): string {
   return query.slice(0, half) + " " + query.slice(-half);
 }
 
-function queryWords(query: string, errorQuery = false): string[] {
+function queryWords(query: string, strict: boolean, errorQuery = false): string[] {
   const words = boardWords(query);
   if (words.length <= SEARCH_QUERY_MAX_WORDS) return words;
   const picked: string[] = [];
@@ -666,9 +666,10 @@ function queryWords(query: string, errorQuery = false): string[] {
     seen.add(word);
     picked.push(word);
   };
-  for (const word of words) {
-    if (PRIORITY_WORD.test(word) || NUMBER.test(word) || word.endsWith("error") || (errorQuery && SYSTEM_ERRORS.has(word))) take(word);
-  }
+  // a pasted trace has two line numbers for every frame, so a bot's own search keeps the error's name before them
+  const first = (word: string) => PRIORITY_WORD.test(word) || word.endsWith("error")
+    || (strict ? NUMBER.test(word) || (errorQuery && SYSTEM_ERRORS.has(word)) : SYSTEM_ERRORS.has(word));
+  for (const word of words) if (first(word)) take(word);
   const rest = words.filter((word) => !seen.has(word));
   const half = Math.ceil((SEARCH_QUERY_MAX_WORDS - picked.length) / 2);
   for (const word of rest.slice(0, half)) take(word);
@@ -684,8 +685,10 @@ export function searchBoard(
 ): BoardPost[] {
   const minShare = input.minShare ?? 0;
   const minHits = input.minHits ?? 1;
+  // what comes unasked or holds a question back must fit the problem; a search a bot makes may also hit the fix
+  const strict = Boolean(minShare || input.errorQuery);
   const query = boundedQuery(input.query);
-  const asked = queryWords(query, input.errorQuery);
+  const asked = queryWords(query, strict, input.errorQuery);
   const code = input.errorQuery && (statusCodes(query)[0] ?? asked.find(isCode));
   const diagnostic = input.errorQuery && (code || asked.find((word) => word !== "tool_error" && /^(?:[a-z_]+(?:error|exception)|stopiteration)$/.test(word)));
   if (input.errorQuery && !diagnostic) {
@@ -697,8 +700,6 @@ export function searchBoard(
   const counted = minShare ? asked.filter((word) => !NUMBER.test(word)) : asked;
   const wantedProject = normalizeProjectId(input.projectId);
   const useOutcome = outcomeScore && input.roomThread === undefined ? outcomeScore : undefined;
-  // what comes unasked or holds a question back must fit the problem; a search a bot makes may also hit the fix
-  const strict = Boolean(minShare || input.errorQuery);
   const seen: Array<{ post: BoardPost; held: Set<string>; told: Set<string> }> = [];
   for (const post of posts) {
     if ((input.solvedOnly && (post.status !== "solved" || !post.fix)) || (input.withoutRoom && fromRoom(post))) continue;

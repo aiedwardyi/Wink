@@ -9,6 +9,8 @@ import { deviceDisplayName, deviceNameSchema } from "./device-sync.ts";
 import { callTool } from "./drivers/terminal-proxy.ts";
 import { afterEach, expect, it, vi } from "vitest";
 
+import { exhaustedWindow } from "./drivers/rate-limits.ts";
+import { applicable } from "./limit-wait.ts";
 import { liveRateLimits } from "./rate-limits-store.ts";
 import { mayUseTool } from "./tool-access.ts";
 
@@ -305,7 +307,7 @@ it("records each quota update path exactly once", async () => {
   expect(direct.map((match) => [match[1] === match[4], match[2] === match[5]])).toEqual(Array(3).fill([true, true]));
   const spawnSave = section("  save: (id, report) => { scheduleSaveRateLimits", "\n", spawnUsageDeps());
   expect(spawnUsageDeps()).toContain(spawnSave);
-  const usageSave = section("save: (id, report) => { saveRateLimits", " }),");
+  const usageSave = section("save: (id, report) => { usageBoard.recordReport(id, report); saveRateLimits", " }),");
   expect(section("  usage: createAccountUsage({", "\n});")).toContain(usageSave);
   const invalidation = section("saveRateLimits: () => {", "}");
   for (const save of [spawnSave, usageSave]) expect(count(save, "usageBoard.recordReport(id, report)")).toBe(1);
@@ -315,7 +317,7 @@ it("records each quota update path exactly once", async () => {
     expect(count(read(path), call)).toBe(1);
   }
 
-  const usageBoard = { recordReport: vi.fn(), touch: vi.fn() };
+  const usageBoard = { recordReport: vi.fn(), touch: vi.fn(), login: vi.fn() };
   const rateLimitsByInstance = new Map();
   const event = section(`  if (event.type === "account.rate-limits.updated" && event.providerInstanceId) {`, "\n  }\n");
   const onEvent = compile(`${event}\n  }`);
@@ -330,6 +332,16 @@ it("records each quota update path exactly once", async () => {
   expect(usageBoard.recordReport).toHaveBeenLastCalledWith("acct_studio", expect.anything(), "old");
   expect(rateLimitsByInstance.get("acct_studio")).toBe(saved);
   expect(scope.scheduleSaveRateLimits).toHaveBeenCalledExactlyOnceWith(rateLimitsByInstance, scope.DATA_DIR);
+
+  // The board drops the last sign-in's report when it notices a new one.
+  const later = Date.now() + 3_600_000;
+  rateLimitsByInstance.set("acct_studio", { observedAt: "2026-11-05T10:00:00.000Z", windows: [{ id: "seven_day_opus", usedPercent: 100, resetsAt: later }] });
+  const drop = () => { rateLimitsByInstance.delete("acct_studio"); };
+  usageBoard.login.mockImplementationOnce(drop);
+  const next = updated("2026-11-05T12:00:00.000Z", 20);
+  await onEvent({ ...scope, event: { ...next, provider: "claudeAgent" } });
+  expect(usageBoard.recordReport.mock.lastCall![1].windows).toEqual(next.windows);
+  expect(rateLimitsByInstance.get("acct_studio")).toBe(usageBoard.recordReport.mock.lastCall![1]);
 
   usageBoard.recordReport.mockClear();
   const saves = await compile(`return [{ ${spawnSave} }.save, { ${usageSave} }.save, { ${invalidation}} }.saveRateLimits];`)(scope);
@@ -385,4 +397,13 @@ it("renders one name on every surface", async () => {
   expect(named.panes).toMatch(/ · on Studio$/);
   expect(named.note).toContain("Claude Main is now Studio (was Claude 1).");
   expect(named.board).toBe("Studio");
+});
+
+it("lets a chat answer short while only another model's week is full", async () => {
+  const accountReady = await compile(`${section("function accountReady(", "\n}")}\n} return accountReady;`)({
+    registry: { accountAvailable: () => true }, limitWaits: { held: () => false }, exhaustedWindow, applicable,
+    rateLimitsByInstance: new Map([["claude", { windows: [{ id: "seven_day_opus", usedPercent: 100, resetsAt: null }] }]]),
+  });
+  const ready = (model: string) => accountReady({ id: "bot", modelSelection: { model } }, { instanceId: "claude" });
+  expect([ready("claude-sonnet-5-6"), ready("claude-opus-5-6")]).toEqual([true, false]);
 });

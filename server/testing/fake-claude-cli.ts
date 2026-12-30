@@ -1593,6 +1593,8 @@ process.stdin.on("data", (c) => {
     if (process.env.FAKE_CLAUDE_PROMPT_LOG) {
       appendFileSync(process.env.FAKE_CLAUDE_PROMPT_LOG, JSON.stringify({ pid: process.pid, argv, systemPrompt, text: promptText(prompt) }) + "\n");
     }
+    // the real CLI takes this note into the running turn; a recording is over by then and would play again for it
+    if (process.env.FAKE_CLAUDE_REPLY_FIXTURE && promptText(prompt).startsWith("[Wink note, not from the user] Your last message")) continue;
     if (turnRunning) {
       steered.push(promptText(prompt));
       onSteer?.();

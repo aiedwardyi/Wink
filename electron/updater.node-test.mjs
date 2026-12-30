@@ -1,18 +1,17 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
+import Module, { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import vm from "node:vm";
 
-import { callQuitAndInstall } from "./app-quit.mjs";
+import { completeQuitAfterCleanup } from "./app-quit.mjs";
 import { translate } from "./i18n.mjs";
 import * as updateChannel from "./update-channel.mjs";
-import { createUpdaterCoordinator, isNewerVersion } from "./updater-coordinator.mjs";
+import { EXE, deferred, launch } from "./testing/updater.mjs";
 import { ERROR_SITES } from "../shared/error-report.mjs";
 
-const EXE = "C:\\Wink\\Orbit.exe";
 const TASK = {
   program: EXE,
   arguments: "--update-channel=stable",
@@ -22,191 +21,7 @@ const TASK = {
   description: "Back to stable release",
 };
 
-function deferred() {
-  let resolve;
-  const promise = new Promise((res) => {
-    resolve = res;
-  });
-  return { promise, resolve };
-}
-
 const flush = () => new Promise((resolve) => setImmediate(resolve));
-
-// The newest version a feed answers with, under the vendored GitHub provider's rules.
-function feedVersion(versions, repo, allowPrerelease) {
-  const version = versions[repo];
-  if (version instanceof Error) throw version;
-  // Prereleases on the stable feed look for dev tags it never has (vendor:12564-12614).
-  if (repo === "orbit-releases" && allowPrerelease) throw new Error("No published versions on GitHub");
-  // Without prereleases the dev feed asks for a latest release it never has (vendor:12657-12669).
-  if (repo === "Wink" && !allowPrerelease) throw new Error("Unable to find latest version on GitHub");
-  return version;
-}
-
-// Like the vendored AppUpdater: a check caches what it offers, and a download fetches that cache (vendor:14370-14409).
-// Underscored fields are internal, so the recording proxy leaves them out.
-class FakeElectronUpdater extends EventEmitter {
-  _repo = "orbit-releases";
-  _offer = null;
-  _channel = null;
-  hold = null;
-  checkHold = null;
-  downloads = [];
-  allowDowngrade = false;
-
-  constructor(running, versions, log) {
-    super();
-    this._running = running;
-    this._versions = versions;
-    this._log = log;
-    this.allowPrerelease = updateChannel.isDevBuild(running);
-  }
-
-  get channel() {
-    return this._channel;
-  }
-
-  set channel(value) {
-    this._channel = value;
-    this.allowDowngrade = true;
-  }
-
-  on(event, listener) {
-    this._log.push(`on ${event}`);
-    return super.on(event, listener);
-  }
-
-  setFeedURL(options) {
-    this._log.push("setFeedURL");
-    this._repo = options.repo;
-  }
-
-  async checkForUpdates() {
-    this._log.push("checkForUpdates");
-    this.emit("checking-for-update");
-    await this.checkHold;
-    let version;
-    try {
-      version = feedVersion(this._versions, this._repo, this.allowPrerelease);
-    } catch (error) {
-      this.emit("error", error);
-      throw error;
-    }
-    const isUpdateAvailable = isNewerVersion(version, this._running) || (this.allowDowngrade && isNewerVersion(this._running, version));
-    if (isUpdateAvailable) this._offer = version;
-    this.emit(isUpdateAvailable ? "update-available" : "update-not-available", { version });
-    return { isUpdateAvailable, updateInfo: { version } };
-  }
-
-  downloadUpdate() {
-    this._log.push("downloadUpdate");
-    const version = this._offer;
-    if (!version) return Promise.reject(new Error("Please check update first"));
-    const land = () => {
-      this.downloads.push(version);
-      this.emit("update-downloaded", { version });
-      if (this.nativeUpdater) queueMicrotask(() => this._prepare());
-      return [`${version}.exe`];
-    };
-    return this.hold ? this.hold.then(land) : Promise.resolve().then(land);
-  }
-}
-
-// Like the vendored MacUpdater: a download ends once macOS has the ZIP, and macOS answers later (vendor:15323-15335, 15484-15523).
-function likeMac(updater) {
-  updater.nativeUpdater = new EventEmitter();
-  updater.squirrelDownloadedUpdate = false;
-  updater._installs = [];
-  updater.nativeUpdater.on("error", (error) => updater.emit("error", error));
-  updater.nativeUpdater.on("update-downloaded", () => (updater.squirrelDownloadedUpdate = true));
-  updater._prepare = () => updater.nativeUpdater.emit("update-downloaded");
-  updater.quitAndInstall = () => updater._installs.push("install");
-}
-
-function launch(t, { platform = "win32", readOnly = false, running = "1.0.192", channelFile, versions = {}, responses = [], early = [], stopped = 0 } = {}) {
-  const userData = fs.mkdtempSync(path.join(os.tmpdir(), "updater-"));
-  t.after(() => fs.rmSync(userData, { recursive: true, force: true }));
-  if (channelFile) updateChannel.writeUpdateChannel(userData, channelFile);
-  const log = [];
-  const target = new FakeElectronUpdater(running, versions, log);
-  if (platform === "darwin") likeMac(target);
-  const autoUpdater = new Proxy(target, {
-    set(object, key, value) {
-      if (!String(key).startsWith("_")) log.push(`set ${String(key)}`);
-      object[key] = value;
-      return true;
-    },
-  });
-  const probes = [];
-  class NsisUpdater {
-    constructor(feed) {
-      this.repo = feed.repo;
-      this.autoDownload = true;
-      this.allowPrerelease = updateChannel.isDevBuild(running);
-      probes.push(feed.repo);
-    }
-
-    checkForUpdates() {
-      if (this.autoDownload !== false) throw new Error("a probe would download");
-      return Promise.resolve().then(() => ({ updateInfo: { version: feedVersion(versions, this.repo, this.allowPrerelease) } }));
-    }
-  }
-  const h = { userData, log, updater: target, probes, timers: [], tasks: [], dialogs: [], quits: [] };
-  const context = vm.createContext({
-    app: {
-      isPackaged: true,
-      getVersion: () => running,
-      getPath: (name) => (name === "logs" ? path.join(userData, "logs") : userData),
-      quit: () => h.quits.push("quit"),
-      setUserTasks: (tasks) => h.tasks.push(JSON.parse(JSON.stringify(tasks))),
-    },
-    dialog: {
-      showMessageBox: async (_parent, { message, detail, buttons }) => {
-        h.dialogs.push({ message, detail, buttons: [...buttons] });
-        return { response: responses.shift() ?? 1 };
-      },
-    },
-    ipcMain: { handle() {} },
-    appendFileSync: fs.appendFileSync,
-    existsSync: fs.existsSync,
-    accessSync: (file) => {
-      if (readOnly) throw Object.assign(new Error(`EROFS: read-only file system, access '${file}'`), { code: "EROFS" });
-    },
-    constants: fs.constants,
-    dirname: path.dirname,
-    mkdirSync: fs.mkdirSync,
-    join: path.join,
-    createUpdaterCoordinator,
-    ERROR_SITES,
-    callQuitAndInstall,
-    ...updateChannel,
-    require: (id) => {
-      assert.equal(id, "./vendor/electron-updater.cjs");
-      return { autoUpdater, NsisUpdater };
-    },
-    process: { platform, execPath: EXE },
-    setTimeout: (callback, ms) => {
-      h.timers.push({ kind: "timeout", ms, callback });
-      return { unref() {} };
-    },
-    setInterval: (callback, ms) => {
-      h.timers.push({ kind: "interval", ms, callback });
-      return { unref() {} };
-    },
-    clearInterval() {},
-  });
-  const source = fs.readFileSync(new URL("./updater.mjs", import.meta.url), "utf8")
-    .replace(/^import .*;\r?\n/gm, "")
-    .replace("const require = createRequire(import.meta.url);", "")
-    .replace(/^export /gm, "");
-  h.api = vm.runInContext(`${source}\n({ startUpdater, switchUpdateChannel, updaterBridge, consumePendingUpdateInstall, applyPendingUpdateInstall, onUpdaterFailure })`, context);
-  const win = { isDestroyed: () => false, webContents: { send() {} } };
-  for (const next of early) h.api.switchUpdateChannel(next);
-  h.api.startUpdater(win, (key, vars) => translate("en", key, vars), () => stopped);
-  h.timerList = () => h.timers.map(({ kind, ms }) => `${kind} ${ms}`);
-  h.status = () => h.api.updaterBridge.state().status;
-  return h;
-}
 
 const STARTUP = [
   "set autoDownload",
@@ -317,6 +132,56 @@ test("a Mac restart that macOS cannot finish quits instead of standing still", a
   h.updater.nativeUpdater.emit("error", new Error("No update available, can't quit and install"));
   assert.deepEqual(h.quits, ["quit", "quit"]);
 });
+
+// The shipped Windows updater itself; only Electron and the start of the program are stand-ins.
+function vendoredWindowsUpdater(t, start) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "installer-"));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  const electron = {
+    app: { getVersion: () => "1.0.192", getPath: () => folder, getAppPath: () => folder, getName: () => "Wink", isPackaged: true, quit() {}, on() {}, once() {} },
+    autoUpdater: new EventEmitter(),
+    // Electron answers with the reason instead of throwing.
+    shell: { openPath: async () => "Failed to open path" },
+  };
+  const load = Module._load;
+  Module._load = (name, ...rest) => (name === "electron" ? electron : load(name, ...rest));
+  t.after(() => {
+    Module._load = load;
+  });
+  const { NsisUpdater } = createRequire(import.meta.url)("./vendor/electron-updater.cjs");
+  const updater = new NsisUpdater({ provider: "github", owner: "aiedwardyi", repo: "orbit-releases" });
+  updater.spawnLog = start;
+  const file = path.join(folder, "Wink-1.0.193-x64.exe");
+  fs.writeFileSync(file, "installer");
+  updater.downloadedUpdateHelper = { file, downloadedFileInfo: { isAdminRightsRequired: false } };
+  return { updater, file };
+}
+
+for (const [name, code, gone, opensAgain] of [
+  ["a Windows installer the system refuses to start opens the old Wink again", "EPERM", false, true],
+  ["a Windows installer an antivirus took away opens the old Wink again", "ENOENT", true, true],
+  ["a Windows installer that starts leaves the old Wink closed", null, false, false],
+]) {
+  test(name, async (t) => {
+    const { updater, file } = vendoredWindowsUpdater(t, async (program) => {
+      if (code) throw Object.assign(new Error(`spawn ${program} ${code}`), { code });
+      return true;
+    });
+    const h = launch(t, { windowsUpdater: updater });
+    if (gone) fs.rmSync(file);
+
+    completeQuitAfterCleanup({
+      pendingUpdateInstall: true,
+      quitAndInstall: () => h.api.applyPendingUpdateInstall(),
+      relaunch: () => h.relaunches.push("relaunch"),
+      quit: () => h.quits.push("quit"),
+    });
+    await flush();
+
+    assert.deepEqual(h.relaunches, opensAgain ? ["relaunch"] : []);
+    assert.deepEqual(h.quits, opensAgain ? ["quit"] : []);
+  });
+}
 
 test("a Mac running from a read-only place never looks for an update there and says so when asked", async (t) => {
   const h = launch(t, { platform: "darwin", readOnly: true, versions: { "orbit-releases": "1.0.193" } });

@@ -354,7 +354,7 @@ it("returns an online peer's load on the first pc_load call with an empty cache,
   if (process.platform !== "win32") return expect(text).not.toContain("takes panes");
   expect(text.match(/; checking whether it takes panes$/gm)).toHaveLength(3);
   await expect.poll(read, { timeout: 20_000 }).toMatch(/^- Studio: .*; terminal_spawn host "studio"$/m);
-  expect((await read()).match(/^- (Den|Attic): .*$/gm)?.sort()).toEqual(["- Attic: online, no recent load sample", "- Den: online, no recent load sample"]);
+  await expect.poll(async () => (await read()).match(/^- (Den|Attic): .*$/gm)?.sort(), { timeout: 20_000 }).toEqual(["- Attic: online, no recent load sample", "- Den: online, no recent load sample"]);
   const hosts = async (name = "") => JSON.parse((await call(port, "GET", `/api/devices?hosts=1${name && `&name=${name}`}`, { authorization: `Bearer ${token}` })).body).hosts;
   const studio = { studio: { enabled: true, device: "studio" } };
   expect(await hosts()).toEqual(studio);

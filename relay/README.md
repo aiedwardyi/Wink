@@ -76,7 +76,7 @@ LoadCredential=gts.json:/etc/wink-relay/gts.json
 The operator key comes from systemd `LoadCredential=operator.key` (`$CREDENTIALS_DIRECTORY`), or `operatorKeyFile` outside systemd.
 `SIGHUP` (`systemctl reload wink-relay`) re-reads the revoked labels; the file is also polled every minute.
 A missing or unreadable revocation file stops startup (exit 1); on reload it retains the last good list and logs `revocation-reload-failed`.
-With `"guestSite": "https://<site>"` the relay offers PCs short guest links (`https://<site>/<name>#<code>`) and answers `GET /v1/links/<name>/<first two characters>`.
+With `"guestSite": "https://<site>"` the relay offers PCs short guest links (`https://<site>/<name>-<code>`) and answers `GET /v1/links/<name>/<first two characters>`.
 An address stays with the PC that had it first, also after the link ended.
 To switch one off, add a line `<name> <code>` to `<dataDir>/links-off`; it is polled every 30 seconds and read on `SIGHUP`. Removing the line switches it on again.
 An explicit empty file clears the list. Used invite hashes expire after the clock-skew window;

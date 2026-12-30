@@ -30,6 +30,8 @@ export class OneCall {
     }
     const order = ++this.placed;
     return (callId: string, hangUp?: () => void) => {
+      // Hung up while it opened: it only brings its last words.
+      if (this.over.get(callId) === null) return true;
       const call = { callId, hangUp };
       const last = this.current;
       // Also behind a newer call that has ended since.
@@ -54,6 +56,7 @@ export class OneCall {
       if (hungUp === false) this.left = callId;
     } else if (hungUp) {
       if (this.left === callId) this.left = undefined;
+      if (!this.over.has(callId)) this.close(callId, null);
       this.movedOn?.(callId);
     }
   }

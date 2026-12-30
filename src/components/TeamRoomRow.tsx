@@ -5,8 +5,9 @@ import { Languages, MessageSquareReply } from "lucide-react";
 import { councilView, type LiveCouncil } from "../../shared/council";
 import { cn } from "@/lib/cn";
 import { copyNumbered, selectedText } from "@/lib/selected-text";
-import { captureTranscriptAnchor, captureTranscriptScroll, isBottomFollowScroll, keyLeavesBottom, restoreTranscriptAnchor, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, type TranscriptAnchor, type TranscriptScroll } from "@/lib/bottom-follow";
+import { captureTranscriptAnchor, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, keyLeavesBottom, newestBelowView, onStopFollow, readerLeavesBottom, restoreTranscriptAnchor, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, wheelLeavesBottom, type TranscriptAnchor, type TranscriptScroll } from "@/lib/bottom-follow";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
+import { holdUnderStrip } from "@/lib/hold-under-strip";
 import { CHAT_PEEK_WINDOW_SIZE, peekRows, useChatPeekRows, useChatPeekSettled, useChatPreview } from "@/lib/chat-preview";
 import { useForwardWindow } from "@/lib/message-pages";
 import { expandWindowStart, focusWindow, followedWindow, resolveTranscriptWindow, shiftForPrepend, tailWindowStart, TRANSCRIPT_TAIL_SIZE, TRANSCRIPT_WINDOW_SIZE } from "@/lib/transcript-window";
@@ -349,7 +350,6 @@ export function TeamRoomTranscript({ threadId, paneId, ownerSeat, lines: all, jo
     return { ...message, roomPictures: roomPictures(base, files) };
   }), [lines, base, fileState.deleted]);
   const previousTop = useRef(0);
-  const previousSize = useRef({ height: 0, viewport: 0 });
   const touchY = useRef(0);
   // A finger, wheel or key asking for older lines. It breaks follow only through a scroll that leaves the end.
   const reaching = useRef(false);
@@ -406,9 +406,7 @@ export function TeamRoomTranscript({ threadId, paneId, ownerSeat, lines: all, jo
     }
     beforePage.current = null;
   }, [lines, range]);
-  const last = lines.at(-1);
-  const lastId = last?.id;
-  const lastMine = last ? mine(last) : false;
+  const lastId = lines.at(-1)?.id;
   const landing = useRef<(() => void) | undefined>(undefined);
   useLayoutEffect(() => () => landing.current?.(), []);
   const jump = useCallback((id: string) => setTarget(id), []);
@@ -423,14 +421,23 @@ export function TeamRoomTranscript({ threadId, paneId, ownerSeat, lines: all, jo
   useLayoutEffect(() => {
     if (jumpRef) jumpRef.current = id => id === null ? jumpToLatest() : jump(id);
   });
-  useLayoutEffect(() => {
-    if (lastMine && (target || !atEnd.current)) jumpToLatest();
-  }, [lastId, lastMine]);
+  // A box opened in a row holds follow off until the reader scrolls or it closes.
+  const revealing = useRef(false);
+  useEffect(() => onStopFollow(scrollRef.current, () => { atEnd.current = false; revealing.current = true; }, () => {
+    revealing.current = false;
+    // a closed box is still in the page here; with it gone the chat may be back at its end
+    queueMicrotask(() => {
+      const el = scrollRef.current;
+      if (!el || atEnd.current || revealing.current || laterCount) return;
+      atEnd.current = !newestBelowView(el);
+      setBehind(!atEnd.current);
+    });
+  }), [atEnd, laterCount]);
+  const backAtEnd = (el: HTMLElement) => !atEnd.current && !laterCount && !revealing.current && !newestBelowView(el);
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (el && atEnd.current) {
       previousTop.current = scrollToFollowBottom(el);
-      previousSize.current = { height: el.scrollHeight, viewport: el.clientHeight };
     }
   }, [range.start, range.end, lastId, compactWindow, behind]);
   const place = target && (folded.get(target) ?? target);
@@ -470,7 +477,8 @@ export function TeamRoomTranscript({ threadId, paneId, ownerSeat, lines: all, jo
     if (!el || !log || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
       if (atEnd.current) previousTop.current = scrollToFollowBottom(el);
-      previousSize.current = { height: el.scrollHeight, viewport: el.clientHeight };
+      else if (revealing.current) setBehind(newestBelowView(el));
+      if (holdUnderStrip(el, !atEnd.current)) previousTop.current = el.scrollTop;
       fill();
     });
     observer.observe(log);
@@ -504,13 +512,21 @@ export function TeamRoomTranscript({ threadId, paneId, ownerSeat, lines: all, jo
           if (target) setTarget(null);
           reaching.current = event.deltaY < 0 && event.currentTarget.scrollHeight > event.currentTarget.clientHeight;
           if (reaching.current && !event.currentTarget.scrollTop) loadPage();
+          reaching.current &&= wheelLeavesBottom(event.currentTarget, event.nativeEvent);
+          if (event.deltaY > 0 && backAtEnd(event.currentTarget)) jumpToLatest();
           if (laterCount) advance(event.deltaY > 0);
         }}
-        onTouchStart={(event) => { touchY.current = event.touches[0]?.clientY ?? 0; reaching.current = false; }}
+        onTouchStart={(event) => {
+          const el = event.currentTarget;
+          holdFollowForTouch(el, event.nativeEvent, () => { if (atEnd.current) previousTop.current = scrollToFollowBottom(el); });
+          touchY.current = event.touches[0]?.clientY ?? 0;
+          reaching.current = false;
+        }}
         onTouchMove={(event) => {
           if (target) setTarget(null);
           const y = event.touches[0]?.clientY ?? touchY.current;
           if (y > touchY.current) reaching.current = true;
+          else if (y < touchY.current && backAtEnd(event.currentTarget)) jumpToLatest();
           touchY.current = y;
         }}
         onTouchEnd={() => { reaching.current = false; }}
@@ -527,18 +543,17 @@ export function TeamRoomTranscript({ threadId, paneId, ownerSeat, lines: all, jo
         onCopy={copyNumbered}
         onScroll={(e) => {
           isBottomFollowScroll(e.nativeEvent);
+          const left = readerLeavesBottom(e);
           if (keyLeavesBottom(e)) reaching.current = true;
           const el = e.currentTarget;
           const up = el.scrollTop < previousTop.current;
           if (target && el.scrollTop !== previousTop.current) setTarget(null);
           if (laterCount) advance(el.scrollTop > previousTop.current);
-          const size = { height: el.scrollHeight, viewport: el.clientHeight };
-          if (reaching.current ? el.scrollHeight - el.scrollTop - el.clientHeight > 0 : el.scrollTop < previousTop.current && size.height === previousSize.current.height && size.viewport === previousSize.current.viewport) atEnd.current = false;
+          if (reaching.current ? el.scrollHeight - el.scrollTop - el.clientHeight > 0 : left) atEnd.current = false;
           reaching.current = false;
-          if (!laterCount && shouldResumeBottomFollow({ following: atEnd.current, previousScrollTop: previousTop.current, scrollTop: el.scrollTop, distanceFromBottom: el.scrollHeight - el.scrollTop - el.clientHeight })) atEnd.current = true;
+          if (!laterCount && !revealing.current && shouldResumeBottomFollow({ following: atEnd.current, previousScrollTop: previousTop.current, scrollTop: el.scrollTop, distanceFromBottom: el.scrollHeight - el.scrollTop - el.clientHeight })) atEnd.current = true;
           previousTop.current = el.scrollTop;
-          previousSize.current = size;
-          setBehind(!atEnd.current);
+          setBehind(!atEnd.current && (!revealing.current || newestBelowView(el)));
           if (!target && el.scrollTop < 80 && (!laterCount || !landing.current || up)) loadPage();
         }}
       >

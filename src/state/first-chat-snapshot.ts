@@ -47,7 +47,7 @@ export function chatFrameAfterSnapshot(frame: { kind: string; seq?: number }, cu
 }
 
 export function reconcileCoveredChatFrame(
-  frame: { kind: string; threadId?: string; botId?: string; message?: { role?: string; kind?: string } },
+  frame: { kind: string; threadId?: string; botId?: string; message?: { role?: string; kind?: string; roomReplyId?: string } },
   clearStream: (threadId: string) => void,
   clearReasoning: (threadId: string) => void,
   cancelBotPatch: (botId: string) => void,
@@ -55,8 +55,9 @@ export function reconcileCoveredChatFrame(
   if (frame.kind === "bot.deleted" && frame.botId) cancelBotPatch(frame.botId);
   if (frame.kind !== "message" || !frame.threadId || !frame.message) return;
   const reset = streamResetFor(frame.message);
-  if (reset === "stream") clearStream(frame.threadId);
-  else if (reset === "reasoning") clearReasoning(frame.threadId);
+  const thread = frame.message.roomReplyId ? `room-reply-${frame.message.roomReplyId}` : frame.threadId;
+  if (reset === "stream") clearStream(thread);
+  else if (reset === "reasoning") clearReasoning(thread);
 }
 
 export function isFirstChatPeripheral(key: string): boolean {

@@ -151,6 +151,8 @@ function keyed(row: Statement, plan: string[] | undefined): boolean {
   if (reads.length === 1 && plan.length === 1) {
     if (predicate === "thread_id = ? AND kind = 'note' AND json_extract(json, '$.workerPermission') = 'open' LIMIT 1"
       && /^SEARCH messages USING (?:COVERING )?INDEX messages_wait \(thread_id=\?\)$/.test(reads[0]!)) return true;
+    if (predicate === "thread_id = ? AND kind = 'note' AND json_extract(json, '$.workerPermission') = 'open' AND rowid < ? ORDER BY rowid DESC LIMIT ?"
+      && /^SEARCH messages USING (?:COVERING )?INDEX messages_wait \(thread_id=\? AND rowid<\?\)$/.test(reads[0]!)) return true;
     if (predicate === `thread_id = ? AND ${workerReportFilter} LIMIT 1`
       && /^SEARCH messages USING (?:COVERING )?INDEX messages_worker_reports \(thread_id=\?\)$/.test(reads[0]!)) return true;
     if (predicate === `thread_id = ? AND ${workerTurnEndFilter} LIMIT 1`

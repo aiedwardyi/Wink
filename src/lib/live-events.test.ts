@@ -675,6 +675,40 @@ describe("live events supervisor", () => {
     stop();
   });
 
+  it("forces replay when a phone in use changes network without going offline, not when only its speed changes", () => {
+    const test = harness();
+    const network = Object.assign(new FakeTarget(), { type: "wifi" });
+    const stop = openLiveEvents({ onFrame: vi.fn(), onSnapshotRequired: async () => true }, { ...test.platform, network });
+    test.sources[0].message({ kind: "message" }, "run00000:4");
+    network.emit("change");
+    expect(test.sources).toHaveLength(1);
+    network.type = "cellular";
+    network.emit("change");
+    expect(test.sources).toHaveLength(2);
+    expect(test.sources[1].url).toBe("/api/events?since=run00000%3A4");
+    test.windowTarget.emit("online");
+    expect(test.sources).toHaveLength(2);
+    stop();
+    expect(network.count("change")).toBe(0);
+  });
+
+  it.each([false, true])("gives up the requests of the old network when a phone changes it (while a wake still connects: %s)", (waking) => {
+    const test = harness();
+    const network = Object.assign(new FakeTarget(), { type: "wifi" });
+    const onSilent = vi.fn();
+    const onOpen = vi.fn();
+    const stop = openLiveEvents({ onFrame: vi.fn(), onSnapshotRequired: async () => true, onSilent, onOpen }, { ...test.platform, network });
+    test.sources[0].open();
+    if (waking) test.windowTarget.emit("pageshow", { persisted: true });
+    network.type = "cellular";
+    network.emit("change");
+    expect(test.sources).toHaveLength(waking ? 3 : 2);
+    expect(onSilent).toHaveBeenCalledOnce();
+    test.sources.at(-1)!.open();
+    expect(onOpen).toHaveBeenLastCalledWith(true);
+    stop();
+  });
+
   it.each(["visibilitychange", "focus", "online", "pageshow"])(
     "replays missing messages immediately on %s before the stream is stale",
     (event) => {
