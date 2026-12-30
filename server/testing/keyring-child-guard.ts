@@ -6,6 +6,7 @@ import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 // From the path, not new URL(): under jsdom the global URL is not Node's, and fileURLToPath refuses it.
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -16,6 +17,7 @@ const FAKES = resolve(SERVER, "testing");
 const PRELOAD = "harness-profile";
 
 type Env = NodeJS.ProcessEnv | undefined;
+type Start = (first: string, ...rest: unknown[]) => unknown;
 
 function isNode(command: string): boolean {
   return command === process.execPath || /^node(?:\.exe)?$/i.test(basename(command.replace(/^"|"$/g, "")));
@@ -48,19 +50,24 @@ function refuse(command: string, args: readonly string[]): never {
 const options = (value: unknown): { env?: Env; execArgv?: string[] } | undefined =>
   value && typeof value === "object" && !Array.isArray(value) ? value : undefined;
 
+/** Node keeps the form of execFile and exec that promisify hands out, the one that answers { stdout, stderr }, on the function itself. */
+function guarded(original: Start, check: (run: Start) => Start): Start {
+  const promised: Start | undefined = Reflect.get(original, promisify.custom);
+  return Object.assign(check(original), promised && { [promisify.custom]: check(promised) });
+}
+
 /** Wraps child_process so every start above is checked first. Call once per test process, before tests import it. */
 export function guardKeyringChildren(): void {
   // SAFETY: each name below is a child_process function whose first argument is the program, module or command
   // line; the wrappers read only that, the args array and the options, and pass everything on untouched.
-  const cp = childProcess as unknown as Record<string, (first: string, ...rest: unknown[]) => unknown>;
+  const cp = childProcess as unknown as Record<string, Start>;
   for (const name of ["spawn", "spawnSync", "execFile", "execFileSync"] as const) {
-    const original = cp[name];
-    cp[name] = (file: string, ...rest: unknown[]) => {
+    cp[name] = guarded(cp[name]!, (run) => (file, ...rest) => {
       const args = Array.isArray(rest[0]) ? rest[0].map(String) : [];
       const opts = options(Array.isArray(rest[0]) ? rest[1] : rest[0]);
       if (childUsesOsKeyring(String(file), args, opts?.env)) refuse(String(file), args);
-      return original(file, ...rest);
-    };
+      return run(file, ...rest);
+    });
   }
   const fork = cp.fork;
   cp.fork = (modulePath: string, ...rest: unknown[]) => {
@@ -71,13 +78,12 @@ export function guardKeyringChildren(): void {
     return fork(modulePath, ...rest);
   };
   for (const name of ["exec", "execSync"] as const) {
-    const original = cp[name];
-    cp[name] = (command: string, ...rest: unknown[]) => {
+    cp[name] = guarded(cp[name]!, (run) => (command, ...rest) => {
       const words = String(command).match(/"[^"]*"|\S+/g) ?? [];
       const at = words.findIndex((word) => isNode(word));
       if (at !== -1 && childUsesOsKeyring(words[at]!.replace(/^"|"$/g, ""), words.slice(at + 1), options(rest[0])?.env)) refuse(words[at]!, words.slice(at + 1));
-      return original(command, ...rest);
-    };
+      return run(command, ...rest);
+    });
   }
   syncBuiltinESMExports();
 }
