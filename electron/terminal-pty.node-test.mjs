@@ -7,6 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { callTool } from "../server/drivers/terminal-proxy.ts";
 import { terminalSendResponse } from "../server/terminal-snapshot.ts";
+import { OWN_FILES } from "../scripts/build-windows-own.mjs";
 import { createTerminalBridge, terminalReadGrant } from "./terminal-bridge.mjs";
 import { createTerminalHost } from "./terminal-host.mjs";
 import { spawnTerminalPty } from "./terminal-pty.mjs";
@@ -67,6 +68,58 @@ test("closing or dropping one terminal in full output leaves the others working"
   await next.shows(">");
   await next.pty.write("exit 7\r");
   assert.deepEqual(await new Promise((resolve) => next.pty.onExit(resolve)), { exitCode: 7 });
+});
+
+// In a process of its own: Windows holds the loaded files until it ends.
+const packagedPanes = `
+const { modulePath, shell } = JSON.parse(process.env.PACKAGED_PANES);
+const open = () => {
+  const pty = spawnTerminalPty(modulePath, shell, ["/d", "/q"], { name: "xterm-256color", cols: 80, rows: 30, cwd: process.cwd(), env: process.env, useConptyDll: true });
+  let text = "", check = () => {};
+  // Without a terminal's answer to "who are you", Windows holds the first output back for 3 seconds.
+  pty.onData((data) => { if (data.includes("\\x1b[c")) pty.write("\\x1b[?61c"); text += data; check(); });
+  const ended = new Promise((resolve) => pty.onExit(({ exitCode }) => resolve(exitCode)));
+  const shows = (what) => new Promise((resolve) => { check = () => { if (text.includes(what)) resolve(); }; check(); });
+  return { pty, ended, shows };
+};
+const pane = open();
+await pane.shows(">");
+await pane.pty.resize(97, 30);
+await pane.pty.write("mode con\\r");
+await pane.shows("97");
+const agent = fork(path.join(path.dirname(modulePath), "conpty_console_list_agent.js"), [String(pane.pty.pid)], { silent: true });
+const consoles = await new Promise((resolve) => agent.on("message", (message) => resolve(message.consoleProcessList)));
+const loaded = process.report.getReport().sharedObjects.filter((file) => /\\.node$/.test(file));
+await pane.pty.write("exit 7\\r");
+const code = await pane.ended;
+for (let turn = 0; turn < 200; turn++) {
+  const { pty, ended, shows } = open();
+  await shows(">");
+  pty.write("exit\\r").catch(() => {});
+  if (turn % 4) await new Promise((resolve) => setTimeout(resolve, turn % 4 * 4));
+  pty.kill().catch(() => {});
+  await ended;
+  await pty.exited;
+}
+console.log(JSON.stringify({ code, listed: consoles.includes(pane.pty.pid), loaded }));
+process.exit(0);
+`;
+
+test("a pane works with the terminal files as Windows gets them, also when it is killed while it ends", { ...windows, timeout: 180_000 }, (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "packaged-pty-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+  const source = path.dirname(path.dirname(require.resolve("node-pty")));
+  const release = path.join(dir, "build", "Release");
+  for (const name of ["package.json", "lib", "prebuilds/win32-x64"]) fs.cpSync(path.join(source, name), path.join(dir, name), { recursive: true });
+  fs.cpSync(path.join(source, "prebuilds/win32-x64/conpty"), path.join(release, "conpty"), { recursive: true });
+  fs.copyFileSync(path.join(OWN_FILES, "conpty.node"), path.join(release, "conpty.node"));
+  const script = path.join(dir, "panes.mjs");
+  fs.writeFileSync(script, `import { fork } from "node:child_process";\nimport path from "node:path";\nimport { spawnTerminalPty } from ${JSON.stringify(new URL("./terminal-pty.mjs", import.meta.url).href)};\n${packagedPanes}`);
+  const output = execFileSync(process.execPath, [script], { cwd: dir, windowsHide: true, encoding: "utf8", env: { ...process.env, PACKAGED_PANES: JSON.stringify({ modulePath: path.join(dir, "lib/index.js"), shell }) } });
+  const { code, listed, loaded } = JSON.parse(output);
+  assert.equal(code, 7);
+  assert.ok(listed);
+  assert.deepEqual(loaded.map((file) => fs.realpathSync(file.replace(/^\\\\\?\\/, ""))), [fs.realpathSync(path.join(release, "conpty.node"))]);
 });
 
 // Codex 0.180.0 knows a paste on Windows only by its speed: codex-rs/tui/src/bottom_pane/paste_burst.rs:160 and :477, chat_composer.rs:3327 (Enter) and :3996 (any other key), and codex-rs/tui/src/startup_draft_input.rs:262 (no Ctrl or Alt key while it starts). Muse 1.5.5 has no open source and is held to the same rule.
