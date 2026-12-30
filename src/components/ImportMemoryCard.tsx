@@ -1,5 +1,5 @@
 import { Check, ChevronDown, ChevronRight, ChevronUp, Copy, Import, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { aboutYouNote, UNNAMED_SOURCE } from "../../shared/about-you-note";
 import { PRIMARY_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
@@ -27,6 +27,15 @@ type Added = { source: string; added: number; found: number; hidden: number; fla
 type Saved = Added & { scope: Scope; id: number };
 
 export type ImportDraft = { text: string; pending: Promise<unknown> | null };
+type ChatDraft = ImportDraft & { scope: Scope };
+const emptyDraft: ChatDraft = { text: "", pending: null, scope: "all" };
+const chatDrafts = new Map<string, ChatDraft>();
+const draftWatchers = new Set<() => void>();
+function watchDraft(watcher: () => void) {
+  draftWatchers.add(watcher);
+  return () => void draftWatchers.delete(watcher);
+}
+
 /** Settings shows the same card, always open and only for every bot; it owns the draft, so closing Settings keeps it. */
 type ImportSettings = {
   draft: ImportDraft;
@@ -64,7 +73,7 @@ export function useImportOffer(botId: string, threadId: string, fresh: boolean):
   const dispatch = useStoreDispatch();
   const [start, setStart] = useState(startOffered && !closedThreads.has(threadId));
   const [closed, setClosed] = useState(closedThreads.has(threadId));
-  const [offer, setOffer] = useState(offered && !ownImport.has(botId));
+  const [offer, setOffer] = useState(() => chatDrafts.has(botId) || (offered && !ownImport.has(botId)));
   useEffect(() => {
     if (!fresh) return;
     let gone = false;
@@ -89,7 +98,7 @@ export function useImportOffer(botId: string, threadId: string, fresh: boolean):
         setClosed(closedThreads.has(threadId));
         offered = Array.isArray(body?.sources) && !body.sources.length && body.declined !== true;
         if (body?.imported === true) ownImport.add(botId);
-        setOffer(offered && !ownImport.has(botId));
+        setOffer(chatDrafts.has(botId) || (offered && !ownImport.has(botId)));
       }).catch(() => {
         if (!gone) setOffer((current) => current ?? false);
       });
@@ -118,7 +127,7 @@ export function useImportOffer(botId: string, threadId: string, fresh: boolean):
   return {
     offer: fresh ? closed ? false : offer : false,
     start: fresh && !closed && !!start,
-    close: () => { setOffer(false); setClosed(true); },
+    close: () => setOffer(false),
     dismiss,
   };
 }
@@ -235,15 +244,21 @@ export function ImportMemoryCard({ botId, onClose, onFold, settings }: ImportMem
   const dispatch = useStoreDispatch();
   const [open, setOpen] = useState(!!onFold);
   const [prompt, setPrompt] = useState(false);
-  const [chatDraft, setChatDraft] = useState<ImportDraft>({ text: "", pending: null });
-  const [scope, setScope] = useState<Scope>("all");
+  const chatDraft = useSyncExternalStore(watchDraft, () => (botId && chatDrafts.get(botId)) || emptyDraft, () => emptyDraft);
+  const [scope, setScope] = useState(chatDraft.scope);
   const [note, setNote] = useState("");
   const [saved, setSaved] = useState<Saved | null>(null);
   const saves = useRef(0);
   const draft = settings?.draft ?? chatDraft;
   const { text, pending } = draft;
   const busy = pending !== null;
-  const setDraft = (change: Partial<ImportDraft>) => (settings ? settings.setDraft(change) : setChatDraft((before) => ({ ...before, ...change })));
+  const setDraft = (change: Partial<ChatDraft>) => {
+    if (settings) return settings.setDraft(change);
+    const next = { ...(chatDrafts.get(botId) ?? emptyDraft), scope, ...change };
+    if (next.text) chatDrafts.set(botId, next);
+    else chatDrafts.delete(botId);
+    for (const watcher of draftWatchers) watcher();
+  };
   const setText = (value: string) => setDraft({ text: value });
   // a slow clipboard read never lands on a draft that was edited, sent or left in the meantime
   const reads = useRef(0);
@@ -252,6 +267,7 @@ export function ImportMemoryCard({ botId, onClose, onFold, settings }: ImportMem
   }, [draft]);
 
   const dismiss = () => {
+    setText("");
     offered = false;
     dismissals++;
     onClose?.();
@@ -293,6 +309,7 @@ export function ImportMemoryCard({ botId, onClose, onFold, settings }: ImportMem
       result(body.added ? "ok" : "error");
       trackFeature("memory.import");
       imported(body, scope);
+      if (botId && chatDrafts.get(botId)?.pending !== adding) return;
       // lines held back for Keep still open the saved box, where the user can bring them in
       if (!body.added && !body.flagged?.length) setNote(aboutYouNote(body, t));
       else {
@@ -309,7 +326,7 @@ export function ImportMemoryCard({ botId, onClose, onFold, settings }: ImportMem
         settings.reload();
       } else setNote(status === 413 ? t("aboutYou.tooLarge") : t("aboutYou.failed"));
     } finally {
-      setDraft({ pending: null });
+      if (settings || chatDrafts.get(botId)?.pending === adding) setDraft({ pending: null });
     }
   };
 
@@ -430,7 +447,7 @@ export function ImportMemoryCard({ botId, onClose, onFold, settings }: ImportMem
                   hint={t("importCard.useForHint")}
                   value={scope}
                   options={[{ id: "all", label: t("importCard.allBots") }, { id: "bot", label: t("importCard.thisBot") }]}
-                  onChange={setScope}
+                  onChange={(next: Scope) => { setScope(next); setDraft({ scope: next }); }}
                 />
               </div>
             )}

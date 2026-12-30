@@ -38,8 +38,8 @@ export interface DeployOptions {
   google?: { desktopClientId: string; webClientId: string; signinOrigin: string };
   /** Written into wink-relay.config.json. Needs the Google flags. */
   teamOwnerEmail?: string;
-  /** Written into wink-relay.config.json: the site with the page for short guest links. */
-  guestSite?: string;
+  /** Written into wink-relay.config.json: the site with the page for short guest links, or null for none. */
+  guestSite?: string | null;
   /** Written into wink-relay.config.json as stats.readKeySha256. */
   statsReadKeySha256?: string;
   /** Written as oldBases: [oldBase]. Resources marked for it count as owned. */
@@ -160,7 +160,7 @@ export function validate(opts: DeployOptions): void {
       throw new PlanError("invalid --team-owner-email");
     }
   }
-  if (opts.guestSite !== undefined && !ORIGIN_RE.test(opts.guestSite)) throw new PlanError("invalid --guest-site");
+  if (opts.guestSite != null && !ORIGIN_RE.test(opts.guestSite)) throw new PlanError("invalid --guest-site");
   if (opts.statsReadKeySha256 !== undefined && !/^[a-f0-9]{64}$/.test(opts.statsReadKeySha256)) {
     throw new PlanError("invalid --stats-read-key-sha256");
   }
@@ -295,8 +295,14 @@ function installSteps(opts: DeployOptions, withKey: boolean): Step[] {
   return steps;
 }
 
+/** People hold links that lead through the relay: a new machine must not drop them because a flag was forgotten. */
+function saidGuestSite(opts: DeployOptions): void {
+  if (opts.guestSite === undefined) throw new PlanError("nobody said whether short guest links are on: add --guest-site ORIGIN or --guest-site none");
+}
+
 export function planProvision(opts: DeployOptions, state: ProjectState): Step[] {
   validate(opts);
+  if (!state.instance) saidGuestSite(opts);
   if (!opts.operatorKeyFile) throw new PlanError("provision needs --operator-key <file>");
   if (!opts.acceptAcmeTerms) throw new PlanError("provision needs --accept-acme-terms (CA subscriber agreement)");
   const n = names(opts);
@@ -477,6 +483,7 @@ export function planMove(
   oldState: ProjectState,
 ): Step[] {
   if (fromProject === opts.project) throw new PlanError("--from-project must differ from --project");
+  saidGuestSite(opts);
   oneBaseOnly(opts);
   const oldOpts = { ...opts, project: fromProject };
   validate(oldOpts);

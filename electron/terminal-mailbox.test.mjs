@@ -1,5 +1,6 @@
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -8,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { mailboxPostSchema, mailboxRecipient, mailboxScope, mailboxGrant as serverGrant } from "../server/mailbox.ts";
 import { removeTempDir } from "../server/testing/cleanup.ts";
 import { createTerminalHost } from "./terminal-host.mjs";
-import { installOrbitMsg, mailboxGrant, postPaneNote, terminalPaneEnv } from "./terminal-mailbox.mjs";
+import { installOrbitMsg, mailboxGrant, orbitBinFiles, postPaneNote, terminalPaneEnv } from "./terminal-mailbox.mjs";
 
 function fixture(mailbox, resolveCwd = async () => os.tmpdir()) {
   const spawned = [];
@@ -376,6 +377,15 @@ describe("installOrbitMsg", () => {
     } finally {
       await removeTempDir(dir);
     }
+  });
+
+  it("keeps the text of every released .cmd file", () => {
+    const now = orbitBinFiles("C:/orbit/bin").filter(([name]) => name.endsWith(".cmd")).map(([name, text]) => [name, createHash("sha256").update(text).digest("hex")]);
+    expect(Object.fromEntries(now), "cmd.exe reads a .cmd from the disk piece by piece while it runs, and an update writes it anew under a report that waits, so a changed one sends the report twice. Leave the released file as it is and put new text into a file with a new name, listed here.").toEqual({
+      "orbit-msg.cmd": "b088e48650a8aa77a29c6d8a0ed799abcdac2ec1bc7b5f3198406aee06a5d6fa",
+      "orbit-clean.cmd": "eec506b9e9da583174b74237cba97072436080e38bed5001841c4b390cb9a0ee",
+      "orbit-web.cmd": "957d3ad467eee1a075affffba2ef6c91867c27d7aab27dee8b64da803d87130b",
+    });
   });
 
   it("skips bypass confirmation in fresh Claude worker settings", async () => {

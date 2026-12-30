@@ -129,12 +129,12 @@ export function visitorLinkName(linkId: string): { name: string; code: string } 
 export const openLinkNames = (): GuestLinkName[] =>
   (names()?.prepare("SELECT name, substr(code, 1, 2) AS tag FROM visitor_names WHERE ended = 0 GROUP BY 1, 2 ORDER BY MAX(rowid) DESC LIMIT ?").all(GUEST_LINKS_PER_PC) ?? []).map((row) => ({ name: String(row.name), tag: String(row.tag) }));
 
-/** `known`: a code that was right once. `live`: the name has a link that can be guessed at. */
-export function namedLinkRoom(name: string, code: string): { known: boolean; live: boolean; link: { roomId: string; open: boolean } | null } {
+/** `known`: a code that was right once. */
+export function namedLinkRoom(name: string, code: string): { known: boolean; link: { roomId: string; open: boolean } | null } {
   const rows = (names()?.prepare("SELECT code, room_id, link_id, ended FROM visitor_names WHERE name = ?").all(name) ?? []) as Array<{ code: string; room_id: string; link_id: string; ended: number }>;
   const row = rows.find((each) => sameText(sha256(each.code), sha256(code)));
   const link = row && !row.ended ? visitorLink(row.room_id) : null;
-  return { known: Boolean(row), live: rows.some((each) => !each.ended), link: link && row ? { roomId: row.room_id, open: link.open && link.id === row.link_id } : null };
+  return { known: Boolean(row), link: link && row ? { roomId: row.room_id, open: link.open && link.id === row.link_id } : null };
 }
 
 const newKey = () => mintToken("visitor");
@@ -186,17 +186,28 @@ export function visitorSeen(visitor: Visitor): void {
 }
 
 /** Out by the team: the link goes with them, so they cannot come straight back in. */
-export function removeVisitor(roomId: string, id: string): boolean {
+export const removeVisitor = (roomId: string, id: string): EndedLinks => visitorGone(roomId, id, true);
+
+export const visitorLeft = (roomId: string, id: string): EndedLinks => visitorGone(roomId, id, false);
+
+function visitorGone(roomId: string, id: string, shut: boolean): EndedLinks {
   const db = held();
-  if (!db) return false;
+  if (!db) return { ids: [] };
   return transaction(db, () => {
     const gone = db.prepare("DELETE FROM visitors WHERE room_id = ? AND id = ?").run(roomId, id).changes > 0;
-    if (gone) db.prepare("UPDATE visitor_links SET open = 0 WHERE room_id = ?").run(roomId);
-    return gone;
+    if (gone && shut) db.prepare("UPDATE visitor_links SET open = 0 WHERE room_id = ?").run(roomId);
+    return { ids: gone ? [id] : [], named: endEmptyNames(db, roomId) };
   });
 }
 
-export const visitorLeft = (id: string): void => void held()?.prepare("DELETE FROM visitors WHERE id = ?").run(id);
+/** An address that takes nobody new ends with the last guest who came before the open link. */
+function endEmptyNames(db: DatabaseSync, roomId: string): boolean {
+  return hasTable(db, "visitor_names") && db.prepare(`
+    WITH now AS (SELECT id, made_at FROM visitor_links WHERE room_id = ?1 AND open = 1)
+    UPDATE visitor_names SET ended = 1 WHERE room_id = ?1 AND ended = 0 AND link_id NOT IN (SELECT id FROM now)
+      AND NOT EXISTS (SELECT 1 FROM visitors WHERE room_id = ?1 AND COALESCE(link_at, joined_at) IS NOT (SELECT made_at FROM now))
+  `).run(roomId).changes > 0;
+}
 
 export interface EndedLinks { ids: string[]; link?: boolean; named?: boolean }
 

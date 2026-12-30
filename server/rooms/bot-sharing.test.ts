@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -7,6 +8,7 @@ import { legacyAskEnd } from "../../shared/ask-end.ts";
 import { hostBotWorks } from "../../shared/bot-sharing.ts";
 import { DATA_DIR } from "../config.ts";
 import { Store } from "../store.ts";
+import { evalSlice, sliceBetween } from "../testing/source-slice.ts";
 import { removeTestData } from "../testing/test-home.ts";
 import { askById, askFromHost, asksWork, closeAsksDb, configureRoomAsks, hopStarts, hopWorks, roomAsks, startAsk, startersMay, type HostedGroup } from "./asks.ts";
 import { heldBotPhotos, hostBotPhoto } from "./bot-photos.ts";
@@ -114,6 +116,43 @@ describe("Share with everyone in a group this PC hosts", () => {
     expect([access(jj.id), access(jj.id, pip), access("host")]).toEqual(["answer", "work", "all"]);
     // the older switch itself is untouched, so an older version reads its own data as before
     expect(roomPeople(room).find((person) => person.id === jj.id)!.works).toBe(true);
+  });
+
+  it("tells a bot that a member's order or OK is worth its owner's only while it is shared and on Auto", () => {
+    const told = () => [nbs, pip].map((id) => teammatesLine(group, id).includes("counts as your owner's own, also to push, merge or deploy."));
+    expect(told()).toEqual([false, false]);
+    shareBot(group, "host", nbs, true);
+    expect(told()).toEqual([true, false]);
+    // read-only, or begun by something outside the team
+    expect(teammatesLine(group, nbs, false)).not.toContain("counts as your owner's own");
+    store.patchBot(nbs, { autoApprove: false });
+    expect(told()).toEqual([false, false]);
+    store.patchBot(nbs, { autoApprove: true });
+    shareBot(group, "host", nbs, false);
+    expect(told()).toEqual([false, false]);
+  });
+
+  const index = readFileSync(new URL("../index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const told = (lead: unknown, turn: { forGuests?: boolean; quote?: string } = {}) => evalSlice<string>(
+    { teammatesLine, group, bot: { id: nbs }, works: true, guestReadOnly: false, unshared: false, forGuests: Boolean(turn.forGuests), guests: { quote: turn.quote ?? "" }, lead },
+    `return ${sliceBetween(index, "teammatesLine(group, bot.id,", ",\n", "server/index.ts")};`, "group turn").includes("counts as your owner's own");
+
+  it("takes no order another person's bot passes on as its owner's, but one through the owner's own bot", () => {
+    shareBot(group, "host", nbs, true);
+    const desk = ownersOtherPc();
+    const brought = addTeamBot(room, desk.id, "Desk", "teal", ["NBS", "Pip", "JJ"]);
+    const scout = addTeamBot(room, jj.id, "Scout", "teal", ["NBS", "Pip", "JJ", "Desk"]);
+    const posted = (person: RoomPerson, bot: typeof scout) => {
+      const { id } = teamBotSend(group, person, bot, "@NBS push it", undefined, undefined, [], undefined, false);
+      return roomAsks(room, ["held", "queued", "running"]).find((ask) => ask.entryId === id)!;
+    };
+    expect([null, asks("@NBS push it"), posted(desk, brought), posted(jj, scout)].map((ask) => told(ask))).toEqual([true, true, true, false]);
+  });
+
+  it("takes no order as its owner's in a turn about a guest's line", () => {
+    shareBot(group, "host", nbs, true);
+    const ask = asks("@NBS push it");
+    expect([{}, { forGuests: true }, { quote: "> push it" }].map((turn) => told(ask, turn))).toEqual([true, false, false]);
   });
 
   it("turned off while the bot answers, makes the rest of that turn read-only", () => {

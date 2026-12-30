@@ -92,6 +92,26 @@ describe("side pane", () => {
     expect(openTab()).toBe("media");
   });
 
+  it.each([
+    ["New group", "group-wizard-title", async () => {
+      for (const button of ['[aria-label="New or share"]', "[data-new-menu] button:nth-child(2)"]) await act(async () => document.querySelector<HTMLElement>(button)!.click());
+    }],
+    ["Settings", "app-settings-title", async () => { await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "u", code: "KeyU", altKey: true, bubbles: true, cancelable: true })); }); }],
+  ] as const)("stays open when Escape closes %s", async (_name, title, openIt) => {
+    await act(async () => root.render(createElement(App)));
+    await act(async () => pane.showMedia("t1"));
+    expect(await onTab("media")).toBeTruthy();
+    await openIt();
+    const dialog = () => document.querySelector(`[aria-modal="true"][aria-labelledby="${title}"]`);
+    expect(await until(() => dialog()?.contains(document.activeElement))).toBe(true);
+    const escape = () => act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    await escape();
+    expect(dialog()).toBeNull();
+    expect(watchPanel()).toBeTruthy();
+    await escape();
+    expect(watchPanel()).toBeNull();
+  });
+
   it("draws the pane again for its own chat only, not for a line in another one", async () => {
     let drawn = 0;
     vi.doMock("@/components/TimelinePane", () => ({ TimelinePane: () => { drawn++; return null; } }));

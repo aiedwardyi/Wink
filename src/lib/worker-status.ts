@@ -10,11 +10,13 @@ export function openWorkerCount(runs: readonly { state: WorkerShownState; run?: 
   return runs.filter(({ run }) => run?.sessionId).length;
 }
 
-export function sidebarWorkerStatus(messages: Parameters<typeof workerRuns>[0], panes: Parameters<typeof rosterLabels>[0], t: Translate, permissions?: Parameters<typeof workerRuns>[1]): string {
-  if (!panes?.length) return "";
+export function sidebarWorkers(messages: Parameters<typeof workerRuns>[0], panes: Parameters<typeof rosterLabels>[0], t: Translate, permissions?: Parameters<typeof workerRuns>[1]) {
+  if (!panes?.length) return;
   const live = new Set(panes.map((pane) => pane.sessionId));
   const listed = listedRuns(shownWorkers(workerRuns(messages, permissions), live), live, rosterLabels(panes));
-  if (!listed.some(({ state }) => activeWorker(state))) return "";
+  if (!listed.some(({ state }) => activeWorker(state))) return;
   const count = openWorkerCount(listed, live);
-  return t(count === 1 ? "workers.countOne" : "workers.countMany", { count });
+  return { count, label: t(count === 1 ? "workers.countOne" : "workers.countMany", { count }) };
 }
+
+export const sidebarWorkerStatus = (...args: Parameters<typeof sidebarWorkers>) => sidebarWorkers(...args)?.label ?? "";

@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes, randomInt } from "node:crypto";
 import { homedir } from "node:os";
-import { orbitBinFiles } from "./terminal-mailbox.mjs";
+import { orbitBinFiles, SCRIPTS_BLOCKED_PS1 } from "./terminal-mailbox.mjs";
 import { quoteWindows } from "./terminal-worker.mjs";
 import { helperArgv, helperScript, startLiterals, startScript } from "./helper-runner.mjs";
 import { CLAUDE_PANE_ENV, CODE_MODE_CAVEATS } from "../shared/claude-launch-env.mjs";
@@ -98,6 +98,7 @@ const remoteStart = (root) => [
   "$claudeCaveats = Get-Content -Raw -LiteralPath $claudeConfig -ErrorAction SilentlyContinue",
   ...Object.entries(CLAUDE_PANE_ENV).map(([name, value]) => `if (-not $env:${name} -and ${CODE_MODE_CAVEATS.map((caveat) => `$claudeCaveats -match '"${caveat}"\\s*:\\s*true'`).join(" -and ")}) { $env:${name} = ${quoteWindows(value)} }`),
   `$env:PATH = ${quoteWindows(`${root}\\bin;`)} + $env:PATH`,
+  `if (-not $env:PSExecutionPolicyPreference -and ${SCRIPTS_BLOCKED_PS1}) { $env:PSExecutionPolicyPreference = 'RemoteSigned' }`,
   `$env:ORBIT_SCRATCH = ${quoteWindows(`${root}\\scratch\\`)} + $env:ORBIT_PANE`,
   "New-Item -ItemType Directory -Force $env:ORBIT_SCRATCH | Out-Null",
   "$env:TEMP = $env:ORBIT_SCRATCH; $env:TMP = $env:ORBIT_SCRATCH",

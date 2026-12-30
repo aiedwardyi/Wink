@@ -10,7 +10,7 @@ const BASE = "app.getwink.dev";
 const LABEL_RE = /^[a-z2-7]{16}$/;
 const ANSWER_MS = 15_000;
 
-type Way = { label: string; online: boolean } | "ended" | "off" | Wait;
+type Way = { label: string; online: boolean } | "ended" | "off" | "relay" | Wait;
 
 const words = document.querySelector<HTMLElement>(".door-words")!;
 const request = (url: string, more: RequestInit = {}) => fetch(url, { cache: "no-store", credentials: "omit", signal: AbortSignal.timeout(ANSWER_MS), ...more });
@@ -39,9 +39,9 @@ async function ask(name: string, tag: string): Promise<Way> {
     if (answer.status === 410) return "off";
     if (answer.status === 429) return "busy";
     const { label, online } = await answer.json() as { label?: unknown; online?: unknown };
-    return answer.ok && typeof label === "string" && LABEL_RE.test(label) ? { label, online: online === true } : "away";
+    return answer.ok && typeof label === "string" && LABEL_RE.test(label) ? { label, online: online === true } : "relay";
   } catch {
-    return navigator.onLine === false ? "offline" : "away";
+    return navigator.onLine === false ? "offline" : "relay";
   }
 }
 
@@ -79,7 +79,7 @@ async function run(name: string, code: string) {
       way.keep(key, label);
       return location.replace(`${page}#${name}.${code}`);
     }
-    tell(waitWords(typeof found === "object" ? "away" : found));
+    tell(found === "relay" ? say("relayAway") : waitWords(typeof found === "object" ? "away" : found));
     do await pause(BUSY_MS, new AbortController().signal);
     while (document.visibilityState === "hidden");
   }
@@ -87,9 +87,7 @@ async function run(name: string, code: string) {
 
 document.documentElement.lang = locale;
 followTheme();
-window.addEventListener("hashchange", () => location.reload());
-// A PC on 1.0.360 writes a # before the code.
-const link = readShortLink(location.pathname.replace(/\/$/, "") + location.hash.replace("#", "-")) ?? readShortLink(location.pathname);
+const link = readShortLink(location.pathname);
 // No foreign page may put ours in a frame of its own.
 if (window.top === window) {
   if (link) void run(link.name, link.code);

@@ -113,7 +113,7 @@ export function TeamRoomView({ group, hidden = false }: { group: TeamRoom; hidde
     peopleTarget,
     onMention: missing ? undefined : onMention,
   }), [group.name, readJobs, helperRows, face, readRoster, rosterIdentity, peopleTarget, missing, onMention]);
-  const working = Boolean(group.busyBotId || group.botChain);
+  const working = Boolean(group.busyBotId || group.botChain || room?.working?.length);
   return (
     <main data-team-room="host" data-scene={scene} className="relative flex h-full min-w-0 flex-1 flex-col bg-app">
       {scene && <ChatScene scene={scene} skin={skin} working={working} threadId={group.threadId} hidden={hidden} sendRef={sceneSend} />}
@@ -138,6 +138,7 @@ export function TeamRoomView({ group, hidden = false }: { group: TeamRoom; hidde
       />
       <div className={cn("w-full shrink-0", CHAT_COLUMN_CLASS)}>
         {missing ? <TeamRoomStatus text={t("teamRoom.unavailable")} /> : <TeamRoomComposer key={group.id} name={group.name} guests={Boolean(group.visitors)} base={base} draftId={group.id} heldSlot={heldSlot} people={composerPeople} bots={teamBots} replyTo={replyTo} onClearReply={clearReply} onConsumeReply={consumeReply} onRestoreReply={restoreReply} onSend={() => { jumpRef.current?.(null); sceneSend.current?.(); }} chain={group.botChain} onStop={group.botChain ? () => dispatch({ type: "interruptGroup", groupId: group.id }) : undefined} call={call} mentionRef={mentionRef} away={away} />}
+        {!missing && skin === "multiplexer" && <div aria-hidden="true" className="term-status" data-term-window={group.name} />}
       </div>
     </main>
   );

@@ -93,6 +93,20 @@ describe("ComposerAttachments upload chip", () => {
 });
 
 describe("ComposerAttachments media previews", () => {
+  it("names the picture preview in Korean", () => {
+    persistPreference("ko");
+    try {
+      const html = renderToStaticMarkup(createElement(I18nProvider, null, createElement(ComposerAttachments, {
+        items: [{ id: "img-1", kind: "image", name: "leaf.png", path: "/tmp/leaf.png", size: 3, mime: "image/png" }],
+        onAdd: () => {}, onRemove: () => {}, onDisplayInChatBox: () => {}, onNotice: () => {}, onCancelUpload: () => {},
+      })));
+      expect.soft(html).toContain('aria-label="leaf.png 미리보기"');
+      expect.soft(html).not.toContain('aria-label="Preview leaf.png"');
+    } finally {
+      persistPreference("en");
+    }
+  });
+
   it("previews a picked picture and clip from memory, not a FILE tile", async () => {
     const shot = new File([new Uint8Array(3)], "shot.png", { type: "image/png" });
     const clip = new File([new Uint8Array(3)], "clip.mp4", { type: "video/mp4" });

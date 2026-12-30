@@ -10,4 +10,4 @@ const KOREAN: Record<string, string> = {
 const korean = (headers: IncomingHttpHeaders) => /kakaotalk-scrap/i.test(headers["user-agent"] ?? "") || /^ko\b/i.test(headers["accept-language"] ?? "");
 
 export const visitorCard = (page: string, headers: IncomingHttpHeaders): string =>
-  korean(headers) ? page.replace(/(<meta property="([^"]+)" content=")([^"]*)/g, (_tag, start: string, name: string, words: string) => start + (KOREAN[name] ?? words)) : page;
+  korean(headers) ? page.replace('<html lang="en"', '<html lang="ko"').replace(/(<meta property="([^"]+)" content=")([^"]*)/g, (_tag, start: string, name: string, words: string) => start + (KOREAN[name] ?? words)) : page;

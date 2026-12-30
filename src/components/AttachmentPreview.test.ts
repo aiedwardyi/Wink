@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
+import { applyLocale, translate } from "@/lib/i18n";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
@@ -21,6 +23,7 @@ const dialog = () => document.body.querySelector('[role="dialog"]');
 const click = (target: Element) => target.dispatchEvent(new MouseEvent("click", { bubbles: true }));
 
 afterEach(() => {
+  applyLocale("en");
   document.body.innerHTML = "";
 });
 
@@ -357,4 +360,11 @@ describe("AttachmentPreviewDialog viewer image", () => {
       host.remove();
     }
   });
+});
+
+it("names an attached image in Korean", () => {
+  applyLocale("ko");
+  expect(translate("ko", "chat.copyMessage")).not.toBe(translate("en", "chat.copyMessage"));
+  const html = renderToStaticMarkup(createElement(AttachedImageGallery, { pictures: [{ name: "leaf.png", src: "data:image/png;base64,AA==" }] }));
+  expect(html).toContain('aria-label="leaf.png 미리보기"');
 });

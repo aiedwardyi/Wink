@@ -728,3 +728,48 @@ describe("room activity jumps", () => {
     expect(host.querySelector("[data-mid=r0] .ring-2, [data-mid=r0].ring-2")).toBeNull();
   });
 });
+
+/** A group on a phone that shows ten of its rows. */
+function phoneRoom(base: string, total: number) {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const inTranscript = (px: (el: HTMLElement) => number) => function (this: HTMLElement) { return this.hasAttribute("data-orbit-transcript") ? px(this) : 0; };
+  const phone = [
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: query.includes("max-width"), addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList),
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(inTranscript(() => 700)),
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(inTranscript((el) => el.querySelectorAll("[data-mid]").length * 70)),
+  ];
+  const lines: RoomLine[] = Array.from({ length: total }, (_, i) => ({ id: "m" + i, at: i + 1, author: { kind: "host", id: "host", name: "Mora" }, text: "Parcel " + i, files: [] }));
+  const jumpRef: { current: ((id: string | null) => void) | null } = { current: null };
+  const host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  const show = (count: number) => root!.render(createElement(I18nProvider, null, createElement(TeamRoomTranscript, {
+    lines: lines.slice(0, count), mine: () => true, base, label: "Room", onReply: () => {}, jumpRef,
+  })));
+  const rows = () => [...host.querySelectorAll<HTMLElement>("[data-mid]")];
+  return { host, jumpRef, show, rows, done: () => { for (const spy of phone) spy.mockRestore(); } };
+}
+
+it.each(["/api/rooms/r1", "/api/joined/rooms/r1"])("keeps what is on the phone screen mounted after a send in %s", async (base) => {
+  const { host, jumpRef, show, rows, done } = phoneRoom(base, 31);
+  await act(async () => show(30));
+  const onScreen = rows().slice(-10);
+  expect(onScreen).toHaveLength(10);
+  await act(async () => { jumpRef.current!(null); show(31); });
+  expect(host.querySelector('[data-mid="m30"]')).not.toBeNull();
+  expect(onScreen.filter((el) => !el.isConnected).map((el) => el.dataset.mid)).toEqual([]);
+  done();
+});
+
+it.each(["/api/rooms/r1", "/api/joined/rooms/r1"])("draws only a phone screen of rows after a send from far up in %s", async (base) => {
+  const { host, jumpRef, show, rows, done } = phoneRoom(base, 101);
+  await act(async () => show(100));
+  await act(async () => jumpRef.current!("m8"));
+  const before = new Set(rows());
+  expect([...before].some((el) => el.dataset.mid === "m8")).toBe(true);
+  await act(async () => { jumpRef.current!(null); show(101); });
+  expect(host.querySelector('[data-mid="m100"]')).not.toBeNull();
+  const fresh = rows().filter((el) => !before.has(el)).length;
+  expect(fresh).toBeGreaterThanOrEqual(10);
+  expect(fresh).toBeLessThanOrEqual(13);
+  done();
+});

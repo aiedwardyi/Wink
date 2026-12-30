@@ -71,3 +71,28 @@ it("says 7 workers with seven panes open", async () => {
     expect(host.textContent).not.toContain(">_");
   } finally { await act(async () => root.unmount()); host.remove(); }
 });
+
+it("shows the active helper count on the icon itself", async () => {
+  applyLocale("en");
+  const workers = [["LEAF", "aaaaaaaa-1"], ["ROOT", "bbbbbbbb-1"]] as const;
+  const messages: Message[] = workers.map(([nick, session], index) => ({ id: nick, at: index + 1, role: "bot", kind: "launch",
+    text: `Launched ${nick} | Muse 1.3 | high\nSession: ${session}` }));
+  const bot = { id: "fern", name: "Fern", threadId: "sprig", messages, modelSelection: { instanceId: "muse", model: "muse-spark-1.3" } } as Bot;
+  const terminalThreads = { sprig: workers.map(([nick, sessionId]) => ({ sessionId, label: `${nick} | Muse 1.3 | high` })) };
+  store.state = { bots: [bot], instances: [], config: {}, terminalAttention: {}, terminalThreads, routineRuns: [], selectedId: "fern" };
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    const render = (density: "comfortable" | "icons") => act(async () => root.render(createElement(BotListItem, { bot, density, onMenu: () => {} })));
+    await render("comfortable");
+    expect(host.querySelector("[data-sidebar-worker-status]")?.textContent).toBe("2 workers");
+    await render("icons");
+    const label = host.querySelector("[data-sidebar-worker-status]")!;
+    expect(label.closest(".hidden")).toBeTruthy();
+    const avatar = label.closest(".hidden")!.previousElementSibling!;
+    expect(avatar.textContent).toContain("2");
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});

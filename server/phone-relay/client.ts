@@ -411,7 +411,7 @@ export class RelayClient {
         const account = entry === undefined ? {} : entry === null ? { account: null } : entry;
         const auth: AuthMessage = { type: "auth", label, pk, ticket: this.ticket, sig: signAuth(privateKey, msg.nonce, label), ...account };
         if (this.opts.onPoked) auth.pokes = true;
-        if (this.opts.links) auth.links = true;
+        if (this.opts.links) auth.shortLinks = true;
         this.send(session.socket, auth);
         session.authSent = true;
         return;
@@ -420,7 +420,7 @@ export class RelayClient {
         if (!session.authSent || session.ready) throw new Error("unexpected ready");
         session.snags = msg.snags === true;
         session.roomCodes = msg.roomCodes === true;
-        session.links = msg.links === true && this.opts.links !== undefined;
+        session.links = msg.shortLinks === true && this.opts.links !== undefined;
         session.active = msg.active === true;
         session.pokes = msg.pokes === true;
         session.reportOwner = msg.reportOwner;

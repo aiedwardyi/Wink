@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { PLAYBOOK_HOLD } from "./harness-playbook.ts";
 import { heldSpawnNote } from "./held-spawns.ts";
-import { composeUserTurnPrompt, inertMentions, lineWords, promptWithReply, replyExcerpt, rowsFor, transcriptText, turnReplaysTranscript } from "./replies.ts";
+import { composeUserTurnPrompt, duplicateReplies, inertMentions, lineWords, promptWithReply, replyExcerpt, rowsFor, transcriptText, turnReplaysTranscript } from "./replies.ts";
 import type { Message } from "./store.ts";
 
 const message = (patch: Partial<Message> = {}): Message => ({
@@ -22,6 +22,14 @@ it("keeps a bot's question to its owner from the group's other bots, and every r
   expect(JSON.stringify(heard)).toContain("q1 words");
   expect(JSON.stringify(heard)).not.toMatch(/q[23] words/);
   expect(heard[3]).toEqual(rows[3]);
+});
+
+it("leaves a half out of replay once a later reply of its turn begins with it", () => {
+  const half = message({ id: "half", text: "Maple", replyTurnId: "turn", replySource: "commentary", beforeLine: true });
+  const whole = message({ id: "whole", text: "Maple groves", replyTurnId: "turn" });
+  const dropped = (rows: Message[]) => duplicateReplies(rows, new Set()).next().value;
+  expect(dropped([half, whole])).toEqual(new Set());
+  expect(dropped([{ ...half, summarized: true }, whole])).toEqual(new Set(["half"]));
 });
 
 describe("flat replies", () => {

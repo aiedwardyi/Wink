@@ -5629,7 +5629,8 @@ describe("startTurn presence boundary", () => {
       });
       expect(asked.status).toBe(200);
       const body = z.object({ taskId: z.string(), text: z.string() }).parse(await asked.json());
-      expect(body.text).toContain(`@Busy target is working on it. Task id: ${body.taskId}.`);
+      expect(body.text).toContain(`Queued for @Busy target. Task id: ${body.taskId}.`);
+      expect(body.text).toContain("wait_delegation");
       expect(stream.frames.filter(
         (frame) => frame.kind === "turn.dispatch" && frame.threadId === target.threadId,
       ).length).toBe(before);

@@ -4,9 +4,11 @@ import fs from "node:fs";
 import Module, { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { mock } from "node:test";
+import { runInNewContext } from "node:vm";
 
 import { completeQuitAfterCleanup } from "./app-quit.mjs";
+import { createCloseGuard } from "./close-guard.mjs";
 import { translate } from "./i18n.mjs";
 import * as updateChannel from "./update-channel.mjs";
 import { EXE, deferred, launch } from "./testing/updater.mjs";
@@ -104,6 +106,47 @@ test("a Mac update is ready only once macOS has prepared it", async (t) => {
   assert.equal(h.status(), "downloaded");
   assert.equal(h.updater.nativeUpdater.listenerCount("error"), 1);
 });
+
+const BEFORE_QUIT = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8").replaceAll("\r\n", "\n").match(/^app\.on\("before-quit", \(e\) => \{[\s\S]*?^}\);/m)[0];
+
+for (const [answer, closes] of [["Close", true], ["Keep working", false]]) for (const when of ["while the backup is saved", "after it", "two minutes after it"]) {
+  test(`Update pressed, then X with a helper at work, answered ${answer} ${when}`, async (t) => {
+    t.after(() => mock.timers.reset());
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const saved = deferred();
+    const answered = deferred();
+    // Per time Wink went away: whether the update is installed then.
+    const gone = [];
+    const quit = () => {
+      const event = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+      runInNewContext(BEFORE_QUIT, { app: { on: (_name, run) => run(event), quit }, closeGuard: guard, isUpdateInstallPending: h.api.isUpdateInstallPending, startFreshRequested: false, signalQuitRequested: false });
+      if (!event.defaultPrevented) gone.push(h.api.isUpdateInstallPending());
+    };
+    const h = launch(t, { versions: { "orbit-releases": "1.0.193" }, beforeUpdate: () => saved.promise, onQuit: quit });
+    const guard = createCloseGuard({ platform: "win32", workerCount: () => 1, botBusy: () => false, confirm: () => answered.promise, keepUpdate: h.api.keepDownloadedUpdate, updateUnderway: h.api.updateUnderway });
+    const close = () => guard.handleClose({ preventDefault() {} }, () => { void close(); quit(); });
+    await h.api.updaterBridge.check();
+    await flush();
+    const pressed = h.api.updaterBridge.install();
+    await flush();
+    const closing = close();
+    if (when !== "while the backup is saved") {
+      saved.resolve();
+      await pressed;
+      assert.equal(h.status(), "installing");
+      if (when !== "after it") mock.timers.tick(120_000);
+    }
+    answered.resolve(closes);
+    await flush();
+    saved.resolve();
+    await Promise.all([pressed, closing]);
+    assert.deepEqual(gone, closes ? [true] : []);
+    if (closes) return;
+    assert.equal(h.status(), "downloaded");
+    await h.api.updaterBridge.install();
+    assert.deepEqual(gone, [true]);
+  });
+}
 
 test("a Mac update macOS refused is offered with Download, and a clicked one says it failed", async (t) => {
   const h = launch(t, { platform: "darwin", versions: { "orbit-releases": "1.0.193" } });

@@ -92,6 +92,16 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+it("fits a phone header once until the space or its contents change", async () => {
+  available = 100;
+  await act(async () => root.render(createElement(Harness)));
+  const box = vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockClear();
+  for (const [paint] of vi.mocked(window.requestAnimationFrame).mock.calls.slice()) paint(0);
+  expect(box).toHaveBeenCalledTimes(0);
+  await act(async () => window.dispatchEvent(new Event("resize")));
+  expect(box).toHaveBeenCalled();
+});
+
 it("keeps a positive model label width when only a truncated name fits", async () => {
   await act(async () => root.render(createElement(Harness)));
   const label = host.querySelector<HTMLElement>("[data-model-label]")!;

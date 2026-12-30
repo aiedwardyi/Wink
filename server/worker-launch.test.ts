@@ -1032,7 +1032,7 @@ describe("trusted worker accounts", () => {
   it("captures the emitting account and drops a stray symbol when adopting a continuation", async () => {
     const f = await fixture();
     f.turns.settled("thread");
-    const live = { instanceId: f.third.id, driverKind: "codex", account: f.third };
+    const live = { instanceId: f.third.id, driverKind: "codex", account: f.third, adapter: { capabilities: {} } };
     const source = ts.createSourceFile("index.ts", readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n"), ts.ScriptTarget.Latest, true);
     let statement = "";
     const visit = (node: ts.Node) => {

@@ -1,5 +1,6 @@
 import type { ModelSelection } from "../../server/contracts.ts";
 import type { MessageKey } from "./i18n-catalog.ts";
+import { CLI_FAILURE } from "../../shared/chat-error.ts";
 import { currentModelEffort } from "../../shared/model-effort.ts";
 import { currentPinnedModel, replacedModelLabel, savedModel } from "../../shared/replaced-models.ts";
 
@@ -199,12 +200,20 @@ export function modelFamilyAccent(driverKind?: string): string {
 
 /** Short status for the model-picker engine pill. CLI --version belongs on Set CLI. */
 export function engineBadgeText(
-  _snapshot: { version?: string | null },
+  snapshot: { version?: string | null; reason?: string },
   kind: "not-installed" | "unavailable" | "sign-in" | "ready" | "checking" | "limit",
   t: Translate,
 ): string {
   if (kind === "checking") return t("engines.checking");
-  if (kind === "unavailable") return t("engines.unavailable");
+  if (kind === "unavailable") {
+    const { reason } = snapshot;
+    if (reason === CLI_FAILURE.policy || reason?.startsWith("The execution policy blocked the launcher script.")) return t("engines.scriptBlocked");
+    if (reason === CLI_FAILURE.timeout) return t("engines.checkTimeout");
+    if (reason === CLI_FAILURE.denied) return t("engines.accessDenied");
+    if (reason === CLI_FAILURE.wsl) return t("engines.wslOff");
+    if (reason === CLI_FAILURE.silent || reason?.endsWith(" did not answer --version")) return t("engines.noAnswer");
+    return t("engines.unavailable");
+  }
   if (kind === "not-installed") return t("model.notInstalled");
   if (kind === "sign-in") return t("model.signInRequired");
   if (kind === "limit") return t("usage.desk.limitReached");

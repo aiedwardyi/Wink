@@ -20,6 +20,9 @@ it("exposes the passive focus probe for automatic engine setup checks", async ()
     await act(async () => store.refreshInstances("passive"));
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith("/api/instances?refresh=1", expect.any(Object));
     expect(fetchMock.mock.calls.some(([url]) => url.includes("rescan"))).toBe(false);
+    fetchMock.mockClear();
+    await act(async () => store.refreshInstances("failed"));
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith("/api/instances?refresh=failed", expect.any(Object));
   } finally {
     await act(async () => root.unmount());
     host.remove();

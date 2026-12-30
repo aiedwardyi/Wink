@@ -66,7 +66,6 @@ export function usePhoneHeaderNameFloor(
     const button = nameRef.current;
     const header = cluster?.parentElement;
     if (!cluster || !button || !header) return;
-    let alive = true;
     let text = 0;
     let rem = 16;
     let measured = false;
@@ -126,8 +125,7 @@ export function usePhoneHeaderNameFloor(
       }
       if (wrapper) wrapper.style.minWidth = "";
     };
-    const apply = () => {
-      if (!alive) return;
+    const kick = () => {
       restoreSpacing();
       if (!isPhone()) {
         button.style.minWidth = "";
@@ -264,12 +262,6 @@ export function usePhoneHeaderNameFloor(
         }
       }
     };
-    const kick = () => {
-      apply();
-      requestAnimationFrame(() => {
-        if (alive) apply();
-      });
-    };
     kick();
     const mutations = new MutationObserver(kick);
     mutations.observe(header, { childList: true, subtree: true, characterData: true });
@@ -291,7 +283,6 @@ export function usePhoneHeaderNameFloor(
     };
     document.fonts?.addEventListener?.("loadingdone", onFonts);
     return () => {
-      alive = false;
       document.fonts?.removeEventListener?.("loadingdone", onFonts);
       mutations.disconnect();
       menuMutations.disconnect();

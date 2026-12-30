@@ -5,6 +5,7 @@ import { activeLocale } from "@/lib/i18n";
 import { answerRows, askedFrom, isShownMessage, isWorkingNote } from "@/lib/shown-message";
 import type { Message } from "@/state/store-types";
 import { wasTaken } from "./active";
+import { bareYes } from "./consent";
 import { MAX_RECONNECTS, MIC_ERRORS, MIC_MISSING, openCall, READY_MS, VOICE_OUT, type CallAudioPort, type CallEntry, type CallState, type Posted } from "./controller";
 import type { LiveEngine, LiveEvents, LiveSession } from "./engine";
 import { afterNods, echoOf, readOn, readTo } from "./guard";
@@ -12,6 +13,10 @@ import { takesBack } from "./quick";
 import type { SpeechGate } from "./speech-gate";
 import { lastWord, micOpens, tokenArrives } from "./start-ends";
 
+const OPEN_CAPTION_MS = 3_000;
+const CAPTION_GRACE_MS = 1_200;
+const SENTENCE_END = /[.!?。！？]["'”’)]*\s*$/;
+const DO_NOT = /\s(?:not|never|\w+n['’]t|말고)$|(?:[^는은인]지[는도를만]?|[^사]진)\s*(?:좀\s*)?[마말않못]\S*$/i;
 const QUOTA = /quota|resource.?exhausted/i;
 const READ = "[READ]\n";
 // A mutter is not a message to the bot; a yes or a no is.
@@ -83,9 +88,14 @@ export class SameBotCall {
   private loudThrough = 0;
   private speechStart = 0;
   private endedThrough = 0;
-  private quiet = false;
+  /** A pause can release a message while its transcription is still open. */
+  private quiet: "waiting" | "sent" | "open" | undefined;
+  private streamed = false;
+  private sentAtPause = "";
+  private captionTimer?: ReturnType<typeof setTimeout>;
   private captionFinished?: boolean;
   private draining?: LiveEngine;
+  private shownAtEnd = "";
   private loudAt = 0;
   private spokeAt = 0;
   private captions = 0;
@@ -233,9 +243,12 @@ export class SameBotCall {
   }
 
   private resetSpeech() {
+    clearTimeout(this.captionTimer);
     this.speechStart = 0;
     this.endedThrough = this.samples;
-    this.quiet = false;
+    this.quiet = undefined;
+    this.streamed = false;
+    this.sentAtPause = "";
     this.captionFinished = undefined;
   }
 
@@ -243,10 +256,7 @@ export class SameBotCall {
     if (!this.connected || this.snapshot.muted || at <= this.endedThrough) return;
     if (speaking) {
       this.speechStart = at;
-      if (this.quiet) {
-        this.quiet = false;
-        this.finishSpeech();
-      }
+      if (this.quiet) this.finishSpeech();
       return;
     }
     if (!this.speechStart && this.loudThrough <= this.endedThrough) return;
@@ -259,13 +269,24 @@ export class SameBotCall {
     this.speechStart = 0;
     this.endedThrough = at;
     if (this.speaking) return;
-    this.quiet = true;
+    this.quiet = "waiting";
     this.engine?.audioPaused();
     if (this.captionFinished) this.finishSpeech();
+    else this.waitForCaption();
   }
 
-  private finishSpeech() {
-    this.commit();
+  private waitForCaption() {
+    clearTimeout(this.captionTimer);
+    if (!this.quiet || !this.heard || this.loudThrough > this.endedThrough) return;
+    this.quiet = "waiting";
+    const open = this.captionFinished === false || !SENTENCE_END.test(this.heard);
+    this.captionTimer = setTimeout(() => {
+      if (this.loudThrough <= this.endedThrough) this.finishSpeech(true);
+    }, open ? OPEN_CAPTION_MS : CAPTION_GRACE_MS);
+  }
+
+  private finishSpeech(keepQuiet = false) {
+    this.commit(keepQuiet);
     if (this.turn === "user") this.turn = null;
     this.readNext();
     this.refresh();
@@ -274,7 +295,7 @@ export class SameBotCall {
   private events(engine: LiveEngine): LiveEvents {
     const mine = () => this.engine === engine && !this.ended;
     const turnDone = () => {
-      if (this.draining === engine && this.captionFinished !== false && this.heard) return this.finishEnd(true);
+      if (this.draining === engine && this.captionFinished !== false && (this.heard || this.sentAtPause)) return this.finishEnd(this.heard);
       if (!mine()) return;
       if (this.turn === "read") {
         this.deps.audio.endTurn();
@@ -314,23 +335,23 @@ export class SameBotCall {
       heard: (text) => {
         if (this.draining === engine) {
           this.heard += text;
+          this.captionFinished = undefined;
           return;
         }
         if (!mine()) return;
         if (this.speaking || this.overSound) return this.overlap(text);
-        this.dropHeld();
-        this.heard += text;
-        this.caption("user", this.heard);
+        this.hear(text);
       },
       transcription: (finished) => {
         if (this.draining === engine) {
           this.captionFinished = finished;
-          if (finished) this.finishEnd(true);
+          if (finished) this.finishEnd(this.heard);
           return;
         }
-        if (!mine() || !this.heard || this.speaking || this.overSound) return;
+        if (!mine() || (!this.heard && !this.sentAtPause) || this.speaking || this.overSound) return;
         this.captionFinished = finished;
         if (finished && this.quiet && this.loudThrough <= this.endedThrough) this.finishSpeech();
+        else this.waitForCaption();
       },
       said: (text) => {
         if (!mine() || this.turn !== "read" || this.cut) return;
@@ -365,7 +386,7 @@ export class SameBotCall {
       goAway: () => { if (mine()) void this.reconnect(); },
       usage: () => {},
       closed: (_code, reason) => {
-        if (this.draining === engine) return this.finishEnd(false);
+        if (this.draining === engine) return this.finishEnd();
         if (this.engine !== engine || this.ended) return;
         if (QUOTA.test(reason)) return this.fail(VOICE_OUT);
         void this.reconnect();
@@ -401,11 +422,15 @@ export class SameBotCall {
     }
     this.interrupt();
     this.overSound = false;
-    this.heard += his;
-    this.over = "";
-    this.echoed = "";
-    this.overLate = false;
+    this.hear(his);
+  }
+
+  private hear(text: string) {
+    this.dropHeld();
+    this.streamed ||= !!this.heard;
+    this.heard += text;
     this.caption("user", this.heard);
+    this.waitForCaption();
   }
 
   /** What is still held from the read is its own voice or a nod while it talked. */
@@ -422,11 +447,15 @@ export class SameBotCall {
     this.set({ caption: { id: last?.who === who ? last.id : ++this.captions, who, text: words } });
   }
 
-  private commit() {
-    this.quiet = false;
+  private commit(keepQuiet = false) {
+    clearTimeout(this.captionTimer);
+    const open = this.captionFinished === false || this.streamed || this.samples > this.endedThrough || (this.loudThrough > 0 && !SENTENCE_END.test(this.heard));
+    this.quiet = keepQuiet ? open ? "open" : "sent" : undefined;
+    this.streamed = false;
     this.captionFinished = undefined;
     const text = spokenText(this.heard);
     this.heard = "";
+    this.sentAtPause = keepQuiet ? text : "";
     if (!text || MUTTER.test(text)) return;
     const sendId = `${SAME_BOT_SEND_PREFIX}${crypto.randomUUID()}`;
     this.sends.add(sendId);
@@ -464,7 +493,7 @@ export class SameBotCall {
       }
       if (!isShownMessage(message)) continue;
       for (const sendId of asked.splice(0)) this.waiting.delete(sendId);
-      if (!ours || message.role !== "bot" || message.kind !== "text" || isVoiceLine(message) || !message.text?.trim() || this.readIds.has(message.id)) continue;
+      if (!ours || message.role !== "bot" || message.kind !== "text" || message.beforeLine || "unfinished" in message || isVoiceLine(message) || !message.text?.trim() || this.readIds.has(message.id)) continue;
       if (isWorkingNote(message) && !answerRows(messages.slice(askedFrom(messages, at)).filter((row) => row.replyTurnId === message.replyTurnId)).includes(message)) continue;
       this.readIds.add(message.id);
       this.read(message.text);
@@ -585,7 +614,7 @@ export class SameBotCall {
   }
 
   revoke(error?: string) {
-    if (this.draining) return this.finishEnd(false);
+    if (this.draining) return this.finishEnd("");
     if (this.ended) return;
     this.teardown(true);
     this.set(error ? { status: "failed", error } : { status: "ended" });
@@ -597,30 +626,63 @@ export class SameBotCall {
   /** The person pressed End, so the next call takes nothing over. */
   private hungUp = false;
 
+  private endWords() {
+    const text = this.heard;
+    // Without a "not" at its end the request turns into its opposite, so half of one stays too.
+    if (this.captionFinished || SENTENCE_END.test(text) || bareYes(text) || DO_NOT.test(text)) return text;
+    const whole = text.replace(/\S+$/, "");
+    // The late words can be the same line again.
+    if (SENTENCE_END.test(this.shownAtEnd)) return this.shownAtEnd.startsWith(text.slice(this.shownAtEnd.length).trim()) ? this.shownAtEnd : whole;
+    const quiet = !this.speechStart && this.loudThrough <= this.endedThrough;
+    const continued = this.shownAtEnd && text !== this.shownAtEnd && this.captionFinished !== false;
+    if (quiet && this.captionFinished === undefined) return text;
+    if ((quiet || continued) && /\s/.test(text.trim())) return text;
+    if (/\s(?:a|an|the|my|your|our|on|off)$/i.test(text)) return text;
+    return whole;
+  }
+
+  private sendAtEnd(text: string) {
+    if (!text || takesBack(this.heard)) return;
+    this.heard = text;
+    this.commit();
+  }
+
   end(boop = true) {
     if (this.snapshot.status === "ended") return;
     if (this.snapshot.status !== "failed") {
       this.hungUp = boop;
-      const inFlight = this.loudThrough > this.endedThrough || this.quiet || this.speechStart > 0;
+      const inFlight = this.loudThrough > this.endedThrough || this.quiet === "waiting" || this.quiet === "open" || this.speechStart > 0;
       if (this.engine && this.connected && !this.snapshot.muted && !this.speaking && !this.overSound && inFlight && !this.captionFinished) {
         this.draining = this.engine;
-      } else if (this.connected && this.captionFinished !== false && !takesBack(this.heard)) this.commit();
+      } else if (this.connected) this.sendAtEnd(this.endWords());
       if (boop && this.connected && !this.snapshot.muted) this.deps.audio.boop();
       this.teardown();
     }
     this.set({ status: "ended" });
   }
 
-  private finishEnd(send: boolean) {
+  private finishEnd(text = this.shownAtEnd && this.endWords()) {
     const engine = this.draining;
     if (!engine) return;
     this.draining = undefined;
     clearTimeout(this.readyTimer);
     engine.close();
-    if (send && !takesBack(this.heard)) this.commit();
+    // A final caption can repeat the whole line across several chunks. Behind a space a new sentence can begin with the same words.
+    const shown = this.sentAtPause || this.shownAtEnd;
+    const late = this.sentAtPause ? text : text.slice(this.shownAtEnd.length);
+    const line = late.trimStart();
+    const prefix = line === late ? shown.replace(SENTENCE_END, "") : shown.trim();
+    if (prefix && line.startsWith(prefix)) {
+      const tail = line.slice(prefix.length);
+      const whole = !tail || /^[\s\p{P}]/u.test(tail);
+      if (!this.sentAtPause) text = whole || line === late ? line : text;
+      else if (whole) text = tail.replace(/^[.!?。！？]+/, "");
+    }
+    this.sendAtEnd(text);
   }
 
   private teardown(revoked = false) {
+    clearTimeout(this.captionTimer);
     const engine = this.engine;
     globalThis.removeEventListener?.("pagehide", this.leave);
     this.engine = null;
@@ -630,9 +692,10 @@ export class SameBotCall {
     this.deps.audio.close();
     this.deps.gate?.close();
     if (this.draining) {
-      // Only a final caption or completed turn can send. Bound the socket lifetime.
-      this.readyTimer = setTimeout(() => this.finishEnd(false), IN_FLIGHT_MS);
-      this.draining.audioPaused();
+      // Words first heard after End need a final caption or a completed turn. Bound the socket lifetime.
+      this.shownAtEnd = this.heard;
+      this.readyTimer = setTimeout(() => this.finishEnd(), IN_FLIGHT_MS);
+      if (!this.sentAtPause) this.draining.audioPaused();
     } else engine?.close();
     if (!revoked) this.sayEnd();
   }

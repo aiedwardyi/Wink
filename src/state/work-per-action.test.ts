@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { chat as savedChat, row, SIZE } from "../../server/testing/helper-chat";
 import { openLiveEvents, type LiveEventSourceLike } from "../lib/live-events";
 import { isChatFrame } from "./first-chat-snapshot";
-import { initialState, reducer, type AppState, type Bot, type Message } from "./store";
+import { initialState, reducer, visibleMessages, type AppState, type Bot, type Message } from "./store";
 
 const MISSED = 200;
 const chat = (helpers: number) => savedChat(helpers) as Message[];
@@ -25,6 +25,52 @@ function opened(messages: Message[]): AppState {
   };
   return { ...initialState, bots: [bot], selectedId: bot.id, hydrated: true };
 }
+
+it("extends a chat left open for 30,000 lines without reading the old path again", () => {
+  const messages = Array.from({ length: 30_000 }, (_, i) => row(i, 1) as Message);
+  const looks = countLooks(messages);
+  let state = opened(messages);
+  const add = (i: number) => {
+    state = reducer(state, { type: "messageAdded", threadId: "thread", message: row(i, 1) as Message });
+    return visibleMessages(state.bots[0]!);
+  };
+  const first = add(messages.length);
+  looks.count = 0;
+  const next = add(messages.length + 1);
+  expect(looks.count).toBeLessThan(10);
+  expect(first).toHaveLength(messages.length + 1);
+  expect(next).toHaveLength(messages.length + 2);
+  expect(next.at(-1)?.id).toBe("r30001");
+});
+
+it("extends only the chosen branch and walks a new branch from its own parent", () => {
+  const [a, b, c] = chat(1);
+  let state = opened([a!, { ...b!, id: "other" }, b!]);
+  const first = visibleMessages(state.bots[0]!);
+  const add = (message: Message) => {
+    state = reducer(state, { type: "messageAdded", threadId: "thread", message });
+    return visibleMessages(state.bots[0]!).map((each) => each.id);
+  };
+  expect(add(c!)).toEqual(["r0", "r1", "r2"]);
+  expect(add({ ...c!, id: "last", parentId: "other" })).toEqual(["r0", "other", "last"]);
+  expect(first.map((each) => each.id)).toEqual(["r0", "r1"]);
+  expect(state.bots[0]!.messages).toHaveLength(5);
+});
+
+it("checks a new room line and its replay without asking every older line for its id", () => {
+  const messages = chat(1);
+  const looks = countLooks(messages);
+  let state: AppState = { ...initialState, groups: [{
+    id: "g", threadId: "room", name: "room", memberIds: [], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 1, messages,
+  }] };
+  const add = (i: number) => reducer(state, { type: "messageAdded", threadId: "room", message: row(i, 1) as Message });
+  state = add(SIZE);
+  looks.count = 0;
+  state = add(SIZE + 1);
+  expect(add(SIZE + 1)).toBe(state);
+  expect(looks.count).toBeLessThan(10);
+  expect(state.groups[0]!.messages).toHaveLength(SIZE + 2);
+});
 
 type Work = { cold: number; warm: number };
 

@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,6 +16,45 @@ import {
 import { teamImportPreview } from "./team-import";
 
 const here = dirname(fileURLToPath(import.meta.url));
+
+it.each([["en", en], ["ko", ko]] as const)("names a page in the Settings menu in every path (%s)", (_locale, words) => {
+  const settings = readFileSync(join(here, "../components/SettingsModal.tsx"), "utf8");
+  const sections = settings.slice(settings.indexOf("const SECTIONS:"), settings.indexOf("const SECTION_KEY"));
+  const labels = new Map([...settings.matchAll(/^  "?([\w-]+)"?: "(settings\.section\.\w+)",/gm)].map(([, id, key]) => [id, words[key as MessageKey]]));
+  const pages = [...sections.matchAll(/\{ id: "([^"]+)"/g)].map(([, id]) => labels.get(id));
+  expect(pages).toContain(words["settings.section.connections"]);
+  const drivers = join(here, "../../server/drivers");
+  const engines = readdirSync(drivers).filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"))
+    .flatMap((file) => [...readFileSync(join(drivers, file), "utf8").matchAll(/metadata: \{ displayName: "([^"]+)"/g)].map(([, name]) => name));
+  expect(engines).toContain("Gemini (Antigravity)");
+  const inside = new Map<string, string[]>([
+    [words["settings.section.connections"], engines],
+    [words["settings.section.general"], [words["settings.storage.title"], words["settings.updates.title"]]],
+    [words["settings.section.devices"], [words["settings.devices.otherWays"]]],
+  ]);
+  const missing: string[] = [];
+  const name = (part: string) => part.trim().split(/ and |(?:에서|으로|로|에|을|를)(?: |$)/)[0]!;
+  const native = readFileSync(join(here, "../../electron/i18n.mjs"), "utf8").split("\nconst ko = {")[_locale === "en" ? 0 : 1]!;
+  const components = join(here, "../components");
+  const drawn = readdirSync(components).filter((file) => file.endsWith(".tsx")).flatMap((file) =>
+    [...readFileSync(join(components, file), "utf8").matchAll(/\{t\("settings\.title"\)\}(?: &gt; \{t\("[\w.]+"\)\})+/g)]
+      .map(([path]) => [file, path.replaceAll("&gt;", ">").replace(/\{t\("([\w.]+)"\)\}/g, (_, key: MessageKey) => words[key])]));
+  expect(drawn.map(([file]) => file)).toContain("DriveFull.tsx");
+  for (const [key, text] of [...Object.entries(words), ...[...native.matchAll(/^  "([\w.]+)": "(.*)",$/gm)].map(([, key, text]) => [key, text]), ...drawn] as [string, string][]) {
+    const path = /(?:(?<!System )\bSettings|(?<!시스템 )설정)\s*[>→›]\s*([^>→›.,!?\n]+)(?:[>→›]\s*([^>→›.,!?\n]+))?/g;
+    for (const [, target, row] of text.matchAll(path)) {
+      const page = name(target);
+      if (!pages.includes(page)) missing.push(key + " > " + page);
+      else if (row && !inside.get(page)?.includes(name(row))) missing.push(key + " > " + page + " > " + name(row));
+    }
+  }
+  expect(missing, "Use the page name shown in Settings").toEqual([]);
+});
+
+it("sends nobody to Settings without the page, but for the lines that open it or name its switch", () => {
+  const bare = Object.entries(en).filter(([, text]) => /\bin Settings\b(?! *[>→])/.test(text)).map(([key]) => key);
+  expect(bare, "Name the page: Settings > Connections").toEqual(["importCard.viewSettings", "onboarding.moreInSettings", "usage.wait.allUsage", "teamRoom.phoneOff"]);
+});
 
 it("writes product names in English in Korean copy", () => {
   const hangul = Object.entries(ko).filter(([, text]) => /클로드|코덱스|제미나이|그록|윙크|쿼럼/.test(text)).map(([key, text]) => `${key}: ${text}`);

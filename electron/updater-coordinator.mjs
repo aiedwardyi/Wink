@@ -285,6 +285,14 @@ export function createUpdaterCoordinator(updater, report, {
     return operation.promise;
   }
 
+  /** `held`: the quit already waits on a question, maybe for longer than the timer below. */
+  function keep(held = false) {
+    if (!held && !installOperation) return;
+    clearTimeout(installOperation?.timer);
+    installOperation = null;
+    setState(downloadedState());
+  }
+
   async function quit(operation) {
     if (beforeUpdate) {
       let timer;
@@ -295,6 +303,7 @@ export function createUpdaterCoordinator(updater, report, {
       } catch {}
       operation.saving = false;
       clearTimeout(timer);
+      if (installOperation !== operation) return;
     }
     try {
       // Windows NSIS (and any before-quit preventDefault cleanup) must run
@@ -318,5 +327,5 @@ export function createUpdaterCoordinator(updater, report, {
     }
   }
 
-  return { check, download, install, reset };
+  return { check, download, install, keep, reset, underway: () => installOperation?.promise };
 }

@@ -13,11 +13,12 @@ import { updateInPlace, useAiUpdates } from "@/lib/ai-updates";
 import { INSTALL_TIMEOUT_MS } from "@/lib/use-engine-install";
 import type { MessageKey } from "@/lib/i18n-catalog";
 import { engineRowName } from "@/lib/sign-out-reason";
+import { engineBadgeText } from "@/lib/model-chip";
 import { accountReady, usageAccount } from "@/lib/accounts";
 import { gitRowId, startFirstInstall, useFirstInstalls } from "@/lib/first-install";
 import { ConnectionError, isDriveFull } from "@/lib/error-text";
 import { trackButton, trackFeature, trackOnboard } from "@/lib/usage-stats";
-import { hasEngineAccess } from "../../shared/model-selection.ts";
+import { hasEngineAccess, needsPaidPlan } from "../../shared/model-selection.ts";
 import { codexNeedsAstraUpdate } from "../../shared/codex-astra";
 import { EngineGuide, ENGINE_GUIDE_BUTTON, macInstallGuide } from "./EngineGuide";
 import { ChatGuide, GUIDE_BUTTON } from "./ChatGuide";
@@ -45,12 +46,12 @@ export const HOST_OS_NAME: Record<Platform, string> = { darwin: "macOS", win32: 
 
 /** Installed but missing the cloud account session. */
 export function needsSignIn(instance: InstanceInfo | undefined): boolean {
-  return instance?.snapshot.state === "available" && instance.snapshot.authenticated === false;
+  return instance?.snapshot.state === "available" && (instance.snapshot.authenticated === false || needsPaidPlan(instance.snapshot));
 }
 
 export function engineReady(instance: Pick<InstanceInfo, "driverKind" | "snapshot" | "access" | "loginState">): boolean {
   const { state, authenticated } = instance.snapshot;
-  return state === "available" && instance.loginState !== "pending" && hasEngineAccess({ ...instance, authenticated });
+  return state === "available" && instance.loginState !== "pending" && !needsPaidPlan(instance.snapshot) && hasEngineAccess({ ...instance, authenticated });
 }
 
 /** The first engine check has not answered yet. */
@@ -476,7 +477,7 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
     else setCapture({});
     onUpdated?.(next);
     if (signedIn(next)) { setWaiting(false); setFailed(false); }
-    else if (!joinable(next) && next.snapshot.state !== "checking") { setWaiting(false); setFailed(next.loginState !== "pending" && next.loginState !== "cancelled" && loginFailure(next)); }
+    else if (!joinable(next) && next.snapshot.state !== "checking") { setWaiting(false); setFailed(next.loginState !== "pending" && next.loginState !== "cancelled" && !(next.loginState === "complete" && needsPaidPlan(next.snapshot)) && loginFailure(next)); }
   });
 
   const start = async () => {
@@ -564,7 +565,7 @@ export function EngineSignIn({ instance, onStart, onUpdated, requireFresh, rejec
   if (connected) return row ? row(connectedLine) : connectedLine;
   if (!forceSignIn && loading) return null;
   const computerLine = <span data-computer-only="" className="break-keep text-[12px] text-ink-secondary">{t("engines.signInFromComputer")}</span>;
-  if (computerOnly) return row ? row(computerLine) : computerLine;
+  if (computerOnly) return row ? <>{row(computerLine)}{needsPaidPlan(instance.snapshot) && note}</> : computerLine;
   // The card shows this line under its title while the code row is open.
   const browserLine = lineInTitle && waiting && !capture.code && Boolean(capture.inputGeneration);
   const openLink = capture.url && <a href={capture.url} target="_blank" rel="noreferrer" className={row ? "font-normal text-ink-secondary hover:text-ink hover:underline" : "text-ink underline"}>{deviceFlow ? t("engines.openLink") : t("engines.openAgain")}</a>;
@@ -630,6 +631,9 @@ function SetupCard({ instance, className, intent = "cloud", signIn = false, onIn
   const installCommand = installCommandFor(install, instance.installHost);
   const signInCommand = install?.signInCommand;
   const signInOnly = intent === "cloud" && (needsSignIn(instance) || (signIn && !engineOffline(instance)));
+  if (engineBadge(instance) === "unavailable" && instance.snapshot.cliMissing === false) {
+    return <span className={className} role="status">{engineBadgeText(instance.snapshot, "unavailable", t)}</span>;
+  }
   if (!signInOnly && !needsCli(instance)) return null;
   const command = signInOnly ? signInCommand : installCommand;
   const macInstall = Boolean(command && !signInOnly && window.ogb?.platform === "darwin" && window.ogb.openEngineInstall);
@@ -637,7 +641,8 @@ function SetupCard({ instance, className, intent = "cloud", signIn = false, onIn
   const title = signInOnly
     ? t("engine.signInTo", { name: instance.displayName })
     : t("engine.installName", { name: instance.displayName });
-  const description = oneClick
+  const planRequired = signInOnly && needsPaidPlan(instance.snapshot);
+  const description = planRequired ? t("engineConnect.paid") : oneClick
     ? t("engines.notSignedIn")
     : signInOnly
       ? t("engine.signInBody")
@@ -652,7 +657,7 @@ function SetupCard({ instance, className, intent = "cloud", signIn = false, onIn
       <div className={cn("rounded-xl border border-hairline/40 bg-control/30 p-3", className)}>
         <div className="text-[13px] font-semibold text-ink">{t("engine.notReady", { name: instance.displayName })}</div>
         <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">
-          {instance.snapshot.reason ?? t("engine.notAvailable")}
+          {planRequired ? description : instance.snapshot.reason ?? t("engine.notAvailable")}
         </p>
       </div>
     );

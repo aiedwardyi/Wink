@@ -18,9 +18,9 @@ import { assertSafeAntigravityHome } from "../drivers/antigravity-home.ts";
 import { GEMINI_KEY_ENV } from "../gemini-key-mode.ts";
 import { loginHash, MISSING_HOME, missingAccountHome } from "../accounts.ts";
 import { EngineLogin, type LoginCapture, type SignInMode } from "../engine-login.ts";
-import { withWslProbeSnapshot } from "../wsl-gate.ts";
+import { withWslProbeReason, withWslProbeSnapshot } from "../wsl-gate.ts";
 import { warmPool as sharedWarmPool, type WarmPool } from "../drivers/warm-pool.ts";
-import { retiredEngineLabel } from "../../shared/model-selection.ts";
+import { needsPaidPlan, retiredEngineLabel } from "../../shared/model-selection.ts";
 import { shownLogin } from "../../shared/usage-identity.ts";
 import type {
   AnyProviderDriver,
@@ -350,6 +350,10 @@ export class ProviderRegistry {
   private signedOutBase(id: string, found?: ProviderSnapshot) {
     return this.accountStopped(id) && !this.accounts.has(id) && !this.signingOut.has(id) && this.logins.state(id) !== "pending" && this.userSignedOut?.(id, found) === true;
   }
+  private failedAccount(id: string) {
+    const failed = this.blockedChecks.get(id)?.snapshot;
+    return failed?.state === "unavailable" && failed.authenticated === undefined && !this.signingOut.has(id) && this.logins.state(id) !== "pending";
+  }
   blockAccount(id: string, blocked: boolean) {
     this.checkingAccounts.delete(id);
     this.unverifiedAccounts.delete(id);
@@ -420,12 +424,14 @@ export class ProviderRegistry {
   }
   /** The engine's own answer about its sign-in from a turn: rows show it now, not at the next check.
    * A check that could not reach the CLI keeps its state; the sign-in still lands, since rows show the last one known. */
-  private signInChanged(id: InstanceId, live: ProviderInstance, { authenticated, account }: Pick<ProviderSnapshot, "authenticated" | "account">) {
+  private signInChanged(id: InstanceId, live: ProviderInstance, answer: Pick<ProviderSnapshot, "authenticated" | "account" | "reason">) {
     const probe = this.probed.get(id);
     if (this.get(id) !== live || this.accounts.has(id) || this.logins.verifying(id) || !probe) return;
     const retained = live.driverKind === "claudeAgent" && probe.retainedSignIn;
-    if (!retained && probe.snapshot.authenticated === authenticated && probe.snapshot.account === account) return;
-    this.probed.set(id, { ...probe, snapshot: { ...probe.snapshot, authenticated, account } });
+    const { authenticated, account } = answer;
+    const reason = "reason" in answer ? answer.reason : probe.snapshot.reason;
+    if (!retained && probe.snapshot.authenticated === authenticated && probe.snapshot.account === account && probe.snapshot.reason === reason) return;
+    this.probed.set(id, { ...probe, snapshot: { ...probe.snapshot, authenticated, account, reason } });
     this.probeVersion += 1;
     for (const listener of this.probedListeners) listener(id);
   }
@@ -792,6 +798,22 @@ export class ProviderRegistry {
       ? this.prepareProbes(read) : read();
   }
 
+  /** Instances whose last check found no working, signed-in AI. */
+  failed() {
+    return this.entries().filter((entry) => {
+      const { state, authenticated, reason } = this.known(entry.instanceId)?.snapshot ?? CHECKING.snapshot;
+      return state === "unavailable" || authenticated === false || needsPaidPlan({ reason });
+    });
+  }
+
+  /** describeCached() after a fresh check of the failed instances only: one of every AI starts a program per account. */
+  async describeFailed() {
+    const candidatesFor = this.candidateScan();
+    await this.prepareProbes(() => Promise.all(this.failed().map((entry) =>
+      this.settled(entry, this.probing.get(entry.instanceId) ?? this.startProbe(entry, candidatesFor, { refresh: true })))));
+    return this.describeCached();
+  }
+
   /** describeCached() rows that never wait on a first check: such an instance reads "checking". */
   async describeKnown() {
     // A blocked account never probes, so it reads as startProbe() answers it.
@@ -920,7 +942,7 @@ export class ProviderRegistry {
         return current();
       });
     }
-    const recheck = !retryAccount && Boolean(opts?.rescan || opts?.refresh) && this.signedOutBase(id);
+    const recheck = !retryAccount && Boolean(opts?.rescan || opts?.refresh) && (this.signedOutBase(id) || this.failedAccount(id));
     if (this.accountBlocked(id) && !retryAccount && !recheck) return this.accountChecking(id) ? Promise.resolve(CHECKING) : this.probing.get(id) ?? Promise.resolve(this.probed.get(id) ?? (this.ownBlock(id) ? BLOCKED : CHECKING));
     const pending: Promise<Probe> = this.probe(entry, candidatesFor, opts).then(async (probe) => {
       if (this.byId.get(id) === entry && this.probing.get(id) === pending) {
@@ -991,7 +1013,7 @@ export class ProviderRegistry {
         else {
           const refresh = (async () => {
             try {
-              await inst.refreshModels!();
+              await withWslProbeReason(opts?.rescan ? "rescan" : "passive", () => inst.refreshModels!());
             } finally {
               if (this.byId.get(inst.instanceId)?.live === inst) {
                 this.modelRefreshAt.set(inst.instanceId, this.now());

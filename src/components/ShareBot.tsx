@@ -1,5 +1,5 @@
 // "Share with everyone" for one of my bots in a group: On asks once, then the Auto question for that bot; Off is one tap.
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { usePresence } from "@/lib/use-presence";
@@ -11,16 +11,18 @@ import { useSwitchToAutoConfirm } from "./SwitchToAutoConfirm";
 export type RoomProblemMessage = MessageKey | { said: string };
 export type ShareSwitch = { on: boolean; onToggle: () => void };
 
-/** `localBot` is this PC's id for the group's bot, when it lives here. */
-export function useShareBot({ group, send, localBot, onProblem }: { group: string; send: (botId: string, on: boolean) => Promise<unknown>; localBot: (botId: string) => string | undefined; onProblem: (problem: RoomProblemMessage | null) => void }) {
+/** `shared` lists the group's bots shared now, `localBot` is this PC's id for the group's bot, when it lives here. */
+export function useShareBot({ group, shared, send, localBot, onProblem }: { group: string; shared: readonly string[]; send: (botId: string, on: boolean) => Promise<unknown>; localBot: (botId: string) => string | undefined; onProblem: (problem: RoomProblemMessage | null) => void }) {
   const { t } = useI18n();
   const [asking, setAsking] = useState<{ id: string; name: string } | null>(null);
   const question = usePresence(asking);
-  const [switched, setSwitched] = useState<string | undefined>();
-  const autoAsk = useSwitchToAutoConfirm(switched ? [switched] : [], (said) => onProblem({ said }));
+  // the reply to On can come before the group shows it: only a bot seen shared since then can be taken back
+  const seen = useRef(new Set<string>());
+  for (const id of shared) seen.current.add(id);
+  const autoAsk = useSwitchToAutoConfirm((id) => (seen.current.has(id) && !shared.includes(id) ? undefined : localBot(id)), (said) => onProblem({ said }));
 
   const save = async (id: string, on: boolean) => {
-    setSwitched(localBot(id));
+    if (on) seen.current.delete(id);
     const offer = autoAsk.flipped(id);
     onProblem(null);
     try {

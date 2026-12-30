@@ -9,6 +9,7 @@ import { Readable } from "node:stream";
 import { Worker } from "node:worker_threads";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { MapSnapshot } from "../shared/map-pane.ts";
+import { sortRows } from "../shared/path-rows.ts";
 import { listenLocal } from "./phone-relay/testing/net.ts";
 import { createBotChatRoutes } from "./bot-chat-routes.ts";
 import { coldLoading } from "./cold-thread.ts";
@@ -399,6 +400,40 @@ it("reads an unloaded chat's write rows on a worker before the chat loads", asyn
   expect(shown.workers[0].files.map(file => file.path)).toEqual(["file.ts"]);
   expect(requests).toContainEqual(expect.objectContaining({ writes: true }));
   expect(store.loaded(bot.threadId)).toBe(false);
+});
+
+it("reads only the fresh write when a chat loads during Code's worker read", async () => {
+  const { root } = repo();
+  removeTestData(DATA_DIR);
+  const setup = new Store(() => ({ instanceId: "claude", model: "opus" }));
+  const bot = setup.createBot({}, { seedMessages: false });
+  setup.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "saved" });
+  const store = new Store(() => ({ instanceId: "claude", model: "opus" }));
+  writeFileSync(join(root, "file.ts"), "const after = 2;\n");
+  const messages = [...Array.from({ length: 300 }, () => said("step")), edited([join(root, "file.ts")])];
+  let reads = 0;
+  const rows = new Proxy(messages, {
+    get(target, key, receiver) {
+      if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  sortRows(rows, 0);
+  reads = 0;
+  const post = Worker.prototype.postMessage;
+  const spy = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (this: Worker, request: TailRequest, transfer) {
+    post.call(this, request, transfer);
+    if ("writes" in request && request.threadId === bot.threadId) {
+      vi.spyOn(store, "loaded").mockReturnValue(true);
+      vi.spyOn(store, "messagesFor").mockReturnValue(rows);
+    }
+  });
+  onTestFinished(() => { spy.mockRestore(); });
+  const map = await open([], undefined, undefined, { store, botId: bot.id });
+  const shown = await map.until(() => true);
+  map.close();
+  expect(shown.workers[0].files.map(file => file.path)).toEqual(["file.ts"]);
+  expect(reads).toBe(1);
 });
 
 it("reads no note for panes edited after every note of an unloaded chat", async () => {

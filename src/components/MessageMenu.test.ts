@@ -354,6 +354,34 @@ describe("message menu in 1:1 chats", () => {
     expect(menu?.textContent).not.toContain("Copy ID");
   });
 
+  it("opens the same menu on another PC's finished reply, and its rows work once the reply is saved", async () => {
+    const copied = stubClipboard();
+    const typed = botMsg("t1", "hello there", { placeholder: true, peerTyped: "ended" });
+    const host = await mountChat(bot([userMsg("u1", "hi"), typed]));
+    const names = () => [...messageMenu()!.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent);
+    const off = () => messageMenu()!.querySelectorAll(":disabled").length;
+    await rightClick(host.querySelector('[data-mid="t1"] [data-orbit-message-content]')!);
+    const shown = names();
+    const copy = document.querySelector<HTMLElement>("[data-menu-copy]")!;
+    expect(off()).toBe(shown.length - 1);
+    expect(document.activeElement).toBe(copy);
+    await keyOn(copy, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(copy);
+    await keyOn(copy, { key: "Enter" });
+    expect(copied).toHaveBeenCalledWith("hello there");
+
+    await renderChat!(bot([userMsg("u1", "hi"), botMsg("b1", "hello there")]));
+    await rightClick(host.querySelector('[data-mid="b1"] [data-orbit-message-content]')!);
+    expect(names()).toEqual(shown);
+    expect(off()).toBe(0);
+  });
+
+  it("keeps the browser's own menu while another PC's reply is typed", async () => {
+    const host = await mountChat(bot([botMsg("t1", "hello", { placeholder: true, peerTyped: "typing" })]));
+    await rightClick(host.querySelector('[data-mid="t1"] [data-orbit-message-content]')!);
+    expect(messageMenu()).toBeNull();
+  });
+
   it("shows Reply on a quick answer", async () => {
     const quick = botMsg("b1", "yes", { quick: { state: "answer", askId: "u1" } });
     const host = await mountChat(bot([userMsg("u1", "hi"), quick]));
@@ -911,6 +939,21 @@ describe("message menu on touch", () => {
     expect(menu.style.top).toBe("120px");
     expect(menu.style.left).toBe("100px");
     for (const button of menu.querySelectorAll("button")) expect(button.className).toMatch(/\b(size-10|min-h-10)\b/);
+  });
+
+  it("holds open the same menu on another PC's finished reply", async () => {
+    const host = await mountChat(bot([botMsg("t1", "hello there", { placeholder: true, peerTyped: "ended" })]));
+    stubTouchScreen();
+    await hold(content(host, "t1"));
+    expect(labels("[role=menuitem]:not([data-menu-expand])")).toEqual(["Pin message", "Reply", "Copy", "Play", "Select text"]);
+    expect(labels("[role=menuitem]:not(:disabled)")).toEqual(["Copy", "Select text"]);
+  });
+
+  it("has no Play on another PC's finished reply with nothing to read aloud", async () => {
+    const host = await mountChat(bot([botMsg("t1", "...", { placeholder: true, peerTyped: "ended" })]));
+    stubTouchScreen();
+    await hold(content(host, "t1"));
+    expect(labels("[role=menuitem]:not([data-menu-expand])")).toEqual(["Pin message", "Reply", "Copy", "Select text"]);
   });
 
   /** As a browser sends it: a lift nobody took also presses and clicks. */

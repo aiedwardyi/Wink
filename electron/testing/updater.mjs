@@ -112,7 +112,7 @@ function likeMac(updater) {
 
 export function launch(t, {
   platform = "win32", readOnly = false, running = "1.0.192", channelFile,
-  versions = {}, responses = [], early = [], stopped = 0, beforeUpdate, clock = {}, windowsUpdater,
+  versions = {}, responses = [], early = [], stopped = 0, beforeUpdate, onQuit, clock = {}, windowsUpdater,
 } = {}) {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), "updater-"));
   t.after(() => fs.rmSync(userData, { recursive: true, force: true }));
@@ -150,7 +150,7 @@ export function launch(t, {
       isPackaged: true,
       getVersion: () => running,
       getPath: (name) => (name === "logs" ? path.join(userData, "logs") : userData),
-      quit: () => h.quits.push("quit"),
+      quit: () => { h.quits.push("quit"); onQuit?.(); },
       relaunch: () => h.relaunches.push("relaunch"),
       setUserTasks: (tasks) => h.tasks.push(JSON.parse(JSON.stringify(tasks))),
     },
@@ -195,7 +195,7 @@ export function launch(t, {
     .replace(/^import .*;\r?\n/gm, "")
     .replace("const require = createRequire(import.meta.url);", "")
     .replace(/^export /gm, "");
-  const api = vm.runInContext(`${source}\n({ startUpdater, registerUpdaterIpc, switchUpdateChannel, updaterBridge, consumePendingUpdateInstall, applyPendingUpdateInstall, onUpdaterFailure })`, context);
+  const api = vm.runInContext(`${source}\n({ startUpdater, registerUpdaterIpc, switchUpdateChannel, updaterBridge, isUpdateInstallPending, keepDownloadedUpdate, updateUnderway, consumePendingUpdateInstall, applyPendingUpdateInstall, onUpdaterFailure })`, context);
   const win = {
     isDestroyed: () => false,
     webContents: {

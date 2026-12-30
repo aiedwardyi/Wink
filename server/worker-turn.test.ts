@@ -45,6 +45,8 @@ it("sends a helper's news to the group only while its bot is in it, else to the 
     counts: { b: 1 }, panes: { b: ["first"] },
     threads: { b: [{ sessionId: "from-first", label: "first" }], "second chat": [{ sessionId: "from-first", label: "first" }], group: [{ sessionId: "from-group", label: "second", botId: "b" }] },
   });
+  const activity = { ...counts, working: { "from-first": false, "from-group": true } };
+  expect(chatPanes(activity, () => "second chat", inRoom)).toEqual(chatPanes(counts, () => "second chat", inRoom));
   // the group was deleted, or its bot left
   groups.clear();
   expect(paneRoom("b", "from-group", inRoom)).toBeUndefined();

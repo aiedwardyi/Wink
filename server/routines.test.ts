@@ -1128,6 +1128,36 @@ describe("RoutineManager", () => {
     expect(h.manager.listRoutines()[0]!.nextRunAt).toBe(thursdayNine);
   });
 
+  it.each(["busy", "reopened", "one late tick"])("delivers only the newest one-minute slot when %s", async mode => {
+    const start = new Date(2026, 4, 11, 8, 0).getTime();
+    const minute = 60_000;
+    const h = harness(start);
+    const heard: object[] = [];
+    h.setBot("busy");
+    h.options.startChatTurn = async (run, line) => {
+      heard.push({ name: run.routineName, minute: (run.scheduledFor - start) / minute, line });
+      h.setBot("busy");
+    };
+    let manager = new RoutineManager(h.options);
+    const alarm = { botId: "bot", name: "Check", prompt: "Check now", schedule: { type: "interval" as const, minutes: 1, weekdays: [0, 1, 2, 3, 4, 5, 6] } };
+    expect(manager.create(alarm).nextRunAt).toBe(start + minute);
+    for (const index of mode === "one late tick" ? [3] : [1, 2, 3]) {
+      h.setNow(start + index * minute);
+      await manager.tick();
+    }
+    expect(heard).toEqual([]);
+    if (mode === "reopened") {
+      const disk = JSON.parse(readFileSync(h.options.file!, "utf8"));
+      disk.runs = [1, 3, 2].map(i => ({ ...disk.runs[0], id: "queued-" + i, scheduledFor: start + i * minute, createdAt: start + i * minute }));
+      writeFileSync(h.options.file!, JSON.stringify(disk));
+      manager = new RoutineManager(h.options);
+    }
+    h.setBot("ready");
+    await manager.tick();
+    const queued = manager.listRuns().filter(row => row.status === "queued").map(row => (row.scheduledFor - start) / minute);
+    expect({ heard, queued }).toEqual({ heard: [{ name: "Check", minute: 3, line: expect.stringContaining("08:03") }], queued: [] });
+  });
+
   it("runs an interval on time, leaves out a run while one is going, and runs once after a long sleep", async () => {
     const start = new Date(2026, 7, 17, 8, 0).getTime();
     const hour = 60 * 60_000;

@@ -206,7 +206,7 @@ describe("relay client", () => {
     const { c, clock } = start({ links: () => open });
     expect(c.takesLinks()).toBe(false);
     await waitFor(() => relay.links.length === 1 && c.takesLinks());
-    expect(relay.auths[0]!.links).toBe(true);
+    expect(relay.auths[0]!.shortLinks).toBe(true);
     relay.leads = (links) => links.filter(({ name }) => name !== "menu");
     open = [cafe, menu];
     expect(await c.announceLinks()).toEqual([cafe]);
@@ -233,9 +233,10 @@ describe("relay client", () => {
     }
   });
 
-  it("sends no guest links to a relay that did not offer them", async () => {
+  it.each([["did not offer them", false], ["offers them the way 1.0.361 reads it", true]])("sends no guest links to a relay that %s", async (_which, older) => {
     r = await rig();
     const relay = r.relay;
+    relay.offerOldLinks = older;
     relay.on("event", () => bus.emit("event"));
     const cafe = { name: "harbor-cafe", tag: "k7" };
     const { c } = start({ links: () => [cafe] });

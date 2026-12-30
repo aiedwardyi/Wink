@@ -130,7 +130,7 @@ import type {
   ProviderErrorCode,
 } from "../../contracts.ts";
 import { versionFailure } from "../cli-version.ts";
-import { newEventId, newId } from "../../contracts.ts";
+import { cliNotAnswering, newEventId, newId } from "../../contracts.ts";
 import { computerProxyEnv } from "../../container-computer.ts";
 import { augmentedPath, toWslPath } from "../../env-path.ts";
 
@@ -1607,7 +1607,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           const misses: { err: Error; cli: string }[] = [];
           const probed = await resolveCli(env, (err, cli) => misses.push({ err, cli }));
           if (!probed) {
-            const blocked = gated ? lastSnapshot ?? { state: "unavailable" as const, reason: wslBlockedReason(support.displayName) } : undefined;
+            const blocked = gated ? lastSnapshot ?? cliNotAnswering("wsl") : undefined;
             return versionFailure(effectiveCli(), misses, { env }, blocked);
           }
           const authenticated = await support.isAuthenticated(env, config);

@@ -26,7 +26,7 @@ import { DATA_DIR, ensureDirs, instanceConfigs } from "./config.ts";
 import { createBotChatRoutes } from "./bot-chat-routes.ts";
 import { createBotRoutes } from "./bot-routes.ts";
 import { resolveAutomaticSelection, type AutomaticCandidate } from "./automatic-selection.ts";
-import type { InstanceConfigMap, ModelSelection, ProviderInstance } from "./contracts.ts";
+import type { InstanceConfigMap, ModelSelection, ProviderInstance, ProviderSnapshot } from "./contracts.ts";
 import type { JsonValue } from "./schema.ts";
 import { EventBus } from "./harness/bus.ts";
 import { ProviderRegistry } from "./harness/registry.ts";
@@ -1204,6 +1204,23 @@ describe("account removal drain", () => {
       main.snapshot = { state: "unavailable", cliMissing };
       expect(describe().find((row) => row.instanceId === "claude")?.pickerSnapshot).toEqual({ state: "unavailable", cliMissing });
     }
+  });
+
+  it("gives a failed Main account the reason of the latest check, and drops it once the AI works", async () => {
+    const f = await fixture();
+    const main = f.added[0];
+    await f.useDefault(main.id);
+    const live = f.registry.get(main.id)!;
+    const works = await live.snapshot();
+    let answer: ProviderSnapshot = works;
+    live.snapshot = async () => answer;
+    const look = async () => f.controller.bots!.pickerInstances(await f.registry.describe({ refresh: true })).find((row) => row.instanceId === "claude")?.pickerSnapshot;
+    for (const reason of ["Check timed out", "Did not answer"]) {
+      answer = { state: "unavailable", reason, cliMissing: false };
+      expect(await look()).toEqual(answer);
+    }
+    answer = works;
+    expect(await look()).toMatchObject({ state: "available", authenticated: true });
   });
 
   it("projects Checking to the model picker while a saved Main account is blocked for restore", async () => {

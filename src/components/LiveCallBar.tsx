@@ -6,6 +6,7 @@ import { useJoinedRoom } from "@/lib/joined-rooms";
 import { hostLines, isTeamRoom, joinedLines, roomTeamBots, type RoomLine } from "@/lib/team-rooms";
 import { fetchResponse, responseBody } from "@/lib/api-request";
 import { endCall, startCall, useOnCall } from "@/lib/call";
+import { isPushToTalkPress } from "@/lib/push-to-talk";
 import { lazyView } from "@/lib/stale-build";
 import { CARD_BUTTON, PRIMARY_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
@@ -226,6 +227,7 @@ const SameBotSession = lazyView(() => import("./SameBotSession").then((m) => ({ 
 
 // The box controls live in the composer, which remounts on a task switch; the call must not.
 const lives = new Map<string, Live>();
+const temporarilyUnmuted = new WeakSet<object>();
 const watchers = new Set<() => void>();
 
 export function publish(botId: string, live: Live | undefined) {
@@ -283,7 +285,7 @@ export function useAnswerSwitch(active: ActiveCall, call: { idle(): boolean }, a
   useEffect(() => {
     picked.current ||= want !== placed;
     if (moved.current || !picked.current || want === (active.answer ?? "gemini") || !call.idle()) return;
-    if (!switchAnswer(active, want, { audio, muted: snap.muted })) return;
+    if (!switchAnswer(active, want, { audio, muted: snap.muted || temporarilyUnmuted.has(call) })) return;
     moved.current = true;
     audio.handOver();
   }, [active, audio, call, placed, snap, want]);
@@ -503,6 +505,34 @@ export function LiveCallBar({ bot, failure }: { bot: Bot; failure?: CallNote }) 
 }
 
 function Bar({ bot, live }: { bot: Bot; live: Live }) {
+  useEffect(() => {
+    const { call } = live;
+    const press = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || !isPushToTalkPress(event)) return;
+      const { muted, status } = call.state();
+      if (!muted || status !== "listening") return;
+      event.preventDefault();
+      temporarilyUnmuted.add(call);
+      call.mute(false);
+    };
+    const finish = () => {
+      if (temporarilyUnmuted.delete(call) && !call.state().muted) call.mute(true);
+    };
+    const release = (event: KeyboardEvent) => {
+      if (!temporarilyUnmuted.has(call) || (event.ctrlKey && event.altKey)) return;
+      event.preventDefault();
+      finish();
+    };
+    window.addEventListener("keydown", press);
+    window.addEventListener("keyup", release);
+    window.addEventListener("blur", finish);
+    return () => {
+      window.removeEventListener("keydown", press);
+      window.removeEventListener("keyup", release);
+      window.removeEventListener("blur", finish);
+      finish();
+    };
+  }, [live]);
   const dispatch = useStoreDispatch();
   const active = useActiveCall();
   const room = active?.room;

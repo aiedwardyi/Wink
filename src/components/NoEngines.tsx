@@ -19,13 +19,17 @@ export function NoEngines({ allowProviders = false }: { allowProviders?: boolean
   useEffect(() => {
     // Sidebar New Bot needs a connection first. Keep any login already in progress.
     if (!allowProviders || state.createBotOpen !== true) return;
-    dispatch({ type: "closeCreateBot" });
+    if (phone) {
+      dispatch({ type: "closeCreateBot" });
+      return dispatch({ type: "toggleAppSettings", open: true, section: "connections" });
+    }
+    dispatch({ type: "select", id: "", reveal: true });
     const panel = connect.current;
     const action = panel?.querySelector<HTMLElement>("input:not([disabled])") ??
       panel?.querySelector<HTMLElement>("[data-sign-in]:not([disabled])") ??
       panel?.querySelector<HTMLElement>("button:not([disabled])");
     action?.focus();
-  }, [allowProviders, state.createBotOpen, dispatch]);
+  }, [allowProviders, state.createBotOpen, dispatch, phone]);
 
   return (
     <main ref={connect} className="flex h-full min-w-0 flex-1 flex-col overflow-y-auto bg-app">

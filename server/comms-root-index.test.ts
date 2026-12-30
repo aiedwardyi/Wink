@@ -71,7 +71,7 @@ it("inherits the thread root on provider continuation without minting one", () =
   const rootId = rootForStart(threadId, { kind: "human", messageKey: "original" });
   const starts = nodes(ts.isCallExpression).filter((node) => node.expression.getText(source) === "turnRegistry.start");
   expect(starts).toHaveLength(1);
-  const options = new Function("botId", "threadId", "rootForStart", "isUnattended", `return ${starts[0].arguments[1].getText(source)};`);
+  const options = new Function("canReport", "botId", "threadId", "rootForStart", "isUnattended", `return ${starts[0].arguments[1].getText(source)};`).bind(null, false);
   turnRegistry.start("continued", options("bot", threadId, rootForStart, () => false));
   expect(callerSnapshot("bot", threadId)?.rootId).toBe(rootId);
   expect(options("bot", "detached", rootForStart, () => false).rootId).toBeNull();

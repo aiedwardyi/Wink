@@ -44,13 +44,14 @@ import { afterFirstList } from "@/lib/first-list";
 import { useHostBotPhotos, useProfilePhotos, useRoomPortraits } from "@/lib/room-portraits";
 import { useRoomModels } from "@/lib/room-models";
 import { StorageHeadsUp } from "@/components/StorageHeadsUp";
+import { useRoomSheet } from "@/components/TeamRoomMenu";
 import { useAiUpdateChecks } from "@/lib/ai-updates";
 import { GlobalTooltip } from "@/components/GlobalTooltip";
 import { CallHostSlot, warmCallSlots } from "@/components/CallSlots";
 import { LazyView, OverlayCover } from "@/components/LazyView";
 import { OrbitMark } from "@/components/OrbitMark";
 import { DesktopCapabilitiesProvider } from "@/components/DesktopCapabilities";
-import { isEmptyEngineLaunch, isFriendsEngine } from "@/lib/engine-rail";
+import { firstLaunchConnectInstances, hasInstalledEngine, isEmptyEngineLaunch, isFriendsEngine, supportedForSetup } from "@/lib/engine-rail";
 import { defaultModelSelection } from "@/lib/default-engine";
 import { useInstallSignIns } from "@/lib/use-engine-install";
 import { I18nProvider, useI18n } from "@/lib/i18n";
@@ -261,7 +262,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const [sidebarOverlay, setSidebarOverlay] = useState<string | null>(null);
   const modelPickerIds = useRef(new Set<string>());
   const [terminalViews, setTerminalViews] = useState<Record<string, boolean>>({});
-  const [paneFocus, setPaneFocus] = useState<{ sessionId: string | null; botId?: string } | null>(null);
+  const [paneFocus, setPaneFocus] = useState<{ sessionId: string | null; botId?: string; workerOnly?: boolean } | null>(null);
   const paneRequest = useRef(0);
   const terminalHop = useRef<PaneHop | null>(null);
   const shownPaneOrder = useRef<{ botId: string; order: string[]; pane?: string | null } | null>(null);
@@ -315,9 +316,9 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   useLayoutEffect(() => {
     if (botId && terminalOpen && terminalViews[botId] === undefined) setTerminalViews((views) => ({ ...views, [botId]: false }));
   }, [botId, terminalOpen, terminalViews]);
-  const openTerminalPane = useCallback((sessionId: string) => {
+  const openTerminalPane = useCallback((sessionId: string, workerOnly = false) => {
     openTerminal();
-    if (botId) setPaneFocus({ sessionId, botId });
+    if (botId) setPaneFocus({ sessionId, botId, workerOnly });
   }, [botId, openTerminal]);
   const openMainTerminal = useCallback(() => {
     openTerminal();
@@ -415,10 +416,12 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   // for the install's sign-in, so naming it never covers that sign-in.
   const installSigningIn = useInstallSignIns(state.instances).length > 0 || state.instances.some((row) => row.loginState === "pending");
   const firstBot = state.hydrated && sidebarChats.bots.length === 0 && !state.botsUnreadable;
-  const firstWindowsSignIn = firstBot && window.ogb?.platform === "win32" &&
+  const firstSignIn = firstBot &&
     state.instances.some((row) => isFriendsEngine(row) && row.install && row.snapshot.state === "available") &&
     !defaultModelSelection(state.instances, { connectedOnly: true });
-  const noEngines = state.connected && (isEmptyEngineLaunch(state.instances) || (installSigningIn && firstBot) || firstWindowsSignIn);
+  const emptyLaunch = isEmptyEngineLaunch(state.instances);
+  const connectForBot = firstSignIn || (emptyLaunch && firstLaunchConnectInstances(state.instances).some(supportedForSetup));
+  const noEngines = state.connected && (emptyLaunch || (installSigningIn && firstBot) || firstSignIn);
 
   const modalOpen =
     paletteOpen ||
@@ -630,7 +633,8 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   useLayoutEffect(() => warmDesktopSettings(SettingsModal.preload), []);
 
   useEffect(() => {
-    if (state.hydrated) return warmViews([SettingsPanel.preload, SettingsModal.preload], [CreateBotSheet.preload, ShowPane.preload, warmCallSlots, warmCallViews, RoomDetailsPanel.preload]);
+    if (state.hydrated) return warmViews([SettingsPanel.preload, SettingsModal.preload], [CreateBotSheet.preload, ShowPane.preload, warmCallSlots, warmCallViews, RoomDetailsPanel.preload,
+      ...(window.ogb?.terminal && !isPhone() ? [TerminalWorkspace.preload] : [])]);
   }, [state.hydrated]);
 
   useEffect(() => {
@@ -797,15 +801,26 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   }, [terminalCovers, dispatch]);
 
   const botsUnreadable = state.botsUnreadable && sidebarChats.bots.length === 0;
-  // a phone keeps the Forum as a full page with no exit, as before
-  const board = usePresence(forum && !noEngines && !botsUnreadable);
-  const boardShown = phoneMenuVisible ? forum && !noEngines && !botsUnreadable : board.mounted;
-  const boardClosing = !phoneMenuVisible && board.closing;
   // Keep the chosen provider list even if a cloud login finishes while naming the bot.
   const providerKind = typeof state.createBotOpen === "string" ? state.createBotOpen : undefined;
-  const createBotRequired = !providerKind && !noEngines && sidebarChats.bots.length === 0 && !botsUnreadable;
-  const createBotSheetOpen = !onboardingOpen && state.connected && state.hydrated &&
-    (!!providerKind || createBotRequired || (state.createBotOpen && !firstWindowsSignIn));
+  const createBotRequired = !providerKind && !noEngines && hasInstalledEngine(state.instances) && sidebarChats.bots.length === 0 && !botsUnreadable && !forum && !group && !joinedId;
+  const roomSheet = useRoomSheet();
+  const windowOpen = drawerOpen || paletteOpen || state.appSettingsOpen || state.pluginsOpen || Boolean(sidebarOverlay || roomSheet);
+  // A late answer about the AIs never closes an open sheet: its typed words would go with it.
+  const [sheetFor, setSheetFor] = useState<"asked" | "first" | null>(null);
+  const sheet = onboardingOpen || !state.hydrated ? null
+    : state.connected && state.createBotOpen && (providerKind || !connectForBot) ? "asked"
+    : state.connected && createBotRequired && (sheetFor === "first" || !windowOpen) ? "first"
+    : sheetFor === "asked" && state.createBotOpen || sheetFor === "first" && firstBot ? sheetFor : null;
+  if (sheet !== sheetFor) setSheetFor(sheet);
+  const createBotSheetOpen = sheet !== null;
+  const newBotWaits = state.createBotOpen === true && !createBotSheetOpen;
+  const showConnect = noEngines && !botsUnreadable && (installSigningIn && firstBot || newBotWaits || !forum && !room && !joinedId);
+  const showForum = forum && !showConnect && !botsUnreadable;
+  // a phone keeps the Forum as a full page with no exit, as before
+  const board = usePresence(showForum);
+  const boardShown = phoneMenuVisible ? showForum : board.mounted;
+  const boardClosing = !phoneMenuVisible && board.closing;
   const secondaryViewOpen =
     onboardingOpen ||
     terminalOpen ||
@@ -1058,9 +1073,9 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
       />
       {/* its own slot: a page put in beside the list and the chat restyles both whole, by the "* + *" rules */}
       <div className="contents">{boardShown && <BoardView hidden={nativeViewOverlayOpen} closing={boardClosing} />}</div>
-      {noEngines ? (
+      {showConnect ? (
         <LazyView fallback={<BootFallback />}>
-          <NoEngines allowProviders={firstWindowsSignIn} />
+          <NoEngines allowProviders={connectForBot && (newBotWaits || state.createBotOpen !== true)} />
         </LazyView>
       ) : botsUnreadable ? (
         <main role="alert" className="flex h-full min-w-0 flex-1 flex-col items-center justify-center gap-3 bg-app px-6 text-center text-ink-secondary">
@@ -1096,9 +1111,9 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
             <div className="orbit-terminal-overlay absolute inset-0 z-20 flex" ref={parkTerminal} data-open={terminalCovers} inert={!terminalCovers} aria-hidden={!terminalCovers}>
               {createPortal(<LazyView fallback={<BootFallback label={t("terminal.connecting")} />}>
                 {window.ogb?.terminal ? (
-                  <TerminalWorkspace key={bot.id} bot={bot} visible={terminalOpen} focusBlocked={nativeViewOverlayOpen} paneFocus={botPaneFocus} onClose={closeTerminal} onPaneOrder={onPaneOrder} />
+                  <TerminalWorkspace key={bot.id} bot={bot} visible={terminalOpen} focusBlocked={nativeViewOverlayOpen} paneFocus={botPaneFocus} onClose={closeTerminal} onMissing={() => leaveTerminal(true)} onPaneOrder={onPaneOrder} />
                 ) : webTerminal ? (
-                  <TerminalWorkspace key={bot.id} bot={bot} visible={terminalOpen} focusBlocked={nativeViewOverlayOpen} paneFocus={botPaneFocus} onClose={closeTerminal} onPaneOrder={onPaneOrder} webBridge={webTerminal} />
+                  <TerminalWorkspace key={bot.id} bot={bot} visible={terminalOpen} focusBlocked={nativeViewOverlayOpen} paneFocus={botPaneFocus} onClose={closeTerminal} onMissing={() => leaveTerminal(true)} onPaneOrder={onPaneOrder} webBridge={webTerminal} />
                 ) : (
                   <RemoteTerminalView key={bot.id} bot={bot} visible={terminalOpen} paneFocus={botPaneFocus} onClose={closeTerminal} onPaneOrder={onPaneOrder} />
                 )}
@@ -1153,7 +1168,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
       <Presence open={createBotSheetOpen}>
         {(closing) => (
           <LazyView overlay fallback={<OverlayCover closing={closing} className="z-40 bg-black/55 backdrop-blur-[2px]" onClose={createBotRequired ? undefined : () => dispatch({ type: "closeCreateBot" })} />}>
-            <CreateBotSheet required={createBotRequired} providerKind={providerKind} closing={closing} />
+            <CreateBotSheet required={createBotRequired} providerKind={providerKind} closing={closing} onClose={() => setSheetFor(null)} />
           </LazyView>
         )}
       </Presence>

@@ -117,7 +117,7 @@ export function useSidebarLayout<T>(aside: RefObject<HTMLElement | null>, held: 
       } else if (over.current.delete(event.pointerId)) release();
     }, options);
     document.addEventListener("pointerdown", ({ pointerType, pointerId, target, clientX, clientY }) => {
-      if (pointerType !== "touch" || !(target instanceof Node && panel.contains(target))) return;
+      if (pointerType !== "touch" || !(target instanceof Node && list.contains(target))) return;
       const press = new AbortController();
       const during = { capture: true, signal: press.signal };
       let tap = false;

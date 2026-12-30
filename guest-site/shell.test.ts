@@ -63,14 +63,9 @@ describe("a short link's page", () => {
     expect(gone).toHaveLength(1);
   });
 
-  it.each(["/harbor-cafe#k7mq2x9p", "/harbor-cafe/#k7mq2x9p", "/harbor-cafe-k7mq2x9p#", "/harbor-cafe-k7mq2x9p#top"])("goes to the same PC from %s", async (path) => {
+  it.each(["/harbor-cafe-k7mq2x9p#", "/harbor-cafe-k7mq2x9p#messages", "/harbor-cafe-k7mq2x9p?x=1", "/harbor-cafe-k7mq2x9p/", "/Harbor-Cafe-K7MQ2X9P", "/harbor-cafe-k7mq2x9p.", "/harbor-cafe-k7mq2x9p%20", "/harbor-cafe-k7mq2x9p로", "/harbor-cafe-k7mq2x9p?x=1#messages"])("goes to the same PC from %s", async (path) => {
     await visit(path);
     expect(gone).toEqual([THERE]);
-  });
-
-  it("takes the code after a # when the name itself ends like one", async () => {
-    await visit("/garden-thursday#k7mq2x9p");
-    expect(gone).toEqual([`${PC}${VISITOR_PAGE}#garden-thursday.k7mq2x9p`]);
   });
 
   it("says that the PC may be asleep or off, and goes there by itself when it is back", async () => {
@@ -90,11 +85,19 @@ describe("a short link's page", () => {
     expect(gone).toEqual([THERE]);
   });
 
-  it.each([[404, "This link has ended. Ask for a new one."], [410, "Wink turned this link off."]])("goes nowhere after a %i", async (status, text) => {
+  it.each([[404, "This link has ended. Ask for a new one."], [410, "Wink turned this link off. Ask the person who sent it to you."]])("goes nowhere after a %i", async (status, text) => {
     answers = [answer(status)];
     await visit(LINK);
     expect([words(), gone]).toEqual([text, []]);
     expect(document.querySelector(".wink-card")).not.toBeNull();
+  });
+
+  it.each([["an error", answer(503)], ["another page", () => new Response("<html>")], ["nothing", () => { throw new TypeError("no answer"); }]])("blames Wink, not the PC, when the relay gives %s, and goes on by itself", async (_what, broken) => {
+    answers = [broken, online];
+    await visit(LINK);
+    expect([words(), gone]).toEqual(["Wink cannot be reached right now. This page tries again by itself.", []]);
+    await pass(5_000);
+    expect(gone).toEqual([THERE]);
   });
 
   it("lets a guest who was here in while the relay is full", async () => {
@@ -106,7 +109,7 @@ describe("a short link's page", () => {
     expect(gone).toEqual([THERE]);
   });
 
-  it.each(["/harbor-cafe", "/harbor-cafe-k7mq2x", "/harbor-cafe#k7mq2x", "/privacy-k7mq2x9p", "/guest/k7mq2x9p", "/-k7mq2x9p"])("asks nobody about %s", async (path) => {
+  it.each(["/harbor-cafe", "/harbor-cafe-k7mq2x", "/harbor-cafe#k7mq2x9p", "/garden-thursday/k7mq2x9p", "/harbor-cafe-k7mq2x9p/notes", "/privacy-k7mq2x9p", "/guest/k7mq2x9p", "/-k7mq2x9p"])("asks nobody about %s", async (path) => {
     await visit(path);
     expect([asked, gone]).toEqual([[], []]);
     expect(words()).toContain("This invitation link looks incomplete");

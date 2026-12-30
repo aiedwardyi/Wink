@@ -117,7 +117,7 @@ export function resetFromText(text: string, now = Date.now()): number | null {
 /** A plan's own used-up line, as Antigravity words it for an individual plan:
  * "Individual quota reached. ... Resets in 90h50m44s." */
 export function quotaReached(text: string, now = Date.now(), reason: FailureReason | null = agyFailure(text)): { resetsAt: number | null } | null {
-  return reason === "individual" ? { resetsAt: resetFromText(text, now) } : null;
+  return reason === "individual" || reason === "plan" ? { resetsAt: resetFromText(text, now) } : null;
 }
 
 export function claudeLimitResult(result: Record<string, unknown>, assistant: unknown) {

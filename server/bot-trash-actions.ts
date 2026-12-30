@@ -32,18 +32,18 @@ export function createBotTrashActions(deps: {
     },
     trash: (botId: string) => trashBot(deps.host(), botId),
     restore: (botId: string): BotRecord => restoreBot(deps.host(), botId),
-    emptyNow(botIds?: readonly string[]): number {
+    emptyNow(botIds?: readonly string[]) {
       const host = deps.host();
       const entries = trashed().filter((entry) => !botIds || botIds.includes(entry.record.id));
-      if (!entries.length) return 0;
+      if (!entries.length) return [];
       const botMap = host.settings().botMap;
       const syncIds = entries.flatMap((entry) => {
         const syncId = entry.syncId ?? botMap[entry.record.id];
         return syncId ? [syncId] : [];
       });
-      host.trash.empty(entries.map((entry) => entry.record.id), { tellOthers: true });
+      const removed = host.trash.empty(entries.map((entry) => entry.record.id), { tellOthers: true });
       if (syncIds.length) deps.queueDeletes(syncIds);
-      return entries.length;
+      return removed;
     },
     emptyExpired(): number {
       if (deps.awaitingSync()) return 0;

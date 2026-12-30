@@ -338,6 +338,21 @@ describe("engine sign-in row", () => {
   });
 
   it.each([
+    ["complete", false],
+    ["failed", true],
+    [undefined, true],
+  ] as const)("tells a finished sign-in on a free Claude account from one that ended early (%s)", async (loginState, unfinished) => {
+    const row = instance("claudeAgent");
+    const free = { ...row, loginState, snapshot: { state: "available", authenticated: true, account: "me@example.test", reason: "inactive_subscription" } };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => json(url === "/api/instances" ? { instances: [free] } : capture)));
+    await render(createElement(EngineSignIn, { instance: row }));
+    await click("Sign In");
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(host.textContent?.includes("Didn't finish")).toBe(unfinished);
+    expect(host.textContent).toContain("Sign In");
+  });
+
+  it.each([
     ["update_offline", "Gemini needs an update to sign in, and there's no internet connection. Connect and try again."],
     ["update_failed", "Gemini needs an update to sign in, and it didn't install. Let running Gemini chats finish, then try again."],
   ])("says in plain words why Gemini on an old agy could not sign in (%s)", async (loginError, words) => {

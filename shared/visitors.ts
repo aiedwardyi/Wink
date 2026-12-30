@@ -9,7 +9,7 @@ export const VISITOR_PAGE = "/guest";
 export const VISITOR_DOOR = "/room/v1/guest/";
 export const VISITOR_LINK_RE = /^([A-Za-z0-9_-]{12})\.([A-Za-z0-9_-]{43})$/;
 /** Behind the # of the page when the site handed over: `<name>.<code>` of the short link. */
-export const VISITOR_SHORT_RE = /^([a-z0-9-]{3,32})\.([2-9a-hj-np-z]{8})$/;
+export const VISITOR_SHORT_RE = /^([a-z0-9-]{3,32})\.([2-9a-hjkmnp-z]{8})$/;
 export const VISITOR_KEY_RE = /^wgk_[A-Za-z0-9_-]{43}$/;
 
 /** In the log a guest is a person with an id of this kind, so an older PC still shows the line. */

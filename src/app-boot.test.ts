@@ -35,10 +35,11 @@ describe("first-chat boot keeps off-screen panels out of the initial module grap
   });
 
   it("warms lazy screens in every window once the first chat is up", () => {
-    const warmed = app.match(/useEffect\(\(\) => \{\s*if \(state\.hydrated\) return warmViews\(\[([^\]]*)\], \[([^\]]*)\]\);\s*\}, \[state\.hydrated\]\);/)?.slice(1).map((list) => list.split(", "));
+    const warmed = app.match(/useEffect\(\(\) => \{\s*if \(state\.hydrated\) return warmViews\(\[([^\]]*)\], \[([^\]]*),\s*\.\.\.\(window\.ogb\?\.terminal && !isPhone\(\) \? \[([^\]]*)\] : \[\]\)\]\);\s*\}, \[state\.hydrated\]\);/)?.slice(1).map((list) => list.split(", "));
     expect(warmed).toEqual([
       ["SettingsPanel.preload", "SettingsModal.preload"],
       ["CreateBotSheet.preload", "ShowPane.preload", "warmCallSlots", "warmCallViews", "RoomDetailsPanel.preload"],
+      ["TerminalWorkspace.preload"],
     ]);
   });
 
@@ -56,7 +57,7 @@ describe("first-chat boot keeps off-screen panels out of the initial module grap
   it("isolates lazy overlays so one chunk cannot unmount the others", () => {
     expect(app).toMatch(/<CommandPalette onOpenChange=\{setPaletteOpen\} \/>/);
     expect(app).not.toMatch(/paletteReady/);
-    expect(app).toMatch(/CreateBotSheet required=\{createBotRequired\} providerKind=\{providerKind\} closing=\{closing\} \/>\s*<\/LazyView>/);
+    expect(app).toMatch(/CreateBotSheet required=\{createBotRequired\} providerKind=\{providerKind\} closing=\{closing\} onClose=\{\(\) => setSheetFor\(null\)\} \/>\s*<\/LazyView>/);
     expect(app.match(/<LazyView overlay[ >]/g)?.length).toBeGreaterThanOrEqual(6);
   });
 

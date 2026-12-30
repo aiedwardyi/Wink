@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -9,12 +10,29 @@ import { claudeAuthStatus } from "./drivers/claude.ts";
 import { createCodexText } from "./drivers/codex-text.ts";
 import { awaitDyingAppServers, retireAppServer } from "./drivers/codex-catalog.ts";
 import * as procs from "./procs.ts";
+import { createTempDirs } from "./testing/cleanup.ts";
 
 vi.mock("node:fs", async (importOriginal) => ({ ...await importOriginal<typeof import("node:fs")>() }));
 
 const account = { id: "acct_7d6e234b-8046-4a5a-9354-2cf05f27d775", of: "claude", home: join(DATA_DIR, "accounts", "test"), generation: 1 };
 const policy = await import("./account-policy.ts").catch(() => null);
 afterEach(() => vi.restoreAllMocks());
+
+describe("Claude account plans", () => {
+  const temp = createTempDirs();
+  afterEach(() => temp.remove());
+
+  it("recognizes a free account when the CLI reports a null subscription and other tier", () => {
+    const home = temp.make(join(tmpdir(), "wink-claude-free-"));
+    const email = "free@example.test";
+    const orgId = "org-free-1";
+    fs.writeFileSync(join(home, ".claude.json"), JSON.stringify({ oauthAccount: { organizationType: "claude_free", organizationUuid: orgId, emailAddress: email } }));
+    const status = { loggedIn: true, authMethod: "claude.ai", email, configDirectory: home, subscriptionType: null, planTier: "other", orgId };
+    const result = policy!.claudeAccountAdmission(status, { ...account, home });
+    expect(result.signedIn).toBe(true);
+    expect(result.reason).toBe("inactive_subscription");
+  });
+});
 
 describe("account launch boundary", () => {
   it("R6 opts real Claude launches into user setup while exempting auth and version", () => {

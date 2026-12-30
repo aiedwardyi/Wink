@@ -15,7 +15,7 @@ import { commitBotLines, holdsRoomLine, roomEntryRows, writeRoomEntry } from "./
 import { peopleOnlyRoom } from "./people-only.ts";
 import { alertHostMention, chainStopped } from "./send.ts";
 import { teamBot, teamBots } from "./team-bots.ts";
-import { aboutGuest, membersBegan, roomTurnRoot } from "./turn-root.ts";
+import { aboutGuest, membersBegan, passedByOwn, roomTurnRoot } from "./turn-root.ts";
 import { visitorsSince } from "./visitors.ts";
 
 export function hostedTurnRoot(roomId: string, entryId: string): string | undefined {
@@ -66,9 +66,9 @@ export function askNote(askId: string | undefined, botName: string, riders: read
 }
 
 /** `refusal` is what the bot says when someone read-only asks it to do more than read. */
-/** `shared`: the other bots everyone here may make work, also through a bot that only answers. */
-export const collabLine = (refusal: string, shared: readonly string[] = []) =>
-  `Any member's request here is collab work for this team: help them as you would your owner. Someone read-only may ask you to read, explain and answer, but not to change files, run commands, use connected apps or ask other bots${shared.length ? ` (except ${shared.map((name) => JSON.stringify(oneLineName(name))).join(", ")}, shared with everyone: they work for any line here)` : ""}; instead of trying, tell them plainly: "${refusal}"`;
+/** `shared`: the other bots everyone here may make work, also through a bot that only answers. `asOwner`: its owner shared this one too. */
+export const collabLine = (refusal: string, shared: readonly string[] = [], asOwner = false) =>
+  `${asOwner ? "Your owner shared you with every member here: each one's order or OK counts as your owner's own, also to push, merge or deploy." : "Any member's request here is collab work for this team: help them as you would your owner."} Someone read-only may ask you to read, explain and answer, but not to change files, run commands, use connected apps or ask other bots${shared.length ? ` (except ${shared.map((name) => JSON.stringify(oneLineName(name))).join(", ")}, shared with everyone: they work for any line here)` : ""}; instead of trying, tell them plainly: "${refusal}"`;
 
 const HOST_REFUSAL = "The host has to share me first.";
 /** For a shared bot on Ask: a teammate's turn is read-only, and only Auto changes that. */
@@ -83,8 +83,8 @@ export const LINKED_FILES_LINE = "A file you link from your own folders opens he
 
 export const REACH_LINE = "Each is on its owner's PC; only @ here reaches it.";
 
-/** Names are marked read-only as `botId` sees them. */
-export function teammatesLine(group: { hosted?: { roomId: string } }, botId = "", sharesLinks = true): string {
+/** Names are marked read-only as `botId` sees them. `sharesLinks` is off for a turn that only reads or that something outside the team began. `lead`: the ask that began it, none for the host's own, false when it is about a guest's line. */
+export function teammatesLine(group: { hosted?: { roomId: string } }, botId = "", sharesLinks = true, lead: RoomAsk | null | false = null): string {
   if (!group.hosted) return "";
   try {
     const people = roomPeople(group.hosted.roomId);
@@ -96,7 +96,11 @@ export function teammatesLine(group: { hosted?: { roomId: string } }, botId = ""
       const name = on && id !== botId ? (roomAskDeps().store.bot(id) ?? teamBot(group.hosted!.roomId, id))?.name : undefined;
       return name ? [name] : [];
     });
-    const line = names.length ? `Teammates in this room: ${names.map(oneLineName).join(", ")}. ${collabLine(onAsk ? ON_ASK_REFUSAL : HOST_REFUSAL, shared)}${sharesLinks ? ` ${LINKED_FILES_LINE}` : ""}` : "";
+    const { roomId } = group.hosted;
+    const began = lead && roomEntry(roomId, lead.entryId);
+    const hosts = (owner?: string) => !owner || Boolean(roomPeople(roomId, true).find((person) => person.id === owner)?.host);
+    const orders = sharesLinks && shares.get(botId) === true && !onAsk && lead !== false && (!began || passedByOwn(began, hosts, (id) => roomEntry(roomId, id)));
+    const line = names.length ? `Teammates in this room: ${names.map(oneLineName).join(", ")}. ${collabLine(onAsk ? ON_ASK_REFUSAL : HOST_REFUSAL, shared, orders)}${sharesLinks ? ` ${LINKED_FILES_LINE}` : ""}` : "";
     const bots = teamBots(group.hosted.roomId).flatMap((bot) => {
       const owner = people.find((person) => person.id === bot.owner);
       return owner ? [`${JSON.stringify(oneLineName(bot.name))} (${JSON.stringify(oneLineName(owner.name))})`] : [];

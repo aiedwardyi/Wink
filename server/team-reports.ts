@@ -10,7 +10,7 @@ import { writeFileAtomic } from "./atomic.ts";
 import { collectReport, REPORT_CHECKLIST, reportText } from "./team-report-evidence.ts";
 import { reportIntent, teamReportPrompt, TEAM_REPORT_RULE } from "./team-report-intent.ts";
 import { ReportRefusal } from "./team-report-transport.ts";
-import type { Store } from "./store.ts";
+import type { Message, Store } from "./store.ts";
 
 const requestSchema = z.strictObject({
   fromBotId: z.string().min(1).max(128), fromThreadId: z.string().min(1).max(128),
@@ -54,6 +54,11 @@ export class TeamReports {
       return rule;
     }
     return o.status().state !== "connected" && this.canDraft() ? TEAM_REPORT_RULE : "";
+  }
+
+  turnNote(request: Pick<Message, "role" | "from" | "comm" | "queued" | "text"> | undefined): string {
+    return request?.role === "user" && !request.from && !request.comm && !request.queued && !takenBack(request)
+      && reportIntent(request.text ?? "") === "send" ? this.prompt() : "";
   }
 
   /** Enrolled on the team relay: the one test for team-only features (voice calls). */

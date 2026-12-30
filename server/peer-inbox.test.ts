@@ -5,7 +5,7 @@ import { noteOlderRows } from "./cold-thread.ts";
 import type { CommsBus } from "./comms-visibility.ts";
 import { DATA_DIR } from "./config.ts";
 import type { ProviderAdapter } from "./contracts.ts";
-import { _loadPending, _resetPending, discardOrphanedDelegations, drainDelegations, drainWaitingOn, findDelegationReceipt, finishDelegatedTurn, pendingDelegationInfo, settleOrphans, stopPeerTasks, updateReceipt } from "./delegations.ts";
+import { _loadPending, _pendingCount, _resetPending, bindPeerTurn, discardOrphanedDelegations, drainDelegations, drainWaitingOn, findDelegationReceipt, finishDelegatedTurn, pendingDelegationInfo, pollDelegation, settleOrphans, stopPeerTasks, updateReceipt } from "./delegations.ts";
 import { createInternalRoutes } from "./internal-routes.ts";
 import { PaneWakeScheduler } from "./pane-wake.ts";
 import { requestPeerApproval, resolvePeerComms } from "./peer-approval.ts";
@@ -13,6 +13,7 @@ import { queuePeer } from "./peer-inbox.ts";
 import { composeUserTurnPrompt } from "./replies.ts";
 import { _resetSteerQueue, queueSteeredMessage } from "./steer-queue.ts";
 import { Store, type BotRecord } from "./store.ts";
+import { deferred } from "./testing/fragile.ts";
 import { removeTestData } from "./testing/test-home.ts";
 import { turnRegistry } from "./turn-registry.ts";
 
@@ -428,6 +429,74 @@ it("does not give a later turn a reply after the engine's end marker", async () 
   expect((await answer(id)).error).toBeTruthy();
   idle();
   expect(run.mock.calls[0]?.[5]).toBe(id);
+});
+
+it.each(["direct", "queued", "other chat", "settled", "wait returned"])("answers a waiting bot in place, %s", async path => {
+  idle();
+  const a = from, b = target;
+  store.setActivity(a.id, "working", a.threadId);
+  turnRegistry.start("source", { botId: a.id, threadId: a.threadId, owner: "user", typed: true, depth: 0 });
+  const answer = deferred<{ text: string; replied: boolean }>();
+  const started = deferred<string>();
+  const begin = (id: string) => {
+    store.setActivity(b.id, "working", b.threadId);
+    turnRegistry.start("live", { botId: b.id, threadId: b.threadId, owner: "peer", depth: 1 });
+    bindPeerTurn(b.threadId, "live");
+    started.resolve(id);
+  };
+  run.mockImplementationOnce((_to, _prompt, _depth, _thread, _group, id) => begin(id));
+  const ask = (sender: BotRecord, to: BotRecord, threadId = sender.threadId) =>
+    call("askBot", { ...sender, threadId }, to.id, "Which chart?", {
+      askBotAndWait: async (_to, _text, _depth, _from, peer) => {
+        begin(peer!.taskId!);
+        return answer.promise;
+      },
+    });
+  const queued = path === "queued" || path === "wait returned";
+  if (queued) store.setActivity(b.id, "working", b.threadId);
+  const first = ask(a, b);
+  const reply = { text: "The blue chart.", replied: true };
+  let wait: Promise<unknown> | undefined;
+  if (queued) {
+    const { taskId } = await first;
+    expect(findDelegationReceipt(taskId)?.state).toBe("ready");
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    wait = pollDelegation(taskId, a.id, a.threadId, 10000, () => undefined, () => b.name);
+    if (path === "wait returned") {
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(await wait).toMatchObject({ body: { status: "queued" } });
+    }
+    store.setActivity(b.id, "idle");
+    drainWaitingOn(bus, bus, run);
+  }
+  const taskId = await Promise.race([started.promise, first.then(r => r.taskId)]);
+  expect(findDelegationReceipt(taskId)?.state).toBe("running");
+  if (path === "settled") {
+    answer.resolve(reply);
+    expect((await first).replied).toBe(true);
+  }
+  let thread = b.threadId;
+  if (path === "other chat") {
+    thread = store.createTask(b.id, "Second", false)!.threadId;
+    turnRegistry.start("next", { botId: b.id, threadId: thread, owner: "user", depth: 0 });
+  }
+  const reverse = await ask(b, a, thread);
+  const queuedCount = _pendingCount(thread);
+  if (queued) {
+    finishDelegatedTurn(bus, { taskId, sourceBotId: a.id, sourceThreadId: a.threadId, toBotId: b.id, ask: true }, true, reply.text);
+    await vi.advanceTimersByTimeAsync(500);
+    await wait;
+  } else {
+    answer.resolve(reply);
+    await first;
+  }
+  if (path === "direct" || path === "queued") {
+    expect({ queuedCount, reply: reverse }).toMatchObject({ queuedCount: 0, reply: expect.not.objectContaining({ taskId: expect.any(String) }) });
+    expect(reverse.error ?? reverse.text).toMatch(/answer|reply/i);
+  } else {
+    expect(reverse.taskId).toBeTruthy();
+    expect(queuedCount).toBe(1);
+  }
 });
 
 it("keeps a new ask back to a live sender on the ordinary depth-counted path", async () => {

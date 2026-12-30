@@ -19,6 +19,8 @@ function find(node: ts.Node, predicate: (node: ts.Node) => boolean): ts.Node | u
   return ts.forEachChild(node, (child) => find(child, predicate));
 }
 
+const declared = (name: string) => find(parsed, (node) => ts.isFunctionDeclaration(node) && node.name?.text === name)!.getText(parsed);
+
 function compile(body: string, deps: Record<string, unknown>) {
   const javascript = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
   return evalSlice<any>(deps, `{${javascript}}`, "rig deps in server/turn-unread.test.ts");
@@ -95,7 +97,7 @@ it("releases the preview when the screen fails before returning a promise", asyn
 it("keeps a held helper from waking a stopped private chat on completion", () => {
   const note = vi.fn();
   const heldSpawns = createHeldSpawns({ live: () => true, messages: () => [], note });
-  const stop = source.slice(source.indexOf("function stopHandoffs("), source.indexOf("/** A wake counts"));
+  const stop = declared("stopHandoffs");
   const cancel = compile(stop + "\nreturn stopHandoffs;", {
     store: {}, replyQueues: [], heldSpawns, stopReplyWakes: vi.fn(), paneWake: { forgetThread: vi.fn() },
     commsBus: {}, stopPeerTasks: vi.fn(), verifyDoc: { stop: vi.fn() },
@@ -107,7 +109,7 @@ it("keeps a held helper from waking a stopped private chat on completion", () =>
 });
 
 it("still clears the other replies when saving a stopped wake fails", () => {
-  const stop = source.slice(source.indexOf("function stopHandoffs("), source.indexOf("/** A wake counts"));
+  const stop = declared("stopHandoffs");
   const stopPeerTasks = vi.fn(), forgetThread = vi.fn(), stopDoc = vi.fn();
   const cancel = compile(stop + "\nreturn stopHandoffs;", {
     store: {}, replyQueues: [], heldSpawns: { stop: vi.fn() }, stopReplyWakes: () => { throw new Error("disk full"); },
@@ -146,7 +148,7 @@ it.each(["busy", "busy rejection"])("drops only the stopped chat's pending card 
   let completed!: (event: { type: string }) => void;
   const startTurn = vi.fn(async (_id: string) => { if (when === "busy rejection" && !busy) throw new Error("busy"); });
   const cards = source.slice(source.indexOf("const CONNECTOR_SLUG ="), source.indexOf("async function existingPerBotLocalVmCount"));
-  const stop = source.slice(source.indexOf("function stopHandoffs("), source.indexOf("/** A wake counts"));
+  const stop = declared("stopHandoffs");
   const stopPeerTasks = vi.fn();
   const { dispatchConnectorResume, dispatchSecretResume, stopHandoffs } = compile(
     cards + stop + "\nreturn { dispatchConnectorResume, dispatchSecretResume, stopHandoffs };",
@@ -190,7 +192,7 @@ function rig(target: "bot" | "group") {
   };
   const fold = find(parsed, (node) => ts.isSwitchStatement(node)
     && node.expression.getText(parsed) === "event.type"
-    && node.getText(parsed).includes("const settledReply = lastReply.get(event.threadId)")) as ts.SwitchStatement;
+    && node.getText(parsed).includes("const settledReply =")) as ts.SwitchStatement;
   const completed = fold.caseBlock.clauses.find((clause) => ts.isCaseClause(clause)
     && clause.expression.getText(parsed) === '"turn.completed"')!;
   const started = fold.caseBlock.clauses.find((clause) => ts.isCaseClause(clause)

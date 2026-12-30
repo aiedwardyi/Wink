@@ -13,6 +13,7 @@ import { landOnSearchHit } from "@/lib/focus-message";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { listedSearchHits } from "@/lib/sidebar-order";
 import { serverWords } from "@/lib/server-error-text";
+import { useAskAgainTurn } from "@/lib/use-when-back";
 import { ErrorDetails } from "./ErrorDetails";
 
 export const MIN_QUERY = 2;
@@ -25,21 +26,23 @@ export function SearchResults({ query, onLanded, onReselect }: { query: string; 
   const [error, setError] = useState<string | null>(null);
   const state = useStoreSelect((store) => (found ? store : null));
   const q = query.trim();
+  const [turn, asking] = useAskAgainTurn();
 
   useEffect(() => {
     setFound(null);
     setError(null);
     if (q.length < MIN_QUERY) return;
+    const settled = asking();
     let alive = true;
     const request = new AbortController();
     api(`/api/search?q=${encodeURIComponent(q)}&limit=40`, { signal: request.signal })
       .then((r: { hits: SearchHit[] }) => alive && setFound({ query: q, hits: r.hits }))
-      .catch((e: unknown) => alive && setError(serverWords(e)));
+      .catch((e: unknown) => { if (alive) { setError(serverWords(e)); settled(); } });
     return () => {
       alive = false;
       request.abort();
     };
-  }, [q]);
+  }, [q, turn, asking]);
 
   if (q.length < MIN_QUERY) return null;
 

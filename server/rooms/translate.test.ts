@@ -6,6 +6,7 @@ import { Readable } from "node:stream";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { DATA_DIR } from "../config.ts";
+import { SERVER_TIMEOUTS } from "../early-listen.ts";
 import { json } from "../http-helpers.ts";
 import { relayVerdict } from "../phone-auth.ts";
 import { closeMessageDb, replaceThread } from "../message-db.ts";
@@ -47,6 +48,7 @@ beforeAll(async () => {
     })) return;
     json(res, 404, { error: "not found" });
   });
+  Object.assign(server, SERVER_TIMEOUTS); // as in the app: the default closes after 5 s, under the next fetch once a busy test took longer
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });

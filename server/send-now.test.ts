@@ -49,6 +49,8 @@ const busyEnd = source.indexOf("  const startQuick = ", busyStart);
 if (send < 0 || start < send || end - tail.length <= start || busyStart < 0 || busyEnd <= busyStart) throw new Error("Missing send route");
 const busy = source.slice(busyStart, busyEnd);
 const receipt = sliceBetween(source, "function sendReceipt(", "\n\n", "server/bot-chat-routes.ts");
+// a helper the route takes and no test supplies is undefined, as for a server without it
+const helpers = Object.fromEntries([...sliceBetween(source, "  const {\n    cfg,", "  } = deps;", "server/bot-chat-routes.ts").matchAll(/^    (\w+)/gm)].map((match) => [match[1], undefined]));
 const route = ts.transpileModule(receipt + busy + source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
 // Run only the POST body; importing the server would boot its listeners.
 const runPost = new Function("scope", `return (async () => { with (scope) { ${route} } })();`) as (scope: object) => Promise<{ status: number; body: any }>;
@@ -75,7 +77,7 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
   const interruptTurn = vi.fn(async () => {});
   const busyResumeThreads = new Set<string>();
   const scope = {
-    ...queue, mentionPlaces, placedMentions, isAppMakerSend, askCard, isAskUserCard, shownAnswer, askUserCardPatchSchema, cardIdSchema, cardPrompt, choiceLabel, settledAsk, acceptedSendMatch, parsePasted, parseSendId, sendFingerprint, steersSend, switchHeld, onceStored, sendPostReceipt, parseCallTag, serverClockCap, serverSendClock,
+    ...helpers, ...queue, mentionPlaces, placedMentions, isAppMakerSend, askCard, isAskUserCard, shownAnswer, askUserCardPatchSchema, cardIdSchema, cardPrompt, choiceLabel, settledAsk, acceptedSendMatch, parsePasted, parseSendId, sendFingerprint, steersSend, switchHeld, onceStored, sendPostReceipt, parseCallTag, serverClockCap, serverSendClock,
     store, startTurn, deps: { dispatchedAt: () => 1 }, latestStop: new WeakMap(), turn: { enter: noop, leave: noop }, sendSequencer: new SendSequencer(), cardAnswers: createCardAnswers(), preflights: new WeakSet(), landing: new Set<string>(), m: ["", bot.id], req: {}, res: {},
     readBody: async () => ({}), json: (_res: unknown, status: number, body: unknown) => ({ status, body }),
     noteTalked: noop, noteSendLocale: noop, threadSyncGate: { enabled: false }, pullSyncedThread: noop, quickAskRecovery, coldLoad, coldLoading, coldNewestStamp, sentRow,
@@ -86,7 +88,7 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
     isSpokenRequest,
     composeUserTurnPrompt: (text: string) => text, promptWithReply: (text: string) => text, closedAskNotes: () => [], ANSWER_NOW: "[answer]", takeLine: vi.fn(), withoutTaker: (message: unknown) => message, queuePressure: undefined, callLinesSinceLastUserTurn: () => [], callLinesTaken: noop,
     userTurnReactionKeys: () => [], hasPeerWatch, beginOwnerSteer: undefined, clearUnattended: noop,
-    resumePaneWakes: noop, cancelUsageWait: noop, paneNoteTurnThreads: new Set(), busyResumeThreads, drainQueuedSends: drain, quick: undefined, nextOwnerOrder: undefined, onOwnerMessage: undefined,
+    resumePaneWakes: noop, cancelUsageWait: noop, paneNoteTurnThreads: new Set(), busyResumeThreads, drainQueuedSends: drain, quick: undefined, nextOwnerOrder: undefined, onOwnerMessage: undefined, personJoined: undefined,
     ...extra,
   };
   const hold = (text: string) => {

@@ -136,7 +136,7 @@ import { useI18n } from "@/lib/i18n";
 import { useChatPreview } from "@/lib/chat-preview";
 import { chatMovedOn, isAskUserCard, openQuestions, pinnedQuestion, questionJumpId } from "@/lib/open-question";
 import { usePresence } from "@/lib/use-presence";
-import { MOTION_LARGE_MS } from "@/lib/motion";
+import { EASE_STANDARD, MOTION_FAST_MS, MOTION_LARGE_MS } from "@/lib/motion";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { useCatchingUp } from "@/lib/use-catching-up";
 import type { RoomAway } from "@/lib/group-jobs";
@@ -277,6 +277,7 @@ export function Composer({
   questionRef,
   meters,
   locked = false,
+  needsPlan,
   focusBlocked = false,
   call,
   onCall,
@@ -305,6 +306,8 @@ export function Composer({
   meters?: ReactNode;
   /** New rooms keep the composer inert until their setup is saved or skipped. */
   locked?: boolean;
+  /** Set while no AI can answer until Claude has a paid plan: Send leaves the words in the box and calls this to say why. */
+  needsPlan?: () => void;
   focusBlocked?: boolean;
   /** A live call's controls and caption, placed in the frame's grid. */
   call?: (box: { closing: boolean }) => ReactNode;
@@ -650,12 +653,20 @@ export function Composer({
   const botId = bot?.id;
   const folder = projectFolder(bot, threadId);
   const [overChat, setOverChat] = useState(false);
-  const focusAfterDrop = useCallback(() => {
+  const focusIfVisible = useCallback(() => {
     const input = inputRef.current;
     if (focusBlocked || !input || input.readOnly || input.closest('[inert], [hidden], [aria-hidden="true"]')) return;
     if (document.hidden || input.checkVisibility?.({ visibilityProperty: true }) === false || input.closest("main")?.querySelector("[data-chat-find]")) return;
     focusComposerIfAllowed(document, { composer: input });
   }, [focusBlocked]);
+  const callDraft = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const ended = !call && callDraft.current === draftId;
+    callDraft.current = call ? draftId : null;
+    if (!ended || preview || locked) return;
+    const active = document.activeElement;
+    if (active === document.body || active?.matches("[data-call-end]")) focusIfVisible();
+  }, [call, draftId, focusIfVisible, locked, preview]);
   useEffect(() => {
     const main = inputRef.current?.closest("main");
     if (!main || !botId || group || locked || preview) return;
@@ -665,8 +676,8 @@ export function Composer({
         addAttachments([fileAttachment(entry.name, file, entry.size ?? 0)]);
       }
       return true;
-    }, focusAfterDrop);
-  }, [botId, group, locked, preview, folder, addAttachments, focusAfterDrop]);
+    }, focusIfVisible);
+  }, [botId, group, locked, preview, folder, addAttachments, focusIfVisible]);
   const selection = bot?.modelSelection;
   const prewarmKey = JSON.stringify([botId, threadId, selection?.instanceId, selection?.model, selection?.effort, folder]);
   const prepared = useRef<string | null>(null);
@@ -962,6 +973,12 @@ export function Composer({
   });
   // a chip on its own is a message: the send control has to appear for it
   const fileInput = useRef<HTMLInputElement>(null);
+  // held while the finger is down: a long press sends after this turn
+  const sendPress = useRef<Animation | null>(null);
+  const liftSend = () => {
+    sendPress.current?.reverse();
+    sendPress.current = null;
+  };
   const showRoomProblem = (problem: RoomProblem | null) =>
     setImageNotice(problem ? { threadId, text: t(problem.key, problem.vars) } : null);
   const changeWaiting = async (sendId: string, text?: string) => {
@@ -1204,6 +1221,10 @@ export function Composer({
       heldCount: queuedRef.current.length,
     });
     if (action === "block" || uploading || room?.offline) return;
+    if (needsPlan) {
+      needsPlan();
+      return;
+    }
     if (room) {
       void sendRoom(room);
       return;
@@ -1833,7 +1854,7 @@ export function Composer({
             allowImages={engineSupportsImages}
             onNotice={showNotice}
             localFile={room ? roomPicture : undefined}
-            onDropFiles={(files) => void holdReload(pickFiles(files, performance.now(), focusAfterDrop))}
+            onDropFiles={(files) => void holdReload(pickFiles(files, performance.now(), focusIfVisible))}
             dropLabel={room ? t("teamRoom.dropToAttach") : undefined}
             quote={(replyTo || savedReply) && <ReplyQuote message={quote} fallbackName={room ? replyTo?.author?.name : bot?.name} onClear={onClearReply && (() => {
               onClearReply();
@@ -2053,6 +2074,13 @@ export function Composer({
             </button>
           )}
           <button
+            onPointerDown={(event) => {
+              if (event.pointerType === "touch" && event.isPrimary && !event.currentTarget.disabled && !prefersReducedMotion()) {
+                sendPress.current = event.currentTarget.animate?.([{}, { scale: "0.97" }], { duration: MOTION_FAST_MS, easing: EASE_STANDARD, fill: "forwards" });
+              }
+            }}
+            onPointerUp={liftSend}
+            onPointerCancel={liftSend}
             {...holdToSendAfter((after) => {
               // half a second after the finger went down the person may be typing elsewhere
               if (!after || document.activeElement === document.body) focusComposerOnSend(inputRef.current);

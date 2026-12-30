@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 
+import { createPaneRuns } from "./pane-runs.mjs";
+import { createTerminalBridge, terminalPaneCountsGrant } from "./terminal-bridge.mjs";
 import { createTerminalHost } from "./terminal-host.mjs";
 import { mailboxGrant, paneWebGrant } from "./terminal-mailbox.mjs";
 import { codexSessionArgs } from "./worker-session.mjs";
@@ -173,6 +175,42 @@ test("existing panes retain their captured id and generation across a bot accoun
   f.children[0].exit({ exitCode: 0 });
   assert.equal((await f.host.livePanesForAccount(THIRD.id)).count, 0);
   assert.equal(f.host.readBot("bot-1", { sessionId: first.sessionId }).exited, true);
+});
+
+test("pane counts notice a helper that finished without a report", async (t) => {
+  const dir = mkdtempSync(path.join(scratch, "worker-"));
+  const sessionId = randomUUID();
+  const transcript = path.join(dir, sessionId + ".jsonl");
+  let now = Date.parse("2026-10-12T22:00:00Z");
+  const { host, children } = fixture(async () => ({
+    ...launch(THIRD, "claude", dir),
+    session: {
+      engine: "claude", launchGeneration: randomUUID(), nativeId: sessionId, model: "fixture", effort: "high",
+      template: { executable: "claude", args: ["--model", "fixture", "task"] },
+    },
+  }), {
+    now: () => now, workerAccountsEnabled: true, resolveCwd: async () => dir, paneRuns: createPaneRuns(path.join(dir, "runs.json")),
+    sessionBridge: () => "http://127.0.0.1:9", mailbox: async () => ({ url: "http://127.0.0.1:9", token: "fixture", binDir: dir }),
+  });
+  const bridge = createTerminalBridge({ host });
+  t.after(async () => { await bridge.close(); await host.dispose(); });
+  const { url, token } = await bridge.start();
+  const headers = { authorization: `Bearer ${terminalPaneCountsGrant(token)}` };
+  const counts = async () => (await fetch(`${url}/v1/terminal/pane-counts`, { headers })).json();
+  const pane = await host.openForBot("bot-1", { label: "worker", command: "claude task" });
+  const [child] = children;
+  const { ORBIT_SESSION_GENERATION: launchGeneration, ORBIT_SESSION_AUTH: auth } = child.options.env;
+  const line = (type, message) => JSON.stringify({ type, sessionId, timestamp: new Date(now).toISOString(), message }) + "\n";
+  writeFileSync(transcript, line("user", { content: "Do step 1" }));
+  assert.equal(host.captureWorkerSession("Bearer " + auth, {
+    pane: pane.sessionId, launchGeneration, session_id: sessionId, cwd: dir, source: "startup", transcript_path: transcript,
+  }), true);
+  child.data(`\x1b[2J\x1b[H${child.writes[0]}\n───\r\n❯ `);
+  await host.readTurns();
+  assert.equal((await counts()).working[pane.sessionId], true);
+  now += 60_000;
+  appendFileSync(transcript, line("assistant", { stop_reason: "end_turn", content: [{ type: "text", text: "Finished." }] }));
+  assert.equal((await counts()).working[pane.sessionId], false);
 });
 
 test("a trusted usage hold creates no shell", async (t) => {

@@ -1,5 +1,5 @@
 import { cliNotAnswering, cliNotFound, type ProviderSnapshot } from "../contracts.ts";
-import { cliAbsent, cliVersion, execCli } from "../procs.ts";
+import { cliAbsent, cliVersion, execCli, ScriptPolicyError, timedOut, WslBlockedError } from "../procs.ts";
 import { withWslProbeReason } from "../wsl-gate.ts";
 
 type Result = { version: string; failure?: undefined } | { version?: undefined; failure: ProviderSnapshot };
@@ -11,10 +11,15 @@ export async function versionFailure(
   blocked?: ProviderSnapshot,
 ): Promise<ProviderSnapshot> {
   for (const miss of misses) {
+    if (miss.err instanceof ScriptPolicyError) return cliNotAnswering("policy");
+    if (miss.err instanceof WslBlockedError) return cliNotAnswering("wsl");
+    if (timedOut(miss.err)) return cliNotAnswering("timeout");
+    const { code } = miss.err as NodeJS.ErrnoException;
+    if (code === "EACCES" || code === "EPERM") return cliNotAnswering("denied");
     const optionalWsl = miss.cli === `wsl ${cli.trim()}` && misses[0].cli === cli;
-    if (!await cliAbsent(miss.err, miss.cli, opts, optionalWsl)) return cliNotAnswering(cli);
+    if (!await cliAbsent(miss.err, miss.cli, opts, optionalWsl)) return cliNotAnswering();
   }
-  return blocked ?? (misses.length ? cliNotFound(cli) : cliNotAnswering(cli));
+  return blocked ?? (misses.length ? cliNotFound(cli) : cliNotAnswering());
 }
 
 export function checkCliVersion(

@@ -46,6 +46,25 @@ describe("claudeSignedIn", () => {
   });
 });
 
+describe("claudeAuthStatus plan", () => {
+  it.each([
+    ["paid plan", { subscriptionType: "pro", planTier: "pro" }],
+    ["API key", { authMethod: "api_key" }],
+    ["cloud account", { authMethod: "bedrock" }],
+    ["older CLI", { subscriptionType: undefined, planTier: undefined }],
+  ] as const)("ignores a saved free organization for %s", async (_, fields) => {
+    const dir = temp.make(join(tmpdir(), "claude-plan-"));
+    const email = "free@example.test";
+    const orgId = "org-free-1";
+    writeFileSync(join(dir, ".claude.json"), JSON.stringify({ oauthAccount: { organizationType: "claude_free", organizationUuid: orgId, emailAddress: email } }));
+    const status = { loggedIn: true, authMethod: "claude.ai", email, orgId, subscriptionType: null, planTier: "other", ...fields };
+    const run: typeof execCli = (_cli, _args, _options, callback) => callback(null, JSON.stringify(status));
+    const result = await claudeAuthStatus("fixture", { CLAUDE_CONFIG_DIR: dir }, run);
+    expect(result.signedIn).toBe(true);
+    expect(result.reason).toBeUndefined();
+  });
+});
+
 describe("claudeAuthStatus deadline", () => {
   it("stops waiting at its deadline but never kills a token renewal", { timeout: 30_000 }, async () => {
     const dir = temp.make(join(tmpdir(), "claude-auth-"));

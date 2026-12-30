@@ -34,6 +34,7 @@ import { accountLaunch } from "../account-policy.ts";
 import { applyCredentialAllowlist, DATA_DIR } from "../config.ts";
 import { computerProxyEnv } from "../container-computer.ts";
 import { augmentedPath } from "../env-path.ts";
+import { isWslCommand, wslProbeAllowed } from "../wsl-gate.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { injectedApiModel, mergeLocalInject } from "./local-inject.ts";
 import { experimentalAgents, originalCatalogCall } from "./tool-catalog.ts";
@@ -918,7 +919,9 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       liveInFlight = run;
       return run;
     };
-    const refreshModels = () => refreshLive(true);
+    const refreshModels = async () => {
+      if (!isWslCommand(config.cli) || await wslProbeAllowed()) await refreshLive(true);
+    };
     const listeners = new Set<RuntimeEventListener>();
     // one active turn per thread; a second send while busy is a caller bug
     const active = new Map<string, { stop: () => void; interrupt: (reason?: "sendNow") => void; end?: () => void; turnId: string }>();

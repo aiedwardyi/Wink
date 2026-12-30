@@ -8,10 +8,11 @@ import { hasSeat } from "../shared/council.ts";
 import { MEMORY_SAVE_TOOL } from "./memory-save.ts";
 import { addedByWink } from "./message-marks.ts";
 import { isHandPickedEngineKind } from "../shared/model-selection.ts";
+import { QUIET_TOOL } from "./quiet-turn.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { inertMentions } from "./replies.ts";
 import { readVote } from "./rooms/verdict.ts";
-import type { Message } from "./store.ts";
+import type { Message, Store } from "./store.ts";
 import { termVerb } from "../shared/tool-verb.ts";
 import { wasTyped } from "../shared/live-call.ts";
 import { isWorkingNote } from "../src/lib/shown-message.ts";
@@ -22,8 +23,8 @@ const STOPPED_HEAD = "[Wink note, automated: your last reply was stopped before 
 
 /** A group member turn, set once as it starts: every row it saves takes its bot and line from here. An ask's own end row ends an ask turn. */
 export type GroupTurn = { from: NonNullable<Message["from"]>; turnLineId?: string; ask: boolean; stopped?: true };
-type Open = { turnId?: string; text: string; engine?: string; turn?: GroupTurn };
-export type StoppedRow = Pick<Message, "text" | "engine" | "from" | "turnLineId" | "askEnd">;
+type Open = { turnId?: string; itemId?: string; text: string; engine?: string; turn?: GroupTurn; /** its words so far stand above a line, and the engine can still go on with them */ saved?: boolean; /** the bot chose no reply after them */ quiet?: boolean };
+export type StoppedRow = Pick<Message, "text" | "engine" | "from" | "turnLineId" | "askEnd" | "replyTurnId"> & { unfinished?: true };
 
 /** Keeps each thread's reply block while it streams; a turn that ends before the block completes saves what was on screen. */
 export function stoppedReplies(save: (threadId: string, row: StoppedRow, turnId?: string) => void, speaker: (threadId: string) => GroupTurn | undefined = () => undefined) {
@@ -33,25 +34,50 @@ export function stoppedReplies(save: (threadId: string, row: StoppedRow, turnId?
     observe(event: RuntimeEvent, cut: () => AskEnd | undefined) {
       if (event.type === "content.delta" && event.streamKind === "assistant_text") {
         const block = open.get(event.threadId);
-        if (block && block.turnId === event.turnId) block.text += event.delta;
-        else open.set(event.threadId, { turnId: event.turnId, text: event.delta, engine: event.provider, turn: speaker(event.threadId) });
+        if (block && block.turnId === event.turnId && (!block.itemId || !event.itemId || block.itemId === event.itemId)) {
+          block.itemId ??= event.itemId;
+          block.text += event.delta;
+          block.saved = block.quiet = false;
+        } else open.set(event.threadId, { turnId: event.turnId, itemId: event.itemId, text: event.delta, engine: event.provider, turn: speaker(event.threadId) });
       } else if (event.type === "item.completed" && event.itemType === "assistant_text") {
-        open.delete(event.threadId);
+        const block = open.get(event.threadId);
+        if (block?.turnId && event.turnId && block.turnId !== event.turnId) return;
+        if (block?.itemId && event.itemId && block.itemId !== event.itemId) return;
+        if (block && event.beforeLine) block.saved = true;
+        else open.delete(event.threadId);
+      } else if (event.type === "item.started" && event.itemType === "tool" && QUIET_TOOL.test(event.title ?? "")) {
+        const block = open.get(event.threadId);
+        if (block && block.turnId === event.turnId) block.quiet = true;
       } else if (event.type === "turn.completed" || (event.type === "runtime.error" && event.safetyRefusal)) {
         const block = open.get(event.threadId);
         // a stopped turn finishing after its replacement began must not take the new block
         if (!block || (event.turnId && block.turnId && block.turnId !== event.turnId)) return;
         open.delete(event.threadId);
-        if (!block.text.trim()) return;
+        if (block.saved || !block.text.trim()) return;
         const end = event.type === "runtime.error" ? "failed" : cut();
-        if (!end) return;
+        if (!end && block.quiet) return;
         const row: StoppedRow = { text: block.text, engine: block.engine };
+        if (!end) Object.assign(row, { replyTurnId: block.turnId, unfinished: true });
         const turn = block.turn;
         if (turn) Object.assign(row, { from: turn.from }, turn.ask ? {} : { askEnd: end, ...(turn.turnLineId ? { turnLineId: turn.turnLineId } : {}) });
         save(event.threadId, row, block.turnId);
       }
     },
   };
+}
+
+/** The last settled reply; `before` on one a line cut: what had settled ahead of it. */
+export type SettledReply = { text: string; messageId: string; at: number; progress?: boolean; before?: SettledReply | null };
+
+/** A turn that ends on a half above a line, also one its engine calls done, ends as if that half was never settled: the half, or what the bot wrote after it, is the reply it was stopped in. */
+export function stoppedAtLine(store: Pick<Store, "row" | "findLastOnPath" | "patchRow">, threadId: string, turnId: string | undefined, reply: SettledReply | undefined): SettledReply | undefined {
+  if (reply?.before === undefined) return reply;
+  const half = store.row(threadId, reply.messageId);
+  const last = half && store.findLastOnPath(threadId, (row) => row.id === half.id || (row.role === "bot" && (Boolean(row.stopped) || "unfinished" in row) && row.from?.botId === half.from?.botId));
+  if (last) store.patchRow(threadId, last.id, { stopped: true, ...(last.id !== half.id && { replyTurnId: turnId }) });
+  let settled: SettledReply | undefined = reply;
+  while (settled?.before !== undefined) settled = settled.before ?? undefined;
+  return settled;
 }
 
 /** The row a finished group turn ends on: its last words, else its last picture. */

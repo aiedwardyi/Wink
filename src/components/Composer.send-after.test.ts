@@ -299,6 +299,33 @@ describe("send after this turn", () => {
     expect((await mount(bot("steers"), true)).sendButton().getAttribute("aria-label")).toBe("Tap to send now. Hold to send after this turn");
   });
 
+  it.each(["pointerup", "pointercancel"])("shows the press from touch down until %s, without sending", async (lift) => {
+    const ui = await mount(bot("steers"), true);
+    const button = ui.sendButton();
+    const reverse = vi.fn();
+    const animate = vi.fn((_frames: Keyframe[], _options: KeyframeAnimationOptions) => ({ reverse }));
+    Object.defineProperty(button, "animate", { value: animate });
+    const point = (type: string, pointerType = "touch") => act(async () => {
+      button.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType, isPrimary: true }));
+    });
+    await point("pointerdown", "mouse");
+    button.disabled = true;
+    await point("pointerdown");
+    expect(animate).not.toHaveBeenCalled();
+    button.disabled = false;
+    await point("pointerdown");
+    expect(animate).toHaveBeenCalledOnce();
+    const [frames, options] = animate.mock.calls[0]!;
+    expect({ last: frames.at(-1), fill: options.fill }).toEqual({ last: { scale: "0.97" }, fill: "forwards" });
+    expect(reverse).not.toHaveBeenCalled();
+    await point(lift);
+    await point(lift);
+    expect(reverse).toHaveBeenCalledOnce();
+    expect(ui.bodies).toHaveLength(0);
+    await act(async () => button.click());
+    expect(ui.bodies).toHaveLength(1);
+  });
+
   it("sends after the turn on a long press, once, with no menu or stray click", async () => {
     const ui = await mount(bot("steers"), true);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });

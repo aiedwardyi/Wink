@@ -121,7 +121,8 @@ describe("snapshot() under the gate", () => {
     expect(isAuthenticated).not.toHaveBeenCalled();
     expect(snapshot).toEqual({
       state: "unavailable",
-      reason: "Gate Test runs in WSL. Send it a message or press Check again to start WSL.",
+      reason: "WSL isn't running",
+      cliMissing: false,
     });
   });
 
@@ -161,7 +162,8 @@ describe("snapshot() under the gate", () => {
     expect(wslResolveCli).not.toHaveBeenCalled();
     expect(snapshot).toEqual({
       state: "unavailable",
-      reason: "Gate Test runs in WSL, which is disabled by ORBIT_NO_WSL=1.",
+      reason: "WSL isn't running",
+      cliMissing: false,
     });
   });
 

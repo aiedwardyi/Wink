@@ -9,6 +9,7 @@ import { isTerminalSkin, useSkin } from "@/lib/skins";
 import { api, useStore } from "@/state/store";
 import { useI18n } from "@/lib/i18n";
 import { trackFeatureOnce } from "@/lib/usage-stats";
+import { useAskAgainTurn } from "@/lib/use-when-back";
 
 const PAGE = 100;
 // the newest hit comes alone first: a page of a long chat reads every row, and the first highlight needs one
@@ -42,6 +43,7 @@ export function ChatFindBar({
   const [more, setMore] = useState(false);
   const [index, setIndex] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [turn, asking] = useAskAgainTurn();
   const stops = useMemo(() => findStops(hits), [hits]);
 
   useEffect(() => {
@@ -73,6 +75,7 @@ export function ChatFindBar({
     }
     setLoading(true);
     const timer = window.setTimeout(() => {
+      const settled = asking();
       void api(searchPath(trimmed, undefined, FIRST))
         .then(async (body) => {
           if (request !== requestRef.current) return;
@@ -105,6 +108,7 @@ export function ChatFindBar({
           setHits([]);
           setMore(false);
           dispatch({ type: "error", message: error instanceof Error ? error.message : "Search failed" });
+          settled();
         })
         .finally(() => {
           if (request === requestRef.current) setLoading(false);
@@ -116,7 +120,7 @@ export function ChatFindBar({
     };
     // searchPath reads threadId and view, both listed
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dispatch, query, threadId, view]);
+  }, [dispatch, query, threadId, view, turn, asking]);
 
   const land = (next: number, list: FindStop<SearchHit>[] = stops) => {
     const stop = list[next];

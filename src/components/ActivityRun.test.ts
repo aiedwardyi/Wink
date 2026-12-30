@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { applyLocale, translate } from "@/lib/i18n";
 import type { Message } from "@/state/store";
 
-import type { LinkedApproval } from "@/lib/activity-runs";
+import { localizeServerLine, type LinkedApproval } from "@/lib/activity-runs";
 
 import { ActivityRun, ActivityStep } from "./ActivityRun";
 
@@ -367,4 +367,13 @@ describe("ActivityRun in Korean", () => {
     expect(html).toContain(line);
     expect(html).not.toMatch(/Searched|Read \d|read \d/);
   });
+});
+
+it("uses plain built-in work names outside Terminal and preserves commands", () => {
+  const message: Message = { id: "s", role: "bot", kind: "activity", at: 1, tool: { name: "mcp__agents__update_task_state", ok: true, durationMs: 400 } };
+  const show = (skin: string) => render(skin, createElement(ActivityStep, { message }));
+  expect(show("terminal")).toContain("agents - update_task_state");
+  expect.soft(show("precision")).toContain("Update task state");
+  expect.soft(localizeServerLine("no_reply_needed", (key, vars) => translate("ko", key, vars))).toBe("답장이 필요하지 않아요");
+  expect(localizeServerLine("grep no_reply_needed", (key, vars) => translate("en", key, vars))).toBe("grep no_reply_needed");
 });

@@ -16,7 +16,7 @@ type AccountRow = {
 };
 type Bot = { id: string; name: string; base: string };
 type WorkerRun = {
-  botId: string; paneId: string; label: string; engine: "claude" | "codex" | "gemini";
+  botId: string; paneId: string; label: string; engine: string;
   accountId: string; accountGeneration: number; state: UsageBoardRun["state"];
 };
 type Runs = { known: true; runs: WorkerRun[] } | { known: false; reason: "no-host" | "old-host" | "error" | "timeout" };

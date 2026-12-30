@@ -41,7 +41,7 @@
   -webkit-tap-highlight-color: transparent;
 }
 .model-cross-backdrop:has(.model-chart) { background: #050608; backdrop-filter: none; }
-.model-chart :where(button) { margin: 0; padding: 0; border: 0; border-radius: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.model-chart :where(button:not(.picker-setup button)) { margin: 0; padding: 0; border: 0; border-radius: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 .model-chart :where(h2, h3, p, dl, dd) { margin: 0; }
 .model-chart button:focus-visible { outline: 1px solid var(--ink); outline-offset: 2px; }
 .model-chart svg { display: block; }
@@ -219,6 +219,10 @@ svg.chart-tier { color: var(--ink-3); }
 .model-chart[data-phone] .chart-pick { height: 50px; }
 .model-chart[data-phone] .chart-keys { display: none; }
 .model-chart[data-phone] .chart-plot svg { font-size: 10px; }
+/* A setup card can make the column longer than the phone: then the plot keeps its height and the page scrolls. */
+.model-chart[data-phone]:has(.picker-setup) { overflow-y: auto; }
+.model-chart[data-phone]:has(.picker-setup) .chart-stage { min-height: auto; }
+.model-chart[data-phone]:has(.picker-setup) .chart-plot { min-height: 160px; }
 /* Hangul reads cramped that small and gappy that widely tracked. */
 .model-chart:lang(ko) { --cap: 11.5px; --cap-plot: 10.5px; --track: .04em; }
 .model-chart[data-phone]:lang(ko) { --cap: 10.5px; --cap-plot: 9.5px; }

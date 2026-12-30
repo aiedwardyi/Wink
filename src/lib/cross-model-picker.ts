@@ -1,6 +1,7 @@
 import type { InstanceInfo, ModelSelection } from "@/state/store";
+import { accountReady } from "./accounts";
 import { currentModelEffort, defaultModelEffort, isEffortOffered, offeredEffortLevels } from "../../shared/model-effort.ts";
-import { isRetiredEngineKind, RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
+import { isRetiredEngineKind, needsPaidPlan, RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
 import { CODEX_ASTRA, currentModel, currentPinnedModel, PREVIOUS_CODEX_ASTRA } from "../../shared/replaced-models.ts";
 
 type ModelOption = InstanceInfo["models"]["options"][number];
@@ -43,7 +44,10 @@ export function pickerInstances(instances: InstanceInfo[]): InstanceInfo[] {
 }
 
 export function pickerRows(instances: InstanceInfo[], current: ModelSelection, preview = current): PickerRow[] {
-  instances = pickerInstances(instances);
+  const accounts = instances;
+  instances = pickerInstances(accounts).map(instance => needsPaidPlan(instance.snapshot) &&
+    accounts.some(row => row.accountOf === instance.instanceId && row.loginState !== "pending" && accountReady(row))
+    ? { ...instance, snapshot: { ...instance.snapshot, reason: undefined } } : instance);
   const ordered: Array<{ instance: InstanceInfo; label: string }> = ENGINES.flatMap(([kind, label]) => instances
     .filter((instance) => instance.driverKind === kind)
     .map((instance) => ({ instance, label })));

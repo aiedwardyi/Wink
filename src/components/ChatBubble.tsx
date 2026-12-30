@@ -506,7 +506,7 @@ const Bubble = memo(function Bubble({
         reading,
         user: user && !message.from,
         pinned,
-        canPin: !message.placeholder && ((user && !message.from) || (!streaming && !dock?.live)),
+        canPin: (!message.placeholder || message.peerTyped === "ended") && ((user && !message.from) || (!streaming && !dock?.live)),
         queued: queuedActions,
       }
       : null;

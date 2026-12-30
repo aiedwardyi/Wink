@@ -898,6 +898,43 @@ describe("a guest's open page", () => {
     expect(lines(open)).toEqual([]);
   });
 
+  it.each(["is put out", "leaves"])("ends a short address that takes nobody new when the last guest %s, and frees its place", async (how) => {
+    const address = short();
+    const [kim, lee] = [await guest(), await guest("Lee")];
+    if (how === "leaves") {
+      putVisitorOut(roomId, lee.id);
+      close();
+      up();
+      expect([openLinkNames().length, announced]).toEqual([1, []]);
+      await ask("POST", `${GUEST}leave`, { key: kim.key });
+    } else for (const { id } of [kim, lee]) putVisitorOut(roomId, id);
+    expect([openLinkNames(), announced]).toEqual([[], [[]]]);
+    expect(await ask("POST", `${GUEST}look`, { body: { link: address } })).toMatchObject({ status: 410, json: { error: "link-ended" } });
+    close();
+    up();
+    expect(openLinkNames()).toEqual([]);
+  });
+
+  it("keeps an open short address when its guests leave", async () => {
+    const address = short();
+    await ask("POST", `${GUEST}leave`, { key: (await guest()).key });
+    expect([openLinkNames().length, announced]).toEqual([1, []]);
+    expect((await ask("POST", `${GUEST}look`, { body: { link: address } })).status).toBe(200);
+  });
+
+  it("keeps a replaced short address for the guest inside, and ends it with them", async () => {
+    short("summer");
+    const kim = await guest();
+    putVisitorOut(roomId, (await guest("Lee")).id);
+    short("winter");
+    await ask("POST", `${GUEST}leave`, { key: (await guest("June")).key });
+    expect(openLinkNames().map(({ name }) => name)).toEqual(["winter", "summer"]);
+    await guest("Pat");
+    await ask("POST", `${GUEST}leave`, { key: kim.key });
+    expect(openLinkNames()).toEqual([{ name: "winter", tag: "k7" }]);
+    expect(announced).toEqual([openLinkNames()]);
+  });
+
   it("stays shut after a restart, and one that was open opens again", async () => {
     const { key } = await guest();
     const gone = await guest("Lee");
@@ -1135,6 +1172,17 @@ describe("a flood", () => {
     expect((await ask("POST", `${GUEST}join`, { body: { link: code, name: "Kim" } })).json).toEqual({ error: "busy" });
     peer = "203.0.113.8";
     expect(await look(code)).toBe(200);
+  });
+
+  it("of wrong short codes tells nobody whether a group has that name", async () => {
+    short("secret-board");
+    const looks = async (name: string) => {
+      const statuses = [];
+      for (let n = 0; n < 6; n++) statuses.push((await ask("POST", `${GUEST}look`, { body: { link: `${name}.2222222${n + 2}` } })).status);
+      return statuses;
+    };
+    expect(await looks("secret-board")).toEqual([410, 410, 410, 410, 410, 429]);
+    expect(await looks("no-such-group")).toEqual([410, 410, 410, 410, 410, 429]);
   });
 
   it("of wrong short codes from everywhere leaves the next guest a way in", async () => {

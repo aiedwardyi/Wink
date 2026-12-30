@@ -16,6 +16,32 @@ const copyPlan = vi.hoisted(() => ({
   blocked: null as string | null,
 }));
 const modes = vi.hoisted(() => new Map<string, number>());
+const saves = vi.hoisted(() => [] as Array<{ pauseMs?: number }>);
+const rests = vi.hoisted(() => [] as unknown[]);
+
+vi.mock("node:timers/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:timers/promises")>();
+  return {
+    ...actual,
+    setTimeout: (ms?: number) => {
+      rests.push(ms);
+      return actual.setTimeout(ms);
+    },
+  };
+});
+
+vi.mock("node:worker_threads", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:worker_threads")>();
+  return {
+    ...actual,
+    Worker: class extends actual.Worker {
+      constructor(entry: string | URL, options: import("node:worker_threads").WorkerOptions = {}) {
+        if (options.workerData?.syncFolders) saves.push(options.workerData);
+        super(entry, options);
+      }
+    },
+  };
+});
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -160,6 +186,19 @@ describe("writeBackup", () => {
     appendMessage("t-atlas", msg("latest", "bring tea"));
     return { file, old, next: { ...options(dir, at + 1), pauseMs: 0 } };
   }
+
+  it("rests between chats, and not at all for a person who waits", async () => {
+    seed();
+    const dir = join(temp(), "Wink Backups");
+    const at = 1_750_000_000_000;
+    rests.length = 0;
+    await writeBackup(options(dir, at));
+    expect(rests).toEqual([5, 5, 5]);
+    rests.length = 0;
+    // a timer of 0 ms still takes 15 on Windows
+    await writeBackup({ ...options(dir, at + 1), pauseMs: 0 });
+    expect(rests).toEqual([]);
+  });
 
   it("keeps the last readable note alongside the new chat and other edits", async () => {
     const { file, next } = await editedAtlas();
@@ -524,6 +563,8 @@ describe("startBackups", () => {
       await vi.waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining("backup: saved 3 chats and 1 bots")), { timeout: 15_000 });
       vi.useRealTimers();
       await backups.beforeUpdate();
+      // the daily save rests between chats, the one a person waits for does not
+      expect(saves.slice(-2).map(({ pauseMs }) => pauseMs)).toEqual([undefined, 0]);
       expect(listBackups(dir)).toHaveLength(2);
       expect(latestBackup(dir)?.summary.bots).toBe(1);
     } finally {

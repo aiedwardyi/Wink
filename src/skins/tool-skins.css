@@ -63,7 +63,7 @@
   }
 
   /* dense: hover actions overlay the line's end instead of a strip under it */
-  [data-orbit-message-body]:not([data-strip]) {
+  [data-orbit-message-body]:not([data-strip], [data-team-room-transcript] *) {
     padding-bottom: 0.25rem;
   }
 
@@ -72,7 +72,7 @@
     display: none;
   }
 
-  [data-orbit-message-body] > [data-message-hover-actions] {
+  [data-orbit-message-body]:not(:where([data-team-room-transcript] *)) > [data-message-hover-actions] {
     top: 0;
     right: 0;
     bottom: auto;
@@ -157,32 +157,30 @@
   }
 }
 
-/* Modal: vim. A number per transcript row, the mode on the composer's lower
-   rule, and a ruler on the last line. The counter reaches the composer
-   because the composer dock follows the transcript as a sibling. */
+/* Start the counter above both docks so a nested scroll pane can feed the composer's ruler. */
 @scope ([data-skin="modal"]) to ([data-skin]) {
-  [data-orbit-transcript] {
+  main {
     counter-reset: modal-line;
   }
 
-  [data-orbit-transcript] :is([data-mid], [data-run]):not([data-run] *) {
+  [data-orbit-transcript] :is([data-mid], [data-run], [data-team-room-row]):not([data-run] *, [data-team-room-line]) {
     display: flex;
     flex-wrap: wrap;
-    align-items: baseline;
+    align-items: flex-start;
     counter-increment: modal-line;
   }
 
-  [data-orbit-transcript] :is([data-mid], [data-run]):not([data-run] *) > * {
+  [data-orbit-transcript] :is([data-mid], [data-run], [data-team-room-row]):not([data-run] *, [data-team-room-line]) > * {
     flex-basis: 100%;
   }
 
-  [data-orbit-transcript] :is([data-mid], [data-run]):not([data-run] *) > :last-child {
+  [data-orbit-transcript] :is([data-mid], [data-run], [data-team-room-row]):not([data-run] *, [data-team-room-line]) > :last-child {
     order: 2;
     flex: 1 1 0;
     min-width: 0;
   }
 
-  [data-orbit-transcript] :is([data-mid], [data-run]):not([data-run] *)::before {
+  [data-orbit-transcript] :is([data-mid], [data-run], [data-team-room-row]):not([data-run] *, [data-team-room-line])::before {
     content: counter(modal-line);
     order: 1;
     flex: none;
@@ -229,7 +227,7 @@
   }
 
   @media (max-width: 640px) {
-    [data-orbit-transcript] :is([data-mid], [data-run]):not([data-run] *)::before {
+    [data-orbit-transcript] :is([data-mid], [data-run], [data-team-room-row]):not([data-run] *, [data-team-room-line])::before {
       width: 3ch;
       margin-right: 1ch;
     }

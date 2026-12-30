@@ -335,6 +335,34 @@ describe.each(roads)("the screen moves only when the person moves it: %s", (road
     expect(chat.spot()).toBe(spot);
   });
 
+  // a guest's page counts so short a pull as still at the end
+  it.skipIf(road === "guest").each([11, 19, 400])("stays where the finger left it %i px up when the thumb trembles before it lifts", async (up) => {
+    const chat = await open(road, 6);
+    await chat.write(up);
+    await chat.touch("touchstart", 300);
+    await chat.touch("touchmove", 510);
+    await chat.track(-up);
+    const spot = chat.spot();
+    await chat.touch("touchmove", 509);
+    await chat.touch("touchend", 509);
+    expect(chat.spot()).toBe(spot);
+    await chat.write(120);
+    expect(chat.spot()).toBe(spot);
+  });
+
+  it.skipIf(road === "guest")("stays put when the chat moves along with a trembling thumb", async () => {
+    const chat = await open(road, 6);
+    await chat.write(11);
+    await chat.touch("touchstart", 300);
+    await chat.touch("touchmove", 510);
+    await chat.track(-11);
+    await chat.touch("touchmove", 509);
+    await chat.track(1);
+    const spot = chat.spot();
+    await chat.touch("touchend", 509);
+    expect(chat.spot()).toBe(spot);
+  });
+
   it("follows on once a slow finger is back at the end", async () => {
     const chat = await open(road);
     await chat.touch("touchstart", 300);

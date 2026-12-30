@@ -4567,7 +4567,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         config: { cli: SLOW_CLI, permissionMode: "acceptEdits" },
       });
       const snap = await instance.snapshot();
-      expect(snap).toMatchObject({ state: "unavailable", reason: `\`${SLOW_CLI}\` did not answer --version` });
+      expect(snap).toMatchObject({ state: "unavailable", reason: "Check timed out" });
       expect(snap.cliMissing).toBe(false);
     } finally {
       delete process.env.SLOW_VERSION_DELAY_MS;
@@ -6145,7 +6145,7 @@ CALL :find_dp0
   it("keeps an unrecognized Claude executable that fails to launch unavailable", async () => {
     install(false);
     writeFileSync(placeholder, PLACEHOLDER.replace("exit 1", "exit 2"));
-    expect(await (await create()).snapshot()).toMatchObject({ state: "unavailable", reason: "`claude` did not answer --version", cliMissing: false });
+    expect(await (await create()).snapshot()).toMatchObject({ state: "unavailable", reason: "Did not answer", cliMissing: false });
     expect(cp.execFile).toHaveBeenCalledExactlyOnceWith(placeholder, ["--version"], expect.anything(), expect.any(Function));
   });
 });

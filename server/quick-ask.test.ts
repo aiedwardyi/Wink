@@ -13,9 +13,10 @@ import { CodexDriver } from "./drivers/codex.ts";
 import { endsNoteWindow } from "./pane-wake.ts";
 import { watchPeerTurn } from "./peer-takeover.ts";
 import { _resetPeerUserReplies, drainPeerUserReplies, persistPeerUserReply, settlePeerUserReplies } from "./peer-user-reply.ts";
-import { quickAnswersSinceLastUserTurn, quickAnswersTaken, quickAskThreads, recoverQuickAsks, routesAck, routesQuick, type QuickAsk, type QuickGate } from "./quick-ask.ts";
+import { answerQuick, quickAnswersSinceLastUserTurn, quickAnswersTaken, quickAskThreads, recoverQuickAsks, routesAck, routesQuick, type QuickAsk, type QuickGate } from "./quick-ask.ts";
 import { bootRowsNow } from "./testing/boot-rows.ts";
 import { recordEvents } from "./testing/events.ts";
+import { deferred } from "./testing/fragile.ts";
 import { CLAIM_LOG, claimLogIdle } from "./claim-check.ts";
 import { coldQuickAsks } from "./cold-thread.ts";
 import { createStartupTiming } from "./startup-timing.ts";
@@ -23,6 +24,7 @@ import type { QuickResult } from "./side-chat.ts";
 import { SendSequencer } from "./send-idempotency.ts";
 import { drainSteeredMessages, foldQueuedSends, initializeSteerQueue, queueMark, waitingSends, _queuedCount, _resetSteerQueue } from "./steer-queue.ts";
 import { Store, type Message } from "./store.ts";
+import { turnRegistry } from "./turn-registry.ts";
 import { turnAddedMessage } from "./turn-reply.ts";
 import { turnLeftovers } from "./turn-leftovers.ts";
 
@@ -126,7 +128,7 @@ function harness(opts: { instance?: ProviderInstance; botCaller?: boolean; busy?
 function mainAcks(h: ReturnType<typeof harness>) {
   h.steer.mockImplementation(async (_threadId, text, consumed) => {
     consumed?.(true);
-    if (!SEEN.test(text) && !text.includes("You already sent the person")) h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: "Main ack" });
+    if (!SEEN.test(text) && !text.includes("You already posted")) h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: "Main ack" });
     return true;
   });
 }
@@ -256,7 +258,7 @@ describe("quick route", () => {
     await h.send({ text });
     unmarked(h, text);
     const prompts = h.steer.mock.calls.map((call) => call[1]);
-    expect(prompts.join("\n")).not.toMatch(/You already sent the person|No fast reply reached/);
+    expect(prompts.join("\n")).not.toMatch(/You already posted|No fast reply reached/);
     expect(prompts.filter((prompt) => SEEN.test(prompt))).toHaveLength(1);
     expect(prompts[0]).toMatch(/In your final reply say only what is new\.\]/);
   });
@@ -267,7 +269,7 @@ describe("quick route", () => {
     await h.settled();
     expect(botLines(h)).toEqual(["Port 8787."]);
     expect(h.steer).toHaveBeenCalledOnce();
-    expect(h.steer.mock.calls[0]![1]).toMatch(/^\[Wink note, automated, not from the person\. You already sent the person this reply[\s\S]*A: Port 8787\.$/);
+    expect(h.steer.mock.calls[0]![1]).toMatch(/^\[Wink note, automated, not from the person\. You already posted this reply[\s\S]*A: Port 8787\.$/);
   });
 
   it("carries no question the helper answered beside the work", async () => {
@@ -882,7 +884,7 @@ describe("one fast reply covers every unanswered line of the busy turn", () => {
     expect(botLines(h)).toEqual(["Doubles get blocked; the shot needs the file list closed."]);
     expect(h.rows().at(-1)!.quick).toMatchObject({ state: "answer", askId: second.id, covers: [account.id] });
     // the bot learns every line the reply covered
-    const note = h.steer.mock.calls.map((call) => call[1]).find((line) => line.includes("You already sent the person"));
+    const note = h.steer.mock.calls.map((call) => call[1]).find((line) => line.includes("You already posted"));
     expect(note).toContain(`Q: ${ACCOUNT.trim()} Q: ${text} A: Doubles get blocked`);
   });
 
@@ -910,6 +912,15 @@ describe("one fast reply covers every unanswered line of the busy turn", () => {
     await h.settled();
     expect(helperInput(h, 0).earlier).toBeUndefined();
     expect(h.rows().at(-1)!.quick?.covers).toBeUndefined();
+  });
+
+  it("covers a line above the half of a reply another line cut", async () => {
+    const h = harness({ consumed: true });
+    await waitedSend(h, ACCOUNT);
+    h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: "Here is", beforeLine: true });
+    await h.send({ text: GITHUB });
+    await h.settled();
+    expect(helperInput(h, 0).earlier).toEqual([ACCOUNT.replace(/\s+/g, " ")]);
   });
 
   it("never lets two helpers running at once both cover one line", async () => {
@@ -1337,6 +1348,7 @@ describe("the working bot answers the person itself", () => {
     if (kind === "two lines") expect(prompts[1]).toContain("설정으로");
     expect(recorded.events.filter(e => e.type === "turn.started")).toHaveLength(1);
     expect(recorded.events.filter(e => e.type === "item.started" || e.type === "item.completed")).toMatchObject([
+      { turnId, itemType: "assistant_text", phase: "commentary", text: "working" },
       { turnId, itemType: "assistant_text", phase: "commentary", text: answer },
       { turnId, type: "item.started", title: "build" }, { turnId, type: "item.completed", itemType: "tool" },
       { turnId, itemType: "assistant_text", phase: "final_answer", text: "Settings built." },
@@ -1760,4 +1772,85 @@ describe("one voice per mid-turn send", () => {
     expect(h.rows().filter((row) => row.role === "user" && row.text === text)).toHaveLength(1);
     expect(marks(h, text)).toEqual([]);
   });
+});
+
+it("does not mark a quick answer as seen when the client left before it landed", async () => {
+  const store = new Store(() => ({ instanceId: "claude", model: "fiction" }));
+  const bot = store.createBot({ name: "Lark" }, { seedMessages: false });
+  const { threadId } = bot;
+  store.appendMessage(threadId, { role: "user", kind: "text", text: "Write the report" });
+  store.setActivity(bot.id, "working", threadId);
+  const notes: string[] = [];
+  const instance = {
+    driverKind: "claudeAgent", instanceId: "claude", generateText: vi.fn(),
+    adapter: {
+      capabilities: { queueing: true, steerConsumed: true },
+      async steer(_: string, text: string, consumed: (ok: boolean) => void) {
+        notes.push(text);
+        consumed(false);
+        return true;
+      },
+    },
+  } as unknown as ProviderInstance;
+  const text = "Where is the draft?";
+  expect(routesQuick({ bot, threadId, instance, text, room: false, deliverAfter: false, accountReady: true, messages: store.activePath(threadId) })).toBe(true);
+  const ask = store.appendMessage(threadId, { role: "user", kind: "text", text, quick: { state: "asked" } });
+  store.patchBot(bot.id, { unread: false });
+  await answerQuick({
+    store, instance: () => instance, userName: "Lou", ask: async () => ({ route: "answer", text: "In draft.txt.", ms: 1 }),
+    handoff: async () => { throw new Error("unexpected handoff"); }, drain: vi.fn(),
+  }, bot.id, threadId, ask);
+  const rows = store.activePath(threadId);
+  expect(rows.at(-1)?.text).toBe("In draft.txt.");
+  expect(store.bot(bot.id)?.readThrough).toBe(ask.id);
+  const replay = quickAnswersSinceLastUserTurn(rows, new Set());
+  expect(notes).toHaveLength(1);
+  expect(replay).toHaveLength(1);
+  for (const prompt of [...notes, ...replay]) {
+    expect(prompt).toContain("In draft.txt.");
+    expect.soft(prompt).not.toMatch(/\b(?:has|have) seen (?:it|them)\b/);
+  }
+});
+
+it.each([true, false])("posts a fast answer after the person leaves, note consumed = %s", async (consumed) => {
+  const { store, bot } = harness();
+  const { threadId } = bot;
+  const start = store.appendMessage(threadId, { role: "user", kind: "text", text: "Prepare a long report." });
+  turnRegistry.start(bot.id, { botId: bot.id, threadId, depth: 0, owner: "user", typed: true, turnLineId: start.id });
+  onTestFinished(() => { turnRegistry.settle(bot.id); });
+  const text = "What is two plus two?";
+  const live: string[] = [];
+  const instance = {
+    instanceId: "claude", driverKind: "claudeAgent", generateText: vi.fn(),
+    adapter: {
+      capabilities: { queueing: true, steerConsumed: true },
+      steer: async (_: string, body: string, taken: (yes: boolean) => void) => { live.push(body); taken(consumed); return true; },
+    },
+  } as unknown as ProviderInstance;
+  expect(routesQuick({ bot, threadId, text, instance, messages: store.activePath(threadId), deliverAfter: false, room: false, accountReady: true })).toBe(true);
+  const ask = store.appendMessage(threadId, { role: "user", kind: "text", text, quick: { state: "asked" } });
+  const client = store.activePath(threadId).map(row => row.text);
+  const requested = deferred<void>();
+  const left = deferred<void>();
+  const work = answerQuick({
+    store, instance: () => instance, userName: "Owner",
+    ask: async () => {
+      requested.resolve();
+      await left.promise;
+      return { route: "answer", text: "Four.", ms: 5 };
+    },
+    handoff: async () => { throw new Error("unexpected handoff"); }, drain: vi.fn(),
+  }, bot.id, threadId, ask);
+  await requested.promise;
+  left.resolve();
+  await work;
+  turnRegistry.settle(bot.id);
+  const saved = store.activePath(threadId);
+  const resumed = quickAnswersSinceLastUserTurn(saved, new Set(), start.id, threadId);
+  expect(client).not.toContain("Four.");
+  expect(saved.at(-1)?.text).toBe("Four.");
+  expect(resumed).toHaveLength(consumed ? 0 : 1);
+  const instruction = (consumed ? live : resumed).join("\n");
+  expect(instruction).toMatch(/Four\./);
+  expect(instruction).not.toMatch(/(?:has|have) seen/i);
 });

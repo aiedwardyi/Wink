@@ -288,6 +288,8 @@ export interface Message {
   vote?: import("../shared/council.ts").CouncilVote;
   /** A later answer overlapped enough to hide this row in the chat. */
   restated?: true;
+  /** What a bot had written of a message when it read a person's line. */
+  beforeLine?: true;
   /** The turn ended before this reply finished; the text is what was on screen. */
   stopped?: true;
   /** A corrected line: what the replies it took away had done already. The bot is told, nobody is shown it. */

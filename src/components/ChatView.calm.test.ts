@@ -56,6 +56,13 @@ describe("calm chat error cards", () => {
     } else expect(html).not.toContain("<details");
   });
 
+  it("offers Check billing instead of Retry when the trial ends", () => {
+    const html = row("Your Pro trial has expired.");
+    expect(outside(html)).toMatch(/<a href="https:\/\/claude\.ai\/settings\/billing"[^>]*>Check billing<\/a>/);
+    expect(details(html)).toContain("Your Pro trial has expired.");
+    expect(html).not.toContain("Retry");
+  });
+
   it("Claude billing: no Retry, Claude's words in Details, and a button to the link Claude gave", () => {
     const raw = "Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly), or use an Anthropic API key instead";
     const html = row(raw);
@@ -88,9 +95,9 @@ describe("calm chat error cards", () => {
     ["Claude's own signed-out words", "Not logged in · Please run /login", "Claude is signed out on this PC. Sign in to keep going.", "/login"],
     ["Codex signed out", "Codex is not signed in.", "Codex is signed out on this PC. Sign in to keep going.", "not signed in"],
     ["Gemini signed out", "Gemini is not signed in.", "Gemini is signed out on this PC. Sign in to keep going.", "not signed in"],
-    ["Grok signed out", "Grok CLI is not signed in — run `grok login` in a terminal", "Grok is signed out on this PC. You can sign in from Settings &gt; AI apps.", "grok login"],
-    ["Muse signed out", "Muse CLI is not signed in — run `muse login` in a terminal and complete the browser sign-in", "Muse is signed out on this PC. You can sign in from Settings &gt; AI apps.", "muse login"],
-    ["Grok needs WSL", "Grok runs in WSL. Send it a message or press Check again to start WSL.", "Grok needs Linux on Windows (WSL), which isn&#x27;t ready on this PC yet. You can set it up from Settings &gt; AI apps.", "Check again"],
+    ["Grok signed out", "Grok CLI is not signed in — run `grok login` in a terminal", "Grok is signed out on this PC. You can sign in from Settings &gt; Connections.", "grok login"],
+    ["Muse signed out", "Muse CLI is not signed in — run `muse login` in a terminal and complete the browser sign-in", "Muse is signed out on this PC. You can sign in from Settings &gt; Connections.", "muse login"],
+    ["Grok needs WSL", "Grok runs in WSL. Send it a message or press Check again to start WSL.", "Grok needs Linux on Windows (WSL), which isn&#x27;t ready on this PC yet. Send your message again to start it.", "Check again"],
     ["Claude account not signed in", "Sign in to this Claude account before starting a turn", "Sign in to this Claude account first, then send again.", "before starting a turn"],
   ])("%s: calm words on the plain card while the AI app's card is unavailable", (_name, raw, english, words) => {
     const html = row(raw);
@@ -133,6 +140,7 @@ describe("calm chat error cards", () => {
   });
 
   it.each([
+    ["off", "The bot turned off Agentic Mode.", "The bot turned off Agentic Mode."],
     ["pause", "Agentic Mode paused: two tries made no progress", translate("en", "chat.keepGoingPaused")],
     ["need", "Agentic Mode needs your help before it can keep going: Which repo?", "Agentic Mode needs your help before it can keep going: Which repo?"],
   ])("Agentic Mode %s reads as its plain line, not the error card", (_name, raw, english) => {
@@ -151,6 +159,7 @@ describe("calm chat error cards", () => {
     const billing = row("Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly)");
     expect(billing).toContain("지금은 이 계정의 Claude 플랜을 쓸 수 없어요.");
     expect(billing).toContain(">결제 확인하기</a>");
+    expect(row("The bot turned off Agentic Mode.")).toContain("봇이 에이전트 모드를 껐어요.");
     expect(row("Agentic Mode paused: two tries made no progress")).toContain(translate("ko", "chat.keepGoingPaused"));
   });
 

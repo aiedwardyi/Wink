@@ -395,6 +395,7 @@ function firesInChat(run: RoutineRun): boolean {
 }
 
 const isActive = (run: RoutineRun) => ["queued", "running", "waiting"].includes(run.status);
+const queuedSlot = (run: RoutineRun) => run.status === "queued" && !run.manual && (run.triggerSource ?? "schedule") === "schedule";
 
 /** A wake has no limit: nobody picked one, and a cut mid-work loses what the bot was doing. */
 function expired(run: RoutineRun, now: number): boolean {
@@ -1063,6 +1064,21 @@ export class RoutineManager {
     queueMicrotask(() => void this.tick());
   }
 
+  private dropPassedSlots(queued: readonly RoutineRun[]) {
+    if (queued.length < 2) return;
+    const latest = new Map<string, RoutineRun>();
+    const passed: RoutineRun[] = [];
+    for (const run of queued) {
+      if (!queuedSlot(run) || this.routines.find(r => r.id === run.routineId)?.schedule.type !== "interval") continue;
+      const earlier = latest.get(run.routineId);
+      if (earlier) passed.push(earlier);
+      latest.set(run.routineId, run);
+    }
+    if (!passed.length) return;
+    this.commitMutation(() => passed.forEach(run => this.markCancelled(run)));
+    for (const run of passed) this.notifyCancelled(run);
+  }
+
   private markCancelled(run: RoutineRun) {
     run.status = "cancelled";
     run.attention = undefined;
@@ -1406,9 +1422,15 @@ export class RoutineManager {
           let catchUpAt: number | null = null;
           if (routine.schedule.type === "interval") {
             const { due, next } = latestDue(routine.schedule, scheduledFor, now);
-            const going = this.runs.some((run) => run.routineId === routine.id &&
+            const going = this.runs.some((run) => run.routineId === routine.id && !(queuedSlot(run) && run.scheduledFor < due) &&
               (isActive(run) || (run.createdAt <= due && (run.finishedAt ?? 0) >= due)));
-            if (!going && runsOn(routine.schedule, now)) catchUpAt = due;
+            if (!going && runsOn(routine.schedule, now)) {
+              const waiting = this.runs.find(run => run.routineId === routine.id && queuedSlot(run));
+              if (waiting) {
+                waiting.scheduledFor = due;
+                caughtUp.push(waiting);
+              } else catchUpAt = due;
+            }
             scheduledFor = next;
           }
           // Older saves could hold the missed card while the schedule still pointed at that slot.
@@ -1462,6 +1484,7 @@ export class RoutineManager {
       const queued = this.runs
         .filter((run) => run.status === "queued" && (this.wakeRetries.get(run.id)?.nextAt ?? 0) <= now)
         .sort((a, b) => a.scheduledFor - b.scheduledFor);
+      this.dropPassedSlots(queued);
       const lettingIn = new Set<string>();
       for (const run of queued) {
         if (this.stopped) return;

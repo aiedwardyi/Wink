@@ -17,7 +17,7 @@
   color: var(--ink);
 }
 .model-cross-backdrop:has(.model-dial) { background: #050608; backdrop-filter: none; }
-.model-dial :where(button) { margin: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.model-dial :where(button:not(.picker-setup button)) { margin: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 .model-dial button:focus-visible { outline: 2px solid var(--dial-focus, #f3f4fa); outline-offset: 3px; }
 
 .dial-stage {
@@ -262,6 +262,18 @@
 .dial-stat-text { display: flex; flex-direction: column; gap: 6px; }
 .dial-stats[data-unrated] > :is(.dial-stat, .dial-stat-text):not([data-dial-local]) { display: none; }
 .dial-stats:has([data-dial-local]) > .dial-stat-text { align-self: flex-start; }
+/* The setup card or an open sign-in takes the scores' place; on a PC it lies flat, so it ends above the footer. */
+.dial-stats:has([data-dial-setup], [data-sign-in-open]) > :is(.dial-stat, .dial-stat-text) { display: none; }
+.dial-stage:not([data-phone]) .dial-stats:has([data-dial-setup], [data-sign-in-open]) { top: auto; bottom: 70px; }
+.dial-stage:not([data-phone]) [data-dial-setup] { display: flex; flex: 0 1 900px; align-items: flex-start; gap: 12px; }
+.dial-stage:not([data-phone]) .picker-setup { flex: 1; margin: 0; }
+/* A Mac's card has no headline and an install's row no command: only a card with both has two columns. */
+.dial-stage:not([data-phone]) .picker-setup:last-child:not(:has(> [data-sign-in-card])) { display: grid; grid-template: auto auto 1fr / repeat(2, minmax(0, 1fr)); column-gap: 24px; }
+.dial-stage:not([data-phone]) .picker-setup:last-child > .mt-1,
+.dial-stage:not([data-phone]) .picker-setup:last-child > .mt-3 { grid-area: 1 / 2 / -1; margin-top: 0; }
+.dial-stage:not([data-phone]) .picker-setup:not(:last-child) { flex: 0 1 438px; }
+.dial-stage:not([data-phone]) [data-dial-setup]:has(> .contents:nth-child(2)) { flex-basis: 100%; }
+.dial-stage:not([data-phone]) .picker-setup > a { justify-self: start; }
 .dial-label { color: var(--ink-2); font: 500 max(10.5px, var(--floor))/1 var(--mono); letter-spacing: .16em; text-transform: uppercase; }
 .dial-src { color: var(--ink-3); font: 400 max(11px, var(--floor))/1.2 var(--mono); text-wrap: balance; }
 .dial-big { font-size: 32px; font-weight: 600; letter-spacing: -.01em; }
@@ -341,7 +353,8 @@ html[data-orbit-caption="win32"] .model-dial { top: var(--orbit-caption-height);
 .dial-stage[data-phone] .dial-wheel { mask-image: none; }
 .dial-stage[data-phone] .dial-plane { left: 16px; top: calc(489px + var(--top) + 2 * var(--gap)); }
 .dial-stage[data-phone] .dial-card { --cf: calc(var(--floor) / .94); transform-origin: 50% 50%; transform: translateY(calc(var(--k) * 66px)) scale(calc(1 - var(--ak) * .06)); padding: 0 14px 0 16px; gap: 14px; }
-.dial-stage[data-phone] .dial-plane[data-open] .dial-card { opacity: calc(var(--o) * (1 - clamp(0, var(--k), 1))); }
+.dial-stage[data-phone] :is(.dial-plane[data-open], .dial-wheel:has(~ .dial-stats > [data-dial-setup])) .dial-card { opacity: calc(var(--o) * (1 - clamp(0, var(--k), 1))); }
+.dial-stage[data-phone] .dial-wheel:has(~ .dial-stats > [data-dial-setup]) .dial-bar { opacity: 0; }
 .dial-stage[data-phone] .dial-bar { left: 0; font-size: max(12px, var(--floor)); }
 .dial-stage[data-phone] .dial-card-name { font-size: max(19px, var(--cf)); }
 .dial-stage[data-phone] .dial-card-line { font-size: max(12px, var(--cf)); }

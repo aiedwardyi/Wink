@@ -214,8 +214,8 @@ function Log({ room, view, me, onShow }: { room: Room; view: RoomView; me: { id:
   // A screen the first page does not fill has nothing to scroll.
   useEffect(() => {
     const at = box.current!;
-    if (view.feed.more && at.scrollHeight <= at.clientHeight) void room.loadOlder();
-  }, [room, view.feed.more, lines.length]);
+    if (view.link === "live" && view.feed.more && at.scrollHeight <= at.clientHeight) void room.loadOlder();
+  }, [room, view.feed.more, lines.length, view.link]);
   const wrote = view.out[view.out.length - 1]?.sendId;
   useLayoutEffect(() => {
     if (!wrote) return;

@@ -391,7 +391,7 @@ describe("group activity over the frames the server sent", () => {
     const text = (nodes: ts.Node[]) => ts.transpileModule(nodes.map((node) => node.getText(parsed)).join("\n"), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
     const completed = find(parsed, (node) => ts.isCaseClause(node) && node.expression.getText(parsed) === '"turn.completed"' && node.getText(parsed).includes("turnEndStamp(")) as ts.CaseClause;
     const body = completed.statements.length === 1 && ts.isBlock(completed.statements[0]!) ? completed.statements[0].statements : completed.statements;
-    const stamp = body.filter((node) => /^(let turnRows|const addedMessage|const groupTurn|const asked =|const voted =|const end = groupTurn|if \(end && !member\?\.snapshot && !roomHeld\))/.test(node.getText(parsed)));
+    const stamp = body.filter((node) => /^(const cut =|let turnRows|const addedMessage|const groupTurn|const asked =|const voted =|const end = groupTurn|if \(end && !member\?\.snapshot && !roomHeld\))/.test(node.getText(parsed)));
     const freed = find(completed, (node) => ts.isExpressionStatement(node) && node.getText(parsed).startsWith("store.patchGroup(group.id, { busyBotId: groupLines.busy(roomThreadId),"))!;
     const release = parsed.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "releaseInterruptedBot")!;
     const rows: Message[] = [hostSays("m1", T0, "@Pixel plan the launch")];
@@ -414,7 +414,7 @@ describe("group activity over the frames the server sent", () => {
     };
     const deps: Record<string, unknown> = {
       store, group, verifyDisposition: { interrupted: true }, unreadTurns: turnUnread(), roomTurnLines: new Map([["t1", { from, turnLineId: "m1", ask: false }]]), turnEndStamp,
-      stoppedTurnEnd: () => "cancelled", event: { threadId: "t1", turnId: "turn-1" }, roomThreadId: "t1", turnOwnerId: "pixel", member: undefined, roomHeld: false,
+      stoppedTurnEnd: () => "cancelled", lastReply: new Map(), event: { threadId: "t1", turnId: "turn-1" }, roomThreadId: "t1", turnOwnerId: "pixel", member: undefined, roomHeld: false,
       summaryBuild: { onSettled() {} }, forumTurnWatcher: { turnStopped() {} },
       groupSpeakers: new Map(), groupLines: { busy: () => null }, activeVpsThreads: new Map(), stopScreenPoller: () => {}, onRoomLane: () => false, paneNoteTurnThreads: new Set(),
     };

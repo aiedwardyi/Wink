@@ -4,10 +4,12 @@ import type { WorkerRun, WorkerRuns } from "./worker-panes.ts";
 
 type Engine = MainChange["engine"];
 type Main = { id: string; generation: number; name: string; seq: number };
-type Run = WorkerRun & { name: string; number: number };
+type Run = WorkerRun & { engine: Engine; name: string; number: number };
 
 const ENGINES: Engine[] = ["claude", "codex", "grok", "gemini"];
 const LABELS = { claude: "Claude", codex: "Codex", grok: "Grok", gemini: "Gemini" } satisfies Record<Engine, string>;
+// Bots were never told of a Grok helper's account.
+const noted = (run: WorkerRun): run is WorkerRun & { engine: Engine } => ["claude", "codex", "gemini"].includes(run.engine);
 const MAX_LABELS = 3;
 const REFRESH_MS = 300;
 const byText = (a: string, b: string) => a.localeCompare(b, "en", { numeric: true });
@@ -58,7 +60,7 @@ export function createAccountNotices(deps: {
     void deps.runs(REFRESH_MS).then((result) => {
       if (!result.known) return;
       syncNames();
-      snapshot = { seq, runs: result.runs.map((run) => ({ ...run, name: deps.names.nameOf(run.accountId, run.engine), number: deps.names.get(run.accountId)?.number ?? Infinity })) };
+      snapshot = { seq, runs: result.runs.filter(noted).map((run) => ({ ...run, name: deps.names.nameOf(run.accountId, run.engine), number: deps.names.get(run.accountId)?.number ?? Infinity })) };
     }).catch(() => {}).finally(() => {
       busy = false;
       if (wanted !== seq) queue();

@@ -348,9 +348,9 @@ describe("install window launch line", () => {
 
 describe("install terminal script", () => {
   if (process.platform === "win32") it.each([
-    ["antigravityAgent", "en", "Write-Error 'Check your network or DNS'", 650, "Your drive is full. Free up some space, then try again."],
-    ["museAgent", "ko", "Write-Host 'Check your network or DNS' -ForegroundColor Red; exit 1", 650, "저장 공간이 가득 찼어요. 공간을 비운 뒤 다시 시도해 주세요."],
-    ["codex", "en", "throw 'ENOSPC: write'", 4096, "Your drive is full. Free up some space, then try again."],
+    ["antigravityAgent", "en", "Write-Error 'Check your network or DNS'", 650, "Your drive is full. Free up space and retry."],
+    ["museAgent", "ko", "Write-Host 'Check your network or DNS' -ForegroundColor Red; exit 1", 650, "저장 공간이 꽉 찼어요. 비운 뒤 다시 시도해 주세요."],
+    ["codex", "en", "throw 'ENOSPC: write'", 4096, "Your drive is full. Free up space and retry."],
   ])("replaces the %s install wall on a full drive", (driverKind, locale, command, free, line) => {
     const home = createFixtureHome("install-full");
     const run = (install, space) => {
@@ -511,7 +511,7 @@ describe.each(posixShells.filter((shell) => existsSync(shell)))("fresh Mac insta
   it("explains ENOSPC in the install window and keeps the failure code", () => {
     const script = terminal.buildInstallScript({ command: "echo 'ENOSPC: write' >&2; exit 7" }, "darwin");
     const result = spawnSync(shell, ["-c", `${script}\necho still-open:$?`], { encoding: "utf8", windowsHide: true });
-    expect(result.stdout).toContain("Your drive is full. Free up some space, then try again.");
+    expect(result.stdout).toContain("Your drive is full. Free up space and retry.");
     expect(result.stdout + result.stderr).not.toContain("ENOSPC");
     expect(result.stdout).toContain("still-open:7");
   });

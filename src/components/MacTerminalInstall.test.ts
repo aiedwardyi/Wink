@@ -167,7 +167,7 @@ const press = () => act(async () => row().querySelector("button")!.click());
 async function settings(b: ReturnType<typeof bridge>) {
   useBridge(b);
   await act(async () => root.render(createElement(I18nProvider, null, createElement(EnginesSettings))));
-  await act(async () => host.querySelector("button")!.click());
+  await act(async () => host.querySelector<HTMLElement>('button[aria-expanded="false"]')?.click());
 }
 
 const shell = process.platform === "win32"

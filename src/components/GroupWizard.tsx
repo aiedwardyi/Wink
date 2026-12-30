@@ -42,9 +42,11 @@ let nextRowKey = 1;
 export function GroupWizard({
   onClose,
   closing = false,
+  returnFocusRef,
 }: {
   onClose: () => void;
   closing?: boolean;
+  returnFocusRef?: RefObject<HTMLButtonElement | null>;
 }) {
   const { t } = useI18n();
   const { state, dispatch, refreshInstances } = useStore();
@@ -54,6 +56,10 @@ export function GroupWizard({
     if (!creating) titleField.change(null);
     onClose();
   };
+  const cancelRef = useRef(cancel);
+  cancelRef.current = cancel;
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const made = useRef(false);
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const [rows, setRows] = useState<NewRow[]>([]);
   const currentRows = useRef(rows);
@@ -71,7 +77,35 @@ export function GroupWizard({
   }, [closing]);
 
   useEffect(() => {
-    void refreshInstances?.();
+    if (closing) return;
+    const dialog = dialogRef.current!;
+    const onKey = (event: KeyboardEvent) => {
+      if ([...document.querySelectorAll('[aria-modal="true"]')].some((other) => other !== dialog)) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        cancelRef.current();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const controls = dialog.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled])');
+      const first = controls[0]!;
+      const last = controls[controls.length - 1]!;
+      const outside = !dialog.contains(document.activeElement);
+      if (outside || document.activeElement === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      // A made group's chat takes the focus itself.
+      if (!made.current) returnFocusRef?.current?.focus();
+    };
+  }, [closing, returnFocusRef]);
+
+  useEffect(() => {
+    void refreshInstances?.("failed");
   }, [refreshInstances]);
 
   const bots = state.bots.filter((b) => !b.hidden);
@@ -140,6 +174,7 @@ export function GroupWizard({
     };
     const created = () => {
       settled();
+      made.current = true;
       onClose();
     };
     setCreating(true);
@@ -187,13 +222,9 @@ export function GroupWizard({
       inert={closing}
       className="animate-fade-in fixed inset-0 z-40 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
       onMouseDown={(e) => e.target === e.currentTarget && cancel()}
-      onKeyDown={(event) => {
-        if (event.key !== "Escape") return;
-        event.preventDefault();
-        cancel();
-      }}
     >
       <div
+        ref={dialogRef}
         role={closing ? undefined : "dialog"}
         aria-modal={!closing || undefined}
         aria-labelledby="group-wizard-title"
