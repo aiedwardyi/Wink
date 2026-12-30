@@ -349,7 +349,7 @@ it("sends no file to a joined group, on the report of a teammate's job or when t
   const joinedRoomThreads = new Set<string>();
   const startTurn = vi.fn(async (_bot: string, _text: string, opts: { threadId: string; paneNoteWake?: boolean }) => f.start(opts.threadId, opts));
   const startJoined = load("return ({" + section("startTurn: (botId, threadId, prompt, typed, failed, readOnly, guest, repliedTo, workerWake, next, answer) => {", "readOnlyTurns: (botId, threadId) => {") + "}).startTurn;",
-    { joinedRoomThreads, joinedGuestThreads, myRoomBotTurns: { unshared: () => undefined }, warmLinks: () => {}, roomLimits: { prepare: () => {} }, startTurn, webhookWake, store, paneWakeStart: () => undefined, PANE_WAKE_PROMPT: "wake" });
+    { joinedRoomThreads, joinedGuestThreads, myRoomBotTurns: { unshared: () => undefined, orders: () => undefined }, warmLinks: () => {}, roomLimits: { prepare: () => {} }, startTurn, webhookWake, store, paneWakeStart: () => undefined, PANE_WAKE_PROMPT: "wake" });
   const turns = new MyRoomBotTurns({
     client: { botSend: vi.fn<GuestClient["botSend"]>(async () => ({ ok: true, value: null })), botPicture: vi.fn(), file: vi.fn() },
     bot: (id) => store.bot(id), busy: () => false, hasTask: (id, thread) => Boolean(store.taskByThread(id, thread)),

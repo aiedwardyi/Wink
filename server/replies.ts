@@ -37,6 +37,8 @@ export function* duplicateReplies(rows: readonly Message[], exclude: ReadonlySet
   for (let i = 0; i < rows.length; i++) {
     if (i && i % 256 === 0) yield;
     const row = rows[i]!;
+    // a later reply of its turn begins with these words
+    if (row.beforeLine && row.summarized) duplicates.add(row.id);
     if (!row.replyTurnId || !row.text || row.role !== "bot" || row.kind !== "text" || exclude.has(row.id)) continue;
     let texts = last.get(row.replyTurnId);
     if (!texts) last.set(row.replyTurnId, (texts = new Map()));

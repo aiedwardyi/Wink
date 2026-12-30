@@ -1,4 +1,4 @@
-import { createContext, memo, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { createContext, memo, useCallback, useContext, useDeferredValue, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { ChevronRight, History, Paperclip, Pencil, Search } from "lucide-react";
 import { flushSync } from "react-dom";
 import { z } from "zod";
@@ -411,7 +411,7 @@ function Picks({ botId, threadId, project, maximized, closing, profileName, kept
     if (!lanes || scope === "all") return timelineDays(entries);
     return timelineDays(entries.map((each) => each.project === (project ?? "") || each.thread === threadId ? each : { ...each, expect: undefined, actual: undefined }));
   }, [entries, lanes, project, sample, scope, t, threadId]);
-  const needle = query.trim().toLowerCase();
+  const needle = useDeferredValue(query).trim().toLowerCase();
   const shown = useMemo(() => (needle ? days.map((day) => ({ ...day, rows: day.rows.filter((row) => row.hay.includes(needle)) })).filter((day) => day.rows.length > 0) : days), [days, needle]);
   const you = profileName || t("chrome.you");
   const sheetLanes = useMemo(() => lanes ? { phone, scope } : undefined, [lanes, phone, scope]);
@@ -477,7 +477,7 @@ function slotOffsetTop(el: HTMLElement, idx: number, padTop: number): number {
   return prev instanceof HTMLElement && prev.classList.contains("timeline-day") ? prev.offsetTop : el.offsetTop;
 }
 
-function Canvas({ days, needle, botId, threadId, you, closing, kept, lanes }: { days: Day[]; needle: string; botId: string; threadId: string; you: string; closing: boolean; kept?: boolean; lanes?: Lanes }) {
+const Canvas = memo(function Canvas({ days, needle, botId, threadId, you, closing, kept, lanes }: { days: Day[]; needle: string; botId: string; threadId: string; you: string; closing: boolean; kept?: boolean; lanes?: Lanes }) {
   const { t, locale } = useI18n();
   const top = PAD.y;
   const list = lanes ? `${needle}\n${lanes.scope}` : needle;
@@ -1073,7 +1073,7 @@ function Canvas({ days, needle, botId, threadId, you, closing, kept, lanes }: { 
       <button type="button" className="timeline-hint" data-end="newest" aria-label={t("timeline.goNewest")} onClick={() => glideTo("newest")}>{t("timeline.newest")}</button>
     </div>
   );
-}
+});
 
 const Decision = memo(function Decision({ row, openOlder, toggle, threadId, you, slot }: { row: Row; openOlder: readonly Entry[]; toggle: (id: string) => void; threadId: string; you: string; slot?: number }) {
   const { t } = useI18n();

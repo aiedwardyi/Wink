@@ -163,7 +163,8 @@ describe("a save the lost link left without an answer", () => {
     await ui.linkBack();
     await soon(() => expect(ui.sent).toEqual([{ [words]: "First" }, { name: "After" }]));
     await soon(() => expect(ui.row()).toMatchObject({ name: "After", [words]: kept }));
-    expect(ui.error()).toBe("Can't reach Wink. Check your connection.");
+    // a save that landed is no failed one, only its answer was lost
+    expect(ui.error()).toBe(missing === "answer" ? "Can't reach Wink. Check your connection." : null);
   });
 
   it.each(["bot", "group"] as const)("a change of a %s sent since the wake keeps its request", async (kind) => {

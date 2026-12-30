@@ -43,6 +43,10 @@ case "$cmd" in
     sha="${3:?node sha256}"
     [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad version" >&2; exit 1; }
     [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || { echo "bad sha256" >&2; exit 1; }
+    if ! grep -q '"guestSite"' "$home/wink-relay.config.json" && { [ ! -f "$etc/config.json" ] || grep -q '"guestSite" *: *"' "$etc/config.json"; }; then
+      echo "install: Add --guest-site ORIGIN or --guest-site none, because nobody said whether short guest links are on" >&2
+      exit 1
+    fi
     tarball="$home/node-v$version-linux-x64.tar.xz"
     echo "$sha  $tarball" | sha256sum --check --quiet -
     [ -f "$etc/operator.key" ] || { echo "operator key missing: run install-key first" >&2; exit 1; }

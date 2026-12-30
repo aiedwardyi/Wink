@@ -410,7 +410,7 @@ async function fill(target: string, previous: string | null, { dataDir, now, pau
         }
         summary.chats++;
         summary.rows += index[threadId].rows;
-        await sleep(pauseMs);
+        if (pauseMs) await sleep(pauseMs);
       }
     } finally {
       source.close();
@@ -467,16 +467,16 @@ export function startBackups(options: { dataDir: string; syncFolders: () => stri
     timer = setTimeout(tick, ms);
     timer.unref();
   };
-  const backup = async (minAgeMs: number) => {
+  const backup = async (minAgeMs: number, pauseMs?: number) => {
     const { dir, maxBytes } = backupSettings(options.dataDir);
     try {
-      const summary = await runBackupWorker({ dataDir: options.dataDir, dir, maxBytes, syncFolders: options.syncFolders(), minAgeMs }).done;
+      const summary = await runBackupWorker({ dataDir: options.dataDir, dir, maxBytes, syncFolders: options.syncFolders(), minAgeMs, pauseMs }).done;
       if (summary) options.log(`backup: saved ${summary.chats} chats and ${summary.bots} bots in ${dir} (+${(summary.addedBytes / 1024 ** 2).toFixed(1)} MB)`);
     } catch (error) {
       options.log(`backup: failed, ${backupFailure(error)}. Earlier backups are kept.`);
     }
   };
-  const run = (minAgeMs: number) => (running ??= backup(minAgeMs).finally(() => {
+  const run = (minAgeMs: number, pauseMs?: number) => (running ??= backup(minAgeMs, pauseMs).finally(() => {
     running = null;
   }));
   function tick() {
@@ -485,7 +485,8 @@ export function startBackups(options: { dataDir: string; syncFolders: () => stri
   }
   later(FIRST_DELAY_MS);
   return {
-    beforeUpdate: () => run(0),
+    // Wink stays open until this one is through
+    beforeUpdate: () => run(0, 0),
     stop: () => clearTimeout(timer),
   };
 }

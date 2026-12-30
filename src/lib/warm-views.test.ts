@@ -100,3 +100,37 @@ it("falls back to a timer without requestIdleCallback, and cancels it", () => {
   vi.advanceTimersByTime(1);
   expect(second).not.toHaveBeenCalled();
 });
+
+function idle() {
+  const slots = new Map<number, IdleRequestCallback>();
+  let id = 0;
+  vi.stubGlobal("requestIdleCallback", (run: IdleRequestCallback) => {
+    slots.set(++id, run);
+    return id;
+  });
+  vi.stubGlobal("cancelIdleCallback", (key: number) => slots.delete(key));
+  return (budget: number) => {
+    const batch = Array.from(slots);
+    slots.clear();
+    for (const [, run] of batch) run({ didTimeout: budget === 0, timeRemaining: () => budget });
+    return batch.length;
+  };
+}
+
+it.each([[0, false], [30, true]] as const)("leaves a %i ms idle slot alone with input pending = %s", (budget, pending) => {
+  const run = idle();
+  Object.defineProperty(navigator, "scheduling", { configurable: true, value: { isInputPending: () => pending } });
+  const load = vi.fn(async () => {});
+  const cleanup = warmViews([load], [], []);
+  try {
+    expect(run(budget)).toBe(1);
+    expect.soft(load).not.toHaveBeenCalled();
+    Object.defineProperty(navigator, "scheduling", { configurable: true, value: { isInputPending: () => false } });
+    run(30);
+    expect(load).toHaveBeenCalledTimes(1);
+  } finally {
+    cleanup();
+    Reflect.deleteProperty(navigator, "scheduling");
+    vi.unstubAllGlobals();
+  }
+});

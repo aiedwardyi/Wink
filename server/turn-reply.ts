@@ -34,7 +34,7 @@ export function ownTurnReply(stale: (threadId: string, turnId: string | undefine
       }
       if (stale(e.threadId, e.turnId)) return null;
       if (e.type === "turn.started") own ??= e.turnId;
-      if (e.type !== "item.completed" || e.itemType !== "assistant_text") return null;
+      if (e.type !== "item.completed" || e.itemType !== "assistant_text" || e.beforeLine) return null;
       own ??= e.turnId;
       if (e.turnId && e.turnId !== own) return null;
       if (e.phase === "commentary" && final) return null;
@@ -53,7 +53,7 @@ const words = (text: string) => (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? 
 // links, link or image targets, code, paths and file names
 const KEPT = /https?:\/\/[^\s<>()\]]*[^\s<>()\].,;:!?'"]|\]\([^)\s]+\)|```[\s\S]*?```|`[^`\n]+`|(?:[A-Za-z]:)?[\w.~-]*(?:[\\/][\w.~-]+)+|\b[\w-]+\.[A-Za-z]\w{1,4}\b/g;
 
-type Said = { id: string; text: string; substantial?: boolean; sentences?: string[]; stays?: boolean };
+type Said = { id: string; text: string; line?: string; joined?: boolean; note?: boolean; substantial?: boolean; sentences?: string[]; stays?: boolean; beforeLine?: boolean; holds?: string[] };
 
 // Only fold wording within a sentence. Case, punctuation and order can change the result.
 function sentences(row: Said): string[] {
@@ -93,8 +93,9 @@ function sentences(row: Said): string[] {
 
 /** Keep headings with their results. Links and timings may move to the end. */
 function restates(later: Said, earlier: Said): boolean {
+  if (!earlier.joined && earlier.text.trim() && later.text.trim() === earlier.text.trim()) return true;
   if (!(earlier.substantial ??= new Set(words(earlier.text)).size >= 8)) return false;
-  if (later.text.replace(/^Done\.\s+/, "") === earlier.text || later.text === earlier.text || (earlier.text.endsWith("\n") && later.text.startsWith(earlier.text))) return true;
+  if (later.text.replace(/^Done\.\s+/, "") === earlier.text || (earlier.text.endsWith("\n") && later.text.startsWith(earlier.text))) return true;
   const after = sentences(later);
   const before = sentences(earlier);
   // A preface can deny or quote the entire earlier answer.
@@ -125,22 +126,28 @@ export function unrestated(texts: string[]): string[] {
   return texts.filter((_, i) => !rows.slice(i + 1).some((later) => restates(later, rows[i]!)));
 }
 
-/** Per thread, what the turn said: a text a later one restates is hidden at its end. */
+/** Per thread, what the turn said: a text a later one restates is hidden at its end, one a line cut as soon as a later one begins with it.
+ * Once a line joined the turn, the same short text twice can answer two lines: only a working note goes behind the answer right after it. */
 export function turnSummaries(hide: (threadId: string, ids: string[]) => void) {
   const turns = new Map<string, { turnId?: string; said: Said[] }>();
   return {
-    /** `stays` for a row no restatement hides, or is hidden by. */
-    note(threadId: string, turnId: string | undefined, messageId: string, text: string, stays?: boolean) {
+    /** `stays` for a row no restatement hides, or is hidden by. A `message` with pictures or files is hidden only by one that shows them all. */
+    note(threadId: string, turnId: string | undefined, messageId: string, text: string, stays?: boolean, message?: Message, line?: Pick<Message, "id" | "steered">) {
       let turn = turns.get(threadId);
       if (!turn || (turn.turnId && turnId && turn.turnId !== turnId)) turns.set(threadId, (turn = { turnId, said: [] }));
       turn.turnId ??= turnId;
-      if (text) turn.said.push({ ...said(text, messageId), stays });
+      const begun = turn.said.filter((row) => row.beforeLine && text.startsWith(row.text.trimEnd()));
+      if (begun.length) hide(threadId, begun.map((row) => row.id));
+      turn.said = turn.said.filter((row) => !begun.includes(row));
+      const prior = turn.said.at(-1);
+      if (prior?.note && message?.replySource === "final_answer" && message.parentId === prior.id) prior.joined = false;
+      if (text) turn.said.push({ ...said(text, messageId), line: line?.id, joined: line?.steered, note: message?.replySource === "commentary", stays, beforeLine: message?.beforeLine, holds: [...Object.entries(message?.pictures ?? {}).map((shown) => shown.join("\n")), ...(message?.roomFiles ?? []).map((file) => file.sha256 ?? file.id)] });
     },
     settle(threadId: string, turnId: string | undefined): void {
       const turn = turns.get(threadId);
       if (!turn || (turn.turnId && turnId && turn.turnId !== turnId)) return;
       turns.delete(threadId);
-      const restated = turn.said.filter((row, i) => !row.stays && turn.said.slice(i + 1).some((later) => !later.stays && restates(later, row)));
+      const restated = turn.said.filter((row, i) => !row.stays && turn.said.slice(i + 1).some((later) => !later.stays && row.line === later.line && row.holds?.every((held) => later.holds?.includes(held)) && restates(later, row)));
       if (restated.length) hide(threadId, restated.map((row) => row.id));
     },
   };

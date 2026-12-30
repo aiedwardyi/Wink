@@ -6,6 +6,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { I18nProvider } from "@/lib/i18n";
 import { EngineSetup } from "./EngineSetup";
+import { claudeAccountAdmission } from "../../server/account-policy";
 
 it.each([false, true])("offers one-click sign-in for an installed CLI (explicit error: %s)", (signIn) => {
   const previous = globalThis.window;
@@ -237,4 +238,17 @@ describe("installCommandFor", () => {
       expect(installCommandFor(grokAndClaude.claude)).toBe("npm install -g @anthropic-ai/claude-code");
     });
   });
+});
+
+it("flags an explicitly free Claude plan before choosing it", () => {
+  const status = { loggedIn: true, authMethod: "claude.ai", subscriptionType: "free", planTier: "free" };
+  const result = claudeAccountAdmission(status);
+  expect(result.signedIn).toBe(true);
+  expect.soft(result).toMatchObject({ reason: "inactive_subscription" });
+  const row = {
+    instanceId: "fern", driverKind: "claudeAgent", displayName: "Fern", models: { default: "fern", options: [] },
+    snapshot: { state: "available", authenticated: true, reason: "inactive_subscription" },
+  } as InstanceInfo;
+  expect.soft(needsSignIn(row)).toBe(true);
+  expect(engineBadge(row)).toBe("sign-in");
 });

@@ -75,14 +75,14 @@ describe("device link copy", () => {
     const name = "Laptop $& $' $` $$";
     expect(translate(locale, "packaged.deviceLinkHelp", { name })).toBe(
       locale === "ko"
-        ? `${name}에서 설정 > 기기를 열고 링크 복사를 누르세요. 여기에 한 번만 붙여넣으면 됩니다.`
-        : `On ${name}, open Settings > Devices and click Copy Link. Paste it here once.`,
+        ? `${name}의 설정 > 기기 > 다른 연결 방법에서 링크를 복사해 붙여넣으세요.`
+        : `Paste ${name}'s link from Settings > Devices > Other ways to connect.`,
     );
   });
 
   it("names the PC and Devices page in both paste instructions", () => {
-    expect(translate("en", "packaged.deviceLinkHelp", { name: "Laptop" })).toBe("On Laptop, open Settings > Devices and click Copy Link. Paste it here once.");
-    expect(translate("ko", "packaged.deviceLinkHelp", { name: "Laptop" })).toBe("Laptop에서 설정 > 기기를 열고 링크 복사를 누르세요. 여기에 한 번만 붙여넣으면 됩니다.");
+    expect(translate("en", "packaged.deviceLinkHelp", { name: "Laptop" })).toBe("Paste Laptop's link from Settings > Devices > Other ways to connect.");
+    expect(translate("ko", "packaged.deviceLinkHelp", { name: "Laptop" })).toBe("Laptop의 설정 > 기기 > 다른 연결 방법에서 링크를 복사해 붙여넣으세요.");
     expect(en["packaged.deviceUnreachableHelp"]).toBe("Check that it's on and Tailscale is connected.");
     expect(ko["packaged.deviceUnreachableHelp"]).toBe("켜져 있고 Tailscale이 연결돼 있는지 확인해 주세요.");
   });

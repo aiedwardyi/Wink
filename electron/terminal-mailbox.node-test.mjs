@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { installOrbitMsg, mailboxGrant, maskMailboxGrants, ORBIT_WEB_HINT, paneWebGrant } from "./terminal-mailbox.mjs";
+import { installOrbitMsg, mailboxGrant, maskMailboxGrants, ORBIT_WEB_HINT, paneWebGrant, scriptsBlocked, SCRIPTS_BLOCKED_PS1, terminalPaneEnv } from "./terminal-mailbox.mjs";
 import { CARD_NEXT } from "./worker-selector.mjs";
 
 test("masks only complete mailbox grant shapes", () => {
@@ -474,6 +474,65 @@ function runCmdArgs({ cwd, env, args, input }) {
     child.stdin.end(input ?? "");
   });
 }
+
+const HAS_PWSH = WIN32 && (process.env.Path ?? process.env.PATH).split(path.delimiter).some((dir) => existsSync(path.join(dir, "pwsh.exe")));
+const pane = (mailbox, base = {}) => terminalPaneEnv({ ...Object.fromEntries(Object.entries(process.env).filter(([name]) => name !== "PSExecutionPolicyPreference")), ...base },
+  { pane: "pane-1", bot: "bot-1", mailbox: { url: "http://127.0.0.1:9", token: "test-token", binDir: null, ...mailbox } });
+
+for (const shell of ["powershell", ...(HAS_PWSH ? ["pwsh"] : [])]) test(`${shell} runs every orbit command by name in the pane of a PC that blocks scripts`, { skip: !WIN32, timeout: LIVE_TIMEOUT }, async (t) => {
+  const { dir, bin } = await installBin();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(path.join(dir, "wink-PINE"));
+  const texts = ["x|y", "ok>made.txt", 'he said "hi" to me', 'foo"bar" baz', "a & b", "a&b", "%OS%", '"', "가게 $keep", SPECIAL];
+  const posts = [];
+  const reads = [];
+  const server = createServer((req, res) => {
+    if (req.method === "GET") { reads.push(new URL(req.url, "http://x").searchParams.get("url")); return res.end("가게 – 끝"); }
+    let body = "";
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => { posts.push(JSON.parse(body).text); res.end("{}"); });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const mailbox = { url: `http://127.0.0.1:${server.address().port}`, binDir: bin, scriptsBlocked: true };
+  const run = (command, env) => new Promise((resolve) => execFile(shell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(`$ProgressPreference = 'SilentlyContinue'; ${command}; exit $LASTEXITCODE`, "utf16le").toString("base64")],
+    { env: { ...env, TEMP: dir, TMP: dir, TEXTS: JSON.stringify(texts) }, cwd: dir, encoding: "utf8", windowsHide: true, timeout: 120_000 }, (error, stdout, stderr) => resolve({ status: error?.code ?? 0, stdout, stderr })).stdin.end());
+  // PowerShell 7 can leave the reason out of what it prints
+  const refused = await run("orbit-msg refused; [Console]::Error.Write($Error[0].FullyQualifiedErrorId)", pane(mailbox, { PSExecutionPolicyPreference: "Restricted" }));
+  assert.match(refused.stderr, /UnauthorizedAccess/);
+  const page = "https://가게.example/?a=1&b=한,2;c=%20";
+  const sent = await run(`foreach ($text in ($env:TEXTS | ConvertFrom-Json)) { orbit-msg --report DONE PINE $text '' end }; '가게 piped' | orbit-msg -; orbit-clean PINE; $page = orbit-web read '${page}'; [Console]::Out.Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($page)))`, pane(mailbox));
+  assert.equal(sent.status, 0, sent.stderr);
+  assert.deepEqual(posts, [...texts.map((text) => `DONE PINE branch=none sha=none dirty=unknown\n${text}  end`), "가게 piped"]);
+  assert.equal(existsSync(path.join(dir, "made.txt")), false);
+  assert.equal(existsSync(path.join(dir, "wink-PINE")), false);
+  assert.deepEqual(reads, [page]);
+  assert.ok(sent.stdout.endsWith(Buffer.from("가게 – 끝").toString("base64")), sent.stdout);
+});
+
+test("only a PC where nobody chose a script rule gets one in the pane", { skip: !WIN32, timeout: LIVE_TIMEOUT }, async () => {
+  const none = "Undefined";
+  // group policy machine, group policy user, process, user, machine
+  const cases = [
+    [[none, none, none, none, none], true],
+    [[none, none, "Bypass", none, none], true],
+    [[none, none, none, none, "Restricted"], true],
+    [[none, none, none, "Restricted", "RemoteSigned"], true],
+    ...["AllSigned", "RemoteSigned", "Unrestricted", "Bypass"].map((rule) => [[none, none, none, none, rule], false]),
+    [[none, none, none, "RemoteSigned", "Restricted"], false],
+    [["AllSigned", none, none, "Restricted", none], false],
+    [[], false],
+  ];
+  const answers = await runEncoded({ env: process.env, command: `
+    function Get-ExecutionPolicy { if (-not $case) { throw 'unreadable' }; $scopes = 'MachinePolicy', 'UserPolicy', 'Process', 'CurrentUser', 'LocalMachine'; foreach ($i in 0..4) { [pscustomobject]@{ Scope = $scopes[$i]; ExecutionPolicy = $case[$i] } } }
+    foreach ($line in '${cases.map(([list]) => list.join(",")).join("|")}'.Split('|')) { $case = if ($line) { $line.Split(',') }; [Console]::Out.WriteLine([string]${SCRIPTS_BLOCKED_PS1}) }` });
+  const blocked = await Promise.all(answers.stdout.trim().split(/\r?\n/).map((stdout) => scriptsBlocked(async () => ({ stdout }))));
+  assert.deepEqual(blocked, cases.map(([, expected]) => expected));
+  assert.equal(await scriptsBlocked(async (_file, _args, { timeout }) => { assert.ok(timeout > 0); throw new Error("stopped"); }), false);
+  assert.equal(pane({ scriptsBlocked: true }).PSExecutionPolicyPreference, "RemoteSigned");
+  assert.equal(pane({ scriptsBlocked: true }, { PSExecutionPolicyPreference: "Bypass" }).PSExecutionPolicyPreference, "Bypass");
+  for (const answer of [false, null, undefined]) assert.equal("PSExecutionPolicyPreference" in pane({ scriptsBlocked: answer }), false);
+});
 
 test("piped bare powershell posts the pipeline when stdin is empty", { skip: !WIN32, timeout: LIVE_TIMEOUT }, async (t) => {
   const { dir, bin } = await installBin();

@@ -13,20 +13,18 @@ export function transcriptEndPad(composerHeightPx: number): string {
   return `calc(${height}px + ${TRANSCRIPT_GAP})`;
 }
 
-/** Pad the transcript so rest-at-bottom leaves one inter-bubble gap of
- * black above the docked composer. Tracks composer resizes (multiline,
- * queued chip, approval takeover). */
-export function useComposerDockPad(ref: RefObject<HTMLElement | null>) {
+// The transcript watches its own viewport. Only Jump to latest needs the dock height.
+export function useComposerDockPad(ref: RefObject<HTMLElement | null>, shown: boolean) {
   const [height, setHeight] = useState(0);
   useLayoutEffect(() => {
     const el = ref.current;
-    if (!el) return;
+    if (!el || !shown) return;
     const apply = () => setHeight(el.getBoundingClientRect().height);
     apply();
     const observer = new ResizeObserver(apply);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [ref]);
+  }, [ref, shown]);
   const measured = height > 0 ? height : FALLBACK_COMPOSER_PX;
   return { pad: transcriptEndPad(measured), height: measured };
 }

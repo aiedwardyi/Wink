@@ -78,7 +78,7 @@ export const ActivityStep = memo(function ActivityStep({ message, notices }: { m
   }
   const Icon = stepIcon(tool.name);
   const elapsed = running ? Math.max(0, now - new Date(message.at).getTime()) : tool.durationMs;
-  const shown = localizeServerLine(tool.name, t, names);
+  const shown = terminal && !tool.verb && tool.name.startsWith("mcp__") ? tool.name : localizeServerLine(tool.name, t, names);
   const raw = serverLineRaw(tool.name);
   if (terminal) return <TermStep name={shown} raw={raw} rawVerb={tool.verb} summary={tool.summary} ok={tool.ok} elapsed={elapsed} detail={tool.detail} notices={notices} />;
   const row = (

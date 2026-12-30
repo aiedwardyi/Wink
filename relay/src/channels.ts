@@ -206,8 +206,8 @@ export function handleControl(ctx: ChannelContext, socket: TLSSocket): void {
       if (ctx.reportOwner) ready.reportOwner = ctx.reportOwner;
       if (ctx.roomCodes) ready.roomCodes = true;
       if (ctx.guestLinks) {
-        ready.links = true;
-        if (!msg.links) ctx.guestLinks.set(result.label, []);
+        ready.shortLinks = true;
+        if (!msg.shortLinks) ctx.guestLinks.set(result.label, []);
       }
       ready.pokes = true;
       send(socket, ready);

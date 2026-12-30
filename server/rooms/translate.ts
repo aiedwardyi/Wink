@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { z } from "zod";
 
-import { leftUntranslated, mayBeInBoth, needsTranslation, saysNothingNew } from "../../shared/message-language.ts";
+import { leavesOut, leftUntranslated, mayBeInBoth, needsTranslation, onlyRepeats, readersHalf, saysNothingNew } from "../../shared/message-language.ts";
 import type { BotAccounts } from "../bot-accounts.ts";
 import type { ProviderInstance } from "../contracts.ts";
 import { usageLimitFromError } from "../drivers/rate-limits.ts";
@@ -13,6 +13,7 @@ import { json, readBody } from "../http-helpers.ts";
 import type { Store } from "../store.ts";
 import { committedRoomText, roomEntry, roomPeople, roomTranslations } from "./db.ts";
 import { joinedEntries, joinedEntry, joinedRoom, joinedTranslations } from "./joined.ts";
+import { respellsName } from "./name-spelling.ts";
 import { protectTranslationNames, UnusableAnswer } from "./translation-names.ts";
 
 const ROUTE = /^\/api\/(joined\/)?rooms\/([\w-]{1,64})(?:\/entries\/([\w-]{1,64}))?\/translate$/;
@@ -110,7 +111,7 @@ export function translationGenerator(key: string | undefined, instances: readonl
       const current: Try = { ai, code: "waiting" };
       tries.push(current);
       try {
-        const answer = (await ask(retried ? retryPrompt : prompt, signal)).trim();
+        const answer = (await ask(retried ? retryPrompt : prompt, signal)).replace(/\r\n?/g, "\n").trim();
         if (!answer) throw new UnusableAnswer("empty");
         const text = accept(answer, retried);
         tries.pop();
@@ -130,16 +131,40 @@ export function translationGenerator(key: string | undefined, instances: readonl
   };
 }
 
-function promptFor(text: string, lang: "en" | "ko", hidden = false): string {
+const verdict = (lang: Lang) => ` Prefix each full translation with one line, [[same]] only if the original ${lang === "ko" ? "Korean" : "English"} already says everything including actions, negations, people, numbers, dates and conditions, otherwise [[new]].`;
+
+function promptFor(text: string, lang: Lang, check: boolean, hidden = false): string {
   const names = hidden ? "Each name_ element stands for a person's name. Keep every one, unchanged and in its place."
     : "Copy each name_ element exactly once with its tags and enclosed name unchanged.";
-  return `Translate the chat message between the <message> tags into ${lang === "ko" ? "Korean" : "English"}. Reply with only the translation. Keep names, @mentions, code, links, numbers, emoji and line breaks as they are. Never translate, transliterate or romanize people's names. ${names}\n<message>\n${text}\n</message>`;
+  return `Translate the chat message between the <message> tags into ${lang === "ko" ? "Korean" : "English"}. Reply with only the translation.${check ? verdict(lang) : ""} Keep names, @mentions, code, links, numbers, emoji and line breaks as they are. Never translate, transliterate or romanize people's names. ${names}\n<message>\n${text}\n</message>`;
 }
 
 /** Several messages in one ask; `mark` keeps a message from closing its own tag. */
-function promptForSeveral(texts: readonly string[], lang: "en" | "ko", mark: string): string {
+function promptForSeveral(texts: readonly string[], lang: Lang, mark: string, check: boolean): string {
   const messages = texts.map((text, index) => `<m_${mark}_${index}>\n${text}\n</m_${mark}_${index}>`).join("\n");
-  return `Translate each chat message between its <m_${mark}_N> tags into ${lang === "ko" ? "Korean" : "English"}. Reply with only the translations, each inside its message's own tags. Keep names, @mentions, code, links, numbers, emoji and line breaks as they are. Never translate, transliterate or romanize people's names. Copy each name_ element exactly once with its tags and enclosed name unchanged.\n${messages}`;
+  return `Translate each chat message between its <m_${mark}_N> tags into ${lang === "ko" ? "Korean" : "English"}. Reply with only the translations, each inside its message's own tags.${check ? verdict(lang) : ""} Keep names, @mentions, code, links, numbers, emoji and line breaks as they are. Never translate, transliterate or romanize people's names. Copy each name_ element exactly once with its tags and enclosed name unchanged.\n${messages}`;
+}
+
+/** The verdict as asked for, or in small letters on a line of its own. New or Same without double brackets can be the translation's own first word. */
+const MARK = /^["'*`_]*\[\[ *(same|new) *\]\]["'*`_:]*/i, BARE = /^\[?(same|new)\]? *(?=\n)/;
+
+/** A bare one that is the message's own first line stays, unless that line follows again. */
+function splitMark(answer: string, message: string): { mark?: string; body: string } {
+  const bare = MARK.test(answer) ? null : BARE.exec(answer);
+  const [all = "", mark] = bare ?? MARK.exec(answer) ?? [];
+  const body = answer.slice(all.length).trim(), own = message.trim().split(/\r?\n/, 1)[0]!.trim();
+  if (bare && all.trim() === own && BARE.exec(body)?.[0].trim() !== own) return { body: answer.trim() };
+  return { mark: mark?.toLowerCase(), body };
+}
+
+const holdsName = (text: string, name: string) => protectTranslationNames(text, [name]).hasNames;
+
+/** Someone is named only outside the reader's half. The one name that opens the message calls to both halves. */
+function namesSomeoneElse(message: string, translation: string, half: string, names: readonly string[]): boolean {
+  const named = [...new Set(names)].filter((name) => holdsName(message, name) || holdsName(translation, name));
+  const missing = named.filter((name) => !holdsName(half, name) && !respellsName(name, half, ""));
+  const start = message.replace(/^[^\p{L}\p{N}]+/u, "");
+  return missing.length > 0 && !(named.length === 1 && (start.startsWith(named[0]!) || respellsName(named[0]!, start.split(/\s/, 1)[0]!, "")));
 }
 
 const pending = new Map<string, Promise<string>>();
@@ -223,7 +248,9 @@ function translatedRoom(deps: RouteDeps, roomId: string, joined: boolean) {
         const protectedNames = protectTranslationNames(line.text, [...names, line.author.name]);
         // Older cached translations did not enforce exact name spelling.
         const namedLang = protectedNames.hasNames ? `${lang}:names-v1:${protectedNames.cacheKey}` : lang;
-        const cacheLang = local(id) ? `${namedLang}:text:${createHash("sha256").update(line.text).digest("hex")}` : namedLang;
+        const both = line.author.kind === "bot" && mayBeInBoth(protectedNames.without(line.text));
+        const checkedLang = both ? `${namedLang}:both-v3` : namedLang;
+        const cacheLang = local(id) ? `${checkedLang}:text:${createHash("sha256").update(line.text).digest("hex")}` : checkedLang;
         const untranslated = (text: string) => leftUntranslated(protectedNames.without(line.text), protectedNames.without(text), lang);
         const saved = () => {
           const row = store.saved(roomId, id, cacheLang);
@@ -233,7 +260,6 @@ function translatedRoom(deps: RouteDeps, roomId: string, joined: boolean) {
         const key = `${joined ? "joined/" : "host/"}${roomId}/${id}/${cacheLang}`;
         const same = () => held() && entry(id)?.text === line.text;
         let unchanged = 0;
-        const both = line.author.kind === "bot" && mayBeInBoth(protectedNames.without(line.text));
         /** The text to show, or throws UnusableAnswer. */
         const usable = (answer: string, retried = false): string => {
           const text = protectedNames.restore(answer, retried);
@@ -248,11 +274,20 @@ function translatedRoom(deps: RouteDeps, roomId: string, joined: boolean) {
           foreign: () => needsTranslation(protectedNames.without(line.text), lang),
           /** What Auto may show. A message that says it all in both languages is its own translation. */
           usableByAuto(answer: string, retried = false): string {
-            const text = usable(answer, retried);
-            return both && saysNothingNew(protectedNames.without(text), protectedNames.without(line.text), lang) ? line.text : text;
+            const { mark, body } = splitMark(answer, line.text);
+            if (!body) throw new UnusableAnswer("empty");
+            const text = usable(body, retried);
+            const said = protectedNames.without(text), written = protectedNames.without(line.text);
+            const repeats = both && onlyRepeats(said, written);
+            if (repeats && mark !== "same" && leavesOut(said, written)) throw new UnusableAnswer("untranslated");
+            if (!both || !(repeats || mark === "same" && saysNothingNew(said, written, lang))) return text;
+            return namesSomeoneElse(line.text, text, readersHalf(line.text, lang, protectedNames.without), [...names, line.author.name]) ? text : line.text;
           },
           /** The AI gave this line back as it was, also when asked again: saved as its own translation, so Auto leaves it. */
-          asIs: () => store.saved(roomId, id, cacheLang)?.text === line.text,
+          asIs() {
+            const row = store.saved(roomId, id, cacheLang);
+            return row?.text === line.text && (!both || row.lang === cacheLang);
+          },
           keepAsIs() {
             if (unchanged > 1 && same() && !saved()) store.save(roomId, id, cacheLang, line.text);
           },
@@ -288,9 +323,10 @@ function translateOne(ask: Ask, generate: Generator, auto?: (ask: Ask) => boolea
     const saved = auto && ask.saved();
     if (saved) return saved.text;
     if (auto && !stillWanted(ask, auto)) throw notFound();
-    return generate(promptFor(ask.names.text, ask.lang), signal, {
-      retryPrompt: ask.names.hasNames ? promptFor(ask.names.hiddenText, ask.lang, true) : undefined,
-      accept: auto ? ask.usableByAuto : ask.usable,
+    const check = Boolean(auto && ask.both);
+    return generate(promptFor(ask.names.text, ask.lang, check), signal, {
+      retryPrompt: ask.names.hasNames ? promptFor(ask.names.hiddenText, ask.lang, check, true) : undefined,
+      accept: check ? ask.usableByAuto : ask.usable,
       tries,
     });
   }, (text) => {
@@ -308,11 +344,12 @@ async function translateSeveral(asks: readonly Ask[], generate: Generator, auto:
     const got = new Map<Ask, string>();
     // Looked at again when its turn comes: only these go into the question, and with none left nothing is asked.
     let due: Ask[] = [];
-    const whole = generateOnce(`several/${mark}`, fresh[0]!.lang, async (signal, tries) => (due = fresh.filter((ask) => !ask.saved() && stillWanted(ask, auto))).length === 0 ? "" : generate(promptForSeveral(due.map((ask) => ask.names.text), fresh[0]!.lang, mark), signal, {
+    const check = fresh.some((ask) => ask.both);
+    const whole = generateOnce(`several/${mark}`, fresh[0]!.lang, async (signal, tries) => (due = fresh.filter((ask) => !ask.saved() && stillWanted(ask, auto))).length === 0 ? "" : generate(promptForSeveral(due.map((ask) => ask.names.text), fresh[0]!.lang, mark, check), signal, {
       accept: (answer) => {
         for (const [, index, text] of answer.matchAll(new RegExp(`<m_${mark}_(\\d+)>([\\s\\S]*?)</m_${mark}_\\1>`, "g"))) {
           const ask = due[Number(index)];
-          try { if (ask && text!.trim()) got.set(ask, ask.usableByAuto(text!.trim())); } catch { /* asked again on its own below */ }
+          try { if (ask && text!.trim()) got.set(ask, (check ? ask.usableByAuto : ask.usable)(text!.trim())); } catch { /* asked again on its own below */ }
         }
         if (!got.size) throw new UnusableAnswer("untranslated");
         return answer;

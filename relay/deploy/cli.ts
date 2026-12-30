@@ -29,7 +29,7 @@ const USAGE = `usage: wink-relay <provision|update|move|pause> --project P --bas
   [--acme-directory URL] [--acme-email E] [--accept-acme-terms]
   [--google-desktop-client-id ID --google-web-client-id ID --google-signin-origin ORIGIN]
   [--team-owner-email E]   (needs the Google flags)
-  [--guest-site ORIGIN]  (turns on short guest links; the site must have their page)
+  [--guest-site ORIGIN|none]  (short guest links on, once the site has their page, or off; move and a new machine need one of the two)
   [--stats-read-key-sha256 HEX]   (turns on /v1/stats)
   [--old-base B]         (earlier base still served; its resources count as owned)
   [--gts-project P]      (turns on /v1/acme/eab; key via the gts.json credential)
@@ -125,7 +125,7 @@ export function parseOptions(argv: string[]): ParsedArgs {
   );
   if (google) opts.google = google;
   if (values["team-owner-email"] !== undefined) opts.teamOwnerEmail = values["team-owner-email"].toLowerCase();
-  if (values["guest-site"] !== undefined) opts.guestSite = values["guest-site"];
+  if (values["guest-site"] !== undefined) opts.guestSite = values["guest-site"] === "none" ? null : values["guest-site"];
   if (values["stats-read-key-sha256"] !== undefined) opts.statsReadKeySha256 = values["stats-read-key-sha256"];
   if (values["old-base"] !== undefined) opts.oldBase = values["old-base"].toLowerCase();
   if (values["gts-project"] !== undefined) opts.gtsProject = values["gts-project"];

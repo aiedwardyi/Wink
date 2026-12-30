@@ -3,7 +3,7 @@ import { DEVICE_STALE_MS, pickerDevices, type DeviceListItem } from "./device-sy
 
 const CACHE_MS = 15_000;
 const CHECK_MS = 4_000;
-type Status = { at: number; pending: boolean; answer?: { online: boolean; at: number } };
+type Status = { at: number; pending: boolean; done?: Promise<void>; answer?: { online: boolean; at: number } };
 
 export function createDevicePicker(request: typeof fetch = fetch, clock = () => performance.now()) {
   const status = new Map<string, Status>();
@@ -28,7 +28,7 @@ export function createDevicePicker(request: typeof fetch = fetch, clock = () => 
     }
   }
 
-  return (items: DeviceListItem[], relayBase: string | null, teamBase: string | null, now: number,
+  const pick = (items: DeviceListItem[], relayBase: string | null, teamBase: string | null, now: number,
     localDesktop: boolean, direct?: (index: number) => boolean, poll = true, onlineAt?: (host: string) => number | undefined) => {
     const base = relayBase ?? teamBase;
     const time = clock();
@@ -50,10 +50,10 @@ export function createDevicePicker(request: typeof fetch = fetch, clock = () => 
         if (!poll || active >= 4 || starts.length >= 60) break;
         const previous = status.get(host);
         if (previous?.pending || time - last(host) < CACHE_MS) continue;
-        const state = { at: time, pending: true, answer: previous?.answer };
+        const state: Status = { at: time, pending: true, answer: previous?.answer };
         starts.push(time);
         status.set(host, state);
-        void check(base, links.get(host)!, state);
+        state.done = check(base, links.get(host)!, state);
       }
     }
     const rows = items.map((item, index) => {
@@ -76,4 +76,6 @@ export function createDevicePicker(request: typeof fetch = fetch, clock = () => 
     });
     return pickerDevices(rows, relayBase, teamBase, now, localDesktop);
   };
+  const settled = (item: DeviceListItem) => item.relayHost ? status.get(item.relayHost)?.done : undefined;
+  return Object.assign(pick, { settled });
 }

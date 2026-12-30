@@ -1,5 +1,6 @@
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { readFile, rm } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:https";
@@ -53,6 +54,7 @@ const opts = (over: Partial<DeployOptions> = {}): DeployOptions => ({
   operatorKeyFile: "/keys/operator.key",
   acmeDirectory: "https://acme-staging-v02.api.letsencrypt.org/directory",
   acceptAcmeTerms: true,
+  guestSite: null,
   ...over,
 });
 const EMPTY: ProjectState = { address: null, firewall: {}, instance: null, dns: [] };
@@ -465,9 +467,9 @@ describe("google deploy flags", () => {
         revokedLabelsFile: "/etc/wink-relay/revoked-labels",
         acme: { directoryUrl: opts().acmeDirectory, termsOfServiceAgreed: true },
       };
-      await local.writeConfig(opts());
+      await local.writeConfig(opts({ guestSite: undefined }));
       expect(await readFile(join(dir, "wink-relay.config.json"), "utf8")).toBe(`${JSON.stringify(plain, null, 2)}\n`);
-      await local.writeConfig(opts({ google: { desktopClientId: DESKTOP_CLIENT, webClientId: WEB_CLIENT, signinOrigin: SIGNIN_ORIGIN } }));
+      await local.writeConfig(opts({ guestSite: undefined, google: { desktopClientId: DESKTOP_CLIENT, webClientId: WEB_CLIENT, signinOrigin: SIGNIN_ORIGIN } }));
       expect(await readFile(join(dir, "wink-relay.config.json"), "utf8")).toBe(
         `${JSON.stringify({ ...plain, google: { desktopClientId: DESKTOP_CLIENT, webClientId: WEB_CLIENT, signinOrigin: SIGNIN_ORIGIN } }, null, 2)}\n`,
       );
@@ -505,6 +507,77 @@ describe("google deploy flags", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it("keeps the guest site through an update that does not name it, for the same base only", async () => {
+    const dir = temps.make(join(tmpdir(), "wink-relay-cfg-"));
+    try {
+      const written = async (extra: Partial<DeployOptions> = {}) => {
+        await realLocal("/r", dir).writeConfig(opts({ guestSite: undefined, ...extra }));
+        return JSON.parse(await readFile(join(dir, "wink-relay.config.json"), "utf8")).guestSite;
+      };
+      expect(await written({ guestSite: SIGNIN_ORIGIN })).toBe(SIGNIN_ORIGIN);
+      expect(await written()).toBe(SIGNIN_ORIGIN);
+      expect(await written({ guestSite: null })).toBeNull();
+      expect(await written({ base: "app.example.com" })).toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+    // The server may know a site this folder does not: the installer stops before it changes anything there.
+    const script = readFileSync(new URL("../deploy/wink-relay-install.sh", import.meta.url), "utf8");
+    const install = script.slice(script.indexOf("\n  install)"));
+    expect(install.indexOf("Add --guest-site")).toBeGreaterThan(0);
+    expect(install.indexOf("Add --guest-site")).toBeLessThan(install.indexOf("install -d"));
+  });
+
+  it("starts no relay before somebody said whether short guest links are on", () => {
+    const unsaid = opts({ guestSite: undefined });
+    const old = deployedState("wink-old-proj", "34.64.0.20");
+    const here = deployedState("wink-new-proj", "34.64.0.10");
+    for (const start of [() => planMove(unsaid, "wink-old-proj", EMPTY, old), () => planMove(unsaid, "wink-old-proj", here, old), () => planProvision(unsaid, EMPTY)]) {
+      expect(start).toThrow("nobody said whether short guest links are on: add --guest-site ORIGIN or --guest-site none");
+    }
+    expect(() => planUpdate(unsaid, here)).not.toThrow();
+    expect(parseOptions(argv("move", ["--from-project", "wink-old-proj", "--guest-site", "none"])).opts.guestSite).toBeNull();
+    expect(parseOptions(argv("update")).opts.guestSite).toBeUndefined();
+  });
+
+  it.each([
+    ["no config on the machine", null, {}, 1],
+    ["short links on there", { guestSite: "https://site.test" }, {}, 1],
+    ["short links off there", { guestSite: null }, {}, 0],
+    ["a config from before short links", {}, {}, 0],
+    ["no config, and said to be on", null, { guestSite: "https://site.test" }, 0],
+    ["no config, and said to be off", null, { guestSite: null }, 0],
+    ["short links on there, and said to be off", { guestSite: "https://site.test" }, { guestSite: null }, 0],
+  ])("installs only when no short link is lost in silence: %s", async (_what, there, sent, code) => {
+    const script = readFileSync(new URL("../deploy/wink-relay-install.sh", import.meta.url), "utf8").replaceAll("\r", "");
+    const guard = script.slice(script.indexOf("    if ", script.indexOf("bad sha256")), script.indexOf("    tarball="));
+    const dir = temps.make(join(tmpdir(), "wink-relay-install-"));
+    const text = (config: object) => JSON.stringify({ base: BASE, ...config }, null, 2);
+    if (there) await writeFile(join(dir, "config.json"), text(there));
+    await writeFile(join(dir, "wink-relay.config.json"), text(sent));
+    const bash = process.platform === "win32" ? join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "bin", "bash.exe") : "/bin/bash";
+    const ran = spawnSync(bash, ["-c", `etc=. home=.\n${guard}`], { cwd: dir, encoding: "utf8", windowsHide: true });
+    expect(ran.status, ran.stderr).toBe(code);
+    expect(ran.stderr.trim().split("\n")).toHaveLength(1);
+    if (code) expect(ran.stderr).toContain("Add --guest-site");
+  });
+
+  it("keeps everything an update does not name, for the same base only", async () => {
+    const dir = temps.make(join(tmpdir(), "wink-relay-cfg-"));
+    const written = async (extra: Partial<DeployOptions>) => {
+      await realLocal("/r", dir).writeConfig(opts({ guestSite: undefined, ...extra }));
+      return JSON.parse(await readFile(join(dir, "wink-relay.config.json"), "utf8"));
+    };
+    const all = await written({
+      acmeEmail: "ops@example.com", google: { desktopClientId: DESKTOP_CLIENT, webClientId: WEB_CLIENT, signinOrigin: SIGNIN_ORIGIN }, teamOwnerEmail: "owner@example.com",
+      guestSite: SIGNIN_ORIGIN, statsReadKeySha256: "0a".repeat(32), oldBase: "old.example.com", gtsProject: "wink-gts-proj",
+    });
+    expect(Object.keys(all)).toEqual(expect.arrayContaining(["google", "teamOwnerEmail", "guestSite", "stats", "oldBases", "gts", "limits"]));
+    expect(await written({})).toEqual(all);
+    expect(await written({ teamOwnerEmail: "next@example.com" })).toEqual({ ...all, teamOwnerEmail: "next@example.com" });
+    expect(Object.keys(await written({ base: "app.example.com" })).sort()).toEqual(["acme", "base", "dataDir", "listen", "revokedLabelsFile"]);
   });
 
   it("keeps --stats-read-key-sha256 through update", async () => {

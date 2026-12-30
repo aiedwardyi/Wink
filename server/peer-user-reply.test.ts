@@ -451,6 +451,17 @@ describe("peer user replies", () => {
     expect(JSON.stringify(otherPcs)).not.toMatch(/peer answer|<\/?user/);
   });
 
+  it.each([["the half above the line", { beforeLine: true }], ["a message the turn never finished", { unfinished: true }]] as const)("asks once more when all the bot left is %s", (_what, mark) => {
+    peerUserRuntime(event({ type: "turn.started" }));
+    const line = joined("Add the date too");
+    persistPeerUserReply(store, text("The ferry leaves at nine", { beforeLine: true }));
+    store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "The ferry leaves at nine", ...mark });
+    finish();
+    drain();
+    drain();
+    expect(answer).toHaveBeenCalledExactlyOnceWith(bot.id, expect.stringContaining(line.text!), expect.objectContaining({ excludeMessageIds: [line.id] }));
+  });
+
   it("starts one ordinary follow-up using the unanswered user's original row", () => {
     const input = user();
     persistPeerUserReply(store, text("The peer answer."));

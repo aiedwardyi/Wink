@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { GUEST_SHORT_LINK_RE, isLinkName, linkName, readShortLink, shortLink, SITE_PAGES } from "./link-name.ts";
+import { GUEST_SHORT_LINK_RE, isLinkName, linkName, mayNameLink, readShortLink, shortLink, SITE_PAGES } from "./link-name.ts";
 import { TRUSTED_KOREAN, TRUSTED_WORDS } from "./trusted-words.ts";
 
 describe("the name in a guest link", () => {
@@ -78,8 +78,19 @@ describe("the address of a guest link", () => {
     expect(readShortLink(new URL(link).pathname)).toEqual({ name, code: "k7mq2x9p" });
   });
 
+  it.each([".", ",", ")", "!", "%20", "/", "./", "로", "%EB%A1%9C", "에서 봐요"])("is read when a chat takes %j into the link", (end) => {
+    expect(readShortLink(`/harbor-cafe-k7mq2x9p${end}`)).toEqual({ name: "harbor-cafe", code: "k7mq2x9p" });
+  });
+
+  it.each(["Classic", "GitHub"])("gives no new link the site's own address %s, and still reads one that is out", (text) => {
+    const name = text.toLowerCase();
+    expect(linkName(text)).toBe(`${name}-group`);
+    expect(mayNameLink(name)).toBe(false);
+    expect(readShortLink(`/${name}-k7mq2x9p`)).toEqual({ name, code: "k7mq2x9p" });
+  });
+
   it("is read as typed by hand, and only when it is whole", () => {
     expect(readShortLink("/Harbor-Cafe-K7MQ2X9P/")).toEqual({ name: "harbor-cafe", code: "k7mq2x9p" });
-    for (const bad of ["/", "/harbor-cafe", "/harbor-cafe-k7mq2x", "/harbor-cafe-k7mq2x9pp", "/k7mq2x9p", "/-k7mq2x9p", "/ab-k7mq2x9p", "/privacy-k7mq2x9p", "/a/b-k7mq2x9p", "/harbor-cafe-k7mq2x90"]) expect(readShortLink(bad), bad).toBeNull();
+    for (const bad of ["/", "/harbor-cafe", "/harbor-cafe-k7mq2x", "/harbor-cafe-k7mq2x9pp", "/k7mq2x9p", "/-k7mq2x9p", "/ab-k7mq2x9p", "/privacy-k7mq2x9p", "/a/b-k7mq2x9p", "/harbor-cafe-k7mq2x90", "/harbor-cafe-k7mq2x9l", "/garden-thursday/k7mq2x9p", "/get-feedback/x", "/harbor-cafe-k7mq2x9p./x"]) expect(readShortLink(bad), bad).toBeNull();
   });
 });

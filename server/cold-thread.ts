@@ -5,7 +5,7 @@ import { Worker } from "node:worker_threads";
 
 import { chained, type OffscreenChat, type Tail } from "./chat-tail.ts";
 import type { MediaPage, TailRead, TailReply, TailRequest } from "./cold-thread-worker.ts";
-import { committedRead, keyUnread, linesUpOn, messageDatabase, messageDbFile, messageTransactionEnd, noQuickAsks, noteKeys, onMessageChange, onStoredPath, pageVersion, readMessage, rowCursor, scanThreadRows, searchMessages, sentByKey, stampSearchBlock, storedHead, storedHeadOn, threadPageBeforeOn, threadVersion, unfilledRows, type FindPlace, type ListStep, type PromptRows, type RecallBranch, type RecallHits, type RecallRead, type SearchHit, type ThreadRows } from "./message-db.ts";
+import { committedRead, indexEmptyMedia, keyUnread, linesUpOn, messageDatabase, messageDbFile, messageTransactionEnd, noQuickAsks, noteKeys, onMessageChange, onStoredPath, pageVersion, readMessage, rowCursor, scanThreadRows, searchMessages, sentByKey, stampSearchBlock, storedHead, storedHeadOn, threadPageBeforeOn, threadVersion, unfilledRows, type FindPlace, type ListStep, type PromptRows, type RecallBranch, type RecallHits, type RecallRead, type SearchHit, type ThreadRows } from "./message-db.ts";
 import { paneReason, type PaneLine } from "../shared/pane-note.ts";
 import { keepParents, pathRows, placed, rowKind, sortRows } from "../shared/path-rows.ts";
 import { isReply } from "../src/lib/shown-message.ts";
@@ -19,8 +19,9 @@ import { rowChars, stampOf } from "./thread-cache.ts";
 import { committedWorkerPage } from "./worker-permissions.ts";
 
 type Read = <R extends TailRead>(request: R) => Promise<TailReply<R>>;
+type Reader = Read & { idle(): boolean };
 
-let reader: Read | undefined;
+let reader: Reader | undefined;
 // Scrubbing a page of tool previews must leave the reader free to open another chat.
 let loader: Read | undefined;
 // its own worker: Map's scans of a long chat would hold up the chat pages queued behind them
@@ -30,7 +31,7 @@ let searches: Read | undefined;
 let builder: Read | undefined;
 
 /** Spawns cold-thread-worker.ts: on a cold disk a 237k-row chat's tail held the thread that serves the app ~800 ms. */
-function startReader(): Read {
+function startReader(): Reader {
   const source = new URL("./cold-thread-worker.ts", import.meta.url);
   const entry = existsSync(source) ? source : new URL("./cold-thread-worker.js", import.meta.url);
   const worker = new Worker(entry, { execArgv: entry.pathname.endsWith(".ts") ? ["--experimental-strip-types"] : [] });
@@ -66,7 +67,7 @@ function startReader(): Read {
   };
   worker.once("error", stopped);
   worker.once("exit", () => stopped(new Error("the cold thread reader stopped")));
-  return read;
+  return Object.assign(read, { idle: () => !waiting.size });
 }
 
 /** A first page with the shown lines it lacks. Its oldest saved row stays first: the next page is asked for from there. */
@@ -320,7 +321,7 @@ async function shownHits(store: PathStore, hits: SearchHit[], read: Read, { head
       for (const [threadId, ids] of asked) {
         if (store.loaded(threadId)) continue;
         const from = store.pathHead(threadId, head);
-        if (from) paths.push({ threadId, head: from, ids, version: threadVersion(threadId) });
+        if (from) paths.push({ threadId, head: from, ids, version: threadVersion(threadId), branch: stop ? undefined : { head: from } });
         else asked.delete(threadId);
       }
       if (!paths.length) break;
@@ -344,6 +345,9 @@ export async function findInChat(threadId: string, query: string, limit: number,
   await committed();
   const { store, head, chips, skip } = options;
   const { live, stop } = watchHits(query, options);
+  // The first Find can use the idle page reader. A page arriving during the scan gets its own.
+  const borrowed = !scans && reader?.idle() ? reader : undefined;
+  if (borrowed) { scans = borrowed; reader = undefined; }
   let shown = new Set<string>();
   const found: SearchHit[] = [];
   let hits: SearchHit[] = [];
@@ -371,6 +375,7 @@ export async function findInChat(threadId: string, query: string, limit: number,
       place = { at: last!.at, row: last!.row };
     }
   } finally {
+    if (borrowed && !reader && scans === borrowed && borrowed.idle()) { reader = borrowed; scans = undefined; }
     stop();
   }
   return { hits: hits.slice(0, limit), more: hits.length > limit, shown };
@@ -450,6 +455,7 @@ export function indexChats(): Promise<void> {
       stampSearchBlock(block, stamp);
       await (builder ??= startReader())({ index: { block, stamp } });
     }
+    await indexEmptyMedia(() => startReader()({ emptyMedia: WARM_ROW_CAP }));
   })()
     .catch((error) => console.warn("search index: could not build; searches scan meanwhile", error))
     .finally(() => { indexing = undefined; });
@@ -682,6 +688,8 @@ async function scanMedia(store: MediaStore, threadId: string, head: string, vers
 }
 
 export async function coldMediaPath(store: MediaStore, threadId: string): Promise<readonly Message[]> {
+  const empty = messageDatabase().emptyMedia?.get(threadId);
+  if (empty && empty === threadVersion(threadId)) return [];
   if (store.loaded(threadId)) return store.activePath(threadId);
   await committed();
   if (!reads.has(threadId) && !store.loaded(threadId) && (await overCap(threadId).catch(() => false))) {

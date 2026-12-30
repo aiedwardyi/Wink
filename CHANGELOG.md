@@ -2,6 +2,39 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.362] - 2026-12-31
+
+### Added
+- On a muted call, hold Control and Alt to speak.
+- The folded bot list shows how many helpers each bot has running.
+
+### Changed
+- A shared bot on Auto takes a teammate's order the way it takes its owner's.
+- Choose model says what an AI still needs: a sign-in, a paid plan or WSL.
+- With thousands of chats, the backup before an update takes seconds. That starts with the update after this one.
+
+### Fixed
+- Older messages load again after your PC restarted or was away, on your other PCs, your phone and in groups.
+- What a bot has written stays when you send a line while it writes.
+- Agentic Mode goes on with a step that a restart cut off, keeps your Stop until your next message and says why it waits.
+- A call sends the words you said just before End. A sentence you leave unfinished goes out once, after three quiet seconds.
+- On your phone, Send answers as your finger lands, and the chat stays still while your message goes out.
+- On your phone, a helper you tap opens and stays open, also when it has just started.
+- Auto translate no longer leaves out half of a message, and a line in two languages shows once.
+- An answer a bot repeats in one turn shows once.
+- Groups show the message styles in full again, with Modal's line numbers and the working scenes.
+- A group says when the teammate you tagged is deleted, archived or not in it.
+- Helpers can use Wink's commands on a PC where Windows blocks scripts.
+- A helper's report that had to wait reaches its bot while Wink is open.
+- After a busy spell, the newest alarm you missed still rings.
+- An update you press while bots work installs once you choose Close.
+- A PC that is off can be removed on the first try.
+- An account without a paid plan stays in the list, and the chat goes on with one that can answer. When none can, your words stay in the box.
+- The question for your first bot's name waits for your AIs and keeps what you typed.
+- Picture labels, work steps, key requests and group notices come in Korean too.
+- The rest of a key stays hidden when an answer starts over in the middle of it.
+- Escape in Settings or New group leaves the side pane open.
+
 ## [1.0.361] - 2026-12-30
 
 ### Added

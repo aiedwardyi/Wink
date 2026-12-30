@@ -167,7 +167,7 @@ describe("Onboarding engine check", () => {
     it("is offered a link sign-in, not the phone camera", async () => {
       const { host } = await desktop();
       expect(host.textContent).not.toContain("this phone's camera");
-      expect(host.textContent).toContain("Settings → Devices and click Copy Link");
+      expect(host.textContent).toContain("Settings → Devices → Other ways to connect");
       expect(host.querySelector("input")).not.toBeNull();
       expect(document.activeElement).toBe(host.querySelector("input"));
     });

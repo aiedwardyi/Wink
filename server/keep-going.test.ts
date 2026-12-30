@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +19,7 @@ import {
 import type { RateLimitsReport } from "./rate-limits-store.ts";
 import * as steerQueue from "./steer-queue.ts";
 import type { Message } from "./store.ts";
+import { recordTaskCompletion, seedTaskResumePacket } from "./task-state-fold.ts";
 import type { TaskResumePacket } from "./task-state.ts";
 
 // 12:00 in Seoul
@@ -44,6 +46,7 @@ function harness(overrides: { deviceId?: string; file?: string } = {}) {
     threadId: "t1" as string | null,
     busy: false,
     queued: false,
+    stopped: false,
     wakesPaused: false,
     recent: [] as Message[],
     packet: packetWith([{ step: "Write tests", status: "pending" }, { step: "Build UI", status: "pending" }]) as TaskResumePacket | null,
@@ -63,6 +66,7 @@ function harness(overrides: { deviceId?: string; file?: string } = {}) {
     botThreadId: () => state.threadId,
     busy: () => state.busy,
     queuedSends: () => state.queued,
+    stopped: () => state.stopped,
     wakesPaused: () => state.wakesPaused,
     recent: () => state.recent,
     packet: () => state.packet,
@@ -129,12 +133,12 @@ describe("KeepGoing gate", () => {
   it("keeps starting approved steps past twelve times in one day", async () => {
     const h = harness();
     h.keepGoing.enable("b1", "t1", h.state.packet);
-    for (let i = 0; i < 15; i++) {
+    for (let i = 0; i < 48; i++) {
       h.keepGoing.enable("b1", "t1", h.state.packet);
       await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Write tests" });
       h.state.now += 60_000;
     }
-    expect(h.dispatch).toHaveBeenCalledTimes(15);
+    expect(h.dispatch).toHaveBeenCalledTimes(48);
   });
 
   it("starts the first approved pending step when every gate passes", async () => {
@@ -247,8 +251,22 @@ describe("KeepGoing and a task that needs the person", () => {
     expect(h.paused).not.toHaveBeenCalled();
   });
 
+  it("goes on when the person answers before the next check", async () => {
+    const h = harness();
+    h.state.packet = needs();
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    await h.keepGoing.check("b1");
+    await h.keepGoing.check("b1");
+    h.state.packet = needs("Which repo?");
+    h.keepGoing.turnStarted("b1", "t1", true);
+    h.state.packet = needs();
+    await expect(new KeepGoing(h.deps).check("b1")).resolves.toEqual({ dispatched: "Write tests" });
+    expect(h.paused).not.toHaveBeenCalled();
+  });
+
   it.each<Blocker>([
     { kind: "approval", note: "Bash: npm test" },
+    { kind: "approval", note: "Bash: npm test", request: true },
     { kind: "input", note: "Pick one", request: true },
   ])("does not wait on a $kind request whose turn is gone", async (blocker) => {
     const h = harness();
@@ -256,6 +274,71 @@ describe("KeepGoing and a task that needs the person", () => {
     h.keepGoing.enable("b1", "t1", h.state.packet);
     await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Write tests" });
     expect(h.waiting).not.toHaveBeenCalled();
+  });
+
+  it("goes on with the step a failed turn left behind, and pauses when that fails too", async () => {
+    const h = harness();
+    const failed: TaskResumePacket["blockers"] = [{ kind: "engine", note: "The last turn ended before completing." }];
+    const steps: Plan = [{ step: "Write tests", status: "done" }, { step: "Build UI", status: "active" }];
+    h.state.packet = packetWith([...steps, { step: "Ship", status: "pending" }], failed);
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Build UI" });
+    expect(h.dispatch.mock.calls[0]![1]).toContain('"Build UI"');
+    expect(h.dispatch.mock.calls[0]![1]).not.toContain("first pending");
+    h.state.now += 60_000;
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Build UI" });
+    h.state.now += 60_000;
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ skipped: "paused" });
+    expect(h.paused).toHaveBeenCalledExactlyOnceWith("b1", "t1");
+  });
+
+  it("tells the person again when a new task needs what a finished one needed", async () => {
+    const h = harness();
+    h.state.packet = packetWith(plan, [{ kind: "input", note: "Which repo?" }]);
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    await h.keepGoing.check("b1");
+    h.state.packet = packetWith([{ step: "Write tests", status: "done" }], [{ kind: "input", note: "Which repo?" }]);
+    await h.keepGoing.check("b1");
+    h.state.packet = packetWith(plan, [{ kind: "input", note: "Which repo?" }]);
+    await h.keepGoing.check("b1");
+    expect(h.waiting).toHaveBeenCalledTimes(2);
+  });
+
+  it("leaves a settled message alone when its only active step is the automatic copy of the message", async () => {
+    const h = harness();
+    const stamp = { now: h.state.now, turnsAtWrite: 1 };
+    const seed = seedTaskResumePacket({ ...stamp, botId: "b1", threadId: "t1", text: "What time is it?", messageId: "m" });
+    h.state.packet = recordTaskCompletion(seed, { ...stamp, ok: true, reply: "Noon" });
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ skipped: "no-approved-step" });
+    expect(h.dispatch).not.toHaveBeenCalled();
+    h.state.packet = recordTaskCompletion(seed, { ...stamp, ok: false, reply: "" });
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "What time is it?" });
+  });
+
+  it("starts a pending step before an active one unless the turn failed", async () => {
+    const h = harness();
+    const active = { step: "Build UI", status: "active" } as const;
+    setPlan(h, [active, { step: "Write tests", status: "pending" }]);
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Write tests" });
+    setPlan(h, [active, { step: "Write tests", status: "done" }]);
+    h.state.panes = 1;
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ skipped: "workers-running" });
+    h.state.panes = 0;
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Build UI" });
+    expect(h.dispatch.mock.calls[1]![1]).toContain('active step "Build UI"');
+    setPlan(h, [{ ...active, status: "skipped" }]);
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ skipped: "no-approved-step" });
+    expect(h.dispatch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["crash", "stop", "shutdown"] as const)("goes on with the step a %s cut before a pending one", async (flushReason) => {
+    const h = harness();
+    setPlan(h, [{ step: "Build UI", status: "active" }, { step: "Write tests", status: "pending" }]);
+    h.state.packet!.flushReason = flushReason;
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Build UI" });
   });
 
   it("stays quiet about a note left on a finished task, and when switched off", async () => {
@@ -271,6 +354,16 @@ describe("KeepGoing and a task that needs the person", () => {
 });
 
 describe("KeepGoing dispatch", () => {
+  it("keeps pending step text out of the diagnostic log", async () => {
+    const { keepGoing, deps, state } = harness();
+    const log = vi.fn();
+    deps.log = log;
+    keepGoing.enable("b1", "t1", state.packet);
+    expect(await keepGoing.check("b1")).toEqual({ dispatched: "Write tests" });
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("started"));
+    expect(JSON.stringify(log.mock.calls)).not.toContain("Write tests");
+  });
+
   it("marks the turn unattended and resumes the current chat", async () => {
     const h = harness();
     h.keepGoing.enable("b1", "t1", h.state.packet);
@@ -278,6 +371,34 @@ describe("KeepGoing dispatch", () => {
     expect(h.dispatch.mock.calls[0]![2]).toEqual({ threadId: "t1", cardContinuation: true, unattended: true, keepGoingWake: true });
     expect(keepGoingTurnOptions("t9").unattended).toBe(true);
     expect(keepGoingTurnOptions("t9")).not.toHaveProperty("automationSource");
+  });
+
+  it("invalidates a wake approval after Off even if the person approves again", () => {
+    const { keepGoing, state } = harness();
+    keepGoing.enable("b1", "t1", state.packet);
+    const verify = keepGoing.wakeGuard("b1", "t1");
+    verify();
+    keepGoing.disable("b1", true);
+    expect(verify).toThrow(/cancelled/);
+    keepGoing.enable("b1", "t1", state.packet);
+    expect(verify).toThrow(/cancelled/);
+    keepGoing.wakeGuard("b1", "t1")();
+  });
+
+  it("lets a wake go on after a limit whatever the used-up account has left, but not before a set time or after Off", () => {
+    const { keepGoing, state, deps } = harness();
+    deps.cachedUsage = () => ({ ...state.usage!, windows: [{ id: "five_hour", usedPercent: 100, resetsAt: null }] });
+    keepGoing.enable("b1", "t1", state.packet);
+    expect(keepGoing.wakeGuard("b1", "t1")).toThrow(/cancelled/);
+    const goesOn = keepGoing.wakeGuard("b1", "t1", true);
+    goesOn();
+    expect(keepGoing.fromTool("b1", "t1", true, state.packet, new Date(state.now + 60_000).toISOString())).toEqual({ ok: true });
+    const early = keepGoing.wakeGuard("b1", "t1", true);
+    expect(early).toThrow(/cancelled/);
+    state.now += 60_000;
+    early();
+    keepGoing.disable("b1", true);
+    expect(early).toThrow(/cancelled/);
   });
 
   it("drops the receipt when the bot turns out to be busy at dispatch", async () => {
@@ -333,6 +454,73 @@ describe("KeepGoing task approval", () => {
 });
 
 describe("KeepGoing failure pause", () => {
+  it.each(["plan", "open", "close", "replace", "message"])("waits quietly on a script until a change to %s", async change => {
+    const h = harness();
+    let scripts = "demo,review";
+    h.deps.livePanes = async () => scripts ? { working: 0, scripts } : 0;
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    for (let i = 0; i < 2; i++) await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Write tests" });
+    for (let i = 0; i < 3; i++) await expect(h.keepGoing.check("b1")).resolves.toEqual({ skipped: "workers-running" });
+    h.keepGoing.turnStarted("b1", "group", true);
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ skipped: "workers-running" });
+    expect(h.keepGoing.view("b1")).toEqual({ paused: null });
+    expect(h.dispatch).toHaveBeenCalledTimes(2);
+    expect(h.paused).not.toHaveBeenCalled();
+    expect(h.waiting).not.toHaveBeenCalled();
+    if (change === "plan") h.state.packet!.plan[0]!.status = "done";
+    if (change === "open") scripts += ",tests";
+    if (change === "close") scripts = "";
+    if (change === "replace") scripts = "demo,tests";
+    if (change === "message") h.keepGoing.turnStarted("b1", "t1", true);
+    const step = change === "plan" ? "Build UI" : "Write tests";
+    for (let i = 0; i < 2; i++) await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: step });
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ skipped: scripts ? "workers-running" : "paused" });
+  });
+
+  it("waits for two starts with the same script and keeps waiting across a restart", async () => {
+    const h = harness();
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    await h.keepGoing.check("b1");
+    h.deps.livePanes = async () => ({ working: 0, scripts: "demo" });
+    for (let i = 0; i < 2; i++) await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Write tests" });
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ skipped: "workers-running" });
+    const restarted = new KeepGoing(h.deps);
+    restarted.turnStarted("b1", "t1", false);
+    await expect(restarted.check("b1")).resolves.toEqual({ skipped: "workers-running" });
+    expect(h.dispatch).toHaveBeenCalledTimes(3);
+    expect(h.paused).not.toHaveBeenCalled();
+  });
+
+  it("goes on when the script it waited for closed while Wink restarted", async () => {
+    const h = harness();
+    h.deps.livePanes = async () => ({ working: 0, scripts: "demo" });
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    for (let i = 0; i < 2; i++) await h.keepGoing.check("b1");
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ skipped: "workers-running" });
+    h.deps.livePanes = async () => 0;
+    const restarted = new KeepGoing(h.deps);
+    for (let i = 0; i < 2; i++) await expect(restarted.check("b1")).resolves.toEqual({ dispatched: "Write tests" });
+    await expect(restarted.check("b1")).resolves.toEqual({ skipped: "paused" });
+    expect(h.paused).toHaveBeenCalledOnce();
+  });
+
+  it("goes on while each start finishes something, though the plan stays one step", async () => {
+    const h = harness();
+    setPlan(h, [{ step: "Check 12 trays", status: "active" }]);
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    h.dispatch.mockImplementation(async () => { h.state.packet!.completed.push({ note: "Checked a tray", at: h.state.now + 1 }); });
+    for (let i = 0; i < 4; i++) {
+      await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Check 12 trays" });
+      h.state.now += 60_000;
+    }
+    h.dispatch.mockImplementation(async () => {});
+    for (let i = 0; i < 2; i++) {
+      await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Check 12 trays" });
+      h.state.now += 60_000;
+    }
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ skipped: "paused" });
+  });
+
   it("pauses after two dispatches in a row without progress and says so once", async () => {
     const h = harness();
     h.keepGoing.enable("b1", "t1", h.state.packet);
@@ -369,19 +557,38 @@ describe("KeepGoing failure pause", () => {
     expect(h.paused).not.toHaveBeenCalled();
   });
 
-  it("counts failed dispatches toward the pause and starts fresh after re-approval", async () => {
+  it.each([false, true])("pauses after two failed starts until re-approval, script open = %s", async script => {
     const h = harness();
+    if (script) h.deps.livePanes = async () => ({ working: 0, scripts: "dev-server-pane" });
     h.keepGoing.enable("b1", "t1", h.state.packet);
     h.state.dispatchError = new Error("engine down");
-    await h.keepGoing.check("b1");
-    await h.keepGoing.check("b1");
+    for (let i = 0; i < 2; i++) {
+      await expect(h.keepGoing.check("b1")).resolves.toEqual({ skipped: "dispatch-failed" });
+      h.state.now += KEEP_GOING_INTERVAL_MS;
+    }
     await expect(h.keepGoing.check("b1")).resolves.toEqual({ skipped: "paused" });
+    expect(h.paused).toHaveBeenCalledOnce();
     h.state.dispatchError = null;
     h.keepGoing.disable("b1");
     h.state.now += 1;
     h.keepGoing.enable("b1", "t1", h.state.packet);
     expect(h.keepGoing.view("b1")).toEqual({ paused: null });
     await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Write tests" });
+  });
+
+  it.each([[true, false], [false, true]])("pauses with a script open when one start fails and one makes no progress, failed = %s then %s", async (first, second) => {
+    const h = harness();
+    h.deps.livePanes = async () => ({ working: 0, scripts: "dev-server-pane" });
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    for (const failed of [first, second]) {
+      h.state.dispatchError = failed ? new Error("engine down") : null;
+      await h.keepGoing.check("b1");
+      h.state.now += KEEP_GOING_INTERVAL_MS;
+    }
+    h.state.dispatchError = null;
+    for (let i = 0; i < 2; i++) await expect(h.keepGoing.check("b1")).resolves.toEqual({ skipped: "paused" });
+    expect(h.paused).toHaveBeenCalledOnce();
+    expect(h.dispatch).toHaveBeenCalledTimes(2);
   });
 
   it("keeps receipts across a restart", async () => {
@@ -530,6 +737,27 @@ describe("KeepGoing two PCs", () => {
 });
 
 describe("KeepGoing tick", () => {
+  it.each(["tool", "settings"])("checks at the first idle tick after turning it on mid-turn (%s)", async (via) => {
+    const h = harness();
+    h.keepGoing.turnStarted("b1", "t1", true);
+    expect(h.keepGoing.rules("b1", "t1")).toBe("");
+    h.state.busy = via === "settings";
+    if (via === "settings") h.keepGoing.enable("b1", "t1", h.state.packet);
+    else expect(h.keepGoing.fromTool("b1", "t1", true, h.state.packet)).toEqual({ ok: true });
+    const checks = vi.spyOn(h.keepGoing, "check");
+    h.state.busy = true;
+    h.keepGoing.tick();
+    expect(h.dispatch).not.toHaveBeenCalled();
+    h.state.busy = false;
+    h.state.now += 2 * 60_000;
+    h.keepGoing.tick();
+    await checks.mock.results.at(-1)?.value;
+    expect(h.dispatch).toHaveBeenCalledTimes(1);
+    expect(KEEP_GOING_RULES).toContain("Don't end a turn");
+    h.keepGoing.tick();
+    expect(checks).toHaveBeenCalledTimes(1);
+  });
+
   it("checks each bot once per interval and never right after a restart", async () => {
     const h = harness();
     h.keepGoing.enable("b1", "t1", h.state.packet);
@@ -549,6 +777,29 @@ describe("KeepGoing tick", () => {
 });
 
 describe("KeepGoing rules block", () => {
+  it("shows Stop until the person writes again", () => {
+    const h = harness();
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    h.state.stopped = h.state.wakesPaused = true;
+    expect(h.keepGoing.view("b1")?.paused).not.toBeNull();
+    expect(h.keepGoing.view("b1")).toEqual({ paused: "bot-paused" });
+    h.state.stopped = h.state.wakesPaused = false;
+    h.keepGoing.turnStarted("b1", "t1", true);
+    expect(h.keepGoing.view("b1")).toEqual({ paused: null });
+  });
+
+  it("lets a wake continue after a usage reset without treating the wait as Stop", async () => {
+    const h = harness();
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    const verify = h.keepGoing.wakeGuard("b1", "t1");
+    h.state.wakesPaused = true;
+    expect(await h.keepGoing.check("b1")).toEqual({ skipped: "wakes-paused" });
+    expect(h.keepGoing.rules("b1", "t1")).toContain(KEEP_GOING_RULES);
+    expect(verify).not.toThrow();
+    h.state.wakesPaused = false;
+    expect(await h.keepGoing.check("b1")).toEqual({ dispatched: "Write tests" });
+  });
+
   it("rides the turn instructions only while the switch is on", () => {
     const h = harness();
     expect(h.keepGoing.rules("b1", "t1")).toBe("");
@@ -563,7 +814,114 @@ describe("KeepGoing rules block", () => {
 });
 
 describe("KeepGoing set_keep_going", () => {
-  it("refuses on from a turn the user did not start", () => {
+  it("announces an automatic switch-off once", () => {
+    const h = harness();
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    h.keepGoing.turnStarted("b1", "t1", false);
+    expect(h.keepGoing.fromTool("b1", "t1", false, null)).toEqual({ ok: true });
+    expect(h.paused.mock.calls.length + h.waiting.mock.calls.length).toBeGreaterThan(0);
+    h.keepGoing.fromTool("b1", "t1", false, null);
+    expect(h.paused).toHaveBeenCalledExactlyOnceWith("b1", "t1", "off");
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    h.keepGoing.turnStarted("b1", "t1", true);
+    h.keepGoing.fromTool("b1", "t1", false, null);
+    expect(h.paused).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a failed save of Off, stays off locally and allows a retry", async () => {
+    const folder = join(dir, "settings");
+    const { keepGoing, state, deps } = harness({ file: join(folder, "mode.json") });
+    keepGoing.enable("b1", "t1", state.packet);
+    renameSync(folder, join(dir, "original"));
+    writeFileSync(folder, "not a directory");
+    expect(() => keepGoing.disable("b1", true)).toThrow("Agentic Mode is off, but Wink could not save that. Try again before you restart.");
+    expect(await keepGoing.check("b1")).toEqual({ skipped: "off" });
+    expect(keepGoing.rules("b1", "t1")).toBe("");
+    expect(keepGoing.view("b1")).not.toBeNull();
+    rmSync(folder);
+    renameSync(join(dir, "original"), folder);
+    expect(new KeepGoing(deps).view("b1")).toEqual({ paused: null });
+    keepGoing.disable("b1", true);
+    expect(keepGoing.view("b1")).toBeNull();
+    expect(new KeepGoing(deps).view("b1")).toBeNull();
+  });
+
+  it("reports a failed save of On without starting work", async () => {
+    const folder = join(dir, "settings");
+    writeFileSync(folder, "not a directory");
+    const { keepGoing, deps } = harness({ file: join(folder, "mode.json") });
+    expect(() => keepGoing.enable("b1", "t1", null)).toThrow();
+    expect(keepGoing.view("b1")).toBeNull();
+    expect(new KeepGoing(deps).view("b1")).toBeNull();
+    expect(await keepGoing.check("b1")).toEqual({ skipped: "off" });
+  });
+
+  it("starts on Auto in its own chat from a wake", () => {
+    const h = harness();
+    h.keepGoing.turnStarted("b1", "t1", false);
+    expect(h.keepGoing.fromTool("b1", "g1", true, h.state.packet, undefined, true)).toHaveProperty("error");
+    expect(h.keepGoing.fromTool("b1", "t1", true, h.state.packet, undefined, true)).toEqual({ ok: true });
+    expect(h.keepGoing.view("b1")).toEqual({ paused: null });
+  });
+
+  it.each([undefined, "2030-01-01T12:00:00Z"])("restarts on Auto after no progress with delay %s but honors Stop", (delay) => {
+    const h = harness();
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    h.keepGoing.turnStarted("b1", "t1", false);
+    h.keepGoing.pause("b1", "no-progress");
+    const start = () => h.keepGoing.fromTool("b1", "t1", true, h.state.packet, delay, true);
+    expect(start()).toEqual({ ok: true });
+    expect(h.keepGoing.view("b1")).toEqual({ paused: delay ? "waiting" : null });
+    h.keepGoing.pause("b1", "no-progress");
+    h.keepGoing.pause("b1", "bot-paused");
+    expect(start()).toHaveProperty("error");
+    expect(h.keepGoing.view("b1")).toEqual({ paused: "bot-paused" });
+    h.keepGoing.turnStarted("b1", "t1", true);
+    expect(start()).toEqual({ ok: true });
+  });
+
+  it("keeps a person's switch off across an Auto wake and restart", () => {
+    const h = harness();
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    h.keepGoing.disable("b1");
+    const reopened = new KeepGoing(h.deps);
+    reopened.turnStarted("b1", "t1", false);
+    expect(reopened.fromTool("b1", "t1", true, null, undefined, true)).toHaveProperty("error");
+    reopened.turnStarted("b1", "t1", true);
+    expect(reopened.fromTool("b1", "t1", true, h.state.packet, undefined, true)).toEqual({ ok: true });
+  });
+
+  it("takes an Off saved by an older version as the person's, and a bot's own Off as the bot's", () => {
+    const h = harness();
+    const autoStart = () => {
+      const reopened = new KeepGoing(h.deps);
+      reopened.turnStarted("b1", "t1", false);
+      return reopened.fromTool("b1", "t1", true, h.state.packet, undefined, true);
+    };
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    h.keepGoing.disable("b1");
+    const saved = JSON.parse(readFileSync(h.deps.file!, "utf8"));
+    delete saved.bots.b1.paused;
+    delete saved.bots.b1.byBot;
+    writeFileSync(h.deps.file!, JSON.stringify(saved));
+    expect(autoStart()).toHaveProperty("error");
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    h.keepGoing.disable("b1", false);
+    expect(autoStart()).toEqual({ ok: true });
+  });
+
+  it("manual Off ends the current typed turn's permission until the next message", () => {
+    const { keepGoing, state } = harness();
+    keepGoing.enable("b1", "t1", state.packet);
+    keepGoing.turnStarted("b1", "t1", true);
+    keepGoing.disable("b1", true);
+    expect(keepGoing.fromTool("b1", "t1", true, state.packet)).toHaveProperty("error");
+    expect(keepGoing.view("b1")).toBeNull();
+    keepGoing.turnStarted("b1", "t1", true);
+    expect(keepGoing.fromTool("b1", "t1", true, state.packet)).toEqual({ ok: true });
+  });
+
+  it("refuses on from an Ask turn the user did not start", () => {
     const h = harness();
     h.keepGoing.turnStarted("b1", "t1", false);
     expect(h.keepGoing.fromTool("b1", "t1", true, h.state.packet)).toEqual({ error: expect.stringContaining("user") });
@@ -630,11 +988,13 @@ describe("KeepGoing start_after", () => {
     expect(JSON.parse(readFileSync(h.deps.file!, "utf8")).bots.b1.startAfter).toBe(startAfter);
     const reloaded = new KeepGoing(h.deps);
     h.state.now = Date.parse(startAfter) - 1;
+    expect(reloaded.view("b1")).toEqual({ paused: "waiting" });
     await expect(reloaded.check("b1")).resolves.toEqual({ skipped: "waiting" });
     expect(h.livePanes).not.toHaveBeenCalled();
     expect(h.dispatch).not.toHaveBeenCalled();
     expect(reloaded.receipts("b1")).toEqual([]);
     h.state.now++;
+    expect(reloaded.view("b1")).toEqual({ paused: null });
     await expect(reloaded.check("b1")).resolves.toEqual({ dispatched: "Write tests" });
     expect(JSON.parse(readFileSync(h.deps.file!, "utf8")).bots.b1).not.toHaveProperty("startAfter");
   });
@@ -741,7 +1101,7 @@ describe("KeepGoing start_after", () => {
     expect(h.keepGoing.view("b1")).toEqual({ paused: reason });
     h.keepGoing.turnStarted("b1", "t1", true);
     expect(h.keepGoing.fromTool("b1", "t1", true, h.state.packet, startAfter)).toEqual({ ok: true });
-    expect(new KeepGoing(h.deps).view("b1")).toEqual({ paused: null });
+    expect(new KeepGoing(h.deps).view("b1")).toEqual({ paused: "waiting" });
     h.state.now = Date.parse(startAfter) - 1;
     await expect(h.keepGoing.check("b1")).resolves.toEqual({ skipped: "waiting" });
     h.state.now++;
@@ -824,10 +1184,46 @@ describe("KeepGoing review regressions", () => {
     expect(new KeepGoing(h.deps).view("b1")).toEqual({ paused: "usage-unknown" });
   });
 
+  it("shows a full usage window as paused until it resets", async () => {
+    const h = harness();
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    h.state.usage = {
+      windows: [{ id: "five_hour", usedPercent: 100, resetsAt: NOON_KST + 60 * 60_000 }],
+      observedAt: new Date(NOON_KST).toISOString(),
+    };
+    h.state.now += KEEP_GOING_INTERVAL_MS;
+    expect(await h.keepGoing.check("b1")).toEqual({ skipped: "usage-low" });
+    expect(h.keepGoing.view("b1")?.paused !== null || h.paused.mock.calls.length > 0).toBe(true);
+    expect(h.keepGoing.view("b1")).toEqual({ paused: "usage-low" });
+    h.state.now += KEEP_GOING_INTERVAL_MS;
+    expect(h.keepGoing.view("b1")).toEqual({ paused: null });
+  });
+
   it("shows retained stale usage as paused", async () => {
     const h = harness();
+    h.deps.cachedUsage = () => h.state.usage;
     h.state.usage!.observedAt = new Date(NOON_KST - KEEP_GOING_USAGE_FRESH_MS - 1).toISOString();
     h.keepGoing.enable("b1", "t1", h.state.packet);
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ skipped: "usage-stale" });
+    expect(h.keepGoing.view("b1")).toEqual({ paused: "usage-stale" });
+    h.changed.mockClear();
+    h.state.usage!.observedAt = new Date(h.state.now).toISOString();
+    expect(h.keepGoing.view("b1")).toEqual({ paused: null });
+    h.keepGoing.tick();
+    h.keepGoing.tick();
+    expect(h.changed).toHaveBeenCalledExactlyOnceWith("b1");
+    expect(h.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("does not take an old usage reading for a pause before a check read it again", async () => {
+    const h = harness();
+    const old = { ...h.state.usage!, observedAt: new Date(NOON_KST - KEEP_GOING_USAGE_FRESH_MS - 1).toISOString() };
+    h.deps.cachedUsage = () => old;
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    expect(h.keepGoing.view("b1")).toEqual({ paused: null });
+    expect(h.keepGoing.rules("b1", "t1")).toBe(` ${KEEP_GOING_RULES}`);
+    expect(h.keepGoing.wakeGuard("b1", "t1")).not.toThrow();
+    h.state.usage = old;
     await expect(h.keepGoing.check("b1")).resolves.toEqual({ skipped: "usage-stale" });
     expect(h.keepGoing.view("b1")).toEqual({ paused: "usage-stale" });
   });
@@ -930,11 +1326,12 @@ describe("KeepGoing server wiring", () => {
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   const usageStart = source.indexOf("  usage:", source.indexOf("const keepGoing = new KeepGoing("));
   const usage = source.slice(usageStart + "  usage: ".length, source.indexOf(",\n  livePanes:", usageStart));
-  const readUsageCall = new Function("scope", `with (scope) { return (${usage})("b1"); }`);
+  const instance = source.slice(source.indexOf("function keepGoingInstance("), source.indexOf("const privateChat ="));
+  const readUsageCall = new Function("scope", `with (scope) { ${stripTypeScriptTypes(instance)} return (${usage})("b1"); }`);
   const readUsage = (scope: object) => readUsageCall({ accounts: { snapshot: [], defaultFor: () => undefined }, ...scope });
   it.each(["running", "queued"])("continues a private plan with a %s group", async state => {
     const h = harness();
-    const start = source.indexOf("// Declared before wireBot reads it");
+    const start = source.indexOf("const privateChat =");
     const gates = source.slice(start, source.indexOf("  wakesPaused:", start));
     const { busy, queuedSends } = new Function("scope", `with (scope) { ${gates} }); return keepGoing; }`)({
       ...steerQueue, KeepGoing: Object, botWorking: () => state === "running", botHasActiveTurn: () => h.state.busy,
@@ -978,7 +1375,7 @@ describe("KeepGoing server wiring", () => {
     const startAfter = "2026-10-20T12:30:00+09:00";
     const json = vi.fn();
     const scope = {
-      method: "POST", path: "/api/internal/keep-going", req: {}, res: {},
+      method: "POST", path: "/api/internal/keep-going", req: {}, res: {}, caller: vi.fn(), callersTurn: vi.fn(),
       readBody: async () => ({ fromBotId: "b1", fromThreadId: "t1", on: true, start_after: startAfter }),
       store: { bot: () => ({ id: "b1", threadId: "t1" }) },
       keepGoing: h.keepGoing, taskPacketForWrite: () => h.state.packet,

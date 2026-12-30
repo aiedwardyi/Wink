@@ -2004,3 +2004,75 @@ describe("RemoteTerminalView", () => {
     }
   });
 });
+
+it("returns to chat without opening Main when a tapped worker disappears", async () => {
+  const panes = [{ sessionId: "main", main: true }, { sessionId: "worker", main: false }];
+  store.api.mockImplementation(async (path: string) => {
+    if (path.includes("sessionId=worker")) throw new Error("Unknown terminal");
+    return { sessionId: "main", screenText: "main", generation: 1, panes };
+  });
+  const onClose = vi.fn();
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const render = async (visible: boolean, paneFocus?: { sessionId: string; workerOnly: boolean }) =>
+    act(async () => root.render(createElement(I18nProvider, null, createElement(RemoteTerminalView, {
+      bot: { id: "fern", name: "Fern", messages: [] }, visible, onClose, paneFocus,
+    }))));
+  try {
+    await render(true);
+    await render(false);
+    store.api.mockClear();
+    await render(true, { sessionId: "worker", workerOnly: true });
+    await vi.waitFor(() => expect(onClose.mock.calls.length || store.api.mock.calls.length > 1).toBeTruthy());
+    expect.soft(store.api.mock.calls.map(([path]) => path)).toEqual(["/api/bots/fern/terminal?sessionId=worker"]);
+    expect(onClose).toHaveBeenCalledOnce();
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
+
+async function tapWorker(read: (path: string, worker: boolean) => unknown) {
+  store.api.mockImplementation(async (path: string) => read(path, path.includes("sessionId=worker")));
+  const onClose = vi.fn();
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  await act(async () => root.render(createElement(I18nProvider, null, createElement(RemoteTerminalView, {
+    bot: { id: "bot-1", name: "Ada", messages: [] }, visible: true, onClose, paneFocus: { sessionId: "worker", workerOnly: true },
+  }))));
+  return { host, root, onClose };
+}
+
+it.each<[string, () => unknown]>([
+  ["the network drops a read", () => { throw new ConnectionError(); }],
+  ["the PC is too busy for a read", () => { throw new ServerError("terminal bridge unreachable"); }],
+  ["an answer is cut off", () => ({})],
+])("keeps a tapped worker open when %s, and shows it on the next one", async (_name, fail) => {
+  const panes = [{ sessionId: "main", label: "Main", main: true }, { sessionId: "worker", label: "Fern", main: false }];
+  let reads = 0;
+  const { host, root, onClose } = await tapWorker((_path, worker) => (worker && reads++ === 0 ? fail() : { screenText: worker ? "fern at work" : "main", sessionId: worker ? "worker" : "main", generation: 1, panes }));
+  try {
+    await vi.waitFor(() => expect(onClose.mock.calls.length > 0 || host.textContent?.includes("fern at work")).toBe(true), { timeout: 5_000 });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(title(host)).toContain("Fern");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("shows an ended worker picked in the list after its tap failed", async () => {
+  const panes = [{ sessionId: "main", label: "Main", main: true }, { sessionId: "worker", label: "Fern", main: false, exited: true }];
+  let reads = 0;
+  const { host, root, onClose } = await tapWorker((_path, worker) => {
+    if (worker && reads++ === 0) throw new ConnectionError();
+    return { screenText: worker ? "fern is done" : "main", sessionId: worker ? "worker" : "main", generation: 1, exited: worker, panes };
+  });
+  try {
+    await pickMain(host);
+    await pickPane(host, "Fern");
+    expect(onClose).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("fern is done");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

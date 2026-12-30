@@ -215,7 +215,7 @@ export function persistPeerUserReply(
   if (event.type !== "item.completed" || event.itemType !== "assistant_text") return false;
   const turn = joinedTurn(event);
   if (!turn?.split) {
-    if (turn && !event.summarized && hasWords(event.text) && !turn.toPeer?.(event.text)) {
+    if (turn && !event.summarized && !event.beforeLine && hasWords(event.text) && !turn.toPeer?.(event.text)) {
       for (const input of turn.inputs.values()) {
         if (input.delivery === "taken" || input.delivery === "folded") input.answered = true;
         else if (input.delivery === "pending") input.beforeRead = () => store.findLastOnPath?.(turn.threadId, () => true)?.id;

@@ -13,7 +13,9 @@ describe("the card under a guest link", () => {
     { "user-agent": KAKAO, "accept-language": "en-US" },
     { "accept-language": "ko-KR,ko;q=0.9,en-US;q=0.8" },
   ])("is Korean for %o", (headers) => {
-    const words = card(visitorCard(page, headers));
+    const html = visitorCard(page, headers);
+    expect(html).toContain('<html lang="ko" ');
+    const words = card(html);
     expect(words).toEqual({ ...card(page), title: "Wink 그룹에 초대받았어요", description: "대화를 읽고 답도 할 수 있어요. 설치할 것 없어요." });
     expect(words.image).toBe("https://getwink.dev/og-halo.png");
   });

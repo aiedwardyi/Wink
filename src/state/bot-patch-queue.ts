@@ -139,6 +139,12 @@ const editedFields = <Row extends { id: string }>(row: Row, patch: object): Row 
   return { ...Object.fromEntries(fields.map((key) => [key, row[key]])), id: row.id } as Row;
 };
 
+/** Whether the row has every value of the edit, so only the answer to it was lost. */
+const holds = (row: object, { acknowledgeLocalAuto: _, ...edit }: QueuedEdit): boolean => {
+  const now = new Map(Object.entries(row));
+  return Object.entries(edit).every(([key, value]) => JSON.stringify(now.get(key)) === JSON.stringify(value));
+};
+
 /**
  * A per-bot mutation lane: edits debounce together, requests never overtake
  * one another, and every response/error is folded back from an authoritative
@@ -218,9 +224,11 @@ export function createBotPatchQueue<Row extends { id: string } = BotAnnouncement
         entry.controller = new AbortController();
         sending.add(entry.controller);
         let bot: Row | null = entry.fallback ?? null;
+        let landed = false;
         try {
           bot = await options.reconcile(entry.botId, entry.controller.signal);
           if (bot) entry.fallback = bot;
+          landed = Boolean(bot && holds(bot, patch));
         } catch {
           // The captured pre-edit bot is safer than leaving rejected input in
           // state when the reconciliation request is unavailable too.
@@ -229,9 +237,11 @@ export function createBotPatchQueue<Row extends { id: string } = BotAnnouncement
         // that result back into state would resurrect the deleted bot.
         if (disposed || entry.cancelled) return;
         if (bot) options.onAuthoritative(editedFields(bot, stateOverlay(patch)), laterEdits(entry));
-        options.onError(caught instanceof Error ? caught : new Error(String(caught)));
-        for (const onError of failed) onError();
-        setDescriptionSaveStatus(entry.botId, patch, "idle", laterEdits(entry));
+        if (!landed) {
+          options.onError(caught instanceof Error ? caught : new Error(String(caught)));
+          for (const onError of failed) onError();
+        }
+        setDescriptionSaveStatus(entry.botId, patch, landed ? "saved" : "idle", laterEdits(entry));
       }
     } finally {
       if (entry.controller) sending.delete(entry.controller);

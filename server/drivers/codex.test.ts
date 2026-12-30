@@ -862,6 +862,29 @@ describe("CodexDriver turns (fake app-server)", () => {
     });
   });
 
+  it("shows a helper call from start to finish on a normal turn", async () => {
+    const fixture = join(scratch, "helper.json");
+    const dump = join(scratch, "dump.json");
+    const item = { id: "sub-1", type: "collabAgentToolCall", tool: "spawn_agent" };
+    const turn = { threadId: "codex-thread-1", turnId: "native-turn-1" };
+    writeFileSync(fixture, JSON.stringify([
+      { method: "item/started", params: { ...turn, item: { ...item, status: "inProgress" } } },
+      { method: "item/completed", params: { ...turn, item: { ...item, status: "completed" } } },
+    ]));
+    await create({ environment: { CODEX_HOME: scratch, FAKE_CODEX_TOOL_FIXTURE: fixture, FAKE_CODEX_DUMP: dump } });
+    await instance.adapter.sendTurn({ threadId: "t-collab", text: "Check ledger" });
+    await recorder.until((event) => event.type === "turn.completed");
+    const { argv } = JSON.parse(readFileSync(dump, "utf8")) as { argv: string[] };
+    const tools = recorder.events.filter((event) => (event.type === "item.started" || event.type === "item.completed") && event.itemType === "tool");
+    const disabled = argv.some((arg) => arg.includes("multi_agent=false"));
+    expect(disabled || tools.some(event => event.type === "item.started")).toBe(true);
+    expect(disabled).toBe(false);
+    expect(tools).toMatchObject([
+      { type: "item.started", itemId: item.id, title: item.tool },
+      { type: "item.completed", itemId: item.id, ok: true },
+    ]);
+  });
+
   it.each([
     ["ends at the first no_reply_needed result as a clean finish", [], 1],
     ["runs on past no_reply_needed when the user typed into the turn", [{ id: "m1", role: "user", kind: "text", text: "wake", at: Number.MAX_SAFE_INTEGER }], 2],
@@ -2041,7 +2064,7 @@ describe("CodexDriver turns (fake app-server)", () => {
         config: { cli: SLOW_CLI, fullAuto: false },
       });
       const snap = await instance.snapshot();
-      expect(snap).toMatchObject({ state: "unavailable", reason: `\`${SLOW_CLI}\` did not answer --version` });
+      expect(snap).toMatchObject({ state: "unavailable", reason: "Check timed out" });
       expect(snap.cliMissing).toBe(false);
     } finally {
       delete process.env.SLOW_VERSION_DELAY_MS;

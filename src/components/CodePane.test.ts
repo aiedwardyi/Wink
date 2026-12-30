@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { MapWorker } from "../../shared/map-pane";
 import { CodePane } from "./CodePane";
+import { paint, PLAYWRIGHT } from "./paint.test-dom";
 import * as i18n from "@/lib/i18n";
 import * as highlight from "@/lib/map-highlight";
 import { closeShow, closeTab, paneTabs, tabKey } from "@/lib/show-pane";
@@ -685,6 +686,24 @@ it("lets Back close the helper picker without closing the pane", async () => {
   await act(async () => layer!.close!());
   expect(document.querySelector(".code-pop")).toBeNull();
   expect(document.activeElement).toBe(host.querySelector(".code-pick"));
+});
+
+it("scrolls a long helper picker inside the window", async () => {
+  await show();
+  await emit(Array.from({ length: 40 }, (_, i) => ({ ...workers[0], id: `w${i}`, nick: `HELPER-${i}` })));
+  await click(host.querySelector<HTMLElement>(".code-pick"));
+  const menu = document.querySelector<HTMLElement>(".code-pop")!;
+  expect(menu.className).toContain("overflow-y-auto");
+  expect(menu.style.maxHeight).toBe(`calc(100dvh - ${parseFloat(menu.style.top) + 8}px)`);
+  if (!PLAYWRIGHT) return;
+  const tab = await paint(`<style>${readFileSync("src/components/CodePane.css", "utf8")}</style>${menu.outerHTML}`, { viewport: { width: 900, height: 500 } });
+  await tab.goto("http://wink.test/");
+  const last = tab.locator("button").last();
+  const seen = () => last.evaluate((row: Element) => row.getBoundingClientRect().bottom <= innerHeight - 8);
+  expect(await seen()).toBe(false);
+  await tab.locator("button").first().hover();
+  await tab.mouse.wheel(0, 5_000);
+  await expect.poll(seen).toBe(true);
 });
 
 it("keeps diff stat counts in the mono font", () => {

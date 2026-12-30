@@ -12,7 +12,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, X } from "lucide-rea
 import type { Message } from "@/state/store";
 import { ARRIVAL_GLOW_ANIMATION } from "@/lib/arrival-glow";
 import { CARD_BUTTON } from "@/lib/button-style";
-import { DEMO_CHIP } from "@/lib/chip-style";
+import { RECOMMENDED_CHIP } from "@/lib/chip-style";
 import { choiceLabel } from "@/lib/choice-label";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
@@ -71,7 +71,6 @@ const CHOICE_ROW = cn(CHIP, "relative block w-full min-w-0 px-9 py-[7px] text-ce
 // two short choices share the card's line while both fit it whole
 const CHOICE_PAIR = cn(CHIP, "relative flex min-w-max flex-1 items-center justify-center gap-1.5 px-3.5 py-[7px] pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-[5px]");
 const CHOICE_NUMBER = "absolute left-[7px] top-[8px] flex size-[18px] items-center justify-center rounded-full border border-hairline bg-card text-[11px] font-semibold leading-none tabular-nums text-ink-secondary before:content-[attr(data-choice-number)]";
-const RECOMMENDED_CHIP = cn(DEMO_CHIP, "inline-flex h-[18px] shrink-0 bg-card px-2 align-[1px] text-[11px] text-success ring-1 ring-inset ring-success/35");
 // a click's detail counts the presses; Enter and Space give 0
 const byKeyboard = (event: MouseEvent) => event.detail === 0;
 

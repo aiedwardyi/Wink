@@ -7,6 +7,7 @@ import { z } from "zod";
 
 import { writeFileAtomic } from "./atomic.ts";
 import { peerMessagePrompt } from "./chief-of-staff.ts";
+import type { CallerSnapshot } from "./comms-root.ts";
 import { droppedLine, findDelegationReceipt, loadDelegationReceipts, orphanEnd, orphans, recordDelegationReceipt, receiptSnapshot, resetDelegationReceipts, stillQueued, toldReceipts } from "./delegation-ledger.ts";
 import { terminalMailState, type MailDestination, type MailState } from "./mail-types.ts";
 import { publishPeerReply, replyDestinations, wakeForPeerReply } from "./peer-reply-publication.ts";
@@ -175,9 +176,33 @@ export interface DelegationPollResult {
   body: { error: string } | { status: string; toBotName: string; result?: string; sameTurn?: true };
 }
 
+const peerWaits = new Map<symbol, string>();
+
+export function waitForAnswer<T>(taskId: string, answer: Promise<T>): Promise<T> {
+  const wait = Symbol();
+  peerWaits.set(wait, taskId);
+  return answer.finally(() => peerWaits.delete(wait));
+}
+
+export function answeringAskFrom(askerId: string, reply: CallerSnapshot): boolean {
+  for (const id of peerWaits.values()) {
+    const receipt = findDelegationReceipt(id);
+    if (receipt?.kind !== "ask" || receipt.state !== "running") continue;
+    const { source, target } = receipt;
+    if (target?.botId === reply.botId && target.threadId === reply.threadId && target.turnId === reply.turnId &&
+      source?.botId === askerId && turnRegistry.get(source.turnId)?.botId === askerId) return true;
+  }
+  return false;
+}
+
+export function pollDelegation(...args: Parameters<typeof pollTask>) {
+  const answer = pollTask(...args);
+  return args[3] > 0 ? waitForAnswer(args[0], answer) : answer;
+}
+
 /** check/wait_delegation's read: a bounded long-poll, so the delegating bot parks
  * one cheap request instead of burning a model inference per status check. */
-export async function pollDelegation(
+async function pollTask(
   taskId: string,
   fromBotId: string,
   fromThreadId: string,

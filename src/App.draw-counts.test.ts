@@ -2,6 +2,7 @@
 import { act, createElement, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { PHONE_QUERY } from "@/lib/phone-swipe";
 import { SNAPSHOT_CACHE_KEY } from "@/state/snapshot-cache";
 
 // oxlint-disable-next-line anti-slop/no-module-mocking -- The PDF worker needs a real browser.
@@ -18,6 +19,7 @@ const LIST = ["Sidebar", "BotListItem", "SidebarBotListItem", "GroupListItem"];
 let App: typeof import("./App").default;
 let host: HTMLDivElement;
 let root: Root;
+let phone: MediaQueryList;
 let drawn = new Map<Fiber, Fiber>();
 let again = new Map<string, number>();
 
@@ -90,7 +92,11 @@ beforeEach(async () => {
   localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({ bots, groups: [], selectedId: "b0" }));
   vi.stubGlobal("innerWidth", 1440);
   const matchMedia = window.matchMedia.bind(window);
-  vi.spyOn(window, "matchMedia").mockImplementation((query) => query === "(prefers-reduced-motion: reduce)" ? { matches: true } as MediaQueryList : matchMedia(query));
+  phone = matchMedia(PHONE_QUERY);
+  vi.spyOn(window, "matchMedia").mockImplementation((query) => {
+    if (query === PHONE_QUERY) return phone;
+    return query === "(prefers-reduced-motion: reduce)" ? { matches: true } as MediaQueryList : matchMedia(query);
+  });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     if (url.startsWith("/api/bots")) return url.endsWith("/messages") ? new Promise<Response>(() => {}) : Response.json({ bots, groups: [], computerControl: {} });
@@ -117,6 +123,28 @@ afterEach(async () => {
   vi.restoreAllMocks();
   localStorage.clear();
   drawn = new Map();
+});
+
+it("opens the phone list and closes it on the current bot without redrawing every chat", async () => {
+  const preview = vi.spyOn(await import("@/lib/conversation-preview"), "roomConversationPreview");
+  await emit({ kind: "group", group: {
+    id: "g", threadId: "room", name: "Room", memberIds: ["b1"], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 1, messages: chain("room", 4),
+  } });
+  vi.stubGlobal("innerWidth", 390);
+  Object.defineProperty(phone, "matches", { value: true });
+  await act(async () => phone.dispatchEvent(new Event("change")));
+  await shown(() => $("[data-phone-menu]") && $('[data-sidebar-row-id="g"]'));
+
+  expect(preview).toHaveBeenCalled();
+  preview.mockClear();
+  again = new Map();
+  await click("[data-phone-menu]");
+  expect($("[data-phone-menu]")!.getAttribute("aria-expanded")).toBe("true");
+  await click('[data-sidebar-row-id="b0"] [role=button]');
+  expect($("[data-phone-menu]")!.getAttribute("aria-expanded")).toBe("false");
+  expect.soft(again.get("BotListItem") ?? 0).toBeLessThanOrEqual(2);
+  expect.soft(again.get("GroupListItem") ?? 0).toBe(0);
+  expect(preview).toHaveBeenCalledTimes(0);
 });
 
 it("draws only what an action changes, with 40 bots and a chat of 300 lines", async () => {

@@ -20,9 +20,9 @@ import { handingOffAsk, isSendCancelled, queueSteeredMessage, stopReplyRow, type
 import type { BotRecord, Message, Store } from "./store.ts";
 
 const BLOCK_HEAD =
-  "[Your earlier fast replies in this chat, sent while you were busy. They are your own words and the person has seen them. If one was wrong or is now out of date, correct it in one short line in your own voice, e.g. \"Correction: it's in your projects folder, not your desktop.\" Never say it came from anyone but you:]";
+  "[Your earlier fast replies in this chat, posted while you were busy. They are your own words. If one was wrong or is now out of date, correct it in one short line in your own voice, e.g. \"Correction: it's in your projects folder, not your desktop.\" Never say it came from anyone but you:]";
 const NOTE_HEAD =
-  "[Wink note, automated, not from the person. You already sent the person this reply earlier in this chat, and they have seen it. Do not repeat it. Use it only if it changes your current work, and then say only what changes. If it was wrong or is now out of date, correct it in one short line in your own voice, e.g. \"Correction: it's in your projects folder, not your desktop.\" Never say it came from anyone but you. The user's own words decide; if they don't match what you asked (like 'both' for 3 items), take every item or ask one short question.]";
+  "[Wink note, automated, not from the person. You already posted this reply in this chat. Do not repeat it. Use it only if it changes your current work, and then say only what changes. If it was wrong or is now out of date, correct it in one short line in your own voice, e.g. \"Correction: it's in your projects folder, not your desktop.\" Never say it came from anyone but you. The user's own words decide; if they don't match what you asked (like 'both' for 3 items), take every item or ask one short question.]";
 const BLOCK_PAIRS = 6;
 const BLOCK_TOKENS = 1_500;
 const INDEX_FILE = join(DATA_DIR, "quick-asks.json");
@@ -92,7 +92,7 @@ function unansweredBefore(path: Message[], ask: Message, botId: string, threadId
   for (let index = at - 1; index >= 0 && found.length < COVER_ROWS; index--) {
     const row = path[index]!;
     // the bot's own reply answered what came before it; a line that started the turn is that turn's work
-    if (endsNoteWindow(row) || (row.role === "bot" && row.kind === "text" && !row.quick && !row.roomEcho && !row.comm && !row.summarized && row.replySource !== "summary" && !row.replyToId && !isVoiceLine(row) && row.text?.trim())) break;
+    if (endsNoteWindow(row) || (row.role === "bot" && row.kind === "text" && !row.quick && !row.roomEcho && !row.comm && !row.summarized && !row.beforeLine && row.replySource !== "summary" && !row.replyToId && !isVoiceLine(row) && row.text?.trim())) break;
     if (row.role !== "user" || row.kind !== "text" || !row.text?.trim() || row.from || row.call || row.answersCard || row.quick?.state === "asked" || takenBack(row)) continue;
     if (replied.has(row.id) || covering.has(row.id) || row.stopped || row.reactions?.some(mark => mark.by === botId)) continue;
     if (takenByBot(row, botId) || live.has(row.id)) open.add(row.id);

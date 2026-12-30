@@ -14,7 +14,7 @@ import { messageDatabase } from "../message-db.ts";
 import { RepeatDetector, repeatCall } from "../repeat-detector.ts";
 import { Store } from "../store.ts";
 import { councilView, type CouncilVerdict } from "../../shared/council.ts";
-import { councilQuestion, RoomReplies, taggedQuestion, type RoomReply, type ShortAnswer } from "./question-replies.ts";
+import { councilQuestion, RoomReplies, RoomReply, taggedQuestion, type ShortAnswer } from "./question-replies.ts";
 import { countRows } from "../testing/count-rows.ts";
 import { ownLineDeps } from "../testing/own-lines.ts";
 
@@ -648,6 +648,20 @@ it("reads an open question's answers once and names who agrees", async () => {
   expect(judged).toEqual([["**Pasta**\n\nIt fits.", "**Make some noodles**\n\nIt fits.", "**Order pizza**\n\nIt fits."]]);
   expect(view()).toMatchObject({ decided: true, percent: 67, sides: [{ decision: "Cook pasta", botIds: verdict.agree }, { decision: "Order pizza" }] });
   expect(patched).toHaveBeenCalledTimes(1);
+});
+
+it.each([["goes on", " grows", ["Maple", "Maple grows"]], ["stays there", "", ["Maple"]]])("ends a reply beside others as cut when a message its line cut %s", (_how, more, texts) => {
+  const { store, bots, group, thread, line } = fixture(1);
+  const reply = new RoomReply(store, group, bots[0]!, line, undefined, () => {});
+  reply.delta("Maple", "fake", "one");
+  reply.said(true);
+  reply.save({ role: "bot", kind: "text", text: "Maple", replySource: "commentary", beforeLine: true });
+  if (more) reply.delta(more, "fake", "one");
+  reply.finish();
+  const rows = store.messagesFor(thread).filter((row) => row.role === "bot");
+  expect(rows.map((row) => row.text)).toEqual(texts);
+  expect(rows.at(-1)).toMatchObject({ turnEnd: true, askEnd: "failed" });
+  expect(reply.end).toBe("failed");
 });
 
 it("saves a repeated call notice in the room, not in the reply's own slot", async () => {

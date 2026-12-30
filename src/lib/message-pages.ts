@@ -10,6 +10,7 @@ import { groupActivityRuns } from "./activity-runs";
 import { withoutNotices } from "./shown-message";
 import { workerAnchors, type WorkerRun } from "./worker-runs";
 import { useChatPreview } from "./chat-preview";
+import { useAskAgain, useAskAgainTurn } from "./use-when-back";
 
 // rows a window reading back keeps mounted; the rest below unmount until the reader scrolls down
 const EARLIER_CAP = TRANSCRIPT_WINDOW_SIZE * 2;
@@ -140,6 +141,9 @@ export function screenImageUrl(threadId: string, messageId: string): string {
   return `/api/threads/${threadId}/messages/${messageId}/image`;
 }
 
+/** The PC answered that the line no longer exists: asking again brings the same. */
+const gone = (error: { status?: number } | undefined) => error?.status === 404;
+
 type MessageLookup = { result: Promise<Message | null>; readers: number };
 const lookups = new Map<string, MessageLookup>();
 
@@ -148,8 +152,8 @@ function lookupMessage(key: string, threadId: string, messageId: string): Messag
   if (existing) return existing;
   const result = api(`/api/threads/${threadId}/messages?around=${encodeURIComponent(messageId)}&limit=1`)
     .then((page: { messages?: Message[] } | null) => page?.messages?.find((message) => message.id === messageId) ?? null)
-    .catch(() => {
-      if (lookups.get(key) === lookup) lookups.delete(key);
+    .catch((error) => {
+      if (!gone(error) && lookups.get(key) === lookup) lookups.delete(key);
       return null;
     });
   const lookup = { result, readers: 0 };
@@ -162,20 +166,23 @@ export function useThreadMessage(threadId: string, messageId: string | undefined
   const preview = useChatPreview();
   const [fetched, setFetched] = useState<{ key: string; message: Message } | null>(null);
   const key = messageId && !held && !preview ? `${threadId}:${messageId}` : undefined;
+  const [turn, asking] = useAskAgainTurn();
   useEffect(() => {
     setFetched(null);
     if (!key || !messageId) return;
+    const settled = asking();
     const lookup = lookupMessage(key, threadId, messageId);
     lookup.readers++;
     let alive = true;
     void lookup.result.then((message) => {
       if (alive && message) setFetched({ key, message });
+      else if (alive && lookups.get(key) !== lookup) settled();
     });
     return () => {
       alive = false;
       if (--lookup.readers === 0 && lookups.get(key) === lookup) lookups.delete(key);
     };
-  }, [key, threadId, messageId]);
+  }, [key, threadId, messageId, turn, asking]);
   return held ?? (fetched && fetched.key === key ? fetched.message : undefined);
 }
 
@@ -267,9 +274,11 @@ export function useJumpWindow(
     return jumpWindowMessages(rows, loaded, current.targetId, leafId);
   }, [current, patches, leafId, loaded]);
   const messages = saved && withoutNotices(saved);
+  const askingJump = useAskAgain(() => { if (focus && focusNonce !== null) open(focus.messageId, focusNonce); });
   const open = useCallback(
     (messageId: string, nonce: number) => {
       const generation = ++latest.current;
+      const settled = askingJump();
       setForwardFailed(null);
       setPending({ key, nonce });
       fetchAround(threadId, messageId)
@@ -280,17 +289,18 @@ export function useJumpWindow(
           if (joins >= 0) dispatch({ type: "olderMessages", threadId, before: head!, messages: rows.slice(0, joins), hasMore, focusNonce: nonce });
           else setOpening({ key, targetId: messageId, messages: rows, hasMore, snapshot, nonce });
         })
-        .catch(() => {})
+        .catch((error) => { if (!gone(error)) settled(); })
         .finally(() => {
           if (generation === latest.current) setPending(null);
         });
     },
-    [dispatch, key, threadId, head, snapshot],
+    [dispatch, key, threadId, head, snapshot, askingJump],
   );
   // a snapshot clears the patches the window shows; refetch so the server's copy replaces the stale rows
-  useEffect(() => {
+  const refresh = () => {
     if (!current || current.snapshot === snapshot) return;
     const generation = ++refetched.current;
+    const settled = askingRefresh();
     fetchAround(threadId, current.targetId)
       .then(({ rows, hasMore }) => {
         if (generation !== refetched.current) return;
@@ -305,14 +315,20 @@ export function useJumpWindow(
           return { ...w, messages: [...prefix, ...rows, ...suffix], hasMore: first > 0 ? w.hasMore : hasMore, snapshot };
         });
       })
-      .catch(() => {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [snapshot]);
+      .catch((error) => { if (!gone(error)) settled(); });
+  };
+  const askingRefresh = useAskAgain(refresh);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(refresh, [snapshot]);
+  const left = useRef<{ before: string; beforeCommit?: () => void; pages: number } | null>(null);
+  const askingOlder = useAskAgain(() => { if (left.current && left.current.before === current?.messages[0]?.id) older(left.current.beforeCommit, undefined, left.current.pages); });
   const older = useCallback(
     (beforeCommit?: () => void, onFail?: () => void, pages = 1) => {
       const before = current?.messages[0]?.id;
       if (!current?.hasMore || !before || inflight.current) return;
       inflight.current = true;
+      const settled = askingOlder();
+      left.current = { before, beforeCommit, pages };
       fetchOlderPage(threadId, before, pages)
         .then((page) => {
           inflight.current = false;
@@ -323,9 +339,9 @@ export function useJumpWindow(
             return { ...w, messages: [...page.messages.filter((message) => !ids.has(message.id)), ...w.messages], hasMore: page.hasMore };
           });
         })
-        .catch(() => { inflight.current = false; onFail?.(); });
+        .catch(() => { inflight.current = false; onFail?.(); settled(); });
     },
-    [current, key, threadId],
+    [current, key, threadId, askingOlder],
   );
   const cursor = saved?.at(-1)?.id;
   const forwardKey = current && cursor ? `${key}:${current.targetId}:${cursor}:${snapshot}` : null;
@@ -592,7 +608,12 @@ export function useOlderMessages(
     // a view that is gone still gets the page on its way, but asks for none after it
     return () => { current.current.bot = undefined; };
   }, [threadId, oldestId, missing, bot]);
-  return useCallback(
+  const left = useRef<{ key: string; measures: (() => void)[]; pages: number } | null>(null);
+  const asking = useAskAgain(() => {
+    const page = left.current;
+    if (page?.key === `${threadId}:${oldestId}`) load(() => { for (const measure of page.measures) measure(); }, undefined, page.pages);
+  });
+  const load = useCallback(
     (beforeCommit?: () => void, onFail?: () => void, pages = 1) => {
       if (!hasMore || !oldestId) return;
       const key = `${threadId}:${oldestId}`;
@@ -602,6 +623,8 @@ export function useOlderMessages(
       if (onFail) waiting.fails.push(onFail);
       if (joined) return;
       inflight.current.set(key, waiting);
+      const settled = asking();
+      left.current = { key, measures: waiting.measures, pages };
       const fits = () => current.current.threadId === threadId && current.current.oldestId === oldestId ? current.current.bot : undefined;
       fetchShownPage(threadId, oldestId, pages, current.current.threadId === threadId ? current.current.missing?.() : undefined, fits)
         .then((page) => {
@@ -613,12 +636,15 @@ export function useOlderMessages(
           }
           if (visible) for (const measure of waiting.measures) measure();
           dispatch({ type: "olderMessages", threadId, before: oldestId, ...page });
+          settled(true);
         })
         .catch(() => {
           inflight.current.delete(key);
           for (const fail of waiting.fails) fail();
+          settled();
         });
     },
-    [dispatch, threadId, oldestId, hasMore],
+    [dispatch, threadId, oldestId, hasMore, asking],
   );
+  return load;
 }

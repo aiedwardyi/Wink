@@ -392,7 +392,8 @@ export function createWebTerminalBridge(botId: string): WebTerminalBridge {
 
   const readBot = async (id: string, options?: { panesOnly?: boolean }) => {
     const snapshot = await request(`/api/bots/${encodeURIComponent(id)}/terminal${options?.panesOnly ? "?panes=1" : ""}`);
-    if (id === botId && Array.isArray(snapshot?.panes)) panes = new Set(snapshot.panes.filter((pane: { main: boolean }) => !pane.main).map((pane: { sessionId: string }) => pane.sessionId));
+    // Only the first list: a later one would hide a new or closed pane from refreshPanes.
+    if (id === botId && Array.isArray(snapshot?.panes)) panes ??= new Set(snapshot.panes.filter((pane: { main: boolean }) => !pane.main).map((pane: { sessionId: string }) => pane.sessionId));
     return snapshot;
   };
 

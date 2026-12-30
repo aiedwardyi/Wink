@@ -84,7 +84,7 @@ describe("missing engine CLI", () => {
     const config = AntigravityDriver.decodeConfig({ cli });
     const instance = await AntigravityDriver.create({ instanceId: "helper", displayName: "Gemini", environment: {}, enabled: true, config });
     try {
-      expect(await instance.snapshot()).toMatchObject({ state: "unavailable", reason: `\`${cli}\` did not answer --version`, cliMissing: false });
+      expect(await instance.snapshot()).toMatchObject({ state: "unavailable", reason: "Did not answer", cliMissing: false });
     } finally { await instance.dispose(); }
   });
 
@@ -148,7 +148,7 @@ describe("missing engine CLI", () => {
     const config = AntigravityDriver.decodeConfig({ cli });
     const instance = await AntigravityDriver.create({ instanceId: "unlaunchable", displayName: "Unlaunchable", environment: {}, enabled: true, config });
     try {
-      expect(await instance.snapshot()).toMatchObject({ state: "unavailable", reason: `\`${cli}\` did not answer --version`, cliMissing: false });
+      expect(await instance.snapshot()).toMatchObject({ state: "unavailable", reason: "Did not answer", cliMissing: false });
     } finally { await instance.dispose(); }
   });
 });

@@ -12,7 +12,7 @@ import type { LimitWait } from "./limit-wait-store.ts";
 
 export type Login = {
   id: string; base: string; engine: "claude" | "codex" | "grok" | "gemini" | "muse"; mainId?: string; generation: number;
-  identity: string; loginKey: string; keyMode?: boolean;
+  identity: string; loginKey: string; keyMode?: boolean; free?: boolean;
 };
 
 export function alias(login: Login) { return login.engine + ":" + login.identity; }

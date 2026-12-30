@@ -41,6 +41,8 @@ const watch = (watcher: () => void) => {
   return () => void watchers.delete(watcher);
 };
 
+export const useRoomSheet = () => useSyncExternalStore(watch, () => sheet);
+
 const ITEM = `flex w-full items-center gap-3 px-3.5 py-2 text-left text-[14px] text-ink ${MENU_ITEM_HOVER}`;
 
 function useJoinOpen(closing = false) {
@@ -315,7 +317,7 @@ export function TeamRoomDialogs() {
   const [leaveFailed, setLeaveFailed] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteProblem, setDeleteProblem] = useState<MessageKey | null>(null);
-  const open = useSyncExternalStore(watch, () => sheet);
+  const open = useRoomSheet();
   const close = () => openSheet(null);
   const [scope, setScope] = useState<{ target: object; everyPc: boolean } | null>(null);
   useEffect(() => {

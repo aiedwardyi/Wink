@@ -33,7 +33,10 @@ beforeEach(() => {
     const path = url.replace("/room/v1/guest/", "");
     requests.push({ path, body: init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {} });
     if (path.startsWith("stream")) {
-      const body = new ReadableStream<Uint8Array>({ start: (stream) => { speak = (frame) => stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(frame)}\n\n`)); } });
+      const body = new ReadableStream<Uint8Array>({ start: (stream) => {
+        speak = (frame) => stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(frame)}\n\n`));
+        init.signal?.addEventListener("abort", () => stream.error(new DOMException("cut", "AbortError")));
+      } });
       return new Response(body, { headers: { "content-type": "text/event-stream" } });
     }
     const queue = answers[path]!;
@@ -237,6 +240,24 @@ describe("a guest at the door", () => {
     log.scrollTop = 100;
     await grow(142);
     expect(log.scrollTop).toBe(100);
+  });
+
+  it("asks again for older lines that did not come, once the host is back", async () => {
+    answers["lines?before=2"] = [json(502, {}), json(200, { lines: [{ seq: 1, id: "l1", at: 1, author: { kind: "host", id: "host", name: "Eddie" }, text: "Two layouts" }], more: false })];
+    const host = await open();
+    await joinAs(host, "Kim");
+    const asked = () => requests.filter(({ path }) => path.startsWith("lines")).length;
+    speak({ kind: "open", state, lines: [{ seq: 2, id: "l2", at: 2, author: { kind: "host", id: "host", name: "Eddie" }, text: "And a third" }], more: true, reset: false });
+    await vi.waitFor(() => expect(asked()).toBe(1));
+    // a stream this quiet is cut, and a second one waits for the host
+    await pass(45_000);
+    expect(requests.filter(({ path }) => path.startsWith("stream"))).toHaveLength(2);
+    expect(asked()).toBe(1);
+    expect(host.textContent).not.toContain("Two layouts");
+    speak({ kind: "open", state, lines: [], more: true, reset: false });
+    await pass();
+    await vi.waitFor(() => expect(host.textContent).toContain("Two layouts"));
+    expect(asked()).toBe(2);
   });
 
   it("keeps the letters that land in the box while the room redraws", async () => {

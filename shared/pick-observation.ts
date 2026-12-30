@@ -4,6 +4,10 @@ const greeting = /^(?:hey|hi|ok(?:ay)?|thanks?(?: a lot)?|thank you|고마워요
 const laugh = /^(?:[^\p{L}\p{N}]|[ㄱ-ㅣ]|\b(?:lol|lmao|haha|hehe)\b)*$/iu;
 const wordless = /^(?:\P{L}|[ㄱ-ㅣ]|\b(?:lol|lmao|haha|hehe)\b)*$/iu;
 
+/** How a bot marks the answer it would pick itself. */
+export const PICK_WORDS = "(?:my pick|recommended|추천|내 선택)";
+export const PICK_MARK = new RegExp(`\\s*\\(${PICK_WORDS}\\)\\s*`, "i");
+
 /** A question, also with a laugh behind its mark ("맞아요?ㅋㅋ"). */
 export function asks(text: string): boolean {
   const at = Math.max(...["?", "？", "❓", "❔", "⁉", "⁈"].map((mark) => text.lastIndexOf(mark)));

@@ -48,7 +48,7 @@ import {
   type Message,
 } from "@/state/store";
 import { missingRow } from "@/state/row-places";
-import { CodexAstraUpdateNotice, EngineSetup, engineOffline, setupErrorAction } from "./EngineSetup";
+import { CodexAstraUpdateNotice, EngineSetup, engineChecking, engineOffline, engineReady, setupErrorAction } from "./EngineSetup";
 import { CODEX_ASTRA_FALLBACK, CODEX_ASTRA_UPDATE, isCodexAstraNotice } from "../../shared/codex-astra";
 import { AccountSignInCard, SignedInCard, SignInCard } from "./SignInCard";
 import { GeminiKeyCard } from "./GeminiKey";
@@ -156,6 +156,7 @@ import { defaultModelSelection } from "@/lib/default-engine";
 import { firstLaunchConnectInstances } from "@/lib/engine-rail";
 import { isAskUserCard, pinnedQuestion } from "@/lib/open-question";
 import { isRinging, routineChatOnScreen, unseenRunsInChat, wakeReplyId } from "@/lib/routine-ring";
+import { needsPaidPlan } from "../../shared/model-selection";
 import { notesThreadReturn, routineThreadReturn } from "../../shared/working-thread";
 import { isOpenCredentialRequest } from "../../shared/credential-request";
 import { isVoiceLine, wasTyped } from "../../shared/live-call";
@@ -1114,7 +1115,6 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
   const phoneClusterRef = useRef<HTMLDivElement>(null);
   const phoneNameRef = useRef<HTMLButtonElement>(null);
   usePhoneHeaderNameFloor(phoneClusterRef, phoneNameRef, bot.name, sidebarOnRight);
-  const composerDock = useComposerDockPad(composerDockRef);
   const focusComposer = useCallback(() => {
     focusComposerOnActivation({ composer: composerInputRef.current });
   }, []);
@@ -1133,6 +1133,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     (!row.accountOf || row.accountOf === row.instanceId) && row.snapshot.state === "available") : undefined;
   const signInEngine = usageAccount(state.instances, connectEngine?.instanceId ?? bot.modelSelection.instanceId);
   const showSignIn = signInEngine && needsChatSignIn(signInEngine, bot.modelSelection, needsConnection);
+  const needsPlan = Boolean(showSignIn && signInEngine.driverKind === "claudeAgent" && needsPaidPlan(signInEngine.snapshot)) &&
+    !state.instances.some((row) => engineReady(row) || engineChecking(row));
   const calls = useCallControls(bot, hidden);
   const onLiveCall = calls.on;
   const runReturn = routineThreadReturn({
@@ -1273,6 +1275,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     size: compactWindow ? CHAT_PEEK_WINDOW_SIZE : undefined,
   }));
   const windowSize = transcriptWindow.size ?? TRANSCRIPT_WINDOW_SIZE;
+  /** Rows a phone's followed tail slides to: more than fills its screen, so none in view leaves. */
+  const followSize = Math.max(windowSize, TRANSCRIPT_TAIL_SIZE / 2);
   const tailSize = transcriptWindow.size ?? TRANSCRIPT_TAIL_SIZE;
   if (transcriptWindow.key !== transcriptKey) {
     setTranscriptWindow({ key: transcriptKey, start: tailWindowStart(messages.length, compactWindow ? CHAT_PEEK_WINDOW_SIZE : TRANSCRIPT_TAIL_SIZE, renders), end: null, size: compactWindow ? CHAT_PEEK_WINDOW_SIZE : undefined });
@@ -1307,9 +1311,9 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     endIndex,
   } = useMemo(
     () => resolveTranscriptWindow(shown, Math.max(firstRows ? tailWindowStart(shown.length, TRANSCRIPT_FIRST_SIZE, renders) : 0, follow && !jump.messages
-      ? followedWindow(transcriptWindow, shown.length, windowSize, renders).start
+      ? followedWindow(transcriptWindow, shown.length, followSize, renders).start
       : transcriptWindow.start), windowSize, transcriptWindow.end),
-    [shown, firstRows, follow, jump.messages, renders, transcriptWindow, windowSize],
+    [shown, firstRows, follow, jump.messages, renders, transcriptWindow, windowSize, followSize],
   );
   const { listed, queued } = useMemo(
     () => splitQueuedSends(windowedMessages, accepted, pending, canSteer),
@@ -1324,7 +1328,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
   const sendsNext = composerIsBusy(Boolean(bot.busy), accepted) || waitingAccepted(accepted).length > 0;
 
   const lastBotTextId = useMemo(
-    () => [...messages].reverse().find((m) => m.role === "bot" && m.kind === "text" && !isVoiceLine(m) && isShownMessage(m) && m.quick?.state !== "answer")?.id,
+    () => messages.findLast((m) => m.role === "bot" && m.kind === "text" && !isVoiceLine(m) && isShownMessage(m) && m.quick?.state !== "answer")?.id,
     [messages],
   );
 
@@ -1394,7 +1398,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     focusComposerOnSend(composerInputRef.current);
   }, [bot.id, dispatch]);
   const lastUserMessage = useMemo(
-    () => [...canonicalMessages].reverse().find(wasTyped),
+    () => canonicalMessages.findLast(wasTyped),
     [canonicalMessages],
   );
   // The selected leaf, or the prompt behind a long tool run, can sit on an
@@ -1615,12 +1619,15 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     };
   }, [chatOnScreen, dispatch, wakeTargets, windowedMessages]);
   useEffect(() => {
-    if (!follow || jump.messages || followedWindow(transcriptWindow, messages.length, windowSize, renders) === transcriptWindow) return;
-    setTranscriptWindow((w) => followedWindow(w, messages.length, windowSize, renders));
-  }, [follow, jump.messages, messages.length, renders, transcriptWindow, windowSize]);
+    if (!follow || jump.messages || followedWindow(transcriptWindow, messages.length, followSize, renders) === transcriptWindow) return;
+    setTranscriptWindow((w) => followedWindow(w, messages.length, followSize, renders));
+  }, [follow, jump.messages, messages.length, renders, transcriptWindow, followSize]);
   // A plain tail holds at least the newest window of visible rows. Shifting it
   // for an auto-paged older page would leave a tool-heavy tail nearly blank.
   const tailStart = useMemo(() => tailWindowStart(messages.length, tailSize, renders), [messages.length, renders, tailSize]);
+  const [newestBelow, setNewestBelow] = useState(false);
+  const latestShown = Boolean(jump.messages || laterCount > 0 || (!follow && newestBelow));
+  const composerDock = useComposerDockPad(composerDockRef, latestShown);
 
   // deps track the FULL messages.length, so expanding the window (which only
   // changes windowedMessages) can never re-trigger this bottom scrollTo.
@@ -1650,7 +1657,6 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
   useEffect(() => () => cancelAnimationFrame(pinFrame.current), []);
 
   // Late layout, images and viewport changes fire no scroll event, so the pill and fill read geometry here too.
-  const [newestBelow, setNewestBelow] = useState(false);
   const [underfilled, setUnderfilled] = useState(false);
   const [tall, setTall] = useState(false);
   const measure = useCallback(() => {
@@ -1766,7 +1772,10 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     jump.cancel();
     setBottomFollow(true);
     cancelEarlier();
-    setTranscriptWindow({ key: transcriptKey, start: tailWindowStart(messages.length, TRANSCRIPT_TAIL_SIZE, renders), end: null });
+    // a phone keeps what it has mounted, up to a fresh tail: nothing new to paint for the send, and an opened long message stays open
+    const size = compactWindow ? Math.min(TRANSCRIPT_TAIL_SIZE, windowSize) : undefined;
+    const start = Math.max(tailWindowStart(messages.length, TRANSCRIPT_TAIL_SIZE, renders), size ? Math.min(startIndex, tailWindowStart(messages.length, size, renders)) : 0);
+    setTranscriptWindow({ key: transcriptKey, start, end: null, size });
     requestAnimationFrame(() => {
       scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
     });
@@ -1778,7 +1787,6 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
       resumeFollow(atEnd());
     }
   };
-  const latestShown = Boolean(jump.messages || laterCount > 0 || (!follow && newestBelow));
   // Long enough to need the timeline: three screens, or rows outside the mounted window.
   const railShown = tall || hiddenCount > 0 || Boolean(bot.hasMore) || Boolean(jump.messages);
   const keepGoing = keepGoingMarkState(bot);
@@ -1994,8 +2002,9 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
           const y = e.touches[0]?.clientY ?? 0;
           const turn = y - touchY.current;
           if (turn > 4) reaching.current = true;
-          else if (turn <= 0) {
-            advanceLater(turn < -4);
+          else if (turn < -4) {
+            reaching.current = false;
+            advanceLater(true);
             resumeFollow(atEnd());
           }
           // a slow finger's small steps add up before the mark moves along
@@ -2011,7 +2020,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
           if (!el) return;
           const scrollTop = el.scrollTop;
           touchTop.current = Math.max(touchTop.current, scrollTop);
-          if (reaching.current && touchTop.current - scrollTop >= BOTTOM_FOLLOW_THRESHOLD) setBottomFollow(false);
+          const reachedTop = touchTop.current > 0 && scrollTop <= 0;
+          if (reaching.current && (reachedTop || touchTop.current - scrollTop >= BOTTOM_FOLLOW_THRESHOLD)) breakFollow();
           advanceLater(scrollTop > previousScrollTop.current);
           const resume = shouldResumeBottomFollow({
             following: followRef.current,
@@ -2020,7 +2030,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
             distanceFromBottom: el.scrollHeight - scrollTop - el.clientHeight,
           });
           previousScrollTop.current = scrollTop;
-          resumeFollow(resume);
+          resumeFollow(resume && !reaching.current);
           measure();
         }}
         onClick={(e) => {
@@ -2198,6 +2208,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
         <Composer
           key={bot.threadId}
           bot={bot}
+          needsPlan={needsPlan ? () => notice.reopen?.() : undefined}
           composerRef={composerInputRef}
           meters={!terminal && (
             <ChatPlanMeters

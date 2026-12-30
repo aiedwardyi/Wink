@@ -5,7 +5,7 @@
 // phone's own selection.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
-import { playReading, type Reading } from "@/lib/tts/reading";
+import { playReading, readingFor, type Reading } from "@/lib/tts/reading";
 import { ArrowUp, Check, Copy, Play, MessageSquareReply, Pin, PinOff, SmilePlus, TextCursor, Trash2, X } from "lucide-react";
 import { EXTENDED_REACTIONS } from "../../shared/reactions";
 import type { Message } from "@/state/store";
@@ -376,7 +376,7 @@ function closeMenu(opener: HTMLElement, menu: HTMLElement | null, onClose: () =>
 
 /** Arrow keys walk the menu's buttons; Enter clicks the focused one. */
 export function menuKeyDown(ref: React.RefObject<HTMLDivElement | null>, e: React.KeyboardEvent): void {
-  const buttons = ref.current ? Array.from(ref.current.querySelectorAll("button")) : [];
+  const buttons = ref.current ? Array.from(ref.current.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")) : [];
   if (!buttons.length) return;
   const at = buttons.findIndex((entry) => entry === document.activeElement);
   const step = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : e.key === "ArrowUp" || e.key === "ArrowLeft" ? -1 : 0;
@@ -432,6 +432,10 @@ export function MessageMenu({
   const { t } = useI18n();
   const toClipboard = useCopyText();
   const { message, copyText, user, pinned, canPin } = target;
+  // Another PC's finished reply: these rows need the saved one.
+  const waiting = message.peerTyped === "ended";
+  const kept = waiting || !message.placeholder;
+  const canPlay = target.reading ?? (waiting && readingFor({ ...message, placeholder: undefined }, target.threadId, ""));
   const [expanded, setExpanded] = useState(false);
   useBackLayer(expanded && !closing, () => setExpanded(false));
   const [touch] = useState(isTouchPrimary);
@@ -466,7 +470,7 @@ export function MessageMenu({
   // Portalled out of the transcript, the menu is no longer the row's tab
   // neighbour, so opening it carries focus across.
   useLayoutEffect(() => {
-    if (!closing) ref.current?.querySelector("button")?.focus();
+    if (!closing) ref.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
   }, [expanded, closing]);
 
   const toggle = (emoji: string) => {
@@ -481,6 +485,7 @@ export function MessageMenu({
         type="button"
         role="menuitemcheckbox"
         data-menu-reaction={emoji}
+        disabled={waiting}
         onClick={() => toggle(emoji)}
         aria-label={pressed ? t("chat.removeReaction", { emoji }) : t("chat.reactEmoji", { emoji })}
         aria-checked={pressed}
@@ -558,9 +563,9 @@ export function MessageMenu({
       inert={closing}
       style={{ top: box.top, left: box.left, maxHeight: window.innerHeight - 2 * EDGE }}
       onKeyDown={(e) => menuKeyDown(ref, e)}
-      className={cn(MENU_CLASS, "[@media(max-height:400px)]:overflow-y-auto", touch ? "w-[304px]" : "w-[248px]")}
+      className={cn(MENU_CLASS, "[@media(max-height:400px)]:overflow-y-auto [&_:disabled]:pointer-events-none [&_:disabled]:opacity-40", touch ? "w-[304px]" : "w-[248px]")}
     >
-      {!user && onReact && !message.placeholder && (
+      {!user && onReact && kept && (
         <>
           {expanded ? (
             <div className="grid grid-cols-6 justify-items-center gap-0.5 px-2">
@@ -584,6 +589,7 @@ export function MessageMenu({
                 type="button"
                 role="menuitem"
                 data-menu-expand
+                disabled={waiting}
                 onClick={() => setExpanded(true)}
                 aria-label={t("chat.moreReactions")}
                 title={t("chat.moreReactions")}
@@ -601,6 +607,7 @@ export function MessageMenu({
           type="button"
           role="menuitem"
           data-menu-pin
+          disabled={waiting}
           onClick={() => {
             onPin?.(message);
             closeMenu(opener, ref.current, onClose);
@@ -613,11 +620,12 @@ export function MessageMenu({
           {target.notice ? t(pinned ? "teamRoom.unpinNotice" : "teamRoom.pinNotice") : t(pinned ? "chat.unpinMessage" : "chat.pinMessage")}
         </button>
       )}
-      {onReply && message.kind === "text" && !message.placeholder && (
+      {onReply && message.kind === "text" && kept && (
         <button
           type="button"
           role="menuitem"
           data-menu-reply
+          disabled={waiting}
           onClick={() => {
             onReply(message);
             closeMenu(opener, ref.current, onClose);
@@ -629,8 +637,8 @@ export function MessageMenu({
         </button>
       )}
       {copyItem}
-      {touch && target.reading && (
-        <button type="button" role="menuitem" className={cn(ROW_CLASS, "min-h-10")}
+      {touch && canPlay && (
+        <button type="button" role="menuitem" disabled={waiting} className={cn(ROW_CLASS, "min-h-10")}
           onClick={() => {
             if (target.reading) playReading(target.reading);
             closeMenu(opener, ref.current, onClose);

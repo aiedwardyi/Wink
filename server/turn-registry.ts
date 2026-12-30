@@ -33,6 +33,7 @@ export interface LiveTurn {
   docFix?: string;
   /** A typed user turn with the terminal mounted: a big plan saved in it gets the helper hint. */
   helperHint?: boolean;
+  reportNote?: (text: string) => string;
   /** The per-turn rule opened import_memory saving when it was dispatched. */
   importMemory?: boolean;
   turnLineId?: string;
@@ -160,6 +161,12 @@ export class TurnRegistry {
     const turnId = this.threads.get(threadId);
     const turn = turnId ? this.turns.get(turnId) : undefined;
     if (turn) turn.rootId = rootId;
+  }
+
+  steerNotes(slot: string, text: string, human: boolean): string[] {
+    const turn = this.turns.get(this.threads.get(slot) ?? "") ?? this.starting.get(slot);
+    const note = human && turn?.reportNote?.(text);
+    return note ? [note] : [];
   }
 
   /** Before a person's line, or a note without one, goes into the running turn: its bot can act on it before anything says it was read. */

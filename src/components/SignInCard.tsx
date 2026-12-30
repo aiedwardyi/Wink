@@ -3,6 +3,7 @@
 import { Check, RefreshCw } from "lucide-react";
 import type { InstanceInfo } from "@/state/store";
 import { accountReady } from "@/lib/accounts";
+import { needsPaidPlan } from "../../shared/model-selection";
 import { useInstallSignIns } from "@/lib/use-engine-install";
 import { useI18n } from "@/lib/i18n";
 import { EngineSignIn } from "./EngineSetup";
@@ -13,7 +14,8 @@ export function SignInCard({ instance, help, onRetry, title, buttonLabel, onDism
   const { t } = useI18n();
   // a second sign-in would race the one Wink's install window already opened
   const installWindow = useInstallSignIns([instance], true).length > 0;
-  const heading = title ?? t("engine.signInTo", { name: instance.displayName });
+  const planRequired = needsPaidPlan(instance.snapshot);
+  const heading = planRequired ? t("engineConnect.paid") : title ?? t("engine.signInTo", { name: instance.displayName });
   const action = installWindow ? (
     <span data-install-sign-in="" className="break-keep text-[12px] text-ink-secondary">{t("engineConnect.finish")}</span>
   ) : (
@@ -26,11 +28,11 @@ export function SignInCard({ instance, help, onRetry, title, buttonLabel, onDism
   if (onDismiss) return (
     <ChatNoticeBar signIn driverKind={instance.driverKind} action={action} onDismiss={onDismiss}>
       <span className="font-medium">{heading}</span>
-      <p className="text-[12px] leading-4 text-ink-secondary in-[[data-sign-in-card]:has([data-sign-in-code])]:hidden">{help}</p>
+      <p className="text-[12px] leading-4 text-ink-secondary in-[[data-sign-in-card]:has([data-sign-in-code])]:hidden">{!planRequired && help}</p>
       <p className="hidden text-[12px] leading-4 text-ink-secondary in-[[data-sign-in-card]:has([data-sign-in-code])]:block">{t("engines.finishInBrowser")}</p>
     </ChatNoticeBar>
   );
-  return <EngineGuide driverKind={instance.driverKind} title={heading} help={help}>{action}</EngineGuide>;
+  return <EngineGuide driverKind={instance.driverKind} title={heading} help={planRequired ? "" : help}>{action}</EngineGuide>;
 }
 
 /** A turn that failed because its account signed out: Sign In Again until that account is ready, then Retry. */

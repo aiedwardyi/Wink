@@ -18,6 +18,7 @@ interface DivertedTurn {
   usage?: TurnTokens;
   text: string[];
   delta: string;
+  itemId?: string;
   stopped: boolean;
 }
 
@@ -83,9 +84,12 @@ export function routeContinuations(source: EventSource, deps: {
       // running samples or share them with the active model on this thread.
       turn.usage = { input: event.input, output: event.output, cachedInput: event.cachedInput };
     } else if (event.type === "content.delta" && event.streamKind === "assistant_text") {
+      if (turn.itemId && event.itemId && turn.itemId !== event.itemId) turn.delta = "";
+      turn.itemId = event.itemId ?? turn.itemId;
       turn.delta += event.delta;
     } else if (event.type === "item.completed" && event.itemType === "assistant_text") {
       turn.text.push(event.text);
+      turn.itemId = undefined;
       turn.delta = "";
     } else if (event.type === "request.opened" && event.requestId) {
       deps.deny(threadId, providerInstanceId, event.requestId);

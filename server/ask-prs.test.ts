@@ -3,12 +3,15 @@ import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 
+import { placed, sortRows } from "../shared/path-rows.ts";
 import * as askPrsModule from "./ask-prs.ts";
 import { askPr, closedAskLine, createAskPrs, withClosed } from "./ask-prs.ts";
+import { insertMessage } from "./message-db.ts";
+import type { Message } from "./store.ts";
 import { asksNudge, fileLeftovers, mergeTaskAsks, type TaskAsk } from "./task-asks.ts";
 import { seedTaskResumePacket, stampTaskResumePacket } from "./task-state-fold.ts";
 import { taskRecordBlock } from "./turn-context.ts";
-import { UNLANDED_REFRESH_MS } from "./unlanded.ts";
+import { reportNotes, UNLANDED_REFRESH_MS } from "./unlanded.ts";
 
 const ask = (id: number, overrides: Partial<TaskAsk> = {}): TaskAsk => ({ id: `A${id}`, ask: `ask ${id}`, status: "building", at: 1, changedAt: 1, ...overrides });
 
@@ -323,6 +326,51 @@ describe("repos a bot works in", () => {
 
   it("reads no repo from a plain github.com link a report cites", () => {
     expect(mod.reposIn?.(["LENS-VOICE: followed https://github.com/meta/meta-wearables-webapp/blob/main/AGENTS.md", "see github.com/o/r"])).toEqual([]);
+  });
+
+  it("reads only possible links and report headers on each reply, through the 40th report", async () => {
+    const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+    const start = source.indexOf("async (botId, boot) =>", source.indexOf("const knownRepos ="));
+    const cited = new Function("scope", `with (scope) { return ${source.slice(start, source.indexOf("} });", start) + 1)}; }`);
+    const note = (at: number, text: string): Message => ({ id: String(at), role: "bot", kind: "note", at, text });
+    const messages = [note(0, "Old/First#7"), ...Array.from({ length: 2_000 }, (_, i) => note(i + 1, "Still working")), note(2001, "GITHUB.COM/Other/Repo/PULL/8")];
+    let visits = 0;
+    const rows = new Proxy(messages, {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) visits++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    sortRows(rows, 0);
+    const store = { bot: () => ({ threadId: "thread" }), loaded: () => true, messagesFor: () => rows, notesBack: () => rows.toReversed() };
+    const known = askPrsModule.createKnownRepos({
+      discover: async () => [], saved: () => [], save: () => {},
+      cited: cited({ ...askPrsModule, store, reportNotes, botAsks: () => [{ ref: "Ask/One#9" }], notOwnerChats: () => [] }),
+    });
+    const check = async (links: string[], read: number) => {
+      visits = 0;
+      await known.refresh("bot");
+      expect(known.get("bot")).toEqual(["ask/one", ...links]);
+      expect(visits).toBe(read);
+    };
+    await check(["other/repo", "old/first"], 2);
+    await check(["other/repo", "old/first"], 2);
+    for (let i = 0; i < 41; i++) {
+      messages.push(note(2002 + i, `[pane aa] DONE work sha=abc\n${i === 0 ? "First/Report#1" : ""}`));
+      placed(rows, messages.length - 1);
+      if (i === 38) await check(["first/report", "other/repo", "old/first"], 41);
+      if (i === 39) await check(["first/report"], 40);
+    }
+    await check([], 40);
+  });
+
+  it("keeps links and the report cutoff on disk, including notes with no session id", () => {
+    const store = { loaded: () => false, messagesFor: () => { throw new Error("loaded chat"); } };
+    const notes = ["old/link#1", ...Array<string>(40).fill("[pane aa] FAIL check sha=abc"), "still on #4", "x/Y#1", "path/to/file", "GitHub.com/A/B/PULL/3"];
+    for (const [at, text] of notes.entries()) insertMessage("task", { id: String(at), kind: "note", role: "bot", at, text });
+    const reports = [...reportNotes(askPrsModule.repoNotes(store, "task"))];
+    expect(reports).toHaveLength(42);
+    expect(askPrsModule.reposIn(reports.map(row => row.text!))).toEqual(["a/b", "x/y"]);
   });
 
   it("learns repos into the bot record, reading pane remotes apart from report text, and keeps them off the wire", () => {

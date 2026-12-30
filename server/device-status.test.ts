@@ -1,4 +1,7 @@
+import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { setImmediate } from "node:timers/promises";
+import { runInNewContext } from "node:vm";
 import { expect, it, vi } from "vitest";
 import { Hub } from "../relay/src/hub.ts";
 import { DEFAULT_LIMITS } from "../relay/src/limits.ts";
@@ -6,6 +9,7 @@ import { silentLogger } from "../relay/src/log.ts";
 import { createDevicePresence } from "./device-presence.ts";
 import { createDevicePicker } from "./device-status.ts";
 import { DEVICE_STALE_MS, type DeviceListItem } from "./device-sync.ts";
+import { sliceBetween } from "./testing/source-slice.ts";
 
 const base = "link.invalid";
 const label = (key: string) => key.repeat(16);
@@ -13,6 +17,84 @@ const pc = (key: string, extra: Partial<DeviceListItem> = {}): DeviceListItem =>
   const host = label(key) + "." + base;
   return { deviceId: key, name: key, host, relayHost: host, current: false, offline: false, lastSeen: Date.now(), ...extra };
 };
+
+it.each(["direct", "relay"])("lets a pending %s status refresh decide a removal", async route => {
+  let time = 0, answer!: (response: Response) => void;
+  const request = vi.fn(() => new Promise<Response>(resolve => { answer = resolve; }));
+  const REMOTE_HOST = "a.example.ts.net", relayHost = label("b") + "." + base;
+  const listed = [{ deviceId: "work", name: "Work", host: route === "direct" ? "b.example.ts.net" : relayHost,
+    relayHost: route === "relay" ? relayHost : undefined, current: false, offline: true, checking: false, lastSeen: Date.now() - 7_200_000 }];
+  const devicePresence = createDevicePresence(request, () => time), pickDevices = createDevicePicker(request, () => time);
+  const check = () => pickDevices(devicePresence(listed, REMOTE_HOST), null, base, Date.now(), true, i => devicePresence.answered(listed[i]!))[0]!;
+  const publishDeviceRecord = vi.fn(() => null);
+  const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  const routeBody = sliceBetween(source, 'if (method === "DELETE" && path.startsWith("/api/devices/"))', 'if (method === "PUT" && path === "/api/devices/name")', "device removal");
+  const remove = () => runInNewContext(stripTypeScriptTypes("(async () => {" + routeBody + "})()"), {
+    credentials: { bearerOk: true }, isLoopbackHost: () => true, req: { headers: {} }, method: "DELETE", path: "/api/devices/work",
+    syncedDevices: () => listed, REMOTE_HOST, devicePresence, remoteRetry: { status: () => ({}) }, pickDevices, teamRelayBase: () => base,
+    googleEnv: {}, directoryDevices: {}, publishDeviceRecord, liveSync: { recheck() {} }, json: (_: unknown, status: number) => status, res: {},
+  });
+  check();
+  answer(Response.json({ online: false }));
+  await setImmediate();
+  expect(check().offline).toBe(true);
+  const removeDuringRefresh = async (online: boolean) => {
+    time += 16_000;
+    check();
+    const status = remove();
+    answer(Response.json({ online, app: online ? "openmausbot" : undefined }));
+    return { status: await status, removals: publishDeviceRecord.mock.calls.length };
+  };
+  expect(await removeDuringRefresh(true)).toEqual({ status: 409, removals: 0 });
+  expect(await removeDuringRefresh(false)).toEqual({ status: 200, removals: 1 });
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
+const REMOTE_HOST = "a.example.ts.net";
+const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+const routeBody = sliceBetween(source, 'if (method === "DELETE" && path.startsWith("/api/devices/"))', 'if (method === "PUT" && path === "/api/devices/name")', "device removal");
+
+function offlinePc(lasts: number) {
+  let time = 0;
+  let open: { at: number; fail(error: Error): void }[] = [];
+  const request = vi.fn(() => new Promise<Response>((_, fail) => { open.push({ at: time + lasts, fail }); }));
+  const listed = [{ deviceId: "work", name: "Work", host: "b.example.ts.net", current: false, offline: true, checking: false, lastSeen: Date.now() - 7_200_000 }];
+  const devicePresence = createDevicePresence(request as typeof fetch, () => time), pickDevices = createDevicePicker(request as typeof fetch, () => time);
+  return {
+    poll: () => pickDevices(devicePresence(listed, REMOTE_HOST), null, base, Date.now(), true, i => devicePresence.answered(listed[i]!))[0]!,
+    remove: (): Promise<number> => runInNewContext(stripTypeScriptTypes("(async () => {" + routeBody + "})()"), {
+      credentials: { bearerOk: true }, isLoopbackHost: () => true, req: { headers: {} }, method: "DELETE", path: "/api/devices/work",
+      syncedDevices: () => listed, REMOTE_HOST, devicePresence, remoteRetry: { status: () => ({}) }, pickDevices, teamRelayBase: () => base,
+      googleEnv: {}, directoryDevices: {}, publishDeviceRecord: () => null, liveSync: { recheck() {} }, json: (_: unknown, status: number) => status, res: {},
+    }),
+    async pass(ms: number) {
+      for (const end = time + ms; time < end;) {
+        time += 100;
+        const due = open.filter(item => item.at <= time);
+        open = open.filter(item => item.at > time);
+        for (const item of due) item.fail(new Error("timeout"));
+        await setImmediate();
+      }
+    },
+  };
+}
+
+it.each([["runs into the time-out", 1_500], ["fails at once", 100]] as const)("removes a PC that is off at any moment while the list is open, its check %s", async (_name, lasts) => {
+  const refused: number[] = [];
+  let clicks = 0;
+  for (let click = 6_000; click < 12_000; click += 100) {
+    const d = offlinePc(lasts);
+    for (let t = 0; t < click; t += 100) {
+      if (t % 1_000 === 0) d.poll();
+      await d.pass(100);
+    }
+    clicks++;
+    const status = d.remove();
+    await d.pass(lasts);
+    if (await status !== 200) refused.push(click);
+  }
+  expect(refused.length + " of " + clicks + " clicks refused").toBe("0 of " + clicks + " clicks refused");
+});
 
 it.each([true, false])("shows live peers and one offline PC despite a stale or unfinished copy (remote %s)", async (remote) => {
   const hub = new Hub({ limits: DEFAULT_LIMITS, log: silentLogger });

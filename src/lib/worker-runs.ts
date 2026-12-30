@@ -732,8 +732,12 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
       runs.delete(run.id);
       continue;
     }
+    // An earlier job's report must not outweigh a warning since the last order.
+    const resumes = current.filter(event => event.resume);
+    const resumed = resumes.length ? resumes.reduce(newestEvent) : null;
+    const job = resumed ? current.filter(event => newestEvent(resumed, event) === event) : current;
     // A fast pane's final report can land before its launch note.
-    const updates = current.some(event => event.report) ? current.filter(event => event.report || event.resume) : current;
+    const updates = job.some(event => event.report) ? job.filter(event => event.report || event.resume) : job;
     const currentEvent = updates.reduce(newestEvent);
     run.state = currentEvent.state;
     if (currentEvent.resume || currentEvent.state === "waiting") run.activitySince = currentEvent.at;

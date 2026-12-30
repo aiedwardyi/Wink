@@ -198,7 +198,7 @@ describe.runIf(process.platform === "win32")("Windows Muse discovery", () => {
     try {
       const snapshot = await instance.snapshot();
       if (cli === "muse") expect(snapshot).toMatchObject({ state: "unavailable", cliMissing: true });
-      else expect(snapshot.reason).toContain("runs in WSL");
+      else expect(snapshot.reason).toBe("WSL isn't running");
     } finally {
       await instance.dispose();
     }

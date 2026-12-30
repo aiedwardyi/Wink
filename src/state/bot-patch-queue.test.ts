@@ -147,6 +147,29 @@ describe("bot patch queue", () => {
     );
   });
 
+  it.each(["saved", "refused", "unknown"])("a save without a reply fails only when the bot does not have it (%s)", async (outcome) => {
+    const onError = vi.fn();
+    const failed = vi.fn();
+    const queue = createBotPatchQueue({
+      send: async () => {
+        throw new Error("link lost");
+      },
+      reconcile: async () => {
+        if (outcome === "unknown") throw new Error("still away");
+        return bot({ autoApprove: outcome === "saved" });
+      },
+      onAuthoritative: vi.fn(),
+      onError,
+    });
+
+    queue.enqueue("bot-1", { autoApprove: true, acknowledgeLocalAuto: true }, bot(), failed);
+    await vi.advanceTimersByTimeAsync(400);
+
+    const times = outcome === "saved" ? 0 : 1;
+    expect(failed).toHaveBeenCalledTimes(times);
+    expect(onError).toHaveBeenCalledTimes(times);
+  });
+
   it("releases the next line when the link is lost during the read after a refused save", async () => {
     const posted = vi.fn(async () => ({}));
     let reading!: AbortSignal;

@@ -243,7 +243,7 @@ it("keeps a phone reply, a picture and a card answer together after a crash", as
   const rows = (await app.find(id)).messages as Message[];
   const replyToId = rows.find(row => row.text === start)!.id;
   const cardId = rows.find(row => row.kind === "options")!.id;
-  const phone = { sendId: "phone-send-0000101", replyToId, actedAt: Date.now(), sendSeq: 2, sentAfterId: replyToId };
+  const phone = { sendId: "phone-send-0000101", replyToId, actedAt: rows.at(-1)!.at, sendSeq: 2, sentAfterId: replyToId };
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+X2NDWQAAAABJRU5ErkJggg==", "base64");
   const picture = `Check MARK106\n\n<attached-image path="${saveImage(png, "image/png").path}" />`;
   try {

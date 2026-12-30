@@ -235,7 +235,7 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
       webhook: false, reportTurn: false,
       store, bot, threadId, text: prompt, typed, readOnly: who === "guest", guest: who === "guest", randomUUID,
       instanceId, model, effort: undefined, botAccounts: { messageModel: (choice: unknown) => choice }, turnStartedByUser: turns.turnStartedByUser,
-      joinedRoomThreads: new Set(), joinedGuestThreads: new Set(), myRoomBotTurns: { unshared: () => false }, warmLinks: () => {}, roomLimits: { prepare: () => {} }, startTurn: async (_botId: string, _text: string, startOpts: unknown) => startOpts,
+      joinedRoomThreads: new Set(), joinedGuestThreads: new Set(), myRoomBotTurns: { unshared: () => false, orders: () => undefined }, warmLinks: () => {}, roomLimits: { prepare: () => {} }, startTurn: async (_botId: string, _text: string, startOpts: unknown) => startOpts,
     });
     const task = store.taskByThread(bot.id, threadId)!;
     const skipTranscript = new Set([userMessage.id]);

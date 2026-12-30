@@ -406,3 +406,93 @@ for (const [where, panel] of Object.entries(panels)) {
     expect(host.querySelector('[role="alert"]')).toBeNull();
   });
 }
+
+it("the Auto question stays with the bots just shared while another one leaves sharing", async () => {
+  const saved: (() => void)[] = [];
+  const later = () => new Promise<{ ok: true }>((resolve) => saved.push(() => resolve({ ok: true })));
+  vi.mocked(shareHostBot).mockImplementationOnce(later).mockImplementationOnce(later);
+  mock.bots = [ask, askLocal, auto, elsewhere, bot("third", { autoApprove: false })];
+  await render(panels.hosted(["ask", "ask-local", "third"], ["ask-local"]));
+  await shareBot("ask");
+  await shareBot("third");
+  await unshare("ask-local");
+  await act(async () => saved.forEach((done) => done()));
+  await tap("Set to Auto");
+  expect(modes().map((action) => action.botId)).toEqual(["ask", "third"]);
+});
+
+for (const [where, panel] of Object.entries(panels)) {
+  /** Shares both, the second one's save answered first. */
+  const shareTwo = async () => {
+    const saved: (() => void)[] = [];
+    const later = () => new Promise<{ ok: true }>((resolve) => saved.push(() => resolve({ ok: true })));
+    vi.mocked(where === "hosted" ? shareHostBot : shareMyBot).mockImplementationOnce(later).mockImplementationOnce(later);
+    await render(panel(["ask-local", "ask"]));
+    await shareBot("ask-local");
+    await shareBot("ask");
+    await render(panel(["ask-local", "ask"], ["ask-local", "ask"]));
+    await act(async () => saved[1]!());
+    return () => act(async () => saved[0]!());
+  };
+
+  it.each(["open", "saving", "removed"])(`${where}: a bot taken back on another screen is not switched (%s)`, async (when) => {
+    let saved!: () => void;
+    vi.mocked(where === "hosted" ? shareHostBot : shareMyBot).mockImplementationOnce(() => new Promise((resolve) => (saved = () => resolve({ ok: true }))));
+    await render(panel(["auto", "ask"]));
+    await shareBot("ask");
+    await render(panel(["auto", "ask"], ["ask"]));
+    if (when !== "saving") await act(async () => saved());
+    await render(panel(when === "removed" ? ["auto"] : ["auto", "ask"]));
+    if (when === "saving") await act(async () => saved());
+    if (dialog()) await tap("Set to Auto");
+    expect(modes()).toEqual([]);
+  });
+
+  it(`${where}: the Auto question keeps one bot when another screen stops sharing the other`, async () => {
+    await (await shareTwo())();
+    await render(panel(["ask-local", "ask"], ["ask"]));
+    await tap("Set to Auto");
+    expect(modes()).toEqual([{ type: "updateBot", botId: "ask", patch: { autoApprove: true } }]);
+  });
+
+  it(`${where}: a bot shared again after it was taken back is switched`, async () => {
+    await render(panel(["ask"], ["ask"]));
+    await unshare("ask");
+    await render(panel(["ask"]));
+    await shareBot("ask");
+    await tap("Set to Auto");
+    expect(modes().map((action) => action.botId)).toEqual(["ask"]);
+  });
+}
+
+for (const [where, panel] of Object.entries(panels)) {
+  /** The save of ask-local gets no reply; `now` is what the PC then says of it. */
+  const loseReply = async (now: Bot) => {
+    const queue = createBotPatchQueue({
+      delayMs: 0,
+      send: async () => { throw new ConnectionError(); },
+      reconcile: async () => now as BotAnnouncement,
+      onAuthoritative: () => {},
+      onError: () => {},
+    });
+    await render(panel(["ask-local"]));
+    await shareBot("ask-local");
+    await tap("Set to Auto");
+    const [sent] = updates();
+    mock.bots = [now];
+    await render(panel(["ask-local"], ["ask-local"]));
+    queue.enqueue("ask-local", sent.patch, askLocal as BotAnnouncement, sent.onError);
+    await act(async () => queue.flush("ask-local"));
+    queue.dispose();
+    return host.querySelector('[role="alert"]')?.textContent;
+  };
+
+  it(`${where}: no line says Auto failed when only the reply was lost`, async () => {
+    expect(await loseReply({ ...askLocal, autoApprove: true })).toBeUndefined();
+    expect(mock.dispatch.mock.calls.filter(([action]) => action.type === "error")).toEqual([]);
+  });
+
+  it(`${where}: the line names a bot renamed while Auto was saving as it is called now`, async () => {
+    expect(await loseReply({ ...askLocal, name: "Jade" })).toBe("Couldn't set Jade to Auto.");
+  });
+}

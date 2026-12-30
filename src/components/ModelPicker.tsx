@@ -59,7 +59,7 @@ type ModelPickerProps = {
 type PickerStore = {
   state: Pick<ReturnType<typeof useStore>["state"], "instances" | "selectedId"> & Partial<Pick<ReturnType<typeof useStore>["state"], "pendingQueued" | "config">>;
   dispatch: ReturnType<typeof useStore>["dispatch"];
-  refreshInstances: () => Promise<unknown>;
+  refreshInstances: (mode?: "failed") => Promise<unknown>;
 };
 
 function EngineBadge({ instances, instance, model, custom }: {
@@ -240,6 +240,7 @@ export function ModelPickerControl({
     setFlourishId(0);
     pickedMaxWhileOpenRef.current = false;
     focusComposerAfterCloseRef.current = false;
+    previousFocusRef.current = null;
     switchingRef.current = switching;
     switchSourceRef.current = switching ? noReplySource(bot)?.id : undefined;
     setOpen(true);
@@ -256,7 +257,7 @@ export function ModelPickerControl({
   };
   const closeQuick = (returnFocus: "trigger" | "composer" | "none" = "none") => {
     close();
-    if (returnFocus === "trigger") triggerRef.current?.focus({ preventScroll: true });
+    if (returnFocus === "trigger") (previousFocusRef.current ?? triggerRef.current)?.focus({ preventScroll: true });
     else if (returnFocus === "composer") focusComposerOnActivation({ activatedElement: triggerRef.current });
   };
   const recordMaxPick = (candidate: ModelSelection) => {
@@ -326,7 +327,8 @@ export function ModelPickerControl({
   const stripFromRef = useRef<HTMLElement | null>(null);
   const openStrip = () => {
     const from = document.activeElement;
-    stripFromRef.current = from instanceof HTMLElement && !from.closest("[data-picker-style-button]") ? from : null;
+    if (!open && from instanceof HTMLElement && from !== document.body) previousFocusRef.current = from;
+    stripFromRef.current = from instanceof HTMLElement && dialogRef.current?.contains(from) && !from.closest("[data-picker-style-button]") ? from : null;
     setStyleOpen(true);
   };
   const closeStrip = () => {
@@ -371,8 +373,8 @@ export function ModelPickerControl({
 
   useEffect(() => {
     if (!open || quickView) return;
-    void refreshInstances();
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : triggerRef.current;
+    void refreshInstances("failed");
+    const previous = previousFocusRef.current ?? (document.activeElement instanceof HTMLElement ? document.activeElement : triggerRef.current);
     previousFocusRef.current = previous;
     dialogRef.current?.focus();
     return () => {
@@ -501,7 +503,7 @@ export function ModelPickerControl({
 
   const setup = <>
     {chartView && instance && (badge === "checking" || badge === "unavailable") && <span role="status">{engineBadgeText(instance.snapshot, badge, t)}</span>}
-    {instance && (badge === "not-installed" || (!isCustom && badge === "sign-in")) && <EngineSetup instance={instance} intent={isCustom ? "inject" : "cloud"} />}
+    {instance && (badge === "not-installed" || (!isCustom && badge === "sign-in")) && <EngineSetup className="picker-setup" instance={instance} intent={isCustom ? "inject" : "cloud"} />}
     {custom.length > 0 && <button type="button" className="text-xs text-ink-secondary hover:text-ink" aria-expanded={customOpen} onClick={() => setCustomOpen(!customOpen)}>{t("model.useLocalCount", { count: custom.length })}</button>}
     {customOpen && instance && <div className="model-cross-custom">
       <input value={query} onChange={(event) => setQuery(event.target.value)} aria-label={t("model.searchLocal")} placeholder={t("model.searchLocal")} className="w-full rounded-lg bg-inset px-3 py-2 text-base sm:text-sm text-ink" />

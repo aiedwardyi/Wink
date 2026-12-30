@@ -34,6 +34,13 @@ const render = (secret: Partial<NonNullable<Message["secret"]>>) =>
   })));
 
 describe("SecretRequestCard", () => {
+  it("shows the built-in key request in Korean", () => {
+    Object.assign(window, { ogb: { getLocalePreference: () => "ko" } });
+    applyLocale("ko");
+    const html = render({ target: "xaiApiKey", ...CREDENTIAL_TARGETS.xaiApiKey });
+    expect(html).not.toContain("Lets bots call the xAI API");
+  });
+
   it("shows the host a custom key is locked to", () => {
     const html = render({
       target: "custom:api.acme.dev",

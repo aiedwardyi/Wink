@@ -108,6 +108,17 @@ it.each([["body", () => document.body], ["nothing", () => null], ["body, and say
   expect(host.querySelector('[data-sidebar-row-id="g1"]')).not.toBeNull();
 });
 
+it("gives the focus back to the + button when New group is closed", async () => {
+  const { host } = await mount(true);
+  const plus = host.querySelector<HTMLElement>('button[aria-label="New or share"]')!;
+  await act(async () => plus.click());
+  await act(async () => text("New group").click());
+  expect(document.activeElement?.closest('[role="dialog"]')).not.toBeNull();
+  await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+  await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+  expect(document.activeElement).toBe(plus);
+});
+
 it("lists a new group once its window fades and the browser tells the mouse left it (animations on)", async () => {
   const { host, chat } = await mount(false);
   const create = await makeGroup(host);

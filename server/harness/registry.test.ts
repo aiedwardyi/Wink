@@ -197,6 +197,30 @@ describe("ProviderRegistry", () => {
     } finally { await registry.disposeAll(); }
   });
 
+  it("checks again only the instances whose last check found no working, signed-in AI", async () => {
+    const registry = new ProviderRegistry([makeFakeDriver().driver]);
+    const answers: Record<string, ProviderSnapshot> = {
+      works: { state: "available", authenticated: true },
+      silent: { state: "unavailable", reason: "Check timed out" },
+      out: { state: "available", authenticated: false },
+      free: { state: "available", authenticated: true, reason: "inactive_subscription" },
+    };
+    try {
+      await registry.load(Object.fromEntries(Object.keys(answers).map((id) => [id, { driver: "fake" }])));
+      const checked: string[] = [];
+      for (const id of Object.keys(answers)) registry.get(id)!.snapshot = async (opts) => { checked.push(id + (opts?.refresh ? " fresh" : "")); return answers[id]!; };
+      expect(registry.failed()).toEqual([]);
+      await registry.describe();
+      checked.length = 0;
+      expect(registry.failed().map((entry) => entry.instanceId)).toEqual(["silent", "out", "free"]);
+      answers.silent = answers.out = answers.free = answers.works!;
+      const rows = await registry.describeFailed();
+      expect(checked).toEqual(["silent fresh", "out fresh", "free fresh"]);
+      expect(rows.map((row) => [row.instanceId, row.snapshot.state, row.snapshot.authenticated])).toEqual(Object.keys(answers).map((id) => [id, "available", true]));
+      expect(registry.failed()).toEqual([]);
+    } finally { await registry.disposeAll(); }
+  });
+
   it("shares one save when several windows ask for the same first check", async () => {
     const cacheDir = mkdtempSync(join(testHome(), "probe-cache-"));
     const registry = new ProviderRegistry([makeFakeDriver().driver], { cacheDir });
@@ -481,6 +505,24 @@ describe("ProviderRegistry", () => {
       vi.restoreAllMocks();
       vi.unstubAllEnvs();
       resetPathCacheForTests();
+    }
+  });
+
+  it.each([["codex", "wsl codex"], ["antigravityAgent", "wsl agy"]])("reads the models of %s in WSL only when asked to start it", async (kind, cli) => {
+    const registry = new ProviderRegistry([BUILT_IN_DRIVERS.find((driver) => driver.driverKind === kind)!]);
+    setWslGateForTests({ platform: "win32", env: {}, listRunning: () => "" });
+    vi.spyOn(procs, "execCli").mockImplementation((_cli, _args, _opts, callback) => callback(new Error("fixture"), ""));
+    const spawn = vi.spyOn(procs, "spawnCli").mockImplementation(() => { throw new Error("fixture"); });
+    try {
+      await registry.load({ engine: { driver: kind, config: { cli } } });
+      await registry.describe({ refresh: true });
+      expect(spawn).not.toHaveBeenCalled();
+      await registry.describe({ rescan: true });
+      expect(spawn.mock.calls.map((call) => call[0])).toContain(cli);
+    } finally {
+      await registry.disposeAll();
+      setWslGateForTests(null);
+      vi.restoreAllMocks();
     }
   });
 

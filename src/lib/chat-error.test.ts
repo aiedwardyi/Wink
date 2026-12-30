@@ -52,7 +52,7 @@ describe("chat errors", () => {
   it("says a group with nobody to answer in plain words, in both languages", async () => {
     const { chatErrorText } = await import("./error-text");
     const line = "error: No active room members can respond — restore an archived bot or add an active member.";
-    expect(chatErrorText(line, "Wink", en)).toEqual({ text: "No bot in this group can answer. Add one in Details.", raw: undefined });
+    expect(chatErrorText(line, "Wink", en)).toEqual({ text: "No bot in this group can answer. Add one in Members.", raw: undefined });
     expect(chatErrorText(line, "Wink", ko)?.text).toContain("봇");
     expect(chatErrorText(line, "Wink", ko)?.text).not.toContain("Details");
   });
@@ -74,9 +74,9 @@ describe("chat errors", () => {
     const { chatBannerError } = await import("./error-text");
     try {
       applyLocale("ko");
-      expect(chatBannerError(new Error("Claude isn't installed or isn't answering on this PC."))).toBe("이 PC에 Claude 앱이 아직 없거나 응답하지 않아요. 설정 > AI 앱에서 설치할 수 있어요.");
-      expect(chatBannerError(new Error("Grok isn't installed or isn't answering on this PC."))).toBe("이 PC에 Grok 앱이 아직 없거나 응답하지 않아요. 설정 > AI 앱에서 설치할 수 있어요.");
-      expect(chatBannerError(new Error("This account's sign-in isn't confirmed yet."))).toBe("이 계정의 로그인이 아직 확인되지 않았어요. 설정 > AI 앱에서 로그인을 마칠 수 있어요.");
+      expect(chatBannerError(new Error("Claude isn't installed or isn't answering on this PC."))).toBe("이 PC에 Claude 앱이 아직 없거나 응답하지 않아요. 설정 > 연결에서 설치할 수 있어요.");
+      expect(chatBannerError(new Error("Grok isn't installed or isn't answering on this PC."))).toBe("이 PC에 Grok 앱이 아직 없거나 응답하지 않아요. 설정 > 연결에서 설치할 수 있어요.");
+      expect(chatBannerError(new Error("This account's sign-in isn't confirmed yet."))).toBe("이 계정의 로그인이 아직 확인되지 않았어요. 설정 > 연결에서 로그인을 마칠 수 있어요.");
     } finally {
       applyLocale("en");
     }
@@ -171,7 +171,7 @@ describe("chat errors", () => {
       .toEqual({ text: "No reply for 20 minutes, so Wink stopped waiting. You can send it again." });
     expect(chatErrorText("no activity for 20 minutes - the turn was stopped", "Atlas", ko))
       .toEqual({ text: "20분 동안 답이 없어서 기다리기를 멈췄어요. 다시 보내 볼 수 있어요." });
-    expect(localizeServerLine("error: no working engine supports this bot's current tools", ko)).toContain("설정");
+    expect(localizeServerLine("error: no working engine supports this bot's current tools", ko)).toBe("이 모델을 사용할 수 없어요. 다른 모델을 선택해 주세요.");
   });
 
   it("puts an unknown raw line only inside closed details and keeps Retry", () => {
@@ -232,4 +232,17 @@ describe("chat errors", () => {
     expect(html).toContain("Claude is signed out on this PC. Sign in to keep going.");
     expect(html).not.toContain("<details");
   });
+});
+
+it("explains a saved teammate refusal in the chosen language", async () => {
+  const { chatBannerError, chatErrorText } = await import("./error-text");
+  const line = "루나 wasn't asked: the group was stopped.";
+  const message = "그룹 작업이 중단돼 루나에게 요청하지 못했어요.";
+  expect.soft(chatErrorText("error: " + line, "Fern", (key, vars) => translate("ko", key, vars))?.text).toBe(message);
+  applyLocale("ko");
+  try {
+    expect(chatBannerError(new Error(line))).toBe(message);
+  } finally {
+    applyLocale("en");
+  }
 });

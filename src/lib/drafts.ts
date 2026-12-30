@@ -797,6 +797,58 @@ export function botDraftId(botId: string, threadId: string): string {
   return `bot:${botId}:${threadId}`;
 }
 
+export function forgetBotDrafts({ botId, threadIds }: { botId: string; threadIds: string[] }) {
+  const legacy = "bot:" + botId;
+  const ids = new Set([legacy, ...threadIds.map(thread => botDraftId(botId, thread))]);
+  const threads = new Set(threadIds);
+  const keys = [KEY, ATTACHMENTS_KEY, SEND_IDS_KEY, PRIVATE_KEY, FAILED_SENDS_KEY] as const;
+  const forget = (name: string) => {
+    late.delete(name);
+    unsaved.delete(name);
+    met.delete(name);
+  };
+  const drop = (send: FailedComposerSend) => {
+    const chips = send.attachments ?? send.sending?.attachments;
+    if (chips) chipFiles.drop(chips);
+    takeQueuedDraft(send.sendId);
+    late.delete("row:" + send.id);
+  };
+  for (const store of [getStore(), getStore(true)]) {
+    if (!store) continue;
+    for (const key of keys) changeStored(store, key, all => {
+      const owned = Object.keys(all).filter(id => id === legacy || id.startsWith(legacy + ":"));
+      for (const id of owned) {
+        ids.add(id);
+        if (key === FAILED_SENDS_KEY) storedSends(all, id).forEach(drop);
+        const chips = all[id];
+        if (key === ATTACHMENTS_KEY && Array.isArray(chips)) chipFiles.drop(chips.filter(isAttachment));
+        delete all[id];
+      }
+      return owned.length > 0;
+    });
+  }
+  for (const id of ids) {
+    if (id !== legacy) threads.add(id.slice(legacy.length + 1));
+    for (const key of keys) forget(key + id);
+    for (const map of [draftRevisions, sentRevisions, restoredSendIds, mentionPickIds, draftPastes, separateBoxes, openBoxes]) map.delete(id);
+    failedSends.get(id)?.forEach(drop);
+    failedSends.delete(id);
+    publishFailedSends(id);
+    for (const listener of restoreListeners.get(id) ?? []) listener({ text: "", attachments: [] });
+  }
+  for (const thread of threads) {
+    forget(REPLY_DRAFTS_KEY + thread);
+    clearReplyDraft(thread);
+    for (const edit of editsIn(thread)) forget(EDIT_DRAFTS_KEY + edit.key);
+    openEdits.delete(thread);
+  }
+  changeStored(getStore(), EDIT_DRAFTS_KEY, all => {
+    const owned = Object.keys(all).filter(key => isStoredEdit(all[key]) && threads.has(all[key].threadId));
+    for (const key of owned) delete all[key];
+    return owned.length > 0;
+  });
+}
+
 type QueuedDraft = DraftRestore & { requestText?: string; pasted?: PasteSpan[]; replyToId?: string };
 const queuedDrafts = new Map<string, QueuedDraft>();
 
@@ -1134,8 +1186,9 @@ export function useFailedComposerSends(id: string, messages: readonly { role: st
 
 // Reaching for localStorage is itself a failure point: on an origin with
 // storage blocked the getter throws, and `typeof` doesn't shield it.
-function getStore(): Store {
+function getStore(session = false): Store {
   try {
+    if (session) return sessionStorage;
     return typeof localStorage === "undefined" ? undefined : localStorage;
   } catch {
     return undefined;

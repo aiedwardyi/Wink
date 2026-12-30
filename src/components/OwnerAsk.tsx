@@ -110,10 +110,11 @@ export function useRoomQuestions({ questions, bots, entries, answer, onJump }: {
 }
 
 /** `photo` gives a person's picture, `localBot` this PC's id for a bot of the group; `canShare` is false where an older host decides. */
-export function useOwnerAsks({ asks, lessons = NONE, group, picture, photo, bots, localBot, canShare = true, answer }: {
+export function useOwnerAsks({ asks, lessons = NONE, group, shared = [], picture, photo, bots, localBot, canShare = true, answer }: {
   asks: readonly OwnerAsk[];
   lessons?: readonly OwnerAsk[];
   group: string;
+  shared?: readonly string[];
   picture?: string;
   photo: (personId: string) => string | undefined;
   bots: readonly (RoomBotLook & { id: string })[];
@@ -128,6 +129,7 @@ export function useOwnerAsks({ asks, lessons = NONE, group, picture, photo, bots
   const fail = (message: string) => dispatch({ type: "error", message });
   const share = useShareBot({
     group,
+    shared,
     localBot,
     send: () => give(sharing.current, "share"),
     onProblem: (problem) => { if (problem) fail(typeof problem === "string" ? t(problem) : problem.said); },

@@ -52,6 +52,7 @@
 .start-show, .start-fold { grid-area: 1 / 1; }
 .start-show { padding: 14px 16px 12px; align-self: start; }
 .start-fold { display: flex; }
+.start-fold [data-import-saved] { align-self: start; }
 .start-fold[inert] { position: absolute; inset: 0; }
 .start-memory, .start-memory > :last-child { display: flex; flex-direction: column; }
 .start-memory > :last-child, .start-memory > :last-child > .grid:last-child { flex: auto; }

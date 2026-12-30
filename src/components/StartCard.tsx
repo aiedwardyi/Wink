@@ -226,7 +226,7 @@ export function StartCard({ bot, hidden, onClose, offerImport, closeImport }: Pr
         },
         importing,
         memory: importing !== undefined && (
-          <ImportMemoryCard botId={bot.id} onClose={closeImport} onFold={() => setImporting(false)} />
+          <ImportMemoryCard botId={bot.id} onClose={() => { setImporting(undefined); closeImport(); }} onFold={() => setImporting(false)} />
         ),
         footer: offerImport && (
           <button type="button" data-start-import className="start-import" onClick={() => {

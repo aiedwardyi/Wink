@@ -5,6 +5,7 @@ import { roomOrder } from "../../shared/room-order";
 // older page. Moved at once, that row would take every line above it out of the window. It keeps its place and
 // notes the new one here until that page is loaded.
 const laterParent = Symbol("laterParent");
+const settled = new WeakSet<Message[]>();
 type Row = Message & { [laterParent]?: string };
 
 /** The rows on the way up from `leafId`, with those in `moved` in their new place, and the first one that is not loaded. */
@@ -36,9 +37,13 @@ export function missingRow(messages: readonly Message[], leafId: string | null |
 
 /** Rows take their new place once every line on screen stays there and no loop closes. When `complete`, not between
  * two patches of a join, a new way that reaches the first line is the truth, also with fewer lines. */
-export function settledRows(messages: Message[], leafId: string | null | undefined, complete = false): Message[] {
-  let waiting = messages.filter((row: Row) => row[laterParent]);
-  if (!waiting.length) return messages;
+export function settledRows(messages: Message[], leafId: string | null | undefined, complete = false, appendedTo?: Message[]): Message[] {
+  const check = appendedTo && settled.has(appendedTo) ? messages.slice(-1) : messages;
+  let waiting = check.filter((row: Row) => row[laterParent]);
+  if (!waiting.length) {
+    settled.add(messages);
+    return messages;
+  }
   const rows = new Map<string, Row>(messages.map((row) => [row.id, row]));
   const now = wayUp(rows, leafId);
   const shown = now.ids;

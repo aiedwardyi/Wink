@@ -96,6 +96,22 @@ describe("useWorkerRows", () => {
 });
 
 describe("WorkerRow", () => {
+  it("opens only the clicked worker on desktop so a missing pane leaves the chat in place", async () => {
+    const media = vi.spyOn(window, "matchMedia").mockReturnValue({ matches: false } as MediaQueryList);
+    const launch: Message = { id: "l-1", at: 1, role: "bot", kind: "launch", text: "Launched ROOT | Opus 5.5 | high\nSession: bbbbbbbb-gone" };
+    const onOpenTerminalPane = vi.fn();
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(WorkerRow, { run: workerRuns([launch])[0]!, state: "working", live: true, onOpenTerminalPane })));
+      await act(async () => host.querySelector("button")!.click());
+      expect(onOpenTerminalPane).toHaveBeenCalledWith("bbbbbbbb-gone", true);
+    } finally {
+      await act(async () => root.unmount());
+      media.mockRestore();
+    }
+  });
+
   it.each([
     ["working", "Working", "text-accent"],
     ["waiting", "Waiting", "text-warning"],

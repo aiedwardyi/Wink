@@ -16,6 +16,7 @@ import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { useI18n, type LocaleId, type Translate } from "@/lib/i18n";
 import { planLine } from "./UsageWaitCard";
+import { EXPIRED_TRIAL } from "../../shared/chat-error";
 import type { RoutineRunCardData } from "../../shared/routine-run";
 import type { Message } from "@/state/store";
 
@@ -113,6 +114,8 @@ export function RoutineRunCard({
   if (run.wake) return null;
 
   const foot = footer(run, message.at, ringing, t, locale);
+  const failure = run.status === "failed" && !run.safetyRefusal ? chatErrorText(run.error ?? run.summary ?? "", t("errors.bot"), t) : null;
+  const billing = !run.usageLimit && failure?.raw === EXPIRED_TRIAL && failure.link;
   const instruction = run.instruction?.replace(/\s+/g, " ").trim();
   // detached runs (cloud, webhook, older local) report their result here
   const result = run.executionThreadId && run.status !== "failed" && run.status !== "missed"
@@ -136,12 +139,12 @@ export function RoutineRunCard({
         <span className="min-w-0 truncate">{run.routineName}</span>
         {time && <span className="ml-auto shrink-0 text-[12.5px] font-medium text-ink-secondary">{time}</span>}
       </div>
-      {run.status === "failed" && <ErrorDetails raw={run.safetyRefusal ? run.error : chatErrorText(run.error ?? run.summary ?? "", t("errors.bot"), t)?.raw} />}
+      {run.status === "failed" && <ErrorDetails raw={run.safetyRefusal ? run.error : failure?.raw} />}
       {instruction && <div className="mt-1 truncate text-[14px] leading-relaxed text-ink">{instruction}</div>}
       {result && <p className="mt-1 line-clamp-2 text-[13px] leading-relaxed text-ink-secondary">{result}</p>}
       <div className="mt-3 flex min-w-0 items-center gap-1.5 text-[13px] text-ink-secondary">
         {foot.icon}
-        <span aria-live="polite" className={run.safetyRefusal ? "min-w-0" : "min-w-0 truncate"}>{foot.text}</span>
+        <span aria-live="polite" className={run.safetyRefusal || billing ? "min-w-0" : "min-w-0 truncate"}>{foot.text}</span>
         {onOpen && run.executionThreadId && (
           <button
             type="button"
@@ -160,6 +163,9 @@ export function RoutineRunCard({
           </button>
         )}
       </div>
+      {billing && <a href={billing} target="_blank" rel="noreferrer" className={cn(CARD_BUTTON, "mt-1.5 flex w-fit items-center gap-1.5 border border-warning/30 px-2.5 py-1 text-[12.5px] text-ink hover:bg-warning/15")}>
+        {t("chatNotice.billingOpen")}
+      </a>}
     </section>
   );
 }

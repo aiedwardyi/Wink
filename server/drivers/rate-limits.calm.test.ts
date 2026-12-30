@@ -12,6 +12,8 @@ describe("plan limits an AI app words in its own sentence", () => {
     expect(agyAccountError(QUOTA)).toBeNull();
     expect(busyResumeReason(QUOTA)).toBeNull();
     expect(quotaReached(QUOTA, now)).toEqual({ resetsAt: now + (90 * 3600 + 50 * 60 + 44) * 1000 });
+    expect(quotaReached("You have exhausted your quota on this model.", now)).toEqual({ resetsAt: null });
+    expect(quotaReached("You've reached your quota limit. Resets in 3 hours.", now)).toEqual({ resetsAt: now + 3 * 3600 * 1000 });
     expect(quotaReached("Quota exceeded for quota metric 'Generate requests'.", now)).toBeNull();
   });
 

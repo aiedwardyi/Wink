@@ -3,7 +3,7 @@ import { memo, useEffect, useRef, type RefObject } from "react";
 
 import { localeTag, useI18n } from "@/lib/i18n";
 import { useSkin } from "@/lib/skins";
-import { catchUpTurns, loadTurns } from "@/lib/turn-index";
+import { catchUpTurns, decodeTurns, heldTurns, loadTurns } from "@/lib/turn-index";
 import { createTurnRail, type TurnRail as Rail } from "@/lib/turn-rail-view";
 import type { Message } from "@/state/store";
 import { isRealTime } from "../../shared/real-time";
@@ -61,6 +61,12 @@ export const TurnRail = memo(function TurnRail({
       ).format(ms);
     };
     const created = createTurnRail(host, scroller, {
+      preview: () => {
+        const { threadId, messages } = latest.current;
+        const turns = heldTurns(threadId) ?? decodeTurns({ ids: [], at: [], words: [], media: [], first: null });
+        catchUpTurns(turns, messages);
+        return turns;
+      },
       turns: () => {
         const id = latest.current.threadId;
         return loadTurns(id).then(

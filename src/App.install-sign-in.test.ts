@@ -84,19 +84,14 @@ async function chooseProviderModel(host: HTMLElement, label = "Use a local model
 }
 
 describe("a sign-in the install window already opened", () => {
-  it("holds Name your bot until it finishes, and Esc closes the sheet meanwhile", async () => {
+  it("holds Name your bot until it finishes, and New bot stays on that sign-in", async () => {
     const { host, cleanup } = await installThenSignInPending([]);
     try {
       expect(host.textContent).not.toContain("Name your bot");
       expect(host.textContent).toContain("Connect an AI");
       await act(async () => store.dispatch!({ type: "newBot" }));
-      const dialog = await vi.waitFor(() => {
-        const sheet = host.querySelector<HTMLElement>('[aria-labelledby="create-bot-title"]');
-        expect(sheet).not.toBeNull();
-        return sheet!;
-      });
-      await act(async () => { dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
-      await vi.waitFor(() => expect(host.querySelector('[role="dialog"][aria-labelledby="create-bot-title"]')).toBeNull());
+      expect(host.textContent).not.toContain("Name your bot");
+      expect(host.textContent).toContain("Connect an AI");
       await act(async () => store.dispatch!({ type: "instances", instances: [claude({ state: "available", authenticated: true })] }));
       await vi.waitFor(() => expect(host.textContent).toContain("Name your bot"));
     } finally {

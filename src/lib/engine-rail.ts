@@ -77,12 +77,15 @@ export function supportedForSetup(instance: { driverKind?: string }): boolean {
   return instance.driverKind !== "claudeAgent" || !claudeNeedsNewerMac();
 }
 
-export function isEmptyEngineLaunch(
-  instances: readonly { driverKind?: string; snapshot?: { state?: string } }[],
-): boolean {
-  return instances.length > 0
-    && !instances.some((instance) => supportedForSetup(instance) && (instance.snapshot?.state === "checking"
-      || instance.snapshot?.state === "available" && !isRetiredEngineKind(instance.driverKind)));
+type LaunchEngine = { driverKind?: string; snapshot?: { state?: string } };
+
+export function hasInstalledEngine(instances: readonly LaunchEngine[]): boolean {
+  return instances.some((instance) => supportedForSetup(instance) && instance.snapshot?.state === "available" && !isRetiredEngineKind(instance.driverKind));
+}
+
+export function isEmptyEngineLaunch(instances: readonly LaunchEngine[]): boolean {
+  return instances.length > 0 && !hasInstalledEngine(instances)
+    && !instances.some((instance) => supportedForSetup(instance) && instance.snapshot?.state === "checking");
 }
 
 export function starterConnectEngines<T>(instances: readonly T[]): T[] {

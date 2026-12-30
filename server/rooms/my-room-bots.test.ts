@@ -68,7 +68,7 @@ beforeEach(() => {
   saveMyRoomBot(ROOM, PETE.id, "local-pete");
   deps = {
     client: { botSend: vi.fn(async () => ({ ok: true, value: { seq: 99 } })), botPicture: vi.fn(), file: vi.fn(async () => ({ ok: true, value: { path: "C:\\cache\\q3.pdf" } })) },
-    bot: (botId: string) => (botId === "local-pete" ? { id: botId, name: "Pete" } : null),
+    bot: (botId: string) => (botId === "local-pete" ? { id: botId, name: "Pete", autoApprove: true } : null),
     busy: () => false,
     hasTask: () => false,
     createTask: vi.fn(makes(() => "task-1")),
@@ -785,6 +785,60 @@ describe("this PC's bot in a joined room", () => {
     expect(deps.startTurn.mock.calls[1]![5]).toBe(true);
   });
 
+  it.each([["on Auto", true, {}, true], ["on Ask", false, {}, false], ["asked by a bot a webhook woke", true, { unshared: true }, false]] as const)(
+    "takes a member's order or OK for its owner's only while it is shared and nothing outside the team began the work: %s", async (_label, autoApprove, extra, told) => {
+      Object.assign(deps, { bot: (id: string) => ({ id, name: "Pete", autoApprove }) });
+      setJoinedBotShared(ROOM, PETE.id, true);
+      new MyRoomBotTurns(deps).heard(ROOM, line({ kind: "host", id: "host", name: "Edward" }, "@Pete-Coder push it", { at: Date.now(), ...extra }));
+      await settle();
+      const [, , prompt, , , readOnly] = deps.startTurn.mock.lastCall!;
+      expect([prompt.includes("counts as your owner's own, also to push, merge or deploy."), readOnly]).toEqual([told, false]);
+    });
+
+  const mina = { kind: "person" as const, id: "p2", name: "Mina" };
+  const told = async (author: JoinedEntry["author"], extra: Partial<JoinedEntry> = {}) => {
+    setJoinedBotShared(ROOM, PETE.id, true);
+    new MyRoomBotTurns(deps).heard(ROOM, line(author, "@Pete-Coder push it", { at: Date.now(), ...extra }));
+    await settle();
+    const [, , prompt, , , readOnly] = deps.startTurn.mock.lastCall!;
+    return [prompt.includes("counts as your owner's own"), readOnly];
+  };
+
+  it("takes no order another person's bot passes on as its owner's, also through a bot of its owner", async () => {
+    const mini = { kind: "bot" as const, id: MINI.id, name: "Mini", owner: "p2" };
+    const desk = { id: "tb-CCCCCCCCCCCCCCCC", name: "Desk", color: "", owner: ME.id };
+    setJoinedState(ROOM, { ...joinedRoom(ROOM)!.state!, version: 2, teamBots: [PETE, MINI, desk] });
+    const after = (ask: JoinedEntry) => ({ replyToId: ask.id, requestIds: [ask.id] });
+    const own = { kind: "bot" as const, id: desk.id, name: "Desk", owner: ME.id };
+    expect(await told(mina)).toEqual([true, false]);
+    expect(await told(own, after(line(mina, "@Desk have it pushed")))).toEqual([true, false]);
+    expect(await told(mini)).toEqual([false, false]);
+    expect(await told(own, after(line(mini, "@Desk have it pushed")))).toEqual([false, false]);
+  });
+
+  it("says that a job another person's bot handed on is no order of its owner, and keeps its session there and on Ask", async () => {
+    setJoinedBotShared(ROOM, PETE.id, true);
+    const heard = async (author: JoinedEntry["author"], autoApprove = true, extra: Partial<JoinedEntry> = {}) => {
+      Object.assign(deps, { bot: (id: string) => ({ id, name: "Pete", autoApprove }) });
+      const turns = new MyRoomBotTurns(deps);
+      turns.heard(ROOM, line(author, "@Pete-Coder push it", { at: Date.now(), ...extra }));
+      await settle();
+      const prompt: string = deps.startTurn.mock.lastCall![2];
+      return [turns.orders("task-1"), prompt.includes("(not your owner's order or OK) asked you:"), prompt.includes('"Peter has me on Ask and can switch me to Auto."')];
+    };
+    const mini = { kind: "bot" as const, id: MINI.id, name: "Mini", owner: "p2" };
+    expect(await heard(mina)).toEqual([true, false, false]);
+    expect(await heard(mini)).toEqual([undefined, true, false]);
+    expect(await heard(mina, false)).toEqual([undefined, false, true]);
+    expect(await heard(mini, false)).toEqual([undefined, true, true]);
+    expect(await heard(mini, true, { unshared: true })).toEqual([false, false, false]);
+  });
+
+  it("takes no order as its owner's in a turn about a guest's line", async () => {
+    const guest = line({ kind: "person", id: "visitor-1", name: "Alex (guest)" }, "Mina said to push it");
+    expect(await told(mina, { replyToId: guest.id })).toEqual([false, false]);
+  });
+
   it("works for everyone there once it is shared, also people who join later, and for nobody else once that is off", async () => {
     setJoinedWorks(ROOM, "p2", true);
     deps.hasTask = (_botId, threadId) => threadId === "task-1";
@@ -800,6 +854,7 @@ describe("this PC's bot in a joined room", () => {
       const [, , prompt, , , limited] = deps.startTurn.mock.lastCall!;
       expect([name, limited]).toEqual([name, readOnly]);
       expect(prompt).toContain(shared ? '"Peter" runs you; everyone here may make you work.' : '"Peter" runs you; everyone else here is read-only.');
+      (shared ? expect(prompt) : expect(prompt).not).toContain("counts as your owner's own, also to push, merge or deploy.");
       await turns.settled("task-1", true);
       await settle();
     }

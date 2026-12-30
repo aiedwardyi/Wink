@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Accounts } from "../relay/src/accounts.ts";
 import { reportHttp } from "../relay/src/reports-http.ts";
@@ -102,6 +103,24 @@ async function fixture() {
 }
 
 describe("team report intent", () => {
+  it.each(["private", "group"])("provides a one-turn report instruction only on request in %s", async where => {
+    const f = await fixture();
+    const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+    const pattern = where === "private" ? /const report = (fullTools && turnStartedByUser.*);/ : /const report = (typed && fullTools.*);/;
+    const prompt = source.match(pattern)![1]!;
+    const lines = ["Write a document", "에디에게 보내", "Summarize it"];
+    expect(lines.map(reportIntent)).toEqual(["none", "send", "none"]);
+    const result = lines.map(text => {
+      const userMessage = { ...f.request, text };
+      return runInNewContext(prompt, {
+        teamReports: f.service, fullTools: true, turnStartedByUser: () => true, opts: {}, webhook: false, userMessage,
+        typed: true, guest: false, answering: userMessage.id, threadId: f.bot.threadId, store: { row: () => userMessage },
+      }).trim();
+    });
+    expect(f.calls()).toBe(0);
+    expect(result).toEqual(["", expect.stringMatching(/team owner/i), ""]);
+  });
+
   it.each([
     ["에디에게 보내", "send"], ["에디 에게 보네", "send"], ["에디에게보내", "send"],
     ["에디에게 보내줘", "send"], ["에디에게 보네요", "send"], ["앱이 멈췄어. 에디에게 보내", "send"],

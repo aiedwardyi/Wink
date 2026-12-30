@@ -73,6 +73,17 @@ it.each([{ authenticated: false }, { authChecked: true }])("offers sign-in only 
   expect([...signedOut.querySelectorAll("button")].map((button) => button.textContent)).toContain("Sign In");
 });
 
+it("explains the paid plan for a signed-in free account", async () => {
+  const claude = engine("claude");
+  claude.snapshot.account = "free@example.test";
+  claude.snapshot.reason = "inactive_subscription";
+  state.instances = [claude];
+  await update();
+  const row = host.querySelector('[data-connection-account="claude"]')!;
+  expect(row.textContent).not.toContain("Signed out.");
+  expect(row.textContent).toMatch(/paid/i);
+});
+
 it("keeps each Connections email bound to its account id when Main and order change", async () => {
   await render(5);
   const labels = ["alex", "blair", "casey", "drew", "emery"];

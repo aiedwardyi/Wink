@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { RuntimeEvent } from "./contracts.ts";
 import { EventBus } from "./harness/bus.ts";
+import type { Message } from "./store.ts";
 import { ownTurnReply, turnSummaries, unrestated } from "./turn-reply.ts";
 
 function rig(staleTurns: string[]) {
@@ -38,6 +39,13 @@ describe("ownTurnReply", () => {
     expect(r.text()).toBe("current answer");
     expect(r.completed()).toBe(true);
     expect(r.shown).toEqual(["current answer"]);
+  });
+
+  it("collects an answer once when a line cut its beginning", () => {
+    const r = rig([]);
+    r.event("mine", { type: "item.completed", itemType: "assistant_text", text: "Maple", phase: "commentary", beforeLine: true });
+    r.event("mine", { type: "item.completed", itemType: "assistant_text", text: "Maple groves grow" });
+    expect(r.text()).toBe("Maple groves grow");
   });
 
   it("ignores another live turn once it owns one", () => {
@@ -239,7 +247,44 @@ describe("turnSummaries", () => {
   it("keeps an answer followed by a short or different line", () => {
     expect(settled([answer, "Saved."])).toEqual([]);
     expect(settled([answer, "Next I'll check the phone build and the release on work tomorrow."])).toEqual([]);
-    expect(settled(["Checking the logs.", "Checking the logs."])).toEqual([]);
+  });
+
+  it.each(["Done.", "점심은 정오예요.", "Checking the logs."])("hides an equal text however short: %s", (text) => {
+    expect(settled([text, "Reading the menu.", text, text])).toEqual(["r0", "r2"]);
+    expect(unrestated([text, "Reading the menu.", text])).toEqual(["Reading the menu.", text]);
+  });
+
+  it("keeps short texts one letter apart", () => {
+    expect(settled(["Gate 4 is open.", "Gate 5 is open.", "Gate 4 is Open."])).toEqual([]);
+  });
+
+  it.each([["a picture", { pictures: { "menu.png": "m1" } }], ["a file", { roomFiles: [{ id: "f1" }] }]])("never hides a row with %s", (_label, held) => {
+    const { hidden, summaries } = hiding();
+    // SAFETY: only what a row holds is read.
+    summaries.note("t1", "turn-1", "r0", "Lunch is at noon.", false, held as unknown as Message);
+    summaries.note("t1", "turn-1", "r1", "Lunch is at noon.");
+    summaries.settle("t1", "turn-1");
+    expect(hidden).toEqual([]);
+  });
+
+  it.each([["picture", (name: string) => ({ pictures: { "menu.png": name } })], ["file", (sha256: string) => ({ roomFiles: [{ id: "f" + sha256, sha256 }] })]])("hides a repeat only behind one that shows the same %s", (_label, held) => {
+    const { hidden, summaries } = hiding();
+    const say = (id: string, name: string) => summaries.note("t1", "turn-1", id, "Lunch is at noon.", false, held(name) as unknown as Message);
+    say("r0", "m1");
+    say("r1", "m2");
+    say("r2", "m1");
+    summaries.settle("t1", "turn-1");
+    expect(hidden).toEqual(["r0"]);
+  });
+
+  it("keeps two answers whose pictures changed places", () => {
+    const { hidden, summaries } = hiding();
+    const say = (id: string, before: string, after: string) => summaries.note("t1", "turn-1", id, "![Before](before.png) ![After](after.png)", false, { pictures: { "before.png": before, "after.png": after } } as unknown as Message);
+    say("r0", "red", "blue");
+    say("r1", "blue", "red");
+    say("r2", "blue", "red");
+    summaries.settle("t1", "turn-1");
+    expect(hidden).toEqual(["r1"]);
   });
 
   it("counts only content words", () => {
@@ -288,6 +333,42 @@ describe("turnSummaries", () => {
     summaries.note("t1", "turn-1", "f0", answer, true);
     summaries.settle("t1", "turn-1");
     expect(hidden).toEqual([]);
+  });
+
+  it("keeps the same answer below each of two lines, and hides a repeat below one", () => {
+    const { hidden, summaries } = hiding();
+    for (const [id, line] of [["r0", "u1"], ["r1", "u2"], ["r2", "u2"]] as const) summaries.note("t1", "turn-1", id, "Yes.", false, undefined, { id: line });
+    summaries.settle("t1", "turn-1");
+    expect(hidden).toEqual(["r1"]);
+  });
+
+  it("keeps the same short answer twice once a line joined the turn, and still hides a long repeat", () => {
+    const { hidden, summaries } = hiding();
+    [answer, "Yes.", "Yes.", answer].forEach((text, i) => summaries.note("t1", "turn-1", `r${i}`, text, false, undefined, { id: "u2", steered: true }));
+    summaries.settle("t1", "turn-1");
+    expect(hidden).toEqual(["r0"]);
+  });
+
+  it.each([["right after it", "r0", ["r0"]], ["after a step", "tool-1", []]])("hides a short working note behind the same final answer only %s once a line joined the turn", (_label, parentId, expected) => {
+    const { hidden, summaries } = hiding();
+    const say = (id: string, row: Partial<Message>) => summaries.note("t1", "turn-1", id, "All painted.", false, { id, ...row } as Message, { id: "u2", steered: true });
+    say("r0", { replySource: "commentary" });
+    say("r1", { replySource: "final_answer", parentId });
+    summaries.settle("t1", "turn-1");
+    expect(hidden).toEqual(expected);
+  });
+
+  it.each([
+    ["the same message finished", ["Maple", "Maple groves grow"], ["r0"]],
+    ["the next piece", ["Maple", "Maple groves", "Maple groves grow"], ["r0", "r1"]],
+    ["other words", ["Maple", "Cedar"], []],
+  ])("hides what was written before a line once a text begins with it: %s", (_name, texts, gone) => {
+    const hidden: string[] = [];
+    const summaries = turnSummaries((_threadId, ids) => hidden.push(...ids));
+    texts.forEach((text, i) => summaries.note("t1", "turn-1", `r${i}`, text, i < texts.length - 1, { beforeLine: i < texts.length - 1 } as Message));
+    expect(hidden).toEqual(gone);
+    summaries.settle("t1", "turn-1");
+    expect(hidden).toEqual(gone);
   });
 
   it("keeps a row noted without text", () => {

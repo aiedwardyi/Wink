@@ -119,6 +119,9 @@ export class RoomReply {
   private readonly changed: () => void;
   private readonly rows: string[] = [];
   private text = "";
+  /** the words a line cut, until their message goes on or another one begins */
+  private half = "";
+  private itemId?: string;
   private unsaved = "";
   private engine?: string;
   private failed = false;
@@ -178,15 +181,19 @@ export class RoomReply {
     return key;
   }
 
-  delta(text: string, engine: string) {
+  delta(text: string, engine: string, itemId?: string) {
     if (this.end || this.failed) return;
     this.engine = engine;
-    this.text += text;
+    if (this.itemId && itemId && this.itemId !== itemId) this.text = this.half = "";
+    this.itemId = itemId ?? this.itemId;
+    this.text = (this.text || this.half) + text;
   }
 
   /** A finished block is saved as its own row, or on purpose not at all. */
-  said() {
-    if (!this.snapshot) this.text = "";
+  said(beforeLine?: boolean) {
+    if (this.snapshot) return;
+    this.half = beforeLine ? this.text : "";
+    this.text = "";
   }
 
   private get stamp() {
@@ -239,7 +246,7 @@ export class RoomReply {
     if (this.end) return;
     this.abort.abort();
     const unfinished = this.text.trim();
-    if (unfinished) cut ??= "failed";
+    if (unfinished || this.half) cut ??= "failed";
     const { votes } = this;
     const read = votes && !cut && !this.failed ? this.read(this.texts()) : undefined;
     // without a pick the card has nothing to show for it: a turn's work must not stand folded there

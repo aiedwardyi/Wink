@@ -210,6 +210,25 @@ describe("keep going mark", () => {
     }
   });
 
+  it("shows a failed save beside the switch so the person can try Off again", async () => {
+    const { host, unmount } = await mountApp([bot("on", { keepGoing: { paused: null } })]);
+    try {
+      const mark = () => host.querySelector<HTMLButtonElement>("[data-chat-keep-going]");
+      await vi.waitFor(() => expect(mark()).not.toBeNull());
+      await act(async () => mark()!.click());
+      const toggle = () => host.querySelector<HTMLButtonElement>('[data-settings-keep-going] [role="switch"]');
+      await vi.waitFor(() => expect(toggle()).not.toBeNull());
+      const error = "Agentic Mode is off, but Wink could not save that. Try again before you restart.";
+      vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ error }), { status: 409 }));
+      await act(async () => toggle()!.click());
+      await vi.waitFor(() => expect(host.querySelector("[data-settings-keep-going]")?.textContent).toContain(error));
+      expect(toggle()!.disabled).toBe(false);
+      expect(toggle()!.getAttribute("aria-checked")).toBe("true");
+    } finally {
+      await unmount();
+    }
+  });
+
   it("marks the avatar solid when on, hollow when paused, and not at all when off", async () => {
     const { host, unmount } = await mountApp([
       bot("on", { keepGoing: { paused: null } }),

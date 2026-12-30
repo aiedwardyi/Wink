@@ -75,7 +75,7 @@ export function UsageWaitCard({ message, receivedAt, botId, usageLimit, usageWai
   const time = usageWait?.resumesAt == null ? "" : new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit", ...(usageWait.weekly ? { weekday: "short" } : {}) }).format(usageWait.resumesAt);
   const where = otherPc && `${otherPc.name ? t("chat.usageOnPc", { pc: otherPc.name }) : t("chat.usageOnOtherPc")} `;
   if (usageWait?.account) {
-    const [before, after] = t(usageWait.signedOut ? "chat.signedOutSwitch" : usageLimit.planModel ? "chat.planModelSwitch" : limitHandoff ? "chat.usageLimitContinuing" : "chat.usageContinuing").split("{account}");
+    const [before, after] = t(usageWait.free ? "chat.usageContinuing" : usageWait.signedOut ? "chat.signedOutSwitch" : usageLimit.planModel ? "chat.planModelSwitch" : limitHandoff ? "chat.usageLimitContinuing" : "chat.usageContinuing").split("{account}");
     return (
       <div data-usage-wait="" role="status" className="flex min-w-0 items-center gap-2 py-0.5 text-[12px] leading-4 text-ink-secondary">
         <span aria-hidden="true" data-usage-wait-rule="left" className="h-px min-w-3 flex-1" />

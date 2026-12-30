@@ -92,14 +92,14 @@ const helperReplySchema = z.object({
   stop_reason: z.unknown().optional(), terminal_reason: z.unknown().optional(),
   result: z.string().optional().catch(undefined), is_error: z.boolean().optional().catch(undefined), usage: z.any().optional(),
 });
-const claudeAuthSchema = z.object({ loggedIn: z.boolean(), email: z.unknown().optional(), orgName: z.unknown().optional(), authMethod: z.string().optional(), configDirectory: z.string().optional() });
+const claudeAuthSchema = z.object({ loggedIn: z.boolean(), email: z.unknown().optional(), orgName: z.unknown().optional(), authMethod: z.string().optional(), configDirectory: z.string().optional(), orgId: z.unknown().optional(), subscriptionType: z.unknown().optional(), planTier: z.unknown().optional() });
 // One line per login folder: its checks and its logout run one after another, never side by side, and a check asked
 // once a logout is queued starts after it. A check is never killed: it can be renewing the OAuth token, and a renewal cut short signs the account out.
-type ClaudeCheck = Promise<{ stdout: string; stable: () => boolean }>;
+type ClaudeCheck = Promise<{ stdout: string; stable: () => boolean; configDir?: string }>;
 const authLines = new Map<string, { tail: Promise<unknown>; check?: ClaudeCheck }>();
 const verifications = new WeakMap<AbortSignal, ClaudeCheck>();
 const AUTH_STATUS_MS = 3000;
-type ClaudeAuth = { signedIn?: boolean; account?: string; identity?: string; engineSignedIn?: boolean };
+type ClaudeAuth = { signedIn?: boolean; account?: string; identity?: string; engineSignedIn?: boolean; reason?: "inactive_subscription" };
 
 function inAuthLine<T>(key: string, work: () => Promise<T>): Promise<T> {
   const line = authLines.get(key) ?? { tail: Promise.resolve() };
@@ -120,7 +120,7 @@ function claudeAuthCheck(cli: string, env: NodeJS.ProcessEnv, run: typeof execCl
     const started = Date.now();
     run(cli, ["auth", "status", "--json"], { env, ...(account ? { account, accountDriver: "claudeAgent" } : {}) }, (_error, stdout) => {
       console.log(`claude: sign-in check answered in ${Date.now() - started} ms`);
-      resolve({ stdout, stable });
+      resolve({ stdout, stable, configDir: env.CLAUDE_CONFIG_DIR });
     });
   }));
   const line = authLines.get(key)!;
@@ -129,11 +129,11 @@ function claudeAuthCheck(cli: string, env: NodeJS.ProcessEnv, run: typeof execCl
   return check;
 }
 
-function claudeAuthAnswer({ stdout, stable }: Awaited<ClaudeCheck>, account?: AccountContext): ClaudeAuth {
+function claudeAuthAnswer({ stdout, stable, configDir }: Awaited<ClaudeCheck>, account?: AccountContext): ClaudeAuth {
   try {
     const parsed = claudeAuthSchema.safeParse(JSON.parse(stdout));
     if (!parsed.success || (!parsed.data.loggedIn && !stable())) return {};
-    const admission = claudeAccountAdmission(parsed.data, account);
+    const admission = claudeAccountAdmission(parsed.data, account, configDir);
     return { ...admission, account: admission.signedIn ? accountLabel(parsed.data.email, parsed.data.orgName) : undefined };
   } catch {
     return {};
@@ -2752,23 +2752,23 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       (status) => status.signedIn === true,
     );
     // An answer read in the sign-out's line is the newest one: it replaces the kept answer, as a check through snapshot() does.
-    const afterSignInCheck = <T,>(work: (answer: Pick<ProviderSnapshot, "authenticated" | "account" | "accountIdentity" | "accountAuthenticated">) => Promise<T>, opts?: { fresh?: boolean; signal?: AbortSignal }) =>
+    const afterSignInCheck = <T,>(work: (answer: Pick<ProviderSnapshot, "authenticated" | "account" | "accountIdentity" | "accountAuthenticated" | "reason">) => Promise<T>, opts?: { fresh?: boolean; signal?: AbortSignal }) =>
       claudeAfterAuthCheck(config.cli, claudeEnvironment(undefined, { ...process.env, ...input.environment }, input.account), execCli, input.account, (status) => {
         opts?.signal?.throwIfAborted();
         authStatus.keep(status);
         if (input.account) admitted = status.signedIn === true;
-        return work({ authenticated: status.signedIn, account: status.account, accountIdentity: status.identity, ...(input.account && { accountAuthenticated: status.engineSignedIn }) });
+        return work({ authenticated: status.signedIn, account: status.account, reason: status.reason, accountIdentity: status.identity, ...(input.account && { accountAuthenticated: status.engineSignedIn }) });
       }, opts);
     const snapshot = async (opts?: { rescan?: boolean; refresh?: boolean }): Promise<ProviderSnapshot> => {
       const { version, failure } = await probeVersion(opts?.rescan);
       cliVersion = version;
       if (failure) return failure;
-      const { signedIn: authenticated, account, identity, engineSignedIn } = await authStatus(opts?.rescan || opts?.refresh);
+      const { signedIn: authenticated, account, identity, engineSignedIn, reason } = await authStatus(opts?.rescan || opts?.refresh);
       if (input.account) admitted = authenticated === true;
       // claudeEnvironment strips ANTHROPIC_API_KEY, so turns run on the
       // CLI's own login (Pro/Max): the cost it reports is what the call
       // WOULD bill, not a charge
-      return { state: "available", version, authenticated, account, ...(identity && { accountIdentity: identity }), ...(input.account && { accountAuthenticated: engineSignedIn }), billing: "subscription" };
+      return { state: "available", version, authenticated, account, reason, ...(identity && { accountIdentity: identity }), ...(input.account && { accountAuthenticated: engineSignedIn }), billing: "subscription" };
     };
 
     const keptText = createKeptText<{ child: ReturnType<typeof spawnHelper> }>(DRIVER_KIND, instanceId, incarnation);
@@ -2946,7 +2946,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         const check = verifications.get(signal);
         if (!check) return {};
         const status = await waitForClaudeAuth(check, input.account, AUTH_STATUS_MS);
-        return { authenticated: status.signedIn, account: status.account };
+        return { authenticated: status.signedIn, account: status.account, reason: status.reason };
       },
       subscriptionIdentity: async () => (await authStatus(true)).identity,
       driverKind: DRIVER_KIND,

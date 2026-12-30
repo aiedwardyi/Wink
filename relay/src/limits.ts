@@ -58,7 +58,7 @@ export interface RelayLimits {
   roomCodeLookupsPerIpPerMin: number;
   roomCodeLookupsPerIpPerHour: number;
   roomCodeLookupsPerHour: number;
-  /** GET /v1/links/<name>/<tag> that found nothing, per source IP. */
+  /** GET /v1/links/<name>/<tag> that found nothing, per source IP (IPv6 /48). */
   linkMissesPerIpPerHour: number;
   /** POST /v1/stats, when the stats block is set. */
   statsPerIpPerHour: number;

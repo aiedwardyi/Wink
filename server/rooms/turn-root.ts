@@ -1,7 +1,7 @@
 import { fromMember } from "../../shared/room-routing.ts";
 import { isVisitor } from "../../shared/visitors.ts";
 
-type RoomLine = { id: string; seq: number; author: { kind: string; id: string }; typed?: string; replyToId?: string; turnRootId?: string; requestIds?: readonly string[] };
+type RoomLine = { id: string; seq: number; author: { kind: string; id: string; owner?: string }; typed?: string; replyToId?: string; turnRootId?: string; requestIds?: readonly string[] };
 
 export function roomTurnRoot(entry: RoomLine, find: (id: string) => RoomLine | null): string | undefined {
   while (entry.author.kind === "bot") {
@@ -46,6 +46,14 @@ export function aboutGuest(line: RoomLine | null, find: (id: string) => RoomLine
   const first = line?.author.kind === "bot" ? find(roomTurnRoot(line, find) ?? "") : line;
   const quote = first?.replyToId ? find(first.replyToId) : null;
   return quote !== null && isVisitor(quote.author);
+}
+
+/** Whether only the owner's own bots passed this line on. A line the room no longer has tells nothing. */
+export function passedByOwn(line: RoomLine, own: (owner?: string) => boolean, find: (id: string) => RoomLine | null): boolean {
+  return line.author.kind !== "bot" || (own(line.author.owner) && (line.requestIds?.length ? line.requestIds : [line.turnRootId ?? line.replyToId ?? ""]).every((id) => {
+    const asked = find(id);
+    return !asked || (asked.seq < line.seq && passedByOwn(asked, own, find));
+  }));
 }
 
 /** An older Stop with no sender belongs to the host. Only this PC can stop all its own bots. */

@@ -235,6 +235,12 @@ describe("terminal pane counts", () => {
     ]);
   });
 
+  it("keeps known activity separate from a pane the host says nothing about", async () => {
+    const ids = ["98760213-e195-4841-81b6-93500d204f41", "42823028-1935-4a73-9d92-503a0a40a499"];
+    const body = { counts: { bot: 2 }, panes: { bot: ["a", "b"] }, sessions: { bot: ids }, working: { [ids[0]!]: false } };
+    await expect(terminalPaneCountsResponse(ACCESS, async () => Response.json(body))).resolves.toEqual({ status: 200, body });
+  });
+
   it("drops a bad bot id, keeps a bot past 192 panes, and can answer counts alone", () => {
     expect(acceptedPaneCounts({
       panes: { "bot-1": ["w1", "w2"], "../x": ["nope"], "bot-2": [] },

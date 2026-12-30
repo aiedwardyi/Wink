@@ -27,7 +27,7 @@
 //   FAKE_CODEX_COMMENTARY  steer modes: JSON array of {text, phase?} agentMessage items
 //                     the turn completes before it waits for the steer
 //   FAKE_CODEX_STEERS  steer modes: JSON array, one step list per turn/steer, from accept | reject | read:<n> (names
-//                     the nth steer as read) | work | done | fail | exit (default accept, read, work, done)
+//                     the nth steer as read) | say:<text> | work | done | fail | exit (default accept, read, work, done)
 //   FAKE_CODEX_READS  steer modes: id (default, reads echo the client's id) | text (no id) | none (older: names nothing)
 //   FAKE_CODEX_NO_INJECT  thread/inject_items fails, like a CLI without it
 //   FAKE_CODEX_CONFIG  JSON config that config/read answers
@@ -323,6 +323,7 @@ process.stdin.on("data", (chunk) => {
           else if (step === "done") setTimeout(finishTurn, 30);
           else if (step === "fail") setTimeout(() => notify("turn/completed", { turn: { status: "failed", error: { message: "stream closed" } } }), 30);
           else if (step === "exit") setTimeout(() => process.exit(1), 30);
+          else if (step.startsWith("say:")) notify("item/completed", { item: { id: `said-${nth}`, type: "agentMessage", phase: "final_answer", text: step.slice("say:".length) } });
           else nameRead(steers[Number(step.slice("read:".length))]!);
         }
         break;

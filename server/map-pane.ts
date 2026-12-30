@@ -7,17 +7,18 @@ import { pipeline } from "node:stream";
 import type { MapSnapshot, MapWorker } from "../shared/map-pane.ts";
 import { json } from "./http-helpers.ts";
 import { latestMapFile, mapCommitBlob, mapCommitDiff, mapCommitFiles, mapFileDiff, mapFiles, mapFork, mapGit, mapHead, mapRepoFiles, mapTrunkFork, mapWalkFiles } from "./map-git.ts";
-import type { Store } from "./store.ts";
+import type { Message, Store } from "./store.ts";
 import { DATA_DIR } from "./config.ts";
 import { terminalSnapshotResponse, type TerminalBridgeAccess } from "./terminal-snapshot.ts";
-import { newestPaneLines, paneLines, paneReason, type PaneLine } from "../shared/pane-note.ts";
+import { paneLines, type PaneLine } from "../shared/pane-note.ts";
+import { isNoteRow, pathPlaces, rowKind } from "../shared/path-rows.ts";
 import { z } from "zod";
 import { watchMapPanes } from "./map-events.ts";
 import { createMapFlow, type MapGh } from "./map-pr.ts";
 import { createMapPrs } from "./map-prs.ts";
 import { mapBotSelf, mapGitRefs } from "./map-bot-self.ts";
 import { coldLoad, coldPaneReason, coldSendIds, coldWriteRows } from "./cold-thread.ts";
-import { storedHead } from "./message-db.ts";
+import { paneKey, storedHead, threadEdits } from "./message-db.ts";
 import { mediaType } from "./linked-files.ts";
 
 /** Every read Code makes under /api/bots/:id/map/, so the router reaches each one. */
@@ -53,12 +54,50 @@ interface WatchedPane {
   refsOnly?: boolean;
 }
 
-interface PassNotes { since: number; threadId?: string; lines?: PaneLine[] }
+interface PassNotes { threadId?: string; reason?: ReturnType<typeof passReasons> }
+type Seen = PaneLine & { order: number };
+const labels = new WeakMap<Message[], { edits: number; count: number; kept: Map<string, Seen[]> }>();
+
+function passReasons(messages: Message[], threadId: string) {
+  const notes = pathPlaces(messages, isNoteRow);
+  const edits = threadEdits(threadId);
+  let read = labels.get(messages);
+  if (!read || read.edits !== edits || read.count > notes.length) {
+    labels.set(messages, read = { edits, count: 0, kept: new Map() });
+  }
+  const { kept, count } = read;
+  const added = new Map<string, Seen[]>();
+  for (let order = notes.length - 1; order >= count; order--) {
+    const row = messages[notes[order]];
+    if (!row.text) continue;
+    const key = row.text.slice(0, row.text.indexOf("]") + 1);
+    const pane = added.get(key) ?? [];
+    // A later note can hide this one at every edit time, even before we parse its body.
+    if ((pane.at(-1)?.at ?? -Infinity) >= row.at) continue;
+    for (const line of paneLines([row], -Infinity)) {
+      pane.push({ ...line, order });
+      added.set(key, pane);
+    }
+  }
+  for (const [key, lines] of added) {
+    const older = kept.get(key)?.filter(line => line.at > lines.at(-1)!.at);
+    kept.set(key, older?.length ? lines.concat(older) : lines);
+  }
+  read.count = notes.length;
+  return (sessionId: string, editedAt: number) => {
+    // A short pane id can match alongside a full one. Stored order wins even when clocks disagree.
+    let first: Seen | undefined;
+    for (let i = 1; i <= 8; i++) {
+      const match = kept.get(paneKey(sessionId.slice(0, i)))?.find(line => line.at >= editedAt);
+      if (match && (!first || match.order > first.order)) first = match;
+    }
+    return first?.line;
+  };
+}
 
 export interface MapPaneDeps {
   /** threadId is the task that asks; without one it is the bot's open task. */
   panes(botId: string, threadId?: string): Promise<MapPaneRecord[]>;
-  /** `notes` is one object for all labels of a pass, whose oldest edit is `since`. */
   reason?(botId: string, pane: MapPaneRecord, editedAt: number, threadId?: string, notes?: PassNotes): Promise<string | undefined> | string | undefined;
   subscribe(botId: string, listener: () => void, disconnected?: () => void, threadId?: string): () => void;
   gh?: MapGh;
@@ -180,7 +219,7 @@ export function createMapPane(deps: MapPaneDeps) {
         let changed = resend;
         for (const [id, record] of panes) if (!ids.has(id)) { remove(record); panes.delete(id); fallback.delete(`${botId}:${id}`); changed = true; }
         const fresh: MapPaneRecord[] = [];
-        const notes: PassNotes = { since: Math.min(...[...panes.values()].map(({ worker }) => worker.editedAt)) };
+        const notes: PassNotes = {};
         for (const pane of live) {
           const existing = panes.get(pane.sessionId);
           if (!existing) { fresh.push(pane); continue; }
@@ -369,6 +408,7 @@ export function botFolder(store: Pick<Store, "bot" | "taskByThread">, botId: str
   return task && task.cwd !== undefined ? task.cwd : bot?.cwd ?? bot?.lastProjectCwd;
 }
 
+const wroteFiles = rowKind((row: Message) => row.kind === "activity" && !!row.tool?.writes?.length);
 export function createWorkerMap(store: Store, access: () => TerminalBridgeAccess | null) {
   const folder = (botId: string, threadId?: string) => botFolder(store, botId, threadId);
   // A bot's own token opens this route: another bot's chat must read as none.
@@ -382,23 +422,26 @@ export function createWorkerMap(store: Store, access: () => TerminalBridgeAccess
       const threadId = chat(botId, asked);
       const bridge = access();
       const [self, snapshot] = await Promise.all([
-        bot && threadId ? botWrites(store, threadId).then(rows => mapBotSelf(rows, bot.name, folder(botId, threadId))) : [],
+        bot && threadId ? botWrites(store, threadId).then(rows => {
+          if (bridge && store.loaded(threadId) && !labels.has(rows)) passReasons(rows, threadId);
+          const writes = pathPlaces(rows, wroteFiles);
+          return writes.length ? mapBotSelf(writes.map(at => rows[at]), bot.name, folder(botId, threadId)) : [];
+        }) : [],
         bridge && terminalSnapshotResponse(bridge, botId, null, undefined, { panesOnly: true }),
       ]);
       if (!snapshot || snapshot.status === 404) return self;
       if (snapshot.status !== 200) throw new Error("Worker panes unavailable");
       return [...paneSchema.array().parse(snapshot.body.panes ?? []), ...self];
     },
-    reason: async (botId, pane, editedAt, asked, notes = { since: editedAt }) => {
+    reason: async (botId, pane, editedAt, asked, notes = {}) => {
       const threadId = chat(botId, asked) ?? "";
       const cold = await coldPaneReason(store, threadId, pane.sessionId, editedAt);
       if (cold !== null) return cold;
-      if (!notes.lines || notes.threadId !== threadId || editedAt < notes.since) {
-        notes.since = Math.min(editedAt, notes.since);
+      if (!notes.reason || notes.threadId !== threadId) {
         notes.threadId = threadId;
-        notes.lines = newestPaneLines(paneLines(store.messagesFor(threadId).toReversed(), notes.since));
+        notes.reason = passReasons(store.messagesFor(threadId), threadId);
       }
-      return paneReason(notes.lines, pane.sessionId, editedAt);
+      return notes.reason(pane.sessionId, editedAt);
     },
     subscribe: (botId, listener, disconnected, asked) => {
       const stopPanes = watchMapPanes(access(), botId, listener, disconnected);

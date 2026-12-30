@@ -6,6 +6,7 @@ import { z } from "zod";
 import { sameName } from "../shared/folders-pane.ts";
 import { parsePaneNote } from "../shared/pane-note.ts";
 import { writeFileAtomic } from "./atomic.ts";
+import { postTargets } from "./group-mentions.ts";
 import { committedRoomText, ownerRequest, ROOM_TEXT_MAX, roomPeople } from "./rooms/db.ts";
 import type { GuestClient, GuestResult, PostedLines } from "./rooms/guest-client.ts";
 import { joinedBotGroups, joinedRoom, type JoinedBotGroup, type JoinedEntry } from "./rooms/joined.ts";
@@ -49,12 +50,12 @@ export type GroupPostContext = {
   /** Only this PC's owner is behind the posting turn. */
   asOwner?: boolean;
   turnRootId?: string;
-  onPosted?: (group: GroupRecord, text: string, messageId: string) => void;
+  onPosted?: (group: GroupRecord, text: string, messageId: string) => string | void;
   signal?: AbortSignal;
 };
 const mergedSchema = z.array(z.object({ mergedAt: z.string().nullish(), mergeCommit: z.object({ oid: z.string() }).nullish() }));
 
-type RoomFixStore = Pick<Store, "bot" | "group" | "groupByThread" | "appendMessage" | "patchMessage" | "patchGroup" | "messagesFor" | "row" | "activePath" | "activePathBack" | "tasks"> & { groups: readonly GroupRecord[] };
+type RoomFixStore = Pick<Store, "bot" | "bots" | "group" | "groupByThread" | "appendMessage" | "patchMessage" | "patchGroup" | "messagesFor" | "row" | "activePath" | "activePathBack" | "tasks"> & { groups: readonly GroupRecord[] };
 
 export type RoomFixDeps = {
   dataDir: string;
@@ -248,8 +249,9 @@ export function createRoomFixes(deps: RoomFixDeps) {
         const entryId = roomPostId(deps.store, target.group, id);
         share?.(entryId);
         look?.sent(entryId);
-        context?.onPosted?.(target.group, text, id);
-        return { text: `Posted in "${target.group.name}".` };
+        if (context?.threadId && !context.onPosted) postTargets(deps.store, target.group, bot.id, text, true);
+        const notice = context?.onPosted?.(target.group, text, id);
+        return { text: notice || `Posted in "${target.group.name}".` };
       }
       const { roomId, roomBotId, syncId } = target.room;
       look?.sending(text);

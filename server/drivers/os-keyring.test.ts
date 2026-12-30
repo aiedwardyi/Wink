@@ -3,6 +3,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 
 import { runTestNode } from "../testing/harness-auth.ts";
@@ -75,7 +76,7 @@ describe("the OS credential store in tests", () => {
   // the OS tool. Any such start now fails, however it is made; "-e" keeps a start that slipped through harmless.
   it("refuses a server child a test starts without a test home, however it is started", async () => {
     // Imported here: a test file importing child_process at the top and naming cmdkey fails the scan below.
-    const { execSync, fork, spawn, spawnSync } = await import("node:" + "child_process");
+    const { execFile, execSync, fork, spawn, spawnSync } = await import("node:" + "child_process");
     const server = join(ROOT, "server", "index.ts");
     const env = { PATH: process.env.PATH, HOME: ROOT };
     const refused = /would use the real OS credential store/;
@@ -83,6 +84,13 @@ describe("the OS credential store in tests", () => {
     expect(() => spawnSync(process.execPath, ["-e", "", server], { env, stdio: "ignore" })).toThrow(refused);
     expect(() => fork(server, [], { env, execArgv: ["-e", ""], stdio: "ignore" })).toThrow(refused);
     expect(() => execSync(`"${process.execPath}" -e "" "${server}"`, { env, stdio: "ignore" })).toThrow(refused);
+    await expect((async () => promisify(execFile)(process.execPath, ["-e", "", server], { env }))()).rejects.toThrow(refused);
+  });
+
+  it("leaves promisify the answer Node gives it", async () => {
+    const { exec, execFile } = await import("node:" + "child_process");
+    expect((await promisify(execFile)(process.execPath, ["-p", "1"])).stdout.trim()).toBe("1");
+    expect((await promisify(exec)(`"${process.execPath}" -p 1`)).stdout.trim()).toBe("1");
   });
 
   it("tells which children would use the OS tool", () => {

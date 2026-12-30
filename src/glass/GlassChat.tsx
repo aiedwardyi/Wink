@@ -1,4 +1,4 @@
-import { useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { BotAvatar } from "@/components/Avatar";
 import { lineFacts, meterTarget, meterWindows } from "@/components/ChatPlanMeters";
 import { ProviderBrandMark } from "@/components/ProviderIcons";
@@ -158,6 +158,8 @@ export function GlassChat({ bot, ids, pressed, reading, handle }: { bot: Bot; id
   const read = useRef<string | undefined>(undefined);
   const oldest = useRef<string | undefined>(undefined);
   const loadOlder = useOlderMessages(dispatch, bot.threadId, bot.messages[0]?.id, bot.hasMore, () => missingRow(bot.messages, bot.activeLeafId), bot);
+  // the page an unanswered Older waits for; another `loadOlder` means it came
+  const waits = useRef<typeof loadOlder | null>(null);
   const reach = olderWindow(list.length, limit, Boolean(bot.hasMore));
   const found = at === null ? -1 : list.findIndex((candidate) => candidate.id === at);
   const shown = found >= reach.first ? found : list.length - 1;
@@ -185,14 +187,21 @@ export function GlassChat({ bot, ids, pressed, reading, handle }: { bot: Bot; id
 
   useLayoutEffect(() => {
     if (older === "shown") olderButton.current?.focus();
-    if (older !== "loading") return;
+    if (!older || (older === "shown" && !waits.current)) return;
     const index = list.findIndex((candidate) => candidate.id === oldest.current);
     if (index > 0 || !bot.hasMore) {
       if (index > 0) setAt(list[index - 1]!.id);
+      waits.current = null;
       setOlder(null);
       speak.current?.focus();
-    } else loadOlder(undefined, () => setOlder("shown"));
+    } else if (waits.current !== loadOlder) loadOlder(undefined, () => {
+      waits.current = loadOlder;
+      setOlder("shown");
+    });
   }, [older, list.length, bot.hasMore, loadOlder]);
+
+  // a newest page of steps alone has no reply to show
+  useEffect(() => { if (!list.length && bot.hasMore) loadOlder(); }, [list.length, bot.hasMore, loadOlder]);
 
   const api: GlassChatHandle = {
     reply: () => reply,
@@ -237,10 +246,14 @@ export function GlassChat({ bot, ids, pressed, reading, handle }: { bot: Bot; id
     },
     older: () => {
       oldest.current = list[reach.first]?.id;
+      waits.current = null;
       setLimit(limit + OLDER_STEP);
       setOlder("loading");
     },
-    back: () => setOlder(null),
+    back: () => {
+      waits.current = null;
+      setOlder(null);
+    },
   };
   useImperativeHandle(handle, () => api);
 

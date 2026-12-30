@@ -127,7 +127,7 @@ export class BotAccounts {
       if (!id && !this.accounts.drains[base]) return pickerModels ? { ...instance, pickerSnapshot: instance.snapshot, pickerModels } : instance;
       return { ...instance, pickerSnapshot: id && this.registry.accountChecking(id) ? { state: "checking" }
         : id && this.available(id) && main ? main.snapshot
-          : { state: "unavailable", cliMissing: main?.snapshot.cliMissing ?? instance.snapshot.cliMissing },
+          : { state: "unavailable", cliMissing: main?.snapshot.cliMissing ?? instance.snapshot.cliMissing, reason: main?.snapshot.reason },
         ...(pickerModels && { pickerModels }),
       };
     });

@@ -23,7 +23,7 @@ let root: Root;
 // happy-dom rejects every animation the dial cancels.
 Reflect.deleteProperty(window.Element.prototype, "animate");
 
-async function mount(view: ModelPickerView, effort: "medium" | "max" = "medium") {
+async function mount(view: ModelPickerView, effort: "medium" | "max" = "medium", defaultOpen = true) {
   localStorage.setItem("omb-model-picker-view", view);
   const bot: Bot = { id: "bot-1", threadId: "thread-1", name: "Styles", title: "", description: "", color: "green", notifications: false, unread: false, messages: [], modelSelection: { instanceId: "claude", model: "claude-opus-5-6", effort, mode: "pinned" } };
   const host = document.createElement("div");
@@ -33,7 +33,7 @@ async function mount(view: ModelPickerView, effort: "medium" | "max" = "medium")
     root.render(createElement(I18nProvider, null, createElement(ModelPickerControl, {
       bot,
       store: { state: { instances: [instance], selectedId: "bot-1" }, dispatch, refreshInstances: async () => undefined },
-      defaultOpen: true,
+      defaultOpen,
       dial: true,
     })));
   });
@@ -112,6 +112,24 @@ afterEach(async () => {
 });
 
 describe("ModelPicker after a change of style", () => {
+  it.each(VIEWS)("returns to Pick mine after Escape closes Style and then %s", async (view) => {
+    await mount(view, "medium", false);
+    const pick = document.body.appendChild(document.createElement("button"));
+    pick.textContent = "Pick mine";
+    pick.focus();
+    await act(async () => { window.dispatchEvent(new CustomEvent("orbit:open-model-picker", { detail: { view: "styles" } })); });
+    const escape = () => act(async () => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    document.querySelector<HTMLElement>("[data-picker-style-strip] button")!.focus();
+    await escape();
+    expect(document.querySelector("[data-picker-style-strip]:not([data-closing])")).toBeNull();
+    expect(document.querySelector(STAGES[view])).not.toBeNull();
+    await escape();
+    expect(document.querySelector("[data-model-picker-content]")).toBeNull();
+    expect(document.activeElement).toBe(pick);
+  });
+
   it.each(ways.filter(([, to]) => to !== "quick"))("moves by finger and wheel from %s to %s, also after closing", async (from, to) => {
     await mount(from);
     await change(to);

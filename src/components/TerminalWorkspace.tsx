@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type WheelEvent } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type WheelEvent } from "react";
 import { ArrowLeft, ChevronDown, FolderOpen, SquareX, X } from "lucide-react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -63,6 +63,7 @@ export function folderBasename(cwd: string): string {
 export function TerminalWorkspace({
   bot,
   onClose,
+  onMissing,
   focusBlocked,
   visible,
   paneFocus,
@@ -71,9 +72,11 @@ export function TerminalWorkspace({
 }: {
   bot: Pick<Bot, "id" | "name" | "busy" | "cwd"> & Partial<Pick<Bot, "messages" | "activeLeafId" | "hasMore" | "workerPermissions">>;
   onClose: () => void;
+  /** The pressed helper is gone: puts back what its press replaced. */
+  onMissing?: () => void;
   focusBlocked: boolean;
   visible: boolean;
-  paneFocus?: { sessionId: string | null } | null;
+  paneFocus?: { sessionId: string | null; workerOnly?: boolean } | null;
   onPaneOrder?: (botId: string, order: string[] | null, pane?: string | null) => void;
   /** A desktop browser's live bridge; the app uses its preload. */
   webBridge?: TerminalBridge;
@@ -132,6 +135,13 @@ export function TerminalWorkspace({
     lastViewedPanes.set(bot.id, id);
     setPane(id);
   };
+  // A pick in the list settles a press that still waits, so nothing brings the pressed worker back.
+  const pickPane = (id: string | null) => {
+    const waiting = paneFocus && focusedRef.current !== paneFocus;
+    if (waiting) focusedRef.current = paneFocus;
+    selectPane(id);
+    if (waiting && id === pane) openShellRef.current?.(false);
+  };
   const panesRef = useRef(panes);
   panesRef.current = panes;
   const paneRef = useRef(pane);
@@ -141,6 +151,31 @@ export function TerminalWorkspace({
   const paneFocusRef = useRef(paneFocus);
   paneFocusRef.current = paneFocus;
   const focusedRef = useRef<typeof paneFocus>(null);
+  // The focus used last when a helper's press opened the view; undefined when the view was open or opened without one.
+  const openedOnRef = useRef<typeof paneFocus>(undefined);
+  const paneBeforeRef = useRef<string | null>(null);
+  const missingWorker = useEffectEvent((focus: typeof paneFocus) => {
+    if (!visible || !focus?.workerOnly || focus !== paneFocus || focusedRef.current === focus) return;
+    const opened = openedOnRef.current === focusedRef.current;
+    focusedRef.current = focus;
+    if (pane === focus.sessionId || lastViewedPanes.get(bot.id) === focus.sessionId) selectPane(pickInitialPane(panes, paneBeforeRef.current));
+    if (opened) (onMissing ?? onClose)();
+  });
+  // A browser's list is as old as its last poll, so a helper it lacks may just have started.
+  const lookAgain = useEffectEvent(async (focus: NonNullable<typeof paneFocus>) => {
+    if (!visible || !focus.workerOnly) return;
+    const bridge = webBridge ?? window.ogb?.terminal;
+    const snapshot = await Promise.resolve(bridge?.readBot?.(bot.id, { panesOnly: true })).catch(() => undefined);
+    // A failed read tells nothing: opening the helper says whether it is there.
+    if (!snapshot?.panes) {
+      if (focus !== paneFocusRef.current || focusedRef.current === focus || paneRef.current === focus.sessionId) return;
+      paneBeforeRef.current = paneRef.current;
+      return selectPane(focus.sessionId);
+    }
+    const found = snapshot.panes.find((item) => item.sessionId === focus.sessionId && !item.exited);
+    if (!found) return missingWorker(focus);
+    setPanes((list) => [...list.filter((item) => item.id !== found.sessionId), { id: found.sessionId, label: found.label, script: found.script, workerActivity: paneActivity(found) }]);
+  });
   const heldOpenRef = useRef(false);
   // A pane the host closes hands the view to Main; the keyboard follows only if it was in the terminal.
   const quietAttachRef = useRef(false);
@@ -578,11 +613,18 @@ export function TerminalWorkspace({
       }
       // A clicked worker waits for the pane list: a bare open would attach Main first and take its keys.
       const focus = paneFocusRef.current;
+      const worker = focus?.workerOnly && focusedRef.current !== focus;
+      if (worker && focus.sessionId !== pane) return;
       if (!pane && focus?.sessionId && focusedRef.current !== focus && !seededRef.current) {
         heldOpenRef.current = true;
         return;
       }
       if (restart && replacingRef.current) return;
+      // The last press of this helper that still waits: a second one can come while the first opens.
+      const pressed = () => {
+        const last = paneFocusRef.current;
+        return last?.workerOnly && last.sessionId === pane && focusedRef.current !== last ? last : undefined;
+      };
       const expectedBotId = botIdRef.current;
       const expectedProject = projectRef.current;
       opening = true;
@@ -664,6 +706,11 @@ export function TerminalWorkspace({
         }
         // SAFETY: this branch follows the needsFolder discriminant from the terminal bridge.
         const snapshot = result as TerminalSnapshot;
+        const press = pressed();
+        if (press) {
+          if (snapshot.id !== pane || snapshot.exitCode != null) return missingWorker(press);
+          focusedRef.current = press;
+        }
         unpainted = { start: snapshot.start };
         id = snapshot.id;
         sessionIdRef.current = snapshot.id;
@@ -675,6 +722,8 @@ export function TerminalWorkspace({
         setReplacing(false);
         replacingRef.current = false;
         if (!alive || botIdRef.current !== expectedBotId) return;
+        const press = pressed();
+        if (press && /unknown terminal|404/i.test(String(cause))) return missingWorker(press);
         report(cause);
         if (restart) recoverPreservedSession();
       });
@@ -714,6 +763,7 @@ export function TerminalWorkspace({
 
   // Hidden remount stays quiet; becoming visible opens or resumes once.
   useEffect(() => {
+    openedOnRef.current = visible && paneFocus?.workerOnly && focusedRef.current !== paneFocus ? focusedRef.current : undefined;
     if (visible) {
       openShellRef.current?.(false);
       // The overlay keeps layout size while hidden, so no ResizeObserver fires on
@@ -733,20 +783,25 @@ export function TerminalWorkspace({
     if (!visible) pickedRef.current = false;
     else if (seeded && !pickedRef.current) {
       pickedRef.current = true;
+      if (paneFocus?.workerOnly && focusedRef.current !== paneFocus) return;
       const initial = pickInitialPane(panes, lastViewedPanes.get(bot.id));
       // A remembered pane may have closed while this bot was unmounted.
       if (lastViewedPanes.has(bot.id)) lastViewedPanes.set(bot.id, initial);
       setPane(initial);
     }
-  }, [visible, seeded, panes, bot.id]);
+  }, [visible, seeded, panes, bot.id, paneFocus]);
 
   // Waits for the pane: a cold open seeds panes after mount.
   useEffect(() => {
     if (!paneFocus || focusedRef.current === paneFocus) return;
-    if (paneFocus.sessionId !== null && !panes.some((item) => item.id === paneFocus.sessionId)) return;
-    focusedRef.current = paneFocus;
+    if (paneFocus.sessionId !== null && !panes.some((item) => item.id === paneFocus.sessionId && !(paneFocus.workerOnly && item.exited))) {
+      if (seeded) void lookAgain(paneFocus);
+      return;
+    }
+    if (!paneFocus.workerOnly || paneFocus.sessionId === sessionIdRef.current) focusedRef.current = paneFocus;
+    if (paneFocus.workerOnly && pane !== paneFocus.sessionId) paneBeforeRef.current = pane;
     selectPane(paneFocus.sessionId);
-  }, [paneFocus, panes]);
+  }, [paneFocus, panes, seeded, visible]);
 
   // Opens what a pending worker click held: the pick above remounts onto the worker, or an unlisted one leaves Main.
   useEffect(() => {
@@ -902,7 +957,7 @@ export function TerminalWorkspace({
           </button>
         )}
         {/* A docked terminal hides without the close broadcast, which would also shut the Workers pane taking its spot. */}
-        <WorkerChip key={String(visible)} name={bot.name} {...chip} onOpenTerminalPane={selectPane} onOpenTerminal={() => selectPane(null)} hotkeyOf={hotkeyOf} className={`h-7.5 rounded-md [&_.text-ink-secondary]:text-inherit ${HEADER_CONTROL}`} />
+        <WorkerChip key={String(visible)} name={bot.name} {...chip} onOpenTerminalPane={pickPane} onOpenTerminal={() => pickPane(null)} hotkeyOf={hotkeyOf} className={`h-7.5 rounded-md [&_.text-ink-secondary]:text-inherit ${HEADER_CONTROL}`} />
       </header>
       <WorkerRefusal activity={selectedPane?.workerActivity} />
       {showProjectBanner && (

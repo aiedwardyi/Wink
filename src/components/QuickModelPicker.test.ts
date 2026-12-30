@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { PICKER_MODEL_IDS } from "@/lib/cross-model-picker";
 import { isDialogActive } from "@/lib/focus-composer";
 import { I18nProvider } from "@/lib/i18n";
 import { modelFamilyAccent } from "@/lib/model-chip";
@@ -64,7 +65,7 @@ function makeBot(selection: ModelSelection): Bot {
   };
 }
 
-function StatefulPicker({ initial, instances, control }: { initial: ModelSelection; instances: InstanceInfo[]; control?: Ref<(() => void) | null> }) {
+function StatefulPicker({ initial, instances, control, refresh = async () => undefined }: { initial: ModelSelection; instances: InstanceInfo[]; control?: Ref<(() => void) | null>; refresh?: (mode?: "failed") => Promise<unknown> }) {
   const [selection, setSelection] = useState(initial);
   return createElement(I18nProvider, null, createElement(ModelPickerControl, {
     bot: makeBot(selection),
@@ -75,7 +76,7 @@ function StatefulPicker({ initial, instances, control }: { initial: ModelSelecti
       dispatch: (action: Action) => {
         if (action.type === "setModel") setSelection(action.selection);
       },
-      refreshInstances: async () => undefined,
+      refreshInstances: refresh,
     },
   }));
 }
@@ -146,12 +147,38 @@ afterEach(async () => {
 });
 
 describe("Quick picker style", () => {
+  it.each(["install", "sign in"])("puts %s before the models that need it", async (step) => {
+    const options = PICKER_MODEL_IDS.filter((id) => id.startsWith("claude-")).map((id) => ({ id, label: id }));
+    const locked = makeInstance("claude", "claudeAgent", options);
+    locked.snapshot = step === "install" ? { state: "unavailable", cliMissing: true } : { state: "available", authenticated: false };
+    locked.install = { command: { win32: "install-claude", linux: "install-claude" }, login: { args: ["login"] } };
+    await mountPicker({ instanceId: "codex", model: "gpt-6.3-astra" }, [codex, locked]);
+    await act(async () => triggerBtn().click());
+    expect(quickCard()!.querySelector(".quick-setup-wrap")).toBeNull();
+    await click('[data-quick-lab="claude"]');
+    const setup = quickCard()!.querySelector(".quick-setup-wrap")!;
+    const models = quickCard()!.querySelector(".quick-models")!;
+    expect(setup).not.toBeNull();
+    expect(models.querySelectorAll("[data-quick-model]:disabled")).toHaveLength(options.length);
+    expect(Boolean(setup.compareDocumentPosition(models) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+  });
+
   it("explains an unavailable tab without offering installation", async () => {
     await mountPicker(atHigh, [claude, { ...codex, snapshot: { state: "unavailable", cliMissing: false } }]);
     await act(async () => triggerBtn().click());
     await click('[data-quick-lab="codex"]');
     expect(quickCard()!.querySelector('[data-quick-lab="codex"]')?.getAttribute("title")).toContain("Unavailable");
     expect(quickCard()!.querySelector(".quick-setup-wrap")?.textContent).toBe("Unavailable");
+  });
+
+  it("asks again for an AI that failed when it opens", async () => {
+    const refresh = vi.fn(async (_mode?: "failed") => undefined);
+    saveModelPickerView("quick");
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    await act(async () => root.render(createElement(StatefulPicker, { initial: atHigh, instances: [claude], refresh })));
+    expect(refresh).not.toHaveBeenCalled();
+    await act(async () => triggerBtn().click());
+    await vi.waitFor(() => expect(refresh.mock.calls).toEqual([["failed"]]));
   });
 
   it("opens Quick without showing List before config loads on a fresh install", async () => {

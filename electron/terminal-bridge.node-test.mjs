@@ -171,15 +171,20 @@ test("rejects reserved account ids in worker run output", async (t) => {
 test("strips unknown keys from worker run output", async (t) => {
   const run = { botId: "bot-1", paneId: "pane", label: null, engine: "claude", accountId: "claude.fixture", accountGeneration: 0, state: "busy" };
   const gemini = { botId: "bot-1", paneId: "pane-g", label: "Review", engine: "gemini", accountId: "antigravity", accountGeneration: 0, state: "busy" };
-  const bridge = createTerminalBridge({ host: { readBot() {}, sendBot() {}, liveAccountRuns: ({ engine }) => (engine === "gemini" ? [gemini] : [{ ...run, extra: "private" }, gemini]) } });
+  const muse = { ...gemini, paneId: "pane-m", engine: "muse", accountId: "muse" };
+  const later = { ...muse, paneId: "pane-n", engine: "nova" };
+  const all = [{ ...run, extra: "private" }, gemini, muse, later];
+  const bridge = createTerminalBridge({ host: { readBot() {}, sendBot() {}, liveAccountRuns: ({ engine }) => all.filter((one) => !engine || one.engine === engine) } });
   t.after(() => bridge.close());
   const access = await bridge.start();
   const response = await fetch(`${access.url}/v1/terminal/account-runs`, { headers: { authorization: `Bearer ${terminalPaneCountsGrant(access.token)}` } });
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { runs: [run, gemini] });
-  const filtered = await fetch(`${access.url}/v1/terminal/account-runs?engine=gemini`, { headers: { authorization: `Bearer ${terminalPaneCountsGrant(access.token)}` } });
-  assert.equal(filtered.status, 200);
-  assert.deepEqual(await filtered.json(), { runs: [gemini] });
+  assert.deepEqual(await response.json(), { runs: [run, gemini, muse, later] });
+  for (const one of [gemini, muse]) {
+    const filtered = await fetch(`${access.url}/v1/terminal/account-runs?engine=${one.engine}`, { headers: { authorization: `Bearer ${terminalPaneCountsGrant(access.token)}` } });
+    assert.equal(filtered.status, 200);
+    assert.deepEqual(await filtered.json(), { runs: [one] });
+  }
 });
 
 for (const [name, input] of [["fractional generations", { accountGeneration: 0.5 }], ["41-character labels", { label: "a".repeat(41) }]]) {
@@ -510,6 +515,28 @@ test("pane-counts grant matches the server's and is not a per-bot read", () => {
   assert.equal(terminalPaneCountsGrant("bridge-secret"), serverTerminalPaneCountsGrant("bridge-secret"));
   assert.notEqual(terminalPaneCountsGrant("bridge-secret"), terminalReadGrant("bridge-secret", "bot-1"));
   assert.notEqual(terminalPaneCountsGrant("bridge-secret"), updateGrant("bridge-secret"));
+});
+
+test("pane counts carry working state by session even when labels match", async (t) => {
+  const bridge = createTerminalBridge({
+    host: {
+      readBot: () => ({}), sendBot: () => ({}),
+      paneLabels(sessions, scripts, working) {
+        sessions.bot = ["one", "two"];
+        scripts.one = true;
+        if (working) Object.assign(working, { one: false, two: true });
+        return { bot: ["review", "review"] };
+      },
+    },
+  });
+  t.after(() => bridge.close());
+  const { url, token } = await bridge.start();
+  const headers = { authorization: `Bearer ${terminalPaneCountsGrant(token)}` };
+  const response = await fetch(`${url}/v1/terminal/pane-counts`, { headers });
+  assert.deepEqual(await response.json(), {
+    counts: { bot: 2 }, panes: { bot: ["review", "review"] }, sessions: { bot: ["one", "two"] },
+    scripts: { one: true }, working: { one: false, two: true },
+  });
 });
 
 test("GET /v1/terminal/pane-counts returns worker counts for that grant only", async () => {

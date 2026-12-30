@@ -1026,7 +1026,7 @@ describe("Antigravity turns (fake CLI)", () => {
       await create();
       await instance.adapter.sendTurn({ threadId: "t-agy-plan", text: "hi" });
       await recorder.until((event) => event.type === "turn.completed");
-      expect(recorder.events.flatMap((event) => event.type === "runtime.error" ? [[event.message, event.planSpent]] : [])).toEqual([[error, planSpent]]);
+      expect(recorder.events.flatMap((event) => event.type === "runtime.error" ? [[event.message, event.planSpent, Boolean(event.usageLimit)]] : [])).toEqual([[error, planSpent, planSpent === true]]);
     } finally {
       delete process.env.FAKE_AGY_RESULT_ERROR;
     }

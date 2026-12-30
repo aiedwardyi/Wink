@@ -1,6 +1,8 @@
 import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { describe, expect, it } from "vitest";
+import { runInNewContext } from "node:vm";
+import { describe, expect, it, vi } from "vitest";
 
 const require = createRequire(import.meta.url);
 const { normalizeUnreadCount, parseWindowState, resolveWindowState, showWhenDrawn } = require("./window-state.cjs");
@@ -26,6 +28,25 @@ function undrawnWindow() {
 const settled = () => new Promise(setImmediate);
 
 describe("a window's first frame", () => {
+  it.each([false, true])("loads the first packaged window when setting an empty overlay throws = %s", async fails => {
+    const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+    const setOverlayIcon = vi.fn(() => { if (fails) throw Error("overlay refused"); });
+    const loadURL = vi.fn();
+    const win = { setOverlayIcon, loadURL, isDestroyed: () => false, once() {}, on() {}, webContents: { setWindowOpenHandler() {}, on() {}, session: { protocol: {} } } };
+    const badge = main.slice(main.indexOf("function applyUnreadBadge("), main.indexOf("\n}", main.indexOf("function applyUnreadBadge(")) + 2);
+    const start = main.indexOf('if (process.platform === "win32" && app.isPackaged)', main.indexOf("function createWindow("));
+    const startup = main.slice(start, main.indexOf("return win;", start));
+    const run = () => runInNewContext(badge + "\n" + startup, {
+      normalizeUnreadCount, unreadCount: 0, unreadOverlayIcon: null, APP_ICON: "fake",
+      process: { platform: "win32", env: {} }, nativeImage: { createFromPath: () => ({ resize: () => ({ isEmpty: () => false }) }) },
+      app: { isPackaged: true }, win, restored: { maximized: false }, showWhenDrawn() {}, chrome: {}, persistedSkin: "light",
+      serveNativeFonts() {}, FONTS_DIR: "fake", packagedWindowHref: () => "fixture",
+    });
+    const error = await Promise.resolve().then(run).then(() => null, error => error.message);
+    expect(setOverlayIcon).toHaveBeenCalledWith(null, "No unread conversations");
+    expect(loadURL, error).toHaveBeenCalledWith("fixture");
+  });
+
   it("stays hidden until its first page is drawn", async () => {
     const { win, steps, capture, show } = undrawnWindow();
     showWhenDrawn(win, show);

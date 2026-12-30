@@ -221,7 +221,12 @@
 .quick-model-tier { min-width: 28px; text-align: right; opacity: 0.78; }
 .quick-model-check { display: grid; place-items: center; color: var(--quick-view-accent); opacity: 0; transform: scale(0.75); transition: opacity var(--motion-fast) var(--ease-standard), transform var(--motion-fast) var(--ease-standard); }
 .quick-model-row[aria-checked="true"] .quick-model-check { opacity: 1; transform: scale(1); }
-.quick-setup-wrap { margin-top: 8px; }
+.quick-setup-wrap[role] { margin-top: 8px; }
+.quick-setup-wrap:not([role]) { margin-bottom: 8px; }
+.quick-setup:has(> div > div > code) { display: flex; flex-direction: column; }
+.quick-setup > div:has(> div > code) { display: contents; }
+.quick-setup > div:has(> div > code) > :is(button[type="button"], a[href]) { order: -1; margin: 0 0 12px; }
+.quick-setup > div > div:has(> code) { margin-top: 8px; }
 
 .quick-effort-deck {
   position: relative; z-index: 1; flex-shrink: 0; overflow: clip; padding: 11px 12px 12px;

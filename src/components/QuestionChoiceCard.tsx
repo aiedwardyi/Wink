@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { CARD_BUTTON } from "@/lib/button-style";
+import { RECOMMENDED_CHIP } from "@/lib/chip-style";
+import { choiceLabel } from "@/lib/choice-label";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 
@@ -83,6 +85,7 @@ export function QuestionChoiceCard({
         {options.map((option, index) => {
           const letter = LETTERS[index] ?? String(index + 1);
           const chosen = selectedOption === option;
+          const { text, recommended } = choiceLabel(option);
           return (
             <button
               key={`${letter}:${option}`}
@@ -110,7 +113,8 @@ export function QuestionChoiceCard({
                 {letter}
               </span>
               <span className="text-[13px] leading-[1.55] break-words [overflow-wrap:anywhere] max-[720px]:text-[14px]">
-                {option}
+                {text}
+                {recommended && <span className={cn(RECOMMENDED_CHIP, "ml-2")}>{t("ask.recommended")}</span>}
               </span>
               <span
                 aria-hidden="true"

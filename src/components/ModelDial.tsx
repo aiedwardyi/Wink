@@ -12,6 +12,7 @@ import { effortHeat } from "@/lib/effort-heat";
 import { DIAL_DIGITS, dialFind, dialPrice, dialRated, dialRunCost, dialScore, dialScoreNote, dialShift, dialSource, dialStep, dialTier, measuredScore, type DialStat } from "@/lib/model-dial";
 import { formatUsd, pickerPrice, runsFree } from "@/lib/model-index";
 import { MODEL_INDEX_AS_OF } from "../../shared/model-index-data.ts";
+import { needsPaidPlan } from "../../shared/model-selection.ts";
 import { besideLab, engineBadgeText, modelEffortLabel, modelFamilyAccent } from "@/lib/model-chip";
 import { PHONE_QUERY, hapticTick, reducedMotion } from "@/lib/phone-swipe";
 import { useDialTouch } from "@/lib/use-dial-touch";
@@ -241,6 +242,7 @@ export function ModelDial({ open = false, surface, rows, current, draft, canComm
   const max = effort?.label === "max";
   const locked = (row: PickerRow) => engineBadge(row.instance) !== "ready";
   const lockStatus = item && engineBadge(item.instance);
+  const planRequired = item && lockStatus === "sign-in" && needsPaidPlan(item.instance.snapshot);
   const hidePick = lockStatus === "unavailable" && current.instanceId === draft.instanceId && current.model === draft.model;
   const pickable = canCommit(draft);
   const accent = (row?: PickerRow) => modelFamilyAccent(row?.instance.driverKind);
@@ -373,7 +375,7 @@ export function ModelDial({ open = false, surface, rows, current, draft, canComm
       const text = barText.current!;
       const word = document.createElement("b");
       word.textContent = effort ? modelEffortLabel(effort.label, t) : "-";
-      const tail = lockStatus && lockStatus !== "ready" && item ? engineBadgeText(item.instance.snapshot, lockStatus, t)
+      const tail = planRequired ? "" : lockStatus && lockStatus !== "ready" && item ? engineBadgeText(item.instance.snapshot, lockStatus, t)
         : price ? t("model.dial.price", { input: formatUsd(price.input), output: formatUsd(price.output) }) : "";
       text.replaceChildren(`${t("model.dial.effort")} `, word, tail ? ` · ${tail}` : "");
     };
@@ -411,7 +413,7 @@ export function ModelDial({ open = false, surface, rows, current, draft, canComm
     shown.current = { i: index, effort: effort?.label, cost: bigCost };
     const settle = window.setTimeout(() => setLive(`${item?.label ?? ""} ${besideLab(names[index]?.name ?? "")}, ${t("model.effort")}: ${effort ? modelEffortLabel(effort.label, t) : "-"}`), 220);
     return () => clearTimeout(settle);
-  }, [sized, index, effort?.id, lockStatus]);
+  }, [sized, index, effort?.id, lockStatus, planRequired]);
 
   // Landing on max: the pointer overshoots, a head races the outer arc round once and a shockwave leaves the logo.
   const overdrive = () => {
@@ -668,9 +670,12 @@ export function ModelDial({ open = false, surface, rows, current, draft, canComm
 
         <section className="dial-stats" data-unrated={(item && !dialRated(item)) || undefined}>
           {lockStatus === "not-installed"
-            ? <div data-dial-setup><EngineSetup instance={rows[lab]!.instance} /></div>
+            ? <div data-dial-setup><EngineSetup className="picker-setup" instance={rows[lab]!.instance} /></div>
             : lockStatus === "sign-in"
-            ? <div data-dial-sign-in><EngineSignIn instance={rows[lab]!.instance} forceSignIn buttonLabel={t("engines.signIn")} buttonClassName="dial-cta" /></div>
+            ? <div data-dial-sign-in>
+                <EngineSignIn instance={rows[lab]!.instance} forceSignIn buttonLabel={t("engines.signIn")} buttonClassName="dial-cta" />
+                {planRequired && <p className="text-[12px] text-ink-secondary">{t("engineConnect.paid")}</p>}
+              </div>
             : !hidePick && <button type="button" className="dial-cta" data-dial-pick disabled={!pickable} onClick={(event) => commit(false, event.currentTarget)}>{t("model.dial.pick")} <kbd>Enter</kbd></button>}
           <div className="dial-stat" data-score-at={intelligence?.at}>
             <div className="dial-ring" data-none={intel == null || undefined}>

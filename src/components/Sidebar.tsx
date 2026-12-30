@@ -2240,7 +2240,7 @@ export const Sidebar = memo(function Sidebar({
         />
       )}
       {wizardPresence.value && (
-        <GroupWizard closing={wizardPresence.closing} onClose={() => setWizard(false)} />
+        <GroupWizard closing={wizardPresence.closing} onClose={() => setWizard(false)} returnFocusRef={importReturnRef} />
       )}
       <TeamRoomDialogs />
       <Presence open={archivedBotsOpen}>

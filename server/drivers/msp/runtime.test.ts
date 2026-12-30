@@ -2324,7 +2324,7 @@ describe("MSP snapshot", () => {
     const instance = await create(SLOW_CLI);
     try {
       const snap = await instance.snapshot();
-      expect(snap).toMatchObject({ state: "unavailable", reason: `\`${SLOW_CLI}\` did not answer --version` });
+      expect(snap).toMatchObject({ state: "unavailable", reason: "Check timed out" });
       expect(snap.cliMissing).toBe(false);
     } finally {
       delete process.env.SLOW_VERSION_DELAY_MS;

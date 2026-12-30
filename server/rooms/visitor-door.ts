@@ -379,10 +379,12 @@ export function cutVisitors(roomId: string, { ids, link, named }: EndedLinks): v
 }
 
 export function putVisitorOut(roomId: string, id: string): boolean {
-  if (!removeVisitor(roomId, id)) return false;
+  const { ids, named } = removeVisitor(roomId, id);
+  if (!ids.length) return false;
   forgetCopies(roomId);
   cut((visitor) => visitor.id === id, "removed");
   changed(roomId);
+  if (named) door?.deps.linkEnded?.();
   return true;
 }
 
@@ -404,7 +406,7 @@ function linkOf({ id, secret, link }: Record<string, unknown>, address: string):
   if (!name || !code) return null;
   if (!door!.tries.may(name, address)) return "busy";
   const found = namedLinkRoom(name, code);
-  if (!found.known && found.live) door!.tries.wrong(name, address);
+  if (!found.known) door!.tries.wrong(name, address);
   return found.link;
 }
 const atAddress = (roomId: string, address: string) => `${roomId}\n${address}`;
@@ -658,11 +660,13 @@ async function route(req: IncomingMessage, res: ServerResponse, url: URL, addres
       const path = pageAddress(seat.visitor, id);
       return path ? reply(res, 200, { url: path }) : refuse(res, 404, "not found", req);
     }
-    case "POST leave":
-      visitorLeft(seat.visitor.id);
+    case "POST leave": {
+      const { named } = visitorLeft(seat.visitor.roomId, seat.visitor.id);
       cut((visitor) => visitor.id === seat.visitor.id, "left");
       changed(seat.visitor.roomId);
+      if (named) door!.deps.linkEnded?.();
       return reply(res, 200, { ok: true });
+    }
     default:
       return photo(res, seat, id, last);
   }

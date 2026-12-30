@@ -26,7 +26,7 @@ import type {
 } from "../../contracts.ts";
 import { currentModel } from "../../../shared/replaced-models.ts";
 import { versionFailure } from "../cli-version.ts";
-import { newEventId, newId } from "../../contracts.ts";
+import { cliNotAnswering, newEventId, newId } from "../../contracts.ts";
 import { safeToolErrorCode } from "../../forum-use.ts";
 import { applyCredentialAllowlist, DATA_DIR } from "../../config.ts";
 import { computerProxyEnv } from "../../container-computer.ts";
@@ -1598,7 +1598,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             const resolved = await resolveCli(env, misses);
             cliResolved = resolved ? Promise.resolve(true) : null;
             if (!resolved) {
-              const blocked = isWslCli() && !await wslProbeAllowed() ? lastSnapshot ?? { state: "unavailable" as const, reason: wslBlockedReason(support.displayName) } : undefined;
+              const blocked = isWslCli() && !await wslProbeAllowed() ? lastSnapshot ?? cliNotAnswering("wsl") : undefined;
               return versionFailure(effectiveCli(), misses, { env }, blocked);
             }
             const version = cliVersion;

@@ -13,7 +13,7 @@ type Scope = { pane: string; bot: string; teacher: string };
 type Kind = "report" | "auto" | "stall" | undefined;
 type Dependencies = {
   secret: string;
-  store: Pick<Store, "bots" | "appendMessage" | "activeLeaf"> & Partial<Pick<Store, "holdPaneNotes">>;
+  store: Pick<Store, "bots" | "appendMessage" | "activeLeaf" | "markPaneNotesDelivered" | "flushSaves"> & Partial<Pick<Store, "holdPaneNotes">>;
   receipts: ReturnType<typeof createMailboxReceipts>;
   origin: string;
   thread?: (scope: Scope) => string | undefined;
@@ -113,6 +113,14 @@ export async function receiveMailboxPost(req: IncomingMessage, deps: Dependencie
     // Closing a permission wait updates the same row without a second wake or ping.
     if (input.permission) row.workerPermission = input.permission;
     if (input.permission === "closed" || (!kind && !input.permission && parsePaneNote(note).alert?.kind === "kept")) row.quiet = true;
+    // Boot only checks chats with a delivery cursor, even before the first turn settles.
+    if (kind === "report" && !row.quiet && (!webhook || worker)) {
+      const task = source.tasks?.find(task => task.threadId === source.threadId);
+      if (task && task.paneNotesDeliveredId === undefined && !task.paneNotesSkippedId) {
+        deps.store.markPaneNotesDelivered(source.id, source.threadId, undefined);
+        deps.store.flushSaves();
+      }
+    }
     // Live reports and permissions must use the same clock as the next submission.
     const live = input.permission || (kind === "report" && !input.queued);
     const message = deps.store.appendMessage(source.threadId, live ? { ...row, at: steadyNow() } : row);

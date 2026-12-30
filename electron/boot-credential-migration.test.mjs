@@ -4,10 +4,12 @@
 // which destroyed the user's xAI key and the Composio installation identity
 // with no error and no way back. These drive the real main.mjs functions in
 // the order app.whenReady() calls them, against a fake safeStorage.
+import childProcess from "node:child_process";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { removeTestData, testHome } from "../server/testing/test-home.ts";
 
@@ -25,6 +27,8 @@ vi.mock("./pane-cleanup.mjs", async (original) => {
     return worker;
   } };
 });
+
+vi.mock("./terminal-mailbox.mjs", async (original) => ({ ...await original(), scriptsBlocked: async () => false }));
 
 vi.mock("./terminal-bridge.mjs", async (original) => {
   const module = await original();
@@ -115,6 +119,15 @@ async function bootPackagedCredentials(stored = {}) {
 describe("packaged boot credential migration", () => {
   let previousDataDir;
   const removedHomes = [];
+  const started = [];
+
+  beforeAll(() => {
+    for (const name of ["exec", "execFile", "spawn"]) {
+      const start = childProcess[name];
+      childProcess[name] = (...args) => { started.push(args[0]); return start(...args); };
+    }
+    syncBuiltinESMExports();
+  });
 
   beforeEach(() => {
     h.home = fs.mkdtempSync(path.join(testHome(), "orbit-boot-credentials-"));
@@ -142,6 +155,7 @@ describe("packaged boot credential migration", () => {
 
   // a writer still running after cleanup recreates the home, and on Windows fails rmSync with ENOTEMPTY
   afterAll(() => {
+    expect(started, "a program main.mjs starts writes into the temp home after its cleanup: answer for it with a vi.mock above").toEqual([]);
     expect(removedHomes.filter((home) => fs.existsSync(home))).toEqual([]);
   });
 
